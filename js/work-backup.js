@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const collections={'create:character':'characters','create:world':'worldBooks'};
-  const kinds=new Set(Object.values(collections));
+  const kinds=new Set([...Object.values(collections),'personas']);
   const own=(x,k)=>Object.hasOwn(x,k);
   const object=x=>x!==null && typeof x==='object' && !Array.isArray(x);
   const text=x=>typeof x==='string';
@@ -117,6 +117,10 @@
   }
   function remapWork(row,kind,ref) {
     function prop(obj,k,collection){if(obj && obj[k]!=null)obj[k]=ref(collection,obj[k]);}
+    if(kind==='personas'){
+      prop(row,'worldBookId','worldBooks');prop(row,'avatarAssetId','assets');
+      return;
+    }
     if(kind==='characters'){
       prop(row,'embeddedBookId','worldBooks');prop(row.source,'embeddedBookId','worldBooks');prop(row,'avatarAssetId','assets');
       if(Array.isArray(row.expressionAssetIds))row.expressionAssetIds=row.expressionAssetIds.map(v=>ref('assets',v));
@@ -127,7 +131,7 @@
     const out=structuredClone(local), copies=[], batchMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map();
-    for(const kind of ['characters','worldBooks','assets','stickerPacks']){
+    for(const kind of ['characters','worldBooks','personas','assets','stickerPacks']){
       for(const item of library[kind] || []){
         owners.set(entity(kind,idKey(item.id)),item.id);
         if(kind==='worldBooks')bookEntries.set(item.id,item.entries);
@@ -142,8 +146,32 @@
     const localId=(kind,id)=>owners.get(entity(kind,idKey(id))) ?? id;
     const incomingId=(kind,id)=>maps.get(kind)?.get(idKey(id)) ?? localId(kind,id);
     const entryIndexes=new Map();
-    function alignSnapshot(row,resolveId){
-      row.id=resolveId(row.kind,row.id);row.value.id=row.id;
+    const nativeKey=root.TAStore.personaIdentity;
+    const nativeOwners=new Map((library.personas || []).map(work=>[nativeKey(work),work.id]));
+    const byPersonaId=new Map((library.personas || []).map(work=>[idKey(work.id),work]));
+    const localPersonas=new Map(),incomingPersonas=new Map();
+    function personaVersion(row,resolveId,personas){
+      const key=idKey(row.id),native=nativeKey(row.value);
+      let owner=resolveId('personas',row.id),work=byPersonaId.get(idKey(owner));
+      // Only an intentional split from this very native identity may readdress its history.
+      if(work && personas===incomingPersonas && maps.get('personaSnapshotOrigins')?.get(key)===native){
+        row.value.profile=work.profile;root.TAStore.readdressPersona(row.value,work.avatarKey);
+      }else if(nativeOwners.has(native)){
+        owner=nativeOwners.get(native);
+      }else{
+        if(work){
+          let suffix=1;
+          do{owner=key+'~history'+suffix++;}while(byPersonaId.has(idKey(owner)));
+        }
+        nativeOwners.set(native,owner);byPersonaId.set(idKey(owner),row.value);
+      }
+      if(personas.has(key) && personas.get(key)!==owner)fail('persona history');
+      personas.set(key,owner);
+      return owner;
+    }
+    function alignSnapshot(row,resolveId,personas){
+      row.id=row.kind==='personas'?personaVersion(row,resolveId,personas):resolveId(row.kind,row.id);
+      row.value.id=row.id;
       remapWork(row.value,row.kind,resolveId);
       const entries=row.kind==='worldBooks' && bookEntries.get(row.id);
       if(entries){
@@ -235,15 +263,18 @@
       const added=asId(name);out.records.push(added);byRecord.set(name,added);
     }
 
-    for(const row of out.versions)alignSnapshot(row,localId);
-    for(const row of out.limits)row.id=localId(row.kind,row.id);
-    const incomingVersions=incoming.versions.map(row=>alignSnapshot(structuredClone(row),incomingId));
+    function retentionId(row,resolveId,personas){
+      return row.kind==='personas' && personas.has(idKey(row.id))?personas.get(idKey(row.id)):resolveId(row.kind,row.id);
+    }
+    for(const row of out.versions)alignSnapshot(row,localId,localPersonas);
+    for(const row of out.limits)row.id=retentionId(row,localId,localPersonas);
+    const incomingVersions=incoming.versions.map(row=>alignSnapshot(structuredClone(row),incomingId,incomingPersonas));
     const sourceEntities=(versions,limits)=>new Set([...versions,...limits].map(v=>entity(v.kind,v.id)));
     const localEntities=sourceEntities(out.versions,out.limits);
     const left=new Map(out.limits.map(v=>[entity(v.kind,v.id),v.keep]));
     for(const row of missingVersions(out.versions,incomingVersions))out.versions.push(row);
     out.versions.sort((a,b)=>a.time-b.time);
-    const incomingLimits=incoming.limits.map(v=>({...v,id:incomingId(v.kind,v.id)}));
+    const incomingLimits=incoming.limits.map(v=>({...v,id:retentionId(v,incomingId,incomingPersonas)}));
     const incomingEntities=sourceEntities(incomingVersions,incomingLimits);
     const right=new Map(incomingLimits.map(v=>[entity(v.kind,v.id),v.keep]));
     const total=new Map();

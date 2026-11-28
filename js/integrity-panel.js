@@ -129,6 +129,7 @@
       nav.append(prev,count,next);content.append(nav);turn(0);
     } else paint();
     content.append(list,element('small',tr('另存时保留本地字段，并为备份作品建立独立副本。独立设置的副本可在备份页查看。'),'help'));
+    if(preview.conflicts.some(change=>change.owner?.collection==='personas'))content.append(element('small',tr('restore.personaCopy'),'help'));
     return {content,choices};
   }
   function alternatives(stage,lib) {

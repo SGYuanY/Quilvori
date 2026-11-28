@@ -5,12 +5,15 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const MAX_RECORD = 128 * 1024;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const operation = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const queues = new Map();
+const sharingErrors = new Set(['EPERM','EBUSY','EACCES']);
+const sharingDelays = [50,150,350];
 const reasons=new Set(['changed','unbound','missing','invalid','too-large','unsafe','no-backup','recovery','io']);
 class SyncFileError extends Error {
   constructor(reason){super(reason);this.reason=reason;}
@@ -103,8 +106,23 @@ async function removeOwned(io,file,id) {
   if (stat && idMatches(stat,id) && stat.isFile() && stat.nlink===1n) await io.unlink(file);
 }
 
+async function renameWhenAvailable(io,from,to,verify) {
+  for (let attempt=0;;attempt++) {
+    await verify(attempt);
+    try {
+      await io.rename(from,to);
+      return;
+    } catch (error) {
+      if (process.platform!=='win32' || !sharingErrors.has(error.code) || attempt>=sharingDelays.length) throw error;
+      await delay(sharingDelays[attempt]);
+    }
+  }
+}
+
 async function privateWrite(io,file,bytes) {
   const dir=path.dirname(file), temporary=path.join(dir,'.'+randomUUID()+'.tmp');
+  const parent=await directory(io,dir), previous=await statAt(io,file);
+  if (previous) regular(previous);
   const handle=await io.open(temporary,'wx',0o600);
   let id;
   try {
@@ -112,7 +130,17 @@ async function privateWrite(io,file,bytes) {
       id=idOf(await handle.stat({bigint:true}));
       await handle.writeFile(bytes); await handle.sync();
     } finally { await handle.close(); }
-    await io.rename(temporary,file);
+    await renameWhenAvailable(io,temporary,file,async attempt=>{
+      await directory(io,dir,parent);
+      const target=await statAt(io,file);
+      if (previous ? !target || target.nlink!==1n || !sameVersion(previous,target) : target) fail('changed');
+      // A lock on the receipt or backup can last beyond the initial system call.
+      // Before retrying, verify that the same staged bytes still belong to this write.
+      if (attempt) {
+        const staged=await readFile(io,temporary,Buffer.byteLength(bytes),'recovery');
+        if (!idMatches(staged.stat,id) || staged.hash!==digest(bytes)) fail('changed');
+      }
+    });
     await syncDirectory(io,dir);
   } finally { await removeOwned(io,temporary,id); }
 }
@@ -122,7 +150,7 @@ function createFileSync(profile,codec,io=fs) {
   const seen=new Map();
   let root,checkedPrivateTemps=false;
   async function storage() {
-    if (!root) root=path.join(await io.realpath(profile),codec.kind+'-sync');
+    if (!root) root=path.join(await io.realpath(profile),codec.storageName || codec.kind+'-sync');
     try { await io.mkdir(root,{mode:0o700}); await syncDirectory(io,path.dirname(root)); }
     catch(e) { if (e.code!=='EEXIST') throw e; }
     await directory(io,root);
@@ -195,7 +223,7 @@ function createFileSync(profile,codec,io=fs) {
   function snapshot(meta,live,value=codec.read(live.bytes,path.basename(meta.file))) {
     seen.set(meta.target,{hash:live.hash,id:idOf(live.stat)});
     return {target:meta.target,name:path.basename(meta.file),hash:live.hash,[codec.field]:value,receipt:meta.receipt,
-      canRestore:!!meta.backup && meta.receipt?.hash===live.hash};
+      canRestore:!!meta.backup && meta.receipt?.hash===live.hash && (!codec.allowRestore || codec.allowRestore(meta.receipt))};
   }
   async function openRecord(grant) {
     const live=await current(grant);
@@ -235,6 +263,14 @@ function createFileSync(profile,codec,io=fs) {
     codec.read(stored.bytes,path.basename(meta.file));
     return stored.bytes;
   }
+  async function publishStage(stage,meta,live,pending) {
+    await renameWhenAvailable(io,stage,meta.file,async()=>{
+      const ready=await readFile(io,stage,codec.maxBytes,'recovery');
+      if (!idMatches(ready.stat,pending.stage) || ready.hash!==pending.receipt.hash) fail('changed');
+      const latest=await current(meta);
+      if (!sameVersion(latest.stat,live.stat) || latest.hash!==live.hash) fail('changed');
+    });
+  }
   async function change(target,expectedHash,input,operationId,kind) {
     if (!isHash(expectedHash) || !isOperation(operationId)) fail('invalid');
     const {meta,live}=await open(target);
@@ -247,7 +283,8 @@ function createFileSync(profile,codec,io=fs) {
     }
     const observed=seen.get(target);
     if (expectedHash!==live.hash || (observed?.hash===live.hash && !idMatches(live.stat,observed.id))) fail('changed');
-    if (kind==='restore' && (!meta.backup || meta.receipt?.hash!==live.hash)) fail('no-backup');
+    if (kind==='restore' && (!meta.backup || meta.receipt?.hash!==live.hash ||
+        (codec.allowRestore && !codec.allowRestore(meta.receipt)))) fail('no-backup');
     const bytes=kind==='restore' ? await storedBackup(meta,meta.backup)
       : codec.matches(original,input) ? live.bytes : codec.encode(input,live.bytes,filename);
     if (bytes.length>codec.maxBytes) fail('too-large');
@@ -284,11 +321,7 @@ function createFileSync(profile,codec,io=fs) {
         await handle.chmod(Number(live.stat.mode & 0o777n));
         await handle.sync();
       } finally { await handle.close(); }
-      const ready=await readFile(io,stage,codec.maxBytes,'recovery');
-      if (!idMatches(ready.stat,pending.stage) || ready.hash!==receipt.hash) fail('changed');
-      const latest=await current(meta);
-      if (!sameVersion(latest.stat,live.stat) || latest.hash!==live.hash) fail('changed');
-      await io.rename(stage,meta.file);
+      await publishStage(stage,meta,live,pending);
       await syncDirectory(io,dir);
       next=complete(meta,pending);
       await save(next);

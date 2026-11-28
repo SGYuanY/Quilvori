@@ -3,7 +3,7 @@
   'use strict';
   const ui = () => root.TAUI, core = () => root.TAWorkRestore;
   const tr = key => ui().t(key);
-  const titles = {characters:'角色卡',worldBooks:'世界书'};
+  const titles = {characters:'角色卡',worldBooks:'世界书',personas:'persona.titlePage'};
   const labels = ['本机当前稿','备份稿'];
   function node(tag,text,className) {
     const el=document.createElement(tag);
@@ -18,8 +18,9 @@
     const el=node('button',tr(label),'btn btn-small');el.type='button';el.onclick=handler;return el;
   }
   function summaryFor(work,kind) {
-    if(!work)return tr('restore.noLocal');
-    const strings=kind==='characters'?[work.description,work.personality,work.scenario,work.first_mes]:
+    if(!work)return tr(kind==='personas'?'restore.personaIdentity':'restore.noLocal');
+    const strings=kind==='personas'?[work.profile,work.avatarKey,work.title,work.description,work.lorebook]:
+      kind==='characters'?[work.description,work.personality,work.scenario,work.first_mes]:
       [work.description,...(work.entries || []).slice(0,3).map(row=>[row.comment,row.content].filter(Boolean).join('\n'))];
     const excerpt=strings.filter(Boolean).join('\n\n');
     return excerpt.length>600?excerpt.slice(0,600)+'…':excerpt || work.name || String(work.id);
@@ -107,7 +108,7 @@
   }
   function outcome(kind,work) {
     ui().renderStage();
-    const open=()=>root.TASearch.open({kind:kind==='characters'?'character':'book',id:work.id,field:'name',selectOnly:true});
+    const open=()=>root.TASearch.open({kind:{characters:'character',worldBooks:'book',personas:'persona'}[kind],id:work.id,field:'name',selectOnly:true});
     const box=node('div',undefined,'work-restore-result row');
     box.setAttribute('role','status');
     const link=button('打开已恢复作品',open);link.dataset.openRestoredWork='';
@@ -145,7 +146,8 @@
       const advice=node('small',undefined,'help');
       function modeChanged(){
         choices.mode=mode.value;
-        advice.textContent=plan.blocked?tr(plan.blocked):!hasHistory?tr('版本库存储不可用'):
+        advice.textContent=plan.kind==='personas' && mode.value==='copy'?tr('restore.personaCopy'):
+          plan.kind==='personas' && hasHistory?tr('restore.personaReplace'):plan.blocked?tr(plan.blocked):!hasHistory?tr('版本库存储不可用'):
           mode.value==='replace'?tr('替换时保留未选来源对应的本机关联，勾选的表情图会加入现有列表。'):'';
         advice.hidden=!advice.textContent;
         linkNote.textContent=mode.value==='replace'?tr('副本和导入快照只关联选中的备份资料。'):tr('恢复稿只会关联勾选的备份资料。');
@@ -209,7 +211,7 @@
         {id:'no',label:'取消'},{id:'replace-work',label:'替换这件作品',kind:'btn-danger'},
       ]})!=='replace-work')return;
     }
-    const reserved={characters:[],worldBooks:[]};
+    const reserved={characters:[],worldBooks:[],personas:[]};
     if(hasHistory){
       const inventory=await root.TAHistory.overview();
       for(const row of inventory.works)if(Object.hasOwn(reserved,row.kind))reserved[row.kind].push(row.id);

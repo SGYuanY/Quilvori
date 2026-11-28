@@ -235,6 +235,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
     'card-sync:pick','card-sync:read','card-sync:write','card-sync:restore',
+    'persona-sync:bind','persona-sync:write','persona-sync:restore',
   ].sort());
   for (const kind of ['remote', 'iframe', 'unknown-local']) {
     const web = contents(kind === 'remote' ? 'https://example.com' : kind === 'unknown-local' ? local('unknown.html') : local('index.html'));

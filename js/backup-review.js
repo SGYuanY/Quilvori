@@ -25,7 +25,7 @@
     const keys=Object.keys(a);
     return keys.length===Object.keys(b).length && keys.every(key=>own(b,key) && equal(a[key],b[key]));
   }
-  const typeNames={characters:'角色卡',worldBooks:'世界书',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
+  const typeNames={characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
     regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
     'graph.nodes':'关系图','graph.edges':'关系图'};
   const schema=path=>path.filter(step=>typeof step==='string').map(key=>key.includes('.')?JSON.stringify([key]):key).join('.');
@@ -54,8 +54,9 @@
     return by;
   }
   function plan(local,incoming) {
-    const current=store().verify(structuredClone(local)), source=clone(incoming), divergent=new Set();
-    const proposed=store().merge(current,source,{divergedChats:divergent}),conflicts=[];
+    const current=store().verify(structuredClone(local)), rawIncoming=clone(incoming), divergent=new Set();
+    const info={divergedChats:divergent},proposed=store().merge(current,rawIncoming,info),conflicts=[];
+    const {source,aliases}=info.personas;
     // An ID collision does not make a handwritten work the destination of another device's request.
     for(const kind of ['characters','worldBooks']){
       const localById=new Map(current[kind].map(row=>[store().idKey(row.id),row]));
@@ -72,6 +73,10 @@
     }
     function walk(a,b,path,names,owner) {
       if(equal(a,b))return;
+      // Extensions define the contents and identity rules of native descriptor fields.
+      if(owner?.collection==='personas' && path.length===owner.path.length+1 && path.at(-1)==='nativeExtras'){
+        add(path,names,owner,a,b);return;
+      }
       if(Array.isArray(a) && Array.isArray(b)) {
         const kind=schema(path);
         if(kind==='chats.messages') {
@@ -103,7 +108,7 @@
       } else add(path,names,owner,a,b);
     }
     walk(current,proposed,[],[],null);
-    return {current,proposed,incoming:source,conflicts};
+    return {current,proposed,incoming:source,rawIncoming,personaAliases:aliases,conflicts};
   }
 
   function chooseValue(lib,c,value) {
@@ -120,7 +125,8 @@
   }
 
   function apply(preview,choices,live=preview.current,copies=new Map()) {
-    const active=live===preview.current?preview:plan(live,preview.incoming);
+    const active=live===preview.current?preview:plan(live,preview.rawIncoming);
+    if(!equal([...preview.personaAliases],[...active.personaAliases]))throw new Error('资料库已变化，请重新打开。');
     const initial=new Map(preview.conflicts.map(c=>[c.key,c])),chosen=new Set();
     const result=clone(active.proposed),works=new Map();
     for(const c of active.conflicts) if(c.owner && choices.get(c.key)==='copy')works.set(JSON.stringify(c.owner.path),c.owner);
@@ -171,6 +177,7 @@
       if(['characters','worldBooks'].includes(work.collection))copyOrigins(duplicate,source);
       let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
       duplicate.id=newId;duplicate.backupCopyOf=work.id;
+      if(work.collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
       duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(work.id)
         ?Math.max(max,Number.isSafeInteger(row.backupCopyIndex)?row.backupCopyIndex:1):max,0);
       rows.push(duplicate);
@@ -178,6 +185,22 @@
       copies.get(work.collection).set(String(work.id),newId);
     }
     if(copies.size)store().remapBackupReferences(result,active.current,copies);
+    // Work-state rows still carry the IDs in the original file. Resolve native
+    // identity aliases and explicitly split copies as one mapping for that caller.
+    if(active.personaAliases.size || copies.has('personas')){
+      const splits=copies.get('personas') || new Map(), destinations=new Map();
+      const origins=new Map();
+      for(const persona of active.rawIncoming.personas){
+        const key=store().idKey(persona.id),aligned=active.personaAliases.get(key) ?? persona.id;
+        const final=splits.get(store().idKey(aligned)) ?? aligned;
+        if(final!==persona.id){
+          destinations.set(key,final);
+          origins.set(key,store().personaIdentity(persona));
+        }
+      }
+      copies.set('personas',destinations);
+      copies.set('personaSnapshotOrigins',origins);
+    }
     return store().verify(result);
   }
   root.TABackupReview={plan,apply,typeNames};

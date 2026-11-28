@@ -1092,6 +1092,7 @@
     const lib = UI.state.lib;
     const rows = [
       ['角色', lib.characters.length],
+      ['persona.titlePage', lib.personas.length],
       ['世界书', lib.worldBooks.length],
       ['提示词', lib.promptPresets.length],
       ['群', lib.groups.length],
@@ -1116,7 +1117,7 @@
       <p class="eyebrow">LIBRARY</p>
       <h2>${UI.esc(lib.meta.name || '我的酒馆库')}</h2>
       <p>${UI.t('backup.about', { kb: Math.round(Store.bytes(lib) / 1024) })}</p>
-      <div class="stats">${rows.map(([label, count]) => `<div class="stat"><b>${count}</b><span>${label}</span></div>`).join('')}</div>
+      <div class="stats">${rows.map(([label, count]) => `<div class="stat"><b>${count}</b><span>${UI.esc(UI.t(label))}</span></div>`).join('')}</div>
       <p class="help">${UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}</p>
     </div>`;
     mountPageAssist(stage, 'backup');
@@ -1169,11 +1170,11 @@
         }
         const answer = await UI.ask({
           title: '恢复这份备份',
-          body: `${UI.t('角色卡')} · ${normalized.characters.length}    ${UI.t('世界书')} · ${normalized.worldBooks.length}\n${mergeError || UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}`,
+          body: `${UI.t('角色卡')} · ${normalized.characters.length}    ${UI.t('世界书')} · ${normalized.worldBooks.length}    ${UI.t('persona.titlePage')} · ${normalized.personas.length}\n${mergeError || UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}`,
           content,
           actions: [
             ...(review?[{ id: 'merge', label: '合并进来', kind: 'btn-primary' }]:[]),
-            ...((normalized.characters.length || normalized.worldBooks.length)?[{id:'one-work',label:'恢复单件作品'}]:[]),
+            ...((normalized.characters.length || normalized.worldBooks.length || normalized.personas.length)?[{id:'one-work',label:'恢复单件作品'}]:[]),
             { id: 'replace', label: '替换当前库', kind: 'btn-danger' },
             { id: 'no', label: '取消' },
           ],
@@ -1357,6 +1358,6 @@
   }
 
   root.TALibraryDB.start({
-    home, resources: stage => root.TAResourcePanel.render(stage), themes:stage=>root.TAThemeWorkshop.render(stage), studio, characters:root.TACharacterEditor.render, lore:root.TAWorldEditor.render, prompts, groups, chat, assets, regex, quick, timeline, graph, check:root.TAConsistencyPanel.render, script, backup, sections, memory, tutorial,
+    home, resources: stage => root.TAResourcePanel.render(stage), themes:stage=>root.TAThemeWorkshop.render(stage), studio, characters:root.TACharacterEditor.render, personas:stage=>root.TAPersonaPanel.render(stage), lore:root.TAWorldEditor.render, prompts, groups, chat, assets, regex, quick, timeline, graph, check:root.TAConsistencyPanel.render, script, backup, sections, memory, tutorial,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

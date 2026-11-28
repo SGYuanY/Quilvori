@@ -7,6 +7,7 @@
     { id: 'studio', mark: '02', label: 'AI 创作', eyebrow: 'STUDIO', title: 'AI 创作', search: false, blurb: 'blurb.studio' },
     { id: 'sections', mark: '03', label: '段落预设', eyebrow: 'SECTIONS', title: '段落预设', search: false, blurb: 'blurb.sections' },
     { id: 'characters', mark: '04', label: '角色卡', eyebrow: 'CARD V2', title: '角色卡', search: true, placeholder: '搜角色、标签', blurb: 'blurb.characters' },
+    { id: 'personas', mark: '21', label: 'persona.titlePage', eyebrow: 'PERSONAS', title: 'persona.titlePage', search: false, blurb: '' },
     { id: 'lore', mark: '05', label: '世界书', eyebrow: 'LORE', title: '世界书', search: true, placeholder: '搜条目、关键词', blurb: 'blurb.lore' },
     { id: 'prompts', mark: '06', label: '提示词拼装', eyebrow: 'PROMPT', title: '提示词拼装', search: true, placeholder: '搜块名称', blurb: 'blurb.prompts' },
     { id: 'groups', mark: '07', label: '群聊卡司', eyebrow: 'CAST', title: '群聊卡司', search: true, placeholder: '搜群名', blurb: 'blurb.groups' },
@@ -543,6 +544,7 @@
       if(draft)root.TAStudioDrafts.committed(draft);
       if(transfer){
         if(transfer.mode==='replace'){
+          delete state.sel.persona;root.TAPersonaPanel?.reset();
           root.NIJANStudio?.resetAfterClear?.();
           root.NIJANModel?.clearHistory();
           root.TATaskActivity?.clear();
@@ -554,6 +556,7 @@
         root.dispatchEvent(new Event('quilvori-drafts'));
       }
       if(clearVersions){
+        delete state.sel.persona;root.TAPersonaPanel?.reset();
         state.replyReference=null;state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TAThemeWorkshop?.reset();root.NIJANModel?.clearHistory();root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TAStudioDrafts?.reset();root.NIJANStudio?.resetAfterClear?.();
       }
@@ -652,7 +655,7 @@
     if (blurb) blurb.textContent = tr(meta.blurb || '');
     const search = document.getElementById('search');
     search.parentElement.hidden = false;
-    search.placeholder = tr('搜索角色卡、世界书、提示词和正则');
+    search.placeholder = tr('搜索角色卡、人设、世界书等');
     search.ariaLabel = search.placeholder;
     const searchNote = document.getElementById('search-note');
     if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
@@ -1442,7 +1445,7 @@
     const icon = (name) => root.TAWorkspace ? root.TAWorkspace.icon(name) : '';
     const commandKey = /Mac|iPhone|iPad/i.test(root.navigator?.platform || '') ? '⌘' : 'Ctrl';
     const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" title="${esc(route.label)}" aria-label="${esc(route.label)}">${icon(route.id)}<span data-label>${route.label}</span></button>`;
-    const primary = ['home', 'resources', 'studio', 'characters', 'lore','themes'];
+    const primary = ['home', 'resources', 'studio', 'characters', 'personas', 'lore','themes'];
     const writing = ['sections', 'prompts', 'graph', 'check'];
     app.innerHTML = `<div class="shell">
       <aside class="nav">
@@ -1464,7 +1467,7 @@
         <header class="top">
           <div class="top-title"><button type="button" class="ws-icon-button" data-workspace="sidebar" aria-label="展开或收起导航" title="展开或收起导航" aria-expanded="true">${icon('sidebar')}</button><div><p class="eyebrow" id="eyebrow">HOME</p><h1 id="title">总览</h1><p class="note" id="blurb"></p></div></div>
           <div class="top-actions">
-            <div class="search"><input id="search" type="search" aria-label="搜索角色卡、世界书、提示词和正则" placeholder="搜索角色卡、世界书、提示词和正则" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
+            <div class="search"><input id="search" type="search" aria-label="搜索角色卡、人设、世界书等" placeholder="搜索角色卡、人设、世界书等" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
             <button type="button" class="ws-command-trigger" data-workspace="command" aria-keyshortcuts="Control+K Meta+K" aria-label="${esc(tr('搜索或跳转'))}" title="${esc(tr('搜索或跳转'))} · ${commandKey}+K">${icon('search')}<kbd class="ws-key" data-no-translate>${commandKey} K</kbd></button>
             <button type="button" class="ws-icon-button" data-workspace="focus" aria-label="专注模式" title="专注模式" aria-pressed="false">${icon('focus')}</button>
             <button type="button" class="ws-icon-button" data-workspace="settings" aria-label="设置" title="设置">${icon('settings')}</button>

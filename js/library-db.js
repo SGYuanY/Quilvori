@@ -125,6 +125,7 @@
       } else {
         if (!Object.hasOwn(library,field) || id!==undefined) throw conflict();
         value=store.verify({characters:[],[field]:structuredClone(library[field])})[field];
+        if(field==='settings')value.personaDefaults=store.personaDefaults(value,library.personas);
         if (field==='meta') value.updatedAt=new Date().toISOString();
       }
       rows.push({key,value});
@@ -138,6 +139,10 @@
     return {head,rows};
   }
   function referenceIssue(library,change,replyReference) {
+    if(change.collection==='personas' && change.local!=null){
+      const bucket={worldBookId:'worldBooks',avatarAssetId:'assets'}[change.field];
+      if(bucket && !root.TAStore.byId(library[bucket],change.local))return 'history.reviewLinks';
+    }
     if(change.collection==='worldBooks' && change.field==='entries'){
       const book=root.TAStore.byId(library.worldBooks,change.id);
       if(root.TAWorkRestore.entryReferenceChanges(library,book,change.local || [],replyReference).length)return 'history.linkedEntries';
@@ -161,6 +166,7 @@
     for(const [field,id] of scopes){
       const key=keyOf(field,id), before=saved.get(key), proposed=local.get(key);
       if(!before || !proposed || before.body!==proposed.body)return null;
+      if(field==='personas' && store.personaIdentity(before.value)!==store.personaIdentity(proposed.value))return null;
       pairs.push({collection:field,id,saved:before.value,local:proposed.value,
         overlapping:(before.writeSeq ?? head.scopedSince)>base});
     }
@@ -320,6 +326,9 @@
           const getOld=parts.get(row.key);
           getOld.onsuccess=()=>{
             if (!getOld.result || getOld.result.body!==row.body) {abort(conflict());return;}
+            if(row.key.startsWith('["personas",') && root.TAStore.personaIdentity(row.value)!==root.TAStore.personaIdentity(getOld.result.value)){
+              abort(conflict());return;
+            }
             prior.push(getOld.result);
             if (--remaining===0) finish({full:false,rows:prior});
           };
@@ -403,6 +412,10 @@
     const damaged=locked ? {raw:initial.raw,previous:initial.previous} : null;
     const enqueue=fn=>{const job=chain.then(fn);chain=job.catch(()=>{});return job;};
     activeDatabase=db; currentRevision=head?.seq ?? 0;
+    // v0.8 preserves personas from a newer portable backup as one unknown
+    // array. Its first persona write must install the per-ID records and layout
+    // atomically. Other ordinary edits can still use their usual scoped writes.
+    let flatPersonas=rows.some(row=>row.key===keyOf('personas') && Array.isArray(row.value));
     // Discard startup record copies. Recovery only needs its verified fallback and export text.
     rows=null; head=null;
     const write=async (expected,batch,options)=>{
@@ -412,7 +425,10 @@
         return commit(db,expected,batch,{...options,undo:'discard'});
       }
     };
-    const persist=async (batch,options)=>{ currentRevision=await write(currentRevision,batch,options); };
+    const persist=async (batch,options)=>{
+      currentRevision=await write(currentRevision,batch,options);
+      if(batch.full)flatPersonas=false;
+    };
     store.backend='indexedDB';
     root.TALibraryDB.applyReviewedEdits=(review,selected,guard,replyReference)=>enqueue(async()=>{
       if(locked || currentRevision!==review.base || !guard())throw staleRevision();
@@ -436,7 +452,8 @@
     store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding)=>{
       if (locked) throw new Error('请先恢复资料库。');
       let batch;
-      if (scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
+      const promotePersonas=flatPersonas && scopes?.some(([field])=>field==='personas');
+      if (!promotePersonas && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
       else {
         const data=store.verify(structuredClone(library));
         data.meta.updatedAt=new Date().toISOString();

@@ -149,6 +149,12 @@ Each model profile has an idle timeout of 1–60 minutes, with a default of 5 mi
 
 Manual work can stay offline. When you request AI generation, organization, discussion, or review, the selected source text, references, instructions, and relevant conversation are sent to your configured endpoint. Desktop model keys use operating-system encryption (Windows user protection or macOS Keychain). The web edition encrypts keys with a non-extractable Web Crypto key held in this browser’s IndexedDB. Migration verifies that every saved key can be decrypted before replacing the old settings. Card exports and library backups omit model credentials.
 
+## Player personas
+
+Open **Player personas** in the sidebar and choose the SillyTavern user profile. Create a player identity or import a native Persona backup and compare each conflict. Edit the name, title, description, portrait, linked world book and injection settings. Each identity keeps its avatar filename, so two players can share a name. AI edits show a field comparison and save the previous version when accepted.
+
+For a new identity, restore the exported Persona JSON in SillyTavern and import its portrait separately. For an existing identity, close that profile’s SillyTavern tabs and open **Update this persona in SillyTavern**. The desktop app previews changes to the selected `settings.json` and can undo its write. The Web edition downloads an updated copy for you to put back in the selected profile.
+
 ## AI workflows
 
 ### Review a character and world book together

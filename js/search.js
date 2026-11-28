@@ -7,6 +7,8 @@
       fields: { name: '名字', description: '描述', personality: '性格', scenario: '情景', first_mes: '开场白', mes_example: '对话示例',
         alternate_greetings: '备用开场', system_prompt: '系统提示', post_history_instructions: '历史后指令', creator_notes: '创作者备注',
         creator: '创作者', tags: '标签', character_version: '版本' } },
+    persona: { collection: 'personas', route: 'personas', selection: 'persona', label: 'persona.titlePage', title: 'name',
+      fields: { name: '名称', title: 'persona.aiFieldTitle', description: '描述', lorebook: '关联世界书' } },
     book: { collection: 'worldBooks', route: 'lore', selection: 'book', label: '世界书', title: 'name',
       fields: { name: '书名', description: '描述' } },
     entry: { parent: 'book', collection: 'entries', route: 'lore', label: '世界书条目', title: 'comment',
@@ -19,7 +21,7 @@
       fields: { scriptName: '名称', findRegex: '查找', replaceString: '替换', trimStrings: '裁剪字符串' } },
   };
   const childType = { book: 'entry', preset: 'block' };
-  const routes = { characters: 'character', lore: 'book', prompts: 'preset', regex: 'regex' };
+  const routes = { characters: 'character', personas: 'persona', lore: 'book', prompts: 'preset', regex: 'regex' };
   const subtypeParam = { entry: 'entry', block: 'block' };
   let cachedLibrary, searchIndex, pending;
 
@@ -40,7 +42,9 @@
           if (parent) target.parentId = parent.id;
           if (Array.isArray(value)) target.index = index;
           (field === type.title ? names : fields).push({
-            target, title: item[type.title] || '', parentTitle: parent?.name || '', label, text,
+            target, title: item[type.title] || '',
+            parentTitle: kind === 'persona' ? [item.profile, item.avatarKey].join(' · ') : parent?.name || '',
+            label, text,
           });
         });
       }
@@ -166,7 +170,7 @@
       const group = { tags: '#char-tags', keys: '#keys', secondaryKeys: '#keys2' }[field];
       selector = group + (index == null ? ' .chip-input' : ' .chip[data-i="' + index + '"]');
     } else {
-      const scope = { character: '#char-form ', entry: '#lore-editor ', regex: '#rx-body ', preset: '' }[kind];
+      const scope = { character: '#char-form ', persona: '#persona-form ', entry: '#lore-editor ', regex: '#rx-body ', preset: '' }[kind];
       selector = scope + '[data-field="' + field + '"]';
     }
     const fieldNode = stage.querySelector(selector);

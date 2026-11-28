@@ -181,6 +181,90 @@ async function combinedArchives(c){
   await c.open();const kept=(await c.dump()).workState.records;
   assert.equal(kept.length,48);assert.ok(kept.some(r=>r.id==='next'));assert.ok(!kept.some(r=>r.id==='shared'));
 }
+async function personaUpgradeAndTransfer() {
+  const first=await client('persona-upgrade'),dest=await client('persona-other-device');
+  let second;
+  try {
+    await first.run(async()=>{
+      const lib=TAStore.emptyLibrary();lib.characters=[{id:'earlier-card',name:'Previous release card'}];
+      await TAUI.commitLibrary(lib,[],true);
+      await TAHistory.save('characters',TAUI.state.lib.characters[0],'Earlier checkpoint');
+      // Recreate the v0.8 layout on disk, which predates both persona fields.
+      await new Promise((ok,no)=>{
+        const tx=TALibraryDB.database().transaction('libraryRecords','readwrite'),rows=tx.objectStore('libraryRecords');
+        const layout=rows.get('layout'),settings=rows.get('["settings"]');
+        layout.onsuccess=()=>rows.put({...layout.result,value:layout.result.value.filter(([key])=>key!=='personas')});
+        settings.onsuccess=()=>{const row=settings.result;delete row.value.personaDefaults;rows.put(row);};
+        tx.oncomplete=ok;tx.onabort=()=>no(tx.error);
+      });
+    });
+    await first.open();
+    assert.deepEqual(await first.run(async()=>[
+      TAUI.state.lib.characters[0].name,(await TAHistory.list('characters','earlier-card'))[0].label,
+      TAUI.state.lib.personas,TAUI.state.lib.settings.personaDefaults]),['Previous release card','Earlier checkpoint',[],[]]);
+    await first.run(async()=>{
+      const lib=structuredClone(TAUI.state.lib),player={id:0,profile:'harbor',avatarKey:'keeper.png',name:'Iris',title:'Cartographer',
+        description:'First version',position:4,depth:2,role:0,lorebook:'Tides',worldBookId:0,avatarAssetId:0,nativeExtras:{connections:[{type:'group',id:'7'}]}};
+      lib.personas=[player,{...player,id:'second',avatarKey:'other.png',description:'Sibling'}];
+      lib.worldBooks=[{id:0,name:'Tides',entries:[]}];lib.assets=[{id:0,name:'Portrait',kind:'avatar',dataUrl:'data:image/png;base64,AA=='}];
+      lib.settings.personaDefaults=[{profile:'harbor',id:0}];await TAUI.commitLibrary(lib);
+      const current=TAUI.state.lib.personas[0];await TAHistory.save('personas',current,'Opening portrait');
+      await TAHistory.clean(TAHistory.cleanupPlan(await TAHistory.inventory('personas',0),6));
+      // A v0.8 client that opens the portable backup preserves the unfamiliar
+      // personas array as a singleton record on its next whole-library save.
+      await new Promise((ok,no)=>{
+        const tx=TALibraryDB.database().transaction('libraryRecords','readwrite'),parts=tx.objectStore('libraryRecords');
+        const layout=parts.get('layout');
+        layout.onsuccess=()=>parts.put({...layout.result,value:layout.result.value.map(([key,ids])=>[key,key==='personas'?null:ids])});
+        for(const row of lib.personas)parts.delete(JSON.stringify(['personas',row.id]));
+        parts.put({key:'["personas"]',value:lib.personas});tx.oncomplete=ok;tx.onabort=()=>no(tx.error);
+      });
+    });
+    await first.open();
+    await first.run(async()=>{
+      const current=TAUI.state.lib.personas[0];
+      current.description='Revised version';TAUI.markDirty('personas',0);
+      if(!await TAUI.flush())throw Error('Persona edit did not persist');
+    });
+    assert.deepEqual(await first.run(async()=>{
+      const parts=TALibraryDB.database().transaction('libraryRecords').objectStore('libraryRecords');
+      const get=key=>new Promise((ok,no)=>{const req=parts.get(key);req.onsuccess=()=>ok(req.result);req.onerror=()=>no(req.error);});
+      const [legacy,record,layout]=await Promise.all([get('["personas"]'),get('["personas",0]'),get('layout')]);
+      return [!!legacy,record?.value.description,layout.value.find(([name])=>name==='personas')?.[1]];
+    }),[false,'Revised version',[0,'second']]);
+    const saved=path.join(home,'persona-workshop-backup.json');
+    const writing=new Promise((ok,no)=>first.isolated.once('will-download',(_event,item)=>{
+      item.setSavePath(saved);item.once('done',(_event,status)=>status==='completed'?ok():no(Error(status)));
+    }));
+    await first.open();await first.click('#save-backup');await writing;
+    const packet=JSON.parse(await fs.readFile(saved,'utf8'));
+    await dest.restore(packet);await dest.open();
+    assert.deepEqual(await dest.run(async()=>[
+      TAUI.state.lib.personas.map(row=>[row.id,row.avatarKey,row.description]),TAUI.state.lib.settings.personaDefaults,
+      (await TAHistory.inventory('personas',0)).limit]),[[[0,'keeper.png','Revised version'],['second','other.png','Sibling']],[{profile:'harbor',id:0}],6]);
+    await dest.run(async()=>{
+      const current=TAUI.state.lib.personas[0],snapshot=(await TAHistory.list('personas',0))[0];
+      await TAHistory.restore(snapshot,current);
+    });
+    await dest.open();
+    assert.deepEqual(await dest.run(()=>{const row=TAUI.state.lib.personas[0];return [row.description,row.worldBookId,row.avatarAssetId,row.nativeExtras.connections[0]];}),
+      ['First version',0,0,{type:'group',id:'7'}]);
+    second=await client('persona-other-device');
+    await dest.run(async()=>{TAUI.state.lib.personas[0].title='A newer title';TAUI.markDirty('personas',0);if(!await TAUI.flush())throw Error('Save failed');});
+    const concurrent=await second.run(async()=>{
+      const lib=TAUI.state.lib;lib.personas[0].description='Parallel revision';
+      const review=await TALibraryDB.reviewEdits(lib,[['personas',0]]);
+      if(!review)throw Error('Expected a field conflict');
+      const selected=new Set(review.changes.filter(change=>change.field==='description').map(change=>change.key));
+      const merged=await TALibraryDB.applyReviewedEdits(review,selected,()=>true);
+      return [merged.personas[0].description,merged.personas[0].title,merged.personas[1].description];
+    });
+    assert.deepEqual(concurrent,['Parallel revision','A newer title','Sibling']);
+    await dest.open();
+    assert.deepEqual(await dest.run(()=>TAUI.state.lib.personas.map(row=>row.description)),['Parallel revision','Sibling']);
+  } finally {second?.win.destroy();first.win.destroy();dest.win.destroy();}
+}
+
 async function main(){
   const src=await client('source'),dest=await client('target');
   await seed(src,'source');
@@ -255,6 +339,8 @@ async function main(){
   await dest.open();round=await dest.dump();
   assert.deepEqual(Object.values(round.workState).map(rows=>rows.length),[0,0,0,0]);
   assert.equal(round.library.characters.length,0);
+  await personaUpgradeAndTransfer();
+  console.log('An older IndexedDB layout retained its works; persona defaults, links, native extras, history and retention survived a download, restore and reopen on another device. Concurrent field review kept the same-name sibling intact.');
   src.win.destroy();dest.win.destroy();
 }
 app.whenReady().then(main).then(()=>app.exit(0),error=>{console.error(error);app.exit(1);});

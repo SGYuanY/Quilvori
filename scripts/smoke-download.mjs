@@ -15,6 +15,8 @@ import { unzipSync } from 'fflate';
 import { generateAndRestore, verifyWorkDestinations, verifyPairRevision } from './smoke-work-recovery.mjs';
 import { worldSyncFixture } from './smoke-world-sync.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
+import { personaSyncFixture } from './smoke-persona-sync.mjs';
+import { verifyPersonaReview } from './smoke-persona-review.mjs';
 import { startTestTavern, verifyTavernEditor } from './smoke-test-tavern.mjs';
 
 const run = promisify(execFile);
@@ -38,7 +40,7 @@ const chrome = process.env.CHROME_BIN || (process.platform==='win32'
   : mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
 const appExe = web ? chrome : mac ? path.join(application,'Contents','MacOS','Quilvori') : artifact;
 const nativeMacKeychain = mac && !web && process.env.GITHUB_ACTIONS === 'true' && process.env.QUILVORI_HOSTED_RUNNER === 'github-hosted';
-let webServer, webUrl, syncFixture, cardFixture, testTavern;
+let webServer, webUrl, syncFixture, cardFixture, personaFixture, testTavern;
 const fixtures = {
   card:'Dawn Courier', text:'Takes a ferry to the old beacon at dawn.',
   book:'Glass Harbor', entry:'The shore lights mark the eastern channel.',
@@ -187,9 +189,11 @@ async function exercise(mode) {
         title.closest('article').querySelector('[data-collection-pin]').click();
       },fixtures.book);
       assert.equal(await read(()=>TAUI.flush()),true);
+      await verifyPersonaReview({read,click,edit,until});
       await generateAndRestore({read,click,edit,waitFor,until});
       await syncFixture.exercise({read,click,waitFor,until});
       await cardFixture.exercise({read,click,edit,waitFor,until,download});
+      await personaFixture.exercise({read,click,waitFor,until,download,send:page.send},cardFixture.afterWrite());
     } else {
       const restored=await read(({card,book})=>({
         description:TAUI.state.lib.characters.find(item=>item.name===card)?.description,
@@ -300,10 +304,11 @@ try {
   }
   syncFixture=await worldSyncFixture({scratch,profile,web,tavern:testTavern});
   cardFixture=await cardSyncFixture({scratch,profile,web,tavern:testTavern});
+  personaFixture=await personaSyncFixture({scratch,web,tavern:testTavern});
   await exercise('edit');
   const browserTools={chrome,scratch,debugPort,client,until};
   if(testTavern){
-    await verifyTavernEditor(testTavern,syncFixture.combined,browserTools,cardFixture.afterWrite());
+    await verifyTavernEditor(testTavern,syncFixture.combined,browserTools,cardFixture.afterWrite(),personaFixture.verifyTavern);
     await cardFixture.continued();
   }
   await exercise('reopen');

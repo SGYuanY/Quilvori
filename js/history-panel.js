@@ -142,7 +142,8 @@
         select.replaceChildren(...works.map(work=>{
           const item=ui().state.lib[work.kind]?.find(row=>row.id===work.id);
           const name=item?.name || work.name || String(work.id);
-          const label=[tr(work.kind==='characters'?'角色卡':'世界书'),name,!item?tr('已移除的作品'):'',size(work.bytes)].filter(Boolean).join(' · ');
+          const label=[tr({characters:'角色卡',worldBooks:'世界书',personas:'persona.titlePage'}[work.kind]),name,
+            ...(work.kind==='personas' && item?[item.profile,item.avatarKey]:[]),!item?tr('已移除的作品'):'',size(work.bytes)].filter(Boolean).join(' · ');
           return new Option(label,work.entity);
         }));
         select.disabled=!works.length;

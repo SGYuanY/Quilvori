@@ -9,6 +9,7 @@ const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
 const cardFiles = require('./card-sync');
+const personaFiles = require('./persona-sync');
 const themeInstall = require('./theme-install');
 const themeCatalog = require('../js/theme-catalog');
 const { MAX_BYTES: themeLimit } = require('../js/theme-format');
@@ -118,6 +119,14 @@ registerSync('card',{
   service:cardFiles.createCardSync(app.getPath('userData')),publicError:cardFiles.publicError,
   folder:'cards',label:'SillyTavern character cards',extensions:['png','json'],
 });
+const personaService=personaFiles.createPersonaSync();
+for(const method of ['bind','write','restore']){
+  handleTrusted('persona-sync:'+method,async(event,...args)=>{
+    if(!ownsWindow(event,mainWindow))return {ok:false,code:'persona-sync-unsafe'};
+    try{return {ok:true,value:await personaService[method](...args)};}
+    catch(error){return {ok:false,code:personaFiles.publicError(error)};}
+  });
+}
 handleTrusted('model-key:seal', (_event,id,key) => modelVault.seal(id,key));
 handleTrusted('model-key:open', (_event,id,blob) => modelVault.open(id,blob));
 handleTrusted('folders:pick', async (event, kind) => {

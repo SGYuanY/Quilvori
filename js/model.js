@@ -383,7 +383,7 @@
         ko: "韩语",
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
-    text += mode==='pair-review'
+    text += mode==='pair-review' || mode==='persona-revise'
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
@@ -833,7 +833,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
-      'pair-review':['pair.title'],
+      'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
       discuss:['创作沟通'], questions:['创作追问'], ideas:['创作灵感'], utility:['辅助任务'],
       'organize:character':['角色卡整理分栏'], 'organize:world':['世界书条目整理'], test:['连接测试','接口测试'],
@@ -844,6 +844,11 @@
   function describeScope(task,label,input){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    if(task==='persona-revise') {
+      add('persona.titlePage',input.persona.name);
+      add('可修改栏位',['名称','persona.aiFieldTitle','描述'].map(tr).join(', '));
+      return lines.join('\n');
+    }
     if(task.startsWith('create:') && Array.isArray(input.modules) && input.modules.length)
       lines.push(input.modules.map(key=>ai.MODULES[key]).filter(Boolean).map(tr).join(' / '));
     if(input.ideas?.length)add('已采用灵感',input.ideas.map((idea,index)=>(index+1)+'. '+idea).join('\n'));

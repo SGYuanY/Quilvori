@@ -2,7 +2,7 @@
 // File access, dialogs, and the final atomic write belong to the backup page.
 (() => {
   type Id = string | number;
-  type Kind = 'characters' | 'worldBooks';
+  type Kind = 'characters' | 'worldBooks' | 'personas';
   type Bucket = Kind | 'assets' | 'stickerPacks';
   type Fields = Record<string, unknown>;
   interface Row extends Fields {
@@ -24,6 +24,7 @@
   interface EntryReference {set: ReplySet | null; entryIds: Id[]}
   interface Library extends Fields {
     characters: Row[];
+    personas: Row[];
     worldBooks: Row[];
     assets: Row[];
     stickerPacks: Row[];
@@ -44,12 +45,12 @@
   }
   interface Dependency {
     key: string;
-    bucket: Exclude<Bucket, 'characters'>;
+    bucket: 'worldBooks' | 'assets' | 'stickerPacks';
     id: Id;
     row: Row | null;
     role: string;
   }
-  type LinkField = 'avatarAssetId' | 'coverAssetId' | 'expressionAssetIds' | 'embeddedBookId' | 'sourceBook' | 'stickerPackId';
+  type LinkField = 'avatarAssetId' | 'coverAssetId' | 'expressionAssetIds' | 'embeddedBookId' | 'worldBookId' | 'sourceBook' | 'stickerPackId';
   interface WorkLink {field:LinkField; bucket:Dependency['bucket']; id:Id; role:string;}
   interface MissingLink extends WorkLink {key:string; currentIds:Id[];}
   type LinkChoice = {mode:'keep'; ids:Id[]} | {mode:'unlink'} | {mode:'replace'; id:Id};
@@ -62,11 +63,20 @@
     reply?: ReplySource;
     reserved?: Partial<Record<Kind, Id[]>>;
   }
-  const kinds: Kind[] = ['characters','worldBooks'];
+  const kinds: Kind[] = ['characters','worldBooks','personas'];
+  const store=()=>(globalThis as unknown as {TAStore:{
+    independentAvatarKey(rows:Row[],profile:unknown,id:Id):string;
+    readdressPersona(row:Row,avatarKey:string):void;
+  }}).TAStore;
   const copy = (globalThis as unknown as {structuredClone<T>(value: T): T}).structuredClone;
   const isId = (value: unknown): value is Id => typeof value === 'string' ? !!value.trim() : Number.isSafeInteger(value);
   const find = (rows: Row[], id: unknown) => isId(id) ? rows.find(row => String(row.id) === String(id)) : undefined;
   const keyFor = (bucket: Bucket, id: Id) => JSON.stringify([bucket,String(id)]);
+  const samePersona = (left:Row,right:Row) => left.profile===right.profile && left.avatarKey===right.avatarKey;
+  function localWork(library:Library,kind:Kind,work:Row) {
+    if(kind==='personas')return library.personas?.find(row=>samePersona(row,work)) ?? null;
+    return find(library[kind],work.id) ?? null;
+  }
   function equal(a: unknown, b: unknown): boolean {
     if (a === b) return true;
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -76,23 +86,26 @@
   function search(library: Library, query = '', cachedText?: WeakMap<Row,string>) {
     const terms = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
     const matches: {kind: Kind; id: Id; name: string}[] = [];
-    for (const kind of kinds) for (const row of library[kind]) {
+    for (const kind of kinds) for (const row of library[kind] || []) {
       if (terms.length) {
         let text = cachedText?.get(row);
         if (text === undefined) {
           const fields: unknown[] = [row.name,row.id,row.description,row.personality,row.scenario,row.creator,row.first_mes,
             row.mes_example,row.creator_notes,row.system_prompt,row.post_history_instructions,row.tags,row.alternate_greetings];
+          if(kind==='personas')fields.push(row.title,row.profile,row.avatarKey,row.lorebook);
           for (const entry of row.entries || []) fields.push(entry.comment,entry.content,entry.keys,entry.secondaryKeys);
           text = fields.flat().filter(v => typeof v === 'string' || typeof v === 'number').join('\n').toLowerCase();
           cachedText?.set(row,text);
         }
         if (!terms.every(term => text.includes(term))) continue;
       }
-      matches.push({kind,id:row.id,name:row.name || String(row.id)});
+      const name=row.name || String(row.id);
+      matches.push({kind,id:row.id,name:kind==='personas'?[name,row.profile,row.avatarKey].join(' · '):name});
     }
     return matches;
   }
   function replacementIssue(live: Library, kind: Kind, work: Row, current: Row | null, reply?: ReplySource) {
+    if (kind==='personas') return current && samePersona(current,work)?'':'restore.personaIdentity';
     if (!current) return 'restore.noLocal';
     if (work.id !== current.id) return 'restore.differentIds';
     if (kind !== 'worldBooks') return '';
@@ -126,6 +139,11 @@
     function add(field:LinkField, bucket:WorkLink['bucket'], value:unknown, role:string) {
       if(isId(value))links.push({field,bucket,id:value,role});
     }
+    if(kind==='personas'){
+      add('avatarAssetId','assets',work.avatarAssetId,'头像');
+      add('worldBookId','worldBooks',work.worldBookId,'关联世界书');
+      return links;
+    }
     if(kind==='characters'){
       add('avatarAssetId','assets',work.avatarAssetId,'头像');
       for(const id of work.expressionAssetIds || [])add('expressionAssetIds','assets',id,'表情');
@@ -140,6 +158,7 @@
   // A local snapshot owns its text and attachment IDs, but not copies of the
   // attached books or images. Establish which links actually exist on this device.
   function snapshotReview(live: Library, kind: Kind, snapshot: Row, current: Row, reply?: ReplySource) {
+    if(kind==='personas' && !samePersona(snapshot,current))return {missing:[],blocked:'restore.personaIdentity'};
     const blocked=kind==='worldBooks' && entryReferenceChanges(live,current,snapshot.entries || [],reply).length ? 'history.linkedEntries' : '';
     const lookup=new Map<WorkLink['bucket'],Map<string,Id>>();
     function stored(bucket:WorkLink['bucket'], id:Id) {
@@ -202,6 +221,9 @@
         restored.embeddedBookId=ids[0] ?? '';
         if(isId(restored.source?.embeddedBookId) && String(restored.source.embeddedBookId)===String(link.id))
           delete restored.source.embeddedBookId;
+      }else if(link.field==='worldBookId'){
+        restored.worldBookId=ids[0] ?? null;
+        restored.lorebook=ids.length ? find(live.worldBooks,ids[0])?.name || '' : '';
       }else restored[link.field]=ids[0] ?? null;
     }
     if(expressions.size){
@@ -225,9 +247,9 @@
     if (!kinds.includes(kind)) throw new Error('资料库已变化，请重新打开。');
     const work = find(file[kind],id);
     if (!work) throw new Error('资料库已变化，请重新打开。');
-    const current = find(live[kind],work.id) || null;
+    const current = localWork(live,kind,work);
     return {kind,file,work,current:copy(current),blocked:replacementIssue(live,kind,work,current,context.reply),
-      versions:(state?.versions || []).filter(v => v.kind === kind && v.id === work.id)
+      versions:(state?.versions || []).filter(v => v.kind === kind && v.id === work.id && (kind!=='personas' || samePersona(v.value,work)))
         .sort((a,b) => a.time-b.time)};
   }
   function dependencies(plan: Review, selectedVersions: ReadonlySet<number>, selected?: ReadonlySet<string>): Dependency[] {
@@ -250,18 +272,18 @@
   function materialize(live: Library, plan: Review, choices: Choices, uid: (prefix: string) => Id, context: Context = {}) {
     if (choices.mode !== 'replace' && choices.mode !== 'copy') throw new Error('存档结构无效');
     const replacing = choices.mode === 'replace';
-    const current = find(live[plan.kind],plan.work.id) || null;
+    const current = localWork(live,plan.kind,plan.work);
     if (replacing && (!equal(current,plan.current) || replacementIssue(live,plan.kind,plan.work,current,context.reply))) {
       throw new Error('资料库已变化，请重新打开。');
     }
-    const candidate: Library = {...live,characters:[...live.characters],worldBooks:[...live.worldBooks],
+    const candidate: Library = {...live,characters:[...live.characters],worldBooks:[...live.worldBooks],personas:[...(live.personas || [])],
       assets:[...live.assets],stickerPacks:[...live.stickerPacks]};
     const used = new Map<Bucket,Set<string>>();
     function fresh(bucket: Bucket): Id {
       let keys = used.get(bucket);
       if (!keys) {
-        keys = new Set([...live[bucket],...plan.file[bucket]].map(row => String(row.id)));
-        if (bucket === 'characters' || bucket === 'worldBooks') {
+        keys = new Set([...(live[bucket] || []),...(plan.file[bucket] || [])].map(row => String(row.id)));
+        if (bucket === 'characters' || bucket === 'worldBooks' || bucket==='personas') {
           for (const id of context.reserved?.[bucket] || []) keys.add(String(id));
         }
         used.set(bucket,keys);
@@ -280,8 +302,9 @@
     function workRow(original: Row, kind: Kind, id: Id, identity: Fields, existing?: Row | null): Row {
       const work = copy(original);
       work.id = id;
-      for (const field of ['creationSource','creationRecordKeys','creationPeerKeys','backupCopyOf','backupCopyIndex','restoredForCharacterId',
+      for (const field of ['creationSource','creationRecordKeys','creationPeerKeys','backupCopyOf','backupCopyIndex','restoredForCharacterId','restoredForPersonaId',
         'folderTextHash','folderPortraitHash','folderAvatarPending']) delete work[field];
+      if(kind==='personas' && typeof identity.avatarKey==='string')store().readdressPersona(work,identity.avatarKey);
       Object.assign(work,identity);
       // On an in-place restore, declining a file attachment keeps the actual local link.
       // New copies and imported snapshots have no local attachments to inherit.
@@ -290,6 +313,15 @@
         if (mapped !== undefined || !existing) work[field] = mapped ?? null;
         else if (Object.hasOwn(existing,field)) work[field] = copy(existing[field]);
         else delete work[field];
+      }
+      if(kind==='personas'){
+        link('avatarAssetId','assets');
+        if(isId(original.worldBookId)){
+          link('worldBookId','worldBooks');
+          const target=find(candidate.worldBooks,work.worldBookId);
+          work.lorebook=target?.name ?? existing?.lorebook ?? '';
+        }
+        return work;
       }
       if (kind === 'characters') {
         link('avatarAssetId','assets');
@@ -332,7 +364,7 @@
     }
     const selected = dependencies(plan,choices.snapshots,choices.dependencies)
       .filter((dep): dep is Dependency & {row: Row} => !!dep.row && choices.dependencies.has(dep.key));
-    const id = replacing ? plan.work.id : fresh(plan.kind);
+    const id = replacing && current ? current.id : fresh(plan.kind);
     for (const {key,bucket,row} of selected) {
       if (bucket === 'worldBooks') continue;
       // A repeat restore may already have a matching asset under a new ID because the original collided.
@@ -346,10 +378,11 @@
     }
     for (const {key,bucket,row} of selected) {
       if (bucket !== 'worldBooks') continue;
-      const identity = {backupCopyOf:row.id,restoredForCharacterId:id};
+      const owner=plan.kind==='personas'?'restoredForPersonaId':'restoredForCharacterId';
+      const identity = {backupCopyOf:row.id,[owner]:id};
       // Another restored card owns its own companion. Reusing only an unchanged copy
       // made for this destination also keeps its imported historical links repeatable.
-      const previous = replacing && live.worldBooks.find(book => book.restoredForCharacterId === id && book.backupCopyOf === row.id &&
+      const previous = replacing && live.worldBooks.find(book => book[owner] === id && book.backupCopyOf === row.id &&
         equal(book,workRow(row,bucket,book.id,{...identity,backupCopyIndex:book.backupCopyIndex})));
       if (previous) {refs.set(key,previous.id); continue;}
       const bookId = fresh(bucket);
@@ -360,11 +393,12 @@
     if (replacing && current) {
       delete identity.backupCopyOf;
       delete identity.backupCopyIndex;
-      for (const key of ['creationSource','creationRecordKeys','creationPeerKeys','backupCopyOf','backupCopyIndex','restoredForCharacterId',
+      for (const key of ['creationSource','creationRecordKeys','creationPeerKeys','backupCopyOf','backupCopyIndex','restoredForCharacterId','restoredForPersonaId',
         'folderTextHash','folderPortraitHash','folderAvatarPending']) {
         if (Object.hasOwn(current,key)) identity[key] = copy(current[key]);
       }
     }
+    if(plan.kind==='personas' && !replacing)identity.avatarKey=store().independentAvatarKey([...candidate.personas,plan.work],plan.work.profile,id);
     const work = workRow(plan.work,plan.kind,id,identity,replacing ? current : null);
     if (replacing) candidate[plan.kind][candidate[plan.kind].findIndex(row => row.id === id)] = work;
     else candidate[plan.kind].push(work);

@@ -1,11 +1,12 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 async function syncRequest(channel,...args) {
   const result=await ipcRenderer.invoke(channel,...args);
   if (result.ok) return result.value;
   // contextBridge copies only the standard fields of Error. A plain rejection
   // carries the stable code and message across both isolation boundaries.
-  throw {name:channel.startsWith('world-sync:')?'WorldSyncError':'CardSyncError',code:result.code,message:result.code};
+  const names={'world-sync':'WorldSyncError','card-sync':'CardSyncError','persona-sync':'PersonaSyncError'};
+  throw {name:names[channel.split(':')[0]],code:result.code,message:result.code};
 }
 
 contextBridge.exposeInMainWorld('nijanDesktop', {
@@ -27,6 +28,9 @@ contextBridge.exposeInMainWorld('nijanDesktop', {
   cardSyncRead: target => syncRequest('card-sync:read',target),
   cardSyncWrite: (target,hash,bytes,operationId) => syncRequest('card-sync:write',target,hash,bytes,operationId),
   cardSyncRestore: (target,hash,operationId) => syncRequest('card-sync:restore',target,hash,operationId),
+  personaSyncPick: (file,profile,key) => syncRequest('persona-sync:bind',webUtils.getPathForFile(file),profile,key),
+  personaSyncWrite: (target,hash,changes,operationId) => syncRequest('persona-sync:write',target,hash,changes,operationId),
+  personaSyncRestore: (target,hash,operationId) => syncRequest('persona-sync:restore',target,hash,operationId),
   themePick: () => ipcRenderer.invoke('themes:pick'),
   themeInspect: target => ipcRenderer.invoke('themes:inspect',target),
   themeRead: (target,name) => ipcRenderer.invoke('themes:read',target,name),

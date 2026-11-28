@@ -196,6 +196,11 @@
       if (module === "memory")
         instruction +=
           "HTML 必须有 section 和 h2 分区，使用已知设定，不执行脚本。";
+    } else if (task === "persona-revise") {
+      instruction = 'Modify the existing player persona, the identity played by {{user}}, following instruction. '
+        + 'The original name, title and description are source material. Keep literal macros and established facts unless the author asks to change them. '
+        + 'Return {"changes":{"name":"complete new name","title":"complete new title","description":"complete new description"}}. '
+        + 'Omit unchanged fields. Preserve the original writing language unless a translation is requested. Use {"changes":{}} when no edit is needed.';
     } else if (task === "pair-review") {
       instruction=root.TAPairReview.prompt;
       if(context?.selectedAdvice)instruction+=' 本次只拟所选建议，修改目标必须是 selectedAdvice.sources 中列出的栏位。';
@@ -300,6 +305,7 @@
       throw fail(
         typeof result.error === "string" ? result.error : "模型未完成任务。",
       );
+    if (task === 'persona-revise') return root.TAPersonas.revise(result);
     if (task === 'pair-review') return root.TAPairReview.validate(result,context);
     if (task === "edit") {
       need(Array.isArray(result.changes), "模型没有返回修改清单，原稿已保留。");

@@ -1,7 +1,7 @@
-/* IndexedDB snapshots are scoped to a single character or world book. */
+/* IndexedDB snapshots and retention are scoped to one authored work. */
 (function (root) {
   'use strict';
-  const collections = new Set(['characters','worldBooks']);
+  const collections = new Set(['characters','personas','worldBooks']);
   const idFor = (kind,id) => JSON.stringify([kind,id]);
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   // Restored snapshots can be written long after they were taken.

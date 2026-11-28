@@ -197,5 +197,6 @@
     for(const job of sessions.values()) if(job.controller){const controller=job.controller;job.controller=null;controller.abort();}
     sessions.clear();observers.clear();if(root.TAUI?.state)delete root.TAUI.state.scriptCastIds;
   }
-  root.TATaskActivity={bindReview,bindAssist,clear,pending:()=>[...sessions.values()].some(job=>job.controller)};
+  root.TATaskActivity={bindReview,bindAssist,state,watch,start,cancel,modelReady,notify,clear,
+    pending:()=>[...sessions.values()].some(job=>job.controller || job.applying)};
 })(globalThis);

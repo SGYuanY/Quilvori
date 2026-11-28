@@ -67,10 +67,10 @@ export async function startTestTavern(checkout,scratch) {
 }
 
 // Opening a fresh browser matters: the live World Info editor caches loaded books.
-export async function verifyTavernEditor(server,document,{chrome,scratch,debugPort,client,until},card) {
+export async function verifyTavernEditor(server,document,{chrome,scratch,debugPort,client,until},card,verifyPersona) {
   const settings=path.join(path.dirname(server.worlds),'settings.json');
   const prefs=JSON.parse(await readFile(settings,'utf8'));
-  prefs.firstRun=false;await writeFile(settings,JSON.stringify(prefs));
+  if(prefs.firstRun!==false){prefs.firstRun=false;await writeFile(settings,JSON.stringify(prefs));}
   const port=await debugPort(),log=await open(path.join(scratch,'st-editor.log'),'w');
   const browser=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking',
     '--user-data-dir='+path.join(scratch,'st-editor-profile'),'--remote-debugging-port='+port,server.origin+'/'],{
@@ -139,6 +139,7 @@ export async function verifyTavernEditor(server,document,{chrome,scratch,debugPo
         console.log('Continued the existing SillyTavern conversation and reopened the saved user message.');
       }
       console.log('Opened the original character slot, expected fields and existing conversation in the real SillyTavern editor.');
+      if(verifyPersona)await verifyPersona(tab,until);
     }
   }finally{
     if(tab){await tab.send('Browser.close').catch(()=>{});tab.socket.close();}

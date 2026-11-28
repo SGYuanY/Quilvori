@@ -18,13 +18,15 @@
   function fields(row,keys) {
     return Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,copy(row[k])]));
   }
-  const types = {characters:'角色卡',worldBooks:'世界书',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',assets:'素材'};
+  const types = {characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',assets:'素材'};
   function dependencies(lib,collection,target) {
     const refs=[];
     function add(type,path,location,keys,active=true) {
       refs.push({type,path,location,keys,active});
     }
     if(collection==='assets') {
+      for(const persona of lib.personas || []) if(eqId(persona.avatarAssetId,target))
+        add('avatar',['personas',id(persona.id)],['persona.titlePage',persona.name || persona.id,persona.profile,persona.avatarKey],['avatarAssetId']);
       for(const card of lib.characters || []) {
         const path=['characters',id(card.id)], name=card.name || card.id;
         if(eqId(card.avatarAssetId,target)) add('avatar',path,['角色头像',name],['avatarAssetId']);
@@ -47,12 +49,16 @@
         add('node',['graph','nodes',id(node.id)],['关系图',node.label || node.id],['characterId','label']);
     }
     if(collection==='worldBooks') {
+      for(const persona of lib.personas || []) if(eqId(persona.worldBookId,target))
+        add('personaBook',['personas',id(persona.id)],['persona.titlePage',persona.name || persona.id,persona.profile,persona.avatarKey],['worldBookId','lorebook']);
       for (const card of lib.characters || []) {
         if(eqId(card.embeddedBookId,target)) add('embedded',['characters',id(card.id)],['角色卡',card.name || card.id],['embeddedBookId']);
         // The source's original pairing is live only while the card has no explicit selection.
         if(eqId(card.source?.embeddedBookId,target)) add('embedded',['characters',id(card.id),'source'],['角色卡',card.name || card.id,'来源'],['embeddedBookId'],card.embeddedBookId==null);
       }
     }
+    if(collection==='personas')for(const item of lib.settings?.personaDefaults || [])if(eqId(item.id,target))
+      add('defaultPersona',['settings','personaDefaults',match('profile',item.profile)],['persona.default',item.profile]);
     if(collection==='worldBooks' || collection==='characters') {
       const isCard=collection==='characters',key=isCard?'characterId':'bookId';
       for(const set of lib.quickReplySets || []) if(eqId(set.workSource?.[key],target))
@@ -166,6 +172,8 @@
         patch(path,['embeddedBookId'],{embeddedBookId:fallback!=null && !eqId(fallback,work.id) ? '' : null});
       }
       else if(type==='replyBook') patch(path,['bookId','bookName','entryIds'],{bookId:'',bookName:before.bookName || work.name || '',entryIds:[]});
+      else if(type==='personaBook') patch(path,['worldBookId','lorebook'],{worldBookId:null,lorebook:''});
+      else if(type==='defaultPersona') drop(path.slice(0,-1),path.at(-1));
       else if(type==='journal') patch(path,['chatId','floor','messageStamp'],{floor:null});
       else if(type==='source') patch(path,keys,{});
       else if(type==='expressions') {
@@ -177,6 +185,10 @@
       }
     }
     drop([collection],id(work.id));
+    if(collection==='personas'){
+      const attachments=[['assets',work.avatarAssetId],['worldBooks',work.worldBookId]];
+      ops.at(-1).attachments=attachments.filter(([bucket,key])=>store.byId(lib[bucket],key));
+    }
     return {library:next,receipt:ops};
   }
   function restoreExpressions(row,receipt) {
@@ -212,6 +224,8 @@
       if(op.expressions) restoreExpressions(row,op.expressions);
       else if(op.selector) {
         if(!Array.isArray(row) || row.some(item=>eqId(item[op.selector.key],op.selector.value))) stale();
+        if(op.path.length===1 && op.path[0]==='personas' && row.some(item=>store.personaIdentity(item)===store.personaIdentity(op.value)))stale();
+        if(op.attachments?.some(([bucket,key])=>!store.byId(next[bucket],key)))stale();
         const after=row.findIndex(item=>eqId(item[op.selector.key],op.after)), before=row.findIndex(item=>eqId(item[op.selector.key],op.before));
         const index=after>=0?after:before>=0?before+1:Math.min(op.index,row.length);
         row.splice(index,0,copy(op.value));

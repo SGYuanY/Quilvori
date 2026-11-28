@@ -879,6 +879,22 @@ function createCardWorldFormats(resourceSource) {
       });
       if(requestsWithoutOutput.length)portableState={...workState,records,requestsWithoutOutput};
     }
+    // v0.8 and earlier accept only card and book owners in the two legacy lists.
+    // Preserve their readable subset and the original order for newer readers.
+    const personaHistory={};
+    for(const field of ['versions','limits']){
+      if(!Array.isArray(workState?.[field]))continue;
+      const existing=[],added=[];
+      workState[field].forEach((row,index)=>{
+        if(row.kind==='personas')added.push({index,row});
+        else existing.push(row);
+      });
+      if(added.length){
+        personaHistory[field]=added;
+        portableState={...portableState,[field]:existing};
+      }
+    }
+    if(Object.keys(personaHistory).length)portableState={...portableState,personaHistory};
     return {
       atelier: 'tavern-atelier',
       libraryVersion: 1,
@@ -894,6 +910,19 @@ function createCardWorldFormats(resourceSource) {
     }
     return json.library;
   }
+
+  function restoreIndexedRows(kept,extra,property,accepts,label) {
+    const invalid=()=>new Error(t('工作状态备份内容无效')+' ('+label+')');
+    if(!Array.isArray(kept) || !Array.isArray(extra))throw invalid();
+    const total=kept.length+extra.length,byIndex=new Map();
+    for(const item of extra){
+      if(!Number.isSafeInteger(item?.index) || item.index<0 || item.index>=total || byIndex.has(item.index) ||
+          !accepts(item[property]))throw invalid();
+      byIndex.set(item.index,item[property]);
+    }
+    let next=0;
+    return Array.from({length:total},(_,index)=>byIndex.has(index)?byIndex.get(index):kept[next++]);
+  }
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
@@ -903,18 +932,14 @@ function createCardWorldFormats(resourceSource) {
     if (json.backupVersion===2) {
       let state=json.workState;
       if(state && Object.hasOwn(state,'requestsWithoutOutput')){
-        const notices=state.requestsWithoutOutput;
-        const invalid=()=>new Error(t('工作状态备份内容无效')+' (requestsWithoutOutput)');
-        if(!Array.isArray(notices) || !Array.isArray(state.records))throw invalid();
-        const total=notices.length+state.records.length, byIndex=new Map();
-        for(const item of notices){
-          if(!Number.isSafeInteger(item?.index) || item.index<0 || item.index>=total || byIndex.has(item.index) ||
-              item.record?.output!=='')throw invalid();
-          byIndex.set(item.index,item.record);
-        }
-        let next=0;
-        const records=Array.from({length:total},(_,index)=>byIndex.has(index) ? byIndex.get(index) : state.records[next++]);
-        state={...state,records};
+        state={...state,records:restoreIndexedRows(state.records,state.requestsWithoutOutput,'record',row=>row?.output==='','requestsWithoutOutput')};
+      }
+      if(state && Object.hasOwn(state,'personaHistory')){
+        const extra=state.personaHistory;
+        if(!extra || typeof extra!=='object' || Array.isArray(extra))throw new Error(t('工作状态备份内容无效')+' (personaHistory)');
+        state={...state};
+        for(const field of ['versions','limits'])if(Object.hasOwn(extra,field))
+          state[field]=restoreIndexedRows(state[field],extra[field],'row',row=>row?.kind==='personas','personaHistory.'+field);
       }
       return {library:portableLibrary(library,true),workState:root.TAWorkBackup.normalize(state)};
     }

@@ -31,6 +31,7 @@
       version: 1,
       meta: { name: '我的酒馆库', updatedAt: now(), seeded: false },
       characters: [],
+      personas: [],
       worldBooks: [],
       promptPresets: [],
       groups: [],
@@ -44,7 +45,7 @@
       stickerPacks: [],
       themes: [],
       activeThemeId: null,
-      settings: { chatBackgroundAssetId: null },
+      settings: { chatBackgroundAssetId: null, personaDefaults: [] },
       sections: defaultSections(),
     };
   }
@@ -229,6 +230,7 @@
       version: 1,
       meta: { name: '听雨楼示例库', updatedAt: stamp, seeded: true },
       characters,
+      personas: [],
       worldBooks,
       promptPresets: [{
         id: 'preset_rain',
@@ -343,12 +345,13 @@
         { id: 'theme_frost', name: '霜墨', vars: { bg: '#12161b', lacquer: '#1c232b', paper: '#e7e1d6', ink: '#16191d', accent: '#b7a06a', fontScale: 1, radius: 12 } },
       ],
       activeThemeId: 'theme_lacquer',
-      settings: { chatBackgroundAssetId: 'asset_bg' },
+      settings: { chatBackgroundAssetId: 'asset_bg', personaDefaults: [] },
     };
   }
 
   // Only describe fields the workshop reads. Native ST settings and extension metadata pass through untouched.
   const rowTypes = {
+    personas: {text:['profile','avatarKey','name','title','description','lorebook']},
     characters: {
       text: ['name','description','personality','scenario','first_mes','mes_example','creator','creator_notes','system_prompt','post_history_instructions'],
       textLists: ['tags','alternate_greetings'], idLists: ['expressionAssetIds'],
@@ -424,6 +427,7 @@
     const rule = rowTypes[path];
     const idField = own(rule,'key') ? rule.key : 'id';
     const seen = new Set();
+    const personaKeys = path==='personas' ? new Set() : null;
     return Array.from(listField(parent,key,path), (value,index) => {
       const location = path + '[' + index + ']';
       if (!isRecord(value)) invalid(location);
@@ -463,6 +467,23 @@
         if (!Array.isArray(row.placement) || !Array.from(row.placement).every(Number.isSafeInteger)) invalid(location + '.placement');
       }
       if (path === 'themes') row.vars = objectField(row,'vars',location + '.vars');
+      if (personaKeys) {
+        if (typeof row.profile!=='string' || !row.profile || row.profile!==row.profile.trim() || typeof row.avatarKey!=='string' ||
+            !row.avatarKey.trim() || /[\\/\u0000-\u001f]/u.test(row.avatarKey) || ['.','..'].includes(row.avatarKey) || own(Object.prototype,row.avatarKey))
+          invalid(location);
+        const key=personaIdentity(row);
+        if (personaKeys.has(key)) invalid(location+'.avatarKey','编号缺失或重复，无法合并这份备份。');
+        personaKeys.add(key);
+        if (own(row,'position') && ![0,1,2,3,4,9].includes(row.position)) invalid(location+'.position');
+        if (own(row,'role') && ![0,1,2].includes(row.role)) invalid(location+'.role');
+        if (own(row,'depth') && !(Number.isSafeInteger(row.depth) && row.depth>=0)) invalid(location+'.depth');
+        for (const field of ['worldBookId','avatarAssetId']) if (row[field]!=null && !validId(row[field])) invalid(location+'.'+field);
+        if (own(row,'nativeExtras')) row.nativeExtras=objectField(row,'nativeExtras',location+'.nativeExtras');
+        else row.nativeExtras={};
+        for(const field of ['name','title','description','lorebook'])row[field]??='';
+        row.position??=0;row.depth??=2;row.role??=0;
+        row.worldBookId??=null;row.avatarAssetId??=null;
+      }
       return row;
     });
   }
@@ -476,6 +497,7 @@
     lib.settings = { ...base.settings, ...objectField(input,'settings') };
     if (own(lib.settings,'folderImports')) lib.settings.folderImports = objectField(lib.settings,'folderImports','settings.folderImports');
     for (const field of topRows) lib[field] = checkedRows(input,field);
+    lib.settings.personaDefaults=personaDefaults(lib.settings,own(input,'personas') ? lib.personas : null);
     for (const [key,fields] of [['graph',['nodes','edges']],['timeline',['notes','beats']]]) {
       const group = objectField(input,key);
       for (const field of fields) group[field] = checkedRows(group,field,key + '.' + field);
@@ -595,6 +617,7 @@
   // Shared with the conflict preview, including its paths back into the original
   // backup. Extension-defined records retain the identity semantics of their data.
   function mergeKeyType(path) {
+    if(path==='settings.personaDefaults')return 'profile';
     if(path==='chats.bookmarks')return 'bookmark';
     if(path==='stickerPacks.stickers')return 'name';
     if(!own(rowTypes,path))return 'extensionId';
@@ -610,6 +633,66 @@
     if(by==='name')return typeof row.name==='string' && row.name.trim() ? row.name : undefined;
     if(by==='extensionId')return own(row,'id') && validId(row.id) ? row.id : undefined;
     return own(row,by) ? idKey(row[by]) : undefined;
+  }
+
+  function personaIdentity(row) {
+    return JSON.stringify([row.profile,row.avatarKey]);
+  }
+  function personaDefaults(settings,personas) {
+    const defaults=listField(settings,'personaDefaults','settings.personaDefaults');
+    if(!defaults.length)return [];
+    const profiles=new Set(),owners=personas && new Map(personas.map(row=>[idKey(row.id),row]));
+    return defaults.map(value=>{
+      if(!isRecord(value) || typeof value.profile!=='string' || !value.profile.trim() || !validId(value.id) || profiles.has(value.profile))
+        invalid('settings.personaDefaults');
+      profiles.add(value.profile);
+      const owner=owners?.get(idKey(value.id));
+      if(owners && owner?.profile!==value.profile)invalid('settings.personaDefaults');
+      return {...value,id:owner?.id ?? value.id};
+    });
+  }
+  // Local IDs differ when the same native persona was imported on two devices.
+  // Reconcile those IDs before previewing fields or transferring history and defaults.
+  function alignPersonaBackup(local,incoming) {
+    const aliases=new Map();
+    if(!incoming.personas?.length)return {source:incoming,aliases};
+    const native=new Map(local.personas.map(row=>[personaIdentity(row),row.id]));
+    const occupied=new Set(local.personas.map(row=>idKey(row.id)));
+    const reserved=new Set([...occupied,...incoming.personas.map(row=>idKey(row.id))]);
+    for(const row of incoming.personas){
+      const key=idKey(row.id),matched=native.get(personaIdentity(row));
+      let dest=matched ?? row.id;
+      if(matched===undefined && occupied.has(key)){
+        let suffix=1;
+        do {dest=key+'~persona'+suffix++;}while(reserved.has(dest));
+        reserved.add(dest);
+      }
+      if(dest!==row.id)aliases.set(key,dest);
+    }
+    if(!aliases.size)return {source:incoming,aliases};
+    const remap=row=>({...row,id:aliases.get(idKey(row.id)) ?? row.id});
+    const source={...incoming,personas:incoming.personas.map(remap)};
+    if(incoming.settings?.personaDefaults)source.settings={...incoming.settings,personaDefaults:incoming.settings.personaDefaults.map(remap)};
+    return {source,aliases};
+  }
+  // Retain readable native filenames on independent copies while preventing a copy
+  // from addressing the source persona when either is exported back to the tavern.
+  function independentAvatarKey(rows,profile,id) {
+    const occupied=new Set(rows.filter(row=>row.profile===profile).map(row=>row.avatarKey));
+    const base='quilvori-'+String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
+    let key=base+'.png',version=1;
+    while(occupied.has(key))key=base+'-'+(++version)+'.png';
+    return key;
+  }
+  function readdressPersona(row,avatarKey) {
+    if(row.avatarKey===avatarKey)return;
+    row.avatarKey=avatarKey;
+    // ST's Duplicate Persona creates a new identity without claiming the source's
+    // character or group connections. Other extension-defined data remains portable.
+    if(row.nativeExtras && own(row.nativeExtras,'connections')){
+      row.nativeExtras={...row.nativeExtras};
+      delete row.nativeExtras.connections;
+    }
   }
 
   // A merge keeps existing links on their original works. Links brought in by
@@ -646,6 +729,13 @@
     for(const book of result.worldBooks){
       const old=record(original.worldBooks,book.id);
       link(book,old,'coverAssetId','assets');link(book,old,'stickerPackId','stickerPacks');
+    }
+    for(const persona of result.personas){
+      const old=record(original.personas,persona.id);
+      link(persona,old,'worldBookId','worldBooks');link(persona,old,'avatarAssetId','assets');
+    }
+    for(const selected of result.settings.personaDefaults){
+      link(selected,record(original.settings.personaDefaults,selected.profile,'profile'),'id','personas');
     }
     for(const set of result.quickReplySets){
       const ref=set.workSource,old=record(original.quickReplySets,set.id)?.workSource;
@@ -687,6 +777,9 @@
     const local = verify(base);
     if (!isRecord(incoming)) invalid('library');
     normalize(incoming);
+    const aligned=alignPersonaBackup(local,incoming);
+    incoming=aligned.source;
+    if(review)review.personas=aligned;
     const chatConflict = '这份备份和本地的聊天记录有不同的消息，无法确定同一位置的内容。';
     const imageConflict = '表情包中有同名但内容不同的图片，无法自动合并。';
     const idConflict = '编号缺失或重复，无法合并这份备份。';
@@ -762,6 +855,7 @@
       return byKey(active,backup,path,by);
     }
     function combine(current, backup, path) {
+      if(path==='personas.nativeExtras')return structuredClone(backup);
       if (Array.isArray(backup)) return mergeList(current,backup,path);
       if (isRecord(backup)) {
         const original = isRecord(current) ? current : {};
@@ -813,6 +907,7 @@
   }
 
   root.TAStore = {
+    personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
     collections: Object.freeze(topRows), byId, idKey, sameId, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
     KEY, databaseMarker, databaseRedirect, uid, emptyLibrary, demoLibrary, normalize, verify, load, recover, save, erase, merge, bytes, storageOk,
   };

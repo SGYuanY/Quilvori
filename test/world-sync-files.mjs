@@ -115,6 +115,33 @@ test('stale previews, concurrent writes and a file changed during staging never 
   assert.equal((await service.read(bound.target)).receipt.operationId,'one');
 });
 
+test('Windows retries a locked private receipt only while the original slot is unchanged', {skip:process.platform!=='win32'}, async t => {
+  for (const editReceipt of [false, true]) {
+    const {profile,file,service}=await fixture(t), bound=await service.bind(file);
+    const journal=path.join(profile,'world-sync',bound.target+'.json');
+    let interrupted=false;
+    const writer=createWorldSync(profile,{...fs,async rename(from,to) {
+      if (to===journal && !interrupted) {
+        interrupted=true;
+        if (editReceipt) await fs.appendFile(journal,'\n');
+        throw Object.assign(new Error('Temporary receipt lock'),{code:'EPERM'});
+      }
+      await fs.rename(from,to);
+    }});
+    const saving=writer.write(bound.target,bound.hash,sample('after journal retry'),'journal-lock');
+    if (editReceipt) {
+      await assert.rejects(saving,{code:'world-sync-changed'});
+      assert.deepEqual(await fs.readFile(file),initial);
+    } else {
+      const saved=await saving;
+      assert.equal(saved.document.entries[0].content,'after journal retry');
+      await service.restore(bound.target,saved.hash,'undo');
+      assert.deepEqual(await fs.readFile(file),initial);
+    }
+    assert.equal(interrupted,true);
+  }
+});
+
 test('a same-byte replacement requires a fresh preview; a subsequent external save remains intact',async t=>{
   const {profile,worlds,file,service}=await fixture(t),first=await service.bind(file);
   const replacement=path.join(worlds,'from-editor.tmp');

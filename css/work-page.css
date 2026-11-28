@@ -36,3 +36,49 @@
   .work-page-grid {grid-template-columns:minmax(0,1fr);}
   .work-page-heading {grid-template-columns:5rem minmax(0,1fr);}
 }
+
+/* Player identities share an editor with a live preview of the {{user}} description. */
+.persona-manager {display:grid;gap:1rem;max-width:78rem;margin-inline:auto;min-width:0;}
+.persona-manager :is(.persona-intro,.persona-editor,.persona-shelf,.field,.persona-reading) {min-width:0;}
+.persona-heading,.persona-shelf,.persona-preview,.persona-form,.persona-start {padding:clamp(.9rem,2vw,1.45rem);}
+.persona-heading {display:grid;gap:.75rem;}
+.persona-intro p,.persona-reading p,.persona-start p {margin:0;overflow-wrap:anywhere;}
+.persona-toolbar {align-items:end;gap:.55rem;}
+.persona-toolbar .field {flex:1 1 12rem;max-width:24rem;margin:0;}
+.persona-manager .btn,.persona-import-review summary {white-space:normal;overflow-wrap:anywhere;}
+.persona-desk {display:grid;grid-template-columns:minmax(12rem,18rem) minmax(0,1fr);align-items:start;gap:1rem;}
+.persona-shelf-heading {display:flex;align-items:center;justify-content:space-between;gap:.55rem;flex-wrap:wrap;}
+.persona-shelf-heading h2,.persona-start h2 {margin:0;font-size:1.12rem;}
+.persona-list {display:grid;gap:.4rem;max-height:min(58vh,35rem);overflow:auto;scrollbar-gutter:stable;}
+.persona-pick {display:grid;gap:.2rem;padding:.55rem .7rem;text-align:start;align-content:center;color:var(--ink);background:var(--paper-2);border:1px solid var(--line);border-radius:var(--radius);cursor:pointer;}
+.persona-pick:is(:hover,:focus-visible) {border-color:var(--brass);}
+.persona-pick[aria-current=true] {box-shadow:inset .22rem 0 var(--brass);background:color-mix(in srgb,var(--paper-2) 85%,var(--brass));}
+.persona-pick :is(strong,small) {overflow-wrap:anywhere;}
+.persona-pick small,.persona-reading small {color:var(--ink-soft);}
+.persona-preview {display:grid;grid-template-columns:clamp(3.4rem,9vw,6rem) minmax(0,1fr);align-items:start;gap:1rem;background:linear-gradient(125deg,var(--paper-2),var(--paper));}
+.persona-portrait {display:grid;place-items:center;aspect-ratio:1;overflow:hidden;border-radius:var(--radius);background:var(--lacquer);color:var(--brass);box-shadow:inset 0 0 0 1px var(--line),0 .2rem .6rem #0003;font:600 2rem var(--display,var(--sans));}
+.persona-portrait img {width:100%;height:100%;object-fit:cover;}
+.persona-reading {display:grid;gap:.35rem;overflow-wrap:anywhere;}
+.persona-reading h2 {margin:0;font:600 clamp(1.3rem,3.4vw,2.1rem)/1.2 var(--display,var(--sans));}
+.persona-reading .persona-preview-description {white-space:pre-wrap;max-height:10rem;overflow:auto;}
+.persona-fields,.persona-diff-values {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem;}
+.persona-insertion {grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr));}
+.persona-manager :is(select,input:not([type=checkbox]),textarea) {min-width:0;max-width:100%;width:100%;}
+.persona-editor-actions {justify-content:space-between;gap:.65rem;}
+.persona-start {display:grid;gap:.7rem;}
+.persona-import-row {padding-block:.5rem;border-bottom:1px solid var(--line);}
+.persona-import-row :is(strong,summary,small),.persona-import-review .check,.persona-difference {overflow-wrap:anywhere;}
+.persona-difference {padding:.55rem 0;}
+.persona-diff-values pre {margin:.2rem 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:12rem;overflow:auto;background:var(--paper-2);padding:.5rem;border-radius:var(--radius);}
+@container workspace (max-width:760px) {
+  .persona-desk {grid-template-columns:minmax(0,1fr);}
+  .persona-list {max-height:13rem;}
+}
+@container workspace (max-width:520px) {
+  .persona-fields {grid-template-columns:minmax(0,1fr);}
+  .persona-toolbar .field {max-width:none;width:100%;flex-basis:100%;}
+  .persona-preview {gap:.65rem;}
+}
+@media (max-width:600px) {
+  .persona-diff-values {grid-template-columns:minmax(0,1fr);}
+}

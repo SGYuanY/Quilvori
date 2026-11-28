@@ -14,7 +14,7 @@
     utility: ['#1d2025','#171a20','#292e36','#343b45','#e5e9ee','#b9c5d3'],
   };
   const rooms = {
-    home:'collection',studio:'studio',characters:'portrait',lore:'atlas',
+    home:'collection',studio:'studio',characters:'portrait',personas:'portrait',lore:'atlas',
     sections:'manuscript',prompts:'manuscript',graph:'structure',regex:'structure',quick:'structure',
     chat:'reading',memory:'reading',tutorial:'reading',groups:'narrative',script:'narrative',timeline:'narrative',
     assets:'art',resources:'art',themes:'art',check:'utility',backup:'utility',

@@ -6,7 +6,7 @@ const { resolve, isStock } = require('../js/room-theme');
 
 // These are the product's functional groups, rather than snapshots of its colors.
 const groups = [
-  ['home'], ['studio'], ['characters'], ['lore'],
+  ['home'], ['studio'], ['characters', 'personas'], ['lore'],
   ['sections', 'prompts'], ['graph', 'regex', 'quick'],
   ['chat', 'memory', 'tutorial'], ['groups', 'script', 'timeline'],
   ['assets', 'resources', 'themes'], ['check', 'backup'],
@@ -39,8 +39,9 @@ function contrast(a, b) {
   return (values[1] + 0.05) / (values[0] + 0.05);
 }
 
-test('all 20 pages share colors with their functional siblings and differ across groups', () => {
-  assert.equal(new Set(routes).size, 20);
+test('every page shares colors with its functional siblings and differs across groups', () => {
+  const pages = require('../electron/navigation').appPages.map(file => file === 'index.html' ? 'home' : file.slice(0, -5));
+  assert.deepEqual([...new Set(routes)].sort(), [...pages].sort());
   const representatives = [];
   for (const group of groups) {
     const first = resolve(group[0], {}, true);
