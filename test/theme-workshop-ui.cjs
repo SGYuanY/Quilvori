@@ -21,7 +21,9 @@ const credit='Fixture Atelier', post='https://example.org/theme-post';
 const diskJSON = async file => JSON.parse(await fs.readFile(file,'utf8'));
 
 async function exercise() {
-  const sandbox=await fs.mkdtemp(path.join(profile,'workshop-fixture-')), users=path.join(sandbox,'data');
+  // Windows runners can spell TEMP with an 8.3 alias. Give the workshop the
+  // actual local folder a user would select in the native directory picker.
+  const sandbox=await fs.mkdtemp(path.join(await fs.realpath(profile),'workshop-fixture-')), users=path.join(sandbox,'data');
   const old={name:'Original ST',main_text_color:'#eeeecc',custom_css:'body { --original-paper: cream; }'};
   const native={name:'Harbor Blue',main_text_color:'#ddeeff',custom_css:'body { --harbor-paper: lightblue; }'};
   for (const user of ['reader','other']) {
