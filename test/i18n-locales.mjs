@@ -23,6 +23,7 @@ const localeSources = [
   "theme-phrases",
   "theme-st-phrases",
   "integrity-phrases",
+  "pair-review",
 ].map((file) => [file, fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8")]);
 function startup(saved, unavailable = false) {
   const storage = new Map(), reads = [], writes = [];

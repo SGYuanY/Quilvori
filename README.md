@@ -151,6 +151,10 @@ Manual work can stay offline. When you request AI generation, organization, disc
 
 ## AI workflows
 
+### Review a character and world book together
+
+Open **Card & book review** from either work page or in AI Studio. Choose an existing character and world book, then send the entire book or selected entries. **Get advice** shows cited passages. Select recommendations to draft edits from them, or use **Suggest edits** directly. Compare the fields and apply the ones you want. Each changed work gets a snapshot in the same save. Export or sync the works when you want these edits in SillyTavern.
+
 ### Edit existing material
 
 Choose a character or world book, then select its editable fields or entries. A text selection can limit an edit to one passage. Other material is reference context, and suggestions show a before/after comparison.

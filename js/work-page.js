@@ -237,7 +237,10 @@
     if(identity)intro.append(authored('small',identity,'work-page-byline'));
     if(work.creator)intro.append(authored('p',work.creator,'work-page-byline'));
     if(work.description)intro.append(authored('p',work.description,'work-page-excerpt'));
-    const edit=link(tr('打开编辑'),editor(kind,work.id),'btn btn-primary');edit.dataset.workEdit='';intro.append(edit);
+    const edit=link(tr('打开编辑'),editor(kind,work.id),'btn btn-primary');edit.dataset.workEdit='';
+    const review=el('button',tr('pair.title'),'btn');review.type='button';review.dataset.workPairReview='';
+    review.onclick=()=>root.NIJANStudio.openPair(kind,work.id);
+    const actions=el('div',null,'row');actions.append(edit,review);intro.append(actions);
     header.append(cover,intro);host.append(header);
     const sections=el('div',null,'work-page-grid');host.append(sections);
     const relation=group(sections,card?'card.embedded':'workPage.usedBy');

@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { unzipSync } from 'fflate';
-import { generateAndRestore, verifyWorkDestinations } from './smoke-work-recovery.mjs';
+import { generateAndRestore, verifyWorkDestinations, verifyPairRevision } from './smoke-work-recovery.mjs';
 import { worldSyncFixture } from './smoke-world-sync.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
 import { startTestTavern, verifyTavernEditor } from './smoke-test-tavern.mjs';
@@ -203,6 +203,7 @@ async function exercise(mode) {
       await verifyWorkDestinations({read,click,waitFor,until});
       await syncFixture.reopen({read,click,waitFor,until});
       await cardFixture.reopen({read,click,waitFor,until});
+      await verifyPairRevision({read,click,waitFor,until},fixtures);
       const damaged='{"profiles":';
       await read(async raw=>{
         localStorage.setItem('nijan-model',raw);

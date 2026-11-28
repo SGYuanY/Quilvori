@@ -383,7 +383,9 @@
         ko: "韩语",
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
-    text += `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
+    text += mode==='pair-review'
+      ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
+      : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
       const guide = writingGuide();
       if (!["create:regex", "create:backup", "create:graph"].includes(mode)) {
@@ -831,6 +833,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
+      'pair-review':['pair.title'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
       discuss:['创作沟通'], questions:['创作追问'], ideas:['创作灵感'], utility:['辅助任务'],
       'organize:character':['角色卡整理分栏'], 'organize:world':['世界书条目整理'], test:['连接测试','接口测试'],
@@ -868,6 +871,7 @@
       throw new Error("先选择要修改的对象、栏位，并写下要求。");
     if (task === "review" && !input.card && !input.book)
       throw new Error("先选择要检查的角色卡或世界书。");
+    if(task==='pair-review' && (!input.card || !input.book))throw new Error(tr('pair.choose'));
     if (task === "discuss" && !String(input.instruction || "").trim())
       throw new Error("先写下要和 AI 沟通的内容。");
     if (
@@ -876,6 +880,7 @@
     )
       throw new Error("先写下创作要求。");
     const serialized = JSON.stringify(input);
+    if(task==='pair-review' && serialized.length>350000)throw new Error(tr('pair.tooLarge'));
     if (serialized.length > 350000)
       throw new Error(
         "本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。",

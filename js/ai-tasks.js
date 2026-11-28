@@ -196,6 +196,10 @@
       if (module === "memory")
         instruction +=
           "HTML 必须有 section 和 h2 分区，使用已知设定，不执行脚本。";
+    } else if (task === "pair-review") {
+      instruction=root.TAPairReview.prompt;
+      if(context?.selectedAdvice)instruction+=' 本次只拟所选建议，修改目标必须是 selectedAdvice.sources 中列出的栏位。';
+      instruction+=' instruction 可以留空，此时直接从两份作品的一致性、角色塑造和世界设定给出建议。';
     } else if (task === "edit") {
       instruction = `你负责定向改稿。阅读 instruction、targets、reference、history 和前一版建议 previousProposal。以 targets.value 中的当前原文为准，前一版建议仅供对照。targets 是唯一可写范围，其他内容只作参考。返回 {"changes":[{"target":"character或entry","id":"原目标ID","fields":{"字段名":"修改后内容"}}]}。每项 fields 只含 targets 中为该对象列出的 fields。只回有实际变化的字段。保留原有事实，按明确要求替换或追加。需要新增或删除条目时先询问。allowClear 为 false 时不得清空非空字段。selection 非空时，返回该栏位的完整新文本，并逐字保留选区以外的前后文。无需改动时返回 {"changes":[]}。${CARD_GUIDE}${WORLD_GUIDE}`;
     } else if (task === "review") {
@@ -296,6 +300,7 @@
       throw fail(
         typeof result.error === "string" ? result.error : "模型未完成任务。",
       );
+    if (task === 'pair-review') return root.TAPairReview.validate(result,context);
     if (task === "edit") {
       need(Array.isArray(result.changes), "模型没有返回修改清单，原稿已保留。");
       const seen = new Set();
@@ -762,6 +767,7 @@
   }
   function proposal(lib, task, raw, context = {}) {
     const result = validate(task, raw, context);
+    if (task === 'pair-review') return root.TAPairReview.proposal(lib,context,result,uid);
     if (task.startsWith("organize:")) return root.NIJANOrganize.proposal(lib, task, result, context);
     const operations = [];
     const add = (path, value, label) =>
@@ -1120,6 +1126,7 @@
       (op) => chosen.has(op.key) && !op.applied,
     );
     need(operations.length, "没有选中可应用的修改。");
+    if(plan.task==='pair-review')root.TAPairReview.checkSources(lib,plan,operations.map(op=>op.adviceIndex));
     // A text move must remove and append together; world metadata applies per entry.
     operations.forEach((op) => {
       if (op.group) need(plan.operations.filter((item) => item.group === op.group && !item.applied).every((item) => chosen.has(item.key)), "同一项整理需要一起应用，避免只移走原文却没有放入目标栏。");

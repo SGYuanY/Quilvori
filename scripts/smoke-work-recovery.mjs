@@ -73,6 +73,41 @@ export async function generateAndRestore({read,click,edit,waitFor,until}) {
   await click('[data-nav="home"]');
 }
 
+export async function verifyPairRevision({read,click,waitFor,until},fixture) {
+  const ids=await read(({card,book})=>{
+    const c=TAUI.state.lib.characters.find(row=>row.name===card),b=TAUI.state.lib.worldBooks.find(row=>row.name===book);
+    TAUI.openAddress(TAWorkPage.href('character',c.id));return {card:c.id,book:b.id,entry:b.entries[0].id};
+  },fixture);
+  await click('[data-work-pair-review]');await waitFor('[data-pair-book]');
+  await read((ids,{text,entry})=>{
+    const pick=document.querySelector('[data-pair-book]');pick.value=String(ids.book);pick.dispatchEvent(new Event('change',{bubbles:true}));
+    const original=window.fetch;window.restorePairFetch=()=>{window.fetch=original;};
+    window.fetch=async(url,init)=>{
+      if(url!=='https://package-fixture.invalid/v1/chat/completions')throw Error('Unexpected joint review endpoint');
+      const ctx=JSON.parse(JSON.parse(init.body).messages.at(-1).content);
+      if(ctx.card.id!==ids.card || ctx.card.description!==text || ctx.book.id!==ids.book || ctx.book.entries[0].content!==entry)throw Error('Wrong paired manuscripts');
+      const result={summary:'Align the departure with sunrise.',suggestions:[{title:'Morning sailing',advice:'Use the same time in both manuscripts.',
+        sources:[{target:'character',id:ids.card,field:'description',quote:text},{target:'entry',id:ids.entry,field:'content',quote:entry}],
+        changes:[{target:'character',id:ids.card,field:'description',value:'The courier departs at sunrise.'},
+          {target:'entry',id:ids.entry,field:'content',value:'The eastern channel opens at sunrise.'}]}]};
+      return Response.json({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]});
+    };
+  },ids,fixture);
+  const values=()=>read(({card,book,entry})=>[TAStore.byId(TAUI.state.lib.characters,card).description,
+    TAStore.byId(TAStore.byId(TAUI.state.lib.worldBooks,book).entries,entry).content],ids);
+  try{
+    await click('[data-pair-action=revise]');await waitFor('[data-pair-report]');
+    assert.deepEqual(await values(),[fixture.text,fixture.entry]);
+    await click('[data-plan] [data-apply]:not([hidden])');
+    await until(async()=>(await values())[1]==='The eastern channel opens at sunrise.','committed paired review');
+    assert.deepEqual(await values(),['The courier departs at sunrise.','The eastern channel opens at sunrise.']);
+    await click('#ai-undo');
+    await until(async()=>(await values())[1]===fixture.entry,'undid paired review');
+    assert.deepEqual(await values(),[fixture.text,fixture.entry]);
+    console.log('The shipped work page sends both originals, previews changes and can apply and undo both works.');
+  }finally{await read(()=>window.restorePairFetch());}
+}
+
 export async function verifyWorkDestinations({read,click,waitFor,until}) {
   await showOutcomes({read,click,waitFor});
   assert.deepEqual(await read(()=>[...document.querySelectorAll('[data-work-outcome]')].map(el=>[el.dataset.workOutcome,el.dataset.outcomeState])),

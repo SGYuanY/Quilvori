@@ -10,6 +10,7 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'pair-review':'pair-review-ui.cjs',
     'work-page':'work-page-ui.cjs',
     'editor-recovery':'editor-recovery-ui.cjs',
     'window-edits':'window-edits-ui.cjs',
