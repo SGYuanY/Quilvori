@@ -3,6 +3,7 @@ const {app,BrowserWindow,session}=require('electron');
 const assert=require('node:assert/strict');
 const path=require('node:path'),os=require('node:os'),http=require('node:http');
 const {once}=require('node:events');
+const {waitForWorkbench}=require('./desktop-readiness.cjs');
 const root=path.join(__dirname,'..'),profile=process.env.QUILVORI_TEST_PROFILE;
 if (!profile || path.dirname(profile)!==os.tmpdir() || !path.basename(profile).startsWith('quilvori-ui-'))throw Error('An isolated UI test profile is required.');
 app.setPath('userData',profile);
@@ -40,7 +41,8 @@ async function test(){
   const sandbox=session.fromPartition('persist:navigation-fixture');
   sandbox.webRequest.onBeforeRequest((d,cb)=>cb({cancel:/^https?:/.test(d.url) && new URL(d.url).hostname!=='127.0.0.1'}));
   win=new BrowserWindow({show:false,webPreferences:{session:sandbox,nodeIntegration:false,contextIsolation:true}});
-  await win.loadFile(path.join(root,'characters.html'));await check(()=>!!document.querySelector('#stage > *'),'standalone start');
+  await win.loadFile(path.join(root,'characters.html'));
+  await waitForWorkbench(evaluate,'characters');
   await evaluate(async port=>{
     NIJANModel.save({key:'fixture',baseUrl:'http://127.0.0.1:'+port+'/v1',protocol:'chat',model:'fixture'});
     const lib=TAStore.emptyLibrary();
@@ -108,7 +110,9 @@ async function test(){
   const link=await evaluate(()=>location.href);await evaluate(()=>history.back());await check(()=>TAUI.state.route==='regex','history back');
   assert.equal(await evaluate(()=>location.href),routeBefore);await evaluate(()=>history.forward());await check(()=>TAUI.state.route==='lore' && TAUI.state.sel.entry==='ridge','history forward');
   assert.equal(await evaluate(()=>window.navigationProbe),documentId);
-  await win.loadURL(link);await check(()=>document.activeElement.dataset.field==='content'&&TAUI.state.sel.entry==='ridge','reopened shareable field address');
+  await win.loadURL(link);
+  await waitForWorkbench(evaluate,'lore');
+  await check(()=>document.activeElement.dataset.field==='content'&&TAUI.state.sel.entry==='ridge','reopened shareable field address');
   console.log('AI creation, discussion, edits, organizing, reviews and page requests survive navigation; cancellation, errors, field links and browser history verified.');
 }
 app.whenReady().then(test).then(()=>finish(0),e=>{console.error(e);finish(1);});
