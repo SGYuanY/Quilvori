@@ -637,9 +637,6 @@
     document.body.classList.toggle('collection-page', state.route === 'home');
     applyTheme();
     const meta = routeMeta();
-    document.querySelectorAll('[data-nav]').forEach((button) => {
-      button.classList.toggle('on', button.dataset.nav === state.route);
-    });
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
     document.getElementById('eyebrow').textContent = meta.eyebrow;
     const title = document.getElementById('title');
@@ -662,10 +659,14 @@
     document.querySelectorAll('[data-nav]').forEach((button) => {
       const route = ROUTES.find((item) => item.id === button.dataset.nav);
       if (!route) return;
+      const label = tr(route.label);
+      button.classList.toggle('on', route.id === state.route);
+      button.title = label;
+      button.setAttribute('aria-label', label);
       const mark = button.querySelector('.mark');
       const name = button.querySelector('[data-label]');
       if (mark) mark.textContent = route.mark;
-      if (name) name.textContent = tr(route.label);
+      if (name) name.textContent = label;
     });
     const peopleCount = document.querySelector('[data-people-count]');
     if (peopleCount) peopleCount.textContent = state.lib.characters.length;
@@ -1444,7 +1445,7 @@
     const tr = (key) => root.TAI18n ? root.TAI18n.t(key) : key;
     const icon = (name) => root.TAWorkspace ? root.TAWorkspace.icon(name) : '';
     const commandKey = /Mac|iPhone|iPad/i.test(root.navigator?.platform || '') ? '⌘' : 'Ctrl';
-    const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" title="${esc(route.label)}" aria-label="${esc(route.label)}">${icon(route.id)}<span data-label>${route.label}</span></button>`;
+    const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" data-no-translate>${icon(route.id)}<span data-label>${esc(tr(route.label))}</span></button>`;
     const primary = ['home', 'resources', 'studio', 'characters', 'personas', 'lore','themes'];
     const writing = ['sections', 'prompts', 'graph', 'check'];
     app.innerHTML = `<div class="shell">

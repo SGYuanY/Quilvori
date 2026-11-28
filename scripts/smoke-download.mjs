@@ -146,6 +146,11 @@ async function exercise(mode) {
     await page.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
     const read=page.evaluate;
     await until(()=>read(()=>!!window.TAUI?.state.lib && !!document.querySelector('.collection-home')),'the collection');
+    const personaLabels=await read(()=>{
+      const button=document.querySelector('[data-nav=personas]');
+      return [button.querySelector('[data-label]').textContent,button.title,button.getAttribute('aria-label')];
+    });
+    assert.deepEqual(personaLabels,['Player personas','Player personas','Player personas'],'shipped player persona navigation in the default language');
     assert.equal(await read(()=>TAStore.backend),'indexedDB');
     if(web)assert.equal(await read(()=>typeof window.nijanDesktop),'undefined');
     else assert.deepEqual(await read(()=>window.nijanDesktop.getPaths()),{cards:'',worlds:''});
