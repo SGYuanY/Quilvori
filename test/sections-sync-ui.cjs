@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
+const {waitForWorkbench}=require('./desktop-readiness.cjs');
 const profile=process.env.QUILVORI_TEST_PROFILE;
 if(!profile || path.dirname(profile)!==os.tmpdir() || !path.basename(profile).startsWith('quilvori-ui-'))throw Error('An isolated test profile is required');
 app.setPath('userData',profile);
@@ -14,7 +15,10 @@ async function wait(fn,label) {
   for(let i=0;i<140;i++){if(await run(fn))return;await sleep(40);}
   throw new Error(label+' timed out');
 }
-async function open(page) {await win.loadFile(path.join(root,page+'.html'));await wait(()=>!!window.TAUI?.state.lib&&!!document.querySelector('#stage > *'),'load '+page);}
+async function open(page) {
+  await win.loadFile(path.join(root,page+'.html'));
+  await waitForWorkbench(run,page);
+}
 const click=q=>run(q=>{const el=document.querySelector(q);if(!el||el.disabled||!el.getClientRects().length)throw Error('Unavailable '+q);el.click();},q);
 const edit=(q,value)=>run((q,v)=>{
   const el=document.querySelector(q);

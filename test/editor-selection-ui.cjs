@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
+const {waitForWorkbench}=require('./desktop-readiness.cjs');
 
 const profile=process.env.QUILVORI_TEST_PROFILE;
 if(!profile || path.dirname(profile)!==os.tmpdir() || !path.basename(profile).startsWith('quilvori-ui-'))throw Error('An isolated test profile is required');
@@ -67,12 +68,14 @@ async function browser(partition){
   }
   async function reopen(){
     await wait(()=>TAUI.state.save==='saved','automatic save');
+    const page=await run(()=>TAUI.state.route);
     const loaded=new Promise(done=>win.webContents.once('did-finish-load',done));
     win.webContents.reload();await loaded;
-    await wait(()=>!!globalThis.TAUI?.state?.lib && !!document.querySelector('#stage > *'),'restart');
+    await waitForWorkbench(run,page);
   }
   await win.loadFile(path.join(repo,'backup.html'));
-  await wait(()=>!!globalThis.TAUI?.state.lib && !!document.querySelector('#load-backup'),'startup');
+  await waitForWorkbench(run,'backup');
+  await wait(()=>!!document.querySelector('#load-backup'),'backup import button');
   await run(data=>{TAUI.pickFile=async()=>new File([JSON.stringify(data)],'integer-id-library.json',{type:'application/json'});},library());
   await click('#load-backup');await wait(()=>!!document.querySelector('#modal-root [data-act=replace]'),'backup confirmation');await click('#modal-root [data-act=replace]');
   await wait(()=>TAUI.state.lib.characters[0]?.name==='Alpha' && !document.querySelector('#app').inert,'restored synthetic library');
