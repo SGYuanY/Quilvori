@@ -191,7 +191,7 @@
       const attachments=[['assets',work.avatarAssetId],['worldBooks',work.worldBookId]];
       ops.at(-1).attachments=attachments.filter(([bucket,key])=>store.byId(lib[bucket],key));
     }
-    if(collection==='dialogueTests')ops.at(-1).attachments=[['worldBooks',work.bookId]];
+    if(collection==='dialogueTests' && work.bookId!=null)ops.at(-1).attachments=[['worldBooks',work.bookId]];
     return {library:next,receipt:ops};
   }
   function restoreExpressions(row,receipt) {

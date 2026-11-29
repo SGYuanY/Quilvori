@@ -3,7 +3,8 @@
 (() => {
   type Id = string | number;
   type Kind = 'characters' | 'worldBooks' | 'personas';
-  type Bucket = Kind | 'assets' | 'stickerPacks';
+  type Attachment = 'worldBooks' | 'assets' | 'stickerPacks';
+  type Bucket = Kind | Attachment | 'dialogueTests';
   type Fields = Record<string, unknown>;
   interface Row extends Fields {
     id: Id;
@@ -26,6 +27,7 @@
     characters: Row[];
     personas: Row[];
     worldBooks: Row[];
+    dialogueTests: Row[];
     assets: Row[];
     stickerPacks: Row[];
     quickReplySets?: ReplySet[];
@@ -45,13 +47,14 @@
   }
   interface Dependency {
     key: string;
-    bucket: 'worldBooks' | 'assets' | 'stickerPacks';
+    bucket: Attachment | 'dialogueTests';
     id: Id;
     row: Row | null;
     role: string;
+    book?: Row;
   }
   type LinkField = 'avatarAssetId' | 'coverAssetId' | 'expressionAssetIds' | 'embeddedBookId' | 'worldBookId' | 'sourceBook' | 'stickerPackId';
-  interface WorkLink {field:LinkField; bucket:Dependency['bucket']; id:Id; role:string;}
+  interface WorkLink {field:LinkField; bucket:Attachment; id:Id; role:string;}
   interface MissingLink extends WorkLink {key:string; currentIds:Id[];}
   type LinkChoice = {mode:'keep'; ids:Id[]} | {mode:'unlink'} | {mode:'replace'; id:Id};
   interface Choices {
@@ -254,7 +257,8 @@
   }
   function dependencies(plan: Review, selectedVersions: ReadonlySet<number>, selected?: ReadonlySet<string>): Dependency[] {
     const found = new Map<string, Dependency>();
-    function add(bucket: Dependency['bucket'], value: unknown, role: string) {
+    const books = new Map<string,Row>();
+    function add(bucket: Attachment, value: unknown, role: string) {
       if (!isId(value)) return;
       const key = keyFor(bucket,value);
       if (found.has(key)) return;
@@ -263,11 +267,64 @@
       if (row && bucket === 'worldBooks' && (!selected || selected.has(key))) inspect(row,'worldBooks');
     }
     function inspect(work: Row, kind: Kind) {
+      if(kind==='worldBooks' && !books.has(String(work.id)))books.set(String(work.id),work);
       for(const link of workLinks(work,kind))add(link.bucket,link.id,link.role);
     }
     inspect(plan.work,plan.kind);
     plan.versions.forEach((v,i) => {if (selectedVersions.has(i)) inspect(v.value,plan.kind);});
+    if(books.size)for(const row of plan.file.dialogueTests || []){
+      if(!isId(row.bookId))continue;
+      const book=books.get(String(row.bookId));
+      if(!book)continue;
+      const key=keyFor('dialogueTests',row.id);
+      found.set(key,{key,bucket:'dialogueTests',id:row.id,row,book,role:'dialogue.cases'});
+    }
     return [...found.values()];
+  }
+  // A backup can carry a different dialogue under a locally occupied ID.
+  // Preserve both and recognize the imported edition if the user retries.
+  function restoreCases(live: Row[], incoming: Row[], destinations: Map<string,Id>, freshId: () => Id): Row[] {
+    if(!incoming.length)return [];
+    const editions=new Map<string,Row[]>(), nextIndex=new Map<string,number>();
+    const occupied=new Set(live.map(row=>String(row.id)));
+    const incomingIds=new Set(incoming.map(row=>String(row.id)));
+    const ownerKey=(bookId: Id, caseId: Id)=>JSON.stringify([String(bookId),String(caseId)]);
+    function contents(row:Row) {
+      const {id,bookId,backupCopyOf,backupCopyIndex,...fields}=row;
+      return fields;
+    }
+    for(const row of live){
+      if(isId(row.backupCopyOf)){
+        const key=String(row.backupCopyOf),index=Number.isSafeInteger(row.backupCopyIndex)?Number(row.backupCopyIndex):1;
+        nextIndex.set(key,Math.max(nextIndex.get(key) ?? 0,index));
+      }
+      if(!isId(row.bookId))continue;
+      const origins=[row.id];
+      if(isId(row.backupCopyOf) && !incomingIds.has(String(row.id)))origins.push(row.backupCopyOf);
+      for(const origin of origins){
+        const key=ownerKey(row.bookId,origin);
+        const matches=editions.get(key);
+        if(matches)matches.push(row);else editions.set(key,[row]);
+      }
+    }
+    const additions:Row[]=[];
+    for(const source of incoming){
+      const owner=isId(source.bookId)?destinations.get(keyFor('worldBooks',source.bookId)):undefined;
+      if(owner===undefined)throw new Error('资料库已变化，请重新打开。');
+      const previous=editions.get(ownerKey(owner,source.id)),fields=contents(source);
+      if(previous?.some(row=>equal(contents(row),fields)))continue;
+      const row:Row={...copy(source),bookId:owner};
+      const sourceId=String(source.id);
+      if(String(owner)!==String(source.bookId) || occupied.has(sourceId)){
+        const index=(nextIndex.get(sourceId) ?? 0)+1;
+        row.id=freshId();
+        row.backupCopyOf=source.id;
+        row.backupCopyIndex=index;
+        nextIndex.set(sourceId,index);
+      }
+      additions.push(row);
+    }
+    return additions;
   }
   function materialize(live: Library, plan: Review, choices: Choices, uid: (prefix: string) => Id, context: Context = {}) {
     if (choices.mode !== 'replace' && choices.mode !== 'copy') throw new Error('存档结构无效');
@@ -366,7 +423,7 @@
       .filter((dep): dep is Dependency & {row: Row} => !!dep.row && choices.dependencies.has(dep.key));
     const id = replacing && current ? current.id : fresh(plan.kind);
     for (const {key,bucket,row} of selected) {
-      if (bucket === 'worldBooks') continue;
+      if (bucket !== 'assets' && bucket !== 'stickerPacks') continue;
       // A repeat restore may already have a matching asset under a new ID because the original collided.
       const sameResource = (other: Row) => other.name === row.name && equal(other,{...row,id:other.id});
       const originalSlot = find(candidate[bucket],row.id);
@@ -402,12 +459,15 @@
     const work = workRow(plan.work,plan.kind,id,identity,replacing ? current : null);
     if (replacing) candidate[plan.kind][candidate[plan.kind].findIndex(row => row.id === id)] = work;
     else candidate[plan.kind].push(work);
+    if(plan.kind==='worldBooks')refs.set(keyFor('worldBooks',plan.work.id),id);
+    const cases=restoreCases(live.dialogueTests || [],selected.filter(dep=>dep.bucket==='dialogueTests').map(dep=>dep.row),refs,()=>fresh('dialogueTests'));
+    if(cases.length)candidate.dialogueTests=[...(live.dialogueTests || []),...cases];
     const importSnapshots = plan.versions.flatMap((v,i) => choices.snapshots.has(i) ? [{
       entity:JSON.stringify([plan.kind,id]),kind:plan.kind,id,time:v.time,reason:v.reason,label:v.label,
       ...(v.operationChanges ? {operationChanges:copy(v.operationChanges)} : {}),
       value:workRow(v.value,plan.kind,id,identity),
     }] : []);
-    return {candidate,work,importSnapshots,previous:replacing ? current : null,changed:!replacing || !equal(current,work)};
+    return {candidate,work,importSnapshots,addedCases:cases.length,previous:replacing ? current : null,changed:!replacing || !equal(current,work)};
   }
   Object.assign(globalThis,{TAWorkRestore:{search,review,dependencies,materialize,snapshotReview,restoreSnapshot,entryReferenceChanges}});
 })();

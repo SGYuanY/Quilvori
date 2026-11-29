@@ -319,14 +319,15 @@
         const group=node('section',undefined,'ctx-slot'); group.append(node('h4',tr(slot.label)+suffix));
         for (const hit of rows) {
           const detail = [entryButton(hit.entry),node('small','≈ '+hit.cost+' token · '+tr('顺序')+' '+(hit.entry.order ?? 100))];
-          if (hit.entry.constant) detail.push(node('small',tr('恒定')));
+          if (hit.activation) detail.push(node('small',hit.activation));
+          else if (hit.entry.constant) detail.push(node('small',tr('恒定')));
           if (hit.hits.length) detail.push(node('small',tr('主关键词')+' · '+hit.hits.join(', ')));
           if (hit.secondary.length) detail.push(node('small',tr('次关键词')+' · '+hit.secondary.join(', ')));
           if (hit.lines.length) detail.push(node('small',tr('对话行')+' '+hit.lines.join(', ')));
           if (hit.parents.length) detail.push(node('small',tr('递归来源')+' · '+hit.parents.map(id=>title(book.entries.find(e=>e.id===id))).join(', ')));
           const line=node('div',undefined,'ctx-hit'); line.append(...detail); group.append(line);
         }
-        const text = node('pre',rows.map(r=>r.entry.content).join('\n'),'ctx-prose'); text.dataset.injection=slot.id; group.append(text);
+        const text = node('pre',rows.map(r=>r.text).join('\n'),'ctx-prose'); text.dataset.injection=slot.id; group.append(text);
         results.append(group);
       }
       if (data.skipped.length) {

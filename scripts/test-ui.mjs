@@ -12,6 +12,7 @@ try {
   const phases={
     'dialogue-tests':'dialogue-tests-ui.cjs',
     'dialogue-storage':'dialogue-storage-ui.cjs',
+    'dialogue-recovery':'dialogue-recovery-ui.cjs',
     'dialogue-concurrency':'dialogue-concurrency-ui.cjs',
     'personas':'personas-ui.cjs',
     'persona-ai':'persona-ai-ui.cjs',

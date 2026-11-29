@@ -238,6 +238,7 @@
     }
     function dependencies(plan, selectedVersions, selected) {
         const found = new Map();
+        const books = new Map();
         function add(bucket, value, role) {
             if (!isId(value))
                 return;
@@ -250,13 +251,78 @@
                 inspect(row, 'worldBooks');
         }
         function inspect(work, kind) {
+            if (kind === 'worldBooks' && !books.has(String(work.id)))
+                books.set(String(work.id), work);
             for (const link of workLinks(work, kind))
                 add(link.bucket, link.id, link.role);
         }
         inspect(plan.work, plan.kind);
         plan.versions.forEach((v, i) => { if (selectedVersions.has(i))
             inspect(v.value, plan.kind); });
+        if (books.size)
+            for (const row of plan.file.dialogueTests || []) {
+                if (!isId(row.bookId))
+                    continue;
+                const book = books.get(String(row.bookId));
+                if (!book)
+                    continue;
+                const key = keyFor('dialogueTests', row.id);
+                found.set(key, { key, bucket: 'dialogueTests', id: row.id, row, book, role: 'dialogue.cases' });
+            }
         return [...found.values()];
+    }
+    // A backup can carry a different dialogue under a locally occupied ID.
+    // Preserve both and recognize the imported edition if the user retries.
+    function restoreCases(live, incoming, destinations, freshId) {
+        if (!incoming.length)
+            return [];
+        const editions = new Map(), nextIndex = new Map();
+        const occupied = new Set(live.map(row => String(row.id)));
+        const incomingIds = new Set(incoming.map(row => String(row.id)));
+        const ownerKey = (bookId, caseId) => JSON.stringify([String(bookId), String(caseId)]);
+        function contents(row) {
+            const { id, bookId, backupCopyOf, backupCopyIndex, ...fields } = row;
+            return fields;
+        }
+        for (const row of live) {
+            if (isId(row.backupCopyOf)) {
+                const key = String(row.backupCopyOf), index = Number.isSafeInteger(row.backupCopyIndex) ? Number(row.backupCopyIndex) : 1;
+                nextIndex.set(key, Math.max(nextIndex.get(key) ?? 0, index));
+            }
+            if (!isId(row.bookId))
+                continue;
+            const origins = [row.id];
+            if (isId(row.backupCopyOf) && !incomingIds.has(String(row.id)))
+                origins.push(row.backupCopyOf);
+            for (const origin of origins) {
+                const key = ownerKey(row.bookId, origin);
+                const matches = editions.get(key);
+                if (matches)
+                    matches.push(row);
+                else
+                    editions.set(key, [row]);
+            }
+        }
+        const additions = [];
+        for (const source of incoming) {
+            const owner = isId(source.bookId) ? destinations.get(keyFor('worldBooks', source.bookId)) : undefined;
+            if (owner === undefined)
+                throw new Error('资料库已变化，请重新打开。');
+            const previous = editions.get(ownerKey(owner, source.id)), fields = contents(source);
+            if (previous?.some(row => equal(contents(row), fields)))
+                continue;
+            const row = { ...copy(source), bookId: owner };
+            const sourceId = String(source.id);
+            if (String(owner) !== String(source.bookId) || occupied.has(sourceId)) {
+                const index = (nextIndex.get(sourceId) ?? 0) + 1;
+                row.id = freshId();
+                row.backupCopyOf = source.id;
+                row.backupCopyIndex = index;
+                nextIndex.set(sourceId, index);
+            }
+            additions.push(row);
+        }
+        return additions;
     }
     function materialize(live, plan, choices, uid, context = {}) {
         if (choices.mode !== 'replace' && choices.mode !== 'copy')
@@ -375,7 +441,7 @@
             .filter((dep) => !!dep.row && choices.dependencies.has(dep.key));
         const id = replacing && current ? current.id : fresh(plan.kind);
         for (const { key, bucket, row } of selected) {
-            if (bucket === 'worldBooks')
+            if (bucket !== 'assets' && bucket !== 'stickerPacks')
                 continue;
             // A repeat restore may already have a matching asset under a new ID because the original collided.
             const sameResource = (other) => other.name === row.name && equal(other, { ...row, id: other.id });
@@ -423,12 +489,17 @@
             candidate[plan.kind][candidate[plan.kind].findIndex(row => row.id === id)] = work;
         else
             candidate[plan.kind].push(work);
+        if (plan.kind === 'worldBooks')
+            refs.set(keyFor('worldBooks', plan.work.id), id);
+        const cases = restoreCases(live.dialogueTests || [], selected.filter(dep => dep.bucket === 'dialogueTests').map(dep => dep.row), refs, () => fresh('dialogueTests'));
+        if (cases.length)
+            candidate.dialogueTests = [...(live.dialogueTests || []), ...cases];
         const importSnapshots = plan.versions.flatMap((v, i) => choices.snapshots.has(i) ? [{
                 entity: JSON.stringify([plan.kind, id]), kind: plan.kind, id, time: v.time, reason: v.reason, label: v.label,
                 ...(v.operationChanges ? { operationChanges: copy(v.operationChanges) } : {}),
                 value: workRow(v.value, plan.kind, id, identity),
             }] : []);
-        return { candidate, work, importSnapshots, previous: replacing ? current : null, changed: !replacing || !equal(current, work) };
+        return { candidate, work, importSnapshots, addedCases: cases.length, previous: replacing ? current : null, changed: !replacing || !equal(current, work) };
     }
     Object.assign(globalThis, { TAWorkRestore: { search, review, dependencies, materialize, snapshotReview, restoreSnapshot, entryReferenceChanges } });
 })();

@@ -1094,6 +1094,7 @@
       ['角色', lib.characters.length],
       ['persona.titlePage', lib.personas.length],
       ['世界书', lib.worldBooks.length],
+      ['dialogue.cases',lib.dialogueTests.length],
       ['提示词', lib.promptPresets.length],
       ['群', lib.groups.length],
       ['聊天', lib.chats.length],
@@ -1121,6 +1122,7 @@
       <p class="help">${UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}</p>
     </div>`;
     mountPageAssist(stage, 'backup');
+    root.TAIntegrityPanel.detachedCases(stage,lib);
     root.TAIntegrityPanel.alternatives(stage,lib);
     root.TAHistoryPanel.mountOverview(stage);
     async function restoreFile(file,single=false) {
@@ -1143,6 +1145,11 @@
           } catch(error) {mergeError=UI.t(error.message);}
         }
         const content=review?.content || document.createElement('div');
+        const detached=normalized.dialogueTests.filter(test=>test.bookId===null).length;
+        if(detached){
+          const note=document.createElement('p');
+          note.textContent=UI.t('backup.detachedTitle',{count:detached})+' · '+UI.t('backup.detachedHelp');content.prepend(note);
+        }
         if(workState){
           const count=(s)=>UI.t('backup.workCounts',{d:s.drafts.length,v:s.versions.length,p:s.limits.length,r:s.records.length});
           const details=document.createElement('section');details.className='stack';
@@ -1358,6 +1365,6 @@
   }
 
   root.TALibraryDB.start({
-    home, resources: stage => root.TAResourcePanel.render(stage), themes:stage=>root.TAThemeWorkshop.render(stage), studio, characters:root.TACharacterEditor.render, personas:stage=>root.TAPersonaPanel.render(stage), lore:root.TAWorldEditor.render, prompts, groups, chat, assets, regex, quick, timeline, graph, check:root.TAConsistencyPanel.render, script, backup, sections, memory, tutorial,
+    home, resources: stage => root.TAResourcePanel.render(stage), themes:stage=>root.TAThemeWorkshop.render(stage), studio, characters:root.TACharacterEditor.render, personas:stage=>root.TAPersonaPanel.render(stage), lore:stage=>{root.TAWorldEditor.render(stage);root.TAIntegrityPanel.detachedCases(stage,UI.state.lib,true);}, prompts, groups, chat, assets, regex, quick, timeline, graph, check:root.TAConsistencyPanel.render, script, backup, sections, memory, tutorial,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

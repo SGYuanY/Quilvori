@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../js/store.js';
+import '../js/formats.js';
 import '../js/context-tools.js';
 import '../js/dialogue-tests.js';
 
@@ -129,6 +130,52 @@ test('rank follows injected group order, with separate depth, role, outlet and t
   const control = simulate(revision, scenario.dialogue, scenario);
   assert.deepEqual([after.tokens, after.outletTokens, after.budgetUsed, after.limit],
     [control.spent, control.outletTokens, control.budgetUsed, control.limit]);
+});
+
+test('a probability roll can free or consume budget without recursion and only dependent expectations need review',()=>{
+  const fixture=book(entry('early',{order:400,content:'E'}),
+    entry('optional',{order:300,content:'Lengthy harbor record. '.repeat(25),stSettings:{probability:50}}),
+    entry('short',{order:200,content:'Ferry.'}),entry('permanent',{order:100,content:'Exempt.',stSettings:{ignoreBudget:true}}),
+    entry('absent',{keys:['unrelated'],order:10}));
+  const scenario=example([expect('early',true),expect('short',false),expect('permanent',true),expect('absent',false)],{budget:32});
+  const report=run(fixture,scenario);
+  assert.equal(report.status,'review');
+  assert.deepEqual(report.checks.map(r=>r.verdict),['pass','verify','pass','pass']);
+  assert.equal(report.checks[1].reason,'可用预算取决于其他条目的运行结果');
+  // Two limiting rolls independently predict opposite activations of the short entry.
+  for(const [probability,outcome] of [[0,'unexpected'],[100,'pass']]){
+    const fixed=structuredClone(fixture);fixed.entries[1].stSettings.probability=probability;
+    assert.equal(run(fixed,scenario).checks[1].verdict,outcome);
+  }
+  fixture.entries[1].content='Fits comfortably.';
+  assert.equal(run(fixture,scenario).checks[1].verdict,'unexpected');
+  // Once the first affordable mandatory entry consumes the remaining budget,
+  // the next mandatory entry cannot fit on any path, even if the roll fails.
+  const tight=book(entry('maybe',{order:300,content:'x'.repeat(80),stSettings:{probability:20}}),
+    entry('one',{order:200,content:'x'.repeat(20)}),entry('two',{order:100,content:'x'.repeat(20)}));
+  assert.deepEqual(run(tight,example([expect('one',true),expect('two',false)],{budget:10})).checks.map(r=>r.verdict),['verify','pass']);
+});
+test('activation decorators and delayed levels produce definite corrected expectations; empty injected text keeps its activation',()=>{
+  const draft=book(entry('force',{keys:[],content:'@@activate\nBell.'}),
+    entry('quiet',{constant:true,content:'@@dont_activate\nHush.'}),
+    entry('empty',{keys:[],content:'@@activate\n'}),entry('late',{keys:['quay'],stSettings:{delayUntilRecursion:1}}),
+    entry('later',{keys:['quay'],stSettings:{delayUntilRecursion:2}}));
+  const report=run(draft,example([expect('force',false),expect('quiet',true),expect('empty',true),expect('late',false),expect('later',false)]));
+  assert.deepEqual(report.checks.map(row=>row.verdict),['unexpected','missed','pass','unexpected','unexpected']);
+  assert.equal(report.verify.length,0);
+  assert.equal(report.active.find(row=>row.id==='force').tokens,estimate('Bell.').tokens);
+  assert.equal(report.active.some(row=>row.id==='empty'),false);
+});
+
+test('optional external activations can consume a later budget while unrelated runtime filters cannot',()=>{
+  for(const [settings,dependent] of [[{vectorized:true},true],[{sticky:2,probability:0},true],[{matchPersonaDescription:true},true],
+    [{matchPersonaDescription:true,scanDepth:0},false],[{characterFilter:{names:['Pilot']}},false]]){
+    const draft=book(entry('external',{order:200,content:'s'.repeat(250),keys:['absent name'],stSettings:settings}),
+      entry('short',{order:100,content:'Bell.'}));
+    const result=run(draft,example([expect('short',true)],{budget:32}));
+    assert.equal(result.checks[0].verdict,dependent?'verify':'pass',JSON.stringify(settings));
+    assert.deepEqual(ids(result.active),['short']);
+  }
 });
 
 test('a change between same-rank outlets is visible and enumeration of independent slots is immaterial', () => {

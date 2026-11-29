@@ -111,6 +111,64 @@ test('delayed recursion starts with the first configured level once a seed enabl
   const seeded=C.simulate(book(entry('seed',{constant:true}),waiting),'rain',{recursion:true});
   assert.equal(seeded.selected.find(row=>row.entry.id==='wait').round,1);
 });
+test('native activation decorators respect fallbacks, gates, emitted text, token costs and recursive sources',()=>{
+  const forced=entry('force',{content:'@@activate\nFerry bell.',keys:['inland']});
+  const body=forced.content;
+  const draft=book(forced,
+    entry('absent',{constant:true,content:'@@dont_activate\nNever emitted.',stSettings:{probability:25}}),
+    entry('both',{content:'@@dont_activate\n@@activate\nPriority.',keys:[]}),
+    entry('fallback',{content:'@@unknown\n@@@activate\nFallback.',keys:[]}),
+    entry('no-fallback',{content:'@@@activate\nOrdinary.',keys:[]}),
+    entry('near-miss',{content:'@@activate-extra\n@@@activate\nOrdinary.',keys:[]}),
+    entry('disabled',{content:'@@activate\nHidden.',enabled:false}),
+    entry('zero',{content:'@@activate\nHidden.',stSettings:{probability:0}}),
+    entry('child',{keys:['Ferry bell.'],content:'Reached.'}),
+    entry('directive-match',{keys:['@@activate'],content:'Phantom.'}));
+  const result=C.simulate(draft,'unrelated',{recursion:true});
+  assert.equal(forced.content,body);
+  assert.deepEqual(ids(result.selected),['force','both','fallback','child']);
+  assert.deepEqual(native(result.selected.find(row=>row.entry.id==='child').parents),['force']);
+  assert.deepEqual(native(result.groups.get('before_char').map(row=>row.text)),['Reached.','Fallback.','Priority.','Ferry bell.']);
+  assert.equal(result.spent,C.estimate('Reached.\nFallback.\nPriority.\nFerry bell.').tokens);
+  assert.equal(result.budgetUsed,['Reached.','Fallback.','Priority.','Ferry bell.'].reduce((sum,s)=>sum+C.estimate(s+'\n').tokens,0));
+  assert.equal(result.verifyInST.length,0);
+  assert.equal(result.skipped.find(row=>row.entry.id==='absent').reason,'由 @@dont_activate 抑制');
+  assert.deepEqual(ids(C.simulate(book(forced),'',{budget:C.estimate('Ferry bell.\n').tokens+1}).selected),['force']);
+  const bare=C.simulate(book(entry('only',{content:'@@activate'}),entry('empty',{content:'@@activate\n'})),'');
+  assert.deepEqual(ids(bare.selected),['only','empty']);
+  assert.deepEqual(native(bare.groups.get('before_char').map(row=>row.text)),['@@activate']);
+});
+test('tied allocations and each injection slot use the native exported UID enumeration and activation pass',()=>{
+  const rows=[7,undefined,1,7,0xffffffff+4,0xffffffff].map((stUid,i)=>entry('work-'+i,{stUid,content:String(i),constant:true}));
+  // Reserved and duplicate UIDs, missing UIDs and out-of-range object index keys.
+  assert.deepEqual(native(F.entryNumbers(rows)),[7,0,1,2,0xffffffff+4,0xffffffff]);
+  for(const position of ['before_char','after_char','at_depth','outlet']){
+    const draft=book(...rows.map(item=>({...item,position,outletName:'news'})));
+    const json=F.bookToWorldInfo(draft),wireOrder=Object.values(json.entries).map(e=>e.content);
+    const result=C.simulate(draft,'');
+    assert.deepEqual(Array.from(result.selected,r=>r.text),wireOrder);
+    assert.deepEqual(Array.from([...result.groups.values()][0],r=>r.text),position==='outlet'?wireOrder:wireOrder.toReversed());
+    const one=C.simulate(draft,'',{budget:2});assert.deepEqual(Array.from(one.selected,r=>r.text),wireOrder.slice(0,1));
+  }
+  const delayed=entry('delayed',{stUid:0,keys:['bell'],content:'Delayed.'});
+  const seed=entry('seed',{stUid:7,keys:['harbor'],content:'bell'});
+  assert.deepEqual(ids(C.simulate(book(delayed,seed),'harbor',{recursion:true}).groups.get('before_char')),['delayed','seed']);
+});
+test('remaining native delay levels schedule scans with ordinary recursion off and preserve per-entry exclusion',()=>{
+  const delayed=(id,n,options={})=>entry(id,{keys:['harbor'],content:id,stSettings:{delayUntilRecursion:n,...options}});
+  const first=delayed('first',true,{excludeRecursion:true}),second=delayed('second',2);
+  const seed=entry('seed',{keys:['harbor'],content:'boarding'});
+  const child=entry('child',{keys:['boarding'],content:'not normally rescanned'});
+  const noLevels=C.simulate(book(seed,child,first),'harbor',{recursion:false});
+  assert.deepEqual(ids(noLevels.selected),['seed']);
+  const both=C.simulate(book(seed,child,first,second),'harbor',{recursion:false});
+  assert.deepEqual(ids(both.selected),['seed','child','first','second']);
+  assert.deepEqual(Array.from(both.selected,r=>r.round),[0,1,1,1]);
+  assert.deepEqual(ids(C.simulate(book(first,second),'harbor',{recursion:true}).selected),['second']);
+  const deferred={...delayed('exempt',2,{ignoreBudget:true}),keys:['boarding']};
+  const clipped=C.simulate(book({...seed,content:'boarding '.repeat(40)},delayed('first',1),deferred),'harbor',{budget:12,recursion:false});
+  assert.deepEqual(ids(clipped.selected),['exempt']);
+});
 test('large book directory paginates grouped results and reveals a target beyond the initial page',()=>{
   const entries=Array.from({length:1050},(_,i)=>entry('entry-'+i,{comment:'Title '+i,content:i===1037?'needle in final group':'body',secondaryKeys:i===47?['needle in keys']:[],position:i<1000?'before_char':'after_char'}));
   const defs=[{id:'before_char',label:'Before'},{id:'after_char',label:'After'}];

@@ -391,6 +391,9 @@
     const key=idKey(left);
     return key!==undefined && key===idKey(right);
   }
+  function sameDialogueOwner(a,b) {
+    return sameId(a.bookId,b.bookId) || (a.bookId===null && b.bookId===null && sameId(a.detachedBookId,b.detachedBookId));
+  }
   // HTML controls and URLs carry strings. Collections already reject numbered and
   // string IDs with the same spelling, so resolve the stored record before using its ID.
   function byId(list,id) {
@@ -460,7 +463,8 @@
       }
       for (const child of rule.children || []) row[child] = checkedRows(row,child,path + '.' + child);
       if (path==='dialogueTests') {
-        if (!validId(row.bookId)) invalid(location+'.bookId');
+        if (row.bookId===null ? !validId(row.detachedBookId) : !validId(row.bookId) || own(row,'detachedBookId'))
+          invalid(location+'.bookId');
         for (const field of ['name','dialogue']) if (!row[field]?.trim()) invalid(location+'.'+field);
         for (const field of ['budget','scanDepth','expectations']) if (!own(value,field)) invalid(location+'.'+field);
         if (row.scanDepth>1000) invalid(location+'.scanDepth');
@@ -505,9 +509,16 @@
     if (!tests.length) return;
     const owners = new Map(books.map(book => [idKey(book.id),book]));
     const entryIds = new Map();
-    for (const [index,test] of tests.entries()) {
+    for (const test of tests) {
+      if (test.bookId===null) continue;
       const book = owners.get(idKey(test.bookId));
-      if (!book) invalid('dialogueTests['+index+'].bookId');
+      if (!book) {
+        // Older workbenches could delete a book without understanding its cases.
+        // A later import may reuse the same local ID for an unrelated book.
+        test.detachedBookId=test.bookId;
+        test.bookId=null;
+        continue;
+      }
       test.bookId = book.id;
       if (!test.expectations.length) continue;
       if (!entryIds.has(book)) entryIds.set(book, new Map(book.entries.map(entry => [idKey(entry.id),entry.id])));
@@ -565,7 +576,17 @@
   const PREVIOUS = KEY + '.previous';
   const databaseMarker = 'quilvori.library.indexeddb';
   const databaseRedirect = 'quilvori-library:IndexedDB';
-  let lastRead, recoveryRequired = false;
+  let lastRead, legacySaveNumber=0, recoveryRequired = false;
+  function legacyRevision() {
+    if(lastRead===undefined)return legacySaveNumber;
+    try{return localStorage.getItem(databaseMarker)!=='1' && localStorage.getItem(KEY)===lastRead ? legacySaveNumber : null;}
+    catch{throw new Error('无法读取原始存档');}
+  }
+  function savedLegacy(raw) {
+    if(raw===lastRead)return;
+    lastRead=raw;legacySaveNumber++;
+    if(root.document && root.Event)root.dispatchEvent?.(new root.Event('quilvori-library-changed'));
+  }
   function parseSaved(raw) { return verify(JSON.parse(raw)); }
   function verify(data) {
     if (!isRecord(data) || ![...topRows,'graph','timeline'].some(field => own(data,field))) invalid('library');
@@ -592,7 +613,7 @@
     const verified = parseSaved(JSON.stringify(library));
     const json = JSON.stringify(verified);
     localStorage.setItem(KEY, json);
-    lastRead = json;
+    savedLegacy(json);
     recoveryRequired = false;
   }
 
@@ -637,7 +658,7 @@
       wrapped.code = quota ? 'quota' : 'no-storage';
       throw wrapped;
     }
-    lastRead = json;
+    savedLegacy(json);
     if (previous && previous !== json) {
       try { localStorage.setItem(PREVIOUS, previous); } catch (_) { /* The primary write succeeded. */ }
     }
@@ -807,7 +828,11 @@
     // Check both inputs, but merge the *supplied* fields. Defaults in an old backup must never erase a local edit.
     const local = verify(base);
     if (!isRecord(incoming)) invalid('library');
-    normalize(incoming);
+    const verified=normalize(incoming);
+    // Identify cases detached in the incoming library before a local book with
+    // the same ID could make them appear attached in the combined library.
+    if (own(incoming,'dialogueTests') && own(incoming,'worldBooks'))
+      incoming={...incoming,dialogueTests:verified.dialogueTests};
     const aligned=alignPersonaBackup(local,incoming);
     incoming=aligned.source;
     if(review)review.personas=aligned;
@@ -889,7 +914,7 @@
       if(path==='personas.nativeExtras')return structuredClone(backup);
       // Removing an assertion is itself an edit. Combining memberships here could
       // silently reinstate an old assertion, or attach it to another manuscript.
-      if(path==='dialogueTests.expectations' || (path==='dialogueTests' && isRecord(current) && !sameId(current.bookId,backup.bookId)))
+      if(path==='dialogueTests.expectations' || (path==='dialogueTests' && isRecord(current) && !sameDialogueOwner(current,backup)))
         return structuredClone(backup);
       if (Array.isArray(backup)) return mergeList(current,backup,path);
       if (isRecord(backup)) {
@@ -942,8 +967,9 @@
   }
 
   root.TAStore = {
+    legacyRevision,
     personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
-    collections: Object.freeze(topRows), byId, idKey, sameId, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
+    collections: Object.freeze(topRows), byId, idKey, sameId, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
     KEY, databaseMarker, databaseRedirect, uid, emptyLibrary, demoLibrary, normalize, verify, load, recover, save, erase, merge, bytes, storageOk,
   };
   if(typeof module!=='undefined' && module.exports)module.exports=root.TAStore;

@@ -89,10 +89,43 @@
     }
     item.ontoggle=draw;item.open=expanded;draw();return item;
   }
+  const published=new WeakMap();
+  function checkPublishedReports() {
+    const checks=new Map();
+    for(const host of document.querySelectorAll('[data-dialogue-published]')){
+      const stamp=published.get(host);
+      if(!stamp)continue;
+      if(!checks.has(stamp.snapshot))checks.set(stamp.snapshot,root.TALibraryDB.assertCurrent(stamp.snapshot));
+      checks.get(stamp.snapshot).then(revision=>{
+        if(!host.isConnected || published.get(host)!==stamp || stamp.revision==null || revision===stamp.revision)return;
+        // An unrelated save in this same window need not hide useful results.
+        // Clearly label which manuscript revision the displayed checks used.
+        host.dataset.dialoguePublished='earlier';
+        stamp.status.textContent=t('earlierReport',{tested:stamp.revision,current:revision});
+      },error=>{
+        if(!host.isConnected || published.get(host)!==stamp)return;
+        published.delete(host);delete host.dataset.dialoguePublished;
+        const notice=node('p',error.code==='library-revision'?t('reportStale'):tr(error.message),'help');
+        notice.setAttribute('role','alert');host.replaceChildren(notice);
+      });
+    }
+  }
+  let monitoring=false;
+  function monitorReports(){
+    if(monitoring)return;
+    monitoring=true;
+    root.addEventListener('quilvori-library-changed',checkPublishedReports);
+    root.addEventListener('focus',checkPublishedReports);
+    root.addEventListener('pageshow',checkPublishedReports);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkPublishedReports();});
+  }
   function mountReport(host) {
     host.dataset.noTranslate='';
     let generation=0;
-    function clear(){generation++;host.replaceChildren();host.removeAttribute('aria-busy');}
+    function clear(){
+      generation++;published.delete(host);delete host.dataset.dialoguePublished;
+      host.replaceChildren();host.removeAttribute('aria-busy');
+    }
     async function run(cases,getVersions) {
       clear();
       const token=generation;
@@ -101,7 +134,7 @@
       status.setAttribute('role','status');
       host.append(status);host.setAttribute('aria-busy','true');
       try {
-        await root.TALibraryDB.assertCurrent();
+        const initialRevision=await root.TALibraryDB.assertCurrent();
         if(!current())return;
         const versions=await getVersions();
         if(!current())return;
@@ -119,12 +152,23 @@
             tick=performance.now();
           }
         }
-        await root.TALibraryDB.assertCurrent();
-        if(!current())return;
-        status.textContent=[t('local'),...Array.from(counts,([key,count])=>t(key)+' '+count)].join(' · ');
+        // Register before the final read: a foreign commit can notify us after
+        // IDB takes the read's snapshot but before its result reaches this task.
+        const stamp={snapshot:versions.before?.seq,status};
+        monitorReports();published.set(host,stamp);host.dataset.dialoguePublished='checking';
+        const revision=await root.TALibraryDB.assertCurrent(stamp.snapshot);
+        if(!current() || published.get(host)!==stamp)return;
+        if(revision!==initialRevision)throw new Error('dialogue.changedDuringTest');
+        const summary=[t('local'),...Array.from(counts,([key,count])=>t(key)+' '+count)];
+        summary.push(t(root.TALibraryDB.database()?'libraryVersion':'windowVersion',{revision}));
+        status.textContent=summary.join(' · ');
+        stamp.revision=revision;host.dataset.dialoguePublished='current';
         host.append(fragment);
       } catch(error){
-        if(current()){status.setAttribute('role','alert');status.textContent=tr(error.message);}
+        if(current()){
+          published.delete(host);delete host.dataset.dialoguePublished;
+          status.setAttribute('role','alert');status.textContent=tr(error.message);
+        }
       } finally {if(current())host.removeAttribute('aria-busy');}
     }
     return {clear,run};

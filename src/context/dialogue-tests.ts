@@ -9,13 +9,13 @@
   type Case = Settings & {id: Id; name: string; bookId: Id; dialogue: string; expectations: Expectation[]};
   type Simulation = {
     groups: Map<string, {entry: Entry; cost: number}[]>;
-    selected: {entry: Entry; conditional?: boolean}[];
+    selected: {entry: Entry}[];
     skipped: {entry: Entry; reason: string}[];
     verifyInST: {entry: Entry; reasons: string[]}[];
     spent: number; outletTokens: number; budgetUsed: number; limit: number;
   };
   const app = globalThis as typeof globalThis & {
-    TAContext: {simulate(book: Book, dialogue: string, options: Settings & {probeRecursion?: boolean}): Simulation};
+    TAContext: {simulate(book: Book, dialogue: string, options: Settings): Simulation};
     TAStore: {sameId(a: Id, b: Id): boolean};
   };
 
@@ -47,22 +47,10 @@
     }
     // Library validation guarantees one entry per stringified ID, including 0.
     const entries = new Map(book.entries.map(entry => [String(entry.id), entry]));
-    const selected = new Set(active.map(row => String(row.id)));
+    const selected = new Set(simulation.selected.map(row => String(row.entry.id)));
     const skipped = new Map(simulation.skipped.map(row => [String(row.entry.id), row.reason]));
     const verify = simulation.verifyInST.map(({entry, reasons}) => ({...named(entry), reasons}));
     const uncertain = new Map(verify.map(row => [String(row.id), row.reasons]));
-    if (recursion && uncertain.size) {
-      const probe = app.TAContext.simulate(book, dialogue, {...settings, probeRecursion: true});
-      const possibleIds = new Set(probe.selected.map(row => String(row.entry.id)));
-      const dependent = probe.selected.filter(row => row.conditional).concat(
-        simulation.selected.filter(row => !possibleIds.has(String(row.entry.id))));
-      for (const {entry} of dependent) {
-        const id = String(entry.id);
-        if (uncertain.has(id)) continue;
-        const reasons = ['递归触发取决于酒馆运行时'];
-        uncertain.set(id, reasons); verify.push({...named(entry), reasons});
-      }
-    }
     const checks = testCase.expectations.map(({id, name, active: expected}): Check => {
       const key = String(id), entry = entries.get(key);
       if (!entry) return {id, name: name || key, expected, actual: null, verdict: 'missing', reason: ''};

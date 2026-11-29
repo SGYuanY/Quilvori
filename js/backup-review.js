@@ -78,7 +78,7 @@
         add(path,names,owner,a,b);return;
       }
       if (owner?.collection==='dialogueTests' && (path.at(-1)==='expectations' ||
-          (path.length===owner.path.length && !store().sameId(a.bookId,b.bookId)))) {
+          (path.length===owner.path.length && !store().sameDialogueOwner(a,b)))) {
         add(path,names,owner,a,b);return;
       }
       if(Array.isArray(a) && Array.isArray(b)) {
@@ -197,6 +197,7 @@
       // belongs to the copied book even when both devices used the same test ID.
       const existing=new Map(result.dialogueTests.map(test=>[String(test.id),test]));
       for(const test of active.incoming.dialogueTests){
+        if(test.bookId===null)continue;
         const key=String(test.id),bookCopy=copies.get('worldBooks').get(String(test.bookId));
         if(bookCopy==null || copies.get('dialogueTests')?.has(key) || store().sameId(existing.get(key)?.bookId,bookCopy))continue;
         addCopy('dialogueTests',result.dialogueTests,test.id,{...clone(test),bookId:bookCopy});

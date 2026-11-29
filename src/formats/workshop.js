@@ -1100,6 +1100,7 @@
 
   root.TAFormats = {
     ...cardWorld,
+    entryNumbers,
     PLACEMENTS,
     ACTIVATION,
     regexToExport,

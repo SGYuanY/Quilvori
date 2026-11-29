@@ -36,6 +36,8 @@
   }
   const keysOf = list => (Array.isArray(list) ? list : []).map(key=>String(key).trim()).filter(Boolean);
   const unsupportedKey = key => /^\/.+\/[dgimsuvy]*$/s.test(key) || key.includes('{{');
+  const externalTextFields=['matchPersonaDescription','matchCharacterDescription','matchCharacterPersonality',
+    'matchCharacterDepthPrompt','matchScenario','matchCreatorNotes'];
   function match(text, key, entry) {
     if (!key || unsupportedKey(key)) return false;
     const source = entry.caseSensitive ? text : text.toLowerCase();
@@ -55,16 +57,38 @@
       default: return hits > 0 || (unknown ? null : false);   // AND ANY
     }
   }
-  function trigger(entry, sources, round, delay, probe) {
+  function activationText(content) {
+    let activation = '';
+    if (content.startsWith('@@')) {
+      // Native world info consumes consecutive directive lines. A triple-@
+      // fallback is considered only after an unknown directive.
+      const lines=content.split('\n');
+      let fallback=false;
+      for (let i=0;i<lines.length;i++) {
+        const line=lines[i];
+        if (!line.startsWith('@@')) return {text:lines.slice(i).join('\n'),activation};
+        if (line.startsWith('@@@') && !fallback) continue;
+        const directive=line.startsWith('@@@') ? line.slice(1) : line;
+        fallback=!directive.startsWith('@@activate') && !directive.startsWith('@@dont_activate');
+        if (directive==='@@activate' || (directive==='@@dont_activate' && !activation)) activation=directive;
+      }
+    }
+    // The native parser retains the original text when every line is a directive.
+    return {text:content,activation};
+  }
+  function trigger({entry,text,activation}, sources, round, delay, recursion, probe) {
     const settings = entry.stSettings || {};
+    const possibleSticky=probe && Number(settings.sticky)>0;
     if (entry.enabled === false) return {reason:'已停用'};
-    if (!String(entry.content || '').trim()) return {reason:'空正文'};
+    if (!text.trim() && !activation) return {reason:'空正文'};
     if (entry.position === 'outlet' && !entry.outletName) return {reason:'缺少出口名'};
-    if (settings.useProbability !== false && Number(settings.probability ?? 100) === 0) return {reason:'概率为零'};
-    if (round && settings.excludeRecursion) return {reason:'跳过递归'};
+    if (!possibleSticky && settings.useProbability !== false && Number(settings.probability ?? 100) === 0) return {reason:'概率为零'};
+    if (!possibleSticky && round && recursion && settings.excludeRecursion) return {reason:'跳过递归'};
     const requiredDelay = Number(settings.delayUntilRecursion || 0);
-    if (requiredDelay > 0 && (!round || requiredDelay > delay)) return {reason:'等待递归'};
-    if (entry.constant) return {reason:'',hits:[],secondary:[],lines:[],parents:[]};
+    if (!possibleSticky && requiredDelay > 0 && (!round || requiredDelay > delay)) return {reason:'等待递归'};
+    if (activation==='@@dont_activate') return {reason:'由 @@dont_activate 抑制'};
+    if (entry.constant || activation==='@@activate') return {reason:'',hits:[],secondary:[],lines:[],parents:[]};
+    if (possibleSticky || (probe && settings.vectorized)) return {reason:'',conditional:true,hits:[],secondary:[],lines:[],parents:[]};
     const keys = keysOf(entry.keys), secondary = keysOf(entry.secondaryKeys);
     const hits = keys.filter(key=>sources.some(row=>match(row.text,key,entry)));
     const unknownPrimary = keys.some(unsupportedKey);
@@ -85,97 +109,133 @@
     }
     return {...evidence,reason:''};
   }
-  function runtimeChecks(entry,reason) {
-    if (entry.enabled === false || !String(entry.content || '').trim()) return [];
+  function runtimeChecks({entry,text,activation},reason) {
     const settings = entry.stSettings || {}, checks = [];
+    if (entry.enabled === false || activation==='@@dont_activate' || (!text.trim() && !activation) ||
+        (reason==='概率为零' && !(Number(settings.sticky)>0))) return [];
     if (reason === '正则或宏需在酒馆验证') checks.push('正则或宏关键词');
-    if (String(entry.content).includes('{{')) checks.push('正文宏展开');
+    if (text.includes('{{')) checks.push('正文宏展开');
     const probability = Number(settings.probability ?? 100);
     if (settings.useProbability !== false && probability > 0 && probability < 100) checks.push('概率抽取');
     if (settings.group) checks.push('分组抽选');
     if ([settings.sticky,settings.cooldown,settings.delay].some(n=>Number(n)>0)) checks.push('跨轮计时');
     if (settings.vectorized) checks.push('向量检索');
     if (settings.automationId || settings.triggers?.length || settings.characterFilter?.names?.length ||
-      settings.characterFilter?.tags?.length || ['matchPersonaDescription','matchCharacterDescription','matchCharacterPersonality',
-        'matchCharacterDepthPrompt','matchScenario','matchCreatorNotes'].some(key=>settings[key]===true)) checks.push('运行环境与外部上下文');
+      settings.characterFilter?.tags?.length || externalTextFields.some(key=>settings[key]===true)) checks.push('运行环境与外部上下文');
     return checks;
   }
   function simulate(book, dialogue, options = {}) {
     const lines = String(dialogue || '').split(/\r?\n/).map((text,i)=>({text,line:i+1})).filter(row=>row.text.trim());
     const limit = Math.max(0, Math.floor(Number(options.budget ?? 2048) || 0));
+    const uids=root.TAFormats.entryNumbers(book.entries);
+    const candidates=book.entries.map((entry,index)=>{
+      const parsed=activationText(String(entry.content ?? ''));
+      // Object.keys(native.entries) enumerates array-index UIDs numerically,
+      // followed by larger (non-index) UIDs in original insertion order.
+      const nativeRank=uids[index]<0xffffffff ? uids[index] : 0xffffffff+index;
+      const size=parsed.text===entry.content ? entrySize(entry) : estimate(parsed.text);
+      return {entry,index,nativeRank,...parsed,size};
+    });
+    candidates.sort((a,b)=>(b.entry.order ?? 100)-(a.entry.order ?? 100) || a.nativeRank-b.nativeRank);
+    const scan=probe=>scanCandidates(candidates,lines,limit,options,probe);
+    if (options.probeRecursion) return scan(true);
+    const result=scan(false);
+    if (result.verifyInST.length) {
+      const probe=scan(true);
+      const uncertain=new Set(result.verifyInST.map(row=>row.entry));
+      const possible=new Set(probe.selected.map(row=>row.entry));
+      const dependent=probe.selected.filter(row=>row.conditional).concat(result.selected.filter(row=>!possible.has(row.entry)));
+      for (const row of dependent) if (!uncertain.has(row.entry)) {
+        uncertain.add(row.entry);
+        const reason=row.budgetConditional ? '可用预算取决于其他条目的运行结果' : '递归触发取决于酒馆运行时';
+        result.verifyInST.push({entry:row.entry,reasons:[reason]});
+      }
+    }
+    return result;
+  }
+  function scanCandidates(candidates, lines, limit, options, probe) {
     const selected = [], groups = new Map(), diagnostics = new Map(), processed = new Set();
-    const candidates = book.entries.map((entry,index)=>({entry,index}));
-    candidates.sort((a,b)=>(b.entry.order ?? 100) - (a.entry.order ?? 100) || a.index - b.index);
     const delayed = [...new Set(candidates.map(row=>Number(row.entry.stSettings?.delayUntilRecursion || 0)).filter(value=>value > 0))].sort((a,b)=>a-b);
     let budgetUsed = 0, overflow = false, round = 0, delay = delayed.shift() || 0;
-    // A saved assertion can ask which recursive results depend on an uncertain
-    // source. This pass follows the same scan, leaving optional text marked and
-    // keeping a lower and upper budget bound for subsequent candidates.
-    const probe = options.probeRecursion === true;
-    let possibleBudget = 0, possibleOverflow = false;
+    // The second scan tracks optional sources and budget bounds. Its lower
+    // bound is the spend on paths where ordinary allocations can still fit.
+    let possibleBudget = 0, possibleOverflow = false, conditionalRound = false;
     const recursionText = [];
     while (true) {
-      const additions = [];
-      for (const {entry,index} of candidates) {
+      const additions = [], eligibleSources = [];
+      for (const candidate of candidates) {
+        const {entry,index,text,activation,size}=candidate;
         if (processed.has(index)) continue;
         const settings = entry.stSettings || {};
         const depth = Math.min(1000,Math.max(0, Math.floor(Number(settings.scanDepth ?? options.scanDepth ?? 2) || 0)));
         const sources = depth ? [...lines.slice(-depth),...recursionText] : [];
-        const result = trigger(entry,sources,round,delay,probe);
-        const size = entrySize(entry);
+        if(probe && depth && externalTextFields.some(key=>settings[key]===true))sources.push({text:'',conditional:true,mayExpand:true});
+        const result = trigger(candidate,sources,round,delay,options.recursion,probe);
         if (!result.reason) {
           // Count separators in the budget. An over-budget candidate stops later
           // ordinary allocations. Entries exempt from the cap still occupy space.
-          const cost = estimate(entry.content + '\n').tokens;
-          const conditional = probe && (result.conditional || runtimeChecks(entry,result.reason).length>0);
-          if (probe && !settings.ignoreBudget && possibleBudget+cost>=limit) possibleOverflow=true;
-          if (!settings.ignoreBudget && (overflow || budgetUsed + cost >= limit)) {
+          const cost = estimate(text + '\n').tokens;
+          const mayExpand = probe && text.includes('{{');
+          const conditional = probe && (conditionalRound || result.conditional || runtimeChecks(candidate,result.reason).length>0);
+          const maxCost=mayExpand ? Infinity : cost, minCost=mayExpand ? 0 : cost;
+          if (probe && !settings.ignoreBudget && possibleBudget+maxCost>=limit) possibleOverflow=true;
+          const budgetConditional=probe && !settings.ignoreBudget && possibleOverflow;
+          const contribution={text,id:entry.id,conditional:!!(conditional || budgetConditional),mayExpand};
+          if (!settings.preventRecursion) eligibleSources.push(contribution);
+          if (!settings.ignoreBudget && (overflow || budgetUsed + minCost >= limit)) {
             if (!conditional) overflow = true;
             result.reason = '超出预算';
           } else {
             const position = entry.position || 'before_char';
             const slot = position === 'at_depth' ? [position,entry.depth ?? 4,settings.role ?? 0].join(' · ') :
               position === 'outlet' ? [position,entry.outletName].join(' · ') : position;
-            const row = {...result,entry,index,round,slot,cost:size.tokens,chars:size.chars};
+            const row = {...result,entry,index,round,slot,text,activation,cost:size.tokens,chars:size.chars};
             if (probe) {
-              row.conditional = conditional || (!settings.ignoreBudget && possibleOverflow);
-              possibleBudget += cost;
+              row.conditional = contribution.conditional;
+              row.budgetConditional = budgetConditional;
+              possibleBudget += maxCost;
             }
             selected.push(row);
-            if (!row.conditional) budgetUsed += cost;
-            if (!groups.has(slot)) groups.set(slot,[]);
-            groups.get(slot).push(row);
-            if (!settings.preventRecursion) additions.push({text:String(entry.content),id:entry.id,
-              conditional:row.conditional,mayExpand:probe && String(entry.content).includes('{{')});
+            if (!conditional) budgetUsed += minCost;
+            if (text) {
+              if (!groups.has(slot)) groups.set(slot,[]);
+              groups.get(slot).push(row);
+            }
+            if (!settings.preventRecursion) additions.push(contribution);
           }
           processed.add(index);
         }
         // A later exclusion from recursive scans does not resolve a regex from the first round.
         if (result.reason!=='跳过递归' || diagnostics.get(index)?.reason!=='正则或宏需在酒馆验证') diagnostics.set(index,result);
       }
-      if (!options.recursion || overflow) break;
-      // ST advances delayed recursion levels when an ordinary pass has no more additions.
-      if (!additions.length) {
-        if (!delayed.length) break;
+      // A pending delay level can start a scan even with ordinary recursion
+      // switched off. ST feeds eligible text into every scheduled next pass.
+      if (options.recursion && !overflow && additions.length) {
+        conditionalRound=probe && !delayed.length &&
+          (conditionalRound || possibleOverflow || additions.every(row=>row.conditional));
+        recursionText.push(...additions);
+      } else if (delayed.length) {
         delay = delayed.shift();
-      } else recursionText.push(...additions);
+        conditionalRound=false;
+        recursionText.push(...eligibleSources);
+      } else break;
       round++;
     }
     let chars = 0, spent = 0, outletTokens = 0;
     for (const rows of groups.values()) {
       const outlet = rows[0].entry.position === 'outlet';
       // ST prepends all regular slots and appends outlets after sorting by order.
-      const direction = outlet ? -1 : 1;
-      rows.sort((a,b)=>direction*((a.entry.order ?? 100)-(b.entry.order ?? 100) || b.round-a.round || b.index-a.index));
-      const size = estimate(rows.map(row=>row.entry.content).join('\n'));
+      rows.sort((a,b)=>(b.entry.order ?? 100)-(a.entry.order ?? 100));
+      if (!outlet) rows.reverse();
+      const size = estimate(rows.map(row=>row.text).join('\n'));
       if (outlet) outletTokens += size.tokens;
       else { chars += size.chars; spent += size.tokens; }
     }
     const included = new Set(selected.map(row=>row.index));
-    const skipped = candidates.filter(row=>!included.has(row.index)).map(({entry,index})=>({entry,...diagnostics.get(index),cost:entrySize(entry).tokens}));
+    const skipped = candidates.filter(row=>!included.has(row.index)).map(({entry,index,text,activation,size})=>({entry,text,activation,...diagnostics.get(index),cost:size.tokens}));
     const verifyInST = [];
     for (const row of [...selected,...skipped]) {
-      const reasons=runtimeChecks(row.entry,row.reason);
+      const reasons=runtimeChecks(row,row.reason);
       if (reasons.length) verifyInST.push({entry:row.entry,reasons});
     }
     return {groups,skipped,selected,verifyInST,chars,spent,outletTokens,budgetUsed,limit};

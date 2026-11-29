@@ -14,6 +14,10 @@
     const time=new Date(plan.createdAt).toLocaleString(document.documentElement.lang);
     return t('revision',{name:[plan.request || plan.result?.summary,time].filter(Boolean).join(' · ')});
   }
+  function snapshotLabel(row) {
+    const when=new Date(row.time).toLocaleString(document.documentElement.lang);
+    return t('snapshot',{name:[row.label || tr(row.reason),when,'#'+row.seq].join(' · ')});
+  }
   function proposedVersions(book,plan) {
     const chosen=plan.operations.filter(op=>pending(op) && op.selected!==false);
     if(!chosen.some(op=>bookEdit(op) && sameId(op.id,book.id)))throw Error('dialogue.chooseEdits');
@@ -141,14 +145,11 @@
       let snapshots=[];
       try {
         if(root.TALibraryDB?.database())snapshots=(await root.TAHistory.inventory('worldBooks',book.id)).rows;
-      } catch(error){if(serial===loading && head.isConnected)info(error);}
+      } catch(error){if(serial===loading && head.isConnected)info(error);return;}
       if(serial!==loading || !head.isConnected)return;
-      const selected=source.value;
+      const selected=state.testComparison || '';
       const choices=[new Option(t('current'),'')];
-      for(const row of snapshots){
-        const when=new Date(row.time).toLocaleString(document.documentElement.lang);
-        choices.push(new Option(t('snapshot',{name:[row.label || tr(row.reason),when,'#'+row.seq].join(' · ')}),'snapshot:'+row.seq));
-      }
+      for(const row of snapshots)choices.push(new Option(snapshotLabel(row),'snapshot:'+row.seq));
       for(const plan of root.NIJANStudio.worldTestPlans(book.id))choices.push(new Option(planLabel(plan),'plan:'+plan.id));
       if(selected && !choices.some(option=>option.value===selected))choices.push(new Option(t('sourceGone'),selected));
       if(choices.length!==source.options.length ||
@@ -157,18 +158,23 @@
       }
     }
     source.add(new Option(t('current'),''));
-    source.onfocus=sources;source.onchange=report.clear;
+    if(state.testComparison)source.add(new Option(t('loadingSource'),state.testComparison,false,true));
+    source.onfocus=sources;
+    source.onchange=()=>{state.testComparison=source.value;report.clear();};
     async function versions() {
-      const selected=source.value,current=liveBook(book.id);
+      const selected=state.testComparison,current=liveBook(book.id);
       if(!selected)return {after:{label:t('current'),book:current}};
       if(selected.startsWith('snapshot:')){
         const row=await root.TAHistory.get(Number(selected.slice(9)));
-        if(row?.kind!=='worldBooks' || !sameId(row.id,book.id) || !sameId(row.value?.id,book.id))throw Error('dialogue.sourceGone');
-        return {before:{label:source.selectedOptions[0].text,book:row.value},after:{label:t('current'),book:liveBook(book.id)}};
+        if(row?.kind==='worldBooks' && sameId(row.id,book.id) && sameId(row.value?.id,book.id)){
+          return {before:{label:snapshotLabel(row),book:row.value,seq:row.seq},after:{label:t('current'),book:liveBook(book.id)}};
+        }
+      }else{
+        const plan=root.NIJANStudio.worldTestPlans(book.id).find(p=>p.id===selected.slice(5));
+        if(plan)return proposedVersions(current,plan);
       }
-      const plan=root.NIJANStudio.worldTestPlans(book.id).find(p=>p.id===selected.slice(5));
-      if(!plan)throw Error('dialogue.sourceGone');
-      return proposedVersions(current,plan);
+      void sources();
+      throw Error('dialogue.sourceGone');
     }
     function run(batch) {
       try {void report.run(batch?casesFor(book.id):[checked(false)],versions);}

@@ -54,7 +54,11 @@ export async function generateAndRestore({read,click,edit,waitFor,until}) {
   await read((name,description)=>{
     const card=TAUI.state.lib.characters.find(item=>item.name===name);
     const source=TAStore.emptyLibrary();
-    source.characters=[{...structuredClone(card),description}];
+    source.characters=[{...structuredClone(card),description,embeddedBookId:0}];
+    source.worldBooks=[{id:0,name:'Archived passage chart',
+      entries:[{id:0,stUid:7,comment:'Western pier',keys:['western pier'],content:'The pier closes at dusk.'}]}];
+    source.dialogueTests=[{id:0,name:'At the western pier',bookId:0,dialogue:'Wait at the western pier.',scanDepth:2,budget:240,recursion:false,
+      expectations:[{id:0,name:'Western pier',active:true}]}];
     const backup=TAFormats.backupOf(source);
     const nativePicker=TAUI.pickFile;
     TAUI.pickFile=async()=>{
@@ -65,6 +69,7 @@ export async function generateAndRestore({read,click,edit,waitFor,until}) {
   await click('#restore-work');
   await waitFor('[data-restore-mode]');
   assert.equal(await read(()=>document.querySelector('[data-restore-mode]').value),'copy');
+  assert.equal(await read(()=>document.querySelector('[data-restore-dep="dialogueTests"]')?.checked),true);
   await click('#modal-root [data-act="restore-work"]');
   await waitFor('[data-open-restored-work]');
   await click('[data-open-restored-work]');
@@ -116,8 +121,12 @@ export async function verifyWorkDestinations({read,click,waitFor,until}) {
   await until(()=>read(()=>TAUI.state.route==='characters'),'reopened the adopted character');
   const result=await read(name=>{
     const cards=TAUI.state.lib.characters.filter(card=>card.name===name);
+    const copy=cards.find(card=>card.backupCopyOf===TAUI.state.sel.character);
+    const book=TAStore.byId(TAUI.state.lib.worldBooks,copy?.embeddedBookId);
+    const cases=TAUI.state.lib.dialogueTests.filter(c=>TAStore.sameId(c.bookId,book?.id));
     return {count:cards.length,opened:cards.find(card=>card.id===TAUI.state.sel.character)?.description,
-      matchingCopy:cards.some(card=>card.backupCopyOf===TAUI.state.sel.character)};
+      archivedBook:book?.name,cases:cases.map(c=>[c.name,TADialogueTests.run(book,c).status])};
   },workName);
-  assert.deepEqual(result,{count:2,opened:freshText,matchingCopy:true});
+  assert.deepEqual(result,{count:2,opened:freshText,archivedBook:'Archived passage chart',cases:[['At the western pier','pass']]});
+  console.log('The selected test case reopened on its restored companion book and passed after restart.');
 }

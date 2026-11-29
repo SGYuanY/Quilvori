@@ -223,3 +223,53 @@ test('entry changes identify only affected saved sets and active choices, includ
   assert.equal(R.entryReferenceChanges(lib,current,current.entries,selection).length,0);
   assert.equal(JSON.stringify([lib,current,proposed,selection]),before);
 });
+
+const dialogueCase=(id,bookId,dialogue)=>({id,bookId,name:'Morning watch',dialogue,budget:320,scanDepth:2,recursion:false,
+  expectations:[{id:0,name:'Harbor',active:true},{id:'missing',name:'Former pier',active:false}]});
+test('only selected dialogue cases follow a book copy, including its numeric and former entry IDs',()=>{
+  const {local,incoming}=fixture();
+  incoming.dialogueTests=[dialogueCase(0,0,'Incoming crossing'),dialogueCase('omit',0,'Omitted'),dialogueCase(4,'historic','Other book')];
+  local.dialogueTests=[dialogueCase('0',0,'Local crossing')];
+  const before=JSON.stringify([local,incoming]),plan=R.review(local,incoming,null,'worldBooks','0');
+  const offers=Array.from(R.dependencies(plan,new Set())).filter(row=>row.bucket==='dialogueTests');
+  assert.deepEqual(offers.map(row=>[row.id,row.book.id]),[[0,0],['omit',0]]);
+  const restored=R.materialize(local,plan,choices(plan,[],[key('dialogueTests','omit')]),uid());
+  assert.equal(restored.addedCases,1);assert.equal(restored.candidate.dialogueTests[0],local.dialogueTests[0]);
+  const saved=restored.candidate.dialogueTests[1];
+  assert.equal(saved.bookId,restored.work.id);assert.notEqual(String(saved.id),'0');assert.equal(saved.backupCopyOf,0);
+  assert.deepEqual(plain(saved.expectations),plain(incoming.dialogueTests[0].expectations));
+  assert.equal(JSON.stringify([local,incoming]),before);
+  assert.equal(S.verify(restored.candidate).dialogueTests.length,2);
+});
+test('replacing a manuscript keeps local tests, recognizes repeated imports and can restore only missing cases',()=>{
+  const {local,incoming}=fixture(),allocate=uid();
+  incoming.dialogueTests=[dialogueCase(0,0,'Incoming'),dialogueCase('next',0,'Incoming')];
+  local.dialogueTests=[dialogueCase(0,0,'Current')];
+  function restore(library,omit=[]){
+    const plan=R.review(library,incoming,null,'worldBooks',0);
+    return R.materialize(library,plan,choices(plan,[],omit,'replace'),allocate);
+  }
+  const first=restore(local,[key('dialogueTests','next')]);
+  const next=restore(first.candidate);
+  assert.equal(next.changed,false);assert.equal(next.addedCases,1);
+  assert.deepEqual(plain(next.candidate.dialogueTests.map(row=>[row.bookId,row.dialogue])),[[0,'Current'],[0,'Incoming'],[0,'Incoming']]);
+  assert.equal(next.candidate.dialogueTests[2].id,'next');
+  const again=restore(next.candidate);
+  assert.equal(again.addedCases,0);assert.equal(again.candidate.dialogueTests,next.candidate.dialogueTests);
+  const edited=structuredClone(again.candidate);
+  edited.dialogueTests[1].dialogue='Local edit after restoring';
+  const fork=restore(edited);
+  assert.equal(fork.addedCases,1);assert.equal(fork.candidate.dialogueTests[1].dialogue,'Local edit after restoring');
+  assert.equal(restore(fork.candidate).addedCases,0);
+  assert.equal(S.verify(fork.candidate).dialogueTests.length,4);
+});
+test('a companion book and a selected snapshot offer only their own dialogue cases',()=>{
+  const {local,incoming,state}=fixture(),plan=R.review(local,incoming,state,'characters',0);
+  incoming.dialogueTests=[dialogueCase(0,0,'Current companion case'),dialogueCase(1,'historic','Historic companion case')];
+  assert.deepEqual(Array.from(R.dependencies(plan,new Set())).filter(row=>row.bucket==='dialogueTests').map(row=>row.id),[0]);
+  const selected=choices(plan,[0],[key('worldBooks',0)]);
+  const result=R.materialize(local,plan,selected,uid());
+  assert.equal(result.addedCases,1);
+  assert.equal(result.candidate.dialogueTests[0].bookId,result.importSnapshots[0].value.embeddedBookId);
+  assert.equal(result.candidate.dialogueTests[0].dialogue,'Historic companion case');
+});

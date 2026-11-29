@@ -123,6 +123,7 @@
     search.type='search';search.dataset.restoreWorkSearch='';
     select.dataset.restoreWorkList='';select.dataset.noTranslate='';
     const size=50,searchText=new WeakMap();
+    const duplicateNames=Object.fromEntries(Object.keys(titles).map(kind=>[kind,root.TAWorkRelations.duplicateNames(library[kind] || [])]));
     let page=0, matches=[], plan, choices, submit;
     const hasHistory=!!root.TALibraryDB.database();
     const prev=button('上一页',()=>{page--;draw();if(prev.disabled)next.focus();});
@@ -156,6 +157,7 @@
       mode.onchange=modeChanged;modeChanged();
       detail.append(compare(plan),field('恢复方式',mode),advice);
       const deps=node('fieldset');
+      let visibleCases=25;
       function updateDeps(){
         const focus=document.activeElement?.dataset.restoreDep!==undefined?document.activeElement.value:null;
         const possible=core().dependencies(plan,snapshots);
@@ -165,9 +167,26 @@
         deps.replaceChildren(node('legend',tr('选择关联资料')));deps.hidden=!active.length;
         if(!active.length)return;
         const list=node('div',undefined,'work-restore-choices');
-        for(const dep of active){
+        const cases=active.filter(dep=>dep.bucket==='dialogueTests');
+        if(cases.length>1){
           const label=node('label');
-          label.append(node('span',tr(dep.role)),authored('span',dep.row?.name || String(dep.id)));
+          label.append(node('span',tr('restore.allCases')+' · '+cases.length));
+          const count=cases.filter(dep=>selected.has(dep.key)).length;
+          const toggle=check(label,'cases',count===cases.length,el=>{
+            for(const dep of cases){if(el.checked)excluded.delete(dep.key);else excluded.add(dep.key);}
+            updateDeps();deps.querySelector('[data-restore-all-cases]')?.focus();
+          });
+          toggle.dataset.restoreAllCases='';toggle.indeterminate=count>0 && count<cases.length;
+          list.append(label);
+        }
+        let index=0;
+        for(const dep of active){
+          if(dep.bucket==='dialogueTests' && ++index>visibleCases)continue;
+          const label=node('label');
+          label.append(node('span',tr(dep.role)));
+          const name=dep.row?.name || String(dep.id);
+          label.append(document.createTextNode(' '),authored('span',dep.book?
+            (dep.book.name || dep.book.id)+' (#'+dep.book.id+') › '+name+' (#'+dep.id+')':name));
           const input=check(label,dep.key,choices.dependencies.has(dep.key),el=>{
             if(el.checked)excluded.delete(dep.key);else excluded.add(dep.key);
             updateDeps();
@@ -180,7 +199,12 @@
           }
           list.append(label);
         }
+        if(cases.length>visibleCases)list.append(button('显示更多',()=>{
+          const next=cases[visibleCases];visibleCases+=25;updateDeps();
+          [...deps.querySelectorAll('[data-restore-dep]')].find(input=>input.value===next.key)?.focus();
+        }));
         deps.append(list,linkNote);
+        if(cases.length)deps.append(node('small',tr('restore.casePolicy'),'help'));
         if(focus!==null)[...list.querySelectorAll('input')].find(input=>input.value===focus)?.focus({preventScroll:true});
       }
       updateDeps();
@@ -190,7 +214,8 @@
     function draw(keep=''){
       const visible=matches.slice(page*size,(page+1)*size);
       select.size=Math.max(1,Math.min(5,visible.length));
-      select.replaceChildren(...visible.map(item=>option(JSON.stringify([item.kind,item.id]),tr(titles[item.kind])+' · '+item.name)));
+      select.replaceChildren(...visible.map(item=>option(JSON.stringify([item.kind,item.id]),
+        tr(titles[item.kind])+' · '+root.TAWorkPage.itemLabel(item,duplicateNames[item.kind]))));
       if(visible.length){select.selectedIndex=0;if([...select.options].some(opt=>opt.value===keep))select.value=keep;}
       prev.disabled=page===0;next.disabled=(page+1)*size>=matches.length;
       pageRow.hidden=matches.length<=size;pageText.textContent=(visible.length?page*size+1:0)+'–'+(page*size+visible.length)+' / '+matches.length;
@@ -225,7 +250,7 @@
       await root.TAHistory.commitWorks(result.candidate,[[plan.kind,result.previous]],{
         reason:'单件作品恢复前',historyRequired:true,importSnapshots:result.importSnapshots,
       });
-    }else if(result.changed || result.importSnapshots.length){
+    }else if(result.changed || result.importSnapshots.length || result.addedCases){
       await ui().commitLibrary(result.candidate,[],false,null,{importSnapshots:result.importSnapshots});
     }
     outcome(plan.kind,result.work);

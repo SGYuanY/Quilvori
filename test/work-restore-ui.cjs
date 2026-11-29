@@ -18,6 +18,7 @@ suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
         originals:[original.description,picture(original.avatarAssetId),lib.chats[0].messages[0].mes,lib.settings.backupNote],
         copy:[restored.name,restored.description,picture(restored.avatarAssetId),lib.worldBooks.find(b=>b.id===restored.embeddedBookId)?.name],
         version:[history.length,history[0]?.label,first?.description,first?.id===restored.id,picture(first?.avatarAssetId)],
+        cases:lib.dialogueTests.filter(c=>c.bookId===restored.embeddedBookId).map(c=>c.dialogue),
         sourceRemoved:!Object.hasOwn(restored,'creationRecordKeys')&&!Object.hasOwn(restored,'creationSource'),
         unrelated:lib.assets.some(a=>a.name==='Unselected asset')||lib.characters.some(c=>c.id==='unselected'),
       };
@@ -25,7 +26,7 @@ suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
     assert.deepEqual(result,{
       originals:['Writing this week','current data','Local dialogue','Local settings'],
       copy:['Lighthouse keeper','Backup passage','old data','Historic harbor'],
-      version:[1,'First draft','Earlier passage',true,'past data'],sourceRemoved:true,unrelated:false,
+      version:[1,'First draft','Earlier passage',true,'past data'],cases:['Tide for the harbor.'],sourceRemoved:true,unrelated:false,
     });
   };
   if(process.env.QUILVORI_TEST_PHASE==='work-restore-restart'){
@@ -34,22 +35,28 @@ suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
       const book=TAUI.state.lib.worldBooks.find(b=>b.id===7),versions=await TAHistory.list('worldBooks',7);
       return [book.entries[0].content,versions.map(v=>v.value.entries[0].content)];
     }),['Earlier tide table',['Changed while comparing']]);
+    assert.deepEqual(await run(()=>TAUI.state.lib.dialogueTests.filter(c=>c.bookId===7).map(c=>c.dialogue)),
+      ['Local tide.','Archived tide.','Optional tide.']);
     console.log('Restored works, selected historical media and the pre-replacement snapshot reopened in a fresh process.');
     return;
   }
 
   const packet=await run(async()=>{
     const asset=(id,name,dataUrl)=>({id,name,dataUrl,kind:'avatar'});
-    const world=(id,name,body)=>({id,name,entries:[{id:0,stUid:9,comment:'Quay',content:body}]});
+    const world=(id,name,body)=>({id,name,entries:[{id:0,stUid:9,comment:'Quay',content:body,keys:['tide']}]});
+    const scene=(id,bookId,dialogue)=>({id,bookId,name:'Tide case',dialogue,budget:512,scanDepth:2,recursion:false,
+      expectations:[{id:0,name:'Quay',active:true}]});
     const live=TAStore.verify({characters:[{id:0,name:'Lighthouse keeper',description:'Writing this week',avatarAssetId:0}],
       worldBooks:[world(7,'Tides','Current tide table')],assets:[asset(0,'Local portrait','current data')],
+      dialogueTests:[scene(0,7,'Local tide.')],
       chats:[{id:0,name:'Local chat',messages:[{name:'Reader',mes:'Local dialogue'}]}],settings:{backupNote:'Local settings'}});
     await TAUI.commitLibrary(live,[],true);TAUI.renderStage();
     const archive=TAStore.verify({characters:[
       {id:0,name:'Lighthouse keeper',description:'Backup passage',creator_notes:'Notes on the keeper and the light. '.repeat(360),avatarAssetId:0,embeddedBookId:0,creationSource:'fixture-return',creationRecordKeys:['fixture']},
       {id:'unselected',name:'Another writer'}],
       assets:[asset(0,'Backup portrait','old data'),asset('past','Earlier portrait','past data'),asset('unused','Unselected asset','other')],
-      worldBooks:[world(0,'Historic harbor','Old harbor'),world(7,'Tides','Earlier tide table')],chats:[]});
+      worldBooks:[world(0,'Historic harbor','Old harbor'),world(7,'Tides','Earlier tide table')],chats:[],
+      dialogueTests:[scene('companion',0,'Tide for the harbor.'),scene(0,7,'Archived tide.'),scene('optional',7,'Optional tide.')]});
     const snapshots=[
       {id:0,kind:'characters',time:100,label:'First draft',reason:'手动快照',value:{...archive.characters[0],description:'Earlier passage',avatarAssetId:'past'}},
       {id:0,kind:'characters',time:200,label:'Second draft',reason:'手动快照',value:{...archive.characters[0],description:'Skip this version'}},
@@ -136,8 +143,24 @@ suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
   await wait(()=>!!document.querySelector('.toast-error'),'stale preview rejected');
   assert.equal(await run(()=>TAUI.state.lib.worldBooks.find(b=>b.id===7).entries[0].content),'Changed while comparing');
   await start(older);await choose('[data-restore-work-list]',type('worldBooks',7));
-  await choose('[data-restore-mode]','replace');await click('[data-act="restore-work"]');await click('[data-act="replace-work"]');
+  await choose('[data-restore-mode]','replace');
+  const optional='[data-restore-dep="dialogueTests"][value*=optional]';
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-restore-dep="dialogueTests"]')].map(el=>el.closest('label').textContent)),
+    ['Dialogue test cases Tides (#7) › Tide case (#0)','Dialogue test cases Tides (#7) › Tide case (#optional)']);
+  await click('[data-restore-all-cases]');assert.equal(await run(()=>document.querySelectorAll('[data-restore-dep="dialogueTests"]:checked').length),0);
+  await click('[data-restore-all-cases]');await click(optional);
+  await click('[data-act="restore-work"]');await click('[data-act="replace-work"]');
   await wait(()=>TAUI.state.lib.worldBooks.find(b=>b.id===7).entries[0].content==='Earlier tide table','confirmed replacement');
+  assert.deepEqual(await run(()=>TAUI.state.lib.dialogueTests.filter(c=>c.bookId===7).map(c=>c.dialogue)),['Local tide.','Archived tide.']);
+  await start(older);await choose('[data-restore-work-list]',type('worldBooks',7));
+  await choose('[data-restore-mode]','replace');await click('[data-act="restore-work"]');await click('[data-act="replace-work"]');
+  await wait(()=>TAUI.state.lib.dialogueTests.some(c=>c.dialogue==='Optional tide.'),'case-only restore committed');
   await checkCopy();assert.ok(await run(()=>TAUI.flush()));
-  console.log('Single-work restore through both backup entries, default independent copy, selected history, legacy backup, cancellation and stale replacement passed.');
+  await click('[data-open-restored-work]');
+  await wait(()=>TAUI.state.route==='lore' && TAUI.state.sel.book===7,'open book with imported cases');
+  await run(()=>{document.querySelector('[data-context=trigger]').open=true;});
+  await wait(()=>!!document.querySelector('[data-dialogue-run-all]'),'dialogue tests of the restored work');
+  await click('[data-dialogue-run-all]');
+  await wait(()=>document.querySelectorAll('[data-dialogue-case-result][data-verdict=pass]').length===3,'current and restored dialogue cases pass');
+  console.log('Single-work restore, selective dialogue cases, repeated imports, selected history, cancellation and stale replacement passed.');
 });

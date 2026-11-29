@@ -57,6 +57,21 @@ suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{
   assert.match(report,/Missed trigger/);assert.match(report,/Unexpected trigger/);
   assert.match(report,/Harbor rule \(#0\)/);assert.match(report,/Harbor rule \(#market\)/);
   assert.match(report,/Estimated change in tokens/);
+  // The form can be rebuilt before its asynchronous snapshot menu has read
+  // IndexedDB. Even an immediate click must still test the selected snapshot.
+  await run(()=>{
+    const inventory=TAHistory.inventory,gate=new Promise(res=>{window.releaseSnapshotMenu=res;});
+    TAHistory.inventory=async(...args)=>{await gate;return inventory(...args);};
+    window.finishMenu=()=>{TAHistory.inventory=inventory;window.releaseSnapshotMenu();};
+  });
+  await select('#lore-editor [data-field=position]','at_depth');
+  await show();
+  assert.equal(await run(()=>document.querySelector('[data-dialogue-source]').value),snapshot);
+  await click('[data-dialogue-run]');
+  await wait(()=>document.querySelectorAll('[data-dialogue-report] [data-dialogue-status]').length===2,'rerender retained the selected snapshot while its menu was loading');
+  assert.match(await run(()=>document.querySelector('[data-dialogue-report]').textContent),/Before route changes/);
+  await run(()=>window.finishMenu());
+  await wait(()=>document.querySelector('[data-dialogue-source]').selectedOptions[0]?.text.includes('Before route changes'),'the restored menu selects the original snapshot');
   await input('#lore-sample','A different unsaved scene.');
   await input('[data-dialogue-name]','An unfinished new name');
   assert.equal(await run(()=>document.querySelector('[data-dialogue-report]').childElementCount),0,'editing invalidates prior results');
@@ -77,7 +92,21 @@ suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{
   await click('[data-dialogue-run-all]');await wait(()=>document.querySelectorAll('[data-dialogue-case-result]').length===2,'all saved cases');
   await run(()=>TAUI.openAddress('lore.html#other'));await show();
   assert.equal(await run(()=>document.querySelector('[data-dialogue-case]').options.length),1,'same-name book has its own cases');
+  assert.equal(await run(()=>document.querySelector('[data-dialogue-source]').value),'','same-name book starts with its own comparison choice');
   await run(()=>TAUI.openAddress('lore.html#0'));await show();
+  assert.equal(await run(()=>document.querySelector('[data-dialogue-source]').value),snapshot);
+  await click('[data-dialogue-run-all]');
+  await wait(()=>!!document.querySelector('[data-dialogue-report] [data-verdict]'),'comparison reopened after switching books');
+  await run(async()=>{
+    const inventory=await TAHistory.inventory('worldBooks',0);
+    await TAHistory.clean(TAHistory.cleanupPlan(inventory,inventory.limit,true));
+  });
+  await wait(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.sourceGone'),'pruning also invalidates an already displayed comparison');
+  await click('[data-dialogue-run]');
+  await wait(()=>document.querySelector('[data-dialogue-source]').selectedOptions[0]?.text===TAUI.t('dialogue.sourceGone'),'the missing snapshot remains selected and cannot fall back to the manuscript');
+  assert.equal(await run(()=>document.querySelector('[data-dialogue-source]').value),snapshot);
+  assert.equal(await run(()=>!!document.querySelector('[data-dialogue-report] [data-verdict]')),false);
+  await select('[data-dialogue-source]','');
   win.setContentSize(420,800);
   for(const lang of ['zh','en','ja','ru','ko','th']){
     await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);

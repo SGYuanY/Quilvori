@@ -1561,6 +1561,7 @@ function createCardWorldFormats(resourceSource) {
 
   root.TAFormats = {
     ...cardWorld,
+    entryNumbers,
     PLACEMENTS,
     ACTIVATION,
     regexToExport,

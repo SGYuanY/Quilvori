@@ -89,9 +89,15 @@ export async function verifyTavernEditor(server,document,{chrome,scratch,debugPo
     },'the isolated SillyTavern editor');
     tab=await client(target.webSocketDebuggerUrl);
     await until(()=>tab.evaluate(name=>{
+      // ST exposes getContext before its chat binding is initialized. The native
+      // change handler is installed later, during World Info initialization.
       const select=window.document.querySelector('#world_editor_select');
-      return !!select && !!window.jQuery?._data(select,'events')?.change?.length && [...select.options].some(o=>o.text===name);
-    },document.name),'the initialized World Info selector',55000);
+      if(!select || !window.jQuery?._data(select,'events')?.change?.length || ![...select.options].some(o=>o.text===name))return false;
+      // ST records APP_READY after awaiting its listeners, including the welcome
+      // screen that writes the assistant greeting and welcome prompt into chat.
+      const ctx=window.SillyTavern?.getContext?.();
+      return ctx?.eventSource?.autoFireLastArgs?.has(ctx.eventTypes.APP_READY)===true;
+    },document.name),'the completed SillyTavern startup and initialized World Info selector',55000);
     await tab.evaluate(name=>{
       window.document.querySelector('#WIDrawerIcon').click();
       const sel=window.document.querySelector('#world_editor_select');
@@ -110,19 +116,20 @@ export async function verifyTavernEditor(server,document,{chrome,scratch,debugPo
     console.log('Reopened the expected text and keywords in the real SillyTavern World Info editor.');
     await server.verifyDialogue(tab);
     if(card){
+      assert.deepEqual((await server.readChat(card.filename,card.chat)).slice(1).map(row=>row.mes),card.messages);
       const index=await until(()=>tab.evaluate(filename=>{
         const ctx=window.SillyTavern?.getContext?.();
         const index=ctx?.characters?.findIndex(ch=>ch?.avatar===filename);
         return typeof ctx?.selectCharacterById==='function' && index>=0 ? {index} : null;
       },card.filename),'the original character slot in the SillyTavern character manager',55000);
       await tab.evaluate(id=>window.SillyTavern.getContext().selectCharacterById(id.index),index);
-      const visible=await until(()=>tab.evaluate(filename=>{
+      const visible=await until(()=>tab.evaluate((filename,chatId)=>{
         const ctx=window.SillyTavern.getContext(),active=ctx.characters[ctx.characterId];
         const description=window.document.querySelector('#description_textarea')?.value;
-        if(active?.avatar!==filename || !description || !ctx.chat?.length)return null;
+        if(active?.avatar!==filename || ctx.getCurrentChatId()!==chatId || !description || !ctx.chat?.length)return null;
         return {name:window.document.querySelector('#character_name_pole').value,description,
           scenario:window.document.querySelector('#scenario_pole').value,chat:ctx.chat.map(message=>message.mes)};
-      },card.filename),'selected character fields and the existing conversation');
+      },card.filename,card.chat),'selected character fields and the original chat ID');
       assert.deepEqual(visible,{name:card.name,description:card.description,scenario:card.scenario,chat:card.messages});
       if(card.append){
         // The standard /send command stores a user message without requesting a model response.
@@ -133,10 +140,11 @@ export async function verifyTavernEditor(server,document,{chrome,scratch,debugPo
           await ctx.reloadCurrentChat();
         },card.append);
         const expected=[...card.messages,card.append];
-        const shown=await until(()=>tab.evaluate(length=>{
+        const shown=await until(()=>tab.evaluate((filename,chatId,length)=>{
           const ctx=window.SillyTavern.getContext();
-          return ctx.chat.length===length && ctx.chat.map(row=>row.mes);
-        },expected.length),'continued conversation after reopening it in the SillyTavern editor');
+          return ctx.characters[ctx.characterId]?.avatar===filename && ctx.getCurrentChatId()===chatId &&
+            ctx.chat.length===length && ctx.chat.map(row=>row.mes);
+        },card.filename,card.chat,expected.length),'continued conversation after reopening it in the SillyTavern editor');
         assert.deepEqual(shown,expected);
         assert.deepEqual((await server.readChat(card.filename,card.chat)).slice(1).map(row=>row.mes),expected);
         console.log('Continued the existing SillyTavern conversation and reopened the saved user message.');

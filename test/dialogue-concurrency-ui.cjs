@@ -3,7 +3,61 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const {BrowserWindow}=require('electron');
 const suite=require('./desktop-fixture.cjs');
-const {waitForWorkbench}=require('./desktop-readiness.cjs');
+const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
+
+function renderer(window){
+  return async(fn,...args)=>{
+    const code='(async()=>{try{return {value:await ('+fn.toString()+')(...'+JSON.stringify(args)+')}}catch(error){return {error:error.stack}}})()';
+    const reply=await window.webContents.executeJavaScript(code,true);
+    if(reply.error)throw Error(reply.error);
+    return reply.value;
+  };
+}
+async function loadRestricted(window,page,disabled){
+  await window.loadURL('about:blank');
+  const debug=window.webContents.debugger;debug.attach('1.3');
+  try{
+    await debug.sendCommand('Page.enable');
+    await debug.sendCommand('Page.addScriptToEvaluateOnNewDocument',{
+      source:'for(const key of '+JSON.stringify(disabled)+')Object.defineProperty(window,key,{value:undefined,configurable:true});',
+    });
+    await window.loadFile(path.join(__dirname,'..',page+'.html'));
+  }finally{debug.detach();}
+  await waitForWorkbench(renderer(window),page);
+}
+async function legacyReports(){
+  const options={show:false,webPreferences:{partition:'qa-dialogue-legacy',contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}};
+  const reader=new BrowserWindow(options),writer=new BrowserWindow(options),read=renderer(reader),write=renderer(writer);
+  try{
+    await loadRestricted(reader,'lore',['indexedDB']);
+    await read(async()=>{
+      const lib=TAStore.emptyLibrary();
+      lib.worldBooks=[{id:0,name:'Harbor',entries:[{id:0,comment:'Lamp',keys:['lamp'],content:'The lamp is lit.'}]}];
+      lib.dialogueTests=[{id:0,bookId:0,name:'At the lamp',dialogue:'Find the lamp.',scanDepth:1,budget:120,recursion:false,expectations:[{id:0,name:'Lamp',active:true}]}];
+      await TAUI.commitLibrary(TAStore.verify(lib));TAUI.openAddress('lore.html#0');
+      document.querySelector('[data-context=trigger]').open=true;
+    });
+    await poll(()=>read(()=>!!document.querySelector('[data-dialogue-case]')),'legacy test editor');
+    await read(()=>{const pick=document.querySelector('[data-dialogue-case]');pick.value='0';pick.dispatchEvent(new Event('change'));document.querySelector('[data-dialogue-run]').click();});
+    await poll(()=>read(()=>!!document.querySelector('[data-dialogue-published=current] [data-verdict=pass]')),'legacy saved case');
+    await read(async()=>{
+      const lib=TAUI.state.lib;await TAUI.commitLibrary({...lib,settings:{...lib.settings,backupNote:'Local legacy write'}});
+    });
+    await poll(()=>read(()=>!!document.querySelector('[data-dialogue-published=earlier] [data-verdict=pass]')),'legacy writes label the local historical result');
+    await loadRestricted(writer,'lore',['indexedDB','BroadcastChannel']);
+    await write(async()=>{
+      const lib=TAUI.state.lib,book=structuredClone(lib.worldBooks[0]);book.entries[0].keys=['bell'];
+      await TAUI.commitLibrary({...lib,worldBooks:[book]});
+    });
+    await poll(()=>read(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.reportStale')),
+      'separate legacy windows detect actual localStorage changes');
+    assert.equal(await read(async()=>{
+      const get=Storage.prototype.getItem;
+      Storage.prototype.getItem=function(key){if(key===TAStore.KEY)throw new DOMException('Denied','SecurityError');return get.call(this,key);};
+      try{await TALibraryDB.assertCurrent();}catch(error){return error.message;}finally{Storage.prototype.getItem=get;}
+    }),'无法读取原始存档','an inaccessible legacy save yields an actionable error');
+  }finally{reader.destroy();writer.destroy();}
+}
 
 suite('dialogue-concurrency',async({open,run,wait,click,win})=>{
   await open('lore');
@@ -36,35 +90,118 @@ suite('dialogue-concurrency',async({open,run,wait,click,win})=>{
     await TALibraryDB.assertCurrent();
     return saving;
   }),true,'a check waits for this window’s own save');
+  await wait(()=>[...document.querySelector('[data-dialogue-source]').options].some(option=>option.value.startsWith('plan:')),'pending AI comparison choice');
+  const planId=await run(()=>{
+    const select=document.querySelector('[data-dialogue-source]');
+    select.value=[...select.options].find(option=>option.value.startsWith('plan:')).value;
+    select.dispatchEvent(new Event('change',{bubbles:true}));TAUI.renderStage();
+    return select.value;
+  });
+  await wait(id=>document.querySelector('[data-dialogue-source]')?.value===id,'AI comparison selection survives a stage rebuild',planId);
+  await click('[data-dialogue-run]');
+  await wait(()=>document.querySelectorAll('[data-dialogue-report] [data-dialogue-status=pass]').length===2,'AI comparison still tests both manuscript versions');
+  await run(()=>{
+    const pick=document.querySelector('[data-dialogue-source]');pick.value='';pick.dispatchEvent(new Event('change',{bubbles:true}));
+  });
   await click('[data-dialogue-run]');
   await wait(()=>!!document.querySelector('[data-dialogue-report] [data-verdict=pass]'),'original case passes');
+  await run(async()=>{
+    const lib=TAUI.state.lib;
+    await TAUI.commitLibrary({...lib,settings:{...lib.settings,backupNote:'Another local edit'}},[],false,null,{scopes:[['settings']]});
+  });
+  await wait(()=>!!document.querySelector('[data-dialogue-published=earlier] [data-verdict=pass]'),'a local save labels earlier results and keeps them readable');
+  await click('[data-dialogue-run]');
+  await wait(()=>!!document.querySelector('[data-dialogue-published=current] [data-verdict=pass]'),'a report can run immediately on this window’s current revision');
+  await run(()=>{
+    const guard=TALibraryDB.assertCurrent;let calls=0;
+    TALibraryDB.assertCurrent=async(...args)=>{
+      if(++calls===2){
+        TALibraryDB.assertCurrent=guard;
+        await new Promise(resolve=>{window.releaseLocalRun=resolve;});
+      }
+      return guard(...args);
+    };
+  });
+  const replaceLocalBook=keys=>run(async keys=>{
+    const lib=TAUI.state.lib,book=structuredClone(lib.worldBooks[0]);
+    book.entries[0].keys=keys;
+    await TAUI.commitLibrary({...lib,worldBooks:[book]},[],false,null,{scopes:[['worldBooks',book.id]]});
+  },keys);
+  await click('[data-dialogue-run]');
+  await wait(()=>typeof window.releaseLocalRun==='function','local revision comparison just before publication');
+  await replaceLocalBook(['bridge']);await run(()=>window.releaseLocalRun());
+  await wait(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.changedDuringTest') &&
+    !document.querySelector('[data-dialogue-report] [data-verdict]'),'old results cannot be stamped with a newer revision saved in the same window');
+  async function retryAfterRebinding(){
+    // A background replacement leaves the old field handlers mounted until
+    // the next interaction. Exercise the editor's real click-to-refresh guard.
+    await run(()=>{window.priorTestButton=document.querySelector('[data-dialogue-run]');});
+    await click('[data-dialogue-run]');
+    await wait(()=>!window.priorTestButton.isConnected && !!document.querySelector('[data-dialogue-run]'),'the old editor refreshed on the first click');
+    await click('[data-dialogue-run]');
+  }
+  await retryAfterRebinding();
+  await wait(()=>!!document.querySelector('[data-dialogue-published=current] [data-verdict=fail]'),'the revised book is used on retry');
+  await replaceLocalBook(['ferry']);await retryAfterRebinding();
+  await wait(()=>!!document.querySelector('[data-dialogue-published=current] [data-verdict=pass]'),'the original keyword matches again');
 
   const writer=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
-  const other=(fn,...args)=>writer.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+  const other=renderer(writer);
   try{
-    await writer.loadFile(path.join(__dirname,'..','lore.html'));
-    await waitForWorkbench(other,'lore');
+    // Different entry pages share the same IndexedDB and revision notifications.
+    await loadRestricted(writer,'backup',['BroadcastChannel']);
+    assert.equal(await other(()=>typeof BroadcastChannel),'undefined');
+    const updateKeys=keys=>other(async keys=>{
+      const book=TAUI.state.lib.worldBooks[0];
+      book.entries[0].keys=keys;TAUI.markDirty('worldBooks',book.id);
+      return TAUI.flush();
+    },keys);
+    await other(()=>TAHistory.save('worldBooks',TAUI.state.lib.worldBooks[0],'Another snapshot'));
+    assert.equal(await run(()=>document.querySelector('[data-dialogue-report] [data-verdict]')?.dataset.verdict),'pass','adding history leaves the current manuscript report valid');
+    assert.equal(await updateKeys(['bridge']),true);
+    await wait(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.reportStale') &&
+      !document.querySelector('[data-dialogue-report] [data-verdict]'),'a completed world report expires without rerunning or refocusing the reader');
+    await open('studio');
+    await click('[data-dialogue-proposal="0"] summary');
+    await wait(()=>!!document.querySelector('[data-dialogue-proposal] [data-verdict=fail]'),'current proposal tested in the new library revision');
+    // A client that predates change notifications may still write to this
+    // library. A resumed page compares the stored revision with IndexedDB.
+    await other(()=>{const set=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){if(key!=='quilvori-library-changed')return set.call(this,key,value);};
+      window.restoreNotifications=()=>{Storage.prototype.setItem=set;};
+    });
+    assert.equal(await other(async()=>{
+      const previous=TAUI.state.lib;
+      const book=structuredClone(previous.worldBooks[0]);book.entries[0].keys=['ferry'];
+      await TAUI.commitLibrary({...previous,worldBooks:[book]});
+      return TAUI.state.save==='saved';
+    }),true);
+    await run(()=>window.dispatchEvent(new Event('focus')));
+    await wait(()=>document.querySelector('[data-dialogue-proposal] [role=alert]')?.textContent===TAUI.t('dialogue.reportStale') &&
+      !document.querySelector('[data-dialogue-proposal] [data-verdict]'),'a completed AI report detects a missed notification on focus');
+    await other(()=>window.restoreNotifications());
+    await open('lore');await selectCase();
     // Give the other window a turn after evaluation but before publication.
     // Both revision checks still read the actual shared IndexedDB.
     await run(()=>{
       const check=TALibraryDB.assertCurrent;
       let calls=0;
-      TALibraryDB.assertCurrent=async()=>{
+      TALibraryDB.assertCurrent=async(...args)=>{
         if(++calls===2){
-          await new Promise(resolve=>{window.resumeReport=resolve;});
+          const revision=await check(...args);
           TALibraryDB.assertCurrent=check;
+          await new Promise(resolve=>{window.resumeReport=resolve;});
+          return revision;
         }
-        return check();
+        return check(...args);
       };
     });
     await click('[data-dialogue-run]');
     await wait(()=>typeof window.resumeReport==='function','publication guard after the calculation');
-    assert.equal(await other(async()=>{
-      TAUI.state.lib.worldBooks[0].entries[0].keys=['bridge'];TAUI.markDirty('worldBooks',0);
-      return TAUI.flush();
-    }),true);
+    assert.equal(await updateKeys(['bridge']),true);
+    await wait(()=>!!document.querySelector('[data-dialogue-report] [role=alert]'),'a notification during the last read invalidates the pending result');
     await run(()=>window.resumeReport());
-    await wait(()=>!!document.querySelector('[data-dialogue-report] [role=alert]') && !document.querySelector('[data-dialogue-report] [data-verdict]'),
+    await wait(()=>!!document.querySelector('[data-dialogue-report]:not([aria-busy]) [role=alert]') && !document.querySelector('[data-dialogue-report] [data-verdict]'),
       'an outdated run cannot publish its old pass');
     assert.equal(await run(async()=>{try{await TALibraryDB.assertCurrent();return null;}catch(error){return error.code;}}),'library-revision');
     await click('[data-dialogue-run]');
@@ -75,9 +212,33 @@ suite('dialogue-concurrency',async({open,run,wait,click,win})=>{
     await click('[data-dialogue-proposal="0"] summary');
     await wait(()=>!!document.querySelector('[data-dialogue-proposal] [role=alert]') && !document.querySelector('[data-dialogue-proposal] [data-verdict]'),
       'the pre-adoption report also rejects the stale manuscript');
+    await open('lore');await selectCase();
+    await other(()=>{TAUI.openAddress('lore.html#0');document.querySelector('[data-context=trigger]').open=true;});
+    await poll(()=>other(()=>!!document.querySelector('[data-dialogue-case]')),'the storage-only reader');
+    await other(()=>{const pick=document.querySelector('[data-dialogue-case]');pick.value='0';pick.dispatchEvent(new Event('change'));document.querySelector('[data-dialogue-run]').click();});
+    await poll(()=>other(()=>!!document.querySelector('[data-dialogue-published=current] [data-verdict=fail]')),'completed result in the storage-only reader');
+    await run(async()=>{
+      const lib=TAUI.state.lib,book=structuredClone(lib.worldBooks[0]);
+      book.entries[0].content='A different passage at the pier.';
+      await TAUI.commitLibrary({...lib,worldBooks:[book]},[],false,null,{scopes:[['worldBooks',0]]});
+    });
+    await poll(()=>other(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.reportStale')),
+      'a BroadcastChannel-capable writer notifies a storage-only reader');
   }finally{writer.destroy();}
   await open('lore');await selectCase();
   await click('[data-dialogue-run]');
   await wait(()=>!!document.querySelector('[data-dialogue-report] [data-verdict=fail]'),'the reopened book shows the actual missed trigger');
-  console.log('World-editor and AI-proposal reports guard their manuscripts against other windows before and after testing.');
+  await wait(id=>[...document.querySelector('[data-dialogue-source]').options].some(o=>o.value===id),'AI target still available for selection',planId);
+  await run(id=>{
+    const pick=document.querySelector('[data-dialogue-source]');pick.value=id;pick.dispatchEvent(new Event('change',{bubbles:true}));
+  },planId);
+  await click('[data-nav=studio]');await click('[data-discard]');
+  await wait(()=>!document.querySelector('[data-plan]'),'author discarded the AI revision');
+  await click('[data-nav=lore]');
+  await wait(id=>document.querySelector('[data-dialogue-source]')?.value===id,'the discarded AI target remains identifiable',planId);
+  await click('[data-dialogue-run]');
+  await wait(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.sourceGone'),
+    'the discarded proposal cannot silently run the current manuscript');
+  await legacyReports();
+  console.log('World and AI reports preserve comparison versions and detect writes before, during and after testing in IndexedDB and legacy storage.');
 });

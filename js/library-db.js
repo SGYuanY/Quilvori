@@ -5,6 +5,34 @@
   const format = 'records-v1', records = 'libraryRecords', layoutKey = 'layout';
   const payloadFields = new Map([['assets','dataUrl'],['chats','messages'],['stickerPacks','stickers']]);
   let activeDatabase, currentRevision = 0, clearEpoch = 0, writeChain = Promise.resolve();
+  const changeSignal='quilvori-library-changed';
+  let changeChannel,lastNotice,readersConnected=false;
+  function signalReaders(notice) {
+    if(notice && notice===lastNotice)return;
+    lastNotice=notice;
+    root.dispatchEvent(new Event(changeSignal));
+  }
+  function connectReaders() {
+    if(readersConnected || !root.document)return;
+    readersConnected=true;
+    try{
+      changeChannel=new BroadcastChannel(changeSignal);
+      changeChannel.onmessage=event=>signalReaders(event.data);
+    }catch{ /* Storage events and focus checks also support restricted browsers. */ }
+    root.addEventListener('storage',event=>{
+      if(event.key===changeSignal)signalReaders(event.newValue);
+      else if(!activeDatabase && (event.key===null || event.key===root.TAStore.KEY || event.key===root.TAStore.databaseMarker))signalReaders();
+    });
+  }
+  function announceCommit() {
+    if(!readersConnected)return;
+    // Either transport may be unavailable in a particular window. Both carry
+    // the same opaque notice; readers check the committed database themselves.
+    const notice=root.TAStore.uid('');
+    signalReaders(notice);
+    try{changeChannel?.postMessage(notice);}catch{}
+    try{root.localStorage.setItem(changeSignal,notice);}catch{}
+  }
   function enqueue(operation) {
     const job=writeChain.then(operation);
     writeChain=job.catch(()=>{});
@@ -188,12 +216,22 @@
     const table=db.transaction('library').objectStore('library');
     return request(onlyKey ? table.getKey(key) : table.get(key));
   };
-  function assertCurrent() {
-    if(!activeDatabase)return Promise.resolve();
+  async function assertCurrent(snapshotSeq) {
+    if(!activeDatabase){
+      const revision=root.TAStore.legacyRevision();
+      if(revision===null)throw staleRevision();
+      return revision;
+    }
     // Read only the revision. A local save already queued must publish its new
     // revision first, and a later local save must not race this comparison.
     return enqueue(async()=>{
-      if((await readControl(activeDatabase,headKey))?.seq!==currentRevision)throw staleRevision();
+      const checkSnapshot=snapshotSeq!=null;
+      const tx=activeDatabase.transaction(checkSnapshot?['library','versionInfo']:'library');
+      const [head,snapshot]=await Promise.all([request(tx.objectStore('library').get(headKey)),
+        checkSnapshot?request(tx.objectStore('versionInfo').getKey(snapshotSeq)):null]);
+      if(head?.seq!==currentRevision)throw staleRevision();
+      if(checkSnapshot && snapshot===undefined)throw new Error('dialogue.sourceGone');
+      return head.seq;
     });
   }
   // File authorizations and common versions belong to this device, outside library exports.
@@ -231,6 +269,10 @@
   }
   function touchWork(tx) {
     tx.objectStore('library').put(root.TAStore.uid('state'),'workRevision');
+    // Manual history changes can prune a selected snapshot without changing
+    // the manuscript revision. Library commits already send one notification.
+    if(tx.objectStoreNames.contains('versionInfo') && !tx.objectStoreNames.contains(records))
+      tx.addEventListener('complete',announceCommit,{once:true});
   }
   async function replacementGuard() {
     if(!activeDatabase)throw new Error('完整工作状态需要 IndexedDB');
@@ -279,7 +321,7 @@
       let failure;
       const abort=error=>{if (!failure) {failure=error;tx.abort();}};
       tx.onabort=()=>reject(failure || storageError(tx.error));
-      tx.oncomplete=()=>resolve(expected+1);
+      tx.oncomplete=()=>{resolve(expected+1);announceCommit();};
       const get=control.get(headKey);
       get.onsuccess=()=>{
         const old=get.result;
@@ -515,6 +557,7 @@
   async function start(views) {
     let loaded;
     try {
+      connectReaders();
       loaded=await adapt();
       if (loaded.library) {
         await root.TAStudioDrafts?.load(activeDatabase).catch(()=>{loaded.draftWarning=true;});

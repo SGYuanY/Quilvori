@@ -48,7 +48,7 @@ test('legacy libraries load and full replacements retain scoped tests, settings 
 test('validate stable IDs, ownership, booleans, text and the settings the simulator can represent',()=>{
   assert.ok(library([{...fixture(),budget:0,scanDepth:0,expectations:[]}]));
   assert.ok(library([{...fixture(),scanDepth:1000,expectations:[{id:7,name:'',active:false}]}]));
-  for(const change of [{bookId:1},{bookId:null},{id:''},{name:'  '},{dialogue:'\n '},{budget:0.5},{budget:-1},
+  for(const change of [{bookId:null},{bookId:null,detachedBookId:''},{bookId:0,detachedBookId:1},{id:''},{name:'  '},{dialogue:'\n '},{budget:0.5},{budget:-1},
     {scanDepth:1001},{scanDepth:'2'},{recursion:0},{expectations:null},{expectations:[{id:0,name:'a',active:1}]},
     {expectations:[{id:0,active:true}]},{expectations:[{id:0,name:'a',active:true},{id:'0',name:'b',active:false}]}]){
     assert.throws(()=>library([{...fixture(),...change}]),/dialogueTests/);
@@ -57,6 +57,45 @@ test('validate stable IDs, ownership, booleans, text and the settings the simula
     const row=fixture();delete row[key];assert.throws(()=>library([row]),/dialogueTests/);
   }
   assert.throws(()=>library([fixture(),fixture('0')]),/dialogueTests/);
+});
+
+test('recover a case left by an older deletion, retaining its authorship, identity, expectations and settings',()=>{
+  const incoming={worldBooks:[book(7)],dialogueTests:[fixture('missing','0'),fixture('live',7)],
+    chats:[{id:0,name:'Unrelated chat',messages:[{mes:'Keep this chat.'}]}]};
+  const recovered=store.verify(incoming);
+  assert.deepEqual(json(recovered.dialogueTests[0]),{...incoming.dialogueTests[0],bookId:null,detachedBookId:'0'});
+  assert.equal(incoming.dialogueTests[0].bookId,'0');
+  assert.deepEqual(json(recovered.worldBooks.map(x=>x.id)),[7]);
+  assert.equal(recovered.chats[0].messages[0].mes,'Keep this chat.');
+  const saved=store.verify(formats.readBackup(json(formats.backupOf(recovered))).library);
+  assert.deepEqual(json(saved.dialogueTests),json(recovered.dialogueTests));
+  const removed=actions.remove(saved,actions.plan(saved,'dialogueTests','missing'));
+  assert.deepEqual(json(actions.undo(removed.library,removed.receipt).dialogueTests),json(saved.dialogueTests));
+  // The other library's similarly named book even has the original numeric ID.
+  const local=library([fixture('local',0)],[book(0),book(7)]);
+  for(const merged of [store.merge(local,incoming),merge.apply(merge.plan(local,incoming),new Map()),
+    store.merge(saved,{worldBooks:[book(0)]})]){
+    const testCase=store.byId(merged.dialogueTests,'missing');
+    assert.deepEqual(json(testCase),json(saved.dialogueTests[0]));
+    assert.ok(store.byId(merged.worldBooks,0));
+    assert.ok(!actions.plan(merged,'worldBooks',0).refs.some(ref=>ref.path[1]?.value==='missing'));
+  }
+});
+
+test('a detached ownership conflict is resolved as a whole case even when the old ID matches the live book',()=>{
+  const local=library([fixture(0,0)]);
+  const incoming={worldBooks:[],dialogueTests:[{...fixture('0','0'),dialogue:'Unassigned scene.'}]};
+  const preview=merge.plan(local,incoming);
+  assert.equal(preview.conflicts.length,1);
+  assert.deepEqual(json(merge.apply(preview,new Map()).dialogueTests),json(local.dialogueTests));
+  const detached=merge.apply(preview,choices(preview,()=>'backup')).dialogueTests;
+  assert.equal(detached[0].bookId,null);assert.equal(detached[0].detachedBookId,'0');
+  const copied=merge.apply(preview,choices(preview,()=>'copy'));
+  assert.deepEqual(json(copied.dialogueTests.map(test=>test.bookId)),[0,null]);
+  assert.equal(copied.dialogueTests[1].dialogue,'Unassigned scene.');
+  const changed={worldBooks:[],dialogueTests:[{...detached[0],name:'New name'}]};
+  const detachedReview=merge.plan({worldBooks:[],dialogueTests:detached},changed);
+  assert.deepEqual(json(detachedReview.conflicts.map(c=>c.path.at(-1))),['name']);
 });
 
 test('delete and undo a book with all its test cases and keep same-name books independent',()=>{
