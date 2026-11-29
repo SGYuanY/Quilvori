@@ -194,25 +194,28 @@
     }
     return root.TAUI.commitLibrary(next,rows,false,draft,options);
   }
-  async function apply(plan, keys, reason = 'AI 改稿前') {
-    const ui = root.TAUI, ai = root.NIJANAI;
+  function preview(plan, keys, library = root.TAUI.state.lib) {
     const chosen = plan.operations.filter(op => !op.applied && (!keys || keys.includes(op.key)));
     const targets = new Map();
     for (const op of chosen) {
       const kind = op.path[0];
       if (!collections.has(kind) || op.kind === 'add') continue;
-      const item = ui.state.lib[kind].find(item=>item.id===op.id);
+      const item = library[kind].find(item=>item.id===op.id);
       if (item) targets.set(idFor(kind,item.id),[kind,item]);
     }
     const works = [...targets.values()];
     const scoped=chosen.length && chosen.every(op=>op.kind==='set' && op.path.length===1 && op.id!=null && targets.has(idFor(op.path[0],op.id)));
-    const next=scoped ? {...ui.state.lib} : structuredClone(ui.state.lib);
+    const next=scoped ? {...library} : structuredClone(library);
     if (scoped) {
       for (const kind of new Set(works.map(([kind])=>kind))) {
         next[kind]=next[kind].map(item=>targets.has(idFor(kind,item.id)) ? structuredClone(item) : item);
       }
     }
-    const copy=structuredClone(plan),receipt=ai.commit(next,copy,keys);
+    const receipt=root.NIJANAI.commit(next,structuredClone(plan),keys);
+    return {next,works,scoped,receipt};
+  }
+  async function apply(plan, keys, reason = 'AI 改稿前') {
+    const {next,works,scoped,receipt}=preview(plan,keys);
     const draft=root.TAStudioDrafts?.onAdopt(plan,receipt);
     await commitWorks(next,works,{reason,historyRequired:true,recordChanges:true,draft,
       scopes:scoped ? works.map(([kind,item])=>[kind,item.id]) : undefined});
@@ -230,7 +233,7 @@
     await commitWorks(next,[[row.kind,expected]],{reason:'回滚前',historyRequired:true,recordChanges:true,
       scopes:[[row.kind,row.id]],restore:{seq:row.seq,entity:row.entity}});
   }
-  root.TAHistory = {tables,summary,append,importedRows,appendImported,list,inventory,overview,cleanupPlan,clean,diff,apply,restore,commitWorks,
+  root.TAHistory = {tables,summary,append,importedRows,appendImported,list,inventory,overview,cleanupPlan,clean,diff,preview,apply,restore,commitWorks,
     get:seq=>read(database().transaction('versions').objectStore('versions').get(seq)),
     save:(kind,item,label)=>{
       const snapshot=version(kind,item,'手动快照',label);

@@ -10,9 +10,11 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
     lib.characters=[{id:0,name:'The pilot',description:'The ferry runs at noon.',embeddedBookId:'7',source:{privateNote:'unrelated-source'}},
       {id:'spare',name:'The pilot',description:'unrelated-card',embeddedBookId:7}];
     lib.worldBooks=[{id:7,name:'Harbor',description:'A tidal harbor.',entries:[{id:0,comment:'Ferry',content:'The ferry runs at dusk.',keys:['ferry'],stUid:0},
-        {id:'beacon',comment:'Beacon',content:'unselected-lighthouse',keys:[],stUid:1}]},
+        {id:'beacon',comment:'Beacon',content:'unselected-lighthouse',keys:['North Quay'],stUid:1}]},
       {id:'other',name:'Harbor',description:'unrelated-book',entries:[]}];
     lib.chats=[{id:'c',title:'unrelated-chat',messages:[]}];
+    lib.dialogueTests=[{id:'crossing',bookId:7,name:'Private test case',dialogue:'Private ferry scene.',budget:400,scanDepth:2,recursion:true,
+      expectations:[{id:0,name:'Ferry',active:true},{id:'beacon',name:'Beacon',active:false}]}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
     await NIJANModel.ready;
     NIJANModel.save({baseUrl:'https://pair.example.invalid/v1',model:'pair-test',key:'fixture-key',protocol:'chat'});
@@ -60,7 +62,20 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
   await wait(()=>!!document.querySelector('[data-plan] [data-operation]'),'two field changes');
   assert.deepEqual(await run(()=>[requests[1].context.intent,requests[1].context.selectedAdvice.map(a=>a.title),requests.length]),['revise',['Set the ferry time'],2]);
   assert.equal(await run(()=>document.querySelectorAll('[data-operation]').length),2);
+  await click('[data-dialogue-proposal] summary');
+  await wait(()=>!!document.querySelector('[data-dialogue-proposal] [data-verdict=fail]'),'the proposed text recursively activates the beacon');
+  assert.ok(await run(()=>document.querySelector('[data-dialogue-proposal]').textContent.includes('Unexpected trigger')));
+  assert.doesNotMatch(await run(()=>JSON.stringify(requests)),/Private ferry scene|Private test case/);
+  assert.deepEqual(await run(async()=>[TAUI.state.lib.worldBooks[0].entries[0].content,(await TAHistory.list('worldBooks',7)).length]),['The ferry runs at dusk.',0]);
+  await run(()=>TAUI.openAddress('lore.html#7'));
+  await click('[data-context=trigger] > summary');
+  await wait(()=>[...document.querySelectorAll('[data-dialogue-source] option')].some(o=>o.value.startsWith('plan:')),'book offers the pending AI revision');
+  const candidate=await run(()=>[...document.querySelector('[data-dialogue-source]').options].find(o=>o.value.startsWith('plan:')).value);
+  await select('[data-dialogue-source]',candidate);await click('[data-dialogue-run-all]');
+  await wait(()=>!!document.querySelector('[data-dialogue-report] [data-verdict=fail] [data-dialogue-status=pass]'),'same before and after results from the world editor');
+  await click('[data-nav=studio]');await click('[data-dialogue-proposal] summary');
   await run(()=>document.querySelectorAll('[data-operation]')[1].click());
+  await wait(()=>document.querySelector('[data-dialogue-proposal] [role=alert]')?.textContent===TAUI.t('dialogue.chooseEdits'),'test follows the current checkbox selection');
   await click('[data-nav=quick]');await click('[data-nav=studio]');
   assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-operation]')].map(el=>el.checked)),[true,false]);
   await run(()=>document.querySelectorAll('[data-operation]')[1].click());

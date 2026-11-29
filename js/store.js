@@ -33,6 +33,7 @@
       characters: [],
       personas: [],
       worldBooks: [],
+      dialogueTests: [],
       promptPresets: [],
       groups: [],
       chats: [],
@@ -358,6 +359,8 @@
     },
     worldBooks: {text:['name','description'], children:['entries']},
     'worldBooks.entries': {text:['comment','content','outletName'], textLists:['keys','secondaryKeys']},
+    dialogueTests: {text:['name','dialogue'], indices:['budget','scanDepth'], children:['expectations']},
+    'dialogueTests.expectations': {text:['name']},
     promptPresets: {text:['name'], children:['blocks']},
     'promptPresets.blocks': {text:['name','content','role','kind']},
     groups: {text:['name','scenario','activation'], children:['members']},
@@ -456,6 +459,17 @@
         row[field] = list;
       }
       for (const child of rule.children || []) row[child] = checkedRows(row,child,path + '.' + child);
+      if (path==='dialogueTests') {
+        if (!validId(row.bookId)) invalid(location+'.bookId');
+        for (const field of ['name','dialogue']) if (!row[field]?.trim()) invalid(location+'.'+field);
+        for (const field of ['budget','scanDepth','expectations']) if (!own(value,field)) invalid(location+'.'+field);
+        if (row.scanDepth>1000) invalid(location+'.scanDepth');
+        if (typeof row.recursion!=='boolean') invalid(location+'.recursion');
+      }
+      if (path==='dialogueTests.expectations') {
+        if (typeof row.name!=='string') invalid(location+'.name');
+        if (typeof row.active!=='boolean') invalid(location+'.active');
+      }
       if (path === 'graph.nodes') {
         for (const axis of ['x','y']) {
           if (!own(row,axis)) row[axis] = axis === 'x' ? 400 : 280;
@@ -487,6 +501,21 @@
       return row;
     });
   }
+  function resolveDialogueTestLinks(tests, books) {
+    if (!tests.length) return;
+    const owners = new Map(books.map(book => [idKey(book.id),book]));
+    const entryIds = new Map();
+    for (const [index,test] of tests.entries()) {
+      const book = owners.get(idKey(test.bookId));
+      if (!book) invalid('dialogueTests['+index+'].bookId');
+      test.bookId = book.id;
+      if (!test.expectations.length) continue;
+      if (!entryIds.has(book)) entryIds.set(book, new Map(book.entries.map(entry => [idKey(entry.id),entry.id])));
+      const ids = entryIds.get(book);
+      // Keep the recorded ID and name when a revised manuscript removes an entry.
+      for (const expectation of test.expectations) expectation.id = ids.get(idKey(expectation.id)) ?? expectation.id;
+    }
+  }
   function normalize(input = {}) {
     if (!isRecord(input)) invalid('library');
     const base = emptyLibrary();
@@ -497,6 +526,7 @@
     lib.settings = { ...base.settings, ...objectField(input,'settings') };
     if (own(lib.settings,'folderImports')) lib.settings.folderImports = objectField(lib.settings,'folderImports','settings.folderImports');
     for (const field of topRows) lib[field] = checkedRows(input,field);
+    if (own(input,'worldBooks')) resolveDialogueTestLinks(lib.dialogueTests,lib.worldBooks);
     lib.settings.personaDefaults=personaDefaults(lib.settings,own(input,'personas') ? lib.personas : null);
     for (const [key,fields] of [['graph',['nodes','edges']],['timeline',['notes','beats']]]) {
       const group = objectField(input,key);
@@ -730,6 +760,7 @@
       const old=record(original.worldBooks,book.id);
       link(book,old,'coverAssetId','assets');link(book,old,'stickerPackId','stickerPacks');
     }
+    for(const test of result.dialogueTests)link(test,record(original.dialogueTests,test.id),'bookId','worldBooks');
     for(const persona of result.personas){
       const old=record(original.personas,persona.id);
       link(persona,old,'worldBookId','worldBooks');link(persona,old,'avatarAssetId','assets');
@@ -856,6 +887,10 @@
     }
     function combine(current, backup, path) {
       if(path==='personas.nativeExtras')return structuredClone(backup);
+      // Removing an assertion is itself an edit. Combining memberships here could
+      // silently reinstate an old assertion, or attach it to another manuscript.
+      if(path==='dialogueTests.expectations' || (path==='dialogueTests' && isRecord(current) && !sameId(current.bookId,backup.bookId)))
+        return structuredClone(backup);
       if (Array.isArray(backup)) return mergeList(current,backup,path);
       if (isRecord(backup)) {
         const original = isRecord(current) ? current : {};

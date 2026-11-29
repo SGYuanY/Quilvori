@@ -18,7 +18,7 @@
   function fields(row,keys) {
     return Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,copy(row[k])]));
   }
-  const types = {characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',assets:'素材'};
+  const types = {characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',assets:'素材'};
   function dependencies(lib,collection,target) {
     const refs=[];
     function add(type,path,location,keys,active=true) {
@@ -49,6 +49,8 @@
         add('node',['graph','nodes',id(node.id)],['关系图',node.label || node.id],['characterId','label']);
     }
     if(collection==='worldBooks') {
+      for(const test of lib.dialogueTests || []) if(eqId(test.bookId,target))
+        add('dialogueCase',['dialogueTests',id(test.id)],['dialogue.cases',test.name]);
       for(const persona of lib.personas || []) if(eqId(persona.worldBookId,target))
         add('personaBook',['personas',id(persona.id)],['persona.titlePage',persona.name || persona.id,persona.profile,persona.avatarKey],['worldBookId','lorebook']);
       for (const card of lib.characters || []) {
@@ -173,7 +175,7 @@
       }
       else if(type==='replyBook') patch(path,['bookId','bookName','entryIds'],{bookId:'',bookName:before.bookName || work.name || '',entryIds:[]});
       else if(type==='personaBook') patch(path,['worldBookId','lorebook'],{worldBookId:null,lorebook:''});
-      else if(type==='defaultPersona') drop(path.slice(0,-1),path.at(-1));
+      else if(type==='defaultPersona' || type==='dialogueCase') drop(path.slice(0,-1),path.at(-1));
       else if(type==='journal') patch(path,['chatId','floor','messageStamp'],{floor:null});
       else if(type==='source') patch(path,keys,{});
       else if(type==='expressions') {
@@ -189,6 +191,7 @@
       const attachments=[['assets',work.avatarAssetId],['worldBooks',work.worldBookId]];
       ops.at(-1).attachments=attachments.filter(([bucket,key])=>store.byId(lib[bucket],key));
     }
+    if(collection==='dialogueTests')ops.at(-1).attachments=[['worldBooks',work.bookId]];
     return {library:next,receipt:ops};
   }
   function restoreExpressions(row,receipt) {

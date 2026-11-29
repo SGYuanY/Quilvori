@@ -10,6 +10,9 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'dialogue-tests':'dialogue-tests-ui.cjs',
+    'dialogue-storage':'dialogue-storage-ui.cjs',
+    'dialogue-concurrency':'dialogue-concurrency-ui.cjs',
     'personas':'personas-ui.cjs',
     'persona-ai':'persona-ai-ui.cjs',
     'all-pages':'all-pages-ui.cjs',

@@ -25,7 +25,7 @@
     const keys=Object.keys(a);
     return keys.length===Object.keys(b).length && keys.every(key=>own(b,key) && equal(a[key],b[key]));
   }
-  const typeNames={characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
+  const typeNames={characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
     regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
     'graph.nodes':'关系图','graph.edges':'关系图'};
   const schema=path=>path.filter(step=>typeof step==='string').map(key=>key.includes('.')?JSON.stringify([key]):key).join('.');
@@ -75,6 +75,10 @@
       if(equal(a,b))return;
       // Extensions define the contents and identity rules of native descriptor fields.
       if(owner?.collection==='personas' && path.length===owner.path.length+1 && path.at(-1)==='nativeExtras'){
+        add(path,names,owner,a,b);return;
+      }
+      if (owner?.collection==='dialogueTests' && (path.at(-1)==='expectations' ||
+          (path.length===owner.path.length && !store().sameId(a.bookId,b.bookId)))) {
         add(path,names,owner,a,b);return;
       }
       if(Array.isArray(a) && Array.isArray(b)) {
@@ -168,23 +172,36 @@
         if(!liveWork)throw new Error('资料库已变化，请重新打开。');
       }
     }
+    function addCopy(collection,rows,originalId,duplicate) {
+      let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
+      duplicate.id=newId;duplicate.backupCopyOf=originalId;
+      if(collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
+      duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(originalId)
+        ?Math.max(max,Number.isSafeInteger(row.backupCopyIndex)?row.backupCopyIndex:1):max,0);
+      rows.push(duplicate);
+      if(!copies.has(collection))copies.set(collection,new Map());
+      copies.get(collection).set(String(originalId),newId);
+    }
     for(const work of works.values()) {
-      const path=work.path.slice(0,-1),rows=resolve(result,path),merged=resolve(active.proposed,work.path);
+      const rows=resolve(result,work.path.slice(0,-1)),merged=resolve(active.proposed,work.path);
       const source=resolve(active.incoming,work.path);
       // A full backup copy keeps its own nested membership and order. For a partial
       // legacy record, retain fields the incoming work did not supply at all.
       const duplicate=clone({...merged,...source});
       if(['characters','worldBooks'].includes(work.collection))copyOrigins(duplicate,source);
-      let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
-      duplicate.id=newId;duplicate.backupCopyOf=work.id;
-      if(work.collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
-      duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(work.id)
-        ?Math.max(max,Number.isSafeInteger(row.backupCopyIndex)?row.backupCopyIndex:1):max,0);
-      rows.push(duplicate);
-      if(!copies.has(work.collection))copies.set(work.collection,new Map());
-      copies.get(work.collection).set(String(work.id),newId);
+      addCopy(work.collection,rows,work.id,duplicate);
     }
     if(copies.size)store().remapBackupReferences(result,active.current,copies);
+    if(copies.has('worldBooks') && active.incoming.dialogueTests?.length){
+      // A shared test stays with the local book. Its saved backup counterpart
+      // belongs to the copied book even when both devices used the same test ID.
+      const existing=new Map(result.dialogueTests.map(test=>[String(test.id),test]));
+      for(const test of active.incoming.dialogueTests){
+        const key=String(test.id),bookCopy=copies.get('worldBooks').get(String(test.bookId));
+        if(bookCopy==null || copies.get('dialogueTests')?.has(key) || store().sameId(existing.get(key)?.bookId,bookCopy))continue;
+        addCopy('dialogueTests',result.dialogueTests,test.id,{...clone(test),bookId:bookCopy});
+      }
+    }
     // Work-state rows still carry the IDs in the original file. Resolve native
     // identity aliases and explicitly split copies as one mapping for that caller.
     if(active.personaAliases.size || copies.has('personas')){

@@ -27,6 +27,7 @@
         const list=element('ul',undefined,'integrity-references');
         for(const ref of planned.refs) list.append(original(element('li',ops.referenceLabel(ref,tr))));
         content.append(list);
+        if(planned.refs.some(ref=>ref.type==='dialogueCase'))content.append(element('p',tr('dialogue.deleteWithBook'),'help'));
         if(collection==='characters') {
           const offers=planned.refs.some(r=>r.type==='speaker')?[['keep',tr('解绑并保留原说话人名称')]]:[];
           offers.push(['unlink',tr('解除关联')]);
@@ -97,7 +98,8 @@
     content.append(element('strong',tr('合并冲突')+' · '+preview.conflicts.length));
     const workChoices=[['keep',tr('保留当前')],['backup',tr('采用备份')],['copy',tr('另存一份')]];
     const labels={name:'名称',description:'描述',personality:'性格',scenario:'情景',content:'正文',entries:'条目',
-      messages:'聊天消息',bookmarks:'书签',memoryHtml:'HTML 记忆',label:'标签',members:'群组成员',settings:'设置'};
+      messages:'聊天消息',bookmarks:'书签',memoryHtml:'HTML 记忆',label:'标签',members:'群组成员',settings:'设置',
+      dialogue:'对话（每行一条，最近的写在末行）',budget:'世界书预算（token）',scanDepth:'扫描最近消息数',recursion:'递归扫描',bookId:'世界书',expectations:'dialogue.expect'};
     const list=element('div',undefined,'integrity-conflicts');
     const pageSize=30,pages=Math.ceil(preview.conflicts.length/pageSize);
     let page=0;
@@ -130,6 +132,11 @@
     } else paint();
     content.append(list,element('small',tr('另存时保留本地字段，并为备份作品建立独立副本。独立设置的副本可在备份页查看。'),'help'));
     if(preview.conflicts.some(change=>change.owner?.collection==='personas'))content.append(element('small',tr('restore.personaCopy'),'help'));
+    if(preview.incoming.dialogueTests?.length){
+      const owners=new Set(preview.incoming.dialogueTests.map(test=>String(test.bookId)));
+      if(preview.conflicts.some(change=>change.owner?.collection==='worldBooks' && owners.has(String(change.owner.id))))
+        content.append(element('small',tr('dialogue.copyWithBook'),'help'));
+    }
     return {content,choices};
   }
   function alternatives(stage,lib) {

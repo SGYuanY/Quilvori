@@ -216,6 +216,12 @@ Character fields and world-book entries show character counts and estimated toke
 
 The export preview lets you omit disabled entries, compact whitespace, remove repeated paragraphs, split long entries or select a core edition. These choices apply to the exported copy. In either search box, find text across cards, entries, prompts and regex scripts. **Ctrl+K** or **Cmd+K** also opens pages and offers organize and export actions for named works.
 
+### Save a dialogue to test future revisions
+
+Open a world book and expand **Dialogue triggers and injected text**. Enter one message per line, set the scan depth and token budget, then use **Entry expectations** to mark entries that should activate or stay inactive. Give the case a name and choose **Save case**. Each case keeps its dialogue, expectations and scan settings in the library backup.
+
+Use **Test this dialogue** while editing, or **Run saved cases for this book** for the whole suite. **Version comparison** shows a snapshot against the current manuscript, or the current manuscript against selected AI edits. You can also expand **Test the book before applying** inside an AI revision or a proposal to organize entries. The local report identifies missed and unexpected activations, shows injection order within each slot and estimates token changes. Entries that need SillyTavern’s runtime are marked for verification.
+
 ## Pages and tools
 
 | Page | Purpose |

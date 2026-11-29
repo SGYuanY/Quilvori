@@ -12,6 +12,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { unzipSync } from 'fflate';
+import { browserDownloads } from './smoke-browser-downloads.mjs';
+import { verifySavedDialogue } from './smoke-saved-dialogue.mjs';
 import { generateAndRestore, verifyWorkDestinations, verifyPairRevision } from './smoke-work-recovery.mjs';
 import { worldSyncFixture } from './smoke-world-sync.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
@@ -70,11 +72,12 @@ async function debugPort() {
   return port;
 }
 
-async function client(url) {
+async function client(url, downloads) {
   const socket = new WebSocket(url), pending = new Map(), exceptions = [];
   let sequence = 0;
   socket.addEventListener('message', event => {
     const packet = JSON.parse(event.data);
+    if (packet.method) downloads?.event(packet.method,packet.params);
     if (packet.method === 'Runtime.exceptionThrown') {
       exceptions.push(packet.params.exceptionDetails.exception?.description || packet.params.exceptionDetails.text);
     }
@@ -85,6 +88,7 @@ async function client(url) {
     if (packet.error) request.reject(new Error(packet.error.message)); else request.resolve(packet.result);
   });
   socket.addEventListener('close', () => {
+    downloads?.close();
     for (const request of pending.values()) {
       clearTimeout(request.timer);
       request.reject(new Error('The application closed the debug connection'));
@@ -142,8 +146,9 @@ async function exercise(mode) {
       catch{return false;}
       return items.find(item=>item.type==='page' && (web ? item.url===webUrl : /^file:/.test(item.url) && /[/\\]app\.asar[/\\]index\.html$/.test(decodeURI(item.url))));
     },'the shipped main entry point',75000);
-    page=await client(target.webSocketDebuggerUrl);
-    await page.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
+    const transfers=browserDownloads(downloads);
+    page=await client(target.webSocketDebuggerUrl,transfers);
+    await page.send('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:downloads,eventsEnabled:true});
     const read=page.evaluate;
     await until(()=>read(()=>!!window.TAUI?.state.lib && !!document.querySelector('.collection-home')),'the collection');
     const personaLabels=await read(()=>{
@@ -174,12 +179,10 @@ async function exercise(mode) {
     const click=(selector)=>read(s=>{const el=document.querySelector(s);if(!el||el.disabled)throw new Error('Unavailable: '+s);el.click();},selector);
     const edit=(selector,value)=>read((s,v)=>{const el=document.querySelector(s);if(!el)throw new Error('Missing editor: '+s);el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));},selector,value);
     const waitFor=(selector)=>until(()=>read(s=>!!document.querySelector(s),selector),selector);
-    const download=filename=>until(async()=>{
-      try{return await readFile(path.join(downloads,filename));}
-      catch(error){if(error.code==='ENOENT')return null;throw error;}
-    },'the completed browser download '+filename);
+    const download=async filename=>readFile(await transfers.nextPath(filename));
 
     if(mode==='edit') {
+      if(testTavern)await testTavern.captureDialogue(read);
       await click('[data-nav="characters"]');await waitFor('[data-act="new"]');
       await click('[data-act="view-edit"]');await click('[data-act="new"]');
       await edit('[data-field="name"]',fixtures.card);await edit('[data-field="description"]',fixtures.text);
@@ -188,6 +191,7 @@ async function exercise(mode) {
       await click('#new-book');await edit('[data-book-field="name"]',fixtures.book);
       await click('#new-entry');await edit('#lore-editor [data-field="content"]',fixtures.entry);
       assert.equal(await read(()=>TAUI.flush()),true);
+      await verifySavedDialogue({read,click,edit,waitFor,until},'edit',fixtures.book);
       await click('[data-nav="home"]');await waitFor('[data-collection-pin]');
       await read(name=>{
         const title=[...document.querySelectorAll('.collection-caption h3')].find(el=>el.textContent===name);
@@ -209,6 +213,7 @@ async function exercise(mode) {
         const first=document.querySelector('.collection-item');
         return [first.querySelector('h3').textContent,first.querySelector('[data-collection-pin]').getAttribute('aria-pressed')];
       }),[fixtures.book,'true']);
+      await verifySavedDialogue({read,click,edit,waitFor,until},'reopen',fixtures.book);
       await verifyWorkDestinations({read,click,waitFor,until});
       await syncFixture.reopen({read,click,waitFor,until});
       await cardFixture.reopen({read,click,waitFor,until});

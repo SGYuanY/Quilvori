@@ -18,6 +18,7 @@
     "src/restore/work-restore.ts",
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
+    "src/context/dialogue-tests.ts",
     "src/personas/personas.ts",
     "src/personas/persona-settings.ts",
     "src/sync/world-sync.ts",

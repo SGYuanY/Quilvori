@@ -150,7 +150,10 @@ async function integerWorks(c){
     [0,{characterId:202,bookId:0,entryIds:[202]}]);
 }
 async function references(c){
-  await c.run(()=>{
+  await c.run(async()=>{
+    const lib=TAUI.state.lib;
+    await TAUI.commitLibrary({...lib,dialogueTests:[{id:'cove-case',bookId:0,name:'The closed cove',dialogue:'The cove is closed.',
+      budget:300,scanDepth:1,recursion:false,expectations:[{id:202,name:'Cove',active:false}]}]});
     NIJANModel.configured=()=>true;
     NIJANModel.runTask=async(task,context)=>{
       if(task==='create:quick'){
@@ -162,7 +165,7 @@ async function references(c){
         return {changes:[{target:target.target,id:target.id,fields:{[target.fields[0]]:'Reviewed content for zero'}}]};
       }
       if(task==='organize:world'){
-        return {entries:context.book.entries.map(e=>({id:e.id,category:'location',activation:'keep',reason:'A named place',evidence:e.content}))};
+        return {entries:context.book.entries.map(e=>({id:e.id,category:'location',keys:[e.comment],activation:'keep',reason:'A named place',evidence:e.content}))};
       }
       throw Error('Unexpected simulated request '+task);
     };
@@ -183,7 +186,11 @@ async function references(c){
   await c.wait(()=>TAUI.state.lib.worldBooks.find(b=>b.id===202).entries.find(e=>e.id===0).content==='Reviewed content for zero','applied entry zero edit');
   await c.go('lore');await c.select('#book-select',0);await c.click('.entry[data-id="202"]');await c.click('#lore-ai-organize');
   await c.click('[data-organize-generate]');await c.wait(()=>!!document.querySelector('[data-organize-apply]:not(:disabled)'),'organize integer book zero');
+  await c.click('#modal-root [data-dialogue-proposal] summary');
+  await c.wait(()=>!!document.querySelector('#modal-root [data-verdict=fail] [data-dialogue-status=pass]'),'proposed keyword changes the cove case before adoption');
+  assert.deepEqual(await c.run(()=>TAUI.state.lib.worldBooks.find(b=>b.id===0).entries[0].keys),['beacon']);
   await c.click('[data-organize-choice="202"]');assert.ok(await c.run(()=>document.querySelector('[data-organize-apply]').disabled));
+  await c.wait(()=>document.querySelector('#modal-root [data-dialogue-proposal] [role=alert]')?.textContent===TAUI.t('dialogue.chooseEdits'),'unchecking the entry invalidates the organize test');
   await c.click('[data-organize-choice="202"]');await c.click('[data-organize-apply]');
   await c.wait(()=>TAUI.state.lib.worldBooks.find(b=>b.id===0).entries[0].category==='location','confirmed selected integer entry');
   await c.click('[data-organize-close]');

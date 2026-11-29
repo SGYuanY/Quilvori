@@ -55,7 +55,7 @@
       default: return hits > 0 || (unknown ? null : false);   // AND ANY
     }
   }
-  function trigger(entry, sources, round, delay) {
+  function trigger(entry, sources, round, delay, probe) {
     const settings = entry.stSettings || {};
     if (entry.enabled === false) return {reason:'已停用'};
     if (!String(entry.content || '').trim()) return {reason:'空正文'};
@@ -67,13 +67,21 @@
     if (entry.constant) return {reason:'',hits:[],secondary:[],lines:[],parents:[]};
     const keys = keysOf(entry.keys), secondary = keysOf(entry.secondaryKeys);
     const hits = keys.filter(key=>sources.some(row=>match(row.text,key,entry)));
-    if (!hits.length) return {reason:keys.some(unsupportedKey) ? '正则或宏需在酒馆验证' : '主关键词未命中'};
+    const unknownPrimary = keys.some(unsupportedKey);
+    const mayExpand = probe && sources.some(row=>row.mayExpand);
+    if (!hits.length && !(probe && (unknownPrimary || (mayExpand && keys.length))))
+      return {reason:unknownPrimary ? '正则或宏需在酒馆验证' : '主关键词未命中'};
     const second = secondary.filter(key=>sources.some(row=>match(row.text,key,entry)));
     const matchedSources = sources.filter(row=>[...hits,...second].some(key=>match(row.text,key,entry)));
-    const evidence = {hits, secondary:second, lines:matchedSources.filter(row=>row.line).map(row=>row.line), parents:matchedSources.filter(row=>row.id).map(row=>row.id)};
+    const evidence = {hits, secondary:second, lines:matchedSources.filter(row=>row.line).map(row=>row.line), parents:matchedSources.filter(row=>row.id!=null).map(row=>row.id)};
+    const certainSources = probe ? sources.filter(row=>!row.conditional) : sources;
+    if (probe) evidence.conditional = !hits.some(key=>certainSources.some(row=>match(row.text,key,entry)));
     if (entry.selective && secondary.length) {
-      const pass = secondaryPass(Number(entry.selectiveLogic ?? 0),second.length,secondary.filter(unsupportedKey).length,secondary.length);
-      if (pass !== true) return {...evidence,reason:pass === false ? '次关键词条件未满足' : '正则或宏需在酒馆验证'};
+      const known = probe ? second.filter(key=>certainSources.some(row=>match(row.text,key,entry))).length : second.length;
+      const unknown = mayExpand ? secondary.length-known : secondary.filter(unsupportedKey).length+second.length-known;
+      const pass = secondaryPass(Number(entry.selectiveLogic ?? 0),known,unknown,secondary.length);
+      if (pass === false || (pass === null && !probe)) return {...evidence,reason:pass === false ? '次关键词条件未满足' : '正则或宏需在酒馆验证'};
+      if (pass === null) evidence.conditional = true;
     }
     return {...evidence,reason:''};
   }
@@ -100,6 +108,11 @@
     candidates.sort((a,b)=>(b.entry.order ?? 100) - (a.entry.order ?? 100) || a.index - b.index);
     const delayed = [...new Set(candidates.map(row=>Number(row.entry.stSettings?.delayUntilRecursion || 0)).filter(value=>value > 0))].sort((a,b)=>a-b);
     let budgetUsed = 0, overflow = false, round = 0, delay = delayed.shift() || 0;
+    // A saved assertion can ask which recursive results depend on an uncertain
+    // source. This pass follows the same scan, leaving optional text marked and
+    // keeping a lower and upper budget bound for subsequent candidates.
+    const probe = options.probeRecursion === true;
+    let possibleBudget = 0, possibleOverflow = false;
     const recursionText = [];
     while (true) {
       const additions = [];
@@ -108,27 +121,37 @@
         const settings = entry.stSettings || {};
         const depth = Math.min(1000,Math.max(0, Math.floor(Number(settings.scanDepth ?? options.scanDepth ?? 2) || 0)));
         const sources = depth ? [...lines.slice(-depth),...recursionText] : [];
-        const result = trigger(entry,sources,round,delay);
+        const result = trigger(entry,sources,round,delay,probe);
         const size = entrySize(entry);
         if (!result.reason) {
           // Count separators in the budget. An over-budget candidate stops later
           // ordinary allocations. Entries exempt from the cap still occupy space.
           const cost = estimate(entry.content + '\n').tokens;
+          const conditional = probe && (result.conditional || runtimeChecks(entry,result.reason).length>0);
+          if (probe && !settings.ignoreBudget && possibleBudget+cost>=limit) possibleOverflow=true;
           if (!settings.ignoreBudget && (overflow || budgetUsed + cost >= limit)) {
-            overflow = true; result.reason = '超出预算';
+            if (!conditional) overflow = true;
+            result.reason = '超出预算';
           } else {
             const position = entry.position || 'before_char';
             const slot = position === 'at_depth' ? [position,entry.depth ?? 4,settings.role ?? 0].join(' · ') :
               position === 'outlet' ? [position,entry.outletName].join(' · ') : position;
             const row = {...result,entry,index,round,slot,cost:size.tokens,chars:size.chars};
-            selected.push(row); budgetUsed += cost;
+            if (probe) {
+              row.conditional = conditional || (!settings.ignoreBudget && possibleOverflow);
+              possibleBudget += cost;
+            }
+            selected.push(row);
+            if (!row.conditional) budgetUsed += cost;
             if (!groups.has(slot)) groups.set(slot,[]);
             groups.get(slot).push(row);
-            if (!settings.preventRecursion) additions.push({text:String(entry.content),id:entry.id});
+            if (!settings.preventRecursion) additions.push({text:String(entry.content),id:entry.id,
+              conditional:row.conditional,mayExpand:probe && String(entry.content).includes('{{')});
           }
           processed.add(index);
         }
-        diagnostics.set(index,result);
+        // A later exclusion from recursive scans does not resolve a regex from the first round.
+        if (result.reason!=='跳过递归' || diagnostics.get(index)?.reason!=='正则或宏需在酒馆验证') diagnostics.set(index,result);
       }
       if (!options.recursion || overflow) break;
       // ST advances delayed recursion levels when an ordinary pass has no more additions.

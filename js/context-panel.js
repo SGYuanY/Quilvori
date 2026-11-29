@@ -7,7 +7,13 @@
   const title = entry => entry.comment || tr('未命名');
   const sizeText = size => tr('context.size',{chars:size.chars,tokens:size.tokens});
   const basis = () => tr('按文字和语言估算，实际用量取决于模型的分词器。');
-  const memory = new WeakMap();
+  const memory = new Map();
+  function reconcileBooks(previous,next,reset=false) {
+    if(reset){memory.clear();return;}
+    if(!memory.size || previous===next)return;
+    const ids=new Set(next.map(book=>String(book.id)));
+    for(const id of memory.keys())if(!ids.has(id))memory.delete(id);
+  }
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -153,9 +159,10 @@
   function mountWorld(stage,book,openEntry,applyKeys,directory) {
     const host = stage.querySelector('#context-world');
     host.dataset.noTranslate = '';
-    const settings = memory.get(book) || {open:{}, sample:'', budget:book.stBookFields?.token_budget ?? 2048,
+    const id=String(book.id);
+    const settings = memory.get(id) || {open:{}, sample:'', budget:book.stBookFields?.token_budget ?? 2048,
       depth:book.stBookFields?.scan_depth ?? 2, recursion:!!book.stBookFields?.recursive_scanning};
-    memory.set(book,settings);
+    memory.set(id,settings);
     const sections = [['trigger','对话触发与注入预览'],['health','世界书健康检查'],['links','条目依赖关系'],['edition','精简导出']];
     const sectionNodes = {};
     host.replaceChildren();
@@ -169,7 +176,8 @@
     }
     const entryButton = (entry,field='content') => button(title(entry),()=>openEntry(entry.id,field));
     const paint = {};
-    paint.trigger = mountTrigger(book,sectionNodes.trigger.body,settings,entryButton,directory.setHits);
+    const trigger = mountTrigger(book,sectionNodes.trigger.body,settings,entryButton,directory.setHits);
+    paint.trigger = trigger.paint;
     paint.health = () => {
       const body = sectionNodes.health.body; body.replaceChildren();
       const {stats,findings} = C.analyze(book);
@@ -231,6 +239,7 @@
     let frame = 0;
     function refresh() {
       edition.invalidate();
+      trigger.invalidate();
       if (frame) return;
       frame = requestAnimationFrame(()=>{
         frame = 0;
@@ -238,21 +247,23 @@
         metrics();
         const entry = book.entries.find(row=>row.id===ui().state.sel.entry);
         directory.edit(entry);
+        if(sectionNodes.trigger.details.open)trigger.entries();
         for (const key of ['health','links','trigger']) if (sectionNodes[key].details.open) paint[key]();
       });
     }
     for (const [key,{details}] of Object.entries(sectionNodes)) {
       details.addEventListener('toggle',()=>{
         settings.open[key] = details.open;
-        if (details.open) paint[key]();
+        if (details.open) {if(key==='trigger')trigger.open();paint[key]();}
         else if (key==='trigger') directory.setHits(new Set());
       });
-      if (details.open) paint[key]();
+      if (details.open) {if(key==='trigger')trigger.open();paint[key]();}
     }
     metrics();
     return refresh;
   }
   function mountTrigger(book,body,state,entryButton,setHits) {
+    const caseHead=node('div'),caseBody=node('div',undefined,'dialogue-case-controls');body.append(caseHead);
     const label = node('label',undefined,'field'), input = document.createElement('textarea');
     input.id='lore-sample'; input.rows=3; input.dataset.nolen=''; input.value=state.sample;
     label.append(node('span',tr('对话（每行一条，最近的写在末行）'),'field-label'),input); body.append(label);
@@ -264,11 +275,22 @@
     }
     const budget = number('世界书预算（token）',state.budget,0), depth = number('扫描最近消息数',state.depth,0,1000);
     const recursive = check(tr('递归扫描'),state.recursion); row.append(recursive.label);
+    budget.dataset.dialogueBudget='';depth.dataset.dialogueDepth='';recursive.input.dataset.dialogueRecursion='';
     const run = button(tr('预览注入'),paint); run.id='lore-try'; row.append(run); body.append(row);
+    body.append(caseBody);
     message(body,basis());
     message(body,tr('按当前书的字面关键词和注入槽模拟。概率大于零视为通过；分组抽选、计时效果、宏展开、正则和其他提示词由酒馆运行时决定。'));
     const results=node('div'); results.id='lore-hits'; body.append(results);
-    let timer;
+    let timer,cases;
+    function open(){
+      cases ??= root.TADialogueTestPanel.mount(book,caseHead,caseBody,{
+        read:()=>({dialogue:input.value,budget:budget.valueAsNumber,scanDepth:depth.valueAsNumber,recursion:recursive.input.checked}),
+        write:item=>{
+          input.value=item.dialogue;budget.value=item.budget;depth.value=item.scanDepth;recursive.input.checked=item.recursion;paint();
+        },
+      },state);
+      void cases.open();
+    }
     function paint() {
       clearTimeout(timer); results.replaceChildren();
       state.sample=input.value; state.recursion=recursive.input.checked; state.depth=Number(depth.value); state.budget=Number(budget.value);
@@ -319,9 +341,9 @@
         };
       }
     }
-    input.oninput = () => { state.sample=input.value; clearTimeout(timer); timer=setTimeout(()=>{ if (body.isConnected && body.parentElement.open) paint(); },150); };
-    budget.oninput=depth.oninput=recursive.input.onchange=paint;
-    return paint;
+    input.oninput = () => { cases?.invalidate();state.sample=input.value; clearTimeout(timer); timer=setTimeout(()=>{ if (body.isConnected && body.parentElement.open) paint(); },150); };
+    budget.oninput=depth.oninput=recursive.input.onchange=()=>{cases?.invalidate();paint();};
+    return {paint,open,invalidate:()=>cases?.invalidate(),entries:()=>cases?.entries()};
   }
   function mountEdition(host,book) {
     let view, preview, selectedCore, metrics, download;
@@ -387,5 +409,5 @@
     }
     return {open,invalidate};
   }
-  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter};
+  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter,reconcileBooks};
 })(globalThis);

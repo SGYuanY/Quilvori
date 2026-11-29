@@ -1,0 +1,222 @@
+(function(root){
+  'use strict';
+  const {t,tr,node,button,field,mountReport}=root.TADialogueReport;
+  const ui=()=>root.TAUI,store=()=>root.TAStore;
+  const sameId=(a,b)=>store().sameId(a,b);
+  const casesFor=bookId=>ui().state.lib.dialogueTests.filter(row=>sameId(row.bookId,bookId));
+  const pending=op=>!op.applied && !op.rejected;
+  const bookEdit=op=>op?.kind==='set' && Array.isArray(op.path) && op.path.length===1 && op.path[0]==='worldBooks';
+  function planBooks(plan) {
+    if(!['edit','pair-review'].includes(plan?.task) || !Array.isArray(plan.operations))return [];
+    return [...new Set(plan.operations.filter(op=>bookEdit(op) && pending(op)).map(op=>op.id))];
+  }
+  function planLabel(plan) {
+    const time=new Date(plan.createdAt).toLocaleString(document.documentElement.lang);
+    return t('revision',{name:[plan.request || plan.result?.summary,time].filter(Boolean).join(' · ')});
+  }
+  function proposedVersions(book,plan) {
+    const chosen=plan.operations.filter(op=>pending(op) && op.selected!==false);
+    if(!chosen.some(op=>bookEdit(op) && sameId(op.id,book.id)))throw Error('dialogue.chooseEdits');
+    const {next}=root.TAHistory.preview(plan,chosen.map(op=>op.key));
+    return {before:{book,label:t('current')},after:{book:store().byId(next.worldBooks,book.id),label:planLabel(plan)}};
+  }
+  function liveBook(bookId) {
+    const book=store().byId(ui().state.lib.worldBooks,bookId);
+    if(!book)throw Error('dialogue.sourceGone');
+    return book;
+  }
+  const info=(error)=>ui().toast(tr(error.message),{kind:'error'});
+  function expectPicker(host,book,draft,changed) {
+    const summary=node('summary'),search=node('input'),list=node('div',null,'dialogue-expect-list'),pager=node('nav');
+    search.type='search';search.dataset.dialogueSearch='';
+    host.append(summary,field(tr('按名称或正文查找'),search),list,pager);
+    let show,available=[];
+    const expected=new Map();
+    function heading(){summary.textContent=t('expect')+' · '+draft.expectations.length;}
+    const filter=()=>{
+      const query=search.value.trim().toLocaleLowerCase();
+      show(available.filter(item=>!query || [item.name,item.id,item.content].some(value=>String(value??'').toLocaleLowerCase().includes(query))),true);
+    };
+    function refresh() {
+      heading();
+      if(!host.open)return;
+      expected.clear();
+      for(const row of draft.expectations)expected.set(String(row.id),row);
+      const present=new Set(book.entries.map(entry=>String(entry.id)));
+      available=book.entries.map(entry=>({id:entry.id,name:entry.comment || String(entry.id),content:entry.content}));
+      for(const row of draft.expectations)if(!present.has(String(row.id)))available.push({...row,missing:true});
+      if(!show){
+        show=root.TACollectionControls.mountGalleryPager(pager,{},entries=>{
+          list.replaceChildren(...entries.map(row=>{
+            const select=node('select'),key=String(row.id);
+            select.dataset.dialogueExpect=key;
+            for(const choice of ['either','on','off'])select.add(new Option(t(choice),choice));
+            select.value=expected.has(key)?expected.get(key).active?'on':'off':'either';
+            select.onchange=()=>{
+              if(select.value==='either')expected.delete(key);
+              else expected.set(key,{id:row.id,name:row.name,active:select.value==='on'});
+              draft.expectations=[...expected.values()];heading();changed();
+            };
+            return field(row.name+' (#'+row.id+')'+(row.missing?' · '+t('missing'):''),select);
+          }));
+        });
+        pager.setAttribute('aria-label',t('expect'));
+      }
+      filter();
+    }
+    search.oninput=filter;host.ontoggle=refresh;heading();
+    return refresh;
+  }
+  function mount(book,head,body,controls,state) {
+    const defaults=()=>({dialogue:'',budget:book.stBookFields?.token_budget ?? 2048,
+      scanDepth:book.stBookFields?.scan_depth ?? 2,recursion:!!book.stBookFields?.recursive_scanning});
+    const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null};
+    const pick=node('select'),name=node('input'),source=node('select');
+    pick.dataset.dialogueCase='';name.dataset.dialogueName='';source.dataset.dialogueSource='';
+    name.value=draft.name;
+    head.className='dialogue-case-head';
+    head.append(field(t('cases'),pick),field(t('name'),name));
+    const expectations=node('details',null,'dialogue-expect'),actions=node('div',null,'ctx-controls');
+    const save=button(t('save'),()=>saveCase().catch(info)),del=button(tr('删除'),()=>{
+      const item=store().byId(casesFor(book.id),draft.id);
+      if(item)root.TAIntegrityPanel.remove('dialogueTests',item);
+    });
+    save.dataset.dialogueSave='';del.dataset.dialogueDelete='';
+    const one=button(t('run'),()=>run(false),true),all=button(t('runAll'),()=>run(true));
+    one.dataset.dialogueRun='';all.dataset.dialogueRunAll='';
+    actions.append(one,all,save,del);
+    const results=node('div',null,'dialogue-results');results.dataset.dialogueReport='';
+    const report=mountReport(results);
+    body.append(expectations,field(t('source'),source),actions,results);
+    const refreshExpect=expectPicker(expectations,book,draft,report.clear);
+    function options() {
+      const rows=casesFor(book.id);
+      pick.replaceChildren(new Option(t('new'),''));
+      const seen=new Set(),duplicates=new Set();
+      for(const row of rows){if(seen.has(row.name))duplicates.add(row.name);seen.add(row.name);}
+      for(const row of rows)pick.add(new Option(row.name+(duplicates.has(row.name)?' (#'+row.id+')':''),String(row.id)));
+      pick.value=String(draft.id);
+      del.disabled=!store().byId(rows,draft.id);all.disabled=!rows.length;
+    }
+    function value() {
+      return {...controls.read(),name:name.value.trim(),expectations:draft.expectations};
+    }
+    function use(item) {
+      Object.assign(draft,{id:item?.id ?? '',name:item?.name ?? '',expectations:structuredClone(item?.expectations || []),
+        original:item ? structuredClone(item) : null});
+      name.value=draft.name;controls.write(item || defaults());options();refreshExpect();report.clear();
+    }
+    function dirty() {
+      const original=draft.original || {...defaults(),name:'',expectations:[]};
+      return Object.entries(value()).some(([key,field])=>JSON.stringify(original[key])!==JSON.stringify(field));
+    }
+    pick.onchange=async()=>{
+      const selected=pick.value;pick.value=String(draft.id);
+      if(dirty() && await ui().ask({title:t('discard'),actions:[{id:'cancel',label:tr('取消')},{id:'switch',label:t('switch')}]})!=='switch')return;
+      use(store().byId(casesFor(book.id),selected));
+    };
+    name.oninput=()=>{draft.name=name.value;report.clear();};
+    function checked(saving) {
+      const item={...value(),id:draft.id===''?'preview':draft.id,bookId:book.id};
+      if(!item.dialogue.trim() || (saving && !item.name))throw Error(saving?'dialogue.form':'dialogue.sample');
+      if(!Number.isSafeInteger(item.budget) || item.budget<0 || !Number.isSafeInteger(item.scanDepth) ||
+        item.scanDepth<0 || item.scanDepth>1000)throw Error('dialogue.settings');
+      return item;
+    }
+    async function saveCase() {
+      const item=checked(true),lib=ui().state.lib,rows=lib.dialogueTests;
+      liveBook(book.id);
+      const existing=store().byId(rows,draft.id);
+      if(draft.original && (!existing || !root.NIJANAI.same(existing,draft.original)))throw Error('资料库已变化，请重新打开。');
+      const saved={...existing,...item,id:existing?.id ?? store().uid('case')};
+      const dialogueTests=existing?rows.map(row=>row===existing?saved:row):[...rows,saved];
+      await ui().commitLibrary({...lib,dialogueTests},[],false,null,
+        existing?{scopes:[['dialogueTests',saved.id]]}:{});
+      if(head.isConnected)use(saved);
+      ui().toast(t('saved',{name:saved.name}),{kind:'success'});
+    }
+    let loading=0;
+    async function sources() {
+      const serial=++loading;
+      let snapshots=[];
+      try {
+        if(root.TALibraryDB?.database())snapshots=(await root.TAHistory.inventory('worldBooks',book.id)).rows;
+      } catch(error){if(serial===loading && head.isConnected)info(error);}
+      if(serial!==loading || !head.isConnected)return;
+      const selected=source.value;
+      const choices=[new Option(t('current'),'')];
+      for(const row of snapshots){
+        const when=new Date(row.time).toLocaleString(document.documentElement.lang);
+        choices.push(new Option(t('snapshot',{name:[row.label || tr(row.reason),when,'#'+row.seq].join(' · ')}),'snapshot:'+row.seq));
+      }
+      for(const plan of root.NIJANStudio.worldTestPlans(book.id))choices.push(new Option(planLabel(plan),'plan:'+plan.id));
+      if(selected && !choices.some(option=>option.value===selected))choices.push(new Option(t('sourceGone'),selected));
+      if(choices.length!==source.options.length ||
+        choices.some((option,i)=>source.options[i].value!==option.value || source.options[i].text!==option.text)){
+        source.replaceChildren(...choices);source.value=selected;
+      }
+    }
+    source.add(new Option(t('current'),''));
+    source.onfocus=sources;source.onchange=report.clear;
+    async function versions() {
+      const selected=source.value,current=liveBook(book.id);
+      if(!selected)return {after:{label:t('current'),book:current}};
+      if(selected.startsWith('snapshot:')){
+        const row=await root.TAHistory.get(Number(selected.slice(9)));
+        if(row?.kind!=='worldBooks' || !sameId(row.id,book.id) || !sameId(row.value?.id,book.id))throw Error('dialogue.sourceGone');
+        return {before:{label:source.selectedOptions[0].text,book:row.value},after:{label:t('current'),book:liveBook(book.id)}};
+      }
+      const plan=root.NIJANStudio.worldTestPlans(book.id).find(p=>p.id===selected.slice(5));
+      if(!plan)throw Error('dialogue.sourceGone');
+      return proposedVersions(current,plan);
+    }
+    function run(batch) {
+      try {void report.run(batch?casesFor(book.id):[checked(false)],versions);}
+      catch(error){report.clear();info(error);}
+    }
+    const latest=store().byId(casesFor(book.id),draft.id);
+    if(draft.original && !root.NIJANAI.same(draft.original,latest)){
+      if(!dirty())use(latest);
+      else if(!latest){draft.id='';draft.original=null;}
+    }
+    options();
+    return {open:sources,invalidate:report.clear,entries:refreshExpect};
+  }
+  function mountCandidate(anchor,id,getPlan,options={}) {
+    const details=node('details',null,'dialogue-proposal'),host=node('div');
+    details.dataset.dialogueProposal=String(id);details.dataset.noTranslate='';
+    details.append(node('summary',t('beforeApply')),host);
+    anchor.before(details);
+    const report=mountReport(host);
+    function refresh(){
+      report.clear();
+      if(!details.open)return;
+      const cases=casesFor(id);
+      if(cases.length){
+        void report.run(cases,()=>{
+          const plan=getPlan();
+          if(!plan)throw Error('dialogue.chooseEdits');
+          return proposedVersions(liveBook(id),plan);
+        });
+        return;
+      }
+      host.append(node('p',t('noCases'),'help'),button(t('openBook'),async()=>{
+        options.close?.();
+        await root.TASearch.open({kind:'book',id,selectOnly:true});
+        const target=document.querySelector('details[data-context="trigger"]');
+        if(target){target.open=true;target.querySelector('summary').focus();target.scrollIntoView({block:'start'});}
+      }));
+    }
+    details.ontoggle=()=>{
+      if(details.isConnected){options.toggled?.(details.open);refresh();}
+    };
+    details.open=!!options.open;
+    return refresh;
+  }
+  function mountProposal(parent,plan) {
+    const anchor=parent.querySelector('[data-apply]').parentElement;
+    const mounts=planBooks(plan).map(id=>mountCandidate(anchor,id,()=>plan));
+    return ()=>{for(const refresh of mounts)refresh();};
+  }
+  root.TADialogueTestPanel={mount,mountProposal,mountCandidate,planBooks};
+})(globalThis);

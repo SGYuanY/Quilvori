@@ -4,7 +4,12 @@
   const headKey = 'current', undoKey = 'previous', archiveKey = 'migration', checkpointKey = 'recoveryCheckpoint';
   const format = 'records-v1', records = 'libraryRecords', layoutKey = 'layout';
   const payloadFields = new Map([['assets','dataUrl'],['chats','messages'],['stickerPacks','stickers']]);
-  let activeDatabase, currentRevision = 0, clearEpoch = 0;
+  let activeDatabase, currentRevision = 0, clearEpoch = 0, writeChain = Promise.resolve();
+  function enqueue(operation) {
+    const job=writeChain.then(operation);
+    writeChain=job.catch(()=>{});
+    return job;
+  }
   const conflict = () => new Error('资料库已变化，请重新打开。');
   const staleRevision = () => Object.assign(conflict(),{code:'library-revision'});
   const unavailable = () => new Error('无法打开本机资料库');
@@ -117,6 +122,7 @@
       if (store.collections.includes(field)) {
         const item=library[field].find(row=>row.id===id);
         if (!item) throw conflict();
+        if (field==='dialogueTests' && !store.byId(library.worldBooks,item.bookId)) throw conflict();
         const row=metadata(field,item);
         row.value=store.verify({[field]:[structuredClone(row.value)]})[field][0];
         if (row.body) delete row.value[row.body];
@@ -139,6 +145,7 @@
     return {head,rows};
   }
   function referenceIssue(library,change,replyReference) {
+    if(change.collection==='dialogueTests' && change.field==='bookId' && !root.TAStore.byId(library.worldBooks,change.local))return 'history.reviewLinks';
     if(change.collection==='personas' && change.local!=null){
       const bucket={worldBookId:'worldBooks',avatarAssetId:'assets'}[change.field];
       if(bucket && !root.TAStore.byId(library[bucket],change.local))return 'history.reviewLinks';
@@ -181,6 +188,14 @@
     const table=db.transaction('library').objectStore('library');
     return request(onlyKey ? table.getKey(key) : table.get(key));
   };
+  function assertCurrent() {
+    if(!activeDatabase)return Promise.resolve();
+    // Read only the revision. A local save already queued must publish its new
+    // revision first, and a later local save must not race this comparison.
+    return enqueue(async()=>{
+      if((await readControl(activeDatabase,headKey))?.seq!==currentRevision)throw staleRevision();
+    });
+  }
   // File authorizations and common versions belong to this device, outside library exports.
   const bindingStores={worldBooks:'worldSync',characters:'cardSync'};
   function workBinding(kind,id) {
@@ -408,14 +423,16 @@
         }
       }
     }
-    let locked=!!initial.corrupt, chain=Promise.resolve();
+    let locked=!!initial.corrupt;
     const damaged=locked ? {raw:initial.raw,previous:initial.previous} : null;
-    const enqueue=fn=>{const job=chain.then(fn);chain=job.catch(()=>{});return job;};
     activeDatabase=db; currentRevision=head?.seq ?? 0;
-    // v0.8 preserves personas from a newer portable backup as one unknown
-    // array. Its first persona write must install the per-ID records and layout
-    // atomically. Other ordinary edits can still use their usual scoped writes.
-    let flatPersonas=rows.some(row=>row.key===keyOf('personas') && Array.isArray(row.value));
+    // An older client preserves a newer collection as a single unknown array.
+    // Its first scoped edit must install the new layout and per-ID records together.
+    const flatCollections=new Set();
+    const layout=rows.find(row=>row.key===layoutKey)?.value;
+    if(Array.isArray(layout))for(const slot of layout){
+      if(Array.isArray(slot) && slot[1]===null && store.collections.includes(slot[0]))flatCollections.add(slot[0]);
+    }
     // Discard startup record copies. Recovery only needs its verified fallback and export text.
     rows=null; head=null;
     const write=async (expected,batch,options)=>{
@@ -427,7 +444,7 @@
     };
     const persist=async (batch,options)=>{
       currentRevision=await write(currentRevision,batch,options);
-      if(batch.full)flatPersonas=false;
+      if(batch.full)flatCollections.clear();
     };
     store.backend='indexedDB';
     root.TALibraryDB.applyReviewedEdits=(review,selected,guard,replyReference)=>enqueue(async()=>{
@@ -452,8 +469,8 @@
     store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding)=>{
       if (locked) throw new Error('请先恢复资料库。');
       let batch;
-      const promotePersonas=flatPersonas && scopes?.some(([field])=>field==='personas');
-      if (!promotePersonas && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
+      const promote=scopes?.some(([field])=>flatCollections.has(field));
+      if (!promote && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
       else {
         const data=store.verify(structuredClone(library));
         data.meta.updatedAt=new Date().toISOString();
@@ -507,5 +524,5 @@
     } catch(error) {loaded={unavailable:true,message:error.message};}
     root.TAUI.mount(views,loaded);
   }
-  root.TALibraryDB={start,workingState,reviewEdits,replacementGuard,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
+  root.TALibraryDB={start,workingState,reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
 })(globalThis);

@@ -1145,6 +1145,17 @@
     });
     return [...batches.values()].reverse().flat();
   }
+  function worldTestPlans(bookId) {
+    // Only proposals from this session can be tested. Opening a world book does
+    // not need to rehydrate the independent collection of AI creation drafts.
+    let plans=state?.plans;
+    if(!plans){
+      try {plans=JSON.parse(sessionStorage.getItem(KEY) || 'null')?.plans;}
+      catch {return [];}
+    }
+    return Array.isArray(plans) ? plans.filter(plan=>root.TADialogueTestPanel.planBooks(plan)
+      .some(id=>root.TAStore.sameId(id,bookId))).reverse() : [];
+  }
   function findings() {
     const s = data();
     const report =
@@ -1474,17 +1485,21 @@
       for(const el of stage.querySelectorAll('[data-pair-report]')){
         const plan=shownPlans.find(p=>p.id===el.closest('[data-plan]').dataset.plan);
         root.TAPairReviewPanel.report(el,plan,requestPair,persist,s.busy);
-        const parent=el.closest('[data-plan]'),accept=parent.querySelector('[data-apply]');
-        const boxes=[...parent.querySelectorAll('[data-operation]:not(:disabled)')];
-        const update=()=>{accept.disabled=s.busy || !boxes.some(box=>box.checked);};
-        for(const box of boxes){
-          const op=plan.operations.find(op=>op.key===box.dataset.operation);
-          box.checked=op.selected!==false;
-          box.onchange=()=>{op.selected=box.checked;update();persist();};
-        }
-        update();
       }
       bind('[data-pair-stop]','click',()=>{cancel('已停止请求，原稿保持原样。');refresh();});
+    }
+    for(const parent of stage.querySelectorAll('[data-plan]')){
+      const plan=shownPlans.find(item=>item.id===parent.dataset.plan);
+      if(!plan || (plan.task!=='pair-review' && plan.task!=='edit'))continue;
+      const refreshTests=root.TADialogueTestPanel.mountProposal(parent,plan);
+      const boxes=[...parent.querySelectorAll('[data-operation]:not(:disabled)')],accept=parent.querySelector('[data-apply]');
+      const update=()=>{accept.disabled=s.busy || !boxes.some(box=>box.checked);};
+      for(const box of boxes){
+        const op=plan.operations.find(item=>item.key===box.dataset.operation);
+        box.checked=op.selected!==false;
+        box.onchange=()=>{op.selected=box.checked;update();persist();refreshTests();};
+      }
+      update();
     }
     paintConnection();
     bind("#studio-profile", "change", event => { syncCreationInputs(); root.NIJANModel.selectProfile(event.target.value); refresh(); });
@@ -1839,6 +1854,7 @@
   }
   root.NIJANStudio = {
     render, openFor, openPair, openDraft, recoverWork, migrateSessionDrafts, refreshSavedDrafts,
+    worldTestPlans,
     resetAfterClear:()=>{cancel();state=null;root.TACreativeRecovery?.clear();try{sessionStorage.removeItem(KEY);}catch(_){}}, running:()=>!!controller,
     entryTitle,
     cardContent,

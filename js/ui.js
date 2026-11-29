@@ -464,7 +464,9 @@
       const position=stagePosition();
       replacing=true;app.inert=true;
       try {
-        state.lib=await db.applyReviewedEdits(review,selected,()=>version===editVersion,state.replyReference);
+        const updated=await db.applyReviewedEdits(review,selected,()=>version===editVersion,state.replyReference);
+        root.TAContextPanel?.reconcileBooks(state.lib.worldBooks,updated.worldBooks);
+        state.lib=updated;
         resetDirty();state.save='saved';
         root.TASearch?.invalidate();
       }finally{
@@ -531,6 +533,7 @@
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
       const warning = clearVersions ? await TAStore.erase(candidate,guard) : await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding);
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
+      root.TAContextPanel?.reconcileBooks(state.lib?.worldBooks,candidate.worldBooks,clearVersions || options.resetWorldEditors);
       state.lib = candidate; state.save = 'saved';
       const rendered=boundWork;
       if(rendered && !rendered.collection && rendered.library!==candidate){
@@ -1109,7 +1112,7 @@
       ],
     });
     if (answer !== 'yes') return;
-    try { await commitLibrary(TAStore.normalize(TAStore.demoLibrary())); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
+    try { await commitLibrary(TAStore.normalize(TAStore.demoLibrary()),[],false,null,{resetWorldEditors:true}); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
     root.TAIntegrityPanel?.resetUndo();
     state.loreUndo?.clear();
     toast('已载入听雨楼示例');

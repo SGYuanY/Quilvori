@@ -52,12 +52,16 @@ async function exportNewIdentity({read,click,until,download},scratch) {
   assert.deepEqual([...png.subarray(0,8)],[137,80,78,71,13,10,26,10]);
   assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[portrait.width,portrait.height]);
   await click('[data-persona-export]');
-  const filename='personas_'+profile+'.json',backup=JSON.parse((await download(filename)).toString('utf8'));
+  const filename='personas_'+profile+'.json',bytes=await download(filename);
+  const backup=JSON.parse(bytes.toString('utf8'));
   assert.equal(backup.personas[avatar],newcomer.name);assert.equal(backup.default_persona,twin);
   const {name,...fields}=newcomer;
   for(const [field,value] of Object.entries(fields))assert.equal(backup.persona_descriptions[avatar][field],value);
   assert.equal(backup.personas[twin],newcomer.name);
-  return {avatar,png,backup:path.join(scratch,'downloads',filename)};
+  // Give the native file picker the original JSON filename and the exact downloaded bytes.
+  const backupFile=path.join(scratch,filename);
+  await writeFile(backupFile,bytes,{flag:'wx'});
+  return {avatar,png,backup:backupFile};
 }
 
 async function verifyDirectoryHandle({read,click,until},profile,key,original) {

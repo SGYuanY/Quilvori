@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
+import {nativeDialogueFixture} from './smoke-native-dialogue.mjs';
 const run=promisify(execFile);
 
 export async function startTestTavern(checkout,scratch) {
@@ -57,8 +58,9 @@ export async function startTestTavern(checkout,scratch) {
       return response.json();
     };
     const user=path.join(data,'default-user');
+    const write=(name,document)=>post('worldinfo/edit',{name,data:document});
     return {close,origin,worlds:path.join(user,'worlds'),cards:path.join(user,'characters'),chats:path.join(user,'chats'),
-      write:(name,document)=>post('worldinfo/edit',{name,data:document}),read:name=>post('worldinfo/get',{name}),
+      ...nativeDialogueFixture(write),write,read:name=>post('worldinfo/get',{name}),
       readCard:avatar=>post('characters/get',{avatar_url:avatar}),
       listChats:avatar=>post('characters/chats',{avatar_url:avatar,simple:true}),
       writeChat:(avatar,name,chat)=>post('chats/save',{avatar_url:avatar,file_name:name,chat}),
@@ -106,6 +108,7 @@ export async function verifyTavernEditor(server,document,{chrome,scratch,debugPo
     },selector),'the text and keywords in the World Info editor');
     assert.deepEqual(result,{comment:entry.comment,content:entry.content,keys:entry.key.join(', ')});
     console.log('Reopened the expected text and keywords in the real SillyTavern World Info editor.');
+    await server.verifyDialogue(tab);
     if(card){
       const index=await until(()=>tab.evaluate(filename=>{
         const ctx=window.SillyTavern?.getContext?.();

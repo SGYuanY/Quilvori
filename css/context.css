@@ -28,3 +28,16 @@
 .ctx-directory-pager:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem; width: 100%; padding: .2rem 0; }
 .ctx-directory-pager output { font-size: .76rem; font-variant-numeric: tabular-nums; }
 .ctx-body summary, .ctx-result button, .ctx-edge button { overflow-wrap: anywhere; }
+.dialogue-case-head { display: grid; gap: .6rem 1rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); }
+.dialogue-case-controls, .dialogue-results, .dialogue-result-body { display: grid; gap: .6rem; min-width: 0; }
+.dialogue-expect, .dialogue-proposal, .dialogue-result { min-width: 0; padding: .65rem .85rem; border: 1px solid var(--line); border-radius: var(--radius,8px); background: var(--paper-2); }
+.dialogue-expect summary, .dialogue-proposal summary, .dialogue-result summary, .dialogue-version summary { cursor: pointer; overflow-wrap: anywhere; }
+.dialogue-expect[open] > .field, .dialogue-result[open] > div, .dialogue-proposal[open] > div { margin-top: .65rem; }
+.dialogue-expect-list { display: grid; gap: .3rem .9rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,16rem),1fr)); }
+.dialogue-expect-list .field { min-width: 0; margin-block: .3rem; }
+.dialogue-expect-list .field-label, .dialogue-results, .dialogue-version { overflow-wrap: anywhere; }
+.dialogue-version { min-width: 0; padding: .65rem; border-inline-start: 2px solid var(--brass); }
+.dialogue-version h4, .dialogue-version h5, .dialogue-result h5, .dialogue-lines, .dialogue-results p { margin: .3rem 0; }
+.dialogue-lines { padding-inline-start: 1.25rem; }
+.dialogue-excerpt { white-space: pre-wrap; max-height: 8rem; overflow: auto; }
+.dialogue-delta { font-variant-numeric: tabular-nums; font-weight: 600; }

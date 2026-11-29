@@ -1195,7 +1195,7 @@
           transfer=root.TAWorkBackup.transfer(baseline,state,answer);
         }
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
-        await UI.commitLibrary(candidate,[],false,null,{transfer,worldSync:answer==='replace'?{reset:true}:undefined});
+        await UI.commitLibrary(candidate,[],false,null,{transfer,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
         if(answer==='replace')root.TAIntegrityPanel.resetUndo();
         UI.state.loreUndo?.clear();
         UI.applyTheme();
