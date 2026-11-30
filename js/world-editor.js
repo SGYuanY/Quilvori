@@ -50,26 +50,7 @@
     UI.state.loreUndo ||= new Map();
     const loreUndo = UI.state.loreUndo.get(book.id) || [];
     UI.state.loreUndo.set(book.id,loreUndo);
-    const rememberEntries = entries => {
-      const before = JSON.stringify(entries);
-      if (loreUndo.at(-1) !== before) loreUndo.push(before);
-      if (loreUndo.length > 40) loreUndo.shift();
-    };
-    const snapLore = () => rememberEntries(book.entries);
-    const mayUseEntries = next => {
-      const {lib,replyReference}=UI.state;
-      const used=root.TAWorkRestore.entryReferenceChanges(lib,book,next,replyReference);
-      if(!used.length)return true;
-      const owners=used.map(({set})=>set ? (set.name || String(set.id))+' · '+UI.t('workPage.libraryId',{id:set.id}) : UI.t('lore.currentReplySource'));
-      UI.toast(UI.t('lore.entryInUse')+' '+owners.join(' / '),{id:'entry-references',kind:'warning',duration:12000,
-        action:{label:UI.t('lore.openReplySource'),onClick:()=>root.TACreationAssist.openEntryReference(used[0])}});
-      return false;
-    };
-    const writeEntries = next => {
-      book.entries=next;UI.markDirty('worldBooks',book.id);
-      if(Store.byId(next,UI.state.sel.entry))UI.renderStage();
-      else UI.openAddress(root.TASearch.href({kind:'book',id:book.id,selectOnly:true}));
-    };
+    const undo=root.TAEntryUndo;
     stage.innerHTML = `<div class="dropwell"><div><strong>把世界书拖到这里</strong><span>酒馆世界信息的 JSON。</span></div><button type="button" class="btn btn-primary" id="book-drop-btn">选择文件</button></div><div id="sticker-host"></div><div id="json-host"></div><div class="toolbar">
       <div class="qc-book-selectors">
         <label><span>当前世界书</span><select id="book-select" data-no-translate>${lib.worldBooks.map((item) => `<option value="${UI.esc(item.id)}"${item.id === book.id ? ' selected' : ''}>${UI.esc(root.TAWorkPage.itemLabel(item,duplicateBooks))}</option>`).join('')}</select></label>
@@ -109,6 +90,8 @@
     </div>`;
     root.TAHistoryPanel.mount(stage.querySelector('.toolbar'), 'worldBooks', book);
     const editor = stage.querySelector('#lore-editor');
+    let typing;
+    editor.addEventListener('focusin',()=>{typing=undefined;});
     const toolbar = stage.querySelector('.toolbar');
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
@@ -119,6 +102,7 @@
     stage.querySelector('#new-entry').onclick = () => {
       const created = blankEntry();
       book.entries.unshift(created);
+      undo.added(loreUndo,created);
       UI.markDirty('worldBooks',book.id);
       root.TASearch.open({kind:'entry',id:created.id,parentId:book.id,field:'content'});
     };
@@ -162,12 +146,15 @@
     },id=>{
       const item = book.entries.find(entry=>entry.id===id);
       if (!item) return;
-      snapLore(); item.enabled = item.enabled === false;
+      const before=item.enabled;
+      item.enabled = before === false;
+      undo.edited(loreUndo,item,[{key:'enabled',before,after:item.enabled}]);
       UI.markDirty('worldBooks',book.id); directory.edit(item);
       if (id===UI.state.sel.entry) paintEditor();
       refreshContext();
     });
     function paintEditor() {
+      typing=undefined;
       const current = book.entries.find((item) => item.id === UI.state.sel.entry);
       if (!current) {
         editor.innerHTML = '<div class="paper empty"><h3>选一条</h3><p class="muted">左边是按注入位置分的看板。点开一条来改。</p></div>';
@@ -193,15 +180,20 @@
       editor.querySelector('#lore-ai-edit').onclick = () => root.NIJANStudio.openFor({ kind: 'world', bookId: book.id, entryId: current.id });
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
       UI.mountFolds(editor, 'lore');
-      UI.bindFields(editor, current, (key) => {
+      UI.bindFields(editor, current, (key,after,before,control) => {
+        const group=control.tagName==='TEXTAREA' || ['text','number'].includes(control.type);
+        typing=undo.edited(loreUndo,current,[{key,before,after}],group?typing:undefined);
         if (key === 'comment') {
           const title = stage.querySelector(`.entry[data-id="${CSS.escape(current.id)}"] b`);
           if (title) title.textContent = current.comment || '未命名';
         }
         if (key === 'position' || key === 'enabled' || key === 'constant' || key === 'category') UI.renderStage();
       },['worldBooks',book.id]);
-      mountChips(editor.querySelector('#keys'), current.keys, '主关键词', refreshContext,['worldBooks',book.id]);
-      mountChips(editor.querySelector('#keys2'), current.secondaryKeys, '次关键词', refreshContext,['worldBooks',book.id]);
+      const chipChange=key=>before=>{
+        undo.edited(loreUndo,current,[{key,before,after:current[key]}]);refreshContext();
+      };
+      mountChips(editor.querySelector('#keys'), current.keys, '主关键词', chipChange('keys'),['worldBooks',book.id]);
+      mountChips(editor.querySelector('#keys2'), current.secondaryKeys, '次关键词', chipChange('secondaryKeys'),['worldBooks',book.id]);
       UI.mountLengths(editor);
       if (root.TAI18n) root.TAI18n.localize(editor);
       editor.querySelector('#dup-entry').onclick = () => {
@@ -211,6 +203,7 @@
         delete copy.graphSource;
         copy.comment = `${current.comment || '条目'} 的副本`;
         book.entries.unshift(copy);
+        undo.added(loreUndo,copy);
         UI.state.sel.entry = copy.id;
         UI.markDirty('worldBooks',book.id);
         root.TASearch.open({kind:'entry',id:copy.id,parentId:book.id,field:'content'});
@@ -227,7 +220,7 @@
               blockedMessage:'lore.entryInUse',apply:async candidate=>{
                 if(!stillSelected())throw new Error('资料库已变化，请重新打开。');
                 await UI.commitLibrary(candidate,[],false,null,{scopes:[['worldBooks',live.id]]});
-                rememberEntries(live.entries);
+                undo.removed(loreUndo,live.entries,entry);
               }};
           });
           if(removed)UI.openAddress(root.TASearch.href({kind:'book',id:book.id,selectOnly:true}));
@@ -252,10 +245,12 @@
       const lib = UI.state.lib, edited = structuredClone(book);
       const entry = edited.entries.find(row=>row.id===id);
       if (!entry?.constant || !keys.length) return;
+      const oldKeys=entry.keys,oldConstant=entry.constant;
       entry.keys = keys; entry.constant = false;
       const next = {...lib,worldBooks:lib.worldBooks.map(row=>row.id===book.id ? edited : row)};
       await root.TAHistory.commitWorks(next,[['worldBooks',book]],{reason:'关键词调整前',scopes:[['worldBooks',book.id]]});
-      snapLore(); UI.renderStage();
+      undo.edited(loreUndo,entry,[{key:'keys',before:oldKeys,after:entry.keys},{key:'constant',before:oldConstant,after:entry.constant}]);
+      UI.renderStage();
     };
     const refreshContext = root.TAContextPanel.mountWorld(stage,book,openEntryField,applyKeywordSuggestion,directory);
     stage.querySelectorAll('[data-book-field]').forEach(field => field.addEventListener('input',refreshContext));
@@ -264,18 +259,9 @@
     showReading(stage.querySelector('#book-import'), UI.t('import.bookTitle'), UI.state.bookImportId === book.id ? F.explainBook(book) : null);
     stage.querySelector('#book-drop-btn').onclick = () => importBook();
     mountAiBar(stage.querySelector('#lore-ai') || stage, 'book');
-    stage.querySelector('#lore-undo').onclick = () => {
-      const prev = loreUndo.at(-1);
-      if (!prev) { UI.toast('没有可撤销的世界书修改'); return; }
-      const next=JSON.parse(prev);
-      if(!mayUseEntries(next))return;
-      loreUndo.pop();writeEntries(next);
-    };
+    stage.querySelector('#lore-undo').onclick = () => root.TAEntryUndoPanel.apply(book.id,loreUndo);
     mountSticker(stage, book);
     mountJson(stage, 'book', book);
-    editor.addEventListener('focusin', event => { if (event.target.matches('textarea,input,select')) snapLore(); });
-    editor.addEventListener('click', event => { if (event.target.closest('#dup-entry,.chips button')) snapLore(); }, true);
-    stage.querySelector('#new-entry').addEventListener('click', snapLore, true);
     paintEditor();
     function addBook() {
       const created = { id: Store.uid('book'), name: '新世界书', description: '', entries: [] };

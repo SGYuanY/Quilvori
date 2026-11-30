@@ -7,8 +7,8 @@
   interface Key {kind: string; id: Id;}
   interface Hint extends Key {name: string; hash?: string; mayKeepExisting?: boolean;}
   interface Target {kind: string; id?: Id; name?: string; bookId?: Id;}
-  interface Finding {reason: string; target: Target; field?: string; relatedId?: Id;}
-  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];}
+  interface Finding {reason: string; target: Target; field?: string; relatedId?: Id; sourceBook?:{id:Id;name:string} | null;}
+  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];}
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
   interface Archive {id: Id; label?: string;}
@@ -70,8 +70,13 @@
     const selected=options.scope && new Set(options.scope.map(key));
     const selectedKinds=options.scope && new Set(options.scope.map(item=>item.kind));
     const includes=(kind:string,id:Id)=>!selected || selected.has(key({kind,id}));
-    const books=index(saved.worldBooks),assets=index(saved.assets),packs=index(saved.stickerPacks);
+    const books=index(saved.worldBooks),cards=index(saved.characters),assets=index(saved.assets),packs=index(saved.stickerPacks);
     const involvedBooks=new Set<string>(),entries=new Map<string,Set<string>>();
+    function entryIndex(book:Item){
+      const id=String(book.id);
+      if(!entries.has(id))entries.set(id,new Set((book.entries as Item[]).map(entry=>String(entry.id))));
+      return entries.get(id)!;
+    }
     function reference(kind:string,row:Item,field:string,id:unknown,rows:Map<string,Item>,count:'books'|'images'|'packs'|'cases'){
       if(!isId(id))return;
       if(rows.has(String(id))){
@@ -102,9 +107,8 @@
         let group=caseBooks.get(owner);
         if(!group){group={id:book.id,name:book.name || '',count:0};caseBooks.set(owner,group);}
         group.count++;
-        if(!entries.has(owner))entries.set(owner,new Set((book.entries as Item[]).map(entry=>String(entry.id))));
         for(const exp of row.expectations as Item[]){
-          if(!entries.get(owner)!.has(String(exp.id)))attention.push({reason:'expectation',target:target(kind,row),relatedId:exp.id});
+          if(!entryIndex(book).has(String(exp.id)))attention.push({reason:'expectation',target:target(kind,row),relatedId:exp.id});
         }
       }
     }
@@ -140,6 +144,25 @@
           differences.push({reason:'changed',target:{kind:'library'},field:changed?field+'.'+changed:field});
       }
     }
+    // A scoped read also checks existing replies that use the selected card or book.
+    // A different stale source in the same reply belongs to the full-library review.
+    for(const set of saved.quickReplySets){
+      const src=set.workSource;if(!fields(src))continue;
+      const where=target('quickReplySets',set),whole=includes('quickReplySets',set.id);
+      const cardId=src.characterId,bookId=src.bookId;
+      if(isId(cardId) && (whole || includes('characters',cardId)) && !cards.has(String(cardId)))
+        attention.push({reason:'replyCard',target:where,relatedId:cardId});
+      if(!whole && !(isId(bookId) && (includes('worldBooks',bookId) || involvedBooks.has(String(bookId)))))continue;
+      const book=isId(bookId)?books.get(String(bookId)):undefined;
+      if(isId(bookId) && !book)attention.push({reason:'replyBook',target:where,relatedId:bookId});
+      const sourceBook=book?{id:book.id,name:book.name || ''}:isId(bookId)?{id:bookId,name:typeof src.bookName==='string'?src.bookName:''}:null;
+      const seen=new Set<string>();
+      for(const id of Array.isArray(src.entryIds)?src.entryIds:[]){
+        if(!isId(id) || seen.has(String(id)))continue;
+        seen.add(String(id));
+        if(!book || !entryIndex(book).has(String(id)))attention.push({reason:'replyEntry',target:where,relatedId:id,sourceBook});
+      }
+    }
     // A retained local book may be outside the restore selection while other
     // cards still use it. Only count readers of the books touched by this restore.
     const bookReaders=TAEntryImpact.readersByBook(saved.characters,involvedBooks),sharedReaders:{bookId:Id;id:Id}[]=[];
@@ -149,7 +172,7 @@
       const bookId=books.get(key)!.id;
       for(const card of readers)sharedReaders.push({bookId,id:card.id});
     }
-    const diskWorks={characters:index(saved.characters),worldBooks:books};
+    const diskWorks={characters:cards,worldBooks:books};
     for(const hint of options.hints || []){
       if((hint.kind!=='characters' && hint.kind!=='worldBooks') || !includes(hint.kind,hint.id) || bound.has(key(hint)))continue;
       const work=diskWorks[hint.kind].get(String(hint.id));

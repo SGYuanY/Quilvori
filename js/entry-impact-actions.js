@@ -65,6 +65,7 @@
   }
 
   async function run(prepare){
+    const identity=root.TALibraryDB.identity();
     let again=false;
     for(;;){
       if(opening || document.querySelector('#modal-root.show'))return false;
@@ -73,6 +74,7 @@
       try{
         const ui=root.TAUI;
         if(ui.state.save!=='saved' && !await ui.flush())throw new Error('资料库已变化，请重新打开。');
+        if(root.TALibraryDB.identity()!==identity){ui.toast(ui.t('impact.libraryReplaced'),{kind:'warning'});return false;}
         const library=ui.state.lib,step=await prepare(library,again);
         if(library!==ui.state.lib || ui.state.save!=='saved')throw new Error('资料库已变化，请重新打开。');
         if(document.querySelector('#modal-root.show'))return false;

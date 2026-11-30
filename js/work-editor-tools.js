@@ -38,9 +38,10 @@
       host.innerHTML = `${list.map((item, index) => `<button type="button" class="chip" data-no-translate data-i="${index}">${UI.esc(item)} ×</button>`).join('')}<input class="chip-input" placeholder="${UI.esc(placeholder)}"><small class="ctx-chip-size" data-no-translate>${UI.esc(root.TAContextPanel.sizeText(root.TAContext.estimate(list.join(', '))))}</small>`;
       host.querySelectorAll('.chip').forEach((button) => {
         button.onclick = () => {
+          const previous=list.slice();
           list.splice(Number(button.dataset.i), 1);
           paint(false);
-          onChange();
+          onChange(previous);
           UI.markDirty(...scope);
         };
       });
@@ -49,9 +50,10 @@
         if (event.key !== 'Enter') return;
         event.preventDefault();
         const value = input.value.trim();
+        const previous=list.slice();
         if (value && !list.includes(value)) list.push(value);
         paint(true);
-        onChange();
+        onChange(previous);
         UI.markDirty(...scope);
       });
       if (focus) input.focus();

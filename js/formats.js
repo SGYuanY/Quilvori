@@ -663,7 +663,8 @@ function createCardWorldFormats(resourceSource) {
   }
 
   function groupToExport(group, library) {
-    const byId = new Map((library.characters || []).map((character) => [character.id, character]));
+    const key=root.TAStore?.idKey || String;
+    const byId = new Map((library.characters || []).map(character=>[key(character.id),character]));
     return {
       format: 'tavern-atelier.group.v1',
       name: group.name || '未命名群聊',
@@ -672,7 +673,7 @@ function createCardWorldFormats(resourceSource) {
       activation: group.activation || 'natural',
       generation_mode: 0,
       members: (group.members || []).map((member) => {
-        const character = byId.get(member.characterId);
+        const character = byId.get(key(member.characterId));
         return {
           name: character ? character.name : '缺失的角色',
           character_id: member.characterId,
@@ -775,12 +776,13 @@ function createCardWorldFormats(resourceSource) {
   }
 
   function graphToBook(graph, library) {
-    const nodes = new Map((graph.nodes || []).map((node) => [String(node.id), node]));
-    const byId = new Map((library.characters || []).map((character) => [String(character.id), character]));
+    const key=root.TAStore?.idKey || String;
+    const nodes = new Map((graph.nodes || []).map(node=>[key(node.id),node]));
+    const byId = new Map((library.characters || []).map(character=>[key(character.id),character]));
     const labelOf = (id) => {
-      const node = nodes.get(String(id));
+      const node = nodes.get(key(id));
       if (!node) return '未知';
-      return (node.characterId != null && byId.get(String(node.characterId))?.name) || node.label || '未命名';
+      return byId.get(key(node.characterId))?.name || node.label || '未命名';
     };
     return {
       name: '关系图',

@@ -76,11 +76,12 @@
       scanDepth:book.stBookFields?.scan_depth ?? 2,recursion:!!book.stBookFields?.recursive_scanning};
   }
   function changedCase(book,draft,values) {
-    const original=draft.original || {...caseDefaults(book),name:'',expectations:[]};
-    return Object.entries(values).some(([key,value])=>JSON.stringify(original[key])!==JSON.stringify(value));
+    const original=draft.original || {...(draft.defaults ?? caseDefaults(book)),name:'',expectations:[]};
+    return Object.entries(values).some(([key,value])=>key==='expectations'?!store().sameValue(original[key],value):
+      !Object.is(key==='name'?original.name.trim():original[key],value));
   }
   function mount(book,head,body,controls,state) {
-    const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null};
+    const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null,defaults:caseDefaults(book)};
     const pick=node('select'),name=node('input'),source=node('select');
     pick.dataset.dialogueCase='';name.dataset.dialogueName='';source.dataset.dialogueSource='';
     name.value=draft.name;
@@ -98,7 +99,8 @@
     const results=node('div',null,'dialogue-results');results.dataset.dialogueReport='';
     const report=mountReport(results);
     body.append(expectations,field(t('source'),source),actions,results);
-    const refreshExpect=expectPicker(expectations,book,draft,report.clear);
+    const changed=()=>{controls.changed();report.clear();};
+    const refreshExpect=expectPicker(expectations,book,draft,changed);
     function options() {
       const rows=casesFor(book.id);
       pick.replaceChildren(new Option(t('new'),''));
@@ -113,8 +115,8 @@
     }
     function use(item) {
       Object.assign(draft,{id:item?.id ?? '',name:item?.name ?? '',expectations:structuredClone(item?.expectations || []),
-        original:item ? structuredClone(item) : null});
-      name.value=draft.name;controls.write(item || caseDefaults(book));options();refreshExpect();report.clear();
+        original:item ? structuredClone(item) : null,defaults:caseDefaults(book)});
+      name.value=draft.name;controls.write(item || draft.defaults);options();refreshExpect();changed();
     }
     function dirty() {
       return changedCase(book,draft,value());
@@ -132,7 +134,7 @@
       const selected=pick.value;pick.value=String(draft.id);
       void selectCase(selected).catch(info);
     };
-    name.oninput=()=>{draft.name=name.value;report.clear();};
+    name.oninput=()=>{draft.name=name.value;changed();};
     function checked(saving) {
       const item={...value(),id:draft.id===''?'preview':draft.id,bookId:book.id};
       if(!item.dialogue.trim() || (saving && !item.name))throw Error(saving?'dialogue.form':'dialogue.sample');
@@ -145,11 +147,15 @@
       liveBook(book.id);
       const existing=store().byId(rows,draft.id);
       if(draft.original && (!existing || !root.NIJANAI.same(existing,draft.original)))throw Error('资料库已变化，请重新打开。');
+      const original=draft.original,oldId=draft.id;
       const saved={...existing,...item,id:existing?.id ?? store().uid('case')};
       const dialogueTests=existing?rows.map(row=>row===existing?saved:row):[...rows,saved];
       await ui().commitLibrary({...lib,dialogueTests},[],false,null,
         existing?{scopes:[['dialogueTests',saved.id]]}:{});
-      if(head.isConnected)use(saved);
+      if(draft.original===original && draft.id===oldId){
+        if(head.isConnected && !changedCase(book,{original:saved},value()))use(saved);
+        else{draft.id=saved.id;draft.original=structuredClone(saved);controls.changed();}
+      }
       ui().toast(t('saved',{name:saved.name}),{kind:'success'});
     }
     let loading=0;
@@ -198,7 +204,7 @@
       if(!dirty())use(latest);
       else if(!latest){draft.id='';draft.original=null;}
     }
-    options();
+    options();controls.changed();
     return {open:sources,invalidate:report.clear,entries:refreshExpect,selectCase};
   }
   async function openCase(bookId,caseId) {
@@ -210,7 +216,7 @@
   }
   function mountImpactCases(container,{bookId,caseIds,baselineLibrary,candidateLibrary,checkCurrent,snapshotSeq}) {
     if(!caseIds.length)return {dispose(){}};
-    const host=node('div',null,'dialogue-results'),report=mountReport(host);
+    const host=node('div',null,'dialogue-results'),report=mountReport(host,checkCurrent);
     const run=button(t('runAffected',{count:caseIds.length}),runAffected);
     run.dataset.dialogueRunAffected='';host.dataset.dialogueImpactReport='';
     container.append(run,host);

@@ -10,6 +10,10 @@
   const object = (value) =>
     value && typeof value === "object" && !Array.isArray(value);
   const uid = (prefix) => root.TAStore.uid(prefix);
+  function uniqueName(cards,name) {
+    const matches=cards.filter(card=>card.name===name);
+    return matches.length===1 ? matches[0] : null;
+  }
   const CARD_FIELDS = {
     name: "名字",
     description: "描述与外貌",
@@ -192,7 +196,7 @@
         instruction += "成员必须引用 availableCharacters 中的真实 ID。";
       if (module === "graph")
         instruction +=
-          "只使用已知关系，不凭空编造关联，端点必须出现在 nodes 中。";
+          "只使用已知关系，不凭空编造关联，端点必须出现在 nodes 中。绑定角色时使用 availableCharacters 的实际 id；留空表示不绑定。";
       if (module === "memory")
         instruction +=
           "HTML 必须有 section 和 h2 分区，使用已知设定，不执行脚本。";
@@ -640,10 +644,7 @@
             node.characterId !== null
           )
             need(
-              typeof node.characterId === "string" &&
-                (context.availableCharacters || []).some(
-                  (card) => card.id === node.characterId,
-                ),
+              root.TAStore.byId(context.availableCharacters,node.characterId),
               "关系图引用了不存在的角色。",
             );
         });
@@ -708,7 +709,7 @@
             );
           if (module === "script")
             need(
-              (text(item.speaker) || (context.selectedCast && Number.isSafeInteger(item.speaker))) &&
+              (text(item.speaker) || Number.isSafeInteger(item.speaker)) &&
                 text(item.line) &&
                 (!own(item, "trigger") || typeof item.trigger === "string"),
               "剧本缺少说话人、台词或触发词格式无效。",
@@ -722,9 +723,7 @@
             );
           if (module === "group") {
             need(
-              (context.availableCharacters || []).some(
-                (card) => card.id === item.characterId,
-              ),
+              root.TAStore.byId(context.availableCharacters,item.characterId),
               "群聊引用了不存在的角色。",
             );
             if (own(item, "talkativeness"))
@@ -742,7 +741,7 @@
             "群聊情景需要是文本。",
           );
           need(
-            new Set(value.members.map((member) => member.characterId)).size ===
+            new Set(value.members.map((member) => root.TAStore.idKey(member.characterId))).size ===
               value.members.length,
             "群聊成员重复。",
           );
@@ -1003,13 +1002,11 @@
             name: value.name,
             scenario: value.scenario || "",
             activation: "natural",
-            members: value.members.map((member) => ({
-              characterId: member.characterId,
-              talkativeness: Number.isFinite(member.talkativeness)
-                ? Math.max(0, Math.min(1, member.talkativeness))
-                : 0.5,
-              enabled: true,
-            })),
+            members: value.members.map((member) => {
+              const character=root.TAStore.byId(lib.characters,member.characterId);
+              need(character,"群聊引用了不存在的角色。");
+              return {characterId:character.id,talkativeness:member.talkativeness ?? 0.5,enabled:true};
+            }),
           },
           `群聊 · ${value.name}`,
         );
@@ -1035,16 +1032,15 @@
             name: value.name,
             beats: value.beats.map((beat) => {
               let known;
-              if(context.selectedCast){
-                if(beat.speaker!=='narrator' && beat.speaker!=='旁白'){
-                  const candidates=context.availableCharacters || [];
-                  const byId=candidates.find(card=>String(card.id)===String(beat.speaker));
-                  const matches=byId?[byId]:candidates.filter(card=>card.name===beat.speaker);
+              if(beat.speaker!=='narrator' && beat.speaker!=='旁白'){
+                const candidates=context.selectedCast ? context.availableCharacters || [] : lib.characters;
+                const candidate=root.TAStore.byId(candidates,beat.speaker) || uniqueName(candidates,beat.speaker);
+                if(context.selectedCast){
                   const message='请使用所选发言人的编号，或使用旁白。';
-                  need(matches.length===1,root.TAI18n?.t(message) || message);
-                  known=lib.characters.find(card=>card.id===matches[0].id);
+                  need(candidate,root.TAI18n?.t(message) || message);
                 }
-              }else known=lib.characters.find(card=>card.id===beat.speaker || card.name===beat.speaker);
+                if(candidate)known=root.TAStore.byId(lib.characters,candidate.id);
+              }
               need(
                 known || beat.speaker === "旁白" || beat.speaker === "narrator",
                 "剧本引用了库里不存在的角色，请先创建角色卡。",
@@ -1081,9 +1077,17 @@
       if (module === "graph") {
         const nodes = value.nodes.map((node, index) => {
           const row = typeof node === "string" ? { label: node } : node;
-          const character = lib.characters.find(
-            (card) => card.id === row.characterId || card.name === row.label,
-          );
+          let character;
+          if(own(row,"characterId")){
+            if(row.characterId!==null && row.characterId!==""){
+              character=root.TAStore.byId(lib.characters,row.characterId);
+              need(character,"关系图引用了不存在的角色。");
+            }
+          }else{
+            const offered=uniqueName(context.availableCharacters ?? lib.characters,row.label);
+            const current=uniqueName(lib.characters,row.label);
+            if(offered && current && root.TAStore.sameId(offered.id,current.id))character=current;
+          }
           return {
             id: uid("node"),
             characterId: character ? character.id : null,
@@ -1141,44 +1145,41 @@
       const dest = destination(lib, guard);
       need(dest && guard.fields.every((field) => same(dest[field], guard.value[field])), "原稿在预览后发生了变化，请重新生成整理建议。");
     });
-    const characterIds = new Set(lib.characters.map((item) => item.id));
-    const nodeIds = new Set(lib.graph.nodes.map((item) => item.id));
-    operations
-      .filter((op) => op.kind === "add" && op.path[0] === "characters")
-      .forEach((op) => characterIds.add(op.value.id));
-    // Script rows store speaker references as text, even when a card has a numeric ID.
-    const speakerIds=new Set(Array.from(characterIds,String));
-    operations
-      .filter(
-        (op) =>
-          op.kind === "add" && op.path[0] === "graph" && op.path[1] === "nodes",
-      )
-      .forEach((op) => nodeIds.add(op.value.id));
+    const idKey=root.TAStore.idKey;
+    const idsOf=rows=>new Set(rows.map(row=>idKey(row.id)));
+    const additions=new Map(),stale="原稿在预览后发生了变化，请重新生成建议。";
+    for(const op of operations){
+      if(op.kind!=="add")continue;
+      const rows=destination(lib,op),key=idKey(op.value.id);
+      need(Array.isArray(rows) && key!==undefined,stale);
+      const ids=additions.get(rows) || idsOf(rows);
+      need(!ids.has(key),stale);
+      ids.add(key);additions.set(rows,ids);
+    }
+    const characterIds=additions.get(lib.characters) || idsOf(lib.characters);
+    const nodeIds=additions.get(lib.graph.nodes) || idsOf(lib.graph.nodes);
     operations.forEach((op) => {
-      const dest = destination(lib, op);
-      need(
-        dest &&
-          (op.kind === "add"
-            ? !dest.some((item) => item.id === op.value.id)
-            : same(dest[op.field], op.before)),
-        "原稿在预览后发生了变化，请重新生成建议。",
-      );
+      if(op.kind!=="add"){
+        const dest=destination(lib,op);
+        need(dest && same(dest[op.field],op.before),stale);
+      }
       if (op.kind === "add" && op.path[0] === "timeline" && op.value.chatId != null && op.value.chatId !== "") {
         const loc = root.TAJournal.resolve(lib,op.value);
         need(loc.state === "message" || loc.state === "chat", "原消息已变动，请重新关联。");
       }
-      if (op.kind === "add" && op.path[0] === "groups")
+      if (op.kind === "add" && op.path[0] === "groups"){
+        const members=op.value.members.map(member=>idKey(member.characterId));
         need(
-          op.value.members.every((member) =>
-            characterIds.has(member.characterId),
-          ),
+          members.every(id=>id!==undefined && characterIds.has(id)),
           "请先应用群聊引用的角色卡建议。",
         );
+        need(new Set(members).size===members.length,"群聊成员重复。");
+      }
       if (op.kind === "add" && op.path[0] === "scripts")
         need(
           op.value.beats.every(
             (beat) =>
-              beat.speaker === "narrator" || ((typeof beat.speaker==='string' || Number.isSafeInteger(beat.speaker)) && speakerIds.has(String(beat.speaker))),
+              beat.speaker === "narrator" || characterIds.has(idKey(beat.speaker)),
           ),
           "请先应用剧本引用的角色卡建议。",
         );
@@ -1186,15 +1187,15 @@
         op.kind === "add" &&
         op.path[0] === "graph" &&
         op.path[1] === "nodes" &&
-        op.value.characterId
+        op.value.characterId!=null && op.value.characterId!==""
       )
         need(
-          characterIds.has(op.value.characterId),
+          characterIds.has(idKey(op.value.characterId)),
           "请先应用关系图引用的角色卡建议。",
         );
       if (op.kind === "add" && op.path[0] === "graph" && op.path[1] === "edges")
         need(
-          nodeIds.has(op.value.from) && nodeIds.has(op.value.to),
+          nodeIds.has(idKey(op.value.from)) && nodeIds.has(idKey(op.value.to)),
           "请同时应用关系线连接的人物。",
         );
     });

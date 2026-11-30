@@ -21,6 +21,8 @@ try {
     'dialogue-concurrency':'dialogue-concurrency-ui.cjs',
     'entry-impact':'entry-impact-ui.cjs',
     'entry-impact-actions':'entry-impact-actions-ui.cjs',
+    'world-entry-undo':'world-entry-undo-ui.cjs',
+    'relationship-ids':'relationship-ids-ui.cjs',
     'personas':'personas-ui.cjs',
     'persona-ai':'persona-ai-ui.cjs',
     'all-pages':'all-pages-ui.cjs',

@@ -302,8 +302,16 @@
   function selectedReply(stage,set){
     const src=set?.workSource;if(!src)return;
     const store=root.TAStore,lib=ui().state.lib,book=store.byId(lib.worldBooks,src.bookId);
-    const names=[store.byId(lib.characters,src.characterId)?.name || src.characterName,book?.name || src.bookName].filter(Boolean);
     const body=stage.querySelector('#qr-body');
+    const names=[];
+    for(const [field,savedName,work,reason] of [['characterId',src.characterName,store.byId(lib.characters,src.characterId),'replyCard'],
+      ['bookId',src.bookName,book,'replyBook']]){
+      const id=src[field];
+      if(!work && store.idKey(id)!==undefined){
+        const line=authored('p',[tr('verifyRestore.'+reason),savedName,ui().t('workPage.libraryId',{id})].filter(Boolean).join(' · '));
+        line.className='help';line.tabIndex=-1;line.dataset.replyMissing=field;body.before(line);
+      }else if(work?.name || savedName)names.push(work?.name || savedName);
+    }
     if(names.length){
       const line=authored('p',tr('这组回复参考的作品')+' · '+names.join(' / '));line.className='help';body.before(line);
     }
@@ -317,7 +325,7 @@
       if(select.parentNode)return;
       const entries=new Map((book?.entries || []).map(entry=>[String(entry.id),entry]));
       for(const id of new Set(src.entryIds.map(String))){
-        const name=entries.get(id)?.comment || tr('未命名');
+        const item=entries.get(id),name=item?item.comment || tr('未命名'):tr('verifyRestore.replyEntry');
         select.add(option(name+' · '+ui().t('workPage.libraryId',{id}),id,true));
       }
       const controls=node('div');controls.className='row';controls.append(select,unlink);details.append(controls);
@@ -335,10 +343,14 @@
       else{details.remove();body.querySelector('[data-field=name]')?.focus();}
     };
   }
-  function openEntryReference({set,entryIds}){
+  function openEntryReference({set,entryIds,sourceField}){
     if(set){
+      if(!root.TAStore.byId(ui().state.lib.quickReplySets,set.id))return;
       ui().openAddress('quick.html#'+encodeURIComponent(set.id));
-      document.querySelector('[data-reply-sources]')?.focusEntry(entryIds[0]);
+      if(sourceField==='characterId' || sourceField==='bookId'){
+        const source=document.querySelector('[data-reply-missing="'+sourceField+'"]');
+        (source || document.querySelector('#qr-body [data-field=name]'))?.focus();
+      }else if(entryIds?.length)document.querySelector('[data-reply-sources]')?.focusEntry(entryIds[0]);
     }else{
       ui().go('quick');
       const box=document.querySelector('.reply-entry-choices input[value="'+CSS.escape(String(entryIds[0]))+'"]');

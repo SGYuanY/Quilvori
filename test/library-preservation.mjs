@@ -14,6 +14,20 @@ function environment() {
   return {ctx,storage,S:ctx.TAStore,F:ctx.TAFormats,I:ctx.TAFolderImport};
 }
 const native=v=>JSON.parse(JSON.stringify(v));
+test('legacy replacement identities persist atomically, preserve extension fields and stay outside portable backups',()=>{
+  const {ctx,storage,S,F}=environment(),property='__quilvoriLocalStorage';
+  const draft=S.emptyLibrary();draft.worldBooks=[{id:0,name:'First collection',entries:[{id:'00'}]}];
+  draft[property]={publisher:'Fixture press',edition:4};storage.set(S.KEY,JSON.stringify(draft));
+  const original=S.load().library,prior=S.legacyIdentity();S.save(original);assert.equal(S.legacyIdentity(),prior);
+  const changed={...original,worldBooks:[{...original.worldBooks[0],name:'Second collection'}]};S.save(changed,{replacement:true});
+  const id=S.legacyIdentity();assert.notEqual(id,prior);
+  const current=S.load().library;assert.equal(S.legacyIdentity(),id);assert.deepEqual(native(current[property]),draft[property]);
+  assert.ok(!JSON.stringify(F.backupOf(current)).includes(id));assert.deepEqual(native(S.parseSaved(storage.get(S.KEY))[property]),draft[property]);
+  S.save(current);assert.equal(S.legacyIdentity(),id);
+  const write=ctx.localStorage.setItem,bytes=storage.get(S.KEY);ctx.localStorage.setItem=()=>{throw Error('Write failed');};
+  assert.throws(()=>S.save(original,{replacement:true}));assert.equal(S.legacyIdentity(),id);assert.equal(storage.get(S.KEY),bytes);
+  ctx.localStorage.setItem=write;S.erase(S.emptyLibrary());assert.notEqual(S.legacyIdentity(),id);
+});
 test('a corrupt or malformed legacy library stays byte-for-byte recoverable until explicit recovery',()=>{
   for(const raw of ['','{','{}','{"characters":5}','{"worldBooks":[{"id":"b","entries":null}]}']) {
     const {storage,S}=environment();

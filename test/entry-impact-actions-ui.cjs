@@ -79,7 +79,8 @@ suite('entry-impact-actions',async({open,run,wait,click,win})=>{
   await del();await click(yes);
   await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===1 && !document.querySelector('#modal-root.show'),'delete committed');
   assert.deepEqual(await contents(),[[1],[0]]);assert.equal(await steps(),1);
-  await click('#lore-undo');assert.ok(await run(()=>TAUI.flush()));assert.deepEqual(await contents(),[[0,1],[0]]);
+  await click('#lore-undo');await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===2 && !document.getElementById('app').inert,'entry undo committed');
+  assert.deepEqual(await contents(),[[0,1],[0]]);
 
   // Save a book with only entry 1; restoring it later would remove the linked entry 0.
   await run(async()=>{

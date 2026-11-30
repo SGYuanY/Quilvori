@@ -5,6 +5,7 @@ const { preserveLegacyProfile } = require('./profile');
 const { createFolderScan, sameFolder } = require('./folder-scan');
 const { downloadRemote } = require('./remote-import');
 const { isTrustedSender, installNavigationPolicy } = require('./navigation');
+const {installCaseUnload} = require('./case-unload');
 const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
@@ -86,6 +87,8 @@ function handleTrusted(channel, handler) {
 function ownsWindow(event, owner) {
   return owner && owner === mainWindow && !owner.isDestroyed() && event.sender === owner.webContents && isTrustedSender(event, appRoot);
 }
+
+installCaseUnload(ipcMain,dialog,event=>ownsWindow(event,mainWindow)?mainWindow:null);
 
 handleTrusted('folders:get', () => folders.getPaths());
 // Electron's rejected invoke promises discard custom properties. Send the public

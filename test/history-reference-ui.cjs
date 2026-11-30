@@ -112,7 +112,8 @@ suite('history-references',async({open,run,wait,click,input,download,win})=>{
   await wait(()=>!!document.querySelector('#modal-root [data-act=yes]:enabled'),'review unreferenced deletion');
   await click('#modal-root [data-act=yes]');await wait(()=>!document.querySelector('#modal-root.show'),'deletion committed');
   assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[1]);
-  await click('#lore-undo');assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[0,1]);
+  await click('#lore-undo');await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===2 && !document.getElementById('app').inert,'deleted entry restored');
+  assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[0,1]);
   await click('#new-entry');
   const fresh=await run(()=>TAUI.state.sel.entry);
   await run(()=>TAUI.go('quick'));await change('[data-ref-world]','0');await change('[data-ref-scope]','selected');
@@ -124,7 +125,8 @@ suite('history-references',async({open,run,wait,click,input,download,win})=>{
   await click('[data-toast-id=entry-references]:not(.toast-leaving) .toast-action');
   await wait(()=>TAUI.state.route==='quick' && document.activeElement?.value===TAUI.state.replyReference.entryIds[0],'focus the current source selection');
   await click('.reply-entry-choices input[value="'+fresh+'"]');await run(()=>TAUI.openAddress('lore.html#0'));await click('#lore-undo');
-  assert.ok(await run(()=>TAUI.flush()));await open('lore');
+  await wait(id=>!TAStore.byId(TAUI.state.lib.worldBooks[0].entries,id) && !document.getElementById('app').inert,'unlinked entry creation undone',fresh);
+  await open('lore');
   assert.deepEqual(await run(()=>[TAUI.state.lib.worldBooks[0].entries.map(e=>e.id),TAUI.state.lib.quickReplySets[0].workSource.entryIds]),[[0,1],[1]]);
   console.log('AI undo, snapshot rollback and world entry deletion/undo preserve active Quick Reply references through restart.');
 });

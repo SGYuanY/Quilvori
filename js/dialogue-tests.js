@@ -106,7 +106,9 @@
     source:['版本对照','Version comparison','版の比較','Сравнение версий','버전 비교','เปรียบเทียบรุ่น'],
     current:['当前稿','Current manuscript','現在の原稿','Текущая версия','현재 원고','ต้นฉบับปัจจุบัน'],
     loadingSource:['正在读取所选版本…','Loading the selected version…','選択した版を読み込み中…','Загрузка выбранной версии…','선택한 버전을 불러오는 중…','กำลังโหลดรุ่นที่เลือก…'],
-    changedDuringTest:['测试期间此窗口保存了新的资料库版本，请重新运行测试。','This window saved a new library revision during the test. Run the test again.','テスト中にこのウィンドウで新しい版のライブラリが保存されました。再度テストしてください。','Во время проверки в этом окне была сохранена новая версия библиотеки. Повторите тест.','테스트 중 이 창에서 새 라이브러리 버전을 저장했습니다. 테스트를 다시 실행하세요.','หน้าต่างนี้บันทึกคลังรุ่นใหม่ระหว่างการทดสอบ กรุณารันทดสอบอีกครั้ง'],
+    changedDuringTest:['测试期间存稿有改动，请重新运行测试。','The manuscript changed during the test. Run the test again.','テスト中に原稿が変わりました。もう一度テストしてください。','Во время теста рукопись изменилась. Запустите тест ещё раз.','테스트 도중 원고가 변경되었습니다. 테스트를 다시 실행하세요.','ต้นฉบับเปลี่ยนแปลงระหว่างการทดสอบ โปรดรันทดสอบอีกครั้ง'],
+    saveFirst:['本机稿未能保存。请先处理保存提示，再重试。','The manuscript could not be saved. Resolve the save issue and try again.','原稿を保存できませんでした。保存の問題を解決してから再試行してください。','Не удалось сохранить рукопись. Устраните проблему с сохранением и повторите попытку.','원고를 저장하지 못했습니다. 저장 문제를 해결한 후 다시 시도하세요.','ไม่สามารถบันทึกต้นฉบับได้ โปรดแก้ไขปัญหาการบันทึกแล้วลองอีกครั้ง'],
+    unsavedDraft:['对话用例未保存','Unsaved dialogue case','会話テストが未保存','Есть несохранённый тест','저장하지 않은 대화 테스트','มีกรณีทดสอบที่ยังไม่ได้บันทึก'],
     libraryVersion:['运行时的资料库版本 #{revision}','Library revision #{revision} at test time','テスト時のライブラリ版 #{revision}','Версия библиотеки при проверке: #{revision}','테스트 시점의 라이브러리 버전 #{revision}','รุ่นคลังขณะทดสอบ #{revision}'],
     windowVersion:['运行时的本窗存稿版本 #{revision}','Save revision #{revision} in this window at test time','テスト時のこのウィンドウの保存版 #{revision}','Сохранение #{revision} в этом окне на момент проверки','테스트 당시 이 창의 저장 버전 #{revision}','รุ่นที่บันทึกในหน้าต่างนี้ขณะทดสอบ #{revision}'],
     earlierReport:['下方是资料库版本 #{tested} 测试时的结果。此窗口已保存版本 #{current}，可重新运行以查看最新结果。','The results below are from library revision #{tested}. This window has saved revision #{current}. Run the test again for the latest results.','以下はライブラリ版 #{tested} でのテスト結果です。このウィンドウでは版 #{current} を保存しました。最新の結果はもう一度テストして確認できます。','Ниже результаты проверки версии #{tested}. В этом окне сохранена версия #{current}. Запустите тест ещё раз для получения актуальных результатов.','아래 결과는 라이브러리 버전 #{tested}의 테스트입니다. 이 창에서 버전 #{current}을 저장했습니다. 최신 결과를 보려면 다시 테스트하세요.','ผลด้านล่างมาจากคลังรุ่น #{tested} หน้าต่างนี้บันทึกรุ่น #{current} แล้ว รันทดสอบอีกครั้งเพื่อดูผลล่าสุด'],
@@ -265,7 +267,11 @@
     root.addEventListener('pageshow',checkPublishedReports);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkPublishedReports();});
   }
-  function mountReport(host) {
+  async function saveManuscript(){
+    const ui=root.TAUI;
+    if(ui.state.save!=='saved' && (!await ui.flush() || ui.state.save!=='saved'))throw Error('dialogue.saveFirst');
+  }
+  function mountReport(host,checkCurrent) {
     host.dataset.noTranslate='';
     let generation=0;
     function clear(){
@@ -280,10 +286,19 @@
       status.setAttribute('role','status');
       host.append(status);host.setAttribute('aria-busy','true');
       try {
+        const ui=root.TAUI,db=root.TALibraryDB,library=ui.state.lib;
+        function verifyInputs(revision){
+          if(ui.state.lib!==library || ui.state.save!=='saved' || (checkCurrent && !checkCurrent()) ||
+            (db.database()?db.revision():root.TAStore.legacyRevision())!==revision)throw Error('dialogue.changedDuringTest');
+        }
+        await saveManuscript();
+        if(!current())return;
         const initialRevision=await root.TALibraryDB.assertCurrent();
         if(!current())return;
+        verifyInputs(initialRevision);
         const versions=await getVersions();
         if(!current())return;
+        verifyInputs(initialRevision);
         const fragment=document.createDocumentFragment(),counts=new Map();
         let tick=performance.now();
         for(const [i,testCase] of cases.entries()){
@@ -305,6 +320,7 @@
         const revision=await root.TALibraryDB.assertCurrent(stamp.snapshot);
         if(!current() || published.get(host)!==stamp)return;
         if(revision!==initialRevision)throw new Error('dialogue.changedDuringTest');
+        verifyInputs(revision);
         const summary=[t('local'),...Array.from(counts,([key,count])=>t(key)+' '+count)];
         summary.push(t(root.TALibraryDB.database()?'libraryVersion':'windowVersion',{revision}));
         status.textContent=summary.join(' · ');
@@ -319,7 +335,7 @@
     }
     return {clear,run};
   }
-  root.TADialogueReport={t,tr,node,button,field,mountReport};
+  root.TADialogueReport={t,tr,node,button,field,mountReport,saveManuscript};
 })(globalThis);
 (function(root){
   'use strict';
@@ -399,11 +415,12 @@
       scanDepth:book.stBookFields?.scan_depth ?? 2,recursion:!!book.stBookFields?.recursive_scanning};
   }
   function changedCase(book,draft,values) {
-    const original=draft.original || {...caseDefaults(book),name:'',expectations:[]};
-    return Object.entries(values).some(([key,value])=>JSON.stringify(original[key])!==JSON.stringify(value));
+    const original=draft.original || {...(draft.defaults ?? caseDefaults(book)),name:'',expectations:[]};
+    return Object.entries(values).some(([key,value])=>key==='expectations'?!store().sameValue(original[key],value):
+      !Object.is(key==='name'?original.name.trim():original[key],value));
   }
   function mount(book,head,body,controls,state) {
-    const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null};
+    const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null,defaults:caseDefaults(book)};
     const pick=node('select'),name=node('input'),source=node('select');
     pick.dataset.dialogueCase='';name.dataset.dialogueName='';source.dataset.dialogueSource='';
     name.value=draft.name;
@@ -421,7 +438,8 @@
     const results=node('div',null,'dialogue-results');results.dataset.dialogueReport='';
     const report=mountReport(results);
     body.append(expectations,field(t('source'),source),actions,results);
-    const refreshExpect=expectPicker(expectations,book,draft,report.clear);
+    const changed=()=>{controls.changed();report.clear();};
+    const refreshExpect=expectPicker(expectations,book,draft,changed);
     function options() {
       const rows=casesFor(book.id);
       pick.replaceChildren(new Option(t('new'),''));
@@ -436,8 +454,8 @@
     }
     function use(item) {
       Object.assign(draft,{id:item?.id ?? '',name:item?.name ?? '',expectations:structuredClone(item?.expectations || []),
-        original:item ? structuredClone(item) : null});
-      name.value=draft.name;controls.write(item || caseDefaults(book));options();refreshExpect();report.clear();
+        original:item ? structuredClone(item) : null,defaults:caseDefaults(book)});
+      name.value=draft.name;controls.write(item || draft.defaults);options();refreshExpect();changed();
     }
     function dirty() {
       return changedCase(book,draft,value());
@@ -455,7 +473,7 @@
       const selected=pick.value;pick.value=String(draft.id);
       void selectCase(selected).catch(info);
     };
-    name.oninput=()=>{draft.name=name.value;report.clear();};
+    name.oninput=()=>{draft.name=name.value;changed();};
     function checked(saving) {
       const item={...value(),id:draft.id===''?'preview':draft.id,bookId:book.id};
       if(!item.dialogue.trim() || (saving && !item.name))throw Error(saving?'dialogue.form':'dialogue.sample');
@@ -468,11 +486,15 @@
       liveBook(book.id);
       const existing=store().byId(rows,draft.id);
       if(draft.original && (!existing || !root.NIJANAI.same(existing,draft.original)))throw Error('资料库已变化，请重新打开。');
+      const original=draft.original,oldId=draft.id;
       const saved={...existing,...item,id:existing?.id ?? store().uid('case')};
       const dialogueTests=existing?rows.map(row=>row===existing?saved:row):[...rows,saved];
       await ui().commitLibrary({...lib,dialogueTests},[],false,null,
         existing?{scopes:[['dialogueTests',saved.id]]}:{});
-      if(head.isConnected)use(saved);
+      if(draft.original===original && draft.id===oldId){
+        if(head.isConnected && !changedCase(book,{original:saved},value()))use(saved);
+        else{draft.id=saved.id;draft.original=structuredClone(saved);controls.changed();}
+      }
       ui().toast(t('saved',{name:saved.name}),{kind:'success'});
     }
     let loading=0;
@@ -521,7 +543,7 @@
       if(!dirty())use(latest);
       else if(!latest){draft.id='';draft.original=null;}
     }
-    options();
+    options();controls.changed();
     return {open:sources,invalidate:report.clear,entries:refreshExpect,selectCase};
   }
   async function openCase(bookId,caseId) {
@@ -533,7 +555,7 @@
   }
   function mountImpactCases(container,{bookId,caseIds,baselineLibrary,candidateLibrary,checkCurrent,snapshotSeq}) {
     if(!caseIds.length)return {dispose(){}};
-    const host=node('div',null,'dialogue-results'),report=mountReport(host);
+    const host=node('div',null,'dialogue-results'),report=mountReport(host,checkCurrent);
     const run=button(t('runAffected',{count:caseIds.length}),runAffected);
     run.dataset.dialogueRunAffected='';host.dataset.dialogueImpactReport='';
     container.append(run,host);

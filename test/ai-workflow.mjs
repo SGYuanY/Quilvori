@@ -507,6 +507,53 @@ test("groups cannot be applied before their referenced character card", () => {
   A.commit(library, groupPlan);
   assert.equal(library.groups.at(-1).members[0].characterId, added.id);
 });
+
+test("graph node bindings use explicit IDs first, unique names only, and respect an explicit empty binding",()=>{
+  const library=Store.emptyLibrary();
+  library.characters=[{id:"first",name:"Rowan"},{id:"second",name:"Rowan"},{id:0,name:"Zero"},{id:7,name:"Seven"},{id:"00",name:"Double"}];
+  const context={availableCharacters:library.characters};
+  const plan=(node,ctx=context)=>A.proposal(library,"create:graph",{graph:{nodes:[node],edges:[]}},ctx);
+  const bound=node=>plan(node).operations[0].value.characterId;
+  assert.equal(bound({label:"Rowan",characterId:"second"}),"second");
+  assert.equal(bound({label:"Rowan"}),null);
+  assert.equal(bound("Zero"),0);
+  for(const id of [0,"0",7,"7","00"])assert.equal(bound({label:"Rowan",characterId:id}),id==="00"?id:Number(id));
+  for(const id of ["",null])assert.equal(bound({label:"Zero",characterId:id}),null);
+  assert.throws(()=>bound({label:"Zero",characterId:"missing"}),/不存在/);
+  const oldContext={availableCharacters:library.characters.map(row=>({...row}))};
+  const pending=plan("Zero");library.characters=library.characters.filter(row=>row.id!==0);
+  assert.throws(()=>plan({label:"Double",characterId:"0"},oldContext),/不存在/);
+  assert.throws(()=>A.commit(library,pending),/先应用/);
+  assert.equal(library.graph.nodes.length,0);assert.ok(!pending.operations[0].applied);
+});
+
+test("legacy graph and group references use portable IDs at adoption, while duplicate members are rejected",()=>{
+  const library=Store.emptyLibrary();library.characters=[{id:0,name:"Zero"},{id:"00",name:"Double"}];
+  const context={availableCharacters:library.characters},make=members=>A.proposal(library,"create:group",{group:{name:"Party",members:members.map(characterId=>({characterId}))}},context);
+  assert.throws(()=>make([0,"0"]),/重复/);
+  assert.throws(()=>make(["missing"]),/不存在/);
+  const pending=make(["0","00"]);assert.deepEqual(native(pending.operations[0].value.members.map(row=>row.characterId)),[0,"00"]);
+  pending.operations[0].value.members[0].characterId="0";
+  A.commit(library,pending);assert.equal(library.groups.length,1);
+  const group=make(["00"]);group.operations[0].value.members.push({characterId:"00"});
+  assert.throws(()=>A.commit(library,group),/重复/);
+  library.graph.nodes=[{id:0,label:"A"},{id:"00",label:"B"}];
+  const add={id:"pending",operations:[{key:"edge",kind:"add",path:["graph","edges"],value:{id:0,from:"0",to:"00",label:"Old pair"}}]};
+  A.commit(library,add);assert.equal(library.graph.edges.length,1);
+  const collision={id:"pending",operations:[{key:"again",kind:"add",path:["graph","nodes"],value:{id:"0",label:"Other",characterId:null}}]};
+  assert.throws(()=>A.commit(library,collision),/变化/);assert.equal(library.graph.nodes.length,2);
+  const duplicate={id:"pending",operations:[8,"8"].map((id,i)=>({key:"n"+i,kind:"add",path:["graph","nodes"],value:{id,label:"New"}}))};
+  assert.throws(()=>A.commit(library,duplicate),/变化/);assert.equal(library.graph.nodes.length,2);
+});
+test("script speakers retain narrator and use portable IDs before unique names",()=>{
+  const library=Store.emptyLibrary();
+  library.characters=[{id:0,name:"North"},{id:7,name:"Rowan"},{id:"00",name:"Rowan"},{id:"narrator-card",name:"旁白"}];
+  const build=speakers=>A.proposal(library,"create:script",{script:{name:"Cast",beats:speakers.map(speaker=>({speaker,line:"Fixture"}))}});
+  const plan=build([0,"7","00","North","narrator","旁白"]);
+  A.commit(library,plan);
+  assert.deepEqual(native(library.scripts[0].beats.map(b=>b.speaker)),["0","7","00","0","narrator","narrator"]);
+  assert.throws(()=>build(["Rowan"]),/引用/);
+});
 test("whitespace-only outputs cannot bypass the clearing permission", () => {
   const { library, entry, ctx } = setup();
   assert.throws(

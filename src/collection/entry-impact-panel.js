@@ -39,11 +39,13 @@
   }
   function mount(host,options){
     const {bookId,entryIds=null}=options;
+    const identity=root.TALibraryDB.identity();
     const panel=node('section',null,'entry-impact'),notice=node('div',null,'impact-notice'),body=node('div',null,'impact-body');
     panel.dataset.entryImpact='';panel.dataset.noTranslate='';notice.hidden=true;
     notice.setAttribute('aria-live','polite');panel.append(notice,body);host.replaceChildren(panel);
     let live,revision,disposed=false,stale=false,foreign=false,generation=0,tests;
-    const isCurrent=()=>!disposed && !stale && live===ui().state.lib &&
+    const isCurrent=()=>!disposed && !stale && panel.dataset.impactState==='current' &&
+      live===ui().state.lib && ui().state.save==='saved' &&
       (!root.TALibraryDB.database() || revision===root.TALibraryDB.revision());
     function invalidate(reload=false,message){
       if(disposed)return;
@@ -60,7 +62,7 @@
     }
     async function check(){
       const seq=generation;
-      if(disposed || foreign)return false;
+      if(disposed || foreign || panel.dataset.impactState==='saving')return false;
       try{
         const current=await root.TALibraryDB.assertCurrent(options.snapshotSeq);
         if(seq!==generation || disposed)return false;
@@ -94,7 +96,7 @@
       // below then reports the error and leaves the author a retry button.
       try{revision=root.TALibraryDB.database()?root.TALibraryDB.revision():root.TAStore.legacyRevision();}
       catch{revision=null;}
-      panel.dataset.impactState='current';notice.hidden=true;body.hidden=false;body.replaceChildren();
+      panel.dataset.impactState='current';notice.hidden=true;notice.replaceChildren();body.hidden=false;body.replaceChildren();
       const baseline=options.baselineLibrary || live,candidate=options.candidateLibrary;
       const book=byId(baseline.worldBooks,bookId),proposed=byId(candidate?.worldBooks,bookId);
       const originals=new Map((book?.entries || []).map(entry=>[String(entry.id),entry]));
@@ -155,18 +157,43 @@
           baselineLibrary:baseline,candidateLibrary:candidate,snapshotSeq:options.snapshotSeq,checkCurrent:isCurrent});
       }
     }
+    async function load(focus=false){
+      const seq=++generation;
+      let rerun=false;
+      if(ui().state.save!=='saved'){
+        // An editor input starts a debounced save. Draw from the new revision
+        // only after that save finishes, including a write already in flight.
+        stale=false;panel.dataset.impactState='saving';
+        tests?.dispose();tests=null;body.hidden=true;notice.hidden=false;
+        const saving=node('p',tr('正在写入…'),'help');saving.setAttribute('role','status');notice.replaceChildren(saving);
+        const count=root.TAEntryImpact.inspect(ui().state.lib,bookId,entryIds).cases.length;
+        if(count){
+          const queue=button(tr('dialogue.runAffected',{count}),()=>{rerun=true;queue.disabled=true;});
+          queue.dataset.dialogueRunAffected='';notice.append(queue);
+        }
+        try{await root.TADialogueReport.saveManuscript();}
+        catch(error){if(!disposed && seq===generation)invalidate(false,tr(error.message));return;}
+      }
+      if(disposed || seq!==generation)return;
+      if(options.baselineLibrary && options.baselineLibrary!==ui().state.lib){invalidate();return;}
+      draw();void check();
+      if(rerun)body.querySelector('[data-dialogue-run-affected]')?.click();
+      if(focus)body.querySelector('button:not([hidden])')?.focus({preventScroll:true});
+    }
     function refresh(){
       if(disposed)return;
+      if(identity!==root.TALibraryDB.identity()){
+        options.onNavigate?.();ui().go('home');ui().toast(t('libraryReplaced'),{kind:'warning'});return;
+      }
       if(options.onRefresh)return options.onRefresh({reload:foreign});
       if(foreign)return reopen(bookId,entryIds);
-      draw();void check();
-      const first=body.querySelector('button:not([hidden])');first?.focus({preventScroll:true});
+      return load(true);
     }
     function dispose(){
       disposed=true;panels.delete(panel);tests?.dispose();tests=null;
       if(staged){clearStartup();staged=false;}
     }
-    monitor();panels.set(panel,{check});draw();void check();
+    monitor();panels.set(panel,{check});void load();
     return {isCurrent,invalidate,refresh,dispose};
   }
   async function show(bookId,entryIds){
@@ -193,17 +220,22 @@
   }
   function reopen(bookId,entryIds){
     if(ui().state.save!=='saved'){ui().toast(t('saveFirst'),{kind:'warning'});return false;}
-    if(root.TAContextPanel?.hasUnsavedCases?.() && !root.confirm(t('discardCases')))return false;
+    const loseCases=root.TAContextPanel?.hasUnsavedCases?.();
+    if(loseCases && !root.confirm(t('discardCases')))return false;
     try{
-      // History is per window. Only identifiers survive the reload, never an action or candidate data.
       const reply=replySelection(ui().state.replyReference,ui().state.lib);
-      root.history.replaceState({...root.history.state,[startupKey]:{bookId,entryIds,reply}},'');staged=true;
+      // Carry IDs only within the same library; another tab may have restored a backup with identical IDs.
+      root.history.replaceState({...root.history.state,[startupKey]:{identity:root.TALibraryDB.identity(),bookId,entryIds,reply}},'');staged=true;
+      if(loseCases)root.TAContextPanel.allowCaseUnloadOnce();
       root.location.reload();return true;
-    }catch(error){ui().toast(tr(error.message),{kind:'error'});return false;}
+    }catch(error){if(loseCases)root.TAContextPanel.cancelCaseUnload();clearStartup();staged=false;ui().toast(tr(error.message),{kind:'error'});return false;}
   }
   function resume(){
     const target=root.history.state?.[startupKey];if(!target)return;
     clearStartup();
+    if(!target.identity || target.identity!==root.TALibraryDB.identity()){
+      root.history.replaceState(null,'','#/home');ui().go('home');ui().toast(t('libraryReplaced'),{kind:'warning'});return;
+    }
     if(!root.TAStore.idKey(target.bookId) || !(target.entryIds===null ||
       (Array.isArray(target.entryIds) && target.entryIds.every(root.TAStore.idKey))))return;
     if(target.reply)ui().state.replyReference=replySelection(target.reply,ui().state.lib);

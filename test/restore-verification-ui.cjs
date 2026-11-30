@@ -58,7 +58,19 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
     await run(name=>{document.querySelector('[data-verification-list="'+name+'"]').open=true;},name);
     await wait(name=>!!document.querySelector('[data-verification-list="'+name+'"] li'),'report details',name);
   };
+  const selectSources=()=>run(()=>{
+    TAUI.state.replyReference={characterId:0,bookId:0,scope:'selected',entryIds:[0]};
+    TAUI.state.scriptCastIds=[0];TAUI.state.journalScope={chatId:0,from:1,to:1};
+    TAUI.state.regexExamples={original:'Previous manuscript',expected:'Change',unchanged:'Other',includeInAI:true};
+    TATaskActivity.state('create:quick').prompt='Previous project request';
+    TAUI.state.loreUndo ||= new Map();TAUI.state.loreUndo.set(0,['previous library']);return TALibraryDB.identity();
+  });
+  const replaced=prior=>run(prior=>TALibraryDB.identity()!==prior && TAUI.state.replyReference===null && !TAUI.state.loreUndo?.size &&
+    !TACreationAssist.context('regex',null,'Test').regexExamples && !TACreationAssist.context('script',null,'Test').availableCharacters.length &&
+    !TAUI.state.journalScope && !TATaskActivity.state('create:quick').prompt,prior);
+  const beforeReplace=await selectSources();
   await show(packet,'replace');await complete();
+  assert.ok(await replaced(beforeReplace),'restoring all work state invalidates transient sources and undo');
   assert.equal(await run(()=>document.querySelector('[data-verification-count=drafts]').textContent.endsWith('1')),true);
   assert.equal(await run(()=>document.querySelector('[data-verification-count=versions]').textContent.endsWith('1')),true);
   assert.equal(await run(()=>document.querySelector('[data-verification-count=records]').textContent.endsWith('1')),true);
@@ -157,7 +169,8 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
   assert.equal(await run(()=>[...document.querySelectorAll('[data-verify-action]')].every(el=>el.disabled)),true);
 
   const partial={...packet};delete partial.workState;delete partial.backupVersion;delete partial.syncHints;
-  await show(partial,'replace');await complete();
+  const beforePartial=await selectSources();await show(partial,'replace');await complete();
+  assert.ok(await replaced(beforePartial),'an older library-only backup also replaces this collection');
   assert.ok(await run(()=>document.querySelector('[data-restore-verification]').textContent.includes(TAUI.t('verifyRestore.works'))));
   assert.ok(!await run(()=>!!document.querySelector('[data-verification-list=relink]')));
   const priorHistory=await run(()=>TAHistory.list('worldBooks',0));assert.ok(priorHistory.length);
@@ -242,6 +255,60 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
   await wait(()=>!!document.querySelector('[data-dialogue-proposal="no-cases"] button'),'empty candidate has an editor action');
   await click('[data-dialogue-proposal="no-cases"] button');
   await wait(()=>TAUI.state.route==='lore' && TAUI.state.sel.book==='no-cases' && document.querySelector('[data-context=trigger]')?.open,'open the candidate book to create its first test');
+  await click('[data-nav=backup]');
+  const broken=structuredClone(partial);
+  const diskOnly=structuredClone(partial);diskOnly.library.quickReplySets=[{id:'00',name:'Signals',replies:[],workSource:{characterId:0,bookId:0,entryIds:[0]}}];
+  await run(()=>{
+    const commit=TAUI.commitLibrary;TAUI.commitLibrary=async(...args)=>{
+      TAUI.commitLibrary=commit;const result=await commit(...args);
+      const tx=TALibraryDB.database().transaction('libraryRecords','readwrite'),records=tx.objectStore('libraryRecords');
+      const row=records.get(JSON.stringify(['quickReplySets','00']));row.onsuccess=()=>{const item=row.result;item.value.workSource.entryIds=['00'];records.put(item);};
+      const book=records.get(JSON.stringify(['worldBooks',0]));book.onsuccess=()=>{const item=book.result;item.value.name='Stored harbor';records.put(item);};
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});return result;
+    };
+  });
+  await show(diskOnly,'replace');
+  await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.differences'),'persisted Quick Reply differs from accepted backup');
+  await expand('attention');assert.equal(await run(()=>document.querySelector('[data-verification-list=attention] li span')?.textContent),
+    await run(()=>TAUI.t('快捷回复')+' · Signals (#00) · '+TAUI.t('世界书')+' · Stored harbor (#0) · '+TAUI.t('verifyRestore.replyEntry')+' (#00)'));
+  assert.deepEqual(await run(()=>TAUI.state.lib.quickReplySets[0].workSource.entryIds),[0]);
+  broken.library.quickReplySets=[{id:0,name:'Dock replies',replies:[],workSource:{characterId:'00',bookId:'gone',bookName:'Former guide',entryIds:['00','00']}},
+    {id:'00',name:'Dock replies',replies:[],workSource:{characterId:'0',bookId:0,entryIds:['0']}},
+    {id:'unbound',name:'Orphan entry',replies:[],workSource:{entryIds:[0]}}];
+  await show(broken,'replace');
+  await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.matchWithLinks',{count:4}),'restored text matches with four broken reply sources');
+  for(const lang of ['zh','ja','ru','ko','th','en']){
+    await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);await expand('attention');
+    assert.deepEqual(await run(()=>Array.from(document.querySelectorAll('[data-verification-list=attention] li span'),el=>el.textContent)),
+      await run(()=>{const reply=TAUI.t('快捷回复')+' · Dock replies (#0) · ',entry=TAUI.t('verifyRestore.replyEntry');
+        return [reply+TAUI.t('verifyRestore.replyCard')+' (#00)',reply+TAUI.t('verifyRestore.replyBook')+' (#gone)',
+          reply+TAUI.t('世界书')+' · Former guide (#gone) · '+entry+' (#00)',
+          TAUI.t('快捷回复')+' · Orphan entry (#unbound) · '+TAUI.t('verifyRestore.replyNoBook')+' · '+entry+' (#0)'];}),lang);
+  }
+  for(const [n,field,word] of [[1,'characterId','00'],[2,'bookId','Former guide']]){
+    await click('[data-verification-list=attention] li:nth-child('+n+') [data-verify-action]');
+    await wait((field,word)=>TAUI.state.sel.qr===0 && document.activeElement?.dataset.replyMissing===field &&
+      document.activeElement.textContent.includes(word),'locate the missing work by stored ID or its former title',field,word);
+    await click('[data-nav=backup]');await expand('attention');
+  }
+  await click('[data-verification-list=attention] li:nth-child(3) [data-verify-action]');
+  await wait(()=>TAUI.state.route==='quick' && TAUI.state.sel.qr===0 && document.querySelector('[data-reply-source-entry]')?.value==='00' &&
+    document.activeElement?.matches('[data-unlink-reply-entry]'),'broken reply entry opens the exact same-name owner and unlink control');
+  await click('[data-nav=backup]');
+  const beforeMerge=await selectSources();await show(broken);await click('#modal-root [data-act=no]');
+  assert.equal(await run(()=>TALibraryDB.identity()),beforeMerge);
+  await show(broken,'merge');await wait(()=>!document.querySelector('#modal-root.show') && TAUI.state.save==='saved' &&
+    document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.matchWithLinks',{count:4}),'legacy merge verified');
+  assert.deepEqual(await run(()=>[TALibraryDB.identity(),TAUI.state.replyReference,TAUI.state.loreUndo.get(0)]),
+    [beforeMerge,{characterId:0,bookId:0,scope:'selected',entryIds:[0]},['previous library']],'a merge retains this library and its active choices');
+  assert.deepEqual(await run(()=>[TACreationAssist.context('regex',null,'Test').regexExamples.original,
+    TACreationAssist.context('script',null,'Test').availableCharacters[0]?.id,TAUI.state.journalScope.chatId,TATaskActivity.state('create:quick').prompt]),
+    ['Previous manuscript',0,0,'Previous project request']);
+  for(const action of ['#backup-demo','#backup-clear']){
+    const prior=await selectSources();await click(action);await click('#modal-root [data-act=yes]');
+    await wait(prior=>TALibraryDB.identity()!==prior && TAUI.state.save==='saved','new manuscript collection',prior);
+    assert.ok(await replaced(prior),'sample and empty libraries reset transient links and undo');
+  }
   await legacyData(partial);
   console.log('Restore readback verified stored content, shared works, remapped cases, recovery actions, old backups, six locales and a disk-only discrepancy.');
 });

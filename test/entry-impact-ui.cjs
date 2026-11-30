@@ -3,7 +3,41 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const {BrowserWindow}=require('electron');
 const suite=require('./desktop-fixture.cjs');
-const {waitForWorkbench}=require('./desktop-readiness.cjs');
+const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
+
+async function legacyReplyHandoff(){
+  const windows=[];
+  async function start(){
+    const win=new BrowserWindow({show:false,webPreferences:{partition:'entry-impact-legacy',contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    windows.push(win);win.webContents.session.webRequest.onBeforeRequest((req,done)=>done({cancel:/^https?:/.test(req.url)}));
+    const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    await win.loadURL('about:blank');const debug=win.webContents.debugger;debug.attach('1.3');await debug.sendCommand('Page.enable');
+    await debug.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window,"indexedDB",{value:undefined});'});
+    await win.loadFile(path.join(__dirname,'..','lore.html'));await waitForWorkbench(run,'lore');
+    assert.equal(await run(()=>TALibraryDB.database()==null),true);return {run,win};
+  }
+  try{
+    const author=await start();await author.run(async()=>{
+      const lib=TAStore.emptyLibrary();lib.worldBooks=[{id:0,name:'Legacy original',entries:[{id:0,comment:'Pier',content:'Local'}]}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);TAUI.openAddress('lore.html#0');
+      TAUI.state.replyReference={characterId:'',bookId:0,scope:'selected',entryIds:['0']};
+      document.querySelector('[data-impact-open=entry]').click();
+    });
+    const writer=await start();
+    for(const replace of [false,true]){
+      await writer.run(async replace=>{const lib=TAUI.state.lib,book={...lib.worldBooks[0],name:replace?'Replacement':'Updated'};
+        await TAUI.commitLibrary({...lib,worldBooks:[book]},[],false,null,{resetWorldEditors:replace});},replace);
+      await poll(()=>author.run(()=>document.querySelector('[data-impact-refresh]')?.textContent===TAUI.t('impact.reload')),'foreign legacy edit');
+      const loaded=new Promise(resolve=>author.win.webContents.once('did-finish-load',resolve));await author.run(()=>document.querySelector('[data-impact-refresh]').click());
+      await loaded;await waitForWorkbench(author.run,'reloaded legacy library');
+      if(replace)assert.deepEqual(await author.run(()=>[TAUI.state.route,location.hash,!!TAUI.state.replyReference,!!document.querySelector('[data-entry-impact]')]),['home','#/home',false,false]);
+      else{
+        await poll(()=>author.run(()=>!!document.querySelector('[data-entry-impact]')),'reopened legacy impact');
+        assert.deepEqual(await author.run(()=>TAUI.state.replyReference),{characterId:'',bookId:0,scope:'selected',entryIds:[0]});
+      }
+    }
+  }finally{for(const win of windows){if(win.webContents.debugger.isAttached())win.webContents.debugger.detach();win.destroy();}}
+}
 
 suite('entry-impact',async({open,run,wait,click,input,win})=>{
   await open('lore');
@@ -139,6 +173,16 @@ suite('entry-impact',async({open,run,wait,click,input,win})=>{
     assert.deepEqual(await run(()=>TAUI.state.replyReference),{characterId:0,bookId:0,scope:'selected',entryIds:[0]},
       'currently selected Quick Reply sources survive the review reload and drop only entries removed in the other window');
     assert.equal(await version(),initialRevision+2,'only the two explicit rebindings wrote to the library');
+    await write(async()=>{
+      const incoming=structuredClone(TAUI.state.lib);incoming.worldBooks[0].name='Other library using ID zero';
+      await TAUI.commitLibrary(incoming,[],false,null,{resetWorldEditors:true});
+    });
+    await wait(()=>document.querySelector('[data-impact-refresh]')?.textContent===TAUI.t('impact.reload'),'replacement marks the old preview stale');
+    const reloaded=new Promise(resolve=>win.webContents.once('did-finish-load',resolve));await click('[data-impact-refresh]');await reloaded;
+    await wait(()=>!!window.TAUI?.state.lib && TAUI.state.route==='home','a replacement opens its collection');
+    assert.ok(await run(()=>!document.querySelector('[data-entry-impact]') && !TAUI.state.replyReference && !history.state?.quilvoriEntryImpact));
+    assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.worldBooks,0).name),'Other library using ID zero');
   }finally{writer.destroy();}
+  await legacyReplyHandoff();
   console.log('Entry impact passed across exact book, entry and work IDs, linked destinations, local dialogue replay, six layouts, keyboard focus, reload cancellation and two-window changes.');
 });

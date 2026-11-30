@@ -150,7 +150,7 @@ await test('an unavailable system URL handler never turns a denied popup into a 
 });
 
 function mainEnvironment(options = {}) {
-  const calls = [], handlers = new Map(), windows = [];
+  const calls = [], handlers = new Map(), windows = [], syncIPC=new EventEmitter();
   const configured = { cards: path.join(appRoot, 'test-cards'), worlds: path.join(appRoot, 'test-worlds') };
   const appData = path.join(appRoot, 'test-app-data');
   const paths = { appData, userData: options.profile || path.join(appData, 'Quilvori'), sessionData: options.profile || path.join(appData, 'Quilvori') };
@@ -177,8 +177,9 @@ function mainEnvironment(options = {}) {
       focus() { this.actions.push('focus'); }
       close() { this.destroyed = true; this.emit('closed'); }
     },
-    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    ipcMain: Object.assign(syncIPC,{handle: (channel, handler) => handlers.set(channel, handler)}),
     dialog: {
+      showMessageBoxSync: (win,prompt)=>{calls.push('case-confirm');return options.confirmCase?.(win,prompt) ?? 0;},
       showOpenDialog: async (owner,picker) => {
         calls.push('pick');
         if (options.syncPick) return options.syncPick(owner,picker);
@@ -224,8 +225,27 @@ function mainEnvironment(options = {}) {
   vm.runInNewContext(fs.readFileSync(mainEntry, 'utf8'), {
     require: get, __dirname: path.join(appRoot, 'electron'), process: { platform: options.platform || process.platform }, Buffer, AbortController, console,
   }, { filename: 'electron/main.js' });
-  return { calls, handlers, windows, configured, app, paths, lifecycle };
+  return { calls, handlers, windows, configured, app, paths, lifecycle, syncIPC };
 }
+
+await test('the native case-draft prompt has a safe default and accepts only its own trusted window',()=>{
+  let response=0,last;
+  const env=mainEnvironment({confirmCase:(_win,prompt)=>{last=prompt;return response;}});
+  const web=env.windows[0].webContents,other=contents();
+  const ask=(sender,frame,lang)=>{
+    const event={sender,senderFrame:frame};env.syncIPC.emit('dialogue:confirm-unload',event,lang);return event.returnValue;
+  };
+  assert.equal(ask(other,other.mainFrame,'zh'),false);
+  assert.equal(ask(web,{url:local('lore.html'),parent:web.mainFrame},'zh'),false);
+  assert.equal(last,undefined);
+  const titles=new Set();
+  for(const lang of ['en','zh-CN','ja','ru','ko','th']){
+    assert.equal(ask(web,web.mainFrame,lang),false);
+    assert.equal(last.defaultId,0);assert.equal(last.cancelId,0);assert.equal(last.buttons.length,2);titles.add(last.message);
+  }
+  assert.equal(titles.size,6);
+  response=1;assert.equal(ask(web,web.mainFrame,'en'),true);
+});
 
 await test('every registered privileged IPC rejects remote and subframe callers before filesystem or network work', async () => {
   const env = mainEnvironment();

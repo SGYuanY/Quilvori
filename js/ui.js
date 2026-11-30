@@ -374,8 +374,9 @@
     const pill = document.getElementById('save-pill');
     if (!pill) return;
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
-    const map = { saved: tr(state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
-    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent ? '' : ' dirty'}`;
+    const unsavedCase=state.save==='saved' && root.TAContextPanel?.hasUnsavedCases?.();
+    const map = { saved: tr(unsavedCase?'dialogue.unsavedDraft':state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
+    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !unsavedCase ? '' : ' dirty'}`;
     pill.innerHTML = `<i></i>${esc(map[state.save] || map.saved)}`;
     const review=document.getElementById('review-window-edits');
     if(review){
@@ -525,15 +526,25 @@
       const scopes=options.scopes && !dirtyWholeLibrary && (prior==='saved' || dirtyScopes.size) ?
         [...dirtyScopes.values(),...options.scopes] : undefined;
       const transfer=options.transfer;
+      const replacement=clearVersions || options.resetWorldEditors===true || transfer?.mode==='replace';
       const fileBinding=options.fileBinding ?? options.worldSync;
       if((transfer || options.importSnapshots?.length || fileBinding?.id!=null) && !root.TALibraryDB?.database())throw new Error('完整工作状态需要 IndexedDB');
-      if(transfer && (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running())) {
+      if((transfer || (replacement && !clearVersions)) &&
+          (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running())) {
         throw new Error('请先结束正在运行的任务，再恢复工作状态。');
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
-      const warning = clearVersions ? await TAStore.erase(candidate,guard) : await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints);
+      const warning = clearVersions ? await TAStore.erase(candidate,guard) : root.TALibraryDB?.database() ?
+        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement) :
+        await TAStore.save(candidate,{replacement});
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
-      root.TAContextPanel?.reconcileBooks(state.lib?.worldBooks,candidate.worldBooks,clearVersions || options.resetWorldEditors);
+      const beforeBooks=state.lib?.worldBooks;
+      root.TAContextPanel?.reconcileBooks(beforeBooks,candidate.worldBooks,replacement);
+      if(replacement){
+        state.replyReference=null;state.loreUndo?.clear();
+        state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
+        root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();
+      }
       state.lib = candidate; state.save = 'saved';
       const rendered=boundWork;
       if(rendered && !rendered.collection && rendered.library!==candidate){
@@ -550,8 +561,6 @@
           delete state.sel.persona;root.TAPersonaPanel?.reset();
           root.NIJANStudio?.resetAfterClear?.();
           root.NIJANModel?.clearHistory();
-          root.TATaskActivity?.clear();
-          root.NIJANOrganizePanel?.clear();
         }
         root.TAStudioDrafts.replace(transfer.data.drafts,transfer.epoch);
         root.TACreationRecords.replace(transfer.data.records,transfer.epoch);
@@ -560,8 +569,7 @@
       }
       if(clearVersions){
         delete state.sel.persona;root.TAPersonaPanel?.reset();
-        state.replyReference=null;state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
-        root.TAThemeWorkshop?.reset();root.NIJANModel?.clearHistory();root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TAStudioDrafts?.reset();root.NIJANStudio?.resetAfterClear?.();
+        root.TAThemeWorkshop?.reset();root.NIJANModel?.clearHistory();root.TAStudioDrafts?.reset();root.NIJANStudio?.resetAfterClear?.();
       }
       if (typeof warning === 'string') toast(root.TAI18n.t(warning),{kind:'warning'});
       root.TASearch?.invalidate();
@@ -1075,8 +1083,9 @@
         let value = node.value;
         if (node.type === 'checkbox') value = node.checked;
         else if (node.type === 'number' || node.type === 'range') value = node.value === '' ? '' : Number(node.value);
-        obj[node.dataset.field] = value;
-        if (onChange) onChange(node.dataset.field, value);
+        const key=node.dataset.field,previous=obj[key];
+        obj[key] = value;
+        if (onChange) onChange(key,value,previous,node);
         markDirty(...scope);
       });
     });
@@ -1114,7 +1123,6 @@
     if (answer !== 'yes') return;
     try { await commitLibrary(TAStore.normalize(TAStore.demoLibrary()),[],false,null,{resetWorldEditors:true}); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
     root.TAIntegrityPanel?.resetUndo();
-    state.loreUndo?.clear();
     toast('已载入听雨楼示例');
     renderStage();
   }
@@ -1131,7 +1139,6 @@
     if (answer !== 'yes') return;
     try { await commitLibrary(TAStore.emptyLibrary(),[],true); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
     root.TAIntegrityPanel?.resetUndo();
-    state.loreUndo?.clear();
     toast('库已清空');
     renderStage();
   }
@@ -1565,6 +1572,7 @@
     applyTheme();
     if (root.TAWorkspace) root.TAWorkspace.mount();
     window.addEventListener('quilvori-drafts',()=>document.getElementById('stage')?.refreshDraftShelf?.());
+    window.addEventListener('quilvori-case-drafts',paintSave);
     window.addEventListener('hashchange',followLocation);
     window.addEventListener('popstate',followLocation);
     window.addEventListener('pagehide',rememberShelf);
@@ -1576,16 +1584,24 @@
     });
     window.addEventListener('beforeunload', event => {
       const keys=root.NIJANModel?.credentialStatus();
-      if (keys?.pending && !keys.issue) { event.preventDefault(); event.returnValue=''; }
-      if (root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() || root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running()) {
-        event.preventDefault(); event.returnValue = '';
+      let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
+        root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running());
+      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.();
+      if(state.save!=='saved'){
+        if(TAStore.backend!=='indexedDB' && !replacing){
+          try{TAStore.save(state.lib);state.save='saved';}catch{/* Retain the window for a failed save. */}
+        }
+        if(state.save!=='saved'){if(!replacing)void flush();blocked=true;}
       }
-      if (state.save === 'saved') return;
-      if (TAStore.backend !== 'indexedDB' && !replacing) {
-        try { TAStore.save(state.lib); state.save='saved'; return; } catch (_) {}
+      // The native choice covers dialogue drafts only. Pending writes and other
+      // active work must keep their own protection even when the author would leave.
+      if(unsavedCase && !blocked && !event.defaultPrevented){
+        blocked=true;
+        if(root.nijanDesktop?.confirmCaseUnload){
+          try{blocked=root.nijanDesktop.confirmCaseUnload(document.documentElement.lang)!==true;}catch{/* Keep the draft. */}
+        }
       }
-      if (!replacing) void flush();
-      event.preventDefault(); event.returnValue = '';
+      if(blocked){event.preventDefault();event.returnValue='';}
     });
     document.addEventListener?.('visibilitychange', () => {
       if (document.hidden && state.save === 'dirty') void flush();

@@ -54,8 +54,14 @@
         const selected = options.scope && new Set(options.scope.map(key));
         const selectedKinds = options.scope && new Set(options.scope.map(item => item.kind));
         const includes = (kind, id) => !selected || selected.has(key({ kind, id }));
-        const books = index(saved.worldBooks), assets = index(saved.assets), packs = index(saved.stickerPacks);
+        const books = index(saved.worldBooks), cards = index(saved.characters), assets = index(saved.assets), packs = index(saved.stickerPacks);
         const involvedBooks = new Set(), entries = new Map();
+        function entryIndex(book) {
+            const id = String(book.id);
+            if (!entries.has(id))
+                entries.set(id, new Set(book.entries.map(entry => String(entry.id))));
+            return entries.get(id);
+        }
         function reference(kind, row, field, id, rows, count) {
             if (!isId(id))
                 return;
@@ -97,10 +103,8 @@
                     caseBooks.set(owner, group);
                 }
                 group.count++;
-                if (!entries.has(owner))
-                    entries.set(owner, new Set(book.entries.map(entry => String(entry.id))));
                 for (const exp of row.expectations) {
-                    if (!entries.get(owner).has(String(exp.id)))
+                    if (!entryIndex(book).has(String(exp.id)))
                         attention.push({ reason: 'expectation', target: target(kind, row), relatedId: exp.id });
                 }
             }
@@ -152,6 +156,31 @@
                     differences.push({ reason: 'changed', target: { kind: 'library' }, field: changed ? field + '.' + changed : field });
             }
         }
+        // A scoped read also checks existing replies that use the selected card or book.
+        // A different stale source in the same reply belongs to the full-library review.
+        for (const set of saved.quickReplySets) {
+            const src = set.workSource;
+            if (!fields(src))
+                continue;
+            const where = target('quickReplySets', set), whole = includes('quickReplySets', set.id);
+            const cardId = src.characterId, bookId = src.bookId;
+            if (isId(cardId) && (whole || includes('characters', cardId)) && !cards.has(String(cardId)))
+                attention.push({ reason: 'replyCard', target: where, relatedId: cardId });
+            if (!whole && !(isId(bookId) && (includes('worldBooks', bookId) || involvedBooks.has(String(bookId)))))
+                continue;
+            const book = isId(bookId) ? books.get(String(bookId)) : undefined;
+            if (isId(bookId) && !book)
+                attention.push({ reason: 'replyBook', target: where, relatedId: bookId });
+            const sourceBook = book ? { id: book.id, name: book.name || '' } : isId(bookId) ? { id: bookId, name: typeof src.bookName === 'string' ? src.bookName : '' } : null;
+            const seen = new Set();
+            for (const id of Array.isArray(src.entryIds) ? src.entryIds : []) {
+                if (!isId(id) || seen.has(String(id)))
+                    continue;
+                seen.add(String(id));
+                if (!book || !entryIndex(book).has(String(id)))
+                    attention.push({ reason: 'replyEntry', target: where, relatedId: id, sourceBook });
+            }
+        }
         // A retained local book may be outside the restore selection while other
         // cards still use it. Only count readers of the books touched by this restore.
         const bookReaders = TAEntryImpact.readersByBook(saved.characters, involvedBooks), sharedReaders = [];
@@ -163,7 +192,7 @@
             for (const card of readers)
                 sharedReaders.push({ bookId, id: card.id });
         }
-        const diskWorks = { characters: index(saved.characters), worldBooks: books };
+        const diskWorks = { characters: cards, worldBooks: books };
         for (const hint of options.hints || []) {
             if ((hint.kind !== 'characters' && hint.kind !== 'worldBooks') || !includes(hint.kind, hint.id) || bound.has(key(hint)))
                 continue;
@@ -231,6 +260,11 @@
     changedHint:["文件定位线索与备份有差异","The file locator differs from the backup","ファイルを特定する手掛かりがバックアップと異なります","Ориентир для поиска файла отличается от резервной копии","파일 위치 단서가 백업과 다름","ข้อมูลช่วยค้นหาไฟล์แตกต่างจากข้อมูลสำรอง"],
     checking:["正在从存储中读回本次恢复的内容…","Reading back the restored data…","復元したデータを読み取っています…","Чтение восстановленных данных…","복원한 데이터를 다시 읽는 중…","กำลังอ่านข้อมูลที่เพิ่งกู้คืน…"],
     title:["恢复后核对","Restore verification","復元後の確認","Проверка восстановления","복원 검증","ตรวจสอบหลังการกู้คืน"],
+    replyCard:['快捷回复的来源角色卡已移除','Quick Reply source character card is missing','クイック返信の参照キャラクターカードがありません','Исходная карточка персонажа для быстрого ответа отсутствует','빠른 답장의 출처 캐릭터 카드가 없습니다','ไม่พบการ์ดตัวละครที่ข้อความตอบด่วนใช้อ้างอิง'],
+    replyBook:['快捷回复的来源世界书已移除','Quick Reply source world book is missing','クイック返信の参照ワールドブックがありません','Исходная книга мира для быстрого ответа отсутствует','빠른 답장의 출처 월드북이 없습니다','ไม่พบเวิลด์บุ๊กที่ข้อความตอบด่วนใช้อ้างอิง'],
+    replyEntry:['快捷回复的来源条目已移除','Quick Reply source entry is missing','クイック返信の参照項目がありません','Исходная запись для быстрого ответа отсутствует','빠른 답장의 출처 항목이 없습니다','ไม่พบรายการที่ข้อความตอบด่วนใช้อ้างอิง'],
+    replyNoBook:['未关联世界书','No world book linked','ワールドブックの関連付けなし','Книга мира не привязана','연결된 월드북 없음','ไม่ได้เชื่อมโยงเวิลด์บุ๊ก'],
+    matchWithLinks:['存稿与恢复选择一致。还有 {count} 处关联需要检查。','The saved content matches the restore choices. Review {count} links below.','保存内容は復元時の選択と一致します。以下の {count} 件の参照を確認してください。','Содержимое соответствует выбранному. Проверьте связи ниже ({count}).','저장된 내용이 복원 선택과 일치합니다. 아래 연결 {count}개를 확인하세요.','เนื้อหาที่บันทึกตรงกับรายการที่เลือกกู้คืน โปรดตรวจสอบลิงก์ {count} รายการด้านล่าง'],
     startup:["从备份修复资料库","Library recovery from backup","バックアップからライブラリを復旧","Восстановление библиотеки из резервной копии","백업에서 라이브러리 복구","กู้คืนคลังจากข้อมูลสำรอง"],
     previous:["恢复上次保存","Previous save recovery","前回の保存データを復元","Восстановление предыдущего сохранения","이전 저장본 복구","กู้คืนจากการบันทึกครั้งก่อน"],
     previousWorks:["本次核对上次保存的作品及其关联资料。","The check covers the works and related material in the previous save.","前回保存した作品とその関連資料を確認しました。","Проверены произведения и связанные материалы из предыдущего сохранения.","지난 저장본의 작품과 관련 자료를 확인했습니다.","ตรวจสอบผลงานและสื่อที่เกี่ยวข้องจากการบันทึกครั้งก่อน"],
@@ -343,7 +377,7 @@
       }else{
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
         const raw=root.localStorage.getItem(root.TAStore.KEY);if(raw===null)throw Error('无法读取原始存档');
-        read={library:root.TAStore.verify(JSON.parse(raw)),revision:report.revision,token:null,boundWorks:[]};
+        read={library:root.TAStore.parseSaved(raw),revision:report.revision,token:null,boundWorks:[]};
         if(startup && root.crypto?.subtle)report.legacyHash=await root.TAFileSync.digest(new TextEncoder().encode(raw));
       }
       report.token=read.token;
@@ -420,7 +454,8 @@
     if(report.checking){line.textContent=t('checking');return;}
     if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+(report.error===true?'':' '+tr(report.error));return;}
     if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');return;}
-    line.textContent=t(report.result.differences.length?'differences':'match');
+    line.textContent=t(report.result.differences.length?'differences':report.result.attention.length?'matchWithLinks':'match',
+      {count:report.result.attention.length});
   }
   function rowAction(report,text,action){
     const el=button(text,async()=>{if(await guard(report))await action();});
@@ -491,9 +526,21 @@
           rowAction(report,tr('workPage.open'),()=>root.TASearch.open({kind:'character',id:reader.id,field:'name',selectOnly:true})));
       });
       const finding=(li,item)=>{
-        li.append(node('span',label(item.target)+(item.field?' · '+item.field:'')+' · '+t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':'')));
-        const [text,action]=item.reason==='missingHint' || item.reason==='changedHint'?
-          [t('locate'),()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id})]:destination(item.target);
+        const parts=[label(item.target)];
+        if(item.field)parts.push(item.field);
+        if(item.sourceBook){
+          const book=item.sourceBook;
+          parts.push(typeName('worldBooks')+' · '+(book.name?book.name+' ':'')+'(#'+book.id+')');
+        }else if(item.sourceBook===null)parts.push(t('replyNoBook'));
+        parts.push(t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':''));
+        li.append(node('span',parts.join(' · ')));
+        let [text,action]=destination(item.target);
+        if(item.reason==='missingHint' || item.reason==='changedHint'){
+          text=t('locate');action=()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id});
+        }else if(['replyCard','replyBook','replyEntry'].includes(item.reason) && root.TAStore.byId(ui().state.lib.quickReplySets,item.target.id)){
+          const sourceField={replyCard:'characterId',replyBook:'bookId'}[item.reason];
+          text=tr('lore.openReplySource');action=()=>root.TACreationAssist.openEntryReference({set:item.target,sourceField,entryIds:[item.relatedId]});
+        }
         li.append(document.createTextNode(' '),rowAction(report,text,action));
       };
       list(box,'differences',t('mismatches'),result.differences,finding);list(box,'attention',t('attention'),result.attention,finding);

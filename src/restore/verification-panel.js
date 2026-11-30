@@ -65,7 +65,7 @@
       }else{
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
         const raw=root.localStorage.getItem(root.TAStore.KEY);if(raw===null)throw Error('无法读取原始存档');
-        read={library:root.TAStore.verify(JSON.parse(raw)),revision:report.revision,token:null,boundWorks:[]};
+        read={library:root.TAStore.parseSaved(raw),revision:report.revision,token:null,boundWorks:[]};
         if(startup && root.crypto?.subtle)report.legacyHash=await root.TAFileSync.digest(new TextEncoder().encode(raw));
       }
       report.token=read.token;
@@ -142,7 +142,8 @@
     if(report.checking){line.textContent=t('checking');return;}
     if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+(report.error===true?'':' '+tr(report.error));return;}
     if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');return;}
-    line.textContent=t(report.result.differences.length?'differences':'match');
+    line.textContent=t(report.result.differences.length?'differences':report.result.attention.length?'matchWithLinks':'match',
+      {count:report.result.attention.length});
   }
   function rowAction(report,text,action){
     const el=button(text,async()=>{if(await guard(report))await action();});
@@ -213,9 +214,21 @@
           rowAction(report,tr('workPage.open'),()=>root.TASearch.open({kind:'character',id:reader.id,field:'name',selectOnly:true})));
       });
       const finding=(li,item)=>{
-        li.append(node('span',label(item.target)+(item.field?' · '+item.field:'')+' · '+t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':'')));
-        const [text,action]=item.reason==='missingHint' || item.reason==='changedHint'?
-          [t('locate'),()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id})]:destination(item.target);
+        const parts=[label(item.target)];
+        if(item.field)parts.push(item.field);
+        if(item.sourceBook){
+          const book=item.sourceBook;
+          parts.push(typeName('worldBooks')+' · '+(book.name?book.name+' ':'')+'(#'+book.id+')');
+        }else if(item.sourceBook===null)parts.push(t('replyNoBook'));
+        parts.push(t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':''));
+        li.append(node('span',parts.join(' · ')));
+        let [text,action]=destination(item.target);
+        if(item.reason==='missingHint' || item.reason==='changedHint'){
+          text=t('locate');action=()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id});
+        }else if(['replyCard','replyBook','replyEntry'].includes(item.reason) && root.TAStore.byId(ui().state.lib.quickReplySets,item.target.id)){
+          const sourceField={replyCard:'characterId',replyBook:'bookId'}[item.reason];
+          text=tr('lore.openReplySource');action=()=>root.TACreationAssist.openEntryReference({set:item.target,sourceField,entryIds:[item.relatedId]});
+        }
         li.append(document.createTextNode(' '),rowAction(report,text,action));
       };
       list(box,'differences',t('mismatches'),result.differences,finding);list(box,'attention',t('attention'),result.attention,finding);

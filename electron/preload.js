@@ -10,6 +10,7 @@ async function syncRequest(channel,...args) {
 }
 
 contextBridge.exposeInMainWorld('nijanDesktop', {
+  confirmCaseUnload: language => ipcRenderer.sendSync('dialogue:confirm-unload',language),
   sealModelKey: (id,key) => ipcRenderer.invoke('model-key:seal',id,key),
   openModelKey: (id,blob) => ipcRenderer.invoke('model-key:open',id,blob),
   getPaths: () => ipcRenderer.invoke('folders:get'),

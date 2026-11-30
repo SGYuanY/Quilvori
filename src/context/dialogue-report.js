@@ -119,7 +119,11 @@
     root.addEventListener('pageshow',checkPublishedReports);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkPublishedReports();});
   }
-  function mountReport(host) {
+  async function saveManuscript(){
+    const ui=root.TAUI;
+    if(ui.state.save!=='saved' && (!await ui.flush() || ui.state.save!=='saved'))throw Error('dialogue.saveFirst');
+  }
+  function mountReport(host,checkCurrent) {
     host.dataset.noTranslate='';
     let generation=0;
     function clear(){
@@ -134,10 +138,19 @@
       status.setAttribute('role','status');
       host.append(status);host.setAttribute('aria-busy','true');
       try {
+        const ui=root.TAUI,db=root.TALibraryDB,library=ui.state.lib;
+        function verifyInputs(revision){
+          if(ui.state.lib!==library || ui.state.save!=='saved' || (checkCurrent && !checkCurrent()) ||
+            (db.database()?db.revision():root.TAStore.legacyRevision())!==revision)throw Error('dialogue.changedDuringTest');
+        }
+        await saveManuscript();
+        if(!current())return;
         const initialRevision=await root.TALibraryDB.assertCurrent();
         if(!current())return;
+        verifyInputs(initialRevision);
         const versions=await getVersions();
         if(!current())return;
+        verifyInputs(initialRevision);
         const fragment=document.createDocumentFragment(),counts=new Map();
         let tick=performance.now();
         for(const [i,testCase] of cases.entries()){
@@ -159,6 +172,7 @@
         const revision=await root.TALibraryDB.assertCurrent(stamp.snapshot);
         if(!current() || published.get(host)!==stamp)return;
         if(revision!==initialRevision)throw new Error('dialogue.changedDuringTest');
+        verifyInputs(revision);
         const summary=[t('local'),...Array.from(counts,([key,count])=>t(key)+' '+count)];
         summary.push(t(root.TALibraryDB.database()?'libraryVersion':'windowVersion',{revision}));
         status.textContent=summary.join(' · ');
@@ -173,5 +187,5 @@
     }
     return {clear,run};
   }
-  root.TADialogueReport={t,tr,node,button,field,mountReport};
+  root.TADialogueReport={t,tr,node,button,field,mountReport,saveManuscript};
 })(globalThis);

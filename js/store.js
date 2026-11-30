@@ -581,9 +581,22 @@
   }
 
   const PREVIOUS = KEY + '.previous';
+  // Kept in the same atomic localStorage value as its manuscript. Restore an application-defined
+  // property of the same name on read, so neither unknown fields nor device metadata enter a backup.
+  const identityField='__quilvoriLocalStorage';
   const databaseMarker = 'quilvori.library.indexeddb';
   const databaseRedirect = 'quilvori-library:IndexedDB';
-  let lastRead, legacySaveNumber=0, recoveryRequired = false;
+  let lastRead, legacySaveNumber=0, recoveryRequired = false, legacyIdentity='legacy-prior';
+  function decodeLegacy(raw){
+    const value=JSON.parse(raw),mark=value?.[identityField];
+    const stamped=mark?.format==='quilvori-local-v1' && typeof mark.id==='string' && /^legacy-(?:prior|[a-f0-9]{16})$/.test(mark.id);
+    if(stamped){if(own(mark,'original'))value[identityField]=mark.original;else delete value[identityField];}
+    return {library:verify(value),identity:stamped?mark.id:'legacy-prior'};
+  }
+  function encodeLegacy(library,identity){
+    return JSON.stringify({...library,[identityField]:{format:'quilvori-local-v1',id:identity,
+      ...(own(library,identityField)?{original:library[identityField]}:{})}});
+  }
   function legacyRevision() {
     if(lastRead===undefined)return legacySaveNumber;
     try{return localStorage.getItem(databaseMarker)!=='1' && localStorage.getItem(KEY)===lastRead ? legacySaveNumber : null;}
@@ -594,7 +607,7 @@
     lastRead=raw;legacySaveNumber++;
     if(root.document && root.Event)root.dispatchEvent?.(new root.Event('quilvori-library-changed'));
   }
-  function parseSaved(raw) { return verify(JSON.parse(raw)); }
+  function parseSaved(raw) { return decodeLegacy(raw).library; }
   function verify(data) {
     if (!isRecord(data) || ![...topRows,'graph','timeline'].some(field => own(data,field))) invalid('library');
     return normalize(data);
@@ -605,9 +618,10 @@
     catch (_) { return { library: emptyLibrary(), fresh: false, persistent: false }; }
     lastRead = raw;
     recoveryRequired = false;
-    if (raw === null) return { library: normalize(demoLibrary()), fresh: true, persistent: storageOk() };
+    if (raw === null) {legacyIdentity='legacy-'+uid();return { library: normalize(demoLibrary()), fresh: true, persistent: storageOk() };}
     try {
-      return { library: parseSaved(raw), fresh: false, persistent: true };
+      const saved=decodeLegacy(raw);legacyIdentity=saved.identity;
+      return { library:saved.library, fresh: false, persistent: true };
     } catch (_) {
       recoveryRequired = true;
       let previous = null;
@@ -617,14 +631,15 @@
   }
   function recover(raw, library) {
     if (localStorage.getItem(databaseMarker) === '1' || !recoveryRequired || localStorage.getItem(KEY) !== raw) throw new Error('资料库已变化，请重新打开。');
-    const verified = parseSaved(JSON.stringify(library));
-    const json = JSON.stringify(verified);
+    const verified = verify(JSON.parse(JSON.stringify(library))),identity='legacy-'+uid();
+    const json = encodeLegacy(verified,identity);
     localStorage.setItem(KEY, json);
+    legacyIdentity=identity;
     savedLegacy(json);
     recoveryRequired = false;
   }
 
-  function save(library) {
+  function save(library,options) {
     if (recoveryRequired) throw new Error('请先恢复资料库。');
     let previous;
     try {
@@ -637,12 +652,12 @@
     }
     if (lastRead !== undefined && previous !== lastRead) throw new Error('资料库已变化，请重新打开。');
     if (lastRead === undefined && previous !== null) {
-      try { parseSaved(previous); }
+      try { legacyIdentity=decodeLegacy(previous).identity; }
       catch (_) { lastRead = previous; recoveryRequired = true; throw new Error('请先恢复资料库。'); }
     }
     const verified = verify(library);
     verified.meta.updatedAt = now();
-    const json = JSON.stringify(verified);
+    const identity=options?.replacement?'legacy-'+uid():legacyIdentity,json=encodeLegacy(verified,identity);
     if (localStorage.getItem(KEY) !== previous || localStorage.getItem(databaseMarker) === '1')
       throw new Error('资料库已变化，请重新打开。');
     try {
@@ -665,7 +680,7 @@
       wrapped.code = quota ? 'quota' : 'no-storage';
       throw wrapped;
     }
-    savedLegacy(json);
+    legacyIdentity=identity;savedLegacy(json);
     if (previous && previous !== json) {
       try { localStorage.setItem(PREVIOUS, previous); } catch (_) { /* The primary write succeeded. */ }
     }
@@ -955,7 +970,7 @@
   }
 
   function erase(library) {
-    save(library);
+    save(library,{replacement:true});
     localStorage.removeItem(PREVIOUS);
   }
 
@@ -968,7 +983,7 @@
   }
 
   root.TAStore = {
-    legacyRevision,
+    legacyRevision,legacyIdentity:()=>legacyIdentity,parseSaved,
     personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
     collections: Object.freeze(topRows), byId, idKey, sameId, sameValue, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
     KEY, databaseMarker, databaseRedirect, uid, emptyLibrary, demoLibrary, normalize, verify, load, recover, save, erase, merge, bytes, storageOk,

@@ -222,9 +222,13 @@ Select an entry in the world-book editor and choose **View impact**. The list id
 
 Before deleting an entry or restoring a book snapshot, use the same list to compare the current and proposed manuscripts. You can close the preview after testing. If another window updates the library, recalculate the list before confirming.
 
+The world-book editor keeps the last 40 entry edits for each book in the current window. Undoing a deletion brings back that entry and preserves later edits to other entries, including changes synced from SillyTavern. If the same field changed again, review both values before restoring its earlier text or skipping the undo step.
+
 ### Save a dialogue to test future revisions
 
 Open a world book and expand **Dialogue triggers and injected text**. Enter one message per line, set the scan depth and token budget, then use **Entry expectations** to mark entries that should activate or stay inactive. Give the case a name and choose **Save case**. Each case keeps its dialogue, expectations and scan settings in the library backup.
+
+While a case has unsaved edits, you can switch books and return to it in the same window. The status bar shows the pending case, and refreshing or closing the window asks whether to discard it. **Run affected cases** waits for pending manuscript edits to finish saving and shows the revision it tested.
 
 Use **Test this dialogue** while editing, or **Run saved cases for this book** for the whole suite. **Version comparison** shows a snapshot against the current manuscript, or the current manuscript against selected AI edits. You can also expand **Test the book before applying** inside an AI revision or a proposal to organize entries. The local report identifies missed and unexpected activations, shows injection order within each slot and estimates token changes. Entries that need SillyTavern’s runtime are marked for verification.
 

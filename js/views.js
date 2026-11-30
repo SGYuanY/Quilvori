@@ -292,7 +292,7 @@
   function groups(stage) {
     const lib = UI.state.lib;
     const groups = lib.groups.filter((group) => UI.matchQuery(group.name + group.scenario));
-    const group = groups.find((item) => item.id === UI.state.sel.group) || groups[0] || null;
+    const group = Store.byId(groups,UI.state.sel.group) || groups[0] || null;
     if (group) UI.state.sel.group = group.id;
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" id="new-group">新建群</button>
@@ -317,7 +317,8 @@
     };
     stage.querySelector('#del-group').onclick = () => deleteWork('groups',group);
     const body = stage.querySelector('#group-body');
-    const missing = lib.characters.filter((character) => !group.members.some((member) => member.characterId === character.id));
+    const memberIds=new Set(group.members.map(member=>Store.idKey(member.characterId)));
+    const missing = lib.characters.filter(character=>!memberIds.has(Store.idKey(character.id)));
     body.innerHTML = `<div class="work"><div class="paper stack">
       ${UI.field('群名', UI.text('name', group.name))}
       ${UI.field('情景', UI.area('scenario', group.scenario, 4))}
@@ -354,7 +355,7 @@
     });
     body.querySelector('#add-member-btn').onclick = () => {
       const character=UI.charById(body.querySelector('#add-member').value);
-      if (!character) return;
+      if (!character || group.members.some(member=>Store.sameId(member.characterId,character.id))) return;
       group.members.push({characterId:character.id,talkativeness:character.talkativeness ?? 0.5,enabled:true});
       UI.markDirty('groups',group.id);
       UI.renderStage();
@@ -814,10 +815,12 @@
     </div><div class="work"><div class="graph-wrap"><svg id="graph-svg" viewBox="0 0 800 560"></svg></div><div class="graph-side paper" id="graph-side"></div></div>`;
     mountPageAssist(stage, 'graph');
     const svg = stage.querySelector('#graph-svg');
+    const indexNodes=()=>new Map(graphData.nodes.map(node=>[Store.idKey(node.id),node]));
+    let nodesById;
     const paint = () => {
+      nodesById=indexNodes();
       const edges = graphData.edges.map((edge) => {
-        const from = graphData.nodes.find((node) => node.id === edge.from);
-        const to = graphData.nodes.find((node) => node.id === edge.to);
+        const from=nodesById.get(Store.idKey(edge.from)),to=nodesById.get(Store.idKey(edge.to));
         if (!from || !to) return '';
         const midX = (from.x + to.x) / 2;
         const midY = (from.y + to.y) / 2;
@@ -833,7 +836,7 @@
       svg.querySelectorAll('[data-node]').forEach((nodeEl) => {
         nodeEl.onpointerdown = (event) => {
           event.preventDefault();
-          const node = graphData.nodes.find((item) => String(item.id) === nodeEl.dataset.node);
+          const node = nodesById.get(nodeEl.dataset.node);
           UI.state.sel.node = node.id;
           const start = point(event);
           const dx = start.x - node.x;
@@ -856,13 +859,12 @@
         };
       });
       svg.querySelectorAll('[data-edge]').forEach((edgeEl) => {
-        edgeEl.onclick = () => { UI.state.sel.edge = graphData.edges.find(item=>String(item.id)===edgeEl.dataset.edge)?.id; paintSide(); };
+        edgeEl.onclick = () => { UI.state.sel.edge = Store.byId(graphData.edges,edgeEl.dataset.edge)?.id; paintSide(); };
       });
     };
     function paintEdgesOnly() {
       graphData.edges.forEach((edge) => {
-        const from = graphData.nodes.find((node) => node.id === edge.from);
-        const to = graphData.nodes.find((node) => node.id === edge.to);
+        const from=nodesById.get(Store.idKey(edge.from)),to=nodesById.get(Store.idKey(edge.to));
         const group = svg.querySelector(`[data-edge="${CSS.escape(edge.id)}"]`);
         if (!from || !to || !group) return;
         group.querySelectorAll('line').forEach((line) => { line.setAttribute('x1', from.x); line.setAttribute('y1', from.y); line.setAttribute('x2', to.x); line.setAttribute('y2', to.y); });
@@ -885,7 +887,7 @@
     function paintSide() {
       const side = stage.querySelector('#graph-side');
       const form = Object.fromEntries([...side.querySelectorAll('select,input')].map(el => [el.id,el.value]));
-      const edge = graphData.edges.find((item) => item.id === UI.state.sel.edge);
+      const edge = Store.byId(graphData.edges,UI.state.sel.edge);
       side.innerHTML = `<h3>连一条线</h3>
         <label class="field"><span class="field-label">起点</span><select id="edge-from"></select></label>
         <label class="field"><span class="field-label">终点</span><select id="edge-to"></select></label>
@@ -903,7 +905,7 @@
           const option = new Option(nodeLabel(node),String(node.id));
           option.dataset.noTranslate = ''; select.add(option);
         }
-        if (graphData.nodes.some(node=>String(node.id)===form[select.id])) select.value = form[select.id];
+        if (nodesById.has(form[select.id])) select.value = form[select.id];
         else if (select === to && select.options.length > 1) select.value = [...select.options].find(o=>o.value!==from.value).value;
       }
       for (const input of side.querySelectorAll('input')) input.value = form[input.id] || '';
@@ -915,13 +917,12 @@
       });
       UI.fillLesson(side.querySelector('#graph-lesson'), steps);
       side.querySelector('#add-edge').onclick = () => {
-        const from = side.querySelector('#edge-from').value;
-        const to = side.querySelector('#edge-to').value;
+        const from=nodesById.get(side.querySelector('#edge-from').value);
+        const to=nodesById.get(side.querySelector('#edge-to').value);
         const label = side.querySelector('#edge-label').value.trim();
         if (!from || !to || from === to) { UI.toast('请选两个不同的人'); return; }
         if (!label) { UI.toast('写上关系'); return; }
-        graphData.edges.push({ id: Store.uid('edge'), from:graphData.nodes.find(n=>String(n.id)===from).id,
-          to:graphData.nodes.find(n=>String(n.id)===to).id,label,note:side.querySelector('#edge-note').value.trim() });
+        graphData.edges.push({ id: Store.uid('edge'), from:from.id,to:to.id,label,note:side.querySelector('#edge-note').value.trim() });
         side.querySelector('#edge-label').value = ''; side.querySelector('#edge-note').value = '';
         UI.markDirty('graph');
         paint();
@@ -971,7 +972,7 @@
             reason:changed ? '关系图同步前' : undefined, scopes:result.previous ? [['worldBooks',result.book.id],['graph']] : undefined,
           });
         } else if (!await UI.flush()) throw new Error('正在保存，请稍后重试。');
-        lib = UI.state.lib; graphData = lib.graph;
+        lib = UI.state.lib; graphData = lib.graph; nodesById=indexNodes();
         const filename = UI.safeName(result.book.name)+'.json';
         UI.downloadJson(filename,F.bookToWorldInfo(result.book));
         const message = UI.t('graph.exportSaved',{name:result.book.name}) +
@@ -1209,7 +1210,6 @@
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
         if(answer==='replace')root.TAIntegrityPanel.resetUndo();
-        UI.state.loreUndo?.clear();
         const verification=root.TARestoreVerificationPanel.verify(candidate,{mode:answer,state:expectedState,hints,expectedToken:transfer?.epoch});
         UI.applyTheme();
         UI.toast(answer === 'replace' ? '已替换为备份' : '已合并备份');

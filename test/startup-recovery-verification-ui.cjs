@@ -56,10 +56,10 @@ async function choose(run,packet,scenario='match'){
     document.querySelector('.recovery [data-file]').click();
   },packet,scenario);
 }
-const status=(run,key)=>poll(()=>run(key=>{
+const status=(run,key,vars)=>poll(()=>run((key,vars)=>{
   const line=document.querySelector('[data-verification-status]');
-  return TAUI.state.route==='backup' && !!line && line.textContent===TAUI.t('verifyRestore.'+key);
-},key),'startup recovery status '+key,400);
+  return TAUI.state.route==='backup' && !!line && line.textContent===TAUI.t('verifyRestore.'+key,vars);
+},key,vars || {}),'startup recovery status '+key,400);
 async function corrupt(win,run){
   await run(()=>new Promise((ok,fail)=>{
     const tx=TALibraryDB.database().transaction('libraryRecords','readwrite');
@@ -88,7 +88,7 @@ async function legacy(packet){
       await poll(()=>exec(()=>!document.querySelector('.recovery [data-file]').disabled),'cancelled works-only recovery');
       assert.equal(await exec(()=>sessionStorage.getItem('qa-recovery-confirm')===TAUI.t('verifyRestore.confirmWorksOnly')),true);
       assert.equal(await exec(()=>localStorage.getItem(TAStore.KEY)),'broken legacy store');
-      await choose(exec,packet);await status(exec,'match');
+      await choose(exec,packet);await status(exec,'matchWithLinks',{count:2});
       assert.deepEqual(await exec(()=>[
         !!TALibraryDB.database(),JSON.parse(localStorage.getItem(TAStore.KEY)).characters[0].description,
         document.querySelector('[data-restore-verification]').textContent.includes(TAUI.t('verifyRestore.legacy')),
@@ -114,7 +114,7 @@ suite('startup-recovery-verification',async({open,run,win})=>{
       limits:[{kind:'worldBooks',id:0,keep:4}],
     },[{kind:'characters',id:0,name:'fixture-private-source.png'}]);
   });
-  await corrupt(win,run);await choose(run,packet);await status(run,'match');
+  await corrupt(win,run);await choose(run,packet);await status(run,'matchWithLinks',{count:2});
   assert.deepEqual(await run(()=>[
     performance.getEntriesByType('navigation')[0].type,document.querySelectorAll('[data-restore-verification]').length,
     ...['drafts','records','limits','versions'].map(kind=>document.querySelector('[data-verification-count='+kind+']')?.textContent.endsWith('1')),
@@ -135,7 +135,7 @@ suite('startup-recovery-verification',async({open,run,win})=>{
   await corrupt(win,run);await choose(run,packet,'unread');await status(run,'unread');
   assert.deepEqual(await run(()=>[document.querySelector('[data-verification-status]').getAttribute('role'),JSON.parse(sessionStorage.getItem('qa-recovery-handoff')).body]),['alert',false]);
   const old={...packet};delete old.workState;delete old.backupVersion;delete old.syncHints;
-  await corrupt(win,run);await choose(run,old,'noHistory');await status(run,'match');
+  await corrupt(win,run);await choose(run,old,'noHistory');await status(run,'matchWithLinks',{count:2});
   assert.deepEqual(await run(()=>[!!document.querySelector('[data-verification-count=drafts]'),document.querySelector('[data-restore-verification]').textContent.includes(TAUI.t('verifyRestore.works'))]),[false,true]);
   await run(async()=>{
     const lib=TAUI.state.lib;
@@ -143,7 +143,7 @@ suite('startup-recovery-verification',async({open,run,win})=>{
   });
   await corrupt(win,run);
   await run(()=>{window.confirm=()=>true;document.querySelector('.recovery [data-previous]').click();});
-  await status(run,'match');
+  await status(run,'matchWithLinks',{count:2});
   assert.ok(await run(()=>document.querySelector('[data-restore-verification]').textContent.includes(TAUI.t('verifyRestore.previous'))));
   assert.equal(await run(()=>TAUI.state.lib.characters[0].description),'fixture-private-card');
   await legacy(packet);

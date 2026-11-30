@@ -4,7 +4,9 @@
   const headKey = 'current', undoKey = 'previous', archiveKey = 'migration', checkpointKey = 'recoveryCheckpoint';
   const format = 'records-v1', records = 'libraryRecords', layoutKey = 'layout';
   const payloadFields = new Map([['assets','dataUrl'],['chats','messages'],['stickerPacks','stickers']]);
-  let activeDatabase, currentRevision = 0, clearEpoch = 0, writeChain = Promise.resolve();
+  // Pre-identity heads can advance in an older client. An unmarked later revision cannot vouch for an earlier collection.
+  const headIdentity=head=>head?.identity ?? (head?'prior-'+head.seq:null);
+  let activeDatabase, currentRevision = 0, clearEpoch = 0, writeChain = Promise.resolve(),libraryIdentity=null;
   const changeSignal='quilvori-library-changed';
   let changeChannel,lastNotice,readersConnected=false;
   function signalReaders(notice) {
@@ -196,7 +198,7 @@
     if(!scopes?.length || !scopes.every(([field,id,mode])=>store.collections.includes(field) && id!=null &&
         (!payloadFields.has(field) || mode==='metadata')))return null;
     const {head,rows}=await loadedState(activeDatabase);
-    if(head?.format!==format || !Number.isSafeInteger(head.scopedSince) || head.scopedSince>base)return null;
+    if(head?.format!==format || headIdentity(head)!==libraryIdentity || !Number.isSafeInteger(head.scopedSince) || head.scopedSince>base)return null;
     const saved=new Map(rows.map(row=>[row.key,row]));
     const local=new Map(changes(library,scopes).rows.map(row=>[row.key,row]));
     const pairs=[];
@@ -480,8 +482,9 @@
             if (batch.full) parts.clear();
             for (const row of batch.rows) parts.put(batch.full ? row : {...row,writeSeq:expected+1});
             updateBindings(control,batch,options,abort);
-            const boundary=batch.full || transfer || clear || draft || snapshots.length || importSnapshots.length || options.restore || options.fileBinding;
-            control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected},headKey);
+            const boundary=batch.full || transfer || clear || draft || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
+            control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,
+              identity:options.identity ?? headIdentity(old) ?? root.TAStore.uid('library')},headKey);
             if (archive) control.put(archive,archiveKey);
             if (draft) root.TAStudioDrafts.writeTo(tx.objectStore('drafts'),draft,abort);
             if (transfer) restoreWork(tx,transfer);
@@ -547,7 +550,7 @@
         if (checkpoint?.data) return store.verify(checkpoint.data);
       } catch (_) {}
       const archived=await readControl(db,archiveKey);
-      try {return store.verify(JSON.parse(archived?.raw));} catch (_) {return null;}
+      try {return store.parseSaved(archived?.raw);} catch (_) {return null;}
     }
     if (!head) {
       const legacyRaw=localStorage.getItem(store.KEY), legacy=store.load();
@@ -562,8 +565,9 @@
         if (!legacy.persistent && !legacy.fresh) {db.close();throw unavailable();}
         archive=legacyRaw===null ? null : {raw:legacyRaw,previous:localStorage.getItem(store.KEY+'.previous')};
         try {
-          const seq=await commit(db,0,pack(legacy.library),{undo:'discard',archive,guard:()=>localStorage.getItem(store.KEY)===legacyRaw});
-          head={seq,format}; initial={...legacy,persistent:true,fresh:false};
+          const identity=store.uid('library');
+          const seq=await commit(db,0,pack(legacy.library),{undo:'discard',archive,identity,guard:()=>localStorage.getItem(store.KEY)===legacyRaw});
+          head={seq,format,identity}; initial={...legacy,persistent:true,fresh:false};
         } catch (error) {
           ({head,rows}=await loadedState(db));
           if (!head) {db.close();throw error;}
@@ -587,7 +591,7 @@
             if (error.code!=='quota') throw error;
             seq=await commit(db,head.seq,batch,{undo:'preserve'});
           }
-          head={seq,format};
+          head={seq,format,identity:headIdentity(head)};
         }
         catch (error) {
           const current=await loadedState(db);
@@ -598,7 +602,7 @@
     }
     let locked=!!initial.corrupt;
     const damaged=locked ? {raw:initial.raw,previous:initial.previous} : null;
-    activeDatabase=db; currentRevision=head?.seq ?? 0;
+    activeDatabase=db; currentRevision=head?.seq ?? 0;libraryIdentity=headIdentity(head);
     // An older client preserves a newer collection as a single unknown array.
     // Its first scoped edit must install the new layout and per-ID records together.
     const flatCollections=new Set();
@@ -617,6 +621,7 @@
     };
     const persist=async (batch,options)=>{
       currentRevision=await write(currentRevision,batch,options);
+      if(options.identity)libraryIdentity=options.identity;
       if(batch.full)flatCollections.clear();
     };
     store.backend='indexedDB';
@@ -639,7 +644,7 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false)=>{
       if (locked) throw new Error('请先恢复资料库。');
       let batch;
       const promote=scopes?.some(([field])=>flatCollections.has(field));
@@ -651,7 +656,8 @@
       }
       return enqueue(async()=>{
         const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
-        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints});
+        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,
+          identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
         if(transfer)clearEpoch=transfer.epoch;
       });
     };
@@ -660,7 +666,7 @@
       const batch=pack(store.verify(structuredClone(library)));
       return enqueue(async()=>{
         const epoch=store.uid('clear');
-        await persist(batch,{guard,undo:'discard',clear:true,epoch}); clearEpoch=epoch;
+        await persist(batch,{guard,undo:'discard',clear:true,epoch,identity:store.uid('library')}); clearEpoch=epoch;
         store.hasMigrationBackup=false;
         try {localStorage.removeItem(store.KEY);localStorage.removeItem(store.KEY+'.previous');}
         catch (_) {return '旧迁移副本未能清除';}
@@ -670,7 +676,7 @@
       if (!locked || raw!==damaged.raw) throw conflict();
       const batch=pack(store.verify(structuredClone(library)));
       const guard=legacyDamage ? ()=>localStorage.getItem(store.KEY)===legacyDamage.raw : undefined;
-      await enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive:legacyDamage,guard,transfer,fileBinding:{reset:true},syncHints}));
+      await enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive:legacyDamage,guard,transfer,fileBinding:{reset:true},syncHints,identity:store.uid('library')}));
       if(transfer)clearEpoch=transfer.epoch;
       locked=false;
     };
@@ -700,5 +706,6 @@
     root.TAUI.mount(views,loaded);
   }
   root.TALibraryDB={start,workingState,readCommittedLibrary,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
-    reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
+    reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
+    identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

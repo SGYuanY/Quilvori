@@ -19,6 +19,28 @@ function fixture(){
   });
 }
 const obj=(x)=>structuredClone(x);
+test('Quick Reply findings come from the stored owner, respect the restore scope and distinguish 0 from 00',()=>{
+  const library=fixture();library.worldBooks.push({id:'00',name:'Harbor',entries:[{id:'00',comment:'Other entry'}]});
+  const set=(id,characterId,bookId,entryIds)=>({id,name:'Signals',replies:[],workSource:{characterId,bookId,entryIds}});
+  library.quickReplySets=[set(0,'0',0,[0]),set('00',0,'00',['00']),set(7,'','lost-book',[]),set(8,'','','')];
+  const disk=obj(library);
+  disk.worldBooks[0].name='Read from storage';
+  disk.quickReplySets[0].workSource={characterId:'00',bookId:'0',bookName:'Old citation',entryIds:['00','00',0,'0',1,'1']};
+  disk.quickReplySets[2].workSource={bookId:'lost-book',bookName:'Former guide',entryIds:[0]};
+  disk.quickReplySets[1].workSource.entryIds=['00',0,'0'];disk.quickReplySets[3].workSource.entryIds=[0,'0'];
+  const summary=report=>plain(report.attention.map(f=>[f.target.id,f.reason,f.relatedId]));
+  const full=verify.compare(library,disk);
+  assert.deepEqual(summary(full),[[0,'replyCard','00'],[0,'replyEntry','00'],[0,'replyEntry',1],['00','replyEntry',0],
+    [7,'replyBook','lost-book'],[7,'replyEntry',0],[8,'replyEntry',0]]);
+  assert.deepEqual(plain(full.attention.filter(row=>row.reason==='replyEntry').map(row=>row.sourceBook)),[
+    {id:0,name:'Read from storage'},{id:0,name:'Read from storage'},{id:'00',name:'Harbor'},{id:'lost-book',name:'Former guide'},null]);
+  delete disk.quickReplySets[2].workSource.bookName;
+  assert.deepEqual(plain(verify.compare(library,disk,{scope:[{kind:'quickReplySets',id:7}]}).attention[1].sourceBook),{id:'lost-book',name:''});
+  assert.deepEqual(summary(verify.compare(library,disk,{scope:[{kind:'worldBooks',id:'0'}]})),[[0,'replyEntry','00'],[0,'replyEntry',1]]);
+  assert.deepEqual(summary(verify.compare(library,disk,{scope:[{kind:'quickReplySets',id:'00'}]})),[['00','replyEntry',0]]);
+  assert.deepEqual(summary(verify.compare(library,disk,{scope:[{kind:'assets',id:0}]})),[]);
+  assert.ok(full.differences.some(item=>item.target.kind==='quickReplySets' && item.target.id===0));
+});
 test('verifies persisted content, shared attachments and numeric IDs separately from genuine reconnect hints',()=>{
   const expected=fixture(),saved=obj(expected);
   saved.meta.updatedAt='another save';

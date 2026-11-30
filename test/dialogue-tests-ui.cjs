@@ -1,6 +1,73 @@
 'use strict';
 const assert=require('node:assert/strict');
+const path=require('node:path');
+const {once}=require('node:events');
+const {BrowserWindow,ipcMain}=require('electron');
+const {installCaseUnload}=require('../electron/case-unload');
+const {isTrustedSender}=require('../electron/navigation');
+const {waitForWorkbench,poll}=require('./desktop-readiness.cjs');
 const suite=require('./desktop-fixture.cjs');
+
+async function nativeExit(){
+  const base=path.join(__dirname,'..');
+  const win=new BrowserWindow({show:false,webPreferences:{partition:'case-unload',preload:path.join(base,'electron','preload.js'),
+    contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+  let response=0,asked=0;
+  // Run the shipped preload and owner validation. Provide deterministic user
+  // choices at the native dialog boundary so the automated desktop stays unattended.
+  installCaseUnload(ipcMain,{showMessageBoxSync:(owner,options)=>{
+    assert.equal(owner,win);assert.equal(options.defaultId,0);assert.equal(options.cancelId,0);asked++;return response;
+  }},event=>event.sender===win.webContents && isTrustedSender(event,base)?win:null);
+  ipcMain.handle('folders:get',()=>({}));
+  const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+  const edit=value=>run(value=>{const el=document.querySelector('#lore-sample');el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+  async function event(name,action){
+    const seen=once(win.webContents,name,{signal:AbortSignal.timeout(7000)});action();await seen;
+  }
+  try{
+    await win.loadFile(path.join(base,'lore.html'));await waitForWorkbench(run,'lore');
+    await run(async()=>{
+      const lib=TAStore.emptyLibrary();
+      lib.worldBooks=[{id:0,name:'Quay',entries:[]},{id:1,name:'Pier',entries:[]}];
+      lib.dialogueTests=[{id:0,bookId:0,name:'Watch',dialogue:'Original scene',budget:100,scanDepth:2,recursion:false,expectations:[]}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);await TADialogueTestPanel.openCase(0,0);
+    });
+    await edit('Unfinished scene');await event('will-prevent-unload',()=>win.webContents.reload());
+    assert.equal(asked,1);assert.equal(await run(()=>document.querySelector('#lore-sample').value),'Unfinished scene');
+    for(const lang of ['en','zh','ja','ru','ko','th']){
+      assert.ok(await run(lang=>{TAI18n.save({lang});TAUI.renderStage();const pill=document.querySelector('#save-pill');
+        return pill.textContent===TAUI.t('dialogue.unsavedDraft') && pill.classList.contains('dirty') &&
+          !pill.textContent.includes('dialogue.');},lang),'the toolbar identifies an unsaved case in '+lang);
+    }
+    await run(()=>TAUI.openAddress('lore.html#1'));await event('will-prevent-unload',()=>win.close());
+    assert.equal(asked,2);assert.ok(!win.isDestroyed(),'staying keeps the window and a draft from the other book');
+    assert.ok(await run(()=>document.querySelector('#save-pill').textContent===TAUI.t('dialogue.unsavedDraft')));
+    await run(async()=>{await TADialogueTestPanel.openCase(0,0);const save=TAStore.save;window.restoreSave=()=>{TAStore.save=save;};
+      const gate=new Promise((_ok,no)=>{window.failWrite=()=>no(Error('Fixture write failed'));});
+      TAStore.save=()=>gate;
+      TAUI.state.lib.worldBooks[0].description='Pending text';TAUI.markDirty('worldBooks',0);void TAUI.flush();});
+    assert.equal(await run(()=>document.querySelector('#lore-sample').value),'Unfinished scene');
+    assert.ok(await run(()=>document.querySelector('#save-pill').textContent===TAUI.t('正在写入…')));
+    response=1;await event('will-prevent-unload',()=>win.close());
+    assert.equal(asked,2,'a pending manuscript write cannot be bypassed by discarding a case');
+    await run(()=>window.failWrite());
+    await poll(()=>run(()=>document.querySelector('#save-pill').textContent===TAUI.t('未能写入')),'a real save failure takes precedence over the case notice');
+    await run(async()=>{window.restoreSave();if(!await TAUI.flush())throw Error('Fixture retry failed');document.querySelector('[data-dialogue-save]').click();});
+    await poll(()=>run(()=>!TAContextPanel.hasUnsavedCases() && TAUI.state.save==='saved'),'case save cleared the dirty state');
+    assert.ok(await run(()=>document.querySelector('#save-pill').textContent===TAUI.t('已保存到本机')));
+    await event('did-finish-load',()=>win.webContents.reload());await waitForWorkbench(run,'lore');assert.equal(asked,2);
+    await run(()=>TADialogueTestPanel.openCase(0,0));await edit('Temporary');await edit('Unfinished scene');
+    assert.ok(await run(()=>document.querySelector('#save-pill').textContent===TAUI.t('已保存到本机')));
+    await event('did-finish-load',()=>win.webContents.reload());await waitForWorkbench(run,'lore');assert.equal(asked,2,'restoring the original text allows a normal reload');
+    await run(()=>TADialogueTestPanel.openCase(0,0));await edit('Discard this edit');
+    await event('did-finish-load',()=>win.webContents.reload());await waitForWorkbench(run,'lore');
+    assert.equal(asked,3);assert.equal(await run(()=>TAUI.state.lib.dialogueTests[0].dialogue),'Unfinished scene','explicit discard keeps the saved case');
+    assert.ok(await run(()=>document.querySelector('#save-pill').textContent===TAUI.t('已保存到本机')));
+    await run(()=>TADialogueTestPanel.openCase(0,0));await edit('Discard on close');
+    const closed=once(win,'closed',{signal:AbortSignal.timeout(7000)});win.close();await closed;
+    assert.equal(asked,4,'explicit discard allows native close');
+  }finally{if(!win.isDestroyed())win.destroy();ipcMain.removeAllListeners('dialogue:confirm-unload');ipcMain.removeHandler('folders:get');}
+}
 
 suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{
   await open('lore');
@@ -74,6 +141,7 @@ suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{
   await wait(()=>document.querySelector('[data-dialogue-source]').selectedOptions[0]?.text.includes('Before route changes'),'the restored menu selects the original snapshot');
   await input('#lore-sample','A different unsaved scene.');
   await input('[data-dialogue-name]','An unfinished new name');
+  assert.ok(await run(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true}))),'web beforeunload also protects the draft');
   assert.equal(await run(()=>document.querySelector('[data-dialogue-report]').childElementCount),0,'editing invalidates prior results');
   await click('[data-context=health] > summary');
   await wait(()=>[...document.querySelectorAll('[data-context=health] button')].some(el=>el.textContent===TAUI.t('采用所选主关键词')),'keyword suggestion');
@@ -122,5 +190,19 @@ suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{
   });
   await show();
   assert.deepEqual(await run(()=>[document.querySelector('#lore-sample').value,document.querySelector('[data-dialogue-name]').value]),['','']);
+  await input('#lore-sample','Temporary book-local case');
+  await run(async()=>{
+    const lib=TAUI.state.lib,stack=TAUI.state.loreUndo.get(0);stack.push({fixture:true});
+    await TAUI.commitLibrary({...lib,worldBooks:[{...lib.worldBooks[0],name:'Renamed'}, {id:'kept',name:'Second book',entries:[]}]});
+    if(TAUI.state.loreUndo.get(0)!==stack || !TAContextPanel.hasUnsavedCases())throw Error('Ordinary book revisions must keep their editors');
+    const revised=TAUI.state.lib;await TAUI.commitLibrary({...revised,worldBooks:revised.worldBooks.filter(b=>b.id!==0)});
+    if(TAUI.state.loreUndo.has(0) || TAContextPanel.hasUnsavedCases())throw Error('Removed book retained a local editor');
+    const clean=TAUI.state.lib;await TAUI.commitLibrary({...clean,worldBooks:[...clean.worldBooks,{id:0,name:'New owner of the ID',entries:[]}]});
+    TAUI.openAddress('lore.html#0');
+  });
+  await show();
+  assert.equal(await run(()=>document.querySelector('#lore-sample').value),'');
+  assert.equal(await run(()=>TAUI.state.loreUndo.get(0).length),0,'a reused book ID does not resurrect another book’s undo stack');
+  await nativeExit();
   console.log('Saved dialogue cases, restart, expectations, snapshot comparison, batch runs, export privacy, identity and six-language controls passed.');
 });

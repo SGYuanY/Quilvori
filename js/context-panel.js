@@ -8,12 +8,26 @@
   const sizeText = size => tr('context.size',{chars:size.chars,tokens:size.tokens});
   const basis = () => tr('按文字和语言估算，实际用量取决于模型的分词器。');
   const memory = new Map();
-  function hasUnsavedCases() {
-    return ui().state.lib.worldBooks.some(book=>{
-      const state=memory.get(String(book.id)),draft=state?.caseEditor;
-      return draft && root.TADialogueTestPanel.changedCase(book,draft,{name:draft.name.trim(),
-        dialogue:state.sample,budget:state.budget,scanDepth:state.depth,recursion:state.recursion,expectations:draft.expectations});
-    });
+  const dirtyCases=new Set();
+  let allowCaseUnload=false;
+  function allowCaseUnloadOnce(){allowCaseUnload=true;}
+  function cancelCaseUnload(){allowCaseUnload=false;}
+  function guardCaseUnload(){
+    const allowed=allowCaseUnload;allowCaseUnload=false;
+    return !allowed && hasUnsavedCases();
+  }
+  const hasUnsavedCases=()=>dirtyCases.size>0;
+  function announceCaseState(before){
+    if(before!==hasUnsavedCases())root.dispatchEvent(new Event('quilvori-case-drafts'));
+  }
+  function trackCase(book,state){
+    const key=String(book.id),draft=state.caseEditor;
+    if(!draft || memory.get(key)!==state)return;
+    const before=hasUnsavedCases();
+    if(root.TADialogueTestPanel.changedCase(book,draft,{name:draft.name.trim(),dialogue:state.sample,
+      budget:state.budget,scanDepth:state.depth,recursion:state.recursion,expectations:draft.expectations}))dirtyCases.add(key);
+    else dirtyCases.delete(key);
+    announceCaseState(before);
   }
   const dialogueEditors = new WeakMap();
   async function selectDialogueCase(bookId,caseId) {
@@ -26,10 +40,19 @@
     return true;
   }
   function reconcileBooks(previous,next,reset=false) {
-    if(reset){memory.clear();return;}
-    if(!memory.size || previous===next)return;
-    const ids=new Set(next.map(book=>String(book.id)));
-    for(const id of memory.keys())if(!ids.has(id))memory.delete(id);
+    if(reset){const before=hasUnsavedCases();memory.clear();dirtyCases.clear();announceCaseState(before);return;}
+    const undo=ui().state.loreUndo;
+    if(previous===next || (!memory.size && !undo?.size))return;
+    const ids=new Map(next.map(book=>[String(book.id),book.id]));
+    const before=hasUnsavedCases();
+    for(const key of memory.keys())if(!ids.has(key)){memory.delete(key);dirtyCases.delete(key);}
+    announceCaseState(before);
+    if(undo)for(const [id,history] of undo){
+      const key=ids.get(String(id));
+      if(key===id)continue;
+      undo.delete(id);
+      if(key!==undefined && !undo.has(key))undo.set(key,history);
+    }
   }
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
@@ -302,6 +325,7 @@
     let timer,cases;
     function open(){
       cases ??= root.TADialogueTestPanel.mount(book,caseHead,caseBody,{
+        changed:()=>trackCase(book,state),
         read:()=>({dialogue:input.value,budget:budget.valueAsNumber,scanDepth:depth.valueAsNumber,recursion:recursive.input.checked}),
         write:item=>{
           input.value=item.dialogue;budget.value=item.budget;depth.value=item.scanDepth;recursive.input.checked=item.recursion;paint();
@@ -312,7 +336,7 @@
     }
     function paint() {
       clearTimeout(timer); results.replaceChildren();
-      state.sample=input.value; state.recursion=recursive.input.checked; state.depth=Number(depth.value); state.budget=Number(budget.value);
+      state.sample=input.value; state.recursion=recursive.input.checked; state.depth=depth.valueAsNumber; state.budget=budget.valueAsNumber;
       const data = C.simulate(book,input.value,{budget:state.budget,scanDepth:state.depth,recursion:state.recursion});
       const active = new Set(data.selected.map(row=>row.entry.id));
       setHits(active);
@@ -361,8 +385,8 @@
         };
       }
     }
-    input.oninput = () => { cases?.invalidate();state.sample=input.value; clearTimeout(timer); timer=setTimeout(()=>{ if (body.isConnected && body.parentElement.open) paint(); },150); };
-    budget.oninput=depth.oninput=recursive.input.onchange=()=>{cases?.invalidate();paint();};
+    input.oninput = () => { cases?.invalidate();state.sample=input.value;trackCase(book,state);clearTimeout(timer);timer=setTimeout(()=>{ if (body.isConnected && body.parentElement.open) paint(); },150); };
+    budget.oninput=depth.oninput=recursive.input.onchange=()=>{cases?.invalidate();paint();trackCase(book,state);};
     return {paint,open,selectCase:id=>open().selectCase(id),invalidate:()=>cases?.invalidate(),entries:()=>cases?.entries()};
   }
   function mountEdition(host,book) {
@@ -429,5 +453,6 @@
     }
     return {open,invalidate};
   }
-  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter,reconcileBooks,selectDialogueCase,hasUnsavedCases};
+  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter,reconcileBooks,selectDialogueCase,hasUnsavedCases,
+    allowCaseUnloadOnce,cancelCaseUnload,guardCaseUnload};
 })(globalThis);

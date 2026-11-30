@@ -83,6 +83,50 @@ suite('dialogue-concurrency',async({open,run,wait,click,win})=>{
     await run(()=>{const select=document.querySelector('[data-dialogue-case]');select.value='0';select.dispatchEvent(new Event('change',{bubbles:true}));});
   }
   await selectCase();
+  await run(()=>{
+    const original=TAStore.save,gate=new Promise(resolve=>{window.releaseImpactSave=resolve;});
+    TAStore.save=async(...args)=>{await gate;TAStore.save=original;return original(...args);};
+    TAUI.state.lib.worldBooks[0].entries[0].keys=['bridge'];TAUI.markDirty('worldBooks',0);
+    document.querySelector('[data-impact-open=entry]').click();
+  });
+  await wait(()=>!!document.querySelector('[data-impact-state=saving]') && TAUI.state.save==='saving','opening waits for the debounce and outstanding write');
+  assert.deepEqual(await run(async()=>(await TALibraryDB.readCommittedLibrary()).library.worldBooks[0].entries[0].keys),['ferry']);
+  await click('[data-dialogue-run-affected]');
+  assert.equal(await run(()=>document.querySelector('[data-dialogue-impact-report] [data-verdict]')),null);
+  await run(()=>window.releaseImpactSave());
+  await wait(()=>!!document.querySelector('[data-impact-state=current] [data-dialogue-run-affected]'),'impact ready on the saved manuscript');
+  await wait(()=>!!document.querySelector('[data-dialogue-impact-report][data-dialogue-published=current] [data-verdict=fail]'),'immediate impact run uses the committed trigger');
+  assert.ok(await run(async()=>{const read=await TALibraryDB.readCommittedLibrary();
+    return read.library.worldBooks[0].entries[0].keys[0]==='bridge' && document.querySelector('[data-dialogue-impact-report]').textContent.includes(TAUI.t('dialogue.libraryVersion',{revision:read.revision}));}));
+  await run(()=>{
+    const original=TAStore.save,gate=new Promise(resolve=>{window.releaseRecalculation=resolve;});
+    TAStore.save=async(...args)=>{await gate;TAStore.save=original;return original(...args);};
+    TAUI.state.lib.worldBooks[0].entries[0].keys=['ferry'];TAUI.markDirty('worldBooks',0);window.dispatchEvent(new Event('focus'));
+  });
+  await wait(()=>!!document.querySelector('[data-impact-state=stale]'),'an in-memory edit invalidates the previous impact preview');
+  await click('[data-impact-refresh]');await wait(()=>!!document.querySelector('[data-impact-state=saving]'),'recalculation waits for its own pending write');
+  await run(()=>window.releaseRecalculation());
+  await wait(()=>!!document.querySelector('[data-impact-state=current] [data-dialogue-run-affected]'),'recalculation stays current after saving');
+  await click('[data-dialogue-run-affected]');await wait(()=>!!document.querySelector('[data-dialogue-impact-report] [data-verdict=pass]'),'recalculation uses the new revision');
+  await click('[data-act=close]');
+  await run(()=>{
+    const original=TAStore.save;window.restoreCaseSave=()=>{TAStore.save=original;};
+    TAStore.save=async()=>{throw new Error('Fixture save failure');};
+    TAUI.state.lib.worldBooks[0].description='Pending local description';TAUI.markDirty('worldBooks',0);
+    document.querySelector('[data-dialogue-run]').click();
+  });
+  await wait(()=>document.querySelector('[data-dialogue-report] [role=alert]')?.textContent===TAUI.t('dialogue.saveFirst') &&
+    !document.querySelector('[data-dialogue-report] [data-verdict]'),'ordinary case reports cannot publish a failed save');
+  await click('[data-impact-open=entry]');
+  await wait(()=>document.querySelector('[data-impact-state=stale] [role=alert]')?.textContent===TAUI.t('dialogue.saveFirst') &&
+    !document.querySelector('[data-dialogue-run-affected]'),'impact exposes a retry after a failed save');
+  await click('[data-act=close]');await click('[data-nav=studio]');
+  await click('[data-dialogue-proposal="0"] summary');
+  await wait(()=>document.querySelector('[data-dialogue-proposal] [role=alert]')?.textContent===TAUI.t('dialogue.saveFirst') &&
+    !document.querySelector('[data-dialogue-proposal] [data-verdict]'),'proposal comparisons cannot publish a failed save');
+  assert.ok(await run(async()=>{const read=await TALibraryDB.readCommittedLibrary();return read.library.worldBooks[0].description!=='Pending local description';}));
+  await run(async()=>{window.restoreCaseSave();if(!await TAUI.flush())throw Error('Fixture retry failed');TAUI.openAddress('lore.html#0');});
+  await selectCase();
   assert.equal(await run(async()=>{
     const item=TAUI.state.lib.worldBooks[0];
     item.description='This tab has a queued save.';TAUI.markDirty('worldBooks',0);

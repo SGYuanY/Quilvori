@@ -17,6 +17,7 @@
     "src/collection/entry-impact.ts",
     "src/collection/work-page.ts",
     "src/storage/record-edits.ts",
+    "src/storage/entry-undo.ts",
     "src/restore/work-restore.ts",
     "src/restore/verification.ts",
     "src/creation/work-outcomes.ts",
