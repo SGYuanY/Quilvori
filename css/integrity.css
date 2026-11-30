@@ -76,6 +76,11 @@
 .world-sync-toolbar button { white-space: normal; }
 .world-sync-review { display: grid; gap: .7rem; }
 .world-sync-review > p { margin: 0; }
+.world-sync-bulk { display: grid; gap:.5rem; min-width:0; padding:.65rem .8rem; background:var(--paper-2); border-inline-start:3px solid var(--brass); border-radius:6px; }
+.world-sync-bulk .field { width:min(100%,18rem); }
+.world-sync-bulk .row { flex-wrap:wrap; }
+.world-sync-bulk .btn { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.world-sync-bulk .help { margin:0; }
 .card-sync-toolbar { flex-basis: 100%; }
 .card-portrait-recovery { flex-basis: 100%; grid-column: 1 / -1; padding: .7rem .9rem; border-inline-start: 3px solid var(--warning,var(--brass)); background: var(--paper-2); border-radius: 6px; }
 .card-portrait-recovery p { margin: 0 0 .5rem; overflow-wrap: anywhere; }

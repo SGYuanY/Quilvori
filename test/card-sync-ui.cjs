@@ -87,6 +87,8 @@ suite('card-sync',async({open,run,wait,click,input,file,download,win})=>{
   await localJpeg('marked-preview',png.oldJpeg,true);
   await pngFilePicker(png.changed);await click(on);await modal();
   assert.deepEqual((await portraitChoices()).options,['disk']);
+  assert.ok(await run(()=>document.querySelector('[data-sync-review]').textContent.includes(TAUI.t('sync.restrictedSide'))));
+  assert.ok(await run(()=>document.querySelector('[data-sync-all=local]').disabled),'a preview-only portrait cannot be written as the original');
   await click('[data-act=no]');await done();
   await localJpeg('chosen-by-user',png.manualJpeg);
   // Exercise the preallocated decoder used by browsers without Uint8Array.fromBase64.
@@ -116,6 +118,8 @@ suite('card-sync',async({open,run,wait,click,input,file,download,win})=>{
   assert.deepEqual(await run(()=>Array.from(document.querySelector('[data-sync-choice="@portrait"]').options,o=>o.value)),['disk']);
   await run(()=>document.querySelector('[data-sync-choice="@portrait"]').closest('section').querySelector('summary').click());
   await wait(()=>document.querySelectorAll('.card-sync-images img').length===2,'local and source portrait previews');
+  await click('[data-sync-all=local]');
+  assert.equal((await portraitChoices()).current,'disk','choosing local text across the card preserves the only available portrait');
   await click('[data-sync-all=disk]');
   const mergedPng=await download(confirm);await done();assert.equal(mergedPng.filename,pngFile);
   const afterPng=await run(async(bytes)=>{

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {deflateSync} from 'node:zlib';
 import {unzipSync} from 'fflate';
 import nativeFiles from '../electron/card-sync.js';
+import {verifyBulkChoices} from './smoke-bulk-sync.mjs';
 import '../js/png.js';
 
 function chunk(type,data) {
@@ -179,6 +180,7 @@ export async function cardSyncFixture({scratch,profile,web,tavern}) {
     await writeFile(file,outsideEdit);await compare(ctx,outsideEdit);
     const kinds=await read(()=>[...document.querySelectorAll('[data-sync-kind]')].map(row=>row.dataset.syncKind));
     assert.ok(kinds.filter(kind=>kind==='disk').length>=3 && kinds.includes('local') && !kinds.includes('conflict'));
+    await verifyBulkChoices(ctx);
     await click('[data-act=sync-apply]');
     await until(()=>read((id,text)=>TAUI.state.lib.characters.find(card=>card.id===id)?.scenario===text,localId,other.data.scenario),'incoming character field in Quilvori');
     if(web){

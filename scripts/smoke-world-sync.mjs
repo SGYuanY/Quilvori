@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import nativeFiles from '../electron/world-sync.js';
+import {verifyBulkChoices} from './smoke-bulk-sync.mjs';
 
 export async function worldSyncFixture({scratch,profile,web,tavern}) {
   const name='Quilvori acceptance tides', filename=name+'.json';
@@ -49,6 +50,7 @@ export async function worldSyncFixture({scratch,profile,web,tavern}) {
     await put(other);original=await readFile(file);
     await compare(ctx,other);
     assert.deepEqual(await read(()=>[...document.querySelectorAll('[data-sync-kind]')].map(e=>e.dataset.syncKind).sort()),['disk','local']);
+    await verifyBulkChoices(ctx);
     if(web)await read(()=>{
       document.addEventListener('tavern-export',async event=>{window.syncDownload=JSON.parse(await event.detail.blob.text());},{once:true});
     });

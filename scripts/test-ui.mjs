@@ -34,6 +34,7 @@ try {
     'history-references':'history-reference-ui.cjs',
     'card-portrait-export':'card-portrait-export-ui.cjs',
     'card-sync':'card-sync-ui.cjs',
+    'sync-bulk-choices':'sync-bulk-choices-ui.cjs',
     'world-sync':'world-sync-ui.cjs',
     'local-consistency':'local-consistency-ui.cjs',
     'editor-guidance':'editor-guidance-ui.cjs',

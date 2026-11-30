@@ -526,6 +526,14 @@
     'sync.useFile':['采用酒馆文件','Use file version','酒館ファイルを採用','Взять версию из файла','파일 버전 사용','ใช้ฉบับจากไฟล์'],
     'sync.allLocal':['所有冲突采用本机稿','Use local for all conflicts','すべての競合で端末側を採用','Все конфликты в пользу локальной','모든 충돌에 로컬 사용','ใช้ฉบับในเครื่องทุกจุดขัดแย้ง'],
     'sync.allFile':['所有冲突采用酒馆文件','Use file for all conflicts','すべての競合でファイル側を採用','Все конфликты в пользу файла','모든 충돌에 파일 사용','ใช้ฉบับจากไฟล์ทุกจุดขัดแย้ง'],
+    'sync.bulkScope':['批量选择范围','Selection scope','一括選択の範囲','Область выбора','일괄 선택 범위','ขอบเขตการเลือก'],
+    'sync.allDifferences':['所有差异','All differences','すべての差分','Все различия','모든 차이','ทุกจุดที่แตกต่าง'],
+    'sync.onlyConflicts':['仅冲突','Conflicts only','競合のみ','Только конфликты','충돌만','เฉพาะจุดขัดแย้ง'],
+    'sync.differencesLocal':['所有差异采用本机稿','Use local draft for all differences','すべての差分で端末の原稿を採用','Для всех различий взять локальную версию','모든 차이에 로컬 원고 사용','ใช้ฉบับในเครื่องทุกจุดที่แตกต่าง'],
+    'sync.differencesFile':['所有差异采用酒馆文件','Use file version for all differences','すべての差分で酒館のファイルを採用','Для всех различий взять версию из файла','모든 차이에 SillyTavern 파일 사용','ใช้ฉบับจากไฟล์ SillyTavern ทุกจุดที่แตกต่าง'],
+    'sync.bulkHelp':['批量选择覆盖所有分页。确认合并前，仍可逐项调整。','Bulk selection covers every page. You can still change individual fields before confirming.','一括選択は全ページに適用されます。確定前に各項目を個別に変更できます。','Выбор действует на всех страницах. До подтверждения можно изменить отдельные поля.','일괄 선택은 모든 페이지에 적용됩니다. 확정하기 전까지 각 필드를 개별적으로 변경할 수 있습니다.','การเลือกแบบกลุ่มมีผลกับทุกหน้า คุณยังเปลี่ยนแต่ละช่องได้ก่อนยืนยัน'],
+    'sync.restrictedSide':['部分字段只有一个可用版本。批量选择会跳过不支持所选版本的字段。','Some fields have only one available version. Bulk selection skips fields that cannot use the chosen version.','選べる版が一つだけの項目があります。一括選択では、指定した版を使えない項目はスキップされます。','Для некоторых полей доступна только одна версия. Поля, для которых выбранная версия недоступна, пропускаются.','일부 필드에는 사용 가능한 버전이 하나뿐입니다. 일괄 선택은 선택한 버전을 사용할 수 없는 필드를 건너뜁니다.','บางช่องมีเพียงฉบับเดียวที่ใช้ได้ การเลือกแบบกลุ่มจะข้ามช่องที่ใช้ฉบับที่เลือกไม่ได้'],
+    'sync.chosen':['已选定','Version selected','選択済み','Версия выбрана','선택 완료','เลือกฉบับแล้ว'],
     'sync.base':['上次共同版本','Last common version','前回の共通版','Последняя общая версия','마지막 공통 버전','ฉบับร่วมครั้งล่าสุด'],
     'sync.local':['本机稿','Local draft','端末の原稿','Локальный текст','로컬 원고','ต้นฉบับในเครื่อง'],
     'sync.file':['酒馆文件','SillyTavern file','酒館ファイル','Файл SillyTavern','SillyTavern 파일','ไฟล์ SillyTavern'],
@@ -536,7 +544,7 @@
     'sync.wholeEntry':['整个条目','Whole entry','項目全体','Вся запись','항목 전체','ทั้งรายการ'],
     'sync.disabled':['停用状态','Disabled state','無効状態','Состояние отключения','비활성 상태','สถานะปิดใช้งาน'],
     'sync.extensions':['扩展字段','Extension fields','拡張フィールド','Поля расширений','확장 필드','ช่องส่วนขยาย'],
-    'sync.counts':['共 {total} 处差异 · 还有 {remaining} 处需要选择','Differences: {total} · Decisions remaining: {remaining}','差分 {total} 件 · 未選択 {remaining} 件','Различий: {total} · Осталось выбрать: {remaining}','차이 {total}개 · 남은 선택 {remaining}개','แตกต่าง {total} จุด · เหลือให้เลือก {remaining} จุด'],
+    'sync.counts':['共 {total} 处差异 · 本机稿 {local} · 酒馆文件 {disk} · 待选 {remaining}','Differences {total} · Local draft {local} · File {disk} · To choose {remaining}','差分 {total} 件 · 端末の原稿 {local} 件 · ファイル {disk} 件 · 未選択 {remaining} 件','Различий {total} · Локальная версия {local} · Из файла {disk} · Осталось выбрать {remaining}','차이 {total}개 · 로컬 원고 {local}개 · 파일 {disk}개 · 미선택 {remaining}개','ต่างกัน {total} จุด · ฉบับในเครื่อง {local} · ไฟล์ {disk} · รอเลือก {remaining}'],
     'sync.noChanges':['已核对，内容一致。','The compared content matches.','比較した内容は一致しています。','Содержимое совпадает.','비교한 내용이 일치합니다.','เนื้อหาที่เทียบตรงกัน'],
     'sync.applyDesktop':['确认同步','Confirm sync','同期を確定','Подтвердить синхронизацию','동기화 확인','ยืนยันการซิงก์'],
     'sync.applyWeb':['确认合并','Confirm merge','統合を確定','Подтвердить слияние','병합 확인','ยืนยันการรวม'],
@@ -836,49 +844,94 @@
     host.append(el('p',t(instruction),'help'));
     if(adapter.introduction)adapter.introduction(host,view);
     if(view.message)host.append(el('p',t(view.message),'banner'));
-    const summary=el('p');summary.setAttribute('role','status');host.append(summary);
-    const bulk=el('div',null,'row'), list=el('div',null,'world-sync-rows');
-    if(conflicts.length){
-      for(const [choice,label] of [['local','sync.allLocal'],['disk','sync.allFile']]){
-        const btn=button(label);btn.dataset.syncAll=choice;
-        btn.onclick=()=>{for(const row of conflicts)if(!row.allowedSides || row.allowedSides.includes(choice))decisions[row.key]=choice;draw();};
-        bulk.append(btn);
+    const summary=el('p'),list=el('div',null,'world-sync-rows');
+    summary.dataset.syncSummary='';summary.setAttribute('role','status');host.append(summary);
+    const allows=(row,side)=>!row.allowedSides || row.allowedSides.includes(side);
+    const defaultSide=row=>row.kind!=='conflict' && allows(row,row.kind)?row.kind:'';
+    const selectedSide=row=>decisions[row.key] || defaultSide(row);
+    let visible=[];
+    if(rows.length){
+      const bulk=el('div',null,'world-sync-bulk'),actions=el('div',null,'row'),scope=el('select');
+      const mixed=conflicts.length>0 && conflicts.length<rows.length;
+      if(mixed){
+        const field=el('label',null,'field');
+        scope.dataset.syncBulkScope='';
+        scope.add(new Option(t('sync.allDifferences'),'all'));scope.add(new Option(t('sync.onlyConflicts'),'conflicts'));
+        field.append(el('span',t('sync.bulkScope'),'field-label'),scope);bulk.append(field);
       }
+      function targets(){return scope.value==='conflicts'?conflicts:rows;}
+      function updateButtons(){
+        const active=targets(),conflictsOnly=scope.value==='conflicts';
+        for(const btn of actions.children){
+          const local=btn.dataset.syncAll==='local';
+          btn.textContent=t(conflictsOnly?(local?'sync.allLocal':'sync.allFile'):(local?'sync.differencesLocal':'sync.differencesFile'));
+          btn.disabled=!active.some(row=>allows(row,btn.dataset.syncAll));
+        }
+      }
+      for(const side of ['local','disk']){
+        const btn=button(side==='local'?'sync.differencesLocal':'sync.differencesFile');btn.dataset.syncAll=side;
+        btn.onclick=()=>{
+          for(const row of targets())if(allows(row,side))decisions[row.key]=side;
+          refreshSelections();
+        };
+        actions.append(btn);
+      }
+      scope.onchange=updateButtons;updateButtons();
+      bulk.append(actions,el('p',t('sync.bulkHelp'),'help'));
+      if(rows.some(row=>row.allowedSides && row.allowedSides.length<2))bulk.append(el('p',t('sync.restrictedSide'),'help'));
       host.append(bulk);
     }
     const previous=button('上一页'),next=button('下一页'),pageLabel=el('span');
     const navigation=el('div',null,'row');navigation.append(previous,pageLabel,next);
     const pageSize=16;let page=0,submit;
+    previous.dataset.syncPage='previous';next.dataset.syncPage='next';
     previous.onclick=()=>{page--;draw();};next.onclick=()=>{page++;draw();};
     navigation.hidden=rows.length<=pageSize;
     host.append(navigation,list,el('p',t(view.file.target?(adapter.desktopHelp || 'sync.desktopHelp'):(adapter.webHelp || 'sync.webHelp')),'help'));
     function count() {
-      const remaining=conflicts.filter(row=>!decisions[row.key]).length;
-      summary.textContent=rows.length?t('sync.counts',{total:rows.length,remaining}):t('sync.noChanges');
+      let local=0,disk=0;
+      for(const row of rows){
+        const side=selectedSide(row);
+        if(side==='local')local++;
+        if(side==='disk')disk++;
+      }
+      const remaining=rows.length-local-disk;
+      Object.assign(summary.dataset,{local,disk,remaining});
+      summary.textContent=rows.length?t('sync.counts',{total:rows.length,local,disk,remaining}):t('sync.noChanges');
       if(submit)submit.disabled=remaining>0 || !!view.verificationMismatch;
+    }
+    function refreshSelections(){
+      for(const {row,choice,badge} of visible){
+        const side=selectedSide(row);choice.value=side;
+        badge.textContent=t(row.kind==='conflict' && side?'sync.chosen':'sync.from.'+row.kind);
+      }
+      count();
     }
     function draw() {
       const start=page*pageSize, end=Math.min(start+pageSize,rows.length);
       previous.disabled=!page;next.disabled=end===rows.length;pageLabel.textContent=(start+1)+'–'+end+' / '+rows.length;
-      list.replaceChildren();
+      list.replaceChildren();visible=[];
       for(const row of rows.slice(start,end)){
         const line=el('section',null,'world-sync-row');line.dataset.syncKind=row.kind;
         const title=adapter.rowTitle?adapter.rowTitle(row):differenceTitle(row);
         const info=el('div'),detail=el('details'),heading=authored('summary',title);
         detail.append(heading);
         detail.ontoggle=()=>{if(detail.open && detail.childElementCount===1)detail.append(adapter.rowView?.(row,view) || versions(row));};
-        const badge=el('small',t('sync.from.'+row.kind),'world-sync-kind');
+        const badge=el('small',null,'world-sync-kind');
         info.append(badge,detail);
         const choice=el('select');choice.dataset.syncChoice=row.key;
         choice.setAttribute('aria-label',t('sync.choose')+' · '+title);
-        if(row.kind==='conflict')choice.add(new Option(t('sync.choose'),''));
-        if(!row.allowedSides || row.allowedSides.includes('local'))choice.add(new Option(t('sync.useLocal'),'local'));
-        if(!row.allowedSides || row.allowedSides.includes('disk'))choice.add(new Option(t('sync.useFile'),'disk'));
-        choice.value=decisions[row.key] || (row.kind==='conflict'?'':row.kind);
-        choice.onchange=()=>{if(choice.value)decisions[row.key]=choice.value;else delete decisions[row.key];count();};
+        if(!defaultSide(row))choice.add(new Option(t('sync.choose'),''));
+        if(allows(row,'local'))choice.add(new Option(t('sync.useLocal'),'local'));
+        if(allows(row,'disk'))choice.add(new Option(t('sync.useFile'),'disk'));
+        choice.onchange=()=>{
+          if(choice.value)decisions[row.key]=choice.value;else delete decisions[row.key];
+          refreshSelections();
+        };
+        visible.push({row,choice,badge});
         line.append(info,choice);list.append(line);
       }
-      count();
+      refreshSelections();
     }
     draw();
     const action=view.file.target?'sync.applyDesktop':'sync.applyWeb';

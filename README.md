@@ -309,6 +309,8 @@ An “unknown” usage status is not permission to redistribute. Public visibili
 
 ## Sync an existing SillyTavern character card
 
+In card and world-book comparisons, you can select the local draft or the SillyTavern file for every difference across all pages. If the list includes conflicts and one-sided changes, you can limit the selection to conflicts. You can still change individual fields before confirming. A portrait with only one available source keeps that source.
+
 Open the character in Quilvori and compare it with its installed PNG in SillyTavern’s `data/<profile>/characters/` folder. You can also select a card JSON for exchange. The review shows changes to card fields and embedded world-book entries. If another character shares that book, accepting an incoming edit links this character to its own revised copy. For PNGs, you can also review portrait changes. If the PNG’s v2 and v3 records disagree, choose which text to use, then resolve any remaining conflicts.
 
 On desktop, confirm the comparison to update the selected file under its existing name. Keeping the installed PNG’s filename preserves SillyTavern’s association with the character’s chats. Refresh SillyTavern and reopen the character. **Restore previous file** recovers the original file bytes. To recover the Quilvori manuscript, open its **Version history**.
