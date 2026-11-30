@@ -147,7 +147,7 @@
           report(!record.base?'sync.notChecked':outer&&inner?'sync.bothChanged':outer?'sync.diskChanged':inner?'sync.localChanged':'sync.verified',record.name+' · '+t('sync.checkedAt',{time}));
         }else{
           const changed=await dirty();
-          if(visible() && ticket===generation)report(record.needsVerify?(adapter.exported || 'sync.exported'):changed?'sync.localChanged':'sync.lastMatch',record.name);
+          if(visible() && ticket===generation)report(record.needsVerify?(adapter.exported || 'sync.exported'):!record.base?'sync.notChecked':changed?'sync.localChanged':'sync.lastMatch',record.name);
         }
       }catch(error){if(ticket===generation && visible())status.textContent=describeError(error);}
     }
@@ -165,9 +165,9 @@
         if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
       }finally{busy=false;if(visible())controls();}
     }
-    check.onclick=()=>act(async()=>{
+    host.reviewFile=selectedFile=>act(async()=>{
       report('sync.checking');
-      let view=await session.inspect(work.id);
+      let view=await session.inspect(work.id,selectedFile);
       if(!view || !visible())return;
       if(view.recovered)return view.recovered;
       if(adapter.prepare)view=await adapter.prepare(view);
@@ -176,6 +176,7 @@
       try{choices=await compareDialog(view,adapter);}finally{adapter.cleanup?.(view);}
       if(choices && visible())return session.apply(view,choices);
     });
+    check.onclick=()=>host.reviewFile();
     unlink.onclick=()=>act(async()=>{
       const record=current;
       const answer=await ui().ask({title:t('sync.unlink'),body:t(adapter.unlinkHelp || 'sync.unlinkHelp')+' '+record.name,
@@ -206,7 +207,7 @@
   root.addEventListener?.('quilvori-card-edited',event=>{
     document.querySelector('[data-card-sync]')?.dispatchEvent(new CustomEvent('world-edited',{detail:event.detail}));
   });
-  root.TAFileSyncPanel={mount};
+  root.TAFileSyncPanel={mount,fieldTitle:differenceTitle};
   root.TAWorldSyncPanel={mount:(toolbar,book)=>mount(toolbar,book,{
     host:'data-world-sync',collection:'worldBooks',selection:'book',session:root.TAWorldSyncSession,
     title:'sync.title',choose:'sync.chooseFile',reader:'worldSyncRead',

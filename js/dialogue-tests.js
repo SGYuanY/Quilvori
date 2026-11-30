@@ -528,7 +528,7 @@
       }
       host.append(node('p',t('noCases'),'help'),button(t('openBook'),async()=>{
         options.close?.();
-        await root.TASearch.open({kind:'book',id,selectOnly:true});
+        await root.TASearch.open({kind:'book',id,field:'name',selectOnly:true});
         const target=document.querySelector('details[data-context="trigger"]');
         if(target){target.open=true;target.querySelector('summary').focus();target.scrollIntoView({block:'start'});}
       }));

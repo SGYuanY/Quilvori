@@ -10,6 +10,8 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'sync-overview':'sync-overview-ui.cjs',
+    'restore-verification':'restore-verification-ui.cjs',
     'dialogue-tests':'dialogue-tests-ui.cjs',
     'dialogue-storage':'dialogue-storage-ui.cjs',
     'dialogue-recovery':'dialogue-recovery-ui.cjs',

@@ -117,7 +117,7 @@
     if(note){note.after(box);link.focus();}
     else ui().toast(work.name || String(work.id),{kind:'success',title:tr('已恢复单件作品'),action:{label:tr('打开已恢复作品'),onClick:open}});
   }
-  async function open(library,state,filename) {
+  async function open(library,state,filename,sourceHints) {
     const host=node('div',undefined,'integrity-content work-restore');
     const search=node('input'),select=node('select'),pageRow=node('div',undefined,'row'),detail=node('section');
     search.type='search';search.dataset.restoreWorkSearch='';
@@ -245,15 +245,35 @@
       const op=draft.operations[0],kind=op?.path?.[0];
       if(Object.hasOwn(reserved,kind) && op.value?.id!=null)reserved[kind].push(op.value.id);
     }
-    const result=core().materialize(ui().state.lib,plan,choices,root.TAStore.uid,{reserved,reply:ui().state.replyReference});
+    const live=ui().state.lib;
+    const result=core().materialize(live,plan,choices,root.TAStore.uid,{reserved,reply:ui().state.replyReference});
+    const copies=new Map();
+    for(const {kind,sourceId,id} of result.scope){
+      if(!copies.has(kind))copies.set(kind,new Map());
+      copies.get(kind).set(String(sourceId),id);
+    }
+    const selectedHints=sourceHints?.filter(hint=>copies.get(hint.kind)?.has(String(hint.id)));
+    const hints=root.TAFileHints.forRestore(selectedHints,result.candidate,copies);
     if(result.previous && result.changed){
       await root.TAHistory.commitWorks(result.candidate,[[plan.kind,result.previous]],{
-        reason:'单件作品恢复前',historyRequired:true,importSnapshots:result.importSnapshots,
+        reason:'单件作品恢复前',historyRequired:true,importSnapshots:result.importSnapshots,syncHints:hints,
       });
     }else if(result.changed || result.importSnapshots.length || result.addedCases){
-      await ui().commitLibrary(result.candidate,[],false,null,{importSnapshots:result.importSnapshots});
+      await ui().commitLibrary(result.candidate,[],false,null,{importSnapshots:result.importSnapshots,syncHints:hints});
+    }else if(hasHistory && hints.length){
+      const existing=await root.TALibraryDB.syncInventory();
+      const owner=row=>JSON.stringify([row.kind,String(row.id)]);
+      const known=new Set([...existing.hints,...existing.boundWorks].map(owner));
+      const missing=hints.filter(hint=>!known.has(owner(hint)));
+      if(missing.length){
+        if(ui().state.lib!==live || ui().state.save!=='saved')throw new Error('资料库已变化，请重新打开。');
+        await ui().commitLibrary(live,[],false,null,{scopes:[['meta']],syncHints:missing});
+      }
     }
+    const checkHints=hints.map(hint=>({...hint,mayKeepExisting:!!root.TAStore.byId(live[hint.kind],hint.id)}));
+    const verification=root.TARestoreVerificationPanel.verify(result.candidate,{mode:'single',scope:result.scope,snapshots:result.importSnapshots,hints:checkHints});
     outcome(plan.kind,result.work);
+    await verification;
   }
   root.TAWorkRestorePanel={open};
 })(globalThis);

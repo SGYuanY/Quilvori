@@ -12,16 +12,19 @@
   "files": [
     "js/prompt-presets.js",
     "src/formats/card-world.ts",
+    "src/sync/file-hints.ts",
     "src/formats/portrait-image.ts",
     "src/collection/work-page.ts",
     "src/storage/record-edits.ts",
     "src/restore/work-restore.ts",
+    "src/restore/verification.ts",
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",
     "src/personas/personas.ts",
     "src/personas/persona-settings.ts",
     "src/sync/world-sync.ts",
-    "src/sync/card-sync.ts"
+    "src/sync/card-sync.ts",
+    "src/sync/overview.ts"
   ]
 }

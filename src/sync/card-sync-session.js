@@ -32,10 +32,10 @@
     const lib=root.TAStore.verify({characters:[snapshot.card],worldBooks:snapshot.book?[snapshot.book]:[]});
     return root.TAFileSync.jsonHash([lib.characters[0],lib.worldBooks[0] ?? null,await assetHash(snapshot.asset)]);
   }
-  async function choose(record) {
+  async function choose(record,selectedFile) {
     const native=root.nijanDesktop;
     if(native?.cardSyncPick)return record?.target ? native.cardSyncRead(record.target) : native.cardSyncPick();
-    const file=await ui().pickFile('.png,.json,image/png,application/json');
+    const file=selectedFile ?? await ui().pickFile('.png,.json,image/png,application/json');
     if(!file)return null;
     if(record && record.name!==file.name)throw fault('sync.filename');
     if(file.size>64*1024*1024)throw fault('card-sync-too-large');
@@ -94,11 +94,11 @@
   function download(name,bytes) {
     ui().downloadBlob(name,new Blob([bytes],{type:/\.png$/i.test(name)?'image/png':'application/json'}));
   }
-  async function inspect(id) {
+  async function inspect(id,selectedFile) {
     if(!await ui().flush())throw fault('sync.staleWork');
     const snapshot=structuredClone(current(id));
     let record=await binding(id);
-    const file=await choose(record);
+    const file=await choose(record,selectedFile);
     if(!file)return null;
     const decoded=core().decode(file.bytes,file.name);
     let message='';
@@ -113,16 +113,20 @@
   function editionFor(decoded,preferred) {
     return preferred && decoded.variants[preferred] ? preferred : null;
   }
+  function comparisonBases(record,hash,raw) {
+    const installed=record?.needsVerify && !!record.downloadHash && record.downloadHash===hash;
+    const base=record?.needsVerify ? (installed ? raw : null) : record?.base;
+    const baseArt=record?.needsVerify ? (installed ? record.downloadArt : null) : record?.baseArt;
+    const local=record?.needsVerify ? (installed ? record.downloadLocalArt : null) : record?.baseLocalArt;
+    return {base,baseArt,baseLocalArt:local ?? baseArt};
+  }
   async function prepare(view,edition) {
     const {snapshot,record,file,decoded}=view;
     if(decoded.needsVariant && !edition)throw fault('card.variant');
     const variant=editionFor(decoded,edition || record?.variant);
     const raw=core().select(decoded,variant);
-    const installed=record?.needsVerify && !!record.downloadHash && record.downloadHash===file.hash;
-    const base=record?.needsVerify ? (installed ? raw : null) : record?.base;
-    const baseArt=record?.needsVerify ? (installed ? record.downloadArt : null) : record?.baseArt;
-    const baseLocalArt=record?.needsVerify ? (installed ? record.downloadLocalArt : null) : record?.baseLocalArt;
-    const art=await images().inspect(snapshot,decoded,record,baseArt,baseLocalArt ?? baseArt);
+    const {base,baseArt,baseLocalArt}=comparisonBases(record,file.hash,raw);
+    const art=await images().inspect(snapshot,decoded,record,baseArt,baseLocalArt);
     const plan=core().review(base,snapshot.card,snapshot.book,raw,file.name);
     agreed(snapshot);
     return {...view,variant,plan,art,rows:art?.row?[art.row,...plan.rows]:plan.rows,
@@ -243,7 +247,7 @@
     return !!core().review(record.base,snapshot.card,snapshot.book,record.base,record.name).rows.length ||
       !!record.baseArt && record.localArtHash!==await assetHash(snapshot.asset);
   }
-  root.TACardSyncSession={binding,canRestore,dirty,prepare,inspect:id=>withCard(id,()=>inspect(id)),
+  root.TACardSyncSession={binding,canRestore,dirty,prepare,comparisonBases,inspect:(id,file)=>withCard(id,()=>inspect(id,file)),
     apply:(view,choices)=>withCard(view.before.id,()=>apply(view,choices)),
     restore:(before,record,file)=>withCard(before.id,()=>restore(before,record,file)),
     unlink:(id,record)=>withCard(id,()=>persist(structuredClone(current(id)),record,null))};

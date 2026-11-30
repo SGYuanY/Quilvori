@@ -315,6 +315,12 @@ In the world-book editor, choose **Compare a SillyTavern file** and select its W
 
 The desktop edition backs up the original file on this device, checks it again before replacement, and reads back the saved result. Refresh the SillyTavern page and open the book to load the new file. **Restore previous file** restores its original bytes. The browser edition downloads a merged JSON when needed. Import it into SillyTavern and select the installed file again to verify it. Device file links stay outside library backups. **Version history → Changes in this operation** shows the fields changed by a recorded AI edit or sync.
 
+## Check or reconnect SillyTavern files
+
+Open **Tavern file sync** from the collection or a work page. Choose a SillyTavern user folder containing `characters/` and `worlds/`, or select individual files. The overview reads the selected files, including character portraits. It shows the time of the check and distinguishes independent edits from conflicting edits to the same field. On desktop, **Check again** can also read already-linked files.
+
+On a new device, restore your backup and open the readback report on the Backup page. Review the restored links and run a book’s saved dialogue cases. Full backups can include a character or world book’s last known filename and file digest. File grants, common manuscripts and model credentials stay on the device. Pick the correct file, especially if several copies match, and choose **Link this file**. Use **Review fields** to apply individual changes. The Web edition lets you download a merged copy and reselect the installed file to verify it.
+
 ## Storage, backups, and updates
 
 Two browser tabs can save ordinary text edits to different works. If both edit the same work, choose **Review unsaved edits** beside the save status, compare the fields, and select the values to keep from this tab. After a full library replacement, export the pending tab from Backup before reopening the latest library. Snapshot restore lists missing attachments and lets you keep a current link, choose a replacement, or detach it.

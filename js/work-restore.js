@@ -309,8 +309,11 @@
             if (owner === undefined)
                 throw new Error('资料库已变化，请重新打开。');
             const previous = editions.get(ownerKey(owner, source.id)), fields = contents(source);
-            if (previous?.some(row => equal(contents(row), fields)))
+            const match = previous?.find(row => equal(contents(row), fields));
+            if (match) {
+                destinations.set(keyFor('dialogueTests', source.id), match.id);
                 continue;
+            }
             const row = { ...copy(source), bookId: owner };
             const sourceId = String(source.id);
             if (String(owner) !== String(source.bookId) || occupied.has(sourceId)) {
@@ -321,6 +324,7 @@
                 nextIndex.set(sourceId, index);
             }
             additions.push(row);
+            destinations.set(keyFor('dialogueTests', source.id), row.id);
         }
         return additions;
     }
@@ -499,7 +503,10 @@
                 ...(v.operationChanges ? { operationChanges: copy(v.operationChanges) } : {}),
                 value: workRow(v.value, plan.kind, id, identity),
             }] : []);
-        return { candidate, work, importSnapshots, addedCases: cases.length, previous: replacing ? current : null, changed: !replacing || !equal(current, work) };
+        const scope = [{ kind: plan.kind, sourceId: plan.work.id, id }, ...selected.map(dep => ({
+                kind: dep.bucket, sourceId: dep.id, id: refs.get(dep.key),
+            }))];
+        return { candidate, work, scope, importSnapshots, addedCases: cases.length, previous: replacing ? current : null, changed: !replacing || !equal(current, work) };
     }
     Object.assign(globalThis, { TAWorkRestore: { search, review, dependencies, materialize, snapshotReview, restoreSnapshot, entryReferenceChanges } });
 })();

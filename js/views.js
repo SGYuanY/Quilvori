@@ -45,6 +45,9 @@
       <footer class="collection-foot"><span data-collection-count role="status" aria-live="polite"></span><span class="collection-foot-mark" aria-hidden="true">QUILVORI <i>✦</i> EX LIBRIS</span></footer>
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
+    const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
+    syncButton.textContent=tr('overview.title');
+    host.querySelector('.collection-project').before(root.TASyncOverviewPanel.mountButton(syncButton));
     const moveFilter = root.TACollectionControls.mountFilters(host.querySelector('.collection-filters'));
     const showPage = mountGalleryPager(host.querySelector('[data-shelf-pages]'),prefs,items => {
       grid.innerHTML = items.map(({kind,item}) => {
@@ -1125,13 +1128,14 @@
     root.TAIntegrityPanel.detachedCases(stage,lib);
     root.TAIntegrityPanel.alternatives(stage,lib);
     root.TAHistoryPanel.mountOverview(stage);
+    root.TARestoreVerificationPanel.mount(stage);
     async function restoreFile(file,single=false) {
       if (!file) return;
       try {
         const data = await parseJsonFile(file);
-        const {library:incoming,workState}=F.readBackup(data);
+        const {library:incoming,workState,syncHints}=F.readBackup(data);
         const normalized = Store.verify(incoming);
-        if(single){await root.TAWorkRestorePanel.open(normalized,workState,file.name);return;}
+        if(single){await root.TAWorkRestorePanel.open(normalized,workState,file.name,syncHints);return;}
         const atConfirmation = structuredClone(backupContent(UI.state.lib));
         let baseline,plan,review,mergeError='';
         if(workState){
@@ -1186,7 +1190,7 @@
             { id: 'no', label: '取消' },
           ],
         });
-        if(answer==='one-work'){await root.TAWorkRestorePanel.open(normalized,workState,file.name);return;}
+        if(answer==='one-work'){await root.TAWorkRestorePanel.open(normalized,workState,file.name,syncHints);return;}
         if (answer !== 'replace' && answer !== 'merge') return;
         const live = UI.state.lib;
         const copies=new Map();
@@ -1196,19 +1200,22 @@
           ? JSON.stringify(atConfirmation) !== JSON.stringify(currentContent)
           : discardsRecentEdit(atConfirmation,currentContent,backupContent(candidate));
         if (stale) throw new Error('资料库已变化，请重新打开。');
-        let transfer;
+        let transfer,expectedState=null;
         if(workState){
-          const state=answer==='replace'?workState:root.TAWorkBackup.merge(baseline.state,workState,candidate,copies).state;
-          transfer=root.TAWorkBackup.transfer(baseline,state,answer);
+          expectedState=answer==='replace'?workState:root.TAWorkBackup.merge(baseline.state,workState,candidate,copies).state;
+          transfer=root.TAWorkBackup.transfer(baseline,expectedState,answer);
         }
+        const hints=root.TAFileHints.forRestore(syncHints,candidate,copies,answer==='merge'?live:undefined);
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
-        await UI.commitLibrary(candidate,[],false,null,{transfer,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
+        await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
         if(answer==='replace')root.TAIntegrityPanel.resetUndo();
         UI.state.loreUndo?.clear();
+        const verification=root.TARestoreVerificationPanel.verify(candidate,{mode:answer,state:expectedState,hints,expectedToken:transfer?.epoch});
         UI.applyTheme();
         UI.toast(answer === 'replace' ? '已替换为备份' : '已合并备份');
         UI.renderStage();
         if(keepFocus)document.querySelector('#load-backup')?.focus();
+        await verification;
       } catch (error) { UI.toast(UI.t(error.message),{kind:'error'}); }
     }
     stage.querySelector('#migration-backup')?.addEventListener('click',async () => {
@@ -1226,13 +1233,13 @@
           try{
             if(await UI.flush()){
               const snapshot=await root.TALibraryDB.workingState(true);
-              packet=F.backupOf(snapshot.library,snapshot.state);
+              packet=F.backupOf(snapshot.library,snapshot.state,snapshot.syncHints);
             }else{
               const proceed=await UI.ask({title:'当前改动尚未写入',body:'可将当前窗口的作品和设备中已保存的工作记录导出到同一文件。',
                 actions:[{id:'export',label:'导出当前窗口'},{id:'cancel',label:'取消'}]});
               if(proceed!=='export')return;
               const library=structuredClone(UI.state.lib),snapshot=await root.TALibraryDB.workingState(false,true);
-              packet=F.backupOf(library,snapshot.state);
+              packet=F.backupOf(library,snapshot.state,snapshot.syncHints);
             }
           }catch(error){
             const choice=await UI.ask({title:'无法读取完整工作状态',body:UI.t(error.message),

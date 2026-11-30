@@ -9,3 +9,5 @@ js/pair-review.js linguist-generated=true
 js/personas.js linguist-generated=true
 js/persona-settings.js linguist-generated=true
 js/dialogue-tests.js linguist-generated=true
+js/sync-overview.js linguist-generated=true
+js/restore-verification.js linguist-generated=true

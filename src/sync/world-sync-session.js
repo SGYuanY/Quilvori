@@ -47,19 +47,23 @@
     }
     return record;
   }
-  async function choose(record) {
+  async function choose(record,selectedFile) {
     if(native()?.worldSyncPick){
       return record?.target ? native().worldSyncRead(record.target) : native().worldSyncPick();
     }
-    const file=await ui().pickFile('.json,application/json');
+    const file=selectedFile ?? await ui().pickFile('.json,application/json');
     if(!file)return null;
     if(record && record.name!==file.name)throw fault('sync.filename',record.name);
     if(file.size>limit)throw fault('world-sync-too-large');
+    const bytes=typeof file.arrayBuffer==='function' ? new Uint8Array(await file.arrayBuffer()) : null;
     let document;
-    try {document=JSON.parse((await file.text()).replace(/^\uFEFF/,''));}
+    try {
+      const text=bytes ? new TextDecoder().decode(bytes) : await file.text();
+      document=JSON.parse(text.replace(/^\uFEFF/,''));
+    }
     catch {throw fault('world-sync-invalid');}
     core().validate(document);
-    return {name:file.name,document};
+    return {name:file.name,document,...(bytes?{hash:await root.TAFileSync.digest(bytes)}:{})};
   }
   function context(record,file) {
     return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,
@@ -79,12 +83,12 @@
   async function flush() {
     if(!await ui().flush())throw fault('sync.staleWork');
   }
-  async function inspect(id) {
+  async function inspect(id,selectedFile) {
     await flush();
     const before=structuredClone(live(id));
     if(!before)throw fault('sync.staleWork');
     const record=await binding(id);
-    const file=await choose(record);
+    const file=await choose(record,selectedFile);
     if(!file)return null;
     core().validate(file.document);
     if(record?.pending){
@@ -94,14 +98,17 @@
     }
     return preview(before,record,file,'');
   }
-  async function preview(before,record,file,message) {
-    let base=record?.base ?? null;
+  async function comparisonBase(record,document) {
     if(record?.needsVerify){
       // Browsers cannot observe whether a download was installed. Older pending links
       // lack a fingerprint and must also ask the user about divergent fields.
-      const matches=record.downloadHash && record.downloadHash===await root.TAFileSync.jsonHash(file.document);
-      base=matches ? file.document : null;
-    }else if(record && !record.nativeFields && usesLegacyAliases(base))base=null;
+      const matches=record.downloadHash && record.downloadHash===await root.TAFileSync.jsonHash(document);
+      return matches ? document : null;
+    }
+    return record && !record.nativeFields && usesLegacyAliases(record.base) ? null : record?.base ?? null;
+  }
+  async function preview(before,record,file,message) {
+    const base=await comparisonBase(record,file.document);
     agreed(before);
     return {before,record,file,message,plan:core().review(base,before,file.document,file.name),base};
   }
@@ -190,8 +197,8 @@
   // Hold the per-work lock only for reading/recovery or applying confirmed choices.
   // An editor reopened during a write must not clear a live job as an interrupted one.
   root.TAWorldSyncSession={
-    binding,canRestore,
-    inspect:id=>withBook(id,()=>inspect(id)),
+    binding,canRestore,comparisonBase,
+    inspect:(id,selectedFile)=>withBook(id,()=>inspect(id,selectedFile)),
     apply:(view,choices)=>withBook(view.before.id,()=>apply(view,choices)),
     restore:(before,record,file)=>withBook(before.id,()=>restore(before,record,file)),
     unlink:(id,record)=>withBook(id,()=>unlink(id,record)),

@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { unzipSync } from 'fflate';
 import { browserDownloads } from './smoke-browser-downloads.mjs';
 import { verifySavedDialogue } from './smoke-saved-dialogue.mjs';
+import { verifySyncOverview } from './smoke-sync-overview.mjs';
 import { generateAndRestore, verifyWorkDestinations, verifyPairRevision } from './smoke-work-recovery.mjs';
 import { worldSyncFixture } from './smoke-world-sync.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
@@ -202,6 +203,8 @@ async function exercise(mode) {
       await generateAndRestore({read,click,edit,waitFor,until});
       await syncFixture.exercise({read,click,waitFor,until});
       await cardFixture.exercise({read,click,edit,waitFor,until,download});
+      await verifySyncOverview({read,click,until,page},{scratch,profile,tavern:testTavern,web,mode,card:cardFixture.afterWrite(),
+        world:syncFixture.combined,extraWorld:fixtures.book});
       await personaFixture.exercise({read,click,waitFor,until,download,send:page.send},cardFixture.afterWrite());
     } else {
       const restored=await read(({card,book})=>({
@@ -215,6 +218,8 @@ async function exercise(mode) {
       }),[fixtures.book,'true']);
       await verifySavedDialogue({read,click,edit,waitFor,until},'reopen',fixtures.book);
       await verifyWorkDestinations({read,click,waitFor,until});
+      await verifySyncOverview({read,click,until,page},{scratch,profile,tavern:testTavern,web,mode,card:cardFixture.afterWrite(),
+        world:syncFixture.combined,extraWorld:fixtures.book});
       await syncFixture.reopen({read,click,waitFor,until});
       await cardFixture.reopen({read,click,waitFor,until});
       await verifyPairRevision({read,click,waitFor,until},fixtures);

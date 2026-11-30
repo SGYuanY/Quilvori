@@ -82,3 +82,27 @@
 @media (max-width:600px) {
   .persona-diff-values {grid-template-columns:minmax(0,1fr);}
 }
+.file-overview-dialog {width:min(850px,95vw);}
+.file-overview {display:grid;gap:.7rem;min-width:0;}
+.file-overview p,.file-overview h4 {margin:.2rem 0;}
+.file-overview > .row,.file-overview-detail .row {flex-wrap:wrap;}
+.file-overview-filters {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:.6rem;}
+.file-overview .field,.file-overview input,.file-overview select {min-width:0;max-width:100%;box-sizing:border-box;}
+.file-overview-list {list-style:none;margin:0;padding:0;display:grid;gap:.3rem;max-height:31vh;overflow:auto;}
+.file-overview-work {width:100%;display:flex;align-items:center;justify-content:space-between;gap:.65rem;text-align:start;font:inherit;color:var(--ink);background:var(--paper-2);border:1px solid var(--line);border-radius:.5rem;padding:.48rem .7rem;cursor:pointer;}
+.file-overview-work[aria-pressed=true],.file-overview-work:focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+.file-overview-work {background:linear-gradient(165deg,var(--paper),var(--paper-2));box-shadow:inset 0 1px 0 color-mix(in srgb,var(--ink) 8%,transparent),0 2px 6px rgb(0 0 0/.09);}
+.file-overview-work:hover {border-color:var(--accent-line);}
+.file-overview-work strong,.file-overview-work small {display:block;overflow-wrap:anywhere;}
+.file-overview-work small,.file-status {font-size:.83rem;color:var(--ink-soft);}
+.file-overview-work .file-status {text-align:end;flex-shrink:0;max-width:47%;overflow-wrap:anywhere;}
+.file-overview-detail {border-top:1px solid var(--line);padding-top:.65rem;display:grid;gap:.5rem;min-width:0;overflow-wrap:anywhere;}
+.file-overview-detail[hidden],.file-overview [hidden] {display:none;}
+.file-overview-excerpt {white-space:pre-wrap;background:var(--paper-2);padding:.5rem .65rem;border-inline-start:2px solid var(--accent);}
+.file-overview-diffs {max-height:27vh;overflow:auto;}
+.file-overview-diffs details {padding:.3rem .15rem;}
+.file-overview-diffs pre {margin:.1rem 0 .5rem;white-space:pre-wrap;overflow-wrap:anywhere;}
+.file-overview-art {display:flex;gap:1rem;flex-wrap:wrap;}
+.file-overview-art figure {margin:.3rem 0;max-width:45%;}
+.file-overview-art img {max-width:100%;height:5rem;object-fit:contain;}
+@media(max-width:480px){.file-overview-filters {grid-template-columns:minmax(0,1fr);}.file-overview-work {align-items:start;}.file-overview > .row button {white-space:normal;}}

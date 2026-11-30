@@ -531,7 +531,7 @@
         throw new Error('请先结束正在运行的任务，再恢复工作状态。');
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
-      const warning = clearVersions ? await TAStore.erase(candidate,guard) : await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding);
+      const warning = clearVersions ? await TAStore.erase(candidate,guard) : await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints);
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
       root.TAContextPanel?.reconcileBooks(state.lib?.worldBooks,candidate.worldBooks,clearVersions || options.resetWorldEditors);
       state.lib = candidate; state.save = 'saved';
@@ -1419,11 +1419,11 @@
       const t = key => esc(root.TAI18n.t(key));
       app.innerHTML = `<main class="paper recovery"><h1>${t('恢复本机资料库')}</h1><p>${t(loaded.missing ? '未找到已迁移的资料库。请选择备份恢复。' : '存档无法读取。先下载原始数据，再选择可用的备份。')}</p><div class="row">${loaded.missing ? '' : '<button class="btn" data-rescue>'+t('下载原始存档')+'</button>'}<button class="btn" data-file>${t('从备份恢复')}</button>${loaded.previous ? '<button class="btn" data-previous>' + t('恢复上次保存') + '</button>' : ''}</div><p role="status"></p></main>`;
       app.querySelector('[data-rescue]')?.addEventListener('click',()=>downloadText('Quilvori-recovery.json', loaded.raw));
-      const restore = async (library,workState=null) => {
+      const restore = async (library,workState=null,syncHints) => {
         const baseline=workState ? await root.TALibraryDB.replacementGuard() : null;
         if (!window.confirm(root.TAI18n.t('用选中的备份恢复资料库？'))) return;
         const transfer=workState ? root.TAWorkBackup.transfer(baseline,workState,'replace') : null;
-        await TAStore.recover(loaded.raw, library,transfer);
+        await TAStore.recover(loaded.raw, library,transfer,syncHints);
         location.reload();
       };
       const run = async action => {
@@ -1435,7 +1435,7 @@
         if (file) {
           const data = JSON.parse((await file.text()).replace(/^\uFEFF/,''));
           const backup=root.TAFormats.readBackup(data);
-          await restore(TAStore.verify(backup.library),backup.workState);
+          await restore(TAStore.verify(backup.library),backup.workState,backup.syncHints);
         }
       });
       app.querySelector('[data-previous]')?.addEventListener('click', () => run(() => restore(loaded.previous)));

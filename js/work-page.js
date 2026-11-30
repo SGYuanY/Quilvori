@@ -271,6 +271,8 @@
     const files=group(sections,card?'workPage.cardFile':'workPage.bookFile');
     const sync=el('p',tr('sync.checking'),'work-page-status');sync.dataset.workFile='';sync.setAttribute('role','status');files.append(sync);
     const check=link(tr('sync.compare'),editor(kind,work.id,'sync'));check.dataset.workCompare='';files.append(check);syncState(sync,kind,work);
+    const overview=el('button',tr('overview.title'),'btn btn-small');overview.type='button';
+    files.append(root.TASyncOverviewPanel.mountButton(overview,{kind:card?'characters':'worldBooks',id:work.id}));
     root.TAHistoryPanel.mount(sections,card?'characters':'worldBooks',work);
   }
   function focusPart(stage,part) {

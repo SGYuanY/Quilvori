@@ -1,0 +1,60 @@
+(function(root){
+  'use strict';
+  if(!root.TAI18n)return;
+  const langs=['zh','en','ja','ru','ko','th'];
+  const rows={
+    title:['酒馆文件同步','Tavern file sync','酒場ファイル同期','Файлы SillyTavern','타번 파일 동기화','ซิงก์ไฟล์ SillyTavern'],
+    intro:['选择酒馆用户目录，核对角色卡和世界书。扫描只读取文件，写回时可逐项选择。','Choose a SillyTavern user folder to compare cards and world books. Scanning reads the files. Review individual changes before applying them.','酒場のユーザーフォルダーを選び、カードとワールドブックを比較します。スキャンは読み取り専用です。変更は個別に確認できます。','Выберите папку пользователя SillyTavern для сравнения карточек и книг мира. Сканирование только читает файлы. Перед записью можно выбрать изменения.','타번 사용자 폴더를 선택해 카드와 월드북을 비교하세요. 스캔은 읽기 전용이며 적용할 변경을 따로 고를 수 있습니다.','เลือกโฟลเดอร์ผู้ใช้ SillyTavern เพื่อเทียบการ์ดและเวิลด์บุ๊ก การสแกนจะอ่านไฟล์ คุณเลือกการแก้ไขก่อนบันทึกได้'],
+    directory:['选酒馆用户目录','Choose user folder','ユーザーフォルダーを選択','Выбрать папку профиля','사용자 폴더 선택','เลือกโฟลเดอร์ผู้ใช้'],
+    pickCards:['选角色卡文件','Choose card files','カードを選択','Выбрать карточки','카드 파일 선택','เลือกไฟล์การ์ด'],
+    pickBooks:['选世界书文件','Choose world books','ワールドブックを選択','Выбрать книги мира','월드북 파일 선택','เลือกเวิลด์บุ๊ก'],
+    refresh:['重新核对','Check again','再確認','Проверить снова','다시 확인','ตรวจอีกครั้ง'],
+    checking:['正在核对…','Checking…','確認中…','Проверка…','확인 중…','กำลังตรวจ…'],
+    canceled:['已取消扫描，可以重新核对。','Scan canceled. You can check again.','スキャンを取り消しました。再確認できます。','Сканирование отменено. Можно повторить проверку.','스캔을 취소했습니다. 다시 확인할 수 있습니다.','ยกเลิกการสแกนแล้ว ตรวจอีกครั้งได้'],
+    inventory:['库内有 {count} 件作品。选择文件开始核对。','{count} works in the library. Choose files to compare.','ライブラリに {count} 件あります。比較するファイルを選んでください。','Произведений в библиотеке: {count}. Выберите файлы для сравнения.','라이브러리 작품 {count}개. 비교할 파일을 선택하세요.','มีผลงาน {count} รายการ เลือกไฟล์เพื่อเปรียบเทียบ'],
+    checked:['本次核对 {time} · {count} 件作品','Checked {time} · {count} works','今回の確認 {time} · {count} 件','Проверено {time} · произведений: {count}','확인 {time} · 작품 {count}개','ตรวจเมื่อ {time} · {count} ผลงาน'],
+    lastChecked:['上次共同版本 {time}','Last common version {time}','共通版の確認 {time}','Последняя общая версия {time}','마지막 공통 버전 {time}','รุ่นร่วมล่าสุด {time}'],
+    'progress.files':['正在读文件 {done}/{total}','Reading files {done}/{total}','ファイルを読込中 {done}/{total}','Чтение файлов {done}/{total}','파일 읽는 중 {done}/{total}','กำลังอ่านไฟล์ {done}/{total}'],
+    'progress.works':['正在匹配作品 {done}/{total}','Matching works {done}/{total}','作品を照合中 {done}/{total}','Поиск соответствий {done}/{total}','작품 연결 확인 {done}/{total}','กำลังจับคู่ผลงาน {done}/{total}'],
+    'progress.compare':['正在比较 {done}/{total}','Comparing {done}/{total}','比較中 {done}/{total}','Сравнение {done}/{total}','비교 중 {done}/{total}','กำลังเปรียบเทียบ {done}/{total}'],
+    issues:['未读入的文件 · {count}','Files with a read problem · {count}','読めなかったファイル · {count}','Ошибки чтения · {count}','읽을 수 없는 파일 · {count}','ไฟล์ที่อ่านไม่ได้ · {count}'],
+    search:['查找作品或文件名','Find a work or filename','作品名・ファイル名を検索','Найти по названию или имени файла','작품 또는 파일 이름 찾기','ค้นหาผลงานหรือชื่อไฟล์'],
+    kind:['作品类型','Work type','作品の種類','Вид произведения','작품 유형','ประเภทผลงาน'],
+    noWorks:['没有符合条件的作品。','No matching works.','該当する作品はありません。','Подходящих произведений нет.','일치하는 작품이 없습니다.','ไม่พบผลงานที่ตรงกัน'],
+    candidate:['对应文件','Candidate file','対応するファイル','Соответствующий файл','대응 파일','ไฟล์ที่อาจตรงกัน'],
+    ambiguousHelp:['有多个可能对应的文件或作品。请对照文件名和内容，或单独选择目标文件。','Several files or works could match. Check the filenames and contents, or choose the intended file on its own.','候補が複数あります。ファイル名と内容を確認するか、対象ファイルを個別に選んでください。','Есть несколько совпадений. Сверьте имена и содержимое или выберите нужный файл отдельно.','후보가 여러 개입니다. 파일 이름과 내용을 확인하거나 대상 파일만 선택하세요.','พบหลายรายการที่อาจตรงกัน ตรวจชื่อและเนื้อหา หรือเลือกไฟล์ที่ต้องการแยกต่างหาก'],
+    findFile:['筛选文件名或正文','Filter files by name or excerpt','ファイル名・本文で絞り込み','Фильтр по имени или фрагменту','이름 또는 본문으로 파일 찾기','กรองตามชื่อหรือตัวอย่างข้อความ'],
+    selectFile:['选择文件以预览','Select a file to preview','ファイルを選んでプレビュー','Выберите файл для просмотра','미리 볼 파일 선택','เลือกไฟล์เพื่อดูตัวอย่าง'],
+    moreFields:['共有 {count} 处差异，逐项核对时可查看全部。','{count} differences in total. Open the field review to see them all.','差分は計 {count} 件です。項目の比較ですべて表示できます。','Всего различий: {count}. Откройте подробное сравнение.','차이 {count}개. 필드 비교에서 모두 볼 수 있습니다.','มีความต่าง {count} จุด เปิดการตรวจทีละช่องเพื่อดูทั้งหมด'],
+    firstHelp:['这份文件尚无可用的共同版本。请核对文件名、正文和封面，再选择对应文件及要采用的字段。','There is no verified common version for this file. Check the name, text and portrait before choosing the file and reviewing its fields.','このファイルの共通版がありません。名前、本文、表紙を確認してファイルと項目を選んでください。','У файла нет проверенной общей версии. Сверьте имя, текст и обложку перед выбором файла и полей.','이 파일에는 확인된 공통 버전이 없습니다. 이름, 본문, 표지를 확인한 뒤 파일과 필드를 선택하세요.','ไฟล์นี้ยังไม่มีรุ่นร่วมที่ยืนยันแล้ว ตรวจชื่อ เนื้อหาและภาพปกก่อนเลือกไฟล์และช่องข้อมูล'],
+    link:['关联此文件','Link this file','このファイルを関連付ける','Связать с этим файлом','이 파일 연결','เชื่อมโยงไฟล์นี้'],
+    'match.hash':['文件摘要与上次记录相同。','Suggested because its file digest matches the saved digest.','保存したファイルのダイジェストが一致しています。','Хеш файла совпал с сохранённым.','저장된 파일 해시가 일치합니다.','แฮชของไฟล์ตรงกับค่าที่บันทึกไว้'],
+    'match.filename':['候选文件名与上次记录相同。','The filename matches the previously recorded name.','以前のファイル名と一致しています。','Имя файла совпало с ранее записанным.','이전에 기록한 파일 이름과 같습니다.','ชื่อไฟล์ตรงกับชื่อที่เคยบันทึก'],
+    'match.title':['作品名称与候选文件相符，请核对内容。','The work name matches this candidate. Check its contents.','作品名が候補と一致します。内容を確認してください。','Название совпало. Проверьте содержимое.','작품 이름이 일치합니다. 내용을 확인하세요.','ชื่อผลงานตรงกัน โปรดตรวจเนื้อหา'],
+    sameFile:['我确认这是之前的「{name}」，沿用上次共同版本比较。','I recognize this as the previous “{name}”. Compare against its last common version.','以前の「{name}」と同じファイルです。前回の共通版で比較します。','Я подтверждаю, что это прежний файл «{name}». Сравнить с его последней общей версией.','이 파일은 이전의 「{name}」입니다. 마지막 공통 버전으로 비교합니다.','ฉันยืนยันว่านี่คือไฟล์เดิม “{name}” ให้เทียบกับรุ่นร่วมล่าสุด'],
+    linked:['已关联 {file}。','Linked {file}.','{file} を関連付けました。','Файл {file} привязан.','{file} 연결 완료.','เชื่อมโยง {file} แล้ว'],
+    review:['逐项核对','Review fields','項目を比較','Сравнить поля','필드별 비교','ตรวจทีละช่อง'],
+    finishPending:['请先在作品编辑器核对上次中断的操作。','Open the editor to review the interrupted operation first.','まず編集画面で中断した操作を確認してください。','Сначала проверьте прерванную операцию в редакторе.','편집기에서 중단된 작업을 먼저 확인하세요.','โปรดตรวจรายการที่หยุดค้างในตัวแก้ไขก่อน'],
+    'state.unchecked':['待核对','Not checked','未確認','Ещё не проверено','확인 대기','รอตรวจ'],
+    'state.unbound':['尚未关联','No file linked','未関連付け','Файл не привязан','연결된 파일 없음','ยังไม่เชื่อมไฟล์'],
+    'state.missing':['待定位','Locate file','ファイルを特定','Указать файл','파일 위치 확인 필요','ต้องระบุตำแหน่งไฟล์'],
+    'state.ambiguous':['需选择对应文件','Choose between matches','候補の選択が必要','Выберите среди совпадений','후보 파일 선택 필요','เลือกจากไฟล์ที่ตรงกัน'],
+    'state.unreadable':['文件无法核对','Could not check file','ファイルを確認できません','Не удалось проверить файл','파일 확인 불가','ตรวจไฟล์ไม่ได้'],
+    'state.first':['首次核对','First comparison','初回の確認','Первое сравнение','첫 비교','เปรียบเทียบครั้งแรก'],
+    'state.matched':['内容一致','Contents match','内容が一致','Содержимое совпадает','내용 일치','เนื้อหาตรงกัน'],
+    'state.local':['本机有改动','Local edits','手元の変更あり','Локальные изменения','로컬 변경 있음','แก้ไขในเครื่อง'],
+    'state.disk':['酒馆文件有改动','Tavern file changed','酒場ファイルに変更あり','Файл SillyTavern изменён','타번 파일 변경됨','ไฟล์ใน SillyTavern เปลี่ยนแล้ว'],
+    'state.both':['双方有独立改动，可合并','Independent edits on both sides','双方の変更を統合可能','Раздельные изменения с обеих сторон','양쪽의 별도 변경, 병합 가능','แก้คนละช่อง รวมได้'],
+    'state.conflict':['同一字段需选择','Choose between field edits','同じ項目の変更を選択','Выберите версию поля','같은 필드 선택 필요','ต้องเลือกค่าของช่องเดียวกัน'],
+    'state.variant':['需选择卡文版本','Choose a card edition','カードの版を選択','Выберите редакцию карточки','카드 판본 선택 필요','เลือกรุ่นของการ์ด'],
+    'state.pending':['上次写入待核对','Interrupted write','中断した書き込み','Прерванная запись','중단된 저장 확인','การบันทึกค้างอยู่'],
+    'state.verify':['下载稿待读回','Verify the installed download','ダウンロード版を再確認','Проверьте установленную копию','다운로드본 재확인','ตรวจไฟล์ที่นำไปติดตั้ง'],
+  };
+  const sources={
+    directoryProfile:['请选择含 characters 或 worlds 的酒馆用户目录，或直接选择作品文件。','Choose a user folder containing characters or worlds, or select individual work files.','characters または worlds のあるユーザーフォルダーか、作品ファイルを選んでください。','Выберите папку профиля с characters или worlds либо отдельные файлы.','characters 또는 worlds가 있는 사용자 폴더나 개별 파일을 선택하세요.','เลือกโฟลเดอร์ผู้ใช้ที่มี characters หรือ worlds หรือเลือกไฟล์ผลงาน'],
+    directoryStale:['文件或所选目录已变化，请重新核对。','The file or folder selection changed. Check again.','ファイルまたはフォルダーが変わりました。再確認してください。','Файл или выбор папки изменился. Повторите проверку.','파일 또는 폴더가 변경되었습니다. 다시 확인하세요.','ไฟล์หรือโฟลเดอร์ที่เลือกเปลี่ยนไป โปรดตรวจอีกครั้ง'],
+    directoryRead:['无法读取所选文件。','Could not read the selected file.','選択したファイルを読めません。','Не удалось прочитать выбранный файл.','선택한 파일을 읽을 수 없습니다.','อ่านไฟล์ที่เลือกไม่ได้'],
+  };
+  const entries=(prefix,batch)=>Object.entries(batch).map(([key,values])=>[prefix+key,Object.fromEntries(langs.map((lang,i)=>[lang,values[i]]))]);
+  root.TAI18n.add({},Object.fromEntries([...entries('overview.',rows),...entries('sync.',sources)]));
+})(globalThis);

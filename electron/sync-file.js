@@ -92,6 +92,14 @@ async function readFile(io,file,limit,missing) {
   } finally { await handle.close(); }
 }
 
+async function readSelection(io,file,limit,parent) {
+  const dir=path.dirname(file);
+  await directory(io,dir,parent);
+  const live=await readFile(io,file,limit,'missing');
+  await directory(io,dir,parent);
+  return live;
+}
+
 async function syncDirectory(io,dir) {
   // Windows does not expose directory fsync via Node. All file handles are synced before rename.
   if (process.platform==='win32') return;
@@ -149,12 +157,17 @@ function createFileSync(profile,codec,io=fs) {
   const queueKey=process.platform==='win32' ? path.resolve(profile).toLowerCase() : path.resolve(profile);
   const seen=new Map();
   let root,checkedPrivateTemps=false;
-  async function storage() {
+  async function storage(access) {
     if (!root) root=path.join(await io.realpath(profile),codec.storageName || codec.kind+'-sync');
+    if (access==='inspect') {
+      if (!await statAt(io,root)) fail('unbound');
+      await directory(io,root);
+      return;
+    }
     try { await io.mkdir(root,{mode:0o700}); await syncDirectory(io,path.dirname(root)); }
     catch(e) { if (e.code!=='EEXIST') throw e; }
     await directory(io,root);
-    if (!checkedPrivateTemps) {
+    if (access==='normal' && !checkedPrivateTemps) {
       // A terminated metadata/backup save can leave its exclusive temp here.
       // This directory is private to one Electron profile and its serialized queue.
       for (const name of await io.readdir(root)) {
@@ -165,10 +178,12 @@ function createFileSync(profile,codec,io=fs) {
       checkedPrivateTemps=true;
     }
   }
-  function serial(work) {
+  function serial(work,access='normal',check) {
     // Electron has one owner for a userData profile. All its grants share this queue.
     const task=(queues.get(queueKey) || Promise.resolve()).catch(()=>{}).then(async()=>{
-      await storage();
+      check?.();
+      await storage(access);
+      check?.();
       return work();
     }).catch(error=>{
       if (error instanceof SyncFileError) throw asPublicError(codec.kind,error.reason);
@@ -188,8 +203,7 @@ function createFileSync(profile,codec,io=fs) {
     return checkRecord(value,target,codec);
   }
   async function current(meta) {
-    await directory(io,path.dirname(meta.file),meta.directory);
-    return readFile(io,meta.file,codec.maxBytes,'missing');
+    return readSelection(io,meta.file,codec.maxBytes,meta.directory);
   }
   function complete(meta,pending) {
     return {...meta,receipt:pending.receipt,backup:pending.backup,pending:null,
@@ -232,25 +246,52 @@ function createFileSync(profile,codec,io=fs) {
     return {meta,live:await current(meta)};
   }
   const open=async target=>openRecord(await load(target));
-  async function bind(picked) {
+  async function bind(picked,review) {
     if (!validFile(picked,codec)) fail('invalid');
     const parent=await io.realpath(path.dirname(picked));
     const file=path.join(parent,path.basename(picked));
     const grant={version:1,target:randomUUID(),file,directory:await directory(io,parent),
       receipt:null,backup:null,pending:null,recent:[]};
+    if (review && (file!==picked || !isDeepStrictEqual(review.directory,grant.directory))) fail('changed');
+    function checked(live) {
+      if (review) {
+        review.active();
+        if (live.hash!==review.hash || !idMatches(live.stat,review.id)) fail('changed');
+      }
+      return live;
+    }
+    function link(meta,live) { return {target:meta.target,name:path.basename(meta.file),hash:live.hash}; }
     for (const name of await io.readdir(root)) {
       if (!name.endsWith('.json') || !isGrant(name.slice(0,-5))) continue;
       let existing;
       try { existing=await load(name.slice(0,-5)); }
       catch(e) { if (e instanceof SyncFileError && e.reason==='recovery') continue; throw e; }
-      if (samePath(existing.file,file) && isDeepStrictEqual(existing.directory,grant.directory)) {
+      const selectedFile=review ? existing.file===file : samePath(existing.file,file);
+      if (selectedFile && isDeepStrictEqual(existing.directory,grant.directory)) {
+        if (review) {
+          if (existing.pending) fail('recovery');
+          const live=checked(await current(existing));
+          codec.read(live.bytes,path.basename(file));
+          return link(existing,live);
+        }
         const opened=await openRecord(existing);
         return snapshot(opened.meta,opened.live);
       }
     }
-    const live=await current(grant);
+    const live=checked(await current(grant));
     const validated=codec.read(live.bytes,path.basename(file));
     await save(grant);
+    if (review) {
+      try { return link(grant,checked(await current(grant))); }
+      catch (error) {
+        // A directory change or cancellation may race the private grant save.
+        // Discard only the newly issued record, before its token leaves the service.
+        const privateFile=recordFile(grant.target);
+        const record=await readFile(io,privateFile,MAX_RECORD,'unbound');
+        if (record.bytes.equals(Buffer.from(JSON.stringify(grant)))) await removeOwned(io,privateFile,idOf(record.stat));
+        throw error;
+      }
+    }
     await directory(io,parent,grant.directory);
     const latest=await statAt(io,file);
     if (!latest || !sameVersion(live.stat,latest) || latest.nlink!==1n) return snapshot(grant,await current(grant));
@@ -337,10 +378,24 @@ function createFileSync(profile,codec,io=fs) {
   }
   return {
     bind: file=>serial(()=>bind(file)),
+    bindReviewed:(file,review)=>serial(()=>bind(file,review),'grant',()=>{
+      if(!review || !validId(review.id) || !validId(review.directory) || !isHash(review.hash) ||
+        typeof review.active!=='function')fail('invalid');
+      review.active();
+    }),
+    // The overview cannot finish or discard an interrupted single-work write.
+    location:target=>serial(async()=>{
+      const {file,directory:parent}=await load(target);
+      return {file,directory:parent};
+    },'inspect'),
+    peek:target=>serial(async()=>{
+      const meta=await load(target),live=await current(meta);
+      return {name:path.basename(meta.file),hash:live.hash,bytes:live.bytes,pending:!!meta.pending};
+    },'inspect'),
     read: target=>serial(async()=>{const {meta,live}=await open(target);return snapshot(meta,live);}),
     write: (target,hash,doc,id)=>serial(()=>change(target,hash,doc,id,'write')),
     restore: (target,hash,id)=>serial(()=>change(target,hash,null,id,'restore')),
   };
 }
 
-module.exports={createFileSync,fail,publicError};
+module.exports={createFileSync,fail,publicError,directory,readSelection,idOf};

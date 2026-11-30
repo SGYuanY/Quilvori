@@ -235,6 +235,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
     'card-sync:pick','card-sync:read','card-sync:write','card-sync:restore',
+    'sync-directory:pick','sync-directory:read','sync-directory:confirm','sync-directory:locate','sync-directory:peek','sync-directory:close',
     'persona-sync:bind','persona-sync:write','persona-sync:restore',
   ].sort());
   for (const kind of ['remote', 'iframe', 'unknown-local']) {
@@ -280,6 +281,43 @@ await test(kind+' sync binds only the native picker selection and exposes stable
   assert.deepEqual(operations,[['pick',selected],['write',grant,'reviewed',document,'op1'],['restore',grant,'written','op2'],['read',grant]]);
 });
 }
+
+await test('the overview picker lists only selected profile files and a full navigation revokes its scan',async()=>{
+  const parent=await fs.promises.realpath(tmpdir());
+  const temp=await fs.promises.mkdtemp(path.join(parent,'quilvori-ipc-overview-'));
+  try {
+    const profile=path.join(temp,'workspace'),user=path.join(temp,'ST user'),worlds=path.join(user,'worlds');
+    await fs.promises.mkdir(profile);await fs.promises.mkdir(worlds,{recursive:true});
+    const data=Buffer.from(JSON.stringify({entries:{0:{uid:0,key:['pier'],content:'New tide'}}}));
+    await fs.promises.writeFile(path.join(worlds,'Harbor.json'),data);
+    const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',data)).toString('hex');
+    let cancel=false;
+    const env=mainEnvironment({profile,syncPick:async (owner,options)=>{
+      assert.equal(owner,env.windows[0]);assert.deepEqual(native(options.properties),['openDirectory']);
+      return {canceled:cancel,filePaths:cancel?[]:[user]};
+    }});
+    const sender=env.windows[0].webContents,event={sender,senderFrame:sender.mainFrame};
+    const call=(action,...args)=>env.handlers.get('sync-directory:'+action)(event,...args);
+    const picked=await call('pick','directory'),scope=picked.value.scope,key=picked.value.files[0].key;
+    assert.equal(picked.ok,true);assert.ok(!JSON.stringify(picked).includes(temp));
+    assert.deepEqual(Buffer.from((await call('read',scope,key)).value),data);
+    const confirmed=await call('confirm',scope,key,hash);
+    assert.equal(confirmed.ok,true);assert.equal(confirmed.value.hash,hash);
+    const token=confirmed.value.target;
+    assert.equal((await call('locate',scope,'worldBooks',token)).value,key);
+    assert.equal((await call('peek','worldBooks',token)).value.pending,false);
+    cancel=true;assert.equal((await call('pick','directory')).value,null);
+    sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:true});
+    assert.equal((await call('read',scope,key)).ok,true);
+    sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:false});
+    assert.deepEqual(native(await call('confirm',scope,key,hash)),{ok:false,code:'sync.directoryStale'});
+    assert.deepEqual(await fs.promises.readFile(path.join(worlds,'Harbor.json')),data);
+  }finally{
+    const safe=await fs.promises.realpath(temp);
+    assert.equal(path.dirname(safe),parent);assert.ok(path.basename(safe).startsWith('quilvori-ipc-overview-'));
+    await fs.promises.rm(safe,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  }
+});
 
 await test('trusted main-frame folder workflows and bounded link downloads keep their existing behavior', async () => {
   const env = mainEnvironment(), window = env.windows[0], web = window.webContents;

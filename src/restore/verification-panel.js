@@ -1,0 +1,182 @@
+/* The latest restore report stays in this window across ordinary stage renders. */
+(function(root){
+  'use strict';
+  const ui=()=>root.TAUI,db=()=>root.TALibraryDB,tr=(key,vars)=>ui().t(key,vars);
+  const t=(key,vars)=>tr('verifyRestore.'+key,vars);
+  const searchKinds={characters:'character',worldBooks:'book',personas:'persona',promptPresets:'preset',regexScripts:'regex'};
+  let last,monitoring=false;
+  function node(tag,text,cls){
+    const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;
+  }
+  function typeName(kind){
+    return root.TABackupReview.typeNames[kind]?tr(root.TABackupReview.typeNames[kind]):t(kind);
+  }
+  function label(where){
+    return typeName(where.kind)+(where.id==null?'':' · '+(where.name?where.name+' ':'')+'(#'+where.id+')');
+  }
+  function button(text,action){
+    const el=node('button',text,'btn btn-small');el.type='button';el.dataset.currentLibrary='';
+    el.onclick=async()=>{try{await action();}catch(error){ui().toast(tr(error.message),{kind:'error'});}};
+    return el;
+  }
+  async function current(report){
+    try{
+      const revision=await db().assertCurrent();
+      if(revision!==report.revision)return false;
+      if(report.backend==='indexedDB'){
+        const guard=await db().replacementGuard();
+        if(guard.token!==report.token || db().revision()!==report.revision)return false;
+      }
+      return true;
+    }catch{return false;}
+  }
+  async function checkVisible(){
+    const report=last,box=document.querySelector('[data-restore-verification]');
+    if(!box || !report)return;
+    if(report.epoch!==db().clearEpoch()){if(last===report)last=null;box.remove();return;}
+    if(report.checking || report.error || report.stale)return;
+    if(await current(report) || report!==last || !box.isConnected)return;
+    report.stale=true;updateStatus(box,report);
+  }
+  function monitor(){
+    if(monitoring)return;
+    monitoring=true;
+    root.addEventListener('quilvori-library-changed',checkVisible);
+    root.addEventListener('focus',checkVisible);
+    root.addEventListener('pageshow',checkVisible);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkVisible();});
+  }
+  async function verify(library,{mode,state=null,scope,snapshots=[],hints=[],expectedToken}){
+    const live=ui().state.lib,dbMode=!!db().database();
+    const report={mode,time:Date.now(),epoch:db().clearEpoch(),backend:dbMode?'indexedDB':'localStorage',
+      auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':'works',stale:false,checking:true};
+    last=report;
+    try{
+      report.revision=await db().assertCurrent();
+      let read,diskSnapshots;
+      if(dbMode){
+        read=state?await db().workingState(true):await db().readCommittedLibrary(hints.length>0);
+        if(snapshots.length){const owner=snapshots[0];diskSnapshots=await root.TAHistory.list(owner.kind,owner.id);}
+      }else{
+        // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
+        const raw=root.localStorage.getItem(root.TAStore.KEY);if(raw===null)throw Error('无法读取原始存档');
+        read={library:root.TAStore.verify(JSON.parse(raw)),revision:report.revision,token:null,boundWorks:[]};
+      }
+      report.token=read.token;
+      const unchanged=await current(report);
+      if(!unchanged || read.revision!==report.revision || (expectedToken!==undefined && read.token!==expectedToken) ||
+          (mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'){
+        report.stale=true;
+      }else{
+        report.result=root.TARecoveryVerification.compare(library,read.library,
+          {scope,state,diskState:read.state,snapshots:snapshots.length?snapshots:undefined,diskSnapshots,
+            hints:dbMode?hints:[],diskHints:read.syncHints,boundWorks:read.boundWorks});
+      }
+    }catch(error){
+      if(error.code==='library-revision')report.stale=true;
+      else report.error=String(error.message || error);
+    }
+    report.checking=false;
+    const note=document.getElementById('backup-note');
+    if(last===report && note){
+      const stage=note.closest('#stage');stage.querySelector('[data-restore-verification]')?.remove();
+      mount(stage);
+    }
+  }
+  async function guard(report){
+    if(report===last && !report.stale && await current(report))return true;
+    if(report===last){report.stale=true;const box=document.querySelector('[data-restore-verification]');if(box)updateStatus(box,report);}
+    ui().toast(t('outdated'),{kind:'warning'});return false;
+  }
+  function updateStatus(box,report){
+    const line=box.querySelector('[data-verification-status]');
+    if(report.checking){line.textContent=t('checking');return;}
+    if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+' '+tr(report.error);return;}
+    if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');for(const el of box.querySelectorAll('button[data-verify-action]'))el.disabled=true;return;}
+    line.textContent=t(report.result.differences.length?'differences':'match');
+  }
+  function rowAction(report,text,action){
+    const el=button(text,async()=>{if(await guard(report))await action();});
+    el.dataset.verifyAction='';el.disabled=report.stale;return el;
+  }
+  async function openBookCases(id){
+    await root.TASearch.open({kind:'book',id,field:'name',selectOnly:true});
+    const details=document.querySelector('details[data-context="trigger"]');
+    if(!details || !root.TAStore.sameId(ui().state.sel.book,id))return;
+    function test(){
+      if(!details.isConnected || !details.open || !root.TAStore.sameId(ui().state.sel.book,id))return;
+      const run=details.querySelector('[data-dialogue-run-all]');run?.focus();run?.click();
+    }
+    if(details.open)test();
+    else{details.addEventListener('toggle',test,{once:true});details.open=true;}
+  }
+  function destination(where){
+    const lib=ui().state.lib,row=Array.isArray(lib[where.kind])?root.TAStore.byId(lib[where.kind],where.id):null;
+    if(where.kind==='dialogueTests' && row){
+      if(row.bookId!=null && root.TAStore.byId(lib.worldBooks,row.bookId))return [tr('dialogue.openBook'),()=>root.TASearch.open({kind:'book',id:row.bookId,field:'name',selectOnly:true})];
+      const pick=document.querySelector('[data-detached-case]');
+      if(pick)return [t('inspectDetached'),()=>{
+        const current=document.querySelector('[data-detached-case]');if(!current)return;
+        current.value=String(row.id);current.dispatchEvent(new Event('change',{bubbles:true}));current.focus();}];
+    }
+    if(row && searchKinds[where.kind])return [tr('workPage.open'),()=>root.TASearch.open({kind:searchKinds[where.kind],id:where.id,
+      field:where.kind==='regexScripts'?'scriptName':'name',selectOnly:true})];
+    if(row && (where.kind==='assets' || where.kind==='quickReplySets')){
+      const page=where.kind==='assets'?'assets':'quick';return [tr('workPage.open'),()=>ui().openAddress(page+'.html#'+encodeURIComponent(where.id))];
+    }
+    if(where.kind==='drafts' && root.TAStudioDrafts.pending().some(d=>d.plan.id===where.id))
+      return [tr('workPage.open'),()=>root.NIJANStudio.openDraft(where.id)];
+    return [t('backupAction'),()=>document.getElementById('load-backup')?.focus()];
+  }
+  function list(box,id,title,items,render){
+    if(!items.length)return;
+    const details=node('details'),head=node('summary',title+' · '+items.length),rows=node('ul',undefined,'integrity-references');
+    details.dataset.verificationList=id;
+    const more=button(tr('显示更多'),()=>{const start=rows.childElementCount;append();const li=rows.children[start];li?.querySelector('button')?.focus();});
+    let visible=0;
+    function append(){
+      const page=items.slice(visible,visible+25);
+      for(const item of page){const li=node('li');render(li,item);rows.append(li);}
+      visible+=page.length;more.hidden=visible>=items.length;
+    }
+    details.append(head,rows,more);details.ontoggle=()=>{if(details.open && !visible)append();};
+    more.hidden=true;box.append(details);
+  }
+  function mount(stage){
+    const report=last;
+    if(!report)return;
+    if(report.epoch!==db().clearEpoch()){last=null;return;}
+    const box=node('section',undefined,'paper stack');box.dataset.restoreVerification='';box.dataset.noTranslate='';
+    const heading=node('h3',t('title')),line=node('p');line.dataset.verificationStatus='';line.setAttribute('role','status');
+    const when=new Date(report.time).toLocaleString(document.documentElement.lang||undefined);
+    box.append(heading,node('small',t(report.mode)+' · '+when,'help'),line);stage.querySelector('#backup-note').after(box);
+    const result=report.result;
+    if(result){
+      const count=node('details'),stats=node('ul');
+      for(const [kind,n] of Object.entries(result.checked))if(n){
+        const row=node('li',typeName(kind)+' · '+n);row.dataset.verificationCount=kind;stats.append(row);
+      }
+      count.append(node('summary',t('readback')),stats);box.append(count);
+      box.append(node('p',t('links',result.links),'help'));
+      const finding=(li,item)=>{
+        li.append(node('span',label(item.target)+(item.field?' · '+item.field:'')+' · '+t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':'')));
+        const [text,action]=item.reason==='missingHint' || item.reason==='changedHint'?
+          [t('locate'),()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id})]:destination(item.target);
+        li.append(document.createTextNode(' '),rowAction(report,text,action));
+      };
+      list(box,'differences',t('mismatches'),result.differences,finding);list(box,'attention',t('attention'),result.attention,finding);
+      list(box,'relink',t('relink'),result.relink,(li,work)=>{
+        li.append(node('span',label(work)),document.createTextNode(' '),rowAction(report,t('locate'),()=>root.TASyncOverviewPanel.open({kind:work.kind,id:work.id})));
+      });
+      list(box,'cases',tr('dialogue.cases'),result.caseBooks,(li,book)=>{
+        li.append(node('span',label({kind:'worldBooks',...book})+' · '+book.count),document.createTextNode(' '),rowAction(report,t('runCases'),()=>openBookCases(book.id)));
+      });
+      if(!result.relink.length && ((result.checked.characters || 0)+(result.checked.worldBooks || 0))>0){
+        const link=rowAction(report,t('locate'),()=>root.TASyncOverviewPanel.open({}));box.append(link);
+      }
+    }
+    box.append(node('small',report.backend==='localStorage'?t('legacy'):t(report.auxiliary),'help'));
+    updateStatus(box,report);monitor();void checkVisible();
+  }
+  root.TARestoreVerificationPanel={verify,mount};
+})(globalThis);

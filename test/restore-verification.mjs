@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const env=vm.createContext({structuredClone,Date});
+for(const file of ['store','work-backup','restore-verification','work-restore']){
+  vm.runInContext(readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env);
+}
+const {TAStore:store,TARecoveryVerification:verify,TAWorkRestore:one}=env;
+const plain=value=>JSON.parse(JSON.stringify(value));
+function fixture(){
+  return store.verify({
+    characters:[{id:0,name:'Keeper',avatarAssetId:0,embeddedBookId:'0'},{id:7,name:'Keeper',avatarAssetId:7,embeddedBookId:0}],
+    worldBooks:[{id:0,name:'Harbor',entries:[{id:0,stUid:0,comment:'Ferry',keys:['pier'],content:'Private tide schedule.'}]}],
+    assets:[{id:0,name:'Red',dataUrl:'data:private,portrait-only'},{id:7,name:'Blue',dataUrl:'data:private,blue'}],
+    dialogueTests:[{id:0,bookId:0,name:'Same title',dialogue:'Wait at the pier.',budget:512,recursion:false,scanDepth:2,expectations:[{id:'0',name:'Ferry',active:true}]}],
+    settings:{backupNote:'Private device note'},
+  });
+}
+const obj=(x)=>structuredClone(x);
+test('verifies persisted content, shared attachments and numeric IDs separately from genuine reconnect hints',()=>{
+  const expected=fixture(),saved=obj(expected);
+  saved.meta.updatedAt='another save';
+  saved.assets[0]=Object.fromEntries(Object.entries(saved.assets[0]).reverse());
+  const hints=[{kind:'characters',id:0,name:'Keeper.png'},{kind:'worldBooks',id:'0',name:'Harbor.json'}];
+  const report=verify.compare(expected,saved,{hints,diskHints:[hints[0]],boundWorks:[{kind:'worldBooks',id:0}]});
+  assert.deepEqual(plain(report.differences),[]);assert.deepEqual(plain(report.attention),[]);
+  assert.deepEqual(plain(report.links),{books:2,images:2,cases:1,sharedBooks:1});
+  assert.deepEqual(plain(report.caseBooks),[{id:0,name:'Harbor',count:1}]);
+  assert.deepEqual(plain(report.relink),[{kind:'characters',id:0,name:'Keeper'}]);
+  assert.equal(report.checked.characters,2);assert.equal(verify.compare(expected,saved).relink.length,0);
+  assert.doesNotMatch(JSON.stringify(report),/portrait-only|Private tide|Private device|Wait at/);
+  assert.equal(verify.compare(expected,saved,{hints:[hints[0]],diskHints:[]}).differences[0].reason,'missingHint');
+  const prior=[{...hints[0],name:'Prior.png'}];
+  assert.equal(verify.compare(expected,saved,{hints:[hints[0]],diskHints:prior}).differences[0].reason,'changedHint');
+  assert.deepEqual(plain(verify.compare(expected,saved,{hints:[{...hints[0],mayKeepExisting:true}],diskHints:prior}).differences),[]);
+});
+test('same row counts cannot hide a changed portrait, manuscript, case assertion or library metadata',()=>{
+  const expected=fixture(),saved=obj(expected);
+  saved.characters.reverse();saved.worldBooks[0].entries[0].content='Different body';saved.assets[0].dataUrl+='x';
+  saved.dialogueTests[0].expectations[0].active=false;saved.settings.backupNote='Changed note';
+  const result=verify.compare(expected,saved);
+  assert.deepEqual(plain(result.differences.map(d=>[d.reason,d.target.kind,d.field||''])),[
+    ['order','characters',''],['changed','worldBooks','entries[0].content'],['changed','dialogueTests','expectations[0].active'],
+    ['changed','assets','dataUrl'],['changed','library','settings.backupNote'],
+  ]);
+});
+test('detached cases, missing expected entries and dangling references are separate from readback differences',()=>{
+  const source=fixture();source.characters[1].avatarAssetId='lost-art';
+  source.dialogueTests[0].expectations.push({id:55,name:'Former bell',active:false});
+  source.dialogueTests.push({...source.dialogueTests[0],id:7,bookId:null,detachedBookId:'previous-book'});
+  const result=verify.compare(source,obj(source));
+  assert.equal(result.differences.length,0);
+  assert.deepEqual(plain(result.attention.map(i=>[i.reason,i.target.kind,i.target.id,i.relatedId])),[
+    ['reference','characters',7,'lost-art'],['expectation','dialogueTests',0,55],['detached','dialogueTests',7,'previous-book']
+  ]);
+});
+test('work-state verification checks actual draft and reply text, policy and duplicate snapshot multiplicity by owner',()=>{
+  const library=fixture(),book=library.worldBooks[0];
+  const snapshot={kind:'worldBooks',id:0,time:100,reason:'Manual',label:'Before',value:book};
+  const state={drafts:[{time:33,plan:{id:'draft',operations:[{value:{id:'preview',name:'Preview',description:'Draft text'}}]}}],
+    versions:[snapshot,snapshot],limits:[{kind:'worldBooks',id:0,keep:3}],records:[{id:'model',label:'Response',output:'body'}]};
+  const disk=obj(state);disk.drafts[0].plan.operations[0].value.description='another';disk.records[0].output='different';
+  disk.limits[0].keep=2;disk.versions.pop();
+  const result=verify.compare(library,library,{state,diskState:disk});assert.equal(result.differences.length,4);
+  assert.deepEqual(plain(result.differences.map(d=>[d.reason,d.target.kind,d.target.id])),[
+    ['changed','drafts','draft'],['changed','records','model'],['changed','worldBooks',0],['missingVersion','worldBooks',0]
+  ]);
+  assert.equal(result.checked.versions,2);
+  assert.equal(verify.compare(library,library,{snapshots:[snapshot],diskSnapshots:[...state.versions,snapshot]}).differences.length,0);
+});
+test('single-work verification scopes repeated case imports and all selected attachments to their final owners',()=>{
+  const file=fixture(),live=fixture(),key=(kind,id)=>JSON.stringify([kind,String(id)]);let seq=0;
+  live.characters[1].avatarAssetId='previously-missing';file.dialogueTests[0].dialogue='New edition';
+  const options={mode:'replace',snapshots:new Set(),dependencies:new Set([key('dialogueTests',0)])};
+  const build=lib=>one.materialize(lib,one.review(lib,file,null,'worldBooks',0),options,kind=>kind+(++seq));
+  const first=build(live),again=build(first.candidate);
+  assert.equal(first.addedCases,1);assert.equal(again.addedCases,0);
+  assert.deepEqual(plain(first.scope),plain(again.scope));
+  const scope=first.scope,caseId=scope.find(x=>x.kind==='dialogueTests').id;assert.notEqual(caseId,0);
+  const disk=obj(again.candidate);
+  const old=disk.dialogueTests.find(d=>d.id===0);old.dialogue='unrelated local case';
+  const result=verify.compare(again.candidate,disk,{scope});
+  assert.equal(result.differences.length,0);assert.equal(result.attention.length,0);assert.equal(result.checked.dialogueTests,1);
+  disk.dialogueTests.find(d=>d.id===caseId).bookId=7;
+  assert.equal(verify.compare(again.candidate,disk,{scope}).differences[0].target.id,caseId);
+});

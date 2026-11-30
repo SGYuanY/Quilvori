@@ -406,7 +406,7 @@
     });
     return copy;
   }
-  function backupOf(library,workState) {
+  function backupOf(library,workState,syncHints) {
     let portableState=workState;
     if(Array.isArray(workState?.records)){
       // v2 readers through 0.4.2 require every model response to contain text.
@@ -434,12 +434,14 @@
       }
     }
     if(Object.keys(personaHistory).length)portableState={...portableState,personaHistory};
+    const hints=workState ? root.TAFileHints.forRestore(syncHints,library) : [];
     return {
       atelier: 'tavern-atelier',
       libraryVersion: 1,
       exportedAt: new Date().toISOString(),
       library:portableLibrary(library,workState!==undefined),
       ...(workState ? {backupVersion:2,workState:portableState} : {}),
+      ...(hints.length ? {syncHints:hints} : {}),
     };
   }
 
@@ -480,7 +482,8 @@
         for(const field of ['versions','limits'])if(Object.hasOwn(extra,field))
           state[field]=restoreIndexedRows(state[field],extra[field],'row',row=>row?.kind==='personas','personaHistory.'+field);
       }
-      return {library:portableLibrary(library,true),workState:root.TAWorkBackup.normalize(state)};
+      const hints=root.TAFileHints.forRestore(json.syncHints,library);
+      return {library:portableLibrary(library,true),workState:root.TAWorkBackup.normalize(state),...(hints.length?{syncHints:hints}:{})};
     }
     if ((json.backupVersion!==undefined && json.backupVersion!==1) || Object.hasOwn(json,'workState')) {
       throw new Error('工作状态备份格式不受支持');

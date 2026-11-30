@@ -236,25 +236,91 @@
   }
   // File authorizations and common versions belong to this device, outside library exports.
   const bindingStores={worldBooks:'worldSync',characters:'cardSync'};
+  const syncRange=name=>IDBKeyRange.bound([name],[name,[]]);
   function workBinding(kind,id) {
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
     return activeDatabase ? readControl(activeDatabase,[bindingStores[kind],id]).then(value=>value ?? null) : Promise.resolve(null);
+  }
+  function eachRecord(table,range,visit) {
+    return new Promise((resolve,reject)=>{
+      const walk=table.openCursor(range);
+      walk.onerror=()=>reject(walk.error);
+      walk.onsuccess=()=>{
+        const cursor=walk.result;
+        if(!cursor){resolve();return;}
+        try{visit(cursor.key,cursor.value);cursor.continue();}catch(error){reject(error);}
+      };
+    });
+  }
+  // Older device bindings can supply locators too. During backup, only keep the
+  // basename and last observed file hash as each potentially large base passes.
+  async function syncData(control,includeBindings) {
+    const groups=await Promise.all(Object.entries(bindingStores).map(async([kind,store])=>{
+      const boundWorks=[],bindings=[],local=new Map();
+      const [restored]=await Promise.all([request(control.getAll(syncRange(store+'Hint'))),
+        eachRecord(control,syncRange(store),(key,record)=>{
+          const id=key[1];
+          boundWorks.push({kind,id});
+          if(includeBindings)bindings.push({kind,id,record});
+          const hint=root.TAFileHints.clean({kind,id,name:record?.name,hash:record?.hash});
+          if(hint)local.set(String(id),hint);
+        })]);
+      const hints=new Map();
+      for(const row of restored){
+        const hint=root.TAFileHints.clean(row);
+        if(hint)hints.set(String(hint.id),hint);
+      }
+      for(const [id,hint] of local)hints.set(id,hint);
+      return {boundWorks,bindings,hints:[...hints.values()]};
+    }));
+    return {boundWorks:groups.flatMap(g=>g.boundWorks),bindings:groups.flatMap(g=>g.bindings),hints:groups.flatMap(g=>g.hints)};
+  }
+  async function syncInventory(){
+    if(!activeDatabase)return {bindings:[],hints:[],boundWorks:[]};
+    const control=activeDatabase.transaction('library').objectStore('library');
+    const [head,data]=await Promise.all([request(control.get(headKey)),syncData(control,true)]);
+    if(head?.seq!==currentRevision)throw staleRevision();
+    return data;
+  }
+  async function readCommittedLibrary(includeHints=false){
+    if(!activeDatabase)throw new Error('完整工作状态需要 IndexedDB');
+    const tx=activeDatabase.transaction(['library',records]),control=tx.objectStore('library');
+    const [head,token,parts,owners,hints]=await Promise.all([request(control.get(headKey)),request(control.get('workRevision')),
+      request(tx.objectStore(records).getAll()),Promise.all(Object.entries(bindingStores).map(async([kind,store])=>
+        (await request(control.getAllKeys(syncRange(store)))).map(key=>({kind,id:key[1]})))),
+      includeHints?Promise.all(Object.values(bindingStores).map(store=>request(control.getAll(syncRange(store+'Hint'))))):null]);
+    if(head?.seq!==currentRevision)throw staleRevision();
+    const library=unpack(parts);
+    return {library,revision:head.seq,token:token??null,boundWorks:owners.flat(),
+      ...(hints?{syncHints:root.TAFileHints.forRestore(hints.flat(),library)}:{})};
   }
   function updateBindings(control,batch,options,abort) {
     const change=options.fileBinding, reset=options.clear || options.transfer?.mode==='replace' || change?.reset;
     if(reset || batch.full){
       const layout=batch.full && batch.rows.find(row=>row.key===layoutKey).value;
       for(const [kind,store] of Object.entries(bindingStores)){
-        const range=IDBKeyRange.bound([store],[store,[]]);
-        if(reset){control.delete(range);continue;}
-        const ids=new Set(layout.find(([field])=>field===kind)?.[1]);
-        const cursor=control.openKeyCursor(range);
-        cursor.onsuccess=()=>{
-          const row=cursor.result;
-          if(!row)return;
-          if(!ids.has(row.key[1]))control.delete(row.key);
-          row.continue();
-        };
+        for(const prefix of [store,store+'Hint']){
+          const range=syncRange(prefix);
+          if(reset){control.delete(range);continue;}
+          const ids=new Set(layout.find(([field])=>field===kind)?.[1]);
+          const cursor=control.openKeyCursor(range);
+          cursor.onsuccess=()=>{
+            const row=cursor.result;
+            if(!row)return;
+            if(!ids.has(row.key[1]))control.delete(row.key);
+            row.continue();
+          };
+        }
+      }
+    }
+    for(const value of options.syncHints || []){
+      const hint=root.TAFileHints.clean(value);
+      if(!hint)continue;
+      const key=[bindingStores[hint.kind]+'Hint',hint.id];
+      if(reset)control.put(hint,key);
+      else {
+        const existing=control.getKey(key);
+        existing.onsuccess=()=>{if(existing.result===undefined)control.put(hint,key);};
       }
     }
     if(!change || reset)return;
@@ -263,15 +329,16 @@
     const key=[bindingStores[kind],change.id], prior=control.get(key);
     prior.onsuccess=()=>{
       if((prior.result?.stamp ?? null)!==change.expected){abort(conflict());return;}
+      control.delete([bindingStores[kind]+'Hint',change.id]);
       if(change.next)control.put(change.next,key);
       else control.delete(key);
     };
   }
-  function touchWork(tx) {
-    tx.objectStore('library').put(root.TAStore.uid('state'),'workRevision');
-    // Manual history changes can prune a selected snapshot without changing
-    // the manuscript revision. Library commits already send one notification.
-    if(tx.objectStoreNames.contains('versionInfo') && !tx.objectStoreNames.contains(records))
+  function touchWork(tx,revision) {
+    tx.objectStore('library').put(revision ?? root.TAStore.uid('state'),'workRevision');
+    // Independent work-state writes change the restore report token without
+    // changing the manuscript revision. Full library commits notify once.
+    if(!tx.objectStoreNames.contains(records))
       tx.addEventListener('complete',announceCommit,{once:true});
   }
   async function replacementGuard() {
@@ -288,16 +355,18 @@
     const names=['library','drafts','creationRecords','versions','versionLimits'];
     if(withLibrary)names.push(records);
     const expected=currentRevision,tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
-    const [head,token,drafts,versions,model,keys,limits,parts]=await Promise.all([
+    const [head,token,drafts,versions,model,keys,limits,parts,files]=await Promise.all([
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
       request(policies.getAllKeys()),request(policies.getAll()),withLibrary?request(tx.objectStore(records).getAll()):null,
+      withLibrary || allowDetached?syncData(ctrl,false):null,
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
     const work=root.TAWorkBackup.normalize({drafts,versions,records:model,limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
     })});
-    return {token:token??null,state:work,library:withLibrary?unpack(parts):null};
+    return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,
+      ...(files?{syncHints:(head?.seq??0)===expected?files.hints:[],boundWorks:files.boundWorks}:{})};
   }
   function restoreWork(tx,transfer) {
     const history=root.TAHistory, state=transfer.data;
@@ -360,7 +429,7 @@
             }
             if (importSnapshots.length) history.appendImported(tx,importSnapshots,snapshots,abort);
             else if (snapshots.length) history.append(tx,snapshots);
-            if (clear || transfer || draft || snapshots.length || importSnapshots.length) touchWork(tx);
+            if (clear || transfer || draft || snapshots.length || importSnapshots.length) touchWork(tx,transfer?.epoch);
           } catch (error) { abort(error); }
         }
         if (batch.full) {
@@ -508,7 +577,7 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints)=>{
       if (locked) throw new Error('请先恢复资料库。');
       let batch;
       const promote=scopes?.some(([field])=>flatCollections.has(field));
@@ -519,7 +588,7 @@
         batch=pack(data);
       }
       return enqueue(async()=>{
-        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding});
+        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,syncHints});
         if(transfer)clearEpoch=transfer.epoch;
       });
     };
@@ -534,11 +603,11 @@
         catch (_) {return '旧迁移副本未能清除';}
       });
     };
-    store.recover=async(raw,library,transfer)=>{
+    store.recover=async(raw,library,transfer,syncHints)=>{
       if (!locked || raw!==damaged.raw) throw conflict();
       const batch=pack(store.verify(structuredClone(library)));
       const guard=legacyDamage ? ()=>localStorage.getItem(store.KEY)===legacyDamage.raw : undefined;
-      await enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive:legacyDamage,guard,transfer,fileBinding:{reset:true}}));
+      await enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive:legacyDamage,guard,transfer,fileBinding:{reset:true},syncHints}));
       if(transfer)clearEpoch=transfer.epoch;
       locked=false;
     };
@@ -567,5 +636,6 @@
     } catch(error) {loaded={unavailable:true,message:error.message};}
     root.TAUI.mount(views,loaded);
   }
-  root.TALibraryDB={start,workingState,reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
+  root.TALibraryDB={start,workingState,readCommittedLibrary,syncInventory,syncHints:async()=>(await syncInventory()).hints,
+    reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
 })(globalThis);

@@ -5,7 +5,7 @@ async function syncRequest(channel,...args) {
   if (result.ok) return result.value;
   // contextBridge copies only the standard fields of Error. A plain rejection
   // carries the stable code and message across both isolation boundaries.
-  const names={'world-sync':'WorldSyncError','card-sync':'CardSyncError','persona-sync':'PersonaSyncError'};
+  const names={'world-sync':'WorldSyncError','card-sync':'CardSyncError','persona-sync':'PersonaSyncError','sync-directory':'SyncDirectoryError'};
   throw {name:names[channel.split(':')[0]],code:result.code,message:result.code};
 }
 
@@ -28,6 +28,12 @@ contextBridge.exposeInMainWorld('nijanDesktop', {
   cardSyncRead: target => syncRequest('card-sync:read',target),
   cardSyncWrite: (target,hash,bytes,operationId) => syncRequest('card-sync:write',target,hash,bytes,operationId),
   cardSyncRestore: (target,hash,operationId) => syncRequest('card-sync:restore',target,hash,operationId),
+  syncDirectoryPick: mode => syncRequest('sync-directory:pick',mode),
+  syncDirectoryRead: (scope,key) => syncRequest('sync-directory:read',scope,key),
+  syncDirectoryConfirm: (scope,key,hash) => syncRequest('sync-directory:confirm',scope,key,hash),
+  syncDirectoryLocate: (scope,kind,target) => syncRequest('sync-directory:locate',scope,kind,target),
+  syncDirectoryPeek: (kind,target) => syncRequest('sync-directory:peek',kind,target),
+  syncDirectoryClose: scope => syncRequest('sync-directory:close',scope),
   personaSyncPick: (file,profile,key) => syncRequest('persona-sync:bind',webUtils.getPathForFile(file),profile,key),
   personaSyncWrite: (target,hash,changes,operationId) => syncRequest('persona-sync:write',target,hash,changes,operationId),
   personaSyncRestore: (target,hash,operationId) => syncRequest('persona-sync:restore',target,hash,operationId),

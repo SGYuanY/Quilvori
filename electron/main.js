@@ -9,6 +9,7 @@ const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
 const cardFiles = require('./card-sync');
+const syncDirectories = require('./sync-directory');
 const personaFiles = require('./persona-sync');
 const themeInstall = require('./theme-install');
 const themeCatalog = require('../js/theme-catalog');
@@ -23,6 +24,8 @@ const primaryInstance = app.requestSingleInstanceLock();
 let mainWindow = null;
 
 const folders = createFolderScan(path.join(app.getPath('userData'), 'folders.json'), fs.promises);
+const fileServices={characters:cardFiles.createCardSync(app.getPath('userData')),worldBooks:worldFiles.createWorldSync(app.getPath('userData'))};
+const selectedFiles=syncDirectories.createSyncDirectory(fileServices);
 
 function createWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
@@ -42,7 +45,10 @@ function createWindow() {
     },
   });
   mainWindow = win;
-  win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
+  win.on('closed', () => { if (mainWindow === win) {selectedFiles.invalidate();mainWindow = null;} });
+  win.webContents.on('did-start-navigation',details=>{
+    if(details.isMainFrame && !details.isSameDocument)selectedFiles.invalidate();
+  });
   installNavigationPolicy(win.webContents, appRoot, url => shell.openExternal(url));
   win.loadFile(path.join(__dirname, '..', 'index.html'));
   return win;
@@ -112,13 +118,38 @@ function registerSync(kind,{service,publicError,folder,label,extensions}) {
   handle('restore',(_event,target,hash,operationId)=>service.restore(target,hash,operationId));
 }
 registerSync('world',{
-  service:worldFiles.createWorldSync(app.getPath('userData')),publicError:worldFiles.publicError,
+  service:fileServices.worldBooks,publicError:worldFiles.publicError,
   folder:'worlds',label:'SillyTavern World Info',extensions:['json'],
 });
 registerSync('card',{
-  service:cardFiles.createCardSync(app.getPath('userData')),publicError:cardFiles.publicError,
+  service:fileServices.characters,publicError:cardFiles.publicError,
   folder:'cards',label:'SillyTavern character cards',extensions:['png','json'],
 });
+function directoryHandler(action,operation) {
+  handleTrusted('sync-directory:'+action,async(event,...args)=>{
+    const owner=mainWindow;
+    if(!ownsWindow(event,owner))return {ok:false,code:'sync.directoryStale'};
+    try{
+      const value=await operation(owner,...args);
+      if(!ownsWindow(event,owner))return {ok:false,code:'sync.directoryStale'};
+      return {ok:true,value};
+    }catch(error){return {ok:false,code:syncDirectories.publicError(error)};}
+  });
+}
+directoryHandler('pick',async(owner,mode)=>{
+  if(!['directory','characters','worldBooks'].includes(mode))throw Object.assign(new Error(),{code:'sync.directoryProfile'});
+  const ticket=selectedFiles.begin();
+  const options=mode==='directory' ? {properties:['openDirectory']} : {properties:['openFile','multiSelections'],
+    filters:mode==='characters'?[{name:'SillyTavern character cards',extensions:['png','json']}]:[{name:'SillyTavern World Info',extensions:['json']}]};
+  const result=await dialog.showOpenDialog(owner,options);
+  if(result.canceled || !result.filePaths.length)return null;
+  return selectedFiles.select(mode,result.filePaths,ticket);
+});
+directoryHandler('read',(_owner,scope,key)=>selectedFiles.read(scope,key));
+directoryHandler('confirm',(_owner,scope,key,hash)=>selectedFiles.confirm(scope,key,hash));
+directoryHandler('locate',(_owner,scope,kind,target)=>selectedFiles.locate(scope,kind,target));
+directoryHandler('peek',(_owner,kind,target)=>selectedFiles.peek(kind,target));
+directoryHandler('close',(_owner,scope)=>selectedFiles.close(scope));
 const personaService=personaFiles.createPersonaSync();
 for(const method of ['bind','write','restore']){
   handleTrusted('persona-sync:'+method,async(event,...args)=>{
