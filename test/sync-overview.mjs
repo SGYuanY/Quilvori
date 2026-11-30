@@ -183,9 +183,24 @@ test('PNG edition choice is explicit and a changed portrait stays visible next t
     setup({characters:[card]});
     const variant=await overview.scan(source);
     assert.equal(variant.rows[0].status,'variant');assert.ok(variant.rows[0].file.aliases.includes('Pilot'));
+    const editions=await variant.inspect('characters',0,'dual');
+    assert.ok(editions.requiresEdition);
+    assert.ok(editions.editionDifferences.some(d=>d.field==='description' && d.disk==='Original' && d.local==='V3 text'));
     const selected=await variant.inspect('characters',0,'dual','chara');
-    assert.equal(selected.status,'first');assert.ok(selected.differences.some(d=>d.field==='portrait'));
-    assert.ok((await variant.inspect('characters',0,'dual','ccv3')).differences.some(d=>d.field==='description'));
+    assert.equal(selected.status,'first');assert.equal(selected.edition,'chara');assert.equal(selected.excerpt,'Original');
+    assert.ok(selected.differences.some(d=>d.field==='portrait'));
+    const third=await variant.inspect('characters',0,'dual','ccv3');
+    assert.equal(third.edition,'ccv3');assert.equal(third.excerpt,'V3 text');assert.ok(third.differences.some(d=>d.field==='description'));
+    const opening='📖'.repeat(500);
+    const long=TAPng.writeCardVariants(image,{chara:nativeCard(opening+'Paper ending'),ccv3:{...v3,data:{...v3.data,description:opening+'Digital ending'}}});
+    const longBook=await overview.scan(directory([item('characters','long','Captain.png',long)]).source);
+    const ending=(await longBook.inspect('characters',0,'long')).editionDifferences.find(d=>d.field==='description');
+    assert.ok(ending.disk.endsWith('Paper ending') && ending.local.endsWith('Digital ending'));
+    assert.ok(ending.disk.isWellFormed() && ending.disk.length<245);
+    setup({characters:[card],bindings:[{kind:'characters',id:0,record:{name:'Captain.png',stamp:'await',needsVerify:true}}]});
+    const waiting=await overview.scan(source),pending=await waiting.inspect('characters',0,'dual');
+    assert.equal(waiting.rows[0].status,'verify');assert.equal(pending.status,'verify');assert.ok(pending.requiresEdition);
+    assert.equal((await waiting.inspect('characters',0,'dual','ccv3')).status,'verify');
     const single=TAPng.writeCardVariants(image,{chara:base}), local=structuredClone(card);
     const art=await TAPng.portraitFingerprint(image);
     // Two valid single-pixel RGBA portraits with different colors.

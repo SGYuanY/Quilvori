@@ -4,6 +4,7 @@
   const ui=()=>root.TAUI,db=()=>root.TALibraryDB,tr=(key,vars)=>ui().t(key,vars);
   const t=(key,vars)=>tr('verifyRestore.'+key,vars);
   const searchKinds={characters:'character',worldBooks:'book',personas:'persona',promptPresets:'preset',regexScripts:'regex'};
+  const startupKey='quilvoriRestoreCheck';
   let last,monitoring=false;
   function node(tag,text,cls){
     const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;
@@ -12,7 +13,10 @@
     return root.TABackupReview.typeNames[kind]?tr(root.TABackupReview.typeNames[kind]):t(kind);
   }
   function label(where){
-    return typeName(where.kind)+(where.id==null?'':' · '+(where.name?where.name+' ':'')+'(#'+where.id+')');
+    const rows=ui().state.lib?.[where.kind];
+    const found=where.id!=null && !where.name && !last?.stale && Array.isArray(rows)?root.TAStore.byId(rows,where.id):null;
+    const name=where.name || found?.name || found?.scriptName || found?.comment;
+    return typeName(where.kind)+(where.id==null?'':' · '+(name?name+' ':'')+'(#'+where.id+')');
   }
   function button(text,action){
     const el=node('button',text,'btn btn-small');el.type='button';el.dataset.currentLibrary='';
@@ -48,8 +52,9 @@
   }
   async function verify(library,{mode,state=null,scope,snapshots=[],hints=[],expectedToken}){
     const live=ui().state.lib,dbMode=!!db().database();
+    const startup=mode==='startup' || mode==='previous';
     const report={mode,time:Date.now(),epoch:db().clearEpoch(),backend:dbMode?'indexedDB':'localStorage',
-      auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':'works',stale:false,checking:true};
+      auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':mode==='previous'?'previousWorks':'works',stale:false,checking:true};
     last=report;
     try{
       report.revision=await db().assertCurrent();
@@ -61,11 +66,12 @@
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
         const raw=root.localStorage.getItem(root.TAStore.KEY);if(raw===null)throw Error('无法读取原始存档');
         read={library:root.TAStore.verify(JSON.parse(raw)),revision:report.revision,token:null,boundWorks:[]};
+        if(startup && root.crypto?.subtle)report.legacyHash=await root.TAFileSync.digest(new TextEncoder().encode(raw));
       }
       report.token=read.token;
       const unchanged=await current(report);
       if(!unchanged || read.revision!==report.revision || (expectedToken!==undefined && read.token!==expectedToken) ||
-          (mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'){
+          (!startup && ((mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'))){
         report.stale=true;
       }else{
         report.result=root.TARecoveryVerification.compare(library,read.library,
@@ -83,21 +89,64 @@
       mount(stage);
     }
   }
+  // One navigation entry carries only report counts, identifiers and field
+  // locations. Work bodies, labels, filenames and exception text stay out.
+  function stageStartup(){
+    const report=last;
+    if(!report || (report.backend==='localStorage' && !report.error && !report.stale && !report.legacyHash))return false;
+    const {mode,time,backend,revision,token,auxiliary,stale,result,legacyHash}=report;
+    try{
+      const value=JSON.stringify({mode,time,backend,revision,token,auxiliary,stale,result,legacyHash,error:!!report.error},
+        (key,value)=>key==='name'?undefined:value);
+      // Keep especially large reports in this window and reopen the workbench in place.
+      if(value.length>128*1024)return false;
+      root.history.replaceState({...root.history.state,[startupKey]:value},'','#/backup');
+      return true;
+    }catch{return false;}
+  }
+  function pendingStartup(){return typeof root.history?.state?.[startupKey]==='string';}
+  async function resumeStartup(){
+    if(!pendingStartup())return;
+    const {[startupKey]:value,...rest}=root.history.state;
+    try{root.history.replaceState(rest,'');}catch{/* The current document can still display the one-time report. */}
+    let report;
+    try{report=JSON.parse(value);}catch{return;}
+    if(!report || !['startup','previous'].includes(report.mode) || !Number.isFinite(report.time))return;
+    if(report.result && ['differences','attention','sharedReaders','relink','caseBooks'].some(key=>!Array.isArray(report.result[key])))return;
+    if(!report.result && !report.error && !report.stale)return;
+    last=report;report.epoch=db().clearEpoch();report.checking=true;
+    try{
+      if(report.backend!==(db().database()?'indexedDB':'localStorage'))report.stale=true;
+      else if(!report.error && !report.stale){
+        if(report.backend==='localStorage'){
+          // Legacy revisions count saves in one window only. Match the actual
+          // stored text across reload before using the new window's revision.
+          const raw=root.localStorage.getItem(root.TAStore.KEY);
+          report.stale=raw===null || !report.legacyHash || await root.TAFileSync.digest(new TextEncoder().encode(raw))!==report.legacyHash;
+          report.revision=await db().assertCurrent();
+        }else report.stale=!await current(report);
+      }
+    }catch{report.error=true;}
+    delete report.legacyHash;report.checking=false;
+    const box=document.querySelector('[data-restore-verification]');
+    if(box && last===report)updateStatus(box,report);
+  }
   async function guard(report){
-    if(report===last && !report.stale && await current(report))return true;
+    if(report===last && !report.checking && !report.error && !report.stale && await current(report) && report===last && !report.stale)return true;
     if(report===last){report.stale=true;const box=document.querySelector('[data-restore-verification]');if(box)updateStatus(box,report);}
     ui().toast(t('outdated'),{kind:'warning'});return false;
   }
   function updateStatus(box,report){
     const line=box.querySelector('[data-verification-status]');
+    for(const el of box.querySelectorAll('button[data-verify-action]'))el.disabled=!!(report.checking || report.error || report.stale);
     if(report.checking){line.textContent=t('checking');return;}
-    if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+' '+tr(report.error);return;}
-    if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');for(const el of box.querySelectorAll('button[data-verify-action]'))el.disabled=true;return;}
+    if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+(report.error===true?'':' '+tr(report.error));return;}
+    if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');return;}
     line.textContent=t(report.result.differences.length?'differences':'match');
   }
   function rowAction(report,text,action){
     const el=button(text,async()=>{if(await guard(report))await action();});
-    el.dataset.verifyAction='';el.disabled=report.stale;return el;
+    el.dataset.verifyAction='';el.disabled=!!(report.checking || report.error || report.stale);return el;
   }
   async function openBookCases(id){
     await root.TASearch.open({kind:'book',id,field:'name',selectOnly:true});
@@ -158,6 +207,11 @@
       }
       count.append(node('summary',t('readback')),stats);box.append(count);
       box.append(node('p',t('links',result.links),'help'));
+      list(box,'shared',t('readers'),result.sharedReaders,(li,reader)=>{
+        const card={kind:'characters',id:reader.id};
+        li.append(node('span',label({kind:'worldBooks',id:reader.bookId})+' · '+label(card)),document.createTextNode(' '),
+          rowAction(report,tr('workPage.open'),()=>root.TASearch.open({kind:'character',id:reader.id,field:'name',selectOnly:true})));
+      });
       const finding=(li,item)=>{
         li.append(node('span',label(item.target)+(item.field?' · '+item.field:'')+' · '+t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':'')));
         const [text,action]=item.reason==='missingHint' || item.reason==='changedHint'?
@@ -178,5 +232,5 @@
     box.append(node('small',report.backend==='localStorage'?t('legacy'):t(report.auxiliary),'help'));
     updateStatus(box,report);monitor();void checkVisible();
   }
-  root.TARestoreVerificationPanel={verify,mount};
+  root.TARestoreVerificationPanel={verify,mount,stageStartup,pendingStartup,resumeStartup};
 })(globalThis);

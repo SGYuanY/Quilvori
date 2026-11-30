@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtemp,mkdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {publicFiles} from '../scripts/package-files.mjs';
+
+test('both distributions emit identical bytes from LF and CRLF checkouts without altering binary artwork',async t=>{
+  const base=await realpath(os.tmpdir()),root=await mkdtemp(path.join(base,'quilvori-package-inputs-'));
+  t.after(async()=>{
+    const target=await realpath(root);
+    assert.equal(path.dirname(target),base);
+    assert.ok(path.basename(target).startsWith('quilvori-package-inputs-'));
+    await rm(target,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  });
+  execFileSync('git',['init','-q'],{cwd:root,windowsHide:true});
+  execFileSync('git',['config','core.autocrlf','false'],{cwd:root,windowsHide:true});
+  const texts=['index.html','NOTICE','LICENSE','LICENSING.md','CONTRIBUTING.md','img/resources/ATTRIBUTION.md',
+    'js/library.js','css/work.css','img/cover.svg','fonts/OFL.txt','electron/main.js','electron/preload.js'];
+  const lf=Buffer.from('\uFEFF潮汐 café\nkeep\ra literal CR\n','utf8');
+  const crlf=Buffer.from(lf.toString('utf8').replaceAll('\n','\r\n'),'utf8');
+  const artwork=Buffer.from([0,255,13,10,128,13,0,10]);
+  for(const name of [...texts,'img/cover.png','fonts/test.woff2']){
+    const file=path.join(root,name);
+    await mkdir(path.dirname(file),{recursive:true});
+    await writeFile(file,texts.includes(name)?lf:artwork);
+  }
+  execFileSync('git',['add','--','.'],{cwd:root,windowsHide:true});
+  const before=new Map();
+  for(const desktop of [false,true])before.set(desktop,await publicFiles(root,{desktop}));
+  for(const name of texts)await writeFile(path.join(root,name),crlf);
+  for(const desktop of [false,true]){
+    const after=await publicFiles(root,{desktop});
+    assert.deepEqual(after,before.get(desktop));
+    assert.deepEqual(after.get('fonts/OFL.txt'),lf);
+    assert.deepEqual(after.get('img/cover.png'),artwork);
+    assert.deepEqual(after.get('fonts/test.woff2'),artwork);
+    assert.equal(after.has('electron/main.js'),desktop);
+  }
+  assert.deepEqual(await readFile(path.join(root,'index.html')),crlf);
+});

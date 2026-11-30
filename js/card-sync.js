@@ -777,16 +777,18 @@
     if(record && record.name!==file.name)throw fault('sync.filename');
     if(file.size>64*1024*1024)throw fault('card-sync-too-large');
     const bytes=new Uint8Array(await file.arrayBuffer());
-    return {name:file.name,bytes,hash:await root.TAFileSync.digest(bytes)};
+    return {name:file.name,bytes,hash:await root.TAFileSync.digest(bytes),slot:root.TAFileSync.webSlot(file)};
   }
   function link(record,file) {
     const clean={...record,name:file.name,target:file.target ?? null,mode:file.target?'desktop':'web'};
+    if(file.slot)clean.slot=file.slot;
+    else if(record?.target!==file.target)delete clean.slot;
     delete clean.pending;
     return clean;
   }
-  async function persist(snapshot,record,next,job,asset) {
+  async function persist(snapshot,record,next,job,asset,verifiedDownload) {
     const lib=ui().state.lib,card=snapshot.card;
-    const fileBinding={kind:'characters',id:card.id,expected:record?.stamp ?? null,
+    const fileBinding={kind:'characters',id:card.id,expected:record?.stamp ?? null,verifiedDownload,
       next:next ? {...next,stamp:root.TAStore.uid('link')} : null};
     agreed(snapshot);
     if(!job) {
@@ -835,8 +837,11 @@
     if(!await ui().flush())throw fault('sync.staleWork');
     const snapshot=structuredClone(current(id));
     let record=await binding(id);
+    if(record?.target)await db().assertFileOwner?.('characters',snapshot.card.id,record);
     const file=await choose(record,selectedFile);
     if(!file)return null;
+    if(record?.needsVerify && file.name!==record.name)throw fault('sync.awaitDownload');
+    if(!record?.target)await db().assertFileOwner?.('characters',snapshot.card.id,file);
     const decoded=core().decode(file.bytes,file.name);
     let message='';
     if(record?.pending) {
@@ -866,7 +871,8 @@
     const art=await images().inspect(snapshot,decoded,record,baseArt,baseLocalArt);
     const plan=core().review(base,snapshot.card,snapshot.book,raw,file.name);
     agreed(snapshot);
-    return {...view,variant,plan,art,rows:art?.row?[art.row,...plan.rows]:plan.rows,
+    const verificationMismatch=!!(record?.needsVerify && !base);
+    return {...view,variant,plan,art,verificationMismatch,message:verificationMismatch?'sync.awaitDownload':view.message,rows:art?.row?[art.row,...plan.rows]:plan.rows,
       instruction:base?'sync.compareHelp':'card.firstHelp'};
   }
   async function makeJob(view,choices,result) {
@@ -905,7 +911,7 @@
     agreed(snapshot);
     return {job,bytes,decoded};
   }
-  async function finish(snapshot,record,file,decoded,job,needsVerify,asset) {
+  async function finish(snapshot,record,file,decoded,job,needsVerify,asset,verifiedDownload) {
     if(job.replaceBook && (await db().worldBinding(job.book.id) || !exclusive(snapshot.card.id,job.book.id)))throw fault('sync.staleWork');
     const next={...link(record,file),variant:job.variant,ownedBookId:job.ownedBookId,needsVerify,
       localArtId:job.card.avatarAssetId ?? null,localArtHash:job.baseArt ? await assetHash(asset || snapshot.asset) : null};
@@ -916,14 +922,23 @@
       next.hash=file.hash;next.checkedAt=Date.now();delete next.downloadHash;delete next.downloadArt;delete next.downloadLocalArt;
     }
     if(file.receipt?.kind==='write' && file.receipt.operationId===job.operationId)next.lastWrite=job.operationId;
-    await persist(snapshot,record,next,job,asset);
+    await persist(snapshot,record,next,job,asset,verifiedDownload);
   }
   async function adopt(job,bytes) {
     return job.assetId ? images().makeAsset(job.assetId,job.card.name+' · '+ui().t('头像'),bytes) : null;
   }
   async function apply(view,choices) {
-    const {snapshot,record,file,plan}=view;
+    const {snapshot,file,plan}=view;
+    let record=view.record,verifiedDownload;
     agreed(snapshot);
+    if(record?.needsVerify){
+      if(!record.downloadHash || record.downloadHash!==file.hash)throw fault('sync.awaitDownload');
+      verifiedDownload=record.downloadHash;
+      // A new local edit may require a second download immediately after verifying the first one.
+      record={...record,base:core().select(view.decoded,view.variant),baseArt:record.downloadArt ?? null,
+        baseLocalArt:record.downloadLocalArt ?? null,hash:file.hash,checkedAt:Date.now(),needsVerify:false};
+      delete record.downloadHash;delete record.downloadArt;delete record.downloadLocalArt;
+    }
     const {job,bytes,decoded}=await makeJob(view,choices,core().resolve(plan,choices));
     const changed=job.outputHash!==file.hash;
     const asset=await adopt(job,bytes);
@@ -933,16 +948,16 @@
       download(file.name,bytes);return 'sync.downloadOnly';
     }
     if(!file.target){
-      await finish(snapshot,record,file,decoded,job,changed,asset);
+      await finish(snapshot,record,file,decoded,job,changed,asset,verifiedDownload);
       if(changed)download(file.name,bytes);
       return changed?'card.exported':'sync.matched';
     }
     if(!changed){
       const latest=await root.nijanDesktop.cardSyncRead(file.target);
       if(latest.hash!==file.hash)throw fault('card-sync-changed');
-      await finish(snapshot,record,latest,decoded,job,false,asset);return 'sync.matched';
+      await finish(snapshot,record,latest,decoded,job,false,asset,verifiedDownload);return 'sync.matched';
     }
-    const staged=await persist(snapshot,record,{...link(record,file),pending:job});
+    const staged=await persist(snapshot,record,{...link(record,file),pending:job},null,null,verifiedDownload);
     agreed(snapshot);
     const latest=await root.nijanDesktop.cardSyncWrite(file.target,file.hash,bytes,job.operationId);
     const result=await recover(snapshot,staged,latest,core().decode(latest.bytes,file.name),asset);
@@ -1017,9 +1032,14 @@
     if(!row[side+'Present'])return t('sync.absent');
     return typeof row[side]==='string' ? row[side] : JSON.stringify(row[side],null,2);
   }
-  async function prepare(view) {
+  async function prepare(view,reviewedEdition) {
     let edition;
-    if(view.decoded.needsVariant){
+    if(reviewedEdition){
+      if(view.file.hash!==reviewedEdition.hash || !view.decoded.needsVariant || !Object.hasOwn(view.decoded.variants,reviewedEdition.edition)){
+        throw Object.assign(new Error('sync.directoryStale'),{code:'sync.directoryStale'});
+      }
+      edition=reviewedEdition.edition;
+    }else if(view.decoded.needsVariant){
       const content=element('div');content.className='world-sync-review';content.dataset.cardVariants='';
       content.append(textValue('strong',view.file.name),element('p',t('card.variantHelp')));
       const list=element('div');list.className='card-variant-list';
@@ -1064,6 +1084,7 @@
       dirty:root.TACardSyncSession.dirty,prepare,rowTitle:title,rowView:portrait,webHelp:'card.webHelp',desktopHelp:'card.desktopHelp',
       unlinkHelp:'card.unlinkHelp',exported:'card.exported',cleanup:view=>view.imageUrls?.forEach(url=>URL.revokeObjectURL(url)),
       introduction(host,view){
+        if(view.decoded.needsVariant && view.variant)host.append(element('p',t('overview.edition')+' · '+(view.variant==='chara'?'V2 · chara':'V3 · ccv3')));
         if(view.art?.thumbnail)host.append(element('p',t('card.thumbnail')));
         if(view.art?.unverifiedThumbnail)host.append(element('p',t('card.unverifiedThumbnail')));
         if(view.plan.rows.some(row=>row.field.startsWith('character_book')))host.append(element('p',t('card.bookHelp')));

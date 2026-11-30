@@ -8,7 +8,7 @@
   interface Hint extends Key {name: string; hash?: string; mayKeepExisting?: boolean;}
   interface Target {kind: string; id?: Id; name?: string; bookId?: Id;}
   interface Finding {reason: string; target: Target; field?: string; relatedId?: Id;}
-  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; dialogueTests: Item[];}
+  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];}
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
   interface Archive {id: Id; label?: string;}
@@ -31,6 +31,7 @@
   const key=({kind,id}:Key)=>JSON.stringify([kind,String(id)]);
   const index=(rows:Item[])=>new Map(rows.map(row=>[String(row.id),row]));
   const fields=(v:unknown):v is Fields=>typeof v==='object' && v!==null && !Array.isArray(v);
+  const cardBook=(row:Item)=>row.embeddedBookId ?? (fields(row.source)?row.source.embeddedBookId:null);
   function target(kind:string,row:Item):Target {
     return {kind,id:row.id,name:row.name || row.scriptName || row.comment || '',
       ...(kind==='dialogueTests' && isId(row.bookId)?{bookId:row.bookId}:{})};
@@ -62,7 +63,7 @@
   function compare(expected:Library,saved:Library,options:Options={}) {
     const checked:Record<string,number>=Object.create(null);
     const differences:Finding[]=[],attention:Finding[]=[];
-    const links={books:0,images:0,cases:0,sharedBooks:0};
+    const links={books:0,images:0,packs:0,cases:0,sharedBooks:0};
     const caseBooks=new Map<string,{id: Id; name: string; count: number}>();
     const bound = new Set((options.boundWorks || []).map(key));
     const diskHints=new Map((options.diskHints || []).map(hint=>[key(hint),hint]));
@@ -70,23 +71,27 @@
     const selected=options.scope && new Set(options.scope.map(key));
     const selectedKinds=options.scope && new Set(options.scope.map(item=>item.kind));
     const includes=(kind:string,id:Id)=>!selected || selected.has(key({kind,id}));
-    const books=index(saved.worldBooks),assets=index(saved.assets);
-    const bookReaders=new Map<string,number>(),entries=new Map<string,Set<string>>();
-    function reference(kind:string,row:Item,field:string,id:unknown,rows:Map<string,Item>,count:'books'|'images'|'cases'){
+    const books=index(saved.worldBooks),assets=index(saved.assets),packs=index(saved.stickerPacks);
+    const involvedBooks=new Set<string>(),entries=new Map<string,Set<string>>();
+    function reference(kind:string,row:Item,field:string,id:unknown,rows:Map<string,Item>,count:'books'|'images'|'packs'|'cases'){
       if(!isId(id))return;
-      if(rows.has(String(id)))links[count]++;
+      if(rows.has(String(id))){
+        links[count]++;
+        if(rows===books)involvedBooks.add(String(id));
+      }
       else attention.push({reason:'reference',target:target(kind,row),field,relatedId:id});
     }
     function relations(kind:string,row:Item){
+      if(kind==='characters' || kind==='worldBooks')reference(kind,row,'stickerPackId',row.stickerPackId,packs,'packs');
       if(kind==='characters' || kind==='personas'){
         reference(kind,row,'avatarAssetId',row.avatarAssetId,assets,'images');
-        const embedded=row.embeddedBookId ?? (fields(row.source)?row.source.embeddedBookId:null);
-        const id=kind==='characters'?embedded:row.worldBookId;
+        const id=kind==='characters'?cardBook(row):row.worldBookId;
         reference(kind,row,kind==='characters'?'embeddedBookId':'worldBookId',id,books,'books');
-        if(kind==='characters' && isId(id) && books.has(String(id)))bookReaders.set(String(id),(bookReaders.get(String(id)) || 0)+1);
         if(kind==='characters' && Array.isArray(row.expressionAssetIds))
           for(const id of row.expressionAssetIds)reference(kind,row,'expressionAssetIds',id,assets,'images');
-      }else if(kind==='worldBooks')reference(kind,row,'coverAssetId',row.coverAssetId,assets,'images');
+      }else if(kind==='worldBooks'){
+        involvedBooks.add(String(row.id));reference(kind,row,'coverAssetId',row.coverAssetId,assets,'images');
+      }
       else if(kind==='dialogueTests'){
         if(!isId(row.bookId)){
           attention.push({reason:'detached',target:target(kind,row),relatedId:isId(row.detachedBookId)?row.detachedBookId:undefined});
@@ -136,7 +141,22 @@
           differences.push({reason:'changed',target:{kind:'library'},field:changed?field+'.'+changed:field});
       }
     }
-    links.sharedBooks=Array.from(bookReaders.values()).filter(count=>count>1).length;
+    // A retained local book may be outside the restore selection while other
+    // cards still use it. Only count readers of the books touched by this restore.
+    const bookReaders=new Map<string,Id[]>(),sharedReaders:{bookId:Id;id:Id}[]=[];
+    for(const card of saved.characters){
+      const id=cardBook(card);
+      if(!isId(id) || !involvedBooks.has(String(id)))continue;
+      const readers=bookReaders.get(String(id));
+      if(readers)readers.push(card.id);
+      else bookReaders.set(String(id),[card.id]);
+    }
+    for(const [key,readers] of bookReaders){
+      if(readers.length<2)continue;
+      links.sharedBooks++;
+      const bookId=books.get(key)!.id;
+      for(const id of readers)sharedReaders.push({bookId,id});
+    }
     const diskWorks={characters:index(saved.characters),worldBooks:books};
     for(const hint of options.hints || []){
       if((hint.kind!=='characters' && hint.kind!=='worldBooks') || !includes(hint.kind,hint.id) || bound.has(key(hint)))continue;
@@ -181,7 +201,7 @@
           differences.push({reason:'extraVersion',target:target(row.kind,row.value)});
       }
     }else if(versions)differences.push({reason:'missing',target:{kind:'versions'}});
-    return {checked,differences,attention,links,relink,caseBooks:[...caseBooks.values()]};
+    return {checked,differences,attention,links,sharedReaders,relink,caseBooks:[...caseBooks.values()]};
   }
   Object.assign(globalThis,{TARecoveryVerification:{compare}});
 })();

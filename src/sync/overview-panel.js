@@ -32,7 +32,7 @@
     const selectDir=button(t('directory'),()=>pick('directory'),true);selectDir.dataset.overviewPick='directory';
     const cardFiles=button(t('pickCards'),()=>pick('characters'));cardFiles.dataset.overviewPick='characters';
     const books=button(t('pickBooks'),()=>pick('worldBooks'));books.dataset.overviewPick='worldBooks';
-    const refresh=button(t('refresh'),()=>scan(true));refresh.dataset.overviewRefresh='';
+    const refresh=button(t('refresh'),()=>source ? pick(null) : scan(true));refresh.dataset.overviewRefresh='';
     const cancel=button(tr('取消'),()=>controller?.abort());cancel.hidden=true;
     actions.append(selectDir,cardFiles,books,refresh,cancel);
     const filters=node('div',null,'file-overview-filters'),query=node('input'),kind=node('select');
@@ -46,6 +46,7 @@
     const closed=ui().ask({title:t('title'),content:panel,actions:[{id:'close',label:tr('关闭')}]});
     const modal=panel.closest('.modal');modal.classList.add('file-overview-dialog');
     let source=null,result=null,controller=null,generation=0,previewId=0,page=0,focusWork=null,navigate=null,urls=[],linking=false;
+    let selectedEdition=null;
     let pickedKind=kindFor(options.kind),pickedId=options.id;
     if(kinds[pickedKind])kind.value=pickedKind;
     const alive=()=>panel.isConnected;
@@ -56,13 +57,18 @@
     function say(text,problem=false){status.textContent=text;status.setAttribute('role',problem?'alert':'status');}
     function disablePick(value){for(const b of [selectDir,cardFiles,books,refresh])b.disabled=value;}
     async function pick(mode){
-      disablePick(true);let chosen;
+      disablePick(true);detail.inert=true;let chosen;
       try{
-        chosen=await root.TASyncDirectory.pick(mode);
+        chosen=mode ? await root.TASyncDirectory.pick(mode) : await source.refresh();
         if(!alive()){await chosen?.close();return;}
-        if(chosen){source=chosen;page=0;await scan(false);}
+        if(chosen){
+          if(source!==chosen)selectedEdition=null;
+          source=chosen;page=0;
+          refresh.textContent=t(source.reselect==='directory'?'refreshDirectory':source.reselect?'refreshFiles':'refresh');
+          await scan(false);
+        }else if(!mode)say(t('keptSelection'));
       }catch(error){if(alive())say(message(error),true);}
-      finally{if(alive()&&!controller)disablePick(false);}
+      finally{if(alive()){detail.inert=false;if(!controller)disablePick(false);}}
     }
     async function scan(readBound){
       controller?.abort();const seq=++generation;const task=new AbortController();controller=task;
@@ -105,8 +111,8 @@
       results.append(list);pager.hidden=pages<2;prev.disabled=page===0;next.disabled=page===pages-1;pageInfo.textContent=(page+1)+' / '+pages;
     }
     query.oninput=kind.onchange=()=>{page=0;focusWork=null;pickedId=null;clearPreview();drawList();};
-    function exitTo(row,compare,file){
-      navigate={row,compare,file};modal.querySelector('[data-act=close]').click();
+    function exitTo(row,compare,file,edition){
+      navigate={row,compare,file,edition};modal.querySelector('[data-act=close]').click();
     }
     function showWork(row,focus){
       clearPreview();focusWork=row;pickedId=row.id;pickedKind=row.kind;drawList();detail.hidden=false;
@@ -128,7 +134,10 @@
       search.type='search';choose.dataset.overviewCandidate='';search.dataset.overviewFileSearch='';
       const fallback=possible.length>35;
       if(fallback)detail.append(field(t('findFile'),search));
-      const selection=field(t('candidate'),choose);selection.append(candidateCount);detail.append(selection,box);
+      const selection=field(t('candidate'),choose),editions=node('select');
+      editions.dataset.overviewEdition='';
+      const editionField=field(t('edition'),editions);editionField.hidden=true;
+      selection.append(candidateCount);detail.append(selection,editionField,box);
       const recommended=new Set(row.candidates.map(f=>f.key));
       let count=35;
       const more=button(tr('显示更多'),()=>{const value=choose.value;count+=35;choices(value);choose.focus();});selection.after(more);
@@ -144,21 +153,43 @@
         choose.value=value || '';more.hidden=sorted.length<=count;candidateCount.textContent=more.hidden?'':visible.length+' / '+sorted.length;
       }
       choices(row.file?.key);
-      search.oninput=()=>{count=35;choices('');preview();};
-      choose.onchange=()=>preview();
+      search.oninput=()=>{count=35;choices('');candidateChanged();};
+      choose.onchange=candidateChanged;
+      function candidateChanged(){
+        const file=possible.find(candidate=>candidate.key===choose.value);
+        const matching=selectedEdition && selectedEdition.source===source && selectedEdition.row===row.kind &&
+          root.TAStore.sameId(selectedEdition.id,row.id) && selectedEdition.key===file?.key && selectedEdition.hash===file?.hash;
+        if(!matching)selectedEdition=null;
+        editionField.hidden=!file?.variants?.length;
+        editions.replaceChildren(new Option(t('chooseEdition'),''));
+        for(const edition of ['chara','ccv3'])if(file?.variants?.includes(edition))editions.add(new Option(edition==='chara'?'V2 · chara':'V3 · ccv3',edition));
+        editions.value=selectedEdition?.edition || '';
+        void preview();
+      }
+      editions.onchange=()=>{
+        const file=possible.find(candidate=>candidate.key===choose.value);
+        selectedEdition=file?.variants?.includes(editions.value) ? {source,row:row.kind,id:row.id,key:file.key,hash:file.hash,edition:editions.value} : null;
+        void preview();
+      };
       function photo(blob){
         const img=node('img');const url=URL.createObjectURL(blob);urls.push(url);img.src=url;img.alt='';return img;
       }
       async function preview(){
-        const seq=++previewId,key=choose.value;for(const url of urls)URL.revokeObjectURL(url);urls=[];
+        const seq=++previewId,key=choose.value,edition=editions.value;for(const url of urls)URL.revokeObjectURL(url);urls=[];
         box.replaceChildren();if(!key)return;
-        const valid=()=>alive()&&current===result&&seq===previewId&&choose.value===key;
+        const valid=()=>alive()&&current===result&&seq===previewId&&choose.value===key&&editions.value===edition;
         box.append(node('p',t('checking'),'help'));
         try{
-          const view=await current.inspect(row.kind,row.id,key);if(!valid())return;
+          const view=await current.inspect(row.kind,row.id,key,edition || undefined);if(!valid())return;
           box.replaceChildren(node('p',t('state.'+view.status),'file-status'));
           if(view.error){box.append(node('p',tr(view.error),'help'));return;}
-          if(view.file.excerpt)box.append(node('p',view.file.excerpt,'file-overview-excerpt'));
+          if(view.requiresEdition){
+            box.append(node('p',tr('card.variantHelp'),'help'));
+            differences(view.editionDifferences,[['disk','V2 · chara'],['local','V3 · ccv3']],view.differenceTotal,true);
+            return;
+          }
+          const excerpt=view.excerpt ?? view.file.excerpt;
+          if(excerpt)box.append(node('p',excerpt,'file-overview-excerpt'));
           if(!view.bound && (view.reason==='hash' || view.reason==='filename' || view.reason==='title')){
             box.append(node('p',t('match.'+view.reason),'help'));
           }
@@ -171,39 +202,33 @@
             }
             box.append(art);
           }
-          if(view.differences.length){
-            const list=node('div',null,'file-overview-diffs');
-            for(const d of view.differences){
-              const label=(row.kind==='characters'?root.TACardSyncPanel:root.TAFileSyncPanel).fieldTitle(d);
-              const diff=node('details');diff.append(node('summary',label+' · '+tr('sync.from.'+d.kind)));
-              diff.ontoggle=()=>{if(diff.open&&diff.childElementCount===1){for(const [side,label] of [['base','sync.base'],['local','sync.local'],['disk','sync.file']]){
-                const line=node('div');line.append(node('strong',tr(label)),node('pre',d[side+'Present']?d[side]:tr('sync.absent')));diff.append(line);
-              }}};
-              list.append(diff);
-            }
-            box.append(list);
-            if(view.differenceTotal>view.differences.length)box.append(node('p',t('moreFields',{count:view.differenceTotal}),'help'));
-          }
+          differences(view.differences,[['base',tr('sync.base')],['local',tr('sync.local')],['disk',tr('sync.file')]],view.differenceTotal);
           const controls=node('div',null,'row');box.append(controls);
-          if(source && !view.bound){
+          if(view.ownershipConflict){
+            controls.before(node('p',tr('sync.otherOwner'),'help'));
+            if(!source)controls.append(button(t(row.kind==='characters'?'pickCards':'pickBooks'),()=>pick(row.kind)));
+          }
+          if(source && (!view.bound || view.ownershipConflict)){
             let reuse;
             if(view.hasBase && !view.sameEdition){
               const label=node('label',undefined,'check');
               reuse=node('input');reuse.type='checkbox';reuse.dataset.overviewSameFile='';
               label.append(reuse,node('span',t('sameFile',{name:view.sourceName})));controls.before(label);
             }
-            const bind=button(t('link'),async()=>{
-              bind.disabled=true;choose.disabled=true;linking=true;
+            const bind=button(view.ownershipConflict?tr('sync.transferLink'):t('link'),async()=>{
+              bind.disabled=true;choose.disabled=true;editions.disabled=true;linking=true;
               try{
-                await root.TASyncOverviewLink.confirm(current,view,source,valid,!!reuse?.checked);
-                if(valid()){ui().toast(t('linked',{file:view.file.name}),{kind:'success'});await scan(false);}
+                const linked=await root.TASyncOverviewLink.confirm(current,view,source,valid,!!reuse?.checked,
+                  info=>root.TASyncOverviewLink.askTransfer(controls,info,valid));
+                if(linked && valid()){ui().toast(t('linked',{file:view.file.name}),{kind:'success'});await scan(false);}
+                else if(valid())bind.disabled=false;
               }catch(error){if(valid()){say(message(error),true);bind.disabled=false;}}
-              finally{choose.disabled=false;linking=false;}
+              finally{choose.disabled=false;editions.disabled=false;linking=false;}
             },true);bind.dataset.overviewLink='';
             bind.disabled=!root.TALibraryDB.database();controls.append(bind);
             if(bind.disabled)box.append(node('p',tr('完整工作状态需要 IndexedDB'),'help'));
           }
-          if(view.bound || (!root.TALibraryDB.database()&&source)){
+          if(!view.ownershipConflict && (view.bound || (!root.TALibraryDB.database()&&source))){
             const review=button(t('review'),async()=>{
               review.disabled=true;
               try{
@@ -212,14 +237,29 @@
                   const bytes=await source.read(key);
                   if(await root.TAFileSync.digest(bytes)!==view.file.hash)throw new Error('sync.directoryStale');
                   file=new File([bytes],view.file.name);
+                  root.TASyncOverviewLink.tagFile(file,view.webSlot);
                 }
-                await current.checkCurrent();if(valid())exitTo(row,true,file);
+                await current.checkCurrent();if(valid())exitTo(row,true,file,view.edition?{edition:view.edition,hash:view.file.hash}:null);
               }catch(error){if(valid()){say(message(error),true);review.disabled=false;}}
             },true);review.dataset.overviewReview='';controls.append(review);
           }
         }catch(error){if(valid()){const notice=node('p',message(error),'help');notice.setAttribute('role','alert');box.replaceChildren(notice);}}
       }
-      void preview();
+      function differences(rows,sides,total,editionsOnly=false){
+        if(!rows?.length)return;
+        const list=node('div',null,'file-overview-diffs');
+        for(const d of rows){
+          const label=(row.kind==='characters'?root.TACardSyncPanel:root.TAFileSyncPanel).fieldTitle(d);
+          const diff=node('details');diff.append(node('summary',editionsOnly?label:label+' · '+tr('sync.from.'+d.kind)));
+          diff.ontoggle=()=>{if(diff.open&&diff.childElementCount===1){for(const [side,caption] of sides){
+            const line=node('div');line.append(node('strong',caption),node('pre',d[side+'Present']?d[side]:tr('sync.absent')));diff.append(line);
+          }}};
+          list.append(diff);
+        }
+        box.append(list);
+        if(total>rows.length)box.append(node('p',t(editionsOnly?'moreEditions':'moreFields',{count:total}),'help'));
+      }
+      candidateChanged();
     }
     function checkDisplayed(){
       const checked=result;
@@ -238,10 +278,10 @@
       ++generation;controller?.abort();clearPreview();await root.TASyncDirectory.cancel().catch(()=>{});
     }
     if(navigate){
-      const {row,compare,file}=navigate;
+      const {row,compare,file,edition}=navigate;
       const route=row.kind==='characters'?'characters':'lore';
       ui().openAddress(route+'.html'+(compare?'?part=sync':'')+'#'+encodeURIComponent(row.id));
-      if(compare)await document.querySelector(row.kind==='characters'?'[data-card-sync]':'[data-world-sync]')?.reviewFile(file);
+      if(compare)await document.querySelector(row.kind==='characters'?'[data-card-sync]':'[data-world-sync]')?.reviewFile(file,edition);
     }
   }
   root.TASyncOverviewPanel={open,mountButton};

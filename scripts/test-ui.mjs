@@ -11,7 +11,10 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
     'sync-overview':'sync-overview-ui.cjs',
+    'sync-ownership':'sync-ownership-ui.cjs',
+    'sync-ownership-legacy':'sync-ownership-ui.cjs',
     'restore-verification':'restore-verification-ui.cjs',
+    'startup-recovery-verification':'startup-recovery-verification-ui.cjs',
     'dialogue-tests':'dialogue-tests-ui.cjs',
     'dialogue-storage':'dialogue-storage-ui.cjs',
     'dialogue-recovery':'dialogue-recovery-ui.cjs',

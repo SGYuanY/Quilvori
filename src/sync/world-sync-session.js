@@ -33,10 +33,10 @@
     const normalized=root.TAStore.verify({worldBooks:[book]}).worldBooks[0];
     return root.TAFileSync.jsonHash(normalized);
   }
-  async function save(before,old,value,updated,reason,fileChanges=[]) {
+  async function save(before,old,value,updated,reason,fileChanges=[],verifiedDownload) {
     const current=agreed(before), lib=ui().state.lib;
     const record=value ? {...value,stamp:root.TAStore.uid('link')} : null;
-    const worldSync={id:current.id,expected:old?.stamp ?? null,next:record};
+    const worldSync={id:current.id,expected:old?.stamp ?? null,next:record,verifiedDownload};
     if(updated && (!core().same(current,updated) || fileChanges.length)){
       keepReferences(current,updated);
       const next={...lib,worldBooks:lib.worldBooks.map(item=>item.id===current.id ? updated : item)};
@@ -63,10 +63,10 @@
     }
     catch {throw fault('world-sync-invalid');}
     core().validate(document);
-    return {name:file.name,document,...(bytes?{hash:await root.TAFileSync.digest(bytes)}:{})};
+    return {name:file.name,document,slot:root.TAFileSync.webSlot(file),...(bytes?{hash:await root.TAFileSync.digest(bytes)}:{})};
   }
   function context(record,file) {
-    return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,
+    return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,...(file.slot?{slot:file.slot}:{}),
       base:record?.base ?? null,hash:record?.hash ?? null,checkedAt:record?.checkedAt ?? null,
       lastWrite:record?.lastWrite ?? null,needsVerify:record?.needsVerify ?? false,nativeFields:record?.nativeFields===true};
   }
@@ -88,8 +88,11 @@
     const before=structuredClone(live(id));
     if(!before)throw fault('sync.staleWork');
     const record=await binding(id);
+    if(record?.target)await db().assertFileOwner?.('worldBooks',before.id,record);
     const file=await choose(record,selectedFile);
     if(!file)return null;
+    if(record?.needsVerify && file.name!==record.name)throw fault('sync.awaitDownload');
+    if(!record?.target)await db().assertFileOwner?.('worldBooks',before.id,file);
     core().validate(file.document);
     if(record?.pending){
       const result=await recover(before,record,file);
@@ -110,11 +113,15 @@
   async function preview(before,record,file,message) {
     const base=await comparisonBase(record,file.document);
     agreed(before);
-    return {before,record,file,message,plan:core().review(base,before,file.document,file.name),base};
+    const verificationMismatch=!!(record?.needsVerify && !base);
+    return {before,record,file,message:verificationMismatch?'sync.awaitDownload':message,verificationMismatch,
+      plan:core().review(base,before,file.document,file.name),base};
   }
   async function apply(view,choices) {
     const {before,record,file,plan}=view;
     agreed(before);
+    if(record?.needsVerify && (!record.downloadHash || record.downloadHash!==await root.TAFileSync.jsonHash(file.document)))throw fault('sync.awaitDownload');
+    const verifiedDownload=record?.needsVerify?record.downloadHash:undefined;
     const result=core().resolve(plan,choices);
     root.TAStore.verify({worldBooks:[result.book]});
     keepReferences(before,result.book);
@@ -128,14 +135,14 @@
       const lastCommon=view.base ?? (record?.downloadHash ? record.base : null);
       const next=changedFile ? {...context(record,file),base:lastCommon,needsVerify:true,nativeFields:true,
         downloadHash:await root.TAFileSync.jsonHash(result.document)} : confirmed(record,file);
-      await save(before,record,next,result.book,'同步世界书前');
+      await save(before,record,next,result.book,'同步世界书前',[],verifiedDownload);
       if(changedFile)ui().downloadJson(file.name,result.document);
       return changedFile?'sync.exported':'sync.matched';
     }
     if(!changedFile){
       const latest=await native().worldSyncRead(file.target);
       if(latest.hash!==file.hash)throw fault('world-sync-changed');
-      await save(before,record,confirmed(record,latest),result.book,'同步世界书前');
+      await save(before,record,confirmed(record,latest),result.book,'同步世界书前',[],verifiedDownload);
       return 'sync.matched';
     }
     const fileChanges=plan.rows.filter(row=>(choices[row.key] || row.kind)==='local').map(row=>({
@@ -143,7 +150,7 @@
       ...(row.diskPresent?{before:row.disk}:{}),...(row.localPresent?{after:row.local}:{}),
     }));
     const pending={operationId:crypto.randomUUID(),kind:'write',expectedWork:await workHash(before),book:result.book,fileChanges};
-    const staged=await save(before,record,{...context(record,file),base:view.base,nativeFields:true,pending});
+    const staged=await save(before,record,{...(verifiedDownload?confirmed(record,file):context(record,file)),base:view.base,nativeFields:true,pending},null,null,[],verifiedDownload);
     const readback=await native().worldSyncWrite(file.target,file.hash,result.document,pending.operationId);
     if(!core().same(readback.document,result.document))throw fault('world-sync-recovery');
     const outcome=await recover(before,staged,readback);

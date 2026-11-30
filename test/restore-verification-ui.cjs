@@ -214,6 +214,25 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
   await expand('relink');assert.equal(await run(()=>document.querySelectorAll('[data-verification-list=relink] li').length),1);
   assert.ok(await run(async id=>(await TALibraryDB.syncInventory()).hints.some(h=>h.kind==='worldBooks' && h.id===id && h.name==='Harbor.json'),copy));
   assert.ok(await run(()=>document.querySelector('[data-verification-count=versions]').textContent.endsWith('1')));
+  const retained=structuredClone(packet);retained.library.characters[0].description='Change the first card only.';
+  await file(retained,'retain-shared-book.json');await click('#restore-work');
+  await wait(()=>!!document.querySelector('[data-restore-work-list]'),'choose a card to restore in place');
+  await run(()=>{
+    const works=document.querySelector('[data-restore-work-list]');works.value=JSON.stringify(['characters',0]);works.dispatchEvent(new Event('change'));
+    const mode=document.querySelector('[data-restore-mode]');mode.value='replace';mode.dispatchEvent(new Event('change'));
+    const book=document.querySelector('[data-restore-dep="worldBooks"]');if(book.checked)book.click();
+  });
+  await click('[data-act="restore-work"]');await wait(()=>!!document.querySelector('[data-act="replace-work"]'),'confirm keeping the live book');
+  await click('[data-act="replace-work"]');
+  await wait(()=>TAUI.state.lib.characters[0].description==='Change the first card only.','updated card');await complete();
+  await expand('shared');
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-verification-list=shared] li span')].map(el=>el.textContent)),[
+    'World book · North harbor (#0) · Character card · Keeper (#0)','World book · North harbor (#0) · Character card · Keeper (#7)',
+  ]);
+  assert.equal(await run(()=>!!document.querySelector('[data-verification-count=worldBooks]')),false);
+  await click('[data-verification-list=shared] li:nth-child(2) [data-verify-action]');
+  await wait(()=>TAUI.state.route==='characters' && TAUI.state.sel.character===7,'navigate to the other same-name reader');
+  await click('[data-nav=backup]');
   // The candidate's empty-case link uses the same typed search target as the restore report.
   await run(async()=>{
     const lib=TAUI.state.lib;

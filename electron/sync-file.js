@@ -100,6 +100,55 @@ async function readSelection(io,file,limit,parent) {
   return live;
 }
 
+// An atomic save changes the file inode. Its directory identity and actual
+// directory-entry name still describe the same destination for future saves.
+async function fileSlot(io,location) {
+  const parent=path.dirname(location.file);
+  await directory(io,parent,location.directory);
+  const stat=await statAt(io,location.file);
+  if(!stat)fail('missing');
+  regular(stat);
+  const id=idOf(stat);
+  let names,name=path.basename(await io.realpath(location.file));
+  try{names=new Set(await io.readdir(parent));}
+  catch(error){if(error.code!=='EACCES' && error.code!=='EPERM')throw error;}
+  if(names && !names.has(name)){
+    // The native picker can return a different case or a filesystem alias.
+    // Compare identities to retain distinct case-sensitive files.
+    let actual;
+    for(const entry of names){
+      if(idMatches(await statAt(io,path.join(parent,entry)),id)){actual=entry;break;}
+    }
+    if(!actual)fail('changed');
+    name=actual;
+  }
+  return {parent:location.directory,name,names,id};
+}
+
+async function sharesSlot(io,record,slot) {
+  if(!isDeepStrictEqual(record.directory,slot.parent))return false;
+  const name=path.basename(record.file);
+  if(name===slot.name)return true;
+  if(slot.names?.has(name))return false;
+  const stat=await statAt(io,record.file);
+  return stat?.isFile() && stat.nlink===1n && idMatches(stat,slot.id);
+}
+
+async function targetAliases(services,kind,target,io=fs) {
+  if(!Object.hasOwn(services,kind))throw Object.assign(new Error('sync.directoryProfile'),{code:'sync.directoryProfile'});
+  const location=await services[kind].location(target);
+  const slot=await fileSlot(io,location);
+  const groups=await Promise.all(Object.values(services).map(async service=>{
+    try{return await service.matchingTargets(slot);}
+    catch(error){if(error.code?.endsWith('-sync-unbound'))return [];throw error;}
+  }));
+  await directory(io,path.dirname(location.file),location.directory);
+  const latest=await statAt(io,location.file);
+  if(!latest || latest.nlink!==1n || !idMatches(latest,slot.id))fail('changed');
+  const key=digest(Buffer.from(JSON.stringify([slot.parent.dev,slot.parent.ino,slot.name])));
+  return {slot:'native-'+key,targets:[...new Set([target,...groups.flat()])]};
+}
+
 async function syncDirectory(io,dir) {
   // Windows does not expose directory fsync via Node. All file handles are synced before rename.
   if (process.platform==='win32') return;
@@ -202,6 +251,15 @@ function createFileSync(profile,codec,io=fs) {
     catch { fail('recovery'); }
     return checkRecord(value,target,codec);
   }
+  async function* grants() {
+    for(const name of await io.readdir(root)){
+      if(!name.endsWith('.json') || !isGrant(name.slice(0,-5)))continue;
+      let existing;
+      try{existing=await load(name.slice(0,-5));}
+      catch(error){if(error instanceof SyncFileError && error.reason==='recovery')continue;throw error;}
+      yield existing;
+    }
+  }
   async function current(meta) {
     return readSelection(io,meta.file,codec.maxBytes,meta.directory);
   }
@@ -261,20 +319,21 @@ function createFileSync(profile,codec,io=fs) {
       return live;
     }
     function link(meta,live) { return {target:meta.target,name:path.basename(meta.file),hash:live.hash}; }
-    for (const name of await io.readdir(root)) {
-      if (!name.endsWith('.json') || !isGrant(name.slice(0,-5))) continue;
-      let existing;
-      try { existing=await load(name.slice(0,-5)); }
-      catch(e) { if (e instanceof SyncFileError && e.reason==='recovery') continue; throw e; }
-      const selectedFile=review ? existing.file===file : samePath(existing.file,file);
-      if (selectedFile && isDeepStrictEqual(existing.directory,grant.directory)) {
+    const slot=await fileSlot(io,grant);
+    for await (const existing of grants()) {
+      if (await sharesSlot(io,existing,slot)) {
+        // A moved directory can retain its identity while its old grant path
+        // no longer reaches this file. Issue a new grant for its current path.
+        if(existing.file!==file && (!idMatches(await statAt(io,path.dirname(existing.file)),slot.parent) ||
+          !idMatches(await statAt(io,existing.file),slot.id)))continue;
         if (review) {
           if (existing.pending) fail('recovery');
           const live=checked(await current(existing));
           codec.read(live.bytes,path.basename(file));
-          return link(existing,live);
+          return {...link(existing,live),name:path.basename(file)};
         }
         const opened=await openRecord(existing);
+        if(existing.file!==file && !idMatches(await statAt(io,file),idOf(opened.live.stat)))fail('changed');
         return snapshot(opened.meta,opened.live);
       }
     }
@@ -388,6 +447,11 @@ function createFileSync(profile,codec,io=fs) {
       const {file,directory:parent}=await load(target);
       return {file,directory:parent};
     },'inspect'),
+    matchingTargets:slot=>serial(async()=>{
+      const targets=[];
+      for await(const grant of grants())if(await sharesSlot(io,grant,slot))targets.push(grant.target);
+      return targets;
+    },'inspect'),
     peek:target=>serial(async()=>{
       const meta=await load(target),live=await current(meta);
       return {name:path.basename(meta.file),hash:live.hash,bytes:live.bytes,pending:!!meta.pending};
@@ -398,4 +462,4 @@ function createFileSync(profile,codec,io=fs) {
   };
 }
 
-module.exports={createFileSync,fail,publicError,directory,readSelection,idOf};
+module.exports={createFileSync,fail,publicError,directory,readSelection,idOf,fileSlot,sharesSlot,targetAliases};

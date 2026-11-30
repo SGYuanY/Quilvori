@@ -95,7 +95,7 @@
       input.click();
     });
   }
-  function webFiles(mode,selection) {
+  function webFiles(mode,selection,rechecking) {
     const entries=new Map(),counts=new Map();
     for(const file of selection) {
       const name=file.name;
@@ -113,7 +113,9 @@
       const key=JSON.stringify([kind,name,index]);
       entries.set(key,{key,kind,name,file});
     }
-    if(!entries.size)throw error('sync.directoryProfile');
+    // A renewed directory selection may legitimately contain no remaining
+    // candidate files. The cancel event is handled before reaching this point.
+    if(!entries.size && !(mode==='directory' && (rechecking || !selection.length)))throw error('sync.directoryProfile');
     return entries;
   }
   async function fileBytes(item) {
@@ -130,7 +132,9 @@
     function entry(key){check();const row=byKey.get(key);if(!row)throw stale();return row;}
     const source={
       files:Object.freeze(rows),
+      reselect:driver.reselect,
       checkCurrent:check,
+      async refresh(){check();return driver.refresh ? driver.refresh() : source;},
       async read(key) {
         entry(key);
         const bytes=await driver.read(key);
@@ -173,16 +177,17 @@
     };
     return source;
   }
-  async function pick(mode='directory') {
+  async function pick(mode='directory',renewNative=null,rechecking=false) {
     if(mode!=='directory' && !valid.has(mode))throw error('sync.directoryProfile');
     const turn=++generation,native=root.nijanDesktop;
     let next,discard;
     if(native?.syncDirectoryPick) {
-      const selected=await native.syncDirectoryPick(mode);
+      const selected=await (renewNative ? renewNative() : native.syncDirectoryPick(mode));
       if(!selected)return null;
       const scope=selected.scope;
       discard=()=>native.syncDirectoryClose(scope);
       next=sourceOf(selected.files,{
+        refresh:mode==='directory' ? ()=>pick(mode,()=>native.syncDirectoryRefresh(scope)) : null,
         read:async key=>bytesOf(await native.syncDirectoryRead(scope,key)),
         confirm:(key,hash)=>native.syncDirectoryConfirm(scope,key,hash),
         locate:(kind,target)=>target?native.syncDirectoryLocate(scope,kind,target):null,
@@ -190,15 +195,17 @@
       });
     }else{
       const selection=await browserPicker(mode);
-      if(!selection?.length)return null;
-      const entries=webFiles(mode,selection);
+      if(selection===null || mode!=='directory'&&!selection.length)return null;
+      const entries=webFiles(mode,selection,rechecking);
       discard=()=>entries.clear();
       next=sourceOf([...entries.values()],{
+        reselect:mode,refresh:()=>pick(mode,null,true),
         read:key=>fileBytes(entries.get(key)),
         async confirm(key,hash) {
           const file=entries.get(key),bytes=await fileBytes(file);
           if(await root.TAFileSync.digest(bytes)!==hash)throw stale();
-          return {name:file.name,hash,target:null};
+          file.slot ||= root.crypto.randomUUID();
+          return {name:file.name,hash,target:null,slot:file.slot};
         },
         close:discard,
       });
@@ -219,7 +226,7 @@
     generation++;
     if(active)await active.close();
   }
-  root.TASyncDirectory={pick,peekBound,cancel};
+  root.TASyncDirectory={pick:(mode)=>pick(mode),peekBound,cancel};
 })(globalThis);
 /* Read-only scans over user-selected files. Only small file descriptions and
    field counts survive a scan; full cards, books and pictures are read on demand. */
@@ -288,19 +295,42 @@
     };
   }
 
-  function fieldText(value,present) {
-    if(!present)return null;
-    return shortened(typeof value==='string'?value:JSON.stringify(value) ?? '');
+  function displayChanges(changes,compareEditions=false) {
+    return changes.slice(0,50).map(change=>{
+      const {uid,field,label,kind,basePresent,localPresent,diskPresent}=change;
+      const text=key=>!change[key+'Present']?null:typeof change[key]==='string'?change[key]:JSON.stringify(change[key]) ?? '';
+      const base=text('base'),local=text('local'),disk=text('disk');
+      let start=0;
+      // Two long editions can share an entire opening paragraph. Keep the
+      // preview bounded while including the first character that differs.
+      if(compareEditions && local!==null && disk!==null && local!==disk && (local.length>240 || disk.length>240)){
+        let first=0,limit=Math.min(local.length,disk.length);
+        while(first<limit && local.charCodeAt(first)===disk.charCodeAt(first))first++;
+        start=Math.max(0,first-60);
+      }
+      function sample(value){
+        if(value===null || value.length<=240)return value;
+        let offset=Math.min(start,value.length-239);
+        if(offset && /[\uDC00-\uDFFF]/u.test(value[offset]))offset--;
+        return (offset?'…':'')+shortened(value.slice(offset));
+      }
+      return {uid,field,label,kind,basePresent,localPresent,diskPresent,base:sample(base),local:sample(local),disk:sample(disk)};
+    });
   }
   async function comparison(row,work,books,assets,record,decoded,details,edition) {
     const common=row.bound || row.sameEdition ? record : null;
-    let base,changes,art;
+    let base,changes,art,excerpt;
     if(row.kind==='worldBooks'){
       base=await root.TAWorldSyncSession.comparisonBase(common,decoded.document);
       changes=root.TAWorldSync.review(base,work,decoded.document,row.file.name).rows;
     }else{
-      if(decoded.needsVariant && !edition)return {status:'variant',checkedAt:Date.now()};
+      if(decoded.needsVariant && !edition){
+        const result={status:record?.needsVerify?'verify':'variant',checkedAt:Date.now()};
+        if(details){result.requiresEdition=true;result.editionDifferences=displayChanges(decoded.variantRows,true);result.differenceTotal=decoded.variantRows.length;}
+        return result;
+      }
       const raw=root.TACardSync.select(decoded,edition || (decoded.variants[common?.variant]?common.variant:null));
+      if(details)excerpt=cardText(raw).excerpt;
       const bases=root.TACardSyncSession.comparisonBases(common,row.file.hash,raw);
       base=bases.base;
       const bookId=work.embeddedBookId ?? work.source?.embeddedBookId;
@@ -314,11 +344,9 @@
     // Reading a file alone cannot accept an installed download for its work.
     if(record?.needsVerify)result.status='verify';
     if(details){
-      result.differences=changes.slice(0,50).map(change=>({
-        uid:change.uid,field:change.field,label:change.label,kind:change.kind,
-        basePresent:change.basePresent,localPresent:change.localPresent,diskPresent:change.diskPresent,
-        base:fieldText(change.base,change.basePresent),local:fieldText(change.local,change.localPresent),disk:fieldText(change.disk,change.diskPresent),
-      }));
+      result.differences=displayChanges(changes,decoded.needsVariant);
+      if(excerpt!==undefined)result.excerpt=excerpt;
+      if(decoded.needsVariant)result.edition=edition;
       if(art)result.portrait={local:art.localBlob,disk:art.diskBlob};
     }
     return result;
@@ -482,6 +510,10 @@
       const automatic=existing.file===file;
       const row={...existing,file,bound,error:null,counts:zero(),differenceTotal:0,differences:[],checkedAt:null,
         sameEdition:automatic && existing.sameEdition,reason:bound?'bound':automatic?existing.reason:'manual'};
+      if(bound){
+        row.webSlot=record.target?null:record.slot;
+        row.ownershipConflict=!!(await db.fileOwners?.(kind,existing.id,record))?.length;
+      }
       const decoded=await load(file,bound?record:null);
       Object.assign(row,await evaluate(row,decoded,true,edition));await checkCurrent();return row;
     }
@@ -493,7 +525,24 @@
 (function(root){
   'use strict';
   const stale=()=>new Error('sync.directoryStale');
-  async function confirm(result,view,source,active=()=>true,reuseBase=false){
+  function askTransfer(host,{kind,id,name,owners},active) {
+    const t=root.TAUI.t, label=root.TAFileSync.ownerLabel;
+    const box=document.createElement('fieldset'),title=document.createElement('legend'),intro=document.createElement('p'),list=document.createElement('ul');
+    box.dataset.overviewTransfer='';title.textContent=t('sync.transferLink');
+    intro.textContent=t('sync.transferPreview',{file:name,work:label({kind,id})});
+    for(const owner of owners){const item=document.createElement('li');item.textContent=label(owner);list.append(item);}
+    const cancel=document.createElement('button'),transfer=document.createElement('button');
+    cancel.type=transfer.type='button';cancel.className='btn btn-small';transfer.className='btn btn-danger';
+    cancel.dataset.transferCancel='';transfer.dataset.transferConfirm='';cancel.textContent=t('取消');transfer.textContent=t('sync.transferLink');
+    box.append(title,intro,list,cancel,transfer);host.append(box);cancel.focus();
+    return new Promise(resolve=>{
+      const observe=new MutationObserver(()=>{if(!box.isConnected || !active())finish(false);});
+      function finish(approved){observe.disconnect();box.remove();resolve(approved);}
+      cancel.onclick=()=>finish(false);transfer.onclick=()=>finish(active());
+      observe.observe(document.body,{subtree:true,childList:true});
+    });
+  }
+  async function confirm(result,view,source,active=()=>true,reuseBase=false,authorizeTransfer){
     const {kind,id,file}=view;
     const db=root.TALibraryDB;
     if(!db.database())throw new Error('完整工作状态需要 IndexedDB');
@@ -510,24 +559,44 @@
       const ui=root.TAUI,lib=ui.state.lib;
       if(!active() || !root.TAStore.byId(lib[kind],id))throw stale();
       const target=location.target ?? null;
-      if(view.bound && previous && previous.target===target && previous.name===location.name){
+      const slot=!target && location.slot?(location.slot.startsWith('web-')?location.slot:'web-'+location.slot):null;
+      const owners=await db.fileOwners(kind,id,{target,slot});
+      if(!active())throw stale();
+      if(owners.length){
+        if(owners.some(owner=>owner.busy) || !authorizeTransfer){
+          const key=owners.some(owner=>owner.busy)?'sync.ownerBusy':'sync.otherOwner';
+          throw new Error(ui.t(key)+' '+owners.map(root.TAFileSync.ownerLabel).join(', '));
+        }
+        if(!await authorizeTransfer({kind,id,name:location.name,owners}))return null;
+        if(!active())throw stale();
+        const confirmed=await source.confirm(file.key,file.hash);
+        if(confirmed.hash!==location.hash || confirmed.target!==location.target || confirmed.slot!==location.slot || confirmed.pending)throw stale();
+        await result.checkCurrent();
+        if(!active())throw stale();
+      }
+      if(!owners.length && view.bound && previous && previous.target===target && previous.name===location.name){
         source.remember?.(file.key,previous.stamp);return previous;
       }
       // A coincidentally matching name or portable locator has no shared base.
       // An identical last-confirmed edition may carry its content baseline,
       // but the old file's undo receipt and embedded book ownership stay behind.
-      const next={name:location.name,hash:location.hash,mode:target?'desktop':'web',target,base:null,stamp:root.TAStore.uid('link')};
-      if(previous?.base && !previous.needsVerify && (reuseBase || (view.sameEdition && previous.hash===location.hash))){
+      let next={name:location.name,hash:location.hash,mode:target?'desktop':'web',target,base:null,stamp:root.TAStore.uid('link')};
+      if(previous?.needsVerify){
+        // Selecting a position does not verify an installed download. Retain its actual receipt and portrait baselines.
+        if(previous.name!==location.name)throw new Error('sync.awaitDownload');
+        next={...previous,target,mode:next.mode,stamp:next.stamp};delete next.slot;delete next.lastWrite;
+      }else if(previous?.base && (reuseBase || (view.sameEdition && previous.hash===location.hash))){
         for(const field of ['base','hash','checkedAt','nativeFields','variant','baseArt','baseLocalArt','localArtId','localArtHash']){
           if(Object.hasOwn(previous,field))next[field]=previous[field];
         }
       }
-      await ui.commitLibrary(lib,[],false,null,{scopes:[['meta']],fileBinding:{kind,id,expected:previous?.stamp ?? null,next}});
+      if(slot)next.slot=slot;
+      await ui.commitLibrary(lib,[],false,null,{scopes:[['meta']],fileBinding:{kind,id,expected:previous?.stamp ?? null,next,releaseOwners:owners}});
       if(active())source.remember?.(file.key,next.stamp);
       return next;
     });
   }
-  root.TASyncOverviewLink={confirm};
+  root.TASyncOverviewLink={confirm,askTransfer,tagFile:root.TAFileSync.tagFile};
 })(globalThis);
 (function(root){
   'use strict';
@@ -540,6 +609,12 @@
     pickCards:['选角色卡文件','Choose card files','カードを選択','Выбрать карточки','카드 파일 선택','เลือกไฟล์การ์ด'],
     pickBooks:['选世界书文件','Choose world books','ワールドブックを選択','Выбрать книги мира','월드북 파일 선택','เลือกเวิลด์บุ๊ก'],
     refresh:['重新核对','Check again','再確認','Проверить снова','다시 확인','ตรวจอีกครั้ง'],
+    refreshDirectory:['重选目录并核对','Reselect folder and check','フォルダーを選び直して確認','Выбрать папку заново и проверить','폴더를 다시 선택해 확인','เลือกโฟลเดอร์อีกครั้งเพื่อตรวจ'],
+    refreshFiles:['重选文件并核对','Reselect files and check','ファイルを選び直して確認','Выбрать файлы заново и проверить','파일을 다시 선택해 확인','เลือกไฟล์อีกครั้งเพื่อตรวจ'],
+    keptSelection:['已取消重选，仍显示上次核对的结果。','Selection canceled. The previous results are still displayed.','再選択を取り消しました。前回の確認結果を表示しています。','Выбор отменён. Показаны предыдущие результаты.','다시 선택을 취소했습니다. 이전 확인 결과를 표시합니다.','ยกเลิกการเลือกแล้ว ยังแสดงผลตรวจครั้งก่อน'],
+    edition:['对比用卡文版本','Card edition to compare','比較するカード本文の版','Версия текста для сравнения','비교할 카드 본문 버전','รุ่นข้อความการ์ดที่จะเปรียบเทียบ'],
+    chooseEdition:['选择 V2 或 V3','Choose V2 or V3','V2 または V3 を選択','Выберите V2 или V3','V2 또는 V3 선택','เลือก V2 หรือ V3'],
+    moreEditions:['已显示前 50 处卡文差异，共 {count} 处。','Showing the first 50 of {count} differences between editions.','版の差分は全 {count} 件のうち先頭 50 件を表示しています。','Показаны первые 50 различий между версиями из {count}.','두 판본의 차이 {count}개 중 처음 50개를 표시합니다.','แสดงความต่าง 50 จุดแรกจากทั้งหมด {count} จุดระหว่างสองรุ่น'],
     checking:['正在核对…','Checking…','確認中…','Проверка…','확인 중…','กำลังตรวจ…'],
     canceled:['已取消扫描，可以重新核对。','Scan canceled. You can check again.','スキャンを取り消しました。再確認できます。','Сканирование отменено. Можно повторить проверку.','스캔을 취소했습니다. 다시 확인할 수 있습니다.','ยกเลิกการสแกนแล้ว ตรวจอีกครั้งได้'],
     inventory:['库内有 {count} 件作品。选择文件开始核对。','{count} works in the library. Choose files to compare.','ライブラリに {count} 件あります。比較するファイルを選んでください。','Произведений в библиотеке: {count}. Выберите файлы для сравнения.','라이브러리 작품 {count}개. 비교할 파일을 선택하세요.','มีผลงาน {count} รายการ เลือกไฟล์เพื่อเปรียบเทียบ'],
@@ -583,7 +658,7 @@
   };
   const sources={
     directoryProfile:['请选择含 characters 或 worlds 的酒馆用户目录，或直接选择作品文件。','Choose a user folder containing characters or worlds, or select individual work files.','characters または worlds のあるユーザーフォルダーか、作品ファイルを選んでください。','Выберите папку профиля с characters или worlds либо отдельные файлы.','characters 또는 worlds가 있는 사용자 폴더나 개별 파일을 선택하세요.','เลือกโฟลเดอร์ผู้ใช้ที่มี characters หรือ worlds หรือเลือกไฟล์ผลงาน'],
-    directoryStale:['文件或所选目录已变化，请重新核对。','The file or folder selection changed. Check again.','ファイルまたはフォルダーが変わりました。再確認してください。','Файл или выбор папки изменился. Повторите проверку.','파일 또는 폴더가 변경되었습니다. 다시 확인하세요.','ไฟล์หรือโฟลเดอร์ที่เลือกเปลี่ยนไป โปรดตรวจอีกครั้ง'],
+    directoryStale:['文件或目录已变化，请重新选择并核对。','The file or folder changed. Select it again to check the current contents.','ファイルまたはフォルダーが変わりました。選び直して現在の内容を確認してください。','Файл или папка изменились. Выберите их заново и проверьте содержимое.','파일 또는 폴더가 변경되었습니다. 다시 선택해 현재 내용을 확인하세요.','ไฟล์หรือโฟลเดอร์เปลี่ยนไป เลือกอีกครั้งเพื่อตรวจเนื้อหาปัจจุบัน'],
     directoryRead:['无法读取所选文件。','Could not read the selected file.','選択したファイルを読めません。','Не удалось прочитать выбранный файл.','선택한 파일을 읽을 수 없습니다.','อ่านไฟล์ที่เลือกไม่ได้'],
   };
   const entries=(prefix,batch)=>Object.entries(batch).map(([key,values])=>[prefix+key,Object.fromEntries(langs.map((lang,i)=>[lang,values[i]]))]);
@@ -623,7 +698,7 @@
     const selectDir=button(t('directory'),()=>pick('directory'),true);selectDir.dataset.overviewPick='directory';
     const cardFiles=button(t('pickCards'),()=>pick('characters'));cardFiles.dataset.overviewPick='characters';
     const books=button(t('pickBooks'),()=>pick('worldBooks'));books.dataset.overviewPick='worldBooks';
-    const refresh=button(t('refresh'),()=>scan(true));refresh.dataset.overviewRefresh='';
+    const refresh=button(t('refresh'),()=>source ? pick(null) : scan(true));refresh.dataset.overviewRefresh='';
     const cancel=button(tr('取消'),()=>controller?.abort());cancel.hidden=true;
     actions.append(selectDir,cardFiles,books,refresh,cancel);
     const filters=node('div',null,'file-overview-filters'),query=node('input'),kind=node('select');
@@ -637,6 +712,7 @@
     const closed=ui().ask({title:t('title'),content:panel,actions:[{id:'close',label:tr('关闭')}]});
     const modal=panel.closest('.modal');modal.classList.add('file-overview-dialog');
     let source=null,result=null,controller=null,generation=0,previewId=0,page=0,focusWork=null,navigate=null,urls=[],linking=false;
+    let selectedEdition=null;
     let pickedKind=kindFor(options.kind),pickedId=options.id;
     if(kinds[pickedKind])kind.value=pickedKind;
     const alive=()=>panel.isConnected;
@@ -647,13 +723,18 @@
     function say(text,problem=false){status.textContent=text;status.setAttribute('role',problem?'alert':'status');}
     function disablePick(value){for(const b of [selectDir,cardFiles,books,refresh])b.disabled=value;}
     async function pick(mode){
-      disablePick(true);let chosen;
+      disablePick(true);detail.inert=true;let chosen;
       try{
-        chosen=await root.TASyncDirectory.pick(mode);
+        chosen=mode ? await root.TASyncDirectory.pick(mode) : await source.refresh();
         if(!alive()){await chosen?.close();return;}
-        if(chosen){source=chosen;page=0;await scan(false);}
+        if(chosen){
+          if(source!==chosen)selectedEdition=null;
+          source=chosen;page=0;
+          refresh.textContent=t(source.reselect==='directory'?'refreshDirectory':source.reselect?'refreshFiles':'refresh');
+          await scan(false);
+        }else if(!mode)say(t('keptSelection'));
       }catch(error){if(alive())say(message(error),true);}
-      finally{if(alive()&&!controller)disablePick(false);}
+      finally{if(alive()){detail.inert=false;if(!controller)disablePick(false);}}
     }
     async function scan(readBound){
       controller?.abort();const seq=++generation;const task=new AbortController();controller=task;
@@ -696,8 +777,8 @@
       results.append(list);pager.hidden=pages<2;prev.disabled=page===0;next.disabled=page===pages-1;pageInfo.textContent=(page+1)+' / '+pages;
     }
     query.oninput=kind.onchange=()=>{page=0;focusWork=null;pickedId=null;clearPreview();drawList();};
-    function exitTo(row,compare,file){
-      navigate={row,compare,file};modal.querySelector('[data-act=close]').click();
+    function exitTo(row,compare,file,edition){
+      navigate={row,compare,file,edition};modal.querySelector('[data-act=close]').click();
     }
     function showWork(row,focus){
       clearPreview();focusWork=row;pickedId=row.id;pickedKind=row.kind;drawList();detail.hidden=false;
@@ -719,7 +800,10 @@
       search.type='search';choose.dataset.overviewCandidate='';search.dataset.overviewFileSearch='';
       const fallback=possible.length>35;
       if(fallback)detail.append(field(t('findFile'),search));
-      const selection=field(t('candidate'),choose);selection.append(candidateCount);detail.append(selection,box);
+      const selection=field(t('candidate'),choose),editions=node('select');
+      editions.dataset.overviewEdition='';
+      const editionField=field(t('edition'),editions);editionField.hidden=true;
+      selection.append(candidateCount);detail.append(selection,editionField,box);
       const recommended=new Set(row.candidates.map(f=>f.key));
       let count=35;
       const more=button(tr('显示更多'),()=>{const value=choose.value;count+=35;choices(value);choose.focus();});selection.after(more);
@@ -735,21 +819,43 @@
         choose.value=value || '';more.hidden=sorted.length<=count;candidateCount.textContent=more.hidden?'':visible.length+' / '+sorted.length;
       }
       choices(row.file?.key);
-      search.oninput=()=>{count=35;choices('');preview();};
-      choose.onchange=()=>preview();
+      search.oninput=()=>{count=35;choices('');candidateChanged();};
+      choose.onchange=candidateChanged;
+      function candidateChanged(){
+        const file=possible.find(candidate=>candidate.key===choose.value);
+        const matching=selectedEdition && selectedEdition.source===source && selectedEdition.row===row.kind &&
+          root.TAStore.sameId(selectedEdition.id,row.id) && selectedEdition.key===file?.key && selectedEdition.hash===file?.hash;
+        if(!matching)selectedEdition=null;
+        editionField.hidden=!file?.variants?.length;
+        editions.replaceChildren(new Option(t('chooseEdition'),''));
+        for(const edition of ['chara','ccv3'])if(file?.variants?.includes(edition))editions.add(new Option(edition==='chara'?'V2 · chara':'V3 · ccv3',edition));
+        editions.value=selectedEdition?.edition || '';
+        void preview();
+      }
+      editions.onchange=()=>{
+        const file=possible.find(candidate=>candidate.key===choose.value);
+        selectedEdition=file?.variants?.includes(editions.value) ? {source,row:row.kind,id:row.id,key:file.key,hash:file.hash,edition:editions.value} : null;
+        void preview();
+      };
       function photo(blob){
         const img=node('img');const url=URL.createObjectURL(blob);urls.push(url);img.src=url;img.alt='';return img;
       }
       async function preview(){
-        const seq=++previewId,key=choose.value;for(const url of urls)URL.revokeObjectURL(url);urls=[];
+        const seq=++previewId,key=choose.value,edition=editions.value;for(const url of urls)URL.revokeObjectURL(url);urls=[];
         box.replaceChildren();if(!key)return;
-        const valid=()=>alive()&&current===result&&seq===previewId&&choose.value===key;
+        const valid=()=>alive()&&current===result&&seq===previewId&&choose.value===key&&editions.value===edition;
         box.append(node('p',t('checking'),'help'));
         try{
-          const view=await current.inspect(row.kind,row.id,key);if(!valid())return;
+          const view=await current.inspect(row.kind,row.id,key,edition || undefined);if(!valid())return;
           box.replaceChildren(node('p',t('state.'+view.status),'file-status'));
           if(view.error){box.append(node('p',tr(view.error),'help'));return;}
-          if(view.file.excerpt)box.append(node('p',view.file.excerpt,'file-overview-excerpt'));
+          if(view.requiresEdition){
+            box.append(node('p',tr('card.variantHelp'),'help'));
+            differences(view.editionDifferences,[['disk','V2 · chara'],['local','V3 · ccv3']],view.differenceTotal,true);
+            return;
+          }
+          const excerpt=view.excerpt ?? view.file.excerpt;
+          if(excerpt)box.append(node('p',excerpt,'file-overview-excerpt'));
           if(!view.bound && (view.reason==='hash' || view.reason==='filename' || view.reason==='title')){
             box.append(node('p',t('match.'+view.reason),'help'));
           }
@@ -762,39 +868,33 @@
             }
             box.append(art);
           }
-          if(view.differences.length){
-            const list=node('div',null,'file-overview-diffs');
-            for(const d of view.differences){
-              const label=(row.kind==='characters'?root.TACardSyncPanel:root.TAFileSyncPanel).fieldTitle(d);
-              const diff=node('details');diff.append(node('summary',label+' · '+tr('sync.from.'+d.kind)));
-              diff.ontoggle=()=>{if(diff.open&&diff.childElementCount===1){for(const [side,label] of [['base','sync.base'],['local','sync.local'],['disk','sync.file']]){
-                const line=node('div');line.append(node('strong',tr(label)),node('pre',d[side+'Present']?d[side]:tr('sync.absent')));diff.append(line);
-              }}};
-              list.append(diff);
-            }
-            box.append(list);
-            if(view.differenceTotal>view.differences.length)box.append(node('p',t('moreFields',{count:view.differenceTotal}),'help'));
-          }
+          differences(view.differences,[['base',tr('sync.base')],['local',tr('sync.local')],['disk',tr('sync.file')]],view.differenceTotal);
           const controls=node('div',null,'row');box.append(controls);
-          if(source && !view.bound){
+          if(view.ownershipConflict){
+            controls.before(node('p',tr('sync.otherOwner'),'help'));
+            if(!source)controls.append(button(t(row.kind==='characters'?'pickCards':'pickBooks'),()=>pick(row.kind)));
+          }
+          if(source && (!view.bound || view.ownershipConflict)){
             let reuse;
             if(view.hasBase && !view.sameEdition){
               const label=node('label',undefined,'check');
               reuse=node('input');reuse.type='checkbox';reuse.dataset.overviewSameFile='';
               label.append(reuse,node('span',t('sameFile',{name:view.sourceName})));controls.before(label);
             }
-            const bind=button(t('link'),async()=>{
-              bind.disabled=true;choose.disabled=true;linking=true;
+            const bind=button(view.ownershipConflict?tr('sync.transferLink'):t('link'),async()=>{
+              bind.disabled=true;choose.disabled=true;editions.disabled=true;linking=true;
               try{
-                await root.TASyncOverviewLink.confirm(current,view,source,valid,!!reuse?.checked);
-                if(valid()){ui().toast(t('linked',{file:view.file.name}),{kind:'success'});await scan(false);}
+                const linked=await root.TASyncOverviewLink.confirm(current,view,source,valid,!!reuse?.checked,
+                  info=>root.TASyncOverviewLink.askTransfer(controls,info,valid));
+                if(linked && valid()){ui().toast(t('linked',{file:view.file.name}),{kind:'success'});await scan(false);}
+                else if(valid())bind.disabled=false;
               }catch(error){if(valid()){say(message(error),true);bind.disabled=false;}}
-              finally{choose.disabled=false;linking=false;}
+              finally{choose.disabled=false;editions.disabled=false;linking=false;}
             },true);bind.dataset.overviewLink='';
             bind.disabled=!root.TALibraryDB.database();controls.append(bind);
             if(bind.disabled)box.append(node('p',tr('完整工作状态需要 IndexedDB'),'help'));
           }
-          if(view.bound || (!root.TALibraryDB.database()&&source)){
+          if(!view.ownershipConflict && (view.bound || (!root.TALibraryDB.database()&&source))){
             const review=button(t('review'),async()=>{
               review.disabled=true;
               try{
@@ -803,14 +903,29 @@
                   const bytes=await source.read(key);
                   if(await root.TAFileSync.digest(bytes)!==view.file.hash)throw new Error('sync.directoryStale');
                   file=new File([bytes],view.file.name);
+                  root.TASyncOverviewLink.tagFile(file,view.webSlot);
                 }
-                await current.checkCurrent();if(valid())exitTo(row,true,file);
+                await current.checkCurrent();if(valid())exitTo(row,true,file,view.edition?{edition:view.edition,hash:view.file.hash}:null);
               }catch(error){if(valid()){say(message(error),true);review.disabled=false;}}
             },true);review.dataset.overviewReview='';controls.append(review);
           }
         }catch(error){if(valid()){const notice=node('p',message(error),'help');notice.setAttribute('role','alert');box.replaceChildren(notice);}}
       }
-      void preview();
+      function differences(rows,sides,total,editionsOnly=false){
+        if(!rows?.length)return;
+        const list=node('div',null,'file-overview-diffs');
+        for(const d of rows){
+          const label=(row.kind==='characters'?root.TACardSyncPanel:root.TAFileSyncPanel).fieldTitle(d);
+          const diff=node('details');diff.append(node('summary',editionsOnly?label:label+' · '+tr('sync.from.'+d.kind)));
+          diff.ontoggle=()=>{if(diff.open&&diff.childElementCount===1){for(const [side,caption] of sides){
+            const line=node('div');line.append(node('strong',caption),node('pre',d[side+'Present']?d[side]:tr('sync.absent')));diff.append(line);
+          }}};
+          list.append(diff);
+        }
+        box.append(list);
+        if(total>rows.length)box.append(node('p',t(editionsOnly?'moreEditions':'moreFields',{count:total}),'help'));
+      }
+      candidateChanged();
     }
     function checkDisplayed(){
       const checked=result;
@@ -829,10 +944,10 @@
       ++generation;controller?.abort();clearPreview();await root.TASyncDirectory.cancel().catch(()=>{});
     }
     if(navigate){
-      const {row,compare,file}=navigate;
+      const {row,compare,file,edition}=navigate;
       const route=row.kind==='characters'?'characters':'lore';
       ui().openAddress(route+'.html'+(compare?'?part=sync':'')+'#'+encodeURIComponent(row.id));
-      if(compare)await document.querySelector(row.kind==='characters'?'[data-card-sync]':'[data-world-sync]')?.reviewFile(file);
+      if(compare)await document.querySelector(row.kind==='characters'?'[data-card-sync]':'[data-world-sync]')?.reviewFile(file,edition);
     }
   }
   root.TASyncOverviewPanel={open,mountButton};

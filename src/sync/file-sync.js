@@ -2,6 +2,21 @@
 (function(root) {
   'use strict';
   const active=new Map();
+  // Browser File objects do not disclose a persistent path. Separate picks can have identical names and bytes.
+  const fileSlots=new WeakMap();
+  function webSlot(file) {
+    if(!root.crypto?.randomUUID)return null;
+    if(!fileSlots.has(file))fileSlots.set(file,'web-'+root.crypto.randomUUID());
+    return fileSlots.get(file);
+  }
+  function tagFile(file,slot) {
+    if(file && typeof slot==='string' && slot.startsWith('web-'))fileSlots.set(file,slot);
+    return file;
+  }
+  function ownerLabel(owner) {
+    const ui=root.TAUI,work=root.TAStore.byId(ui.state.lib[owner.kind],owner.id);
+    return ui.t(owner.kind==='characters'?'角色卡':'世界书')+' · '+(work?.name || ui.t('未命名'))+' (#'+owner.id+')';
+  }
   function withWork(kind,id,task){
     const key='quilvori-'+kind+'-sync-'+JSON.stringify(id);
     if(root.navigator?.locks?.request)return root.navigator.locks.request(key,task);
@@ -18,5 +33,5 @@
       ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v;
     return digest(new TextEncoder().encode(JSON.stringify(value,sorted)));
   }
-  root.TAFileSync={withWork,digest,jsonHash};
+  root.TAFileSync={withWork,digest,jsonHash,webSlot,tagFile,ownerLabel};
 })(globalThis);

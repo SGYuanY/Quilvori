@@ -18,7 +18,13 @@ export async function publicFiles(project, { desktop }) {
     if (!(await lstat(source)).isFile() || (await realpath(source)) !== source) {
       throw new Error('Packaging inputs must be ordinary project files: '+name);
     }
-    result.set(name,await readFile(source));
+    let bytes=await readFile(source);
+    if ((legal.includes(name) || /\.(?:html|js|css|svg|txt|md)$/.test(name)) && bytes.includes(13)) {
+      // Treat the text as bytes so CRLF checkouts yield the same package without
+      // changing a BOM, a literal CR, or any other byte in the source.
+      bytes=Buffer.from(bytes.toString('latin1').replaceAll('\r\n','\n'),'latin1');
+    }
+    result.set(name,bytes);
   }
   const required = ['index.html',...legal,'img/resources/ATTRIBUTION.md'];
   if (desktop) required.push('electron/main.js','electron/preload.js');

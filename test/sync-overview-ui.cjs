@@ -64,6 +64,23 @@ suite('sync-overview',async({open,run,wait,click,file,download,win})=>{
   await click('[data-overview-review]');await wait(()=>!!document.querySelector('[data-sync-kind=local]')&&!!document.querySelector('[data-sync-kind=disk]'),'confirmed handoff to field comparison');
   const merged=JSON.parse((await download(apply)).bytes);assert.equal(merged.entries[0].content,later);assert.deepEqual(merged.entries[0].key,['quay','pier']);
   await wait(async()=>(await TALibraryDB.worldBinding(0))?.needsVerify===true,'the Web download awaits installation verification');
+  const pending=await run(()=>TALibraryDB.worldBinding(0));
+  await click('[data-nav=home]');await overview();await choose([...docs,['worlds/Different.json',base]]);await click(bookRow);
+  await run(()=>{const s=document.querySelector('[data-overview-candidate]');s.value=[...s.options].find(o=>o.textContent.startsWith('Different.json')).value;s.dispatchEvent(new Event('change'));});
+  await wait(()=>!!document.querySelector('[data-overview-link]'),'different pending target');await click('[data-overview-link]');
+  await wait(()=>document.querySelector('[data-overview-status]')?.getAttribute('role')==='alert','wrong file cannot replace the pending download');
+  assert.deepEqual(await run(()=>TALibraryDB.worldBinding(0)),pending);
+  await run(()=>{const s=document.querySelector('[data-overview-candidate]');s.value=[...s.options].find(o=>o.textContent.startsWith('Harbor.json')).value;s.dispatchEvent(new Event('change'));});
+  await wait(()=>!!document.querySelector('[data-overview-link]'),'previously installed revision');await click('[data-overview-link]');
+  await wait(()=>!!document.querySelector('[data-overview-review]'),'location confirmed separately from installation');
+  await close();await open('index');const reopened=await run(()=>TALibraryDB.worldBinding(0));
+  assert.equal(reopened.needsVerify,true);assert.equal(reopened.downloadHash,pending.downloadHash);assert.deepEqual(reopened.base,pending.base);assert.equal(reopened.hash,pending.hash);
+  await run(()=>TAUI.openAddress('lore.html#0'));await file(outer,'Harbor.json');await click('[data-world-sync] [data-sync-open]');
+  await wait(()=>!!document.querySelector('[data-sync-review]'),'check old installed copy');await click('[data-sync-all=disk]');
+  assert.ok(await run(()=>document.querySelector('[data-act=sync-apply]').disabled));await click('[data-act=no]');
+  assert.deepEqual(await run(()=>TALibraryDB.worldBinding(0)),reopened);
+  await file(merged,'Harbor.json');await click('[data-world-sync] [data-sync-open]');await wait(()=>!!document.querySelector('[data-sync-review]'),'installed merged copy');
+  await click(apply);await wait(async()=>(await TALibraryDB.worldBinding(0))?.needsVerify===false,'only the installed merge clears the receipt');
   await click('[data-nav=backup]');await file(packet);await click('#load-backup');
   await wait(()=>!!document.querySelector('#modal-root [data-act=replace]'),'restore preview');await click('#modal-root [data-act=replace]');
   await wait(async()=>!document.querySelector('#app').inert && !await TALibraryDB.worldBinding(0) && (await TALibraryDB.syncHints()).length===1,'restore carries only the portable locator');
@@ -104,9 +121,11 @@ suite('sync-overview',async({open,run,wait,click,file,download,win})=>{
     await overview();
     assert.ok(await run(()=>{
       const panel=document.querySelector('[data-sync-overview]');return panel.scrollWidth<=panel.clientWidth+2 &&
-        panel.closest('.modal').querySelector('h3').textContent===TAUI.t('overview.title') && TAUI.t('overview.state.first')!=='overview.state.first';
+        panel.closest('.modal').querySelector('h3').textContent===TAUI.t('overview.title') &&
+        ['state.first','refreshDirectory','refreshFiles','keptSelection','edition','chooseEdition','moreEditions'].every(key=>TAUI.t('overview.'+key)!=='overview.'+key);
     }),'translated narrow overview in '+lang);
     await close();
   }
+  await require('./sync-overview-refresh.cjs')({run,open,wait,click,win});
   console.log('Read-only folder scans, explicit file identity, field review, download verification, portable locators, duplicate files, restart and six locales passed.');
 });

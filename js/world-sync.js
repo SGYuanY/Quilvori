@@ -455,6 +455,21 @@
 (function(root) {
   'use strict';
   const active=new Map();
+  // Browser File objects do not disclose a persistent path. Separate picks can have identical names and bytes.
+  const fileSlots=new WeakMap();
+  function webSlot(file) {
+    if(!root.crypto?.randomUUID)return null;
+    if(!fileSlots.has(file))fileSlots.set(file,'web-'+root.crypto.randomUUID());
+    return fileSlots.get(file);
+  }
+  function tagFile(file,slot) {
+    if(file && typeof slot==='string' && slot.startsWith('web-'))fileSlots.set(file,slot);
+    return file;
+  }
+  function ownerLabel(owner) {
+    const ui=root.TAUI,work=root.TAStore.byId(ui.state.lib[owner.kind],owner.id);
+    return ui.t(owner.kind==='characters'?'角色卡':'世界书')+' · '+(work?.name || ui.t('未命名'))+' (#'+owner.id+')';
+  }
   function withWork(kind,id,task){
     const key='quilvori-'+kind+'-sync-'+JSON.stringify(id);
     if(root.navigator?.locks?.request)return root.navigator.locks.request(key,task);
@@ -471,12 +486,17 @@
       ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v;
     return digest(new TextEncoder().encode(JSON.stringify(value,sorted)));
   }
-  root.TAFileSync={withWork,digest,jsonHash};
+  root.TAFileSync={withWork,digest,jsonHash,webSlot,tagFile,ownerLabel};
 })(globalThis);
 (function(root) {
   'use strict';
   if(!root.TAI18n)return;
   const rows={
+    'sync.otherOwner':['此文件已关联其他作品。可在酒馆文件同步总览核对并转移关联。','This file belongs to another work. Review and transfer its link in the file sync overview.','このファイルは別の作品にリンクされています。ファイル同期の一覧で確認し、リンクを移管できます。','Файл уже связан с другим произведением. Проверьте и перенесите привязку в обзоре синхронизации.','이 파일은 다른 작품에 연결되어 있습니다. 파일 동기화 목록에서 확인한 뒤 연결을 이전하세요.','ไฟล์นี้เชื่อมกับผลงานอื่นอยู่ ตรวจสอบและย้ายการเชื่อมโยงในหน้าภาพรวมการซิงก์ไฟล์'],
+    'sync.ownerBusy':['请先在原作品中完成待处理的写回或下载核验，再转移此文件。','Finish the pending write or verify the download in the current work before transferring this file.','元の作品で保留中の書き込みまたはダウンロードの確認を終えてから移管してください。','Перед переносом завершите запись или проверьте скачанный файл в исходном произведении.','원래 작품의 쓰기나 다운로드 확인을 마친 뒤 파일 연결을 이전하세요.','ดำเนินการเขียนหรือตรวจสอบไฟล์ดาวน์โหลดของผลงานเดิมให้เสร็จก่อนย้ายการเชื่อมโยง'],
+    'sync.transferLink':['转移文件关联','Transfer file link','ファイルのリンクを移管','Перенести привязку файла','파일 연결 이전','ย้ายการเชื่อมโยงไฟล์'],
+    'sync.transferPreview':['将 {file} 关联给 {work} 会解除下列作品的文件关联，并清除其同步基线和写回撤销记录。作品正文会保留。','Linking {file} to {work} will unlink the following works and clear their sync baselines and file undo records. Their manuscripts will be kept.','{file} を {work} にリンクすると、次の作品のリンク、同期の基準版、書き戻しの取り消し記録が解除されます。作品の本文は保持されます。','Привязка {file} к {work} удалит у перечисленных произведений связь с файлом, базовую версию и историю отмены записи. Их тексты сохранятся.','{file}을(를) {work}에 연결하면 아래 작품의 파일 연결과 동기화 기준본, 파일 쓰기 취소 기록이 지워집니다. 원고는 유지됩니다.','การเชื่อม {file} กับ {work} จะยกเลิกการเชื่อมไฟล์และล้างฉบับอ้างอิงกับประวัติย้อนการเขียนของผลงานด้านล่าง โดยเก็บต้นฉบับไว้'],
+    'sync.awaitDownload':['当前文件与待核验的下载稿不符。请安装先前下载的合并稿，再选择实际文件核对；要放弃这次核验，可先解除关联。','This file does not match the pending download. Install the previously downloaded merge and select the installed file to verify it. Unlink the work to discard this verification.','確認待ちのダウンロード版と一致しません。以前ダウンロードした統合版を配置し、実ファイルを選んで確認してください。確認を破棄するにはリンクを解除してください。','Файл не совпадает с ожидающей проверки загрузкой. Установите скачанную объединённую версию и выберите установленный файл. Для отмены проверки снимите привязку.','확인 대기 중인 다운로드본과 다릅니다. 내려받은 병합본을 설치하고 실제 파일을 선택해 확인하세요. 확인을 취소하려면 연결을 해제하세요.','ไฟล์นี้ไม่ตรงกับฉบับดาวน์โหลดที่รอตรวจสอบ ติดตั้งฉบับรวมที่ดาวน์โหลดไว้แล้วเลือกไฟล์ที่ติดตั้งเพื่อตรวจสอบ หากต้องการยกเลิกการตรวจสอบให้เลิกเชื่อมโยงผลงาน'],
     'sync.title':['世界书同步','World book sync','ワールドブック同期','Синхронизация книги мира','세계관 책 동기화','ซิงก์หนังสือโลก'],
     'sync.compare':['核对改动','Compare changes','変更を比較','Сравнить изменения','변경 비교','เทียบการแก้ไข'],
     'sync.chooseFile':['选择酒馆文件对比','Compare a SillyTavern file','酒館ファイルと比較','Сравнить с файлом SillyTavern','SillyTavern 파일과 비교','เทียบกับไฟล์ SillyTavern'],
@@ -583,10 +603,10 @@
     const normalized=root.TAStore.verify({worldBooks:[book]}).worldBooks[0];
     return root.TAFileSync.jsonHash(normalized);
   }
-  async function save(before,old,value,updated,reason,fileChanges=[]) {
+  async function save(before,old,value,updated,reason,fileChanges=[],verifiedDownload) {
     const current=agreed(before), lib=ui().state.lib;
     const record=value ? {...value,stamp:root.TAStore.uid('link')} : null;
-    const worldSync={id:current.id,expected:old?.stamp ?? null,next:record};
+    const worldSync={id:current.id,expected:old?.stamp ?? null,next:record,verifiedDownload};
     if(updated && (!core().same(current,updated) || fileChanges.length)){
       keepReferences(current,updated);
       const next={...lib,worldBooks:lib.worldBooks.map(item=>item.id===current.id ? updated : item)};
@@ -613,10 +633,10 @@
     }
     catch {throw fault('world-sync-invalid');}
     core().validate(document);
-    return {name:file.name,document,...(bytes?{hash:await root.TAFileSync.digest(bytes)}:{})};
+    return {name:file.name,document,slot:root.TAFileSync.webSlot(file),...(bytes?{hash:await root.TAFileSync.digest(bytes)}:{})};
   }
   function context(record,file) {
-    return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,
+    return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,...(file.slot?{slot:file.slot}:{}),
       base:record?.base ?? null,hash:record?.hash ?? null,checkedAt:record?.checkedAt ?? null,
       lastWrite:record?.lastWrite ?? null,needsVerify:record?.needsVerify ?? false,nativeFields:record?.nativeFields===true};
   }
@@ -638,8 +658,11 @@
     const before=structuredClone(live(id));
     if(!before)throw fault('sync.staleWork');
     const record=await binding(id);
+    if(record?.target)await db().assertFileOwner?.('worldBooks',before.id,record);
     const file=await choose(record,selectedFile);
     if(!file)return null;
+    if(record?.needsVerify && file.name!==record.name)throw fault('sync.awaitDownload');
+    if(!record?.target)await db().assertFileOwner?.('worldBooks',before.id,file);
     core().validate(file.document);
     if(record?.pending){
       const result=await recover(before,record,file);
@@ -660,11 +683,15 @@
   async function preview(before,record,file,message) {
     const base=await comparisonBase(record,file.document);
     agreed(before);
-    return {before,record,file,message,plan:core().review(base,before,file.document,file.name),base};
+    const verificationMismatch=!!(record?.needsVerify && !base);
+    return {before,record,file,message:verificationMismatch?'sync.awaitDownload':message,verificationMismatch,
+      plan:core().review(base,before,file.document,file.name),base};
   }
   async function apply(view,choices) {
     const {before,record,file,plan}=view;
     agreed(before);
+    if(record?.needsVerify && (!record.downloadHash || record.downloadHash!==await root.TAFileSync.jsonHash(file.document)))throw fault('sync.awaitDownload');
+    const verifiedDownload=record?.needsVerify?record.downloadHash:undefined;
     const result=core().resolve(plan,choices);
     root.TAStore.verify({worldBooks:[result.book]});
     keepReferences(before,result.book);
@@ -678,14 +705,14 @@
       const lastCommon=view.base ?? (record?.downloadHash ? record.base : null);
       const next=changedFile ? {...context(record,file),base:lastCommon,needsVerify:true,nativeFields:true,
         downloadHash:await root.TAFileSync.jsonHash(result.document)} : confirmed(record,file);
-      await save(before,record,next,result.book,'同步世界书前');
+      await save(before,record,next,result.book,'同步世界书前',[],verifiedDownload);
       if(changedFile)ui().downloadJson(file.name,result.document);
       return changedFile?'sync.exported':'sync.matched';
     }
     if(!changedFile){
       const latest=await native().worldSyncRead(file.target);
       if(latest.hash!==file.hash)throw fault('world-sync-changed');
-      await save(before,record,confirmed(record,latest),result.book,'同步世界书前');
+      await save(before,record,confirmed(record,latest),result.book,'同步世界书前',[],verifiedDownload);
       return 'sync.matched';
     }
     const fileChanges=plan.rows.filter(row=>(choices[row.key] || row.kind)==='local').map(row=>({
@@ -693,7 +720,7 @@
       ...(row.diskPresent?{before:row.disk}:{}),...(row.localPresent?{after:row.local}:{}),
     }));
     const pending={operationId:crypto.randomUUID(),kind:'write',expectedWork:await workHash(before),book:result.book,fileChanges};
-    const staged=await save(before,record,{...context(record,file),base:view.base,nativeFields:true,pending});
+    const staged=await save(before,record,{...(verifiedDownload?confirmed(record,file):context(record,file)),base:view.base,nativeFields:true,pending},null,null,[],verifiedDownload);
     const readback=await native().worldSyncWrite(file.target,file.hash,result.document,pending.operationId);
     if(!core().same(readback.document,result.document))throw fault('world-sync-recovery');
     const outcome=await recover(before,staged,readback);
@@ -784,7 +811,8 @@
     if(key==='card.uid')key='sync.uid';
     if(key==='card.unresolved')key='sync.choose';
     const translated=t(key || 'world-sync-io');
-    return translated+(error?.detail?' · '+error.detail:'');
+    const details=error?.owners?.length ? error.owners.map(root.TAFileSync.ownerLabel).join(', ') : error?.detail;
+    return translated+(details?' · '+details:'');
   }
   function versions(row) {
     const grid=el('div',null,'world-sync-versions');
@@ -827,7 +855,7 @@
     function count() {
       const remaining=conflicts.filter(row=>!decisions[row.key]).length;
       summary.textContent=rows.length?t('sync.counts',{total:rows.length,remaining}):t('sync.noChanges');
-      if(submit)submit.disabled=remaining>0;
+      if(submit)submit.disabled=remaining>0 || !!view.verificationMismatch;
     }
     function draw() {
       const start=page*pageSize, end=Math.min(start+pageSize,rows.length);
@@ -921,12 +949,12 @@
         if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
       }finally{busy=false;if(visible())controls();}
     }
-    host.reviewFile=selectedFile=>act(async()=>{
+    host.reviewFile=(selectedFile,reviewedEdition)=>act(async()=>{
       report('sync.checking');
       let view=await session.inspect(work.id,selectedFile);
       if(!view || !visible())return;
       if(view.recovered)return view.recovered;
-      if(adapter.prepare)view=await adapter.prepare(view);
+      if(adapter.prepare)view=await adapter.prepare(view,reviewedEdition);
       if(!view || !visible())return;
       let choices;
       try{choices=await compareDialog(view,adapter);}finally{adapter.cleanup?.(view);}

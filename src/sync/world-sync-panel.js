@@ -28,7 +28,8 @@
     if(key==='card.uid')key='sync.uid';
     if(key==='card.unresolved')key='sync.choose';
     const translated=t(key || 'world-sync-io');
-    return translated+(error?.detail?' · '+error.detail:'');
+    const details=error?.owners?.length ? error.owners.map(root.TAFileSync.ownerLabel).join(', ') : error?.detail;
+    return translated+(details?' · '+details:'');
   }
   function versions(row) {
     const grid=el('div',null,'world-sync-versions');
@@ -71,7 +72,7 @@
     function count() {
       const remaining=conflicts.filter(row=>!decisions[row.key]).length;
       summary.textContent=rows.length?t('sync.counts',{total:rows.length,remaining}):t('sync.noChanges');
-      if(submit)submit.disabled=remaining>0;
+      if(submit)submit.disabled=remaining>0 || !!view.verificationMismatch;
     }
     function draw() {
       const start=page*pageSize, end=Math.min(start+pageSize,rows.length);
@@ -165,12 +166,12 @@
         if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
       }finally{busy=false;if(visible())controls();}
     }
-    host.reviewFile=selectedFile=>act(async()=>{
+    host.reviewFile=(selectedFile,reviewedEdition)=>act(async()=>{
       report('sync.checking');
       let view=await session.inspect(work.id,selectedFile);
       if(!view || !visible())return;
       if(view.recovered)return view.recovered;
-      if(adapter.prepare)view=await adapter.prepare(view);
+      if(adapter.prepare)view=await adapter.prepare(view,reviewedEdition);
       if(!view || !visible())return;
       let choices;
       try{choices=await compareDialog(view,adapter);}finally{adapter.cleanup?.(view);}

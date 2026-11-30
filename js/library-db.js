@@ -58,7 +58,9 @@
     let blocked = false;
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains('library')) db.createObjectStore('library');
+      const control=db.objectStoreNames.contains('library')?req.transaction.objectStore('library'):db.createObjectStore('library');
+      // Non-unique indexes also expose colliding grants from previous versions for explicit repair.
+      for(const key of ['target','slot'])if(!control.indexNames.contains(key))control.createIndex(key,key);
       if (!db.objectStoreNames.contains(records)) db.createObjectStore(records,{keyPath:'key'});
       if (!db.objectStoreNames.contains('creationRecords')) {
         const table = db.createObjectStore('creationRecords',{keyPath:'id'});
@@ -241,6 +243,53 @@
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
     return activeDatabase ? readControl(activeDatabase,[bindingStores[kind],id]).then(value=>value ?? null) : Promise.resolve(null);
   }
+  async function fileIdentity(kind,record) {
+    if(!record?.target)return {slot:record?.slot ?? null,targets:[]};
+    const target=record.target, bridge=root.nijanDesktop;
+    if(!bridge?.syncTargetAliases)return {slot:record.slot ?? null,targets:[target]};
+    const found=await bridge.syncTargetAliases(kind,target);
+    if(typeof found?.slot!=='string' || !found.slot.startsWith('native-') || !Array.isArray(found.targets) ||
+       !found.targets.includes(target) || found.targets.some(value=>typeof value!=='string'))throw conflict();
+    return {slot:found.slot,targets:[...new Set(found.targets)]};
+  }
+  const ownershipError=(code,owners=[])=>Object.assign(new Error(code),{code,owners});
+  async function otherFileOwners(control,kind,id,identity) {
+    if(!identity.targets.length && !identity.slot)return [];
+    const describe=(kind,id,record)=>({kind,id,stamp:record.stamp ?? null,busy:!!(record.pending || record.needsVerify)});
+    if(!control.indexNames.contains('target') || !control.indexNames.contains('slot')){
+      // Keep existing v6 databases usable by v0.10. Only a file claim needs to visit these two ranges.
+      const targets=new Set(identity.targets),owners=[];
+      await Promise.all(Object.entries(bindingStores).map(([ownerKind,store])=>eachRecord(control,syncRange(store),(key,record)=>{
+        if((ownerKind!==kind || key[1]!==id) && (targets.has(record?.target) || identity.slot && identity.slot===record?.slot))
+          owners.push(describe(ownerKind,key[1],record));
+      })));
+      return owners;
+    }
+    const queries=identity.targets.map(target=>request(control.index('target').getAllKeys(target)));
+    if(identity.slot)queries.push(request(control.index('slot').getAllKeys(identity.slot)));
+    const keys=new Map();
+    for(const key of (await Promise.all(queries)).flat()){
+      if(!Array.isArray(key) || key.length!==2)continue;
+      const ownerKind=key[0]==='cardSync'?'characters':key[0]==='worldSync'?'worldBooks':null;
+      if(ownerKind && (ownerKind!==kind || key[1]!==id))keys.set(JSON.stringify(key),{key,kind:ownerKind});
+    }
+    return Promise.all([...keys.values()].map(async({key,kind})=>{
+      const record=await request(control.get(key));
+      return describe(kind,key[1],record);
+    }));
+  }
+  async function fileOwners(kind,id,record) {
+    if(!activeDatabase || (!record?.target&&!record?.slot))return [];
+    const identity=await fileIdentity(kind,record);
+    const control=activeDatabase.transaction('library').objectStore('library');
+    const [head,owners]=await Promise.all([request(control.get(headKey)),otherFileOwners(control,kind,id,identity)]);
+    if(head?.seq!==currentRevision)throw staleRevision();
+    return owners;
+  }
+  async function assertFileOwner(kind,id,record) {
+    const owners=await fileOwners(kind,id,record);
+    if(owners.length)throw ownershipError('sync.otherOwner',owners);
+  }
   function eachRecord(table,range,visit) {
     return new Promise((resolve,reject)=>{
       const walk=table.openCursor(range);
@@ -326,13 +375,26 @@
     if(!change || reset)return;
     const kind=change.kind ?? 'worldBooks';
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
-    const key=[bindingStores[kind],change.id], prior=control.get(key);
-    prior.onsuccess=()=>{
-      if((prior.result?.stamp ?? null)!==change.expected){abort(conflict());return;}
+    const key=[bindingStores[kind],change.id];
+    // Every lookup and both sides of an approved transfer share this readwrite transaction.
+    const owners=change.next?otherFileOwners(control,kind,change.id,options.fileIdentity):Promise.resolve([]);
+    Promise.all([request(control.get(key)),owners]).then(([prior,others])=>{
+      if((prior?.stamp ?? null)!==change.expected)throw conflict();
+      if(!change.next && prior?.pending)throw ownershipError('overview.finishPending');
+      if(prior?.needsVerify && change.next && (!change.next.needsVerify || change.next.downloadHash!==prior.downloadHash) &&
+         (!prior.downloadHash || change.verifiedDownload!==prior.downloadHash))throw ownershipError('sync.awaitDownload');
+      const approved=change.releaseOwners || [];
+      if(others.length!==approved.length || !others.every(owner=>approved.some(accepted=>
+        accepted.kind===owner.kind && accepted.id===owner.id && accepted.stamp===owner.stamp)))throw ownershipError('sync.otherOwner',others);
+      if(others.some(owner=>owner.busy))throw ownershipError('sync.ownerBusy',others);
+      for(const other of others){
+        control.delete([bindingStores[other.kind],other.id]);
+        control.delete([bindingStores[other.kind]+'Hint',other.id]);
+      }
       control.delete([bindingStores[kind]+'Hint',change.id]);
-      if(change.next)control.put(change.next,key);
+      if(change.next)control.put(options.fileIdentity.slot?{...change.next,slot:options.fileIdentity.slot}:change.next,key);
       else control.delete(key);
-    };
+    }).catch(abort);
   }
   function touchWork(tx,revision) {
     tx.objectStore('library').put(revision ?? root.TAStore.uid('state'),'workRevision');
@@ -588,7 +650,8 @@
         batch=pack(data);
       }
       return enqueue(async()=>{
-        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,syncHints});
+        const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
+        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints});
         if(transfer)clearEpoch=transfer.epoch;
       });
     };
@@ -636,6 +699,6 @@
     } catch(error) {loaded={unavailable:true,message:error.message};}
     root.TAUI.mount(views,loaded);
   }
-  root.TALibraryDB={start,workingState,readCommittedLibrary,syncInventory,syncHints:async()=>(await syncInventory()).hints,
+  root.TALibraryDB={start,workingState,readCommittedLibrary,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
     reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch};
 })(globalThis);

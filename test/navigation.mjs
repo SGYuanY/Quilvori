@@ -235,7 +235,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
     'card-sync:pick','card-sync:read','card-sync:write','card-sync:restore',
-    'sync-directory:pick','sync-directory:read','sync-directory:confirm','sync-directory:locate','sync-directory:peek','sync-directory:close',
+    'sync-directory:pick','sync-directory:refresh','sync-directory:read','sync-directory:confirm','sync-directory:locate','sync-directory:peek','sync-directory:aliases','sync-directory:close',
     'persona-sync:bind','persona-sync:write','persona-sync:restore',
   ].sort());
   for (const kind of ['remote', 'iframe', 'unknown-local']) {
@@ -291,8 +291,9 @@ await test('the overview picker lists only selected profile files and a full nav
     const data=Buffer.from(JSON.stringify({entries:{0:{uid:0,key:['pier'],content:'New tide'}}}));
     await fs.promises.writeFile(path.join(worlds,'Harbor.json'),data);
     const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',data)).toString('hex');
-    let cancel=false;
+    let cancel=false,dialogs=0;
     const env=mainEnvironment({profile,syncPick:async (owner,options)=>{
+      dialogs++;
       assert.equal(owner,env.windows[0]);assert.deepEqual(native(options.properties),['openDirectory']);
       return {canceled:cancel,filePaths:cancel?[]:[user]};
     }});
@@ -304,13 +305,23 @@ await test('the overview picker lists only selected profile files and a full nav
     const confirmed=await call('confirm',scope,key,hash);
     assert.equal(confirmed.ok,true);assert.equal(confirmed.value.hash,hash);
     const token=confirmed.value.target;
+    const aliases=await call('aliases','worldBooks',token);
+    assert.equal(aliases.ok,true);assert.deepEqual(native(aliases.value.targets),[token]);
+    assert.match(aliases.value.slot,/^native-[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(aliases).includes(user));
     assert.equal((await call('locate',scope,'worldBooks',token)).value,key);
     assert.equal((await call('peek','worldBooks',token)).value.pending,false);
+    await fs.promises.writeFile(path.join(worlds,'Arrival.json'),data);
+    const renewed=await call('refresh',scope);
+    assert.equal(renewed.ok,true);assert.equal(dialogs,1);
+    assert.deepEqual(Array.from(renewed.value.files,f=>f.name),['Arrival.json','Harbor.json']);
+    assert.equal((await call('read',scope,key)).ok,false);
+    const renewedScope=renewed.value.scope;
     cancel=true;assert.equal((await call('pick','directory')).value,null);
     sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:true});
-    assert.equal((await call('read',scope,key)).ok,true);
+    assert.equal((await call('read',renewedScope,key)).ok,true);
     sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:false});
-    assert.deepEqual(native(await call('confirm',scope,key,hash)),{ok:false,code:'sync.directoryStale'});
+    assert.deepEqual(native(await call('confirm',renewedScope,key,hash)),{ok:false,code:'sync.directoryStale'});
     assert.deepEqual(await fs.promises.readFile(path.join(worlds,'Harbor.json')),data);
   }finally{
     const safe=await fs.promises.realpath(temp);

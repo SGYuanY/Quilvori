@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,webcrypto} from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,24 @@ async function fixture(t) {
   return {profile,source,file,services,temp,adapter:directoryFiles.createSyncDirectory(services)};
 }
 const find=(selection,kind)=>selection.files.find(file=>file.kind===kind).key;
+test('a prior picker spelling still hands the actual directory entry to the editor',async t=>{
+  const {source,file,services,adapter}=await fixture(t),spelling=path.join(path.dirname(file),'TIDE.JSON');
+  let alias=true;
+  try{await fs.stat(spelling);}catch(error){
+    if(error.code!=='ENOENT')throw error;
+    alias=false;await fs.writeFile(spelling,world);
+  }
+  const record=await services.worldBooks.bind(spelling);
+  const single=await adapter.select('worldBooks',[file]);
+  assert.equal(await adapter.locate(single.scope,'worldBooks',record.target),alias?find(single,'worldBooks'):null);
+  const directory=await adapter.select('directory',[source]);
+  const name=alias?'Tide.json':'TIDE.JSON';
+  const entry=directory.files.find(row=>row.kind==='worldBooks' && row.name===name);
+  assert.equal(await adapter.locate(directory.scope,'worldBooks',record.target),entry.key);
+  await adapter.read(directory.scope,entry.key);
+  const link=await adapter.confirm(directory.scope,entry.key,digest(world));
+  assert.equal(link.name,name);assert.equal(link.target,record.target);
+});
 test('selected profile candidates expose basenames, read without grants, and confirm only the reviewed file',async t=>{
   const {source,profile,file,services,adapter,temp}=await fixture(t);
   const selected=await adapter.select('directory',[source]),book=find(selected,'worldBooks'),character=find(selected,'characters');
@@ -83,6 +101,33 @@ test('a changed selection, replaced file or a stale picker ticket must be review
   adapter.invalidate();
   await assert.rejects(adapter.read(direct.scope,direct.files[0].key),{code:'sync.directoryStale'});
 });
+test('refresh re-enumerates an authorized native folder, preserving its identity and its file type limits',async t=>{
+  const {source,profile,adapter,temp}=await fixture(t);
+  const first=await adapter.select('directory',[source]),worldDir=path.join(source,'worlds');
+  const late=await write(source,'worlds/Late.json',world);
+  const second=await adapter.refresh(first.scope);
+  const titles=listing=>listing.files.filter(f=>f.kind==='worldBooks').map(f=>f.name).sort();
+  assert.deepEqual(titles(second),['Late.json','Tide.json']);
+  await assert.rejects(adapter.read(first.scope,find(first,'worldBooks')),{code:'sync.directoryStale'});
+  await fs.rename(late,path.join(worldDir,'Last.json'));
+  await fs.unlink(path.join(worldDir,'Tide.json'));
+  const third=await adapter.refresh(second.scope);
+  assert.deepEqual(titles(third),['Last.json']);
+  await fs.unlink(path.join(worldDir,'Last.json'));
+  assert.deepEqual(titles(await adapter.refresh(third.scope)),[]);
+  const direct=await adapter.select('directory',[worldDir]);
+  await write(source,'worlds/Back.json',world);
+  const refreshed=await adapter.refresh(direct.scope);
+  assert.deepEqual(refreshed.files.map(f=>f.name),['Back.json']);
+  await fs.rename(worldDir,path.join(temp,'previous-worlds'));
+  await write(source,'worlds/Back.json',card);
+  await assert.rejects(adapter.refresh(refreshed.scope),e=>directoryFiles.publicError(e)==='sync.directoryStale');
+  const profileSelection=await adapter.select('directory',[source]);
+  await fs.rename(worldDir,path.join(temp,'other-worlds'));
+  await write(source,'worlds/Back.json',world);
+  await assert.rejects(adapter.refresh(profileSelection.scope),e=>directoryFiles.publicError(e)==='sync.directoryStale');
+  assert.deepEqual(await fs.readdir(profile),[]);
+});
 test('opening an overview and confirming a candidate cannot reconcile a pending single-work write',async t=>{
   const {source,profile,file,services,adapter}=await fixture(t);
   const link=await services.worldBooks.bind(file);
@@ -101,6 +146,14 @@ test('opening an overview and confirming a candidate cannot reconcile a pending 
   assert.deepEqual(await fs.readFile(record),before);assert.deepEqual(await fs.readFile(file),world);
   await services.worldBooks.read(link.target);
   assert.equal(JSON.parse(await fs.readFile(record)).pending,null);
+});
+test('checking individually selected native files rereads current bytes and reports only the removed file as missing',async t=>{
+  const {source,file,adapter}=await fixture(t),second=await write(source,'worlds/Second.json',world);
+  const selected=await adapter.select('worldBooks',[file,second]);
+  const names=Object.fromEntries(selected.files.map(f=>[f.name,f.key]));
+  await fs.writeFile(file,card);await fs.unlink(second);
+  assert.deepEqual(await adapter.read(selected.scope,names['Tide.json']),card);
+  await assert.rejects(adapter.read(selected.scope,names['Second.json']),{code:'world-sync-missing'});
 });
 
 test('revoking a selection while a new private grant is being saved discards the incomplete confirmation',async t=>{
@@ -133,7 +186,7 @@ function browser() {
       controls.push(input);
       if(selected!==undefined)queueMicrotask(()=>{input.files=selected;selected===null?input.oncancel():input.onchange();});
     }};return input;}},
-    TAFileSync:{digest:async bytes=>digest(bytes)},Uint8Array,
+    TAFileSync:{digest:async bytes=>digest(bytes)},crypto:webcrypto,Uint8Array,
   };
   vm.runInNewContext(rendererSource,context);
   return {api:context.TASyncDirectory,controls,select:files=>{selected=files;}};
@@ -169,6 +222,25 @@ test('browser use confirms file snapshots, remembers the committed stamp and sep
   await assert.rejects(a.read(key),{code:'sync.directoryStale'});
   await b.close();await assert.rejects(b.read(b.files[0].key),{code:'sync.directoryStale'});
   assert.equal(await api.peekBound('worldBooks',null),null);
+});
+test('browser rechecks with a new chooser, retains its prior files on cancel and expires slots on reselection',async()=>{
+  const {api,controls,select}=browser();
+  const tide=browserFile('Tide.json','user/worlds/Tide.json',world),late=browserFile('Late.json','user/worlds/Late.json',world);
+  const names=source=>Array.from(source.files,f=>f.name).sort();
+  select([tide]);const first=await api.pick('directory'),key=first.files[0].key;
+  const slot=(await first.confirm(key,digest(world))).slot;
+  assert.match(slot,/^[a-f0-9-]{36}$/);
+  select(null);assert.equal(await first.refresh(),null);assert.ok(controls.at(-1).webkitdirectory);
+  assert.equal((await first.confirm(key,digest(world))).slot,slot);
+  select([tide,late]);const second=await first.refresh();assert.deepEqual(names(second),['Late.json','Tide.json']);
+  assert.notEqual((await second.confirm(key,digest(world))).slot,slot);
+  await assert.rejects(first.read(key),{code:'sync.directoryStale'});
+  select([browserFile('Renamed.json','user/worlds/Renamed.json',world)]);const third=await second.refresh();
+  assert.deepEqual(names(third),['Renamed.json']);
+  select([]);assert.deepEqual(names(await third.refresh()),[]);
+  select([tide]);const individual=await api.pick('worldBooks');
+  select([late]);assert.deepEqual(names(await individual.refresh()),['Late.json']);
+  assert.equal(controls.at(-1).accept,'.json');assert.equal(controls.at(-1).webkitdirectory,undefined);
 });
 test('late file-picker results and pending reads cannot outlive a canceled browser source',async()=>{
   const {api,controls,select}=browser();

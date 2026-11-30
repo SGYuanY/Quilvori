@@ -18,7 +18,7 @@
       input.click();
     });
   }
-  function webFiles(mode,selection) {
+  function webFiles(mode,selection,rechecking) {
     const entries=new Map(),counts=new Map();
     for(const file of selection) {
       const name=file.name;
@@ -36,7 +36,9 @@
       const key=JSON.stringify([kind,name,index]);
       entries.set(key,{key,kind,name,file});
     }
-    if(!entries.size)throw error('sync.directoryProfile');
+    // A renewed directory selection may legitimately contain no remaining
+    // candidate files. The cancel event is handled before reaching this point.
+    if(!entries.size && !(mode==='directory' && (rechecking || !selection.length)))throw error('sync.directoryProfile');
     return entries;
   }
   async function fileBytes(item) {
@@ -53,7 +55,9 @@
     function entry(key){check();const row=byKey.get(key);if(!row)throw stale();return row;}
     const source={
       files:Object.freeze(rows),
+      reselect:driver.reselect,
       checkCurrent:check,
+      async refresh(){check();return driver.refresh ? driver.refresh() : source;},
       async read(key) {
         entry(key);
         const bytes=await driver.read(key);
@@ -96,16 +100,17 @@
     };
     return source;
   }
-  async function pick(mode='directory') {
+  async function pick(mode='directory',renewNative=null,rechecking=false) {
     if(mode!=='directory' && !valid.has(mode))throw error('sync.directoryProfile');
     const turn=++generation,native=root.nijanDesktop;
     let next,discard;
     if(native?.syncDirectoryPick) {
-      const selected=await native.syncDirectoryPick(mode);
+      const selected=await (renewNative ? renewNative() : native.syncDirectoryPick(mode));
       if(!selected)return null;
       const scope=selected.scope;
       discard=()=>native.syncDirectoryClose(scope);
       next=sourceOf(selected.files,{
+        refresh:mode==='directory' ? ()=>pick(mode,()=>native.syncDirectoryRefresh(scope)) : null,
         read:async key=>bytesOf(await native.syncDirectoryRead(scope,key)),
         confirm:(key,hash)=>native.syncDirectoryConfirm(scope,key,hash),
         locate:(kind,target)=>target?native.syncDirectoryLocate(scope,kind,target):null,
@@ -113,15 +118,17 @@
       });
     }else{
       const selection=await browserPicker(mode);
-      if(!selection?.length)return null;
-      const entries=webFiles(mode,selection);
+      if(selection===null || mode!=='directory'&&!selection.length)return null;
+      const entries=webFiles(mode,selection,rechecking);
       discard=()=>entries.clear();
       next=sourceOf([...entries.values()],{
+        reselect:mode,refresh:()=>pick(mode,null,true),
         read:key=>fileBytes(entries.get(key)),
         async confirm(key,hash) {
           const file=entries.get(key),bytes=await fileBytes(file);
           if(await root.TAFileSync.digest(bytes)!==hash)throw stale();
-          return {name:file.name,hash,target:null};
+          file.slot ||= root.crypto.randomUUID();
+          return {name:file.name,hash,target:null,slot:file.slot};
         },
         close:discard,
       });
@@ -142,5 +149,5 @@
     generation++;
     if(active)await active.close();
   }
-  root.TASyncDirectory={pick,peekBound,cancel};
+  root.TASyncDirectory={pick:(mode)=>pick(mode),peekBound,cancel};
 })(globalThis);

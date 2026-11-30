@@ -10,6 +10,8 @@ import {test} from 'node:test';
 const require=createRequire(import.meta.url);
 const modulePath=require.resolve('../electron/world-sync');
 const {createWorldSync,MAX_BYTES}=require(modulePath);
+const {createCardSync}=require('../electron/card-sync.js');
+const {targetAliases}=require('../electron/sync-file.js');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sample=content=>({entries:{0:{uid:0,comment:'Tide',key:['port'],content,extensions:{harbor:{zone:3}}}},metadata:{edition:1}});
 const initial=Buffer.from('\uFEFF'+JSON.stringify(sample('low tide'),null,'\t').replaceAll('\n','\r\n')+'\r\n');
@@ -41,6 +43,56 @@ test('picking an exact file issues an opaque per-profile grant, reusable across 
   await assert.rejects(service.read(file),{code:'world-sync-unbound'});
   const other=path.join(worlds,'other.json');await fs.writeFile(other,initial);
   assert.notEqual((await service.bind(other)).target,first.target);
+});
+
+test('one destination retains its identity across codecs, older grants, atomic saves and folder moves',async t=>{
+  const {profile,worlds,file,temp}=await fixture(t);
+  const services={worldBooks:createWorldSync(profile),characters:createCardSync(profile)};
+  const mixed={...sample('original'),spec:'chara_card_v2',spec_version:'2.0',data:{name:'Harbor',description:'Harbor pilot'}};
+  await fs.writeFile(file,JSON.stringify(mixed));
+  const book=await services.worldBooks.bind(file);
+  const origin=await targetAliases(services,'worldBooks',book.target);
+  assert.deepEqual(origin.targets,[book.target]);
+  assert.match(origin.slot,/^native-[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(origin).includes(profile));
+  await assert.rejects(fs.stat(path.join(profile,'card-sync')),{code:'ENOENT'});
+  const card=await services.characters.bind(file);
+  const oldId='4b20705e-9deb-4dd6-9e78-188632eed8e2';
+  const oldDir=path.join(profile,'world-sync');
+  const old=JSON.parse(await fs.readFile(path.join(oldDir,book.target+'.json'),'utf8'));
+  await fs.writeFile(path.join(oldDir,oldId+'.json'),JSON.stringify({...old,target:oldId}));
+  const sibling=path.join(worlds,'Other.json');
+  await fs.copyFile(file,sibling);
+  const separate=await services.characters.bind(sibling);
+  const known=await targetAliases(services,'characters',card.target);
+  assert.equal(known.slot,origin.slot);
+  assert.deepEqual(new Set(known.targets),new Set([book.target,card.target,oldId]));
+  assert.notEqual((await targetAliases(services,'characters',separate.target)).slot,origin.slot);
+  await services.worldBooks.write(book.target,book.hash,{...mixed,name:'Revised'},'write-fixture');
+  const reboot={worldBooks:createWorldSync(profile),characters:createCardSync(profile)};
+  assert.equal((await targetAliases(reboot,'worldBooks',oldId)).slot,origin.slot);
+  const moved=path.join(temp,'relocated');
+  await fs.rename(worlds,moved);
+  const found=await reboot.worldBooks.bind(path.join(moved,path.basename(file)));
+  assert.notEqual(found.target,book.target);
+  const afterMove=await targetAliases(reboot,'worldBooks',found.target);
+  assert.equal(afterMove.slot,origin.slot);
+  assert.ok(afterMove.targets.includes(oldId));
+});
+
+test('case aliases share the OS file slot while case-sensitive siblings remain independent',async t=>{
+  const {file,profile,service}=await fixture(t);
+  const services={worldBooks:service,characters:createCardSync(profile)};
+  const alternate=file.slice(0,-4)+'.JSON',original=await service.bind(file);
+  let caseAlias=true;
+  try{await fs.stat(alternate);}catch(error){
+    if(error.code!=='ENOENT')throw error;
+    caseAlias=false;await fs.writeFile(alternate,initial);
+  }
+  const second=await service.bind(alternate);
+  assert.equal(original.target===second.target,caseAlias);
+  const a=await targetAliases(services,'worldBooks',original.target),b=await targetAliases(services,'worldBooks',second.target);
+  assert.equal(a.slot===b.slot,caseAlias);
 });
 
 test('an initial pick returns the current file if another editor saves while the grant is stored',async t=>{

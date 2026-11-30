@@ -8,6 +8,7 @@
     const key = ({ kind, id }) => JSON.stringify([kind, String(id)]);
     const index = (rows) => new Map(rows.map(row => [String(row.id), row]));
     const fields = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+    const cardBook = (row) => row.embeddedBookId ?? (fields(row.source) ? row.source.embeddedBookId : null);
     function target(kind, row) {
         return { kind, id: row.id, name: row.name || row.scriptName || row.comment || '',
             ...(kind === 'dialogueTests' && isId(row.bookId) ? { bookId: row.bookId } : {}) };
@@ -46,7 +47,7 @@
     function compare(expected, saved, options = {}) {
         const checked = Object.create(null);
         const differences = [], attention = [];
-        const links = { books: 0, images: 0, cases: 0, sharedBooks: 0 };
+        const links = { books: 0, images: 0, packs: 0, cases: 0, sharedBooks: 0 };
         const caseBooks = new Map();
         const bound = new Set((options.boundWorks || []).map(key));
         const diskHints = new Map((options.diskHints || []).map(hint => [key(hint), hint]));
@@ -54,30 +55,34 @@
         const selected = options.scope && new Set(options.scope.map(key));
         const selectedKinds = options.scope && new Set(options.scope.map(item => item.kind));
         const includes = (kind, id) => !selected || selected.has(key({ kind, id }));
-        const books = index(saved.worldBooks), assets = index(saved.assets);
-        const bookReaders = new Map(), entries = new Map();
+        const books = index(saved.worldBooks), assets = index(saved.assets), packs = index(saved.stickerPacks);
+        const involvedBooks = new Set(), entries = new Map();
         function reference(kind, row, field, id, rows, count) {
             if (!isId(id))
                 return;
-            if (rows.has(String(id)))
+            if (rows.has(String(id))) {
                 links[count]++;
+                if (rows === books)
+                    involvedBooks.add(String(id));
+            }
             else
                 attention.push({ reason: 'reference', target: target(kind, row), field, relatedId: id });
         }
         function relations(kind, row) {
+            if (kind === 'characters' || kind === 'worldBooks')
+                reference(kind, row, 'stickerPackId', row.stickerPackId, packs, 'packs');
             if (kind === 'characters' || kind === 'personas') {
                 reference(kind, row, 'avatarAssetId', row.avatarAssetId, assets, 'images');
-                const embedded = row.embeddedBookId ?? (fields(row.source) ? row.source.embeddedBookId : null);
-                const id = kind === 'characters' ? embedded : row.worldBookId;
+                const id = kind === 'characters' ? cardBook(row) : row.worldBookId;
                 reference(kind, row, kind === 'characters' ? 'embeddedBookId' : 'worldBookId', id, books, 'books');
-                if (kind === 'characters' && isId(id) && books.has(String(id)))
-                    bookReaders.set(String(id), (bookReaders.get(String(id)) || 0) + 1);
                 if (kind === 'characters' && Array.isArray(row.expressionAssetIds))
                     for (const id of row.expressionAssetIds)
                         reference(kind, row, 'expressionAssetIds', id, assets, 'images');
             }
-            else if (kind === 'worldBooks')
+            else if (kind === 'worldBooks') {
+                involvedBooks.add(String(row.id));
                 reference(kind, row, 'coverAssetId', row.coverAssetId, assets, 'images');
+            }
             else if (kind === 'dialogueTests') {
                 if (!isId(row.bookId)) {
                     attention.push({ reason: 'detached', target: target(kind, row), relatedId: isId(row.detachedBookId) ? row.detachedBookId : undefined });
@@ -148,7 +153,27 @@
                     differences.push({ reason: 'changed', target: { kind: 'library' }, field: changed ? field + '.' + changed : field });
             }
         }
-        links.sharedBooks = Array.from(bookReaders.values()).filter(count => count > 1).length;
+        // A retained local book may be outside the restore selection while other
+        // cards still use it. Only count readers of the books touched by this restore.
+        const bookReaders = new Map(), sharedReaders = [];
+        for (const card of saved.characters) {
+            const id = cardBook(card);
+            if (!isId(id) || !involvedBooks.has(String(id)))
+                continue;
+            const readers = bookReaders.get(String(id));
+            if (readers)
+                readers.push(card.id);
+            else
+                bookReaders.set(String(id), [card.id]);
+        }
+        for (const [key, readers] of bookReaders) {
+            if (readers.length < 2)
+                continue;
+            links.sharedBooks++;
+            const bookId = books.get(key).id;
+            for (const id of readers)
+                sharedReaders.push({ bookId, id });
+        }
         const diskWorks = { characters: index(saved.characters), worldBooks: books };
         for (const hint of options.hints || []) {
             if ((hint.kind !== 'characters' && hint.kind !== 'worldBooks') || !includes(hint.kind, hint.id) || bound.has(key(hint)))
@@ -205,7 +230,7 @@
         }
         else if (versions)
             differences.push({ reason: 'missing', target: { kind: 'versions' } });
-        return { checked, differences, attention, links, relink, caseBooks: [...caseBooks.values()] };
+        return { checked, differences, attention, links, sharedReaders, relink, caseBooks: [...caseBooks.values()] };
     }
     Object.assign(globalThis, { TARecoveryVerification: { compare } });
 })();
@@ -217,11 +242,16 @@
     changedHint:["文件定位线索与备份有差异","The file locator differs from the backup","ファイルを特定する手掛かりがバックアップと異なります","Ориентир для поиска файла отличается от резервной копии","파일 위치 단서가 백업과 다름","ข้อมูลช่วยค้นหาไฟล์แตกต่างจากข้อมูลสำรอง"],
     checking:["正在从存储中读回本次恢复的内容…","Reading back the restored data…","復元したデータを読み取っています…","Чтение восстановленных данных…","복원한 데이터를 다시 읽는 중…","กำลังอ่านข้อมูลที่เพิ่งกู้คืน…"],
     title:["恢复后核对","Restore verification","復元後の確認","Проверка восстановления","복원 검증","ตรวจสอบหลังการกู้คืน"],
+    startup:["从备份修复资料库","Library recovery from backup","バックアップからライブラリを復旧","Восстановление библиотеки из резервной копии","백업에서 라이브러리 복구","กู้คืนคลังจากข้อมูลสำรอง"],
+    previous:["恢复上次保存","Previous save recovery","前回の保存データを復元","Восстановление предыдущего сохранения","이전 저장본 복구","กู้คืนจากการบันทึกครั้งก่อน"],
+    previousWorks:["本次核对上次保存的作品及其关联资料。","The check covers the works and related material in the previous save.","前回保存した作品とその関連資料を確認しました。","Проверены произведения и связанные материалы из предыдущего сохранения.","지난 저장본의 작품과 관련 자료를 확인했습니다.","ตรวจสอบผลงานและสื่อที่เกี่ยวข้องจากการบันทึกครั้งก่อน"],
+    confirmWorksOnly:["当前浏览器只能恢复作品及关联资料。草稿、快照和模型返回记录仍保存在原备份中。要继续恢复作品吗？","This browser can restore works and their related material. Drafts, snapshots and model responses remain in the backup file. Restore the works?","このブラウザーで復元できるのは作品と関連資料です。下書き、スナップショット、モデルの応答はバックアップファイルに残ります。作品を復元しますか？","Этот браузер может восстановить произведения и связанные материалы. Черновики, снимки и ответы модели останутся в файле резервной копии. Восстановить произведения?","이 브라우저에서는 작품과 관련 자료를 복구할 수 있습니다. 초안, 스냅샷, 모델 응답은 원본 백업 파일에 남습니다. 작품을 복구할까요?","เบราว์เซอร์นี้กู้คืนได้เฉพาะผลงานและสื่อที่เกี่ยวข้อง ฉบับร่าง สแนปช็อต และคำตอบของโมเดลยังอยู่ในไฟล์สำรอง ต้องการกู้คืนผลงานไหม"],
+    readers:["共用同一本世界书的角色卡","Cards sharing a world book","同じワールドブックを共有するカード","Карточки с общей книгой мира","같은 세계서를 사용하는 캐릭터 카드","การ์ดที่ใช้หนังสือโลกร่วมกัน"],
     replace:["整库替换","Library replacement","ライブラリを置換","Замена библиотеки","전체 라이브러리 교체","แทนที่คลังทั้งหมด"],
     merge:["整库合并","Library merge","ライブラリを統合","Объединение библиотек","라이브러리 병합","รวมคลัง"],
     single:["单件作品恢复","Single-work restore","作品を個別に復元","Восстановление одной работы","개별 작품 복원","กู้คืนผลงานเดียว"],
     readback:["核对清单","Items checked","確認項目","Проверенные элементы","확인한 항목","รายการที่ตรวจสอบ"],
-    links:["已找到 {books} 处世界书关联、{images} 处图片关联和 {cases} 条用例的所属书。多张卡共用的书有 {sharedBooks} 本。","Found {books} world-book links, {images} image links and the owning book for {cases} dialogue cases. Several cards share {sharedBooks} of these books.","ワールドブックのリンク {books} 件、画像のリンク {images} 件、会話テスト {cases} 件の所属先を確認しました。複数のカードが共有する本は {sharedBooks} 冊です。","Найдены связи с книгами мира ({books}), изображениями ({images}) и книги для диалоговых тестов ({cases}). Книг, общих для нескольких карточек, — {sharedBooks}.","세계서 연결 {books}개, 이미지 연결 {images}개, 대화 테스트 {cases}개의 소속 책을 확인했습니다. 여러 카드가 공유하는 책은 {sharedBooks}권입니다.","พบการเชื่อมหนังสือโลก {books} รายการ รูปภาพ {images} รายการ และหนังสือของกรณีทดสอบบทสนทนา {cases} รายการ มีหนังสือที่หลายการ์ดใช้ร่วมกัน {sharedBooks} เล่ม"],
+    links:["已找到 {books} 处世界书关联、{images} 处图片关联、{packs} 处表情包关联和 {cases} 条用例的所属书。多张卡共用的书有 {sharedBooks} 本。","Found {books} world-book links, {images} image links, {packs} sticker-pack links and the owning book for {cases} dialogue cases. Multiple cards share {sharedBooks} of these books.","ワールドブックのリンク {books} 件、画像のリンク {images} 件、スタンプパックのリンク {packs} 件、会話テスト {cases} 件の所属先を確認しました。複数のカードが共有する本は {sharedBooks} 冊です。","Найдены связи с книгами мира ({books}), изображениями ({images}), наборами стикеров ({packs}) и книги для диалоговых тестов ({cases}). Книг, общих для нескольких карточек, — {sharedBooks}.","세계서 연결 {books}개, 이미지 연결 {images}개, 스티커 팩 연결 {packs}개, 대화 테스트 {cases}개의 소속 책을 확인했습니다. 여러 카드가 공유하는 책은 {sharedBooks}권입니다.","พบการเชื่อมหนังสือโลก {books} รายการ รูปภาพ {images} รายการ ชุดสติกเกอร์ {packs} รายการ และหนังสือของกรณีทดสอบบทสนทนา {cases} รายการ มีหนังสือที่หลายการ์ดใช้ร่วมกัน {sharedBooks} เล่ม"],
     match:["按本次选择核对的内容与读回结果一致。","The saved content matches the restore choices.","保存した内容が復元時の選択と一致しました。","Сохранённые данные совпали с выбранными для восстановления.","저장된 내용이 복원 시 선택한 항목과 일치합니다.","เนื้อหาที่บันทึกตรงกับรายการที่เลือกกู้คืน"],
     differences:["读回时发现与恢复选择不符的内容。请展开差异查看位置。","Some saved items differ from the restore choices. Expand the differences to locate them.","保存内容の一部が復元時の選択と異なります。差異を開いて場所を確認してください。","Часть сохранённых данных отличается от выбранных. Разверните список расхождений.","저장된 일부 항목이 복원 시 선택한 내용과 다릅니다. 차이 목록을 펼쳐 위치를 확인하세요.","รายการที่บันทึกบางส่วนแตกต่างจากที่เลือกกู้คืน ขยายรายการความแตกต่างเพื่อดูตำแหน่ง"],
     unread:["恢复已完成，读取存稿进行核对时遇到问题。","The restore completed, but its saved result could not be read for verification.","復元は完了しましたが、確認のために保存内容を読み込めませんでした。","Восстановление завершено, но прочитать сохранённые данные для проверки не удалось.","복원은 완료됐지만 검증할 저장 데이터를 읽지 못했습니다.","กู้คืนเสร็จแล้ว แต่อ่านข้อมูลที่บันทึกเพื่อตรวจสอบไม่ได้"],
@@ -263,6 +293,7 @@
   const ui=()=>root.TAUI,db=()=>root.TALibraryDB,tr=(key,vars)=>ui().t(key,vars);
   const t=(key,vars)=>tr('verifyRestore.'+key,vars);
   const searchKinds={characters:'character',worldBooks:'book',personas:'persona',promptPresets:'preset',regexScripts:'regex'};
+  const startupKey='quilvoriRestoreCheck';
   let last,monitoring=false;
   function node(tag,text,cls){
     const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;
@@ -271,7 +302,10 @@
     return root.TABackupReview.typeNames[kind]?tr(root.TABackupReview.typeNames[kind]):t(kind);
   }
   function label(where){
-    return typeName(where.kind)+(where.id==null?'':' · '+(where.name?where.name+' ':'')+'(#'+where.id+')');
+    const rows=ui().state.lib?.[where.kind];
+    const found=where.id!=null && !where.name && !last?.stale && Array.isArray(rows)?root.TAStore.byId(rows,where.id):null;
+    const name=where.name || found?.name || found?.scriptName || found?.comment;
+    return typeName(where.kind)+(where.id==null?'':' · '+(name?name+' ':'')+'(#'+where.id+')');
   }
   function button(text,action){
     const el=node('button',text,'btn btn-small');el.type='button';el.dataset.currentLibrary='';
@@ -307,8 +341,9 @@
   }
   async function verify(library,{mode,state=null,scope,snapshots=[],hints=[],expectedToken}){
     const live=ui().state.lib,dbMode=!!db().database();
+    const startup=mode==='startup' || mode==='previous';
     const report={mode,time:Date.now(),epoch:db().clearEpoch(),backend:dbMode?'indexedDB':'localStorage',
-      auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':'works',stale:false,checking:true};
+      auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':mode==='previous'?'previousWorks':'works',stale:false,checking:true};
     last=report;
     try{
       report.revision=await db().assertCurrent();
@@ -320,11 +355,12 @@
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
         const raw=root.localStorage.getItem(root.TAStore.KEY);if(raw===null)throw Error('无法读取原始存档');
         read={library:root.TAStore.verify(JSON.parse(raw)),revision:report.revision,token:null,boundWorks:[]};
+        if(startup && root.crypto?.subtle)report.legacyHash=await root.TAFileSync.digest(new TextEncoder().encode(raw));
       }
       report.token=read.token;
       const unchanged=await current(report);
       if(!unchanged || read.revision!==report.revision || (expectedToken!==undefined && read.token!==expectedToken) ||
-          (mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'){
+          (!startup && ((mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'))){
         report.stale=true;
       }else{
         report.result=root.TARecoveryVerification.compare(library,read.library,
@@ -342,21 +378,64 @@
       mount(stage);
     }
   }
+  // One navigation entry carries only report counts, identifiers and field
+  // locations. Work bodies, labels, filenames and exception text stay out.
+  function stageStartup(){
+    const report=last;
+    if(!report || (report.backend==='localStorage' && !report.error && !report.stale && !report.legacyHash))return false;
+    const {mode,time,backend,revision,token,auxiliary,stale,result,legacyHash}=report;
+    try{
+      const value=JSON.stringify({mode,time,backend,revision,token,auxiliary,stale,result,legacyHash,error:!!report.error},
+        (key,value)=>key==='name'?undefined:value);
+      // Keep especially large reports in this window and reopen the workbench in place.
+      if(value.length>128*1024)return false;
+      root.history.replaceState({...root.history.state,[startupKey]:value},'','#/backup');
+      return true;
+    }catch{return false;}
+  }
+  function pendingStartup(){return typeof root.history?.state?.[startupKey]==='string';}
+  async function resumeStartup(){
+    if(!pendingStartup())return;
+    const {[startupKey]:value,...rest}=root.history.state;
+    try{root.history.replaceState(rest,'');}catch{/* The current document can still display the one-time report. */}
+    let report;
+    try{report=JSON.parse(value);}catch{return;}
+    if(!report || !['startup','previous'].includes(report.mode) || !Number.isFinite(report.time))return;
+    if(report.result && ['differences','attention','sharedReaders','relink','caseBooks'].some(key=>!Array.isArray(report.result[key])))return;
+    if(!report.result && !report.error && !report.stale)return;
+    last=report;report.epoch=db().clearEpoch();report.checking=true;
+    try{
+      if(report.backend!==(db().database()?'indexedDB':'localStorage'))report.stale=true;
+      else if(!report.error && !report.stale){
+        if(report.backend==='localStorage'){
+          // Legacy revisions count saves in one window only. Match the actual
+          // stored text across reload before using the new window's revision.
+          const raw=root.localStorage.getItem(root.TAStore.KEY);
+          report.stale=raw===null || !report.legacyHash || await root.TAFileSync.digest(new TextEncoder().encode(raw))!==report.legacyHash;
+          report.revision=await db().assertCurrent();
+        }else report.stale=!await current(report);
+      }
+    }catch{report.error=true;}
+    delete report.legacyHash;report.checking=false;
+    const box=document.querySelector('[data-restore-verification]');
+    if(box && last===report)updateStatus(box,report);
+  }
   async function guard(report){
-    if(report===last && !report.stale && await current(report))return true;
+    if(report===last && !report.checking && !report.error && !report.stale && await current(report) && report===last && !report.stale)return true;
     if(report===last){report.stale=true;const box=document.querySelector('[data-restore-verification]');if(box)updateStatus(box,report);}
     ui().toast(t('outdated'),{kind:'warning'});return false;
   }
   function updateStatus(box,report){
     const line=box.querySelector('[data-verification-status]');
+    for(const el of box.querySelectorAll('button[data-verify-action]'))el.disabled=!!(report.checking || report.error || report.stale);
     if(report.checking){line.textContent=t('checking');return;}
-    if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+' '+tr(report.error);return;}
-    if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');for(const el of box.querySelectorAll('button[data-verify-action]'))el.disabled=true;return;}
+    if(report.error){line.setAttribute('role','alert');line.textContent=t('unread')+(report.error===true?'':' '+tr(report.error));return;}
+    if(report.stale){line.textContent=t(report.result?'outdated':'interrupted');return;}
     line.textContent=t(report.result.differences.length?'differences':'match');
   }
   function rowAction(report,text,action){
     const el=button(text,async()=>{if(await guard(report))await action();});
-    el.dataset.verifyAction='';el.disabled=report.stale;return el;
+    el.dataset.verifyAction='';el.disabled=!!(report.checking || report.error || report.stale);return el;
   }
   async function openBookCases(id){
     await root.TASearch.open({kind:'book',id,field:'name',selectOnly:true});
@@ -417,6 +496,11 @@
       }
       count.append(node('summary',t('readback')),stats);box.append(count);
       box.append(node('p',t('links',result.links),'help'));
+      list(box,'shared',t('readers'),result.sharedReaders,(li,reader)=>{
+        const card={kind:'characters',id:reader.id};
+        li.append(node('span',label({kind:'worldBooks',id:reader.bookId})+' · '+label(card)),document.createTextNode(' '),
+          rowAction(report,tr('workPage.open'),()=>root.TASearch.open({kind:'character',id:reader.id,field:'name',selectOnly:true})));
+      });
       const finding=(li,item)=>{
         li.append(node('span',label(item.target)+(item.field?' · '+item.field:'')+' · '+t(item.reason)+(item.relatedId!=null?' (#'+item.relatedId+')':'')));
         const [text,action]=item.reason==='missingHint' || item.reason==='changedHint'?
@@ -437,5 +521,5 @@
     box.append(node('small',report.backend==='localStorage'?t('legacy'):t(report.auxiliary),'help'));
     updateStatus(box,report);monitor();void checkVisible();
   }
-  root.TARestoreVerificationPanel={verify,mount};
+  root.TARestoreVerificationPanel={verify,mount,stageStartup,pendingStartup,resumeStartup};
 })(globalThis);

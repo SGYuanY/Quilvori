@@ -1412,23 +1412,40 @@
     if (loaded.unavailable) {
       const app = document.getElementById('app');
       app.innerHTML = '<main class="paper recovery"><h1>'+esc(root.TAI18n.t('无法打开本机资料库'))+'</h1><p role="alert"></p><button class="btn">'+esc(root.TAI18n.t('重试'))+'</button></main>';
-      app.querySelector('p').textContent=root.TAI18n.t(loaded.message); app.querySelector('button').onclick=()=>location.reload(); return;
+      app.querySelector('p').textContent=(root.TARestoreVerificationPanel?.pendingStartup?.()?root.TAI18n.t('verifyRestore.unread')+' ':'')+root.TAI18n.t(loaded.message);
+      app.querySelector('button').onclick=()=>location.reload(); return;
     }
     if (loaded.corrupt) {
       const app = document.getElementById('app');
       const t = key => esc(root.TAI18n.t(key));
       app.innerHTML = `<main class="paper recovery"><h1>${t('恢复本机资料库')}</h1><p>${t(loaded.missing ? '未找到已迁移的资料库。请选择备份恢复。' : '存档无法读取。先下载原始数据，再选择可用的备份。')}</p><div class="row">${loaded.missing ? '' : '<button class="btn" data-rescue>'+t('下载原始存档')+'</button>'}<button class="btn" data-file>${t('从备份恢复')}</button>${loaded.previous ? '<button class="btn" data-previous>' + t('恢复上次保存') + '</button>' : ''}</div><p role="status"></p></main>`;
       app.querySelector('[data-rescue]')?.addEventListener('click',()=>downloadText('Quilvori-recovery.json', loaded.raw));
-      const restore = async (library,workState=null,syncHints) => {
-        const baseline=workState ? await root.TALibraryDB.replacementGuard() : null;
-        if (!window.confirm(root.TAI18n.t('用选中的备份恢复资料库？'))) return;
-        const transfer=workState ? root.TAWorkBackup.transfer(baseline,workState,'replace') : null;
-        await TAStore.recover(loaded.raw, library,transfer,syncHints);
-        location.reload();
+      const verification=root.TARestoreVerificationPanel, storage=root.TALibraryDB;
+      if(verification?.pendingStartup?.())app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.unread');
+      const restore = async (library,workState=null,syncHints,mode='startup') => {
+        const worksOnly=workState && !storage.database();
+        const expected=worksOnly?null:workState;
+        const baseline=expected?await storage.replacementGuard():null;
+        if (!window.confirm(root.TAI18n.t(worksOnly?'verifyRestore.confirmWorksOnly':'用选中的备份恢复资料库？'))) return;
+        const transfer=expected?root.TAWorkBackup.transfer(baseline,expected,'replace'):null;
+        await TAStore.recover(loaded.raw,library,transfer,syncHints);
+        app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.checking');
+        await verification.verify(library,{mode,state:expected,hints:syncHints,expectedToken:transfer?.epoch});
+        if(verification.stageStartup()){location.reload();return;}
+        // Some browsers restrict navigation state. Reinitialize the workbench
+        // in this document so the full report remains available in memory.
+        storage.database()?.close();
+        await storage.start(registered);
+        if(state.lib)openAddress('backup.html',false);
       };
+      let busy=false;
       const run = async action => {
+        if(busy)return;
+        busy=true;
+        const actions=app.querySelectorAll('.recovery button');for(const button of actions)button.disabled=true;
         try { await action(); }
-        catch (error) { app.querySelector('[role="status"]').textContent = root.TAI18n.t(error.message); }
+        catch (error) { const status=app.querySelector('.recovery [role="status"]');if(status)status.textContent=root.TAI18n.t(error.message); }
+        finally{busy=false;for(const button of actions)button.disabled=false;}
       };
       app.querySelector('[data-file]').onclick = () => run(async () => {
         const file = await pickFile('.json,application/json');
@@ -1438,10 +1455,11 @@
           await restore(TAStore.verify(backup.library),backup.workState,backup.syncHints);
         }
       });
-      app.querySelector('[data-previous]')?.addEventListener('click', () => run(() => restore(loaded.previous)));
+      app.querySelector('[data-previous]')?.addEventListener('click', () => run(() => restore(loaded.previous,null,undefined,'previous')));
       return;
     }
     state.lib = loaded.library;
+    void root.TARestoreVerificationPanel?.resumeStartup?.();
     state.persistent = loaded.persistent;
     state.fresh = loaded.fresh;
     const app = document.getElementById('app');

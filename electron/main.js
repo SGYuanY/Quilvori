@@ -9,6 +9,7 @@ const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
 const cardFiles = require('./card-sync');
+const {targetAliases} = require('./sync-file');
 const syncDirectories = require('./sync-directory');
 const personaFiles = require('./persona-sync');
 const themeInstall = require('./theme-install');
@@ -146,9 +147,11 @@ directoryHandler('pick',async(owner,mode)=>{
   return selectedFiles.select(mode,result.filePaths,ticket);
 });
 directoryHandler('read',(_owner,scope,key)=>selectedFiles.read(scope,key));
+directoryHandler('refresh',(_owner,scope)=>selectedFiles.refresh(scope));
 directoryHandler('confirm',(_owner,scope,key,hash)=>selectedFiles.confirm(scope,key,hash));
 directoryHandler('locate',(_owner,scope,kind,target)=>selectedFiles.locate(scope,kind,target));
 directoryHandler('peek',(_owner,kind,target)=>selectedFiles.peek(kind,target));
+directoryHandler('aliases',(_owner,kind,target)=>targetAliases(fileServices,kind,target));
 directoryHandler('close',(_owner,scope)=>selectedFiles.close(scope));
 const personaService=personaFiles.createPersonaSync();
 for(const method of ['bind','write','restore']){

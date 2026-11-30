@@ -26,7 +26,7 @@ test('verifies persisted content, shared attachments and numeric IDs separately 
   const hints=[{kind:'characters',id:0,name:'Keeper.png'},{kind:'worldBooks',id:'0',name:'Harbor.json'}];
   const report=verify.compare(expected,saved,{hints,diskHints:[hints[0]],boundWorks:[{kind:'worldBooks',id:0}]});
   assert.deepEqual(plain(report.differences),[]);assert.deepEqual(plain(report.attention),[]);
-  assert.deepEqual(plain(report.links),{books:2,images:2,cases:1,sharedBooks:1});
+  assert.deepEqual(plain(report.links),{books:2,images:2,packs:0,cases:1,sharedBooks:1});
   assert.deepEqual(plain(report.caseBooks),[{id:0,name:'Harbor',count:1}]);
   assert.deepEqual(plain(report.relink),[{kind:'characters',id:0,name:'Keeper'}]);
   assert.equal(report.checked.characters,2);assert.equal(verify.compare(expected,saved).relink.length,0);
@@ -69,6 +69,30 @@ test('work-state verification checks actual draft and reply text, policy and dup
   ]);
   assert.equal(result.checked.versions,2);
   assert.equal(verify.compare(library,library,{snapshots:[snapshot],diskSnapshots:[...state.versions,snapshot]}).differences.length,0);
+});
+test('checks sticker links on their actual card and book, including present and absent zero IDs',()=>{
+  const library=fixture();library.characters[0].stickerPackId=0;library.worldBooks[0].stickerPackId='0';
+  const check=()=>verify.compare(library,structuredClone(library));
+  assert.deepEqual(plain(check().attention.map(i=>[i.target.kind,i.target.id,i.field,i.relatedId])),[
+    ['characters',0,'stickerPackId',0],['worldBooks',0,'stickerPackId','0']]);
+  library.stickerPacks=[{id:0,name:'Harbor greetings',stickers:[]}];
+  assert.equal(check().attention.length,0);assert.equal(check().links.packs,2);
+  library.worldBooks[0].stickerPackId='lost';
+  const single=verify.compare(library,structuredClone(library),{scope:[{kind:'characters',id:0}]});
+  assert.equal(single.links.packs,1);assert.equal(single.attention.length,0);
+});
+test('a retained or directly restored book lists all of its card readers without including unrelated books or problems',()=>{
+  const library=fixture();
+  delete library.characters[1].embeddedBookId;library.characters[1].source={embeddedBookId:0};library.characters[1].stickerPackId='existing defect';
+  library.worldBooks.push({id:'other',name:'Cabin',entries:[]});
+  for(const id of [10,11])library.characters.push({id,name:'Keeper',embeddedBookId:'other'});
+  for(const scope of [[{kind:'characters',id:0}],[{kind:'worldBooks',id:0}],[{kind:'dialogueTests',id:0}]]){
+    const report=verify.compare(library,structuredClone(library),{scope});
+    assert.equal(report.links.sharedBooks,1);assert.deepEqual(plain(report.sharedReaders),[{bookId:0,id:0},{bookId:0,id:7}]);
+    assert.deepEqual(plain(report.attention),[]);assert.deepEqual(plain(report.checked),{[scope[0].kind]:1});
+  }
+  const report=verify.compare(library,structuredClone(library));
+  assert.equal(report.links.sharedBooks,2);assert.equal(report.sharedReaders.length,4);assert.equal(report.attention.length,1);
 });
 test('single-work verification scopes repeated case imports and all selected attachments to their final owners',()=>{
   const file=fixture(),live=fixture(),key=(kind,id)=>JSON.stringify([kind,String(id)]);let seq=0;

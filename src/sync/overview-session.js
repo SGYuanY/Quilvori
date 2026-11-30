@@ -65,19 +65,42 @@
     };
   }
 
-  function fieldText(value,present) {
-    if(!present)return null;
-    return shortened(typeof value==='string'?value:JSON.stringify(value) ?? '');
+  function displayChanges(changes,compareEditions=false) {
+    return changes.slice(0,50).map(change=>{
+      const {uid,field,label,kind,basePresent,localPresent,diskPresent}=change;
+      const text=key=>!change[key+'Present']?null:typeof change[key]==='string'?change[key]:JSON.stringify(change[key]) ?? '';
+      const base=text('base'),local=text('local'),disk=text('disk');
+      let start=0;
+      // Two long editions can share an entire opening paragraph. Keep the
+      // preview bounded while including the first character that differs.
+      if(compareEditions && local!==null && disk!==null && local!==disk && (local.length>240 || disk.length>240)){
+        let first=0,limit=Math.min(local.length,disk.length);
+        while(first<limit && local.charCodeAt(first)===disk.charCodeAt(first))first++;
+        start=Math.max(0,first-60);
+      }
+      function sample(value){
+        if(value===null || value.length<=240)return value;
+        let offset=Math.min(start,value.length-239);
+        if(offset && /[\uDC00-\uDFFF]/u.test(value[offset]))offset--;
+        return (offset?'…':'')+shortened(value.slice(offset));
+      }
+      return {uid,field,label,kind,basePresent,localPresent,diskPresent,base:sample(base),local:sample(local),disk:sample(disk)};
+    });
   }
   async function comparison(row,work,books,assets,record,decoded,details,edition) {
     const common=row.bound || row.sameEdition ? record : null;
-    let base,changes,art;
+    let base,changes,art,excerpt;
     if(row.kind==='worldBooks'){
       base=await root.TAWorldSyncSession.comparisonBase(common,decoded.document);
       changes=root.TAWorldSync.review(base,work,decoded.document,row.file.name).rows;
     }else{
-      if(decoded.needsVariant && !edition)return {status:'variant',checkedAt:Date.now()};
+      if(decoded.needsVariant && !edition){
+        const result={status:record?.needsVerify?'verify':'variant',checkedAt:Date.now()};
+        if(details){result.requiresEdition=true;result.editionDifferences=displayChanges(decoded.variantRows,true);result.differenceTotal=decoded.variantRows.length;}
+        return result;
+      }
       const raw=root.TACardSync.select(decoded,edition || (decoded.variants[common?.variant]?common.variant:null));
+      if(details)excerpt=cardText(raw).excerpt;
       const bases=root.TACardSyncSession.comparisonBases(common,row.file.hash,raw);
       base=bases.base;
       const bookId=work.embeddedBookId ?? work.source?.embeddedBookId;
@@ -91,11 +114,9 @@
     // Reading a file alone cannot accept an installed download for its work.
     if(record?.needsVerify)result.status='verify';
     if(details){
-      result.differences=changes.slice(0,50).map(change=>({
-        uid:change.uid,field:change.field,label:change.label,kind:change.kind,
-        basePresent:change.basePresent,localPresent:change.localPresent,diskPresent:change.diskPresent,
-        base:fieldText(change.base,change.basePresent),local:fieldText(change.local,change.localPresent),disk:fieldText(change.disk,change.diskPresent),
-      }));
+      result.differences=displayChanges(changes,decoded.needsVariant);
+      if(excerpt!==undefined)result.excerpt=excerpt;
+      if(decoded.needsVariant)result.edition=edition;
       if(art)result.portrait={local:art.localBlob,disk:art.diskBlob};
     }
     return result;
@@ -259,6 +280,10 @@
       const automatic=existing.file===file;
       const row={...existing,file,bound,error:null,counts:zero(),differenceTotal:0,differences:[],checkedAt:null,
         sameEdition:automatic && existing.sameEdition,reason:bound?'bound':automatic?existing.reason:'manual'};
+      if(bound){
+        row.webSlot=record.target?null:record.slot;
+        row.ownershipConflict=!!(await db.fileOwners?.(kind,existing.id,record))?.length;
+      }
       const decoded=await load(file,bound?record:null);
       Object.assign(row,await evaluate(row,decoded,true,edition));await checkCurrent();return row;
     }

@@ -9,6 +9,12 @@
     pickCards:['选角色卡文件','Choose card files','カードを選択','Выбрать карточки','카드 파일 선택','เลือกไฟล์การ์ด'],
     pickBooks:['选世界书文件','Choose world books','ワールドブックを選択','Выбрать книги мира','월드북 파일 선택','เลือกเวิลด์บุ๊ก'],
     refresh:['重新核对','Check again','再確認','Проверить снова','다시 확인','ตรวจอีกครั้ง'],
+    refreshDirectory:['重选目录并核对','Reselect folder and check','フォルダーを選び直して確認','Выбрать папку заново и проверить','폴더를 다시 선택해 확인','เลือกโฟลเดอร์อีกครั้งเพื่อตรวจ'],
+    refreshFiles:['重选文件并核对','Reselect files and check','ファイルを選び直して確認','Выбрать файлы заново и проверить','파일을 다시 선택해 확인','เลือกไฟล์อีกครั้งเพื่อตรวจ'],
+    keptSelection:['已取消重选，仍显示上次核对的结果。','Selection canceled. The previous results are still displayed.','再選択を取り消しました。前回の確認結果を表示しています。','Выбор отменён. Показаны предыдущие результаты.','다시 선택을 취소했습니다. 이전 확인 결과를 표시합니다.','ยกเลิกการเลือกแล้ว ยังแสดงผลตรวจครั้งก่อน'],
+    edition:['对比用卡文版本','Card edition to compare','比較するカード本文の版','Версия текста для сравнения','비교할 카드 본문 버전','รุ่นข้อความการ์ดที่จะเปรียบเทียบ'],
+    chooseEdition:['选择 V2 或 V3','Choose V2 or V3','V2 または V3 を選択','Выберите V2 или V3','V2 또는 V3 선택','เลือก V2 หรือ V3'],
+    moreEditions:['已显示前 50 处卡文差异，共 {count} 处。','Showing the first 50 of {count} differences between editions.','版の差分は全 {count} 件のうち先頭 50 件を表示しています。','Показаны первые 50 различий между версиями из {count}.','두 판본의 차이 {count}개 중 처음 50개를 표시합니다.','แสดงความต่าง 50 จุดแรกจากทั้งหมด {count} จุดระหว่างสองรุ่น'],
     checking:['正在核对…','Checking…','確認中…','Проверка…','확인 중…','กำลังตรวจ…'],
     canceled:['已取消扫描，可以重新核对。','Scan canceled. You can check again.','スキャンを取り消しました。再確認できます。','Сканирование отменено. Можно повторить проверку.','스캔을 취소했습니다. 다시 확인할 수 있습니다.','ยกเลิกการสแกนแล้ว ตรวจอีกครั้งได้'],
     inventory:['库内有 {count} 件作品。选择文件开始核对。','{count} works in the library. Choose files to compare.','ライブラリに {count} 件あります。比較するファイルを選んでください。','Произведений в библиотеке: {count}. Выберите файлы для сравнения.','라이브러리 작품 {count}개. 비교할 파일을 선택하세요.','มีผลงาน {count} รายการ เลือกไฟล์เพื่อเปรียบเทียบ'],
@@ -52,7 +58,7 @@
   };
   const sources={
     directoryProfile:['请选择含 characters 或 worlds 的酒馆用户目录，或直接选择作品文件。','Choose a user folder containing characters or worlds, or select individual work files.','characters または worlds のあるユーザーフォルダーか、作品ファイルを選んでください。','Выберите папку профиля с characters или worlds либо отдельные файлы.','characters 또는 worlds가 있는 사용자 폴더나 개별 파일을 선택하세요.','เลือกโฟลเดอร์ผู้ใช้ที่มี characters หรือ worlds หรือเลือกไฟล์ผลงาน'],
-    directoryStale:['文件或所选目录已变化，请重新核对。','The file or folder selection changed. Check again.','ファイルまたはフォルダーが変わりました。再確認してください。','Файл или выбор папки изменился. Повторите проверку.','파일 또는 폴더가 변경되었습니다. 다시 확인하세요.','ไฟล์หรือโฟลเดอร์ที่เลือกเปลี่ยนไป โปรดตรวจอีกครั้ง'],
+    directoryStale:['文件或目录已变化，请重新选择并核对。','The file or folder changed. Select it again to check the current contents.','ファイルまたはフォルダーが変わりました。選び直して現在の内容を確認してください。','Файл или папка изменились. Выберите их заново и проверьте содержимое.','파일 또는 폴더가 변경되었습니다. 다시 선택해 현재 내용을 확인하세요.','ไฟล์หรือโฟลเดอร์เปลี่ยนไป เลือกอีกครั้งเพื่อตรวจเนื้อหาปัจจุบัน'],
     directoryRead:['无法读取所选文件。','Could not read the selected file.','選択したファイルを読めません。','Не удалось прочитать выбранный файл.','선택한 파일을 읽을 수 없습니다.','อ่านไฟล์ที่เลือกไม่ได้'],
   };
   const entries=(prefix,batch)=>Object.entries(batch).map(([key,values])=>[prefix+key,Object.fromEntries(langs.map((lang,i)=>[lang,values[i]]))]);

@@ -319,6 +319,8 @@ The desktop edition backs up the original file on this device, checks it again b
 
 Open **Tavern file sync** from the collection or a work page. Choose a SillyTavern user folder containing `characters/` and `worlds/`, or select individual files. The overview reads the selected files, including character portraits. It shows the time of the check and distinguishes independent edits from conflicting edits to the same field. On desktop, **Check again** can also read already-linked files.
 
+If another work already uses the file, the overview names its owner before you can transfer the link. For a PNG with different V2 and V3 text, select an edition to preview its fields before linking. To include new or renamed files, check the folder again on desktop or reselect it in the browser.
+
 On a new device, restore your backup and open the readback report on the Backup page. Review the restored links and run a book’s saved dialogue cases. Full backups can include a character or world book’s last known filename and file digest. File grants, common manuscripts and model credentials stay on the device. Pick the correct file, especially if several copies match, and choose **Link this file**. Use **Review fields** to apply individual changes. The Web edition lets you download a merged copy and reselect the installed file to verify it.
 
 ## Storage, backups, and updates

@@ -132,6 +132,27 @@ suite('card-sync',async({open,run,wait,click,input,file,download,win})=>{
   assert.notEqual(afterPng.fresh,afterPng.old);assert.equal(afterPng.shared,'Shared entry');assert.equal(afterPng.embedded,'Embedded revision');
   assert.equal((await record(0)).ownedBookId,afterPng.fresh);
 
+  const pngReceipt=await record(0);assert.ok(pngReceipt.needsVerify && pngReceipt.downloadHash && pngReceipt.downloadArt && pngReceipt.downloadLocalArt);
+  await run(async(image,name)=>{
+    const choose=HTMLInputElement.prototype.click;HTMLInputElement.prototype.click=function(){
+      if(this.type!=='file')return choose.call(this);HTMLInputElement.prototype.click=choose;
+      const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(image)],name,{type:'image/png'}));this.files=dt.files;this.dispatchEvent(new Event('change'));
+    };
+    const source=await TASyncDirectory.pick('characters'),scan=await TASyncOverviewSession.scan(source);
+    const view=await scan.inspect('characters',0,source.files[0].key,'ccv3');
+    await TASyncOverviewLink.confirm(scan,view,source);await source.close();
+  },png.bytes,pngFile);
+  await open('characters');const reconnected=await record(0);
+  for(const field of ['base','hash','needsVerify','downloadHash','downloadArt','downloadLocalArt','baseArt','baseLocalArt','localArtId','localArtHash','ownedBookId'])
+    assert.deepEqual(reconnected[field],pngReceipt[field],'PNG reconnect retains '+field);
+  await pngFilePicker(png.bytes);await click(on);await wait(()=>!!document.querySelector('[data-card-variants]'),'old dual PNG');await click('[data-act=ccv3]');await modal();
+  if(await run(()=>!!document.querySelector('[data-sync-all=disk]')))await click('[data-sync-all=disk]');
+  assert.ok(await run(()=>document.querySelector('[data-act=sync-apply]').disabled));await click('[data-act=no]');await done();
+  assert.equal((await record(0)).downloadHash,pngReceipt.downloadHash);
+  await pngFilePicker(Array.from(mergedPng.bytes));await click(on);await modal();await click(confirm);await done();
+  assert.equal((await record(0)).needsVerify,false);assert.equal((await record(0)).baseArt,pngReceipt.downloadArt);
+  assert.equal((await record(0)).downloadArt,undefined);
+
   const id='json-browser',base=card('Original');await seed(id,base);
   await file(base,jsonFile);await click(on);await modal();await click(confirm);await done();
   await edit('Local manuscript');const external=card('First disk revision');
