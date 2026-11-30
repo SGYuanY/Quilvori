@@ -318,8 +318,9 @@ function createFileSync(profile,codec,io=fs) {
       }
       return live;
     }
-    function link(meta,live) { return {target:meta.target,name:path.basename(meta.file),hash:live.hash}; }
+    function link(meta,live) { return {target:meta.target,name:path.basename(file),hash:live.hash}; }
     const slot=await fileSlot(io,grant);
+    grant.file=path.join(parent,slot.name);
     for await (const existing of grants()) {
       if (await sharesSlot(io,existing,slot)) {
         // A moved directory can retain its identity while its old grant path
@@ -330,7 +331,7 @@ function createFileSync(profile,codec,io=fs) {
           if (existing.pending) fail('recovery');
           const live=checked(await current(existing));
           codec.read(live.bytes,path.basename(file));
-          return {...link(existing,live),name:path.basename(file)};
+          return link(existing,live);
         }
         const opened=await openRecord(existing);
         if(existing.file!==file && !idMatches(await statAt(io,file),idOf(opened.live.stat)))fail('changed');

@@ -42,6 +42,10 @@ test('a prior picker spelling still hands the actual directory entry to the edit
     alias=false;await fs.writeFile(spelling,world);
   }
   const record=await services.worldBooks.bind(spelling);
+  const stored=await services.worldBooks.location(record.target);
+  assert.equal(path.basename(stored.file),alias?'Tide.json':'TIDE.JSON');
+  const originalPick=await adapter.select('worldBooks',[spelling]);
+  assert.equal(await adapter.locate(originalPick.scope,'worldBooks',record.target),find(originalPick,'worldBooks'));
   const single=await adapter.select('worldBooks',[file]);
   assert.equal(await adapter.locate(single.scope,'worldBooks',record.target),alias?find(single,'worldBooks'):null);
   const directory=await adapter.select('directory',[source]);
