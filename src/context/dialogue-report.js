@@ -154,7 +154,7 @@
         }
         // Register before the final read: a foreign commit can notify us after
         // IDB takes the read's snapshot but before its result reaches this task.
-        const stamp={snapshot:versions.before?.seq,status};
+        const stamp={snapshot:versions.before?.seq ?? versions.after.seq,status};
         monitorReports();published.set(host,stamp);host.dataset.dialoguePublished='checking';
         const revision=await root.TALibraryDB.assertCurrent(stamp.snapshot);
         if(!current() || published.get(host)!==stamp)return;

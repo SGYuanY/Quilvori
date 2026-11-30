@@ -34,7 +34,7 @@ const context = vm.createContext({
   },
 });
 context.globalThis = context;
-for (const name of ["png", "formats", "store", "library-actions", "creative-dialogue", "ai-tasks", "creation-output", "model"])
+for (const name of ["png", "formats", "store", "entry-impact", "library-actions", "creative-dialogue", "ai-tasks", "creation-output", "model"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${name}.js`, import.meta.url), "utf8"),
     context,

@@ -59,10 +59,10 @@
     if(kind==='book'){
       const cards=root.TAWorkRelations.readers(ui().state.lib,work.id);
       if(cards.length>1)block.append(el('span',tr('workPage.sharedImpact'),'help'));
-      block.append(readerList(cards));
+      block.append(readerList(cards),bookImpact(work));
     }
     else{
-      const ref=work.embeddedBookId ?? work.source?.embeddedBookId;
+      const ref=root.TAEntryImpact.cardBook(work);
       const book=root.TAStore.byId(ui().state.lib.worldBooks,ref);
       if(book){
         const attached=link(null,href('book',book.id));
@@ -72,6 +72,12 @@
     }
     toolbar.querySelector('.work-export-guide').before(block);
     return block;
+  }
+  function bookImpact(book){
+    const button=el('button',tr('impact.open'),'btn btn-small');
+    button.type='button';button.dataset.impactOpen='book';button.dataset.currentLibrary='';
+    button.onclick=()=>root.TAEntryImpactPanel.open(book.id);
+    return button;
   }
   function group(host,title) {
     const section=el('section',null,'work-page-group');section.append(el('h3',tr(title)));
@@ -164,7 +170,7 @@
       }
       else relation.append(el('p',tr('不附带世界书'),'help'));
       const attach=link(tr('workPage.changeBook'),editor(kind,work.id,'book'));attach.dataset.workAttach='';relation.append(attach);
-    }else relation.append(readerList(data.readers,false));
+    }else relation.append(readerList(data.readers,false),bookImpact(work));
     const assets=group(sections,'workPage.expressions');
     if(pack){
       const line=link(null,editor(kind,work.id,'expressions'),'work-page-item');line.dataset.workPack=pack.id;

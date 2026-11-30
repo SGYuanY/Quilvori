@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 function fixture(selection=null){
   const env=vm.createContext({console,crypto:webcrypto,structuredClone});
-  for(const name of ['store','library-actions','pair-review','ai-tasks']){
+  for(const name of ['store','entry-impact','library-actions','pair-review','ai-tasks']){
     vm.runInContext(fs.readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
   }
   const lib=env.TAStore.emptyLibrary();

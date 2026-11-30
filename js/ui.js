@@ -1596,6 +1596,7 @@
     }
     paintFolders();
     followLocation();
+    root.TAEntryImpactPanel?.resume();
   }
 
   let openSelect = null;

@@ -55,5 +55,32 @@ export async function verifySavedDialogue({read,click,edit,waitFor,until},mode,b
     }),'the reopened case meets its positive trigger expectation');
     console.log('The saved dialogue, scan settings and expected world-book trigger survived a packaged-app restart.');
   }
+  const caseId=await read(()=>document.querySelector('[data-dialogue-case]').value);
+  await click('[data-impact-open=entry]');
+  await waitFor('[data-entry-impact][data-impact-state=current]');
+  const related=await read(()=>Array.from(document.querySelectorAll('[data-impact-target=cases]'),el=>el.dataset.impactId));
+  assert.deepEqual(related,[caseId],'the packaged entry links to the saved case for this book');
+  await click('[data-dialogue-run-affected]');
+  await until(()=>read(id=>{
+    const results=document.querySelectorAll('[data-dialogue-impact-report] [data-dialogue-case-result]');
+    return results.length===1 && results[0].dataset.dialogueCaseResult===id && results[0].dataset.verdict==='pass';
+  },caseId),'the affected-only report in the packaged application');
+  await click('[data-impact-target=cases]');
+  await until(()=>read(id=>!document.querySelector('#modal-root.show') &&
+    document.querySelector('[data-dialogue-case]')?.value===id && document.activeElement?.hasAttribute('data-dialogue-case'),caseId),
+    'the saved dialogue opened from its entry');
+  if(mode==='edit'){
+    const revision=await read(()=>TALibraryDB.assertCurrent());
+    await click('#del-entry');await waitFor('#modal-root [data-dialogue-run-affected]');
+    await click('#modal-root [data-dialogue-run-affected]');
+    await until(()=>read(id=>{
+      const row=document.querySelector('[data-dialogue-impact-report] [data-dialogue-case-result]');
+      return row?.dataset.dialogueCaseResult===id && row.querySelector('[data-dialogue-status=pass]') &&
+        !!row.querySelector('[data-dialogue-status=review]');
+    },caseId),'the proposed deletion reports the missing expectation against the current passing manuscript');
+    await click('#modal-root [data-act=no]');
+    assert.equal(await read(()=>TALibraryDB.assertCurrent()),revision,'canceling the packaged preview must preserve the library revision');
+  }
+  console.log('Entry impact found the expected saved case and reran it in the shipped application ('+mode+').');
   await click('[data-nav=home]');await waitFor('.collection-home');
 }

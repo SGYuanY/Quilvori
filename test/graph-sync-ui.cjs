@@ -102,7 +102,10 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
   }),[alive.id,orphan.id]);
   const deleteManagedRow=async()=>{
     await open('lore');await select('#book-select',b.id);
-    await click('.entry[data-id="'+recoverable.id+'"]');await click('#del-entry');assert.ok(await run(()=>TAUI.flush()));
+    await click('.entry[data-id="'+recoverable.id+'"]');await click('#del-entry');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=yes]:enabled'),'review the managed entry deletion');
+    await click('#modal-root [data-act=yes]');await wait(()=>!document.querySelector('#modal-root.show'),'managed entry removed');
+    assert.ok(await run(()=>TAUI.flush()));
     return run(id=>{
       const book=TAUI.state.lib.worldBooks.find(b=>b.id===id);
       return Object.values(TAFormats.bookToWorldInfo(book).entries).find(e=>e.comment==='An independent page').uid;

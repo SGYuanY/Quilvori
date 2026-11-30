@@ -101,7 +101,12 @@ suite('window-edits',async({win,run,open,wait})=>{
       TAUI.state.lib.quickReplySets[0].workSource={bookId:'quay',entryIds:['0']};
       TAUI.markDirty('quickReplySets','replies');if(!await TAUI.flush())throw Error('Reply source did not save');
     });
-    await b(()=>document.querySelector('#del-entry').click());
+    // Reproduce an already-dirty editor, even though new UI deletions now
+    // recheck the saved revision in their impact dialog before reaching storage.
+    await b(()=>{
+      const book=TAStore.byId(TAUI.state.lib.worldBooks,'quay');
+      book.entries=book.entries.filter(entry=>entry.id!==0);TAUI.markDirty('worldBooks',book.id);
+    });
     assert.equal(await b(()=>TAUI.flush()),false);
     await b(()=>document.querySelector('#review-window-edits').click());
     for(let i=0;i<130;i++){if(await b(()=>!!document.querySelector('[data-window-field=entries]')))break;await new Promise(ok=>setTimeout(ok,35));}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../js/store.js';
 import '../js/work-outcomes.js';
+import '../js/entry-impact.js';
 import '../js/work-page.js';
 
 const {related,readers,draftsFor}=globalThis.TAWorkRelations;

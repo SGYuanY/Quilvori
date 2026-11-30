@@ -216,6 +216,12 @@ Character fields and world-book entries show character counts and estimated toke
 
 The export preview lets you omit disabled entries, compact whitespace, remove repeated paragraphs, split long entries or select a core edition. These choices apply to the exported copy. In either search box, find text across cards, entries, prompts and regex scripts. **Ctrl+K** or **Cmd+K** also opens pages and offers organize and export actions for named works.
 
+### See who uses a world-book entry
+
+Select an entry in the world-book editor and choose **View impact**. The list identifies Quick Reply sets that cite that entry and saved dialogue cases that name it in their expectations. A second group shows characters and player personas linked to the whole book. Select a result to open it, or choose **Run affected cases** to test those saved dialogues.
+
+Before deleting an entry or restoring a book snapshot, use the same list to compare the current and proposed manuscripts. You can close the preview after testing. If another window updates the library, recalculate the list before confirming.
+
 ### Save a dialogue to test future revisions
 
 Open a world book and expand **Dialogue triggers and injected text**. Enter one message per line, set the scan depth and token budget, then use **Entry expectations** to mark entries that should activate or stay inactive. Give the case a name and choose **Save case**. Each case keeps its dialogue, expectations and scan settings in the library backup.

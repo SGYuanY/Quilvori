@@ -31,7 +31,6 @@
   const key=({kind,id}:Key)=>JSON.stringify([kind,String(id)]);
   const index=(rows:Item[])=>new Map(rows.map(row=>[String(row.id),row]));
   const fields=(v:unknown):v is Fields=>typeof v==='object' && v!==null && !Array.isArray(v);
-  const cardBook=(row:Item)=>row.embeddedBookId ?? (fields(row.source)?row.source.embeddedBookId:null);
   function target(kind:string,row:Item):Target {
     return {kind,id:row.id,name:row.name || row.scriptName || row.comment || '',
       ...(kind==='dialogueTests' && isId(row.bookId)?{bookId:row.bookId}:{})};
@@ -85,7 +84,7 @@
       if(kind==='characters' || kind==='worldBooks')reference(kind,row,'stickerPackId',row.stickerPackId,packs,'packs');
       if(kind==='characters' || kind==='personas'){
         reference(kind,row,'avatarAssetId',row.avatarAssetId,assets,'images');
-        const id=kind==='characters'?cardBook(row):row.worldBookId;
+        const id=kind==='characters'?TAEntryImpact.cardBook(row):row.worldBookId;
         reference(kind,row,kind==='characters'?'embeddedBookId':'worldBookId',id,books,'books');
         if(kind==='characters' && Array.isArray(row.expressionAssetIds))
           for(const id of row.expressionAssetIds)reference(kind,row,'expressionAssetIds',id,assets,'images');
@@ -143,19 +142,12 @@
     }
     // A retained local book may be outside the restore selection while other
     // cards still use it. Only count readers of the books touched by this restore.
-    const bookReaders=new Map<string,Id[]>(),sharedReaders:{bookId:Id;id:Id}[]=[];
-    for(const card of saved.characters){
-      const id=cardBook(card);
-      if(!isId(id) || !involvedBooks.has(String(id)))continue;
-      const readers=bookReaders.get(String(id));
-      if(readers)readers.push(card.id);
-      else bookReaders.set(String(id),[card.id]);
-    }
+    const bookReaders=TAEntryImpact.readersByBook(saved.characters,involvedBooks),sharedReaders:{bookId:Id;id:Id}[]=[];
     for(const [key,readers] of bookReaders){
       if(readers.length<2)continue;
       links.sharedBooks++;
       const bookId=books.get(key)!.id;
-      for(const id of readers)sharedReaders.push({bookId,id});
+      for(const card of readers)sharedReaders.push({bookId,id:card.id});
     }
     const diskWorks={characters:index(saved.characters),worldBooks:books};
     for(const hint of options.hints || []){

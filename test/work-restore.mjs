@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone, Date});
-for(const name of ['store','work-restore']){
+for(const name of ['store','entry-impact','work-restore']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
 }
 const {TAStore:S, TAWorkRestore:R}=env;

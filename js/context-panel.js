@@ -8,6 +8,23 @@
   const sizeText = size => tr('context.size',{chars:size.chars,tokens:size.tokens});
   const basis = () => tr('按文字和语言估算，实际用量取决于模型的分词器。');
   const memory = new Map();
+  function hasUnsavedCases() {
+    return ui().state.lib.worldBooks.some(book=>{
+      const state=memory.get(String(book.id)),draft=state?.caseEditor;
+      return draft && root.TADialogueTestPanel.changedCase(book,draft,{name:draft.name.trim(),
+        dialogue:state.sample,budget:state.budget,scanDepth:state.depth,recursion:state.recursion,expectations:draft.expectations});
+    });
+  }
+  const dialogueEditors = new WeakMap();
+  async function selectDialogueCase(bookId,caseId) {
+    const host=document.getElementById('context-world'),editor=dialogueEditors.get(host);
+    if(!editor || !root.TAStore.sameId(editor.bookId,bookId))return false;
+    editor.details.open=true;
+    if(!await editor.select(caseId) || !host.isConnected)return false;
+    const picker=host.querySelector('[data-dialogue-case]');
+    picker.focus();picker.scrollIntoView({block:'nearest'});
+    return true;
+  }
   function reconcileBooks(previous,next,reset=false) {
     if(reset){memory.clear();return;}
     if(!memory.size || previous===next)return;
@@ -177,6 +194,7 @@
     const entryButton = (entry,field='content') => button(title(entry),()=>openEntry(entry.id,field));
     const paint = {};
     const trigger = mountTrigger(book,sectionNodes.trigger.body,settings,entryButton,directory.setHits);
+    dialogueEditors.set(host,{bookId:book.id,details:sectionNodes.trigger.details,select:trigger.selectCase});
     paint.trigger = trigger.paint;
     paint.health = () => {
       const body = sectionNodes.health.body; body.replaceChildren();
@@ -290,6 +308,7 @@
         },
       },state);
       void cases.open();
+      return cases;
     }
     function paint() {
       clearTimeout(timer); results.replaceChildren();
@@ -344,7 +363,7 @@
     }
     input.oninput = () => { cases?.invalidate();state.sample=input.value; clearTimeout(timer); timer=setTimeout(()=>{ if (body.isConnected && body.parentElement.open) paint(); },150); };
     budget.oninput=depth.oninput=recursive.input.onchange=()=>{cases?.invalidate();paint();};
-    return {paint,open,invalidate:()=>cases?.invalidate(),entries:()=>cases?.entries()};
+    return {paint,open,selectCase:id=>open().selectCase(id),invalidate:()=>cases?.invalidate(),entries:()=>cases?.entries()};
   }
   function mountEdition(host,book) {
     let view, preview, selectedCore, metrics, download;
@@ -410,5 +429,5 @@
     }
     return {open,invalidate};
   }
-  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter,reconcileBooks};
+  root.TAContextPanel = {sizeText,basis,focusField,mountDirectory,mountWorld,mountCharacter,reconcileBooks,selectDialogueCase,hasUnsavedCases};
 })(globalThis);

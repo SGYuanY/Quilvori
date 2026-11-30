@@ -67,12 +67,13 @@
         const changes = [];
         let before, after;
         function inspect(ref, set) {
-            if (!Array.isArray(ref?.entryIds) || !ref.entryIds.length || !isId(ref.bookId) || String(ref.bookId) !== String(current.id))
+            const ids = TAEntryImpact.replyEntries(ref, current.id);
+            if (!ids?.length)
                 return;
             before ??= new Map((current.entries || []).map(entry => [String(entry.id), entry]));
             after ??= new Map(proposed.map(entry => [String(entry.id), entry]));
             const affected = new Map();
-            for (const id of ref.entryIds) {
+            for (const id of ids) {
                 const key = String(id), local = before.get(key), next = after.get(key);
                 // A new edit may repair a previously broken link. Complete backup replacement is stricter.
                 if (local ? !next || local.id !== next.id || local.stUid !== next.stUid : requireIntact)
@@ -102,7 +103,7 @@
             add('avatarAssetId', 'assets', work.avatarAssetId, '头像');
             for (const id of work.expressionAssetIds || [])
                 add('expressionAssetIds', 'assets', id, '表情');
-            const source = work.source?.embeddedBookId, attached = work.embeddedBookId ?? source;
+            const source = work.source?.embeddedBookId, attached = TAEntryImpact.cardBook(work);
             add('embeddedBookId', 'worldBooks', attached, '关联世界书');
             if (includeSource && isId(source) && (!isId(attached) || String(attached) !== String(source)))
                 add('sourceBook', 'worldBooks', source, '来源世界书');
@@ -405,7 +406,7 @@
                         usedExpressions.add(String(value));
                         return true;
                     })];
-                const attached = work.embeddedBookId ?? work.source?.embeddedBookId;
+                const attached = TAEntryImpact.cardBook(work);
                 const mappedBook = remapped('worldBooks', attached);
                 work.embeddedBookId = mappedBook ?? null;
                 if (work.source && Object.hasOwn(work.source, 'embeddedBookId')) {

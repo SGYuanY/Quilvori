@@ -8,14 +8,25 @@
     return bytes<1048576 ? (bytes/1024).toFixed(1)+' KiB' : (bytes/1048576).toFixed(1)+' MiB';
   }
 
-  async function confirmRestore(row,expected) {
-    const {lib,replyReference}=ui().state;
-    const {missing,blocked}=root.TAWorkRestore.snapshotReview(lib,row.kind,row.value,expected,replyReference);
-    if(blocked)throw new Error(blocked);
+  function appendDifferences(target,changes,labels) {
+    const format=v=>v===undefined ? '—' : typeof v==='string' ? v : JSON.stringify(v,null,2);
+    for (const change of changes) {
+      const section=document.createElement('details'),name=document.createElement('summary');
+      name.dataset.noTranslate='';
+      name.textContent=(change.side==='file'?tr('sync.file')+' · ':'')+String(change.path);
+      section.append(name);
+      for (const [index,value] of [change.before,change.after].entries()) {
+        const caption=document.createElement('small'),text=document.createElement('pre');
+        caption.textContent=tr(labels[index]);text.dataset.noTranslate='';text.textContent=format(value);
+        section.append(caption,text);
+      }
+      target.append(section);
+    }
+  }
+
+  function linkChoices(lib,missing) {
     const content=document.createElement('div'),choices=new Map();
     content.className='integrity-content';
-    let submit;
-    const validate=()=>{if(submit)submit.disabled=choices.size!==missing.length;};
     if(missing.length){
       const note=document.createElement('p');note.textContent=tr('history.missingLinks');content.append(note);
     }
@@ -46,7 +57,6 @@
         else if(select.value==='unlink')choices.set(link.key,{mode:'unlink'});
         else if(picker.value!=='')choices.set(link.key,{mode:'replace',id:picker.value});
         else choices.delete(link.key);
-        validate();
       }
       select.onchange=()=>{
         picker.hidden=select.value!=='replace';
@@ -58,10 +68,47 @@
       };
       picker.onchange=read;read();
     }
-    const answer=ui().ask({title:tr('恢复此版本'),body:tr('将先保存当前稿，再恢复所选版本。'),content,
-      actions:[{id:'yes',label:tr('恢复此版本')},{id:'no',label:tr('取消')}]});
-    submit=content.closest('.modal')?.querySelector('[data-act=yes]');validate();
-    return await answer==='yes'?choices:null;
+    return {content,choices,ready:()=>choices.size===missing.length};
+  }
+
+  async function confirmRestore(row,expected,stillSelected) {
+    const title=tr('恢复此版本'),body=tr('将先保存当前稿，再恢复所选版本。');
+    function checkSelection(){if(!stillSelected())throw new Error('资料库已变化，请重新打开。');}
+    if(row.kind==='worldBooks'){
+      return root.TAEntryImpactActions.run(async(lib,refresh)=>{
+        checkSelection();
+        if(refresh && !await root.TAHistory.get(row.seq))throw new Error('dialogue.sourceGone');
+        const book=root.TAStore.byId(lib.worldBooks,row.id);
+        if(!book)throw new Error('资料库已变化，请重新打开。');
+        const before=structuredClone(book);
+        const {missing}=root.TAWorkRestore.snapshotReview(lib,row.kind,row.value,book,ui().state.replyReference);
+        const {content,choices,ready}=linkChoices(lib,missing);
+        if(!root.TAStore.sameValue(book,expected)){
+          const note=document.createElement('p'),diff=document.createElement('div');
+          note.textContent=tr('history.reviewLatestDraft');diff.className='revision-diff';diff.dataset.impactRevisionDiff='';
+          const changes=root.TAHistory.diff(row.value,book);
+          if(changes.length)appendDifferences(diff,changes,['快照内容','当前稿']);
+          else diff.textContent=tr('与当前稿相同');
+          content.prepend(note,diff);
+        }
+        // Native book-wide settings can affect work that references any entry, including cases without assertions.
+        const bookSettingsChanged=['stBookFields','stBookExtensions'].some(key=>!root.TAStore.sameValue(book[key] || {},row.value[key] || {}));
+        const entryIds=bookSettingsChanged?null:root.TAEntryImpact.changedEntries(book,row.value);
+        return {book,afterBook:row.value,entryIds,snapshotSeq:row.seq,
+          title,body,content,ready,blockedMessage:'history.linkedEntries',apply:()=>{
+            checkSelection();return root.TAHistory.restore(row,before,choices);
+          }};
+      });
+    }
+    const {lib,replyReference}=ui().state;
+    const {missing,blocked}=root.TAWorkRestore.snapshotReview(lib,row.kind,row.value,expected,replyReference);
+    if(blocked)throw new Error(blocked);
+    const {content,choices,ready}=linkChoices(lib,missing);
+    const answer=ui().ask({title,body,content,actions:[{id:'yes',label:title},{id:'no',label:tr('取消')}]});
+    const submit=content.closest('.modal')?.querySelector('[data-act=yes]');
+    if(submit){const validate=()=>{submit.disabled=!ready();};content.addEventListener('change',validate);validate();}
+    if(await answer!=='yes')return false;
+    checkSelection();await root.TAHistory.restore(row,expected,choices);return true;
   }
 
   function mountRetention(panel,status,refresh) {
@@ -168,21 +215,6 @@
     const live=()=>ui().state.lib[kind].find(row=>row.id===item.id);
     const status=text=>{at('[role=status]').textContent=text;};
     let applyManagement, revision=0, selected=0, chosen,compared,shownOperation;
-    function appendDifferences(target,changes,labels) {
-      const format=v=>v===undefined ? '—' : typeof v==='string' ? v : JSON.stringify(v,null,2);
-      for (const change of changes) {
-        const section=document.createElement('details'),name=document.createElement('summary');
-        name.dataset.noTranslate='';
-        name.textContent=(change.side==='file'?tr('sync.file')+' · ':'')+String(change.path);
-        section.append(name);
-        for (const [index,value] of [change.before,change.after].entries()) {
-          const caption=document.createElement('small'),text=document.createElement('pre');
-          caption.textContent=tr(labels[index]);text.dataset.noTranslate='';text.textContent=format(value);
-          section.append(caption,text);
-        }
-        target.append(section);
-      }
-    }
     function compare() {
       const target=at('[data-diff]'),restore=at('[data-restore]');
       if(shownOperation!==chosen){
@@ -252,10 +284,7 @@
           const row=chosen,expected=compared;
           if (!row) return;
           try {
-            const choices=await confirmRestore(row,expected);
-            if(!choices)return;
-            if(!host.isConnected || chosen!==row)throw new Error('资料库已变化，请重新打开。');
-            await history.restore(row,expected,choices);
+            if(!await confirmRestore(row,expected,()=>host.isConnected && chosen===row))return;
             ui().renderStage();ui().toast(tr('已恢复所选版本'),{kind:'success'});
           }
           catch(error) {

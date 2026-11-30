@@ -416,6 +416,13 @@
     return source.entryIds.every(id => validId(id) && entries.has(idKey(id)));
   }
   const own = (value, field) => Object.hasOwn(value, field);
+  function sameValue(a,b) {
+    if (a === b) return true;
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item,i) => sameValue(item,b[i]));
+    if (!isRecord(a) || !isRecord(b)) return false;
+    const keys=Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key => own(b,key) && sameValue(a[key],b[key]));
+  }
   function invalid(path, message = '存档结构无效') {
     throw new Error((root.TAI18n?.t(message) || message) + ' (' + path + ')');
   }
@@ -863,12 +870,6 @@
         return row;
       });
     }
-    function sameValue(a,b) {
-      if (a === b) return true;
-      if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item,i) => sameValue(item,b[i]));
-      if (!isRecord(a) || !isRecord(b)) return false;
-      return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => own(b,key) && sameValue(a[key],b[key]));
-    }
     function messageIdCounts(rows) {
       const counts = new Map();
       for (const row of rows) if (hasId(row,'id')) {
@@ -969,7 +970,7 @@
   root.TAStore = {
     legacyRevision,
     personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
-    collections: Object.freeze(topRows), byId, idKey, sameId, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
+    collections: Object.freeze(topRows), byId, idKey, sameId, sameValue, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
     KEY, databaseMarker, databaseRedirect, uid, emptyLibrary, demoLibrary, normalize, verify, load, recover, save, erase, merge, bytes, storageOk,
   };
   if(typeof module!=='undefined' && module.exports)module.exports=root.TAStore;

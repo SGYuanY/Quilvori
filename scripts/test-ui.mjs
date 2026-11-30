@@ -19,6 +19,8 @@ try {
     'dialogue-storage':'dialogue-storage-ui.cjs',
     'dialogue-recovery':'dialogue-recovery-ui.cjs',
     'dialogue-concurrency':'dialogue-concurrency-ui.cjs',
+    'entry-impact':'entry-impact-ui.cjs',
+    'entry-impact-actions':'entry-impact-actions-ui.cjs',
     'personas':'personas-ui.cjs',
     'persona-ai':'persona-ai-ui.cjs',
     'all-pages':'all-pages-ui.cjs',

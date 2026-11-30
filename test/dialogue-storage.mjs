@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone,Date,TextEncoder,TextDecoder});
-for(const name of ['work-restore','store','library-actions','work-backup','backup-review','formats','pair-review']){
+for(const name of ['work-restore','store','entry-impact','library-actions','work-backup','backup-review','formats','pair-review']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
 }
 const {TAStore:store,TALibraryActions:actions,TABackupReview:merge,TAFormats:formats,TAPairReview:ai,TAWorkRestore:history}=env;

@@ -3,6 +3,7 @@
   'use strict';
   const copy = value => structuredClone(value);
   const store = typeof module !== 'undefined' && module.exports ? require('./store') : root.TAStore;
+  if(typeof module !== 'undefined' && module.exports) require('./entry-impact');
   const eqId = store.sameId;
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   const match = (key,value) => ({key,value});
@@ -49,24 +50,24 @@
         add('node',['graph','nodes',id(node.id)],['关系图',node.label || node.id],['characterId','label']);
     }
     if(collection==='worldBooks') {
-      for(const test of lib.dialogueTests || []) if(eqId(test.bookId,target))
-        add('dialogueCase',['dialogueTests',id(test.id)],['dialogue.cases',test.name]);
-      for(const persona of lib.personas || []) if(eqId(persona.worldBookId,target))
-        add('personaBook',['personas',id(persona.id)],['persona.titlePage',persona.name || persona.id,persona.profile,persona.avatarKey],['worldBookId','lorebook']);
-      for (const card of lib.characters || []) {
-        if(eqId(card.embeddedBookId,target)) add('embedded',['characters',id(card.id)],['角色卡',card.name || card.id],['embeddedBookId']);
-        // The source's original pairing is live only while the card has no explicit selection.
-        if(eqId(card.source?.embeddedBookId,target)) add('embedded',['characters',id(card.id),'source'],['角色卡',card.name || card.id,'来源'],['embeddedBookId'],card.embeddedBookId==null);
+      for(const link of root.TAEntryImpact.bookLinks(lib,target)) {
+        const row=link.row,name=row.name || row.id;
+        if(link.kind==='cases')add('dialogueCase',['dialogueTests',id(row.id)],['dialogue.cases',row.name]);
+        else if(link.kind==='personas')
+          add('personaBook',['personas',id(row.id)],['persona.titlePage',name,row.profile,row.avatarKey],['worldBookId','lorebook']);
+        else if(link.kind==='characters'){
+          const path=['characters',id(row.id)],location=['角色卡',name];
+          if(link.source){path.push('source');location.push('来源');}
+          add('embedded',path,location,['embeddedBookId'],link.active);
+        }else if(link.kind==='quickReplies')
+          add('replyBook',['quickReplySets',id(row.id),'workSource'],['快捷回复',name],['bookId','bookName','entryIds']);
       }
     }
     if(collection==='personas')for(const item of lib.settings?.personaDefaults || [])if(eqId(item.id,target))
       add('defaultPersona',['settings','personaDefaults',match('profile',item.profile)],['persona.default',item.profile]);
-    if(collection==='worldBooks' || collection==='characters') {
-      const isCard=collection==='characters',key=isCard?'characterId':'bookId';
-      for(const set of lib.quickReplySets || []) if(eqId(set.workSource?.[key],target))
-        add(isCard?'replyCard':'replyBook',['quickReplySets',id(set.id),'workSource'],['快捷回复',set.name || set.id],
-          isCard?['characterId','characterName']:['bookId','bookName','entryIds']);
-    }
+    if(collection==='characters')
+      for(const set of lib.quickReplySets || []) if(root.TAEntryImpact.replyMatches(set.workSource,undefined,target))
+        add('replyCard',['quickReplySets',id(set.id),'workSource'],['快捷回复',set.name || set.id],['characterId','characterName']);
     if(collection==='graph.nodes') {
       for(const edge of lib.graph?.edges || []) if(eqId(edge.from,target) || eqId(edge.to,target))
         add('edge',['graph','edges',id(edge.id)],['关系图',edge.label || edge.id],['from','to']);

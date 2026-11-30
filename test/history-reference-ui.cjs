@@ -102,12 +102,15 @@ suite('history-references',async({open,run,wait,click,input,download,win})=>{
   await click('.entry[data-id="0"]');await click('#del-entry');
   assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[0,1],'the editor keeps the entry used by a saved Quick Reply');
   assert.equal(await run(()=>TAUI.state.loreUndo.get(0).length),0,'blocked deletion does not add an undo step');
-  await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>el.textContent.includes('Dock replies')),'owner of the protected entry');
-  await click('[data-toast-id=entry-references]:not(.toast-leaving) .toast-action');
+  await wait(()=>document.querySelector('#modal-root [data-act=yes]')?.disabled &&
+    document.querySelector('[data-impact-target=quickReplies]')?.textContent.includes('Dock replies'),'owner of the protected entry');
+  await click('[data-impact-target=quickReplies]');
   await wait(()=>TAUI.state.route==='quick' && !!document.querySelector('[data-unlink-reply-entry]'),'open the referencing set');
   await click('[data-unlink-reply-entry]');
   assert.deepEqual(await run(()=>[TAUI.state.lib.quickReplySets[0].workSource.entryIds,TAUI.state.lib.quickReplySets[0].replies[0].message]),[[1],'Ready to sail']);
   await run(()=>TAUI.openAddress('lore.html#0'));await click('.entry[data-id="0"]');await click('#del-entry');
+  await wait(()=>!!document.querySelector('#modal-root [data-act=yes]:enabled'),'review unreferenced deletion');
+  await click('#modal-root [data-act=yes]');await wait(()=>!document.querySelector('#modal-root.show'),'deletion committed');
   assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[1]);
   await click('#lore-undo');assert.deepEqual(await run(()=>TAUI.state.lib.worldBooks[0].entries.map(row=>row.id)),[0,1]);
   await click('#new-entry');

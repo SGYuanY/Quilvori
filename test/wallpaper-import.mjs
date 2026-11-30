@@ -21,7 +21,7 @@ function environment() {
   const context = vm.createContext({ console, URL, Blob, TextEncoder, TextDecoder, Uint8Array, DataView, AbortController,
     crypto: webcrypto, document, setTimeout, clearTimeout, structuredClone,
     createImageBitmap: async () => ({ width: 1, height: 1, close() {} }) });
-  for (const name of ['resource-source', 'store', 'library-actions', 'link-import', 'wallpaper-import']) {
+  for (const name of ['resource-source', 'store', 'entry-impact', 'library-actions', 'link-import', 'wallpaper-import']) {
     vm.runInContext(fs.readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8'), context, { filename: name });
   }
   const saved = [], toasts = [], routes = [];

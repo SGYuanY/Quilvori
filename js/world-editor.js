@@ -50,12 +50,12 @@
     UI.state.loreUndo ||= new Map();
     const loreUndo = UI.state.loreUndo.get(book.id) || [];
     UI.state.loreUndo.set(book.id,loreUndo);
-    const snapLore = () => {
-      if (!book) return;
-      const before = JSON.stringify(book.entries);
+    const rememberEntries = entries => {
+      const before = JSON.stringify(entries);
       if (loreUndo.at(-1) !== before) loreUndo.push(before);
       if (loreUndo.length > 40) loreUndo.shift();
     };
+    const snapLore = () => rememberEntries(book.entries);
     const mayUseEntries = next => {
       const {lib,replyReference}=UI.state;
       const used=root.TAWorkRestore.entryReferenceChanges(lib,book,next,replyReference);
@@ -186,6 +186,10 @@
         ${UI.fold('flags', '开关', `<label class="check"><input data-field="constant" type="checkbox" ${current.constant ? 'checked' : ''}>恒定注入</label><label class="check"><input data-field="selective" type="checkbox" ${current.selective ? 'checked' : ''}>选择性</label><label class="check"><input data-field="enabled" type="checkbox" ${current.enabled ? 'checked' : ''}>启用</label><p class="help">恒定注入不看关键词。选择性勾上后，通常还要命中一个次关键词。</p>`)}
         <div class="row"><button type="button" class="btn" id="dup-entry">复制条目</button><button type="button" class="btn btn-danger" id="del-entry">删除条目</button></div>
       </div>`;
+      const impact=document.createElement('button');
+      impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
+      impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
+      editor.querySelector('.ws-editor-heading .row').prepend(impact);
       editor.querySelector('#lore-ai-edit').onclick = () => root.NIJANStudio.openFor({ kind: 'world', bookId: book.id, entryId: current.id });
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
       UI.mountFolds(editor, 'lore');
@@ -211,10 +215,23 @@
         UI.markDirty('worldBooks',book.id);
         root.TASearch.open({kind:'entry',id:copy.id,parentId:book.id,field:'content'});
       };
-      editor.querySelector('#del-entry').onclick = () => {
-        const next=book.entries.filter(item=>item.id!==current.id);
-        if(!mayUseEntries(next))return;
-        snapLore();writeEntries(next);
+      editor.querySelector('#del-entry').onclick = async () => {
+        try{
+          const stillSelected=()=>UI.state.route==='lore' && Store.sameId(UI.state.sel.book,book.id) && Store.sameId(UI.state.sel.entry,current.id);
+          const removed=await root.TAEntryImpactActions.run(library=>{
+            const live=Store.byId(library.worldBooks,book.id), entry=Store.byId(live?.entries,current.id);
+            if(!entry || !stillSelected())throw new Error('资料库已变化，请重新打开。');
+            const afterBook={...live,entries:live.entries.filter(row=>row!==entry)};
+            return {book:live,afterBook,entryIds:[entry.id],kind:'btn-danger',title:UI.t('删除条目'),
+              body:UI.t('lore.deleteEntryReview',{entry:entry.comment || UI.t('未命名'),book:live.name || UI.t('未命名')}),
+              blockedMessage:'lore.entryInUse',apply:async candidate=>{
+                if(!stillSelected())throw new Error('资料库已变化，请重新打开。');
+                await UI.commitLibrary(candidate,[],false,null,{scopes:[['worldBooks',live.id]]});
+                rememberEntries(live.entries);
+              }};
+          });
+          if(removed)UI.openAddress(root.TASearch.href({kind:'book',id:book.id,selectOnly:true}));
+        }catch(error){UI.toast(UI.t(error.message),{kind:'warning'});}
       };
     }
     const openEntryField = (id,field) => {

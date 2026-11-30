@@ -12,13 +12,14 @@
   interface Draft {plan: {id: string; task: string; creationInput?: {cardId?: Id; bookId?: Id};
     operations?: {kind: string; path: unknown[]; value?: Work}[]};}
   interface Library { characters: Work[]; worldBooks: Work[]; assets: Item[]; stickerPacks: Item[]; quickReplySets: Reply[]; }
-  const store=(globalThis as unknown as {TAStore:{byId<T extends Item>(items:T[],id?:Id|null):T|null}}).TAStore;
+  const store=(globalThis as unknown as {TAStore:{
+    byId<T extends Item>(items:T[],id?:Id|null):T|null; idKey(value:unknown):string|undefined; sameId(a:unknown,b:unknown):boolean;
+  }}).TAStore;
   const origins=(globalThis as unknown as {TAWorkOutcomes:{
     companionDrafts(kind:'character'|'world',work:Work,lib:Library,plans:Draft['plan'][],records:unknown[]):ReadonlySet<string>;
   }}).TAWorkOutcomes;
-  const valid=(id: unknown):id is Id => typeof id==='string' ? id.length>0 : Number.isSafeInteger(id);
-  const equal=(a: unknown,b: unknown) => valid(a) && valid(b) && String(a)===String(b);
-  const attached=(card: Work) => card.embeddedBookId ?? card.source?.embeddedBookId;
+  const valid=(id:unknown):id is Id=>store.idKey(id)!==undefined;
+  const equal=store.sameId;
   function duplicateNames(items: Item[]) {
     const seen=new Set<string>(),repeated=new Set<string>();
     for(const item of items){
@@ -29,7 +30,8 @@
     return repeated;
   }
   function readers(lib: Library,bookId: Id):Work[] {
-    return lib.characters.filter(card=>equal(attached(card),bookId));
+    const key=String(bookId);
+    return TAEntryImpact.readersByBook(lib.characters,new Set([key])).get(key) || [];
   }
   function draftsFor(rows: Draft[],kind: Kind,work: Work,lib: Library,records:unknown[] = []) {
     const paired=origins.companionDrafts(kind==='book'?'world':'character',work,lib,rows.map(row=>row.plan),records);
@@ -39,23 +41,19 @@
       const value=plan.operations?.find(op=>op?.kind==='add' && op.path?.[0]===bucket)?.value;
       if(!value)return [];
       const reference=kind==='character'?plan.creationInput?.cardId:plan.creationInput?.bookId;
-      const embedded=kind==='character'?bucket==='worldBooks' && equal(attached(work),value.id):
-        bucket==='characters' && equal(attached(value),work.id);
+      const embedded=kind==='character'?bucket==='worldBooks' && equal(TAEntryImpact.cardBook(work),value.id):
+        bucket==='characters' && equal(TAEntryImpact.cardBook(value),work.id);
       return equal(reference,work.id) || paired.has(plan.id) || embedded ? [{id:plan.id,name:value.name,kind:bucket==='characters'?'character':'book'}] : [];
     });
   }
   function related(lib: Library,kind: Kind,id: Id) {
     const work=store.byId(kind==='character'?lib.characters:lib.worldBooks,id);
     if(!work)return null;
-    const card=kind==='character', book=card?store.byId(lib.worldBooks,attached(work)):work;
+    const card=kind==='character', book=card?store.byId(lib.worldBooks,TAEntryImpact.cardBook(work)):work;
     const ids=new Set((work.expressionAssetIds || []).filter(valid).map(String));
     const assets=new Map(lib.assets.map(asset=>[String(asset.id),asset]));
     const expressions=Array.from(ids).flatMap(key=>assets.has(key)?[assets.get(key)!]:[]);
-    const replies=lib.quickReplySets.filter(set=>{
-      const ref=set.workSource;
-      if(card && valid(ref?.characterId))return equal(ref.characterId,work.id);
-      return !!book && equal(ref?.bookId,book.id);
-    });
+    const replies=lib.quickReplySets.filter(set=>TAEntryImpact.replyMatches(set.workSource,book?.id,card?work.id:undefined));
     return {work,book,readers:book?readers(lib,book.id):[],expressions,pack:store.byId(lib.stickerPacks,work.stickerPackId),replies};
   }
   Object.assign(globalThis,{TAWorkRelations:{related,readers,draftsFor,duplicateNames}});

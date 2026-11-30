@@ -108,6 +108,33 @@ function statistics(values) {
   return {median:round((sorted[Math.floor(mid)]+sorted[Math.ceil(mid)])/2),p95:round(sorted[Math.ceil(sorted.length*.95)-1])};
 }
 
+async function measureEntryImpact(warmups,samples) {
+  const lib=TAUI.state.lib;
+  const quickReplySets=lib.worldBooks.map((book,index)=>({id:'reply-'+index,name:'Route signal',
+    workSource:{bookId:book.id,entryIds:[book.entries[0].id]},replies:[]}));
+  const dialogueTests=lib.worldBooks.map((book,index)=>({id:'case-'+index,name:'Harbor arrival',bookId:book.id,
+    dialogue:'Approaching the quay.',budget:2048,scanDepth:2,recursion:false,
+    expectations:[{id:book.entries[0].id,name:book.entries[0].comment,active:true}]}));
+  await TAUI.commitLibrary({...lib,quickReplySets,dialogueTests});
+  const library=TAUI.state.lib,books=library.worldBooks,times=[];
+  // A full pass covers every book, including the same entry ID in other books.
+  // Batching makes sub-millisecond queries measurable with the renderer clock.
+  for(let batch=0;batch<warmups+samples;batch++){
+    const start=performance.now();
+    let valid=true;
+    for(let i=0;i<books.length;i++){
+      const book=books[i],impact=TAEntryImpact.inspect(library,book.id,[book.entries[0].id]);
+      valid &&= impact.quickReplies.length===1 && impact.quickReplies[0].id==='reply-'+i &&
+        impact.cases.length===1 && impact.cases[0].id==='case-'+i &&
+        impact.characters.length===Math.floor((library.characters.length-1-i)/books.length)+1;
+    }
+    const elapsed=(performance.now()-start)/books.length;
+    if(!valid)throw Error('An impact query returned an incorrect owner.');
+    if(batch>=warmups)times.push(elapsed);
+  }
+  return times;
+}
+
 if (process.versions.electron) {
   const suite = require('../test/desktop-fixture.cjs');
   suite('library-benchmark',async({run,open,win}) => {
@@ -134,11 +161,14 @@ if (process.versions.electron) {
       const record = kind==='character' ? TAStore.byId(lib.characters,id) : TAStore.byId(TAStore.byId(lib.worldBooks,id)?.entries,entryId);
       return String(kind==='character' ? record?.description : record?.content).endsWith(end);
     }),Object.values(persisted)),'Edited works must survive a reload.');
+    const impactTimes=await run(measureEntryImpact,warmups,samples);
     const report = {
       environment:{os:os.type()+' '+os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model?.trim(),ramGiB:Number((os.totalmem()/2**30).toFixed(1)),
         electron:process.versions.electron,chromium:process.versions.chrome,viewport:viewport.width+'x'+viewport.height,visibility:viewport.visibility,gpu:'disabled'},
       library:{...size,serializedMiB:Number((bytes/2**20).toFixed(2))},samplesPerEditor:samples,discardedWarmupsPerEditor:warmups,
       milliseconds:measurements,
+      entryImpact:{quickReplySets:size.books,dialogueCases:size.books,queriesPerBatch:size.books,
+        millisecondsPerQuery:statistics(impactTimes)},
       method:'Shown, inactive window. Open and input-to-layout span the UI event through synchronous layout of the populated editor. Display paint is outside the measurement. Save spans flush through the IndexedDB commit, excluding the 320 ms typing debounce. Final edits were verified after reload.',
     };
     console.log(JSON.stringify(report,null,2));

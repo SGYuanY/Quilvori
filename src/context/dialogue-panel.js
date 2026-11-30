@@ -71,9 +71,15 @@
     search.oninput=filter;host.ontoggle=refresh;heading();
     return refresh;
   }
+  function caseDefaults(book) {
+    return {dialogue:'',budget:book.stBookFields?.token_budget ?? 2048,
+      scanDepth:book.stBookFields?.scan_depth ?? 2,recursion:!!book.stBookFields?.recursive_scanning};
+  }
+  function changedCase(book,draft,values) {
+    const original=draft.original || {...caseDefaults(book),name:'',expectations:[]};
+    return Object.entries(values).some(([key,value])=>JSON.stringify(original[key])!==JSON.stringify(value));
+  }
   function mount(book,head,body,controls,state) {
-    const defaults=()=>({dialogue:'',budget:book.stBookFields?.token_budget ?? 2048,
-      scanDepth:book.stBookFields?.scan_depth ?? 2,recursion:!!book.stBookFields?.recursive_scanning});
     const draft=state.caseEditor ??= {id:'',name:'',expectations:[],original:null};
     const pick=node('select'),name=node('input'),source=node('select');
     pick.dataset.dialogueCase='';name.dataset.dialogueName='';source.dataset.dialogueSource='';
@@ -108,16 +114,23 @@
     function use(item) {
       Object.assign(draft,{id:item?.id ?? '',name:item?.name ?? '',expectations:structuredClone(item?.expectations || []),
         original:item ? structuredClone(item) : null});
-      name.value=draft.name;controls.write(item || defaults());options();refreshExpect();report.clear();
+      name.value=draft.name;controls.write(item || caseDefaults(book));options();refreshExpect();report.clear();
     }
     function dirty() {
-      const original=draft.original || {...defaults(),name:'',expectations:[]};
-      return Object.entries(value()).some(([key,field])=>JSON.stringify(original[key])!==JSON.stringify(field));
+      return changedCase(book,draft,value());
     }
-    pick.onchange=async()=>{
+    async function selectCase(id) {
+      if(sameId(draft.id,id) && draft.original)return true;
+      if(dirty() && await ui().ask({title:t('discard'),actions:[{id:'cancel',label:tr('取消')},{id:'switch',label:t('switch')}]})!=='switch')return false;
+      if(!head.isConnected)return false;
+      const item=store().byId(casesFor(book.id),id);
+      if(id!=='' && !item){info(new Error('dialogue.caseGone'));return false;}
+      use(item);
+      return true;
+    }
+    pick.onchange=()=>{
       const selected=pick.value;pick.value=String(draft.id);
-      if(dirty() && await ui().ask({title:t('discard'),actions:[{id:'cancel',label:tr('取消')},{id:'switch',label:t('switch')}]})!=='switch')return;
-      use(store().byId(casesFor(book.id),selected));
+      void selectCase(selected).catch(info);
     };
     name.oninput=()=>{draft.name=name.value;report.clear();};
     function checked(saving) {
@@ -186,7 +199,46 @@
       else if(!latest){draft.id='';draft.original=null;}
     }
     options();
-    return {open:sources,invalidate:report.clear,entries:refreshExpect};
+    return {open:sources,invalidate:report.clear,entries:refreshExpect,selectCase};
+  }
+  async function openCase(bookId,caseId) {
+    if(!store().byId(casesFor(bookId),caseId)){info(new Error('dialogue.caseGone'));return false;}
+    if(ui().state.route!=='lore' || !sameId(ui().state.sel.book,bookId)){
+      if(!await root.TASearch.open({kind:'book',id:bookId,field:'name',selectOnly:true}))return false;
+    }
+    return root.TAContextPanel.selectDialogueCase(bookId,caseId);
+  }
+  function mountImpactCases(container,{bookId,caseIds,baselineLibrary,candidateLibrary,checkCurrent,snapshotSeq}) {
+    if(!caseIds.length)return {dispose(){}};
+    const host=node('div',null,'dialogue-results'),report=mountReport(host);
+    const run=button(t('runAffected',{count:caseIds.length}),runAffected);
+    run.dataset.dialogueRunAffected='';host.dataset.dialogueImpactReport='';
+    container.append(run,host);
+    async function runAffected() {
+      if(run.disabled)return;
+      run.disabled=true;
+      try {
+        if(checkCurrent && !await checkCurrent())throw Error('dialogue.reportStale');
+        if(!run.isConnected)return;
+        const baseline=baselineLibrary || ui().state.lib;
+        const ids=new Set(caseIds.map(String));
+        const cases=baseline.dialogueTests.filter(row=>sameId(row.bookId,bookId) && ids.has(String(row.id)));
+        if(cases.length!==ids.size)throw Error('dialogue.caseGone');
+        await report.run(cases,()=>{
+          const book=store().byId(baseline.worldBooks,bookId);
+          if(!book)throw Error('dialogue.sourceGone');
+          const current={label:t('current'),book};
+          if(!candidateLibrary)return {after:current};
+          const proposed=store().byId(candidateLibrary.worldBooks,bookId);
+          if(!proposed)throw Error('dialogue.sourceGone');
+          return {before:current,after:{label:t('proposed'),book:proposed,seq:snapshotSeq}};
+        });
+      }catch(error){
+        report.clear();
+        const notice=node('p',tr(error.message),'help');notice.setAttribute('role','alert');host.append(notice);
+      }finally{run.disabled=false;}
+    }
+    return {dispose(){report.clear();run.remove();host.remove();}};
   }
   function mountCandidate(anchor,id,getPlan,options={}) {
     const details=node('details',null,'dialogue-proposal'),host=node('div');
@@ -224,5 +276,5 @@
     const mounts=planBooks(plan).map(id=>mountCandidate(anchor,id,()=>plan));
     return ()=>{for(const refresh of mounts)refresh();};
   }
-  root.TADialogueTestPanel={mount,mountProposal,mountCandidate,planBooks};
+  root.TADialogueTestPanel={mount,mountProposal,mountCandidate,planBooks,openCase,mountImpactCases,changedCase};
 })(globalThis);

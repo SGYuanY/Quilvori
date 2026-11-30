@@ -106,3 +106,26 @@
 .file-overview-art figure {margin:.3rem 0;max-width:45%;}
 .file-overview-art img {max-width:100%;height:5rem;object-fit:contain;}
 @media(max-width:480px){.file-overview-filters {grid-template-columns:minmax(0,1fr);}.file-overview-work {align-items:start;}.file-overview > .row button {white-space:normal;}}
+
+.modal.impact-dialog {width:min(44rem,100%);min-width:0;max-height:calc(100dvh - 2rem);}
+.impact-dialog > p:empty {display:none;}
+.entry-impact {min-width:0;margin-block:.45rem .9rem;overflow-wrap:anywhere;color:var(--ink);}
+.entry-impact [hidden] {display:none;}
+.impact-body {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;}
+.impact-scope,.impact-tests {grid-column:1 / -1;min-width:0;}
+.entry-impact .impact-scope {display:grid;gap:.25rem;margin:0;padding-inline-start:.7rem;border-inline-start:.2rem solid var(--brass);font-weight:600;}
+.impact-scope small,.impact-link small {color:var(--ink-soft);font-size:.83em;font-weight:400;}
+.impact-group {min-width:0;padding:.7rem .8rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--paper-2);}
+.impact-group h4,.impact-group h5,.impact-group .help {margin:0;overflow-wrap:anywhere;}
+.impact-group h5 {margin-block:.65rem .2rem;font-weight:500;color:var(--ink-soft);}
+.impact-group .help {margin-block-start:.55rem;}
+.impact-list {list-style:none;padding:0;margin:0;display:grid;gap:.25rem;}
+.impact-link {display:grid;gap:.2rem;width:100%;min-width:0;text-align:start;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:.45rem;padding:.4rem .55rem;cursor:pointer;overflow-wrap:anywhere;}
+.impact-link:is(:hover,:focus-visible),.impact-entry:focus-visible {border-color:var(--brass);outline:1px solid var(--brass);outline-offset:0;}
+.impact-group details,.impact-entry {font-size:.9em;}
+.impact-group summary {padding:.2rem;cursor:pointer;}
+.impact-entry {padding:.25rem .4rem;border:1px solid transparent;background:transparent;color:var(--ink);text-align:start;cursor:pointer;text-decoration:underline;text-underline-offset:.18em;overflow-wrap:anywhere;}
+.impact-notice,.entry-impact .btn {white-space:normal;overflow-wrap:anywhere;}
+.impact-notice {padding:.7rem;border-inline-start:.2rem solid var(--brass);background:var(--paper-2);}
+.impact-group > button {margin-block-start:.3rem;}
+@media(max-width:600px){.impact-body {grid-template-columns:minmax(0,1fr);}}

@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 const require=createRequire(import.meta.url),{createDownloader,isPublicAddress}=require('../electron/remote-import');
 const context=vm.createContext({console,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,URL,crypto:webcrypto,structuredClone,btoa,atob,Date,Map,Set,AbortController,setTimeout,clearTimeout,fetch:()=>{throw Error('No live network in import tests');}});
-for(const file of ['png','formats','store','library-actions','link-import','ai-tasks'])vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),context,{filename:file});
+for(const file of ['png','formats','store','entry-impact','library-actions','link-import','ai-tasks'])vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),context,{filename:file});
 const L=context.TALinkImport,S=context.TAStore,A=context.NIJANAI,encode=value=>new TextEncoder().encode(JSON.stringify(value)),native=value=>JSON.parse(JSON.stringify(value));
 const source='https://example.com/books/book.json?download=1',entry={uid:7,comment:'规矩',content:'听雨楼夜里不劝酒。',key:[],keysecondary:['夜里'],constant:true,selective:true,disable:true,position:4,depth:9,order:407};
 const world=()=>({name:'听雨楼志',entries:{7:{...entry}}}),file=value=>({url:source,filename:'book.json',bytes:encode(value)});

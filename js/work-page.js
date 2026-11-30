@@ -5,9 +5,8 @@
 (() => {
     const store = globalThis.TAStore;
     const origins = globalThis.TAWorkOutcomes;
-    const valid = (id) => typeof id === 'string' ? id.length > 0 : Number.isSafeInteger(id);
-    const equal = (a, b) => valid(a) && valid(b) && String(a) === String(b);
-    const attached = (card) => card.embeddedBookId ?? card.source?.embeddedBookId;
+    const valid = (id) => store.idKey(id) !== undefined;
+    const equal = store.sameId;
     function duplicateNames(items) {
         const seen = new Set(), repeated = new Set();
         for (const item of items) {
@@ -20,7 +19,8 @@
         return repeated;
     }
     function readers(lib, bookId) {
-        return lib.characters.filter(card => equal(attached(card), bookId));
+        const key = String(bookId);
+        return TAEntryImpact.readersByBook(lib.characters, new Set([key])).get(key) || [];
     }
     function draftsFor(rows, kind, work, lib, records = []) {
         const paired = origins.companionDrafts(kind === 'book' ? 'world' : 'character', work, lib, rows.map(row => row.plan), records);
@@ -32,8 +32,8 @@
             if (!value)
                 return [];
             const reference = kind === 'character' ? plan.creationInput?.cardId : plan.creationInput?.bookId;
-            const embedded = kind === 'character' ? bucket === 'worldBooks' && equal(attached(work), value.id) :
-                bucket === 'characters' && equal(attached(value), work.id);
+            const embedded = kind === 'character' ? bucket === 'worldBooks' && equal(TAEntryImpact.cardBook(work), value.id) :
+                bucket === 'characters' && equal(TAEntryImpact.cardBook(value), work.id);
             return equal(reference, work.id) || paired.has(plan.id) || embedded ? [{ id: plan.id, name: value.name, kind: bucket === 'characters' ? 'character' : 'book' }] : [];
         });
     }
@@ -41,16 +41,11 @@
         const work = store.byId(kind === 'character' ? lib.characters : lib.worldBooks, id);
         if (!work)
             return null;
-        const card = kind === 'character', book = card ? store.byId(lib.worldBooks, attached(work)) : work;
+        const card = kind === 'character', book = card ? store.byId(lib.worldBooks, TAEntryImpact.cardBook(work)) : work;
         const ids = new Set((work.expressionAssetIds || []).filter(valid).map(String));
         const assets = new Map(lib.assets.map(asset => [String(asset.id), asset]));
         const expressions = Array.from(ids).flatMap(key => assets.has(key) ? [assets.get(key)] : []);
-        const replies = lib.quickReplySets.filter(set => {
-            const ref = set.workSource;
-            if (card && valid(ref?.characterId))
-                return equal(ref.characterId, work.id);
-            return !!book && equal(ref?.bookId, book.id);
-        });
+        const replies = lib.quickReplySets.filter(set => TAEntryImpact.replyMatches(set.workSource, book?.id, card ? work.id : undefined));
         return { work, book, readers: book ? readers(lib, book.id) : [], expressions, pack: store.byId(lib.stickerPacks, work.stickerPackId), replies };
     }
     Object.assign(globalThis, { TAWorkRelations: { related, readers, draftsFor, duplicateNames } });
@@ -147,10 +142,10 @@
     if(kind==='book'){
       const cards=root.TAWorkRelations.readers(ui().state.lib,work.id);
       if(cards.length>1)block.append(el('span',tr('workPage.sharedImpact'),'help'));
-      block.append(readerList(cards));
+      block.append(readerList(cards),bookImpact(work));
     }
     else{
-      const ref=work.embeddedBookId ?? work.source?.embeddedBookId;
+      const ref=root.TAEntryImpact.cardBook(work);
       const book=root.TAStore.byId(ui().state.lib.worldBooks,ref);
       if(book){
         const attached=link(null,href('book',book.id));
@@ -160,6 +155,12 @@
     }
     toolbar.querySelector('.work-export-guide').before(block);
     return block;
+  }
+  function bookImpact(book){
+    const button=el('button',tr('impact.open'),'btn btn-small');
+    button.type='button';button.dataset.impactOpen='book';button.dataset.currentLibrary='';
+    button.onclick=()=>root.TAEntryImpactPanel.open(book.id);
+    return button;
   }
   function group(host,title) {
     const section=el('section',null,'work-page-group');section.append(el('h3',tr(title)));
@@ -252,7 +253,7 @@
       }
       else relation.append(el('p',tr('不附带世界书'),'help'));
       const attach=link(tr('workPage.changeBook'),editor(kind,work.id,'book'));attach.dataset.workAttach='';relation.append(attach);
-    }else relation.append(readerList(data.readers,false));
+    }else relation.append(readerList(data.readers,false),bookImpact(work));
     const assets=group(sections,'workPage.expressions');
     if(pack){
       const line=link(null,editor(kind,work.id,'expressions'),'work-page-item');line.dataset.workPack=pack.id;

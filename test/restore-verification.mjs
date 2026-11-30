@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone,Date});
-for(const file of ['store','work-backup','restore-verification','work-restore']){
+for(const file of ['store','entry-impact','work-backup','restore-verification','work-restore']){
   vm.runInContext(readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env);
 }
 const {TAStore:store,TARecoveryVerification:verify,TAWorkRestore:one}=env;
@@ -109,4 +109,16 @@ test('single-work verification scopes repeated case imports and all selected att
   assert.equal(result.differences.length,0);assert.equal(result.attention.length,0);assert.equal(result.checked.dialogueTests,1);
   disk.dialogueTests.find(d=>d.id===caseId).bookId=7;
   assert.equal(verify.compare(again.candidate,disk,{scope}).differences[0].target.id,caseId);
+});
+
+test('scoped shared readers reflect bindings read back from disk even when a sibling was outside the selection',()=>{
+  const expected=fixture(),disk=obj(expected),scope=[{kind:'characters',id:0}];
+  disk.characters[1].embeddedBookId='';
+  disk.characters[1].source={embeddedBookId:0};
+  const detached=verify.compare(expected,disk,{scope});
+  assert.equal(detached.links.sharedBooks,0);assert.deepEqual(plain(detached.differences),[]);
+  disk.characters.push({id:'new',name:'Keeper',source:{embeddedBookId:'0'}});
+  const actual=verify.compare(expected,disk,{scope});
+  assert.deepEqual(plain(actual.checked),{characters:1});
+  assert.deepEqual(plain(actual.sharedReaders),[{bookId:0,id:0},{bookId:0,id:'new'}]);
 });
