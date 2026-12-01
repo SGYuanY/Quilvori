@@ -12,8 +12,10 @@ suite('dialogue-recovery',async({open,run,wait,click,file,download,key})=>{
   const restore=async(data,mode)=>{
     await file(data);await click('#load-backup');
     await wait(m=>!!document.querySelector('#modal-root [data-act='+m+']'),'a backup opens normally',mode);
+    const revision=await run(()=>TALibraryDB.revision());
     await click('#modal-root [data-act='+mode+']');
-    await wait(()=>!document.querySelector('#modal-root').classList.contains('show') && !document.querySelector('#app').inert,'backup committed');
+    await wait(before=>TALibraryDB.revision()>before && TAUI.state.save==='saved' &&
+      !document.querySelector('#app').inert && !!document.querySelector('[data-verification-count]'),'backup committed and read back',revision);
   };
   await open('backup');
   const legacy=await run(async lib=>{

@@ -1,8 +1,9 @@
 'use strict';
 const assert=require('node:assert/strict');
+const {once}=require('node:events');
 const suite=require('./desktop-fixture.cjs');
 
-suite('backup-preview',async({open,run,wait,click,file})=>{
+suite('backup-preview',async({open,run,wait,click,file,win})=>{
   await open('backup');
   const packet=await run(async()=>{
     TAI18n.save({lang:'en'});TAI18n.apply();
@@ -60,7 +61,12 @@ suite('backup-preview',async({open,run,wait,click,file})=>{
   await select(0,'backup');await navigate('next');
   await wait(()=>document.querySelectorAll('[data-merge-choice]').length===6,'third conflict page');
   await navigate('prev');await wait(()=>document.querySelector('[data-merge-choice]')?.value==='backup','preserve page two choice');
-  await click('[data-act=merge]');await done();
+  await run(()=>{window.holdPreview='resolve';});await click('[data-act=merge]');
+  await wait(()=>typeof window.resumePreview==='function','confirmed merge is waiting for its worker');
+  const blocked=once(win.webContents,'will-prevent-unload',{signal:AbortSignal.timeout(7000)});
+  win.webContents.reload();await blocked;
+  await run(()=>{window.holdPreview=null;window.resumePreview();delete window.resumePreview;});
+  await done();
   assert.deepEqual(await run(async()=>{
     const {library}=await TALibraryDB.readCommittedLibrary();
     return [2,30,31].map(i=>[library.characters[i].id,library.characters[i].description,library.characters[i].personality]);
@@ -77,6 +83,7 @@ suite('backup-preview',async({open,run,wait,click,file})=>{
   });
   await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>/changed|变化/i.test(el.textContent)),'intervening edit cancelled the stale result');
   assert.equal(await run(async()=>(await TALibraryDB.readCommittedLibrary()).library.characters[0].description),'Later edit after accepting');
+  assert.ok(await run(()=>window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),'failed restore released the unload guard');
 
   await run(()=>{window.Worker=undefined;});
   await show();await modal();await select(0,'backup');await click('[data-act=merge]');

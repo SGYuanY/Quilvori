@@ -78,10 +78,16 @@
         async resolve(answer,choices){
           const now=stamp();
           if(initial.identity!==now.identity)throw changed();
-          const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc));
-          if(signal.aborted)throw aborted();
-          if(!same(now,stamp()))throw changed();
-          return result;
+          // A reload here would discard the confirmed restore before commitLibrary
+          // can take over with its normal pending-write protection.
+          const keepOpen=event=>{event.preventDefault();event.returnValue='';};
+          root.addEventListener('beforeunload',keepOpen,true);
+          try{
+            const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc));
+            if(signal.aborted)throw aborted();
+            if(!same(now,stamp()))throw changed();
+            return result;
+          }finally{root.removeEventListener('beforeunload',keepOpen,true);}
         }};
     }catch(error){rpc?.stop();throw error;}
   }
