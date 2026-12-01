@@ -82,8 +82,31 @@ async function legacy(packet){
       await debug.sendCommand('Page.enable');
       await debug.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window,"indexedDB",{value:undefined});'});
       await win.loadFile(page('backup'));await waitForWorkbench(exec,'backup');
-      await exec(()=>localStorage.setItem(TAStore.KEY,'broken legacy store'));
+      await exec(()=>{localStorage.removeItem(TAStore.KEY+'.previous');localStorage.setItem(TAStore.KEY,'broken legacy store');});
       await win.loadFile(page('index'));await poll(()=>exec(()=>!!document.querySelector('.recovery [data-file]')),'damaged localStorage');
+      const incomplete=structuredClone(packet);
+      delete incomplete.library.timeline;delete incomplete.library.graph.nodes;delete incomplete.library.memoryHtml;
+      await choose(exec,incomplete,'cancel');
+      const cancelled=()=>poll(()=>exec(()=>!document.querySelector('.recovery [data-file]').disabled),'cancel startup restore');
+      await cancelled();
+      assert.ok(await exec(()=>{
+        const message=sessionStorage.getItem('qa-recovery-confirm');
+        return message.includes(TAUI.t('rehearse.memoryHtml')) && message.includes(TAUI.t('rehearse.graph.nodes')) &&
+          !message.includes(TAUI.t('rehearse.graph.edges')) && !message.includes(' × ');
+      }),'unreadable library lists supplied and missing categories without inventing counts');
+      await exec(()=>{
+        const prior=TAStore.verify({characters:[],timeline:{notes:[{id:0,body:'private old note'}]},
+          graph:{nodes:[{id:0},{id:7}]},memoryHtml:'<p>private saved memory</p>'});
+        localStorage.setItem(TAStore.KEY+'.previous',JSON.stringify(prior));
+      });
+      await win.loadFile(page('index'));
+      await poll(()=>exec(()=>!!document.querySelector('.recovery [data-previous]')),'readable previous save');
+      await choose(exec,incomplete,'cancel');await cancelled();
+      assert.ok(await exec(()=>{
+        const message=sessionStorage.getItem('qa-recovery-confirm');
+        return message.includes(TAUI.t('rehearse.timeline.notes')+' × 1') && message.includes(TAUI.t('rehearse.graph.nodes')+' × 2') &&
+          message.includes(TAUI.t('rehearse.memoryHtml')+' × 1') && !message.includes('private old note') && !message.includes('private saved memory');
+      }),'startup identifies counts from the last readable save');
       await choose(exec,packet,'cancel');
       await poll(()=>exec(()=>!document.querySelector('.recovery [data-file]').disabled),'cancelled works-only recovery');
       assert.equal(await exec(()=>sessionStorage.getItem('qa-recovery-confirm')===TAUI.t('verifyRestore.confirmWorksOnly')),true);
@@ -101,10 +124,12 @@ async function legacy(packet){
 suite('startup-recovery-verification',async({open,run,win,file,click})=>{
   await open('backup');
   const packet=await run(()=>{
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=2;
+    const ctx=canvas.getContext('2d');ctx.fillRect(0,0,2,2);
     const library=TAStore.verify({
       characters:[{id:0,name:'fixture-private-title',description:'fixture-private-card',embeddedBookId:0,stickerPackId:0},{id:7,name:'Same book',embeddedBookId:0}],
       worldBooks:[{id:0,name:'Harbor',entries:[{id:0,stUid:0,keys:['pier'],content:'fixture-private-entry'}],stickerPackId:0}],
-      assets:[{id:0,name:'Portrait',kind:'avatar',dataUrl:'data:image/png;base64,dGVzdA=='}],
+      assets:[{id:0,name:'Portrait',kind:'avatar',dataUrl:canvas.toDataURL('image/png')}],
     });
     const draft=NIJANAI.proposal(library,'create:character',{character:{name:'fixture-private-draft',description:'fixture-private-draft-body'}},{brief:'fixture-private-brief'});
     draft.batchId='qa-restore';draft.id='pending-draft';

@@ -4,7 +4,9 @@
   'use strict';
   const ui=()=>root.TAUI, tr=(key,vars)=>ui().t(key,vars), t=(key,vars)=>tr('rehearse.'+key,vars);
   const workStateKinds=['drafts','versions','limits','records'];
-  const primaryCounts=['characters','worldBooks','worldEntries','assets','chats','dialogueTests',...workStateKinds];
+  const manuscriptParts=['timeline.notes','timeline.beats','graph.nodes','graph.edges','memoryHtml'];
+  const namedCounts=new Set(['worldEntries','syncHints',...manuscriptParts]);
+  const primaryCounts=['characters','worldBooks','worldEntries','assets','chats','dialogueTests',...manuscriptParts,...workStateKinds];
   const failures=new Set(['invalid','quota','unavailable','filePage','readback','cleanup']);
   let current,selection=0;
 
@@ -15,12 +17,23 @@
     return el;
   }
   function kindName(kind){
-    if(kind==='worldEntries' || kind==='syncHints')return t(kind);
+    if(namedCounts.has(kind))return t(kind);
     const key=root.TABackupReview.typeNames[kind];
     return tr(key || 'verifyRestore.'+kind);
   }
   function named(id,name){
     return [name,id==null || id===''?'':'(#'+id+')'].filter(Boolean).join(' ');
+  }
+  function replaceWarning(loss,source='current'){
+    const items=Object.entries(loss).filter(([,n])=>n>0).map(([kind,n])=>kindName(kind)+' × '+n);
+    return items.length?t(source==='previous'?'previousLoss':'replaceLoss',{items:items.join(' · ')}):'';
+  }
+  function startupWarning(omitted,previous){
+    const fields=omitted.filter(kind=>!workStateKinds.includes(kind));
+    if(!fields.length)return '';
+    const warning=t('unknownLoss',{items:fields.map(kindName).join(' · ')});
+    const known=previous && replaceWarning(root.TABackupCoverage.replaceLoss(fields,previous),'previous');
+    return known?warning+'\n'+known:warning;
   }
   function findingText(item){
     const parts=[kindName(item.target.kind),named(item.target.id,item.target.name)];
@@ -59,7 +72,10 @@
       count.dataset.rehearsalCount=kind;cell.append(term,count);stats.append(cell);
     }
     container.append(stats);
-    if(missing.size)container.append(node('p',t('omitted',{items:[...missing].map(kindName).join(' · ')}),'help'));
+    if(missing.size){
+      const line=node('p',t('omitted',{items:[...missing].map(kindName).join(' · ')}),'help');
+      line.dataset.rehearsalOmitted=[...missing].join(' ');container.append(line);
+    }
     for(const key of ['differences','attention'])addList(container,key,verification[key],(li,item)=>{li.textContent=findingText(item);});
     addList(container,'shared',verification.sharedReaders,(li,row)=>{
       li.textContent=[kindName('worldBooks'),named(row.bookId,row.bookName),kindName('characters'),named(row.id,row.name)].join(' · ');
@@ -113,7 +129,11 @@
     else if(job.state==='running')text=t('phase.'+phase)+(measured?' · '+done+' / '+total:'');
     else if(job.state==='error')text=t('error.'+job.error);
     else if(job.state==='cancelled')text=t('cancelled');
-    else text=t(job.report.verification.differences.length?'different':'matched');
+    else{
+      const {differences,attention}=job.report.verification;
+      text=t(differences.length?'different':'matched');
+      if(attention.length)text+=' '+t('reviewItems',{count:attention.length});
+    }
     status.setAttribute('role',job.state==='error'?'alert':'status');
     if(status.textContent!==text)status.textContent=text;
     if(old!==job.state){
@@ -200,5 +220,5 @@
   }
   root.addEventListener?.('pagehide',abandon);
   root.addEventListener?.('pageshow',paint);
-  root.TABackupRehearsalPanel={mount};
+  root.TABackupRehearsalPanel={mount,replaceWarning,startupWarning};
 })(globalThis);

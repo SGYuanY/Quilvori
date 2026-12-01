@@ -3,12 +3,13 @@
 (() => {
   type Id = string | number;
   type Fields = Record<string, unknown>;
-  interface Item extends Fields {id: Id; name?: string; comment?: string; scriptName?: string;}
+  interface Item extends Fields {id: Id; name?: string; comment?: string; scriptName?: string; title?: string; label?: string;}
   interface Key {kind: string; id: Id;}
   interface Hint extends Key {name: string; hash?: string; mayKeepExisting?: boolean;}
   interface Target {kind: string; id?: Id; name?: string; bookId?: Id;}
   interface Finding {reason: string; target: Target; field?: string; relatedId?: Id; sourceBook?:{id:Id;name:string} | null;}
-  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];}
+  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];
+    groups: Item[]; chats: Item[]; graph:{nodes:Item[];edges:Item[]}; timeline:{notes:Item[];beats:Item[]}; themes:Item[];settings:Fields;}
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
   interface Archive {id: Id; label?: string;}
@@ -26,14 +27,61 @@
   const app=globalThis as typeof globalThis & {
     TAStore:{collections:readonly string[]};
     TAWorkBackup:{missingVersions:(existing:Snapshot[],incoming:Snapshot[])=>Snapshot[]};
+    TAJournal:{linkedChat(library: Library, id:Id, indexed:Map<string,Item>):Item|null};
+    TAPortraitImage:{readable(data:string,fallback?:(image:Blob)=>Promise<boolean>,signal?:AbortSignal):Promise<boolean>};
   };
   const isId=(value:unknown):value is Id=>typeof value==='string'?value.trim()!=='':Number.isSafeInteger(value);
   const key=({kind,id}:Key)=>JSON.stringify([kind,String(id)]);
   const index=(rows:Item[])=>new Map(rows.map(row=>[String(row.id),row]));
   const fields=(v:unknown):v is Fields=>typeof v==='object' && v!==null && !Array.isArray(v);
   function target(kind:string,row:Item):Target {
-    return {kind,id:row.id,name:row.name || row.scriptName || row.comment || '',
+    return {kind,id:row.id,name:row.name || row.scriptName || row.comment || row.title || row.label || '',
       ...(kind==='dialogueTests' && isId(row.bookId)?{bookId:row.bookId}:{})};
+  }
+  // Each owner keeps its own field address. A shared portrait is decoded once
+  // for all its owners, and a single-work restore skips unrelated images.
+  function imageReferences(saved:Library,scope?:Key[]){
+    const selected=scope && new Set(scope.map(key));
+    const sources=new Map<string,{id:Id;src:Item|undefined;owners:{target:Target;field:string}[]}>();
+    const assets=index(saved.assets);
+    function add(where:Target,field:string,id:unknown){
+      if(!isId(id) || (selected && !selected.has(key({kind:'assets',id})) &&
+          !(where.id!=null && selected.has(key({kind:where.kind,id:where.id})))))return;
+      const token=String(id),source=sources.get(token) || {id,src:assets.get(token),owners:[]};
+      source.owners.push({target:where,field});sources.set(token,source);
+    }
+    for(const kind of ['characters','personas','worldBooks','themes'] as const)for(const row of saved[kind]){
+      const where=target(kind,row);
+      if(kind==='worldBooks')add(where,'coverAssetId',row.coverAssetId);
+      else if(kind==='themes')add(where,'backgroundAssetId',row.backgroundAssetId);
+      else{
+        add(where,'avatarAssetId',row.avatarAssetId);
+        if(kind==='characters' && Array.isArray(row.expressionAssetIds)){
+          row.expressionAssetIds.forEach((id,i)=>add(where,'expressionAssetIds['+i+']',id));
+        }
+      }
+    }
+    add({kind:'library'},'settings.chatBackgroundAssetId',saved.settings.chatBackgroundAssetId);
+    return sources;
+  }
+  async function readback(expected:Library,saved:Library,options:Options={},fallback?:(image:Blob)=>Promise<boolean>,signal?:AbortSignal){
+    const sources=imageReferences(saved,options.scope),result=compare(expected,saved,options,sources);
+    const decoded=new Map<string,boolean>();
+    for(const {src,owners} of sources.values()){
+      signal?.throwIfAborted();
+      if(!src)continue; // The ordinary reference check already reports a missing asset.
+      const data=src.dataUrl;
+      let reason:string;
+      if(typeof data!=='string' || !data.trim())reason='imageEmpty';
+      else{
+        let usable=decoded.get(data);
+        if(usable===undefined){usable=await app.TAPortraitImage.readable(data,fallback,signal);decoded.set(data,usable);}
+        if(usable)continue;
+        reason='imageUnreadable';
+      }
+      for(const owner of owners)result.attention.push({...owner,reason,relatedId:src.id});
+    }
+    return result;
   }
   // IndexedDB can reconstruct an object's properties in a different order (image
   // payloads are stored separately). Array order and missing properties do matter.
@@ -59,7 +107,7 @@
     }
     return path;
   }
-  function compare(expected:Library,saved:Library,options:Options={}) {
+  function compare(expected:Library,saved:Library,options:Options={},images=imageReferences(saved,options.scope)) {
     const checked:Record<string,number>=Object.create(null);
     const differences:Finding[]=[],attention:Finding[]=[];
     const links={books:0,images:0,packs:0,cases:0,sharedBooks:0};
@@ -70,14 +118,18 @@
     const selected=options.scope && new Set(options.scope.map(key));
     const selectedKinds=options.scope && new Set(options.scope.map(item=>item.kind));
     const includes=(kind:string,id:Id)=>!selected || selected.has(key({kind,id}));
-    const books=index(saved.worldBooks),cards=index(saved.characters),assets=index(saved.assets),packs=index(saved.stickerPacks);
+    const books=index(saved.worldBooks),cards=index(saved.characters),packs=index(saved.stickerPacks);
     const involvedBooks=new Set<string>(),entries=new Map<string,Set<string>>();
+    for(const source of images.values()){
+      if(source.src)links.images+=source.owners.length;
+      else for(const owner of source.owners)attention.push({...owner,reason:'reference',relatedId:source.id});
+    }
     function entryIndex(book:Item){
       const id=String(book.id);
       if(!entries.has(id))entries.set(id,new Set((book.entries as Item[]).map(entry=>String(entry.id))));
       return entries.get(id)!;
     }
-    function reference(kind:string,row:Item,field:string,id:unknown,rows:Map<string,Item>,count:'books'|'images'|'packs'|'cases'){
+    function reference(kind:string,row:Item,field:string,id:unknown,rows:Map<string,Item>,count:'books'|'packs'|'cases'){
       if(!isId(id))return;
       if(rows.has(String(id))){
         links[count]++;
@@ -88,13 +140,10 @@
     function relations(kind:string,row:Item){
       if(kind==='characters' || kind==='worldBooks')reference(kind,row,'stickerPackId',row.stickerPackId,packs,'packs');
       if(kind==='characters' || kind==='personas'){
-        reference(kind,row,'avatarAssetId',row.avatarAssetId,assets,'images');
         const id=kind==='characters'?TAEntryImpact.cardBook(row):row.worldBookId;
         reference(kind,row,kind==='characters'?'embeddedBookId':'worldBookId',id,books,'books');
-        if(kind==='characters' && Array.isArray(row.expressionAssetIds))
-          for(const id of row.expressionAssetIds)reference(kind,row,'expressionAssetIds',id,assets,'images');
       }else if(kind==='worldBooks'){
-        involvedBooks.add(String(row.id));reference(kind,row,'coverAssetId',row.coverAssetId,assets,'images');
+        involvedBooks.add(String(row.id));
       }
       else if(kind==='dialogueTests'){
         if(!isId(row.bookId)){
@@ -111,6 +160,27 @@
           if(!entryIndex(book).has(String(exp.id)))attention.push({reason:'expectation',target:target(kind,row),relatedId:exp.id});
         }
       }
+    }
+    function absent(kind:string,row:Item,field:string,id:unknown,relatedKind:string,exists:boolean,reason:string){
+      if(exists || (!includes(kind,row.id) && !(isId(id) && includes(relatedKind,id))))return;
+      attention.push({reason,target:target(kind,row),field,...(isId(id)?{relatedId:id}:{})});
+    }
+    for(const group of saved.groups){
+      (group.members as Fields[]).forEach((member,i)=>{
+        const id=member.characterId;
+        absent('groups',group,'members['+i+'].characterId',id,'characters',isId(id) && cards.has(String(id)),'memberCharacter');
+      });
+    }
+    const nodes=index(saved.graph.nodes),chats=index(saved.chats);
+    for(const node of saved.graph.nodes)if(isId(node.characterId)){
+      absent('graph.nodes',node,'characterId',node.characterId,'characters',cards.has(String(node.characterId)),'nodeCharacter');
+    }
+    for(const edge of saved.graph.edges)for(const field of ['from','to'] as const){
+      const id=edge[field];
+      absent('graph.edges',edge,field,id,'graph.nodes',isId(id) && nodes.has(String(id)),'edgeNode');
+    }
+    for(const part of ['notes','beats'] as const)for(const row of saved.timeline[part])if(isId(row.chatId)){
+      absent('timeline.'+part,row,'chatId',row.chatId,'chats',!!app.TAJournal.linkedChat(saved,row.chatId,chats),'journalChat');
     }
     for(const kind of app.TAStore.collections){
       if(selectedKinds && !selectedKinds.has(kind))continue;
@@ -218,5 +288,5 @@
     }else if(versions)differences.push({reason:'missing',target:{kind:'versions'}});
     return {checked,differences,attention,links,sharedReaders,relink,caseBooks:[...caseBooks.values()]};
   }
-  Object.assign(globalThis,{TARecoveryVerification:{compare}});
+  Object.assign(globalThis,{TARecoveryVerification:{compare,readback}});
 })();

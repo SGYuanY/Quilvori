@@ -149,6 +149,11 @@
     };
   }
 
+  function talkativeness(value) {
+    const amount = typeof value === 'string' && value.trim() ? Number(value) : value;
+    return Number.isFinite(amount) ? Math.max(0, Math.min(1, amount)) : 0.5;
+  }
+
   function groupToExport(group, library) {
     const key=root.TAStore?.idKey || String;
     const byId = new Map((library.characters || []).map(character=>[key(character.id),character]));
@@ -164,7 +169,7 @@
         return {
           name: character ? character.name : '缺失的角色',
           character_id: member.characterId,
-          talkativeness: Number(member.talkativeness ?? 0.5),
+          talkativeness: talkativeness(member.talkativeness),
           disabled: member.enabled === false,
         };
       }),
@@ -1127,6 +1132,7 @@
     qrToExport,
     qrFromImport,
     ...root.TAPromptPresets,
+    talkativeness,
     groupToExport,
     chatFromText,
     timelineToExport,

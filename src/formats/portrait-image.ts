@@ -3,6 +3,7 @@
 (() => {
   const pngFormat = () => (globalThis as unknown as {TAPng: {
     hasSignature(bytes: Uint8Array): boolean;
+    checkedChunks(bytes: Uint8Array): unknown[];
     portraitBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer>;
   }}).TAPng;
 
@@ -46,19 +47,43 @@
     if (!png) throw new Error('PNG encoding failed');
     return new Uint8Array(await png.arrayBuffer());
   }
+  async function withImage<T>(blob:Blob,visit:(image:HTMLImageElement)=>T | Promise<T>,signal?:AbortSignal):Promise<T>{
+    signal?.throwIfAborted();
+    const image=new Image(),url=URL.createObjectURL(blob);
+    const cancel=()=>image.removeAttribute('src');
+    try{
+      signal?.addEventListener('abort',cancel,{once:true});image.src=url;
+      await image.decode();signal?.throwIfAborted();return await visit(image);
+    }finally{signal?.removeEventListener('abort',cancel);URL.revokeObjectURL(url);}
+  }
+  // Chromium's worker bitmap decoder does not accept SVG. The caller can hand
+  // that local Blob to an Image in its owning window. No authored URL is opened.
+  function readableBlob(blob:Blob,signal?:AbortSignal){
+    return withImage(blob,image=>image.naturalWidth>0 && image.naturalHeight>0,signal);
+  }
+  async function readable(source:string,fallback?:(blob:Blob)=>Promise<boolean>,signal?:AbortSignal){
+    try{
+      const {bytes,type}=await sourceBytes(source);
+      const mime=imageType(bytes,type);
+      if(mime==='image/png')pngFormat().checkedChunks(bytes);
+      const blob=new Blob([bytes],{type:mime});
+      if(mime==='image/svg+xml' || typeof createImageBitmap!=='function'){
+        return await (fallback?fallback(blob):readableBlob(blob,signal));
+      }
+      const image=await createImageBitmap(blob);
+      try{return image.width>0 && image.height>0;}finally{image.close();}
+    }catch{return false;}
+  }
 
   async function read(source: Blob | string) {
     try {
       const {bytes,type} = await sourceBytes(source);
       const mime = imageType(bytes,type), blob = new Blob([bytes],{type:mime});
       if (mime === 'image/svg+xml') {
-        const image = new Image(), url = URL.createObjectURL(blob);
-        try {
-          image.src = url;
-          await image.decode();
+        return await withImage(blob,async image=>{
           const {naturalWidth:width,naturalHeight:height} = image;
           return {png:await rasterize(image,width,height),mime,width,height};
-        } finally { URL.revokeObjectURL(url); }
+        });
       }
       // Decode even a native PNG: a valid signature and CRCs alone cannot prove
       // that its pixels are readable. Use the original image chunks on success.
@@ -72,5 +97,5 @@
       throw Object.assign(new Error('card.localPortrait',{cause}),{code:'card.localPortrait'});
     }
   }
-  Object.assign(globalThis,{TAPortraitImage:{read}});
+  Object.assign(globalThis,{TAPortraitImage:{read,readable,readableBlob}});
 })();

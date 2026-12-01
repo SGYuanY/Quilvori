@@ -5,7 +5,7 @@
   const t=(key,vars)=>tr('verifyRestore.'+key,vars);
   const searchKinds={characters:'character',worldBooks:'book',personas:'persona',promptPresets:'preset',regexScripts:'regex'};
   const startupKey='quilvoriRestoreCheck';
-  let last,monitoring=false;
+  let last,checkingImages,monitoring=false;
   function node(tag,text,cls){
     const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;
   }
@@ -13,9 +13,11 @@
     return root.TABackupReview.typeNames[kind]?tr(root.TABackupReview.typeNames[kind]):t(kind);
   }
   function label(where){
-    const rows=ui().state.lib?.[where.kind];
+    const lib=ui().state.lib;
+    const nested={'graph.nodes':lib?.graph.nodes,'graph.edges':lib?.graph.edges,'timeline.notes':lib?.timeline.notes,'timeline.beats':lib?.timeline.beats};
+    const rows=Object.hasOwn(nested,where.kind)?nested[where.kind]:lib?.[where.kind];
     const found=where.id!=null && !where.name && !last?.stale && Array.isArray(rows)?root.TAStore.byId(rows,where.id):null;
-    const name=where.name || found?.name || found?.scriptName || found?.comment;
+    const name=where.name || found?.name || found?.scriptName || found?.comment || found?.title || found?.label;
     return typeName(where.kind)+(where.id==null?'':' · '+(name?name+' ':'')+'(#'+where.id+')');
   }
   function button(text,action){
@@ -55,7 +57,8 @@
     const startup=mode==='startup' || mode==='previous';
     const report={mode,time:Date.now(),epoch:db().clearEpoch(),backend:dbMode?'indexedDB':'localStorage',
       auxiliary:state?'all':snapshots.length?'selected':scope?'workScope':mode==='previous'?'previousWorks':'works',stale:false,checking:true};
-    last=report;
+    checkingImages?.abort();
+    const controller=new AbortController();checkingImages=controller;last=report;
     try{
       report.revision=await db().assertCurrent();
       let read,diskSnapshots;
@@ -74,14 +77,17 @@
           (!startup && ((mode!=='single' && library!==live) || ui().state.lib!==live || ui().state.save!=='saved'))){
         report.stale=true;
       }else{
-        report.result=root.TARecoveryVerification.compare(library,read.library,
+        const result=await root.TARecoveryVerification.readback(library,read.library,
           {scope,state,diskState:read.state,snapshots:snapshots.length?snapshots:undefined,diskSnapshots,
-            hints:dbMode?hints:[],diskHints:read.syncHints,boundWorks:read.boundWorks});
+            hints:dbMode?hints:[],diskHints:read.syncHints,boundWorks:read.boundWorks},undefined,controller.signal);
+        if(last!==report || !await current(report) || (!startup && (ui().state.lib!==live || ui().state.save!=='saved')))report.stale=true;
+        else report.result=result;
       }
     }catch(error){
       if(error.code==='library-revision')report.stale=true;
       else report.error=String(error.message || error);
     }
+    if(checkingImages===controller)checkingImages=null;
     report.checking=false;
     const note=document.getElementById('backup-note');
     if(last===report && note){
@@ -178,6 +184,40 @@
       return [tr('workPage.open'),()=>root.NIJANStudio.openDraft(where.id)];
     return [t('backupAction'),()=>document.getElementById('load-backup')?.focus()];
   }
+  function referenceDestination(item){
+    const {target:where,relatedId:id}=item,st=ui().state,lib=st.lib;
+    if((item.reason==='imageEmpty' || item.reason==='imageUnreadable') && root.TAStore.byId(lib.assets,id)){
+      ui().openAddress('assets.html#'+encodeURIComponent(id));return;
+    }
+    if(where.kind==='groups'){
+      const group=root.TAStore.byId(lib.groups,where.id);
+      if(!group)return;
+      st.sel.group=group.id;ui().go('groups');
+      const index=group.members.findIndex(member=>root.TAStore.sameId(member.characterId,id));
+      const member=document.querySelector('#members [data-member="'+index+'"]');
+      if(member){member.tabIndex=-1;member.focus();}return;
+    }
+    if(where.kind.startsWith('timeline.')){
+      const part=where.kind==='timeline.notes'?'notes':'beats',row=root.TAStore.byId(lib.timeline[part],where.id);
+      if(!row)return;
+      st.sel.tlKind=part==='notes'?'note':'beat';st.sel.tl=row.id;ui().go('timeline');
+      document.querySelector('[data-note-chat]')?.focus();return;
+    }
+    if(where.kind==='graph.edges'){
+      const edge=root.TAStore.byId(lib.graph.edges,where.id);
+      if(!edge)return;
+      st.sel.edge=edge.id;ui().go('graph');
+      const label=document.querySelector('#del-edge')?.previousElementSibling;
+      if(label){label.tabIndex=-1;label.focus();}return;
+    }
+    if(where.kind==='graph.nodes'){
+      const graphNode=root.TAStore.byId(lib.graph.nodes,where.id);
+      if(!graphNode)return;
+      st.sel.node=graphNode.id;ui().go('graph');
+      const point=document.querySelector('#graph-svg [data-node="'+CSS.escape(String(graphNode.id))+'"]');
+      if(point){point.setAttribute('tabindex','-1');point.focus();}
+    }
+  }
   function list(box,id,title,items,render){
     if(!items.length)return;
     const details=node('details'),head=node('summary',title+' · '+items.length),rows=node('ul',undefined,'integrity-references');
@@ -225,6 +265,8 @@
         let [text,action]=destination(item.target);
         if(item.reason==='missingHint' || item.reason==='changedHint'){
           text=t('locate');action=()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id});
+        }else if(['memberCharacter','nodeCharacter','edgeNode','journalChat','imageEmpty','imageUnreadable'].includes(item.reason)){
+          text=tr('workPage.open');action=()=>referenceDestination(item);
         }else if(['replyCard','replyBook','replyEntry'].includes(item.reason) && root.TAStore.byId(ui().state.lib.quickReplySets,item.target.id)){
           const sourceField={replyCard:'characterId',replyBook:'bookId'}[item.reason];
           text=tr('lore.openReplySource');action=()=>root.TACreationAssist.openEntryReference({set:item.target,sourceField,entryIds:[item.relatedId]});

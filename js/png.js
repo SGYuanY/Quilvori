@@ -273,6 +273,6 @@
     const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? '\uFEFF' : '';
     return new TextEncoder().encode(bom + leading + json + trailing);
   }
-  root.TAPng = {crc32,hasSignature,parseChunks,readChara,embedChara,utf8ToB64,b64ToUtf8,
+  root.TAPng = {crc32,hasSignature,parseChunks,checkedChunks,readChara,embedChara,utf8ToB64,b64ToUtf8,
     cardVariants,writeCardVariants,portraitBytes,portraitFingerprint,readJsonBytes,writeJsonBytes};
 })(typeof globalThis !== 'undefined' ? globalThis : window);

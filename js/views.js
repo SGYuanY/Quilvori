@@ -325,9 +325,10 @@
       ${UI.field('激活', `<select data-field="activation">${F.ACTIVATION.map((item) => `<option value="${item.id}"${group.activation === item.id ? ' selected' : ''}>${item.label}</option>`).join('')}</select>`, '自然轮转、名单顺序、手动点名或池中随机。')}
       <div id="members">${group.members.map((member, index) => {
         const character = UI.charById(member.characterId);
+        const talk = F.talkativeness(member.talkativeness);
         return `<div class="paper" data-member="${index}" style="padding:10px;margin-bottom:8px">
           <div class="row"><strong>${UI.esc(character ? character.name : '已删除的角色')}</strong><label class="check"><input type="checkbox" data-m="enabled" ${member.enabled !== false ? 'checked' : ''}>上场</label><button type="button" class="btn btn-small btn-danger" data-m-del>移除</button></div>
-          <label class="field"><span class="field-label">话多 ${Number(member.talkativeness).toFixed(2)}</span><input type="range" min="0" max="1" step="0.05" data-m="talk" value="${Number(member.talkativeness) || 0}"></label>
+          <label class="field"><span class="field-label">话多 ${talk.toFixed(2)}</span><input type="range" min="0" max="1" step="0.05" data-m="talk" value="${talk}"></label>
         </div>`;
       }).join('')}</div>
       <div class="row"><select id="add-member"><option value="">添加角色</option>${missing.map((character) => `<option value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select><button type="button" class="btn" id="add-member-btn">加入</button></div>
@@ -337,7 +338,7 @@
       const aside = body.querySelector('#group-preview');
       aside.querySelector('h2').textContent = group.name || '未命名群';
       aside.querySelector('p.muted').textContent = (F.ACTIVATION.find((item) => item.id === group.activation) || {}).label || '';
-      aside.querySelector('ol').innerHTML = group.members.map((member) => `<li>${member.enabled === false ? '（未上场）' : ''}${UI.esc(UI.charById(member.characterId)?.name || '缺失')} · ${Number(member.talkativeness).toFixed(2)}</li>`).join('');
+      aside.querySelector('ol').innerHTML = group.members.map((member) => `<li>${member.enabled === false ? '（未上场）' : ''}${UI.esc(UI.charById(member.characterId)?.name || '缺失')} · ${F.talkativeness(member.talkativeness).toFixed(2)}</li>`).join('');
     };
     paintPreview();
     UI.bindFields(body, group, paintPreview,['groups',group.id]);
@@ -356,7 +357,7 @@
     body.querySelector('#add-member-btn').onclick = () => {
       const character=UI.charById(body.querySelector('#add-member').value);
       if (!character || group.members.some(member=>Store.sameId(member.characterId,character.id))) return;
-      group.members.push({characterId:character.id,talkativeness:character.talkativeness ?? 0.5,enabled:true});
+      group.members.push({characterId:character.id,talkativeness:F.talkativeness(character.talkativeness),enabled:true});
       UI.markDirty('groups',group.id);
       UI.renderStage();
     };
@@ -524,7 +525,7 @@
       <span class="dark-muted">库约 ${Math.round(Store.bytes(lib) / 1024)} KB</span>
       ${hint(Store.backend === 'indexedDB' ? '图片保存在本机。拖入的图片会作为头像。' : '按种类上传。超过约 400KB 会先问你，超过 1.6MB 不收。拖进来的图先当头像。')}
     </div>
-    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === (asset && asset.id) ? ' on' : ''}" data-id="${UI.esc(item.id)}"><img alt="" src="${UI.esc(item.dataUrl)}"><b>${UI.esc(item.name)}</b><small class="muted">${item.kind} · ${Math.max(1, Math.round((item.bytes || 0) / 1024))}KB</small></button>`).join('')}</div><div id="asset-side"></div></div>`;
+    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === (asset && asset.id) ? ' on' : ''}" data-id="${UI.esc(item.id)}"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><b>${UI.esc(item.name)}</b><small class="muted">${item.kind} · ${Math.max(1, Math.round((item.bytes || 0) / 1024))}KB</small></button>`).join('')}</div><div id="asset-side"></div></div>`;
     if (!list.length) stage.querySelector('#asset-grid').appendChild(UI.empty('素材库是空的', '上传头像、表情或聊天背景。大图会先提醒你。', '', null));
     stage.querySelectorAll('[data-kind]').forEach((button) => { button.onclick = () => ingestImagesFrom(button.dataset.kind); });
     stage.querySelectorAll('[data-filter]').forEach((button) => { button.onclick = () => { UI.state.assetKind = button.dataset.filter; UI.renderStage(); }; });
@@ -1066,30 +1067,11 @@
     paint();
   }
 
-  function backupContent(library) {
-    return {...library,meta:{...library.meta,updatedAt:undefined}};
-  }
-
-  function discardsRecentEdit(before, current, restored) {
-    if (before === current || current === restored) return false;
-    const values = [before,current,restored];
-    const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-    if (values.every(value => value && typeof value === 'object' && !Array.isArray(value))) {
-      const keys = new Set([...Object.keys(before),...Object.keys(current)]);
-      return [...keys].some(key => discardsRecentEdit(before[key],current[key],restored[key]));
-    }
-    if (values.every(Array.isArray)) {
-      const key = ['id','characterId'].find(key => values.every(rows => rows.every(row => row?.[key] != null)));
-      if (key) {
-        const [original,live,result] = values.map(rows => new Map(rows.map(row => [row[key],row])));
-        const ids = new Set([...original.keys(),...live.keys()]);
-        if ([...ids].some(id => discardsRecentEdit(original.get(id),live.get(id),result.get(id)))) return true;
-        // A backup may add records. Compare the order of the ones present in the live collection.
-        const order = [...live.keys()];
-        return !same([...original.keys()],order) && !same(order,[...result.keys()].filter(id => live.has(id)));
-      }
-    }
-    return !same(before,current) && !same(current,restored);
+  let pendingRestore;
+  function restoreMessage(message){
+    // Validators append field addresses to their (worker-side) message keys.
+    const field=message.indexOf(' (');
+    return field>0 && message.endsWith(')')?UI.t(message.slice(0,field))+message.slice(field):UI.t(message);
   }
 
   function backup(stage) {
@@ -1132,92 +1114,105 @@
     root.TAHistoryPanel.mountOverview(stage);
     root.TARestoreVerificationPanel.mount(stage);
     root.TABackupRehearsalPanel.mount(stage,{restoreFile});
+    const pageNote=stage.querySelector('#backup-note');
     async function restoreFile(file,single=false) {
-      if (!file) return;
+      if(!file || !pageNote.isConnected)return;
+      pendingRestore?.abort();
+      const controller=new AbortController();pendingRestore=controller;
+      const progress=document.createElement('div'),message=document.createElement('span'),cancel=document.createElement('button');
+      progress.className='row';progress.dataset.restorePreparing='';
+      message.textContent=UI.t('rehearse.prepareRestore');message.setAttribute('role','status');
+      cancel.type='button';cancel.className='btn btn-small';cancel.textContent=UI.t('取消');
+      const opener=document.activeElement;
+      cancel.onclick=()=>{controller.abort();if(opener?.isConnected && opener!==document.body)opener.focus();else stage.querySelector('#load-backup')?.focus();};
+      progress.append(message,cancel);pageNote.before(progress);
+      const navigation=new MutationObserver(()=>{if(!pageNote.isConnected)controller.abort();});
+      navigation.observe(stage,{childList:true});
+      let session,previousReport,placeholder;
       try {
-        const {library:incoming,workState,syncHints}=await F.readBackupFile(file);
-        const normalized = Store.verify(incoming);
-        if(single){await root.TAWorkRestorePanel.open(normalized,workState,file.name,syncHints);return;}
-        const atConfirmation = structuredClone(backupContent(UI.state.lib));
-        let baseline,plan,review,mergeError='';
-        if(workState){
-          try {baseline=await root.TALibraryDB.workingState();}
-          catch (_) {baseline=await root.TALibraryDB.replacementGuard();mergeError=UI.t('本机工作记录无法读取。可以选择完整替换，或取消恢复。');}
+        session=await root.TABackupPreviewClient.open(file,single,controller.signal);
+        if(controller.signal.aborted || !pageNote.isConnected)return;
+        progress.remove();navigation.disconnect();
+        async function openWork(){
+          const {library,workState,syncHints}=await session.work();
+          session.close();
+          return root.TAWorkRestorePanel.open(library,workState,file.name,syncHints);
         }
-        if(!mergeError){
-          try {
-            plan=root.TABackupReview.plan(UI.state.lib,incoming);
-            review=root.TAIntegrityPanel.review(plan);
-          } catch(error) {mergeError=UI.t(error.message);}
-        }
+        if(single){await openWork();return;}
+        const {counts,mergeError,detached,workCounts,localCounts,copies,replaceLoss}=session.summary;
+        const review=mergeError?null:root.TAIntegrityPanel.review(session);
         const content=review?.content || document.createElement('div');
-        const detached=normalized.dialogueTests.filter(test=>test.bookId===null).length;
         if(detached){
           const note=document.createElement('p');
           note.textContent=UI.t('backup.detachedTitle',{count:detached})+' · '+UI.t('backup.detachedHelp');content.prepend(note);
         }
-        if(workState){
-          const count=(s)=>UI.t('backup.workCounts',{d:s.drafts.length,v:s.versions.length,p:s.limits.length,r:s.records.length});
+        if(workCounts){
+          const count=s=>UI.t('backup.workCounts',{d:s.drafts,v:s.versions,p:s.limits,r:s.records});
           const details=document.createElement('section');details.className='stack';
-          const lines=[UI.t('备份内的工作状态')+' · '+count(workState)];
-          if(baseline.state)lines.push(UI.t('当前设备的工作状态')+' · '+count(baseline.state));
+          const lines=[UI.t('备份内的工作状态')+' · '+count(workCounts)];
+          if(localCounts)lines.push(UI.t('当前设备的工作状态')+' · '+count(localCounts));
           lines.push(UI.t('替换会用备份中的草稿、快照、保留策略和返回记录替换本机对应资料。'));
           if(review)lines.push(UI.t('合并保留双方不同的内容。同编号异文的草稿和返回记录另存，快照保留范围取较宽值。'));
           for(const value of lines){
             const p=document.createElement('p');p.textContent=value;details.append(p);
           }
-          if(plan){
-            const lite=s=>({...s,versions:[],limits:[]});
-            const {copies}=root.TAWorkBackup.merge(lite(baseline.state),lite(workState),plan.proposed);
-            if(copies.length){
-              const box=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('ul');
-              summary.textContent=UI.t('合并时另存的工作记录')+' · '+copies.length;
+          if(copies.length){
+            const box=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('ul');
+            summary.textContent=UI.t('合并时另存的工作记录')+' · '+copies.length;box.append(summary,list);details.append(box);
+            box.ontoggle=()=>{
+              if(!box.open || list.childElementCount)return;
               for(const name of copies){const li=document.createElement('li');li.dataset.noTranslate='';li.textContent=name;list.append(li);}
-              box.append(summary,list);details.append(box);
-            }
+            };
           }
           content.prepend(details);
         }else{
           const note=document.createElement('p');note.textContent=UI.t('此旧版备份只含作品。已有的草稿、版本历史和模型返回记录将保留。');
           content.prepend(note);
         }
-        const answer = await UI.ask({
+        const warning=root.TABackupRehearsalPanel.replaceWarning(replaceLoss);
+        if(warning){
+          const note=document.createElement('p');note.className='help';note.dataset.replaceOmissions='';note.textContent=warning;content.prepend(note);
+        }
+        const response = UI.ask({
           title: '恢复这份备份',
-          body: `${UI.t('角色卡')} · ${normalized.characters.length}    ${UI.t('世界书')} · ${normalized.worldBooks.length}    ${UI.t('persona.titlePage')} · ${normalized.personas.length}\n${mergeError || UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}`,
+          body: `${UI.t('角色卡')} · ${counts.characters}    ${UI.t('世界书')} · ${counts.worldBooks}    ${UI.t('persona.titlePage')} · ${counts.personas}\n${restoreMessage(mergeError || '合并前逐项对比差异；替换会用备份覆盖整个资料库。')}`,
           content,
           actions: [
             ...(review?[{ id: 'merge', label: '合并进来', kind: 'btn-primary' }]:[]),
-            ...((normalized.characters.length || normalized.worldBooks.length || normalized.personas.length)?[{id:'one-work',label:'恢复单件作品'}]:[]),
+            ...((counts.characters || counts.worldBooks || counts.personas)?[{id:'one-work',label:'恢复单件作品'}]:[]),
             { id: 'replace', label: '替换当前库', kind: 'btn-danger' },
             { id: 'no', label: '取消' },
           ],
         });
-        if(answer==='one-work'){await root.TAWorkRestorePanel.open(normalized,workState,file.name,syncHints);return;}
-        if (answer !== 'replace' && answer !== 'merge') return;
-        const live = UI.state.lib;
-        const copies=new Map();
-        const candidate = answer === 'replace' ? normalized : root.TABackupReview.apply(plan,review.choices,live,copies);
-        const currentContent = backupContent(live);
-        const stale = answer === 'replace'
-          ? JSON.stringify(atConfirmation) !== JSON.stringify(currentContent)
-          : discardsRecentEdit(atConfirmation,currentContent,backupContent(candidate));
-        if (stale) throw new Error('资料库已变化，请重新打开。');
-        let transfer,expectedState=null;
-        if(workState){
-          expectedState=answer==='replace'?workState:root.TAWorkBackup.merge(baseline.state,workState,candidate,copies).state;
-          transfer=root.TAWorkBackup.transfer(baseline,expectedState,answer);
-        }
-        const hints=root.TAFileHints.forRestore(syncHints,candidate,copies,answer==='merge'?live:undefined);
+        const modal=content.closest('.modal');
+        const dismiss=()=>{if(modal?.isConnected)modal.querySelector('[data-act=no]')?.click();};
+        controller.signal.addEventListener('abort',dismiss,{once:true});
+        let answer;
+        try{answer=await response;}finally{controller.signal.removeEventListener('abort',dismiss);}
+        if(controller.signal.aborted)return;
+        if(answer==='one-work'){await openWork();return;}
+        if(answer!=='replace' && answer!=='merge')return;
+        // The last readback belongs to the earlier restore. While preparing the
+        // accepted transaction, avoid presenting that report as its result.
+        previousReport=stage.querySelector('[data-restore-verification]');
+        if(previousReport){placeholder=document.createComment('previous restore');previousReport.replaceWith(placeholder);}
+        if(pageNote.isConnected)pageNote.before(progress);
+        const {candidate,expectedState,hints,token}=await session.resolve(answer,review?.choices);
+        session.close();progress.remove();
+        const transfer=expectedState?root.TAWorkBackup.transfer({token},expectedState,answer):undefined;
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
         if(answer==='replace')root.TAIntegrityPanel.resetUndo();
         const verification=root.TARestoreVerificationPanel.verify(candidate,{mode:answer,state:expectedState,hints,expectedToken:transfer?.epoch});
-        UI.applyTheme();
-        UI.toast(answer === 'replace' ? '已替换为备份' : '已合并备份');
-        UI.renderStage();
+        UI.applyTheme();UI.toast(answer==='replace'?'已替换为备份':'已合并备份');UI.renderStage();
         if(keepFocus)document.querySelector('#load-backup')?.focus();
         await verification;
-      } catch (error) { UI.toast(UI.t(error.message),{kind:'error'}); }
+      }catch(error){if(error.name!=='AbortError')UI.toast(restoreMessage(error.message),{kind:'error'});}
+      finally{
+        session?.close();navigation.disconnect();progress.remove();
+        if(placeholder?.isConnected)placeholder.replaceWith(previousReport);
+        if(pendingRestore===controller)pendingRestore=null;
+      }
     }
     stage.querySelector('#migration-backup')?.addEventListener('click',async () => {
       try {

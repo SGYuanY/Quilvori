@@ -10,8 +10,8 @@
   const labelFor = kind=>tr(kind==='beat'?'情节':'消息注记');
   const pos = value=>Number.isSafeInteger(value) && value>=0;
   const hasChatId = id=>id!=null && id!=='';
-  function linkedChat(lib,id) {
-    const chat=root.TAStore.byId(lib.chats,id);
+  function linkedChat(lib,id,index) {
+    const chat=index ? index.get(String(id)) : root.TAStore.byId(lib.chats,id);
     // Older dropdowns saved numbers as strings. A stored number still identifies
     // its original numeric chat, even after a library replacement.
     if (typeof id==='number' && chat?.id!==id) return null;
@@ -256,5 +256,5 @@
     const row=log.querySelector('[data-index="'+loc.floor+'"]');
     if(row){row.tabIndex=-1;row.dataset.journalTarget='';row.focus({preventScroll:true});row.scrollIntoView({block:'center'});}
   }
-  root.TAJournal={render,markChat,mountAssist,context,resolve,sourceText,attachment,assistScope,proposalLink};
+  root.TAJournal={render,markChat,mountAssist,context,resolve,sourceText,attachment,assistScope,proposalLink,linkedChat};
 })(globalThis);

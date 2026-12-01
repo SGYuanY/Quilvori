@@ -15,13 +15,11 @@
     return node;
   }
   const numbered=(name,id)=>(name || tr('未命名'))+' (#'+id+')';
-  function caseAddressIndex(lib){
-    const books=new Map(lib.worldBooks.map(book=>[String(book.id),book]));
-    return new Map(lib.dialogueTests.map(test=>{
-      const book=test.bookId===null ? null : books.get(String(test.bookId));
-      const owner=book ? tr('世界书')+' '+numbered(book.name,book.id) : tr('backup.previousBook',{id:test.detachedBookId});
-      return [String(test.id),owner+' › '+numbered(test.name,test.id)];
-    }));
+  function caseAddress(test){
+    if(!test)return tr('未命名');
+    const book=test.book;
+    const owner=book ? tr('世界书')+' '+numbered(book.name,book.id) : tr('backup.previousBook',{id:test.detachedBookId});
+    return owner+' › '+numbered(test.name,test.id);
   }
   let generation=0;
   function resetUndo(){generation++;}
@@ -101,33 +99,38 @@
     }
     return columns;
   }
-  function review(preview) {
+  function review(session) {
+    const preview=session.summary;
     const content=element('div',undefined,'integrity-content'),choices=new Map();
-    if(!preview.conflicts.length)return {content,choices};
-    content.append(element('strong',tr('合并冲突')+' · '+preview.conflicts.length));
+    if(!preview.count)return {content,choices};
+    content.append(element('strong',tr('合并冲突')+' · '+preview.count));
     const workChoices=[['keep',tr('保留当前')],['backup',tr('采用备份')],['copy',tr('另存一份')]];
     const labels={name:'名称',description:'描述',personality:'性格',scenario:'情景',content:'正文',entries:'条目',
       messages:'聊天消息',bookmarks:'书签',memoryHtml:'HTML 记忆',label:'标签',members:'群组成员',settings:'设置',
       dialogue:'对话（每行一条，最近的写在末行）',budget:'世界书预算（token）',scanDepth:'扫描最近消息数',recursion:'递归扫描',bookId:'世界书',expectations:'dialogue.expect'};
     const list=element('div',undefined,'integrity-conflicts');
-    const addresses=preview.conflicts.some(c=>c.owner?.collection==='dialogueTests') ?
-      [caseAddressIndex(preview.current),caseAddressIndex(preview.proposed)] : null;
-    const pageSize=30,pages=Math.ceil(preview.conflicts.length/pageSize);
+    const pages=Math.ceil(preview.count/preview.pageSize);
     let page=0;
-    function paint() {
+    function paint(rows) {
       list.replaceChildren();
-      for(const c of preview.conflicts.slice(page*pageSize,(page+1)*pageSize)) {
+      for(const c of rows) {
         const row=element('article',undefined,'integrity-conflict'),detail=element('details');
         const names=c.names.map((s,i)=>typeof c.path[i]==='string' || i>=c.path.length
           ?tr(Object.hasOwn(labels,s)?labels[s]:s):s);
-        if(c.owner?.collection==='dialogueTests'){
-          const [local,incoming]=addresses.map(index=>index.get(String(c.owner.id)));
+        if(c.caseLabels){
+          const [local,incoming]=c.caseLabels.map(caseAddress);
           names[c.owner.path.length-1]=local===incoming ? local : local+' → '+incoming;
         }
         const title=names.join(' › ');
         detail.append(original(element('summary',title)));
-        detail.ontoggle=()=>{
-          if(detail.open && detail.children.length===1)detail.append(difference(c.before,c.after));
+        detail.ontoggle=async()=>{
+          if(!detail.open || detail.children.length!==1 || detail.hasAttribute('aria-busy'))return;
+          detail.setAttribute('aria-busy','true');
+          try{
+            const {before,after}=await session.values(c.index);
+            if(detail.open && detail.isConnected)detail.append(difference(before,after));
+          }catch(error){if(detail.isConnected)ui().toast(tr(error.message),{kind:'error'});}
+          finally{detail.removeAttribute('aria-busy');}
         };
         const choice=select(workChoices,title);choice.dataset.mergeChoice=c.key;choice.value=choices.get(c.key) || 'keep';
         choice.onchange=()=>choices.set(c.key,choice.value);
@@ -139,20 +142,20 @@
       const nav=element('div',undefined,'row'),prev=element('button',tr('上一页'),'btn btn-small'),
         next=element('button',tr('下一页'),'btn btn-small'),count=element('span');
       prev.type=next.type='button';count.setAttribute('aria-live','polite');
-      const turn=(n,focus=false)=>{
-        page=n;prev.disabled=!page;next.disabled=page===pages-1;count.textContent=(page+1)+' / '+pages;paint();
-        if(focus)list.querySelector('summary')?.focus();
+      const turn=async(n,focus=false)=>{
+        page=n;prev.disabled=!page;next.disabled=page===pages-1;count.textContent=(page+1)+' / '+pages;
+        try{
+          const rows=n===0?preview.firstPage:await session.page(n);
+          if(page!==n)return;
+          paint(rows);if(focus)list.querySelector('summary')?.focus();
+        }catch(error){if(list.isConnected)ui().toast(tr(error.message),{kind:'error'});}
       };
       prev.onclick=()=>turn(page-1,true);next.onclick=()=>turn(page+1,true);
       nav.append(prev,count,next);content.append(nav);turn(0);
-    } else paint();
+    } else paint(preview.firstPage);
     content.append(list,element('small',tr('另存时保留本地字段，并为备份作品建立独立副本。独立设置的副本可在备份页查看。'),'help'));
-    if(preview.conflicts.some(change=>change.owner?.collection==='personas'))content.append(element('small',tr('restore.personaCopy'),'help'));
-    if(preview.incoming.dialogueTests?.length){
-      const owners=new Set(preview.incoming.dialogueTests.filter(test=>test.bookId!=null).map(test=>String(test.bookId)));
-      if(preview.conflicts.some(change=>change.owner?.collection==='worldBooks' && owners.has(String(change.owner.id))))
-        content.append(element('small',tr('dialogue.copyWithBook'),'help'));
-    }
+    if(preview.copyPersona)content.append(element('small',tr('restore.personaCopy'),'help'));
+    if(preview.copyBookCases)content.append(element('small',tr('dialogue.copyWithBook'),'help'));
     return {content,choices};
   }
   function alternatives(stage,lib) {

@@ -1,0 +1,91 @@
+'use strict';
+const assert=require('node:assert/strict');
+const suite=require('./desktop-fixture.cjs');
+
+suite('backup-preview',async({open,run,wait,click,file})=>{
+  await open('backup');
+  const packet=await run(async()=>{
+    TAI18n.save({lang:'en'});TAI18n.apply();
+    const lib=TAStore.emptyLibrary();
+    lib.characters=Array.from({length:66},(_,i)=>({id:i,name:'Pilot '+i,description:'Local '+i,personality:'Retained '+i}));
+    lib.themes=[{id:'base',name:'Base',vars:{}}];lib.activeThemeId='base';
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);TAUI.renderStage();
+    window.previewCalls=[];
+    const Native=window.Worker;
+    window.Worker=class extends Native{
+      postMessage(message,...rest){
+        if(message.method){
+          window.previewCalls.push(message.method);
+          if(message.method==='prepare')window.sentDailyManuscript=Object.hasOwn(message.args[1] || {},'local');
+          if(window.holdPreview===message.method){
+            window.resumePreview=()=>super.postMessage(message,...rest);
+            return;
+          }
+        }
+        return super.postMessage(message,...rest);
+      }
+    };
+    window.PreviewWorker=window.Worker;
+    return {characters:lib.characters.map(row=>({id:row.id,description:'Incoming '+row.id}))};
+  });
+  const select=(index,value)=>run((index,value)=>{
+    const entry=document.querySelectorAll('[data-merge-choice]')[index];
+    if(!entry)throw Error('Missing choice row '+index);entry.value=value;entry.dispatchEvent(new Event('change',{bubbles:true}));
+  },index,value);
+  const show=async()=>{await file(packet,'conflicting-rows.json');await click('#load-backup');};
+  const modal=()=>wait(()=>!!document.querySelector('[data-act=merge]'),'merge review');
+  const done=()=>wait(()=>!document.querySelector('#app').inert && !document.querySelector('#modal-root.show') &&
+    !!document.querySelector('[data-verification-status]'),'restore verified');
+  const navigate=(direction)=>run(direction=>{
+    const label=TAUI.t(direction==='next'?'下一页':'上一页');
+    const button=[...document.querySelectorAll('#modal-root button')].find(b=>b.textContent===label);
+    if(!button||button.disabled)throw Error('Missing '+direction+' page');button.click();
+  },direction);
+
+  const original=await run(()=>TALibraryDB.revision());
+  await run(()=>{window.holdPreview='prepare';});await show();
+  await wait(()=>typeof window.resumePreview==='function','worker started its cancellable preparation');
+  await click('[data-restore-preparing] button');
+  await wait(()=>!document.querySelector('[data-restore-preparing]'),'cancel before the review opens');
+  assert.ok(await run(()=>!document.querySelector('#modal-root.show')));
+  assert.equal(await run(()=>window.sentDailyManuscript),false,'saved daily data stays out of postMessage');
+  assert.equal(await run(()=>TALibraryDB.revision()),original);
+
+  await run(()=>{window.holdPreview=null;delete window.resumePreview;});await show();await modal();
+  assert.equal(await run(()=>document.querySelectorAll('[data-merge-choice]').length),30);
+  await select(2,'backup');await navigate('next');
+  await wait(()=>document.querySelector('.integrity-conflicts summary')?.textContent.includes('Pilot 30'),'second conflict page');
+  await run(()=>{document.querySelector('.integrity-conflicts details').open=true;});
+  await wait(()=>document.querySelector('.integrity-diff')?.textContent.includes('Incoming 30'),'load the complete values of one conflict');
+  await select(0,'backup');await navigate('next');
+  await wait(()=>document.querySelectorAll('[data-merge-choice]').length===6,'third conflict page');
+  await navigate('prev');await wait(()=>document.querySelector('[data-merge-choice]')?.value==='backup','preserve page two choice');
+  await click('[data-act=merge]');await done();
+  assert.deepEqual(await run(async()=>{
+    const {library}=await TALibraryDB.readCommittedLibrary();
+    return [2,30,31].map(i=>[library.characters[i].id,library.characters[i].description,library.characters[i].personality]);
+  }),[[2,'Incoming 2','Retained 2'],[30,'Incoming 30','Retained 30'],[31,'Local 31','Retained 31']]);
+  const calls=await run(()=>window.previewCalls);
+  assert.ok(['prepare','page','values','resolve'].every(call=>calls.includes(call)));
+
+  await run(()=>{window.holdPreview='resolve';});await show();await modal();await click('[data-act=replace]');
+  await wait(()=>typeof window.resumePreview==='function','accepted change is still being calculated');
+  await run(async()=>{
+    const card=TAUI.state.lib.characters[0];card.description='Later edit after accepting';
+    TAUI.markDirty('characters',0);if(!await TAUI.flush())throw Error('Save failed');
+    window.holdPreview=null;window.resumePreview();delete window.resumePreview;
+  });
+  await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>/changed|变化/i.test(el.textContent)),'intervening edit cancelled the stale result');
+  assert.equal(await run(async()=>(await TALibraryDB.readCommittedLibrary()).library.characters[0].description),'Later edit after accepting');
+
+  await run(()=>{window.Worker=undefined;});
+  await show();await modal();await select(0,'backup');await click('[data-act=merge]');
+  await wait(()=>TAUI.state.lib.characters[0].description==='Incoming 0','Worker-free compatibility merge');
+  assert.equal(await run(async()=>(await TALibraryDB.readCommittedLibrary()).library.characters[0].personality),'Retained 0');
+  await run(()=>{window.Worker=window.PreviewWorker;});
+  await file({atelier:'tavern-atelier',libraryVersion:1,backupVersion:2,library:{characters:[]},
+    workState:{drafts:[{}],versions:[],records:[],limits:[]}},'broken-work.json');
+  await click('#load-backup');await wait(()=>[...document.querySelectorAll('.toast-message')].some(row=>
+    row.textContent.includes(TAUI.t('工作状态备份内容无效')+' (drafts)')),'worker validation errors retain their localized label and field address');
+  console.log('Restore preview verified cancellable preparation, 66 lazy conflict rows, preserved choices and partial fields, a concurrent save during resolution, and the fallback without Workers.');
+});

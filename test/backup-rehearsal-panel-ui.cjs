@@ -9,11 +9,18 @@ suite('backup-rehearsal-panel',async({open,run,wait,click,file,win})=>{
     const daily=TAStore.emptyLibrary();
     daily.characters=[{id:0,name:'My current character'}];
     daily.worldBooks=[{id:0,name:'My current world',entries:[{id:0,content:'Daily manuscript'}]}];
+    daily.timeline={notes:[{id:'n',title:'Local note',body:'Original note text.'}],beats:[{id:'b',title:'Local event',summary:'Original event.'}]};
+    daily.graph={nodes:[{id:0,label:'North'},{id:'00',label:'South'}],edges:[{id:7,from:0,to:'00',label:'Road'}]};
+    daily.memoryHtml='<section>Local memory</section>';
     await TAUI.commitLibrary(TAStore.verify(daily),[],true);TAUI.renderStage();
+    const portrait=color=>{
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=2;
+      const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,2,2);return canvas.toDataURL('image/png');
+    };
     const library=TAStore.verify({
       characters:[{id:0,name:'Iris <A>',embeddedBookId:0,avatarAssetId:0},{id:'00',name:'Iris <A>',embeddedBookId:0,avatarAssetId:'00'}],
-      assets:[{id:0,name:'First portrait',kind:'avatar',dataUrl:'data:image/png;base64,AA=='},
-        {id:'00',name:'Second portrait',kind:'avatar',dataUrl:'data:image/png;base64,Ag=='}],
+      assets:[{id:0,name:'First portrait',kind:'avatar',dataUrl:portrait('red')},
+        {id:'00',name:'Second portrait',kind:'avatar',dataUrl:portrait('blue')}],
       worldBooks:[{id:0,name:'Harbor archive',entries:[{id:0,comment:'Ferry',keys:['ferry'],enabled:true,content:'Private manuscript text.'}]}],
       quickReplySets:[{id:'signal',name:'Quiet signal',replies:[],workSource:{bookId:'0',entryIds:['gone']}}],
       dialogueTests:Array.from({length:27},(_,i)=>({id:'test-'+i,bookId:0,name:'Fixture dialogue '+i,
@@ -36,7 +43,8 @@ suite('backup-rehearsal-panel',async({open,run,wait,click,file,win})=>{
   await start(packet);await state('complete');
   assert.ok(await checkCount('characters',2));assert.ok(await checkCount('worldBooks',1));assert.ok(await checkCount('assets',2));
   assert.ok(await checkCount('dialogueTests',27));assert.ok(await checkCount('drafts',0));assert.ok(await checkCount('records',1));
-  assert.ok(await run(()=>document.querySelector('[data-rehearsal-status]').textContent===TAUI.t('rehearse.matched')));
+  assert.ok(await run(()=>document.querySelector('[data-rehearsal-status]').textContent===
+    TAUI.t('rehearse.matched')+' '+TAUI.t('rehearse.reviewItems',{count:1})));
   await expectList('attention');await expectList('shared');await expectList('fileHints');await expectList('cases');
   assert.ok(await run(()=>{
     const panel=document.querySelector('[data-backup-rehearsal]'),shared=panel.querySelector('[data-rehearsal-list=shared]');
@@ -72,7 +80,7 @@ suite('backup-rehearsal-panel',async({open,run,wait,click,file,win})=>{
     };
   });
   await start(packet,'reopened.json');await state('complete');await expectList('differences');
-  assert.ok(await run(()=>document.querySelector('[data-rehearsal-status]').textContent===TAUI.t('rehearse.different') &&
+  assert.ok(await run(()=>document.querySelector('[data-rehearsal-status]').textContent.startsWith(TAUI.t('rehearse.different')) &&
     document.querySelector('[data-rehearsal-list=differences]').textContent.includes('Iris <A> (#00)') &&
     document.querySelector('[data-rehearsal-list=differences]').textContent.includes('avatarAssetId') &&
     !document.querySelector('[data-rehearsal-restore]').disabled));
@@ -132,6 +140,40 @@ suite('backup-rehearsal-panel',async({open,run,wait,click,file,win})=>{
   await state('complete');
   assert.ok(await run(()=>!document.querySelector('[data-rehearsal-count=worldBooks]') &&
     !document.querySelector('[data-rehearsal-count=worldEntries]') && document.querySelector('[data-rehearsal-count=characters]').textContent==='0'));
+  const fields=['timeline.notes','timeline.beats','graph.nodes','graph.edges','memoryHtml'];
+  const material=lib=>[lib.timeline.notes,lib.timeline.beats,lib.graph.nodes,lib.graph.edges,lib.memoryHtml];
+  const keys=()=>run(()=>document.querySelector('[data-rehearsal-omitted]')?.dataset.rehearsalOmitted.split(' ') || []);
+  const preview=async data=>{
+    await file(data,'verify-manuscripts.json');await click('#load-backup');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=replace]'),'file restore choices available');
+    return run(()=>document.querySelector('#modal-root [data-replace-omissions]')?.textContent || '');
+  };
+  const template=await run(()=>TAFormats.backupOf(TAStore.verify(TAStore.emptyLibrary()),null));
+  const absent=structuredClone(template);
+  for(const key of ['graph','timeline','memoryHtml'])delete absent.library[key];
+  const partial=structuredClone(template);
+  delete partial.library.timeline.beats;delete partial.library.graph.nodes;
+  await start(template);await state('complete');
+  assert.deepEqual((await keys()).filter(k=>fields.includes(k)),[]);
+  for(const kind of fields)assert.ok(await checkCount(kind,0),'explicitly empty '+kind);
+  assert.equal(await preview(template),'');await click('#modal-root [data-act=no]');
+  await start(partial);await state('complete');
+  assert.deepEqual((await keys()).filter(k=>fields.includes(k)),['timeline.beats','graph.nodes']);
+  let warning=await preview(partial);
+  assert.ok(warning.includes('Plot beats × 1') && warning.includes('Relationship graph nodes × 2'));
+  assert.doesNotMatch(warning,/Journal notes|Relationship graph edges|HTML memory/);
+  await click('#modal-root [data-act=no]');
+  await start(absent);await state('complete');assert.deepEqual((await keys()).filter(k=>fields.includes(k)),fields);
+  warning=await preview(absent);
+  for(const expected of ['Journal notes × 1','Plot beats × 1','Relationship graph nodes × 2','Relationship graph edges × 1','HTML memory × 1'])
+    assert.ok(warning.includes(expected),expected);
+  await click('#modal-root [data-act=no]');assert.deepEqual(await daily(),before);
+  await preview(absent);await click('#modal-root [data-act=merge]');
+  await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),'merge read back');
+  assert.deepEqual(material((await daily()).library),material(before.library),'merging preserves all omitted manuscripts');
+  await preview(absent);await click('#modal-root [data-act=replace]');
+  await wait(()=>TAUI.state.lib.characters.length===0 && TAUI.state.save==='saved','replace the library with the same incomplete file');
+  await open('backup');assert.deepEqual(material((await daily()).library),[[],[],[],[],''],'the explicitly approved replacement survives restart');
   const legacy={atelier:'tavern-atelier',libraryVersion:1,library:{characters:[],worldBooks:[{id:0,name:'Legacy book',entries:[]}]}};
   await start(legacy);await state('complete');
   assert.ok(await checkCount('characters',0));assert.ok(await checkCount('worldBooks',1));
@@ -141,5 +183,6 @@ suite('backup-rehearsal-panel',async({open,run,wait,click,file,win})=>{
   await click('[data-rehearsal-restore]');await wait(()=>!!document.querySelector('#modal-root [data-act=replace]'),'confirmed legacy restore available');
   await click('#modal-root [data-act=replace]');await wait(()=>TAUI.state.lib.worldBooks[0]?.name==='Legacy book' && TAUI.state.save==='saved','explicit restore committed');
   assert.ok(await run(()=>document.querySelector('[data-backup-rehearsal]').hidden));
-  console.log('Backup rehearsal verified readback counts, old coverage, shared books, affected sources, case verdicts, six locales, cancellation, navigation and the separately confirmed restore.');
+  await open('backup');assert.deepEqual(material((await daily()).library),[[],[],[],[],''],'explicit replacement clears omitted material after restart');
+  console.log('Backup rehearsal verified readback counts, shared books, affected sources, case verdicts, six locales, cancellation and navigation. Omitted journal, graph and HTML content was distinguished from explicit empty fields across cancellation, merge and a confirmed replacement followed by restart.');
 });

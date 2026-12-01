@@ -54,8 +54,12 @@
         signal?.addEventListener('abort',abort,{once:true});
         worker.onerror=event=>{event.preventDefault();finish(launchFailure());};
         worker.onmessageerror=()=>finish(failure('unavailable'));
-        worker.onmessage=({data})=>{
-          if(data.progress){
+        worker.onmessage=async({data})=>{
+          if(data.imageCheck instanceof Blob){
+            let readable=false;
+            try{readable=await root.TAPortraitImage.readableBlob(data.imageCheck,signal);}catch{/* The report identifies this asset's owners. */}
+            if(!finished)worker.postMessage({imageReadable:readable});
+          }else if(data.progress){
             try{progress(data.progress);}catch(error){finish(error);}
           }else if(data.report)finish(null,data.report);
           else finish(failure(workerErrors.has(data.error)?data.error:'unavailable'));

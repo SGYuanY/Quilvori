@@ -16,10 +16,12 @@ suite('backup-rehearsal-storage',async({open,run,win})=>{
     const book=(id,content)=>({id,name:'Atlas',entries:[{id:0,stUid:0,comment:'Ferry',keys:['ferry'],content,enabled:true}]});
     const scene=(id,bookId,name,dialogue)=>({id,bookId,name,dialogue,budget:512,scanDepth:1,recursion:false,
       expectations:[{id:0,name:'Ferry',active:true}]});
+    const image=color=>{const canvas=document.createElement('canvas');canvas.width=canvas.height=2;
+      const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,2,2);return canvas.toDataURL('image/png');};
     const library=TAStore.verify({characters:[{id:0,name:'Keeper',avatarAssetId:'a',embeddedBookId:'0'},
       {id:'00',name:'Keeper',avatarAssetId:'b',embeddedBookId:0}],
       worldBooks:[book(0,'Private manuscript at the ferry.'),book('00','Second bank.')],
-      assets:[{id:'a',name:'A',kind:'avatar',dataUrl:'data:image/png;base64,YQ=='},{id:'b',name:'B',kind:'avatar',dataUrl:'data:image/png;base64,Yg=='}],
+      assets:[{id:'a',name:'A',kind:'avatar',dataUrl:image('navy')},{id:'b',name:'B',kind:'avatar',dataUrl:image('red')}],
       chats:[{id:0,name:'Correspondence',messages:[{name:'Keeper',mes:'Private message.'}]}],
       dialogueTests:[scene('pass',0,'Dock','Waiting for the ferry'),scene('fail','00','Mountain','Walking home'),
         scene('detached','gone','Other','Waiting outside')],

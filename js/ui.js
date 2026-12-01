@@ -337,6 +337,7 @@
   }
   function imageUrl(asset){
     const source=asset?.dataUrl || '';
+    if(!/^data:/i.test(source))return '';
     if(source.length<32768 || !URL.createObjectURL)return source;
     let url=previewUrls.get(source);
     if(!url){
@@ -1429,11 +1430,13 @@
       app.querySelector('[data-rescue]')?.addEventListener('click',()=>downloadText('Quilvori-recovery.json', loaded.raw));
       const verification=root.TARestoreVerificationPanel, storage=root.TALibraryDB;
       if(verification?.pendingStartup?.())app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.unread');
-      const restore = async (library,workState=null,syncHints,mode='startup') => {
+      const restore = async (library,workState=null,syncHints,mode='startup',omitted=[]) => {
         const worksOnly=workState && !storage.database();
         const expected=worksOnly?null:workState;
         const baseline=expected?await storage.replacementGuard():null;
-        if (!window.confirm(root.TAI18n.t(worksOnly?'verifyRestore.confirmWorksOnly':'用选中的备份恢复资料库？'))) return;
+        const prompt=root.TAI18n.t(worksOnly?'verifyRestore.confirmWorksOnly':'用选中的备份恢复资料库？');
+        const omissions=root.TABackupRehearsalPanel.startupWarning(omitted,loaded.previous);
+        if (!window.confirm(omissions?prompt+'\n\n'+omissions:prompt)) return;
         const transfer=expected?root.TAWorkBackup.transfer(baseline,expected,'replace'):null;
         await TAStore.recover(loaded.raw,library,transfer,syncHints);
         app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.checking');
@@ -1457,7 +1460,8 @@
       async function restoreFile(file) {
         if(!file)return;
         const backup=await root.TAFormats.readBackupFile(file);
-        await restore(TAStore.verify(backup.library),backup.workState,backup.syncHints);
+        const omitted=root.TABackupCoverage.omitted(backup.library,!!backup.workState);
+        await restore(TAStore.verify(backup.library),backup.workState,backup.syncHints,'startup',omitted);
       }
       app.querySelector('[data-file]').onclick=()=>run(async()=>restoreFile(await pickFile('.json,application/json')));
       root.TABackupRehearsalPanel.mount(app.querySelector('.recovery'),{restoreFile:file=>run(()=>restoreFile(file))});
@@ -1742,7 +1746,7 @@
   }
 
   root.TAUI = {
-    hint, readImage, commitCurrentLibrary, bindWork,
+    hint, readImage, commitCurrentLibrary, bindWork,editingRevision:()=>editVersion,
     ROUTES, state, esc, toast, ask, dialogTabStops, downloadBlob, downloadText, downloadJson, pickFile, readText, readDataUrl, copyText,
     safeName, assetById, imageUrl, charById, selected, matchQuery, markDirty, flush, commitLibrary, applyTheme, ensureTheme, go, openAddress, setAddress, renderStage, show, flyPlane,
     openSettings, field, fold, mountFolds, area, text, bindFields, picker, bindPicker, empty, confirmLoadDemo, confirmClear, mount,

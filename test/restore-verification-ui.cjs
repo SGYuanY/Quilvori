@@ -37,7 +37,7 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
     const library=TAStore.verify({
       characters:[{id:0,name:'Keeper',embeddedBookId:0,avatarAssetId:0},{id:7,name:'Keeper',embeddedBookId:0}],
       worldBooks:[{id:0,name:'North harbor',entries:[{id:0,stUid:0,comment:'Ferry',keys:['pier'],content:'The ferry leaves.'}]}],
-      assets:[{id:0,name:'Portrait',kind:'avatar',dataUrl:'data:image/png;base64,dGVzdA=='}],
+      assets:[{id:0,name:'Portrait',kind:'avatar',dataUrl:document.createElement('canvas').toDataURL('image/png')}],
       dialogueTests:[{id:0,bookId:0,name:'At the pier',dialogue:'We reached the pier.',scanDepth:1,budget:512,recursion:false,
         expectations:[{id:0,name:'Ferry',active:true}]}],
     });
@@ -297,8 +297,9 @@ suite('restore-verification',async({open,run,wait,click,file,win})=>{
   await click('[data-nav=backup]');
   const beforeMerge=await selectSources();await show(broken);await click('#modal-root [data-act=no]');
   assert.equal(await run(()=>TALibraryDB.identity()),beforeMerge);
-  await show(broken,'merge');await wait(()=>!document.querySelector('#modal-root.show') && TAUI.state.save==='saved' &&
-    document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.matchWithLinks',{count:4}),'legacy merge verified');
+  const revisionBeforeMerge=await run(()=>TALibraryDB.revision());
+  await show(broken,'merge');await wait(prior=>TALibraryDB.revision()>prior && !document.querySelector('#modal-root.show') && TAUI.state.save==='saved' &&
+    document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.matchWithLinks',{count:4}),'new legacy merge verified',revisionBeforeMerge);
   assert.deepEqual(await run(()=>[TALibraryDB.identity(),TAUI.state.replyReference,TAUI.state.loreUndo.get(0)]),
     [beforeMerge,{characterId:0,bookId:0,scope:'selected',entryIds:[0]},['previous library']],'a merge retains this library and its active choices');
   assert.deepEqual(await run(()=>[TACreationAssist.context('regex',null,'Test').regexExamples.original,

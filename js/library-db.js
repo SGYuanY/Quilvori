@@ -423,7 +423,7 @@
     if(!db)throw new Error('完整工作状态需要 IndexedDB');
     return readWorkingState(db,currentRevision,withLibrary,allowDetached);
   }
-  async function readWorkingState(db,expected,withLibrary,allowDetached=false) {
+  async function readWorkingState(db,expected,withLibrary,allowDetached=false,includeFiles=withLibrary || allowDetached) {
     const names=['library','drafts','creationRecords','versions','versionLimits'];
     if(withLibrary)names.push(records);
     const tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
@@ -431,7 +431,7 @@
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
       request(policies.getAllKeys()),request(policies.getAll()),withLibrary?request(tx.objectStore(records).getAll()):null,
-      withLibrary || allowDetached?syncData(ctrl,false):null,
+      includeFiles?syncData(ctrl,false):null,
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
     const work=root.TAWorkBackup.normalize({drafts,versions,records:model,limits:keys.map((key,i)=>{
@@ -439,6 +439,29 @@
     })});
     return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,
       ...(files?{syncHints:(head?.seq??0)===expected?files.hints:[],boundWorks:files.boundWorks}:{})};
+  }
+  // The preview worker reads the same committed revision as the window. It
+  // never creates, upgrades, migrates or attaches the daily database.
+  async function previewBaseline(expected,includeLibrary,includeWork) {
+    let db=activeDatabase;
+    if(!db){
+      try{
+        const opening=indexedDB.open(liveName);
+        opening.onupgradeneeded=()=>opening.transaction.abort();
+        db=await request(opening);
+      }catch{throw Object.assign(unavailable(),{code:'preview-storage-unavailable'});}
+    }
+    try{
+      if(includeWork){
+        try{return await readWorkingState(db,expected,includeLibrary,false,false);}
+        catch{/* A verified library can still be replaced when its old working records are damaged. */}
+      }
+      const tx=db.transaction(includeLibrary?['library',records]:['library']),control=tx.objectStore('library');
+      const [head,token,rows]=await Promise.all([request(control.get(headKey)),request(control.get('workRevision')),
+        includeLibrary?request(tx.objectStore(records).getAll()):null]);
+      if(head?.seq!==expected)throw conflict();
+      return {token:token??null,state:null,library:rows?unpack(rows):null,damagedWork:includeWork};
+    }finally{if(db!==activeDatabase)db.close();}
   }
   function restoreWork(tx,transfer) {
     const history=root.TAHistory, state=transfer.data;
@@ -727,7 +750,7 @@
     } catch(error) {loaded={unavailable:true,message:error.message};}
     root.TAUI.mount(views,loaded);
   }
-  root.TALibraryDB={start,workingState,readCommittedLibrary,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
+  root.TALibraryDB={start,workingState,readCommittedLibrary,previewBaseline,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
     reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

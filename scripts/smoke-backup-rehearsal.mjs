@@ -21,19 +21,23 @@ export async function verifyBackupRehearsal({read,click,download,until}) {
   assert.equal(packet.backupVersion,2);
   const savedCase=packet.library.dialogueTests.find(row=>row.name==='Eastern channel approach');
   assert.ok(savedCase,'the authored dialogue case is present in the download');
-  await read((raw,name)=>{
-    const picker=TAUI.pickFile;
-    TAUI.pickFile=async()=>{
-      TAUI.pickFile=picker;
-      return new File([raw],name,{type:'application/json'});
-    };
-  },text,filename);
-  await click('#verify-backup');
-  await until(()=>read(()=>{
-    const panel=document.querySelector('[data-backup-rehearsal]');
-    if(panel?.dataset.rehearsalState==='error')throw Error(panel.querySelector('[data-rehearsal-status]')?.textContent);
-    return panel?.dataset.rehearsalState==='complete';
-  }),'the temporary restore and its independent readback');
+  const verifyFile=async(raw,name)=>{
+    await read((raw,name)=>{
+      const picker=TAUI.pickFile;
+      TAUI.pickFile=async()=>{
+        TAUI.pickFile=picker;
+        return new File([raw],name,{type:'application/json'});
+      };
+    },raw,name);
+    await click('#verify-backup');
+    await until(()=>read(expected=>{
+      const panel=document.querySelector('[data-backup-rehearsal]');
+      if(panel?.querySelector('[data-rehearsal-file]')?.textContent!==expected)return false;
+      if(panel.dataset.rehearsalState==='error')throw Error(panel.querySelector('[data-rehearsal-status]').textContent);
+      return panel.dataset.rehearsalState==='complete';
+    },name),'the temporary restore and its independent readback');
+  };
+  await verifyFile(text,filename);
   const counts=await read(()=>['characters','worldBooks','assets','chats','drafts','dialogueTests'].map(key=>{
     const counter=document.querySelector('[data-rehearsal-count="'+key+'"]');
     return counter ? Number(counter.textContent) : null;
@@ -47,5 +51,27 @@ export async function verifyBackupRehearsal({read,click,download,until}) {
   await until(()=>read(()=>!!document.querySelector('#modal-root [data-act=replace]')),'restore options for the verified file');
   await click('#modal-root [data-act=no]');
   assert.deepEqual(await dailyState(),before);
-  console.log('The shipped backup download passed an isolated restore, counts, dialogue replay and cancellation with the daily store intact.');
+
+  // Readback can match the file even when its references or image bytes are unusable.
+  const partial={
+    characters:[{id:'pilot',name:'Pilot',avatarAssetId:'bad-portrait'}],
+    assets:[{id:'bad-portrait',kind:'avatar',name:'Empty portrait',dataUrl:''}],
+    groups:[{id:'crew',name:'Crew',members:[{characterId:'missing-pilot'}]}],
+    graph:{nodes:[{id:'port',label:'Port'}],edges:[{id:'tide',from:'port',to:'missing-pier'}]},
+    timeline:{notes:[{id:'arrival',title:'Arrival',chatId:'missing-voyage'}]},
+  };
+  await verifyFile(JSON.stringify(partial),'old-manuscripts.json');
+  const omitted=await read(()=>document.querySelector('[data-rehearsal-omitted]').dataset.rehearsalOmitted.split(' '));
+  assert.ok(['worldBooks','memoryHtml','timeline.beats'].every(key=>omitted.includes(key)));
+  assert.ok(!omitted.includes('timeline.notes') && !omitted.includes('graph.edges'));
+  await read(()=>{document.querySelector('[data-rehearsal-list=attention]').open=true;});
+  const references=await until(()=>read(()=>document.querySelector('[data-rehearsal-list=attention] li') &&
+    document.querySelector('[data-rehearsal-list=attention]').innerText),'actionable reference and image findings');
+  for(const id of ['bad-portrait','missing-pilot','missing-pier','missing-voyage'])assert.ok(references.includes(id),id);
+  await click('[data-rehearsal-restore]');
+  await until(()=>read(()=>!!document.querySelector('#modal-root [data-act=replace]')),'review missing local works');
+  assert.ok(await read(()=>document.querySelector('[data-replace-omissions]')?.textContent.includes(TAUI.t('世界书'))));
+  await click('#modal-root [data-act=no]');
+  assert.deepEqual(await dailyState(),before);
+  console.log('The shipped app rehearsed its own download and an incomplete older file, identified unusable references and portraits, and kept the daily store intact after cancelling both restores.');
 }

@@ -16,15 +16,47 @@
   type Progress = (event: {phase:'verify'|'cases'; done?:number; total?:number}) => void;
   const app = globalThis as typeof globalThis & {
     TAStore: {collections: readonly string[]};
-    TARecoveryVerification: {compare(expected: Library, saved: Library, options: Record<string,unknown>): Verification};
+    TARecoveryVerification: {readback(expected:Library,saved:Library,options:Record<string,unknown>,fallback?:(blob:Blob)=>Promise<boolean>):Promise<Verification>};
     TADialogueTests: {run(book: Book, testCase: Dialogue): {status: Exclude<CaseStatus,'detached'>}};
   };
-  function report(expected: Expected, disk: Readback, omitted: string[], progress: Progress) {
+  const nestedContent=['timeline.notes','timeline.beats','graph.nodes','graph.edges'];
+  const workFields=['drafts','versions','limits','records'];
+  function member(value:unknown,key:string):unknown {
+    return value && typeof value==='object' && Object.hasOwn(value,key)?(value as Record<string,unknown>)[key]:undefined;
+  }
+  function valueAt(library:unknown,field:string):unknown {
+    const [key,child]=field.split('.');
+    const parent=member(library,key!);
+    return child===undefined?parent:member(parent,child);
+  }
+  // Inspect the file before TAStore.verify supplies default arrays and empty HTML.
+  // Presence of an empty array or an empty string is an explicit saved choice.
+  function omitted(rawLibrary:unknown,hasWorkState:boolean):string[] {
+    const fields=[...app.TAStore.collections,...nestedContent,'memoryHtml'];
+    const absent=fields.filter(key=>valueAt(rawLibrary,key)===undefined);
+    return hasWorkState?absent:absent.concat(workFields);
+  }
+  function contentCount(library:unknown,key:string):number {
+    const value=valueAt(library,key);
+    if(key==='memoryHtml')return typeof value==='string' && value.length>0?1:0;
+    return Array.isArray(value)?value.length:0;
+  }
+  function replaceLoss(absent:string[],localLibrary:unknown):Record<string,number> {
+    const counts:Record<string,number>={};
+    for(const key of absent){
+      // Works-only restores explicitly preserve drafts, versions, policies and responses.
+      if(workFields.includes(key))continue;
+      const n=contentCount(localLibrary,key);
+      if(n)counts[key]=n;
+    }
+    return counts;
+  }
+  async function report(expected:Expected,disk:Readback,omitted:string[],progress:Progress,fallback?:(blob:Blob)=>Promise<boolean>) {
     progress({phase:'verify'});
     const saved=disk.library, state=expected.workState;
-    const verification=app.TARecoveryVerification.compare(expected.library,saved,{
+    const verification=await app.TARecoveryVerification.readback(expected.library,saved,{
       state,diskState:disk.state,hints:expected.syncHints,diskHints:disk.syncHints,boundWorks:disk.boundWorks,
-    });
+    },fallback);
     const books=new Map(saved.worldBooks.map(book=>[String(book.id),book]));
     const cards=new Map(saved.characters.map(card=>[String(card.id),card]));
     const sharedReaders=verification.sharedReaders.map(reader=>({...reader,
@@ -34,6 +66,7 @@
       const rows=saved[key];
       if(Array.isArray(rows))counts[key]=rows.length;
     }
+    for(const key of [...nestedContent,'memoryHtml'])counts[key]=contentCount(saved,key);
     counts.worldEntries=saved.worldBooks.reduce((total,book)=>total+book.entries.length,0);
     counts.syncHints=disk.syncHints.length;
     if(state)for(const key of ['drafts','versions','limits','records'] as const)counts[key]=disk.state[key].length;
@@ -51,5 +84,5 @@
     }
     return {format:state?'complete':'works',omitted,counts,verification:{...verification,sharedReaders},cases};
   }
-  Object.assign(globalThis,{TARehearsalReport:{report}});
+  Object.assign(globalThis,{TABackupCoverage:{omitted,replaceLoss},TARehearsalReport:{report}});
 })();

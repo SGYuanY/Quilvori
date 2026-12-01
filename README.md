@@ -337,7 +337,7 @@ On a new device, restore your backup and open the readback report on the Backup 
 
 ## Storage, backups, and updates
 
-On the Backup page, choose **Verify a backup** and select a JSON file. Quilvori restores it into a temporary IndexedDB database, reads the saved content back, and runs the dialogue cases against their restored books. The report lists work and asset counts, missing references, and data that an older backup omitted. A failed dialogue expectation means the restored book behaved differently from the author's expectation. The report lists storage differences separately.
+On the Backup page, choose **Verify a backup** and select a JSON file. Quilvori restores it into a temporary IndexedDB database, reads the saved content back, and runs the dialogue cases against their restored books. The report lists work and asset counts, broken links and unreadable images used by your works. If an older backup omits journal notes, plot beats, graph nodes or edges, or HTML memory, the restore preview shows how many local items a replacement would clear. Choose **Merge in** to keep content those fields omit. A failed dialogue expectation means the restored book behaved differently from the author's expectation. The report lists storage differences separately.
 
 You can cancel the rehearsal or close its report and continue working in your daily library. To use the verified file, choose **Review restore options** and confirm the restore you want. **Verify a backup** is also available on the recovery screen if the daily library is unreadable.
 

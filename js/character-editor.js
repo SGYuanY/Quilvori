@@ -240,7 +240,7 @@
     });
     if (galleryOn) {
       const prefs = UI.state.characterGallery ||= {query:'',page:0};
-      const assetsById = new Map((lib.assets || []).map(asset=>[asset.id,asset]));
+      const assetsById = new Map(lib.assets.map(asset=>[Store.idKey(asset.id),asset]));
       const labels = new Map();
       body.innerHTML = `<div class="row"><label class="field"><span class="field-label">${UI.t('搜索藏品、作者、标签')}</span><input type="search" data-gallery-search value="${UI.esc(prefs.query)}" autocomplete="off"></label><nav data-card-pages hidden></nav></div><div class="gallery"></div>`;
       const grid = body.querySelector('.gallery'), search = body.querySelector('[data-gallery-search]');
@@ -256,7 +256,7 @@
         if(!visible)toolbar.querySelector('.card-portrait-recovery')?.remove();
         currentLabel.textContent=visible ? UI.t('当前角色')+' · '+root.TAIntegrityPanel.displayName(character) : UI.t('请在画廊中选择角色卡。');
         grid.innerHTML = items.map(item => {
-          const avatar = assetsById.get(item.avatarAssetId), name = UI.esc(root.TAIntegrityPanel.displayName(item));
+          const avatar = assetsById.get(Store.idKey(item.avatarAssetId)), name = UI.esc(root.TAIntegrityPanel.displayName(item));
           const face = avatar ? `<img alt="" src="${UI.esc(UI.imageUrl(avatar))}" loading="lazy" decoding="async">` : `<div class="seal-fallback" data-no-translate>${UI.esc((item.name || '名').slice(0,1))}</div>`;
           return `<article class="paper gallery-card${item.id === character.id ? ' on' : ''}">
             <button type="button" class="gallery-open" data-open-card="${UI.esc(item.id)}"${item.id===character.id?' aria-current="true"':''} aria-label="${UI.esc(UI.t('打开编辑'))} · ${name}">${face}</button>
@@ -284,15 +284,15 @@
       filter(false);
       return;
     }
-    const avatars = lib.assets.filter((asset) => asset.kind === 'avatar' || asset.kind === 'expression');
+    const avatars = lib.assets.filter(asset => asset.kind === 'avatar' || asset.kind === 'expression' || Store.sameId(asset.id,character.avatarAssetId));
     body.innerHTML = `<div class="work">
       <div class="paper stack folds" id="char-form">
         ${UI.fold('name', '名字', UI.text('name', character.name))}
         ${UI.fold('creator', '创作者', UI.text('creator', character.creator))}
         ${UI.fold('character_version', '版本', UI.text('character_version', character.character_version))}
         ${UI.fold('tags', '标签', '<div id="char-tags" class="chips"></div>', '回车添加')}
-        ${UI.fold('avatarAssetId', '头像', `<select data-field="avatarAssetId"><option value="">无</option>${avatars.map((asset) => `<option value="${UI.esc(asset.id)}"${asset.id === character.avatarAssetId ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select>`, '图片在素材库上传')}
-        ${UI.fold('talkativeness', '话多程度', `<input data-field="talkativeness" type="range" min="0" max="1" step="0.05" value="${Number(character.talkativeness) || 0}">`, '0 很少开口，1 很爱说话。群聊导出时带上这个数。')}
+        ${UI.fold('avatarAssetId', '头像', `<select data-field="avatarAssetId"><option value="">无</option>${avatars.map((asset) => `<option value="${UI.esc(asset.id)}"${Store.sameId(asset.id,character.avatarAssetId) ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select>`, '图片在素材库上传')}
+        ${UI.fold('talkativeness', '话多程度', `<input data-field="talkativeness" type="range" min="0" max="1" step="0.05" value="${F.talkativeness(character.talkativeness)}">`, '0 很少开口，1 很爱说话。群聊导出时带上这个数。')}
         ${UI.fold('description', '描述', UI.area('description', character.description, 6))}
         ${UI.fold('personality', UI.t('workPage.personality'), UI.area('personality', character.personality, 4))}
         ${UI.fold('scenario', '情景', UI.area('scenario', character.scenario, 4))}
@@ -330,7 +330,7 @@
       preview.querySelector('#prev-tags').innerHTML = (character.tags || []).map((tag) => `<span class="tag">${UI.esc(tag)}</span>`).join('');
       preview.querySelector('#prev-desc').textContent = character.description || '描述还空着。';
       preview.querySelector('#prev-mes').textContent = character.first_mes || '还没有开场白。';
-      preview.querySelector('#prev-meta').textContent = `${character.creator || '未署名'} · ${character.character_version || '无版本'} · 话多 ${Number(character.talkativeness || 0).toFixed(2)}`;
+      preview.querySelector('#prev-meta').textContent = `${character.creator || '未署名'} · ${character.character_version || '无版本'} · 话多 ${F.talkativeness(character.talkativeness).toFixed(2)}`;
       const attached=bookOf(),data=F.characterToCard(character).data;
       const clip = (value) => {
         const text = String(value || '').replace(/\s+/g, ' ').trim();

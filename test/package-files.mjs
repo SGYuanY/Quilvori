@@ -17,7 +17,7 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
   execFileSync('git',['init','-q'],{cwd:root,windowsHide:true});
   execFileSync('git',['config','core.autocrlf','false'],{cwd:root,windowsHide:true});
   const texts=['index.html','NOTICE','LICENSE','LICENSING.md','CONTRIBUTING.md','img/resources/ATTRIBUTION.md',
-    'js/library.js','js/rehearsal-worker.js','css/work.css','img/cover.svg','fonts/OFL.txt','electron/main.js','electron/preload.js'];
+    'js/library.js','js/rehearsal-worker.js','js/backup-preview-worker.js','css/work.css','img/cover.svg','fonts/OFL.txt','electron/main.js','electron/preload.js'];
   const lf=Buffer.from('\uFEFF潮汐 café\nkeep\ra literal CR\n','utf8');
   const crlf=Buffer.from(lf.toString('utf8').replaceAll('\n','\r\n'),'utf8');
   const artwork=Buffer.from([0,255,13,10,128,13,0,10]);
@@ -39,6 +39,9 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
     assert.equal(after.has('electron/main.js'),desktop);
   }
   assert.deepEqual(await readFile(path.join(root,'index.html')),crlf);
-  execFileSync('git',['update-index','--force-remove','--','js/rehearsal-worker.js'],{cwd:root,windowsHide:true});
-  await assert.rejects(publicFiles(root,{desktop:false}),/Missing packaging input: js\/rehearsal-worker\.js/);
+  for(const worker of ['js/rehearsal-worker.js','js/backup-preview-worker.js']){
+    execFileSync('git',['update-index','--force-remove','--',worker],{cwd:root,windowsHide:true});
+    await assert.rejects(publicFiles(root,{desktop:false}),{message:'Missing packaging input: '+worker});
+    execFileSync('git',['add','--',worker],{cwd:root,windowsHide:true});
+  }
 });

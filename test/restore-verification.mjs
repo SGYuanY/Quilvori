@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone,Date});
-for(const file of ['store','entry-impact','work-backup','restore-verification','work-restore']){
+for(const file of ['store','journal','entry-impact','work-backup','restore-verification','work-restore']){
   vm.runInContext(readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env);
 }
 const {TAStore:store,TARecoveryVerification:verify,TAWorkRestore:one}=env;
@@ -19,6 +19,44 @@ function fixture(){
   });
 }
 const obj=(x)=>structuredClone(x);
+test('group members, graph endpoints and journal items report exact readback owners and IDs',()=>{
+  const source=store.verify({characters:[{id:0,name:'Keeper'}],groups:[{id:0,name:'Crew',members:[{characterId:'0'}]}],
+    chats:[{id:0,name:'Log',messages:[]},{id:'07',name:'Other log',messages:[]}],
+    graph:{nodes:[{id:0,label:'Alone'},{id:'00',label:'Peer',characterId:'0'}],edges:[{id:0,label:'Ferry',from:'0',to:'00'}]},
+    timeline:{notes:[{id:0,title:'Independent'},{id:'00',title:'From log',chatId:'0'}],beats:[{id:0,title:'Crossing',chatId:0}]}});
+  assert.deepEqual(plain(verify.compare(source,source).attention),[]);
+  const disk=obj(source);
+  disk.groups[0].members.push({characterId:'00'});disk.graph.nodes[1].characterId='gone';disk.graph.edges[0].to='missing-node';
+  disk.timeline.notes[1].chatId='07';disk.timeline.beats[0].chatId='gone-chat';
+  const seen=report=>plain(report.attention.map(({reason,target,field,relatedId})=>[reason,target.kind,target.name,field,relatedId]));
+  assert.deepEqual(seen(verify.compare(source,disk)),[
+    ['memberCharacter','groups','Crew','members[1].characterId','00'],['nodeCharacter','graph.nodes','Peer','characterId','gone'],
+    ['edgeNode','graph.edges','Ferry','to','missing-node'],['journalChat','timeline.beats','Crossing','chatId','gone-chat']
+  ]);
+  assert.deepEqual(seen(verify.compare(source,disk,{scope:[{kind:'characters',id:0}]})),[]);
+  assert.deepEqual(seen(verify.compare(source,disk,{scope:[{kind:'groups',id:'0'}]})),[['memberCharacter','groups','Crew','members[1].characterId','00']]);
+  // A numeric link belongs to its original numeric chat. This mirrors the journal's own Open source button.
+  disk.chats[0].id='0';disk.timeline.beats[0].chatId=0;
+  assert.ok(verify.compare(source,disk).attention.some(f=>f.reason==='journalChat' && f.relatedId===0));
+});
+test('image checks decode only referenced images in scope, once per asset and one at a time',async()=>{
+  const lib=store.verify({characters:[{id:0,name:'First',avatarAssetId:'0',expressionAssetIds:['00']},{id:'00',name:'Second',avatarAssetId:0}],
+    worldBooks:[{id:0,name:'Atlas',coverAssetId:'00',entries:[]}],themes:[{id:'night',backgroundAssetId:'duplicate',vars:{}}],
+    assets:[{id:0,dataUrl:'bad'},{id:'00',dataUrl:'good'},{id:1,dataUrl:'unused'},{id:'duplicate',dataUrl:'bad'}]});
+  let busy=false;const called=[];
+  env.TAPortraitImage={readable:async data=>{
+    assert.equal(busy,false);busy=true;called.push(data);await Promise.resolve();busy=false;return data==='good';
+  }};
+  const warnings=async scope=>(await verify.readback(lib,lib,{scope})).attention;
+  const full=await warnings();
+  assert.deepEqual(called,['bad','good']);assert.deepEqual(plain(full.map(f=>[f.target.id,f.field,f.relatedId,f.reason])),
+    [[0,'avatarAssetId',0,'imageUnreadable'],['00','avatarAssetId',0,'imageUnreadable'],['night','backgroundAssetId','duplicate','imageUnreadable']]);
+  called.length=0;assert.deepEqual(plain(await warnings([{kind:'worldBooks',id:0}])),[]);
+  assert.deepEqual(called,['good']);
+  called.length=0;lib.assets[0].dataUrl='';
+  assert.deepEqual(plain((await warnings([{kind:'assets',id:0}])).map(f=>f.reason)),['imageEmpty','imageEmpty']);
+  assert.deepEqual(called,[]);
+});
 test('Quick Reply findings come from the stored owner, respect the restore scope and distinguish 0 from 00',()=>{
   const library=fixture();library.worldBooks.push({id:'00',name:'Harbor',entries:[{id:'00',comment:'Other entry'}]});
   const set=(id,characterId,bookId,entryIds)=>({id,name:'Signals',replies:[],workSource:{characterId,bookId,entryIds}});

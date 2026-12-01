@@ -6,9 +6,15 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   await open('backup');
   const backup=await run(()=>{
     const lib=TAStore.emptyLibrary();
-    lib.characters=[{id:0,name:'North'},{id:7,name:'South'},{id:'00',name:'Dock'},
-      {id:'first',name:'Rowan'},{id:'second',name:'Rowan'}];
-    lib.groups=[{id:0,name:'Party',members:[{characterId:'0',talkativeness:0.2,enabled:false}]}];
+    const swatch=document.createElement('canvas');
+    swatch.width=12;swatch.height=8;
+    swatch.getContext('2d').fillRect(0,0,12,8);
+    lib.assets=[{id:0,name:'North portrait',kind:'avatar',dataUrl:swatch.toDataURL()},
+      {id:'scene',name:'Shared background',kind:'background',dataUrl:swatch.toDataURL()}];
+    lib.characters=[{id:0,name:'North',avatarAssetId:'0'},{id:7,name:'South',avatarAssetId:0},{id:'00',name:'Dock'},
+      {id:'first',name:'Rowan',avatarAssetId:'scene'},{id:'second',name:'Rowan'}];
+    lib.groups=[{id:0,name:'Party',members:[{characterId:'0',talkativeness:0.2,enabled:false}]},
+      {id:'legacy',name:'Old roster',members:[{characterId:0},{characterId:7,talkativeness:0}]}];
     lib.graph={nodes:[{id:0,label:'North',x:100,y:100},{id:7,label:'South',x:230,y:120},
       {id:'00',label:'Dock',x:450,y:300}],edges:[{id:0,from:'0',to:'7',label:'Road'},{id:'00',from:'00',to:7,label:'Canal'}]};
     return TAFormats.backupOf(TAStore.verify(lib),{drafts:[],records:[],versions:[],limits:[]});
@@ -18,6 +24,19 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   await click('#modal-root [data-act=replace]');
   await wait(()=>!!document.querySelector('[data-verification-count]')&&!document.querySelector('#app').inert,'restore readback');
   console.log('Synthetic backup restored.');
+  await open('characters');await click('[data-act=view-gallery]');
+  await wait(()=>['0','7'].every(id=>document.querySelector('[data-open-card="'+id+'"] img')?.naturalWidth===12),'both portrait ID spellings resolve');
+  assert.equal(await run(()=>document.querySelector('[data-open-card="00"] img')!==null),false);
+  await click('[data-open-card="0"]');
+  await wait(()=>document.querySelector('[data-preview-face] img')?.naturalWidth===12,'selected card portrait decoded');
+  assert.deepEqual(await run(()=>({
+    selected:document.querySelector('[data-field=avatarAssetId]').value,
+    reference:TAUI.state.lib.characters[0].avatarAssetId,
+    preview:document.querySelector('[data-preview-face] img')?.naturalWidth,
+    talk:document.querySelector('[data-field=talkativeness]').value,
+  })),{selected:'0',reference:'0',preview:12,talk:'0.5'});
+  await click('[data-act=view-gallery]');await click('[data-open-card=first]');
+  assert.equal(await run(()=>document.querySelector('[data-field=avatarAssetId]').value),'scene');
   await open('groups');
   assert.equal(await run(()=>document.querySelector('#members strong').textContent),'North');
   const options=await run(()=>[...document.querySelector('#add-member').options].map(o=>o.value));
@@ -35,6 +54,16 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   await open('groups');
   assert.deepEqual(JSON.parse((await download('#export-group')).bytes).members.map(m=>[m.name,m.character_id]),
     [['North','0'],['Dock','00'],['South','7']]);
+  await click('.pick[data-id=legacy]');
+  const displayed=()=>run(()=>[...document.querySelectorAll('#members [data-m=talk]')].map(el=>({
+    value:Number(el.value),label:el.parentElement.querySelector('.field-label').textContent.split(' ').at(-1),
+  })));
+  assert.deepEqual(await displayed(),[{value:0.5,label:'0.50'},{value:0,label:'0.00'}]);
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('#group-preview li')].map(el=>el.textContent.split(' · ').at(-1))),['0.50','0.00']);
+  assert.deepEqual(JSON.parse((await download('#export-group')).bytes).members.map(m=>m.talkativeness),[0.5,0]);
+  await input('#members [data-m=talk]','0');assert.ok(await run(()=>TAUI.flush()));
+  await open('groups');await click('.pick[data-id=legacy]');
+  assert.deepEqual(JSON.parse((await download('#export-group')).bytes).members.map(m=>m.talkativeness),[0,0]);
   console.log('Mixed-ID group saved, reopened and exported.');
 
   await open('graph');
