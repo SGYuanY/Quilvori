@@ -12,6 +12,7 @@
   "files": [
     "js/prompt-presets.js",
     "src/formats/card-world.ts",
+    "src/formats/backup-blob.ts",
     "src/sync/file-hints.ts",
     "src/formats/portrait-image.ts",
     "src/collection/entry-impact.ts",
@@ -20,6 +21,7 @@
     "src/storage/entry-undo.ts",
     "src/restore/work-restore.ts",
     "src/restore/verification.ts",
+    "src/restore/rehearsal.ts",
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",

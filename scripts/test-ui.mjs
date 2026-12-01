@@ -14,6 +14,8 @@ try {
     'sync-ownership':'sync-ownership-ui.cjs',
     'sync-ownership-legacy':'sync-ownership-ui.cjs',
     'restore-verification':'restore-verification-ui.cjs',
+    'backup-rehearsal-panel':'backup-rehearsal-panel-ui.cjs',
+    'backup-rehearsal-storage':'backup-rehearsal-storage-ui.cjs',
     'startup-recovery-verification':'startup-recovery-verification-ui.cjs',
     'dialogue-tests':'dialogue-tests-ui.cjs',
     'dialogue-storage':'dialogue-storage-ui.cjs',

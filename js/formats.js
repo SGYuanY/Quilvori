@@ -511,6 +511,113 @@ function createCardWorldFormats(resourceSource) {
     return { POSITIONS, positionById, positionFromSt, singleCard, signatureMetadata, characterToCard, cardToCharacter,
         bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields };
 }
+"use strict";
+/// <reference lib="dom" />
+// Encode a captured, portable backup in bounded pieces. Native JSON escaping
+// and two-space indentation keep the resulting file compatible with older editions.
+async function backupBlob(packet) {
+    const chunkSize = 128 * 1024;
+    const indents = [''], ancestors = new Set();
+    function indent(level) {
+        while (indents.length <= level)
+            indents.push(indents.at(-1) + '  ');
+        return indents[level];
+    }
+    function* quoted(text) {
+        if (text.length <= chunkSize) {
+            yield JSON.stringify(text);
+            return;
+        }
+        yield '"';
+        for (let start = 0; start < text.length;) {
+            let end = Math.min(start + chunkSize, text.length);
+            const last = text.charCodeAt(end - 1);
+            // Splitting between a surrogate pair would encode the two halves separately.
+            if (end < text.length && last >= 0xd800 && last <= 0xdbff)
+                end--;
+            yield JSON.stringify(text.slice(start, end)).slice(1, -1);
+            start = end;
+        }
+        yield '"';
+    }
+    const small = (v) => v === null || (typeof v !== 'object' && (typeof v !== 'string' || v.length <= 4096));
+    function* parts(value, level) {
+        if (typeof value === 'string') {
+            yield* quoted(value);
+            return;
+        }
+        if (value === null || typeof value !== 'object') {
+            yield JSON.stringify(value) ?? 'null';
+            return;
+        }
+        const array = Array.isArray(value), record = value;
+        const keys = array ? [] : Object.keys(record);
+        // Native encoding handles common short records in one pass, as well as legacy
+        // structured-clone values with special JSON semantics such as boxed numbers.
+        if ((!array && Object.prototype.toString.call(value) !== '[object Object]') ||
+            (array ? value.length <= 8 && value.every(small) : keys.length <= 16 && keys.every(k => k.length <= 256 && small(record[k])))) {
+            yield JSON.stringify(value, null, 2).replaceAll('\n', '\n' + indent(level));
+            return;
+        }
+        if (ancestors.has(value))
+            throw new TypeError('Circular backup data');
+        ancestors.add(value);
+        const padding = '\n' + indent(level + 1);
+        yield array ? '[' : '{';
+        let count = 0;
+        function* member(key, child) {
+            if (child && typeof child === 'object' && 'toJSON' in child && typeof child.toJSON === 'function')
+                child = child.toJSON(key);
+            const missing = child === undefined || typeof child === 'function' || typeof child === 'symbol';
+            if (missing && !array)
+                return;
+            yield (count++ ? ',' : '') + padding;
+            if (!array) {
+                yield* quoted(key);
+                yield ': ';
+            }
+            yield* parts(missing ? null : child, level + 1);
+        }
+        if (array) {
+            for (let i = 0; i < value.length; i++)
+                yield* member(String(i), value[i]);
+        }
+        else {
+            for (const key of keys)
+                yield* member(key, record[key]);
+        }
+        if (count)
+            yield '\n' + indent(level);
+        yield array ? ']' : '}';
+        ancestors.delete(value);
+    }
+    const blobs = [];
+    let pieces = [], length = 0, deadline = performance.now() + 8;
+    function seal() {
+        if (!pieces.length)
+            return;
+        blobs.push(new Blob([pieces.join('')]));
+        pieces = [];
+        length = 0;
+    }
+    const host = globalThis;
+    for (const fragment of parts(packet, 0)) {
+        pieces.push(fragment);
+        length += fragment.length;
+        if (length >= chunkSize || pieces.length >= 4096) {
+            seal();
+            if (performance.now() >= deadline) {
+                if (host.scheduler?.postTask)
+                    await host.scheduler.postTask(() => { }, { priority: 'background' });
+                else
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                deadline = performance.now() + 8;
+            }
+        }
+    }
+    seal();
+    return new Blob(blobs, { type: 'application/json;charset=utf-8' });
+}
 /* Workshop formats share the typed card and world book converters. */
 (function (root) {
   const { entryNumbers, otherFields, ...cardWorld } = createCardWorldFormats(value => root.TAResourceSource?.clean(value) || null);
@@ -979,6 +1086,14 @@ function createCardWorldFormats(resourceSource) {
     let next=0;
     return Array.from({length:total},(_,index)=>byIndex.has(index)?byIndex.get(index):kept[next++]);
   }
+  async function readBackupFile(file) {
+    const text=await file.text();
+    let json;
+    try {json=JSON.parse(text.replace(/^\uFEFF/,''));}
+    catch {throw new Error('这份 JSON 读不通');}
+    return readBackup(json);
+  }
+
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
@@ -1642,8 +1757,9 @@ function createCardWorldFormats(resourceSource) {
     themeToExport,
     themeToCss,
     backupOf,
+    backupBlob,
     backupLibrary,
-    readBackup,
+    readBackup,readBackupFile,
     checkConsistency,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

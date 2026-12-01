@@ -3,6 +3,8 @@
   'use strict';
   const headKey = 'current', undoKey = 'previous', archiveKey = 'migration', checkpointKey = 'recoveryCheckpoint';
   const format = 'records-v1', records = 'libraryRecords', layoutKey = 'layout';
+  const liveName='quilvori-library';
+  const rehearsalName=name=>typeof name==='string' && /^quilvori-rehearsal-v1-[0-9a-f]{32}$/.test(name);
   const payloadFields = new Map([['assets','dataUrl'],['chats','messages'],['stickerPacks','stickers']]);
   // Pre-identity heads can advance in an older client. An unmarked later revision cannot vouch for an earlier collection.
   const headIdentity=head=>head?.identity ?? (head?'prior-'+head.seq:null);
@@ -54,9 +56,9 @@
       req.onerror = () => reject(req.error);
     });
   }
-  async function open() {
+  async function open(name=liveName) {
     // Older clients do not track independent draft/history writes during backup reviews.
-    const req = indexedDB.open('quilvori-library',6);
+    const req = indexedDB.open(name,6);
     let blocked = false;
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -88,7 +90,10 @@
       req.onsuccess = () => {
         const db=req.result;
         if (blocked) { db.close(); return; }
-        db.onversionchange=()=>db.close(); resolve(db);
+        // A collector in a browser without Web Locks may have requested an
+        // abandoned rehearsal's deletion. Keep this connection until readback.
+        if(name===liveName)db.onversionchange=()=>db.close();
+        resolve(db);
       };
       req.onblocked = () => { blocked=true; reject(new Error('请关闭其他工作台窗口后重试。')); };
       req.onerror = () => reject(req.error);
@@ -416,9 +421,12 @@
   async function workingState(withLibrary=false,allowDetached=false) {
     const db=activeDatabase;
     if(!db)throw new Error('完整工作状态需要 IndexedDB');
+    return readWorkingState(db,currentRevision,withLibrary,allowDetached);
+  }
+  async function readWorkingState(db,expected,withLibrary,allowDetached=false) {
     const names=['library','drafts','creationRecords','versions','versionLimits'];
     if(withLibrary)names.push(records);
-    const expected=currentRevision,tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
+    const tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
     const [head,token,drafts,versions,model,keys,limits,parts,files]=await Promise.all([
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
@@ -454,7 +462,7 @@
       let failure;
       const abort=error=>{if (!failure) {failure=error;tx.abort();}};
       tx.onabort=()=>reject(failure || storageError(tx.error));
-      tx.oncomplete=()=>{resolve(expected+1);announceCommit();};
+      tx.oncomplete=()=>{resolve(expected+1);if(db.name===liveName)announceCommit();};
       const get=control.get(headKey);
       get.onsuccess=()=>{
         const old=get.result;
@@ -526,6 +534,18 @@
         }
       };
     });
+  }
+  // Never install this connection as the active store or run profile migration.
+  // Both snapshot materialization and the fresh read use the normal restore code.
+  async function rehearse(name,library,state,syncHints,beforeReadback) {
+    if(!rehearsalName(name))throw new Error('Invalid rehearsal database name');
+    const db=await open(name);
+    try{
+      const transfer=state ? root.TAWorkBackup.transfer({token:null},state,'replace') : null;
+      const revision=await commit(db,0,pack(library),{transfer,syncHints,fileBinding:{reset:true},undo:'discard'});
+      beforeReadback();
+      return await readWorkingState(db,revision,true);
+    }finally{db.close();}
   }
   async function adapt() {
     const store=root.TAStore, marker=store.databaseMarker;
@@ -696,6 +716,8 @@
     let loaded;
     try {
       connectReaders();
+      // Reclaim storage left by a crash, including when normal startup needs recovery.
+      void root.TABackupRehearsal?.cleanupAbandoned();
       loaded=await adapt();
       if (loaded.library) {
         await root.TAStudioDrafts?.load(activeDatabase).catch(()=>{loaded.draftWarning=true;});
@@ -705,7 +727,7 @@
     } catch(error) {loaded={unavailable:true,message:error.message};}
     root.TAUI.mount(views,loaded);
   }
-  root.TALibraryDB={start,workingState,readCommittedLibrary,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
+  root.TALibraryDB={start,workingState,readCommittedLibrary,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
     reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

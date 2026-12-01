@@ -337,6 +337,10 @@ On a new device, restore your backup and open the readback report on the Backup 
 
 ## Storage, backups, and updates
 
+On the Backup page, choose **Verify a backup** and select a JSON file. Quilvori restores it into a temporary IndexedDB database, reads the saved content back, and runs the dialogue cases against their restored books. The report lists work and asset counts, missing references, and data that an older backup omitted. A failed dialogue expectation means the restored book behaved differently from the author's expectation. The report lists storage differences separately.
+
+You can cancel the rehearsal or close its report and continue working in your daily library. To use the verified file, choose **Review restore options** and confirm the restore you want. **Verify a backup** is also available on the recovery screen if the daily library is unreadable.
+
 Two browser tabs can save ordinary text edits to different works. If both edit the same work, choose **Review unsaved edits** beside the save status, compare the fields, and select the values to keep from this tab. After a full library replacement, export the pending tab from Backup before reopening the latest library. Snapshot restore lists missing attachments and lets you keep a current link, choose a replacement, or detach it.
 
 Your library and revision history use IndexedDB in the current browser or desktop profile. On upgrade, Quilvori migrates the previous localStorage library and archives the original bytes in the same transaction. **Full-library backup → Download pre-migration library** retrieves that copy. Browser profiles, addresses and ports can have separate libraries. Use the same entry point each time and move your current library with backup export and restore.

@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { unzipSync } from 'fflate';
 import { browserDownloads } from './smoke-browser-downloads.mjs';
 import { verifySavedDialogue } from './smoke-saved-dialogue.mjs';
+import { verifyBackupRehearsal } from './smoke-backup-rehearsal.mjs';
 import { verifySyncOverview } from './smoke-sync-overview.mjs';
 import { generateAndRestore, verifyWorkDestinations, verifyPairRevision } from './smoke-work-recovery.mjs';
 import { worldSyncFixture } from './smoke-world-sync.mjs';
@@ -201,6 +202,7 @@ async function exercise(mode) {
       assert.equal(await read(()=>TAUI.flush()),true);
       await verifyPersonaReview({read,click,edit,until});
       await generateAndRestore({read,click,edit,waitFor,until});
+      await verifyBackupRehearsal({read,click,download,until});
       await syncFixture.exercise({read,click,waitFor,until});
       await cardFixture.exercise({read,click,edit,waitFor,until,download});
       await verifySyncOverview({read,click,until,page},{scratch,profile,tavern:testTavern,web,mode,card:cardFixture.afterWrite(),

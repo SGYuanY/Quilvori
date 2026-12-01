@@ -75,5 +75,44 @@ suite('backup-controls', async ({run, wait, open, click, file, key, download, wi
     await run(() => {if(window.QARealDate)window.Date=window.QARealDate;});
     win.webContents.debugger.detach();
   }
-  console.log('Backup controls: six languages, distinct local/incoming counts, modal shortcuts, local-date downloads and round trip passed.');
+  // Pause encoding after the storage snapshot is captured. A subsequent edit
+  // must not appear in the file together with records from the older revision.
+  await run(async()=>{
+    const lib=TAStore.emptyLibrary();lib.characters=[{id:0,name:'Pilot',description:'Before export'}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    await TAHistory.save('characters',TAUI.state.lib.characters[0],'First draft');
+    TAUI.go('backup');
+  });
+  for(const detached of [false,true]){
+    const before=await run(detached=>{
+      const row=TAUI.state.lib.characters[0];
+      if(detached){
+        row.description='Work in this window';
+        const flush=TAUI.flush;TAUI.flush=async()=>{TAUI.flush=flush;return false;};
+      }
+      const encode=TAFormats.backupBlob;
+      TAFormats.backupBlob=async packet=>{
+        TAFormats.backupBlob=encode;
+        await new Promise(done=>{window.continueBackupEncoding=done;});
+        return encode(packet);
+      };
+      return row.description;
+    },detached);
+    const downloading=download('#save-backup');
+    if(detached){await wait(()=>!!document.querySelector('[data-act=export]'),'detached export choice');await click('[data-act=export]');}
+    await wait(()=>typeof window.continueBackupEncoding==='function','captured export snapshot');
+    await run(async()=>{
+      const card=TAUI.state.lib.characters[0];card.description='Later revision';
+      TAUI.markDirty('characters',card.id);if(!await TAUI.flush())throw Error('Could not save later revision');
+      await TAHistory.save('characters',card,'Later draft');
+      const resume=window.continueBackupEncoding;delete window.continueBackupEncoding;resume();
+    });
+    const packet=JSON.parse((await downloading).bytes);
+    assert.equal(packet.library.characters[0].description,before);
+    assert.equal(packet.workState.versions.length,detached?2:1);
+  }
+  await open('backup');
+  assert.deepEqual(await run(async()=>[TAUI.state.lib.characters[0].description,(await TALibraryDB.workingState()).state.versions.length]),
+    ['Later revision',3]);
+  console.log('Backup controls verified six languages, local-date downloads, round trips and independent committed and unsaved-window export snapshots.');
 });

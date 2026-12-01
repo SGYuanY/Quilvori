@@ -1110,6 +1110,7 @@
     ];
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" id="save-backup" data-current-library>导出整库</button>
+      <button type="button" class="btn" id="verify-backup" data-current-library>${UI.esc(UI.t('rehearse.open'))}</button>
       <button type="button" class="btn" id="load-backup" data-current-library>从备份恢复</button>
       <button type="button" class="btn" id="restore-work" data-current-library>恢复单件作品</button>
       ${Store.hasMigrationBackup ? '<button type="button" class="btn" id="migration-backup">'+UI.esc(UI.t('下载迁移前存档'))+'</button>' : ''}
@@ -1130,11 +1131,11 @@
     root.TAIntegrityPanel.alternatives(stage,lib);
     root.TAHistoryPanel.mountOverview(stage);
     root.TARestoreVerificationPanel.mount(stage);
+    root.TABackupRehearsalPanel.mount(stage,{restoreFile});
     async function restoreFile(file,single=false) {
       if (!file) return;
       try {
-        const data = await parseJsonFile(file);
-        const {library:incoming,workState,syncHints}=F.readBackup(data);
+        const {library:incoming,workState,syncHints}=await F.readBackupFile(file);
         const normalized = Store.verify(incoming);
         if(single){await root.TAWorkRestorePanel.open(normalized,workState,file.name,syncHints);return;}
         const atConfirmation = structuredClone(backupContent(UI.state.lib));
@@ -1251,7 +1252,10 @@
         const now = new Date();
         const day = [now.getFullYear(),now.getMonth()+1,now.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
         const filename = UI.t('backup.filename',{day});
-        UI.downloadJson(filename,packet);
+        // Full exports own their transaction snapshot (or a detached copy).
+        // A rescue export uses the live manuscript and must capture it synchronously.
+        if(packet.workState)UI.downloadBlob(filename,await F.backupBlob(packet));
+        else UI.downloadJson(filename,packet);
         UI.toast(packet.workState?'整库已导出':UI.t('已导出作品库，文件仅含当前作品。'));
         UI.showExport(filename, '整库 JSON。回到「整库备份」，拖进来再选替换或合并。');
       }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}finally{button.disabled=false;}

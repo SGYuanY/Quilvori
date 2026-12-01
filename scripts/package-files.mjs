@@ -26,7 +26,8 @@ export async function publicFiles(project, { desktop }) {
     }
     result.set(name,bytes);
   }
-  const required = ['index.html',...legal,'img/resources/ATTRIBUTION.md'];
+  // The backup page starts this Worker dynamically, outside the HTML script list.
+  const required = ['index.html',...legal,'img/resources/ATTRIBUTION.md','js/rehearsal-worker.js'];
   if (desktop) required.push('electron/main.js','electron/preload.js');
   for (const name of required) if (!result.has(name)) throw new Error('Missing packaging input: '+name);
   for (const [page,bytes] of result) {

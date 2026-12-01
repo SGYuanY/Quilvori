@@ -49,6 +49,8 @@ Use a separate browser profile or port for manual tests with sample data. Each b
 | `js/character-editor.js`, `js/world-editor.js`, `js/work-editor-tools.js` | Character and world-book pages, including their shared JSON, media and AI controls. |
 | `src/formats/card-world.ts`, `src/formats/workshop.js` | Typed card and world-book conversion, and the remaining workshop format implementations. |
 | `src/restore/work-restore.ts`, `src/creation/work-outcomes.ts` | Planning a single-work restore and locating the works from a generation in the current draft shelf or library. |
+| `src/restore/rehearsal*`, `js/rehearsal-worker.js` | Verifying a backup in a temporary IndexedDB database, checking the saved content and replaying restored dialogue cases. |
+| `src/formats/backup-blob.ts` | Encoding a full backup in chunks from a captured snapshot. |
 | `src/creation/pair-review.ts` and its panel and phrases | Preparing a joint card and world-book request, verifying citations and applying reviewed fields through the existing history transaction. |
 | `src/personas/`, `electron/persona-sync.js` | Player identities, native Persona backups, AI revision, and checked updates to an existing identity inside a selected SillyTavern profile. |
 | `src/sync/` | Three-way comparison of character cards and standalone World Info, per-field choices, portraits, and device-local file links. |
@@ -85,6 +87,8 @@ npm test
 ```
 
 To measure editor performance on a fixed synthetic library, run `node scripts/benchmark-library.mjs`. The benchmark uses a temporary Electron profile and reports median and 95th-percentile times. Use the same device, fixture and shown-window benchmark for both releases. Chromium throttles hidden windows, which can distort layout timings.
+
+Run `node scripts/benchmark-backup.mjs` to measure the complete Backup-page export with synthetic images, chats, drafts and snapshots. Pass `--app <extracted-web-edition>` to measure an earlier release on the same machine. The benchmark checks the downloaded content and reports completion time, sampled renderer working set and the longest gap in a UI timer.
 
 Edit card and world-book conversions in `src/formats/card-world.ts`. Incoming files enter as `unknown`. Library records and native exports have separate types, including fields for third-party metadata. Prompt preset conversion uses checked JSDoc in `js/prompt-presets.js`.
 

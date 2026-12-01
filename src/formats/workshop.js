@@ -466,6 +466,14 @@
     let next=0;
     return Array.from({length:total},(_,index)=>byIndex.has(index)?byIndex.get(index):kept[next++]);
   }
+  async function readBackupFile(file) {
+    const text=await file.text();
+    let json;
+    try {json=JSON.parse(text.replace(/^\uFEFF/,''));}
+    catch {throw new Error('这份 JSON 读不通');}
+    return readBackup(json);
+  }
+
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
@@ -1129,8 +1137,9 @@
     themeToExport,
     themeToCss,
     backupOf,
+    backupBlob,
     backupLibrary,
-    readBackup,
+    readBackup,readBackupFile,
     checkConsistency,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

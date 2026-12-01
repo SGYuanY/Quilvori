@@ -98,7 +98,7 @@ async function legacy(packet){
   }finally{win.destroy();}
 }
 
-suite('startup-recovery-verification',async({open,run,win})=>{
+suite('startup-recovery-verification',async({open,run,win,file,click})=>{
   await open('backup');
   const packet=await run(()=>{
     const library=TAStore.verify({
@@ -114,7 +114,20 @@ suite('startup-recovery-verification',async({open,run,win})=>{
       limits:[{kind:'worldBooks',id:0,keep:4}],
     },[{kind:'characters',id:0,name:'fixture-private-source.png'}]);
   });
-  await corrupt(win,run);await choose(run,packet);await status(run,'matchWithLinks',{count:2});
+  await corrupt(win,run);
+  await file(packet,'archive-for-recovery.json');await click('#verify-backup');
+  await poll(()=>run(()=>document.querySelector('[data-backup-rehearsal]')?.dataset.rehearsalState==='complete'),
+    'rehearse a backup while the daily library is unreadable');
+  assert.equal(await run(()=>document.querySelector('[data-rehearsal-count=characters]').textContent),'2');
+  await run(()=>{window.confirm=()=>{window.qaDeclinedRecovery=true;return false;};});
+  await click('[data-rehearsal-restore]');
+  await poll(()=>run(()=>window.qaDeclinedRecovery && !document.querySelector('.recovery [data-file]').disabled),'cancel actual startup recovery');
+  assert.equal(await run(()=>new Promise((resolve,reject)=>{
+    const get=TALibraryDB.database().transaction('libraryRecords').objectStore('libraryRecords').get('layout');
+    get.onsuccess=()=>resolve(get.result.value);get.onerror=()=>reject(get.error);
+  })),'unreadable test layout');
+  await click('[data-rehearsal-dismiss]');
+  await choose(run,packet);await status(run,'matchWithLinks',{count:2});
   assert.deepEqual(await run(()=>[
     performance.getEntriesByType('navigation')[0].type,document.querySelectorAll('[data-restore-verification]').length,
     ...['drafts','records','limits','versions'].map(kind=>document.querySelector('[data-verification-count='+kind+']')?.textContent.endsWith('1')),
