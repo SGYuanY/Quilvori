@@ -647,12 +647,14 @@ await test('truncated output remains diagnostic and a failed utility records its
     assert.ok(last().error);
   }
 });
-await test('a wholly unreadable joint creation reply ends the request before scheduling another module',async()=>{
+await test('an unreadable card reply is recorded once and supplies no draft to the batch',async()=>{
   model.save({protocol:'chat'});
   let calls=0;
   ctx.fetch=async()=>{calls++;return json({choices:[{message:{content:'Just a normal sentence.'},finish_reason:'stop'}]});};
-  await assert.rejects(model.runTask('create:character',{brief:'Write a harbor pilot and book'},
-    {workKinds:['character','world'],collectWorks:true}),e=>e.code==='invalid-output');
+  const report=await model.runTask('create:character',{brief:'Write a harbor pilot and book'},
+    {workKinds:['character','world'],collectWorks:true});
+  assert.equal(report.code,'invalid-output');
+  assert.deepEqual(Object.keys(report.results),[]);
   assert.equal(calls,1);
   assert.equal(last().status,'error');
 });

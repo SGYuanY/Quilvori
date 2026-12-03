@@ -134,6 +134,17 @@ async function questionCase(){
   const generated=await send('#ai-create',[card('Answered keeper')]);
   assert.equal(generated.length,1);assert.ok(generated[0].answers.some(a=>a.answer==='The keeper fears tall staircases.'));
   console.log('ok a wrong-shaped question response leaves labelled local questions answerable across page changes');
+
+  await fresh('Write a crossing scene.',['character']);
+  const fence=String.fromCharCode(96).repeat(3),ideas=['A ferry at dusk','A bell at dawn'];
+  const wrapped='Here is the result.\n'+fence+'JSON\n'+JSON.stringify({ideas})+'\n'+fence+'\nEnd of report.';
+  assert.equal((await send('#ai-ideas',[wrapped])).length,1);
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('label:has([data-idea]) span')].map(span=>span.textContent)),ideas);
+  await click('[data-idea="0"]');
+  const written=await send('#ai-create',[card('Evening pilot')]);
+  assert.equal(written.length,1);
+  assert.deepEqual(written[0].ideas,[ideas[0]]);
+  console.log('ok fenced ideas display without framing prose and only the chosen idea reaches the writing request');
 }
 async function chooseRecovery(panel,kind){
   return run((scope,key)=>{

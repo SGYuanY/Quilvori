@@ -957,7 +957,7 @@
         const report=root.NIJANCreationOutput.collect(response.text,response.record.workKinds,input);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
-        const terminal=!!report.code || !report.present.length;
+        const terminal=report.code==='needs-input' || report.code==='model-error';
         if(terminal || (!options?.collectWorks && !report.results[kind])){
           throw Object.assign(new Error(report.errors[kind] || report.errors[invalid[0]] || '模型没有返回正文，原稿已保留。'),{code:report.code || 'invalid-work'});
         }
