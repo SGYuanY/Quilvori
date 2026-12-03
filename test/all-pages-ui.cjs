@@ -5,7 +5,7 @@ const {appPages} = require('../electron/navigation');
 
 suite('all-pages', async ({open, run, win, click, input, wait}) => {
   const routes = appPages.map(file => file === 'index.html' ? 'home' : file.slice(0, -5));
-  const sidebarArt = {'.brand .mark': 'emblem.svg', '.brand .brand-wordmark': 'wordmark-small.svg'};
+  const sidebarArt = {'.brand .mark': 'emblem-small.svg', '.brand .brand-wordmark': 'wordmark-small.svg'};
   async function checkBrandArt(assets) {
     const actual = await run(async selectors => Promise.all(selectors.map(async selector => {
       const image = document.querySelector(selector);
@@ -77,9 +77,9 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   await withDebugger(async api => {
     for (const [motion, file] of [['reduce', 'quilvori.png'], ['no-preference', 'emblem.svg']]) {
       await api.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: motion}]});
-      await wait(file => ['.brand .mark', '.imprint-logo'].every(selector => {
+      await wait(file => [['.brand .mark','emblem-small.svg'],['.imprint-logo',file]].every(([selector,asset]) => {
         const img = document.querySelector(selector);
-        return img?.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname.endsWith('/' + file);
+        return img?.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname.endsWith('/' + asset);
       }), 'loaded brand artwork for ' + motion, file);
     }
     await api.sendCommand('Emulation.setEmulatedMedia', {features: []});

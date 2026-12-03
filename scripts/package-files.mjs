@@ -14,7 +14,7 @@ export async function publicFiles(project, { desktop }) {
     const source = path.join(project,name);
     const appPage = /^[^/]+\.html$/.test(name) && navigation.isTrustedLocalUrl(pathToFileURL(source).href,project);
     if (!(appPage || legal.includes(name) || /^js\/[\w/-]+\.js$/.test(name) || /^css\/[\w/-]+\.css$/.test(name)
-        || (desktop && /^electron\/[\w/-]+\.js$/.test(name)) || /^(?:img|fonts)\/[\w/.-]+\.(?:png|ico|svg|webp|woff2|txt|md)$/.test(name))) continue;
+        || (desktop && (name==='img/quilvori.icns' || /^electron\/[\w/-]+\.js$/.test(name))) || /^(?:img|fonts)\/[\w/.-]+\.(?:png|ico|svg|webp|woff2|txt|md)$/.test(name))) continue;
     if (!(await lstat(source)).isFile() || (await realpath(source)) !== source) {
       throw new Error('Packaging inputs must be ordinary project files: '+name);
     }

@@ -268,6 +268,10 @@ try {
     attached=true;
     await run('ditto',[path.join(mount,'Quilvori.app'),application]);
     await run('codesign',['--verify','--deep','--strict',application]);
+    const contents=path.join(application,'Contents');
+    const icon=(await run('/usr/libexec/PlistBuddy',['-c','Print :CFBundleIconFile',path.join(contents,'Info.plist')])).stdout.trim();
+    assert.deepEqual(await readFile(path.join(contents,'Resources',icon)),await readFile(path.join(project,'img','quilvori.icns')),
+      'The macOS download contains the released artwork at each Finder and Dock icon size');
     await run('hdiutil',['detach',mount]);
     attached=false;
   }

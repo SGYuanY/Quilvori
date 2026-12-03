@@ -21,7 +21,7 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
   const lf=Buffer.from('\uFEFF潮汐 café\nkeep\ra literal CR\n','utf8');
   const crlf=Buffer.from(lf.toString('utf8').replaceAll('\n','\r\n'),'utf8');
   const artwork=Buffer.from([0,255,13,10,128,13,0,10]);
-  for(const name of [...texts,'img/cover.png','fonts/test.woff2']){
+  for(const name of [...texts,'img/cover.png','img/quilvori.icns','fonts/test.woff2']){
     const file=path.join(root,name);
     await mkdir(path.dirname(file),{recursive:true});
     await writeFile(file,texts.includes(name)?lf:artwork);
@@ -37,6 +37,8 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
     assert.deepEqual(after.get('img/cover.png'),artwork);
     assert.deepEqual(after.get('fonts/test.woff2'),artwork);
     assert.equal(after.has('electron/main.js'),desktop);
+    assert.equal(after.has('img/quilvori.icns'),desktop);
+    if(desktop)assert.deepEqual(after.get('img/quilvori.icns'),artwork);
   }
   assert.deepEqual(await readFile(path.join(root,'index.html')),crlf);
   for(const worker of ['js/rehearsal-worker.js','js/backup-preview-worker.js']){

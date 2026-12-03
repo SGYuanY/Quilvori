@@ -37,7 +37,7 @@
       <header class="collection-heading">
         <div class="collection-heading-copy">
           <span class="collection-imprint" aria-hidden="true">
-            <picture><source media="(prefers-reduced-motion: reduce)" srcset="img/quilvori.png"><img class="imprint-logo" src="img/emblem.svg?v=holo-quill" alt="" width="76" height="76"></picture>
+            <picture><source media="(prefers-reduced-motion: reduce)" srcset="img/quilvori.png?v=1.0.0"><img class="imprint-logo" src="img/emblem.svg?v=1.0.0" alt="" width="76" height="76"></picture>
             <img class="imprint-wordmark" src="img/wordmark.svg" alt="" width="108" height="55">
           </span>
           <div class="collection-heading-text">

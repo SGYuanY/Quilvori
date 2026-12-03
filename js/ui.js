@@ -1499,10 +1499,7 @@
     app.innerHTML = `<div class="shell">
       <aside class="nav">
         <div class="brand" role="img" aria-labelledby="brand-name brand-other" data-no-translate>
-          <picture class="brand-icon">
-            <source media="(prefers-reduced-motion: reduce)" srcset="img/quilvori.png">
-            <img class="mark" src="img/emblem.svg?v=holo-quill" alt="" width="48" height="48">
-          </picture>
+          <span class="brand-icon"><img class="mark" src="img/emblem-small.svg?v=1.0.0" alt="" width="48" height="48"></span>
           <span class="qc-brand-lockup"><img class="brand-wordmark" src="img/wordmark-small.svg" alt="" width="116" height="65">
             <span id="brand-name" data-product hidden>Quilvori</span><span id="brand-other" data-product-secondary hidden>叙翎集</span>
           </span>

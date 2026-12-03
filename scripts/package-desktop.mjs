@@ -68,7 +68,7 @@ try {
       // then extracts to its per-launch directory and cleans up only that copy.
       portable: { requestExecutionLevel: 'user', unpackDirName: true },
       mac: {
-        icon: stageFile('img/quilvori.png'), category: 'public.app-category.productivity',
+        icon: stageFile('img/quilvori.icns'), category: 'public.app-category.productivity',
         identity: process.env.CSC_LINK || process.env.CSC_NAME ? undefined : '-',
         minimumSystemVersion: '13.0',
       },

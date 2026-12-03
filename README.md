@@ -1,4 +1,4 @@
-<p align="center"><img src="img/emblem.svg" width="184" alt="Quilvori · 叙翎集"></p>
+<p align="center"><img src="img/quilvori.png" width="148" height="148" alt="Quilvori · 叙翎集"></p>
 
 # Quilvori · 叙翎集
 
@@ -8,7 +8,7 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
-## Major update · 1.0.0 release candidate
+## Major release · 1.0.0
 
 Give Iris a sealed letter and she learns the captain survived. Burn it and the secret stays closed on that branch. In **World books**, you can author both choices, rehearse them, and export the companion extension to play the scene in SillyTavern.
 
@@ -16,7 +16,7 @@ Give Iris a sealed letter and she learns the captain survived. Burn it and the s
 - **Recover a deleted work.** The local recycle bin keeps cards, books, images and their library links across restarts. Preview the links before restoring. If a newer edit conflicts, both the current draft and the recovery record stay available.
 - **Keep each edition’s credit.** Cards and books with matching text can be collected separately by author or original post. The refreshed Collection displays their own artwork.
 
-The 1.0.0 candidate is available from the source on `main`. Windows portable launches now extract into separate temporary folders. [Published downloads](https://github.com/SGYuanY/Quilvori/releases)
+The Windows portable app now uses a separate temporary folder for each launch. Choose Windows, macOS or Web on the release page. [Download Quilvori 1.0.0](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.0)
 
 ## See the workbench
 

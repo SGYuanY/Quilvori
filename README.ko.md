@@ -1,4 +1,4 @@
-<p align="center"><img src="img/emblem.svg" width="184" alt="Quilvori · 叙翎集"></p>
+<p align="center"><img src="img/quilvori.png" width="148" height="148" alt="Quilvori · 叙翎集"></p>
 
 # Quilvori · 叙翎集
 
@@ -8,11 +8,11 @@
 
 Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드와 월드북을 편집하고, 직접 연결한 모델과 원고를 다듬은 뒤 SillyTavern으로 내보낼 수 있습니다. 수동 편집, 가져오기, 로컬 검사, 백업은 독립적으로 사용할 수 있습니다. AI 기능에는 별도로 설정한 모델 서비스가 필요합니다.
 
-## 주요 업데이트 · 1.0.0 릴리스 후보
+## 주요 업데이트 · 1.0.0 정식 버전
 
 플레이어가 편지를 건네면 해당 분기에서만 캐릭터가 비밀을 알게 됩니다. 월드북에서 조건을 작성하고 편집기에서 두 선택을 시험한 뒤, 동봉된 확장 기능으로 SillyTavern에서 직접 플레이할 수 있습니다.
 
-기록된 턴을 다시 실행해 원래 답변과 비교하고 어떤 본문이 모델 요청에 포함됐는지 확인할 수 있습니다. 컬렉션이나 백업 페이지에서 로컬 휴지통을 열면 재시작 후에도 작품과 연결 항목을 복원할 수 있습니다. 후보 버전의 소스는 `main` 브랜치에 있습니다. [배포된 버전 다운로드](https://github.com/SGYuanY/Quilvori/releases)
+기록된 턴을 다시 실행해 원래 답변과 비교하고 어떤 본문이 모델 요청에 포함됐는지 확인할 수 있습니다. 컬렉션이나 백업 페이지에서 로컬 휴지통을 열면 재시작 후에도 작품과 연결 항목을 복원할 수 있습니다. Windows, macOS, 웹 버전을 배포합니다. [Quilvori 1.0.0 다운로드](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.0)
 
 ## 화면 미리보기
 

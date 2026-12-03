@@ -1,4 +1,4 @@
-<p align="center"><img src="img/emblem.svg" width="184" alt="Quilvori · 叙翎集"></p>
+<p align="center"><img src="img/quilvori.png" width="148" height="148" alt="Quilvori · 叙翎集"></p>
 
 # Quilvori · 叙翎集
 
@@ -8,7 +8,7 @@
 
 Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编辑角色卡、整理世界书、连接自己的模型一起改稿，再导出到 SillyTavern。手动编辑、导入、检查和备份等本地功能可以独立使用；AI 功能需要另行配置模型服务。
 
-## 重大更新 · 1.0.0 候选版
+## 重大更新 · 1.0.0 正式版
 
 把密信交给 Iris，她就会知道船长还活着。把信烧掉，这个分支里的秘密便继续封存。在**世界书**里写下两种选择，即可在编辑器中排演，再导出配套扩展，到 SillyTavern 聊天里实际游玩。
 
@@ -16,7 +16,7 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 - **找回已删作品。** 本地回收站在软件重开后仍保留角色卡、世界书、图片及其库内关联。恢复前可查看引用位置。遇到后续改动冲突，当前稿和回收记录都会保留。
 - **分别收藏不同署名的版本。** 正文相同的卡和书也能按作者或原帖分别收藏，新版收藏室展示各自的作品配图。
 
-1.0.0 候选版源码位于 `main`。Windows 便携版每次启动使用独立的临时解包目录。[已发布版本下载](https://github.com/SGYuanY/Quilvori/releases)
+Windows 便携版每次启动使用独立的临时目录。发布页提供 Windows、macOS 和 Web 版。[下载 Quilvori 1.0.0 正式版](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.0)
 
 ## 界面实拍
 
