@@ -76,10 +76,11 @@
     // The native parser retains the original text when every line is a directive.
     return {text:content,activation};
   }
-  function trigger({entry,text,activation}, sources, round, delay, recursion, probe) {
+  function trigger({entry,text,activation,storyStatus}, sources, round, delay, recursion, probe) {
     const settings = entry.stSettings || {};
     const possibleSticky=probe && Number(settings.sticky)>0;
     if (entry.enabled === false) return {reason:'已停用'};
+    if (storyStatus && storyStatus!=='eligible' && !(probe && storyStatus==='noEvents')) return {reason:'storyTurn.'+storyStatus};
     if (!text.trim() && !activation) return {reason:'空正文'};
     if (entry.position === 'outlet' && !entry.outletName) return {reason:'缺少出口名'};
     if (!possibleSticky && settings.useProbability !== false && Number(settings.probability ?? 100) === 0) return {reason:'概率为零'};
@@ -111,6 +112,8 @@
   }
   function runtimeChecks({entry,text,activation},reason) {
     const settings = entry.stSettings || {}, checks = [];
+    if(reason==='storyTurn.noEvents')return ['storyTurn.noEvents'];
+    if(reason?.startsWith('storyTurn.'))return [];
     if (entry.enabled === false || activation==='@@dont_activate' || (!text.trim() && !activation) ||
         (reason==='概率为零' && !(Number(settings.sticky)>0))) return [];
     if (reason === '正则或宏需在酒馆验证') checks.push('正则或宏关键词');
@@ -125,16 +128,32 @@
     return checks;
   }
   function simulate(book, dialogue, options = {}) {
-    const lines = String(dialogue || '').split(/\r?\n/).map((text,i)=>({text,line:i+1})).filter(row=>row.text.trim());
+    const scene=options.storyScene ? root.TAStoryTurn?.restoreScene(options.storyScene,dialogue) : null;
+    const transcript=scene ? scene.messages.map(msg=>msg.mes) : String(dialogue || '').split(/\r?\n/);
+    const lines = transcript.map((text,i)=>({text,line:i+1})).filter(row=>row.text.trim());
     const limit = Math.max(0, Math.floor(Number(options.budget ?? 2048) || 0));
     const uids=root.TAFormats.entryNumbers(book.entries);
+    const rules=root.TAStoryRules;
+    const seen=new Set(),duplicates=new Set();
+    for(const entry of book.entries){
+      const rule=rules?.rule(entry);
+      if(rule){if(seen.has(rule.id))duplicates.add(rule.id);seen.add(rule.id);}
+    }
+    const evaluate=scene && seen.size ? rules.evaluator(scene.messages,scene.speaker) : null;
     const candidates=book.entries.map((entry,index)=>{
       const parsed=activationText(String(entry.content ?? ''));
       // Object.keys(native.entries) enumerates array-index UIDs numerically,
       // followed by larger (non-index) UIDs in original insertion order.
       const nativeRank=uids[index]<0xffffffff ? uids[index] : 0xffffffff+index;
       const size=parsed.text===entry.content ? entrySize(entry) : estimate(parsed.text);
-      return {entry,index,nativeRank,...parsed,size};
+      let storyStatus='';
+      if(rules?.hasRule(entry)){
+        const rule=rules.rule(entry);
+        if(!rule || duplicates.has(rule.id))storyStatus='invalidRule';
+        else if(!rules.authoredEnabled(entry))storyStatus='disabled';
+        else storyStatus=evaluate?evaluate(rule).status:'noEvents';
+      }
+      return {entry,index,nativeRank,...parsed,size,storyStatus};
     });
     candidates.sort((a,b)=>(b.entry.order ?? 100)-(a.entry.order ?? 100) || a.nativeRank-b.nativeRank);
     const scan=probe=>scanCandidates(candidates,lines,limit,options,probe);
@@ -176,7 +195,7 @@
           // ordinary allocations. Entries exempt from the cap still occupy space.
           const cost = estimate(text + '\n').tokens;
           const mayExpand = probe && text.includes('{{');
-          const conditional = probe && (conditionalRound || result.conditional || runtimeChecks(candidate,result.reason).length>0);
+          const conditional = probe && (conditionalRound || result.conditional || candidate.storyStatus==='noEvents' || runtimeChecks(candidate,result.reason).length>0);
           const maxCost=mayExpand ? Infinity : cost, minCost=mayExpand ? 0 : cost;
           if (probe && !settings.ignoreBudget && possibleBudget+maxCost>=limit) possibleOverflow=true;
           const budgetConditional=probe && !settings.ignoreBudget && possibleOverflow;
@@ -442,7 +461,7 @@
       let text = entry.content || '';
       if (options.compact) text = compact(text);
       if (options.dedup) text = cleanParagraphs(text);
-      const pieces = options.split ? splitContent(text,300) : [text];
+      const pieces = options.split && !root.TAStoryRules?.hasRule(entry) ? splitContent(text,300) : [text];
       // Native world-info entries are enumerated by numeric uid. ST prepends
       // equal-order regular entries and appends outlets. Allocate the new IDs
       // accordingly so a split sentence is read in its original sequence.

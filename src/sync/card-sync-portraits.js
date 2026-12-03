@@ -25,14 +25,18 @@
     }
     const local=await root.TAPortraitImage.read(asset?.dataUrl || '');
     result.localBlob=new Blob([local.png],{type:'image/png'});
-    let preview=asset.folderPortraitPreview===true;
+    let preview=asset.folderPortraitPreview===true || asset.linkPortraitPreview===true;
+    const oldLink=snapshot.card.source?.kind==='link' && !snapshot.card.source.portraitHash &&
+      (!asset.createdAt || !snapshot.card.source.importedAt || asset.createdAt===snapshot.card.source.importedAt);
     const oldScan=record?.localArtId==null && snapshot.card.folderPortraitHash && local.mime==='image/jpeg';
-    if(!preview && oldScan && local.width<=192 && local.height<=256){
-      if(snapshot.card.folderPortraitHash===disk){
+    if(!preview && local.mime==='image/jpeg' && local.width<=192 && local.height<=256 && (oldLink || oldScan)){
+      if(root.TALinkImport?.legacyPreview(snapshot.card,asset)){
+        preview=true;
+      }else if(oldLink || snapshot.card.folderPortraitHash===disk){
         const generated=await root.TAFolderImport.makeAvatar(decoded.bytes);
         const payload=url=>url.slice(url.indexOf(',')+1).replace(/\s/g,'');
         preview=payload(generated.dataUrl)===payload(asset.dataUrl);
-      }else result.unverifiedThumbnail=true;
+      }else if(oldScan)result.unverifiedThumbnail=true;
     }
     if(preview){
       result.preferDisk=true;result.thumbnail=true;

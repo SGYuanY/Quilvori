@@ -64,7 +64,9 @@ try {
         enableEmbeddedAsarIntegrityValidation: true, onlyLoadAppFromAsar: true,
       },
       win: { icon: stageFile('img/quilvori.ico') },
-      portable: { requestExecutionLevel: 'user', unpackDirName: false },
+      // In electron-builder 26.18, true leaves UNPACK_DIR_NAME unset. NSIS
+      // then extracts to its per-launch directory and cleans up only that copy.
+      portable: { requestExecutionLevel: 'user', unpackDirName: true },
       mac: {
         icon: stageFile('img/quilvori.png'), category: 'public.app-category.productivity',
         identity: process.env.CSC_LINK || process.env.CSC_NAME ? undefined : '-',

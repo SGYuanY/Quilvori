@@ -32,6 +32,8 @@
       cardToCharacter(raw: Obj): Obj;
       bookToCharacterBook(book: Book): Book;
       worldInfoToBook(raw: Obj, fallback: string, fromCharacterBook?: boolean): Book;
+      hasStoryGate(extensions: Slot): boolean;
+      closeStoryGate(row: Obj, embedded: boolean): Obj;
     };
     TAWorldSync: { same(a: unknown, b: unknown): boolean };
     TAResourceSource?: {clean(value: unknown): Obj | null};
@@ -218,7 +220,15 @@
   function viewRaw(raw: Obj): Obj {
     const result = viewCard(root.TAFormats.cardToCharacter(raw));
     const book = embedded(raw);
-    if (book) result.character_book = bookView(readBook(book),String(result.name),false);
+    if (book) {
+      const view = bookView(readBook(book),String(result.name),false);
+      const entries = obj(view.entries);
+      for (const [index,row] of (book.entries as Obj[]).entries()) {
+        if (root.TAFormats.hasStoryGate(row.extensions) && row.enabled !== false)
+          assign(obj(entries[entryUid(row,index)]),'enabled',row.enabled);
+      }
+      result.character_book = view;
+    }
     return result;
   }
   function rowLabel(path: string[],...sides: (Obj | undefined)[]): string {
@@ -370,6 +380,8 @@
       if (object(after.character_book)) data.character_book = asNativeBook(after.character_book,embedded(raw),object(before.character_book) ? before.character_book : undefined,retainedBook);
       else delete data.character_book;
     }
+    const book = embedded(result);
+    if (book) for (const row of book.entries as Obj[]) root.TAFormats.closeStoryGate(row,true);
     return result;
   }
   function materializeBook(plan: Plan,merged: Obj,view: Obj): Book | null {
@@ -458,7 +470,12 @@
       const a = other.character_book, b = primary.character_book, rows: Obj = {};
       for (const [key,row] of Object.entries(obj(b.entries))) {
         const existing = own(obj(a.entries),key);
-        rows[key] = existing === undefined ? row : carryCommon(existing,row);
+        const next = obj(existing === undefined ? row : carryCommon(existing,row));
+        const source = obj(obj(row).extensions), destination = {...obj(next.extensions)};
+        // Both card chunks describe one playable story. A rule is authored
+        // content even when it originally appeared in just one PNG variant.
+        for (const field of ['quilvori_story','quilvori_story_enabled']) assign(destination,field,own(source,field));
+        rows[key] = {...next,extensions:destination};
       }
       aligned.character_book = {fields:carryCommon(obj(a.fields),obj(b.fields)),entries:rows,order:b.order!};
     }

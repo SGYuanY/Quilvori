@@ -37,6 +37,7 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
   };
   const regen=await edge('Courier route','Unreferenced managed entry');
   const keep=await edge('Ally','Keep in graph'),linked=await edge('Pen pals','Letters'),removed=await edge('Rivals','Removed');
+  const caseOnly=await edge('Patrol','Named only by a saved dialogue expectation');
   const first=await download('#export-graph');
   assert.equal(JSON.parse(first.bytes).name,'关系图 (2)');
   const dump=()=>run(()=>{const lib=TAUI.state.lib;return {
@@ -48,6 +49,7 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
   assert.equal(initial.n,3);const oldBooks=initial.protected;
   const fromEdge=(book,id)=>book.entries.find(row=>row.graphSource?.edgeId===id);
   const recoverable=fromEdge(b,regen),alive=fromEdge(b,keep),orphan=fromEdge(b,linked),lost=fromEdge(b,removed);
+  const expected=fromEdge(b,caseOnly);
   assert.notEqual(alive.id,orphan.id);assert.notEqual(alive.stUid,orphan.stUid);
   await open('lore');await select('#book-select',b.id);
   await wait(id=>TAUI.state.sel.book===id || document.querySelector('[data-book-field=name]')?.value==='关系图 (2)','select the generated book',b.id);
@@ -56,6 +58,16 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
   await click('#new-entry');await input('#lore-editor [data-field=comment]','An independent page');
   await input('#lore-editor [data-field=content]','This page was written by hand.');
   assert.ok(await run(()=>TAUI.flush()));
+  await run(()=>{document.querySelector('[data-context=trigger]').open=true;});
+  await wait(()=>!!document.querySelector('[data-dialogue-name]'),'open dialogue case');
+  await input('[data-dialogue-name]','The patrol');await input('#lore-sample','Birch and River are on Patrol.');
+  await click('.dialogue-expect summary');await select('[data-dialogue-expect="'+expected.id+'"]','on');
+  await click('[data-dialogue-save]');await wait(()=>TAUI.state.lib.dialogueTests.length===1 && !document.querySelector('#app').inert,'case saved');
+  const verdict=()=>run(()=>{
+    const l=TAUI.state.lib,c=l.dialogueTests[0],book=TAStore.byId(l.worldBooks,c.bookId);
+    return TADialogueTests.run(book,c).checks[0].verdict;
+  });
+  assert.equal(await verdict(),'pass');
 
   await open('quick');await click('#new-qr');await input('#qr-body [data-field=name]','Correspondence');
   await select('[data-ref-world]',b.id);await select('[data-ref-scope]','selected');
@@ -76,12 +88,13 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
     await run(id=>document.querySelector('[data-edge="'+id+'"]').dispatchEvent(new MouseEvent('click',{bubbles:true})),id);
     await click('#del-edge');
   };
-  await remove(linked);await remove(removed);
+  await remove(linked);await remove(removed);await remove(caseOnly);
   await select('#edge-from',after.other);await select('#edge-to',7);const extra=await edge('Courier','New connection');
   const again=await download('#export-graph'),native=JSON.parse(again.bytes);
   assert.equal(again.filename,'Harbor graph.json');assert.equal(native.name,'Harbor graph');
   assert.equal(native.entries[alive.stUid].depth,9);assert.match(native.entries[alive.stUid].comment,/Meadow/);
   assert.equal(native.entries[orphan.stUid].content.includes('Letters'),true);
+  assert.equal(native.entries[expected.stUid].content,expected.content);
   assert.ok(Object.values(native.entries).some(e=>e.content==='This page was written by hand.'));
   assert.ok(!Object.values(native.entries).some(e=>e.keysecondary.includes('Rivals')));
   assert.ok(!again.bytes.toString().includes('graphSource'));
@@ -90,6 +103,8 @@ suite('graph-sync',async ({run,wait,open,click,input,download})=>{
   assert.deepEqual(reread.protected,oldBooks);assert.equal(reread.n,3);assert.equal(reread.book.id,b.id);
   assert.equal(fromEdge(reread.book,keep).id,alive.id);assert.equal(fromEdge(reread.book,extra).stUid,native.entries[fromEdge(reread.book,extra).stUid].uid);
   assert.equal(reread.book.entries.find(e=>e.id===orphan.id).graphSource,undefined);
+  assert.equal(reread.book.entries.find(e=>e.id===expected.id).graphSource,undefined);
+  assert.equal(await verdict(),'pass','the stored test still names the same local entry after reload');
   assert.ok(!reread.book.entries.some(e=>e.id===lost.id));
   const savedHistory=await run(id=>TAHistory.list('worldBooks',id),b.id);
   assert.ok(savedHistory.some(row=>row.reason==='关系图同步前' && row.value.entries.some(e=>e.id===lost.id)));

@@ -235,12 +235,28 @@ function createCardWorldFormats(resourceSource) {
             return next++;
         });
     }
+    // A native reader without the companion extension must always see a disabled
+    // entry. Keep the author's editable switch separately in both wire formats.
+    function hasStoryGate(extensions) {
+        return !!extensions && (Object.hasOwn(extensions, 'quilvori_story') || Object.hasOwn(extensions, 'quilvori_story_enabled'));
+    }
+    function storyWireFields(entry) {
+        return hasStoryGate(entry.stExtensions) ? { quilvori_story_enabled: entry.enabled !== false } : {};
+    }
+    function closeStoryGate(row, embedded) {
+        if (!hasStoryGate(fields(row.extensions)))
+            return row;
+        return Object.assign(row, {
+            ...(!embedded || Object.hasOwn(row, 'disable') ? { disable: true } : {}),
+            ...(embedded || Object.hasOwn(row, 'enabled') ? { enabled: false } : {}),
+        });
+    }
     function bookToWorldInfo(book) {
         const entries = {};
         const ids = entryNumbers(book.entries || []);
         (book.entries || []).forEach((entry, index) => {
             const position = positionById(entry.position);
-            entries[String(ids[index])] = {
+            entries[String(ids[index])] = closeStoryGate({
                 uid: ids[index],
                 key: [...(entry.keys || [])],
                 keysecondary: [...(entry.secondaryKeys || entry.secondary_keys || [])],
@@ -280,8 +296,8 @@ function createCardWorldFormats(resourceSource) {
                 matchScenario: false,
                 matchCreatorNotes: false,
                 ...entry.stSettings,
-                ...((entry.stExtensions || entry.category) ? { extensions: { ...entry.stExtensions, ...(entry.category ? { realmweave_category: entry.category } : {}) } } : {}),
-            };
+                ...((entry.stExtensions || entry.category) ? { extensions: { ...entry.stExtensions, ...storyWireFields(entry), ...(entry.category ? { realmweave_category: entry.category } : {}) } } : {}),
+            }, false);
         });
         const source = resourceSource(book.source);
         return { ...book.stBookFields, ...(book.name ? { name: book.name } : {}), ...(book.description ? { description: book.description } : {}), entries, ...(book.stOriginalData ? { originalData: bookToCharacterBook(book) } : {}), ...((book.stBookExtensions || source) ? { extensions: { ...book.stBookExtensions, ...(source ? { quilvori_source: source } : {}) } } : {}) };
@@ -302,7 +318,7 @@ function createCardWorldFormats(resourceSource) {
             extensions: { ...book.stBookExtensions, ...(source ? { quilvori_source: source } : {}) },
             entries: (book.entries || []).map((entry, index) => {
                 const position = positionById(entry.position);
-                return {
+                return closeStoryGate({
                     id: ids[index],
                     keys: [...(entry.keys || [])],
                     secondary_keys: [...(entry.secondaryKeys || [])],
@@ -326,6 +342,7 @@ function createCardWorldFormats(resourceSource) {
                         prevent_recursion: false,
                         delay_until_recursion: false,
                         ...entry.stExtensions,
+                        ...storyWireFields(entry),
                         ...Object.fromEntries(Object.entries(entry.stSettings || {}).flatMap(([key, val]) => {
                             const alias = stExtensionNames[key];
                             return alias ? [[alias, val]] : [];
@@ -334,7 +351,7 @@ function createCardWorldFormats(resourceSource) {
                         ...(entry.matchWholeWords != null ? { match_whole_words: entry.matchWholeWords } : {}),
                         ...(entry.category ? { realmweave_category: entry.category } : {}),
                     },
-                };
+                }, true);
             }),
         };
     }
@@ -437,6 +454,12 @@ function createCardWorldFormats(resourceSource) {
             const content = ((standalone || embedded) ? entry.content : undefined) ?? entry['正文'] ?? entry.body ?? entry.content ?? '';
             const extras = otherFields(entry, ['uid', 'id', 'comment', 'name', 'content', 'body', 'key', 'keys', 'keysecondary', 'secondary_keys', 'secondaryKeys', 'constant', 'selective', 'order', 'insertion_order', 'position', 'enabled', 'disable', 'depth', 'outletName', 'selectiveLogic', 'caseSensitive', 'matchWholeWords', 'category', 'extensions', '条目名', '触发关键词', '正文']);
             const extensions = otherFields(nativeExtensions, ['position', 'depth', 'outlet_name', 'selectiveLogic', 'realmweave_category', 'case_sensitive', 'match_whole_words']);
+            const hasGate = hasStoryGate(nativeExtensions);
+            if (hasGate) {
+                delete extensions.quilvori_story_enabled;
+                if (!Object.hasOwn(extensions, 'quilvori_story'))
+                    extensions.quilvori_story = null;
+            }
             const settings = embedded ? {} : extras;
             for (const [key, alias] of Object.entries(stExtensionNames)) {
                 if (!['caseSensitive', 'matchWholeWords', 'outletName'].includes(key) && nativeExtensions[alias] !== undefined && settings[key] === undefined)
@@ -457,7 +480,8 @@ function createCardWorldFormats(resourceSource) {
                 selective: optionalSwitch(entry.selective) ?? false,
                 order: entryNumber(entry.order ?? entry.insertion_order, 100),
                 position: positionFromSt(standalone ? (entry.position ?? nativeExtensions.position) : (nativeExtensions.position ?? entry.position)),
-                enabled: entry.disable !== undefined ? !optionalSwitch(entry.disable) : optionalSwitch(entry.enabled) ?? true,
+                enabled: hasGate ? nativeExtensions.quilvori_story_enabled === true :
+                    entry.disable !== undefined ? !optionalSwitch(entry.disable) : optionalSwitch(entry.enabled) ?? true,
                 depth: entryNumber(entry.depth ?? nativeExtensions.depth, 4),
                 outletName: entryText(entry.outletName ?? nativeExtensions.outlet_name),
                 selectiveLogic: entryNumber(entry.selectiveLogic ?? nativeExtensions.selectiveLogic, 0),
@@ -490,6 +514,8 @@ function createCardWorldFormats(resourceSource) {
                 const companion = entry.stUid === undefined ? undefined : companions.get(entry.stUid);
                 if (!companion)
                     continue;
+                if (!hasStoryGate(entry.stExtensions) && hasStoryGate(companion.stExtensions))
+                    entry.enabled = companion.enabled;
                 if (companion.stEmbedded)
                     entry.stEmbedded = companion.stEmbedded;
                 if (companion.stExtensions)
@@ -509,7 +535,8 @@ function createCardWorldFormats(resourceSource) {
         };
     }
     return { POSITIONS, positionById, positionFromSt, singleCard, signatureMetadata, characterToCard, cardToCharacter,
-        bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields };
+        bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields,
+        hasStoryGate, closeStoryGate };
 }
 "use strict";
 /// <reference lib="dom" />
@@ -535,7 +562,9 @@ async function backupBlob(packet) {
             // Splitting between a surrogate pair would encode the two halves separately.
             if (end < text.length && last >= 0xd800 && last <= 0xdbff)
                 end--;
-            yield JSON.stringify(text.slice(start, end)).slice(1, -1);
+            const slice = text.slice(start, end);
+            // Image data URLs consist entirely of JSON-safe characters.
+            yield /["\\\x00-\x1f\ud800-\udfff]/.test(slice) ? JSON.stringify(slice).slice(1, -1) : slice;
             start = end;
         }
         yield '"';
@@ -591,21 +620,12 @@ async function backupBlob(packet) {
         yield array ? ']' : '}';
         ancestors.delete(value);
     }
-    const blobs = [];
-    let pieces = [], length = 0, deadline = performance.now() + 8;
-    function seal() {
-        if (!pieces.length)
-            return;
-        blobs.push(new Blob([pieces.join('')]));
-        pieces = [];
-        length = 0;
-    }
+    const fragments = parts(packet, 0);
+    const encoder = new TextEncoder();
+    let deadline = performance.now() + 8;
     const host = globalThis;
-    for (const fragment of parts(packet, 0)) {
-        pieces.push(fragment);
-        length += fragment.length;
-        if (length >= chunkSize || pieces.length >= 4096) {
-            seal();
+    const stream = new ReadableStream({
+        async pull(controller) {
             if (performance.now() >= deadline) {
                 if (host.scheduler?.postTask)
                     await host.scheduler.postTask(() => { }, { priority: 'background' });
@@ -613,10 +633,23 @@ async function backupBlob(packet) {
                     await new Promise(resolve => setTimeout(resolve, 0));
                 deadline = performance.now() + 8;
             }
-        }
-    }
-    seal();
-    return new Blob(blobs, { type: 'application/json;charset=utf-8' });
+            const pieces = [];
+            let length = 0;
+            while (length < chunkSize && pieces.length < 4096) {
+                const next = fragments.next();
+                if (next.done) {
+                    if (pieces.length)
+                        controller.enqueue(encoder.encode(pieces.join('')));
+                    controller.close();
+                    return;
+                }
+                pieces.push(next.value);
+                length += next.value.length;
+            }
+            controller.enqueue(encoder.encode(pieces.join('')));
+        },
+    });
+    return new Response(stream, { headers: { 'Content-Type': 'application/json;charset=utf-8' } }).blob();
 }
 /* Workshop formats share the typed card and world book converters. */
 (function (root) {
@@ -661,7 +694,7 @@ async function backupBlob(packet) {
       findRegex: script.findRegex || '',
       replaceString: script.replaceString || '',
       trimStrings: [...(script.trimStrings || [])],
-      placement: (script.placement && script.placement.length) ? script.placement.map(Number) : [2],
+      placement: asNumberList(script.placement),
       disabled: !!script.disabled,
       markdownOnly: !!script.markdownOnly,
       promptOnly: !!script.promptOnly,
@@ -678,7 +711,8 @@ async function backupBlob(packet) {
       if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
       else if (typeof json.findRegex === 'string') list = [json];
     }
-    if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' || Array.isArray(script))) {
+    if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' ||
+        Array.isArray(script) || typeof script.findRegex !== 'string')) {
       throw new Error('请选择包含正则脚本的 SillyTavern JSON 文件。');
     }
     return list.map((script) => blankRegex({
@@ -753,8 +787,9 @@ async function backupBlob(packet) {
   }
 
   function qrFromImport(json) {
-    const source = json.qrList ?? json.replies ?? [];
-    if (!Array.isArray(source)) throw new Error('快捷回复里没有 qrList');
+    const source = json?.qrList ?? json?.replies;
+    if (!Array.isArray(source) || source.some(reply => !reply || typeof reply !== 'object' || Array.isArray(reply) ||
+        !['label','title','message','mes'].some(key=>typeof reply[key]==='string'))) throw new Error('快捷回复里没有 qrList');
     const native = Array.isArray(json.qrList);
     return {
       name: json.name || '导入的快捷回复',
@@ -934,6 +969,10 @@ async function backupBlob(packet) {
     for (const ref of [...library.quickReplySets.map(set=>set.workSource),currentReplyReference]) {
       if (ref?.bookId != null && String(ref.bookId) === String(book.id))
         for (const id of ref.entryIds || []) references.add(String(id));
+    }
+    for (const test of library.dialogueTests || []) {
+      if (root.TAStore.sameId(test.bookId,book.id))
+        for (const expectation of test.expectations) references.add(String(expectation.id));
     }
     const links = Array.isArray(book.graphSource.links) ? book.graphSource.links : [];
     const former = new Map(links.filter(link=>link && incoming.has(String(link.edgeId))).map(link=>[String(link.edgeId),link]));

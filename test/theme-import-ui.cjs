@@ -197,6 +197,16 @@ async function exercise() {
     return !!document.querySelector('#toasts [role=alert]') || !!panel.querySelector('[role=alert]')?.textContent.trim();
   }),'a visible file error');
   assert.deepEqual(await snapshot(),revised,'Malformed JSON leaves the current theme and saved themes intact');
+  const brandSchemes=await run(()=>{
+    const resolved=TARoomTheme.resolve('home',{bg:'#faf4f0',lacquer:'#241f27'},false);
+    try {
+      return [0,1].map(panelOpacity=>{
+        TAThemeAppearance.apply({kind:'sillytavern',appearance:{panelOpacity}},TAUI.state.lib,resolved);
+        return document.body.style.getPropertyValue('--st-nav-scheme');
+      });
+    } finally { TAUI.applyTheme(); }
+  });
+  assert.deepEqual(brandSchemes,['light','dark'],'A transparent dark rail uses the light canvas behind it for the wordmark');
   assert.deepEqual(outside,[],'Theme preview, navigation and application must make no remote requests');
   win.destroy();
   console.log('Theme preview, local wallpapers, persistence, reimport, invalid files and Japanese settings passed.');

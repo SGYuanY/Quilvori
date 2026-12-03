@@ -35,8 +35,17 @@
     const tint = id => [...String(id || '')].reduce((sum, char) => sum + char.codePointAt(0), 0) % 4;
     stage.innerHTML = `<section class="collection-home" aria-labelledby="collection-heading">
       <header class="collection-heading">
-        <div class="collection-heading-copy"><span class="collection-imprint" aria-hidden="true"><img src="img/emblem.svg" alt=""><span>QUILVORI<span class="collection-imprint-rule"></span></span></span><div class="collection-title-row"><span class="collection-title-vine" aria-hidden="true"></span><h2 id="collection-heading">${root.TACollectionControls.titleMarkup('home')}</h2><span class="collection-title-vine" aria-hidden="true"></span></div><p>${tr('把喜欢的人物与世界，安放在这里。')}</p></div>
-        <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/ShangguanQian/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
+        <div class="collection-heading-copy">
+          <span class="collection-imprint" aria-hidden="true">
+            <picture><source media="(prefers-reduced-motion: reduce)" srcset="img/quilvori.png"><img class="imprint-logo" src="img/emblem.svg?v=holo-quill" alt="" width="76" height="76"></picture>
+            <img class="imprint-wordmark" src="img/wordmark.svg" alt="" width="108" height="55">
+          </span>
+          <div class="collection-heading-text">
+            <div class="collection-title-row"><span class="collection-title-vine" aria-hidden="true"></span><h2 id="collection-heading">${UI.pageTitleMarkup()}</h2><span class="collection-title-vine" aria-hidden="true"></span></div>
+            <p>${tr('把喜欢的人物与世界，安放在这里。')}</p>
+          </div>
+        </div>
+        <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
       </header>
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
@@ -48,6 +57,9 @@
     const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
     syncButton.textContent=tr('overview.title');
     host.querySelector('.collection-project').before(root.TASyncOverviewPanel.mountButton(syncButton));
+    const trash=document.createElement('button');trash.type='button';trash.className='collection-repository collection-trash-link';
+    trash.dataset.trashOpen='';trash.setAttribute('aria-haspopup','dialog');trash.textContent=tr('trash.title');
+    trash.onclick=root.TAIntegrityPanel.openTrash;host.querySelector('.collection-project').prepend(trash);
     const moveFilter = root.TACollectionControls.mountFilters(host.querySelector('.collection-filters'));
     const showPage = mountGalleryPager(host.querySelector('[data-shelf-pages]'),prefs,items => {
       grid.innerHTML = items.map(({kind,item}) => {
@@ -55,21 +67,22 @@
         const imageId=character ? item.avatarAssetId : item.coverAssetId;
         const avatar=imageId!=null && imageId!=='' && assetsById.get(String(imageId));
         const recent = character && latest?.id === item.id;
-        const author = typeof item.creator === 'string' && item.creator.trim() ? item.creator : '';
+        const author = root.TAResourceSource.clean(item.source)?.author.name ||
+          (typeof item.creator === 'string' ? item.creator.trim() : '');
         const title = esc(name), id = esc(item.id);
         const identity=root.TAWorkPage.localId(item,duplicates[kind]);
         const pinned = item.shelfPinned === true, pinAction = esc(tr(pinned ? '取消书架置顶' : '在书架置顶'));
         return `<article class="collection-item collection-${kind} collection-tone-${tint(item.id)}">
           <div class="collection-display"><button type="button" class="collection-open" data-collection-open="${id}" data-collection-type="${kind}" aria-label="${esc(tr('workPage.open'))} · ${esc(root.TAWorkPage.itemLabel(item,duplicates[kind]))}">
             <span class="collection-cover ${avatar ? 'collection-has-portrait' : ''}">
-              ${avatar ? `<img class="collection-portrait" src="${esc(UI.imageUrl(avatar))}" alt="" loading="lazy" decoding="async"><span class="collection-portrait-shade"></span><span class="collection-portrait-caption" data-no-translate>${title}</span>` : `<span class="collection-book-frame" aria-hidden="true"></span><span class="collection-cover-top">${tr(character ? '角色卡' : '世界书')}</span><span class="collection-cover-emblem" aria-hidden="true"><img src="img/emblem.svg" alt=""></span><span class="collection-cover-title" data-no-translate>${title}</span><span class="collection-cover-flourish" aria-hidden="true">✦</span><span class="collection-cover-bottom" aria-hidden="true">QUILVORI</span>`}
+              ${avatar ? `<img class="collection-portrait" src="${esc(UI.imageUrl(avatar))}" alt="" loading="lazy" decoding="async"><span class="collection-portrait-shade"></span><span class="collection-portrait-caption" data-no-translate>${title}</span>` : `<span class="collection-book-frame" aria-hidden="true"></span><span class="collection-cover-top">${tr(character ? '角色卡' : '世界书')}</span><span class="collection-cover-emblem" aria-hidden="true"><img src="img/emblem-small.svg" alt=""></span><span class="collection-cover-title" data-no-translate>${title}</span><span class="collection-cover-flourish" aria-hidden="true">✦</span><span class="collection-cover-bottom" aria-hidden="true">QUILVORI</span>`}
               <span class="collection-spine" aria-hidden="true"></span><span class="collection-cover-ornament" aria-hidden="true"></span>
               ${recent ? `<span class="collection-bookmark" aria-label="${esc(tr('最近编辑'))}">${icon('clock')}</span>` : ''}
             </span><span class="collection-open-hint">${tr('workPage.open')}${icon('arrow')}</span>
           </button><button type="button" class="collection-peek" data-collection-peek="${id}" data-collection-type="${kind}" aria-label="${esc(tr('原文预览'))} · ${title}">${icon('eye')}</button></div>
           <div class="collection-caption"><button type="button" class="collection-pin" data-collection-pin="${id}" data-collection-type="${kind}" aria-pressed="${pinned}" aria-label="${pinAction} · ${title}" title="${pinAction}">${icon('pin')}</button><span class="collection-category">${tr(character ? '角色卡' : '世界书')}${recent ? `<span class="collection-recent">${tr('最近编辑')}</span>` : ''}</span><h3 data-no-translate>${title}</h3>${identity ? `<small class="work-page-id" data-no-translate>${esc(identity)}</small>` : ''}<p>${author ? `<span data-no-translate>${esc(author)}</span>` : character ? tr('未署名') : `${(item.entries || []).length} ${tr('条设定')}`}</p>${character && item.tags?.length ? `<div class="collection-tags" data-no-translate>${item.tags.slice(0,2).map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}</div>
         </article>`;
-      }).join('') || `<div class="collection-empty"><img src="img/emblem.svg" alt=""><h3>${tr(collection.length ? '没有找到这件藏品' : '收藏从这里开始')}</h3><p>${tr(collection.length ? '换个关键词，或看看其他分类。' : '导入角色卡或世界书，也可以写下你的第一份作品。')}</p><div class="row">${collection.length ? `<button type="button" class="btn" data-collection-reset>${tr('清除筛选')}</button>` : `<button type="button" class="btn" data-collection-import="card">${tr('导入角色卡')}</button><button type="button" class="btn" data-collection-import="book">${tr('导入世界书')}</button>`}</div></div>`;
+      }).join('') || `<div class="collection-empty"><img src="img/emblem-small.svg" alt=""><h3>${tr(collection.length ? '没有找到这件藏品' : '收藏从这里开始')}</h3><p>${tr(collection.length ? '换个关键词，或看看其他分类。' : '导入角色卡或世界书，也可以写下你的第一份作品。')}</p><div class="row">${collection.length ? `<button type="button" class="btn" data-collection-reset>${tr('清除筛选')}</button>` : `<button type="button" class="btn" data-collection-import="card">${tr('导入角色卡')}</button><button type="button" class="btn" data-collection-import="book">${tr('导入世界书')}</button>`}</div></div>`;
     });
     const paint = (reset = false,reveal) => {
       const term = prefs.query.trim().toLocaleLowerCase();
@@ -77,7 +90,11 @@
         if (prefs.kind !== 'all' && prefs.kind !== row.kind) return false;
         if (!term) return true;
         const item = row.item;
-        row.search ??= [item.name,item.creator,item.description,...(item.tags || [])].filter(Boolean).join(' ').toLocaleLowerCase();
+        if (row.search === undefined) {
+          const source = root.TAResourceSource.clean(item.source);
+          row.search = [item.name,item.creator,source?.author.name,source?.postUrl,item.description,...(item.tags || [])]
+            .filter(Boolean).join(' ').toLocaleLowerCase();
+        }
         return row.search.includes(term);
       });
       host.querySelectorAll('[data-collection-kind]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.collectionKind === prefs.kind)));
@@ -221,7 +238,9 @@
         UI.fillLesson(host.querySelector('#prompt-lesson'), [
           UI.t('prompt.lead', { name: exported.name, count: exported.prompts.length }),
           ...exported.prompts.map((prompt, index) => {
-            const where = UI.t(prompt.injection_position === 1 ? '作者注位置，深度 4' : '普通插入位置');
+            const where = prompt.injection_position === 1
+              ? UI.t('prompt.absoluteDepth',{depth:prompt.injection_depth})
+              : UI.t('普通插入位置');
             const bodyText = String(prompt.content || '').replace(/\s+/g, ' ').trim();
             return UI.t('prompt.block', {
               n: index + 1,
@@ -327,18 +346,18 @@
         const character = UI.charById(member.characterId);
         const talk = F.talkativeness(member.talkativeness);
         return `<div class="paper" data-member="${index}" style="padding:10px;margin-bottom:8px">
-          <div class="row"><strong>${UI.esc(character ? character.name : '已删除的角色')}</strong><label class="check"><input type="checkbox" data-m="enabled" ${member.enabled !== false ? 'checked' : ''}>上场</label><button type="button" class="btn btn-small btn-danger" data-m-del>移除</button></div>
+          <div class="row"><strong data-no-translate>${UI.esc(character ? character.name : UI.t('已删除的角色'))}</strong><label class="check"><input type="checkbox" data-m="enabled" ${member.enabled !== false ? 'checked' : ''}>上场</label><button type="button" class="btn btn-small btn-danger" data-m-del>移除</button></div>
           <label class="field"><span class="field-label">话多 ${talk.toFixed(2)}</span><input type="range" min="0" max="1" step="0.05" data-m="talk" value="${talk}"></label>
         </div>`;
       }).join('')}</div>
-      <div class="row"><select id="add-member"><option value="">添加角色</option>${missing.map((character) => `<option value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select><button type="button" class="btn" id="add-member-btn">加入</button></div>
+      <div class="row"><select id="add-member"><option value="">添加角色</option>${missing.map((character) => `<option data-no-translate value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select><button type="button" class="btn" id="add-member-btn">加入</button></div>
     </div><aside class="paper" id="group-preview"></aside></div>`;
     const paintPreview = () => {
-      body.querySelector('#group-preview').innerHTML = `<p class="eyebrow">CAST</p><h2></h2><p class="muted"></p><ol></ol>`;
+      body.querySelector('#group-preview').innerHTML = `<p class="eyebrow">CAST</p><h2 data-no-translate></h2><p class="muted"></p><ol></ol>`;
       const aside = body.querySelector('#group-preview');
-      aside.querySelector('h2').textContent = group.name || '未命名群';
-      aside.querySelector('p.muted').textContent = (F.ACTIVATION.find((item) => item.id === group.activation) || {}).label || '';
-      aside.querySelector('ol').innerHTML = group.members.map((member) => `<li>${member.enabled === false ? '（未上场）' : ''}${UI.esc(UI.charById(member.characterId)?.name || '缺失')} · ${F.talkativeness(member.talkativeness).toFixed(2)}</li>`).join('');
+      aside.querySelector('h2').textContent = group.name || UI.t('未命名群');
+      aside.querySelector('p.muted').textContent = UI.t((F.ACTIVATION.find((item) => item.id === group.activation) || {}).label || '');
+      aside.querySelector('ol').innerHTML = group.members.map((member) => `<li>${member.enabled === false ? UI.esc(UI.t('（未上场）')) : ''}<span data-no-translate>${UI.esc(UI.charById(member.characterId)?.name || UI.t('缺失'))}</span> · ${F.talkativeness(member.talkativeness).toFixed(2)}</li>`).join('');
     };
     paintPreview();
     UI.bindFields(body, group, paintPreview,['groups',group.id]);
@@ -368,17 +387,17 @@
     const chats = lib.chats.filter((item) => UI.matchQuery(item.name + item.characterName));
     const current = chats.find((item) => item.id === UI.state.sel.chat) || chats[0] || null;
     if (current) UI.state.sel.chat = current.id;
-    const backgrounds = lib.assets.filter((asset) => asset.kind === 'background' || asset.kind === 'avatar');
+    const backgrounds = lib.assets.filter((asset) => asset.kind === 'background' || asset.kind === 'avatar' || Store.sameId(asset.id,lib.settings.chatBackgroundAssetId));
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" id="import-chat">导入 JSON / JSONL</button>
       <button type="button" class="btn" id="export-chat" ${current ? '' : 'disabled'}>导出阅读稿</button>
       <button type="button" class="btn btn-danger" id="del-chat" ${current ? '' : 'disabled'}>删除</button>
-      <label class="dark-muted">背景<select id="chat-bg"><option value="">无</option>${backgrounds.map((asset) => `<option value="${UI.esc(asset.id)}"${lib.settings.chatBackgroundAssetId === asset.id ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select></label>
+      <label class="dark-muted">背景<select id="chat-bg"><option value="">无</option>${backgrounds.map((asset) => `<option data-no-translate value="${UI.esc(asset.id)}"${Store.sameId(lib.settings.chatBackgroundAssetId,asset.id) ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select></label>
       ${hint('导入 jsonl 或消息数组，也可拖进来。背景只影响这页。导出的阅读稿不会写回酒馆。')}
     </div>${UI.picker(chats, current && current.id, (item) => `${item.messages.length} 条`)}<div id="chat-body"></div>`;
     UI.bindPicker(stage, (id) => { UI.state.sel.chat = id; UI.renderStage(); });
     stage.querySelector('#chat-bg').onchange = (event) => {
-      lib.settings.chatBackgroundAssetId = event.target.value || null;
+      lib.settings.chatBackgroundAssetId = Store.byId(backgrounds,event.target.value)?.id ?? null;
       UI.markDirty('settings');
       UI.renderStage();
     };
@@ -416,7 +435,7 @@
     const query = UI.state.passageQuery || '';
     body.innerHTML = `<div class="chat-wrap"><div class="paper stack">
       <strong>书签</strong>
-      <div id="bookmark-list">${current.bookmarks.map((mark) => `<button type="button" class="btn btn-small bookmark" data-jump="${mark.index}">#${mark.index} ${UI.esc(mark.excerpt)}</button>`).join('') || '<p class="muted">还没有书签</p>'}</div>
+      <div id="bookmark-list">${current.bookmarks.map((mark) => `<button type="button" class="btn btn-small bookmark" data-no-translate data-jump="${mark.index}">#${mark.index} ${UI.esc(mark.excerpt)}</button>`).join('') || '<p class="muted">还没有书签</p>'}</div>
     </div><div class="paper chat-paper" id="chat-paper">
       <div class="row"><input id="passage" type="text" placeholder="在这场聊天里找句子" value="${UI.esc(query)}"><button type="button" class="btn btn-small" id="prev-hit">上一处</button><button type="button" class="btn btn-small" id="next-hit">下一处</button><button type="button" class="btn btn-small" id="copy-sel">复制选段</button><button type="button" class="btn btn-small" id="mark-sel">选段做成书签</button></div>
       ${hint('涂选正文后再复制或做成书签。上一处、下一处在搜索命中之间跳。')}
@@ -427,7 +446,7 @@
     const bg = UI.assetById(lib.settings.chatBackgroundAssetId);
     if (bg) paper.style.backgroundImage = `linear-gradient(rgba(7,9,13,0.82), rgba(7,9,13,0.9)), url("${bg.dataUrl}")`;
     const log = body.querySelector('#chat-log');
-    let marks = [];
+    let marks = [], hitIndex = null;
     const renderLog = () => {
       const needle = (UI.state.passageQuery || '').trim();
       const pattern = needle ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') : null;
@@ -441,23 +460,24 @@
           }
         }
         html += UI.esc(text.slice(start));
-        return `<article class="msg ${message.is_user ? 'user' : ''}" data-index="${index}"><header><span class="who">${UI.esc(message.name)}</span><span>${UI.esc(message.send_date || '')}</span></header><div class="body">${html}</div></article>`;
+        return `<article class="msg ${message.is_user ? 'user' : ''}" data-index="${index}"><header><span class="who" data-no-translate>${UI.esc(message.name)}</span><span data-no-translate>${UI.esc(message.send_date || '')}</span></header><div class="body">${html}</div></article>`;
       }).join('');
       root.TAJournal.markChat(log,current);
       marks = [...log.querySelectorAll('mark')];
+      hitIndex = null;
       body.querySelector('#hit-count').textContent = needle ? `${marks.length} 处` : `${current.messages.length} 条消息`;
       if (root.TAI18n) root.TAI18n.localize(body.querySelector('#hit-count'));
     };
     renderLog();
     body.querySelector('#passage').addEventListener('input', (event) => {
       UI.state.passageQuery = event.target.value;
-      UI.state.hit = 0;
       renderLog();
     });
     const jump = (delta) => {
       if (!marks.length) return;
-      UI.state.hit = ((UI.state.hit || 0) + delta + marks.length) % marks.length;
-      marks[UI.state.hit].scrollIntoView({ block: 'center' });
+      const prior = hitIndex ?? (delta > 0 ? -1 : 0);
+      hitIndex = (prior + delta + marks.length) % marks.length;
+      marks[hitIndex].scrollIntoView({ block: 'center' });
     };
     body.querySelector('#next-hit').onclick = () => jump(1);
     body.querySelector('#prev-hit').onclick = () => jump(-1);
@@ -466,10 +486,22 @@
     });
     const selectionInLog = () => {
       const selection = window.getSelection();
-      if (!selection || selection.isCollapsed || !log.contains(selection.anchorNode)) return null;
-      const node = selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentElement;
-      const message = node.closest('[data-index]');
-      return { text: selection.toString().trim(), index: message ? Number(message.dataset.index) : 0 };
+      if (!selection?.rangeCount || selection.isCollapsed) return null;
+      const range = selection.getRangeAt(0);
+      if (!log.contains(range.commonAncestorContainer)) return null;
+      const parts = [];
+      let index = null;
+      for (const messageBody of log.querySelectorAll('.msg > .body')) {
+        if (!range.intersectsNode(messageBody)) continue;
+        const part = document.createRange();
+        part.selectNodeContents(messageBody);
+        if (range.compareBoundaryPoints(Range.START_TO_START,part)>0) part.setStart(range.startContainer,range.startOffset);
+        if (range.compareBoundaryPoints(Range.END_TO_END,part)<0) part.setEnd(range.endContainer,range.endOffset);
+        const text = part.toString();
+        if (index === null && text.trim()) index = Number(messageBody.closest('[data-index]').dataset.index);
+        parts.push(text);
+      }
+      return index === null ? null : {text:parts.join('\n').trim(),index};
     };
     body.querySelector('#copy-sel').onclick = () => {
       const picked = selectionInLog();
@@ -501,6 +533,7 @@
           if (answer !== 'yes') return;
         }
         const dataUrl = await readImage(file);
+        if (!await root.TAPortraitImage.readable(dataUrl)) throw new Error(file.name+' · '+UI.t('图片无法解码，请重新选择完整的图片文件。'));
         staged.push({ id: Store.uid('asset'), name: file.name, kind, dataUrl, mime: file.type, bytes: file.size, createdAt: new Date().toISOString() });
       }
       await commitCurrentLibrary(candidate => {
@@ -515,7 +548,8 @@
     const lib = UI.state.lib;
     const kind = UI.state.assetKind || 'all';
     const list = lib.assets.filter((asset) => (kind === 'all' || asset.kind === kind) && UI.matchQuery(asset.name));
-    const asset = list.find((item) => item.id === UI.state.sel.asset) || null;
+    const asset = Store.byId(list,UI.state.sel.asset);
+    UI.state.sel.asset = asset?.id ?? null;
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" data-kind="avatar">上传头像</button>
       <button type="button" class="btn" data-kind="expression">上传表情</button>
@@ -525,7 +559,7 @@
       <span class="dark-muted">库约 ${Math.round(Store.bytes(lib) / 1024)} KB</span>
       ${hint(Store.backend === 'indexedDB' ? '图片保存在本机。拖入的图片会作为头像。' : '按种类上传。超过约 400KB 会先问你，超过 1.6MB 不收。拖进来的图先当头像。')}
     </div>
-    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === (asset && asset.id) ? ' on' : ''}" data-id="${UI.esc(item.id)}"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><b>${UI.esc(item.name)}</b><small class="muted">${item.kind} · ${Math.max(1, Math.round((item.bytes || 0) / 1024))}KB</small></button>`).join('')}</div><div id="asset-side"></div></div>`;
+    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === asset?.id ? ' on' : ''}" data-id="${UI.esc(item.id)}"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><b data-no-translate>${UI.esc(item.name)}</b><small class="muted">${item.kind} · ${Math.max(1, Math.round((item.bytes || 0) / 1024))}KB</small></button>`).join('')}</div><div id="asset-side"></div></div>`;
     if (!list.length) stage.querySelector('#asset-grid').appendChild(UI.empty('素材库是空的', '上传头像、表情或聊天背景。大图会先提醒你。', '', null));
     stage.querySelectorAll('[data-kind]').forEach((button) => { button.onclick = () => ingestImagesFrom(button.dataset.kind); });
     stage.querySelectorAll('[data-filter]').forEach((button) => { button.onclick = () => { UI.state.assetKind = button.dataset.filter; UI.renderStage(); }; });
@@ -537,41 +571,55 @@
       return ingestImages(files, nextKind);
     }
     function paintSide() {
-      const current = lib.assets.find((item) => item.id === UI.state.sel.asset);
+      const current = Store.byId(list,UI.state.sel.asset);
       const side = stage.querySelector('#asset-side');
       if (!current) { side.innerHTML = '<div class="paper empty"><h3>点一张图</h3><p class="muted">然后指定给角色，或设成聊天背景。</p></div>'; return; }
       side.innerHTML = `<div class="paper stack">
         ${UI.field('名称', UI.text('name', current.name))}
         ${UI.field('种类', `<select data-field="kind">${[['avatar', '头像'], ['expression', '表情'], ['background', '背景']].map(([value, label]) => `<option value="${value}"${current.kind === value ? ' selected' : ''}>${label}</option>`).join('')}</select>`)}
-        ${UI.field('给角色当头像', `<select id="as-avatar"><option value="">选择角色</option>${lib.characters.map((character) => `<option value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select>`)}
+        ${UI.field('给角色当头像', `<select id="as-avatar"><option value="">选择角色</option>${lib.characters.map((character) => `<option data-no-translate value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select>`)}
         <button type="button" class="btn" id="set-avatar">设为头像</button>
-        ${UI.field('加入角色表情', `<select id="as-exp"><option value="">选择角色</option>${lib.characters.map((character) => `<option value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select>`)}
+        ${UI.field('加入角色表情', `<select id="as-exp"><option value="">选择角色</option>${lib.characters.map((character) => `<option data-no-translate value="${UI.esc(character.id)}">${UI.esc(character.name)}</option>`).join('')}</select>`)}
         <button type="button" class="btn" id="set-exp">加入表情</button>
         <button type="button" class="btn" id="set-bg">设为聊天背景</button>
         <button type="button" class="btn btn-danger" id="del-asset">删除素材</button>
       </div>`;
-      UI.bindFields(side, current, null,['assets',current.id,'metadata']);
+      UI.bindFields(side,current,(field,value)=>{
+        if(field==='name')stage.querySelector(`.asset-card[data-id="${CSS.escape(String(current.id))}"] b`).textContent=value;
+      },['assets',current.id,'metadata']);
+      side.querySelector('[data-field=kind]').addEventListener('change',()=>UI.renderStage());
+      side.querySelector('[data-field=name]').addEventListener('change',()=>{
+        if(!UI.matchQuery(current.name))UI.renderStage();
+      });
+      function setKind(nextKind) {
+        if(current.kind===nextKind)return;
+        current.kind=nextKind;
+        UI.markDirty('assets',current.id,'metadata');
+        UI.renderStage();
+      }
       side.querySelector('#set-avatar').onclick = () => {
         const character = UI.charById(side.querySelector('#as-avatar').value);
         if (!character) { UI.toast('先选角色'); return; }
         character.avatarAssetId = current.id;
-        current.kind = 'avatar';
-        UI.markDirty('characters',character.id); UI.markDirty('assets',current.id,'metadata');
+        UI.markDirty('characters',character.id);
+        setKind('avatar');
         UI.toast(`已设为「${character.name}」的头像`);
       };
       side.querySelector('#set-exp').onclick = () => {
         const character = UI.charById(side.querySelector('#as-exp').value);
         if (!character) { UI.toast('先选角色'); return; }
-        character.expressionAssetIds = character.expressionAssetIds || [];
-        if (!character.expressionAssetIds.includes(current.id)) character.expressionAssetIds.push(current.id);
-        current.kind = 'expression';
-        UI.markDirty('characters',character.id); UI.markDirty('assets',current.id,'metadata');
+        const ids = character.expressionAssetIds || [];
+        const first = ids.findIndex(id=>Store.sameId(id,current.id));
+        character.expressionAssetIds = first < 0 ? [...ids,current.id] :
+          ids.filter((id,index)=>index===first || !Store.sameId(id,current.id));
+        UI.markDirty('characters',character.id);
+        setKind('expression');
         UI.toast(`已加入「${character.name}」的表情`);
       };
       side.querySelector('#set-bg').onclick = () => {
         lib.settings.chatBackgroundAssetId = current.id;
-        current.kind = 'background';
-        UI.markDirty('settings'); UI.markDirty('assets',current.id,'metadata');
+        UI.markDirty('settings');
+        setKind('background');
         UI.toast('聊天背景已换上');
       };
       side.querySelector('#del-asset').onclick = () => deleteWork('assets',current,'删除图片会解除使用它的引用。删除后可在提示中撤销。');
@@ -1068,6 +1116,13 @@
   }
 
   let pendingRestore;
+  let exportingBackup = false;
+  function paintBackupExport(button) {
+    if (!button) return;
+    button.disabled = exportingBackup;
+    button.setAttribute('aria-busy', String(exportingBackup));
+    button.textContent = UI.t(exportingBackup ? '正在导出整库…' : '导出整库');
+  }
   function restoreMessage(message){
     // Validators append field addresses to their (worker-side) message keys.
     const field=message.indexOf(' (');
@@ -1095,6 +1150,7 @@
       <button type="button" class="btn" id="verify-backup" data-current-library>${UI.esc(UI.t('rehearse.open'))}</button>
       <button type="button" class="btn" id="load-backup" data-current-library>从备份恢复</button>
       <button type="button" class="btn" id="restore-work" data-current-library>恢复单件作品</button>
+      <button type="button" class="btn" data-trash-open data-current-library aria-haspopup="dialog">${UI.esc(UI.t('trash.title'))}</button>
       ${Store.hasMigrationBackup ? '<button type="button" class="btn" id="migration-backup">'+UI.esc(UI.t('下载迁移前存档'))+'</button>' : ''}
       <button type="button" class="btn" id="backup-demo">载入示例</button>
       <button type="button" class="btn btn-danger" id="backup-clear">清空库</button>
@@ -1109,6 +1165,7 @@
       <p class="help">${UI.t('合并前逐项对比差异；替换会用备份覆盖整个资料库。')}</p>
     </div>`;
     mountPageAssist(stage, 'backup');
+    stage.querySelector('[data-trash-open]').onclick=root.TAIntegrityPanel.openTrash;
     root.TAIntegrityPanel.detachedCases(stage,lib);
     root.TAIntegrityPanel.alternatives(stage,lib);
     root.TAHistoryPanel.mountOverview(stage);
@@ -1170,6 +1227,8 @@
           content.prepend(note);
         }
         const warning=root.TABackupRehearsalPanel.replaceWarning(replaceLoss);
+        const trashNote=document.createElement('p');trashNote.className='help';trashNote.textContent=UI.t('trash.resetWarning');
+        content.prepend(trashNote);
         if(warning){
           const note=document.createElement('p');note.className='help';note.dataset.replaceOmissions='';note.textContent=warning;content.prepend(note);
         }
@@ -1221,8 +1280,12 @@
         UI.downloadText('Quilvori-before-migration.json',raw);
       } catch (error) { UI.toast(UI.t(error.message),{kind:'error'}); }
     });
-    stage.querySelector('#save-backup').onclick = async event => {
-      const button=event.currentTarget;button.disabled=true;
+    const exportButton = stage.querySelector('#save-backup');
+    paintBackupExport(exportButton);
+    exportButton.onclick = async () => {
+      if (exportingBackup) return;
+      exportingBackup = true;
+      paintBackupExport(exportButton);
       try{
         let packet;
         if(root.TALibraryDB.database()){
@@ -1253,7 +1316,11 @@
         else UI.downloadJson(filename,packet);
         UI.toast(packet.workState?'整库已导出':UI.t('已导出作品库，文件仅含当前作品。'));
         UI.showExport(filename, '整库 JSON。回到「整库备份」，拖进来再选替换或合并。');
-      }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}finally{button.disabled=false;}
+      }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}
+      finally{
+        exportingBackup=false;
+        paintBackupExport(document.getElementById('save-backup'));
+      }
     };
     stage.querySelector('#load-backup').onclick = async () => restoreFile(await UI.pickFile('.json,application/json'));
     stage.querySelector('#restore-work').onclick = async () => restoreFile(await UI.pickFile('.json,application/json'),true);
@@ -1273,19 +1340,35 @@
       ['导入', '左侧「导入角色卡」接受 JSON 或带 chara 的 PNG。「导入世界书」接受酒馆 {entries}，也接受条目名、触发关键词、正文。页面上方的虚线框可以直接拖。'],
       ['书写', '角色卡工坊写字段。世界书看板改条目。段落预设会写成真正的作者注、世界书、正则和快捷回复。'],
       ['检查', '人设一致性检查始终做空字段、重复和关键词。配置了模型之后，同一页的「语义检查」才读前后矛盾。'],
-      ['导出到酒馆', '角色卡 JSON 或 PNG 放到 SillyTavern 的 characters，或在角色列表里导入。世界书 JSON 放到 worlds，或在世界信息里导入。正则数组放到正则扩展。快捷回复放到 Quick Reply。表情图片放到该角色目录下的 expressions。世界书只在你选了表情包时记下套名。'],
+      ['导出到酒馆', 'tutorial.stFiles'],
       ['文件夹', '桌面版可以用页面上方的按钮选定人物卡文件夹和世界书文件夹，并读取里面已有的文件。两条路径会写在页面上。'],
     ];
-    stage.innerHTML = `<div class="paper stack"><p class="eyebrow">GUIDE</p><h2>从打开到放进酒馆</h2>${steps.map(([title, body], index) => `<section><h3>${index + 1}. ${title}</h3><p>${body}</p></section>`).join('')}<div class="row"><button type="button" class="btn btn-primary" id="walk-demo">用示例走一遍导入、检查和导出</button><a class="btn" href="lore.html">去世界书页</a><a class="btn" href="check.html">去检查页</a></div><div id="walk-out"></div></div>`;
+    stage.innerHTML = `<div class="paper stack"><p class="eyebrow">GUIDE</p><h2>从打开到放进酒馆</h2>${steps.map(([title, body], index) => `<section><h3>${index + 1}. ${title}</h3><p data-no-translate>${UI.esc(UI.t(body))}</p></section>`).join('')}<div class="row"><button type="button" class="btn btn-primary" id="walk-demo">用示例走一遍导入、检查和导出</button><a class="btn" href="lore.html">去世界书页</a><a class="btn" href="check.html">去检查页</a></div><div id="walk-out" aria-live="polite"></div></div>`;
     stage.querySelector('#walk-demo').onclick = () => {
-      const lib = UI.state.lib;
-      const book = lib.worldBooks[0];
-      const character = lib.characters[0];
-      const imported = book ? F.worldInfoToEntries(F.bookToWorldInfo(book)) : [];
-      const findings = character ? F.checkConsistency(lib, character.id, book && book.id) : [];
-      const cardName = character ? `${UI.safeName(character.name)}.json` : '角色卡.json';
-      const bookName = book ? `${UI.safeName(book.name)}.json` : '世界书.json';
-      stage.querySelector('#walk-out').innerHTML = `<ol class="lesson"><li>导入：示例世界书「${UI.esc(book ? book.name : '')}」拆出 ${imported.length} 条，第一条是「${UI.esc(imported[0] ? imported[0].comment : '')}」。</li><li>检查：对「${UI.esc(character ? character.name : '')}」跑规则检查，得到 ${findings.length} 条。语义检查要等模型配置好。</li><li>导出：${UI.esc(cardName)} 放到酒馆 characters；${UI.esc(bookName)} 放到酒馆 worlds。正则是 regex-scripts.json，快捷回复是各套自己的 JSON。</li></ol>`;
+      const sample = Store.emptyLibrary();
+      const character = {id:'tutorial-card', ...F.cardToCharacter({
+        name:'Mira', description:UI.t('tutorial.keeper'), first_mes:UI.t('tutorial.greeting'),
+      })};
+      const entryName = UI.t('tutorial.beacon');
+      const book = {id:'tutorial-book', ...F.worldInfoToBook({name:UI.t('tutorial.logbook'), entries:{
+        0:{uid:0, comment:entryName, key:[entryName], content:UI.t('tutorial.signal')},
+      }})};
+      sample.characters.push(character);
+      sample.worldBooks.push(book);
+      const findings = F.checkConsistency(sample, character.id, book.id);
+      const cardFile = UI.safeName(character.name) + '.json';
+      const bookFile = UI.safeName(book.name) + '.json';
+      const output = stage.querySelector('#walk-out');
+      const lines = [
+        UI.t('tutorial.imported', {book:book.name, count:book.entries.length, entry:book.entries[0].comment}),
+        UI.t('tutorial.checked', {card:character.name, count:findings.length}),
+        UI.t('tutorial.exported', {card:cardFile, book:bookFile}),
+      ];
+      output.innerHTML = `<ol class="lesson" data-no-translate>${lines.map(line => `<li>${UI.esc(line)}</li>`).join('')}</ol>
+        <div class="row"><button class="btn btn-small" type="button" data-sample-card>${UI.esc(UI.t('导出角色卡 JSON'))}</button>
+        <button class="btn btn-small" type="button" data-sample-book>${UI.esc(UI.t('导出世界书 JSON'))}</button></div>`;
+      output.querySelector('[data-sample-card]').onclick = () => UI.downloadJson(cardFile, F.characterToCard(character));
+      output.querySelector('[data-sample-book]').onclick = () => UI.downloadJson(bookFile, F.bookToWorldInfo(book));
     };
   }
 

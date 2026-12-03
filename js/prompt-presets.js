@@ -9,6 +9,7 @@ var TAPromptPresets = (() => {
    * @property {PromptId} [id] Local library ID, assigned when the import is accepted.
    * @property {PromptId} [stIdentifier] Native identifier used in prompt_order.
    * @property {boolean} [stOrderOmitted]
+   * @property {Partial<Pick<NativePrompt,'system_prompt'|'forbid_overrides'|'injection_position'|'injection_depth'|'injection_order'|'injection_trigger'>>} [stSettings]
    * @property {string} name
    * @property {string} role
    * @property {string} kind
@@ -28,6 +29,8 @@ var TAPromptPresets = (() => {
    * @property {boolean} forbid_overrides
    * @property {number} injection_position
    * @property {number} injection_depth
+   * @property {number} [injection_order]
+   * @property {string[]} [injection_trigger]
    * @property {string} atelier_kind
    */
   /** @typedef {{character_id: PromptId, order: {identifier: PromptId, enabled: boolean}[]}} NativeOrder */
@@ -122,6 +125,23 @@ var TAPromptPresets = (() => {
         kind: text(row.atelier_kind, path + '.atelier_kind') || kindFromName(name),
         enabled: flag(row.enabled, path + '.enabled') ?? true,
       };
+      /** @type {NonNullable<PromptBlock['stSettings']>} */
+      const settings = {};
+      if (typeof row.system_prompt === 'boolean') settings.system_prompt = row.system_prompt;
+      const locked = flag(row.forbid_overrides, path + '.forbid_overrides');
+      if (locked !== undefined) settings.forbid_overrides = locked;
+      for (const key of /** @type {const} */ (['injection_position', 'injection_depth', 'injection_order'])) {
+        const value = row[key];
+        if (value == null) continue;
+        if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw invalid(path + '.' + key);
+        settings[key] = value;
+      }
+      if (row.injection_trigger != null) {
+        const triggers = list(row.injection_trigger, path + '.injection_trigger');
+        if (!triggers.every(item => typeof item === 'string')) throw invalid(path + '.injection_trigger');
+        settings.injection_trigger = [...triggers];
+      }
+      if (Object.keys(settings).length) block.stSettings = settings;
       const idKey = row.identifier == null ? 'id' : 'identifier';
       const id = identifier(row[idKey], path + '.' + idKey);
       if (id !== undefined) {
@@ -173,12 +193,15 @@ var TAPromptPresets = (() => {
     for (const [i, block] of (preset.blocks ?? []).entries()) {
       const id = block.stIdentifier ?? String(block.id ?? `atelier_${i}`);
       const role = block.role || 'system', enabled = block.enabled !== false;
+      const native = block.stSettings || {};
       prompts.push({
         identifier: id, name: block.name || '未命名块', role, content: block.content ?? '',
-        system_prompt: role === 'system', marker: false, enabled,
-        injection_position: block.kind === 'author_note' ? 1 : 0,
-        injection_depth: block.kind === 'author_note' ? 4 : 0,
-        forbid_overrides: false, atelier_kind: block.kind || 'custom',
+        system_prompt: native.system_prompt ?? (role === 'system'), marker: false, enabled,
+        injection_position: native.injection_position ?? (block.kind === 'author_note' ? 1 : 0),
+        injection_depth: native.injection_depth ?? (block.kind === 'author_note' ? 4 : 0),
+        ...(native.injection_order != null ? {injection_order:native.injection_order} : {}),
+        ...(native.injection_trigger ? {injection_trigger:[...native.injection_trigger]} : {}),
+        forbid_overrides: native.forbid_overrides ?? false, atelier_kind: block.kind || 'custom',
       });
       if (!block.stOrderOmitted || enabled) scope.order.push({identifier: id, enabled});
     }

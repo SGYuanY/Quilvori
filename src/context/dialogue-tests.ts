@@ -1,7 +1,7 @@
 // Compare the same dialogue and assertions across revisions of one world book.
 (() => {
   type Id = string | number;
-  type Settings = {budget: number; scanDepth: number; recursion: boolean};
+  type Settings = {budget: number; scanDepth: number; recursion: boolean; storyScene?:unknown};
   type Entry = {id: Id; comment?: string; position?: string; order?: number; depth?: number;
     outletName?: string; stSettings?: {role?: number}};
   type Book = {id: Id; entries: Entry[]};
@@ -31,7 +31,7 @@
   function run(book: Book, testCase: Case) {
     if (!app.TAStore.sameId(book.id, testCase.bookId)) throw new Error('资料库已变化，请重新打开。');
     const {budget, scanDepth, recursion, dialogue} = testCase;
-    const settings = {budget, scanDepth, recursion};
+    const settings = {budget, scanDepth, recursion,storyScene:testCase.storyScene};
     const simulation = app.TAContext.simulate(book, dialogue, settings);
     const active: Injection[] = [];
     // The simulator's selected list is in budget-allocation order. Its groups
@@ -65,7 +65,8 @@
     if (!checks.length) status = 'unasserted';
     else if (missed.length || unexpected.length) status = 'fail';
     else if (missing.length || checks.some(row => row.verdict === 'verify')) status = 'review';
-    const input = {bookId: testCase.bookId, caseId: testCase.id, dialogue, budget, scanDepth, recursion};
+    const input = {bookId: testCase.bookId, caseId: testCase.id, dialogue, budget, scanDepth, recursion,
+      ...(testCase.storyScene ? {storyScene:testCase.storyScene} : {})};
     return {input, status, active, checks, missed, unexpected, missing, verify, tokens: simulation.spent,
       outletTokens: simulation.outletTokens, budgetUsed: simulation.budgetUsed, limit: simulation.limit};
   }
@@ -76,6 +77,7 @@
     const priorChecks = new Map(before.checks.map(row => [String(row.id), row]));
     if (!app.TAStore.sameId(a.bookId, b.bookId) || String(a.caseId) !== String(b.caseId) ||
       a.dialogue !== b.dialogue || a.budget !== b.budget || a.scanDepth !== b.scanDepth || a.recursion !== b.recursion ||
+      JSON.stringify(a.storyScene)!==JSON.stringify(b.storyScene) ||
       priorChecks.size !== after.checks.length || after.checks.some(row => priorChecks.get(String(row.id))?.expected !== row.expected)) {
       throw new Error('资料库已变化，请重新打开。');
     }

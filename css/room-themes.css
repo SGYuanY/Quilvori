@@ -16,7 +16,7 @@ body.room-theme:where(:not(.collection-page)) .shell { background:var(--bg); }
 body.room-theme:where(:not(.collection-page)) .main { background:radial-gradient(ellipse at 80% 0%,var(--accent-soft),transparent 65%),var(--bg); }
 body.room-theme:where(:not(.collection-page)) .nav { background:linear-gradient(145deg,color-mix(in srgb,var(--lacquer) 88%,var(--brass)),var(--lacquer) 65%); border-right-color:var(--line); box-shadow:6px 0 26px #00000020; }
 body.room-theme:where(:not(.collection-page)) .top { background:transparent; border-bottom-color:var(--line); }
-body.room-theme:where(:not(.collection-page)) .brand .mark { background:transparent; border:0; box-shadow:none; filter:grayscale(.85) sepia(.2) brightness(1.1); }
+body.room-theme:where(:not(.collection-page)) .brand .mark { background:transparent; border:0; box-shadow:none; }
 body.room-theme:where(:not(.collection-page)) :is(.brand strong,.top h1) { color:var(--ink); }
 body.room-theme:where(:not(.collection-page)) :is(.brand em,.nav-section-label,.rail-label,.top .eyebrow) { color:var(--muted); }
 body.room-theme:where(:not(.collection-page)) :is(.nav-btn,.rail-char,.nav-tools>summary,.nav-library>summary,.nav-local,.ws-icon-button,.ws-command-trigger) { color:var(--muted); }

@@ -853,6 +853,7 @@
       lines.push(input.modules.map(key=>ai.MODULES[key]).filter(Boolean).map(tr).join(' / '));
     if(input.ideas?.length)add('已采用灵感',input.ideas.map((idea,index)=>(index+1)+'. '+idea).join('\n'));
     if(input.instruction)add('本轮补充',input.instruction);
+    if(input.availableCharacters?.length)add('可供模型引用的角色',input.availableCharacters.map(row=>row.name+' (#'+row.id+')').join(', '));
     for(const target of input.targets || []){
       const fields=target.fields.map(key=>tr(ai.CARD_FIELDS[key] || ai.ENTRY_FIELDS[key] || key));
       add('可修改栏位',(target.name ?? target.id)+' · '+fields.join(', '));

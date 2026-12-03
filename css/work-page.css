@@ -1,3 +1,4 @@
+@import url("story-rules.css");
 /* Collection detail uses the current room's surfaces, ink and accent. */
 .work-page { max-width: 68rem; margin-inline:auto; color:var(--ink); }
 .work-page a:focus-visible,.work-editor-links a:focus-visible {outline:2px solid var(--brass);outline-offset:3px;}

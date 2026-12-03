@@ -18,7 +18,7 @@ const guide=[
   'Open http://127.0.0.1:8765/ in a modern browser and keep the server running.',
   'Use the same browser, address and port to return to this library. Use Backup',
   'to save a copy before clearing browser data or moving to another device.','',
-  'Corresponding source','https://github.com/ShangguanQian/Quilvori/archive/refs/tags/v'+version+'.zip',
+  'Corresponding source','https://github.com/SGYuanY/Quilvori/archive/refs/tags/v'+version+'.zip',
   'Project license and asset credits are in LICENSE, NOTICE and LICENSING.md.','',
 ].join('\n');
 sources.set('START-HERE.txt',Buffer.from(guide,'utf8'));

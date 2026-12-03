@@ -5,6 +5,7 @@ import { webcrypto } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { deflateSync } from 'node:zlib';
 const require=createRequire(import.meta.url),{createDownloader,isPublicAddress}=require('../electron/remote-import');
 const context=vm.createContext({console,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,URL,crypto:webcrypto,structuredClone,btoa,atob,Date,Map,Set,AbortController,setTimeout,clearTimeout,fetch:()=>{throw Error('No live network in import tests');}});
 for(const file of ['png','formats','store','entry-impact','library-actions','link-import','ai-tasks'])vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),context,{filename:file});
@@ -12,6 +13,60 @@ const L=context.TALinkImport,S=context.TAStore,A=context.NIJANAI,encode=value=>n
 const source='https://example.com/books/book.json?download=1',entry={uid:7,comment:'规矩',content:'听雨楼夜里不劝酒。',key:[],keysecondary:['夜里'],constant:true,selective:true,disable:true,position:4,depth:9,order:407};
 const world=()=>({name:'听雨楼志',entries:{7:{...entry}}}),file=value=>({url:source,filename:'book.json',bytes:encode(value)});
 let count=0;async function test(name,run){await run();count++;console.log('ok',name);}
+function portrait(rgba) {
+ function chunk(type,data){
+   const raw=Buffer.alloc(12+data.length);raw.writeUInt32BE(data.length);raw.write(type,4);data.copy(raw,8);
+   raw.writeUInt32BE(context.TAPng.crc32(raw.subarray(4,-4)),raw.length-4);return raw;
+ }
+ const head=Buffer.alloc(13);head.writeUInt32BE(2);head.writeUInt32BE(1,4);head[8]=8;head[9]=6;
+ return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',head),chunk('IDAT',deflateSync(Buffer.from([0,...rgba,8,15,22,0]))),chunk('IEND',Buffer.alloc(0))]);
+}
+const portraitCard={spec:'chara_card_v2',data:{name:'Harbor guide',description:'At the quay.'}};
+async function linkedPortrait(rgba,format=0){
+ const raw=portrait(rgba),bytes=context.TAPng.embedChara(raw,JSON.stringify(portraitCard,null,format));
+ const thumbnail={dataUrl:'data:image/jpeg;base64,'+Buffer.from(rgba).toString('base64'),mime:'image/jpeg',bytes:4};
+ return L.prepare({url:'https://example.org/guide.png',bytes},{kind:'character',keepOriginalPortrait:true,makeAvatar:async()=>thumbnail});
+}
+await test('a link preserves full PNG art, identifies portrait-only changes and reopens the correct locally edited edition',async()=>{
+ const red=await linkedPortrait([255,0,0,255]),blue=await linkedPortrait([0,0,255,255]),reformatted=await linkedPortrait([255,0,0,255],2);
+ assert.notEqual(red.fingerprint,blue.fingerprint);assert.equal(red.fingerprint,reformatted.fingerprint);
+ assert.deepEqual(Buffer.from(red.avatar.dataUrl.split(',')[1],'base64'),portrait([255,0,0,255]));
+ assert.equal(red.thumbnail.linkPortraitPreview,true);assert.equal(red.avatar.linkPortraitPreview,undefined);
+ const lib=S.emptyLibrary(),first=L.plan(lib,red,'First');A.commit(lib,first);
+ lib.characters[0].description='My local revision';lib.characters[0].avatarAssetId='my-choice';
+ const next=L.plan(lib,blue,'New picture');A.commit(lib,next);
+ assert.notEqual(first.cardId,next.cardId);assert.equal(lib.characters.length,2);
+ assert.equal(lib.characters[0].avatarAssetId,'my-choice');assert.equal(lib.characters[0].description,'My local revision');
+ assert.equal(L.plan(lib,reformatted,'Same red').existingId,first.cardId);assert.equal(L.plan(lib,blue,'Same blue').existingId,next.cardId);
+});
+await test('unmarked historical link thumbnails can be upgraded and undone without overwriting manual text or a selected replacement',async()=>{
+ const red=await linkedPortrait([255,0,0,255]),blue=await linkedPortrait([0,0,255,255]),lib=S.emptyLibrary();
+ A.commit(lib,L.plan(lib,red,'Saved name'));
+ const old=lib.characters[0],asset=lib.assets[0];Object.assign(asset,red.thumbnail);delete asset.linkPortraitPreview;
+ delete old.source.portraitHash;old.source.fingerprint=red.legacyFingerprint;old.description='Keep my edit';
+ assert.equal(L.legacyPreview(old,asset),true);assert.notEqual(L.plan(lib,blue,'Blue').cardId,old.id);
+ const before=JSON.stringify(lib),upgrade=L.plan(lib,red,'Original name'),receipt=A.commit(lib,upgrade);
+ assert.equal(upgrade.existingId,old.id);assert.equal(old.description,'Keep my edit');assert.equal(old.name,'Saved name');
+ assert.notEqual(old.avatarAssetId,asset.id);assert.equal(S.byId(lib.assets,old.avatarAssetId).mime,'image/png');
+ assert.equal(L.plan(lib,red,'Again').operations.length,0);
+ L.undo(lib,receipt);assert.equal(JSON.stringify(lib),before);
+ lib.assets.push({id:'manual',kind:'avatar',mime:'image/jpeg',name:'My new image',dataUrl:'data:image/jpeg;base64,YQ==',createdAt:'later'});
+ old.avatarAssetId='manual';const again=L.plan(lib,red,'Old edition');A.commit(lib,again);
+ assert.equal(again.existingId,old.id);assert.equal(old.avatarAssetId,'manual');assert.equal(old.description,'Keep my edit');
+});
+await test('native world UIDs distinguish otherwise equal editions while historical fingerprints protect edited manuscripts',async()=>{
+ const make=uid=>({name:'Harbor',entries:{[uid]:{uid,comment:'Quay',content:'Stay nearby.',key:['quay']}}});
+ const lib=S.emptyLibrary(),zero=await L.prepare(file(make(0))),seven=await L.prepare(file(make(7)));
+ assert.notEqual(zero.fingerprint,seven.fingerprint);assert.equal(zero.legacyFingerprint,seven.legacyFingerprint);
+ const first=L.plan(lib,zero,'First');A.commit(lib,first);const old=lib.worldBooks[0];
+ old.source.fingerprint=zero.legacyFingerprint;old.entries[0].content='My edited manuscript.';
+ assert.equal(L.plan(lib,zero,'Again').existingId,first.bookId);
+ const second=L.plan(lib,seven,'Revised UID');A.commit(lib,second);
+ assert.equal(lib.worldBooks.length,2);assert.equal(old.entries[0].content,'My edited manuscript.');
+ assert.deepEqual(Object.keys(context.TAFormats.bookToWorldInfo(old).entries),['0']);
+ assert.deepEqual(Object.keys(context.TAFormats.bookToWorldInfo(lib.worldBooks[1]).entries),['7']);
+ assert.equal(L.plan(lib,seven,'Repeat').existingId,second.bookId);
+});
 await test('GitHub file URLs normalize to raw downloads while attachment signatures stay transient',()=>{
  assert.equal(L.normalizeUrl(' <https://github.com/author/repo/blob/main/books/a.json?raw=1#x> '),'https://raw.githubusercontent.com/author/repo/main/books/a.json');
  const signed='https://cdn.discordapp.com/attachments/123/456/book.json?ex=123&is=456&hm=abc';assert.equal(L.normalizeUrl(signed),signed);assert.equal(L.safeUrl(signed),'https://cdn.discordapp.com/attachments/123/456/book.json');

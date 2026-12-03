@@ -246,6 +246,57 @@
   // File authorizations and common versions belong to this device, outside library exports.
   const bindingStores={worldBooks:'worldSync',characters:'cardSync'};
   const syncRange=name=>IDBKeyRange.bound([name],[name,[]]);
+  // Existing v6 databases already have this control store, including releases
+  // without its optional file indexes. Separate keys keep drafts out of list reads.
+  const trashInfo='trashSummary',trashBody='trashReceipt';
+  const noTrash=()=>Object.assign(new Error('trash.gone'),{code:'trash-missing'});
+  function addTrash(control,record){
+    const {summary,receipt,related}=record;
+    control.add(summary,[trashInfo,summary.id]);
+    control.add({receipt,related},[trashBody,summary.id]);
+  }
+  function removeTrash(control,id,abort,purge=false){
+    // A visible summary can still be purged when its payload was damaged.
+    // Restoring requires both halves of the original receipt.
+    const info=[trashInfo,id],payload=[trashBody,id],summary=control.getKey(info);
+    summary.onsuccess=()=>{if(summary.result===undefined)abort(noTrash());else control.delete(info);};
+    if(purge){control.delete(payload);return;}
+    const body=control.get(payload);
+    body.onsuccess=()=>{
+      if(!Array.isArray(body.result?.receipt) || !Array.isArray(body.result?.related))abort(new Error('trash.damaged'));
+      else control.delete(payload);
+    };
+  }
+  async function listTrash(){
+    const table=activeDatabase.transaction('library').objectStore('library');
+    const [head,items]=await Promise.all([request(table.get(headKey)),request(table.getAll(syncRange(trashInfo)))]);
+    if(headIdentity(head)!==libraryIdentity)throw staleRevision();
+    return items.sort(root.TAStore.trashNewest);
+  }
+  async function getTrash(id){
+    const table=activeDatabase.transaction('library').objectStore('library');
+    const [head,summary,body]=await Promise.all([request(table.get(headKey)),request(table.get([trashInfo,id])),request(table.get([trashBody,id]))]);
+    if(headIdentity(head)!==libraryIdentity)throw staleRevision();
+    if(!summary)return null;
+    if(!Array.isArray(body?.receipt) || !Array.isArray(body?.related))throw new Error('trash.damaged');
+    return root.TAStore.trashRecord({summary,receipt:body.receipt,related:body.related});
+  }
+  function purgeTrash(ids){
+    const targets=root.TAStore.trashIds(ids);
+    if(!targets.length)return Promise.resolve();
+    return enqueue(()=>new Promise((resolve,reject)=>{
+      const tx=activeDatabase.transaction('library','readwrite'),control=tx.objectStore('library');
+      let failure;
+      const abort=error=>{if(!failure){failure=error;tx.abort();}};
+      tx.onabort=()=>reject(storageError(failure || tx.error));
+      tx.oncomplete=()=>{announceCommit();resolve();};
+      const head=control.get(headKey);
+      head.onsuccess=()=>{
+        if(headIdentity(head.result)!==libraryIdentity){abort(staleRevision());return;}
+        for(const id of targets)removeTrash(control,id,abort,true);
+      };
+    }));
+  }
   function workBinding(kind,id) {
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
     return activeDatabase ? readControl(activeDatabase,[bindingStores[kind],id]).then(value=>value ?? null) : Promise.resolve(null);
@@ -475,7 +526,7 @@
   }
   function commit(db,expected,batch,options={}) {
     const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer}=options;
-    const history=root.TAHistory;
+    const history=root.TAHistory,trash=options.trash;
     const tables=['library',records];
     if (clear || transfer || snapshots.length || importSnapshots.length || options.restore) tables.push(...history.tables);
     if (clear || transfer || draft) tables.push('drafts');
@@ -484,7 +535,7 @@
       const tx=db.transaction(tables,'readwrite'),control=tx.objectStore('library'),parts=tx.objectStore(records);
       let failure;
       const abort=error=>{if (!failure) {failure=error;tx.abort();}};
-      tx.onabort=()=>reject(failure || storageError(tx.error));
+      tx.onabort=()=>reject(storageError(failure || tx.error));
       tx.oncomplete=()=>{resolve(expected+1);if(db.name===liveName)announceCommit();};
       const get=control.get(headKey);
       get.onsuccess=()=>{
@@ -504,6 +555,11 @@
           try {
             if (guard && !guard()) { abort(conflict());return; }
             if (options.undo==='discard') {control.delete(undoKey);control.delete(checkpointKey);}
+            else if (options.undo==='current') {
+              // Recovery must not resurrect an item after its trash entry was purged.
+              control.put({full:true,rows:batch.rows},checkpointKey);
+              control.put({checkpoint:true},undoKey);
+            }
             else if (previous?.full || previous?.data) {
               // A bulk operation already has the independent recovery copy. Keep it if a later
               // incremental write needs to replace its much smaller one-step inverse.
@@ -513,6 +569,18 @@
             if (batch.full) parts.clear();
             for (const row of batch.rows) parts.put(batch.full ? row : {...row,writeSeq:expected+1});
             updateBindings(control,batch,options,abort);
+            if(options.identity || clear || transfer?.mode==='replace'){
+              control.delete(syncRange(trashInfo));control.delete(syncRange(trashBody));
+            }
+            for(const record of options.migratedTrash || []){
+              if(!Object.hasOwn(record,'unreadableRaw')){addTrash(control,record);continue;}
+              // Preserve a damaged legacy body verbatim. Its summary can still
+              // be purged without blocking migration of the active manuscripts.
+              control.add(record.summary,[trashInfo,record.summary.id]);
+              if(record.unreadableRaw!==null)control.add({unreadableRaw:record.unreadableRaw},[trashBody,record.summary.id]);
+            }
+            if(trash?.add)addTrash(control,trash.add);
+            else if(trash)removeTrash(control,trash.remove,abort);
             const boundary=batch.full || transfer || clear || draft || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
             control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,
               identity:options.identity ?? headIdentity(old) ?? root.TAStore.uid('library')},headKey);
@@ -576,11 +644,13 @@
     try { migrated=localStorage.getItem(marker)==='1' || localStorage.getItem(store.KEY)===store.databaseRedirect; } catch (_) {}
     if (!root.indexedDB) {
       if (migrated) throw unavailable();
-      return store.load();
+      const initial=store.load();
+      if(initial.persistent && !initial.corrupt)store.cleanTrashSidecars();
+      return initial;
     }
     const db=await open();
     let {head,rows}=await loadedState(db);
-    let initial,archive,legacyDamage;
+    let initial,archive,legacyDamage,migrationSource;
     async function previousVersion() {
       const prior=await readControl(db,undoKey);
       try {
@@ -606,10 +676,12 @@
         initial=legacy;
       } else {
         if (!legacy.persistent && !legacy.fresh) {db.close();throw unavailable();}
-        archive=legacyRaw===null ? null : {raw:legacyRaw,previous:localStorage.getItem(store.KEY+'.previous')};
+        migrationSource=legacyRaw;
+        archive=legacyRaw===null ? null : {raw:store.withoutTrash(legacyRaw),previous:store.withoutTrash(localStorage.getItem(store.KEY+'.previous'))};
         try {
           const identity=store.uid('library');
-          const seq=await commit(db,0,pack(legacy.library),{undo:'discard',archive,identity,guard:()=>localStorage.getItem(store.KEY)===legacyRaw});
+          const seq=await commit(db,0,pack(legacy.library),{undo:'discard',archive,identity,migratedTrash:store.legacyTrashRecords(),
+            guard:()=>localStorage.getItem(store.KEY)===legacyRaw});
           head={seq,format,identity}; initial={...legacy,persistent:true,fresh:false};
         } catch (error) {
           ({head,rows}=await loadedState(db));
@@ -658,7 +730,7 @@
     const write=async (expected,batch,options)=>{
       try { return await commit(db,expected,batch,options); }
       catch (error) {
-        if (error.code!=='quota' || options.undo!=='keep') throw error;
+        if (error.code!=='quota' || !['keep','current'].includes(options.undo)) throw error;
         return commit(db,expected,batch,{...options,undo:'discard'});
       }
     };
@@ -668,6 +740,9 @@
       if(batch.full)flatCollections.clear();
     };
     store.backend='indexedDB';
+    store.listTrash=async()=>{if(locked)throw unavailable();return listTrash();};
+    store.getTrash=async id=>{if(locked)throw unavailable();return getTrash(id);};
+    store.purgeTrash=async ids=>{if(locked)throw unavailable();return purgeTrash(ids);};
     root.TALibraryDB.applyReviewedEdits=(review,selected,guard,replyReference)=>enqueue(async()=>{
       if(locked || currentRevision!==review.base || !guard())throw staleRevision();
       const affected=new Set();
@@ -687,11 +762,13 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation)=>{
       if (locked) throw new Error('请先恢复资料库。');
+      const trash=store.trashChange(trashMutation);
+      if(trash && (replacement || transfer?.mode==='replace'))throw conflict();
       let batch;
       const promote=scopes?.some(([field])=>flatCollections.has(field));
-      if (!promote && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
+      if (!trash && !replacement && !promote && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
       else {
         const data=store.verify(structuredClone(library));
         data.meta.updatedAt=new Date().toISOString();
@@ -699,7 +776,8 @@
       }
       return enqueue(async()=>{
         const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
-        await persist(batch,{guard,undo:'keep',snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,
+        await persist(batch,{guard,undo:trash?.add || replacement || transfer?.mode==='replace'?'current':'keep',
+          snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,
           identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
         if(transfer)clearEpoch=transfer.epoch;
       });
@@ -719,7 +797,22 @@
       if (!locked || raw!==damaged.raw) throw conflict();
       const batch=pack(store.verify(structuredClone(library)));
       const guard=legacyDamage ? ()=>localStorage.getItem(store.KEY)===legacyDamage.raw : undefined;
-      await enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive:legacyDamage,guard,transfer,fileBinding:{reset:true},syncHints,identity:store.uid('library')}));
+      const archive=legacyDamage ? {raw:store.withoutTrash(legacyDamage.raw),previous:store.withoutTrash(legacyDamage.previous)} : undefined;
+      const write=()=>enqueue(()=>persist(batch,{undo:damaged.previous?'preserve':'discard',fallback:damaged.previous,archive,guard,
+        transfer,fileBinding:{reset:true},syncHints,identity:store.uid('library')}));
+      if(legacyDamage){
+        await store.withLegacyLock(async()=>{
+          await write();
+          store.hasMigrationBackup=true;
+          try{
+            if(guard()){
+              localStorage.setItem(store.KEY,store.databaseRedirect);store.migratedLegacyTrash();
+              if(localStorage.getItem(store.KEY+'.previous')===legacyDamage.previous)localStorage.removeItem(store.KEY+'.previous');
+              localStorage.setItem(marker,'1');
+            }
+          }catch{/* The recovered IndexedDB transaction already committed. */}
+        });
+      }else await write();
       if(transfer)clearEpoch=transfer.epoch;
       locked=false;
     };
@@ -728,11 +821,20 @@
     if (!migrated && store.hasMigrationBackup) {
       archive ||= await readControl(db,archiveKey);
       try {
-        if (archive.raw===localStorage.getItem(store.KEY)) localStorage.setItem(store.KEY,store.databaseRedirect);
-        if (archive.previous && archive.previous===localStorage.getItem(store.KEY+'.previous')) localStorage.removeItem(store.KEY+'.previous');
+        const stillLegacy=localStorage.getItem(store.KEY);
+        if ((migrationSource!==undefined ? stillLegacy===migrationSource : store.withoutTrash(stillLegacy)===archive.raw)) {
+          localStorage.setItem(store.KEY,store.databaseRedirect);
+          store.migratedLegacyTrash();
+        }
+        if (archive.previous && archive.previous===store.withoutTrash(localStorage.getItem(store.KEY+'.previous'))) localStorage.removeItem(store.KEY+'.previous');
       } catch (_) {}
     }
-    if(!legacyDamage){try {localStorage.setItem(marker,'1');} catch (_) {}}
+    if(!legacyDamage){
+      try{
+        if(migrated && localStorage.getItem(store.KEY)===store.databaseRedirect)store.migratedLegacyTrash();
+        localStorage.setItem(marker,'1');
+      }catch{}
+    }
     return initial;
   }
   async function start(views) {
@@ -741,7 +843,7 @@
       connectReaders();
       // Reclaim storage left by a crash, including when normal startup needs recovery.
       void root.TABackupRehearsal?.cleanupAbandoned();
-      loaded=await adapt();
+      loaded=await root.TAStore.withLegacyLock(adapt);
       if (loaded.library) {
         await root.TAStudioDrafts?.load(activeDatabase).catch(()=>{loaded.draftWarning=true;});
         await root.TACreationRecords?.load(activeDatabase).catch(()=>{loaded.archiveWarning=true;});

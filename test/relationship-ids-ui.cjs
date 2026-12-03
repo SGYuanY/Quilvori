@@ -2,6 +2,69 @@
 const assert=require('node:assert/strict');
 const suite=require('./desktop-fixture.cjs');
 
+async function checkAssetSelection({open,run,click}){
+  await open('assets');
+  await run(async()=>{
+    const swatch=document.createElement('canvas').toDataURL('image/png');
+    const art=(id,kind)=>({id,name:'Picture '+id,kind,mime:'image/png',dataUrl:swatch});
+    const lib=TAStore.verify({characters:[{id:0,name:'Reed',expressionAssetIds:['0',0,'00']}],
+      assets:[art(0,'expression'),art('00','expression'),art(7,'background')],
+      chats:[{id:0,name:'Log',messages:[{name:'Reed',mes:'One line'}]}],settings:{chatBackgroundAssetId:'7'}});
+    await TAUI.commitLibrary(lib,[],true);TAUI.renderStage();
+  });
+  await click('.asset-card[data-id="0"]');await click('[data-filter=avatar]');
+  assert.deepEqual(await run(()=>[document.querySelectorAll('.asset-card').length,!!document.querySelector('#del-asset'),TAUI.state.sel.asset]),[0,false,null]);
+  await click('[data-filter=background]');assert.ok(await run(()=>!document.querySelector('#set-bg')));
+  await click('[data-filter=expression]');await click('.asset-card[data-id="0"]');
+  await run(()=>{document.querySelector('#as-exp').value='0';});await click('#set-exp');
+  await run(()=>{document.querySelector('#as-exp').value='0';});await click('#set-exp');
+  assert.ok(await run(()=>TAUI.flush()));
+  await open('assets');
+  assert.deepEqual(await run(()=>TAUI.state.lib.characters[0].expressionAssetIds),['0','00']);
+  const failed=await run(async()=>{
+    const saved=TAUI.pickFile;
+    const good=new File([await (await fetch(TAUI.state.lib.assets[0].dataUrl)).blob()],'valid.png',{type:'image/png'});
+    const bad=new File(['this PNG is incomplete'],'damaged.png',{type:'image/png'});
+    try{
+      TAUI.pickFile=async()=>[good,bad];await document.querySelector('[data-kind=avatar]').onclick();
+      const counts=[TAUI.state.lib.assets.length,document.querySelector('.toast-error .toast-message')?.textContent.includes(bad.name)];
+      TAUI.pickFile=async()=>[good];await document.querySelector('[data-kind=avatar]').onclick();
+      return [...counts,TAUI.state.lib.assets[0].name];
+    }finally{TAUI.pickFile=saved;}
+  });
+  assert.deepEqual(failed,[3,true,'valid.png']);
+  await open('chat');assert.equal(await run(()=>document.querySelector('#chat-bg').value),'7');
+  const background=value=>run(v=>{const el=document.querySelector('#chat-bg');el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));},value);
+  await background('');await background('7');assert.ok(await run(()=>TAUI.flush()));
+  await open('chat');
+  assert.deepEqual(await run(()=>[TAUI.state.lib.settings.chatBackgroundAssetId,document.querySelector('#chat-bg').value,
+    document.querySelector('#chat-paper').style.backgroundImage.includes('data:image/png'),
+    TAUI.state.lib.assets.some(a=>a.name==='damaged.png')]),[7,'7',true,false]);
+}
+
+async function checkGroupUndo({open,run,wait,click,download}){
+  await open('groups');await run(async()=>{
+    TAI18n.save({lang:'en'});
+    const lib=TAStore.verify({characters:[{id:0,name:'旁白'},{id:1,name:'收藏室'}],groups:[{id:'g',name:'角色卡',members:[{characterId:'0'}]}]});
+    await TAUI.commitLibrary(lib,[],true);TAUI.renderStage();
+  });
+  assert.deepEqual(await run(()=>['#members strong','#group-preview h2','#group-preview li span','#add-member option[value="1"]'].map(s=>document.querySelector(s).textContent)),
+    ['旁白','角色卡','旁白','收藏室']);
+  await click('#del-group');await click('#modal-root [data-act=yes]');await wait(()=>TAUI.state.lib.groups.length===0,'group deleted');
+  await run(()=>TAUI.openAddress('characters.html#0'));await click('[data-act=del]');await click('#modal-root [data-act=yes]');
+  await wait(()=>TAUI.state.lib.characters.length===1,'member deleted while group is absent');
+  const groupUndo='.toast:not(.toast-leaving)[data-toast-id="removed-groups-g"] .toast-action';
+  await click(groupUndo);
+  await wait(()=>!!document.querySelector('.toast-warning[data-toast-id="removed-groups-g"] .toast-action'),'undo explicitly waits for the missing character');
+  assert.equal(await run(()=>TAUI.state.lib.groups.length),0);
+  await click('.toast:not(.toast-leaving)[data-toast-id="removed-characters-0"] .toast-action');
+  await wait(()=>TAUI.state.lib.characters.length===2,'restore missing member first');
+  await click(groupUndo);await wait(()=>TAUI.state.lib.groups.length===1,'retry the prior undo');
+  await open('groups');
+  const actual=JSON.parse((await download('#export-group')).bytes);
+  assert.deepEqual([actual.name,actual.members[0].character_id,actual.members[0].name],['角色卡','0','旁白']);
+}
+
 suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   await open('backup');
   const backup=await run(()=>{
@@ -115,6 +178,9 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
     await click('[data-assist-apply]');
     await wait(()=>TATaskActivity.state('create:graph').phase==='saved' && !document.querySelector('#app').inert,'AI graph applied');
   }
+  // Graph models receive names and IDs only for characters explicitly offered on this page.
+  assert.deepEqual(await run(()=>TACreationAssist.context('graph',null,'Fixture').availableCharacters),[]);
+  for(const id of [0,7,'00','first','second'])await click('[data-cast-character="'+id+'"]');
   await generate([{label:'Rowan',characterId:'second'},{label:'Zero alias',characterId:'0'},{label:'Seven alias',characterId:7},
     {label:'Dock alias',characterId:'00'},{label:'North',characterId:''}]);
   assert.deepEqual(await run(()=>window.offeredIds),[0,7,'00','first','second']);
@@ -134,4 +200,7 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   expected[1][1]=null;
   assert.deepEqual(await bindings(),expected);
   console.log('Restored group roster, draggable graph endpoints, AI identity resolution and stale-preview rejection passed.');
+  await checkAssetSelection({open,run,click});
+  await checkGroupUndo({open,run,wait,click,download});
+  console.log('Mixed-ID asset selection, batch decoding, author names and retryable cross-deletion undo passed.');
 });

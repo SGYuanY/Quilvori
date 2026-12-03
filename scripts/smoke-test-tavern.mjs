@@ -1,7 +1,8 @@
 // Run a real SillyTavern checkout on loopback with disposable code, settings and data.
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
-import {cp,mkdir,open,readFile,realpath,writeFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {access,cp,mkdir,open,readFile,realpath,writeFile} from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -9,19 +10,23 @@ import {promisify} from 'node:util';
 import {nativeDialogueFixture} from './smoke-native-dialogue.mjs';
 const run=promisify(execFile);
 
-export async function startTestTavern(checkout,scratch) {
+export async function startTestTavern(checkout,scratch,{reuse=false}={}) {
   const source=await realpath(checkout),server=path.join(scratch,'test-tavern'),data=path.join(scratch,'tavern-users');
-  const archive=path.join(scratch,'server-source.tar');
-  await mkdir(server);await mkdir(data);
-  // Export only the installed revision's shipped server and default client, never its
-  // working copy, user profiles, config, credentials, plugins or third-party extensions.
-  const includes=['server.js','package.json','src','public','default','webpack.config.js','plugins.js',
-    ':(exclude)public/scripts/extensions/third-party/**'];
-  await run('git',['-C',source,'archive','--format=tar','-o',archive,'HEAD','--',...includes],{windowsHide:true});
-  await run('tar',['-xf',archive,'-C',server],{windowsHide:true});
-  await cp(path.join(source,'node_modules'),path.join(server,'node_modules'),{
-    recursive:true,dereference:true,filter:entry=>path.basename(entry)!=='.cache',
-  });
+  if (!reuse) {
+    const archive=path.join(scratch,'server-source.tar');
+    await mkdir(server);await mkdir(data);
+    // Export only the installed revision's shipped server and default client, never its
+    // working copy, user profiles, config, credentials, plugins or third-party extensions.
+    const includes=['server.js','package.json','src','public','default','webpack.config.js','plugins.js',
+      ':(exclude)public/scripts/extensions/third-party/**'];
+    await run('git',['-C',source,'archive','--format=tar','-o',archive,'HEAD','--',...includes],{windowsHide:true});
+    await run('tar',['-xf',archive,'-C',server],{windowsHide:true});
+    await cp(path.join(source,'node_modules'),path.join(server,'node_modules'),{
+      recursive:true,dereference:true,filter:entry=>path.basename(entry)!=='.cache',
+    });
+  }
+  const user=path.join(data,'default-user'), marker='quilvori-test-'+randomUUID()+'.txt';
+  await writeFile(path.join(server,'public',marker),marker);
   const probe=net.createServer();
   await new Promise((ok,no)=>{probe.once('error',no);probe.listen(0,'127.0.0.1',ok);});
   const port=probe.address().port;
@@ -43,6 +48,11 @@ export async function startTestTavern(checkout,scratch) {
     let token,cookie;
     for(let tries=0;tries<200 && !token;tries++){
       if(child.exitCode!=null)throw Error('Isolated SillyTavern exited during startup ('+child.exitCode+')');
+      // A free port can be reused between the probe and server startup. Check
+      // the served checkout and its seeded profile before obtaining a session.
+      const originCheck=await fetch(origin+'/'+marker,{signal:AbortSignal.timeout(1500)}).catch(()=>null);
+      if(!originCheck?.ok || await originCheck.text()!==marker ||
+          !await access(path.join(user,'settings.json')).then(()=>true,()=>false)){await delay(250);continue;}
       const response=await fetch(origin+'/csrf-token',{signal:AbortSignal.timeout(1500)}).catch(()=>null);
       if(response?.ok){
         token=(await response.json()).token;
@@ -57,7 +67,6 @@ export async function startTestTavern(checkout,scratch) {
       assert.equal(response.status,200,'isolated SillyTavern '+route);
       return response.json();
     };
-    const user=path.join(data,'default-user');
     const write=(name,document)=>post('worldinfo/edit',{name,data:document});
     return {close,origin,worlds:path.join(user,'worlds'),cards:path.join(user,'characters'),chats:path.join(user,'chats'),
       ...nativeDialogueFixture(write),write,read:name=>post('worldinfo/get',{name}),

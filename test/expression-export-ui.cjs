@@ -36,7 +36,7 @@ async function exercise() {
         if (mode === 'failure') throw new Error('Fixture disk full');
         if (mode === 'recovery') return {ok:false,code:'expression-recovery',recovery:'fixture-recovery-folder'};
         if (mode === 'cleanup') return {directory:'fixture-saved-folder',count:1,cleanup:'fixture-cleanup-folder'};
-        return new Promise(resolve => { window.finishFixtureWrite = () => resolve('fixture-directory/Author/expressions'); });
+        return new Promise(resolve => { window.finishFixtureWrite = () => resolve('fixture-directory/Author'); });
       },
     };
     document.querySelector(selector).click();
@@ -76,7 +76,7 @@ async function exercise() {
   assert.doesNotMatch(await receipt(), /images saved/);
   await run(() => window.finishFixtureWrite());
   await waitMessage('images saved (1)');
-  assert.match(await receipt(), /fixture-directory\/Author\/expressions/);
+  assert.match(await receipt(), /fixture-directory\/Author\b/);
 
   for (const [mode, message] of [['missing','Select a character folder'], ['cancel','export canceled'], ['failure','Fixture disk full']]) {
     await click(mode, json);
@@ -100,6 +100,7 @@ async function exercise() {
 
   await click('browser', json);
   await waitMessage('Downloads requested for expression images');
+  assert.match(await receipt(), /characters\/Author\//);
   assert.deepEqual(await downloads(), ['Author.json','smile.png']);
   await click('browser', '#pack-export');
   await waitMessage('Downloads requested for expression images');

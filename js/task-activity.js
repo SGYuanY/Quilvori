@@ -165,8 +165,7 @@
       if (!request){ui().toast(tr('先写下要求。'));return;}
       let context;
       try {
-        context=root.TACreationAssist?.context(kind,box,request) || {brief:request,reference:root.NIJANStudio.modelReference(request,[],true),
-          availableCharacters:ui().state.lib.characters.map(({id,name})=>({id,name})),library:kind==='backup'?{characters:ui().state.lib.characters.length,books:ui().state.lib.worldBooks.length}:undefined};
+        context=root.TACreationAssist?.context(kind,box,request) || {brief:request};
         context=structuredClone(context);
       } catch (error){ui().toast(tr(error.message));return;}
       const snapshot=root.NIJANAI.copy(ui().state.lib);
@@ -195,7 +194,12 @@
   }
   function clear(){
     for(const job of sessions.values()) if(job.controller){const controller=job.controller;job.controller=null;controller.abort();}
-    sessions.clear();observers.clear();if(root.TAUI?.state)delete root.TAUI.state.scriptCastIds;
+    sessions.clear();observers.clear();
+    if(root.TAUI?.state){
+      delete root.TAUI.state.scriptCastIds;
+      delete root.TAUI.state.graphCastIds;
+      delete root.TAUI.state.memoryReference;
+    }
   }
   root.TATaskActivity={bindReview,bindAssist,state,watch,start,cancel,modelReady,notify,clear,
     pending:()=>[...sessions.values()].some(job=>job.controller || job.applying)};

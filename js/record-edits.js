@@ -33,6 +33,7 @@
 (() => {
     const app = globalThis;
     const same = (a, b) => app.TAStore.sameValue(a, b);
+    const fieldValue = (entry, field) => field.group ? entry[field.group]?.[field.key] : entry[field.key];
     const indexOf = (entries, id) => entries.findIndex(row => app.TAStore.sameId(row.id, id));
     function push(stack, step) {
         stack.push(step);
@@ -57,7 +58,7 @@
         // Consecutive keystrokes in one focused field form one undo step. Both
         // endpoints must match so an intervening edit can never join this group.
         if (typing && typing === stack.at(-1) && changes.length === 1 && typing.changes.length === 1 &&
-            typing.id === entry.id && previous?.key === current.key && same(previous.after, current.before)) {
+            typing.id === entry.id && previous?.key === current.key && previous.group === current.group && same(previous.after, current.before)) {
             previous.after = app.structuredClone(current.after);
             if (!same(previous.before, previous.after))
                 return typing;
@@ -100,12 +101,24 @@
             throw new Error('lore.undoConflict');
         const restored = { ...current };
         let changed = false;
-        for (const { key, before, after } of step.changes) {
-            if (same(current[key], before))
+        for (const field of step.changes) {
+            const { key, before, after, group } = field, actual = fieldValue(current, field);
+            if (same(actual, before))
                 continue;
-            if (!restoreFields && !same(current[key], after))
+            if (!restoreFields && !same(actual, after))
                 throw new Error('lore.undoConflict');
-            if (before === undefined)
+            if (group) {
+                const members = { ...restored[group] };
+                if (before === undefined)
+                    delete members[key];
+                else
+                    members[key] = app.structuredClone(before);
+                if (Object.keys(members).length || field.keepEmpty)
+                    restored[group] = members;
+                else
+                    delete restored[group];
+            }
+            else if (before === undefined)
                 delete restored[key];
             else
                 restored[key] = app.structuredClone(before);
@@ -117,7 +130,7 @@
         result[index] = restored;
         return result;
     }
-    Object.assign(globalThis, { TAEntryUndo: { added, removed, edited, undo } });
+    Object.assign(globalThis, { TAEntryUndo: { added, removed, edited, undo, fieldValue } });
 })();
 // Keep conflict decisions and reference checks attached to the reviewed edit.
 (function(root){
@@ -147,8 +160,9 @@
       summary.textContent=tr(title);text.dataset.noTranslate='';text.textContent=value===undefined?'—':JSON.stringify(value,null,2);
       section.className='revision-diff';section.append(summary,text);content.append(section);
     }
-    version('当前稿',edit && row?Object.fromEntries(step.changes.map(c=>[c.key,row[c.key]])):other || undefined);
-    version('修改前',edit?Object.fromEntries(step.changes.map(c=>[c.key,c.before])):step.kind==='remove'?step.entry:undefined);
+    const key=field=>field.group ? field.group+'.'+field.key : field.key;
+    version('当前稿',edit && row?Object.fromEntries(step.changes.map(c=>[key(c),root.TAEntryUndo.fieldValue(row,c)])):other || undefined);
+    version('修改前',edit?Object.fromEntries(step.changes.map(c=>[key(c),c.before])):step.kind==='remove'?step.entry:undefined);
     const actions=[{id:'cancel',label:tr('取消')},{id:'skip',label:tr('lore.undoSkip')}];
     if(restoreFields)actions.push({id:'restore-fields',label:tr('lore.undoRestoreFields')});
     return ui().ask({title:tr('lore.undoConflict'),body:tr('lore.undoReview'),content,actions});

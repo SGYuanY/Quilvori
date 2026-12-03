@@ -2,14 +2,14 @@
 
 Quilvori is a local writing and collection workspace for SillyTavern. Contributions can improve editing, import/export compatibility, AI workflows, accessibility, translations, documentation, or the public-source resource directory.
 
-The canonical repository is [ShangguanQian/Quilvori](https://github.com/ShangguanQian/Quilvori). The maintained English documentation is [README.md](README.md); [README.zh.md](README.zh.md) and the other language editions describe the same application.
+The canonical repository is [SGYuanY/Quilvori](https://github.com/SGYuanY/Quilvori). The maintained English documentation is [README.md](README.md); [README.zh.md](README.zh.md) and the other language editions describe the same application.
 
 ## Set up a development copy
 
 Use Node.js 22.12 or newer, npm, and Git. Python 3 is optional for serving the web app.
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 npm ci
 ```

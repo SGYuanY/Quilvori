@@ -26,8 +26,9 @@
       summary.textContent=tr(title);text.dataset.noTranslate='';text.textContent=value===undefined?'—':JSON.stringify(value,null,2);
       section.className='revision-diff';section.append(summary,text);content.append(section);
     }
-    version('当前稿',edit && row?Object.fromEntries(step.changes.map(c=>[c.key,row[c.key]])):other || undefined);
-    version('修改前',edit?Object.fromEntries(step.changes.map(c=>[c.key,c.before])):step.kind==='remove'?step.entry:undefined);
+    const key=field=>field.group ? field.group+'.'+field.key : field.key;
+    version('当前稿',edit && row?Object.fromEntries(step.changes.map(c=>[key(c),root.TAEntryUndo.fieldValue(row,c)])):other || undefined);
+    version('修改前',edit?Object.fromEntries(step.changes.map(c=>[key(c),c.before])):step.kind==='remove'?step.entry:undefined);
     const actions=[{id:'cancel',label:tr('取消')},{id:'skip',label:tr('lore.undoSkip')}];
     if(restoreFields)actions.push({id:'restore-fields',label:tr('lore.undoRestoreFields')});
     return ui().ask({title:tr('lore.undoConflict'),body:tr('lore.undoReview'),content,actions});

@@ -19,6 +19,8 @@
     worldInfoToBook(document: Obj, fallback: string, fromCharacterBook?: boolean): Book;
     bookToWorldInfo(book: Book): World;
     bookToCharacterBook(book: Book): Book;
+    hasStoryGate(extensions: Slot): boolean;
+    closeStoryGate(row: Obj, embedded: boolean): Obj;
   }
   const formats = () => (globalThis as unknown as {TAFormats: Formats}).TAFormats;
   const clone = (globalThis as unknown as {structuredClone<T>(value: T): T}).structuredClone;
@@ -235,6 +237,7 @@
       const row = overlay(native,from,to) as Obj;
       entries[uid] = {...row};
       alignAliases(entries[uid]!,from,to);
+      formats().closeStoryGate(entries[uid]!,false);
     }
     const document: World = {...result,entries};
     const added = localOrder.some(uid => !Object.hasOwn(raw.entries,String(uid)));
@@ -262,6 +265,9 @@
     for (const [key,entry] of Object.entries(raw.entries)) {
       const row = {...entry}, values = native.entries[key]!;
       for (const field of fields) {
+        // For ordinary defaults normalization is harmless. The physical switch
+        // on a gated entry must remain visible if another editor reopens it.
+        if (field === 'disable' && formats().hasStoryGate(entry.extensions)) continue;
         // Authored text is literal, including text which happens to contain embedded JSON.
         if ((field === 'content' || field === 'comment') && typeof entry[field] === 'string') continue;
         // A future ST position unknown to this converter still has its own native meaning.
@@ -404,7 +410,11 @@
       const prior = formats().bookToCharacterBook(read({...plan.disk,originalData:shadow},plan.filename));
       const wanted = formats().bookToCharacterBook(read(document,plan.filename));
       document.originalData = embeddedDelta(shadow,prior,wanted);
+      for (const row of (document.originalData as Obj).entries as Json[]) if (object(row)) formats().closeStoryGate(row,true);
     }
+    // One review may combine a rule from one side with ordinary activation
+    // fields from the other. The wire-format fallback is derived from the rule.
+    for (const row of Object.values(document.entries)) formats().closeStoryGate(row,false);
     return {document,book:clone(materialize(plan,document))};
   }
   Object.assign(globalThis,{TAWorldSync:{review,resolve,validate,hasLocalChanges,same}});

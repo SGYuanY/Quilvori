@@ -8,11 +8,39 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
+## Major update · 1.0.0 release candidate
+
+Give Iris a sealed letter and she learns the captain survived. Burn it and the secret stays closed on that branch. In **World books**, you can author both choices, rehearse them, and export the companion extension to play the scene in SillyTavern.
+
+- **Review a Tavern turn.** Compare the original reply with a replay, see which entries activated and where their text was confirmed in the model request, and save the recorded scene as a dialogue test.
+- **Recover a deleted work.** The local recycle bin keeps cards, books, images and their library links across restarts. Preview the links before restoring. If a newer edit conflicts, both the current draft and the recovery record stay available.
+- **Keep each edition’s credit.** Cards and books with matching text can be collected separately by author or original post. The refreshed Collection displays their own artwork.
+
+The 1.0.0 candidate is available from the source on `main`. Windows portable launches now extract into separate temporary folders. [Published downloads](https://github.com/SGYuanY/Quilvori/releases)
+
 ## See the workbench
 
-These screenshots show Iris Vale and the fictional Alderwick Coast library.
+Iris Vale and the Alderwick Coast library are fictional. The turn comparison shows two replies from a local test model, recorded in an isolated SillyTavern chat.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Collection with character portraits and a world-book cover"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Collection gallery with the original covers for Iris Vale and Alderwick Coast"></a>
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="A player hands over the letter and unlocks the captain’s whereabouts in Iris Vale’s branch rehearsal"></a></td>
+    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="Local recycle bin showing the portrait, expressions, world book and Quick Replies linked to Iris Vale"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Rehearsing a story condition</td>
+    <td align="center">Restoring a character and her links</td>
+  </tr>
+</table>
+
+<details>
+<summary>See turn replay, work pages, editors and version history</summary>
+
+<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="Original and replayed replies with the same world-book passage confirmed in both requests"></a>
+
+Comparing two recorded Tavern turns
 
 <table>
   <tr>
@@ -40,6 +68,8 @@ These screenshots show Iris Vale and the fictional Alderwick Coast library.
     <td align="center">World-book trigger preview</td>
   </tr>
 </table>
+
+</details>
 
 ## What you can do
 
@@ -78,7 +108,7 @@ In the desktop workshop, enter your SillyTavern installation, data folder or use
 Download the repository, or clone it:
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 ```
 
@@ -102,7 +132,7 @@ Opening `index.html` directly also works in browsers that allow the required fil
 
 ### Desktop app
 
-Starting with 0.2, the Windows x64 download is a single portable `.exe`. Double-click it to launch. On macOS, choose the `arm64` disk image for Apple silicon or `x64` for Intel. Open the `.dmg`, drag **Quilvori** into **Applications** and launch it from there. Both editions include Electron. [Download a published version](https://github.com/ShangguanQian/Quilvori/releases)
+Starting with 0.2, the Windows x64 download is a single portable `.exe`. Double-click it to launch. On macOS, choose the `arm64` disk image for Apple silicon or `x64` for Intel. Open the `.dmg`, drag **Quilvori** into **Applications** and launch it from there. Both editions include Electron. [Download a published version](https://github.com/SGYuanY/Quilvori/releases)
 
 Each desktop download has a matching `.sha256` file. Builds without a publisher certificate use an ad-hoc signature on macOS and may need first-launch approval. [Apple’s guidance for downloads](https://support.apple.com/en-us/102445)
 
@@ -148,6 +178,8 @@ Higher reasoning effort usually takes longer. If a level is unsupported, select 
 Each model profile has an idle timeout of 1–60 minutes, with a default of 5 minutes. Each incoming chunk starts a new interval. The task record distinguishes waiting for the first data from a stream that has stalled.
 
 Manual work can stay offline. When you request AI generation, organization, discussion, or review, the selected source text, references, instructions, and relevant conversation are sent to your configured endpoint. Desktop model keys use operating-system encryption (Windows user protection or macOS Keychain). The web edition encrypts keys with a non-extractable Web Crypto key held in this browser’s IndexedDB. Migration verifies that every saved key can be decrypted before replacing the old settings. Card exports and library backups omit model credentials.
+
+In the relationship graph, select cast members to share their names and IDs. HTML memory has its own character and world-book selectors. AI backup notes use your writing request and the counts of cards and books. Downloading a library backup runs locally.
 
 ## Player personas
 
@@ -210,6 +242,20 @@ Use **Organize entries with AI** for the current entry, untitled entries or entr
 
 Every suggestion includes evidence and a reason. Apply selected entries and undo as needed. Categories are exported through the `realmweave_category` extension field in world books and embedded character books; they do not replace SillyTavern activation settings.
 
+## Dynamic world books and turn replay
+
+To try a complete scene, import the original Chinese sample card and its embedded book. Start two chats and try giving the first mate the letter in one and burning it in the other. [Harbor Letter sample card](examples/harbor-letter.json)
+
+In **World books**, select an entry and choose **Add story condition**. Choose the character who can learn it, write a player action that reveals it and optionally add an alternative. For example, let the first mate learn that the captain survived when the player chooses **Hand over the letter**. **Burn the letter** keeps that entry closed. Use **Try branches** to try both routes and rewind. The normal world-book trigger, position, probability and budget still apply after a condition opens.
+
+1. Export the world book or a character card with the book embedded. In the world-book toolbar, open the additional actions and choose **Download the SillyTavern story extension**.
+2. Extract the ZIP into the `extensions` directory of your SillyTavern user profile. In a standard installation the manifest ends up at `data/default-user/extensions/quilvori-story/manifest.json`. Reload Tavern and import or link the exported book to your character.
+3. Open a single-character chat. Player choices appear above the message box. Choosing one records a normal player turn. The next reply uses the current model connection. The extension evaluates the currently selected chat and reply variant on each scan. Controlled entries are exported switched off for installations without the companion.
+4. Open a reply’s extra actions to export its turn record or replay in a new chat branch from the preceding player turn. A replay uses the current Tavern character, persona, manuscript and model settings. The record shows what Tavern activated and, when verifiable, which entry text reached a chat-completion request. Historical replies without a recording are marked as reconstructed.
+5. In the world-book editor, expand **Review a Tavern turn**. Open the record, compare a second replay of the same scene, or save a verified turn as a dialogue case. Rewriting that case’s conversation saves a separate text case and preserves the recorded actions on the original. A turn export contains the preceding conversation and original reply. Keep it with the author's local working material.
+
+In SillyTavern 1.18, the companion can confirm a Before Character or After Character entry by tracing its World Info message into the outgoing chat-completion request. Named outlets, depth injections, combined system messages and rewritten prompts can leave the source uncertain. In those cases the turn record shows the activation result and marks injection as unverified. Older records retain their excerpts, and existing saved dialogue expectations remain available.
+
 ## Context tools and search
 
 Character fields and world-book entries show character counts and estimated tokens. The world-book editor shows enabled always-on costs, keyword conflicts and possible entry links. Paste one message per line, set a scan depth and token budget, then inspect the ordered text for each injection position. Counts use a local estimate. Model tokenizers, macros, probability and other SillyTavern runtime settings can change the result.
@@ -268,7 +314,7 @@ When a prompt preset contains several execution orders, choose the `character_id
 | World book | World Info JSON, including support for character-book `entries` arrays. Import in World Info. |
 | Regex | Export the current script as a JSON object or all scripts as an array. Import the file through SillyTavern’s Regex extension. |
 | Quick replies | Quick Reply v2 JSON, imported through that extension. |
-| Expressions | Bundles install sprites at `characters/<character>/<expression>.<ext>`. The standalone expression-folder export uses an `expressions` subfolder. |
+| Expressions | Both bundle and standalone exports use `characters/<character>/<expression>.<ext>` in the SillyTavern profile. For an existing `<character>/expressions` subfolder, set that path as the folder override in Character Expressions. Clear the override to use the default folder again. |
 | Prompts | Block configuration for reference, not a complete API preset that replaces model or temperature settings. |
 | Group cast | A roster for creating a group after importing its characters, not a universal group import file. |
 | Chat reader, story journal and scripts | Quilvori reading and planning files. Configure SillyTavern’s Author’s Note in its chat to inject instructions into the model context. |
@@ -289,9 +335,9 @@ Duplicates are skipped. Changing only the PNG portrait also creates a separate v
 
 Choose **Import from link** on the world-book page and read a public HTTPS URL. Supported sources include world-book JSON, specific GitHub file pages, and JSON/PNG character cards with embedded books. Card sources contribute only their world book.
 
-The character-card page also offers **Import from link** for card JSON and PNG files containing card data. Preview the avatar, field text, and alternate greetings, then choose whether to include the embedded world book. Optional blank fields are retained, and PNG avatars are resized for storage. The included book is selected in the export control. You can import only the card first and later read the same URL to add its book while keeping your edited text.
+The character-card page also offers **Import from link** for card JSON and PNG files containing card data. Preview the portrait, field text, and alternate greetings, then choose whether to include the embedded world book. IndexedDB preserves the original PNG portrait and transparency. With limited storage, the importer can save a preview. File sync keeps the installed portrait when the local image is an automatic preview. A changed source portrait or native world-book entry ID creates a separate edition. You can import only the card first and later read the same URL to add its book while keeping your edited text.
 
-Preview the title, entries, always-on count, and untitled count; search the source text and edit the local name before importing. Duplicates open the existing version with local edits preserved. Updated content from the same source is saved as a separate book. The import notification offers undo, which refuses to discard later edits.
+The preview shows the title, entries, always-on count and untitled count. You can search the text and edit the local name. When matching content has a different author or original post, compare the credits and choose **Save a copy with this credit** to collect both editions. Find an edition in the Collection by its credited author or original post URL. Reading that source again opens its own edition, including local edits. An embedded world book keeps its own credit. Updated content from the same source is saved separately. The import notification offers undo and checks for later edits.
 
 Cards also skip duplicates and save source updates separately. Undo can remove the card, avatar, and book added by that import; later edits or references prevent undo from discarding subsequent work.
 
@@ -359,7 +405,11 @@ If an earlier version deleted a book and left its dialogue cases behind, open **
 
 The storage phase of `npm run test:ui` compares five single-field saves with synthetic 64 KiB and 16 MiB image/chat payloads. It reports median input handling and save times, and measures snapshot growth after five 8 KiB additions to one work. Results depend on the device and describe these test libraries.
 
-Importing an individual chat reading copy restores its messages, bookmarks and original SillyTavern header. When deleting a character, review its references and choose whether to unlink them, replace the character or keep the speaker’s name on script lines. Character cards, world books, image assets, chats, groups, regex scripts and quick-reply sets offer **Undo deletion** in the confirmation toast after removal.
+Importing an individual chat reading copy restores its messages, bookmarks and original SillyTavern header. When deleting a character, review its references and choose whether to unlink them, replace the character or keep the speaker’s name on script lines.
+
+Open **Recycle bin** from the Collection or Backup page to recover deleted cards, world books, personas, dialogue cases, images, chats, groups, scripts, regex scripts and quick-reply sets, even after restarting Quilvori. Select an item to see its linked works and entries. If a portrait or another linked item is missing, restore it first. If a link has been edited or an ID reused, the bin explains the conflict and keeps the deleted item. The **Undo deletion** notification uses the same recovery process.
+
+The recycle bin stays on this device. Backup files and SillyTavern exports omit its records. Merging a backup retains the bin. Replacing, clearing or recovering the library, or loading the demo, empties it. Restore anything you want to keep before replacing a healthy library. If a browser has both IndexedDB and Web Locks disabled, it can still read and export works. Enable either capability for the same browser and site to use the bin.
 
 Before merging a backup, expand a conflicting field to compare the changed paragraphs. Choose **Keep current** (the default), **Use backup** or **Keep both as separate copies**. Several fields marked for a separate copy create one new work with its own ID. Divergent chat histories keep their respective bookmarks. Alternate values for standalone settings or HTML memory can be opened on the Backup page. Cancelling the preview keeps the current library.
 

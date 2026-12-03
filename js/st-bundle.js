@@ -52,6 +52,14 @@
     }
     return result.replace(/[. ]+$/,'') || fallback;
   }
+  function quickReplyFilename(name) {
+    // SillyTavern appends the extension before sanitizing. A dot or space
+    // immediately before ".json" is part of the set's native file identity.
+    if (typeof name !== 'string' || !name) throw error('invalid-name', name);
+    const filename = (name + '.json').replace(/[<>:"/\\|?*\u0000-\u001f\u0080-\u009f]/g,'');
+    if (/^(?:com0|lpt0)\./i.test(filename)) throw error('invalid-name', name);
+    return segment(filename);
+  }
   function validatePaths(paths) {
     if (!Array.isArray(paths) || !paths.length || paths.length > maxFiles) throw error('size');
     const seen = new Set(), spriteFolders = [];
@@ -95,7 +103,7 @@
       try {
         const doc = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
         if (path.startsWith('worlds/') && doc?.entries && typeof doc.entries === 'object' && !Array.isArray(doc.entries)) return;
-        if (path.startsWith('QuickReplies/') && doc?.version===2 && typeof doc.name==='string' && Array.isArray(doc.qrList)) return;
+        if (doc?.version===2 && Array.isArray(doc.qrList) && path === 'QuickReplies/' + quickReplyFilename(doc.name)) return;
       } catch (_) { /* Report the affected file by its previewed name. */ }
       throw error('invalid-file',path);
     }
@@ -141,8 +149,8 @@
     }
     for (const set of library.quickReplySets || []) {
       if (replies.has(store.idKey(set.id))) {
-        const name = portableStem(set.name,'quick-reply');
-        records.push({path:'QuickReplies/' + name + '.json', quickReply:set});
+        const quickReply = set.name ? set : {...set, name:'quick-reply'};
+        records.push({path:'QuickReplies/' + quickReplyFilename(quickReply.name), quickReply});
       }
     }
     validatePaths(records.map(row=>row.path));

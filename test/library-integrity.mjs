@@ -106,14 +106,91 @@ test('asset deletion previews and restores portrait, expressions, book cover, ch
 test('undo restores each supported deletion and all attached references without reviving a colliding ID',()=>{
   const lib=fixture();
   for(const [collection,key] of [['worldBooks','w'],['chats','chat'],['groups','g'],['regexScripts','rx'],['quickReplySets','qr'],['scripts','s']]){
-    const {library,receipt}=D.remove(lib,D.plan(lib,collection,key));
+    const {library,receipt,trash}=D.remove(lib,D.plan(lib,collection,key));
     assert.ok(!library[collection].some(r=>r.id===key));
     if(collection==='chats')assert.equal(library.timeline.notes[0].chatId,undefined);
     if(collection==='worldBooks')assert.equal(library.characters[0].embeddedBookId,null);
     assert.deepEqual(plain(D.undo(library,receipt)),plain(lib));
+    assert.ok(D.previewTrash(library,plain(trash)).canRestore);
+    assert.deepEqual(plain(D.restoreTrash(library,plain(trash))),plain(lib));
     library[collection].push({id:key,name:'New item with this ID'});
     assert.throws(()=>D.undo(library,receipt));
   }
+});
+
+test('undoing an older deletion waits for its missing targets, then restores the complete original',()=>{
+  const lib=fixture();
+  lib.assets=[{id:0,name:'Portrait'},{id:'00',name:'Expression'}];
+  Object.assign(lib.characters[0],{avatarAssetId:'0',expressionAssetIds:['00']});
+  lib.worldBooks[0].coverAssetId=0;
+  for(const [owner,id,bucket,target] of [
+    ['groups','g','characters','c'],['scripts','s','characters','c'],
+    ['quickReplySets','qr','characters','c'],['quickReplySets','qr','worldBooks','w'],
+    ['characters','c','worldBooks','w'],['characters','c','assets',0],
+    ['characters','c','assets','00'],['worldBooks','w','assets',0],
+  ]){
+    const first=D.remove(lib,D.plan(lib,owner,id));
+    const second=D.remove(first.library,D.plan(first.library,bucket,target));
+    const baseline=JSON.stringify(second.library);
+    assert.throws(()=>D.undo(second.library,first.receipt),error=>
+      error.code==='undo-dependency' && error.link[0]===bucket && S.sameId(error.link[1],target));
+    assert.equal(JSON.stringify(second.library),baseline);
+    const targetsRestored=D.undo(second.library,second.receipt);
+    assert.deepEqual(plain(D.undo(targetsRestored,first.receipt)),plain(lib));
+  }
+  for(const [owner,id] of [['quickReplySets','qr'],['dialogueTests','case']]){
+    lib.dialogueTests=[{id:'case',bookId:'w',expectations:[{id:'entry',name:'Weather',active:false}]}];
+    const first=D.remove(lib,D.plan(lib,owner,id));
+    first.library.worldBooks[0].entries=[];
+    assert.throws(()=>D.undo(first.library,first.receipt),error=>error.code==='undo-dependency' && error.link[2]==='entry');
+  }
+  const batch=D.remove(lib,D.plan(lib,'worldBooks','w'));
+  assert.deepEqual(plain(D.undo(batch.library,batch.receipt)),plain(lib),'the same receipt may restore its own book and cases');
+});
+
+test('persisted recycle receipts preview named links and protect a newer draft with a reused ID',()=>{
+  const lib=fixture(),card=lib.characters[0];
+  lib.assets=[{id:0,name:'Reader portrait'},{id:'00',name:'Reader smile'}];
+  Object.assign(card,{avatarAssetId:0,expressionAssetIds:['00']});
+  const {library,trash}=D.remove(lib,D.plan(lib,'characters',card.id)),record=plain(trash);
+  const preview=D.previewTrash(library,record);
+  assert.ok(preview.canRestore);
+  assert.equal(preview.work.description,card.description);
+  const names=Array.from(preview.related,x=>Array.from(x.location).join(' / '));
+  for(const name of ['Reader portrait (#0)','Reader smile (#00)','Harbor (#w)','Replies'])
+    assert.ok(names.some(value=>value.includes(name)),name);
+  library.characters.push({...card,name:'Later author',description:'The later draft'});
+  const before=JSON.stringify(library),collision=D.previewTrash(library,record);
+  assert.equal(collision.canRestore,false);assert.equal(collision.problem.message,'trash.collision');
+  assert.throws(()=>D.restoreTrash(library,record),error=>error.message===collision.problem.message);
+  assert.equal(JSON.stringify(library),before);
+  library.characters.pop();library.characters[0].description='Keep this later edit';
+  const restored=D.restoreTrash(library,record);
+  assert.equal(S.byId(restored.characters,'r').description,'Keep this later edit');
+  assert.deepEqual(plain(S.byId(restored.characters,'c')),plain(card));
+  assert.throws(()=>D.restoreTrash(library,{...record,summary:{...record.summary,workId:'r'}}));
+  const invalid=plain(record);invalid.receipt[0].path=[];
+  assert.throws(()=>D.previewTrash(library,invalid),error=>error.message==='trash.damaged');
+});
+
+test('book receipts show entries and dependents and check only touched paths during preview',()=>{
+  const lib=fixture();
+  lib.worldBooks[0].coverAssetId=0;lib.assets=[{id:0,name:'Cover'}];
+  lib.dialogueTests=[{id:'case',name:'Weather test',bookId:'w',expectations:[{id:'entry',active:true}]}];
+  const {library,trash}=D.remove(lib,D.plan(lib,'worldBooks','w')),record=plain(trash);
+  Object.defineProperty(library.chats[0],'unrelated',{enumerable:true,get(){throw Error('Unrelated payload read during preview');}});
+  const detail=D.previewTrash(library,record);
+  assert.ok(detail.canRestore);assert.equal(library.dialogueTests.length,0);
+  for(const label of ['Weather','Weather test','Cover (#0)','Replies'])
+    assert.ok(detail.related.some(ref=>ref.location.includes(label)),label);
+  library.assets.length=0;
+  assert.deepEqual(plain(D.previewTrash(library,record).problem.link),['assets',0]);
+  library.assets.push({id:0,name:'Cover'});
+  library.quickReplySets[0].workSource.bookId='new-book';
+  const changed=D.previewTrash(library,record);
+  assert.equal(changed.canRestore,false);assert.equal(changed.problem.message,'trash.changedLink');
+  assert.deepEqual(plain(changed.problem.location),['快捷回复','Replies']);
+  assert.equal(library.quickReplySets[0].workSource.bookId,'new-book');
 });
 
 test('merge preview resolves individual fields with local-safe defaults, without mutating either input',()=>{

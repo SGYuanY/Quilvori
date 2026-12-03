@@ -1,31 +1,31 @@
-/* Approved lettering. Sarasa UI SC supplies the complete interface character set. */
 @font-face {
-  font-family:"Quilvori Wing Han";src:url("../fonts/QuilvoriWingHan.woff2") format("woff2");
-  font-style:normal;font-weight:600;font-display:swap;unicode-range:U+53D9,U+7FCE,U+96C6;
-}
-@font-face {
-  font-family:"Quilvori Wing Latin";src:url("../fonts/QuilvoriWingLatin.woff2") format("woff2");
-  font-style:normal;font-weight:500;font-display:swap;unicode-range:U+0051,U+0069,U+006C,U+006F,U+0072,U+0075,U+0076;
+  font-family:Yellowtail;src:url("../fonts/Yellowtail-Regular.woff2") format("woff2");
+  font-style:normal;font-weight:400;font-display:swap;
 }
 @font-face {
   font-family:"Quilvori Section";src:url("../fonts/QuilvoriSection.woff2") format("woff2");
   font-style:normal;font-weight:600;font-display:swap;
 }
-body.room-theme .brand .qc-brand-lockup {line-height:1.06;min-width:0;}
-body.room-theme .brand [data-product],body.room-theme .brand [data-product-secondary] {
-  font-style:normal;letter-spacing:.015em;font-kerning:normal;font-synthesis:none;white-space:nowrap;
-  font-family:"Quilvori Wing Latin",var(--sans);font-weight:500;
-}
-body.room-theme .brand [data-product] {font-size:calc(30px * var(--ui-scale,1));line-height:1.05;}
-body.room-theme .brand [data-product-secondary] {display:block;font-family:"Quilvori Wing Han",var(--sans);font-weight:600;font-size:calc(17px * var(--ui-scale,1));line-height:1.12;margin-top:5px;}
-html:is(:lang(zh),:lang(ja)) body.room-theme .brand [data-product] {font-family:"Quilvori Wing Han",var(--sans);font-weight:600;font-size:calc(30px * var(--ui-scale,1));line-height:1.1;}
-html:is(:lang(zh),:lang(ja)) body.room-theme .brand [data-product-secondary] {font-family:"Quilvori Wing Latin",var(--sans);font-weight:500;font-size:calc(17px * var(--ui-scale,1));}
+.brand-icon {display:block;flex:none;}
+.qc-brand-lockup {min-width:0;width:calc(100px * var(--ui-scale,1));}
+.brand-wordmark {display:block;width:100%;height:auto;color-scheme:var(--brand-rail-scheme,dark);}
 .qc-title-pair {display:inline-flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:100%;min-width:0;vertical-align:middle;}
 .qc-title-pair > :is(span,small) {font-family:var(--sans);font-style:normal;font-weight:600;line-height:1.13;letter-spacing:0;overflow-wrap:anywhere;}
-.qc-title-pair > :is(span,small):lang(zh),.qc-title-pair > :is(span,small):lang(en) {font-family:"Quilvori Section",var(--sans);font-synthesis:none;font-kerning:normal;}
+.qc-title-pair > :is(span,small):lang(zh) {font-family:"Quilvori Section",var(--sans);font-synthesis:none;font-kerning:normal;}
+html:lang(en) body .top h1:not(.qc-page-title),.qc-title-pair > :is(span,small):lang(en),.nav-caption > :lang(en) {
+  font-family:Yellowtail,var(--sans);font-weight:400;font-synthesis:none;letter-spacing:0;line-height:1.18;
+}
+.nav-list .nav-caption > [data-label]:lang(en) {font-size:calc(19px * var(--ui-scale,1));}
+.nav-list .nav-caption > small {font-size:calc(15px * var(--ui-scale,1));color:var(--muted);}
+.nav-btn.on .nav-caption > small {color:var(--brass);}
+html:lang(zh) .nav-list :is(.nav-btn,summary) {padding-block:5px;}
+.workspace-folders > summary .nav-caption > [data-label]:lang(en) {font-size:calc(16px * var(--ui-scale,1));}
+.workspace-folders > summary .nav-caption > small {font-size:calc(13px * var(--ui-scale,1));}
 .qc-title-pair > small {font-size:calc(16px * var(--ui-scale,1));color:var(--brass);}
-body .top h1.qc-page-title {margin:1px 0 4px;font-size:clamp(24px,2.7vw,38px);}
-body .top h1.qc-page-title .qc-title-pair > small {font-size:calc(14px * var(--ui-scale,1));}
+body .top h1.qc-page-title {margin:0;font-size:calc(clamp(21px,2vw,30px) * var(--ui-scale,1));}
+body .top h1.qc-page-title .qc-title-pair > small {font-size:calc(17px * var(--ui-scale,1));}
+body.collection-page .top h1.qc-page-title {font-size:calc(17px * var(--ui-scale,1));}
+body.collection-page .top h1.qc-page-title .qc-title-pair > small {font-size:calc(14px * var(--ui-scale,1));}
 body .collection-heading h2 .qc-title-pair {align-items:center;}
 body .collection-heading h2 .qc-title-pair > span {font-size:clamp(31px,3.7vw,44px);}
 body .collection-heading h2 .qc-title-pair > small {color:var(--brass,#c8b4da);font-size:calc(18px * var(--ui-scale,1));}
@@ -149,13 +149,16 @@ body.room-theme .qc-more-panel .btn-danger {border-top:1px solid var(--line);bor
   body.room-theme .qc-book-actions > .btn[data-qc-for="organize-world"] {display:none;}
   .qc-book-toolbar [data-qc-compact="organize-world"] {display:inline-flex;}
 }
-@media(max-width:680px) {
+@media(max-width:760px) {
   body.room-theme .qc-people-toggle,body.room-theme .rail-cast {display:none;}
-  body.room-theme .brand [data-product],html:is(:lang(zh),:lang(ja)) body.room-theme .brand [data-product] {font-size:24px;}
-  body.room-theme .brand [data-product-secondary],html:is(:lang(zh),:lang(ja)) body.room-theme .brand [data-product-secondary] {font-size:14px;margin-top:2px;}
+  .nav-list .nav-caption > [data-label]:lang(en) {font-size:calc(17px * var(--ui-scale,1));}
+  .nav-list .nav-caption > small {font-size:calc(14px * var(--ui-scale,1));}
+}
+@media(max-width:680px) {
+  .qc-brand-lockup {width:calc(80px * var(--ui-scale,1));}
 }
 @media(pointer:coarse) {
-  body.room-theme :is(.qc-current-card,.qc-people-toggle,.qc-picker-item,.qc-more-panel .btn,.qc-book-actions>.btn,.qc-book-selectors select,.nav-import .btn,.collection-filters button,.collection-create .btn) {min-height:44px;}
+  body.room-theme :is(.qc-current-card,.qc-people-toggle,.qc-picker-item,.qc-more-panel .btn,.qc-book-actions>.btn,.qc-book-selectors select,.nav-import .btn,.collection-filters button,.collection-create .btn,.nav-btn,.nav-tools>summary) {min-height:44px;}
 }
 @media(prefers-reduced-motion:reduce) {
   body.room-theme :is(.collection-filters,.collection-filters::before,.qc-people-toggle .ws-icon,.collection-create .btn,.nav-import .btn,.qc-book-actions .btn),.collection-filters[data-measured]::before {transition:none!important;animation:none!important;}

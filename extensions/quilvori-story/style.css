@@ -1,0 +1,39 @@
+#quilvori-story-actions {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .36rem .5rem;
+  min-width: 0;
+  padding: .38rem .55rem;
+  color: var(--SmartThemeBodyColor);
+}
+#quilvori-story-actions[hidden] { display: none; }
+#quilvori-story-actions .menu_button {
+  width: auto;
+  height: auto;
+  min-height: 2rem;
+  margin: 0;
+  padding: .2rem .65rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font: inherit;
+}
+#quilvori-story-actions .qs-caption { font-size: .86em; }
+#quilvori-story-actions .qs-warning { flex-basis: 100%; }
+#chat .extraMesButtons .quilvori-story-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .32em;
+  padding: .25em .4em;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font: inherit;
+}
+#chat .quilvori-story-tool span { font-size: .8em; }
+#chat .quilvori-story-tool:focus-visible, #quilvori-story-actions button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

@@ -23,6 +23,32 @@
   }
   let generation=0;
   function resetUndo(){generation++;}
+  async function restoreTrash({summary}){
+    const token=generation,stored=await root.TAStore.getTrash(summary.id);
+    if(!stored || token!==generation)throw new Error('trash.gone');
+    if(stored.summary.collection!==summary.collection || !root.TAStore.sameId(stored.summary.workId,summary.workId))
+      throw new Error('资料库已变化，请重新打开。');
+    const library=root.TALibraryActions.restoreTrash(ui().state.lib,stored);
+    await ui().commitLibrary(library,[],false,null,{trash:{remove:summary.id}});
+    if(summary.collection==='assets' && ui().state.route==='assets' && ui().state.sel.asset==null)ui().state.sel.asset=summary.workId;
+    ui().renderStage();ui().toast(tr('已恢复')+' · '+summary.name,{kind:'success'});
+    return true;
+  }
+  function offerUndo(summary,token,message,kind){
+    const {collection,workId,name}=summary,ops=root.TALibraryActions;
+    ui().toast(message,{kind,duration:15000,id:'removed-'+collection+'-'+workId,action:{label:tr('撤销删除'),onClick:async()=>{
+      try{
+        if(token!==generation)throw new Error('trash.gone');
+        await restoreTrash({summary});
+      }catch(error){
+        if(error.message==='trash.gone' || error.code==='trash-missing'){ui().toast(tr('trash.gone'),{kind:'warning'});return;}
+        const [bucket,target,entry]=error.link || [];
+        const where=error.location ? ops.referenceLabel(error,tr) : bucket ?
+          [tr(ops.types[bucket] || '表情包'),target,entry].filter(value=>value!=null).join(' › ') : '';
+        offerUndo(summary,token,[name,tr(error.message),where].filter(Boolean).join(' · '),error.code==='undo-dependency'?'warning':'error');
+      }
+    }}});
+  }
   async function remove(collection,item,body='') {
     const ops=root.TALibraryActions;
     try {
@@ -48,24 +74,15 @@
           }
         }
       }
-      const answer=await ui().ask({title:tr('删除')+' · '+name,body:body?tr(body):'',content,
+      const answer=await ui().ask({title:tr('删除')+' · '+name,body:[body && tr(body),tr('trash.movedHelp')].filter(Boolean).join(' '),content,
         actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]});
       if(answer!=='yes')return;
       if(token!==generation)throw new Error('资料库已变化，请重新打开。');
       const result=ops.remove(ui().state.lib,planned,mode?.value || 'keep',who && targets[Number(who.value)]?.id);
-      await ui().commitLibrary(result.library);
+      await ui().commitLibrary(result.library,[],false,null,{trash:{add:result.trash}});
       if(collection==='assets' && ui().state.sel.asset===item.id)ui().state.sel.asset=null;
       ui().renderStage();
-      ui().toast(tr('已删除')+' · '+name,{kind:'success',duration:15000,id:'removed-'+collection+'-'+item.id,action:{
-        label:tr('撤销删除'),onClick:async()=>{
-          try {
-            if(token!==generation)throw new Error('资料库已变化，请重新打开。');
-            await ui().commitLibrary(ops.undo(ui().state.lib,result.receipt));
-            if(collection==='assets' && ui().state.route==='assets' && ui().state.sel.asset==null)ui().state.sel.asset=item.id;
-            ui().renderStage();ui().toast(tr('已恢复')+' · '+name,{kind:'success'});
-          } catch(error){ui().toast(tr(error.message),{kind:'error'});}
-        }
-      }});
+      offerUndo(result.trash.summary,token,tr('已删除')+' · '+name,'success');
     }catch(error){ui().toast(tr(error.message),{kind:'error'});}
   }
   function printable(value) {return typeof value==='string'?value:JSON.stringify(value,null,2) ?? '';}
@@ -174,6 +191,201 @@
     const name=row.name || row.scriptName || tr('未命名');
     return row.backupCopyOf==null ? name : name+' · '+tr('备份副本')+(row.backupCopyIndex>1?' '+row.backupCopyIndex:'');
   }
+  function trashButton(label,key,click,style='btn') {
+    const button=element('button',tr(label),style);
+    button.type='button';button.dataset[key]='';button.onclick=click;
+    return button;
+  }
+  const trashType=collection=>tr(root.TALibraryActions.types[collection] || collection);
+  function trashExcerpt(collection,work) {
+    if(!work)return null;
+    if(collection==='assets' && imageValue(work.dataUrl)){
+      const image=element('img',undefined,'trash-image');image.alt=work.name || tr('素材');image.src=work.dataUrl;
+      return image;
+    }
+    const first=work.entries?.[0],value=work.description || work.first_mes || work.dialogue || work.scenario ||
+      first?.content || work.messages?.[0]?.mes || work.replies?.[0]?.message || work.beats?.[0]?.line || work.blocks?.[0]?.content || work.findRegex;
+    if(typeof value!=='string' || !value.trim())return null;
+    return original(element('p',value.length>480 ? value.slice(0,480).replace(/[\uD800-\uDBFF]$/u,'')+'…' : value,'trash-excerpt'));
+  }
+  function openTrash(event) {
+    const host=document.getElementById('modal-root');
+    if(host.classList.contains('show'))return;
+    const opener=event?.currentTarget || document.activeElement,route=ui().state.route,store=root.TAStore,ops=root.TALibraryActions;
+    const panel=element('section',undefined,'trash-panel'),status=original(element('p',tr('trash.loading'),'help trash-status'));
+    const content=element('div',undefined,'trash-content');
+    panel.dataset.trashPanel='';status.dataset.trashStatus='';status.setAttribute('role','status');panel.append(status,content);
+    const closed=ui().ask({title:tr('trash.title'),body:'',content:panel,actions:[{id:'close',label:tr('关闭')}]});
+    const modal=panel.closest('[role="dialog"]'),close=modal.querySelector('[data-act="close"]');
+    modal.classList.add('trash-dialog');close.dataset.trashClose='';
+    modal.addEventListener('keydown',event=>{
+      const cancel=panel.querySelector('[data-trash-cancel]');
+      if(event.key==='Escape' && !event.isComposing && !event.defaultPrevented && !content.inert && cancel){
+        event.preventDefault();event.stopPropagation();cancel.click();
+      }
+    });
+    const dates=new Intl.DateTimeFormat(document.documentElement.lang || 'en',{dateStyle:'medium',timeStyle:'medium'});
+    const pageSize=50;
+    let revision=0,listLimit=pageSize;
+    const owns=token=>token===revision && panel.isConnected && panel.closest('[role="dialog"]')===modal && host.classList.contains('show');
+    function pending(message,keep=false){
+      const token=++revision;
+      if(!keep)content.replaceChildren();
+      content.inert=true;content.setAttribute('aria-busy','true');status.textContent=tr(message);
+      return token;
+    }
+    function ready(message=''){
+      content.inert=false;content.removeAttribute('aria-busy');close.removeAttribute('aria-describedby');
+      status.textContent=message;content.replaceChildren();
+    }
+    function focus(element){element?.focus({preventScroll:true});}
+    function problemText(problem){
+      const [collection,id,entry]=problem?.link || [];
+      const location=Array.isArray(problem?.location) && problem.location.length ? ops.referenceLabel(problem,tr) : '';
+      const target=[collection && trashType(collection),id,entry].filter(part=>part!=null && part!=='').join(' › ');
+      const message=problem?.code==='trash-missing' ? 'trash.gone' : (problem?.message || 'trash.failed');
+      return [tr(message),location,target].filter(Boolean).join(' · ');
+    }
+    function errorView(error,retry,back,summary){
+      ready();
+      const section=element('section',undefined,'trash-detail');
+      if(summary){
+        section.dataset.trashDetail=String(summary.id);section.append(heading(summary.name || tr('未命名')),metadata(summary,true));
+      }
+      const alert=original(element('p',problemText(error),'trash-error'));alert.dataset.trashError='';alert.setAttribute('role','alert');
+      const actions=element('div',undefined,'trash-actions'),again=trashButton('重试','trashRetry',retry);
+      actions.append(again);if(back)actions.append(trashButton('trash.back','trashBack',back));
+      if(summary)actions.append(trashButton('trash.purge','trashPurge',()=>confirmPurge([summary],true),'btn btn-danger'));
+      section.append(alert,actions);content.append(section);focus(again);
+    }
+    function heading(text) {
+      const node=original(element('h4',text));node.tabIndex=-1;return node;
+    }
+    function metadata(summary,includeId) {
+      const meta=original(element('span',undefined,'trash-meta'));
+      const date=new Date(summary.deletedAt),time=element('time');
+      if(Number.isFinite(date.getTime())){time.dateTime=date.toISOString();time.textContent=dates.format(date);}
+      meta.append(element('span',trashType(summary.collection)),time);
+      if(includeId)meta.append(element('span',tr('workPage.libraryId',{id:summary.workId})));
+      return meta;
+    }
+    function batch(items,rows,kind,build,initial=pageSize){
+      let shown=0;
+      const more=trashButton('','trashMore',()=>append(pageSize,true),'btn btn-small trash-more');more.dataset.trashMore=kind;
+      function append(count,reveal){
+        const start=shown,end=Math.min(rows.length,start+count),part=document.createDocumentFragment();
+        for(;shown<end;shown++)part.append(build(rows[shown]));
+        items.append(part);
+        if(kind==='summaries')listLimit=Math.max(pageSize,shown);
+        more.hidden=shown===rows.length;
+        if(!more.hidden)more.textContent=tr('trash.more',{count:Math.min(pageSize,rows.length-shown)});
+        if(reveal){
+          const first=items.children[start],target=first?.querySelector('button') || first;
+          if(target){if(target===first)target.tabIndex=-1;target.focus();}
+        }
+      }
+      append(initial,false);return more;
+    }
+    async function list(focusId,notice=''){
+      const token=pending('trash.loading');
+      try{
+        const ordered=await store.listTrash();if(!owns(token))return;
+        ready(notice);
+        if(!ordered.length){
+          const empty=element('p',tr('trash.empty'),'trash-empty');empty.dataset.trashEmpty='';empty.id='trash-empty';
+          close.setAttribute('aria-describedby',empty.id);
+          content.append(empty);focus(close);return;
+        }
+        const title=heading(tr('trash.count',{count:ordered.length})),bar=element('div',undefined,'trash-bar');
+        bar.append(title,trashButton('trash.clear','trashClear',()=>confirmPurge(ordered,false),'btn btn-small btn-danger'));
+        const items=element('ul',undefined,'trash-list');items.dataset.trashList='';items.setAttribute('aria-label',tr('trash.title'));
+        const names=new Set(),duplicates=new Set();
+        for(const row of ordered){const key=row.name || '';if(names.has(key))duplicates.add(key);names.add(key);}
+        let target;
+        const more=batch(items,ordered,'summaries',row=>{
+          const li=element('li'),button=trashButton('','trashInspect',()=>inspect(row),'trash-inspect');
+          li.dataset.trashRow=String(row.id);li.dataset.collection=row.collection;li.dataset.workId=String(row.workId);
+          const name=original(element('strong',row.name || tr('未命名'))),arrow=element('span','›','trash-chevron');
+          arrow.setAttribute('aria-hidden','true');
+          button.append(name,metadata(row,duplicates.has(row.name || '')),arrow);
+          li.append(button);if(row.id===focusId)target=button;return li;
+        },listLimit);
+        content.append(bar,items,more);focus(target || items.querySelector('button'));
+      }catch(error){if(owns(token))errorView(error,()=>list(focusId));}
+    }
+    async function inspect(listed,failed,focusPurge=false){
+      const id=listed.id;
+      const token=pending('trash.loading');
+      try{
+        const record=await store.getTrash(id);if(!owns(token))return;
+        if(!record){await list(undefined,tr('trash.gone'));return;}
+        const preview=ops.previewTrash(ui().state.lib,record),summary=record.summary;
+        ready();
+        const section=element('section',undefined,'trash-detail');section.dataset.trashDetail=String(summary.id);
+        const title=heading(summary.name || tr('未命名'));
+        section.append(trashButton('trash.back','trashBack',()=>list(id),'btn btn-small'),title,metadata(summary,true));
+        const excerpt=trashExcerpt(summary.collection,preview.work);
+        if(excerpt)section.append(excerpt);
+        const related=preview.related || record.related || [],links=element('div',undefined,'trash-related');links.dataset.trashRelated='';
+        if(related.length){
+          const references=related.filter(ref=>ref.type!=='entry'),entries=related.filter(ref=>ref.type==='entry');
+          for(const [key,kind,rows] of [['trash.related','references',references],['trash.entries','entries',entries]]){
+            if(!rows.length)continue;
+            links.append(element('h5',tr(key,{count:rows.length})));
+            const places=element('ul',undefined,'integrity-references');
+            const more=batch(places,rows,kind,ref=>original(element('li',ops.referenceLabel(ref,tr))));
+            links.append(places,more);
+          }
+        }else links.append(element('p',tr('trash.noLinks'),'help'));
+        section.append(links);
+        const problem=preview.problem || failed;
+        if(problem){
+          const alert=original(element('p',problemText(problem),'trash-error'));
+          alert.dataset.trashError='';alert.setAttribute('role','alert');
+          section.append(alert,trashButton('重试','trashRetry',()=>inspect(summary),'btn btn-small'));
+        }
+        const actions=element('div',undefined,'trash-actions');
+        const restore=trashButton('trash.restore','trashRestore',async()=>{
+          const job=pending('trash.restoring',true);
+          try{
+            await root.TAIntegrityPanel.restoreTrash(record);
+            if(owns(job))await list(undefined,tr('trash.restored',{name:summary.name || tr('未命名')}));
+          }catch(error){if(owns(job))await inspect(summary,error);}
+        },'btn btn-primary');
+        restore.disabled=!preview.canRestore;
+        const purge=trashButton('trash.purge','trashPurge',()=>confirmPurge([summary],true),'btn btn-danger');
+        actions.append(restore,purge);section.append(actions);content.append(section);focus(focusPurge?purge:title);
+      }catch(error){if(owns(token))errorView(error,()=>inspect(listed),()=>list(id),listed);}
+    }
+    function confirmPurge(rows,single){
+      ++revision;ready();
+      const ids=rows.map(row=>row.id),section=element('section',undefined,'trash-confirmation');
+      section.dataset.trashConfirmation=single?'one':'all';
+      const question=heading(tr(single?'trash.confirmOne':'trash.confirmMany',{name:rows[0].name || tr('未命名'),count:ids.length}));
+      section.append(question,element('p',tr('trash.permanent'),'help'));
+      const names=element('ul',undefined,'trash-purge-list');
+      const more=batch(names,rows,'confirmation',row=>{
+        const li=element('li');li.append(original(element('strong',row.name || tr('未命名'))),metadata(row,true));return li;
+      });
+      section.append(names,more);
+      const actions=element('div',undefined,'trash-actions');
+      const cancel=trashButton('取消','trashCancel',()=>single?inspect(rows[0],null,true):list());
+      const purge=async()=>{
+        const job=pending('trash.purging',true);
+        try{
+          await store.purgeTrash(ids);
+          if(owns(job))await list(undefined,tr('trash.purged',{count:ids.length}));
+        }catch(error){if(owns(job))errorView(error,()=>confirmPurge(rows,single),()=>list());}
+      };
+      actions.append(cancel,trashButton('trash.purge','trashConfirm',purge,'btn btn-danger'));
+      section.append(actions);content.append(section);focus(cancel);
+    }
+    closed.then(()=>{
+      ++revision;
+      if(!opener?.isConnected && ui().state.route===route && !host.classList.contains('show'))document.querySelector('#stage [data-trash-open]')?.focus({preventScroll:true});
+    });
+    return list();
+  }
   function detachedCases(stage,library,shortcut=false) {
     const cases=library.dialogueTests.filter(test=>test.bookId===null);
     if(!cases.length)return;
@@ -259,5 +471,5 @@
       }catch(error){ui().toast(tr(error.message),{kind:'error'});}
     };
   }
-  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference};
+  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference,openTrash,restoreTrash};
 })(globalThis);

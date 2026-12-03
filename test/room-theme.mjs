@@ -85,6 +85,16 @@ test('legacy gray and green preferences automatically receive room palettes with
   }
 });
 
+test('mixed custom surfaces choose the sidebar and collection wordmark palettes independently', () => {
+  for (const [bg, lacquer, pageScheme, railScheme] of [
+    ['#faf4f0', '#28222b', 'light', 'dark'],
+    ['#28222b', '#faf4f0', 'dark', 'light'],
+  ]) {
+    const theme = resolve('home', {...custom, bg, lacquer}, false);
+    assert.deepEqual([theme.pageScheme, theme.railScheme], [pageScheme, railScheme]);
+  }
+});
+
 test('changing any one saved color enables custom colors, including paper and ink alone', () => {
   for (const legacy of [neutral, green]) {
     for (const key of Object.keys(legacy)) {

@@ -41,7 +41,7 @@
       findRegex: script.findRegex || '',
       replaceString: script.replaceString || '',
       trimStrings: [...(script.trimStrings || [])],
-      placement: (script.placement && script.placement.length) ? script.placement.map(Number) : [2],
+      placement: asNumberList(script.placement),
       disabled: !!script.disabled,
       markdownOnly: !!script.markdownOnly,
       promptOnly: !!script.promptOnly,
@@ -58,7 +58,8 @@
       if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
       else if (typeof json.findRegex === 'string') list = [json];
     }
-    if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' || Array.isArray(script))) {
+    if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' ||
+        Array.isArray(script) || typeof script.findRegex !== 'string')) {
       throw new Error('请选择包含正则脚本的 SillyTavern JSON 文件。');
     }
     return list.map((script) => blankRegex({
@@ -133,8 +134,9 @@
   }
 
   function qrFromImport(json) {
-    const source = json.qrList ?? json.replies ?? [];
-    if (!Array.isArray(source)) throw new Error('快捷回复里没有 qrList');
+    const source = json?.qrList ?? json?.replies;
+    if (!Array.isArray(source) || source.some(reply => !reply || typeof reply !== 'object' || Array.isArray(reply) ||
+        !['label','title','message','mes'].some(key=>typeof reply[key]==='string'))) throw new Error('快捷回复里没有 qrList');
     const native = Array.isArray(json.qrList);
     return {
       name: json.name || '导入的快捷回复',
@@ -314,6 +316,10 @@
     for (const ref of [...library.quickReplySets.map(set=>set.workSource),currentReplyReference]) {
       if (ref?.bookId != null && String(ref.bookId) === String(book.id))
         for (const id of ref.entryIds || []) references.add(String(id));
+    }
+    for (const test of library.dialogueTests || []) {
+      if (root.TAStore.sameId(test.bookId,book.id))
+        for (const expectation of test.expectations) references.add(String(expectation.id));
     }
     const links = Array.isArray(book.graphSource.links) ? book.graphSource.links : [];
     const former = new Map(links.filter(link=>link && incoming.has(String(link.edgeId))).map(link=>[String(link.edgeId),link]));

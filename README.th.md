@@ -8,11 +8,35 @@
 
 Quilvori ช่วยเตรียมเนื้อหาสำหรับ SillyTavern คุณสามารถแก้การ์ดตัวละครและสมุดโลก ทำงานร่วมกับโมเดลที่ตั้งค่าเอง แล้วส่งออกไปใช้ใน SillyTavern ได้ การแก้ไขด้วยตนเอง การนำเข้า การตรวจในเครื่อง และการสำรองข้อมูลใช้งานแยกจาก AI ได้ ส่วนฟังก์ชัน AI ต้องเชื่อมต่อบริการโมเดลต่างหาก
 
+## อัปเดตครั้งใหญ่ · รุ่นทดสอบก่อนเผยแพร่ 1.0.0
+
+เมื่อผู้เล่นยื่นจดหมาย ตัวละครจะรู้ความลับในเส้นเรื่องนั้น เขียนเงื่อนไขในหนังสือโลก ทดลองทั้งสองทางเลือกในเครื่องมือแก้ไข แล้วใช้ส่วนขยายที่มาพร้อมโปรแกรมเพื่อเล่นฉากนั้นใน SillyTavern
+
+เปรียบเทียบคำตอบเดิมกับการเล่นซ้ำและดูว่าข้อความใดส่งถึงโมเดล จากหน้าคอลเลกชันหรือหน้าสำรองข้อมูล คุณสามารถเปิดถังขยะเพื่อตรวจสอบและกู้คืนผลงานพร้อมรายการที่เชื่อมโยงได้แม้เปิดโปรแกรมใหม่ ซอร์สโค้ดรุ่นทดสอบอยู่ในสาขา `main` [ดาวน์โหลดรุ่นที่เผยแพร่แล้ว](https://github.com/SGYuanY/Quilvori/releases)
+
 ## ภาพหน้าจอ
 
-ภาพหน้าจอใช้ตัวละครสมมติ Iris Vale และคลังผลงาน Alderwick Coast
+ตัวละคร Iris Vale และคลัง Alderwick Coast เป็นตัวอย่างสมมติ คำตอบสองชุดสำหรับการเปรียบเทียบมาจากโมเดลทดสอบในเครื่องและบันทึกผ่านแชต SillyTavern แยกต่างหาก
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="คลังผลงานที่มีการ์ดตัวละครและปกหนังสือโลก"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="คอลเลกชันที่จัดแสดงปกของ Iris Vale และ Alderwick Coast"></a>
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="เมื่อยื่นจดหมายให้ Iris Vale ข้อมูลที่อยู่ของกัปตันจะเปิดในเส้นเรื่องนั้น"></a></td>
+    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="ถังขยะแสดงภาพตัวละคร สีหน้า หนังสือโลก และคำตอบด่วนที่เชื่อมโยงกับ Iris Vale"></a></td>
+  </tr>
+  <tr>
+    <td align="center">ทดลองเงื่อนไขของเรื่อง</td>
+    <td align="center">กู้คืนตัวละครและรายการที่เชื่อมโยง</td>
+  </tr>
+</table>
+
+<details>
+<summary>ดูการเล่นซ้ำ หน้าผลงาน เครื่องมือแก้ไข และประวัติเวอร์ชัน</summary>
+
+<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="เปรียบเทียบคำตอบสองครั้งและข้อความหนังสือโลกที่พบในทั้งสองคำขอ"></a>
+
+เปรียบเทียบเทิร์นที่บันทึกไว้
 
 <table>
   <tr>
@@ -40,6 +64,8 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
     <td align="center">ตัวอย่างการทำงานของหนังสือโลก</td>
   </tr>
 </table>
+
+</details>
 
 ## ห้องสะสม สีประจำหน้า และรายการทรัพยากร
 
@@ -80,7 +106,7 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 ดาวน์โหลดที่เก็บโค้ด หรือใช้ Git:
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 ```
 
@@ -104,7 +130,7 @@ py -m http.server 8765 --bind 127.0.0.1
 
 ### เวอร์ชันเดสก์ท็อป
 
-ตั้งแต่ 0.2 เป็นต้นไป Windows x64 จะใช้ไฟล์ `.exe` ไฟล์เดียวที่ดับเบิลคลิกเพื่อเปิดได้ทันที สำหรับ Mac ให้เลือก `arm64` สำหรับ Apple silicon หรือ `x64` สำหรับ Intel เปิดไฟล์ `.dmg` แล้วลาก **Quilvori** ไปยังโฟลเดอร์ Applications ทั้งสองรุ่นมี Electron ในตัว [ดาวน์โหลดรุ่นที่เผยแพร่](https://github.com/ShangguanQian/Quilvori/releases)
+ตั้งแต่ 0.2 เป็นต้นไป Windows x64 จะใช้ไฟล์ `.exe` ไฟล์เดียวที่ดับเบิลคลิกเพื่อเปิดได้ทันที สำหรับ Mac ให้เลือก `arm64` สำหรับ Apple silicon หรือ `x64` สำหรับ Intel เปิดไฟล์ `.dmg` แล้วลาก **Quilvori** ไปยังโฟลเดอร์ Applications ทั้งสองรุ่นมี Electron ในตัว [ดาวน์โหลดรุ่นที่เผยแพร่](https://github.com/SGYuanY/Quilvori/releases)
 
 #### เปิดจากซอร์สโค้ด
 

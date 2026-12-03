@@ -35,6 +35,8 @@ body.room-theme.st-imported-theme.st-theme-wallpaper {
   background-attachment:fixed;
 }
 body.room-theme.st-imported-theme :is(.shell,.main,.stage,.chat-wrap) { background:transparent; }
+body.room-theme.st-imported-theme .brand-wordmark { color-scheme:var(--st-nav-scheme); }
+body.room-theme.st-imported-theme .imprint-wordmark { color-scheme:var(--st-canvas-scheme); }
 body.room-theme.st-imported-theme .nav {
   --ink:var(--st-nav-ink); --foam:var(--ink); --ink-soft:var(--ink); --muted:var(--st-nav-muted); --brass:var(--st-nav-accent);
   color:var(--ink); background:var(--st-nav-fill); border-color:var(--line); box-shadow:var(--shadow);
@@ -113,5 +115,6 @@ body.room-theme.st-imported-theme :is(blockquote,.msg q,.bubble q,.snippet q) { 
 body.room-theme.st-imported-theme :is(.msg,.bubble,.snippet,.review-card,.ws-peek-content) u { text-decoration-color:var(--st-underline); }
 @media (prefers-reduced-transparency:reduce) {
   body.room-theme.st-imported-theme { --st-panel-fill:var(--st-panel); --st-nav-fill:var(--st-rail); --st-chat-fill:var(--st-panel); }
+  body.room-theme.st-imported-theme .brand-wordmark { color-scheme:var(--brand-rail-scheme); }
   body.room-theme.st-imported-theme.st-theme-wallpaper :is(.nav,.top,.paper,.board,.qc-book-toolbar,.workspace-peek,.modal) { backdrop-filter:none; }
 }

@@ -72,7 +72,6 @@
     const pack = Store.byId(UI.state.lib.stickerPacks,character.stickerPackId);
     try {
       const card = F.characterToCard(character,book);
-      if (pack?.stickers?.length) card.data.extensions.expression_folder = character.name+'/expressions';
       UI.downloadJson(filename,card);
     } catch (error) {
       UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error'});
@@ -311,7 +310,7 @@
         <div class="tags" id="prev-tags"></div>
         <p class="clamp" id="prev-desc"></p>
         <div class="bubble" id="prev-mes"></div>
-        <p class="muted" id="prev-meta"></p>
+        <p class="muted" id="prev-meta" data-no-translate></p>
         <div id="card-lesson"></div>
         <div id="card-import"></div>`;
     let portrait;
@@ -330,7 +329,8 @@
       preview.querySelector('#prev-tags').innerHTML = (character.tags || []).map((tag) => `<span class="tag">${UI.esc(tag)}</span>`).join('');
       preview.querySelector('#prev-desc').textContent = character.description || '描述还空着。';
       preview.querySelector('#prev-mes').textContent = character.first_mes || '还没有开场白。';
-      preview.querySelector('#prev-meta').textContent = `${character.creator || '未署名'} · ${character.character_version || '无版本'} · 话多 ${F.talkativeness(character.talkativeness).toFixed(2)}`;
+      const credit=character.creator || UI.t('未署名'),version=character.character_version || UI.t('无版本');
+      preview.querySelector('#prev-meta').textContent = `${credit} · ${version} · ${UI.t('话多')} ${F.talkativeness(character.talkativeness).toFixed(2)}`;
       const attached=bookOf(),data=F.characterToCard(character).data;
       const clip = (value) => {
         const text = String(value || '').replace(/\s+/g, ' ').trim();

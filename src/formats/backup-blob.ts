@@ -16,7 +16,9 @@ async function backupBlob(packet: Record<string, unknown>): Promise<Blob> {
       const last = text.charCodeAt(end - 1);
       // Splitting between a surrogate pair would encode the two halves separately.
       if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
-      yield JSON.stringify(text.slice(start, end)).slice(1, -1);
+      const slice = text.slice(start, end);
+      // Image data URLs consist entirely of JSON-safe characters.
+      yield /["\\\x00-\x1f\ud800-\udfff]/.test(slice) ? JSON.stringify(slice).slice(1, -1) : slice;
       start = end;
     }
     yield '"';
@@ -53,25 +55,31 @@ async function backupBlob(packet: Record<string, unknown>): Promise<Blob> {
     yield array ? ']' : '}';
     ancestors.delete(value);
   }
-  const blobs: Blob[] = [];
-  let pieces: string[] = [], length = 0, deadline = performance.now() + 8;
-  function seal() {
-    if (!pieces.length) return;
-    blobs.push(new Blob([pieces.join('')]));
-    pieces = []; length = 0;
-  }
+  const fragments = parts(packet, 0);
+  const encoder = new TextEncoder();
+  let deadline = performance.now() + 8;
   const host = globalThis as typeof globalThis & { scheduler?: { postTask(fn: () => void, options: {priority: 'background'}): Promise<void> } };
-  for (const fragment of parts(packet, 0)) {
-    pieces.push(fragment); length += fragment.length;
-    if (length >= chunkSize || pieces.length >= 4096) {
-      seal();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
       if (performance.now() >= deadline) {
         if (host.scheduler?.postTask) await host.scheduler.postTask(() => {}, {priority:'background'});
         else await new Promise<void>(resolve => setTimeout(resolve, 0));
         deadline = performance.now() + 8;
       }
-    }
-  }
-  seal();
-  return new Blob(blobs, {type:'application/json;charset=utf-8'});
+      const pieces: string[] = [];
+      let length = 0;
+      while (length < chunkSize && pieces.length < 4096) {
+        const next = fragments.next();
+        if (next.done) {
+          if (pieces.length) controller.enqueue(encoder.encode(pieces.join('')));
+          controller.close();
+          return;
+        }
+        pieces.push(next.value);
+        length += next.value.length;
+      }
+      controller.enqueue(encoder.encode(pieces.join('')));
+    },
+  });
+  return new Response(stream, {headers:{'Content-Type':'application/json;charset=utf-8'}}).blob();
 }

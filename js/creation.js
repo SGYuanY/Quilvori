@@ -37,7 +37,7 @@
       currentDraft: copy(options.currentDraft || null),
       created: copy(options.created || {}),
       reference: copy(options.reference || {}),
-      availableCharacters: copy(options.availableCharacters || []),
+      ...(options.availableCharacters ? {availableCharacters:copy(options.availableCharacters)} : {}),
     };
   }
   function mergeResult(previous, next) {

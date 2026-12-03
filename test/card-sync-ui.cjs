@@ -79,6 +79,23 @@ suite('card-sync',async({open,run,wait,click,input,file,download,win})=>{
     return {kind:field.closest('section').dataset.syncKind,options:Array.from(field.options,o=>o.value),
       current:field.value,blocked:document.querySelector('[data-act=sync-apply]').disabled};
   });
+  const linkCases=await run(async input=>{
+    const bytes=Uint8Array.from(input.original), decoded={format:'png',bytes};
+    const source={kind:'link',url:'https://example.org/guide.png',importedAt:'2025-01-03T08:00:00.000Z'};
+    const legacy={id:'old',name:'Guide · 头像',kind:'avatar',mime:'image/jpeg',dataUrl:input.oldJpeg,createdAt:source.importedAt};
+    const compare=async(asset,file=decoded)=>{
+      const view=await TACardPortraits.inspect({card:{source,avatarAssetId:asset.id},asset},file,null,null,null);
+      return view.row?.allowedSides;
+    };
+    const damaged=bytes.slice(), chunk=TAPng.parseChunks(damaged).find(row=>row.type==='IDAT');
+    chunk.data.fill(255);new DataView(chunk.raw.buffer,chunk.raw.byteOffset).setUint32(chunk.raw.length-4,TAPng.crc32(chunk.raw.subarray(4,-4)));
+    const record=await TALinkImport.prepare({url:source.url,bytes:damaged},{kind:'character',keepOriginalPortrait:true,makeAvatar:TAFolderImport.makeAvatar});
+    return {historical:await compare(legacy,{format:'png',bytes:Uint8Array.from(input.changed)}),
+      marked:await compare({...legacy,name:'Stored preview',createdAt:'later',linkPortraitPreview:true}),
+      replacement:await compare({...legacy,name:'Deliberate replacement',createdAt:'later',dataUrl:input.manualJpeg}),
+      lostArt:record.avatarOmitted,avatar:record.avatar?.mime || null,text:record.character.description};
+  },png);
+  assert.deepEqual(linkCases,{historical:['disk'],marked:['disk'],replacement:['local','disk'],lostArt:true,avatar:null,text:'Shared original'});
   await localJpeg('legacy-portrait',png.oldJpeg);
   await pngFilePicker(png.changed);await click(on);await modal();
   assert.deepEqual(await portraitChoices(),{kind:'conflict',options:['','local','disk'],current:'',blocked:true});

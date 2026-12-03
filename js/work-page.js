@@ -231,13 +231,15 @@
     host.dataset.workId=work.id;
     const header=el('header',null,'work-page-heading'),cover=el('div',null,'work-page-cover');
     const art=root.TAStore.byId(lib.assets,card?work.avatarAssetId:work.coverAssetId);
-    const img=el('img');img.src=art?.dataUrl ? ui().imageUrl(art) : 'img/emblem.svg';img.alt='';img.decoding='async';
+    const img=el('img');img.src=art?.dataUrl ? ui().imageUrl(art) : 'img/emblem-small.svg';img.alt='';img.decoding='async';
     if(!art?.dataUrl)cover.classList.add('work-page-emblem');cover.append(img);
     const intro=el('div');intro.append(el('p',tr(card?'角色卡':'世界书'),'work-page-kind'),authored('h2',display(work)));
     const identity=localId(work,root.TAWorkRelations.duplicateNames(card?lib.characters:lib.worldBooks));
     if(identity)intro.append(authored('small',identity,'work-page-byline'));
-    if(work.creator)intro.append(authored('p',work.creator,'work-page-byline'));
+    const attribution=root.TAWorkspace.sourceDetails(work.source,work.id);
+    if(work.creator && (!attribution || work.creator!==work.source.author.name))intro.append(authored('p',work.creator,'work-page-byline'));
     if(work.description)intro.append(authored('p',work.description,'work-page-excerpt'));
+    if(attribution)intro.append(attribution);
     const edit=link(tr('打开编辑'),editor(kind,work.id),'btn btn-primary');edit.dataset.workEdit='';
     const review=el('button',tr('pair.title'),'btn');review.type='button';review.dataset.workPairReview='';
     review.onclick=()=>root.NIJANStudio.openPair(kind,work.id);

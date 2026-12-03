@@ -159,7 +159,7 @@
         document.body.appendChild(link);
         try { link.click(); } finally { link.remove(); }
       }
-      report(UI.t('export.expressionsRequested', {count:files.length, path:`${characterName}/expressions`}), 'info');
+      report(UI.t('export.expressionsRequested', {count:files.length, path:`characters/${characterName}/`}), 'info');
     } catch (error) {
       if (error.name === 'AbortError') report(UI.t('已取消表情导出。'), 'info');
       else report(UI.t('export.expressionsFailed', {reason:failureText(error)}), 'error');

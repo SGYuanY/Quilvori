@@ -6,9 +6,9 @@
     { id: 'themes', mark: '20', label: '主题工坊', eyebrow: 'THEMES', title: '主题工坊', search: false, blurb: '' },
     { id: 'studio', mark: '02', label: 'AI 创作', eyebrow: 'STUDIO', title: 'AI 创作', search: false, blurb: 'blurb.studio' },
     { id: 'sections', mark: '03', label: '段落预设', eyebrow: 'SECTIONS', title: '段落预设', search: false, blurb: 'blurb.sections' },
-    { id: 'characters', mark: '04', label: '角色卡', eyebrow: 'CARD V2', title: '角色卡', search: true, placeholder: '搜角色、标签', blurb: 'blurb.characters' },
+    { id: 'characters', mark: '04', label: '角色卡', eyebrow: 'CARD V2', title: '角色卡', englishTitle: 'Characters', search: true, placeholder: '搜角色、标签', blurb: 'blurb.characters' },
     { id: 'personas', mark: '21', label: 'persona.titlePage', eyebrow: 'PERSONAS', title: 'persona.titlePage', search: false, blurb: '' },
-    { id: 'lore', mark: '05', label: '世界书', eyebrow: 'LORE', title: '世界书', search: true, placeholder: '搜条目、关键词', blurb: 'blurb.lore' },
+    { id: 'lore', mark: '05', label: '世界书', eyebrow: 'LORE', title: '世界书', englishTitle: 'World Books', search: true, placeholder: '搜条目、关键词', blurb: 'blurb.lore' },
     { id: 'prompts', mark: '06', label: '提示词拼装', eyebrow: 'PROMPT', title: '提示词拼装', search: true, placeholder: '搜块名称', blurb: 'blurb.prompts' },
     { id: 'groups', mark: '07', label: '群聊卡司', eyebrow: 'CAST', title: '群聊卡司', search: true, placeholder: '搜群名', blurb: 'blurb.groups' },
     { id: 'chat', mark: '08', label: '聊天阅览', eyebrow: 'READING', title: '聊天阅览', search: true, placeholder: '搜聊天标题', blurb: 'blurb.chat' },
@@ -376,8 +376,9 @@
     if (!pill) return;
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
     const unsavedCase=state.save==='saved' && root.TAContextPanel?.hasUnsavedCases?.();
-    const map = { saved: tr(unsavedCase?'dialogue.unsavedDraft':state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
-    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !unsavedCase ? '' : ' dirty'}`;
+    const unsavedStory=state.save==='saved' && root.TAStoryEditor?.firstPending?.();
+    const map = { saved: tr(unsavedStory?'story.unsaved':unsavedCase?'dialogue.unsavedDraft':state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
+    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !unsavedCase && !unsavedStory ? '' : ' dirty'}`;
     pill.innerHTML = `<i></i>${esc(map[state.save] || map.saved)}`;
     const review=document.getElementById('review-window-edits');
     if(review){
@@ -468,6 +469,8 @@
       try {
         const updated=await db.applyReviewedEdits(review,selected,()=>version===editVersion,state.replyReference);
         root.TAContextPanel?.reconcileBooks(state.lib.worldBooks,updated.worldBooks);
+        root.TAStoryEditor?.reconcileBooks(state.lib.worldBooks,updated.worldBooks);
+        root.TAStoryReplay?.reconcileBooks(updated.worldBooks);
         state.lib=updated;
         resetDirty();state.save='saved';
         root.TASearch?.invalidate();
@@ -536,11 +539,13 @@
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
       const warning = clearVersions ? await TAStore.erase(candidate,guard) : root.TALibraryDB?.database() ?
-        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement) :
-        await TAStore.save(candidate,{replacement});
+        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement,options.trash) :
+        await TAStore.save(candidate,{replacement,trash:options.trash,guard});
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
       const beforeBooks=state.lib?.worldBooks;
       root.TAContextPanel?.reconcileBooks(beforeBooks,candidate.worldBooks,replacement);
+      root.TAStoryEditor?.reconcileBooks(beforeBooks,candidate.worldBooks,replacement);
+      root.TAStoryReplay?.reconcileBooks(candidate.worldBooks,replacement);
       if(replacement){
         state.replyReference=null;state.loreUndo?.clear();
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
@@ -605,6 +610,7 @@
       bg:vars.bg,lacquer:vars.lacquer,paper:vars.paper,'paper-2':resolved.raised,
       foam:vars.ink,ink:vars.ink,brass:vars.accent,'brass-2':vars.accent,
       'on-accent':resolved.onAccent,'surface-ink':resolved.onSurface,
+      'brand-rail-scheme':resolved.railScheme,'brand-page-scheme':resolved.pageScheme,
       'font-scale':String(resolved.fontScale),radius:`${resolved.radius}px`,
       'bubble-radius':`${Math.max(8,resolved.radius-2)}px`,
     })) style.setProperty(`--${key}`,value);
@@ -614,6 +620,23 @@
 
   function routeMeta() {
     return ROUTES.find((route) => route.id === state.route) || ROUTES[0];
+  }
+
+  function localizedCaption(key, englishTitle) {
+    const i18n = root.TAI18n;
+    const locale = i18n?.prefs.lang || 'zh';
+    const name = locale === 'en' && englishTitle ? englishTitle : (i18n?.t(key) || key);
+    const subtitle = locale === 'zh' ? (englishTitle || i18n?.t(key, undefined, 'en')) : '';
+    return { name, lang: locale === 'zh' ? 'zh-CN' : locale, subtitle: subtitle === name ? '' : subtitle };
+  }
+
+  function captionLines(caption, navigation = false) {
+    const primary = `<span${navigation ? ' data-label' : ''} lang="${caption.lang}">${esc(caption.name)}</span>`;
+    return caption.subtitle ? primary + `<small lang="en">${esc(caption.subtitle)}</small>` : primary;
+  }
+
+  function pageTitleMarkup(meta = routeMeta()) {
+    return `<span class="qc-title-pair" data-no-translate>${captionLines(localizedCaption(meta.title,meta.englishTitle))}</span>`;
   }
 
   let lastRail;
@@ -652,14 +675,7 @@
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
     document.getElementById('eyebrow').textContent = meta.eyebrow;
     const title = document.getElementById('title');
-    const section = root.TACollectionControls?.titleInfo(state.route);
-    if (section && state.route !== 'home') {
-      title.innerHTML = root.TACollectionControls.titleMarkup(state.route);
-      title.classList.add('qc-page-title');
-    } else {
-      title.textContent = section?.name || tr(meta.title);
-      title.classList.remove('qc-page-title');
-    }
+    title.innerHTML = pageTitleMarkup(meta);
     const blurb = document.getElementById('blurb');
     if (blurb) blurb.textContent = tr(meta.blurb || '');
     const search = document.getElementById('search');
@@ -668,17 +684,16 @@
     search.ariaLabel = search.placeholder;
     const searchNote = document.getElementById('search-note');
     if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
-    document.querySelectorAll('[data-nav]').forEach((button) => {
-      const route = ROUTES.find((item) => item.id === button.dataset.nav);
-      if (!route) return;
-      const label = tr(route.label);
-      button.classList.toggle('on', route.id === state.route);
-      button.title = label;
-      button.setAttribute('aria-label', label);
-      const mark = button.querySelector('.mark');
-      const name = button.querySelector('[data-label]');
-      if (mark) mark.textContent = route.mark;
-      if (name) name.textContent = label;
+    document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
+      const route = ROUTES.find((item) => item.id === control.dataset.nav);
+      if (route) control.classList.toggle('on', route.id === state.route);
+      const caption = localizedCaption(route ? route.label : control.dataset.shellCaption);
+      const host = control.querySelector('.nav-caption');
+      if (host.lang === caption.lang) return;
+      host.lang = caption.lang;
+      host.innerHTML = captionLines(caption,true);
+      control.title = caption.name;
+      control.setAttribute('aria-label',caption.name);
     });
     const peopleCount = document.querySelector('[data-people-count]');
     if (peopleCount) peopleCount.textContent = state.lib.characters.length;
@@ -1012,6 +1027,8 @@
     saveShelfPosition();
     if (state.route !== id) root.NIJANOrganizePanel?.hideForNavigation();
     state.route = ROUTES.some((route) => route.id === id) ? id : 'home';
+    const tools = document.querySelector('.nav-tools');
+    if (tools?.querySelector(`[data-nav="${state.route}"]`)) tools.open = true;
     state.missingAttachment=false;
     state.collectionWork=state.route==='home'?work:null;
     if(work && root.history?.state?.originShelf)state.collectionView={...root.history.state.originShelf};
@@ -1115,7 +1132,7 @@
   async function confirmLoadDemo() {
     const answer = await ask({
       title: '载入示例',
-      body: '听雨楼的示例会替换当前库里的角色、世界书、聊天和主题。若要留下现在的稿子，请先到「整库备份」导出。',
+      body: root.TAI18n.t('听雨楼的示例会替换当前库里的角色、世界书、聊天和主题。若要留下现在的稿子，请先到「整库备份」导出。')+' '+root.TAI18n.t('trash.resetWarning'),
       actions: [
         { id: 'yes', label: '替换为示例', kind: 'btn-primary' },
         { id: 'no', label: '取消' },
@@ -1131,7 +1148,7 @@
   async function confirmClear() {
     const answer = await ask({
       title: '清空库',
-      body: root.TAI18n.t('清空当前资料库、作品快照、AI 草稿、模型返回记录和本机迁移副本？'),
+      body: root.TAI18n.t('清空当前资料库、作品快照、AI 草稿、模型返回记录和本机迁移副本？')+' '+root.TAI18n.t('trash.resetWarning'),
       actions: [
         { id: 'yes', label: '清空', kind: 'btn-danger' },
         { id: 'no', label: '取消' },
@@ -1436,7 +1453,7 @@
         const baseline=expected?await storage.replacementGuard():null;
         const prompt=root.TAI18n.t(worksOnly?'verifyRestore.confirmWorksOnly':'用选中的备份恢复资料库？');
         const omissions=root.TABackupRehearsalPanel.startupWarning(omitted,loaded.previous);
-        if (!window.confirm(omissions?prompt+'\n\n'+omissions:prompt)) return;
+        if (!window.confirm([prompt,omissions,root.TAI18n.t('trash.recoveryWarning')].filter(Boolean).join('\n\n'))) return;
         const transfer=expected?root.TAWorkBackup.transfer(baseline,expected,'replace'):null;
         await TAStore.recover(loaded.raw,library,transfer,syncHints);
         app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.checking');
@@ -1476,17 +1493,25 @@
     const tr = (key) => root.TAI18n ? root.TAI18n.t(key) : key;
     const icon = (name) => root.TAWorkspace ? root.TAWorkspace.icon(name) : '';
     const commandKey = /Mac|iPhone|iPad/i.test(root.navigator?.platform || '') ? '⌘' : 'Ctrl';
-    const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" data-no-translate>${icon(route.id)}<span data-label>${esc(tr(route.label))}</span></button>`;
+    const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" data-no-translate>${icon(route.id)}<span class="nav-caption"></span></button>`;
     const primary = ['home', 'resources', 'studio', 'characters', 'personas', 'lore','themes'];
     const writing = ['sections', 'prompts', 'graph', 'check'];
     app.innerHTML = `<div class="shell">
       <aside class="nav">
-        <div class="brand"><img class="mark" src="img/emblem.svg?v=quilvori-1" alt=""><span class="qc-brand-lockup"><strong data-product data-no-translate>叙翎集</strong><em data-product-secondary data-no-translate>Quilvori</em></span></div>
+        <div class="brand" role="img" aria-labelledby="brand-name brand-other" data-no-translate>
+          <picture class="brand-icon">
+            <source media="(prefers-reduced-motion: reduce)" srcset="img/quilvori.png">
+            <img class="mark" src="img/emblem.svg?v=holo-quill" alt="" width="48" height="48">
+          </picture>
+          <span class="qc-brand-lockup"><img class="brand-wordmark" src="img/wordmark-small.svg" alt="" width="116" height="65">
+            <span id="brand-name" data-product hidden>Quilvori</span><span id="brand-other" data-product-secondary hidden>叙翎集</span>
+          </span>
+        </div>
         <div class="nav-import">
           <button type="button" class="btn" data-shell="import-card">导入角色卡</button>
           <button type="button" class="btn" data-shell="import-book">导入世界书</button>
         </div>
-        <nav class="nav-list" aria-label="主要导航"><div class="nav-section-label">写东西</div>${primary.map((id) => navButton(ROUTES.find((route) => route.id === id))).join('')}<div class="nav-section-label">理一理</div>${writing.map((id) => navButton(ROUTES.find((route) => route.id === id))).join('')}<details class="nav-tools"${[...primary, ...writing].includes(document.body.dataset.page || location.hash.slice(1) || 'home') ? '' : ' open'}><summary>${icon('more')}<span>更多工具</span>${icon('chevron')}</summary>${ROUTES.filter((route) => ![...primary, ...writing].includes(route.id)).map(navButton).join('')}</details></nav>
+        <nav class="nav-list" aria-label="主要导航"><div class="nav-section-label">写东西</div>${primary.map((id) => navButton(ROUTES.find((route) => route.id === id))).join('')}<div class="nav-section-label">理一理</div>${writing.map((id) => navButton(ROUTES.find((route) => route.id === id))).join('')}<details class="nav-tools"><summary data-shell-caption="更多工具" data-no-translate>${icon('more')}<span class="nav-caption"></span>${icon('chevron')}</summary>${ROUTES.filter((route) => ![...primary, ...writing].includes(route.id)).map(navButton).join('')}</details></nav>
         <button type="button" class="rail-label qc-people-toggle" data-people-toggle aria-controls="rail-cast" aria-expanded="true"><span>${tr('人物')}</span><small data-people-count></small>${icon('chevron')}</button>
         <div id="rail-cast" class="rail-cast"></div>
         <div class="nav-foot">
@@ -1497,7 +1522,7 @@
       </aside>
       <div class="main">
         <header class="top">
-          <div class="top-title"><button type="button" class="ws-icon-button" data-workspace="sidebar" aria-label="展开或收起导航" title="展开或收起导航" aria-expanded="true">${icon('sidebar')}</button><div><p class="eyebrow" id="eyebrow">HOME</p><h1 id="title">总览</h1><p class="note" id="blurb"></p></div></div>
+          <div class="top-title"><button type="button" class="ws-icon-button" data-workspace="sidebar" aria-label="展开或收起导航" title="展开或收起导航" aria-expanded="true">${icon('sidebar')}</button><div><p class="eyebrow" id="eyebrow">HOME</p><h1 id="title" class="qc-page-title"></h1><p class="note" id="blurb"></p></div></div>
           <div class="top-actions">
             <div class="search"><input id="search" type="search" aria-label="搜索角色卡、人设、世界书等" placeholder="搜索角色卡、人设、世界书等" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
             <button type="button" class="ws-command-trigger" data-workspace="command" aria-keyshortcuts="Control+K Meta+K" aria-label="${esc(tr('搜索或跳转'))}" title="${esc(tr('搜索或跳转'))} · ${commandKey}+K">${icon('search')}<kbd class="ws-key" data-no-translate>${commandKey} K</kbd></button>
@@ -1507,7 +1532,7 @@
             <button type="button" id="review-window-edits" class="btn btn-small" hidden></button>
           </div>
         </header>
-        <details class="workspace-folders"><summary>${icon('backup')}<span>本地文件夹</span></summary><div id="folders" class="folders"></div></details>
+        <details class="workspace-folders"><summary data-shell-caption="本地文件夹" data-no-translate>${icon('backup')}<span class="nav-caption"></span></summary><div id="folders" class="folders"></div></details>
         <div id="storage-banner"></div>
         <div id="export-slip"></div>
         <div class="stage" id="stage"></div>
@@ -1576,6 +1601,7 @@
     if (root.TAWorkspace) root.TAWorkspace.mount();
     window.addEventListener('quilvori-drafts',()=>document.getElementById('stage')?.refreshDraftShelf?.());
     window.addEventListener('quilvori-case-drafts',paintSave);
+    window.addEventListener('quilvori-story-drafts',paintSave);
     window.addEventListener('hashchange',followLocation);
     window.addEventListener('popstate',followLocation);
     window.addEventListener('pagehide',rememberShelf);
@@ -1589,14 +1615,14 @@
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running());
-      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.();
+      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.();
       if(state.save!=='saved'){
-        if(TAStore.backend!=='indexedDB' && !replacing){
+        if(TAStore.backend!=='indexedDB' && !TAStore.hasLegacyLocks() && !replacing){
           try{TAStore.save(state.lib);state.save='saved';}catch{/* Retain the window for a failed save. */}
         }
         if(state.save!=='saved'){if(!replacing)void flush();blocked=true;}
       }
-      // The native choice covers dialogue drafts only. Pending writes and other
+      // The native choice covers editor drafts only. Pending writes and other
       // active work must keep their own protection even when the author would leave.
       if(unsavedCase && !blocked && !event.defaultPrevented){
         blocked=true;
@@ -1747,7 +1773,7 @@
 
   root.TAUI = {
     hint, readImage, commitCurrentLibrary, bindWork,editingRevision:()=>editVersion,
-    ROUTES, state, esc, toast, ask, dialogTabStops, downloadBlob, downloadText, downloadJson, pickFile, readText, readDataUrl, copyText,
+    ROUTES, state, esc, pageTitleMarkup, toast, ask, dialogTabStops, downloadBlob, downloadText, downloadJson, pickFile, readText, readDataUrl, copyText,
     safeName, assetById, imageUrl, charById, selected, matchQuery, markDirty, flush, commitLibrary, applyTheme, ensureTheme, go, openAddress, setAddress, renderStage, show, flyPlane,
     openSettings, field, fold, mountFolds, area, text, bindFields, picker, bindPicker, empty, confirmLoadDemo, confirmClear, mount,
     t: (key, vars) => (root.TAI18n ? root.TAI18n.t(key, vars) : key),

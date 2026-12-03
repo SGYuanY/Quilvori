@@ -4,22 +4,6 @@
   const ui = () => root.TAUI;
   const tr = key => ui().t(key);
   const text = value => ui().esc(value);
-  const sectionNames = {home:['收藏室','Collection'],characters:['角色卡','Characters'],lore:['世界书','World Books']};
-
-  function titleInfo(route) {
-    const names = sectionNames[route];
-    if (!names) return null;
-    const lang = root.TAI18n.prefs.lang;
-    if (lang === 'zh') return {name:names[0],other:names[1],lang:'zh-CN',second:'en'};
-    if (lang === 'en') return {name:names[1],other:names[0],lang:'en',second:'zh-CN'};
-    return {name:tr(names[0]),other:'',lang};
-  }
-
-  function titleMarkup(route) {
-    const info = titleInfo(route);
-    return '<span class="qc-title-pair" data-no-translate><span lang="'+info.lang+'">'+text(info.name)+'</span>'
-      +(info.other ? '<small lang="'+info.second+'">'+text(info.other)+'</small>' : '')+'</span>';
-  }
 
   // One observer follows the current gallery as its filters, font metrics and available width change.
   let filterObserver, filterHost;
@@ -200,5 +184,5 @@
     };
   }
 
-  root.TACollectionControls={mountGalleryPager,titleInfo,titleMarkup,mountFilters,currentCard,chooseCard,mountMore};
+  root.TACollectionControls={mountGalleryPager,mountFilters,currentCard,chooseCard,mountMore};
 })(globalThis);

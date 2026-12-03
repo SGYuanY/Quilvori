@@ -6,7 +6,7 @@ import {webcrypto} from 'node:crypto';
 
 function environment(){
   const env=vm.createContext({console,crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Uint32Array,btoa,atob,Event,dispatchEvent(){}});
-  for(const file of ['formats','store','ai-tasks','studio','creation-assist','studio-drafts']){
+  for(const file of ['formats','store','ai-tasks','studio','creation-assist','studio-drafts','work-backup']){
     vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env,{filename:file});
   }
   const lib=env.TAStore.emptyLibrary();
@@ -62,6 +62,52 @@ test('bare ST expressions preserve literal whitespace and replace only the first
     assert.ok(preview.ok,expression);assert.equal(preview.replaced,expected,expression);
     assert.deepEqual(plain(preview.matches.map(match=>match.text)),matches,expression);
   }
+});
+
+test('explicit empty regex placement and empty reply sets survive; unrelated imports are rejected',()=>{
+  const {env}=environment(),f=env.TAFormats;
+  const script={scriptName:'Fixture',findRegex:'gate',replaceString:'door',disabled:false};
+  for(const placement of [[],[3]]){
+    const imported=f.regexFromImport({...script,placement});
+    assert.deepEqual(plain(f.regexToExport(imported)[0].placement),placement);
+  }
+  assert.deepEqual(plain(f.regexToExport([script])[0].placement),[2]);
+  for(const packet of [[{role:'user',content:'Chat'}],{scripts:[script,{name:'Unrelated'}]}])assert.throws(()=>f.regexFromImport(packet));
+  for(const packet of [null,{name:'World',entries:{}},{name:'Bad',qrList:[{}]}])assert.throws(()=>f.qrFromImport(packet));
+  assert.deepEqual(plain(f.qrFromImport({name:'New',qrList:[]}).replies),[]);
+  assert.equal(f.qrFromImport({name:'Legacy',replies:[{mes:'Older reply'}]}).replies[0].message,'Older reply');
+});
+
+test('page assistants send only the source material explicitly selected for that page',()=>{
+  const {env,lib,assist}=environment();
+  lib.characters=[{id:0,name:'First',description:'Previously viewed card'},{id:1,name:'Other',description:'Other body'}];
+  lib.worldBooks=[{id:'b',name:'Book',entries:[{id:0,keys:['gate'],content:'Previously viewed entry'}]}];
+  env.TAUI.state.sel={character:0,book:'b'};
+  assert.deepEqual(plain(assist.context('backup',null,'Note')),{brief:'Note',library:{characters:2,books:1}});
+  assert.deepEqual(plain(assist.context('graph',null,'Graph')),{brief:'Graph',availableCharacters:[]});
+  assert.deepEqual(plain(assist.context('memory',null,'Notes')),{brief:'Notes',reference:{card:null,book:null}});
+  env.TAUI.state.graphCastIds=[0];
+  assert.deepEqual(plain(assist.context('graph',null,'Graph').availableCharacters),[{id:0,name:'First'}]);
+  env.TAUI.state.memoryReference={characterId:0,bookId:'b',scope:'selected',entryIds:[0]};
+  const memory=assist.context('memory',null,'Notes');
+  assert.equal(memory.reference.card.description,'Previously viewed card');
+  assert.deepEqual(plain(memory.reference.book.entries.map(e=>e.id)),[0]);
+  assert.doesNotMatch(JSON.stringify(memory),/Other/);
+  assert.deepEqual(plain(assist.context('quick',null,'Reply').reference),{card:null,book:null});
+});
+
+test('a draft backup preserves its explicit cast and follows the chosen copies during a merge',()=>{
+  const {env,lib}=environment(),backup=env.TAWorkBackup;
+  lib.characters=[{id:'restored-zero',name:'Copy'},{id:'unrelated',name:'Unselected'}];
+  const empty={drafts:[],versions:[],limits:[],records:[]};
+  const input={modules:['character','group'],castIds:[0]};
+  const plan={id:'p',task:'create:character',batchId:'b',creationInput:input,result:{character:{name:'Draft'}},
+    operations:[{key:'op',kind:'add',path:['characters'],value:{id:'draft-work',name:'Draft'}}]};
+  const packet={...empty,drafts:[{time:1,plan}]};
+  const saved=backup.normalize(packet);assert.deepEqual(plain(saved.drafts[0].plan.creationInput.castIds),[0]);
+  const choices=new Map([['characters',new Map([['0','restored-zero']])]]);
+  assert.deepEqual(plain(backup.merge(empty,saved,lib,choices).state.drafts[0].plan.creationInput.castIds),['restored-zero']);
+  for(const ids of [[0,'0'],[{}],false]){input.castIds=ids;assert.throws(()=>backup.normalize(packet),/castIds/);}
 });
 
 test('quick replies use only the chosen works and selected or actually relevant enabled entries',()=>{

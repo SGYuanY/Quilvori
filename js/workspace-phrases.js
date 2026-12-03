@@ -1,6 +1,15 @@
 /* Additional workspace labels. Authored stories are never translated. */
 (function (root) {
   const rows = {
+    '正在导出整库…':['Exporting library…','ライブラリを書き出しています…','Экспорт библиотеки…','라이브러리 내보내는 중…','กำลังส่งออกคลัง…'],
+    '还没有群': ['No groups yet', 'グループはまだありません', 'Пока нет групп', '아직 그룹이 없어요', 'ยังไม่มีกลุ่ม'],
+    '把库里的角色排成一场夜话。': ['Create a group with characters from your library.', 'ライブラリのキャラクターでグループを作れます。', 'Создайте группу из персонажей своей библиотеки.', '라이브러리의 캐릭터로 그룹을 만들어 보세요.', 'สร้างกลุ่มจากตัวละครในคลังของคุณ'],
+    '素材库是空的': ['No images here yet', '画像はまだありません', 'Пока нет изображений', '아직 이미지가 없어요', 'ยังไม่มีรูปภาพ'],
+    '上传头像、表情或聊天背景。大图会先提醒你。': ['Add portraits, expressions, or chat backgrounds. Large images prompt a size warning.', 'アバター、表情、チャット背景を追加できます。大きな画像は読み込む前に確認します。', 'Добавляйте портреты, эмоции и фоны чата. Перед загрузкой большого изображения появится предупреждение.', '아바타, 표정 또는 채팅 배경을 추가하세요. 큰 이미지는 추가하기 전에 알려 드려요.', 'เพิ่มรูปประจำตัว สีหน้า หรือพื้นหลังแชต ระบบจะแจ้งเตือนก่อนเพิ่มภาพขนาดใหญ่'],
+    '还没有快捷回复': ['No quick replies yet', 'クイック返信はまだありません', 'Пока нет быстрых ответов', '아직 빠른 답장이 없어요', 'ยังไม่มีข้อความตอบกลับด่วน'],
+    '做一组可以复制进输入框的短句。': ['Create a set of phrases to use in chat.', 'チャットで使う短いフレーズをまとめられます。', 'Составьте набор коротких фраз для чата.', '채팅에서 사용할 짧은 문구를 모아 보세요.', 'สร้างชุดวลีสั้น ๆ เพื่อใช้ในแชต'],
+    '还没有剧本': ['No scripts yet', '台本はまだありません', 'Пока нет сценариев', '아직 대본이 없어요', 'ยังไม่มีบท'],
+    '按顺序写旁白和角色的句子。': ['Write narration and character lines in the order they should appear.', 'ナレーションとキャラクターの台詞を順番に書きましょう。', 'Расположите реплики персонажей и текст рассказчика по порядку.', '나레이션과 캐릭터 대사를 순서대로 작성하세요.', 'เขียนคำบรรยายและบทพูดของตัวละครตามลำดับ'],
     '按功能分区配色': ['Use colors by workspace', '機能ごとの配色を使う', 'Цвета по разделам', '기능별 색상 사용', 'ใช้สีแยกตามส่วนการทำงาน'],
     '各页面使用专属色调；调整下方颜色后使用自定义配色。': ['Each page has its own palette. Adjust the colors below to use a custom palette.', '各ページに専用の配色を使います。下の色を調整すると、カスタム配色に切り替わります。', 'У каждой страницы своя палитра. Измените цвета ниже, чтобы использовать собственную.', '각 페이지에 전용 색상을 사용해요. 아래 색상을 조정하면 사용자 지정 색상으로 전환돼요.', 'แต่ละหน้ามีชุดสีเฉพาะ ปรับสีด้านล่างเพื่อใช้ชุดสีที่กำหนดเอง'],
     '收藏室': ['Collection', 'コレクション', 'Коллекция', '컬렉션', 'คอลเลกชัน'],
@@ -614,6 +623,34 @@
     '读取期间更改了文件夹。请重新读取所选文件夹。': ['The folder changed during import. Scan the selected folder again.', '読み込み中にフォルダーが変更されました。選択したフォルダーを再度読み込んでください。', 'Во время импорта папка изменилась. Прочитайте выбранную папку ещё раз.', '가져오는 동안 폴더가 변경됐어요. 선택한 폴더를 다시 읽어 주세요.', 'โฟลเดอร์เปลี่ยนระหว่างนำเข้า กรุณาสแกนโฟลเดอร์ที่เลือกอีกครั้ง'],
   });
   const templates = {
+    'tutorial.stFiles': {
+      zh:'角色卡 JSON 请在酒馆的「角色管理」中导入。含角色数据的 PNG 也可以直接放进当前用户的 characters/。世界书 JSON 可在「世界信息」中导入，或放进 worlds/。正则和快捷回复分别在 Regex 和 Quick Reply 扩展中导入。表情默认从 characters/角色名/ 读取。若沿用 expressions 子目录，请在酒馆的表情面板将文件夹覆盖设为「角色名/expressions」。',
+      en:'Import character JSON through Character Management in SillyTavern. A PNG with embedded character data can also go directly in your profile’s characters/ folder. Import world book JSON in World Info or place it in worlds/. Use the Regex and Quick Reply extensions for their respective files. Expressions are read from characters/CharacterName/ by default. For an existing expressions subfolder, set the folder override in Character Expressions to CharacterName/expressions.',
+      ja:'キャラクター JSON は SillyTavern の「キャラクター管理」から読み込みます。カード情報入りの PNG は使用中のプロファイルの characters/ に直接置くこともできます。ワールドブック JSON は「ワールド情報」から読み込むか worlds/ に置きます。正規表現とクイック返信はそれぞれの拡張機能で読み込みます。表情の既定フォルダーは characters/キャラクター名/ です。既存の expressions サブフォルダーを使う場合は、表情パネルでフォルダーを キャラクター名/expressions に指定します。',
+      ru:'Импортируйте JSON персонажа через управление персонажами в SillyTavern. PNG со встроенной карточкой также можно поместить в characters/ выбранного профиля. JSON книги мира импортируйте через World Info или поместите в worlds/. Для регулярок и быстрых ответов используйте расширения Regex и Quick Reply. По умолчанию эмоции берутся из characters/ИмяПерсонажа/. Для существующей подпапки expressions укажите ИмяПерсонажа/expressions в настройке папки на панели эмоций.',
+      ko:'캐릭터 JSON은 SillyTavern의 캐릭터 관리에서 가져오세요. 캐릭터 데이터가 담긴 PNG는 현재 프로필의 characters/ 폴더에 직접 넣어도 됩니다. 월드북 JSON은 월드 정보에서 가져오거나 worlds/에 넣으세요. 정규식과 빠른 답장은 각각 Regex와 Quick Reply 확장 기능에서 가져옵니다. 표정의 기본 폴더는 characters/캐릭터이름/입니다. 기존 expressions 하위 폴더를 사용하려면 표정 패널의 폴더 재정의에 캐릭터이름/expressions를 입력하세요.',
+      th:'นำเข้า JSON ตัวละครผ่านหน้าจัดการตัวละครใน SillyTavern ส่วน PNG ที่ฝังข้อมูลตัวละครสามารถวางใน characters/ ของโปรไฟล์ได้โดยตรง นำเข้า JSON สมุดโลกผ่าน World Info หรือวางใน worlds/ สำหรับไฟล์ Regex และ Quick Reply ให้ใช้ส่วนขยายที่ตรงกัน ตำแหน่งรูปสีหน้าเริ่มต้นคือ characters/ชื่อตัวละคร/ หากใช้โฟลเดอร์ย่อย expressions เดิม ให้กำหนดโฟลเดอร์ในแผงสีหน้าเป็น ชื่อตัวละคร/expressions',
+    },
+    'tutorial.keeper': {zh:'米拉负责照看港口的灯塔。', en:'Mira tends the harbor lighthouse.', ja:'ミラは港の灯台を守っています。', ru:'Мира смотрит за маяком в гавани.', ko:'미라는 항구의 등대를 지켜요.', th:'มีราดูแลประภาคารของท่าเรือ'},
+    'tutorial.greeting': {zh:'你看见海上的信号灯了吗？', en:'Did you see the light out at sea?', ja:'沖に灯りが見えましたか？', ru:'Вы видели огонь в море?', ko:'바다에 켜진 불빛을 보셨나요?', th:'คุณเห็นแสงไฟในทะเลไหม'},
+    'tutorial.logbook': {zh:'灯塔日志', en:'Lighthouse Log', ja:'灯台日誌', ru:'Журнал маяка', ko:'등대 일지', th:'บันทึกประภาคาร'},
+    'tutorial.beacon': {zh:'港口信标', en:'Harbor beacon', ja:'港の灯標', ru:'Портовый маяк', ko:'항구 신호등', th:'ไฟสัญญาณท่าเรือ'},
+    'tutorial.signal': {zh:'雾夜，信标每隔十秒亮起一次。', en:'On foggy nights the beacon flashes every ten seconds.', ja:'霧の夜には灯標が十秒ごとに光ります。', ru:'В туманные ночи маяк мигает каждые десять секунд.', ko:'안개 낀 밤에는 신호등이 10초마다 깜빡여요.', th:'ในคืนที่มีหมอก ไฟสัญญาณจะกะพริบทุกสิบวินาที'},
+    'tutorial.imported': {
+      zh:'已读取示例世界书《{book}》，共 {count} 条。第一条是「{entry}」。', en:'Opened the sample world book “{book}”. Entries: {count}. The first is “{entry}”.',
+      ja:'サンプルのワールドブック「{book}」を読み込みました。全{count}件の最初の項目は「{entry}」です。', ru:'Открыта учебная книга мира «{book}». Всего записей: {count}. Первая — «{entry}».',
+      ko:'예제 월드북 «{book}»을 읽었어요. 전체 항목 {count}개 중 첫 번째는 «{entry}»예요.', th:'เปิดสมุดโลกตัวอย่าง “{book}” แล้ว มี {count} รายการ รายการแรกคือ “{entry}”',
+    },
+    'tutorial.checked': {
+      zh:'已检查示例角色 {card}，本地规则列出了 {count} 项提示。', en:'Local checks on the sample character {card} returned {count} findings.',
+      ja:'サンプルのキャラクター {card} をローカルでチェックし、{count} 件の指摘がありました。', ru:'Локальная проверка учебного персонажа {card} выдала замечаний: {count}.',
+      ko:'예제 캐릭터 {card}의 로컬 검사에서 안내 {count}건이 나왔어요.', th:'การตรวจสอบตัวละครตัวอย่าง {card} ในเครื่องพบข้อสังเกต {count} รายการ',
+    },
+    'tutorial.exported': {
+      zh:'下载下方两份示例。在酒馆的「角色管理」中导入 {card}，在「世界信息」中导入 {book}。', en:'Download the two samples below. In SillyTavern, import {card} in Character Management and {book} in World Info.',
+      ja:'下のサンプルをダウンロードし、SillyTavern の「キャラクター管理」で {card} を、「ワールド情報」で {book} を読み込んでください。', ru:'Скачайте оба примера. В SillyTavern импортируйте {card} через управление персонажами, а {book} — через World Info.',
+      ko:'아래 예제 두 개를 다운로드하세요. SillyTavern의 캐릭터 관리에서 {card}를, 월드 정보에서 {book}를 가져오세요.', th:'ดาวน์โหลดตัวอย่างทั้งสองไฟล์ด้านล่าง ใน SillyTavern ให้นำเข้า {card} ผ่านหน้าจัดการตัวละคร และ {book} ผ่าน World Info',
+    },
     'folder.readResult': {
       zh: '读进来了：{cards} 张角色卡、{books} 本世界书。另有 {unchanged} 个重复或已读过的文件。',
       en: 'Imported {cards} character cards and {books} world books. Skipped {unchanged} duplicate or previously read files.',

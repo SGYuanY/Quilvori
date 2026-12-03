@@ -212,7 +212,7 @@ function mainEnvironment(options = {}) {
       overwriteOptions: mainRequire(name).overwriteOptions,
       exportExpressions: async (payload,_io,{confirm,allowed})=>{
         calls.push('expression-plan');
-        const directory=path.join(payload.folder,payload.character,'expressions');
+        const directory=path.join(payload.folder,payload.character);
         if(options.conflictingExpression && !await confirm({directory,names:['happy.png'],count:payload.files.length}))return {canceled:true};
         assert.equal(await allowed(),true);
         calls.push('expression-write');return directory;
@@ -355,7 +355,7 @@ await test('trusted main-frame folder workflows and bounded link downloads keep 
   const event = { sender: web, senderFrame: web.mainFrame }, call = (channel, value) => env.handlers.get(channel)(event, value);
   assert.equal(window.loaded, path.join(appRoot, 'index.html')); assert.equal(typeof web.openWindow, 'function');
   assert.deepEqual(native(await call('folders:get')), env.configured);
-  assert.equal(await call('folders:writeExpressions', { folder: env.configured.cards, character: 'Example', files: [{ name: 'happy.png', dataUrl: 'data:image/png;base64,AA==' }] }), path.join(env.configured.cards, 'Example', 'expressions'));
+  assert.equal(await call('folders:writeExpressions', { folder: env.configured.cards, character: 'Example', files: [{ name: 'happy.png', dataUrl: 'data:image/png;base64,AA==' }] }), path.join(env.configured.cards, 'Example'));
   assert.equal((await call('links:download', { id: 'request_1', url: 'https://example.com/file.json' })).ok, true);
   assert.doesNotThrow(() => call('links:cancel', 'request_1'));
   assert.equal(web.listenerCount('destroyed'), 0);
@@ -445,7 +445,7 @@ await test('expression IPC binds approval and publication to the actual owner wi
     const payload={folder:scenario==='different-folder'?env.configured.worlds:env.configured.cards,character:'Example',
       files:[{name:'happy.png',dataUrl:'data:image/png;base64,AA=='}]};
     const result=await env.handlers.get('folders:writeExpressions')({sender,senderFrame:sender.mainFrame},payload);
-    if(scenario==='approved')assert.equal(result,path.join(payload.folder,payload.character,'expressions'));
+    if(scenario==='approved')assert.equal(result,path.join(payload.folder,payload.character));
     else if(scenario==='cancel'||scenario==='folder-changed')assert.deepEqual(native(result),{canceled:true});
     else assert.deepEqual(native(result),{ok:false,code:'invalid-expression-folder'});
     assert.equal(env.calls.includes('confirm-overwrite'),!['different-folder','other-window'].includes(scenario));

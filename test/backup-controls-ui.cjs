@@ -101,6 +101,11 @@ suite('backup-controls', async ({run, wait, open, click, file, key, download, wi
     const downloading=download('#save-backup');
     if(detached){await wait(()=>!!document.querySelector('[data-act=export]'),'detached export choice');await click('[data-act=export]');}
     await wait(()=>typeof window.continueBackupEncoding==='function','captured export snapshot');
+    await run(()=>{TAUI.go('home');TAUI.go('backup');});
+    assert.ok(await run(()=>{
+      const button=document.querySelector('#save-backup');
+      return button.disabled && button.getAttribute('aria-busy')==='true' && button.textContent===TAUI.t('正在导出整库…');
+    }), 'the active export stays visible when returning to Backup');
     await run(async()=>{
       const card=TAUI.state.lib.characters[0];card.description='Later revision';
       TAUI.markDirty('characters',card.id);if(!await TAUI.flush())throw Error('Could not save later revision');
@@ -108,6 +113,7 @@ suite('backup-controls', async ({run, wait, open, click, file, key, download, wi
       const resume=window.continueBackupEncoding;delete window.continueBackupEncoding;resume();
     });
     const packet=JSON.parse((await downloading).bytes);
+    await wait(()=>!document.querySelector('#save-backup').disabled,'export available again');
     assert.equal(packet.library.characters[0].description,before);
     assert.equal(packet.workState.versions.length,detached?2:1);
   }

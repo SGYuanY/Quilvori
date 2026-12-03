@@ -2,7 +2,7 @@
 'use strict';
 importScripts('resource-source.js','png.js','prompt-presets.js','formats.js','store.js','entry-impact.js','journal.js',
   'ai-tasks.js','creation.js','creation-records.js','work-backup.js','history.js','library-db.js',
-  'context-tools.js','dialogue-tests.js','restore-verification.js');
+  'story-rules.js','story-turn.js','context-tools.js','dialogue-tests.js','restore-verification.js');
 
 let waitingForImage,started=false;
 function checkInWindow(blob){

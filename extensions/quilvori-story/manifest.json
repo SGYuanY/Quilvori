@@ -1,0 +1,11 @@
+{
+  "display_name": "Quilvori · Story choices",
+  "loading_order": 240,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Quilvori contributors",
+  "version": "1.0.0",
+  "homePage": "https://github.com/SGYuanY/Quilvori"
+}

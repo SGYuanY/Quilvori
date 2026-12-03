@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import http from 'node:http';
 import { mkdtemp, mkdir, open, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { client, debugPort, until } from './smoke-chromium.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -51,82 +51,11 @@ const fixtures = {
   profile:'Desktop package fixture', key:'quilvori-native-keystore-test-value',
 };
 
-async function until(check, description, timeout = 30000) {
-  const end = Date.now()+timeout;
-  do {
-    try {
-      const result = await check();
-      if (result) return result;
-    } catch(error) {
-      // Chromium can expose a target before the first document's execution context exists.
-      if(!/Cannot find (?:default execution context|context with specified id)|Execution context was destroyed/i.test(error.message))throw error;
-    }
-    await sleep(120);
-  } while (Date.now()<end);
-  throw new Error('Timed out waiting for '+description);
-}
-
-async function debugPort() {
-  const server = createServer();
-  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
-  const port = server.address().port;
-  await new Promise(resolve=>server.close(resolve));
-  return port;
-}
-
-async function client(url, downloads) {
-  const socket = new WebSocket(url), pending = new Map(), exceptions = [];
-  let sequence = 0;
-  socket.addEventListener('message', event => {
-    const packet = JSON.parse(event.data);
-    if (packet.method) downloads?.event(packet.method,packet.params);
-    if (packet.method === 'Runtime.exceptionThrown') {
-      exceptions.push(packet.params.exceptionDetails.exception?.description || packet.params.exceptionDetails.text);
-    }
-    const request = pending.get(packet.id);
-    if (!request) return;
-    pending.delete(packet.id);
-    clearTimeout(request.timer);
-    if (packet.error) request.reject(new Error(packet.error.message)); else request.resolve(packet.result);
-  });
-  socket.addEventListener('close', () => {
-    downloads?.close();
-    for (const request of pending.values()) {
-      clearTimeout(request.timer);
-      request.reject(new Error('The application closed the debug connection'));
-    }
-    pending.clear();
-  });
-  await Promise.race([
-    new Promise((resolve,reject)=>{
-      socket.addEventListener('open',resolve,{once:true});
-      socket.addEventListener('error',()=>reject(new Error('Could not connect to the packaged app')),{once:true});
-    }),
-    sleep(5000,undefined,{ref:false}).then(()=>{throw new Error('Debug connection timed out');}),
-  ]);
-  function send(method,params={}) {
-    return new Promise((resolve,reject) => {
-      const id = ++sequence;
-      const timer = setTimeout(()=>{pending.delete(id);reject(new Error('No reply to '+method));},10000);
-      pending.set(id,{resolve,reject,timer});
-      socket.send(JSON.stringify({id,method,params}));
-    });
-  }
-  async function evaluate(fn,...args) {
-    const expression='('+fn.toString()+')(...'+JSON.stringify(args)+')';
-    const response=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
-    return response.result?.value;
-  }
-  await send('Runtime.enable');
-  return {socket,send,evaluate,exceptions};
-}
-
-async function exercise(mode) {
+async function withProduct(mode,userDirectory,exercisePage) {
   const port=await debugPort();
   const env = {...process.env};
   delete env.ELECTRON_RUN_AS_NODE;
-  const flags=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,'--disable-gpu'];
+  const flags=['--user-data-dir='+userDirectory,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,'--disable-gpu'];
   // A local Mac test must never alter the developer's keychain.
   if(web)flags.push('--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking',webUrl);
   else if(mac && !nativeMacKeychain) flags.push('--use-mock-keychain');
@@ -153,11 +82,58 @@ async function exercise(mode) {
     await page.send('Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:downloads,eventsEnabled:true});
     const read=page.evaluate;
     await until(()=>read(()=>!!window.TAUI?.state.lib && !!document.querySelector('.collection-home')),'the collection');
-    const personaLabels=await read(()=>{
+    await exercisePage(page,transfers,target.url);
+    assert.deepEqual(page.exceptions,[]);
+    await page.send('Browser.close').catch(()=>{});
+    const code=await Promise.race([ended,sleep(18000,undefined,{ref:false}).then(()=>{throw new Error('Packaged app did not exit');})]);
+    assert.equal(code,0,'Desktop exit code');
+  } catch(error) {
+    const diagnostics=await readFile(path.join(scratch,mode+'.log'),'utf8').catch(()=> '');
+    if(diagnostics)console.error(diagnostics.slice(-3000));
+    throw error;
+  } finally {
+    if(page)page.socket.close();
+    if(child.pid && child.exitCode===null && child.signalCode===null) {
+      if(process.platform==='win32')await run('taskkill',['/PID',String(child.pid),'/T','/F']).catch(()=>{});
+      else child.kill('SIGKILL');
+      await Promise.race([ended.catch(()=>{}),sleep(3000)]);
+    }
+  }
+}
+
+async function exercise(mode) {
+  await withProduct(mode,profile,async(page,transfers,entryUrl)=>{
+    const read=page.evaluate;
+    if(mode==='edit' && !web && !mac){
+      await withProduct('second-launch',path.join(scratch,'second portable profile'),async(_page,_downloads,secondUrl)=>{
+        assert.notEqual(fileURLToPath(secondUrl).toLowerCase(),fileURLToPath(entryUrl).toLowerCase(),
+          'Concurrent portable launches need separate extracted application files');
+      });
+      // Opening the EXE again with the same profile should focus the existing
+      // instance, release the second wrapper and leave the first copy usable.
+      await run(appExe,['--user-data-dir='+profile,'--disable-gpu'],{cwd:scratch,windowsHide:true,timeout:60000});
+      // Force the first instance to read its entry point after the second
+      // wrapper has exited and removed its own extraction directory.
+      await read(()=>{window.qaFirstLaunch=true;});
+      await page.send('Page.reload',{ignoreCache:true});
+      await until(()=>read(()=>!window.qaFirstLaunch && !!window.TAUI?.state.lib && !!document.querySelector('.collection-home')),
+        'the first portable copy to reopen after the second exit');
+      console.log('Verified independent portable launch directories, reopening the same profile, and first-window reload after the second copy closes.');
+    }
+    const titles=await read(async()=>{
       const button=document.querySelector('[data-nav=personas]');
-      return [button.querySelector('[data-label]').textContent,button.title,button.getAttribute('aria-label')];
+      const home=document.querySelector('#collection-heading'), more=document.querySelector('.nav-tools > summary .nav-caption');
+      const folders=document.querySelector('.workspace-folders > summary .nav-caption');
+      const main=home.querySelector('.qc-title-pair > span[lang=en]');
+      await document.fonts.ready;
+      return {primary:button.querySelector('[data-label][lang=en]')?.textContent,title:button.title,accessible:button.getAttribute('aria-label'),
+        home:home.textContent.trim(),more:more?.textContent.trim(),folders:folders?.textContent.trim(),
+        onlyEnglish:!!main && !document.querySelector('.qc-title-pair > small,.nav-caption > small'),
+        face:!!main && getComputedStyle(main).fontFamily.split(',')[0].trim().replace(/^["']|["']$/g,'')==='Yellowtail' &&
+          [...document.fonts].some(font=>font.family==='Yellowtail' && font.status==='loaded')};
     });
-    assert.deepEqual(personaLabels,['Player personas','Player personas','Player personas'],'shipped player persona navigation in the default language');
+    assert.deepEqual(titles,{primary:'Player personas',title:'Player personas',accessible:'Player personas',home:'Collection',more:'More tools',
+      folders:'Local folders',onlyEnglish:true,face:true},'shipped English headings and navigation use English-only script titles');
     assert.equal(await read(()=>TAStore.backend),'indexedDB');
     if(web)assert.equal(await read(()=>typeof window.nijanDesktop),'undefined');
     else assert.deepEqual(await read(()=>window.nijanDesktop.getPaths()),{cards:'',worlds:''});
@@ -184,6 +160,13 @@ async function exercise(mode) {
     const download=async filename=>readFile(await transfers.nextPath(filename));
 
     if(mode==='edit') {
+      await click('[data-nav="lore"]');await waitFor('[data-story-kit]');
+      await click('[data-story-kit]');
+      const storyKit=unzipSync(new Uint8Array(await download('Quilvori-ST-story.zip')));
+      for(const file of ['index.js','trace.js','strings.js','style.css','manifest.json','rules.js']){
+        const source=(await readFile(path.join(project,'extensions','quilvori-story',file),'utf8')).replaceAll('\r\n','\n');
+        assert.equal(new TextDecoder().decode(storyKit['quilvori-story/'+file]),source,'shipped story companion '+file);
+      }
       if(testTavern)await testTavern.captureDialogue(read);
       await click('[data-nav="characters"]');await waitFor('[data-act="new"]');
       await click('[data-act="view-edit"]');await click('[data-act="new"]');
@@ -251,22 +234,7 @@ async function exercise(mode) {
       },damaged,replacementKey,web?'web1.':'os1.');
       assert.ok(rebuilt,'rebuilding preserves the damaged source and saves a usable protected connection');
     }
-    assert.deepEqual(page.exceptions,[]);
-    await page.send('Browser.close').catch(()=>{});
-    const code=await Promise.race([ended,sleep(18000,undefined,{ref:false}).then(()=>{throw new Error('Packaged app did not exit');})]);
-    assert.equal(code,0,'Desktop exit code');
-  } catch(error) {
-    const diagnostics=await readFile(path.join(scratch,mode+'.log'),'utf8').catch(()=> '');
-    if(diagnostics)console.error(diagnostics.slice(-3000));
-    throw error;
-  } finally {
-    if(page)page.socket.close();
-    if(child.pid && child.exitCode===null && child.signalCode===null) {
-      if(process.platform==='win32')await run('taskkill',['/PID',String(child.pid),'/T','/F']).catch(()=>{});
-      else child.kill('SIGKILL');
-      await Promise.race([ended.catch(()=>{}),sleep(3000)]);
-    }
-  }
+  });
 }
 
 let attached=false;

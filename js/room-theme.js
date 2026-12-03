@@ -42,6 +42,8 @@
     };
     return { room, useRooms, colors, raised:useRooms?raised:`color-mix(in srgb, ${colors.paper} 88%, ${colors.ink})`,
       onAccent:contrastInk(colors.accent),onSurface:contrastInk(colors.paper),
+      railScheme:contrastInk(colors.lacquer)==='#000000'?'light':'dark',
+      pageScheme:contrastInk(colors.bg)==='#000000'?'light':'dark',
       fontScale:Number(stored.fontScale)||1,radius:Number.isFinite(Number(stored.radius)) && stored.radius != null ? Math.max(0,Number(stored.radius)) : 14 };
   }
   const api={resolve,isStock,rooms,palettes};

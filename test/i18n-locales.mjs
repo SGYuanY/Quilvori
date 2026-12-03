@@ -209,6 +209,15 @@ test("all six locale choices update the document language and persist", () => {
   assert.equal(I.prefs.lang, "en");
 });
 
+test("English captions can be read without changing the selected interface language", () => {
+  const env = startup(JSON.stringify({lang: "zh"})), locale = env.context.TAI18n;
+  assert.equal(locale.t("AI 创作", undefined, "en"), "AI studio");
+  assert.equal(locale.t("persona.titlePage", undefined, "en"), "Player personas");
+  assert.equal(locale.t("persona.titlePage"), "玩家人设");
+  assert.equal(env.doc.documentElement.lang, "zh-CN");
+  assert.deepEqual(env.writes, []);
+});
+
 test("saving invalid languages uses English while malformed patches preserve a saved locale", () => {
   for (const lang of ["__proto__", "constructor", "toString", null, ["zh"]]) {
     I.save({ lang });

@@ -196,8 +196,15 @@
     if (!host || !host.hidden) return;
     if ([...document.querySelectorAll('dialog[open], [aria-modal="true"]')].some(el => el.getClientRects().length)) return;
     closePeek();
+    host.innerHTML = `<section class="ws-command" role="dialog" aria-modal="true" aria-label="${esc(tr('搜索或跳转'))}">
+      <header>${icon('search')}<input id="workspace-command-input" type="search" placeholder="${esc(tr('搜索页面、角色、条目或正文…'))}" role="combobox" aria-label="${esc(tr('搜索或跳转'))}" aria-expanded="true" aria-controls="workspace-command-results" autocomplete="off"><button type="button" class="ws-key" data-workspace="close-command">Esc</button></header>
+      <div class="ws-command-label">${tr('页面与资料')}</div><div id="workspace-command-results" role="listbox"></div>
+      <footer><span>↑ ↓ ${tr('选择')}</span><span>↵ ${tr('打开')}</span><span>Esc ${tr('关闭')}</span></footer></section>`;
     returnFocus = document.activeElement; host.hidden = false;
-    const input = host.querySelector('input'); input.value = ''; paintCommand(''); input.focus();
+    const input = host.querySelector('input');
+    input.oninput = () => paintCommand(input.value);
+    paintCommand('');
+    input.focus();
   }
   function closeCommand() {
     const host = document.getElementById('workspace-command');
@@ -322,8 +329,7 @@
     document.querySelector('[data-workspace="sidebar"]')?.setAttribute('aria-expanded', String(!prefs.collapsed));
     if (prefs.collapsed) document.querySelector('.nav-tools')?.setAttribute('open', '');
     const entry = new URLSearchParams(location.search).get('entry'); if (entry) UI().state.sel.entry = entry;
-    document.body.insertAdjacentHTML('beforeend', `<div id="workspace-command" class="workspace-overlay" hidden><section class="ws-command" role="dialog" aria-modal="true" aria-label="${esc(tr('搜索或跳转'))}"><header>${icon('search')}<input id="workspace-command-input" type="search" placeholder="${esc(tr('搜索页面、角色、条目或正文…'))}" role="combobox" aria-expanded="true" aria-controls="workspace-command-results" autocomplete="off"><button type="button" class="ws-key" data-workspace="close-command">Esc</button></header><div class="ws-command-label">${tr('页面与资料')}</div><div id="workspace-command-results" role="listbox"></div><footer><span>↑ ↓ ${tr('选择')}</span><span>↵ ${tr('打开')}</span><span>Esc ${tr('关闭')}</span></footer></section></div><div id="workspace-peek" hidden></div><div id="workspace-context" class="workspace-context" role="menu" hidden></div>`);
-    document.getElementById('workspace-command-input').oninput = (event) => paintCommand(event.target.value);
+    document.body.insertAdjacentHTML('beforeend', '<div id="workspace-command" class="workspace-overlay" hidden></div><div id="workspace-peek" hidden></div><div id="workspace-context" class="workspace-context" role="menu" hidden></div>');
     document.getElementById('workspace-command').onclick = (event) => { if (event.target.id === 'workspace-command') closeCommand(); };
     document.addEventListener('click', (event) => {
       const action = event.target.closest('[data-workspace]');
@@ -433,5 +439,5 @@
     });
     activate('model'); topClose.focus();
   }
-  root.TAWorkspace = { icon, mount, enhance, openEntity, editWithAI, showPeek, prepareSettings };
+  root.TAWorkspace = { icon, mount, enhance, openEntity, editWithAI, showPeek, sourceDetails, prepareSettings };
 })(globalThis);

@@ -8,11 +8,35 @@
 
 Quilvori помогает готовить материалы для SillyTavern: редактировать карточки и книги мира, дорабатывать их с выбранной моделью и экспортировать результат. Ручное редактирование, импорт, локальные проверки и резервные копии работают самостоятельно. Для функций ИИ нужен отдельно настроенный сервис моделей.
 
+## Крупное обновление · кандидат в релиз 1.0.0
+
+Передайте письмо, и персонаж узнает тайну только в этой ветке. Создайте условие в книге мира, проверьте оба варианта в редакторе и разыграйте сцену в SillyTavern с помощью расширения из комплекта.
+
+Запись хода позволяет сравнить исходную реплику с повторной и проверить, какой текст попал в запрос к модели. Локальная корзина доступна из коллекции и со страницы резервных копий. После перезапуска из неё можно восстановить работы и их связи. Исходный код кандидата находится в ветке `main`. [Опубликованные сборки](https://github.com/SGYuanY/Quilvori/releases)
+
 ## Снимки экрана
 
-На скриншотах показаны вымышленная героиня Iris Vale и библиотека Alderwick Coast.
+На снимках представлены вымышленная героиня Iris Vale и библиотека Alderwick Coast. Для сравнения ходов использованы ответы локальной тестовой модели, записанные в отдельном чате SillyTavern.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Коллекция с портретами персонажей и обложкой книги мира"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Коллекция с обложками Iris Vale и Alderwick Coast"></a>
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="После передачи письма Iris Vale открывается запись о местонахождении капитана"></a></td>
+    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="В корзине видны связанные с Iris Vale портрет, эмоции, книга мира и быстрые ответы"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Проверка сюжетной развилки</td>
+    <td align="center">Восстановление персонажа и его связей</td>
+  </tr>
+</table>
+
+<details>
+<summary>Показать сравнение ходов, работы, редакторы и историю версий</summary>
+
+<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="Два ответа и фрагмент книги мира, обнаруженный в обоих запросах"></a>
+
+Сравнение записанных ходов
 
 <table>
   <tr>
@@ -40,6 +64,8 @@ Quilvori помогает готовить материалы для SillyTavern
     <td align="center">Проверка активации записей</td>
   </tr>
 </table>
+
+</details>
 
 ## Коллекция, палитры страниц и каталог ресурсов
 
@@ -80,7 +106,7 @@ Quilvori помогает готовить материалы для SillyTavern
 Скачайте репозиторий или клонируйте его:
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 ```
 
@@ -104,7 +130,7 @@ py -m http.server 8765 --bind 127.0.0.1
 
 ### Настольная версия
 
-С версии 0.2 для Windows x64 доступен один переносимый файл `.exe`. Запустите его двойным щелчком. Для Mac с Apple silicon выберите образ `arm64`, для Intel — `x64`. Откройте `.dmg` и перетащите **Quilvori** в папку «Программы». Обе сборки включают Electron. [Скачать выпуск](https://github.com/ShangguanQian/Quilvori/releases)
+С версии 0.2 для Windows x64 доступен один переносимый файл `.exe`. Запустите его двойным щелчком. Для Mac с Apple silicon выберите образ `arm64`, для Intel — `x64`. Откройте `.dmg` и перетащите **Quilvori** в папку «Программы». Обе сборки включают Electron. [Скачать выпуск](https://github.com/SGYuanY/Quilvori/releases)
 
 #### Запуск из исходников
 

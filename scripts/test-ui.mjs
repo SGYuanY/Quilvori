@@ -10,6 +10,10 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'recycle-bin-delete':'recycle-bin-ui.cjs',
+    'recycle-bin-restart':'recycle-bin-ui.cjs',
+    'story-editor':'story-editor-ui.cjs',
+    'story-turn-records':'story-turn-ui.cjs',
     'sync-overview':'sync-overview-ui.cjs',
     'sync-ownership':'sync-ownership-ui.cjs',
     'sync-ownership-legacy':'sync-ownership-ui.cjs',
@@ -30,6 +34,8 @@ try {
     'personas':'personas-ui.cjs',
     'persona-ai':'persona-ai-ui.cjs',
     'all-pages':'all-pages-ui.cjs',
+    'tutorial-navigation':'tutorial-navigation-ui.cjs',
+    'source-editions':'source-editions-ui.cjs',
     'pair-review':'pair-review-ui.cjs',
     'work-page':'work-page-ui.cjs',
     'editor-recovery':'editor-recovery-ui.cjs',
@@ -65,7 +71,7 @@ try {
     'world-export':'world-export-ui.cjs', 'prompt-order':'prompt-order-ui.cjs', 'backup-controls':'backup-controls-ui.cjs',
     'working-backup':'working-backup-ui.cjs',
     'regex-and-credentials':'regex-preview-ui.cjs',
-    storage:'storage-history-ui.cjs',
+    storage:'storage-history-ui.cjs', 'recycle-storage':'recycle-storage-ui.cjs',
     exercise:'workbench-ui.cjs', restart:'workbench-ui.cjs', navigation:'ai-navigation-ui.cjs',
     compatibility:'creative-compat-ui.cjs', 'compatibility-restart':'creative-compat-ui.cjs',
     expressions:'expression-export-ui.cjs', themes:'theme-import-ui.cjs','theme-panel':'theme-st-panel-ui.cjs', 'theme-workshop':'theme-workshop-ui.cjs',

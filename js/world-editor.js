@@ -38,6 +38,7 @@
       stage.querySelector('#import-book').onclick = () => importBook();
       stage.querySelector('#book-drop-btn').onclick = () => importBook();
       mountLinkImport();
+      stage.querySelector('.toolbar').append(root.TAStoryEditor.kitButton());
       return;
     }
     UI.state.sel.book = book.id;
@@ -93,6 +94,7 @@
     let typing;
     editor.addEventListener('focusin',()=>{typing=undefined;});
     const toolbar = stage.querySelector('.toolbar');
+    toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
     root.TAWorkPage.editorLinks(toolbar,'book',book);
@@ -161,6 +163,7 @@
         return;
       }
       editor.innerHTML = `<div class="paper stack folds"><header class="ws-editor-heading"><div><p class="ws-address" data-no-translate>${UI.esc(book.name)}</p><h3 data-no-translate>${UI.esc(current.comment || '未命名')}</h3></div><div class="row"><button type="button" class="btn btn-small" id="lore-ai-organize">${root.TAWorkspace.icon('sections')}整理这条</button><button type="button" class="btn btn-small" id="lore-ai-edit">${root.TAWorkspace.icon('studio')}让 AI 帮忙改</button></div></header>
+        <section data-story-editor></section>
         ${UI.fold('category', '分类', `<select data-field="category"><option value="">未分类</option>${Object.entries(root.NIJANOrganize.CATEGORIES).map(([value, label]) => `<option value="${value}"${current.category === value ? ' selected' : ''}>${UI.t(label)}</option>`).join('')}</select>`)}
         ${UI.fold('comment', '条目名', UI.text('comment', current.comment))}
         ${UI.fold('content', '内容', UI.area('content', current.content, 8))}
@@ -170,13 +173,31 @@
         ${UI.fold('depth', '深度', `<input data-field="depth" type="number" value="${Number(current.depth ?? 4)}">`, '指定深度时使用')}
         ${UI.fold('position', '位置', `<select data-field="position">${F.POSITIONS.map((position) => `<option value="${position.id}"${position.id === current.position ? ' selected' : ''}>${position.label}</option>`).join('')}</select>`)}
         ${UI.fold('outletName', '出口名', UI.text('outletName', current.outletName), '位置为出口时填写')}
-        ${UI.fold('flags', '开关', `<label class="check"><input data-field="constant" type="checkbox" ${current.constant ? 'checked' : ''}>恒定注入</label><label class="check"><input data-field="selective" type="checkbox" ${current.selective ? 'checked' : ''}>选择性</label><label class="check"><input data-field="enabled" type="checkbox" ${current.enabled ? 'checked' : ''}>启用</label><p class="help">恒定注入不看关键词。选择性勾上后，通常还要命中一个次关键词。</p>`)}
+        ${UI.fold('flags', '开关', `<label class="check"><input data-field="constant" type="checkbox" ${current.constant ? 'checked' : ''}>恒定注入</label><label class="check"><input data-field="selective" type="checkbox" ${current.selective ? 'checked' : ''}>选择性</label><label class="check"><input data-field="enabled" type="checkbox" ${current.enabled !== false ? 'checked' : ''}>启用</label><p class="help">恒定注入不看关键词。选择性勾上后，通常还要命中一个次关键词。</p>`)}
         <div class="row"><button type="button" class="btn" id="dup-entry">复制条目</button><button type="button" class="btn btn-danger" id="del-entry">删除条目</button></div>
       </div>`;
       const impact=document.createElement('button');
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
       editor.querySelector('.ws-editor-heading .row').prepend(impact);
+      root.TAStoryEditor.mount(editor.querySelector('[data-story-editor]'), {
+        book, entry:current,
+        onChange(nextRule,expected) {
+          const live = Store.byId(UI.state.lib.worldBooks,book.id);
+          if (live !== book || Store.byId(live.entries,current.id) !== current ||
+              !Store.sameValue(current.stExtensions?.quilvori_story,expected)) throw new Error('story.changed');
+          const before = current.stExtensions, after = {...before};
+          if (nextRule) after.quilvori_story = nextRule;
+          else delete after.quilvori_story;
+          const value = Object.keys(after).length ? after : undefined;
+          if (Store.sameValue(before,value)) return;
+          undo.edited(loreUndo,current,[{group:'stExtensions',key:'quilvori_story',before:expected,
+            after:nextRule ?? undefined,keepEmpty:!!before && !Object.keys(before).length}]);
+          if (value) current.stExtensions = value;
+          else delete current.stExtensions;
+          UI.markDirty('worldBooks',book.id); refreshContext();
+        },
+      });
       editor.querySelector('#lore-ai-edit').onclick = () => root.NIJANStudio.openFor({ kind: 'world', bookId: book.id, entryId: current.id });
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
       UI.mountFolds(editor, 'lore');
@@ -200,6 +221,7 @@
         const copy = structuredClone(current);
         copy.id = Store.uid('lore');
         copy.stUid = F.nextEntryUid(book.entries);
+        if (root.TAStoryRules.rule(copy)) copy.stExtensions.quilvori_story.id = Store.uid('story');
         delete copy.graphSource;
         copy.comment = `${current.comment || '条目'} 的副本`;
         book.entries.unshift(copy);
@@ -254,8 +276,9 @@
     };
     const refreshContext = root.TAContextPanel.mountWorld(stage,book,openEntryField,applyKeywordSuggestion,directory);
     stage.querySelectorAll('[data-book-field]').forEach(field => field.addEventListener('input',refreshContext));
-    editor.addEventListener('input',refreshContext);
-    editor.addEventListener('change',refreshContext);
+    const refreshEntryContext = event => { if (!event.target.closest('[data-story-editor]')) refreshContext(); };
+    editor.addEventListener('input',refreshEntryContext);
+    editor.addEventListener('change',refreshEntryContext);
     showReading(stage.querySelector('#book-import'), UI.t('import.bookTitle'), UI.state.bookImportId === book.id ? F.explainBook(book) : null);
     stage.querySelector('#book-drop-btn').onclick = () => importBook();
     mountAiBar(stage.querySelector('#lore-ai') || stage, 'book');

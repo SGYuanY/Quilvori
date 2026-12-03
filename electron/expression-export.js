@@ -74,8 +74,7 @@ async function planExpressionExport(payload,io=fs) {
   const images=expressionFiles(payload.character,payload.files);
   const base=await directory(io,path.resolve(payload.folder));
   if(!base.info)throw error('invalid-expression-folder');
-  const character=await directory(io,path.join(base.path,payload.character),base.path);
-  const dest=await directory(io,path.join(character.path,'expressions'),base.path);
+  const dest=await directory(io,path.join(base.path,payload.character),base.path);
   const files=[];
   for(const [index,image] of images.entries()){
     const target=path.join(dest.path,image.name), original=await stat(io,target);
@@ -85,7 +84,7 @@ async function planExpressionExport(payload,io=fs) {
     }
     files.push({name:image.name,target,original,index,data:Buffer.from(image.dataUrl.slice(image.dataUrl.indexOf(',')+1),'base64')});
   }
-  return {base:base.path,directory:dest.path,dirs:[base,character,dest],files};
+  return {base:base.path,directory:dest.path,dirs:[base,dest],files};
 }
 async function tryExclusiveLink(io,source,target) {
   try { await io.link(source,target); return true; }

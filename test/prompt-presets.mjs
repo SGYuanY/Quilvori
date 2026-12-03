@@ -60,3 +60,14 @@ test('invalid input reports the exact field before producing a library record', 
   }
   assert.throws(()=>presetFromImport(scope([]),5),error=>error.presetField==='prompt_order[5]');
 });
+
+test('native placement, ordering, triggers and override flags survive edits and a second round trip',()=>{
+  for(const [position,depth,order,system,locked] of [[1,9,42,false,true],[0,0,0,true,false]]){
+    const settings={system_prompt:system,forbid_overrides:locked,injection_position:position,injection_depth:depth,injection_order:order,injection_trigger:['normal','continue']};
+    const input={name:'Block settings',prompts:[{identifier:'a',name:'Instructions',content:'Before',role:'system',...settings}]};
+    const imported=presetFromImport(input);imported.blocks[0].content='After';
+    const file=presetToExport(imported),block=file.prompts[0];
+    assert.deepEqual(plain(Object.fromEntries(Object.keys(settings).map(key=>[key,block[key]]))),settings);
+    assert.equal(block.content,'After');assert.deepEqual(plain(presetToExport(presetFromImport(file))),plain(file));
+  }
+});

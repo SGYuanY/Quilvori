@@ -54,16 +54,32 @@ async function test(){
   },server.address().port);
   const documentId=await evaluate(()=>window.navigationProbe);
   await navigate('studio');await click('[data-mode=create]');await fill('#ai-brief','Write the missing archivist.');
+  assert.deepEqual(await evaluate(()=>[document.querySelector('#ai-card-pick').value,document.querySelector('#ai-book-pick').value]),['','']);
+  await evaluate(()=>document.querySelectorAll('[data-module]').forEach(el=>{el.checked=false;el.dispatchEvent(new Event('change',{bubbles:true}));}));
+  assert.ok(await evaluate(()=>document.querySelector('#ai-create').disabled && document.querySelector('#ai-create-adjust').disabled));
+  await evaluate(()=>document.querySelector('#ai-create').click());assert.equal(controller,undefined);
   await evaluate(()=>document.querySelectorAll('[data-module]').forEach(el=>{el.checked=el.dataset.module==='character';el.dispatchEvent(new Event('change',{bubbles:true}));}));
   await click('#ai-create');const create=await received();await navigate('home');await navigate('studio');
+  assert.deepEqual(create.context.reference,{card:null,book:null});assert.equal(create.context.availableCharacters,undefined);
   assert.ok(await evaluate(()=>document.querySelector('.ai-workbench').dataset.busy==='true'));
   await navigate('lore');reply(create,{character:{name:'Archive Clerk',description:'Collects maps.'}});
   await check(()=>!NIJANStudio.running(),'off-page completion');await navigate('studio');
   assert.match(await evaluate(()=>document.querySelector('.ai-previews').textContent),/Archive Clerk/);
   await fill('#ai-creation-message','Does the atlas work?');await click('#ai-discuss');const discussion=await received();
+  assert.deepEqual(discussion.context.reference,{card:null,book:null});assert.equal(discussion.context.availableCharacters,undefined);
   await navigate('quick');reply(discussion,{reply:'Keep the atlas scene.'});
   await check(()=>!NIJANStudio.running(),'discussion');await navigate('studio');
   assert.match(await evaluate(()=>document.querySelector('.ai-creation-conversation').textContent),/Keep the atlas scene/);
+  await click('#ai-create-new');await change('#ai-card-pick','alpha');await change('#ai-book-pick','one');
+  await evaluate(()=>document.querySelectorAll('[data-module]').forEach(el=>{el.checked=el.dataset.module==='group';el.dispatchEvent(new Event('change',{bubbles:true}));}));
+  await evaluate(()=>document.querySelector('.ai-module-choices ~ details').open=true);
+  await check(()=>!!document.querySelector('[data-cast-character="bravo"]'),'explicit group cast picker');
+  await click('[data-cast-character="bravo"]');await click('#ai-create');const group=await received();
+  assert.deepEqual(group.context.availableCharacters,[{id:'alpha',name:'Alpha'},{id:'bravo',name:'Bravo'}]);
+  assert.deepEqual([group.context.reference.card.id,group.context.reference.book.id],['alpha','one']);
+  assert.doesNotMatch(JSON.stringify(group.context),/Walks past the market/);
+  reply(group,{group:{name:'Fixture cast',members:[{characterId:'bravo',talkativeness:.5}]}});
+  await check(()=>!NIJANStudio.running() && document.querySelector('.ai-previews').textContent.includes('Fixture cast'),'selected group available for adoption');
   await evaluate(()=>NIJANStudio.openFor({kind:'character',cardId:'alpha',fields:['description']}));
   await fill('#ai-instruction','Mention an atlas.');await click('#ai-revise');const revision=await received();
   await navigate('characters');await evaluate(()=>NIJANStudio.openFor({kind:'character',cardId:'bravo',fields:['description']}));
@@ -113,6 +129,36 @@ async function test(){
   await win.loadURL(link);
   await waitForWorkbench(evaluate,'lore');
   await check(()=>document.activeElement.dataset.field==='content'&&TAUI.state.sel.entry==='ridge','reopened shareable field address');
+  await evaluate(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.worldBooks[0].entries.push({id:0,comment:'Selection test',content:'before OLD after',keys:[],secondaryKeys:[],enabled:true});
+    await TAUI.commitLibrary(lib);NIJANStudio.openFor({kind:'world',bookId:'one',entryId:0});
+  });
+  await evaluate(()=>{const field=document.querySelector('#ai-original');field.focus();field.setSelectionRange(7,10);});
+  await click('#ai-use-selection');
+  for(const [previous,next] of [['OLD','LONGER'],['LONGER','FINAL']]){
+    await fill('#ai-instruction','Replace the selected word with '+next);await click('#ai-revise');const nextEdit=await received();
+    assert.equal(nextEdit.context.selection.text,previous);
+    reply(nextEdit,{changes:[{target:'entry',id:0,fields:{content:'before '+next+' after'}}]});
+    await check(()=>!NIJANStudio.running(),'selection draft');assert.doesNotMatch(await evaluate(()=>document.querySelector('#ai-status').textContent),/[\u3400-\u9fff]/u);
+    await evaluate(word=>[...document.querySelectorAll('[data-plan]')].find(p=>p.textContent.includes('before '+word+' after')).querySelector('[data-apply-one]').click(),next);
+    await waitFor(()=>evaluate(word=>NIJANStudio.editContext('next').selection?.text===word,next),'updated zero selection');
+    assert.doesNotMatch(await evaluate(()=>document.querySelector('#ai-status').textContent),/[\u3400-\u9fff]/u);
+  }
+  await click('#ai-undo');await check(()=>NIJANStudio.editContext('next').selection?.text==='LONGER','undo tracked numeric-zero selection');
+  await fill('#ai-instruction','Revise this selection again.');await click('#ai-revise');const outside=await received();
+  reply(outside,{changes:[{target:'entry',id:0,fields:{content:'Changed outside the selected text.'}}]});
+  await check(()=>!NIJANStudio.running(),'out of bounds suggestion');
+  const localized=await evaluate(()=>{
+    const message='模型修改了选区外的原文，建议未写入。',rows=[];
+    for(const lang of ['zh','en','ja','ru','ko','th']){
+      TAI18n.save({lang});TAUI.renderStage();rows.push([lang,document.querySelector('#ai-status').textContent,TAUI.t(message)]);
+    }
+    TAI18n.save({lang:'en'});TAUI.renderStage();return rows;
+  });
+  assert.equal(new Set(localized.map(row=>row[1])).size,6);
+  for(const [lang,shown,expected] of localized)assert.equal(shown,expected,lang);
+  assert.equal(await evaluate(()=>TAUI.state.lib.worldBooks[0].entries.find(e=>e.id===0).content),'before LONGER after');
   console.log('AI creation, discussion, edits, organizing, reviews and page requests survive navigation; cancellation, errors, field links and browser history verified.');
 }
 app.whenReady().then(test).then(()=>finish(0),e=>{console.error(e);finish(1);});

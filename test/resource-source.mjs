@@ -167,4 +167,81 @@ await test('repeated imports keep existing creator, attribution, IDs and manual 
   assert.equal(JSON.stringify(library), before);
 });
 
+await test('matching works can keep separate credits and reopen the correct locally edited edition', async () => {
+  for (const kind of ['character','world']) {
+    const original = kind === 'character' ? F.characterToCard(card()) : F.bookToWorldInfo(book());
+    const alice = credit('Alice'), bea = {...credit('Bea'),postUrl:'https://example.com/posts/bea'};
+    const first = await L.prepare(file(original),{kind,attribution:alice});
+    const second = await L.prepare(file(original),{kind,attribution:bea});
+    const library = S.emptyLibrary(), rows = kind === 'character' ? library.characters : library.worldBooks;
+    A.commit(library,L.plan(library,first,'Local copy A'));
+    const a = rows[0];
+    if (kind === 'character') a.description='My edit to A';
+    else a.entries[0].content='My edit to A';
+    const before = native(a);
+    assert.equal(L.attributionDiffers(L.findExisting(library,second),second),true);
+    const open = L.plan(library,second,'New copy');
+    assert.equal(open.existingId,a.id);
+    assert.equal(open.operations?.length || 0,0);
+    const receipt = A.commit(library,L.plan(library,second,'New copy',{keepSourceEdition:true}));
+    assert.equal(rows.length,2);
+    const b = rows.find(item=>item.id!==a.id);
+    assert.deepEqual(native(a),before);
+    const exported = kind === 'character' ? F.characterToCard(b).data.extensions : F.bookToWorldInfo(b).extensions;
+    assert.deepEqual(native(exported.quilvori_source),bea);
+    if (kind === 'world') assert.notEqual(a.entries[0].id,b.entries[0].id);
+    assert.equal(L.findExisting(library,first).id,a.id);
+    assert.equal(L.findExisting(library,second).id,b.id);
+    const mirror = {...second,url:'https://example.com/mirror/asset.json'};
+    assert.equal(L.plan(library,mirror,'Repeated copy',{keepSourceEdition:true}).existingId,b.id);
+    L.undo(library,receipt);
+    assert.deepEqual(native(rows),[before]);
+  }
+});
+
+await test('an uncredited legacy edition and a credited copy sharing one URL reopen independently',async()=>{
+  const raw=file(F.bookToWorldInfo(book())), uncredited=await L.prepare(raw), incoming=await L.prepare(raw,{attribution:credit()});
+  const lib=S.emptyLibrary();
+  A.commit(lib,L.plan(lib,uncredited,'Earlier'));
+  const saved=lib.worldBooks[0]; saved.source.fingerprint=uncredited.legacyFingerprint; saved.entries[0].content='Local revision';
+  A.commit(lib,L.plan(lib,incoming,'Credited',{keepSourceEdition:true}));
+  lib.worldBooks.reverse();
+  assert.equal(L.findExisting(lib,uncredited).id,saved.id);
+  const copy=L.findExisting(lib,incoming);
+  assert.notEqual(copy.id,saved.id);
+  assert.equal(copy.source.author.name,'Original author');
+  assert.equal(lib.worldBooks.length,2);
+});
+
+await test('import choices preserve independent companion authors and protect an existing card when opened', async () => {
+  const a=credit('Card A'), b=credit('Card B'), oldBook=credit('World A'), newBook=credit('World B');
+  const imported = async (cardCredit,bookCredit) => L.prepare(file(F.characterToCard(card(),book())),{
+    kind:'character',attribution:cardCredit,embeddedAttribution:bookCredit,
+  });
+  const first=await imported(a,oldBook), second=await imported(b,newBook), library=S.emptyLibrary();
+  A.commit(library,L.plan(library,first,'Card A'));
+  const original=native(library.characters[0]), originalBook=native(library.worldBooks[0]);
+  assert.equal(L.plan(library,second,'Card B').operations.length,0);
+  const receipt=A.commit(library,L.plan(library,second,'Card B',{keepSourceEdition:true}));
+  assert.deepEqual([library.characters.length,library.worldBooks.length],[2,2]);
+  const copy=L.findExisting(library,second);
+  const companion=S.byId(library.worldBooks,copy.source.embeddedBookId);
+  assert.deepEqual(native(F.characterToCard(copy,companion).data.character_book.extensions.quilvori_source),newBook);
+  assert.deepEqual(native(S.byId(library.characters,original.id)),original);
+  assert.deepEqual(native(S.byId(library.worldBooks,originalBook.id)),originalBook);
+  L.undo(library,receipt);
+  const sameCard=await imported(a,newBook);
+  assert.equal(L.plan(library,sameCard,'Card A').operations.length,0);
+  const saveBook=L.plan(library,sameCard,'Card A',{keepSourceEdition:true});
+  assert.equal(saveBook.openKind,'world');
+  const receiptBook=A.commit(library,saveBook);
+  assert.equal(library.characters.length,1);
+  assert.deepEqual(native(library.characters[0]),original);
+  assert.equal(S.byId(library.worldBooks,saveBook.bookId).source.author.name,'World B');
+  assert.equal(L.plan(library,sameCard,'Card A').operations.length,0);
+  assert.equal(L.plan(library,sameCard,'Card A',{keepSourceEdition:true}).existingId,saveBook.bookId);
+  L.undo(library,receiptBook);
+  assert.deepEqual(native(library.characters[0]),original);
+});
+
 console.log(`${count} resource attribution checks passed`);

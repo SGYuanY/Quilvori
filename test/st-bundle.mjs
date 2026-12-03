@@ -85,6 +85,21 @@ test('advanced ST quick reply metadata, IDs and context links survive editing an
   assert.deepEqual(source,before);
 });
 
+test('quick reply package filenames round-trip through native save and delete without changing set identity',async()=>{
+  const names = ['Audit choices...', 'Audit choices', 'Evening: set', 'Spaces  ', 'Cafe\u0301'];
+  const quickReplySets = names.map((name,id)=>({id,name,replies:[]}));
+  const rows = bundle.plan({quickReplySets}, {...card,expressionAssetIds:[]}, null,
+    {name:'Fixture',packs:[],expressions:[],quickReplies:quickReplySets.map(s=>s.id)});
+  const files = await bundle.materialize(rows,makeCard);
+  const qrFiles = files.filter(row=>row.path.startsWith('QuickReplies/'));
+  assert.deepEqual(qrFiles.map(f=>f.path),[
+    'QuickReplies/Audit choices....json','QuickReplies/Audit choices.json',
+    'QuickReplies/Evening set.json','QuickReplies/Spaces  .json','QuickReplies/Cafe\u0301.json',
+  ]);
+  assert.deepEqual(qrFiles.map(f=>decode(f.bytes).name),names);
+  assert.throws(()=>bundle.checkContent({...qrFiles[0],path:'QuickReplies/Audit choices.json'}),{code:'invalid-file'});
+});
+
 test('portable names, selected references and case-insensitive duplicate targets are enforced before writing',async()=>{
   assert.equal(bundle.portableStem('../A:B','fallback'),'AB');
   assert.equal(bundle.portableStem('CON','fallback'),'_CON');

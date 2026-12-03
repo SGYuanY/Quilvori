@@ -3,32 +3,92 @@ const assert = require('node:assert/strict');
 const suite = require('./desktop-fixture.cjs');
 const {appPages} = require('../electron/navigation');
 
-suite('all-pages', async ({open, run, win, click, wait}) => {
+suite('all-pages', async ({open, run, win, click, input, wait}) => {
   const routes = appPages.map(file => file === 'index.html' ? 'home' : file.slice(0, -5));
-  async function checkSidebarLabels() {
-    const labels = await run(() => TAUI.ROUTES.map(({id, label}) => {
-      const button = document.querySelector('[data-nav="' + id + '"]');
-      return {id, expected: TAI18n.t(label), text: button.querySelector('[data-label]').textContent,
-        title: button.title, accessible: button.getAttribute('aria-label')};
-    }));
+  const sidebarArt = {'.brand .mark': 'emblem.svg', '.brand .brand-wordmark': 'wordmark-small.svg'};
+  async function checkBrandArt(assets) {
+    const actual = await run(async selectors => Promise.all(selectors.map(async selector => {
+      const image = document.querySelector(selector);
+      if (!image) throw Error('Missing brand artwork: ' + selector);
+      await image.decode();
+      let grayed = false;
+      for (let node = image; node; node = node.parentElement) {
+        const filters = getComputedStyle(node).filter.matchAll(/grayscale\(([^)]+)\)/g);
+        if (Array.from(filters).some(match => parseFloat(match[1]) > 0)) grayed = true;
+      }
+      return [new URL(image.src).pathname.split('/').pop(), image.checkVisibility(), grayed];
+    })), Object.keys(assets));
+    assert.deepEqual(actual, Object.values(assets).map(file => [file, true, false]), 'visible, full-color brand artwork');
+  }
+  async function withDebugger(check) {
+    const api = win.webContents.debugger;
+    api.attach('1.3');
+    try { await check(api); } finally { api.detach(); }
+  }
+  async function checkScriptFace(lang) {
+    await run(() => document.fonts.ready.then(() => true));
+    await withDebugger(async api => {
+      await api.sendCommand('DOM.enable');
+      await api.sendCommand('CSS.enable');
+      const {root} = await api.sendCommand('DOM.getDocument');
+      const tag = lang === 'zh' ? 'small' : 'span';
+      for (const container of ['#title .qc-title-pair', '[data-nav=personas] .nav-caption', '.nav-tools > summary .nav-caption', '.workspace-folders > summary .nav-caption']) {
+        const selector = container + ' > ' + tag + '[lang=en]';
+        const {nodeId} = await api.sendCommand('DOM.querySelector', {nodeId:root.nodeId, selector});
+        assert.ok(nodeId, selector);
+        const {fonts} = await api.sendCommand('CSS.getPlatformFontsForNode', {nodeId});
+        assert.ok(fonts.some(f => f.familyName === 'Yellowtail' && f.isCustomFont && f.glyphCount > 0),
+          lang + ' renders English lettering with the bundled Yellowtail face on ' + container);
+      }
+    });
+  }
+  async function checkSidebarLabels(collapsed = false) {
+    const labels = await run(() => {
+      const controls = TAUI.ROUTES.map(({id,label}) => [id,label,'[data-nav="'+id+'"]']);
+      controls.push(['more','更多工具','.nav-tools > summary'],['folders','本地文件夹','.workspace-folders > summary']);
+      return controls.map(([id,label,selector]) => {
+        const button = document.querySelector(selector);
+        return {id, expected: TAI18n.t(label), text: button.querySelector('[data-label]').textContent,
+          title: button.title, accessible: button.getAttribute('aria-label')};
+      });
+    });
     for (const {id, expected, text, title, accessible} of labels) {
       assert.deepEqual([text, title, accessible], [expected, expected, expected], id + ' navigation labels');
     }
     const expected = labels.find(row => row.id === 'personas').expected;
     assert.notEqual(expected, 'persona.titlePage');
-    const debuggerApi = win.webContents.debugger;
-    debuggerApi.attach('1.3');
-    try {
+    await withDebugger(async debuggerApi => {
       const {root} = await debuggerApi.sendCommand('DOM.getDocument');
-      const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: '[data-nav=personas]'});
-      const {nodes} = await debuggerApi.sendCommand('Accessibility.getPartialAXTree', {nodeId, fetchRelatives: false});
-      assert.equal(nodes.find(node => node.role?.value === 'button')?.name?.value, expected, 'player persona screen-reader name');
-    } finally {
-      debuggerApi.detach();
-    }
+      async function accessibleName(selector, role) {
+        const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector});
+        const {nodes} = await debuggerApi.sendCommand('Accessibility.getPartialAXTree', {nodeId, fetchRelatives: false});
+        return nodes.find(node => !node.ignored && node.role?.value === role)?.name?.value;
+      }
+      assert.equal(await accessibleName('[data-nav=personas]', 'button'), expected, 'player persona screen-reader name');
+      if (collapsed) assert.equal(await accessibleName('[data-nav=regex]', 'button'),
+        labels.find(row => row.id === 'regex').expected, 'collapsed More tools item screen-reader name');
+      const brand = await accessibleName('.brand', 'image');
+      assert.match(brand, /Quilvori/, 'English brand name in the accessibility tree');
+      assert.match(brand, /叙翎集/, 'Chinese brand name in the accessibility tree');
+    });
   }
   await open('index');
   await checkSidebarLabels();
+  await withDebugger(async api => {
+    for (const [motion, file] of [['reduce', 'quilvori.png'], ['no-preference', 'emblem.svg']]) {
+      await api.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: motion}]});
+      await wait(file => ['.brand .mark', '.imprint-logo'].every(selector => {
+        const img = document.querySelector(selector);
+        return img?.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname.endsWith('/' + file);
+      }), 'loaded brand artwork for ' + motion, file);
+    }
+    await api.sendCommand('Emulation.setEmulatedMedia', {features: []});
+  });
+  await input('[data-collection-search]', 'brand regression – no matching works');
+  await wait(() => !!document.querySelector('.collection-empty img'), 'collection fallback artwork');
+  await checkBrandArt({...sidebarArt, '.imprint-logo': 'emblem.svg', '.imprint-wordmark': 'wordmark.svg',
+    '.collection-empty img': 'emblem-small.svg'});
+  await input('[data-collection-search]', '');
   const observed = await run(() => TAUI.ROUTES.map(route => route.id));
   assert.deepEqual([...observed].sort(), [...routes].sort(), 'all sidebar and direct desktop routes are registered');
   for (const file of appPages) {
@@ -42,7 +102,8 @@ suite('all-pages', async ({open, run, win, click, wait}) => {
     window.addEventListener('error', event => { if (event.error) routeErrors.push(String(event.error)); });
     window.addEventListener('unhandledrejection', event => routeErrors.push(String(event.reason)));
   });
-  for (const lang of ['en', 'zh', 'ja', 'ru', 'ko', 'th']) {
+  const english = new Map();
+  for (const lang of ['en', 'zh', 'en', 'ja', 'ru', 'ko', 'th']) {
     await click('[data-shell=settings]');
     await wait(() => !!document.querySelector('#set-lang'), 'language selector');
     await run(lang => {
@@ -53,22 +114,55 @@ suite('all-pages', async ({open, run, win, click, wait}) => {
     await wait(() => !document.querySelector('#modal-root.show'), 'settings closed');
     await checkSidebarLabels();
     const result = await run(async routes => {
-      const problems = [];
+      const problems = [], captions = [];
+      function capture(key, host, selector, expected) {
+        const caption = host.querySelector(selector);
+        if (!caption) throw Error('Missing caption on ' + key);
+        const lines = [...caption.children].map(node => [node.localName, node.lang.split('-')[0], node.textContent.trim(),
+          getComputedStyle(node).fontFamily.split(',')[0].trim().replace(/^["']|["']$/g,'')]);
+        captions.push({key,expected,lines,words:host.textContent.replace(/\s/g,'')});
+      }
+      for (const {id,label} of TAUI.ROUTES) {
+        capture('nav/'+id,document.querySelector('[data-nav="'+id+'"]'),'.nav-caption',TAI18n.t(label));
+      }
+      capture('more',document.querySelector('.nav-tools > summary'),'.nav-caption',TAI18n.t('更多工具'));
+      capture('folders',document.querySelector('.workspace-folders > summary'),'.nav-caption',TAI18n.t('本地文件夹'));
       for (const id of routes) {
         document.querySelector('[data-nav="' + id + '"]').click();
         const stage = document.getElementById('stage');
         if (TAUI.state.route !== id || !stage.firstElementChild || stage.innerText.includes('这一页没有画出来')) problems.push(id);
+        const meta = TAUI.ROUTES.find(route => route.id === id);
+        const expected = (TAI18n.prefs.lang === 'en' && meta.englishTitle) || TAI18n.t(meta.title);
+        capture('header/'+id,document.querySelector('#title'),'.qc-title-pair',expected);
+        if (id === 'home') capture('gallery',stage.querySelector('#collection-heading'),'.qc-title-pair',expected);
       }
       await new Promise(resolve => requestAnimationFrame(resolve));
-      return {problems, errors: window.routeErrors};
+      return {problems, errors: window.routeErrors, captions};
     }, routes);
-    assert.deepEqual(result, {problems: [], errors: []}, lang);
+    assert.deepEqual(result.problems, [], lang);
+    assert.deepEqual(result.errors, [], lang);
+    for (const {key,expected,lines,words} of result.captions) {
+      const where=lang+' '+key;
+      assert.deepEqual(lines.map(([tag,language]) => [tag,language]),
+        lang === 'zh' ? [['span','zh'],['small','en']] : [['span',lang]], where);
+      assert.equal(words,lines.map(line => line[2]).join('').replace(/\s/g,''), where+' has only the requested text');
+      assert.equal(lines[0][2],expected,where+' uses its localized title');
+      for (const [,language,,face] of lines) if (language === 'en') assert.equal(face,'Yellowtail',where+' script lettering');
+      if (lang === 'en') {
+        const text=lines[0][2];
+        assert.match(text,/[A-Za-z]/,where);
+        assert.doesNotMatch(text,/\p{Script=Han}|\w+\.\w+/u,where);
+        english.set(key,text);
+      } else if (lang === 'zh') assert.equal(lines[1][2],english.get(key),where+' uses the English interface title');
+    }
+    if (lang === 'en' || lang === 'zh') await checkScriptFace(lang);
   }
   await open('personas');
   assert.equal(await run(() => document.documentElement.lang), 'th', 'saved language after reopening');
+  await checkBrandArt(sidebarArt);
   await click('[data-workspace=sidebar]');
-  assert.equal(await run(() => getComputedStyle(document.querySelector('[data-nav=personas] [data-label]')).display), 'none');
-  await checkSidebarLabels();
+  assert.equal(await run(() => document.querySelector('[data-nav=personas] .nav-caption').checkVisibility()), false);
+  await checkSidebarLabels(true);
   await click('[data-workspace=sidebar]');
   // A narrow screen must still expose native actions for the new manager.
   win.setContentSize(420, 800);
@@ -78,5 +172,5 @@ suite('all-pages', async ({open, run, win, click, wait}) => {
     return {width: panel.clientWidth, content: panel.scrollWidth, actions: !!panel.querySelector('[data-persona-import]')};
   });
   assert.ok(dimensions.actions && dimensions.width > 0 && dimensions.content <= dimensions.width + 2, JSON.stringify(dimensions));
-  console.log('Opened all ' + routes.length + ' entry points. Verified sidebar text, tooltips and accessible names in six languages, after reload and with the sidebar collapsed.');
+  console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

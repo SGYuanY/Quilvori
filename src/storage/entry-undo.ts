@@ -2,8 +2,8 @@
 // between an edit and its undo, including via an import or a SillyTavern sync.
 (() => {
   type Id = string | number;
-  interface Entry {id: Id; stUid?: Id | null; [field: string]: unknown}
-  interface FieldChange {key: string; before: unknown; after: unknown}
+  interface Entry {id: Id; stUid?: Id | null; stExtensions?:Record<string,unknown>; [field: string]: unknown}
+  interface FieldChange {key: string; group?:'stExtensions'; keepEmpty?:boolean; before: unknown; after: unknown}
   type Edit = {kind:'edit'; id:Id; stUid?:Id|null; changes:FieldChange[]};
   type Step = Edit | {kind:'add'; entry:Entry} |
     {kind:'remove'; entry:Entry; index:number; previous?:Id; next?:Id};
@@ -12,6 +12,7 @@
     TAStore:{sameId(left:unknown,right:unknown):boolean; sameValue(left:unknown,right:unknown):boolean};
   };
   const same=(a:unknown,b:unknown)=>app.TAStore.sameValue(a,b);
+  const fieldValue=(entry:Entry,field:FieldChange)=>field.group ? entry[field.group]?.[field.key] : entry[field.key];
   const indexOf=(entries:Entry[],id:Id|undefined)=>entries.findIndex(row=>app.TAStore.sameId(row.id,id));
   function push(stack:Step[],step:Step) {
     stack.push(step);
@@ -33,7 +34,7 @@
     // Consecutive keystrokes in one focused field form one undo step. Both
     // endpoints must match so an intervening edit can never join this group.
     if(typing && typing===stack.at(-1) && changes.length===1 && typing.changes.length===1 &&
-       typing.id===entry.id && previous?.key===current.key && same(previous.after,current.before)){
+       typing.id===entry.id && previous?.key===current.key && previous.group===current.group && same(previous.after,current.before)){
       previous.after=app.structuredClone(current.after);
       if(!same(previous.before,previous.after))return typing;
       stack.pop();return;
@@ -67,15 +68,22 @@
     if(!current || (step.stUid!=null && !app.TAStore.sameId(current.stUid,step.stUid)))throw new Error('lore.undoConflict');
     const restored={...current};
     let changed=false;
-    for(const {key,before,after} of step.changes){
-      if(same(current[key],before))continue;
-      if(!restoreFields && !same(current[key],after))throw new Error('lore.undoConflict');
-      if(before===undefined)delete restored[key];
+    for(const field of step.changes){
+      const {key,before,after,group}=field, actual=fieldValue(current,field);
+      if(same(actual,before))continue;
+      if(!restoreFields && !same(actual,after))throw new Error('lore.undoConflict');
+      if(group){
+        const members={...restored[group]};
+        if(before===undefined)delete members[key];
+        else members[key]=app.structuredClone(before);
+        if(Object.keys(members).length || field.keepEmpty)restored[group]=members;
+        else delete restored[group];
+      }else if(before===undefined)delete restored[key];
       else restored[key]=app.structuredClone(before);
       changed=true;
     }
     if(!changed)return entries;
     const result=entries.slice();result[index]=restored;return result;
   }
-  Object.assign(globalThis,{TAEntryUndo:{added,removed,edited,undo}});
+  Object.assign(globalThis,{TAEntryUndo:{added,removed,edited,undo,fieldValue}});
 })();

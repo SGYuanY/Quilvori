@@ -122,6 +122,47 @@ test('legacy quota and concurrent writers preserve the current good library',()=
   assert.throws(()=>S.save(live),error=>error.code==='quota');assert.equal(storage.get(S.KEY),prior);
   storage.set(S.KEY,prior+' ');assert.throws(()=>S.save(live));assert.equal(storage.get(S.KEY),prior+' ');
 });
+
+test('legacy recycle receipts publish atomically, list by summary and stay out of files and fallback manuscripts',async()=>{
+  const {ctx,storage,S,F}=environment();
+  const initial=S.verify({characters:[{id:0,name:'Harbor',description:'Deleted work payload'}]});
+  storage.set(S.KEY,JSON.stringify(initial));S.load();
+  const summary={id:'removed-0',collection:'characters',workId:0,name:'Harbor',deletedAt:100};
+  const record={summary,receipt:[{value:initial.characters[0],path:['fixture/device/private.json']}],related:[]};
+  const deleted=S.emptyLibrary(),erase={trash:{add:record}};
+  const put=ctx.localStorage.setItem;
+  ctx.localStorage.setItem=(key,value)=>{if(key===S.KEY)throw Object.assign(Error(),{name:'QuotaExceededError'});put(key,value);};
+  assert.throws(()=>S.save(deleted,erase),error=>error.code==='quota');
+  assert.equal(storage.size,1);assert.equal(S.load().library.characters.length,1);assert.equal((await S.listTrash()).length,0);
+  ctx.localStorage.setItem=put;S.save(deleted,erase);
+  const raw=storage.get(S.KEY),previous=storage.get(S.KEY+'.previous');
+  for(const body of [raw,previous,JSON.stringify(F.backupOf(S.load().library))])assert.doesNotMatch(body,/Deleted work payload|fixture\/device/);
+  assert.doesNotMatch(previous,/removed-0/);assert.doesNotMatch(S.withoutTrash(raw),/removed-0/);
+  const get=ctx.localStorage.getItem;
+  ctx.localStorage.getItem=key=>{if(key.startsWith(S.KEY+'.trash.'))throw Error('An ordinary save or summary read loaded a deleted work');return get(key);};
+  assert.deepEqual(native(await S.listTrash()),[summary]);
+  deleted.memoryHtml='<p>Independent edit</p>';S.save(deleted);
+  ctx.localStorage.getItem=get;
+  assert.deepEqual(native(await S.getTrash(summary.id)),native(record));
+  assert.throws(()=>S.save(initial,{trash:{add:record}}));
+  assert.throws(()=>S.save(initial,{trash:{remove:'missing'}}));
+  await assert.rejects(S.purgeTrash([summary.id,'missing']));
+  const sources=[...storage.entries()].sort();
+  ctx.localStorage.setItem=(key,value)=>{if(key===S.KEY)throw Object.assign(Error(),{name:'QuotaExceededError'});put(key,value);};
+  assert.throws(()=>S.save(initial,{trash:{remove:summary.id}}));
+  assert.throws(()=>S.save(initial,{replacement:true}));
+  assert.deepEqual([...storage.entries()].sort(),sources);
+  ctx.localStorage.setItem=put;
+  const beforeDate=S.load().library.meta.updatedAt;
+  await S.purgeTrash([summary.id]);
+  assert.equal(S.load().library.meta.updatedAt,beforeDate);assert.equal(S.load().library.memoryHtml,deleted.memoryHtml);
+  assert.equal(await S.getTrash(summary.id),null);
+  assert.ok(![...storage.values()].some(v=>/Deleted work payload|fixture\/device/.test(v)));
+  S.save(deleted,erase);S.save(initial,{trash:{remove:summary.id}});assert.equal((await S.listTrash()).length,0);
+  assert.equal(S.load().library.characters[0].description,'Deleted work payload');
+  S.save(deleted,erase);S.save(S.emptyLibrary(),{replacement:true});
+  assert.equal((await S.listTrash()).length,0);assert.equal([...storage.keys()].some(k=>k.startsWith(S.KEY+'.trash.')),false);
+});
 test('ST character metadata, V3 PNG, companion book IDs and activation settings survive editing',()=>{
   const {ctx,F}=environment();
   const custom={nested:{theme:'plum'}};

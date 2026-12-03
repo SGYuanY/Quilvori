@@ -8,11 +8,35 @@
 
 Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드와 월드북을 편집하고, 직접 연결한 모델과 원고를 다듬은 뒤 SillyTavern으로 내보낼 수 있습니다. 수동 편집, 가져오기, 로컬 검사, 백업은 독립적으로 사용할 수 있습니다. AI 기능에는 별도로 설정한 모델 서비스가 필요합니다.
 
+## 주요 업데이트 · 1.0.0 릴리스 후보
+
+플레이어가 편지를 건네면 해당 분기에서만 캐릭터가 비밀을 알게 됩니다. 월드북에서 조건을 작성하고 편집기에서 두 선택을 시험한 뒤, 동봉된 확장 기능으로 SillyTavern에서 직접 플레이할 수 있습니다.
+
+기록된 턴을 다시 실행해 원래 답변과 비교하고 어떤 본문이 모델 요청에 포함됐는지 확인할 수 있습니다. 컬렉션이나 백업 페이지에서 로컬 휴지통을 열면 재시작 후에도 작품과 연결 항목을 복원할 수 있습니다. 후보 버전의 소스는 `main` 브랜치에 있습니다. [배포된 버전 다운로드](https://github.com/SGYuanY/Quilvori/releases)
+
 ## 화면 미리보기
 
-가상의 인물 Iris Vale과 Alderwick Coast 자료실로 촬영한 화면입니다.
+가상의 캐릭터 Iris Vale와 Alderwick Coast 라이브러리를 사용했습니다. 턴 비교 화면의 두 답변은 별도의 SillyTavern 채팅에서 로컬 테스트 모델로 기록했습니다.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="캐릭터 카드와 월드북 표지가 있는 컬렉션"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Iris Vale와 Alderwick Coast의 표지를 전시한 컬렉션"></a>
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="Iris Vale에게 편지를 건네자 선장의 행방을 담은 항목이 열리는 분기"></a></td>
+    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="휴지통에서 Iris Vale의 초상화, 표정, 월드북, 빠른 답장 연결을 확인하는 화면"></a></td>
+  </tr>
+  <tr>
+    <td align="center">스토리 조건 시험</td>
+    <td align="center">캐릭터와 연결 항목 복원</td>
+  </tr>
+</table>
+
+<details>
+<summary>턴 재연, 작품 페이지, 편집기, 버전 기록 더 보기</summary>
+
+<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="기록된 두 응답과 두 모델 요청에 포함된 월드북 원문"></a>
+
+기록된 턴 비교
 
 <table>
   <tr>
@@ -40,6 +64,8 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
     <td align="center">월드북 발동 미리보기</td>
   </tr>
 </table>
+
+</details>
 
 ## 컬렉션, 페이지 색상, 리소스 목록
 
@@ -80,7 +106,7 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 저장소를 다운로드하거나 Git으로 복제합니다.
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 ```
 
@@ -104,7 +130,7 @@ py -m http.server 8765 --bind 127.0.0.1
 
 ### 데스크톱 버전
 
-0.2부터 Windows x64 버전은 두 번 클릭하면 실행되는 단일 `.exe` 파일입니다. Mac에서는 Apple 실리콘용 `arm64` 또는 Intel용 `x64` 디스크 이미지를 선택하세요. `.dmg`를 열고 **Quilvori**를 응용 프로그램 폴더로 옮겨 실행하세요. 두 버전 모두 Electron을 포함합니다. [릴리스 다운로드](https://github.com/ShangguanQian/Quilvori/releases)
+0.2부터 Windows x64 버전은 두 번 클릭하면 실행되는 단일 `.exe` 파일입니다. Mac에서는 Apple 실리콘용 `arm64` 또는 Intel용 `x64` 디스크 이미지를 선택하세요. `.dmg`를 열고 **Quilvori**를 응용 프로그램 폴더로 옮겨 실행하세요. 두 버전 모두 Electron을 포함합니다. [릴리스 다운로드](https://github.com/SGYuanY/Quilvori/releases)
 
 #### 소스에서 실행
 

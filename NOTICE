@@ -20,6 +20,12 @@ software. Contributors and third-party authors retain their copyrights.
 
 Third-party material has separate terms:
 - Sarasa UI SC and the Quilvori Section subset use fonts/OFL-Sarasa.txt.
+- The English signature in the bilingual wordmark uses lettering adapted
+  from Dancing Script. Copyright 2016 The Dancing Script Project Authors.
+  See fonts/OFL-DancingScript.txt.
+- Yellowtail, used for English page titles, is copyright 2011 Brian J.
+  Bonislawsky DBA Astigmatic (AOETI). See fonts/LICENSE-Yellowtail.txt
+  for the Apache License, Version 2.0.
 - The Quilvori Wing Han wordmark uses fonts/OFL-QuilvoriWingHan.txt.
   The original Wing Latin wordmark uses the project license. See fonts/README.md.
 - Resource-directory artwork: img/resources/ATTRIBUTION.md and the respective

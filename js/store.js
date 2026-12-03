@@ -586,16 +586,149 @@
   const identityField='__quilvoriLocalStorage';
   const databaseMarker = 'quilvori.library.indexeddb';
   const databaseRedirect = 'quilvori-library:IndexedDB';
-  let lastRead, legacySaveNumber=0, recoveryRequired = false, legacyIdentity='legacy-prior';
+  const trashPrefix=KEY+'.trash.', legacyLock=KEY+'.write';
+  let lastRead, legacySaveNumber=0, recoveryRequired = false, legacyIdentity='legacy-prior', legacyTrash=[];
+  const changed=()=>Object.assign(new Error('资料库已变化，请重新打开。'),{code:'library-revision'});
+  const trashMissing=()=>Object.assign(new Error('trash.gone'),{code:'trash-missing'});
+  const trashDamaged=()=>new Error('trash.damaged');
+  let locksDenied=false;
+  function hasLegacyLocks(){
+    try{return !locksDenied && !!root.navigator?.locks?.request;}catch{return false;}
+  }
+  function withLegacyLock(action){
+    if(!hasLegacyLocks())return action();
+    let entered=false;
+    return (async()=>{
+      try{return await root.navigator.locks.request(legacyLock,()=>{entered=true;return action();});}
+      catch(error){
+        if(entered || !['SecurityError','NotSupportedError'].includes(error.name))throw error;
+        // A browser may expose the API but deny it for this origin. Reads and
+        // IndexedDB startup are still available; destructive legacy writes recheck.
+        locksDenied=true;return action();
+      }
+    })();
+  }
+  function requireTrashWriter(){
+    // Storage events and read-before-write cannot serialize two renderer
+    // processes. Keep their readable library and receipts when both APIs are off.
+    if(root.document && !hasLegacyLocks())throw new Error('trash.lockUnavailable');
+  }
+  function trashSummary(value){
+    if(!isRecord(value) || typeof value.id!=='string' || !value.id.trim() ||
+      typeof value.collection!=='string' || !value.collection.trim() || !validId(value.workId) || typeof value.name!=='string' ||
+      !(Number.isFinite(value.deletedAt) || typeof value.deletedAt==='string' && Number.isFinite(Date.parse(value.deletedAt))))throw changed();
+    const {id,collection,workId,name,deletedAt}=value;
+    return {id,collection,workId,name,deletedAt};
+  }
+  function trashRecord(value){
+    if(!isRecord(value) || !Array.isArray(value.receipt) || !Array.isArray(value.related))throw changed();
+    return {summary:trashSummary(value.summary),receipt:value.receipt,related:value.related};
+  }
+  const trashNewest=(a,b)=>new Date(b.deletedAt)-new Date(a.deletedAt) || a.id.localeCompare(b.id);
+  function trashChange(value){
+    if(value==null)return null;
+    if(!isRecord(value) || Object.keys(value).length!==1)throw changed();
+    if(own(value,'add'))return {add:trashRecord(value.add)};
+    if(typeof value.remove==='string' && value.remove.trim())return {remove:value.remove};
+    throw changed();
+  }
+  function trashIds(ids){
+    if(!Array.isArray(ids) || !ids.every(id=>typeof id==='string' && id.trim()))throw changed();
+    return [...new Set(ids)];
+  }
+  function trashIndex(mark){
+    if(mark?.trash===undefined)return [];
+    if(!Array.isArray(mark.trash))throw changed();
+    const seen=new Set();
+    return mark.trash.map(row=>{
+      if(!/^[a-f0-9]{16}$/.test(row?.slot))throw changed();
+      const summary=trashSummary(row.summary);
+      if(seen.has(summary.id))throw changed();
+      seen.add(summary.id);return {summary,slot:row.slot};
+    });
+  }
+  const isLegacyStamp=mark=>mark?.format==='quilvori-local-v1' && typeof mark.id==='string' && /^legacy-(?:prior|[a-f0-9]{16})$/.test(mark.id);
   function decodeLegacy(raw){
     const value=JSON.parse(raw),mark=value?.[identityField];
-    const stamped=mark?.format==='quilvori-local-v1' && typeof mark.id==='string' && /^legacy-(?:prior|[a-f0-9]{16})$/.test(mark.id);
+    const stamped=isLegacyStamp(mark);
     if(stamped){if(own(mark,'original'))value[identityField]=mark.original;else delete value[identityField];}
-    return {library:verify(value),identity:stamped?mark.id:'legacy-prior'};
+    return {library:verify(value),identity:stamped?mark.id:'legacy-prior',trash:stamped?trashIndex(mark):[]};
   }
-  function encodeLegacy(library,identity){
+  function encodeLegacy(library,identity,trash=[]){
     return JSON.stringify({...library,[identityField]:{format:'quilvori-local-v1',id:identity,
+      ...(trash.length?{trash}:{}),
       ...(own(library,identityField)?{original:library[identityField]}:{})}});
+  }
+  // Keep the private sidecar index outside recovery downloads and previous
+  // manuscripts. Preserve legacy bytes exactly when they contain no such index.
+  function withoutTrash(raw){
+    if(typeof raw!=='string' || !raw.includes('"trash"') || !raw.includes('"quilvori-local-v1"'))return raw;
+    try{
+      const value=JSON.parse(raw),mark=value?.[identityField];
+      if(isLegacyStamp(mark) && own(mark,'trash')){delete mark.trash;return JSON.stringify(value);}
+    }catch{/* A damaged original must remain available for raw recovery. */}
+    return raw;
+  }
+  function readTrashBody(row,raw=localStorage.getItem(trashPrefix+row.slot)){
+    if(raw===null)throw trashDamaged();
+    try{
+      const body=JSON.parse(raw);
+      return trashRecord({summary:row.summary,receipt:body.receipt,related:body.related});
+    }catch{throw trashDamaged();}
+  }
+  function persistedLegacy(){
+    if(recoveryRequired || localStorage.getItem(databaseMarker)==='1')throw changed();
+    const raw=localStorage.getItem(KEY);
+    if(raw===databaseRedirect)throw changed();
+    if(raw===lastRead || (raw===null && lastRead===undefined))return {raw,trash:legacyTrash};
+    const saved=raw===null?null:decodeLegacy(raw);
+    if(!saved || saved.identity!==legacyIdentity)throw changed();
+    return {raw,trash:saved.trash};
+  }
+  async function listTrash(){return structuredClone(persistedLegacy().trash.map(row=>row.summary)).sort(trashNewest);}
+  async function getTrash(id){
+    const row=persistedLegacy().trash.find(item=>item.summary.id===id);
+    return row?readTrashBody(row):null;
+  }
+  function legacyTrashRecords(){
+    return persistedLegacy().trash.map(row=>{
+      const raw=localStorage.getItem(trashPrefix+row.slot);
+      try{return readTrashBody(row,raw);}
+      catch{return {summary:row.summary,unreadableRaw:raw};}
+    });
+  }
+  function removeTrashBodies(rows){
+    for(const row of rows){try{localStorage.removeItem(trashPrefix+row.slot);}catch{/* A later locked startup reclaims the orphan. */}}
+  }
+  function cleanTrashSidecars(keep=legacyTrash,redirected=false){
+    // Without the cross-tab lock an unlisted sidecar could still be staged by a writer.
+    if(!hasLegacyLocks() && !redirected)return;
+    const retain=new Set(keep.map(row=>trashPrefix+row.slot));
+    try{
+      for(let i=localStorage.length-1;i>=0;i--){
+        const key=localStorage.key(i);
+        if(key?.startsWith(trashPrefix) && /^[a-f0-9]{16}$/.test(key.slice(trashPrefix.length)) && !retain.has(key))localStorage.removeItem(key);
+      }
+    }catch{/* Cleanup can be retried after a committed write or at next startup. */}
+  }
+  function migratedLegacyTrash(){legacyTrash=[];cleanTrashSidecars([],true);}
+  async function purgeTrash(ids){
+    const targets=new Set(trashIds(ids));if(!targets.size)return;
+    return withLegacyLock(()=>{
+      requireTrashWriter();
+      const {raw,trash}=persistedLegacy(),removed=trash.filter(row=>targets.has(row.summary.id));
+      if(removed.length!==targets.size)throw trashMissing();
+      const remaining=trash.filter(row=>!targets.has(row.summary.id));
+      const value=JSON.parse(raw);
+      if(remaining.length)value[identityField].trash=remaining;else delete value[identityField].trash;
+      if(localStorage.getItem(KEY)!==raw)throw changed();
+      const next=JSON.stringify(value);
+      localStorage.setItem(KEY,next);
+      // Purging updates the index, never an unsaved manuscript from this window.
+      if(lastRead===raw){legacyTrash=remaining;lastRead=next;}
+      removeTrashBodies(removed);
+      if(root.document && root.Event)root.dispatchEvent(new root.Event('quilvori-library-changed'));
+    });
   }
   function legacyRevision() {
     if(lastRead===undefined)return legacySaveNumber;
@@ -618,9 +751,9 @@
     catch (_) { return { library: emptyLibrary(), fresh: false, persistent: false }; }
     lastRead = raw;
     recoveryRequired = false;
-    if (raw === null) {legacyIdentity='legacy-'+uid();return { library: normalize(demoLibrary()), fresh: true, persistent: storageOk() };}
+    if (raw === null) {legacyIdentity='legacy-'+uid();legacyTrash=[];return { library: normalize(demoLibrary()), fresh: true, persistent: storageOk() };}
     try {
-      const saved=decodeLegacy(raw);legacyIdentity=saved.identity;
+      const saved=decodeLegacy(raw);legacyIdentity=saved.identity;legacyTrash=saved.trash;
       return { library:saved.library, fresh: false, persistent: true };
     } catch (_) {
       recoveryRequired = true;
@@ -629,18 +762,22 @@
       return { library: null, fresh: false, persistent: true, corrupt: true, raw, previous };
     }
   }
-  function recover(raw, library) {
+  function recoverLegacy(raw, library) {
     if (localStorage.getItem(databaseMarker) === '1' || !recoveryRequired || localStorage.getItem(KEY) !== raw) throw new Error('资料库已变化，请重新打开。');
+    if(legacyTrash.length || withoutTrash(raw)!==raw)requireTrashWriter();
     const verified = verify(JSON.parse(JSON.stringify(library))),identity='legacy-'+uid();
     const json = encodeLegacy(verified,identity);
     localStorage.setItem(KEY, json);
-    legacyIdentity=identity;
+    removeTrashBodies(legacyTrash);legacyTrash=[];legacyIdentity=identity;
+    cleanTrashSidecars([]);
     savedLegacy(json);
     recoveryRequired = false;
   }
+  function recover(raw,library){return withLegacyLock(()=>recoverLegacy(raw,library));}
 
-  function save(library,options) {
+  function saveLegacy(library,options) {
     if (recoveryRequired) throw new Error('请先恢复资料库。');
+    if(options?.guard && !options.guard())throw changed();
     let previous;
     try {
       if (localStorage.getItem(databaseMarker) === '1') throw new Error('资料库已变化，请重新打开。');
@@ -650,42 +787,84 @@
       if (error.name === 'SecurityError') throw new Error('无法读取原始存档');
       throw error;
     }
-    if (lastRead !== undefined && previous !== lastRead) throw new Error('资料库已变化，请重新打开。');
+    if (lastRead !== undefined && previous !== lastRead) {
+      // A purge in another tab can change only the private manifest.
+      if(previous===null || lastRead===null || withoutTrash(previous)!==withoutTrash(lastRead))throw changed();
+      legacyTrash=decodeLegacy(previous).trash;lastRead=previous;
+    }
     if (lastRead === undefined && previous !== null) {
-      try { legacyIdentity=decodeLegacy(previous).identity; }
+      try { const saved=decodeLegacy(previous);legacyIdentity=saved.identity;legacyTrash=saved.trash; }
       catch (_) { lastRead = previous; recoveryRequired = true; throw new Error('请先恢复资料库。'); }
     }
     const verified = verify(library);
     verified.meta.updatedAt = now();
-    const identity=options?.replacement?'legacy-'+uid():legacyIdentity,json=encodeLegacy(verified,identity);
+    const mutation=trashChange(options?.trash);
+    if(mutation || legacyTrash.length)requireTrashWriter();
+    if(mutation && options?.replacement)throw changed();
+    const identity=options?.replacement?'legacy-'+uid():legacyIdentity;
+    let index=options?.replacement?[]:legacyTrash,retired=options?.replacement?legacyTrash:[],addition;
+    if(mutation?.add){
+      const record=mutation.add;
+      if(index.some(row=>row.summary.id===record.summary.id))throw changed();
+      addition={summary:record.summary,slot:uid()};
+      if(localStorage.getItem(trashPrefix+addition.slot)!==null)throw changed();
+      index=[...index,addition];
+    }else if(mutation){
+      retired=index.filter(row=>row.summary.id===mutation.remove);
+      if(!retired.length)throw trashMissing();
+      readTrashBody(retired[0]);
+      index=index.filter(row=>row.summary.id!==mutation.remove);
+    }
+    const json=encodeLegacy(verified,identity,index);
     if (localStorage.getItem(KEY) !== previous || localStorage.getItem(databaseMarker) === '1')
       throw new Error('资料库已变化，请重新打开。');
+    let staged=false;
+    function publish(){
+      if(addition && !staged){
+        const {receipt,related}=mutation.add;
+        localStorage.setItem(trashPrefix+addition.slot,JSON.stringify({receipt,related}));
+        staged=true;
+      }
+      if(localStorage.getItem(KEY)!==previous || localStorage.getItem(databaseMarker)==='1' || (options?.guard && !options.guard()))throw changed();
+      localStorage.setItem(KEY,json);
+    }
+    function discardStaged(){if(staged){removeTrashBodies([addition]);staged=false;}}
     try {
-      try { localStorage.setItem(KEY, json); }
+      try { publish(); }
       catch (error) {
         if (!['QuotaExceededError', 'NS_ERROR_DOM_QUOTA_REACHED'].includes(error.name)) throw error;
         const fallback = localStorage.getItem(PREVIOUS);
         if (fallback === null) throw error;
         localStorage.removeItem(PREVIOUS);
-        try { localStorage.setItem(KEY, json); }
+        try { publish(); }
         catch (retryError) {
           // If even the primary record cannot fit, put the previously readable fallback back.
+          discardStaged();
           if (localStorage.getItem(PREVIOUS) === null) localStorage.setItem(PREVIOUS,fallback);
           throw retryError;
         }
       }
     } catch (error) {
+      discardStaged();
+      if(error.code==='library-revision')throw error;
       const quota = error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED';
       const wrapped = new Error(quota ? '浏览器存储写满了。删几张大图，或先导出备份再清空素材。' : '这个浏览器没有可用的本地存储。数据只留在本次打开的页面里，请先导出备份。');
       wrapped.code = quota ? 'quota' : 'no-storage';
       throw wrapped;
     }
-    legacyIdentity=identity;savedLegacy(json);
+    legacyIdentity=identity;legacyTrash=index;savedLegacy(json);
+    removeTrashBodies(retired);
     if (previous && previous !== json) {
-      try { localStorage.setItem(PREVIOUS, previous); } catch (_) { /* The primary write succeeded. */ }
+      try {
+        // A subsequent purge must not expose the deleted work through this
+        // fallback. A valid post-deletion manuscript can still recover the library.
+        if(addition || options?.replacement)localStorage.removeItem(PREVIOUS);
+        localStorage.setItem(PREVIOUS,withoutTrash(addition || options?.replacement ? json : previous));
+      } catch (_) { /* The primary write succeeded. */ }
     }
     return json.length;
   }
+  function save(library,options){return withLegacyLock(()=>saveLegacy(library,options));}
 
   // Shared with the conflict preview, including its paths back into the original
   // backup. Extension-defined records retain the identity semantics of their data.
@@ -969,9 +1148,11 @@
     return result;
   }
 
-  function erase(library) {
-    save(library,{replacement:true});
-    localStorage.removeItem(PREVIOUS);
+  function erase(library,guard) {
+    return withLegacyLock(()=>{
+      saveLegacy(library,{replacement:true,guard});
+      localStorage.removeItem(PREVIOUS);
+    });
   }
 
   function bytes(library) {
@@ -983,7 +1164,8 @@
   }
 
   root.TAStore = {
-    legacyRevision,legacyIdentity:()=>legacyIdentity,parseSaved,
+    legacyRevision,legacyIdentity:()=>legacyIdentity,parseSaved,withoutTrash,withLegacyLock,hasLegacyLocks,cleanTrashSidecars,legacyTrashRecords,migratedLegacyTrash,
+    listTrash,getTrash,purgeTrash,trashRecord,trashChange,trashIds,trashNewest,
     personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
     collections: Object.freeze(topRows), byId, idKey, sameId, sameValue, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,
     KEY, databaseMarker, databaseRedirect, uid, emptyLibrary, demoLibrary, normalize, verify, load, recover, save, erase, merge, bytes, storageOk,

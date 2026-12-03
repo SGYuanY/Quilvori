@@ -10,7 +10,7 @@ suite('card-world-editors',async ({open,run,wait,input,file,click,download})=>{
   await wait(()=>!!document.querySelector('#modal-root [data-act=replace]'),'old backup preview');
   await click('#modal-root [data-act=replace]');
   await wait(()=>TAUI.state.lib.worldBooks[0]?.id==='harbor' && !document.querySelector('#app').inert,'old backup restored');
-  await run(()=>TAI18n.save({jsonMode:true}));
+  await run(()=>TAI18n.save({lang:'en',jsonMode:true}));
   const history=()=>run(()=>TAHistory.list('worldBooks','harbor'));
 
   await open('lore'); await click('.entry[data-id="0"]');
@@ -41,6 +41,7 @@ suite('card-world-editors',async ({open,run,wait,input,file,click,download})=>{
   assert.deepEqual(await run(()=>TAUI.state.lib.quickReplySets[0].workSource.entryIds),[0]);
 
   await open('characters'); await click('[data-act=view-edit]');
+  assert.equal(await run(()=>document.querySelector('#prev-meta').textContent),'Unsigned · No version · Talkativeness 0.00');
   const card=JSON.parse((await download('[data-act=json]')).bytes);
   assert.equal(card.spec,'chara_card_v3');
   assert.equal(card.data.extensions.talkativeness,0);

@@ -228,8 +228,15 @@
     function viewRaw(raw) {
         const result = viewCard(root.TAFormats.cardToCharacter(raw));
         const book = embedded(raw);
-        if (book)
-            result.character_book = bookView(readBook(book), String(result.name), false);
+        if (book) {
+            const view = bookView(readBook(book), String(result.name), false);
+            const entries = obj(view.entries);
+            for (const [index, row] of book.entries.entries()) {
+                if (root.TAFormats.hasStoryGate(row.extensions) && row.enabled !== false)
+                    assign(obj(entries[entryUid(row, index)]), 'enabled', row.enabled);
+            }
+            result.character_book = view;
+        }
         return result;
     }
     function rowLabel(path, ...sides) {
@@ -418,6 +425,10 @@
             else
                 delete data.character_book;
         }
+        const book = embedded(result);
+        if (book)
+            for (const row of book.entries)
+                root.TAFormats.closeStoryGate(row, true);
         return result;
     }
     function materializeBook(plan, merged, view) {
@@ -530,7 +541,13 @@
             const a = other.character_book, b = primary.character_book, rows = {};
             for (const [key, row] of Object.entries(obj(b.entries))) {
                 const existing = own(obj(a.entries), key);
-                rows[key] = existing === undefined ? row : carryCommon(existing, row);
+                const next = obj(existing === undefined ? row : carryCommon(existing, row));
+                const source = obj(obj(row).extensions), destination = { ...obj(next.extensions) };
+                // Both card chunks describe one playable story. A rule is authored
+                // content even when it originally appeared in just one PNG variant.
+                for (const field of ['quilvori_story', 'quilvori_story_enabled'])
+                    assign(destination, field, own(source, field));
+                rows[key] = { ...next, extensions: destination };
             }
             aligned.character_book = { fields: carryCommon(obj(a.fields), obj(b.fields)), entries: rows, order: b.order };
         }
@@ -698,14 +715,18 @@
     }
     const local=await root.TAPortraitImage.read(asset?.dataUrl || '');
     result.localBlob=new Blob([local.png],{type:'image/png'});
-    let preview=asset.folderPortraitPreview===true;
+    let preview=asset.folderPortraitPreview===true || asset.linkPortraitPreview===true;
+    const oldLink=snapshot.card.source?.kind==='link' && !snapshot.card.source.portraitHash &&
+      (!asset.createdAt || !snapshot.card.source.importedAt || asset.createdAt===snapshot.card.source.importedAt);
     const oldScan=record?.localArtId==null && snapshot.card.folderPortraitHash && local.mime==='image/jpeg';
-    if(!preview && oldScan && local.width<=192 && local.height<=256){
-      if(snapshot.card.folderPortraitHash===disk){
+    if(!preview && local.mime==='image/jpeg' && local.width<=192 && local.height<=256 && (oldLink || oldScan)){
+      if(root.TALinkImport?.legacyPreview(snapshot.card,asset)){
+        preview=true;
+      }else if(oldLink || snapshot.card.folderPortraitHash===disk){
         const generated=await root.TAFolderImport.makeAvatar(decoded.bytes);
         const payload=url=>url.slice(url.indexOf(',')+1).replace(/\s/g,'');
         preview=payload(generated.dataUrl)===payload(asset.dataUrl);
-      }else result.unverifiedThumbnail=true;
+      }else if(oldScan)result.unverifiedThumbnail=true;
     }
     if(preview){
       result.preferDisk=true;result.thumbnail=true;

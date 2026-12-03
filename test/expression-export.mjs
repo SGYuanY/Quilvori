@@ -18,7 +18,7 @@ const text=file=>fs.readFile(file,'utf8');
 const names=async dir=>(await fs.readdir(dir)).sort();
 async function fixture(existing={}) {
   const folder=await fs.mkdtemp(path.join(tmp,'cards-')),character='沈听雨 · Rain';
-  const dest=path.join(folder,character,'expressions');
+  const dest=path.join(folder,character);
   if(Object.keys(existing).length){
     await fs.mkdir(dest,{recursive:true});
     for(const [name,value] of Object.entries(existing))await fs.writeFile(path.join(dest,name),value);
@@ -92,8 +92,18 @@ try{
     const {folder}=await fixture(), inside=path.join(folder,'Real character');
     await fs.mkdir(inside);await fs.symlink(inside,path.join(folder,'Alias'),process.platform==='win32'?'junction':'dir');
     const actual=await exportExpressions({folder,character:'Alias',files:[image('微笑.png')]});
-    assert.equal(actual,await fs.realpath(path.join(inside,'expressions')));
+    assert.equal(actual,await fs.realpath(inside));
     assert.equal(await text(path.join(actual,'微笑.png')),'new');
+  });
+
+  await test('new exports use the native sprite directory and preserve previous expression subfolders',async()=>{
+    const {payload,dest}=await fixture();
+    const legacy=path.join(dest,'expressions');
+    await fs.mkdir(legacy,{recursive:true});
+    await fs.writeFile(path.join(legacy,'joy.png'),'existing subfolder sprite');
+    await exportExpressions(payload(image('joy.png','native sprite')));
+    assert.equal(await text(path.join(dest,'joy.png')),'native sprite');
+    assert.equal(await text(path.join(legacy,'joy.png')),'existing subfolder sprite');
   });
 
   await test('a staged-image write failure creates no visible files and can be retried',async()=>{

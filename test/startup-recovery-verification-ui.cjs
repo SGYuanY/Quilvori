@@ -109,7 +109,7 @@ async function legacy(packet){
       }),'startup identifies counts from the last readable save');
       await choose(exec,packet,'cancel');
       await poll(()=>exec(()=>!document.querySelector('.recovery [data-file]').disabled),'cancelled works-only recovery');
-      assert.equal(await exec(()=>sessionStorage.getItem('qa-recovery-confirm')===TAUI.t('verifyRestore.confirmWorksOnly')),true);
+      assert.equal(await exec(()=>sessionStorage.getItem('qa-recovery-confirm')===[TAUI.t('verifyRestore.confirmWorksOnly'),TAUI.t('trash.recoveryWarning')].join('\n\n')),true);
       assert.equal(await exec(()=>localStorage.getItem(TAStore.KEY)),'broken legacy store');
       await choose(exec,packet);await status(exec,'matchWithLinks',{count:2});
       assert.deepEqual(await exec(()=>[

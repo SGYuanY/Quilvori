@@ -51,6 +51,17 @@ test('typing coalesces per focus session, preserves missing fields and respects 
   assert.deepEqual(inner,[]);
 });
 
+test('undo a single extension value while another extension has changed',()=>{
+  const rule={version:1,id:'harbor'},stack=[];
+  undo.edited(stack,a,[{group:'stExtensions',key:'quilvori_story',before:undefined,after:rule}]);
+  const live={...a,stExtensions:{quilvori_story:rule,vendor:{newer:true}}};
+  assert.deepEqual(undo.undo([live],stack[0]),[{...a,stExtensions:{vendor:{newer:true}}}]);
+  const revised={...live,stExtensions:{...live.stExtensions,quilvori_story:{...rule,id:'revised'}}};
+  assert.throws(()=>undo.undo([revised],stack[0]),clash);
+  assert.deepEqual(undo.undo([revised],stack[0],true),[{...a,stExtensions:{vendor:{newer:true}}}]);
+  assert.deepEqual(undo.undo([{...a,stExtensions:{quilvori_story:rule}}],stack[0]),[a]);
+});
+
 test('forty flag changes retain the flags and identities, independent of the size of the book',()=>{
   const stack=[];const big={id:0,content:'x'.repeat(1_000_000),enabled:true};
   for(let i=0;i<42;i++){undo.edited(stack,big,[{key:'enabled',before:big.enabled,after:!big.enabled}]);big.enabled=!big.enabled;}

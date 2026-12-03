@@ -8,11 +8,35 @@
 
 Quilvori は SillyTavern 用の素材を作るためのアプリです。キャラクターカードやワールドブックを編集し、自分で設定したモデルと相談して推敲し、SillyTavern に読み込めるファイルへ書き出せます。手動編集、インポート、ローカル検査、バックアップは単独で使えます。AI 機能には別途モデルサービスが必要です。
 
+## 大型アップデート · 1.0.0 リリース候補版
+
+プレイヤーが手紙を渡すと、その分岐で初めて登場人物が秘密を知ります。ワールドブックで条件を作り、エディターで分岐を試してから、同梱の拡張機能を使って SillyTavern で遊べます。
+
+記録したターンと再演を比較し、モデルへの送信が確認できた本文を調べられます。コレクションとバックアップ画面のごみ箱では、再起動後も作品とその関連を確認して復元できます。候補版のソースは `main` にあります。[公開済みのダウンロード](https://github.com/SGYuanY/Quilvori/releases)
+
 ## 画面紹介
 
-架空のキャラクター Iris Vale と Alderwick Coast のライブラリを使った画面です。
+架空の人物 Iris Vale と Alderwick Coast のライブラリを使用しています。ターン比較には、独立した SillyTavern のチャットで記録したローカルテストモデルの応答を使用しました。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="コレクションに並んだカードとワールドブックの表紙"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Iris Vale と Alderwick Coast の表紙が並ぶコレクション"></a>
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="Iris Vale に手紙を渡すと船長の居場所が明かされる分岐"></a></td>
+    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="ごみ箱に表示された Iris Vale の肖像、表情、ワールドブック、クイック返信の関連"></a></td>
+  </tr>
+  <tr>
+    <td align="center">物語の条件を試す</td>
+    <td align="center">関連を確認してキャラクターを復元</td>
+  </tr>
+</table>
+
+<details>
+<summary>ターン再演、作品ページ、エディター、バージョン履歴を表示</summary>
+
+<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="二つの応答と、それぞれのリクエストで確認されたワールドブック本文"></a>
+
+記録したターンを比較
 
 <table>
   <tr>
@@ -40,6 +64,8 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
     <td align="center">ワールドブックの発動プレビュー</td>
   </tr>
 </table>
+
+</details>
 
 ## コレクション、画面の配色、素材カタログ
 
@@ -80,7 +106,7 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
 リポジトリをダウンロードするか、Git で取得します。
 
 ```bash
-git clone https://github.com/ShangguanQian/Quilvori.git
+git clone https://github.com/SGYuanY/Quilvori.git
 cd Quilvori
 ```
 
@@ -104,7 +130,7 @@ py -m http.server 8765 --bind 127.0.0.1
 
 ### デスクトップ版
 
-0.2 以降の Windows x64 版は、ダブルクリックで起動できる単一の `.exe` です。Mac では Apple シリコン用の `arm64` または Intel 用の `x64` の `.dmg` を開き、**Quilvori** を「アプリケーション」にドラッグして起動します。どちらにも Electron が含まれます。 [リリースをダウンロード](https://github.com/ShangguanQian/Quilvori/releases)
+0.2 以降の Windows x64 版は、ダブルクリックで起動できる単一の `.exe` です。Mac では Apple シリコン用の `arm64` または Intel 用の `x64` の `.dmg` を開き、**Quilvori** を「アプリケーション」にドラッグして起動します。どちらにも Electron が含まれます。 [リリースをダウンロード](https://github.com/SGYuanY/Quilvori/releases)
 
 #### ソースから起動する
 

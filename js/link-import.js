@@ -8,6 +8,7 @@
   const resourceSource = value => root.TAResourceSource?.clean(value) || null;
   const linkSource = (prepared, importedAt) => Object.assign({
     kind: 'link', url: prepared.url, fingerprint: prepared.fingerprint, importedAt,
+    ...(prepared.portraitHash ? { portraitHash: prepared.portraitHash } : {}),
   }, resourceSource(prepared.attribution) || resourceSource(prepared.character?.source) || resourceSource(prepared.book?.source) || {});
   function error(code) { const err = new Error(code); err.code = code; return err; }
   function normalizeUrl(input) {
@@ -89,8 +90,46 @@
   }
   const stable = (value) => Array.isArray(value) ? value.map(stable) : object(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value;
   const signature = (book) => JSON.stringify(stable({ description: book.description || '', settings:book.stBookFields || {},extensions:book.stBookExtensions || {}, entries: (book.entries || []).map(({ id, stUid, ...entry }) => entry) }));
+  const nativeIds = book => JSON.stringify((book.entries || []).map(entry => entry.stUid ?? null));
   const cardSignature = (card) => JSON.stringify(stable({ ...Object.fromEntries(CARD_FIELDS.map((field) => [field,card[field] ?? (['tags','alternate_greetings'].includes(field)?[]:field==='talkativeness'?.5:'')])), ...root.TAFormats.signatureMetadata(card) }));
-  async function digest(value) { return [...new Uint8Array(await root.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, '0')).join(''); }
+  async function digest(value) { return [...new Uint8Array(await root.crypto.subtle.digest('SHA-256', typeof value === 'string' ? new TextEncoder().encode(value) : value))].map((byte) => byte.toString(16).padStart(2, '0')).join(''); }
+  function pngAsset(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    return {dataUrl:'data:image/png;base64,' + btoa(binary), mime:'image/png', bytes:bytes.length};
+  }
+  function legacyPreview(card, asset) {
+    const source = card?.source;
+    return source?.kind === 'link' && !!source.importedAt && !source.portraitHash &&
+      asset?.createdAt === source.importedAt && asset.kind === 'avatar' && asset.mime === 'image/jpeg' &&
+      String(asset.name || '').endsWith(' · 头像');
+  }
+  async function readPortrait(bytes, options) {
+    let original = null, portraitHash;
+    try {
+      original = root.TAPng.portraitBytes(bytes);
+      portraitHash = await root.TAPng.portraitFingerprint(bytes);
+    } catch (_) {
+      // Older imports accepted cards whose metadata was readable despite a damaged image.
+      portraitHash = await digest(bytes);
+    }
+    const header = bytes.length >= 24 && new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const width=header && header.getUint32(16), height=header && header.getUint32(20);
+    let thumbnail = null, avatar = null;
+    if (width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 40000000) {
+      if (options.makeAvatar) {
+        try { thumbnail = await options.makeAvatar(bytes); } catch (_) {}
+        if (!thumbnail) return {avatar:null,thumbnail:null,original:null,portraitHash,avatarOmitted:true};
+      }
+      const eligible = thumbnail && /^data:image\/(?:png|jpeg|webp);base64,/.test(thumbnail.dataUrl || '') &&
+        Number.isFinite(thumbnail.bytes) && thumbnail.bytes > 0 && thumbnail.bytes <= 300000;
+      if (options.keepOriginalPortrait && original) avatar = pngAsset(original);
+      else if (!thumbnail && bytes.length <= 260000) avatar = pngAsset(original || bytes);
+      thumbnail = eligible ? {...thumbnail, linkPortraitPreview:true} : null;
+      avatar ||= thumbnail;
+    }
+    return {avatar, thumbnail, original, portraitHash, avatarOmitted:!avatar};
+  }
   async function prepare(file, options = {}) {
     const explicitSource = resourceSource(options.attribution);
     const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
@@ -122,21 +161,16 @@
       delete character.book;
       if (CARD_FIELDS.some((field) => ['tags','alternate_greetings'].includes(field) ? !Array.isArray(character[field]) || !character[field].every((value) => typeof value === 'string') : field !== 'talkativeness' && typeof character[field] !== 'string')) throw error('invalid-card');
       character.name = character.name.trim() || filename(file.url).replace(/\.(json|png)$/i,'') || '角色卡';
-      let embedded = null, embeddedError = false, avatar = null;
+      let embedded = null, embeddedError = false;
       if (data?.character_book) {
         // A companion book may credit a different author from its enclosing card.
         const bookSource = resourceSource(options.embeddedAttribution) || resourceSource(data.character_book.extensions?.quilvori_source);
         try { embedded = await prepare(file, { attribution: bookSource }); } catch (_) { embeddedError = true; }
       }
-      const size=png&&bytes.length>=24?new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength):null;
-      const width=size?.getUint32(16),height=size?.getUint32(20),canAvatar=width>0&&height>0&&width<=8192&&height<=8192&&width*height<=40000000;
-      if (png && canAvatar && options.makeAvatar) { try { avatar = await options.makeAvatar(bytes); } catch (_) {} }
-      if (!avatar && png && canAvatar && bytes.length <= 260000) {
-        let binary='';for(let offset=0;offset<bytes.length;offset+=32768)binary+=String.fromCharCode(...bytes.subarray(offset,offset+32768));
-        avatar={dataUrl:`data:image/png;base64,${btoa(binary)}`,mime:'image/png',bytes:bytes.length};
-      }
-      if (avatar && (!/^data:image\/(?:png|jpeg|webp);base64,/.test(avatar.dataUrl || '') || avatar.bytes > 300000 || !Number.isFinite(avatar.bytes))) avatar=null;
-      return { target:'character',kind:'character',character,embedded,embeddedError,avatar,avatarOmitted:png&&!avatar,url:safeUrl(file.url),bytes:bytes.length,fingerprint:await digest(cardSignature(character)),...(attribution?{attribution}:{}) };
+      const art=png ? await readPortrait(bytes,options) : {avatar:null,avatarOmitted:false};
+      const legacyFingerprint=await digest(cardSignature(character));
+      const fingerprint=png ? await digest(legacyFingerprint + '/' + art.portraitHash) : legacyFingerprint;
+      return { target:'character',kind:'character',character,embedded,embeddedError,...art,url:safeUrl(file.url),bytes:bytes.length,fingerprint,legacyFingerprint,...(attribution?{attribution}:{}) };
     }
     let spec = json, kind = 'world';
     if (isCard) { spec = data?.character_book; kind = 'embedded'; if (!spec?.entries) throw error('no-embedded-book'); }
@@ -149,31 +183,132 @@
     const name = base || (kind === 'embedded' ? `${data.name || ''} · 世界书` : '世界书');
     const attribution = explicitSource || resourceSource(parsedBook.source);
     const book = { ...parsedBook, name, entries, ...(attribution ? { source: attribution } : {}) };
-    const fingerprint = await digest(signature(book));
-    return { target:'world',book, fingerprint, kind, url: safeUrl(file.url), bytes: bytes.length, total: entries.length, constant: entries.filter((entry) => entry.constant).length, unnamed: entries.filter((entry) => !String(entry.comment || '').trim()).length, ...(attribution ? { attribution } : {}) };
+    const legacyFingerprint = await digest(signature(book)), ids = nativeIds(book);
+    const fingerprint = await digest(legacyFingerprint + '/' + ids);
+    return { target:'world',book, fingerprint, legacyFingerprint, ids, kind, url: safeUrl(file.url), bytes: bytes.length, total: entries.length, constant: entries.filter((entry) => entry.constant).length, unnamed: entries.filter((entry) => !String(entry.comment || '').trim()).length, ...(attribution ? { attribution } : {}) };
+  }
+  function matchesPortrait(library, item, prepared) {
+    if (!prepared.portraitHash) return true;
+    const recorded = item.source?.portraitHash || item.folderPortraitHash;
+    if (recorded) return recorded === prepared.portraitHash;
+    let asset = root.TAStore.byId(library.assets,item.avatarAssetId);
+    if (item.source?.kind==='link' && !legacyPreview(item,asset)) {
+      const originals = (library.assets || []).filter(candidate => legacyPreview(item,candidate));
+      if (originals.length===1) asset = originals[0];
+    }
+    if (!asset?.dataUrl) return false;
+    if (asset.dataUrl === prepared.thumbnail?.dataUrl || asset.dataUrl === prepared.avatar?.dataUrl) return true;
+    if (prepared.original && asset.dataUrl.startsWith('data:image/png;base64,')) {
+      try {
+        const raw = Uint8Array.from(atob(asset.dataUrl.split(',')[1]), c => c.charCodeAt(0));
+        const image = root.TAPng.portraitBytes(raw);
+        return image.length === prepared.original.length && image.every((byte,i) => byte === prepared.original[i]);
+      } catch (_) {}
+    }
+    return false;
+  }
+  function attributionDiffers(item, prepared) {
+    const incoming = prepared?.attribution;
+    if (!item || !incoming) return false;
+    const saved = resourceSource(item.source);
+    if (!saved || saved.postUrl !== incoming.postUrl || saved.author.name !== incoming.author.name) return true;
+    return !!(saved.author.profileUrl && incoming.author.profileUrl && saved.author.profileUrl !== incoming.author.profileUrl);
   }
   function findExisting(library, prepared) {
     const character=prepared.target==='character',collection=character?library.characters||[]:library.worldBooks||[];
-    return collection.find((item) => item.source?.kind === 'link' && item.source.url === prepared.url && item.source.fingerprint === prepared.fingerprint) || collection.find((item) => character?cardSignature(item)===cardSignature(prepared.character):signature(item)===signature(prepared.book));
+    const sameIdentity = item => character ? matchesPortrait(library,item,prepared) : nativeIds(item) === prepared.ids;
+    function recordedMatch(rows) {
+      return rows.find(item => item.source?.fingerprint === prepared.fingerprint) ||
+        rows.find(item => item.source?.fingerprint === prepared.legacyFingerprint && sameIdentity(item));
+    }
+    let incoming;
+    function match(rows) {
+      if (!rows.length) return;
+      const sameUrl = rows.filter(item => item.source?.kind === 'link' && item.source.url === prepared.url);
+      let original;
+      if (!prepared.attribution && sameUrl.length > 1) original = recordedMatch(sameUrl.filter(item => !resourceSource(item.source)));
+      original ||= recordedMatch(sameUrl);
+      if (original) return original;
+      // A mirror or refreshed attachment URL can still be the same source text, even after a local edit.
+      if (prepared.attribution) {
+        const recorded = recordedMatch(rows.filter(item => item.source?.kind === 'link'));
+        if (recorded) return recorded;
+      }
+      incoming ??= character ? cardSignature(prepared.character) : signature(prepared.book);
+      return rows.find(item => (character ? cardSignature(item) : signature(item)) === incoming && sameIdentity(item));
+    }
+    if (prepared.attribution) {
+      const credited = match(collection.filter(item => !attributionDiffers(item,prepared)));
+      if (credited) return credited;
+    }
+    return match(collection);
   }
-  function plan(library, prepared, requestedName, { includeBook = true } = {}) {
+  function canUpgradePortrait(library, card, prepared) {
+    const asset = root.TAStore.byId(library.assets,card?.avatarAssetId);
+    return !!prepared.original && prepared.avatar?.mime==='image/png' && !prepared.avatar.linkPortraitPreview &&
+      card?.source?.url===prepared.url && card.source.fingerprint===prepared.legacyFingerprint &&
+      legacyPreview(card,asset) && asset.dataUrl===prepared.thumbnail?.dataUrl;
+  }
+  function companionCreditConflict(library, card, prepared, matchedBook) {
+    if (!prepared?.attribution) return null;
+    if (attributionDiffers(matchedBook,prepared)) return matchedBook;
+    const bound = root.TAStore.byId(library.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);
+    if (attributionDiffers(bound,prepared) && findExisting({...library,worldBooks:[bound]},prepared)) return bound;
+    return null;
+  }
+  function plan(library, prepared, requestedName, { includeBook = true, keepSourceEdition = false } = {}) {
+    const match = findExisting(library,prepared);
+    const differentCredit = attributionDiffers(match,prepared);
+    const existing = keepSourceEdition && differentCredit ? null : match;
     if(prepared.target==='character') {
-      const existing=findExisting(library,prepared),operations=[],stamp=new Date().toISOString();
+      const operations=[],stamp=new Date().toISOString();
+      // Opening a differently credited card must leave its own attachments and manuscript together.
+      if (existing && differentCredit) return {existingId:existing.id,cardId:existing.id,operations};
+      if (existing && includeBook && prepared.embedded) {
+        const book = prepared.embedded;
+        if (companionCreditConflict(library,existing,book,findExisting(library,book))) {
+          if (keepSourceEdition) return {...plan(library,book,book.book.name,{keepSourceEdition:true}),openKind:'world'};
+          return {existingId:existing.id,cardId:existing.id,operations};
+        }
+      }
       let cardId=existing?.id,bookId='';
+      function addAvatar(name) {
+        const asset=Object.assign({id:root.TAStore.uid('asset'),name:name+' · 头像',kind:'avatar',createdAt:stamp},clone(prepared.avatar));
+        operations.push({key:root.TAStore.uid('op'),kind:'add',path:['assets'],value:asset,label:name});
+        return asset.id;
+      }
       if(!existing) {
         const name=String(requestedName||'').trim();if(!name)throw error('name-required');
         const character=Object.assign({id:root.TAStore.uid('ch'),createdAt:stamp,updatedAt:stamp,avatarAssetId:null,expressionAssetIds:[]},clone(prepared.character),{name,source:linkSource(prepared,stamp)});
-        if(prepared.avatar){const asset=Object.assign({id:root.TAStore.uid('asset'),name:`${name} · 头像`,kind:'avatar',createdAt:stamp},clone(prepared.avatar));character.avatarAssetId=asset.id;operations.push({key:root.TAStore.uid('op'),kind:'add',path:['assets'],value:asset,label:name});}
+        if(prepared.avatar)character.avatarAssetId=addAvatar(name);
         cardId=character.id;operations.push({key:root.TAStore.uid('op'),kind:'add',path:['characters'],value:character,label:name});
       }
       if(includeBook&&prepared.embedded) {
-        const bookPlan=plan(library,prepared.embedded,prepared.embedded.book.name);bookId=bookPlan.existingId||bookPlan.bookId||'';operations.push(...(bookPlan.operations||[]));
+        const bookPlan=plan(library,prepared.embedded,prepared.embedded.book.name,{keepSourceEdition});
+        bookId=bookPlan.existingId ?? bookPlan.bookId ?? '';
+        operations.push(...(bookPlan.operations||[]));
       }
-      const addedCard=operations.find((op)=>op.path[0]==='characters');if(addedCard&&bookId)addedCard.value.source.embeddedBookId=bookId;
-      else if(existing&&bookId&&existing.source?.embeddedBookId!==bookId)operations.push({key:root.TAStore.uid('op'),kind:'set',path:['characters'],id:existing.id,field:'source',before:existing.source?clone(existing.source):undefined,after:Object.assign({},existing.source,{embeddedBookId:bookId}),label:existing.name});
+      const addedCard=operations.find((op)=>op.path[0]==='characters');if(addedCard&&bookId!=='')addedCard.value.source.embeddedBookId=bookId;
+      else if(existing) {
+        const updated={...existing.source};
+        if(prepared.original && prepared.avatar && !prepared.avatar.linkPortraitPreview && existing.source?.kind==='link' && existing.source.url===prepared.url &&
+            !existing.source.portraitHash && existing.source.fingerprint===prepared.legacyFingerprint) {
+          updated.fingerprint=prepared.fingerprint;
+          updated.portraitHash=prepared.portraitHash;
+          // Upgrade an identified automatic thumbnail on this card alone. Other works may still use it.
+          if(canUpgradePortrait(library,existing,prepared)) {
+            const avatarId=addAvatar(existing.name);
+            operations.push({key:root.TAStore.uid('op'),kind:'set',path:['characters'],id:existing.id,field:'avatarAssetId',
+              before:existing.avatarAssetId,after:avatarId,label:existing.name});
+          }
+        }
+        if(bookId!=='')updated.embeddedBookId=bookId;
+        if(JSON.stringify(updated)!==JSON.stringify(existing.source || {}))operations.push({key:root.TAStore.uid('op'),kind:'set',
+          path:['characters'],id:existing.id,field:'source',before:existing.source?clone(existing.source):undefined,after:updated,label:existing.name});
+      }
       return {id:root.TAStore.uid('proposal'),task:'import:link',createdAt:stamp,operations,cardId,bookId,existingId:existing?.id};
     }
-    const existing = findExisting(library, prepared); if (existing) return { existingId: existing.id };
+    if (existing) return { existingId: existing.id };
     const name = String(requestedName || '').trim(); if (!name) throw error('name-required');
     const book = Object.assign({}, clone(prepared.book), { id: root.TAStore.uid('book'), name, source: linkSource(prepared,new Date().toISOString()) });
     book.entries.forEach((entry) => { entry.id = root.TAStore.uid('lore'); });
@@ -186,7 +321,7 @@
       throw cause;
     }
   }
-  const api = { MAX_BYTES, TIMEOUT, error, normalizeUrl, safeUrl, filename, download, downloadBrowser, readResponse, prepare, findExisting, plan, signature, cardSignature, undo };
+  const api = { MAX_BYTES, TIMEOUT, error, normalizeUrl, safeUrl, filename, download, downloadBrowser, readResponse, prepare, findExisting, attributionDiffers, companionCreditConflict, plan, signature, cardSignature, legacyPreview, canUpgradePortrait, undo };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TALinkImport = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

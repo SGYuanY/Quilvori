@@ -44,14 +44,15 @@
     const a=luminance(fg), b=luminance(bg);
     return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
   }
+  const minimumContrast = (ink,surfaces) => Math.min(...surfaces.map(surface => contrast(ink,surface)));
+  const surfaceScheme = surfaces => minimumContrast('#ffffff',surfaces) >= minimumContrast('#000000',surfaces) ? 'dark' : 'light';
   function readable(preferred,backgrounds) {
-    const ratio = tint => Math.min(...backgrounds.map(surface => contrast(tint,surface)));
     const original = blend(preferred,backgrounds[0]);
-    if (ratio(original) >= 4.5) return original;
-    const target = ratio('#ffffff') >= ratio('#000000') ? '#ffffff' : '#000000';
+    if (minimumContrast(original,backgrounds) >= 4.5) return original;
+    const target = surfaceScheme(backgrounds) === 'dark' ? '#ffffff' : '#000000';
     for (let i=1; i<20; i++) {
       const adjusted = blend(target,original,i/20);
-      if (ratio(adjusted)>=4.5) return adjusted;
+      if (minimumContrast(adjusted,backgrounds)>=4.5) return adjusted;
     }
     return target;
   }
@@ -100,7 +101,7 @@
         italic:readable(color(appearance.italicColor,ink),[paper,...panelSurfaces]),
         quote:readable(color(appearance.quoteColor,accent),[paper,...panelSurfaces]),
         underline:readable(color(appearance.underlineColor,accent),[paper,...panelSurfaces]),
-        scheme:contrast(paper,'#ffffff') > contrast(paper,'#000000') ? 'dark' : 'light',
+        scheme:surfaceScheme([paper]),'nav-scheme':surfaceScheme(navSurfaces),'canvas-scheme':surfaceScheme(canvases),
       })) values.set(propertyPrefix+key,value);
       if (image) values.set(propertyPrefix+'wallpaper','url("'+image+'")');
     }

@@ -25,6 +25,8 @@
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",
+    "src/story/rules.ts",
+    "src/story/turn.ts",
     "src/personas/personas.ts",
     "src/personas/persona-settings.ts",
     "src/sync/world-sync.ts",

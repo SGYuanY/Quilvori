@@ -720,8 +720,8 @@
     return out;
   }
 
-  function t(key, vars) {
-    const lang = language(prefs.lang);
+  function t(key, vars, locale = prefs.lang) {
+    const lang = language(locale);
     const template = TEMPLATES[key];
     if (template) return fill(template[lang] || template.zh, vars);
     if (lang !== 'zh' && PHRASE[key] && PHRASE[key][lang]) return PHRASE[key][lang];

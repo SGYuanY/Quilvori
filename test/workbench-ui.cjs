@@ -356,7 +356,8 @@ async function verifyImageBatches() {
       TAUI.renderStage();
       const pick = TAUI.pickFile, read = TAUI.readDataUrl;
       TAUI.pickFile = async () => names.map(name=>new File(['fixture'],name,{type:'image/png'}));
-      const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jTioAAAAASUVORK5CYII=';
+      const swatch=document.createElement('canvas');swatch.width=1;swatch.height=1;
+      const pixel=swatch.toDataURL('image/png');
       TAUI.readDataUrl = async file => {
         if (file.name===names[1]) {
           const live = structuredClone(TAUI.state.lib);

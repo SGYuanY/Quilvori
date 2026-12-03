@@ -228,12 +228,29 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       return next++;
     });
   }
+
+  // A native reader without the companion extension must always see a disabled
+  // entry. Keep the author's editable switch separately in both wire formats.
+  function hasStoryGate(extensions?: Fields): boolean {
+    return !!extensions && (Object.hasOwn(extensions, 'quilvori_story') || Object.hasOwn(extensions, 'quilvori_story_enabled'));
+  }
+  function storyWireFields(entry: LibraryEntry): Fields {
+    return hasStoryGate(entry.stExtensions) ? {quilvori_story_enabled: entry.enabled !== false} : {};
+  }
+  function closeStoryGate<T extends Fields>(row: T, embedded: boolean): T {
+    if (!hasStoryGate(fields(row.extensions))) return row;
+    return Object.assign(row, {
+      ...(!embedded || Object.hasOwn(row,'disable') ? {disable:true} : {}),
+      ...(embedded || Object.hasOwn(row,'enabled') ? {enabled:false} : {}),
+    });
+  }
+
   function bookToWorldInfo(book: LibraryBook): WorldInfoBook {
     const entries: Record<string, WorldInfoEntry> = {};
     const ids = entryNumbers(book.entries || []);
     (book.entries || []).forEach((entry, index) => {
       const position = positionById(entry.position);
-      entries[String(ids[index])] = {
+      entries[String(ids[index])] = closeStoryGate({
         uid: ids[index]!,
         key: [...(entry.keys || [])],
         keysecondary: [...(entry.secondaryKeys || entry.secondary_keys || [])],
@@ -273,8 +290,8 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
         matchScenario: false,
         matchCreatorNotes: false,
         ...entry.stSettings,
-        ...((entry.stExtensions || entry.category) ? { extensions: { ...entry.stExtensions, ...(entry.category ? { realmweave_category: entry.category } : {}) } } : {}),
-      };
+        ...((entry.stExtensions || entry.category) ? { extensions: { ...entry.stExtensions, ...storyWireFields(entry), ...(entry.category ? { realmweave_category: entry.category } : {}) } } : {}),
+      },false);
     });
     const source = resourceSource(book.source);
     return { ...book.stBookFields, ...(book.name ? {name:book.name} : {}), ...(book.description ? {description:book.description} : {}), entries, ...(book.stOriginalData ? {originalData:bookToCharacterBook(book)} : {}), ...((book.stBookExtensions || source) ? { extensions: { ...book.stBookExtensions, ...(source ? { quilvori_source: source } : {}) } } : {}) };
@@ -297,7 +314,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       extensions: { ...book.stBookExtensions, ...(source ? { quilvori_source: source } : {}) },
       entries: (book.entries || []).map((entry, index) => {
         const position = positionById(entry.position);
-        return {
+        return closeStoryGate({
           id: ids[index]!,
           keys: [...(entry.keys || [])],
           secondary_keys: [...(entry.secondaryKeys || [])],
@@ -321,6 +338,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
             prevent_recursion: false,
             delay_until_recursion: false,
             ...entry.stExtensions,
+            ...storyWireFields(entry),
             ...Object.fromEntries(Object.entries(entry.stSettings || {}).flatMap(([key,val]) => {
               const alias = stExtensionNames[key];
               return alias ? [[alias, val]] : [];
@@ -329,7 +347,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
             ...(entry.matchWholeWords != null ? { match_whole_words: entry.matchWholeWords } : {}),
             ...(entry.category ? { realmweave_category: entry.category } : {}),
           },
-        };
+        },true);
       }),
     };
   }
@@ -408,6 +426,11 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       const content = ((standalone || embedded) ? entry.content : undefined) ?? entry['正文'] ?? entry.body ?? entry.content ?? '';
       const extras = otherFields(entry, ['uid','id','comment','name','content','body','key','keys','keysecondary','secondary_keys','secondaryKeys','constant','selective','order','insertion_order','position','enabled','disable','depth','outletName','selectiveLogic','caseSensitive','matchWholeWords','category','extensions','条目名','触发关键词','正文']);
       const extensions = otherFields(nativeExtensions, ['position','depth','outlet_name','selectiveLogic','realmweave_category','case_sensitive','match_whole_words']);
+      const hasGate = hasStoryGate(nativeExtensions);
+      if (hasGate) {
+        delete extensions.quilvori_story_enabled;
+        if (!Object.hasOwn(extensions, 'quilvori_story')) extensions.quilvori_story = null;
+      }
       const settings = embedded ? {} : extras;
       for (const [key, alias] of Object.entries(stExtensionNames)) {
         if (!['caseSensitive', 'matchWholeWords', 'outletName'].includes(key) && nativeExtensions[alias] !== undefined && settings[key] === undefined) settings[key] = nativeExtensions[alias];
@@ -427,7 +450,8 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
         selective: optionalSwitch(entry.selective) ?? false,
         order: entryNumber(entry.order ?? entry.insertion_order, 100),
         position: positionFromSt(standalone ? (entry.position ?? nativeExtensions.position) : (nativeExtensions.position ?? entry.position)),
-        enabled: entry.disable !== undefined ? !optionalSwitch(entry.disable) : optionalSwitch(entry.enabled) ?? true,
+        enabled: hasGate ? nativeExtensions.quilvori_story_enabled === true :
+          entry.disable !== undefined ? !optionalSwitch(entry.disable) : optionalSwitch(entry.enabled) ?? true,
         depth: entryNumber(entry.depth ?? nativeExtensions.depth, 4),
         outletName: entryText(entry.outletName ?? nativeExtensions.outlet_name),
         selectiveLogic: entryNumber(entry.selectiveLogic ?? nativeExtensions.selectiveLogic, 0),
@@ -460,6 +484,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       for (const entry of entries) {
         const companion = entry.stUid === undefined ? undefined : companions.get(entry.stUid);
         if (!companion) continue;
+        if (!hasStoryGate(entry.stExtensions) && hasStoryGate(companion.stExtensions)) entry.enabled = companion.enabled;
         if (companion.stEmbedded) entry.stEmbedded = companion.stEmbedded;
         if (companion.stExtensions) entry.stExtensions = {...companion.stExtensions,...entry.stExtensions};
       }
@@ -478,5 +503,6 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
   }
 
   return {POSITIONS, positionById, positionFromSt, singleCard, signatureMetadata, characterToCard, cardToCharacter,
-    bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields};
+    bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields,
+    hasStoryGate, closeStoryGate};
 }

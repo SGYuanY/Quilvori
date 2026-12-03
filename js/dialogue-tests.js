@@ -10,7 +10,7 @@
         if (!app.TAStore.sameId(book.id, testCase.bookId))
             throw new Error('资料库已变化，请重新打开。');
         const { budget, scanDepth, recursion, dialogue } = testCase;
-        const settings = { budget, scanDepth, recursion };
+        const settings = { budget, scanDepth, recursion, storyScene: testCase.storyScene };
         const simulation = app.TAContext.simulate(book, dialogue, settings);
         const active = [];
         // The simulator's selected list is in budget-allocation order. Its groups
@@ -48,7 +48,8 @@
             status = 'fail';
         else if (missing.length || checks.some(row => row.verdict === 'verify'))
             status = 'review';
-        const input = { bookId: testCase.bookId, caseId: testCase.id, dialogue, budget, scanDepth, recursion };
+        const input = { bookId: testCase.bookId, caseId: testCase.id, dialogue, budget, scanDepth, recursion,
+            ...(testCase.storyScene ? { storyScene: testCase.storyScene } : {}) };
         return { input, status, active, checks, missed, unexpected, missing, verify, tokens: simulation.spent,
             outletTokens: simulation.outletTokens, budgetUsed: simulation.budgetUsed, limit: simulation.limit };
     }
@@ -57,6 +58,7 @@
         const priorChecks = new Map(before.checks.map(row => [String(row.id), row]));
         if (!app.TAStore.sameId(a.bookId, b.bookId) || String(a.caseId) !== String(b.caseId) ||
             a.dialogue !== b.dialogue || a.budget !== b.budget || a.scanDepth !== b.scanDepth || a.recursion !== b.recursion ||
+            JSON.stringify(a.storyScene) !== JSON.stringify(b.storyScene) ||
             priorChecks.size !== after.checks.length || after.checks.some(row => priorChecks.get(String(row.id))?.expected !== row.expected)) {
             throw new Error('资料库已变化，请重新打开。');
         }
@@ -437,8 +439,14 @@
     actions.append(one,all,save,del);
     const results=node('div',null,'dialogue-results');results.dataset.dialogueReport='';
     const report=mountReport(results);
-    body.append(expectations,field(t('source'),source),actions,results);
-    const changed=()=>{controls.changed();report.clear();};
+    const storyNote=node('small',tr('storyTurn.caseEdits'),'help');
+    body.append(expectations,field(t('source'),source),storyNote,actions,results);
+    function refreshSaveLabel(){
+      storyNote.hidden=!draft.original?.storyScene;
+      save.textContent=(!storyNote.hidden && controls.read().dialogue!==draft.original.dialogue)?tr('storyTurn.saveCopy'):t('save');
+    }
+    const invalidate=()=>{refreshSaveLabel();report.clear();};
+    const changed=()=>{controls.changed();invalidate();};
     const refreshExpect=expectPicker(expectations,book,draft,changed);
     function options() {
       const rows=casesFor(book.id);
@@ -476,6 +484,7 @@
     name.oninput=()=>{draft.name=name.value;changed();};
     function checked(saving) {
       const item={...value(),id:draft.id===''?'preview':draft.id,bookId:book.id};
+      if(draft.original?.storyScene && draft.original.dialogue===item.dialogue)item.storyScene=draft.original.storyScene;
       if(!item.dialogue.trim() || (saving && !item.name))throw Error(saving?'dialogue.form':'dialogue.sample');
       if(!Number.isSafeInteger(item.budget) || item.budget<0 || !Number.isSafeInteger(item.scanDepth) ||
         item.scanDepth<0 || item.scanDepth>1000)throw Error('dialogue.settings');
@@ -487,10 +496,11 @@
       const existing=store().byId(rows,draft.id);
       if(draft.original && (!existing || !root.NIJANAI.same(existing,draft.original)))throw Error('资料库已变化，请重新打开。');
       const original=draft.original,oldId=draft.id;
-      const saved={...existing,...item,id:existing?.id ?? store().uid('case')};
-      const dialogueTests=existing?rows.map(row=>row===existing?saved:row):[...rows,saved];
+      const replacing=!!existing && (!existing.storyScene || !!item.storyScene);
+      const saved=replacing?{...existing,...item,id:existing.id}:{...item,id:store().uid('case')};
+      const dialogueTests=replacing?rows.map(row=>row===existing?saved:row):[...rows,saved];
       await ui().commitLibrary({...lib,dialogueTests},[],false,null,
-        existing?{scopes:[['dialogueTests',saved.id]]}:{});
+        replacing?{scopes:[['dialogueTests',saved.id]]}:{});
       if(draft.original===original && draft.id===oldId){
         if(head.isConnected && !changedCase(book,{original:saved},value()))use(saved);
         else{draft.id=saved.id;draft.original=structuredClone(saved);controls.changed();}
@@ -543,8 +553,8 @@
       if(!dirty())use(latest);
       else if(!latest){draft.id='';draft.original=null;}
     }
-    options();controls.changed();
-    return {open:sources,invalidate:report.clear,entries:refreshExpect,selectCase};
+    options();controls.changed();refreshSaveLabel();
+    return {open:sources,invalidate,entries:refreshExpect,selectCase};
   }
   async function openCase(bookId,caseId) {
     if(!store().byId(casesFor(bookId),caseId)){info(new Error('dialogue.caseGone'));return false;}

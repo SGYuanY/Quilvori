@@ -10,7 +10,7 @@ function scripts(directory) {
     return entry.isDirectory() ? scripts(filename) : /\.(?:c?js|mjs)$/.test(entry.name) ? [filename] : [];
   });
 }
-const files = ['js', 'electron', 'test', 'scripts'].flatMap(directory => scripts(path.join(root, directory))).sort();
+const files = ['js', 'electron', 'extensions', 'test', 'scripts'].flatMap(directory => scripts(path.join(root, directory))).sort();
 let failed = false;
 for (const filename of files) {
   const result = spawnSync(process.execPath, ['--check', filename], { encoding: 'utf8' });

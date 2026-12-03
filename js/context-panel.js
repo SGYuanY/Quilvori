@@ -337,7 +337,9 @@
     function paint() {
       clearTimeout(timer); results.replaceChildren();
       state.sample=input.value; state.recursion=recursive.input.checked; state.depth=depth.valueAsNumber; state.budget=budget.valueAsNumber;
-      const data = C.simulate(book,input.value,{budget:state.budget,scanDepth:state.depth,recursion:state.recursion});
+      const original=state.caseEditor?.original;
+      const storyScene=original?.dialogue===input.value ? original.storyScene : undefined;
+      const data = C.simulate(book,input.value,{budget:state.budget,scanDepth:state.depth,recursion:state.recursion,storyScene});
       const active = new Set(data.selected.map(row=>row.entry.id));
       setHits(active);
       const metrics = node('div',undefined,'ctx-metrics');

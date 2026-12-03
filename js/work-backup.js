@@ -54,10 +54,14 @@
     if(kind==='worldBooks' && (!Array.isArray(plan.result.world.entries)||!plan.result.world.entries.every(object)))fail('draft.result.entries');
     if(p.creationInput!=null){
       if(!object(p.creationInput))fail('draft.creationInput');
-      const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId']);
+      const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId','castIds']);
       if(!own(input,'modules'))input.modules=root.NIJANCreation.modulesForDraft(p,plans);
       if(!Array.isArray(input.modules)||!input.modules.every(m=>text(m)&&own(root.NIJANAI.MODULES,m)))fail('draft.creationInput.modules');
       if(own(input,'brief')&&!text(input.brief))fail('draft.brief');
+      if(own(input,'castIds')){
+        if(!Array.isArray(input.castIds) || !input.castIds.every(id))fail('draft.castIds');
+        unique(input.castIds,root.TAStore.idKey,'draft.castIds');
+      }
       for(const k of ['cardId','bookId'])if(input[k]!=null && input[k]!=='' && !id(input[k]))fail('draft.'+k);
       if(input.questions!=null && (!Array.isArray(input.questions)||!input.questions.every(text)))fail('draft.questions');
       for(const key of ['answers','ideas'])if(input[key]!=null&&(!Array.isArray(input[key])||
@@ -223,6 +227,7 @@
           if(p.creationInput)for(const [k,bucket] of [['cardId','characters'],['bookId','worldBooks']]){
             const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);
           }
+          if(p.creationInput?.castIds)p.creationInput.castIds=p.creationInput.castIds.map(id=>incomingId('characters',id));
           projected.push(d);
         }
         return projected;

@@ -38,19 +38,23 @@
     area.addEventListener('input',refresh);box.addEventListener('change',refresh);
     refresh();section.append(title,line,use);area.closest('label').before(section);
   }
-  function scriptFields(box){
-    const fieldset=node('fieldset'),legend=node('legend',tr('剧本发言人'));fieldset.className='authoring-cast';
+  function castFields(box,kind,ids,update){
+    const script=kind==='script';
+    const fieldset=node('fieldset'),legend=node('legend',tr(script?'剧本发言人':'可供模型引用的角色'));fieldset.className='authoring-cast';
     fieldset.append(legend);const cards=ui().state.lib.characters, choices=node('div');choices.className='authoring-cast-list';
-    const selected=new Set(selectedCast().map(card=>card.id));
+    const selected=new Set(ids || []);
     const names=new Map();for(const card of cards)names.set(card.name,(names.get(card.name) || 0)+1);
     for(const card of cards){
-      const label=node('label'),input=node('input');input.type='checkbox';input.checked=selected.has(card.id);input.dataset.scriptSpeaker=String(card.id);
-      input.onchange=()=>{if(input.checked)selected.add(card.id);else selected.delete(card.id);ui().state.scriptCastIds=[...selected];};
+      const label=node('label'),input=node('input');input.type='checkbox';input.checked=selected.has(card.id);
+      input.dataset[script?'scriptSpeaker':'castCharacter']=String(card.id);
+      input.onchange=()=>{if(input.checked)selected.add(card.id);else selected.delete(card.id);update([...selected]);};
       const caption=(card.name || tr('未命名'))+(names.get(card.name)>1?' · #'+card.id:'');
       label.className='check';label.append(input,authored('span',caption));choices.append(label);
     }
-    const help=node('p',tr(cards.length?'勾选人物后，会发送其名字、描述和性格。留空时只使用旁白。':'暂无角色卡，可以先用旁白写剧本。'));help.className='help';
-    fieldset.append(choices,help);box.querySelector('[data-assist]').closest('label').before(fieldset);
+    const help=node('p',tr(script ? (cards.length?'勾选人物后，会发送其名字、描述和性格。留空时只使用旁白。':'暂无角色卡，可以先用旁白写剧本。') : '勾选后，模型可以使用这些角色的名称和编号。'));help.className='help';
+    fieldset.append(choices,help);
+    const prompt=box.querySelector('[data-assist]')?.closest('label');
+    if(prompt)prompt.before(fieldset);else box.append(fieldset);
   }
   function preview(host,kind,plan){
     host.replaceChildren();
@@ -115,10 +119,10 @@
     const ref=plan.operations.find(op=>op.path[0]==='quickReplySets')?.value?.workSource;
     return root.TAStore.hasReplySources(ui().state.lib,ref);
   }
-  function quickFields(box){
-    const s=prefs(), lib=ui().state.lib;
-    const row=node('div');row.className='reply-reference';const title=node('h4',tr('这组回复参考的作品'));
-    const card=choose('参考角色卡',lib.characters,s.characterId,'通用回复','refCard');
+  function referenceFields(box,s,quick){
+    const lib=ui().state.lib;
+    const row=node('div');row.className='reply-reference';const title=node('h4',tr(quick?'这组回复参考的作品':'本次参考作品'));
+    const card=choose('参考角色卡',lib.characters,s.characterId,quick?'通用回复':'不选用','refCard');
     const book=choose('参考世界书',lib.worldBooks,s.bookId,'不选用','refWorld');
     const fields=node('div');fields.className='grid-2';fields.append(field('参考角色卡',card),field('参考世界书',book));
     const extras=node('div');row.append(title,fields,extras);
@@ -146,7 +150,7 @@
     card.onchange=()=>{
       const current=root.TAStore.byId(lib.characters,card.value);
       s.characterId=current?.id ?? '';
-      if(s.bookId==null || s.bookId===''){
+      if(quick && (s.bookId==null || s.bookId==='')){
         const attached=root.TAStore.byId(lib.worldBooks,current?.embeddedBookId ?? current?.source?.embeddedBookId);
         if(attached){s.bookId=attached.id;book.value=attached.id;paintBook();}
       }
@@ -284,6 +288,15 @@
   }
   function context(kind,box,brief){
     if(kind==='quick')return quickContext(ui().state.lib,prefs(),brief);
+    if(kind==='memory'){
+      const {reference}=quickContext(ui().state.lib,ui().state.memoryReference || {},brief);
+      return {brief,reference};
+    }
+    if(kind==='graph'){
+      const ids=new Set(ui().state.graphCastIds || []);
+      return {brief,availableCharacters:ui().state.lib.characters.filter(row=>ids.has(row.id)).map(({id,name})=>({id,name}))};
+    }
+    if(kind==='backup')return {brief,library:{characters:ui().state.lib.characters.length,books:ui().state.lib.worldBooks.length}};
     if(kind==='script')return {brief,selectedCast:true,availableCharacters:selectedCast().map(({id,name,description,personality})=>({id,name,description,personality}))};
     if(kind==='regex'){
       const {original,expected,unchanged,includeInAI}=rxInputs();
@@ -293,8 +306,10 @@
     return null;
   }
   function mount(kind,box){
-    if(kind==='quick')quickFields(box);
-    if(kind==='script')scriptFields(box);
+    if(kind==='quick')referenceFields(box,prefs(),true);
+    if(kind==='memory')referenceFields(box,ui().state.memoryReference ||= {characterId:'',bookId:'',scope:'relevant',entryIds:[]},false);
+    if(kind==='script')castFields(box,kind,ui().state.scriptCastIds,ids=>{ui().state.scriptCastIds=ids;});
+    if(kind==='graph')castFields(box,kind,ui().state.graphCastIds,ids=>{ui().state.graphCastIds=ids;});
     if(kind==='regex')buildExamples(box);
     if(kind==='timeline')root.TAJournal?.mountAssist?.(box);
     if(guide(kind))startExample(kind,box);
@@ -358,5 +373,5 @@
       box?.focus();
     }
   }
-  root.TACreationAssist={mount,context,guide,preview,defaultBrief,quickContext,quickSourcesAvailable,templateRegex,verifyRegexExamples,selectedReply,openEntryReference};
+  root.TACreationAssist={mount,context,guide,preview,defaultBrief,castFields,quickContext,quickSourcesAvailable,templateRegex,verifyRegexExamples,selectedReply,openEntryReference};
 })(globalThis);

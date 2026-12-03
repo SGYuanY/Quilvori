@@ -65,7 +65,8 @@ This project uses GPLv3, not the GNU Affero General Public License.
 | --- | --- |
 | Quilvori source code, project-authored interface assets, scripts, and documentation, unless separately marked | GPL-3.0-only; see [LICENSE](LICENSE) and [NOTICE](NOTICE). |
 | Sarasa UI SC and Quilvori Section | SIL Open Font License 1.1. See [font license](fonts/OFL-Sarasa.txt) and [font provenance](fonts/README.md). |
-| Quilvori wordmarks | The Chinese Wing Han font uses its [SIL Open Font License 1.1](fonts/OFL-QuilvoriWingHan.txt). The original Wing Latin font is part of the GPL-3.0-only project. |
+| Quilvori wordmarks | The bilingual artwork pairs original Chinese lettering with an English signature adapted from [Dancing Script](fonts/OFL-DancingScript.txt). The earlier Wing Han font uses its [SIL Open Font License 1.1](fonts/OFL-QuilvoriWingHan.txt). The original Wing Latin font is part of the GPL-3.0-only project. |
+| Yellowtail | Brian J. Bonislawsky DBA Astigmatic (AOETI), distributed under the [Apache License, Version 2.0](fonts/LICENSE-Yellowtail.txt). |
 | Resource-directory preview artwork | Original authors retain their rights. See [preview attribution](img/resources/ATTRIBUTION.md). No general external redistribution license was found in the reviewed posts; this repository does not grant permission on their behalf. |
 | Linked SillyTavern community themes | The catalog credits the original author and links to their post. Locally obtained presets and their CSS, art, and companion files retain the creators’ terms. |
 | Referenced character cards, world books, and full-resolution wallpapers | The original authors' terms apply. Links and attribution do not place those works under GPLv3. Their original resource files are not bundled in the directory. |
