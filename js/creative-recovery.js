@@ -122,7 +122,7 @@
     }
     ensureHash(record);
     const rows=describe(record,records,session);
-    const extras=kinds.filter(kind=>!rows.some(row=>row.kind===kind) && (record.workRun || !hasPastedWork(kind,record.sourceKey)) && record.output?.trim() &&
+    const extras=kinds.filter(kind=>!root.TAWorkOutcomes.interrupted(record) && !rows.some(row=>row.kind===kind) && (record.workRun || !hasPastedWork(kind,record.sourceKey)) && record.output?.trim() &&
       !['running','received'].includes(record.status) && inspect(record,kind).result);
     const signature=JSON.stringify([record.id,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
       [kind,status,source.id,name,detail,workId,draftId])]);

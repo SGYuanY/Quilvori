@@ -16,7 +16,9 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 - **找回已删作品。** 本地回收站在软件重开后仍保留角色卡、世界书、图片及其库内关联。恢复前可查看引用位置。遇到后续改动冲突，当前稿和回收记录都会保留。
 - **分别收藏不同署名的版本。** 正文相同的卡和书也能按作者或原帖分别收藏，新版收藏室展示各自的作品配图。
 
-Windows 便携版每次启动使用独立的临时目录。发布页提供 Windows、macOS 和 Web 版。[下载 Quilvori 1.0.0 正式版](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.0)
+Windows 便携版每次启动使用独立的临时目录。发布页提供 Windows、macOS 和 Web 版。
+
+1.0.1 修复了卡书联合审稿。个别建议引文有误或改到了同一栏位时，仍可预览其他通过校验的建议，并查看排除原因。[下载 Quilvori 1.0.1 正式版](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
 
 ## 界面实拍
 

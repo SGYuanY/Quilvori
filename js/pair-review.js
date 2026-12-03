@@ -13,9 +13,12 @@
     const record = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
     const validId = (v) => typeof v === 'string' ? !!v.trim() : Number.isSafeInteger(v);
     const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    class ReviewError extends Error {
+        code = 'pair-validation';
+    }
     function requireValue(condition, key) {
         if (!condition)
-            throw new Error(key);
+            throw new ReviewError(key);
     }
     function text(v) { return typeof v === 'string' && !!v.trim(); }
     function project(row, kind) {
@@ -61,34 +64,67 @@
         requireValue(row, 'pair.outside');
         return { address: { target: raw.target, id: row.id, field: raw.field }, row, input: raw };
     }
+    function validateSuggestion(item, intent, lookup, selected) {
+        requireValue(record(item) && text(item.title) && text(item.advice) &&
+            Array.isArray(item.sources) && item.sources.length > 0, 'pair.invalid');
+        const proposed = item.changes === undefined ? [] : item.changes;
+        requireValue(Array.isArray(proposed), 'pair.invalid');
+        const sources = item.sources.map((source) => {
+            const { address, row, input } = locate(source, lookup), value = row[address.field], quote = input.quote;
+            const parts = Array.isArray(value) ? value : [value];
+            requireValue(typeof quote === 'string' && (quote.trim() ? parts.some(v => typeof v === 'string' && v.includes(quote)) :
+                quote === '' && parts.every(v => v == null || v === '')), 'pair.badQuote');
+            return { ...address, quote };
+        });
+        requireValue(intent === 'revise' || !proposed.length, 'pair.adviceOnly');
+        const seen = new Set();
+        const changes = proposed.map((change) => {
+            const { address, input } = locate(change, lookup), value = input.value;
+            requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length > 0 && value.every(text) : text(value), 'pair.invalidValue');
+            const key = fieldKey(address);
+            requireValue(!selected || selected.has(key), 'pair.outside');
+            requireValue(!seen.has(key), 'pair.duplicate');
+            seen.add(key);
+            return { ...address, value: value };
+        });
+        return { title: item.title, advice: item.advice, sources, changes };
+    }
     function validate(raw, request) {
         requireValue(record(raw) && text(raw.summary) && Array.isArray(raw.suggestions), 'pair.invalid');
-        const lookup = targets(request.card, request.book), seen = new Set();
+        const lookup = targets(request.card, request.book);
         const selected = request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item => item.sources.map(fieldKey)));
-        const suggestions = raw.suggestions.map((item) => {
-            requireValue(record(item) && text(item.title) && text(item.advice) &&
-                Array.isArray(item.sources) && item.sources.length > 0, 'pair.invalid');
-            const proposed = item.changes === undefined ? [] : item.changes;
-            requireValue(Array.isArray(proposed), 'pair.invalid');
-            const sources = item.sources.map((source) => {
-                const { address, row, input } = locate(source, lookup), value = row[address.field], quote = input.quote;
-                const parts = Array.isArray(value) ? value : [value];
-                requireValue(typeof quote === 'string' && (quote.trim() ? parts.some(v => typeof v === 'string' && v.includes(quote)) :
-                    quote === '' && parts.every(v => v == null || v === '')), 'pair.badQuote');
-                return { ...address, quote };
-            });
-            requireValue(request.intent === 'revise' || !proposed.length, 'pair.adviceOnly');
-            const changes = proposed.map((change) => {
-                const { address, input } = locate(change, lookup), value = input.value;
-                requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length > 0 && value.every(text) : text(value), 'pair.invalidValue');
-                const key = fieldKey(address);
-                requireValue(!selected || selected.has(key), 'pair.outside');
-                requireValue(!seen.has(key), 'pair.duplicate');
-                seen.add(key);
-                return { ...address, value: value };
-            });
-            return { title: item.title, advice: item.advice, sources, changes };
-        });
+        const candidates = new Map(), claimed = new Set(), collisions = new Set();
+        const suggestions = [], omitted = [];
+        for (const [index, item] of raw.suggestions.entries()) {
+            const number = index + 1;
+            try {
+                const suggestion = validateSuggestion(item, request.intent, lookup, selected);
+                candidates.set(number, suggestion);
+                for (const change of suggestion.changes) {
+                    const key = fieldKey(change);
+                    if (claimed.has(key))
+                        collisions.add(key);
+                    claimed.add(key);
+                }
+            }
+            catch (error) {
+                if (!(error instanceof ReviewError))
+                    throw error;
+                omitted.push({ number, reason: error.message });
+            }
+        }
+        // Neither competing edit wins by appearing first. A rejected suggestion owns no fields.
+        for (const [number, suggestion] of candidates) {
+            if (suggestion.changes.some(change => collisions.has(fieldKey(change))))
+                omitted.push({ number, reason: 'pair.duplicate' });
+            else
+                suggestions.push(suggestion);
+        }
+        if (omitted.length) {
+            omitted.sort((a, b) => a.number - b.number);
+            requireValue(suggestions.length, omitted[0].reason);
+            return { summary: raw.summary, suggestions, omitted };
+        }
         return { summary: raw.summary, suggestions };
     }
     function liveWorks(lib, cardId, bookId) {
@@ -153,6 +189,7 @@
         '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
         '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
         '每条建议至少引用一处确切原文。空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
+        'target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id。请复制实际 id 和连续原文，不用标题、序号或省略号代替。只返回一个完整的 JSON 报告。',
         'intent=advice 时 changes 必须为空数组。intent=revise 时只拟必要的变更。不得清空字段、新建或删除作品与条目、改动署名和触发配置。',
         '角色字段可修改 ' + fields.character.join(', ') + '。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
     ].join('\n');
@@ -162,6 +199,7 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    'pair.omitted':["{count} 条建议未通过校验，查看原因","{count} suggestions were excluded. View reasons","検証対象外となった提案 {count} 件の理由を見る","Исключено рекомендаций: {count}. Посмотреть причины","검증을 통과하지 못한 제안 {count}개 · 이유 보기","ข้อเสนอที่ไม่ผ่านการตรวจสอบ {count} ข้อ ดูเหตุผล"],
     'pair.read':['已审阅 {count} / {total} 个条目','Reviewed {count} of {total} entries','{total} 件中 {count} 件を講評','Рассмотрено записей: {count} из {total}','전체 {total}개 중 {count}개 검토 완료','ตรวจแล้ว {count} จาก {total} รายการ'],
     'pair.openResult':['打开本次审稿','Open this review','この講評を開く','Открыть этот разбор','이 검토 열기','เปิดผลการตรวจนี้'],
     'pair.independent':['两份作品独立保存。随卡导出的世界书取决于角色卡的现有绑定。','These works are saved separately. Card exports use the book linked in the character editor.','作品は個別に保存されます。カードの書き出しにはキャラクター編集で関連付けたブックを使用します。','Произведения сохраняются отдельно. При экспорте карточки используется книга, связанная в редакторе персонажа.','두 작품은 따로 저장됩니다. 카드 내보내기에는 캐릭터 편집기에서 연결한 책이 사용됩니다.','ผลงานทั้งสองบันทึกแยกกัน การส่งออกการ์ดจะใช้หนังสือที่ผูกไว้ในตัวแก้ไขตัวละคร'],
@@ -313,6 +351,13 @@
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),authored('p',result.summary));
+    if(result.omitted?.length){
+      const details=node('details'),list=node('ul');
+      details.dataset.pairOmitted='';
+      details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),list);
+      for(const issue of result.omitted)list.append(node('li','#'+issue.number+' · '+tr(issue.reason)));
+      host.append(details);
+    }
     const checks=[];
     result.suggestions.forEach((item,index)=>{
       const article=node('article',null,'pair-advice');

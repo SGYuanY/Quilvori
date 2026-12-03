@@ -74,6 +74,34 @@ test('card, book header and entry zero apply as one ordinary receipt and undo re
   ai.undo(lib,receipt,p);assert.equal(JSON.stringify(lib),before);
 });
 
+test('a whole-book review keeps independent verified suggestions and excludes every conflicting suggestion',()=>{
+  const {lib,core,ai}=fixture();
+  const book=lib.worldBooks[0];
+  book.entries.push(...Array.from({length:21},(_,i)=>({id:i+2,content:'Signal at pier '+(i+2)})));
+  const context={...core.manuscripts(lib.characters[0],book,null),intent:'revise',instruction:'Check the harbor'};
+  const suggestion=(id,value)=>({title:'Pier '+id,advice:'Clarify the signal',sources:[{target:'entry',id,field:'content',quote:'Signal'}],
+    changes:[{target:'entry',id,field:'content',value}]});
+  const invalid=suggestion(2,'Discard me');
+  invalid.changes.push({target:'entry',id:99,field:'content',value:'Outside'});
+  const input={summary:'Check the signals.',suggestions:[
+    invalid,suggestion(2,'New signal'),suggestion(3,'Option A'),suggestion(3,'Option B'),
+    {...suggestion(4,'Bad quote'),sources:[{...entry,quote:'not in this book'}]},suggestion(22,'Last signal'),
+  ]};
+  const plan=ai.proposal(lib,'pair-review',input,context);
+  assert.equal(plan.pair.count,23);
+  assert.deepEqual(plain(plan.result.suggestions.map(s=>s.title)),['Pier 2','Pier 22']);
+  assert.deepEqual(plain(plan.result.omitted),[
+    {number:1,reason:'pair.outside'},{number:3,reason:'pair.duplicate'},
+    {number:4,reason:'pair.duplicate'},{number:5,reason:'pair.badQuote'},
+  ]);
+  assert.deepEqual(plain(plan.operations.map(op=>op.entryId)),[2,22]);
+  const before=JSON.stringify(lib),receipt=ai.commit(lib,plan);
+  assert.equal(book.entries[3].content,'Signal at pier 3');
+  ai.undo(lib,receipt,plan);assert.equal(JSON.stringify(lib),before);
+  assert.throws(()=>ai.validate('pair-review',{...input,suggestions:input.suggestions.slice(2,4)},context),/pair.duplicate/);
+  assert.equal(ai.validate('pair-review',{summary:'Clear',suggestions:[],omitted:[{number:99,reason:'fake'}]},context).omitted?.length||0,0);
+});
+
 test('stale sources reject the entire batch, while separately accepting the reviewed changes remains possible',()=>{
   const {core,lib,ai,context}=fixture();
   const plan=ai.proposal(lib,'pair-review',report(),context);

@@ -42,6 +42,13 @@
     if (typeof raw !== "string") return raw;
     const text = raw.trim();
     if (text.length > 48000) throw invalid(task);
+    if (root.NIJANModel?.parseJson && /[{\[]/.test(text)) {
+      try { return root.NIJANModel.parseJson(text); } catch (_) {
+        // Keep ordinary questions and lists, but never show a JSON fence's
+        // framing prose as the author's question, idea or discussion reply.
+        if (/(?:^|\n)\s*(?:\x60{3}|~~~)json\b/i.test(text)) throw invalid(task);
+      }
+    }
     const fence = text.match(/^(?:[^{}\[\]\n]{0,100}\n\s*)?~~~(?:json|text|markdown)?[ \t]*\r?\n([\s\S]*?)\r?\n~~~$/i)
       || text.match(/^(?:[^{}\[\]\n]{0,100}\n\s*)?\x60{3}(?:json|text|markdown)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i);
     const prefix = !fence && text.match(/^[^{}\[\]\n]{1,90}[:：]\s*([\[{][\s\S]*)$/u);

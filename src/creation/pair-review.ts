@@ -12,7 +12,8 @@
   type Citation = Address & {quote: string};
   type Edit = Address & {value: TextValue};
   type Advice = {title: string; advice: string; sources: Citation[]; changes: Edit[]};
-  type Report = {summary: string; suggestions: Advice[]};
+  type Omission = {number: number; reason: string};
+  type Report = {summary: string; suggestions: Advice[]; omitted?: Omission[]};
   type Manuscripts = {card: Row; book: Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}}};
   type Request = Manuscripts & {intent: 'advice'|'revise'; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Check = Address & {before?: unknown};
@@ -30,8 +31,11 @@
   const record=(v:unknown):v is ObjectValue=>!!v && typeof v==='object' && !Array.isArray(v);
   const validId=(v:unknown):v is Id=>typeof v==='string' ? !!v.trim() : Number.isSafeInteger(v);
   const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+  class ReviewError extends Error {
+    readonly code='pair-validation';
+  }
   function requireValue(condition: unknown, key: string): asserts condition {
-    if (!condition) throw new Error(key);
+    if (!condition) throw new ReviewError(key);
   }
   function text(v:unknown): v is string {return typeof v==='string' && !!v.trim();}
   function project(row:Row,kind:Target):Row {
@@ -69,32 +73,60 @@
     const row=lookup(raw.target,raw.id);requireValue(row,'pair.outside');
     return {address:{target:raw.target,id:row.id,field:raw.field},row,input:raw};
   }
+  function validateSuggestion(item:unknown, intent:Request['intent'], lookup:Lookup, selected?:Set<string>):Advice {
+    requireValue(record(item) && text(item.title) && text(item.advice) &&
+      Array.isArray(item.sources) && item.sources.length>0,'pair.invalid');
+    const proposed=item.changes===undefined?[]:item.changes;
+    requireValue(Array.isArray(proposed),'pair.invalid');
+    const sources=item.sources.map((source:unknown)=>{
+      const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
+      const parts=Array.isArray(value)?value:[value];
+      requireValue(typeof quote==='string' && (quote.trim() ? parts.some(v=>typeof v==='string' && v.includes(quote)) :
+        quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
+      return {...address,quote};
+    });
+    requireValue(intent==='revise' || !proposed.length,'pair.adviceOnly');
+    const seen=new Set<string>();
+    const changes=proposed.map((change:unknown)=>{
+      const {address,input}=locate(change,lookup),value=input.value;
+      requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
+      const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
+      requireValue(!seen.has(key),'pair.duplicate');seen.add(key);
+      return {...address,value:value as TextValue};
+    });
+    return {title:item.title,advice:item.advice,sources,changes};
+  }
   function validate(raw:unknown, request:Request):Report {
     requireValue(record(raw) && text(raw.summary) && Array.isArray(raw.suggestions),'pair.invalid');
-    const lookup=targets(request.card,request.book),seen=new Set<string>();
+    const lookup=targets(request.card,request.book);
     const selected=request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item=>item.sources.map(fieldKey)));
-    const suggestions=raw.suggestions.map((item:unknown):Advice=>{
-      requireValue(record(item) && text(item.title) && text(item.advice) &&
-        Array.isArray(item.sources) && item.sources.length>0,'pair.invalid');
-      const proposed=item.changes===undefined?[]:item.changes;
-      requireValue(Array.isArray(proposed),'pair.invalid');
-      const sources=item.sources.map((source:unknown)=>{
-        const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
-        const parts=Array.isArray(value)?value:[value];
-        requireValue(typeof quote==='string' && (quote.trim() ? parts.some(v=>typeof v==='string' && v.includes(quote)) :
-          quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
-        return {...address,quote};
-      });
-      requireValue(request.intent==='revise' || !proposed.length,'pair.adviceOnly');
-      const changes=proposed.map((change:unknown)=>{
-        const {address,input}=locate(change,lookup),value=input.value;
-        requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
-        const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
-        requireValue(!seen.has(key),'pair.duplicate');seen.add(key);
-        return {...address,value:value as TextValue};
-      });
-      return {title:item.title,advice:item.advice,sources,changes};
-    });
+    const candidates=new Map<number,Advice>(),claimed=new Set<string>(),collisions=new Set<string>();
+    const suggestions:Advice[]=[],omitted:Omission[]=[];
+    for(const [index,item] of raw.suggestions.entries()){
+      const number=index+1;
+      try {
+        const suggestion=validateSuggestion(item,request.intent,lookup,selected);
+        candidates.set(number,suggestion);
+        for(const change of suggestion.changes){
+          const key=fieldKey(change);
+          if(claimed.has(key))collisions.add(key);
+          claimed.add(key);
+        }
+      } catch(error) {
+        if(!(error instanceof ReviewError))throw error;
+        omitted.push({number,reason:error.message});
+      }
+    }
+    // Neither competing edit wins by appearing first. A rejected suggestion owns no fields.
+    for(const [number,suggestion] of candidates){
+      if(suggestion.changes.some(change=>collisions.has(fieldKey(change))))omitted.push({number,reason:'pair.duplicate'});
+      else suggestions.push(suggestion);
+    }
+    if(omitted.length){
+      omitted.sort((a,b)=>a.number-b.number);
+      requireValue(suggestions.length,omitted[0]!.reason);
+      return {summary:raw.summary,suggestions,omitted};
+    }
     return {summary:raw.summary,suggestions};
   }
   function liveWorks(lib:Library,cardId:Id,bookId:Id) {
@@ -150,6 +182,7 @@
     '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
     '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
     '每条建议至少引用一处确切原文。空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
+    'target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id。请复制实际 id 和连续原文，不用标题、序号或省略号代替。只返回一个完整的 JSON 报告。',
     'intent=advice 时 changes 必须为空数组。intent=revise 时只拟必要的变更。不得清空字段、新建或删除作品与条目、改动署名和触发配置。',
     '角色字段可修改 '+fields.character.join(', ')+'。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
   ].join('\n');

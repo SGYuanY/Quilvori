@@ -339,21 +339,30 @@
   }
   function statusText(s=data()) {
     const vars=s.statusVars || {}, t=UI().t;
-    if(s.status==='creation.generating' && vars.kind)return t(s.status,{module:t(AI().MODULES[vars.kind])});
+    const record=controller && root.NIJANModel.recordFor?.(controller.signal);
+    const phase=record && (record.status==='running'?progressLabel(record):record.status==='received'?'正在校验':'');
+    const label=s.status==='creation.generating' && vars.kind?t(s.status,{module:t(AI().MODULES[vars.kind])}):t(s.status,vars);
+    if(phase)return label+' · '+t(phase);
     if(s.status==='studio.creationResult' && Array.isArray(vars.issues) && Array.isArray(vars.delivered)){
       const lines=vars.issues.map(({kind,reason})=>t(AI().MODULES[kind])+' · '+t(reason || '没有有效内容，原稿保持原样。'));
       if(vars.delivered.length)lines.unshift(t('已生成草稿')+' · '+vars.delivered.map(kind=>t(AI().MODULES[kind])).join(' / '));
       return lines.join('\n') || t('没有有效内容，原稿保持原样。');
     }
-    return t(s.status,vars);
+    return label;
+  }
+  function paintStatus(){
+    const label=statusText();
+    for (const node of document.querySelectorAll("#ai-status, #creation-feedback")) {
+      if(node.textContent!==label)node.textContent=label;
+    }
+    return label;
   }
   function status(message, vars) {
     data().status = String(message || "模型没有返回有效答复。");
     data().statusVars = vars;
+    delete data().failedRecordId;
     persist();
-    const label=statusText();
-    for (const node of document.querySelectorAll("#ai-status, #creation-feedback")) node.textContent = label;
-    return label;
+    return paintStatus();
   }
   function cancel(message) {
     revision += 1;
@@ -390,7 +399,11 @@
       if (version === revision) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
-        UI().toast(statusText(), {kind: "error"});
+        const record=root.NIJANModel.recordFor?.(signal);
+        if(record)data().failedRecordId=record.id;
+        UI().toast(statusText(),{kind:'error',...(record && {action:{
+          label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
+        }})});
         if (error.code === "needs-input") {
           if (startMode === "create")
             rememberCreation("assistant", error.message);
@@ -464,11 +477,13 @@
     const entryScope=context.book.scope.mode==='full'?null:context.book.entries.map(entry=>entry.id);
     const scope=JSON.stringify(['pair-review',context.card.id,context.book.id,intent,entryScope]);
     let created;
-    await execute(UI().t('pair.running'),async(signal,active)=>{
+    await execute('pair.running',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('pair-review',context,{signal,label:'pair.title'});
       if(!active())return;
-      created=AI().proposal(lib(),'pair-review',result,context);
-      rememberPlan(created,created.result,scope);status(UI().t('pair.ready'));
+      // runTask has validated the individual suggestions and recorded any omissions.
+      // Building the proposal still checks the live manuscripts against this request.
+      created=root.TAPairReview.proposal(lib(),context,result,root.TAStore.uid);
+      rememberPlan(created,result,scope);status('pair.ready');
     });
     if(!created)return;
     const showResult=()=>{
@@ -1214,6 +1229,20 @@
     persist();
     refresh();
   }
+  function progressLabel(record){
+    return ({waiting:record.httpStatus?'已连接，正在等待首个数据包':'等待接口响应',
+      receiving:'正在接收接口数据',reasoning:'正在接收推理',writing:'正在接收正文'})[record.phase] || '接收中';
+  }
+  function openTaskReply(id){
+    taskRecordId=id;
+    UI().go('studio');
+    const log=document.querySelector('.ai-task-log');
+    if(!log)return;
+    log.open=true;
+    paintRecord();
+    const raw=log.querySelector('[data-task-output]')?.closest('details');
+    if(raw){raw.open=true;raw.querySelector('summary')?.focus();}
+  }
   function paintRecord() {
     const host = document.getElementById("ai-task-record");
     if (!host) return;
@@ -1233,7 +1262,7 @@
       return;
     }
     const statuses = {
-      running: ({waiting: selected.httpStatus ? '已连接，正在等待首个数据包' : '等待接口响应', receiving:'正在接收接口数据', reasoning:'正在接收推理', writing:'正在接收正文'})[selected.phase] || "接收中",
+      running: progressLabel(selected),
       received: "正在校验",
       validated: "已校验",
       partial: "部分内容可用",
@@ -1270,7 +1299,7 @@
     if(selected.bytesReceived)statusParts.push(UI().t('已接收')+' '+(selected.bytesReceived<1024 ? selected.bytesReceived+' B' : (selected.bytesReceived/1024).toFixed(1)+' KiB'));
     if(selected.reasoningEffort && selected.reasoningEffort!=='auto')statusParts.push(UI().t('推理强度')+' '+selected.reasoningEffort);
     if(selected.transportNote)statusParts.push(UI().t(selected.transportNote));
-    if(selected.error)statusParts.push(root.TACreativeRecovery.recordError(selected));
+    if(selected.error)statusParts.push(selected.errorCode==='pair-validation'?UI().t(selected.error):root.TACreativeRecovery.recordError(selected));
     if(selected.archiveWarning)statusParts.push(UI().t(selected.archiveWarning));
     host.querySelector("[data-task-status]").textContent=statusParts.filter(Boolean).join(' · ');
     host.querySelector("[data-task-thought]").textContent =
@@ -1360,6 +1389,7 @@
     if (!Object.prototype.hasOwnProperty.call(allFields, s.focusField))
       s.focusField = s.kind === "character" ? "description" : "content";
     const original = currentItem && currentItem.item[s.focusField];
+    const failedRecord=s.status && s.failedRecordId && root.NIJANModel.history().find(row=>row.id===s.failedRecordId);
     const refs=s.mode==='create'?s.creationReferences:s;
     const referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
     const list = pairMode ? [] :
@@ -1390,6 +1420,7 @@
       <div class="ai-reference-grid" ${pairMode ? "hidden" : ""}>${pairMode ? "" : choice("ai-card-pick", s.mode === "edit" && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${pairMode ? "" : choice("ai-book-pick", s.mode === "edit" && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
       ${!pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
       <p class="ai-task-status" role="status" id="ai-status">${esc(statusText(s))}</p>${s.sourceLocation ? `<div class="review-location-notice"><span>原文地址：${esc(s.sourceLocation.label)}</span>${s.sourceReport ? '<button type="button" class="btn btn-small" id="ai-return-review">返回检查报告</button>' : ""}</div>` : ""}
+      ${failedRecord ? `<button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}
       ${legacyDraft() ? '<div class="row"><p class="help">上个版本的创作草稿已保留，可先导出备份。</p><button class="btn btn-small" type="button" id="ai-export-legacy">导出旧版草稿</button></div>' : ""}
       ${
         s.mode === "edit"
@@ -1473,6 +1504,8 @@
           changeScope();
         }),
     );
+    const openReply=stage.querySelector('[data-open-task-reply]');
+    if(openReply)openReply.onclick=()=>openTaskReply(failedRecord.id);
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist,refresh,request:requestPair},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
@@ -1805,7 +1838,10 @@
   }
   if (root.addEventListener) {
     root.addEventListener("pagehide", persist);
-    root.addEventListener("nijan-task", () => paintRecord());
+    root.addEventListener("nijan-task", event => {
+      if(controller && root.NIJANModel.recordFor?.(controller.signal)===event.detail)paintStatus();
+      paintRecord();
+    });
     root.addEventListener("quilvori-drafts", paintRecord);
     root.addEventListener("quilvori-credential-status", paintConnection);
   }

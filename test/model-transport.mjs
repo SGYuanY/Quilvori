@@ -42,7 +42,7 @@ const ctx = vm.createContext({
   },
 });
 ctx.globalThis = ctx;
-for (const file of ["formats", "store", "creative-dialogue", "ai-tasks", "creation-output", "model"])
+for (const file of ["formats", "store", "creative-dialogue", "organize", "pair-review", "ai-tasks", "creation-output", "model"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8"),
     ctx,
@@ -556,5 +556,104 @@ await test('real fetch releases persistent SSE connections, distinguishes silent
     const closed=once(server,'close');
     server.close(); server.closeAllConnections(); await closed;
   }
+});
+await test('paired review, edits, organization, logic checks and utilities accept a single complete wrapped JSON result',async()=>{
+  model.save({protocol:'chat'});
+  const card={id:0,name:'Pilot',description:'Noon ferry'};
+  const book={id:7,name:'Harbor',entries:Array.from({length:23},(_,id)=>({id,content:'Pier '+id}))};
+  const pair={...ctx.TAPairReview.manuscripts(card,book,null),intent:'advice',instruction:'Check the schedule'};
+  const cases=[
+    ['pair-review',pair,{summary:'A clear crossing',suggestions:[]}],
+    ['edit',{instruction:'Check the name',targets:[{target:'character',id:0,fields:['name'],value:card}]},{changes:[]}],
+    ['review',{card},{items:[]}],
+    ['organize:character',{card,fields:['description','scenario']},{moves:[]}],
+    ['ideas',{brief:'A harbor story'},{ideas:['A ferry at dusk']}],
+    ['questions',{brief:'A harbor story'},{questions:['Which pier?']}],
+    ['discuss',{instruction:'Discuss the crossing'},{reply:'Use the evening ferry.'}],
+    ['utility',{}, {answer:'Usable'}],
+  ];
+  let calls=0;
+  for(const [task,input,answer] of cases){
+    const fence=String.fromCharCode(96).repeat(3);
+    const content='Here is the result.\n'+fence+'JSON\n'+JSON.stringify(answer)+'\n'+fence+'\nEnd of report.';
+    ctx.fetch=async()=>{calls++;return json({choices:[{message:{content},finish_reason:'stop'}]});};
+    const result=task==='utility'?await model.askJson('Read this',input):await model.runTask(task,input);
+    assert.deepEqual(JSON.parse(JSON.stringify(result)),answer);
+    assert.equal(last().status,'validated');
+  }
+  assert.equal(calls,cases.length);
+  assert.equal(model.parseJson('Review follows:\n{"summary":"Braces { and } are part of the title."}').summary,'Braces { and } are part of the title.');
+  const fence=String.fromCharCode(96).repeat(3),block=fence+'json\n{}\n'+fence;
+  for(const value of [block+'\n'+block,'{}\n'+block,'{"x":true} {"x":false}',block+'\n{"x":',fence+'json\n{}','<think>'+block+'</think>','Only ordinary prose.']){
+    assert.throws(()=>model.parseJson(value),/JSON/);
+  }
+});
+await test('final-only Chat and Responses messages survive without duplicating deltas or accepting uncompleted snapshots',async()=>{
+  const answer='{"questions":["Which pier?"]}';
+  for(const protocol of ['chat','responses']){
+    model.save({protocol});
+    for(const snapshotOnly of [true,false]){
+      const events=protocol==='chat'?[
+        ...(snapshotOnly?[]:[{choices:[{delta:{content:answer,reasoning_content:'Thinking'}}]}]),
+        {choices:[{message:{role:'assistant',content:answer,reasoning_content:'Thinking'},finish_reason:'stop'}]},
+      ]:[
+        ...(snapshotOnly?[]:[{type:'response.output_text.delta',output_index:1,content_index:0,delta:answer.slice(0,13)}]),
+        {type:'response.output_text.done',output_index:1,content_index:0,text:answer.slice(0,13)},
+        {type:'response.output_item.done',output_index:1,item:{type:'message',role:'assistant',content:[
+          {type:'output_text',text:answer.slice(0,13)},{type:'output_text',text:answer.slice(13)}]}},
+        {type:'response.completed',response:{status:'completed',output:[]}},
+      ];
+      ctx.fetch=async()=>stream(events);
+      assert.equal((await model.runTask('questions',{brief:'Harbor'})).questions[0],'Which pier?');
+      assert.equal(last().output,answer);
+    }
+  }
+  const done={type:'response.output_text.done',output_index:0,content_index:0,text:answer};
+  ctx.fetch=async()=>stream([done,{type:'response.completed',response:{status:'completed',output:[]}}]);
+  assert.equal((await model.runTask('questions',{brief:'Harbor'})).questions.length,1);
+  ctx.fetch=async()=>stream([done,'[DONE]']);
+  await assert.rejects(model.runTask('questions',{brief:'Harbor'}),/中断/);
+  ctx.fetch=async()=>stream([done,{type:'response.refusal.done',refusal:'Cannot complete this request'}]);
+  await assert.rejects(model.runTask('questions',{brief:'Harbor'}),/Cannot complete/);
+});
+await test('inline reasoning from compatible providers stays out of plain replies and structured results',async()=>{
+  model.save({protocol:'chat'});
+  for(const [content,visible] of [['<think>Read the chart</think>\nThe pier is clear.','The pier is clear.'],
+    ['<think>First</think><analysis>Second</analysis>{"questions":["Where?"]}','{"questions":["Where?"]}']]){
+    ctx.fetch=async()=>json({choices:[{message:{content},finish_reason:'stop'}]});
+    assert.equal(await model.testMessage('Inspect the chart'),visible);
+    assert.equal(last().status,'received_raw');
+    assert.ok(last().reasoning.length);
+  }
+  ctx.fetch=async()=>json({choices:[{message:{content:'<think>{"character":{"name":"Imagined"}}'},finish_reason:'stop'}]});
+  await assert.rejects(model.runTask('create:character',{brief:'A pilot'}),/只返回了推理/);
+  assert.equal(last().output,'');
+});
+await test('truncated output remains diagnostic and a failed utility records its actual outcome',async()=>{
+  model.save({protocol:'chat'});
+  const text='{"character":{"name":"Pilot"}}';
+  for(const wire of [()=>stream([{choices:[{delta:{content:text},finish_reason:'length'}]}]),
+    ()=>json({choices:[{message:{content:text},finish_reason:'length'}]})]){
+    ctx.fetch=async()=>wire();
+    await assert.rejects(model.runTask('create:character',{brief:'The pier'}),/截断/);
+    assert.equal(last().output,text);
+    assert.equal(last().errorCode,'incomplete-output');
+    assert.equal(last().result,undefined);
+  }
+  for(const [content,status] of [['Plain text','error'],['{"unsure":true,"question":"Which pier?"}','needs_input']]){
+    ctx.fetch=async()=>json({choices:[{message:{content},finish_reason:'stop'}]});
+    await assert.rejects(model.askJson('Read a chart',{}));
+    assert.equal(last().status,status);
+    assert.ok(last().error);
+  }
+});
+await test('a wholly unreadable joint creation reply ends the request before scheduling another module',async()=>{
+  model.save({protocol:'chat'});
+  let calls=0;
+  ctx.fetch=async()=>{calls++;return json({choices:[{message:{content:'Just a normal sentence.'},finish_reason:'stop'}]});};
+  await assert.rejects(model.runTask('create:character',{brief:'Write a harbor pilot and book'},
+    {workKinds:['character','world'],collectWorks:true}),e=>e.code==='invalid-output');
+  assert.equal(calls,1);
+  assert.equal(last().status,'error');
 });
 console.log(`${count} model transport checks passed`);

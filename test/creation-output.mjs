@@ -67,6 +67,10 @@ test('fenced output can contain two independent documents and malformed or ambig
   const fence=String.fromCharCode(96).repeat(3);
   const raw='A draft follows.\n'+fence+'json\n'+JSON.stringify({character:{name:'Evan'}})+'\n'+fence+'\n\n'+fence+'JSON\n'+JSON.stringify([entry])+'\n'+fence;
   assert.deepEqual(Object.keys(collect(raw,['character','world']).results),['character','world']);
+  const cardBlock=fence+'json\n{"character":{"name":"Evan"}}\n'+fence;
+  for(const mixed of [cardBlock+'\n'+fence+'json\n{"world":',cardBlock+'\n{"world":','<think>\n'+cardBlock+'\n</think>']){
+    assert.deepEqual(Object.keys(collect(mixed,['character','world']).results),[],'all document boundaries must be complete');
+  }
   for(const src of ['{"character":',fence+'json\n{"world": {\n'+fence,'ordinary prose']) {
     const result=collect(src,['character','world']);assert.deepEqual(native(result.results),{});assert.deepEqual(native(result.present),[]);assert.equal(result.code,'invalid-output');
   }

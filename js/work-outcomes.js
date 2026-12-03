@@ -131,6 +131,9 @@
             return '接口只返回了推理，没有写作正文。';
         return '这次请求没有留下可恢复的正文。';
     }
+    function interrupted(record) {
+        return record.status === 'cancelled' || ['cancelled', 'first-byte-timeout', 'idle-timeout', 'request-failed', 'incomplete-output'].includes(record.errorCode || '');
+    }
     function resolve(selected, records, library, drafts, session, parse) {
         const group = groupFor(selected, records);
         const selectedKinds = new Set();
@@ -178,6 +181,9 @@
             else if (source.status === 'running' || source.status === 'received') {
                 outcomes.push({ ...base, status: 'working' });
             }
+            else if (offered.length && source.output?.trim() && interrupted(source)) {
+                outcomes.push({ ...base, status: 'attention', detail: source.error || stoppedReason(source), literalDetail: !!source.error });
+            }
             else if (!offered.length || !source.output?.trim()) {
                 outcomes.push({ ...base, status: 'attention', detail: !offered.length ? '这一轮尚未收到这件作品的回复。' : stoppedReason(source) });
             }
@@ -194,5 +200,5 @@
         }
         return outcomes;
     }
-    Object.assign(globalThis, { TAWorkOutcomes: { requested, recordKey, isRecordKey, stamp, resolve, peerRecordKeys, companionDrafts } });
+    Object.assign(globalThis, { TAWorkOutcomes: { requested, recordKey, isRecordKey, stamp, resolve, peerRecordKeys, companionDrafts, interrupted } });
 })();

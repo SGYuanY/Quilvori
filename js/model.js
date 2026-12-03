@@ -4,6 +4,7 @@
   const KEY = "nijan-model";
   const REASONING_EFFORTS = ['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const records = [];
+  const recordsBySignal = new WeakMap();
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
   const defaults = {baseUrl:'', model:'', key:'', profile:'default', temperature:.7, protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
@@ -414,13 +415,13 @@
   function extract(data, protocol) {
     if (protocol === "responses") {
       const output = Array.isArray(data.output) ? data.output : [];
-      const refusal = output.filter(item => item.type === 'message').flatMap(item => item.content || []).find(part => part.type === 'refusal');
+      const messages = output.filter(item => item.type === 'message' && (!item.role || item.role === 'assistant'));
+      const refusal = messages.flatMap(item => item.content || []).find(part => part.type === 'refusal');
       if (refusal?.refusal) throw new Error(refusal.refusal);
       return {
         text:
           piece(data.output_text) ||
-          output
-            .filter((item) => item.type === "message")
+          messages
             .map((item) =>
               piece(
                 (item.content || []).filter(
@@ -444,7 +445,8 @@
   }
   function chatPart(message) {
     const content = message.content;
-    if (message.refusal) throw new Error(piece(message.refusal));
+    const refusal=message.refusal || (Array.isArray(content) && content.find(part=>part?.type==='refusal')?.refusal);
+    if (refusal) throw new Error(piece(refusal));
     const hidden = Array.isArray(content) ? content.filter(part => /^(reasoning|thinking)/.test(part?.type || '')) : [];
     const visible = hidden.length ? content.filter(part => !hidden.includes(part)) : content;
     return {
@@ -456,6 +458,9 @@
     let messageText = String(message || '请求失败');
     if (config.key) messageText = messageText.split(config.key).join('[redacted]');
     return messageText.replace(/\bBearer\s+\S+/gi,'Bearer [redacted]').slice(0,500);
+  }
+  function incomplete(message) {
+    return Object.assign(new Error(message),{code:'incomplete-output'});
   }
   function checkCompletion(data, protocol) {
     if (!data || typeof data !== "object" || Array.isArray(data))
@@ -473,12 +478,12 @@
           (item) => item.status === "incomplete" || item.status === "failed",
         )
       )
-        throw new Error("模型输出未完成，原稿已保留。");
+        throw incomplete("模型输出未完成，原稿已保留。");
     } else {
       const finish =
         data.choices && data.choices[0] && data.choices[0].finish_reason;
       if (finish && finish !== "stop")
-        throw new Error(
+        throw incomplete(
           "模型输出被截断或未完成，原稿已保留。请缩小范围后重试。",
         );
     }
@@ -585,19 +590,46 @@
       let data;
       try { data = JSON.parse(text); }
       catch (_) { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
-      checkCompletion(data, protocol);
+      if(!object(data) || data.error)checkCompletion(data,protocol);
+      const parts=extract(data,protocol);
+      record.output=parts.text;
+      record.reasoning=parts.reasoning;
       record.usage = data.usage;
-      return extract(data, protocol);
+      checkCompletion(data, protocol);
+      return parts;
     }
     let buffer = "",
       skipNextLF = false,
       scanned = 0,
       eventName = "",
       eventData = [],
-      text = "",
-      reasoning = "",
-      final = null,
       finished = false;
+    // Responses can repeat a delta as a complete part, item and final response.
+    // Use the protocol positions so a snapshot replaces only its own text.
+    const outputParts=new Map();
+    function updatePart(outputIndex=0,contentIndex=0,part,append=false){
+      if(typeof part!=='string')return;
+      if(!outputParts.has(outputIndex))outputParts.set(outputIndex,new Map());
+      const item=outputParts.get(outputIndex);
+      item.set(contentIndex,append?(item.get(contentIndex)||'')+part:part);
+    }
+    const ordered=parts=>Array.from(parts).sort(([a],[b])=>a-b).map(([,value])=>value);
+    function updateResponse(value){
+      const {type,output_index,content_index}=value;
+      if(type==='response.output_text.delta' || type==='response.output_text.done'){
+        updatePart(output_index,content_index,type.endsWith('.delta')?value.delta:value.text,type.endsWith('.delta'));
+      }else if(type==='response.content_part.done' || type==='response.output_item.done'){
+        const item=value.item;
+        if(item && (item.type!=='message' || (item.role && item.role!=='assistant')))return;
+        const parts=item?.content || [value.part];
+        parts.forEach((part,index)=>{
+          if(part?.type==='refusal')throw new Error(part.refusal || tr('模型没有返回正文，原稿已保留。'));
+          if(part?.type==='output_text' || part?.type==='text')updatePart(output_index,item?index:content_index,part.text);
+        });
+      }else return;
+      record.output=ordered(outputParts).map(item=>ordered(item).join('')).join('\n');
+      if(value.item?.status==='incomplete' || value.item?.status==='failed')throw incomplete(tr('模型输出未完成，原稿已保留。'));
+    }
     const event = () => {
       if (!eventData.length) return;
       const raw = eventData.join("\n"), type = eventName;
@@ -612,47 +644,49 @@
       if (
         value.error ||
         value.type === "error" ||
-        value.type === "response.failed" ||
-        value.type === "response.incomplete"
+        value.type === "response.failed"
       )
         throw new Error(
           (typeof value.error === 'string' ? value.error : value.error?.message) ||
           value.message || value.response?.error?.message || tr('模型输出未完成，原稿已保留。'),
         );
       if (protocol === "chat") {
-        const delta =
-          (value.choices && value.choices[0] && value.choices[0].delta) || {};
-        const parts = chatPart(delta);
-        text += parts.text;
-        reasoning += parts.reasoning;
-        const finish =
-          value.choices && value.choices[0] && value.choices[0].finish_reason;
-        if (finish && finish !== "stop")
-          throw new Error(
-            "模型输出被截断或未完成，原稿已保留。请缩小范围后重试。",
-          );
-        if (finish) finished = true;
+        const choice=value.choices?.[0];
+        const delta=chatPart(choice?.delta || {});
+        record.output+=delta.text;
+        record.reasoning+=delta.reasoning;
+        if(choice?.message){
+          const snapshot=chatPart(choice.message);
+          if(snapshot.text)record.output=snapshot.text;
+          if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
+        }
+        checkCompletion(value,protocol);
+        if (choice?.finish_reason) finished = true;
         if (value.usage) record.usage = value.usage;
       } else {
-        if (value.type === 'response.refusal.delta') throw new Error(value.delta || tr('模型没有返回正文，原稿已保留。'));
-        if (value.type === "response.output_text.delta")
-          text += value.delta || "";
+        if (value.type === 'response.refusal.delta' || value.type === 'response.refusal.done')
+          throw new Error(value.delta || value.refusal || tr('模型没有返回正文，原稿已保留。'));
+        updateResponse(value);
         if (
           value.type === "response.reasoning_summary_text.delta" ||
           value.type === "response.reasoning_text.delta"
         )
-          reasoning += value.delta || "";
-        if (value.type === "response.completed") {
-          final = value.response;
-          checkCompletion(final, protocol);
-          record.usage = final.usage;
+          record.reasoning += value.delta || "";
+        if (value.type === "response.completed" || value.type === "response.incomplete") {
+          const final=value.response;
+          if(object(final)){
+            const snapshot=extract(final,protocol);
+            if(snapshot.text)record.output=snapshot.text;
+            if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
+            record.usage=final.usage;
+          }
+          if(value.type==='response.incomplete')throw incomplete(tr('模型输出未完成，原稿已保留。'));
+          checkCompletion(final,protocol);
           finished = true;
         }
       }
-      record.reasoning = reasoning;
-      record.output = text;
-      if (text) record.phase = 'writing';
-      else if (reasoning) record.phase = 'reasoning';
+      if (record.output) record.phase = 'writing';
+      else if (record.reasoning) record.phase = 'reasoning';
     };
     // A line may span reads, including the CR and LF of a single separator.
     function line(value) {
@@ -678,12 +712,8 @@
       if (eof && !finished) { if (buffer) line(buffer); event(); }
       return finished;
     });
-    if (!finished) throw new Error("连接在输出完成前中断，原稿已保留。");
-    const extracted = final ? extract(final, protocol) : null;
-    return {
-      text: (extracted && extracted.text) || text,
-      reasoning: (extracted && extracted.reasoning) || reasoning,
-    };
+    if (!finished) throw incomplete("连接在输出完成前中断，原稿已保留。");
+    return {text:record.output,reasoning:record.reasoning};
   }
   async function complete(messages, options) {
     if (unlocking) await ready;
@@ -713,6 +743,7 @@
       startedAt: new Date().toISOString(),
     };
     records.push(record);
+    if(opts.signal)recordsBySignal.set(opts.signal,record);
     if (records.length > 24) records.shift();
     const activity = watchActivity(record,record.idleMs,opts.signal);
     try {
@@ -784,10 +815,15 @@
         result = await streamResult(response, protocol, record, activity);
         break;
       }
+      let thought;
+      while((thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
+        result.reasoning=[result.reasoning,thought[2].trim()].filter(Boolean).join('\n');
+        result.text=result.text.slice(thought[0].length);
+      }
       record.output = result.text;
       record.reasoning = result.reasoning;
       if (!result.text.trim()) throw Object.assign(new Error(tr(result.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
-      record.status = "received";
+      record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
       notify(record);
       return { text: result.text, record };
@@ -814,14 +850,21 @@
   }
   function parseJson(raw) {
     const trimmed = String(raw || "").trim();
-    const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
-    try {
-      return JSON.parse(fenced ? fenced[1] : trimmed);
-    } catch (_) {
-      throw new Error(
-        "模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。",
-      );
-    }
+    try {return JSON.parse(trimmed);} catch (_) {}
+    // Read one entire payload. Never pick the first of several candidate edits.
+    const invalid=()=>new Error("模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。");
+    const opening=/\x60{3}|~~~|[{\[]/.exec(trimmed);
+    if(!opening)throw invalid();
+    const prefix=trimmed.slice(0,opening.index),marker=opening[0];
+    const fenced=marker.length===3;
+    const end=fenced?trimmed.lastIndexOf(marker):Math.max(trimmed.lastIndexOf('}'),trimmed.lastIndexOf(']'));
+    if(end<=opening.index)throw invalid();
+    const suffix=trimmed.slice(end+(fenced?marker.length:1));
+    if(/[{}\[\]<>]|\x60{3}|~~~/.test(prefix+suffix) ||
+        (!fenced && prefix.trim() && !/[:：\n]\s*$/.test(prefix)))throw invalid();
+    const body=fenced?trimmed.slice(opening.index+marker.length,end).trim().replace(/^json(?=\s|[{\[])/i,'').trim()
+      :trimmed.slice(opening.index,end+1);
+    try {return JSON.parse(body);} catch (_) {throw invalid();}
   }
   function taskOutput(task, raw) {
     if (["questions", "ideas", "discuss"].includes(task))
@@ -914,7 +957,7 @@
         const report=root.NIJANCreationOutput.collect(response.text,response.record.workKinds,input);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
-        const terminal=report.code==='needs-input' || report.code==='model-error';
+        const terminal=!!report.code || !report.present.length;
         if(terminal || (!options?.collectWorks && !report.results[kind])){
           throw Object.assign(new Error(report.errors[kind] || report.errors[invalid[0]] || '模型没有返回正文，原稿已保留。'),{code:report.code || 'invalid-work'});
         }
@@ -929,7 +972,7 @@
         return report.results[kind];
       }
       result = root.NIJANAI.validate(task, taskOutput(task,response.text), input);
-      response.record.status = "validated";
+      response.record.status = task==='pair-review' && result.omitted?.length ? "partial" : "validated";
       response.record.result = result;
       if (task === "review") response.record.reviewSource = serialized;
       notify(response.record);
@@ -938,6 +981,7 @@
       response.record.status =
         error.code === "needs-input" ? "needs_input" : "error";
       response.record.error = error.message;
+      response.record.errorCode = error.code || 'invalid-output';
       await root.TACreationRecords?.save(response.record);
       notify(response.record);
       throw error;
@@ -979,13 +1023,21 @@
       ],
       { signal, task: "utility", label: "辅助任务" },
     );
-    const result = parseJson(response.text);
-    if (result && result.unsure) {
-      const error = new Error(result.question || "模型需要补充信息。");
-      error.code = "needs-input";
+    try {
+      const result = parseJson(response.text);
+      if(result?.unsure || result?.status==='needs_input'){
+        throw Object.assign(new Error(result.question || "模型需要补充信息。"),{code:"needs-input"});
+      }
+      if(result?.error || result?.status==='error')throw new Error(typeof result.error==='string'?result.error:'模型未完成任务。');
+      response.record.status="validated";
+      return result;
+    } catch(error) {
+      response.record.status=error.code==='needs-input'?'needs_input':'error';
+      response.record.error=error.message;
       throw error;
+    } finally {
+      notify(response.record);
     }
-    return result;
   }
   async function testMessage(message) {
     return (
@@ -1017,6 +1069,7 @@
     modelsFromPayload,
     listModels,
     runTask, taskLabel,
+    recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,
     testMessage,

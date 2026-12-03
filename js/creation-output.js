@@ -152,8 +152,11 @@
     const parser=root.NIJANModel?.parseJson || JSON.parse;
     try{return parser(trimmed);}catch(_){}
     const fence=String.fromCharCode(96).repeat(3);
-    const fenced = [...trimmed.matchAll(new RegExp('(?:^|\\n)[ \\t]*'+fence+'(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*'+fence+'(?=[ \\t]*(?:\\n|$))','gi'))];
-    if(fenced.length){
+    const documentFence=new RegExp('(?:^|\\n)[ \\t]*'+fence+'(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*'+fence+'(?=[ \\t]*(?:\\r?\\n|$))','gi');
+    const fenced=[...trimmed.matchAll(documentFence)];
+    // Separate card and book documents are supported. A broken second document
+    // or a reasoning block around an example is not a completed delivery.
+    if(fenced.length && !/[{}\[\]<>]|\x60{3}|~~~/.test(trimmed.replace(documentFence,''))){
       try {
         const values=fenced.map(match=>JSON.parse(match[1]));
         return values.length===1?values[0]:values;

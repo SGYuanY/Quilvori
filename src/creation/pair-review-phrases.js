@@ -2,6 +2,7 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    'pair.omitted':["{count} 条建议未通过校验，查看原因","{count} suggestions were excluded. View reasons","検証対象外となった提案 {count} 件の理由を見る","Исключено рекомендаций: {count}. Посмотреть причины","검증을 통과하지 못한 제안 {count}개 · 이유 보기","ข้อเสนอที่ไม่ผ่านการตรวจสอบ {count} ข้อ ดูเหตุผล"],
     'pair.read':['已审阅 {count} / {total} 个条目','Reviewed {count} of {total} entries','{total} 件中 {count} 件を講評','Рассмотрено записей: {count} из {total}','전체 {total}개 중 {count}개 검토 완료','ตรวจแล้ว {count} จาก {total} รายการ'],
     'pair.openResult':['打开本次审稿','Open this review','この講評を開く','Открыть этот разбор','이 검토 열기','เปิดผลการตรวจนี้'],
     'pair.independent':['两份作品独立保存。随卡导出的世界书取决于角色卡的现有绑定。','These works are saved separately. Card exports use the book linked in the character editor.','作品は個別に保存されます。カードの書き出しにはキャラクター編集で関連付けたブックを使用します。','Произведения сохраняются отдельно. При экспорте карточки используется книга, связанная в редакторе персонажа.','두 작품은 따로 저장됩니다. 카드 내보내기에는 캐릭터 편집기에서 연결한 책이 사용됩니다.','ผลงานทั้งสองบันทึกแยกกัน การส่งออกการ์ดจะใช้หนังสือที่ผูกไว้ในตัวแก้ไขตัวละคร'],

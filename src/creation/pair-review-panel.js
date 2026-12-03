@@ -113,6 +113,13 @@
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),authored('p',result.summary));
+    if(result.omitted?.length){
+      const details=node('details'),list=node('ul');
+      details.dataset.pairOmitted='';
+      details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),list);
+      for(const issue of result.omitted)list.append(node('li','#'+issue.number+' · '+tr(issue.reason)));
+      host.append(details);
+    }
     const checks=[];
     result.suggestions.forEach((item,index)=>{
       const article=node('article',null,'pair-advice');

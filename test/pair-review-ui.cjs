@@ -13,6 +13,7 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
         {id:'beacon',comment:'Beacon',content:'unselected-lighthouse',keys:['North Quay'],stUid:1}]},
       {id:'other',name:'Harbor',description:'unrelated-book',entries:[]}];
     lib.chats=[{id:'c',title:'unrelated-chat',messages:[]}];
+    lib.worldBooks[0].entries.push(...Array.from({length:21},(_,i)=>({id:'pier-'+i,comment:'Pier '+i,content:'Harbor signal '+i,keys:[],stUid:i+2})));
     lib.dialogueTests=[{id:'crossing',bookId:7,name:'Private test case',dialogue:'Private ferry scene.',budget:400,scanDepth:2,recursion:true,
       expectations:[{id:0,name:'Ferry',active:true},{id:'beacon',name:'Beacon',active:false}]}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
@@ -30,7 +31,11 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
         {target:'entry',id:'0',field:'content',value:'Evening ferries leave North Quay.'}];
       const first={title:'Set the ferry time',advice:'Align the crossing time in the card and harbor rules.',sources:refs,changes:context.intent==='revise'?edits:[]};
       const second={title:'Describe the tide',advice:'The book could explain the tide.',sources:[{target:'book',id:7,field:'description',quote:'tidal harbor'}],changes:[]};
-      return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({summary:'Compare the crossings.',suggestions:context.intent==='advice'?[first,second]:[first]})},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}});
+      const bad={...second,sources:[{...refs[0],quote:'A line absent from the manuscript.'}]};
+      const result={summary:'Compare the crossings.',suggestions:context.intent==='advice'?[first,bad,second]:[first,bad]};
+      const fence=String.fromCharCode(96).repeat(3);
+      const content='Here is the review.\n'+fence+'JSON\n'+JSON.stringify(result)+'\n'+fence;
+      return new Response(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}});
     };
     TAUI.openAddress(TAWorkPage.href('character',0));
   });
@@ -45,12 +50,15 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
   await run(()=>{window.holdReview=true;});
   await click('[data-pair-action=advice]');
   await wait(()=>typeof window.releaseReview==='function','actual model request');
+  assert.ok(await run(()=>document.querySelector('#ai-status').textContent.includes(TAUI.t('等待接口响应'))));
   await click('[data-nav=quick]');
   await run(()=>{window.holdReview=false;window.releaseReview();});
   await wait(()=>!NIJANStudio.running(),'background completion');
   await wait(()=>!!document.querySelector('[data-toast-id=pair-review-result] .toast-action'),'open the completed background result');
   await click('[data-toast-id=pair-review-result] .toast-action');
   await wait(()=>document.querySelectorAll('[data-pair-advice]').length===2,'paired insights on return');
+  assert.ok(await run(()=>document.querySelector('[data-pair-omitted]')?.textContent.includes(TAUI.t('pair.badQuote'))));
+  assert.equal(await run(()=>NIJANModel.history().at(-1).status),'partial');
   assert.deepEqual(await run(()=>[requests[0].context.intent,requests[0].context.card.id,requests[0].context.book.id,requests[0].context.book.entries.map(e=>e.id)]),['advice',0,7,[0]]);
   assert.doesNotMatch(await run(()=>JSON.stringify(requests[0].context)),/unrelated-|unselected-lighthouse|fixture-key/);
   assert.equal(await run(()=>document.querySelector('[data-pair-report] .pair-advice details a[href*="entry=0"]').textContent.includes('Ferry')),true);
@@ -60,6 +68,7 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
   assert.equal(await run(()=>document.querySelector('[data-pair-advice="1"]').checked),false);
   await click('[data-pair-follow]');
   await wait(()=>!!document.querySelector('[data-plan] [data-operation]'),'two field changes');
+  assert.equal(await run(()=>document.querySelector('[data-plan] [data-pair-omitted]')?.textContent.includes(TAUI.t('pair.badQuote'))),true);
   assert.deepEqual(await run(()=>[requests[1].context.intent,requests[1].context.selectedAdvice.map(a=>a.title),requests.length]),['revise',['Set the ferry time'],2]);
   assert.equal(await run(()=>document.querySelectorAll('[data-operation]').length),2);
   await click('[data-dialogue-proposal] summary');
@@ -91,6 +100,30 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
   assert.equal(exported.character_book.entries[0].content,'Evening ferries leave North Quay.');
   await click('[data-nav=studio]');await click('#ai-undo');
   await wait(()=>TAUI.state.lib.characters[0].description==='The ferry runs at noon.' && TAUI.state.lib.worldBooks[0].entries[0].content==='The ferry runs at dusk.','undo both works');
+  await run(()=>{
+    window.requests=[];
+    window.fetch=async(_url,options)=>{
+      requests.push(JSON.parse(JSON.parse(options.body).messages.at(-1).content));
+      const source={target:'entry',id:'pier-20',field:'content',quote:'Harbor signal 20'};
+      const advice={title:'The last pier',advice:'Name the watchkeeper.',sources:[source]};
+      const bad={...advice,sources:[{...source,quote:'There is no such signal.'}]};
+      const report={summary:'Last pier checked.',suggestions:[advice,bad]};
+      const content=window.plainReview || 'Review follows:\n'+JSON.stringify(report);
+      return new Response(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}),{headers:{'content-type':'application/json'}});
+    };
+  });
+  await select('[data-pair-range]','all');
+  await click('[data-pair-action=advice]');
+  await wait(()=>requests.length===1 && !NIJANStudio.running(),'one request for the 23-entry book');
+  assert.equal(await run(()=>requests.at(-1).book.entries.length),23);
+  assert.ok(await run(()=>[...document.querySelectorAll('[data-pair-report]')].some(report=>report.textContent.includes('The last pier') && report.querySelector('[data-pair-omitted]'))));
+  await run(()=>{window.plainReview='Please clarify which crossing the captain uses.';});
+  await click('[data-pair-action=revise]');
+  await wait(()=>!!document.querySelector('[data-open-task-reply]'),'unstructured replies have a direct reading action');
+  await click('[data-open-task-reply]');
+  await wait(()=>document.querySelector('[data-task-output]')?.closest('details')?.open &&
+    document.querySelector('[data-task-output]').textContent===window.plainReview,'the specific failed reply is visible without another request');
+  assert.equal(await run(()=>requests.length),2);
   await run(()=>TAUI.openAddress(TAWorkPage.href('book','other')));await click('[data-work-pair-review]');
   assert.deepEqual(await run(()=>[document.querySelector('[data-pair-card]').value,document.querySelector('[data-pair-book]').value,document.querySelectorAll('[data-pair-report]').length]),['','other',0]);
   await select('[data-pair-card]','spare');

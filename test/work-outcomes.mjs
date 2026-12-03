@@ -18,6 +18,13 @@ const resolve=(r,records,library=lib(),drafts=[],session=[],parser=parse)=>out.r
 const state=(rows,kind)=>rows.find(row=>row.kind===kind);
 const work=(id,name,r,previous)=>{const w={id,name};out.stamp(w,previous,r.id,r.sourceKey);return w;};
 
+test('partial transport text is diagnostic only even when it already contains a complete-looking work',()=>{
+  for(const [status,errorCode] of [['error','incomplete-output'],['error','idle-timeout'],['error','request-failed'],['cancelled','cancelled']]){
+    const r=record('stopped','partial',{status,errorCode,error:'Transport stopped',output:'{"character":{"name":"Pilot"}}'});
+    assert.equal(state(resolve(r,[r],lib(),[],[],()=>assert.fail('Incomplete transport text reached draft recovery')),'character').status,'attention');
+  }
+});
+
 test('records with identical bytes and a reused batch open their own works, including numeric ID zero',()=>{
   const a=record('first','same'),b=record('second','same');
   const original=work(0,'Renamed keeper',a),other=work('other','Renamed keeper',b);

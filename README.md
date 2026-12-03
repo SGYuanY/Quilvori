@@ -16,7 +16,9 @@ Give Iris a sealed letter and she learns the captain survived. Burn it and the s
 - **Recover a deleted work.** The local recycle bin keeps cards, books, images and their library links across restarts. Preview the links before restoring. If a newer edit conflicts, both the current draft and the recovery record stay available.
 - **Keep each edition’s credit.** Cards and books with matching text can be collected separately by author or original post. The refreshed Collection displays their own artwork.
 
-The Windows portable app now uses a separate temporary folder for each launch. Choose Windows, macOS or Web on the release page. [Download Quilvori 1.0.0](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.0)
+The Windows portable app now uses a separate temporary folder for each launch. Choose Windows, macOS or Web on the release page.
+
+The 1.0.1 patch keeps verified suggestions from a paired review when another suggestion has a bad citation or conflicts with an edit. The preview lists the excluded suggestions. [Download Quilvori 1.0.1](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
 
 ## See the workbench
 
