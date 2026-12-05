@@ -1171,6 +1171,7 @@
     root.TAHistoryPanel.mountOverview(stage);
     root.TARestoreVerificationPanel.mount(stage);
     root.TABackupRehearsalPanel.mount(stage,{restoreFile});
+    root.TARestorePoints?.mount(stage,restoreFile);
     const pageNote=stage.querySelector('#backup-note');
     async function restoreFile(file,single=false) {
       if(!file || !pageNote.isConnected)return;

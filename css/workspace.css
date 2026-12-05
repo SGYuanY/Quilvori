@@ -1011,3 +1011,21 @@ body.collection-page.collection-custom-theme {
 .revision-diff > details { border-block-start: 1px solid var(--line); padding-block: .6rem; }
 .revision-diff > details > small { display: block; margin-block-start: .65rem; }
 .revision-diff pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 16rem; overflow: auto; font: inherit; margin-block: .35rem; }
+
+.writing-references, .writing-evidence, .writing-finding { min-width: 0; overflow-wrap: anywhere; }
+.writing-references, .writing-evidence { margin-block: .65rem; padding: .6rem .85rem; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--paper) 90%, var(--accent)); }
+.writing-references > summary, .writing-evidence > summary { cursor: pointer; font-weight: 600; }
+.writing-reference-body, .writing-source-fields, .writing-draft-sources { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; min-width: 0; }
+.writing-reference-body:not(:empty), .writing-source-fields:not(:empty) { padding-block-start: .6rem; }
+.writing-source, .writing-file-preview { padding: .65rem .75rem; border-radius: 9px; background: var(--paper); border: 1px solid var(--line); min-width: 0; }
+.writing-source summary { cursor: pointer; overflow-wrap: anywhere; }
+.writing-source summary small, .writing-evidence > small { margin-inline-start: .5rem; color: var(--muted); }
+.writing-parts { display: grid; gap: .35rem; max-block-size: 21rem; overflow: auto; }
+.writing-part { display: flex; align-items: flex-start; gap: .55rem; padding: .45rem .3rem; cursor: pointer; }
+.writing-part:has(:checked) { background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 6px; }
+.writing-part > span { min-width: 0; }
+.writing-part strong, .writing-part span span { display: block; overflow-wrap: anywhere; }
+.writing-part span span, .writing-evidence blockquote, .writing-file-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 12rem; overflow: auto; font: inherit; }
+.writing-evidence blockquote { margin: .45rem 0 .75rem; padding-inline-start: .7rem; border-inline-start: 2px solid var(--accent); }
+.writing-file-preview pre { margin: .35rem 0; color: var(--muted); }
+@container workspace (max-width: 630px) { .writing-source .grid-2 { grid-template-columns: minmax(0,1fr); } }

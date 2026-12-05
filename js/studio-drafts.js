@@ -39,6 +39,21 @@
     const [list,epoch]=await Promise.all([read(tx.objectStore('drafts').getAll()),read(tx.objectStore('library').get('creationEpoch'))]);
     replace(list,epoch);
   }
+  // A work-only edit in a second window does not change the library head.
+  // Check the specific manuscript before reopening it or sending its sources.
+  async function readCurrent(plan){
+    const db=root.TALibraryDB.database(),key=keyFor(plan);
+    if(!db)return rows.get(key);
+    const expected=generation,tx=db.transaction(['drafts','library']);
+    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+    const [row,epoch]=await Promise.all([read(tx.objectStore('drafts').get(key)),read(tx.objectStore('library').get('creationEpoch'))]);
+    if((epoch??0)!==expected || generation!==expected)throw Error('草稿已在另一窗口更新，请重新打开。');
+    if(row && (!isWork(row.plan) || !itemOperation(row.plan) || row.id!==keyFor(row.plan)))throw Error('草稿存储不可用');
+    const before=rows.get(key);
+    if(row)rows.set(key,row);else rows.delete(key);
+    if(before?.revision!==row?.revision)changed();
+    return row;
+  }
   const revisionOf = row => row?.revision ?? null;
   function updateFor(plan,remove=false){
     const id=keyFor(plan), expected=plan.draftRevision ?? null;
@@ -190,5 +205,5 @@
     draw();
     return draw;
   }
-  root.TAStudioDrafts={load,replace,keep,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
+  root.TAStudioDrafts={load,readCurrent,replace,keep,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
 })(globalThis);

@@ -19,6 +19,7 @@ async function nativeExit(){
     assert.equal(owner,win);assert.equal(options.defaultId,0);assert.equal(options.cancelId,0);asked++;return response;
   }},event=>event.sender===win.webContents && isTrustedSender(event,base)?win:null);
   ipcMain.handle('folders:get',()=>({}));
+  ipcMain.handle('restore-points:status',()=>({ok:true,value:{enabled:false,points:[]}}));
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
   const edit=value=>run(value=>{const el=document.querySelector('#lore-sample');el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));},value);
   async function event(name,action){
@@ -66,7 +67,11 @@ async function nativeExit(){
     await run(()=>TADialogueTestPanel.openCase(0,0));await edit('Discard on close');
     const closed=once(win,'closed',{signal:AbortSignal.timeout(7000)});win.close();await closed;
     assert.equal(asked,4,'explicit discard allows native close');
-  }finally{if(!win.isDestroyed())win.destroy();ipcMain.removeAllListeners('dialogue:confirm-unload');ipcMain.removeHandler('folders:get');}
+  }finally{
+    if(!win.isDestroyed())win.destroy();
+    ipcMain.removeAllListeners('dialogue:confirm-unload');
+    ipcMain.removeHandler('folders:get');ipcMain.removeHandler('restore-points:status');
+  }
 }
 
 suite('dialogue-tests',async({open,run,wait,click,input,download,win})=>{

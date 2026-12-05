@@ -22,6 +22,7 @@ suite('work-outcomes',async({open,run,wait,click:fixtureClick,input:fixtureInput
     }
   }
   async function log(){
+    await wait(()=>TAUI.state.route==='studio' && !!document.querySelector('.ai-task-log'),'studio task log');
     await run(()=>{document.querySelector('.ai-task-log').open=true;});
     await wait(()=>!!document.querySelector('#ai-task-select'),'saved requests');
   }
@@ -146,8 +147,9 @@ suite('work-outcomes',async({open,run,wait,click:fixtureClick,input:fixtureInput
   await expect('character','draft');await expect('world','recoverable');
   const scope=await run(()=>document.querySelector('[data-task-scope]').textContent);
   assert.match(scope,/Reference character · None selected/);assert.match(scope,/World book · None selected/);
-  await click(row('character')+' [data-outcome-open]');
   const plan=await run(()=>TAStudioDrafts.pending()[0].plan.id);
+  await click(row('character')+' [data-outcome-open]');
+  await wait(id=>document.activeElement?.closest('[data-plan]')?.dataset.plan===id && !document.activeElement.disabled,'resolved character draft',plan);
   await click('[data-plan="'+plan+'"] [data-apply]');
   await wait(()=>TAUI.state.lib.characters.some(c=>c.name==='Harbor keeper'),'adopt keeper');
   await log();await select(kept);await expect('character','adopted');

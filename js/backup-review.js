@@ -26,7 +26,7 @@
     return keys.length===Object.keys(b).length && keys.every(key=>own(b,key) && equal(a[key],b[key]));
   }
   const typeNames={characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
-    regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
+    writingReferences:'writing.title',regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
     'graph.nodes':'关系图','graph.edges':'关系图'};
   const schema=path=>path.filter(step=>typeof step==='string').map(key=>key.includes('.')?JSON.stringify([key]):key).join('.');
   const rowKey=(row,by)=>store().mergeRowKey(row,by);
@@ -53,9 +53,9 @@
     if(by==='extensionId' && (!a.every(row=>rowKey(row,by)!==undefined) || !b.every(row=>rowKey(row,by)!==undefined)))return null;
     return by;
   }
-  function plan(local,incoming) {
+  function plan(local,incoming,writingEditions=new Map()) {
     const current=store().verify(structuredClone(local)), rawIncoming=clone(incoming), divergent=new Set();
-    const info={divergedChats:divergent},proposed=store().merge(current,rawIncoming,info),conflicts=[];
+    const info={divergedChats:divergent,writingEditions},proposed=store().merge(current,rawIncoming,info),conflicts=[];
     const {source,aliases}=info.personas;
     // An ID collision does not make a handwritten work the destination of another device's request.
     for(const kind of ['characters','worldBooks']){
@@ -73,6 +73,9 @@
     }
     function walk(a,b,path,names,owner) {
       if(equal(a,b))return;
+      if(owner?.collection==='writingReferences' && path.length===owner.path.length){
+        add(path,names,owner,a,b);return;
+      }
       // Extensions define the contents and identity rules of native descriptor fields.
       if(owner?.collection==='personas' && path.length===owner.path.length+1 && path.at(-1)==='nativeExtras'){
         add(path,names,owner,a,b);return;
@@ -112,7 +115,7 @@
       } else add(path,names,owner,a,b);
     }
     walk(current,proposed,[],[],null);
-    return {current,proposed,incoming:source,rawIncoming,personaAliases:aliases,conflicts};
+    return {current,proposed,incoming:source,rawIncoming,personaAliases:aliases,writingEditions,conflicts};
   }
 
   function chooseValue(lib,c,value) {
@@ -129,7 +132,7 @@
   }
 
   function apply(preview,choices,live=preview.current,copies=new Map()) {
-    const active=live===preview.current?preview:plan(live,preview.rawIncoming);
+    const active=live===preview.current?preview:plan(live,preview.rawIncoming,new Map(preview.writingEditions));
     if(!equal([...preview.personaAliases],[...active.personaAliases]))throw new Error('资料库已变化，请重新打开。');
     const initial=new Map(preview.conflicts.map(c=>[c.key,c])),chosen=new Set();
     const result=clone(active.proposed),works=new Map();
@@ -188,10 +191,12 @@
       // A full backup copy keeps its own nested membership and order. For a partial
       // legacy record, retain fields the incoming work did not supply at all.
       const duplicate=clone({...merged,...source});
+      if(work.collection==='writingReferences')duplicate.edition=merged.edition;
       if(['characters','worldBooks'].includes(work.collection))copyOrigins(duplicate,source);
       addCopy(work.collection,rows,work.id,duplicate);
     }
-    if(copies.size)store().remapBackupReferences(result,active.current,copies);
+    if(copies.size || active.incoming.settings?.linkedReviewExceptions)
+      store().remapBackupReferences(result,active.current,copies,active.incoming);
     if(copies.has('worldBooks') && active.incoming.dialogueTests?.length){
       // A shared test stays with the local book. Its saved backup counterpart
       // belongs to the copied book even when both devices used the same test ID.

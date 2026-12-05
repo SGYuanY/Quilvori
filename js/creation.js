@@ -29,6 +29,7 @@
       modules: copy(state.modules || []),
       answers: copy((state.answers || []).filter(item => typeof item.answer === 'string' && item.answer.trim())),
       ideas: selectedIdeas(state.ideas),
+      ...(state.writingSelections?.some(row=>row.parts.length) ? {writingReferences:root.TAWritingSourceSession.request(state.writingSelections)} : {}),
       history: copy(
         (state.creationHistory || []).map(({ role, text }) => ({ role, text })),
       ),

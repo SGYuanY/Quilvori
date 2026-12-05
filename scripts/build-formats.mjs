@@ -136,5 +136,15 @@ await publish('js/personas.js', [
   ...await Promise.all(['phrases','review-phrases','ai','sync','panel'].map(async part =>
     (await readFile(path.join(root,'src/personas/persona-'+part+'.js'),'utf8')).trimEnd())),
 ]);
+await publish('js/writing-references.js', [
+  '/* Generated from src/creation/writing-*. */',compile('src/creation/writing-references.ts'),
+  ...await Promise.all(['session','phrases','review','panel'].map(async name=>
+    (await readFile(path.join(root,'src/creation/writing-source-'+name+'.js'),'utf8')).trimEnd())),
+]);
+await publish('js/linked-review.js', [
+  '/* Generated from src/collection/linked-review*. */',compile('src/collection/linked-review.ts'),
+  ...await Promise.all(['phrases','panel'].map(async name=>
+    (await readFile(path.join(root,'src/collection/linked-review-'+name+'.js'),'utf8')).trimEnd())),
+]);
 syncEntryScripts(root, {check: process.argv.includes('--check')});
 console.log('Verified typed formats, backup restore, AI work outcomes, file sync, work pages, player personas, dialogue tests, edit conflicts and HTML script order.');

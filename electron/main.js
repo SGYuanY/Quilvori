@@ -6,6 +6,7 @@ const { createFolderScan, sameFolder } = require('./folder-scan');
 const { downloadRemote } = require('./remote-import');
 const { isTrustedSender, installNavigationPolicy } = require('./navigation');
 const {installCaseUnload} = require('./case-unload');
+const {createRestorePoints} = require('./restore-points');
 const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
@@ -17,6 +18,8 @@ const themeInstall = require('./theme-install');
 const themeCatalog = require('../js/theme-catalog');
 const { MAX_BYTES: themeLimit } = require('../js/theme-format');
 const appRoot = path.resolve(__dirname, '..');
+const windowsBrand = process.platform === 'win32' ? require('./windows-brand') : null;
+if(windowsBrand)app.setAppUserModelId(windowsBrand.appId);
 const linkRequests = new Map();
 const modelVault = require('./model-credentials').credentialVault(safeStorage);
 
@@ -26,6 +29,7 @@ const primaryInstance = app.requestSingleInstanceLock();
 let mainWindow = null;
 
 const folders = createFolderScan(path.join(app.getPath('userData'), 'folders.json'), fs.promises);
+const restorePoints=createRestorePoints(app.getPath('userData'));
 const fileServices={characters:cardFiles.createCardSync(app.getPath('userData')),worldBooks:worldFiles.createWorldSync(app.getPath('userData'))};
 const selectedFiles=syncDirectories.createSyncDirectory(fileServices);
 
@@ -47,6 +51,7 @@ function createWindow() {
     },
   });
   mainWindow = win;
+  if(windowsBrand)win.setAppDetails(windowsBrand.windowDetails(app,shell,appRoot));
   win.on('closed', () => { if (mainWindow === win) {selectedFiles.invalidate();mainWindow = null;} });
   win.webContents.on('did-start-navigation',details=>{
     if(details.isMainFrame && !details.isSameDocument)selectedFiles.invalidate();
@@ -89,6 +94,29 @@ function ownsWindow(event, owner) {
 }
 
 installCaseUnload(ipcMain,dialog,event=>ownsWindow(event,mainWindow)?mainWindow:null);
+
+function restorePointHandler(action,operation){
+  handleTrusted('restore-points:'+action,async(event,...args)=>{
+    const owner=mainWindow;
+    if(!ownsWindow(event,owner))return {ok:false,code:'points.stale'};
+    try{return {ok:true,value:await operation(owner,event,...args)};}
+    catch(error){
+      const codes=['points.stale','points.damaged','points.separate','points.folderError','points.configError'];
+      return {ok:false,code:codes.includes(error.code)?error.code:'points.folderError'};
+    }
+  });
+}
+restorePointHandler('status',()=>restorePoints.status());
+restorePointHandler('pick',async(owner,event)=>{
+  const choice=await dialog.showOpenDialog(owner,{properties:['openDirectory','createDirectory']});
+  if(choice.canceled || !choice.filePaths[0])return null;
+  if(!ownsWindow(event,owner))throw Object.assign(new Error(),{code:'points.stale'});
+  return restorePoints.select(choice.filePaths[0]);
+});
+restorePointHandler('enable',(_owner,_event,generation,enabled)=>restorePoints.enable(generation,enabled));
+restorePointHandler('save',(_owner,_event,input)=>restorePoints.save(input));
+restorePointHandler('read',(_owner,_event,generation,id)=>restorePoints.read(generation,id));
+restorePointHandler('check',(_owner,_event,generation,id)=>restorePoints.read(generation,id,true));
 
 handleTrusted('folders:get', () => folders.getPaths());
 // Electron's rejected invoke promises discard custom properties. Send the public

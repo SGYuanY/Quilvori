@@ -56,6 +56,10 @@
       if(!object(p.creationInput))fail('draft.creationInput');
       const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId','castIds']);
       if(!own(input,'modules'))input.modules=root.NIJANCreation.modulesForDraft(p,plans);
+      if(own(p.creationInput,'writingSelections')){
+        if(!root.TAWritingSourceSession?.valid(p.creationInput.writingSelections))fail('draft.writingSelections');
+        input.writingSelections=root.TAWritingSourceSession.snapshot(p.creationInput.writingSelections);
+      }
       if(!Array.isArray(input.modules)||!input.modules.every(m=>text(m)&&own(root.NIJANAI.MODULES,m)))fail('draft.creationInput.modules');
       if(own(input,'brief')&&!text(input.brief))fail('draft.brief');
       if(own(input,'castIds')){
@@ -67,6 +71,9 @@
       for(const key of ['answers','ideas'])if(input[key]!=null&&(!Array.isArray(input[key])||
         !input[key].every(v=>object(v) && (key==='answers'?text(v.question)&&text(v.answer):text(v.text)))))fail('draft.'+key);
       plan.creationInput=input;
+    }
+    if(p.writingReport && kind==='characters'){
+      plan.writingReport=root.TAWritingSourceReview.forPlan({...plan,writingReport:p.writingReport});
     }
     if(p.draftDiff!=null){
       if(!Array.isArray(p.draftDiff)||!p.draftDiff.every(object))fail('draft.draftDiff');
@@ -135,7 +142,7 @@
     const out=structuredClone(local), copies=[], batchMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map();
-    for(const kind of ['characters','worldBooks','personas','assets','stickerPacks']){
+    for(const kind of ['characters','worldBooks','personas','assets','stickerPacks','writingReferences']){
       for(const item of library[kind] || []){
         owners.set(entity(kind,idKey(item.id)),item.id);
         if(kind==='worldBooks')bookEntries.set(item.id,item.entries);
@@ -228,6 +235,8 @@
             const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);
           }
           if(p.creationInput?.castIds)p.creationInput.castIds=p.creationInput.castIds.map(id=>incomingId('characters',id));
+          if(p.creationInput?.writingSelections)for(const source of p.creationInput.writingSelections)source.id=incomingId('writingReferences',source.id);
+          if(p.writingReport?.writingSelections)for(const source of p.writingReport.writingSelections)source.id=incomingId('writingReferences',source.id);
           projected.push(d);
         }
         return projected;
@@ -257,10 +266,19 @@
     for(const source of incoming.records) {
       const row=structuredClone(source);
       if(batchMap.has(row.workBatch))row.workBatch=batchMap.get(row.workBatch);
+      for(const document of row.writingSelections || [])document.id=incomingId('writingReferences',document.id);
       const asId=id=>id===row.id ? row : {...row,id,workOrigin:row.workOrigin || row.id};
       const sameAt=id=>{
         const known=byRecord.get(id);
-        return known && (equal(known,asId(id)) || (!known.workOrigin && !row.workOrigin && equal(known,{...row,id})));
+        if(!known)return false;
+        // A reader predating reference files can have saved the same receipt without its excerpts.
+        const selected=known.writingSelections || row.writingSelections;
+        const complete=r=>selected && !r.writingSelections ? {...r,writingSelections:selected} : r;
+        const prior=complete(known);
+        if(!equal(prior,complete(asId(id))) &&
+          (known.workOrigin || row.workOrigin || !equal(prior,complete({...row,id}))))return false;
+        if(selected && !known.writingSelections)known.writingSelections=selected;
+        return true;
       };
       if(sameAt(row.id) || [...byRecord.keys()].some(id=>id.startsWith(row.id+'~backup') && sameAt(id)))continue;
       const name=available(row.id,new Set(byRecord.keys()));

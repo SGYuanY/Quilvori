@@ -877,6 +877,7 @@
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
+      'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
       discuss:['创作沟通'], questions:['创作追问'], ideas:['创作灵感'], utility:['辅助任务'],
       'organize:character':['角色卡整理分栏'], 'organize:world':['世界书条目整理'], test:['连接测试','接口测试'],
@@ -887,6 +888,13 @@
   function describeScope(task,label,input){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    if(task==='linked-review'){
+      add('世界书条目',input.change.title);
+      for(const part of input.passages)add('角色卡',part.character+' / '+tr(ai.CARD_FIELDS[part.field] || part.field));
+      return lines.join('\n');
+    }
+    for(const source of input.writingReferences || [])add('writing.title',source.file+' · '+tr('writing.'+source.use)+' · '+source.excerpts.map(p=>p.location).join(' / '));
+    if(task==='source-review')return lines.join('\n');
     if(task==='persona-revise') {
       add('persona.titlePage',input.persona.name);
       add('可修改栏位',['名称','persona.aiFieldTitle','描述'].map(tr).join(', '));
@@ -929,11 +937,18 @@
     )
       throw new Error("先写下创作要求。");
     const serialized = JSON.stringify(input);
+    if(input.writingReferences?.length && serialized.length>350000)throw new Error(tr('writing.tooMuch'));
     if(task==='pair-review' && serialized.length>350000)throw new Error(tr('pair.tooLarge'));
     if (serialized.length > 350000)
       throw new Error(
         "本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。",
       );
+    let writingSelections;
+    if (['create:character','create:world'].includes(task) && input.writingReferences?.length && options?.writingSelections?.length) {
+      const sources=root.TAWritingSourceSession, selected=sources.snapshot(options.writingSelections);
+      // Archive only selections that actually appear in this specific outgoing request.
+      if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
+    }
     const instruction = systemPrompt(root.NIJANAI.prompt(task, input), task);
     const response = await complete(
       [
@@ -963,16 +978,24 @@
         }
         const problems=new Set(invalid);
         if(!report.results[kind])problems.add(kind);
-        response.record.status=!results.length ? 'error' : problems.size ? 'partial' : 'validated';
+        // A completed reply can contain only the other work. The archive already offers it for manual recovery.
+        let recoverable=results.length>0;
+        if(!recoverable && report.ignored.length){
+          const extras=root.NIJANCreationOutput.collect(response.text,report.ignored,input);
+          recoverable=Object.keys(extras.results).length>0;
+        }
+        response.record.status=!recoverable ? 'error' : problems.size ? 'partial' : 'validated';
         response.record.error=[...problems].map(key=>report.errors[key]).filter(Boolean).join(' · ');
         response.record.result=report.results[kind];
+        if(recoverable && writingSelections)response.record.writingSelections=writingSelections;
         await root.TACreationRecords?.save(response.record);
         notify(response.record);
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
       }
       result = root.NIJANAI.validate(task, taskOutput(task,response.text), input);
-      response.record.status = task==='pair-review' && result.omitted?.length ? "partial" : "validated";
+      const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
+      response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
       if (task === "review") response.record.reviewSource = serialized;
       notify(response.record);

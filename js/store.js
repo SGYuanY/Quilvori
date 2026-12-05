@@ -31,6 +31,7 @@
       version: 1,
       meta: { name: '我的酒馆库', updatedAt: now(), seeded: false },
       characters: [],
+      writingReferences: [],
       personas: [],
       worldBooks: [],
       dialogueTests: [],
@@ -352,6 +353,7 @@
 
   // Only describe fields the workshop reads. Native ST settings and extension metadata pass through untouched.
   const rowTypes = {
+    writingReferences: {text:['name','format','encoding','edition']},
     personas: {text:['profile','avatarKey','name','title','description','lorebook']},
     characters: {
       text: ['name','description','personality','scenario','first_mes','mes_example','creator','creator_notes','system_prompt','post_history_instructions'],
@@ -390,6 +392,23 @@
   function sameId(left,right) {
     const key=idKey(left);
     return key!==undefined && key===idKey(right);
+  }
+  function linkedMarkerParts(key){
+    let parts;
+    try{parts=JSON.parse(key);}catch{return null;}
+    if(!Array.isArray(parts) || parts.length!==6)return null;
+    const [book,entry,card,field,index,start]=parts;
+    if(![book,entry,card].every(validId) || typeof field!=='string' ||
+      !(index===null || Number.isSafeInteger(index) && index>=0) || !Number.isSafeInteger(start) || start<0)return null;
+    return [idKey(book),idKey(entry),idKey(card),field,index,start];
+  }
+  function normalizeLinkedMarkers(markers){
+    const output=new Map();
+    for(const [key,stamp] of Object.entries(markers)){
+      const parts=linkedMarkerParts(key),canonical=parts?JSON.stringify(parts):key;
+      if(key===canonical || !output.has(canonical))output.set(canonical,stamp);
+    }
+    return Object.fromEntries(output);
   }
   function sameDialogueOwner(a,b) {
     return sameId(a.bookId,b.bookId) || (a.bookId===null && b.bookId===null && sameId(a.detachedBookId,b.detachedBookId));
@@ -469,6 +488,10 @@
         row[field] = list;
       }
       for (const child of rule.children || []) row[child] = checkedRows(row,child,path + '.' + child);
+      if(path==='writingReferences'){
+        if(!root.TAWritingReferences && typeof module!=='undefined' && module.exports)require('./writing-references');
+        if(typeof row.edition!=='string' || !row.edition.trim() || !root.TAWritingReferences?.valid(row))invalid(location);
+      }
       if (path==='dialogueTests') {
         if (row.bookId===null ? !validId(row.detachedBookId) : !validId(row.bookId) || own(row,'detachedBookId'))
           invalid(location+'.bookId');
@@ -542,6 +565,7 @@
     lib.memoryHtml ??= '';
     lib.meta = { ...base.meta, ...objectField(input,'meta') };
     lib.settings = { ...base.settings, ...objectField(input,'settings') };
+    if(isRecord(lib.settings.linkedReviewExceptions))lib.settings.linkedReviewExceptions=normalizeLinkedMarkers(lib.settings.linkedReviewExceptions);
     if (own(lib.settings,'folderImports')) lib.settings.folderImports = objectField(lib.settings,'folderImports','settings.folderImports');
     for (const field of topRows) lib[field] = checkedRows(input,field);
     if (own(input,'worldBooks')) resolveDialogueTestLinks(lib.dialogueTests,lib.worldBooks);
@@ -864,7 +888,14 @@
     }
     return json.length;
   }
-  function save(library,options){return withLegacyLock(()=>saveLegacy(library,options));}
+  function protectLegacyReplacement(action){
+    if(root.nijanDesktop?.restorePoints && root.TARestorePoints)return root.TARestorePoints.beforeChange().then(()=>withLegacyLock(action));
+    return withLegacyLock(action);
+  }
+  function save(library,options){
+    const commit=()=>saveLegacy(library,options);
+    return options?.replacement?protectLegacyReplacement(commit):withLegacyLock(commit);
+  }
 
   // Shared with the conflict preview, including its paths back into the original
   // backup. Extension-defined records retain the identity semantics of their data.
@@ -949,7 +980,7 @@
 
   // A merge keeps existing links on their original works. Links brought in by
   // the backup use the actual destination ID, including a newly chosen copy.
-  function remapBackupReferences(result,original,copies) {
+  function remapBackupReferences(result,original,copies,incoming) {
     const indexes=new WeakMap();
     function record(rows,id,field='id') {
       const key=idKey(id);
@@ -1023,6 +1054,34 @@
     for(const [key,source] of Object.entries(result.settings.folderImports || {})){
       if(own(folderCollections,source?.kind))link(source,original.settings.folderImports?.[key],'id',folderCollections[source.kind]);
     }
+    const imported=incoming?.settings?.linkedReviewExceptions,markers=result.settings.linkedReviewExceptions;
+    if(!isRecord(imported) || !isRecord(markers))return;
+    const local=original.settings?.linkedReviewExceptions || {};
+    const binding=card=>card?.embeddedBookId ?? card?.source?.embeddedBookId;
+    for(const [key,stamp] of Object.entries(imported)){
+      const parts=linkedMarkerParts(key);if(!parts)continue;
+      const [bookId,entryId,cardId]=parts;
+      const book=record(result.worldBooks,copies?.get('worldBooks')?.get(bookId) ?? bookId);
+      const card=record(result.characters,copies?.get('characters')?.get(cardId) ?? cardId);
+      const entry=record(book?.entries,entryId);
+      const sourceBook=record(incoming.worldBooks,bookId),sourceCard=record(incoming.characters,cardId);
+      // A complete backup proves both owners. A partial settings import can
+      // still use an existing relationship, but never borrow a contradictory one.
+      const owned=(!incoming.worldBooks || sourceBook && (!sourceBook.entries || record(sourceBook.entries,entryId))) &&
+        (!incoming.characters || sourceCard && sameId(binding(sourceCard),bookId));
+      const validTarget=owned && entry && card && sameId(binding(card),book?.id);
+      if(validTarget && sameId(book.id,bookId) && sameId(card.id,cardId)){
+        if(!own(markers,key))markers[key]=stamp;
+        continue;
+      }
+      // The ordinary settings merge may have placed the backup stamp on the old key.
+      // Restore the local decision there before assigning the backup to its actual pair.
+      if(own(local,key))markers[key]=local[key];else delete markers[key];
+      if(validTarget){
+        parts[0]=idKey(book.id);parts[1]=idKey(entry.id);parts[2]=idKey(card.id);
+        markers[JSON.stringify(parts)]=stamp;
+      }
+    }
   }
 
   function merge(base, incoming, review) {
@@ -1030,6 +1089,8 @@
     const local = verify(base);
     if (!isRecord(incoming)) invalid('library');
     const verified=normalize(incoming);
+    if(isRecord(incoming.settings?.linkedReviewExceptions))incoming={...incoming,settings:{...incoming.settings,
+      linkedReviewExceptions:verified.settings.linkedReviewExceptions}};
     // Identify cases detached in the incoming library before a local book with
     // the same ID could make them appear attached in the combined library.
     if (own(incoming,'dialogueTests') && own(incoming,'worldBooks'))
@@ -1057,7 +1118,21 @@
       return Array.from(ids, id => {
         const local=old.get(id);
         if(!incoming.has(id))return structuredClone(local);
-        const row=combine(local,incoming.get(id),path);
+        let row;
+        if(path==='writingReferences'){
+          // A saved edition owns its filename, decoder, ordered passages and metadata together.
+          row=structuredClone(incoming.get(id));
+          if(local){
+            const identical=['name','format','encoding','parts'].every(field=>sameValue(row[field],local[field]));
+            if(identical)row.edition=local.edition;
+            else if(row.edition===local.edition){
+              // An imported backup can reuse a token for different text. Keep the
+              // assigned token stable through rechecking this preview before commit.
+              row.edition=review?.writingEditions?.get(id) || uid('edition');
+              review?.writingEditions?.set(id,row.edition);
+            }
+          }
+        }else row=combine(local,incoming.get(id),path);
         // History, selection and file bindings still use the local persisted type.
         if(local && (by==='id' || by==='characterId'))row[by]=local[by];
         if(local && by==='bookmark' && own(local,'id'))row.id=local.id;
@@ -1144,12 +1219,12 @@
     const out = combine(local,incoming,'');
     if (!review && local.memoryHtml.trim()) out.memoryHtml = local.memoryHtml;
     const result=verify(out);
-    remapBackupReferences(result,local);
+    remapBackupReferences(result,local,undefined,incoming);
     return result;
   }
 
   function erase(library,guard) {
-    return withLegacyLock(()=>{
+    return protectLegacyReplacement(()=>{
       saveLegacy(library,{replacement:true,guard});
       localStorage.removeItem(PREVIOUS);
     });

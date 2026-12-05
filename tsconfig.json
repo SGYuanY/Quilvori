@@ -16,6 +16,8 @@
     "src/sync/file-hints.ts",
     "src/formats/portrait-image.ts",
     "src/collection/entry-impact.ts",
+    "src/collection/linked-review.ts",
+    "src/creation/writing-references.ts",
     "src/collection/work-page.ts",
     "src/storage/record-edits.ts",
     "src/storage/entry-undo.ts",

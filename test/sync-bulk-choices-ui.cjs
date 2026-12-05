@@ -92,6 +92,7 @@ suite('sync-bulk-choices',async({open,run,wait,click,input,file,download,win})=>
   const services={worldBooks:createWorldSync(profile),characters:createCardSync(profile)};
   let writes=0;
   const handlers={
+    'restore-points:status':()=>({enabled:false,points:[]}),
     'world-sync:pick':()=>services.worldBooks.bind(worldPath),
     'world-sync:read':target=>services.worldBooks.read(target),
     'world-sync:write':(...args)=>{writes++;return services.worldBooks.write(...args);},

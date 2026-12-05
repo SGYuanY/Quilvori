@@ -180,6 +180,7 @@
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
       editor.querySelector('.ws-editor-heading .row').prepend(impact);
+      root.TALinkedReviewPanel.mount(editor.querySelector('.ws-editor-heading .row'),book,current,loreUndo);
       root.TAStoryEditor.mount(editor.querySelector('[data-story-editor]'), {
         book, entry:current,
         onChange(nextRule,expected) {

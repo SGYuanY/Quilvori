@@ -69,7 +69,12 @@ async function verifyLegacyPreview(){
   await load();
   const row='[data-open-draft="'+ids.plan+'"]', adopt='[data-plan="'+ids.plan+'"] [data-apply]', open='[data-open-delivery="'+ids.plan+'"]';
   assert.ok(await run(sel=>!!document.querySelector(sel),row),'old window preview should migrate directly onto the home shelf');
-  await click(row);await click(adopt);
+  async function adoptFromShelf(){
+    await click(row);
+    await wait(sel=>TAUI.state.route==='studio' && document.querySelector(sel)?.disabled===false,'reopened migrated draft',adopt);
+    await click(adopt);
+  }
+  await adoptFromShelf();
   await wait(()=>TAUI.state.lib.characters.some(c=>c.name==='Legacy lighthouse keeper'),'adopt migrated work');
   assert.equal(await run(()=>TAUI.state.lib.characters.find(c=>c.name==='Legacy lighthouse keeper').id),ids.entity);
   await click('#ai-undo');
@@ -77,7 +82,7 @@ async function verifyLegacyPreview(){
   await click('[data-nav=home]');
   const recovered=await run(()=>TAStudioDrafts.pending().find(r=>r.plan.batchId==='legacy-fixture-batch'));
   assert.equal(recovered.plan.id,ids.plan);assert.equal(recovered.plan.operations[0].value.id,ids.entity);
-  await click(row);await click(adopt);await wait(()=>!!document.querySelector('[data-open-delivery]'),'adopt again');
+  await adoptFromShelf();await wait(()=>!!document.querySelector('[data-open-delivery]'),'adopt again');
   await click(open);
   assert.equal(await run(()=>TAUI.state.sel.character),ids.entity);
   await click('[data-act=del]');await click('#modal-root [data-act=yes]');

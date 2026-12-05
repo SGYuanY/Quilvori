@@ -6,6 +6,16 @@
   const works=['character','world'];
   const isWork=record=>works.some(kind=>record?.task==='create:'+kind);
   const time=row=>typeof row.startedAt==='string' ? row.startedAt : '';
+  function writingSnapshot(record){
+    if(!isWork(record) || !record.output?.trim() || record.emptyReason || record.errorCode ||
+      !['validated','partial'].includes(record.status) || record.writingSelections===undefined)return;
+    const sources=root.TAWritingSourceSession;
+    const selected=sources.snapshot(record.writingSelections);
+    if(!selected.length)return;
+    // Imported records must fit the same input limit as the request they describe.
+    if(JSON.stringify(sources.request(selected)).length>350000)throw Error('writing.tooMuch');
+    return selected;
+  }
   function portable(record){
     const row={};
     const fields=['id','task','label','model','startedAt','finishedAt','status','output','workOrigin','workBatch','workRun','workKinds','workSelection'];
@@ -17,6 +27,8 @@
     for(const key of fields){
       if(record[key]!==undefined)row[key]=record[key];
     }
+    const selected=writingSnapshot(record);
+    if(selected)row.writingSelections=selected;
     if(row.emptyReason){
       row.output='';
       if(!['error','cancelled'].includes(row.status))row.status='error';
@@ -57,7 +69,7 @@
       }
       if(record.epoch!==generation)return;
       if(!db)throw new Error('存储不可用');
-      // Persist the response and its recovery metadata, omitting credentials and reference material.
+      // Only recoverable responses carry the same excerpts that were sent with the request.
       const row=portable(record);
       let current=false;
       let kept=[];
@@ -91,5 +103,5 @@
     }catch(_){record.archiveWarning=record.output?.trim()?'原始正文只保留在当前窗口，请复制后再关闭。':'任务状态只保留在当前窗口。';}
   }
   function reset(epoch){generation=epoch ?? generation+1;saved.clear();}
-  root.TACreationRecords={load,save,history,reset,replace,portable,sourceKey,isWork,epoch:()=>generation};
+  root.TACreationRecords={load,save,history,reset,replace,portable,writingSnapshot,sourceKey,isWork,epoch:()=>generation};
 })(globalThis);

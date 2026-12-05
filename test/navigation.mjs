@@ -160,7 +160,8 @@ function mainEnvironment(options = {}) {
     promises: options.folderIO || { readFile: async () => JSON.stringify(configured) },
   };
   const app = new EventEmitter();
-  Object.assign(app, { getName: () => 'Quilvori', getLocale: ()=>'en-US', getPath: name => paths[name], setPath: (name, value) => { paths[name] = value; },
+  Object.assign(app, { isPackaged: true, getName: () => 'Quilvori', getLocale: ()=>'en-US', getPath: name => paths[name], setPath: (name, value) => { paths[name] = value; },
+    setAppUserModelId: id => { lifecycle.appId = id; },
     requestSingleInstanceLock: () => { lifecycle.lockedProfiles.push(paths.userData); return options.lock !== false; },
     quit: () => { lifecycle.quits++; }, isReady: () => lifecycle.ready,
     whenReady: () => ({ then: run => { lifecycle.readyCallbacks.push(run); if (options.ready !== false) { lifecycle.ready = true; run(); } } }),
@@ -170,6 +171,7 @@ function mainEnvironment(options = {}) {
     BrowserWindow: class extends EventEmitter {
       constructor(options) { super(); this.options = options; this.webContents = contents(); this.actions = []; this.destroyed = false; this.minimized = false; windows.push(this); }
       loadFile(file) { this.loaded = file; }
+      setAppDetails(details) { this.appDetails = details; }
       isDestroyed() { return this.destroyed; }
       isMinimized() { return this.minimized; }
       restore() { this.minimized = false; this.actions.push('restore'); }
@@ -251,6 +253,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
   const env = mainEnvironment();
   assert.deepEqual([...env.handlers.keys()].sort(), [
     'model-key:seal','model-key:open',
+    'restore-points:status','restore-points:pick','restore-points:enable','restore-points:save','restore-points:read','restore-points:check',
     'folders:get','folders:pick','folders:list','folders:read','folders:writeExpressions','bundles:install',
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
@@ -473,7 +476,14 @@ await test('repeated starts restore and focus the existing window without creati
 
 await test('closing all windows exits on Windows and Linux while macOS activation recreates one', () => {
   for (const platform of ['win32', 'linux', 'darwin']) {
-    const env = mainEnvironment({ platform }); env.windows[0].close(); env.app.emit('window-all-closed');
+    const env = mainEnvironment({ platform });
+    if (platform === 'win32') {
+      assert.equal(env.lifecycle.appId, 'io.github.shangguanqian.quilvori');
+      assert.equal(env.windows[0].appDetails.appId, env.lifecycle.appId);
+    } else {
+      assert.equal(env.windows[0].appDetails, undefined);
+    }
+    env.windows[0].close(); env.app.emit('window-all-closed');
     assert.equal(env.lifecycle.quits, platform === 'darwin' ? 0 : 1);
     if (platform === 'darwin') {
       env.app.emit('activate'); assert.equal(env.windows.length, 2); assert.equal(env.windows[1].loaded, path.join(appRoot, 'index.html'));

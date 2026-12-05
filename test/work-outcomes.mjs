@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-const root=vm.createContext({structuredClone});
-for(const name of ['work-outcomes','creation-records','work-backup','store','formats','backup-review']){
+const root=vm.createContext({structuredClone,TextDecoder,TextEncoder});
+for(const name of ['png','writing-references','work-outcomes','ai-tasks','creation-records','work-backup','store','formats','backup-review']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),root);
 }
 const {TAWorkOutcomes:out,TACreationRecords:archive,TAWorkBackup:backups}=root;
@@ -85,6 +85,82 @@ test('archive aliases preserve stable record identity and merging the same backu
   assert.equal(state(resolve(renamed,merged.records,library),'character').workId,'remapped');
   assert.equal(state(resolve(merged.records[0],merged.records,library),'character').workId,'L');
   assert.equal(backups.merge(merged,incoming,library).state.records.length,2);
+});
+
+test('archived selections follow a split source and can enrich a matching older response exactly once',()=>{
+  const library=edition=>{
+    const lib=root.TAStore.emptyLibrary();
+    const doc=root.TAWritingReferences.parse('Archive.txt',new TextEncoder().encode('# Pier\n'+edition));
+    lib.writingReferences=[{id:'file',edition,...doc}];
+    return lib;
+  };
+  const local=library('Local setting'),incoming=library('Backup setting');
+  const preview=root.TABackupReview.plan(local,incoming),maps=new Map();
+  const source=preview.conflicts.find(row=>row.owner?.collection==='writingReferences');
+  assert.ok(source);
+  const final=root.TABackupReview.apply(preview,new Map([[source.key,'copy']]),local,maps);
+  const copy=final.writingReferences.find(row=>row.id!=='file');
+  assert.ok(copy);
+  const doc=incoming.writingReferences[0],selection=root.TAWritingSourceSession.select(doc,[doc.parts[0].key]);
+  const asState=records=>({drafts:[],versions:[],limits:[],records});
+  const legacy=record('source','hash'),withSource={...legacy,writingSelections:[selection]};
+  const first=backups.merge(asState([legacy]),asState([withSource]),final,maps).state;
+  assert.equal(first.records.length,1);
+  assert.equal(first.records[0].writingSelections[0].id,copy.id);
+  assert.equal(first.records[0].writingSelections[0].parts[0].text,'Backup setting');
+  assert.equal(withSource.writingSelections[0].id,'file');
+  assert.equal(legacy.writingSelections,undefined);
+  assert.equal(backups.merge(first,asState([withSource]),final,maps).state.records.length,1);
+  assert.equal(backups.merge(first,asState([legacy]),final,maps).state.records.length,1);
+  const different=structuredClone(withSource);different.writingSelections[0].note='A different instruction';
+  const split=backups.merge(first,asState([different]),final,maps).state;
+  assert.equal(split.records.length,2);
+  assert.equal(split.records[1].workOrigin,legacy.id);
+  assert.equal(backups.merge(split,asState([different]),final,maps).state.records.length,2);
+});
+
+test('copying a source in a backup remaps the separate report selection without changing the generation scope',()=>{
+  const reference=(id,edition,line)=>({id,edition,...root.TAWritingReferences.parse('Guide.txt',new TextEncoder().encode(line))});
+  const selected=doc=>root.TAWritingSourceSession.select(doc,[doc.parts[0].key]);
+  const original=reference('generation','one','East gate.'),checked=reference('review','two','West gate.');
+  const incoming=root.TAStore.emptyLibrary();incoming.writingReferences=[original,checked];
+  const local=root.TAStore.emptyLibrary();local.writingReferences=[original,reference('review','local','North gate.')];
+  const preview=root.TABackupReview.plan(local,incoming),maps=new Map();
+  const copies=new Map(preview.conflicts.filter(c=>c.owner?.collection==='writingReferences').map(c=>[c.key,'copy']));
+  const merged=root.TABackupReview.apply(preview,copies,local,maps);
+  const card={id:'pilot',name:'Pilot',description:'She enters the eastern gate.'};
+  const p=plan('draft','character',card,{result:{character:card},creationInput:{modules:['character'],writingSelections:[selected(original)]}});
+  p.operations[0].key='add-pilot';
+  const scope=[selected(checked)],input=root.TAWritingSourceReview.context(card,scope);
+  const finding={source:0,excerpt:0,sourceQuote:'West gate',field:'description',draftQuote:'eastern gate',note:'Check the direction.'};
+  p.writingReport={stamp:root.TAWritingSourceReview.stamp(input),findings:[finding],omitted:0,writingSelections:scope};
+  const empty={drafts:[],records:[],limits:[],versions:[]};
+  const incomingState=backups.normalize({...empty,drafts:[{time:1,plan:p}]});
+  const result=backups.merge(empty,incomingState,merged,maps).state;
+  const restored=backups.normalize(result).drafts[0].plan;
+  assert.equal(restored.creationInput.writingSelections[0].id,'generation');
+  assert.equal(restored.writingReport.writingSelections[0].id,maps.get('writingReferences').get('review'));
+  assert.equal(restored.writingReport.writingSelections[0].parts[0].text,'West gate.');
+  assert.equal(restored.writingReport.findings.length,1);
+  assert.equal(backups.merge(result,incomingState,merged,maps).state.drafts.length,1,'a repeated merge reuses the same review');
+  restored.operations[0].value.description+=' The old quotation is still present.';
+  assert.equal(root.TAWritingSourceReview.forPlan(restored).stale,true,'edits to the rest of a checked field also expire the report');
+});
+
+test('only eligible archived excerpts pass the portable selection schema and request size limit',()=>{
+  const doc={id:'source',edition:'print',...root.TAWritingReferences.parse('Cast.txt',new TextEncoder().encode('Eyes: grey.'))};
+  const selected=root.TAWritingSourceSession.select(doc,[doc.parts[0].key]);
+  const work=record('source','hash',{writingSelections:[{...selected,otherText:'NOT_SELECTED'}]});
+  const asState=records=>({drafts:[],versions:[],limits:[],records});
+  assert.doesNotMatch(JSON.stringify(backups.normalize(asState([work]))),/NOT_SELECTED/);
+  assert.throws(()=>backups.normalize(asState([{...work,writingSelections:[{}]}])));
+  const oversized=structuredClone(selected);oversized.parts[0].text='x'.repeat(350000);
+  assert.throws(()=>backups.normalize(asState([{...work,writingSelections:[oversized]}])),/writing.tooMuch/);
+  for(const status of ['running','received','received_raw','needs_input','error','cancelled']){
+    const {writingSelections}=archive.portable({...work,status});
+    assert.equal(writingSelections,undefined,status);
+  }
+  assert.equal(archive.portable({...work,status:'error',errorCode:'incomplete-output'}).writingSelections,undefined);
 });
 
 test('a full-backup merge assigns a response only to the work that owns it',()=>{

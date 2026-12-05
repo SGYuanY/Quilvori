@@ -8,6 +8,16 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
+## In development · 1.1.0
+
+In **AI Studio → Create**, open **Writing references** under your brief and drop in TXT or JSON files. Preview the encoding, save the files, and choose the exact passages for this request. **Select for my brief** matches locally. Give each source a purpose such as established facts or style. A draft keeps the text it received, even when a file changes. **Check draft against references** compares a generated card with those passages and links a quoted finding to a targeted revision.
+
+The check reopens with the draft and travels in its full backup. If another window revises the same draft while you are picking passages, you can compare the saved selection with your pending choices before sending.
+
+In the world-book editor, compare an entry with its earlier text or a saved snapshot. Check the passages in the associated cards, keep an intentional exception, or send selected passages for semantic review. Changing which cards participate preserves your choices for individual passages. Each proposed change includes quotations. Accepted edits support snapshots and undo.
+
+On desktop, **Backup → Local restore points** lets you choose a separate folder. After edits settle, Quilvori rehearses the backup and keeps up to five verified copies. The startup recovery screen can read these copies if the active library goes missing. Full local backups contain imported writing references and the excerpts saved with drafts.
+
 ## Major release · 1.0.0
 
 Give Iris a sealed letter and she learns the captain survived. Burn it and the secret stays closed on that branch. In **World books**, you can author both choices, rehearse them, and export the companion extension to play the scene in SillyTavern.

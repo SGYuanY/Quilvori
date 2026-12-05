@@ -1,0 +1,107 @@
+/* Evidence addresses refer to the exact excerpts and draft fields in this request. */
+(function(root){
+  'use strict';
+  const tr=k=>root.TAUI.t(k);
+  const fields=['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes'];
+  const prompt='核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。遵守每个片段所属文件的用途与作者 note。逐项返回 {"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}。只列有两处原文支持的差异，没有则返回空 findings。';
+  function context(card,selections){
+    const values={};
+    for(const field of fields){
+      if(typeof card[field]==='string')values[field]=card[field];
+      else if(Array.isArray(card[field]))values[field]=card[field].filter(v=>typeof v==='string');
+    }
+    return {fields:values,writingReferences:root.TAWritingSourceSession.request(selections)};
+  }
+  function validate(raw,input){
+    if(!Array.isArray(raw.findings))throw Error('writing.badEvidence');
+    const findings=[],seen=new Set();
+    for(const item of raw.findings){
+      const src=Number.isSafeInteger(item?.source) && input.writingReferences[item.source];
+      const excerpt=src && Number.isSafeInteger(item.excerpt) && src.excerpts[item.excerpt];
+      const field=fields.includes(item?.field) && input.fields[item.field];
+      if(!excerpt || !field || ![item.sourceQuote,item.draftQuote,item.note].every(x=>typeof x==='string' && x.trim()) ||
+         !excerpt.text.includes(item.sourceQuote) || ![field].flat().some(v=>v.includes(item.draftQuote)))continue;
+      const key=JSON.stringify([item.source,item.excerpt,item.field,item.sourceQuote,item.draftQuote]);
+      if(seen.has(key))continue;
+      seen.add(key);
+      findings.push({source:item.source,excerpt:item.excerpt,field:item.field,sourceQuote:item.sourceQuote,draftQuote:item.draftQuote,note:item.note});
+    }
+    if(raw.findings.length && !findings.length)throw Error('writing.badEvidence');
+    return {findings,omitted:raw.findings.length-findings.length};
+  }
+  // A freshness marker covers the full supplied wording. Readback also rechecks both exact quotations.
+  function stamp(input){
+    const bytes=new TextEncoder().encode(JSON.stringify(input));
+    return bytes.length+':'+root.TAPng.crc32(bytes);
+  }
+  function forPlan(plan){
+    const card=plan.operations.find(op=>op.kind==='add' && op.path[0]==='characters')?.value;
+    const report=plan.writingReport;
+    if(!report || report.stale || !card)return {stale:true};
+    const selections=report.writingSelections??plan.creationInput?.writingSelections;
+    if(!root.TAWritingSourceSession.valid(selections) || !selections.length)return {stale:true};
+    const input=context(card,selections);
+    if(report.stamp!==stamp(input) || !Number.isSafeInteger(report.omitted) || report.omitted<0)return {stale:true};
+    try{
+      const clean=validate(report,input);
+      if(!clean.omitted)return {stamp:report.stamp,findings:clean.findings,omitted:report.omitted,
+        ...(report.writingSelections?{writingSelections:root.TAWritingSourceSession.snapshot(selections)}:{})};
+    }catch{/* An older or invalid report must not block access to the manuscript. */}
+    return {stale:true};
+  }
+  function afterRevision(previous,next){
+    const report=forPlan(previous);
+    if(report.stale)return report;
+    const checked=report.writingSelections || previous.creationInput.writingSelections;
+    const received=next.creationInput?.writingSelections || [];
+    if(!root.TAStore.sameValue(root.TAWritingSourceSession.request(checked),root.TAWritingSourceSession.request(received)))return {stale:true};
+    // These excerpts now belong to the revision itself; a second copy is unnecessary.
+    const {writingSelections:_sources,...result}=report;
+    return forPlan({...next,writingReport:result});
+  }
+  function mount(host,plan,busy,check,revise,retry){
+    const selections=plan.creationInput?.writingSelections;
+    const card=plan.operations.find(op=>op.kind==='add' && op.path[0]==='characters')?.value;
+    const node=(tag,content,authored=false)=>{
+      const el=document.createElement(tag);if(content!=null)el.textContent=content;if(authored)el.dataset.noTranslate='';return el;
+    };
+    function evidence(sources,key,attribute){
+      const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
+      details.append(node('summary',tr(key)));
+      for(const source of sources){
+        details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
+        if(source.note)details.append(node('p',source.note,true));
+        for(const p of source.parts)details.append(node('small',(p.subject?tr('writing.'+p.subject)+' · ':'')+p.label,true),node('blockquote',p.text,true));
+      }
+      return details;
+    }
+    if(selections?.length)host.append(evidence(selections,'writing.sentSources','writingDraftSources'));
+    if(!card || plan.operations.some(op=>op.applied))return;
+    const button=node('button',tr('writing.review'));button.type='button';button.className='btn btn-small';
+    button.dataset.writingReview='';button.disabled=busy;button.onclick=()=>check(plan);host.append(button);
+    if(!plan.writingReport)return;
+    const report=forPlan(plan);
+    if(report.stale){host.append(node('p',tr('writing.reviewOutdated')));return;}
+    const result=node('section');result.dataset.writingReport='';result.className='writing-evidence';
+    const checkedSources=report.writingSelections || selections;
+    if(report.writingSelections)result.append(evidence(checkedSources,'writing.checkedSources','writingReportSources'));
+    if(plan.writingReportUnsaved){
+      result.append(node('p',tr('writing.reviewNotSaved')));
+      const save=node('button',tr('writing.saveReview'));save.type='button';save.className='btn btn-small';
+      save.disabled=busy;save.dataset.writingRetryReview='';save.onclick=()=>{save.disabled=true;void retry(plan);};result.append(save);
+    }
+    if(report.omitted)result.append(node('p',root.TAUI.t('writing.omitted',{count:report.omitted})));
+    if(!report.findings.length)result.append(node('p',tr('writing.noDifferences')));
+    for(const item of report.findings){
+      const source=checkedSources[item.source],part=source?.parts[item.excerpt];
+      if(!part)continue;
+      const article=node('article');article.className='paper writing-finding';
+      article.append(node('strong',source.name+' · '+part.label,true),node('blockquote',item.sourceQuote,true),
+        node('strong',tr(root.NIJANAI.CARD_FIELDS[item.field])),node('blockquote',item.draftQuote,true),node('p',item.note,true));
+      const use=node('button',tr('writing.useFinding'));use.type='button';use.className='btn btn-small';use.disabled=busy;
+      use.dataset.writingUseFinding='';use.onclick=()=>revise(item);article.append(use);result.append(article);
+    }
+    host.append(result);
+  }
+  root.TAWritingSourceReview={context,validate,stamp,forPlan,afterRevision,prompt,mount};
+})(globalThis);

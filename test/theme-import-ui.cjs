@@ -165,7 +165,8 @@ async function exercise() {
   assert.ok(local && local.id!=='old-wallpaper');
   assert.equal(installed.custom,'','The custom CSS from the source was never applied');
   await click('#set-close');
-  await run(()=>TAUI.go('lore'));
+  await waitFor(()=>run(()=>!document.querySelector('#modal-root.show')),'closing settings after its pending writes');
+  await click('[data-nav="lore"]');
   await waitFor(()=>run(()=>TAUI.state.route==='lore'),'opening the world book editor');
   assert.deepEqual(await palette(),installedPalette,'The imported palette remains active on another route');
   assert.deepEqual(await snapshot(),installed,'The background persists after navigation');

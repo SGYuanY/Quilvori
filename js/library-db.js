@@ -645,12 +645,17 @@
     if (!root.indexedDB) {
       if (migrated) throw unavailable();
       const initial=store.load();
+      if(initial.fresh && await root.TARestorePoints?.hasPrevious())throw unavailable();
       if(initial.persistent && !initial.corrupt)store.cleanTrashSidecars();
       return initial;
     }
     const db=await open();
     let {head,rows}=await loadedState(db);
     let initial,archive,legacyDamage,migrationSource;
+    async function protectMigration(snapshot){
+      try{await root.TARestorePoints?.beforeChange(snapshot);}
+      catch(error){db.close();throw error;}
+    }
     async function previousVersion() {
       const prior=await readControl(db,undoKey);
       try {
@@ -667,7 +672,7 @@
     }
     if (!head) {
       const legacyRaw=localStorage.getItem(store.KEY), legacy=store.load();
-      if (migrated || rows.length) {
+      if (migrated || rows.length || (legacy.fresh && await root.TARestorePoints?.hasPrevious())) {
         let fallback=await previousVersion();
         if (!fallback && rows.length) {try {fallback=unpack(rows);} catch (_) {}}
         initial={corrupt:true,missing:true,raw:null,previous:fallback || (legacy.fresh ? null : legacy.library || legacy.previous)};
@@ -678,6 +683,9 @@
         if (!legacy.persistent && !legacy.fresh) {db.close();throw unavailable();}
         migrationSource=legacyRaw;
         archive=legacyRaw===null ? null : {raw:store.withoutTrash(legacyRaw),previous:store.withoutTrash(localStorage.getItem(store.KEY+'.previous'))};
+        if(legacyRaw!==null)await protectMigration(async()=>({
+          library:legacy.library,state:(await readWorkingState(db,0,false)).state,
+        }));
         try {
           const identity=store.uid('library');
           const seq=await commit(db,0,pack(legacy.library),{undo:'discard',archive,identity,migratedTrash:store.legacyTrashRecords(),
@@ -698,6 +706,9 @@
       }
       if (!initial.corrupt && head.format!==format) {
         // A v4 database is kept intact if conversion runs out of space or another tab wins.
+        await protectMigration(async()=>({
+          library:initial.library,state:(await readWorkingState(db,head.seq,false)).state,
+        }));
         try {
           const batch=pack(initial.library);
           let seq;
@@ -776,6 +787,7 @@
       }
       return enqueue(async()=>{
         const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
+        if(replacement || transfer?.mode==='replace')await root.TARestorePoints?.beforeChange();
         await persist(batch,{guard,undo:trash?.add || replacement || transfer?.mode==='replace'?'current':'keep',
           snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,
           identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
@@ -787,6 +799,7 @@
       const batch=pack(store.verify(structuredClone(library)));
       return enqueue(async()=>{
         const epoch=store.uid('clear');
+        await root.TARestorePoints?.beforeChange();
         await persist(batch,{guard,undo:'discard',clear:true,epoch,identity:store.uid('library')}); clearEpoch=epoch;
         store.hasMigrationBackup=false;
         try {localStorage.removeItem(store.KEY);localStorage.removeItem(store.KEY+'.previous');}

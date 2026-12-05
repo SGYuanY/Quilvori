@@ -549,7 +549,7 @@
       if(replacement){
         state.replyReference=null;state.loreUndo?.clear();
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
-        root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();
+        root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
       }
       state.lib = candidate; state.save = 'saved';
       const rendered=boundWork;
@@ -1434,11 +1434,13 @@
 
   function mount(registered, loaded = TAStore.load()) {
     views = registered;
+    root.TARestorePoints?.start(!!loaded.library && !loaded.corrupt && !loaded.unavailable);
     if (loaded.unavailable) {
       const app = document.getElementById('app');
       app.innerHTML = '<main class="paper recovery"><h1>'+esc(root.TAI18n.t('无法打开本机资料库'))+'</h1><p role="alert"></p><button class="btn">'+esc(root.TAI18n.t('重试'))+'</button></main>';
       app.querySelector('p').textContent=(root.TARestoreVerificationPanel?.pendingStartup?.()?root.TAI18n.t('verifyRestore.unread')+' ':'')+root.TAI18n.t(loaded.message);
-      app.querySelector('button').onclick=()=>location.reload(); return;
+      app.querySelector('button').onclick=()=>location.reload();
+      root.TARestorePoints?.mount(app.querySelector('.recovery'));return;
     }
     if (loaded.corrupt) {
       const app = document.getElementById('app');
@@ -1482,6 +1484,7 @@
       }
       app.querySelector('[data-file]').onclick=()=>run(async()=>restoreFile(await pickFile('.json,application/json')));
       root.TABackupRehearsalPanel.mount(app.querySelector('.recovery'),{restoreFile:file=>run(()=>restoreFile(file))});
+      root.TARestorePoints?.mount(app.querySelector('.recovery'),file=>run(()=>restoreFile(file)));
       app.querySelector('[data-previous]')?.addEventListener('click', () => run(() => restore(loaded.previous,null,undefined,'previous')));
       return;
     }
