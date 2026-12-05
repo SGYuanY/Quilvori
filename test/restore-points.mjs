@@ -114,10 +114,18 @@ test('setup evidence distinguishes a fresh profile, a paused policy, a missing c
   const offline=await createRestorePoints(profile).status();
   assert.equal(offline.configuration,'enabled');assert.equal(offline.enabled,true);assert.equal(offline.unavailable,true);
   await fs.rename(saved.folder+'-detached',saved.folder);
-  const file=path.join(profile,'restore-points-v1.json');
+  const file=await fs.realpath(path.join(profile,'restore-points-v1.json'));
   const deniedIO=Object.create(fs);
-  deniedIO.open=async(name,...args)=>{if(name===file)throw Object.assign(new Error('Simulated unreadable file'),{code:'EACCES'});return fs.open(name,...args);};
+  let deniedReads=0;
+  deniedIO.open=async(name,...args)=>{
+    if(name===file){
+      deniedReads++;
+      throw Object.assign(new Error('Simulated unreadable file'),{code:'EACCES'});
+    }
+    return fs.open(name,...args);
+  };
   assert.equal((await createRestorePoints(profile,deniedIO).status()).configuration,'unreadable');
+  assert.equal(deniedReads,1,'the simulated denial reaches the saved configuration');
   const backupFile=path.join(saved.folder,saved.latest,'backup.json'),original=await fs.readFile(backupFile);
   for(const value of ['null','{"enabled":false}',null]){
     if(value===null)await fs.unlink(file);else await fs.writeFile(file,value);
