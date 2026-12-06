@@ -69,6 +69,8 @@ try {
     'model-recovery':'model-recovery-ui.cjs',
     'model-recovery-restart':'model-recovery-ui.cjs',
     'model-recovery-concurrency':'model-recovery-concurrency-ui.cjs',
+    'model-revision-missing':'model-revision-ui.cjs',
+    'model-revision-split':'model-revision-ui.cjs',
     'studio-model-prepare':'studio-model-ready-ui.cjs',
     'studio-model-restart':'studio-model-ready-ui.cjs',
     'world-directory-scroll':'world-directory-scroll-ui.cjs',

@@ -8,9 +8,13 @@
 
 Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编辑角色卡、整理世界书、连接自己的模型一起改稿，再导出到 SillyTavern。手动编辑、导入、检查和备份等本地功能可以独立使用；AI 功能需要另行配置模型服务。
 
-## Quilvori 1.1.0 正式版
+## Quilvori 1.1.1
 
-[下载 Windows、Apple 芯片 Mac、Intel Mac 或 Web 版](https://github.com/SGYuanY/Quilvori/releases/tag/v1.1.0)
+「设置 → 模型接入」现在能在本机版本记录缺失时找回已保存的连接。如果两份版本记录不一致，点「恢复已保存的连接」，核对配置数量后再确认，原有配置和密钥都会保留。只查看设置再关闭也会保留原版本，其他窗口可以继续编辑。
+
+[下载最新正式版，支持 Windows、Apple 芯片 Mac、Intel Mac 和 Web](https://github.com/SGYuanY/Quilvori/releases/latest)
+
+## Quilvori 1.1.0
 
 在「AI 创作 → 新建创作」的想法输入框下展开「写卡参考资料」，拖入 TXT 或 JSON，预览文字后保存。点「按要求选取」可在本机匹配片段，也可逐段勾选。每份文件可设为「严格遵循设定」或「只参考文风」。草稿会保存当时发给模型的原文。点「核对草稿与参考资料」可并排核对两处引文，把意见带入定向改稿。
 

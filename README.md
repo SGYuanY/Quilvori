@@ -8,9 +8,13 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
-## Quilvori 1.1.0
+## Quilvori 1.1.1
 
-[Download for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/tag/v1.1.0)
+Settings can recover saved model connections when their local revision record is missing. If two revisions disagree, choose **Recover saved connections** to review the profile count before confirming. Your profiles keep their existing API keys. Closing Settings after viewing a connection also keeps its revision, so another open window can continue editing.
+
+[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
+
+## Quilvori 1.1.0
 
 In **AI Studio → Create**, open **Writing references** under your brief and drop in TXT or JSON files. Preview the encoding, save the files, and choose the exact passages for this request. **Select for my brief** matches locally. Give each source a purpose such as established facts or style. A draft keeps the text it received, even when a file changes. **Check draft against references** compares a generated card with those passages and links a quoted finding to a targeted revision.
 

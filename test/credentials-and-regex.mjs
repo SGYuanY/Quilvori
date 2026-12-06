@@ -190,6 +190,62 @@ test('overlapping writes and a second window cannot publish a stale key',async()
   await other.retryCredentials();assert.equal(other.load().key,'fixture-current');
   assert.ok(!published.includes('fixture-'));
 });
+test('a protected primary registry reopens when only its database revision is missing',async()=>{
+  const provider=codec(), profiles=[];
+  for(const id of ['writer','reviewer'])profiles.push({id,name:id,models:[],config:{model:id},
+    sealedKey:await provider.seal(id,'fixture-'+id)});
+  const original=JSON.stringify({format:2,storageRevision:webcrypto.randomUUID(),active:'reviewer',profiles});
+  const disk=store(original),win=model(disk,provider);
+  await win.ready;
+  assert.equal(win.credentialStatus().locked,false);
+  assert.equal(win.load().key,'fixture-reviewer');
+  assert.equal(disk.getItem('nijan-model'),original);
+  win.selectProfile('writer');await win.flushCredentials();
+  const reopened=model(disk,provider);await reopened.ready;
+  assert.equal(reopened.load().key,'fixture-writer');
+  assert.equal(reopened.profiles().length,2);
+  assert.ok(![...provider.slots.values(),...disk.entries().map(([,value])=>value)].some(value=>value.includes('fixture-')));
+});
+test('two different saved revisions require a current confirmation to recover the visible copy',async()=>{
+  const disk=store(),provider=codec(),writer=model(disk,provider);
+  await writer.ready;
+  writer.save({model:'First',key:'fixture-saved'});await writer.flushCredentials();
+  const previous=disk.getItem('nijan-model');
+  writer.save({model:'Second'});await writer.flushCredentials();
+  const latest=disk.getItem('nijan-model');
+  disk.setItem('nijan-model',previous);
+  const blocked=model(disk,provider);await blocked.ready;
+  assert.equal(blocked.credentialStatus().recoveryKind,'restore');
+  assert.equal(blocked.credentialStatus().locked,true);
+  assert.equal(disk.getItem('nijan-model.recovery.1'),null);
+  const ticket=blocked.credentialStatus().recoveryToken;
+  disk.setItem('nijan-model',latest);
+  await assert.rejects(blocked.rebuildCredentials(ticket));
+  assert.equal(disk.getItem('nijan-model'),latest);
+  assert.equal(disk.getItem('nijan-model.recovery.1'),null);
+  await blocked.retryCredentials();
+  assert.equal(blocked.load().model,'Second');
+  disk.setItem('nijan-model',previous);
+  const confirmed=model(disk,provider);await confirmed.ready;
+  await confirmed.rebuildCredentials(confirmed.credentialStatus().recoveryToken);
+  assert.equal(confirmed.load().key,'fixture-saved');
+  assert.equal(confirmed.load().model,'First');
+  assert.equal(disk.getItem('nijan-model'),previous);
+  assert.equal(JSON.parse(provider.slots.get(1)).profiles[0].sealedKey,JSON.parse(previous).profiles[0].sealedKey);
+  const reopened=model(disk,provider);await reopened.ready;
+  assert.equal(reopened.load().key,'fixture-saved');
+});
+test('saving unchanged model settings does not create a revision or invalidate another editor',async()=>{
+  const disk=store(),provider=codec(),writer=model(disk,provider);
+  await writer.ready;
+  writer.save({model:'Writer',key:'fixture-kept'});await writer.flushCredentials();
+  const peer=model(disk,provider);await peer.ready;
+  const before=disk.getItem('nijan-model');
+  writer.save({...writer.load(),temperature:String(writer.load().temperature)});await writer.flushCredentials();
+  assert.equal(disk.getItem('nijan-model'),before);
+  peer.save({temperature:.3});await peer.flushCredentials();
+  assert.equal(JSON.parse(disk.getItem('nijan-model')).temperature,.3);
+});
 test('desktop key envelopes require a real keystore and the matching profile',async()=>{
   const require=createRequire(import.meta.url);
   const {credentialVault}=require('../electron/model-credentials');

@@ -1183,7 +1183,7 @@
       <label class="field"><span class="field-label">接口协议</span><select id="set-protocol"><option value="auto">自动（优先 Responses）</option><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></label>
       <label class="field"><span class="field-label">密钥</span><input id="set-key" type="password" autocomplete="off"></label>
       <div class="row"><small class="help" id="model-key-status" role="status" data-no-translate></small><button type="button" class="btn btn-small" id="model-key-retry" hidden>${tr('重试')}</button><button type="button" class="btn btn-small" id="model-key-rebuild" aria-controls="model-key-rebuild-review" aria-expanded="false" hidden>${tr('重建模型连接')}</button></div>
-      <div id="model-key-rebuild-review" hidden><p class="help">${tr('原配置将留在此设备。请重新填写模型地址和密钥。')}</p><div class="row"><button type="button" class="btn btn-primary" id="model-key-rebuild-confirm">${tr('确认')}</button><button type="button" class="btn" id="model-key-rebuild-cancel">${tr('取消')}</button></div></div>
+      <div id="model-key-rebuild-review" hidden><p class="help" data-no-translate></p><div class="row"><button type="button" class="btn btn-primary" id="model-key-rebuild-confirm">${tr('确认')}</button><button type="button" class="btn" id="model-key-rebuild-cancel">${tr('取消')}</button></div></div>
       <div class="row"><button type="button" class="btn btn-primary" id="set-connect">连接</button></div>
       <p class="help">点连接后，从接口列出的模型里选一个。不用手填名称。</p>
       <label class="field"><span class="field-label">手动输入模型 ID</span><input id="model-id" autocomplete="off"></label>
@@ -1238,6 +1238,11 @@
       keyRetry.hidden=!status.issue;
       keyRetry.disabled=status.opening;
       keyRebuild.hidden=!status.recoverable;
+      const restoring=status.recoveryKind==='restore';
+      keyRebuild.textContent=tr(restoring?'恢复已保存的连接':'重建模型连接');
+      review.querySelector('p').textContent=restoring?
+        tr('model.recoverSavedCount',{count:status.recoveryCount}):
+        tr('原配置将留在此设备。请重新填写模型地址和密钥。');
       if(reviewedToken!==status.recoveryToken || !status.recoverable)reviewedToken=null;
       review.hidden=reviewedToken==null;
       keyRebuild.setAttribute('aria-expanded',String(!review.hidden));

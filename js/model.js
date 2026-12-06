@@ -25,6 +25,7 @@
   const codec = root.TAModelKeyCodec;
   const credentialError = '密钥存储不可用。请解锁系统凭据或检查浏览器存储后重试。';
   const credentialConflict = '另一窗口已修改模型配置。请重新打开工作台再编辑。';
+  const revisionMismatch = '本机保存的模型连接与版本记录不一致。可以恢复已保存的连接。';
   const damagedConfig = '模型连接配置已损坏。你可以保留本机原配置并重新建立连接。';
   const unknownFormat = '模型配置格式暂不受支持。请使用兼容版本打开。';
   const recoveryMarker = KEY+'.recovery.1';
@@ -61,6 +62,7 @@
         typeof version==='string' && /^v?[1-9]\d*(?:\.\d+)*$/i.test(version);
       throw new Error(recognizable?unknownFormat:damagedConfig);
     }
+    if(raw.format===2 && raw.storageRevision!=null && (typeof raw.storageRevision!=='string' || !raw.storageRevision.trim()))throw new Error(damagedConfig);
     checkConfig(raw);
     if(!Object.hasOwn(raw,'profiles')){
       if(raw.format===2 || (Object.keys(raw).some(k=>k!=='format') && !Object.keys(defaults).some(k=>Object.hasOwn(raw,k))))throw new Error(damagedConfig);
@@ -157,6 +159,45 @@
     if (root.navigator?.locks) await root.navigator.locks.request('quilvori-model-settings',publish);
     else await publish();
   }
+  async function openConnections(source) {
+    const {raw,reg}=readConnections(source.raw),opened=new Map();
+    for (const row of reg.profiles) {
+      if (!row.sealedKey) continue;
+      const key = await codec.open(row.id,row.sealedKey);
+      if(row.config.key && row.config.key!==key)throw new Error(damagedConfig);
+      opened.set(row.id,{key,sealed:row.sealedKey});
+      row.config = {...row.config,key};
+    }
+    if(raw.key && !reg.profiles.some(row=>row.config.key===raw.key)){
+      if(reg.active.config.key)throw new Error(damagedConfig);
+      reg.active.config.key=raw.key;
+    }
+    return {raw,reg,opened};
+  }
+  async function assertStoredSource(source) {
+    const latest=await readSource();
+    if(latest.index!==source.index || latest.raw!==source.raw || latest.revision!==source.revision)throw new Error(credentialConflict);
+  }
+  async function loadConnections(source) {
+    const {raw,reg,opened}=await openConnections(source);
+    const migrate=source.raw!==null && (raw.format!==2 || Object.hasOwn(raw,'key') ||
+      (raw.profiles || []).some(row=>Object.hasOwn(row,'key') || Object.hasOwn(row.config,'key')));
+    const split=!source.index && !!raw.storageRevision && raw.storageRevision!==source.revision;
+    if(split && (source.revision!==null || migrate)){
+      await assertStoredSource(source);
+      damage={source,token:generation,kind:'restore',count:reg.profiles.length};
+      throw new Error(revisionMismatch);
+    }
+    if(split || migrate){
+      // With no committed revision, the verified primary is the only saved copy.
+      // Appending it in IndexedDB retains the original bytes and fences concurrent writers.
+      await encodeRegistry(reg,source,{newSlot:split,priorKeys:opened});
+    }else{
+      await assertStoredSource(source);
+      persisted=source;envelopes=opened;
+    }
+    return reg;
+  }
   async function initializeCredentials() {
     if (!codec) return;
     unlocking = true;
@@ -164,35 +205,18 @@
     generation++;damage=null;
     try {
       source=await readSource();
-      let parsed;
-      try{parsed=readConnections(source.raw);}
-      catch(error){if(error.message===damagedConfig)damage={source,token:generation};throw error;}
-      const {raw,reg}=parsed,opened=new Map();
-      if(!source.index && raw.storageRevision && raw.storageRevision!==source.revision)throw new Error(credentialConflict);
-      for (const row of reg.profiles) {
-        if (!row.sealedKey) continue;
-        const key = await codec.open(row.id,row.sealedKey);
-        if(row.config.key && row.config.key!==key){damage={source,token:generation};throw new Error(damagedConfig);}
-        opened.set(row.id,{key,sealed:row.sealedKey});
-        row.config = {...row.config,key};
+      try{secured=await loadConnections(source);}
+      catch(error){
+        if(error.message!==credentialConflict)throw error;
+        // A winner may have published while we were opening the keystore. Read
+        // its committed settings once; a stale write from an editor still fails.
+        source=await readSource();secured=await loadConnections(source);
       }
-      if(raw.key && !reg.profiles.some(row=>row.config.key===raw.key)){
-        if(reg.active.config.key){damage={source,token:generation};throw new Error(damagedConfig);}
-        reg.active.config.key=raw.key;
-      }
-      if (source.raw !== null && (raw.format !== 2 || Object.hasOwn(raw,'key') ||
-          (raw.profiles || []).some(row=>row.config && Object.hasOwn(row.config,'key')))) {
-        await encodeRegistry(reg,source,{priorKeys:opened});
-      } else {
-        const latest=await readSource();
-        if(latest.index!==source.index || latest.raw!==source.raw || latest.revision!==source.revision)throw new Error(credentialConflict);
-        persisted=source;envelopes=opened;
-      }
-      secured = reg;
       credentialDirty = false;
       credentialIssue = '';
     } catch (error) {
-      credentialIssue = damage ? damagedConfig : [credentialConflict,unknownFormat].includes(error.message) ? error.message : credentialError;
+      if(error.message===damagedConfig && source)damage={source,token:generation,kind:'rebuild'};
+      credentialIssue = [damagedConfig,revisionMismatch,credentialConflict,unknownFormat].includes(error.message) ? error.message : credentialError;
       // A partly unlocked registry would expose a mix of old and unreadable profiles.
       secured = {...defaultRegistry(),locked:true};envelopes=new Map();
     } finally { unlocking=false;root.dispatchEvent?.(new Event('quilvori-credential-status')); }
@@ -256,11 +280,13 @@
   }
   function rebuildCredentials(token) {
     if(!codec || unlocking || !damage || damage.token!==token)return Promise.reject(new Error(credentialConflict));
-    const source=damage.source,reg=defaultRegistry();
+    const {source,kind}=damage;
     unlocking=true;
     const job=(async()=>{
       try{
-        await encodeRegistry(reg,source,{newSlot:true});
+        await assertStoredSource(source);
+        const {reg,opened}=kind==='restore' ? await openConnections(source) : {reg:defaultRegistry(),opened:new Map()};
+        await encodeRegistry(reg,source,{newSlot:true,priorKeys:opened});
         secured=reg;damage=null;credentialIssue='';credentialDirty=false;generation++;
       }catch(error){
         credentialIssue=error.message===credentialConflict?credentialConflict:credentialError;
@@ -277,9 +303,11 @@
   function save(next) {
     const reg = registry(), prev = reg.active.config;
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
-    reg.active.config = configOf({...prev,...next});
-    if (prev.baseUrl !== reg.active.config.baseUrl || prev.key !== reg.active.config.key) reg.active.models = [];
-    if ((prev.baseUrl !== reg.active.config.baseUrl || prev.model !== reg.active.config.model) && !Object.hasOwn(next || {},'contextWindow')) reg.active.config.contextWindow=0;
+    const updated=configOf({...prev,...next});
+    if ((prev.baseUrl !== updated.baseUrl || prev.model !== updated.model) && !Object.hasOwn(next || {},'contextWindow')) updated.contextWindow=0;
+    if (!credentialIssue && Object.keys(defaults).every(key=>updated[key]===prev[key])) return prev;
+    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key) reg.active.models = [];
+    reg.active.config=updated;
     persist(reg);
     return reg.active.config;
   }
@@ -1080,7 +1108,8 @@
   root.NIJANModel = {
     get ready() { return ready; },
     credentialStatus: () => ({pending:credentialDirty,opening:unlocking,issue:credentialIssue,locked:!!secured?.locked,
-      generation,recoverable:!!damage && !unlocking,recoveryToken:damage?.token ?? null}),
+      generation,recoverable:!!damage && !unlocking,recoveryToken:damage?.token ?? null,
+      recoveryKind:damage?.kind ?? null,recoveryCount:damage?.count ?? 0}),
     flushCredentials, retryCredentials, rebuildCredentials,
     load,
     save,
