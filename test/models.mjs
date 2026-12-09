@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'fs';
 import vm from 'vm';
 import path from 'path';
@@ -15,3 +16,13 @@ if (names.join(',') !== 'alpha,beta' || alt.join(',') !== 'local') {
   process.exit(1);
 }
 console.log('models payload ok');
+
+const catalog = {models:[
+  {name:'models/writer', supportedGenerationMethods:['countTokens','generateContent']},
+  {name:'models/embed', supportedGenerationMethods:['embedContent']},
+  {name:'models/disabled', supportedGenerationMethods:[]},
+  {name:'models/writer'}, {name:'models/legacy'},
+]};
+assert.deepEqual(Array.from(context.NIJANModel.modelsFromPayload(catalog,'gemini')), ['writer','legacy']);
+assert.deepEqual(Array.from(context.NIJANModel.modelsFromPayload({data:[{id:'models/writer'}]},'chat')), ['models/writer']);
+console.log('Gemini model names and generation methods ok');

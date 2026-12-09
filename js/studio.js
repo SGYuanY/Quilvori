@@ -1501,6 +1501,7 @@
     } else readable.replaceChildren();
   }
   function paintConnection() {
+    root.TAPlaytestPanel?.paintConnection();
     const select = document.getElementById("studio-profile");
     if (!select) return;
     const api = root.NIJANModel, status = api.credentialStatus();
@@ -1550,14 +1551,57 @@
       </div>`;
     }).join("") || `<p class="help">${esc(UI().t("先选择或导入一份内容。"))}</p>`;
   }
+  function studioHeading(s) {
+    const pairMode=s.mode==="pair", panel=s.mode==="context"?'assembler':s.mode==="playtest"?'playtest':'';
+    return `<header class="ws-studio-heading"><div><h2>${UI().t(panel ? panel+'.tab' : pairMode ? 'pair.title' : s.mode === 'create' ? '先写个大概 💭' : s.mode === 'review' ? '查查有没有矛盾 🔎' : '想改哪儿？')}</h2><p>${UI().t(panel ? panel+'.about' : pairMode ? 'pair.about' : s.mode === 'create' ? '人物、背景，或者一段还没成形的想法，都可以。' : s.mode === 'review' ? '对照你选的卡和世界书，把说不通的地方找出来。' : '左边选内容，右边说要求。改完先看稿，再决定用不用。')}</p></div></header>
+      <div class="ai-panel-heading"><div class="ai-mode-tabs" role="tablist" aria-label="AI 工作模式">${[
+        ["edit", "修改已有"],
+        ["pair", UI().t("pair.title")],
+        ["create", "新建创作"],
+        ["review", "检查逻辑"],
+        ["context", UI().t("assembler.tab")],
+        ["playtest", UI().t("playtest.tab")],
+      ]
+        .map(
+          ([mode, label]) =>
+            `<button type="button" role="tab" class="btn ${s.mode === mode ? "btn-primary" : ""}" aria-selected="${s.mode === mode}" data-mode="${mode}">${label}</button>`,
+        )
+        .join(
+          "",
+        )}</div>${panel ? "" : `<button type="button" class="btn btn-small" id="ai-connection" data-no-translate></button><label>${UI().t("模型配置")} <select id="studio-profile" data-no-translate></select></label>`}</div>`;
+  }
+  function bindModeTabs(stage,s) {
+    root.TAPlaytestPanel?.updateBadge();
+    stage.querySelectorAll("[data-mode]").forEach(
+      (button) =>
+        (button.onclick = () => {
+          s.mode = button.dataset.mode;
+          if(s.mode==='pair' && !controller)s.status='';
+          persist();
+          refresh();
+        }),
+    );
+  }
   function render(stage) {
     UI().bindWork?.();
+    const s = data();
+    if (s.mode === "playtest") {
+      stage.innerHTML = `<div class="ai-workbench mode-playtest">${studioHeading(s)}<section class="paper assembler-panel playtest-panel" data-playtest-panel></section></div>`;
+      bindModeTabs(stage,s);
+      root.TAPlaytestPanel.mount(stage.querySelector('[data-playtest-panel]'),s.cardId);
+      return;
+    }
+    if (s.mode === "context") {
+      stage.innerHTML = `<div class="ai-workbench mode-context">${studioHeading(s)}<section class="paper assembler-panel" data-assembler-panel></section></div>`;
+      bindModeTabs(stage,s);
+      root.TAContextAssemblerPanel.mount(stage.querySelector('[data-assembler-panel]'),lib(),s.cardId);
+      return;
+    }
     const logWasOpen=stage.querySelector('.ai-task-log')?.open || false;
     const oldTargets=stage.querySelector('.ai-target-list');
     const targetScroll=oldTargets?.scrollTop || 0;
     const targetControl=oldTargets?.contains(document.activeElement) ? document.activeElement : null;
-    const s = data(),
-      pairMode=s.mode==="pair",
+    const pairMode=s.mode==="pair",
       pairSelection=pairMode ? root.TAPairReviewPanel.selection(s,lib()) : null,
       shownPlans=previewPlans(),
       currentItem = pairMode ? null : current(),
@@ -1578,20 +1622,7 @@
     const checked = s.kind === "world" ? s.entries : s.cardFields;
     const selectedTargets = list.filter((item) => checked.includes(item.id));
     const contextChips = `<div class="ws-context"><small>${UI().t('这次只改')}</small>${selectedTargets.slice(0, 6).map((item) => `<button type="button" class="ws-context-chip" data-context-remove="${esc(item.id)}" aria-label="${esc(UI().t('移出本次范围'))}: ${esc(item.comment)}"><span data-no-translate>${esc(item.comment)}</span>${root.TAWorkspace.icon('close')}</button>`).join('')}${selectedTargets.length > 6 ? `<span class="ws-context-empty">+${selectedTargets.length - 6}</span>` : ''}${!selectedTargets.length ? `<span class="ws-context-empty">${UI().t('先在左侧选择修改范围')}</span>` : ''}</div>`;
-    stage.innerHTML = `<div class="ai-workbench mode-${s.mode}" data-busy="${s.busy}"><header class="ws-studio-heading"><div><h2>${UI().t(pairMode ? 'pair.title' : s.mode === 'create' ? '先写个大概 💭' : s.mode === 'review' ? '查查有没有矛盾 🔎' : '想改哪儿？')}</h2><p>${UI().t(pairMode ? 'pair.about' : s.mode === 'create' ? '人物、背景，或者一段还没成形的想法，都可以。' : s.mode === 'review' ? '对照你选的卡和世界书，把说不通的地方找出来。' : '左边选内容，右边说要求。改完先看稿，再决定用不用。')}</p></div></header>
-      <div class="ai-panel-heading"><div class="ai-mode-tabs" role="tablist" aria-label="AI 工作模式">${[
-        ["edit", "修改已有"],
-        ["pair", UI().t("pair.title")],
-        ["create", "新建创作"],
-        ["review", "检查逻辑"],
-      ]
-        .map(
-          ([mode, label]) =>
-            `<button type="button" role="tab" class="btn ${s.mode === mode ? "btn-primary" : ""}" aria-selected="${s.mode === mode}" data-mode="${mode}">${label}</button>`,
-        )
-        .join(
-          "",
-        )}</div><button type="button" class="btn btn-small" id="ai-connection" data-no-translate></button><label>${UI().t("模型配置")} <select id="studio-profile" data-no-translate></select></label></div>
+    stage.innerHTML = `<div class="ai-workbench mode-${s.mode}" data-busy="${s.busy}">${studioHeading(s)}
       <p id="ai-model-details" class="help" data-no-translate hidden></p>
       <div class="ai-reference-grid" ${pairMode ? "hidden" : ""}>${pairMode ? "" : choice("ai-card-pick", s.mode === "edit" && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${pairMode ? "" : choice("ai-book-pick", s.mode === "edit" && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
       ${!pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
@@ -1662,15 +1693,7 @@
       const element = stage.querySelector(selector);
       if (element) element.addEventListener(event, fn);
     };
-    stage.querySelectorAll("[data-mode]").forEach(
-      (button) =>
-        (button.onclick = () => {
-          s.mode = button.dataset.mode;
-          if(s.mode==='pair' && !controller)s.status='';
-          persist();
-          refresh();
-        }),
-    );
+    bindModeTabs(stage,s);
     stage.querySelectorAll("[data-kind]").forEach(
       (button) =>
         (button.onclick = () => {
@@ -2042,10 +2065,12 @@
     s.selection = null; s.sourceLocation = null; s.sourceReport = null; s.targetQuery = '';
     if (s.kind === 'character') {
       s.cardId = root.TAStore.byId(lib().characters,options.cardId)?.id ?? '';
+      if(Object.hasOwn(options,'referenceBookId'))s.bookId=root.TAStore.byId(lib().worldBooks,options.referenceBookId)?.id ?? '';
       s.cardFields = (options.fields || ['description']).filter((field) => Object.hasOwn(AI().CARD_FIELDS, field));
       s.focusField = s.cardFields[0] || 'description'; s.focus = s.focusField;
     } else {
       s.bookId = root.TAStore.byId(lib().worldBooks,options.bookId)?.id ?? '';
+      if(Object.hasOwn(options,'referenceCardId'))s.cardId=root.TAStore.byId(lib().characters,options.referenceCardId)?.id ?? '';
       const entry = root.TAStore.byId(book()?.entries,options.entryId);
       s.entries = entry ? [entry.id] : []; s.focus = entry?.id ?? '';
       s.entryFields = ['content']; s.focusField = 'content';
@@ -2134,15 +2159,16 @@
     return true;
   }
   root.NIJANStudio = {
+    openPlaytest:()=>{data().mode='playtest';persist();UI().go('studio');},
     render, openFor, openPair, openDraft, recoverWork, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     worldTestPlans,
     resetAfterClear:()=>{
-      cancel();
+      cancel();root.TAPlaytestPanel?.reset();
       if (persistTimer !== null) clearTimeout(persistTimer);
       persistTimer=null;sessionDirty=false;state=null;
       root.TACreativeRecovery?.clear();
       try{sessionStorage.removeItem(KEY);}catch(_){}
-    }, running:()=>!!controller,
+    }, running:()=>!!controller || !!root.TAPlaytestPanel?.running(),
     entryTitle,
     cardContent,
     bookContent,

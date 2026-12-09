@@ -22,6 +22,7 @@ const ctx = vm.createContext({
   RegExp,
   Error,
   AbortController,
+  URL,
   DOMException,
   TextDecoder,
   TextEncoder,
@@ -713,5 +714,184 @@ await test('an unreadable card reply is recorded once and supplies no draft to t
   assert.deepEqual(Object.keys(report.results),[]);
   assert.equal(calls,1);
   assert.equal(last().status,'error');
+});
+const geminiBase = 'https://generativelanguage.googleapis.com/v1beta';
+const geminiConfig = {protocol:'gemini',baseUrl:geminiBase,model:'models/gemini-writer',key:'fixture-gemini-key',reasoningEffort:'auto',temperature:0.4};
+const geminiReply = (text,finishReason='STOP') => ({candidates:[{content:{parts:[{text}]},finishReason}]});
+const geminiEvent = value => 'data: ' + JSON.stringify(value) + '\n\n';
+
+await test('Gemini discovery uses header authentication, follows encoded page tokens and caches official input limits', async () => {
+  const token = 'next /+=&';
+  for (const suffix of ['', '/', '/models/', '/openai', '/openai/chat/completions/', '/responses', '/models?key=fixture-gemini-key#models']) {
+    model.save({...geminiConfig,baseUrl:geminiBase+suffix});
+    let calls = 0;
+    ctx.fetch = async (url,init) => {
+      const parsed = new URL(url);
+      assert.equal(init.method || 'GET','GET');
+      assert.equal(parsed.origin+parsed.pathname,geminiBase+'/models');
+      assert.equal(url.includes(geminiConfig.key),false);
+      assert.deepEqual([...parsed.searchParams],calls ? [['pageToken',token]] : []);
+      assert.deepEqual(Object.entries(init.headers),[['x-goog-api-key',geminiConfig.key]]);
+      assert.equal(init.redirect,'error');
+      calls++;
+      return calls === 1 ? json({models:[
+        {name:'models/gemini-writer',id:'provider-alias',inputTokenLimit:1048576,context_window:4096,outputTokenLimit:8192,supportedGenerationMethods:['generateContent']},
+        {name:'models/embed',supportedGenerationMethods:['embedContent']},
+      ],nextPageToken:token}) : json({models:[{name:'models/other'},{name:'models/gemini-writer'}]});
+    };
+    assert.deepEqual(Array.from(await model.listModels()),['gemini-writer','other']);
+    assert.equal(calls,2);
+    assert.deepEqual(Array.from(model.rememberedModels()),['gemini-writer','other']);
+    assert.equal(model.capabilities().context,1048576);
+    model.save({model:'gemini-writer'});
+    assert.equal(model.capabilities().context,1048576);
+  }
+});
+
+await test('Gemini discovery stops at five pages or a repeated token and never publishes a partial or stale catalog',async()=>{
+  model.save(geminiConfig);
+  for (const repeat of [false,true]) {
+    let pages=0;
+    ctx.fetch=async()=>json({models:[{name:'models/m'+(++pages)}],nextPageToken:repeat?'same':String(pages)});
+    const names=await model.listModels();
+    assert.equal(pages,repeat?2:5);
+    assert.equal(names.length,pages);
+  }
+  ctx.fetch=async url=>url.includes('pageToken') ? json({},403) : json({models:[{name:'models/unconfirmed'}],nextPageToken:'two'});
+  await assert.rejects(model.listModels(),/403/);
+  assert.deepEqual(Array.from(model.rememberedModels()),['m1','m2']);
+  ctx.fetch=async()=>{model.save({protocol:'chat'});return json({models:[{name:'models/stale'}]});};
+  await assert.rejects(model.listModels(),/配置已变化/);
+  assert.deepEqual(Array.from(model.rememberedModels()),[]);
+});
+
+await test('native Gemini assembles system instructions and conversation turns, streams summaries, and keeps trailing usage after STOP', async () => {
+  model.save({...geminiConfig,baseUrl:geminiBase+'/openai/',model:'models/gemini writer'});
+  await withClock(async ({settle,advance}) => {
+    const wire=heldResponse();
+    ctx.fetch=async (url,init)=>{
+      assert.equal(url,geminiBase+'/models/gemini%20writer:streamGenerateContent?alt=sse');
+      assert.equal(init.method,'POST');
+      assert.equal(init.headers['x-goog-api-key'],geminiConfig.key);
+      assert.ok(!('Authorization' in init.headers));
+      assert.equal(init.redirect,'error');
+      assert.deepEqual(JSON.parse(init.body),{
+        systemInstruction:{parts:[{text:'Style\n\nSetting'}]},
+        contents:[{role:'user',parts:[{text:'One'},{text:'Two'}]},
+          {role:'model',parts:[{text:'Three'},{text:'Four'}]}, {role:'user',parts:[{text:'Five'}]}],
+        generationConfig:{thinkingConfig:{includeThoughts:true},temperature:0.4},
+      });
+      return wire.response;
+    };
+    const pending=model.complete([
+      {role:'system',content:'Style'},{role:'user',content:'One'},{role:'system',content:'Setting'},
+      {role:'user',content:'Two'},{role:'assistant',content:'Three'},{role:'assistant',content:'Four'},{role:'user',content:'Five'},
+    ],{creative:true});
+    await settle();
+    wire.send(geminiEvent({candidates:[{content:{parts:[{thought:true,text:'摘要'},{thoughtSignature:'opaque'}]}}]}));
+    await settle();
+    assert.equal(last().phase,'reasoning');assert.equal(last().reasoning,'摘要');assert.equal(last().output,'');
+    wire.send(geminiEvent({candidates:[{content:{parts:[{thought:true,text:'。'},{text:'正'},{text:'文'}]},finishReason:'STOP'}],
+      usageMetadata:{promptTokenCount:9}}));
+    await advance(900);
+    assert.equal(last().phase,'writing');
+    wire.send(geminiEvent({usageMetadata:{candidatesTokenCount:2,totalTokenCount:15,thoughtsTokenCount:4}}));
+    wire.close();
+    assert.equal((await pending).text,'正文');
+    assert.equal(last().reasoning,'摘要。');assert.equal(last().protocol,'gemini');
+    assert.deepEqual({...last().usage},{promptTokenCount:9,candidatesTokenCount:2,totalTokenCount:15,thoughtsTokenCount:4});
+  });
+});
+
+await test('Gemini auto removes only explicitly rejected thinking or temperature settings once in either order',async()=>{
+  model.save({...geminiConfig,model:'gemini-writer'});
+  for(const order of [['thinkingConfig','temperature'],['temperature','thinkingConfig']]){
+    const attempts=[];
+    ctx.fetch=async(url,init)=>{
+      assert.equal(url,geminiBase+'/models/gemini-writer:streamGenerateContent?alt=sse');
+      const body=JSON.parse(init.body);
+      attempts.push(body.generationConfig);
+      if(attempts.length<=2){
+        const feature=order[attempts.length-1];
+        if (feature==='temperature') return json({error:{message:'Temperature is not supported'}},400);
+        return json({error:{message:'Invalid argument',details:[{fieldViolations:[{
+          field:'generation_config.thinking_config',description:'Unknown name "includeThoughts"',
+        }]}]}},400);
+      }
+      return json({candidates:[{content:{parts:[{thought:true,text:'A public summary'},{text:'A reply'}]},finishReason:'STOP'}],usageMetadata:{totalTokenCount:6}});
+    };
+    const result=await model.complete([{role:'user',content:'Write'}],{creative:true});
+    assert.equal(result.text,'A reply');assert.equal(result.record.reasoning,'A public summary');assert.equal(result.record.usage.totalTokenCount,6);
+    assert.deepEqual(attempts[0],{thinkingConfig:{includeThoughts:true},temperature:0.4});
+    assert.deepEqual(Object.keys(attempts[1]),[order[1]]);assert.deepEqual(attempts.slice(2),[{}]);
+  }
+  let calls=0;
+  ctx.fetch=async()=>{calls++;return json({error:{message:'thinkingConfig is not supported'}},400);};
+  await assert.rejects(model.testMessage('Hello'),/400/);assert.equal(calls,2);
+  calls=0;
+  ctx.fetch=async()=>{calls++;return json({error:{message:'Invalid model '+geminiConfig.key}},400);};
+  await assert.rejects(model.testMessage('Hello'),error=>error.message.includes('[redacted]') && !error.message.includes(geminiConfig.key));
+  assert.equal(calls,1);assert.ok(!last().error.includes(geminiConfig.key));
+});
+
+await test('Gemini sends explicit thinking levels and budgets and reports unsupported choices without changing them',async()=>{
+  for (const effort of ['none','minimal','low','medium','high','xhigh']) {
+    model.save({...geminiConfig,reasoningEffort:effort});
+    ctx.fetch=async (_url,init)=>{
+      const config=JSON.parse(init.body).generationConfig;
+      const expected = effort==='none' ? {thinkingBudget:0} : {includeThoughts:true,thinkingLevel:effort.toUpperCase()};
+      assert.deepEqual(config,{thinkingConfig:expected});
+      return json(geminiReply('OK'));
+    };
+    assert.equal(await model.testMessage('Test'),'OK');
+  }
+  for(const [effort,field] of [['none','thinkingBudget'],['high','thinkingLevel'],['low','reasoning']]){
+    model.save({reasoningEffort:effort});
+    let calls=0;
+    ctx.fetch=async()=>{calls++;return json({error:{message:field+' not supported'}},400);};
+    await assert.rejects(model.testMessage('Test'),/不支持所选推理强度/);
+    assert.equal(calls,1);assert.equal(last().status,'error');assert.equal(model.load().reasoningEffort,effort);
+  }
+  model.save({reasoningEffort:'max'});
+  ctx.fetch=()=>assert.fail('Unsupported Gemini max must not be sent');
+  await assert.rejects(model.testMessage('Test'),/不支持所选推理强度/);
+});
+
+await test('Gemini also reads chunked JSON arrays and never accepts malformed parts or a late provider error',async()=>{
+  model.save(geminiConfig);
+  const fragments=[
+    {candidates:[{content:{parts:[{thought:true,text:'Brief summary.'}]}}]},
+    geminiReply('Visible reply.'),{usageMetadata:{totalTokenCount:8}},
+  ];
+  ctx.fetch=async()=>json(fragments);
+  assert.equal(await model.testMessage('Hello'),'Visible reply.');
+  assert.equal(last().reasoning,'Brief summary.');assert.equal(last().usage.totalTokenCount,8);
+  ctx.fetch=async()=>json([...fragments,{error:{message:'Stream failed: '+geminiConfig.key}}]);
+  await assert.rejects(model.testMessage('Hello'),/Stream failed: \[redacted\]/);
+  assert.equal(last().status,'error');
+  for (const streaming of [true,false]) {
+    const invalid={candidates:[{content:{parts:{}},finishReason:'STOP'}]};
+    ctx.fetch=async()=>streaming?stream([invalid]):json(invalid);
+    await assert.rejects(model.testMessage('Hello'),/JSON/);
+    assert.equal(last().status,'error');
+  }
+});
+
+await test('blocked, truncated and unfinished Gemini candidates never become a draft in JSON or SSE',async()=>{
+  model.save(geminiConfig);
+  const source={brief:'Keep the original story'};
+  for (const streaming of [false,true]) {
+    for (const reason of ['MAX_TOKENS','SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','prompt','missing','OTHER']) {
+      const frame=reason==='prompt' ? {promptFeedback:{blockReason:'SAFETY'}} : geminiReply('{"character":{"name":"Partial"}}',reason);
+      if(reason==='missing')delete frame.candidates[0].finishReason;
+      ctx.fetch=async()=>streaming?stream([frame,'[DONE]']):json(frame);
+      const blocked=!['MAX_TOKENS','missing','OTHER'].includes(reason);
+      await assert.rejects(model.runTask('create:character',source),error=>error.code===(blocked?'safety-blocked':'incomplete-output') &&
+        (blocked ? /拦截/ : /截断|中断/).test(error.message));
+      assert.equal(last().status,'error');assert.equal(last().result,undefined);
+      if(reason==='MAX_TOKENS')assert.match(last().output,/Partial/);
+    }
+  }
+  assert.deepEqual(source,{brief:'Keep the original story'});
 });
 console.log(`${count} model transport checks passed`);

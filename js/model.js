@@ -10,7 +10,7 @@
   const defaults = {baseUrl:'', model:'', key:'', profile:'default', temperature:.7, protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
   function configOf(raw = {}) {
     const cfg = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,raw[key] ?? value]));
-    cfg.protocol = ['auto','responses','chat'].includes(cfg.protocol) ? cfg.protocol : 'auto';
+    cfg.protocol = ['auto','responses','chat','gemini'].includes(cfg.protocol) ? cfg.protocol : 'auto';
     cfg.reasoningEffort = REASONING_EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : 'auto';
     cfg.temperature = Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : .7;
     cfg.contextWindow = Math.max(0,Math.floor(Number(cfg.contextWindow) || 0));
@@ -306,7 +306,7 @@
     const updated=configOf({...prev,...next});
     if ((prev.baseUrl !== updated.baseUrl || prev.model !== updated.model) && !Object.hasOwn(next || {},'contextWindow')) updated.contextWindow=0;
     if (!credentialIssue && Object.keys(defaults).every(key=>updated[key]===prev[key])) return prev;
-    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key) reg.active.models = [];
+    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key || (prev.protocol==='gemini') !== (updated.protocol==='gemini')) reg.active.models = [];
     reg.active.config=updated;
     persist(reg);
     return reg.active.config;
@@ -328,17 +328,20 @@
     reg.active = {id:root.crypto.randomUUID(),name:name.trim(),config:configOf(),models:[]};
     reg.profiles.push(reg.active); persist(reg);
   }
-  function metadata(item) {
-    const id = typeof item === 'string' ? item : String(item?.id || item?.name || item?.model || '');
-    const context = Number(item?.context_length ?? item?.context_window ?? item?.max_context_tokens ?? item?.top_provider?.context_length);
+  const geminiModelId = id => id.trim().replace(/^models\//,'');
+  function metadata(item, protocol) {
+    const native = protocol === 'gemini';
+    const id = typeof item === 'string' ? item : String((native && item?.name) || item?.id || item?.name || item?.model || '');
+    const context = Number((native ? item?.inputTokenLimit : undefined) ?? item?.context_length ?? item?.context_window ?? item?.max_context_tokens ?? item?.top_provider?.context_length);
     const offered = item?.supported_reasoning_efforts ?? item?.reasoning?.supported_efforts;
     const recommended = item?.recommended_reasoning_effort ?? item?.default_reasoning_effort ?? item?.reasoning?.default_effort;
-    return {id:id.trim(),context:Number.isSafeInteger(context) && context > 0 ? context : 0,
+    return {id:native ? geminiModelId(id) : id.trim(),context:Number.isSafeInteger(context) && context > 0 ? context : 0,
       efforts:Array.isArray(offered) ? offered.filter(value=>REASONING_EFFORTS.includes(value)) : [], recommended:REASONING_EFFORTS.includes(recommended) ? recommended : ''};
   }
   function capabilities() {
     const row = registry().active;
-    const report = (row.models || []).find(m=>m.id===row.config.model) || metadata(row.config.model);
+    const id = row.config.protocol === 'gemini' ? geminiModelId(row.config.model) : row.config.model;
+    const report = (row.models || []).find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
   }
   function apiRoot(url) {
@@ -358,28 +361,33 @@
     if (!/^https?:\/\//i.test(base)) throw new Error(tr(protocolError));
     return base;
   }
+  function geminiRoot(url) {
+    const base = checkedApiRoot(url);
+    let endpoint;
+    try { endpoint = new URL(base); }
+    catch { throw new Error(tr(protocolError)); }
+    // Use only the origin and API path, even if a pasted URL includes a query key.
+    const path = endpoint.pathname.replace(/\/+$/,'').replace(/(?:\/(?:openai|models|chat\/completions|responses))+$/i,'');
+    return endpoint.origin + path;
+  }
+  function modelAuth(config) {
+    return config.protocol === 'gemini' ? {'x-goog-api-key':config.key} : {Authorization:`Bearer ${config.key}`};
+  }
   function configured() {
     const config = load();
     return !!(apiRoot(config.baseUrl) && config.model && config.key);
   }
-  function modelsFromPayload(value) {
+  function modelRows(value, protocol) {
     const list = Array.isArray(value)
       ? value
       : (value && (value.data || value.models)) || [];
     if (!Array.isArray(list)) return [];
-    return [
-      ...new Set(
-        list
-          .map((item) =>
-            typeof item === "string"
-              ? item.trim()
-              : String(
-                  (item && (item.id || item.name || item.model)) || "",
-                ).trim(),
-          )
-          .filter(Boolean),
-      ),
-    ];
+    return list.filter(item => protocol !== 'gemini' || item?.supportedGenerationMethods === undefined ||
+      (Array.isArray(item.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent')))
+      .map(item=>metadata(item,protocol)).filter(row=>row.id);
+  }
+  function modelsFromPayload(value, protocol) {
+    return [...new Set(modelRows(value,protocol).map(row=>row.id))];
   }
   function allowsAdult() {
     return load().profile !== "strict";
@@ -450,6 +458,54 @@
     if (value && typeof value === "object")
       return piece(value.text || value.content || "");
     return "";
+  }
+  const unsupportedEffort = '当前模型或接口不支持所选推理强度，请换一个档位或选择跟随模型。';
+  function geminiBody(messages, config, effort, creative) {
+    const instructions = [], contents = [];
+    for (const message of messages) {
+      const text = piece(message.content);
+      if (!text) continue;
+      if (message.role === 'system') {
+        instructions.push(text);
+        continue;
+      }
+      const role = message.role === 'assistant' ? 'model' : 'user';
+      const previous = contents.at(-1);
+      if (previous?.role === role) previous.parts.push({text});
+      else contents.push({role, parts:[{text}]});
+    }
+    const thinkingConfig = effort === 'none' ? {thinkingBudget:0} : {includeThoughts:true};
+    if (effort === 'max') throw new Error(tr(unsupportedEffort));
+    else if (effort !== 'auto' && effort !== 'none') thinkingConfig.thinkingLevel = effort.toUpperCase();
+    return {
+      ...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}),
+      contents, generationConfig:{thinkingConfig, ...(creative ? {temperature:config.temperature} : {})},
+    };
+  }
+  const geminiBlocks = new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION']);
+  const truncatedOutput = '模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
+  function receiveGemini(data, record) {
+    if (!object(data) || data.error) checkCompletion(data,'gemini');
+    const candidate = data.candidates?.[0], finish = candidate?.finishReason;
+    if (object(data.usageMetadata)) record.usage = {...record.usage,...data.usageMetadata};
+    const block = data.promptFeedback?.blockReason;
+    if ((block && block !== 'BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish)) {
+      throw Object.assign(new Error(tr('Gemini 已因内容限制拦截本次请求，原稿已保留。')), {code:'safety-blocked'});
+    }
+    const parts = candidate?.content?.parts ?? [];
+    if (!Array.isArray(parts)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
+    for (const part of parts) {
+      if (typeof part?.text !== 'string' || !part.text) continue;
+      if (part.thought === true) {
+        record.reasoning += part.text;
+        record.phase = 'reasoning';
+      } else {
+        record.output += part.text;
+        record.phase = 'writing';
+      }
+    }
+    if (finish && finish !== 'STOP' && finish !== 'FINISH_REASON_UNSPECIFIED') throw incomplete(tr(truncatedOutput));
+    return finish === 'STOP';
   }
   function extract(data, protocol) {
     if (protocol === "responses") {
@@ -522,9 +578,7 @@
       const finish =
         data.choices && data.choices[0] && data.choices[0].finish_reason;
       if (finish && finish !== "stop")
-        throw incomplete(
-          "模型输出被截断或未完成，原稿已保留。请缩小范围后重试。",
-        );
+        throw incomplete(truncatedOutput);
     }
   }
   const tr = text => root.TAI18n ? root.TAI18n.t(text) : text;
@@ -572,7 +626,7 @@
       waitForTrailer(endRead) {
         if (endTrailer) return;
         endTrailer = endRead;
-        // Some Chat providers keep the socket open even after their final choice.
+        // Allow a trailing usage frame without waiting indefinitely for the socket to close.
         renew();
       },
       close() {
@@ -622,6 +676,14 @@
     try {
       const data = JSON.parse(text), error = data?.error;
       message = (typeof error === 'string' ? error : error?.message) || data?.message;
+      if (config.protocol === 'gemini' && response.status === 400 && Array.isArray(error?.details)) {
+        // Google may identify the rejected option only in a BadRequest field violation.
+        for (const detail of error.details) {
+          if (!Array.isArray(detail?.fieldViolations)) continue;
+          for (const violation of detail.fieldViolations)
+            message = [message,violation?.field,violation?.description].filter(value=>typeof value==='string' && value).join(' ');
+        }
+      }
       if (error?.code) message = message ? message + ' (' + error.code + ')' : error.code;
     } catch (_) {}
     return cleanError(message || text.trim() || response.statusText,config);
@@ -637,6 +699,14 @@
       let data;
       try { data = JSON.parse(text); }
       catch (_) { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
+      if (protocol === 'gemini') {
+        let stopped = false;
+        for (const frame of Array.isArray(data) ? data : [data]) {
+          if (receiveGemini(frame,record)) stopped = true;
+        }
+        if (!stopped) throw incomplete(tr(truncatedOutput));
+        return {text:record.output,reasoning:record.reasoning};
+      }
       if(!object(data) || data.error)checkCompletion(data,protocol);
       const parts=extract(data,protocol);
       record.output=parts.text;
@@ -651,7 +721,7 @@
       eventName = "",
       eventData = [],
       finished = false,
-      chatFinished = false;
+      choiceFinished = false;
     // Responses can repeat a delta as a complete part, item and final response.
     // Use the protocol positions so a snapshot replaces only its own text.
     const outputParts=new Map();
@@ -685,7 +755,7 @@
       eventName = "";
       if (!raw) return;
       if (raw === "[DONE]") {
-        if (protocol === "chat") finished = true;
+        if (protocol === "chat" || (protocol === "gemini" && choiceFinished)) finished = true;
         return;
       }
       let value;
@@ -702,6 +772,10 @@
           (typeof value.error === 'string' ? value.error : value.error?.message) ||
           value.message || value.response?.error?.message || tr('模型输出未完成，原稿已保留。'),
         );
+      if (protocol === 'gemini') {
+        if (receiveGemini(value,record)) choiceFinished = true;
+        return;
+      }
       if (protocol === "chat") {
         const choice=value.choices?.[0];
         const delta=chatPart(choice?.delta || {});
@@ -713,7 +787,7 @@
           if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
         }
         checkCompletion(value,protocol);
-        if (choice?.finish_reason) chatFinished = true;
+        if (choice?.finish_reason) choiceFinished = true;
         if (value.usage) record.usage = value.usage;
       } else {
         if (value.type === 'response.refusal.delta' || value.type === 'response.refusal.done')
@@ -763,10 +837,10 @@
       buffer = buffer.slice(start);
       scanned = buffer.length;
       if (eof && !finished) { if (buffer) line(buffer); event(); }
-      if (!eof && chatFinished && !finished) activity.waitForTrailer(endRead);
+      if (!eof && choiceFinished && !finished) activity.waitForTrailer(endRead);
       return finished;
     });
-    if (!finished && !chatFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
+    if (!finished && !choiceFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
     return {text:record.output,reasoning:record.reasoning};
   }
   async function complete(messages, options) {
@@ -775,7 +849,8 @@
       opts = options || {};
     if (codec) await flushCredentials();
     if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error("先在设置里连接，并选一个模型。");
-    const base = checkedApiRoot(config.baseUrl);
+    const nativeGemini = config.protocol === 'gemini';
+    const base = nativeGemini ? geminiRoot(config.baseUrl) : checkedApiRoot(config.baseUrl);
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
@@ -799,40 +874,37 @@
     if (records.length > 24) records.shift();
     const activity = watchActivity(record,record.idleMs,opts.signal);
     try {
-      const protocols =
-        config.protocol === "chat"
-          ? ["chat"]
-          : config.protocol === "responses"
-            ? ["responses"]
-            : ["responses", "chat"];
+      const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
       let result;
       for (let index = 0; index < protocols.length; index += 1) {
         const protocol = protocols[index];
         record.protocol = protocol;
-        const body =
-          protocol === "responses"
-            ? {
-                model: config.model,
-                input: messages,
-                stream: true,
-                store: false,
-              }
-            : { model: config.model, messages, stream: true };
-        if (protocol === "chat" && opts.creative)
-          body.temperature = config.temperature;
-        if (record.reasoningEffort !== 'auto') {
-          if (protocol === 'responses') body.reasoning = { effort: record.reasoningEffort };
-          else body.reasoning_effort = record.reasoningEffort;
+        let url, body;
+        if (nativeGemini) {
+          const model = geminiModelId(config.model);
+          if (!model) throw new Error(tr('先选择一个模型。'));
+          url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+          body = geminiBody(messages,config,record.reasoningEffort,opts.creative);
+        } else if (protocol === 'responses') {
+          url = base + '/responses';
+          body = {model:config.model,input:messages,stream:true,store:false};
+          if (record.reasoningEffort !== 'auto') body.reasoning = {effort:record.reasoningEffort};
+        } else {
+          url = base + '/chat/completions';
+          body = {model:config.model,messages,stream:true};
+          if (opts.creative) body.temperature = config.temperature;
+          if (record.reasoningEffort !== 'auto') body.reasoning_effort = record.reasoningEffort;
         }
         const request = async () => {
           activity.begin();
           const response = await fetch(
-            `${base}/${protocol === "responses" ? "responses" : "chat/completions"}`,
+            url,
             {
               method: "POST",
               signal: activity.signal,
+              ...(nativeGemini ? {redirect:'error'} : {}),
               headers: {
-                Authorization: `Bearer ${config.key}`,
+                ...modelAuth(config),
                 "Content-Type": "application/json",
                 Accept: "text/event-stream, application/json",
               },
@@ -842,19 +914,29 @@
           activity.headers(response.status);
           return response;
         };
-        let response = await request();
-        let detail = response.ok ? '' : await errorDetail(response,activity,config);
-        if (response.status === 400 && Object.hasOwn(body,'temperature') &&
-            /temperature/i.test(detail) && /unsupported|not supported|does not support|only.*default|不支持/i.test(detail)) {
-          delete body.temperature;
-          record.transportNote = "接口不支持温度参数，已使用模型默认值。";
+        const parameters = nativeGemini ? body.generationConfig : body;
+        let response, detail;
+        for (;;) {
           response = await request();
-          detail = response.ok ? '' : await errorDetail(response,activity,config);
+          if (response.ok) break;
+          detail = await errorDetail(response,activity,config);
+          if (response.status !== 400) break;
+          const unsupported = /unsupported|not supported|does not support|only.*default|不支持/i.test(detail) ||
+            (nativeGemini && /not (?:allowed|available|enabled)|unknown (?:name|field|parameter)|cannot find field/i.test(detail));
+          if (!unsupported) break;
+          // Each option is removed at most once, and only after its own rejection.
+          if (Object.hasOwn(parameters,'temperature') && /temperature/i.test(detail)) {
+            delete parameters.temperature;
+            record.transportNote = "接口不支持温度参数，已使用模型默认值。";
+          } else if (nativeGemini && record.reasoningEffort === 'auto' && parameters.thinkingConfig &&
+                     /thinking[\s_-]*config|include[\s_-]*thoughts|\bthinking\b/i.test(detail)) {
+            delete parameters.thinkingConfig;
+          } else break;
         }
         if (!response.ok) {
-          if (response.status === 400 && record.reasoningEffort !== 'auto' && /reasoning|effort/i.test(detail)) {
-            const message = '当前模型或接口不支持所选推理强度，请换一个档位或选择跟随模型。';
-            throw new Error(`${root.TAI18n ? root.TAI18n.t(message) : message} ${detail}`);
+          if (response.status === 400 && record.reasoningEffort !== 'auto' &&
+              (/reasoning|effort/i.test(detail) || (nativeGemini && /thinking|include[\s_-]*thoughts/i.test(detail)))) {
+            throw new Error(`${tr(unsupportedEffort)} ${detail}`);
           }
           if (
             index + 1 < protocols.length &&
@@ -868,7 +950,7 @@
         break;
       }
       let thought;
-      while((thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
+      while(!nativeGemini && (thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
         result.reasoning=[result.reasoning,thought[2].trim()].filter(Boolean).join('\n');
         result.text=result.text.slice(thought[0].length);
       }
@@ -1068,22 +1150,37 @@
     if (codec) await flushCredentials();
     if (!config.baseUrl || !config.key)
       throw new Error("先填写接口地址和密钥。");
-    const base = checkedApiRoot(config.baseUrl);
+    const nativeGemini = config.protocol === 'gemini';
+    const base = nativeGemini ? geminiRoot(config.baseUrl) : checkedApiRoot(config.baseUrl);
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch(`${base}/models`, {
-        signal: controller.signal,
-        headers: { Authorization: `Bearer ${config.key}` },
-      });
-      if (!response.ok) throw new Error(`模型列表返回 ${response.status}`);
-      const payload = await response.json(), names = modelsFromPayload(payload);
+      const rows = [], names = new Set(), seenTokens = new Set();
+      let pageToken = '';
+      for (let page = 0; page < 5; page++) {
+        const query = pageToken ? '?pageToken=' + encodeURIComponent(pageToken) : '';
+        const response = await fetch(base + '/models' + query, {
+          method:'GET', signal:controller.signal, headers:modelAuth(config), ...(nativeGemini ? {redirect:'error'} : {}),
+        });
+        if (!response.ok) throw new Error(`模型列表返回 ${response.status}`);
+        const payload = await response.json();
+        for (const row of modelRows(payload,config.protocol)) {
+          if (rows.length < 10000 && (!nativeGemini || !names.has(row.id))) rows.push(row);
+          names.add(row.id);
+        }
+        pageToken = nativeGemini && payload?.nextPageToken;
+        if (typeof pageToken !== 'string' || !pageToken || seenTokens.has(pageToken)) break;
+        seenTokens.add(pageToken);
+      }
       const current = registry();
-      if (current.active.id !== profileId || current.active.config.baseUrl !== config.baseUrl || current.active.config.key !== config.key) throw new Error('配置已变化，请重新连接');
-      const items = Array.isArray(payload) ? payload : (payload.data || payload.models || []);
-      current.active.models = Array.isArray(items) ? items.map(metadata).filter(row=>row.id).slice(0,10000) : [];
+      if (current.active.id !== profileId || current.active.config.baseUrl !== config.baseUrl || current.active.config.key !== config.key ||
+          (current.active.config.protocol === 'gemini') !== nativeGemini) throw new Error('配置已变化，请重新连接');
+      current.active.models = rows;
       persist(current);
-      return names;
+      return [...names];
+    } catch (error) {
+      if (nativeGemini && error.message?.includes(config.key)) throw new Error(cleanError(error.message,config));
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -1122,6 +1219,13 @@
       })
     ).text;
   }
+  async function chat(messages, options) {
+    const reply=await complete(messages,{...options, task:'playtest',creative:true,
+      label:options?.label || tr('沙盒试聊'),scopeSummary:options?.scopeSummary || tr('playtest.scope')});
+    reply.record.status='received_raw';
+    notify(reply.record);
+    return reply;
+  }
   async function semanticFindings(character, book) {
     const result = await runTask(
       "review",
@@ -1145,11 +1249,13 @@
     writingGuide,
     modelsFromPayload,
     listModels,
+    complete,
     runTask, taskLabel,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,
     testMessage,
+    chat,
     semanticFindings,
     profiles, selectProfile, newProfile, capabilities,
     rememberedModels: () => (registry().active.models || []).map(row=>row.id),

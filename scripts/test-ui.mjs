@@ -37,6 +37,8 @@ try {
     'tutorial-navigation':'tutorial-navigation-ui.cjs',
     'source-editions':'source-editions-ui.cjs',
     'pair-review':'pair-review-ui.cjs',
+    'context-assembler':'context-assembler-ui.cjs',
+    'playtest':'playtest-ui.cjs',
     'writing-sources':'writing-source-ui.cjs',
     'writing-record-recovery':'writing-record-recovery-ui.cjs',
     'writing-source-revisions':'writing-source-revisions-ui.cjs',

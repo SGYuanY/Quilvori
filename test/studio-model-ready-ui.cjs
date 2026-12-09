@@ -107,8 +107,73 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
       return [other,edited];
     });
     assert.deepEqual(switched,['https://alpha.example.invalid/v1','https://beta-edited.invalid']);
+    const presets=await run(async()=>{
+      const api=NIJANModel,original=api.load(),originalFetch=window.fetch;
+      const field=id=>document.getElementById(id);
+      const openSettings=()=>document.querySelector('[data-shell=settings]').click();
+      const closeSettings=()=>field('set-close').onclick();
+      const read=()=>JSON.parse(localStorage.getItem('nijan-model'));
+      const choose=id=>document.querySelector('#settings-model-panel [data-provider="'+id+'"]').click();
+      const changeKey=value=>{field('set-key').value=value;field('set-key').dispatchEvent(new Event('input',{bubbles:true}));};
+      const states=[],requests=[];
+      let unchanged=false,contextText='',reply='',placeholder=false;
+      window.fetch=async(url,init)=>{
+        requests.push([new URL(url).pathname,init.headers['x-goog-api-key']===original.key]);
+        const data=url.endsWith('/models')?{models:[{name:'models/'+original.model,inputTokenLimit:1048576}]}:
+          {candidates:[{content:{parts:[{thought:true,text:'Fixture summary'},{text:'Fixture answer'}]},finishReason:'STOP'}]};
+        return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
+      };
+      try{
+        openSettings();
+        for(const name of ['openai','gemini','deepseek','openrouter','ollama']){
+          const before=read().storageRevision;
+          choose(name);await api.flushCredentials();
+          const stored=read(),profile=stored.profiles.find(p=>p.id===stored.active);
+          const keyKept=field('set-key').value===original.key && api.load().key===original.key &&
+            !!profile.sealedKey && !JSON.stringify(stored).includes(original.key);
+          states.push([field('set-base').value,field('set-protocol').value,keyKept,
+            profile.config.baseUrl===field('set-base').value && profile.config.protocol===field('set-protocol').value && before!==stored.storageRevision]);
+          if(name==='gemini'){
+            await closeSettings();
+            const saved=localStorage.getItem('nijan-model');
+            openSettings();await closeSettings();
+            unchanged=saved===localStorage.getItem('nijan-model');
+            openSettings();await field('set-connect').onclick();await field('set-test').onclick();
+            contextText=field('model-info').textContent;reply=field('set-reply').textContent;
+          }
+        }
+        changeKey('');choose('ollama');await api.flushCredentials();
+        placeholder=api.load().key==='' && !field('model-provider-hint').hidden && field('model-provider-hint').textContent.includes('ollama');
+        changeKey('fixture-pending-key');choose('gemini');await api.flushCredentials();
+        return {states,unchanged,contextText,reply,requests,placeholder,
+          pendingSaved:api.load().key==='fixture-pending-key' && field('model-provider-hint').hidden};
+      }finally{
+        window.fetch=originalFetch;if(field('set-close'))await closeSettings();
+        api.save(original);await api.flushCredentials();
+      }
+    });
+    assert.deepEqual(presets.states,[
+      ['https://api.openai.com/v1','auto',true,true],
+      ['https://generativelanguage.googleapis.com/v1beta','gemini',true,true],
+      ['https://api.deepseek.com/v1','chat',true,true],
+      ['https://openrouter.ai/api/v1','chat',true,true],
+      ['http://localhost:11434/v1','chat',true,true],
+    ]);
+    assert.ok(presets.unchanged && presets.placeholder && presets.pendingSaved);
+    assert.match(presets.contextText,/1048576/);
+    assert.match(presets.reply,/Fixture answer/);
+    assert.deepEqual(presets.requests,[['/v1beta/models',true],['/v1beta/models/beta-writer:streamGenerateContent',true]]);
+    await run(()=>{document.querySelector('.ai-task-log').open=true;});
+    await wait(()=>document.querySelector('[data-task-thought]')?.textContent==='Fixture summary' &&
+      document.querySelector('[data-task-output]')?.textContent==='Fixture answer','Gemini summary and answer in separate task log fields');
+    console.log('Five provider presets retain encrypted keys, unchanged Settings retain the revision, and Gemini context and thinking summaries are visible.');
     await run(() => localStorage.setItem('nijan-model', '{"broken":'));
     await open('backup');
+    await run(()=>NIJANModel.ready);
+    await click('[data-shell=settings]');
+    assert.ok(await run(()=>NIJANModel.credentialStatus().locked &&
+      document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===5));
+    await click('#set-close');
     await run(async () => {
       await NIJANModel.ready;
       await NIJANModel.rebuildCredentials(NIJANModel.credentialStatus().recoveryToken);
@@ -133,6 +198,9 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
     await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {source:'(' + holdDecryption + ')()'});
     await open('studio');
     assert.ok(await run(() => NIJANModel.credentialStatus().opening && document.querySelector('#studio-profile').disabled));
+    await click('[data-shell=settings]');
+    assert.ok(await run(()=>document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===5));
+    await click('#set-close');
     await input('#ai-instruction', 'Keep this edit');
     await run(() => {
       window.fixtureEditor = document.activeElement;

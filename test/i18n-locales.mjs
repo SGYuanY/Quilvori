@@ -25,6 +25,8 @@ const localeSources = [
   "integrity-phrases",
   "pair-review",
   "personas",
+  "context-assembler",
+  "playtest",
 ].map((file) => [file, fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8")]);
 function startup(saved, unavailable = false) {
   const storage = new Map(), reads = [], writes = [];
@@ -199,6 +201,22 @@ test("all interface catalog entries have Russian, Korean and Thai translations",
         );
       }
 });
+test("Gemini connection controls, thinking summaries and terminal errors resolve in all six languages", () => {
+  const keys = ['快捷填充服务商','Gemini 官方','Gemini（官方原生）','本地 Ollama 可填写任意占位密钥，例如 ollama。',
+    '模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
+    'Gemini 已因内容限制拦截本次请求，原稿已保留。','模型输出被截断或未完成，原稿已保留。请缩小范围后重试。',
+    '连接在输出完成前中断，原稿已保留。'];
+  for (const key of keys) {
+    assert.equal(I.t(key,undefined,'zh'),key);
+    for (const lang of ['en','ja','ru','ko','th']) {
+      const translated=I.t(key,undefined,lang);
+      assert.equal(translated,catalog.phrases[key][lang]);
+      assert.notEqual(translated,key);
+      assert.deepEqual(tokens(translated),tokens(key));
+    }
+  }
+});
+
 test("all six locale choices update the document language and persist", () => {
   for (const lang of ["zh", "en", "ja", "ru", "ko", "th"]) {
     I.save({ lang });

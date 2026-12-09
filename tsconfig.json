@@ -27,6 +27,8 @@
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",
+    "src/context/assembler.ts",
+    "src/creation/playtest.ts",
     "src/story/rules.ts",
     "src/story/turn.ts",
     "src/personas/personas.ts",

@@ -8,6 +8,16 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
+## Quilvori 1.2.0
+
+Connect directly to the native Google Gemini API, inspect the full assembled prompt offline, and playtest your character and world book without leaving the workbench:
+
+- **Native Google Gemini API and provider presets.** **Settings → Model connection** adds a native **Gemini (native Google API)** protocol using `x-goog-api-key` header authentication, automatic official context-window detection, streamed thinking summaries, and clear safety or truncation reporting. Five one-click provider presets (**OpenAI**, **Google Gemini**, **DeepSeek**, **OpenRouter**, and **Ollama**) fill the endpoint and recommended protocol without clearing saved encrypted keys.
+- **Offline Context Assembler.** **AI Studio → Context Assembler** previews the exact SillyTavern injection order and estimated token breakdown across prompt presets, character card fields, player persona, constant and triggered world-book entries, outlets, and sample dialogue (including card greetings or saved dialogue cases). Includes a six-category token share bar, context-window warning, and one-click copy while staying strictly read-only.
+- **In-workbench Playtest sandbox.** **AI Studio → Playtest** runs live streaming multi-turn test chats through your connected model using the same context assembler (supporting main and alternate greetings, collapsible thinking summaries, background completion when switching tabs, and stop/regenerate/edit/restart). The live Turn Inspector displays token usage, world-book trigger status, and clickable `quilvori-story` branch actions. Playtest sessions stay in tab-only cache without touching your library or saved chats; save any turn as a replayable world-book dialogue test case, or jump directly to targeted revision for the card, book, or specific entry.
+
+[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
+
 ## Quilvori 1.1.2
 
 This patch fixes edge cases across AI drafting, reviews, model transport, and desktop dialogs, and makes typing and large world-book workflows more responsive:
@@ -16,8 +26,6 @@ This patch fixes edge cases across AI drafting, reviews, model transport, and de
 - **More resilient model connections and streaming.** Model listing checks for `http://` or `https://` endpoints before sending a request. Streaming ignores empty SSE keep-alive frames, reports translated errors for malformed JSON frames, and waits briefly after a final chat choice so trailing token usage is preserved. Failed profile or setting writes report the error and restore the displayed values.
 - **Tighter desktop and view boundaries.** Desktop folder imports enforce a 32 MiB per-file limit, theme and bundle pickers stay bound to the active main window, chat backgrounds accept only verified local images, and relationship-graph drags clean up cleanly on pointer cancel or window blur.
 - **Smoother editing.** Typing or dragging sliders in Settings no longer redraws the background stage on every input while still preserving the saved revision when closing unchanged. AI Studio world-book search no longer duplicates full entry text into DOM attributes, session draft saves are debounced and flushed before actions, and HTML memory preview updates are debounced.
-
-[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## Quilvori 1.1.1
 

@@ -1,0 +1,193 @@
+// Offline assembly. Keep activation and budget allocation in the same engine as the world editor.
+(() => {
+  type Role = 'system' | 'user' | 'assistant';
+  type Message = {role: Role; content: string; name?: string};
+  const categories = ['preset','card','persona','worldConstant','worldTriggered','dialogue'] as const;
+  type Category = typeof categories[number];
+  type Size = {chars: number; tokens: number};
+  type Source = {id?: WorkId; itemId?: WorkId; field: string; name?: string};
+  type Block = Size & {id: string; category: Category; slot: string; source: Source; label: string; labelKey?: string;
+    role: Role; text: string; included: boolean; omittedReason: string; depth?: number; order?: number; outletRefs: string[]};
+  type Hit = {entry: LibraryEntry; text: string; cost: number; reason?: string; activation?: string; hits?: string[];
+    secondary?: string[]; lines?: number[]; parents?: WorkId[]; round?: number};
+  type Simulation = {selected: Hit[]; skipped: Hit[]; verifyInST: {entry: LibraryEntry; reasons: string[]}[]; budgetUsed: number; limit: number};
+  type Persona = {id?: WorkId; name?: string; description?: string; title?: string; position?: number; depth?: number; role?: number};
+  type Preset = Parameters<typeof TAPromptPresets.presetToExport>[0] & {id?: WorkId};
+  type Input = {card?: LibraryCard | null; book?: (LibraryBook & {entries: LibraryEntry[]}) | null; persona?: Persona | null;
+    preset?: Preset | null; messages?: readonly Message[]; dialogue?: string; contextWindow?: number; budget?: number;
+    scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number};
+  const app = globalThis as typeof globalThis & {
+    TAContext: {estimate(text: string): Size; simulate(book: NonNullable<Input['book']>, text: string,
+      options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'>): Simulation & {groups: Map<string, Hit[]>}};
+    TAPersonas: {writing(persona: Persona): Pick<Persona,'name'|'description'|'title'>};
+    TAStoryTurn: {restoreScene(scene: unknown,dialogue: string): {messages:{mes:string}[]}|null};
+  };
+  const roleOf = (value: unknown): Role => value === 'user' || value === 1 ? 'user' :
+    value === 'assistant' || value === 2 ? 'assistant' : 'system';
+  const nonnegative = (value: unknown, fallback: number) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+  const worldCategory = (entry: LibraryEntry): Category => entry.constant ? 'worldConstant' : 'worldTriggered';
+  function greeting(card: Input['card'], index: number) {
+    return (index === 0 ? card?.first_mes : card?.alternate_greetings?.[index-1]) ?? '';
+  }
+  function speakerLine(line: string, character: string, player: string): Message | null {
+    const prefix = /^\s*([^:：\n]+?)\s*[:：]\s*(.*)$/su.exec(line);
+    if (!prefix) return null;
+    const name = prefix[1]!, speaker = name.toLowerCase();
+    let role: Role;
+    if (speaker === '{{char}}' || speaker === 'assistant' || speaker === character.toLowerCase()) role = 'assistant';
+    else if (speaker === '{{user}}' || speaker === 'user' || speaker === player.toLowerCase()) role = 'user';
+    else if (speaker === 'system') role = 'system';
+    else return null;
+    return {role, content:prefix[2] ?? ''};
+  }
+  function exampleTurns(text: string, character: string, player: string) {
+    const turns: Message[] = [];
+    let last: Message | undefined;
+    for (const line of text.split(/\r?\n/)) {
+      if (line.trim().toUpperCase() === '<START>') { last = undefined; continue; }
+      const turn = speakerLine(line,character,player);
+      if (turn) { turns.push(turn); last = turn; }
+      else if (last) last.content += '\n'+line;
+      else if (line.trim()) { last = {role:'system',content:line}; turns.push(last); }
+    }
+    return turns;
+  }
+
+  function assemble(input: Input = {}) {
+    const {card,book,preset,persona} = input;
+    const profile = persona && app.TAPersonas.writing(persona);
+    const character = card?.name || 'Character', player = profile?.name || 'User';
+    const names = (text: string) => text.replace(/\{\{(char|user)\}\}/gi, (_,key: string) => key.toLowerCase()==='char' ? character : player);
+    let history: readonly Message[], scanText: string;
+    if (input.messages !== undefined) {
+      history = input.messages;
+      scanText = history.map(message=>message.content).join('\n');
+    } else if (input.dialogue || input.greetingIndex === undefined) {
+      // Pass the original transcript to the simulator: blank lines and scene offsets carry evidence.
+      scanText = input.dialogue ?? '';
+      const scene = input.storyScene ? app.TAStoryTurn.restoreScene(input.storyScene,scanText) : null;
+      const lines = scene ? scene.messages.map(row=>row.mes) : scanText.split(/\r?\n/);
+      history = lines.filter(line=>line.trim()).map(line=>speakerLine(line,character,player) ?? {role:'user',content:line});
+    } else {
+      scanText = greeting(card,input.greetingIndex);
+      history = [{role:'assistant',content:scanText}];
+    }
+    const settings = {budget:input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
+      scanDepth:input.scanDepth ?? Number(book?.stBookFields?.scan_depth ?? 2),
+      recursion:input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene:input.storyScene};
+    const run = book && app.TAContext.simulate(book,scanText,settings);
+    const simulation: Simulation = {selected:run?.selected ?? [],skipped:run?.skipped ?? [],verifyInST:run?.verifyInST ?? [],
+      budgetUsed:run?.budgetUsed ?? 0,limit:run?.limit ?? nonnegative(settings.budget,2048)};
+    type Outlet = {name: string; entries: {id?: WorkId; label: string; text: string}[]; text: string; references: string[]};
+    const outlets = new Map<string,Outlet>();
+    const slots = new Map<string,Block[]>();
+    function add(category: Category, slot: string, source: Source, label: string, text: string | undefined,
+      role: Role = 'system', labelKey?: string, depth?: number, order?: number) {
+      if (!text?.trim()) return;
+      const id = JSON.stringify([category,source.id ?? null,source.field,source.itemId ?? null]);
+      const block: Block = {id,category,slot,source,label,labelKey,role,text,chars:0,tokens:0,
+        included:true,omittedReason:'',depth,order,outletRefs:[]};
+      const bucket = slots.get(slot);
+      if (bucket) bucket.push(block); else slots.set(slot,[block]);
+    }
+    // Groups preserve the editor's rendered order; selected is in budget-allocation order.
+    for (const rows of run?.groups.values() ?? []) {
+      for (const {entry,text} of rows) {
+        const slot = entry.position || 'before_char', label = entry.comment || String(entry.id ?? '');
+        if (slot === 'outlet' && entry.outletName) {
+          let outlet = outlets.get(entry.outletName);
+          if (!outlet) { outlet={name:entry.outletName,entries:[],text:'',references:[]}; outlets.set(outlet.name,outlet); }
+          outlet.entries.push({id:entry.id,label,text:names(text)});
+        } else {
+          const depth = slot === 'at_depth' ? nonnegative(entry.depth,4) : undefined;
+          add(worldCategory(entry),slot,{id:book?.id,itemId:entry.id,field:'entry',name:book?.name},label,text,
+            depth === undefined ? 'system' : roleOf(entry.stSettings?.role),undefined,depth);
+        }
+      }
+    }
+    for (const outlet of outlets.values()) outlet.text = outlet.entries.map(entry=>entry.text).join('\n');
+    if (preset) {
+      const prompts = TAPromptPresets.presetToExport(preset).prompts;
+      for (const [i, prompt] of prompts.entries()) {
+        if (!prompt.enabled) continue;
+        const block = preset.blocks![i]!;
+        const kinds = [prompt.atelier_kind, String(prompt.identifier)].map(key=>key.toLowerCase().replace(/[\s_-]/g,''));
+        const depth = block.stSettings?.injection_position === 1 ? nonnegative(prompt.injection_depth,4) : undefined;
+        let slot = 'preset_before';
+        if (depth !== undefined) slot = 'at_depth';
+        else if (kinds.some(key=>['posthistory','posthistoryinstructions','jailbreak'].includes(key))) slot = 'post_history';
+        else if (kinds.some(key=>['authornote','authorsnote'].includes(key))) slot = 'author_note';
+        add('preset',slot,{id:preset.id,itemId:block.id ?? prompt.identifier,field:'prompt',name:preset.name},
+          prompt.name,prompt.content,roleOf(prompt.role),undefined,depth,prompt.injection_order);
+      }
+    }
+    const cardField = (field: 'system_prompt'|'description'|'personality'|'scenario'|'post_history_instructions', slot: string) =>
+      add('card',slot,{id:card?.id,field,name:card?.name},field,card?.[field],'system','assembler.'+field);
+    for (const field of ['system_prompt','description','personality','scenario'] as const) cardField(field,'card');
+    cardField('post_history_instructions','card_post');
+    if (persona && profile?.description) {
+      const position = persona.position ?? 0;
+      const depth = position===4 || position===9 ? nonnegative(persona.depth,2) : undefined;
+      const slot = depth!==undefined ? 'at_depth' : ({1:'persona_after',2:'persona_above_note',3:'persona_below_note'}[position] ?? 'persona_before');
+      add('persona',slot,{id:persona.id,field:'description',name:profile.name},profile.name || player,profile.description,
+        depth===undefined?'system':roleOf(persona.role),undefined,depth);
+    }
+    for (const [index,message] of exampleTurns(card?.mes_example ?? '',character,player).entries())
+      add('card','examples',{id:card?.id,itemId:index,field:'mes_example',name:card?.name},'mes_example',message.content,message.role,'assembler.examples');
+    for (const [index,message] of history.entries())
+      add('dialogue','history',{itemId:index,field:'message',name:message.name},message.name || '',message.content,
+        roleOf(message.role),message.name ? undefined : 'assembler.history');
+
+    const blocks: Block[] = [];
+    for (const slot of ['preset_before','before_char','persona_before','card','persona_after','after_char','before_em','examples',
+      'after_em','before_an','persona_above_note','author_note','persona_below_note','after_an'])
+      for (const block of slots.get(slot) ?? []) blocks.push(block);
+    const turns = slots.get('history') ?? [], injections = slots.get('at_depth') ?? [];
+    const roleOrder = {assistant:0,user:1,system:2};
+    // Iterate the chronological history once. Depth zero follows the last real message.
+    injections.sort((a,b)=>b.depth!-a.depth! || (a.order??100)-(b.order??100) || roleOrder[a.role]-roleOrder[b.role] ||
+      Number(b.category==='preset')-Number(a.category==='preset'));
+    let next = 0;
+    for (let i=0;i<=turns.length;i++) {
+      while (injections[next] && injections[next]!.depth! >= turns.length-i) blocks.push(injections[next++]!);
+      const turn = turns[i]; if (turn) blocks.push(turn);
+    }
+    for (const slot of ['card_post','post_history']) for (const block of slots.get(slot) ?? []) {
+      block.slot='post_history'; blocks.push(block);
+    }
+    const byCategory = Object.fromEntries(categories.map(key=>[key,{chars:0,tokens:0,share:0}])) as Record<Category,Size & {share:number}>;
+    let totalChars=0, totalTokens=0;
+    for (const block of blocks) {
+      // Expand directly referenced outlets in place. An unreferenced outlet is never another message.
+      block.text = block.text.replace(/\{\{(?:(char|user)|outlet::([^{}]+))\}\}/gi, (_,speaker: string|undefined,key: string) => {
+        if(speaker)return speaker.toLowerCase()==='char' ? character : player;
+        const name=key.trim(), outlet=outlets.get(name);
+        if (!block.outletRefs.includes(name)) {
+          block.outletRefs.push(name);
+          outlet?.references.push(block.id);
+        }
+        return outlet?.text ?? '';
+      });
+      if (!block.text.trim()) { block.included=false; block.omittedReason='assembler.emptyBlock'; continue; }
+      Object.assign(block,app.TAContext.estimate(block.text));
+      totalChars+=block.chars; totalTokens+=block.tokens;
+      byCategory[block.category].chars+=block.chars; byCategory[block.category].tokens+=block.tokens;
+    }
+    for (const stat of Object.values(byCategory)) stat.share=totalTokens ? stat.tokens/totalTokens : 0;
+    const contextWindow=nonnegative(input.contextWindow,8192) || 8192;
+    return {blocks,outlets:Array.from(outlets.values()),simulation,totalChars,totalTokens,byCategory,contextWindow,
+      utilization:totalTokens/contextWindow,overLimit:totalTokens>contextWindow};
+  }
+  function toModelMessages(assembled: Pick<ReturnType<typeof assemble>,'blocks'>): {role: Role; content: string}[] {
+    const result: {role: Role; content: string}[] = [];
+    for (const block of assembled.blocks) {
+      if (!block.included || !block.text.trim()) continue;
+      const previous=result.at(-1);
+      const role=roleOf(block.role);
+      if (role==='system' && previous?.role==='system') previous.content+='\n\n'+block.text;
+      else result.push({role,content:block.text});
+    }
+    return result;
+  }
+  Object.assign(globalThis,{TAContextAssembler:{assemble,toModelMessages,greeting}});
+})();
