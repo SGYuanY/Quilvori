@@ -113,6 +113,25 @@ test("an empty change list does not delete entries", () => {
   assert.equal(plan.operations.length, 0);
   assert.equal(JSON.stringify(library), before);
 });
+test("edit resolves model and selection IDs to the stored entry before applying changes", () => {
+  const { library, entry, ctx } = setup();
+  entry.id = 0;
+  entry.content = "before OLD after";
+  Object.assign(ctx.targets[0], { id: entry.id, value: A.copy(entry) });
+  ctx.selection = { id: 0, field: "content", start: 7, end: 10, text: "OLD" };
+  const change = { target: "entry", id: "0", fields: { content: "before NEW after" } };
+  const raw = { changes: [change] };
+  assert.equal(A.validate("edit", raw, ctx).changes[0].id, 0);
+  assert.equal(change.id, "0");
+  ctx.selection.id = "0";
+  assert.equal(A.validate("edit", { changes: [{ ...change, id: 0 }] }, ctx).changes[0].id, 0);
+  assert.throws(() => A.validate("edit", { changes: [change, { ...change, id: 0 }] }, ctx), /同一个栏位/);
+  assert.throws(() => A.validate("edit", { changes: [{ ...change, id: "00" }] }, ctx), /未选中的对象/);
+  const plan = A.proposal(library, "edit", raw, ctx);
+  assert.equal(plan.operations[0].entryId, 0);
+  A.commit(library, plan);
+  assert.equal(entry.content, change.fields.content);
+});
 test("clarification and missing result fields never become an empty world book", () => {
   const { library, ctx } = setup(),
     before = JSON.stringify(library);
@@ -646,6 +665,19 @@ test("local checks treat optional blanks as notes", () => {
     ).length,
     0,
   );
+});
+test("local checks resolve numeric character and book IDs and keep leading zeros distinct", () => {
+  const library = Store.emptyLibrary();
+  library.characters.push({ id: 0, name: "守门人", first_mes: "他喝了一杯酒。" });
+  library.worldBooks.push(
+    { id: 0, entries: [{ id: 1, constant: true, content: "禁止饮酒。" }] },
+    { id: "00", entries: [] },
+  );
+  const errors = (cardId, bookId) => native(context.TAFormats.checkConsistency(library, cardId, bookId))
+    .filter(item => item.severity === "error").map(item => item.title);
+  assert.deepEqual(errors("0", 0), ["规矩不许饮酒，正文却在喝酒"]);
+  assert.deepEqual(errors(0, "0"), errors("0", 0));
+  assert.deepEqual(errors("0", "00"), []);
 });
 test("undoing a new character refuses to break subsequent references", () => {
   const { library } = setup();

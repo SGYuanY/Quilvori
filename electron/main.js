@@ -194,13 +194,16 @@ for(const method of ['bind','write','restore']){
 }
 handleTrusted('model-key:seal', (_event,id,key) => modelVault.seal(id,key));
 handleTrusted('model-key:open', (_event,id,blob) => modelVault.open(id,blob));
-handleTrusted('folders:pick', async (event, kind) => {
+async function pickDirectory(event) {
   const owner = mainWindow;
   if (!ownsWindow(event, owner)) throw new Error('Untrusted application frame');
   const result = await dialog.showOpenDialog(owner, { properties: ['openDirectory'] });
   if (!ownsWindow(event, owner)) throw new Error('Picker window changed');
-  if (result.canceled || !result.filePaths[0]) return folders.getPaths();
-  return folders.select(kind, result.filePaths[0]);
+  return result.canceled ? '' : result.filePaths[0] || '';
+}
+handleTrusted('folders:pick', async (event, kind) => {
+  const folder = await pickDirectory(event);
+  return folder ? folders.select(kind, folder) : folders.getPaths();
 });
 handleTrusted('folders:list', (_event, folder) => folders.list(folder));
 handleTrusted('folders:read', (_event, file) => folders.read(file));
@@ -233,10 +236,7 @@ handleTrusted('folders:writeExpressions', async (event,payload) => {
     return {ok:false,code:err.code || 'write-failed',reason:err.message,file:err.file || '',recovery:err.recovery || ''};
   }
 });
-handleTrusted('themes:pick', async () => {
-  const result=await dialog.showOpenDialog({properties:['openDirectory']});
-  return result.canceled?'':result.filePaths[0] || '';
-});
+handleTrusted('themes:pick', pickDirectory);
 handleTrusted('themes:inspect',(_event,target)=>themeInstall.inspectTarget(target));
 handleTrusted('themes:read',(_event,target,name)=>themeInstall.readTheme(target,name));
 handleTrusted('themes:activate',(_event,target,name,options)=>themeInstall.activateTheme(target,name,options));
@@ -254,8 +254,8 @@ handleTrusted('themes:sample',async (_event,id)=>{
   }catch(_){return {ok:false};}
 });
 handleTrusted('bundles:install', async (event, files) => {
-  const result = await dialog.showOpenDialog({ properties:['openDirectory'] });
-  if (result.canceled || !result.filePaths[0]) return {canceled:true};
-  try { return {ok:true,...await installBundle(result.filePaths[0],files)}; }
+  const folder = await pickDirectory(event);
+  if (!folder) return {canceled:true};
+  try { return {ok:true,...await installBundle(folder,files)}; }
   catch (err) { return {ok:false,code:err.file !== undefined ? err.code : 'write-failed',file:err.file || ''}; }
 });

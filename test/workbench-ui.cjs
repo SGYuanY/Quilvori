@@ -398,6 +398,25 @@ async function verifyImageBatches() {
 }
 
 async function verifyMemoryAndBackupImports() {
+  await load('memory.html');
+  const preview=await run(async()=>{
+    const area=document.querySelector('#memory-html'),frame=document.querySelector('#memory-preview'),initial=frame.srcdoc;
+    const updates=[],marks=[],mark=TAUI.markDirty;
+    const observer=new MutationObserver(rows=>updates.push(...rows));
+    observer.observe(frame,{attributes:true,attributeFilter:['srcdoc']});
+    TAUI.markDirty=(...args)=>{if(args[0]==='memoryHtml')marks.push(TAUI.state.lib.memoryHtml);return mark(...args);};
+    const type=text=>{area.value=text;area.dispatchEvent(new Event('input',{bubbles:true}));};
+    try{
+      type('first');type('second');type('last');
+      const waiting=frame.srcdoc===initial;
+      await new Promise(ok=>setTimeout(ok,300));
+      const painted=frame.srcdoc,count=updates.length;
+      type('leaving');TAUI.go('home');
+      await new Promise(ok=>setTimeout(ok,300));
+      return [waiting,marks,painted,count,updates.length,frame.srcdoc,TAUI.state.lib.memoryHtml];
+    }finally{observer.disconnect();TAUI.markDirty=mark;await TAUI.flush();}
+  });
+  assert.deepEqual(preview,[true,['first','second','last','leaving'],'last',1,1,'last','leaving']);
   for (const mode of ['changed','independent','failed']) {
     await load('memory.html');
     const result = await run(async mode => {

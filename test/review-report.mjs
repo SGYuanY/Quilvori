@@ -3,7 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const root = vm.createContext({ console, JSON, Date, Set, Map, RegExp, Error });
-for (const file of ["ai-tasks", "review"])
+for (const file of ["store", "ai-tasks", "review"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8"),
     root,
@@ -90,6 +90,37 @@ test("explicit sources distinguish duplicate entry names", () => {
   };
   A.validate("review", { items: [item] }, { card, book });
   assert.equal(R.readable(item, report, library).locations[0].id, "lore_one");
+});
+test("report text replaces complete addresses once and leaves prose numbers intact", () => {
+  const entries = [
+    { id: 0, comment: "编号 2" }, { id: 1, comment: "x 和 book.0" }, { id: 2, comment: "第二处" },
+    { id: 12, comment: "长编号" }, { id: "x", comment: "短名" }, { id: "x-2", comment: "长名" },
+    { id: "a+b", comment: "加号" }, { id: "card.description", comment: "同名条目" },
+    { id: "描述与外貌", comment: "同名栏位" }, { id: ".", comment: "句点" },
+  ];
+  const saved = { source: JSON.stringify({ book: { entries } }) };
+  const title = "18 岁，第 2 段，0/1/2。book.1、book.12、book.2、book.0、book.123、notebook.1。";
+  const detail = "x，box，x2，x-2，x-20，a+b，aab。card.description / book.card.description .";
+  const view = R.readable({ ...oldItem, title, detail, evidence: [] }, saved, library);
+  assert.equal(view.title, "18 岁，第 2 段，0/1/2。世界书条目《x 和 book.0》、世界书条目《长编号》、世界书条目《第二处》、世界书条目《编号 2》、book.123、notebook.1。");
+  assert.equal(view.reason, "条目《短名》，box，x2，条目《长名》，x-20，条目《加号》，aab。角色卡的“描述与外貌”栏 / 世界书条目《同名条目》 .");
+});
+test("review validates mixed-type citation IDs and resolves saved model addresses without mutating them", () => {
+  const ctx = { card: { ...card, id: 0 }, book: { ...book, entries: [{ ...book.entries[0], id: 2 }] } };
+  const evidence = [ctx.card.description, ctx.book.entries[0].content];
+  const sources = [
+    { target: "character", id: "0", field: "description", quote: evidence[0] },
+    { target: "entry", id: "2", field: "content", quote: evidence[1] },
+  ];
+  const item = { ...oldItem, sources, evidence };
+  const result = A.validate("review", { items: [item] }, ctx).items[0];
+  assert.deepEqual(Array.from(result.sources, s => s.id), [0, 2]);
+  assert.deepEqual(sources.map(s => s.id), ["0", "2"]);
+  assert.equal(result.severity, "error");
+  const saved = { source: JSON.stringify(ctx) };
+  const live = { characters: [ctx.card], worldBooks: [ctx.book] };
+  assert.deepEqual(Array.from(R.readable(item, saved, live).locations, s => [s.id, s.exists]), [[0, true], [2, true]]);
+  assert.throws(() => A.validate("review", { items: [{ ...item, sources: [sources[0], { ...sources[1], id: "02" }] }] }, ctx), /条目或栏位/);
 });
 test("source addresses cannot name an unselected object or an unrelated field", () => {
   const item = {

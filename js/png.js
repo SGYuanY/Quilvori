@@ -139,12 +139,8 @@
     if (!raw) return null;
     try {
       return b64ToUtf8(raw);
-    } catch (error) {
-      try {
-        return decodeURIComponent(escape(atob(raw)));
-      } catch (inner) {
-        throw new Error('chara 数据无法解码');
-      }
+    } catch {
+      throw new Error('chara 数据无法解码');
     }
   }
 

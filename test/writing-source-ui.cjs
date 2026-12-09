@@ -121,10 +121,39 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
     return {documents:TAStore.verify(restored.library).writingReferences.length,original:old[0].parts[0].text,differences:rehearsal.verification.differences.length};
   });
   assert.deepEqual(portable,{documents:2,original:'银灰色',differences:0});
+  await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.characters.push({id:'edit-card',name:'Editor only',description:'EDITOR_ONLY'}, {id:0,name:'Pilot reference'});
+    const large='x'.repeat(81000);
+    lib.worldBooks.push(
+      {id:'edit-book',name:'Editor book',entries:[{id:'private',content:'EDITOR_ONLY'+large}]},
+      {id:0,name:'Draft reference',entries:[{id:'pilot',keys:['个人描述'],content:'Pilot notes.'},{id:'other',content:'OVER_BUDGET'+large}]},
+    );
+    await TAUI.commitLibrary(lib);
+  });
+  const pickWork=(selector,id)=>run((s,value)=>{
+    const el=document.querySelector(s);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));
+  },selector,id);
+  await click('[data-mode=edit]');await pickWork('#ai-card-pick','edit-card');await pickWork('#ai-book-pick','edit-book');
+  await click('[data-mode=create]');
   await click('#ai-create-new');await input('#ai-brief','全新的角色。');
   const noFiles=await respond('#ai-create',{character:{name:'新领航员'}});
   assert.equal(noFiles.writingReferences,undefined);
   assert.doesNotMatch(JSON.stringify(noFiles),/银灰色|琥珀色|UNSELECTED/);
+  await pickWork('#ai-card-pick','0');await pickWork('#ai-book-pick','0');
+  const emptyDraft=await run(()=>TAStudioDrafts.pending().find(row=>row.plan.operations[0].value.name==='新领航员').plan.id);
+  await input('[data-draft-editor="'+emptyDraft+'"] [data-draft-instruction]','补充个人描述。');
+  const emptyEdit=await respond('[data-refine-draft="'+emptyDraft+'"]',{changes:[]});
+  assert.equal(emptyEdit.reference.book?.id ?? null,null,'a saved empty choice survives later picker changes');
+  assert.equal(emptyEdit.reference.card.id,emptyEdit.targets[0].id);
+  await run(async id=>{
+    const legacy=structuredClone(TAStudioDrafts.pending().find(row=>row.plan.id===id).plan);
+    delete legacy.creationInput.bookId;
+    await TAStudioDrafts.keep(legacy);
+  },emptyDraft);
+  const legacyEdit=await respond('[data-refine-draft="'+emptyDraft+'"]',{changes:[]});
+  assert.equal(legacyEdit.reference.book.id,0,'a draft predating saved reference IDs uses the current creation picker');
+  assert.deepEqual(legacyEdit.reference.book.entries.map(e=>e.id),['pilot']);
   await click('#ai-create-new');await input('#ai-brief','为同一段航程写卡和书。');
   await run(()=>{const world=document.querySelector('[data-module=world]');if(!world.checked)world.click();});
   await openReferences();
@@ -140,6 +169,8 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
   }
   await onlyPassage('琥珀色');
   const both=await respond('#ai-create',{character:{name:'联合领航员',description:'原始描述。'},world:{name:'联合航海志',entries:[{comment:'航路',content:'原始航路。'}]}});
+  assert.deepEqual([both.reference.card.id,both.reference.book.id],[0,0]);
+  await pickWork('#ai-card-pick','');await pickWork('#ai-book-pick','');
   assert.deepEqual(both.writingReferences[0].excerpts.map(p=>p.text),['琥珀色']);
   const [cp,bp,ce,be]=await run(()=>{
     const plans=TAStudioDrafts.pending().map(row=>row.plan);
@@ -166,11 +197,18 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
     editor.querySelector('[data-draft-entry="'+entry+'"]').click();},bp,be);
   await input('[data-draft-editor="'+bp+'"] [data-draft-instruction]','改航路。');
   const bookEdit=await respond('[data-refine-draft="'+bp+'"]',{changes:[{target:'entry',id:be,fields:{content:'调整后的航路。'}}]});
+  assert.equal(bookEdit.reference.card.id,0);
+  assert.equal(bookEdit.reference.book.id,bookEdit.bookId);
+  assert.ok(!JSON.stringify(bookEdit).includes('EDITOR_ONLY'));
   assert.deepEqual(bookEdit.writingReferences[0].excerpts.map(p=>p.text),['同船旧友']);
   await click('[data-nav=home]');await run(id=>NIJANStudio.openDraft(id),cp);
   await run(id=>{document.querySelector('[data-draft-editor="'+id+'"]').open=true;},cp);
   await input('[data-draft-editor="'+cp+'"] [data-draft-instruction]','改个人描述。');
   const cardEdit=await respond('[data-refine-draft="'+cp+'"]',{changes:[{target:'character',id:ce,fields:{description:'调整后的个人描述。'}}]});
+  assert.deepEqual([cardEdit.reference.card.id,cardEdit.reference.book.id],[ce,0]);
+  assert.deepEqual(cardEdit.reference.book.entries.map(e=>e.id),['pilot']);
+  assert.equal(cardEdit.reference.book.scope.omittedEntries,1);
+  assert.ok(!/EDITOR_ONLY|OVER_BUDGET/.test(JSON.stringify(cardEdit)));
   assert.deepEqual(cardEdit.writingReferences[0].excerpts.map(p=>p.text),['琥珀色']);
   assert.deepEqual(await run((cp,bp)=>[cp,bp].map(id=>TAStudioDrafts.pending().find(r=>r.plan.id===id).plan.creationInput.writingSelections[0].parts[0].text),cp,bp),['琥珀色','同船旧友']);
   const {incoming,edition}=await run(id=>{

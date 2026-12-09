@@ -138,6 +138,15 @@ async function integerWorks(c){
   await c.go('home');await c.click('[data-collection-open="202"][data-collection-type=book]');
   await c.click('[data-work-edit]');
   assert.equal(await c.run(()=>TAUI.state.sel.book),202);
+  await c.run(()=>{TAUI.state.sel.entry='0';TAUI.renderStage();});
+  assert.deepEqual(await c.run(()=>[TAUI.state.sel.entry,document.querySelector('#book-select').value,
+    document.querySelector('.entry.on')?.dataset.id,document.querySelector('#lore-editor [data-field=content]')?.value]),
+    [0,'202','0','Silent watch'],'a string selection opens the numeric entry instead of the first entry');
+  await c.run(()=>{TAUI.state.sel.entry='0';});
+  await c.click('.entry[data-id="0"] [data-toggle]');
+  assert.equal(await c.run(()=>document.querySelector('#lore-editor [data-field=enabled]').checked),false);
+  await c.click('.entry[data-id="0"] [data-toggle]');
+  assert.equal(await c.run(()=>document.querySelector('#lore-editor [data-field=enabled]').checked),true);
   await c.click('.entry[data-id="0"]');await c.reopen();assert.equal(await c.run(()=>TAUI.state.sel.entry),0);
   await c.input('#lore-editor [data-field=content]','Night sail under a new moon');await c.select('#book-select',0);
   out=await c.download('#export-book');assert.equal(out.json.name,'Map Zero');

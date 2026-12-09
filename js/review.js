@@ -88,29 +88,31 @@
       .map((source) => address(source, quote, library));
   }
   function readableText(value, report, library) {
-    let text = String(value || "");
-    const source = context(report, library);
-    Object.entries(fields())
-      .sort((a, b) => b[0].length - a[0].length)
-      .forEach(([field, label]) => {
-        text = text.split(`card.${field}`).join(`角色卡的“${label}”栏`);
-        text = text.split(`character.${field}`).join(`角色卡的“${label}”栏`);
-      });
-    [...(source.book?.entries || [])]
-      .sort((a, b) => String(b.id).length - String(a.id).length)
-      .forEach((entry) => {
-        text = text
-          .split(`book.${entry.id}`)
-          .join(`世界书条目《${entry.comment || "未命名"}》`);
-        text = text
-          .split(entry.id)
-          .join(`条目《${entry.comment || "未命名"}》`);
-      });
-    return text
-      .replace(/\bbook(?=[\u3400-\u9fff])/g, "世界书")
-      .replace(/\bcard(?=[\u3400-\u9fff])/g, "角色卡")
-      .replace(/\\"/g, '"')
-      .replace(/；\s*/g, "；\n");
+    const text = String(value ?? "").replace(/\\"/g, '"').replace(/；\s*/g, "；\n");
+    const paths = new Map(), bare = new Map();
+    for (const [field, label] of Object.entries(fields())) {
+      const name = `角色卡的“${label}”栏`;
+      paths.set(`card.${field}`, name);
+      paths.set(`character.${field}`, name);
+    }
+    for (const entry of context(report, library).book?.entries || []) {
+      const id = root.TAStore.idKey(entry.id);
+      if (id === undefined || !text.includes(id)) continue;
+      const name = entry.comment || "未命名";
+      paths.set(`book.${id}`, `世界书条目《${name}》`);
+      if (!/^[+-]?\p{Nd}+(?:\.\p{Nd}+)?$/u.test(id) && /[\p{L}\p{N}_]/u.test(id))
+        bare.set(id, `条目《${name}》`);
+    }
+    const alternatives = labels => [...labels.keys()].sort((a, b) => b.length - a.length)
+      .map(key => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    // Explicit paths can touch Chinese prose. Bare IDs must stand apart from other words.
+    const patterns = [`(?<![\\w.-])(?:${alternatives(paths)})(?![\\w-])`];
+    if (bare.size) patterns.push(`(?<![\\p{L}\\p{M}\\p{N}_.-])(?:${alternatives(bare)})(?![\\p{L}\\p{M}\\p{N}_-])`);
+    patterns.push("\\b(book|card)(?=[\\u3400-\\u9fff])");
+    return text.replace(new RegExp(patterns.join("|"), "gu"), (match, shorthand) => {
+      if (shorthand) return shorthand === "book" ? "世界书" : "角色卡";
+      return paths.get(match) ?? bare.get(match);
+    });
   }
   function quoteText(value) {
     const text = String(value || "");

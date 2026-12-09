@@ -413,6 +413,62 @@ function heldResponse(type = 'text/event-stream', status = 200) {
 }
 const chatData=(delta,finish=null) => 'data: '+JSON.stringify({choices:[{delta,finish_reason:finish}]})+'\n\n';
 const last=()=>model.history().at(-1);
+await test('model discovery rejects non-HTTP endpoints before requesting a model list',async()=>{
+  const original=model.load();let calls=0;
+  ctx.fetch=async()=>{calls++;return json({data:[{id:'fixture'}]});};
+  try {
+    for(const baseUrl of ['file:///fixtures/model','ftp://example.invalid','example.invalid/v1']){
+      model.save({baseUrl});
+      await assert.rejects(model.listModels(),/https?:\/\//i);
+    }
+    assert.equal(calls,0);
+    model.save({baseUrl:'HTTPS://example.invalid/v1/models'});
+    assert.deepEqual(Array.from(await model.listModels()),['fixture']);
+    assert.equal(calls,1);
+  } finally {model.save(original);}
+});
+await test('Chat ignores empty SSE frames and records trailing usage through DONE or EOF',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  try{
+    for(const done of [true,false]){
+      const wire=heldResponse(),usage={prompt_tokens:12,completion_tokens:3,total_tokens:15};
+      ctx.fetch=async()=>wire.response;
+      const pending=model.testMessage('Usage fixture');
+      wire.send('data:\n\ndata:  \t \r\n\r\n'+chatData({content:'Received.'},'stop'));
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(wire.cancelled,false,'the finish reason leaves the reader available for accounting');
+      wire.send('data: '+JSON.stringify({choices:[],usage})+'\n\n');
+      if(done)wire.send('data: [DONE]\n\n');else wire.close();
+      assert.equal(await pending,'Received.');
+      assert.deepEqual(last().usage,usage);
+      assert.equal(wire.cancelled,done);
+    }
+  }finally{model.save(original);}
+});
+await test('a malformed SSE data frame reports the translated JSON error and keeps prior text',async()=>{
+  const original=model.load(),i18n=ctx.TAI18n;
+  ctx.TAI18n={t:key=>key==='接口未返回完整的 JSON 响应。'?'Invalid or incomplete JSON.':key};
+  try{
+    model.save({protocol:'chat'});
+    ctx.fetch=async()=>stream([{choices:[{delta:{content:'Partial text'}}]},'{unfinished']);
+    await assert.rejects(model.testMessage('Malformed fixture'),{message:'Invalid or incomplete JSON.'});
+    assert.equal(last().output,'Partial text');assert.equal(last().status,'error');
+  }finally{ctx.TAI18n=i18n;model.save(original);}
+});
+await test('a split usage trailer keeps its reader while data is still arriving',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  try{
+    await withClock(async({advance,settle})=>{
+      const wire=heldResponse();ctx.fetch=async()=>wire.response;
+      const pending=model.testMessage('Split usage fixture');
+      await settle();
+      wire.send(chatData({content:'Received.'},'stop'));
+      await advance(1500);wire.send('data: {"choices":[],"usage":');
+      await advance(1500);wire.send('{"total_tokens":15}}\n\ndata: [DONE]\n\n');
+      assert.equal(await pending,'Received.');assert.equal(last().usage.total_tokens,15);
+    });
+  }finally{model.save(original);}
+});
 await test('long reasoning exceeds the old three-minute deadline and completes at the protocol boundary',async()=>{
   model.save({protocol:'responses'});
   await withClock(async({advance,settle})=>{

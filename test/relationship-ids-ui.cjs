@@ -40,6 +40,26 @@ async function checkAssetSelection({open,run,click}){
   assert.deepEqual(await run(()=>[TAUI.state.lib.settings.chatBackgroundAssetId,document.querySelector('#chat-bg').value,
     document.querySelector('#chat-paper').style.backgroundImage.includes('data:image/png'),
     TAUI.state.lib.assets.some(a=>a.name==='damaged.png')]),[7,'7',true,false]);
+  const previews=await run(async()=>{
+    const asset=TAUI.assetById(7),original=asset.dataUrl;
+    const show=url=>{asset.dataUrl=url;TAUI.renderStage();return document.querySelector('#chat-paper').style.backgroundImage;};
+    try{
+      const rejected=['','data:text/plain,fixture','blob:null/fixture','data:image/png;base64,?','data:image/png',
+        ...['"',"'","\\","\n","\u007f"].map(char=>'data:image/svg+xml,test'+char+'image')];
+      const cleared=rejected.every(url=>show(url)==='');
+      const svg='<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><desc>'+'X'.repeat(33000)+'</desc></svg>';
+      const encoded=show('data:image/svg+xml,'+encodeURIComponent('<svg/>'));
+      const large=show('data:image/svg+xml;base64,'+btoa(svg));
+      const blob=/url\("(blob:[^"]+)"\)/.exec(large)?.[1];
+      await Promise.resolve();
+      const mounted=blob && (await (await fetch(blob)).text())===svg;
+      show('');await Promise.resolve();
+      let released=false;
+      if(blob)try{await fetch(blob);}catch{released=true;}
+      return [cleared,encoded.includes('data:image/svg+xml'),!!mounted,released];
+    }finally{show(original);}
+  });
+  assert.deepEqual(previews,[true,true,true,true],'only local images render and a mounted background owns its preview until removal');
 }
 
 async function checkGroupUndo({open,run,wait,click,download}){
@@ -149,6 +169,26 @@ suite('relationship-ids',async({open,run,wait,click,input,file,download})=>{
   });
   const moved=await line('0');
   assert.ok(Math.abs(moved[0]-160)<2 && Math.abs(moved[1]-170)<2);
+  const drag=await run(()=>{
+    const svg=document.getElementById('graph-svg'),node=svg.querySelector('[data-node="0"]');
+    const pointer=(type,x=100)=>new PointerEvent(type,{bubbles:true,pointerId:1,clientX:x,clientY:100});
+    const transform=node.getAttribute('transform'),errors=[];
+    const onError=e=>errors.push(e.message);
+    window.addEventListener('error',onError);
+    try{
+      node.dataset.node='missing';node.onpointerdown(pointer('pointerdown'));node.dataset.node='0';
+      svg.getScreenCTM=()=>null;node.onpointerdown(pointer('pointerdown'));delete svg.getScreenCTM;
+      for(const end of ['pointercancel','blur']){
+        node.dispatchEvent(pointer('pointerdown'));
+        svg.getScreenCTM=()=>null;window.dispatchEvent(pointer('pointermove',130));delete svg.getScreenCTM;
+        window.dispatchEvent(end==='blur'?new Event('blur'):pointer(end));
+        window.dispatchEvent(pointer('pointermove',190));window.dispatchEvent(pointer('pointerup',190));
+        if(node.getAttribute('transform')!==transform)return false;
+      }
+      return errors.length===0;
+    }finally{window.removeEventListener('error',onError);delete svg.getScreenCTM;node.dataset.node='0';}
+  });
+  assert.ok(drag,'matrix and node gaps, pointer cancellation and blur leave the graph at its last valid position');
   assert.deepEqual(await line('00'),[450,300,230,120]);assert.ok(await run(()=>TAUI.flush()));
   await open('graph');assert.deepEqual(await line('0'),moved);
   assert.deepEqual(await run(async()=>{

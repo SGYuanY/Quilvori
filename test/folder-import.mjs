@@ -26,6 +26,16 @@ function adapter(files){
 }
 let total=0;
 async function test(name,fn){await fn();total++;console.log('ok',name);}
+await test('a failed PNG card decode reports one error after one base64 attempt',()=>{
+  const png=ctx.TAPng.embedChara(pixel,JSON.stringify(card('书店主人')));
+  const decode=ctx.atob;
+  let attempts=0;
+  try{
+    ctx.atob=()=>{attempts++;throw Error('Decoder refused the fixture');};
+    assert.throws(()=>ctx.TAPng.readChara(png),/chara 数据无法解码/);
+    assert.equal(attempts,1);
+  }finally{ctx.atob=decode;}
+});
 await test('JSON and PNG cards populate the library and bring their embedded world book',async()=>{
  const pngCard=card('雨夜书店');pngCard.data.character_book={name:'店里的规矩',entries:[{keys:['雨'],content:'可以借伞。'}]};
  const a=adapter({'/cards/a.json':json(card('书店主人')),'/cards/b.png':ctx.TAPng.embedChara(pixel,JSON.stringify(pngCard))});

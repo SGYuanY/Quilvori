@@ -11,6 +11,7 @@
     openingDraft = false,
     revision = 0,
     taskRecordId = "";
+  let persistTimer = null, sessionDirty = false;
   const fieldName = (key) =>
     AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
   const esc = (value) => UI().esc(value);
@@ -112,12 +113,25 @@
       }
     }catch(_) { /* The durable library still opens when session storage is unavailable. */ }
   }
-  function persist() {
+  function flushPersist() {
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = null;
+    if (!state || !sessionDirty) return;
     try {
-      sessionStorage.setItem(KEY, JSON.stringify(data()));
+      sessionStorage.setItem(KEY, JSON.stringify(state));
+      sessionDirty = false;
     } catch (_) {
       /* Preview remains in memory if the tab quota is full. */
     }
+  }
+  function persist() {
+    sessionDirty = true;
+    flushPersist();
+  }
+  function schedulePersist() {
+    sessionDirty = true;
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(flushPersist,200);
   }
   function refreshSavedDrafts(){
     if(!state)return;
@@ -432,6 +446,7 @@
     refresh();
   }
   async function execute(label, operation) {
+    flushPersist();
     if (!root.NIJANModel.configured()) {
       status("先在设置里连接模型，并选择一个。");
       UI().openSettings();
@@ -478,6 +493,7 @@
     }
   }
   async function protectDraft(plan) {
+    flushPersist();
     try {
       await root.TAStudioDrafts.keep(plan);
     } catch (error) {
@@ -922,6 +938,7 @@
         : null;
   }
   async function apply(plan, keys, reason, propagateError=false) {
+    flushPersist();
     try {
       const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
       const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
@@ -957,6 +974,7 @@
     }
   }
   async function undo() {
+    flushPersist();
     try {
       const s = data();
       const next = AI().copy(lib()), plan = s.plans.find(item=>item.id===s.receipt?.proposalId);
@@ -982,6 +1000,7 @@
     }
   }
   function manualSave(stage) {
+    flushPersist();
     const selected = current();
     if (!selected) return;
     try {
@@ -1118,6 +1137,7 @@
       )}</fieldset><label class="field"><span class="field-label">${UI().t("这份样稿怎么改")}</span><textarea rows="3" data-draft-instruction>${esc(request.instruction)}</textarea></label><button type="button" class="btn btn-primary" data-refine-draft="${esc(plan.id)}" ${data().busy ? "disabled" : ""}>${UI().t("只修改选中的部分")}</button>${(plan.draftDiff || []).map((op) => `<div class="ai-diff"><div><span class="help">${UI().t("修改前")}</span><pre data-no-translate>${esc(display(op.before))}</pre></div><div><span class="help">${UI().t("修改后")}</span><pre data-no-translate>${esc(display(op.after))}</pre></div></div>`).join("")}</details>`;
   }
   async function saveDraftReport(plan,report,active=()=>true){
+    flushPersist();
     const s=data();
     const next={...plan,writingReport:report};
     delete next.writingReportUnsaved;
@@ -1223,6 +1243,10 @@
               fields: request.fields.slice(),
               value: AI().copy(entry),
             }));
+    const defaults = data().creationReferences;
+    const { cardId = defaults.cardId, bookId = defaults.bookId } = plan.creationInput || {};
+    const refCard = character ? original : root.TAStore.byId(lib().characters, cardId);
+    const refBook = character ? root.TAStore.byId(lib().worldBooks, bookId) : original;
     const context = {
       instruction: request.instruction.trim(),
       ...(writingSelections.length ? {writingReferences:root.TAWritingSourceSession.request(writingSelections)} : {}),
@@ -1230,14 +1254,8 @@
       bookId: character ? undefined : original.id,
       allowClear: false,
       reference: {
-        card: character ? cardContent(original) : cardContent(card()),
-        book: character
-          ? bookContent(book())
-          : AI().referenceBook(
-              bookContent(original),
-              request.instruction,
-              request.entries,
-            ),
+        card: cardContent(refCard),
+        book: AI().referenceBook(bookContent(refBook), request.instruction, character ? [] : request.entries),
       },
       history: AI().copy(data().creationHistory),
     };
@@ -1512,12 +1530,21 @@
     }
     details.hidden = !details.textContent;
   }
+  const targetSearchText = new WeakMap();
+  function targetMatches(item,query) {
+    if (!query) return true;
+    let cached = targetSearchText.get(item);
+    if (!cached || cached.comment !== item.comment || cached.content !== item.content) {
+      cached = {comment:item.comment, content:item.content, text:((item.comment || "")+" "+(item.content || "")).toLowerCase()};
+      targetSearchText.set(item,cached);
+    }
+    return cached.text.includes(query);
+  }
   function targetRows(list,checked,query) {
     const inspect=esc(UI().t("查看")),filter=query.toLowerCase();
     return list.map(item=>{
       const title=esc(item.comment || UI().t("未命名")),id=esc(item.id);
-      const searchable=((item.comment || "")+" "+(item.content || "")).toLowerCase();
-      return `<div class="ai-target-row" ${searchable.includes(filter) ? "" : "hidden"} data-search="${esc(searchable)}">
+      return `<div class="ai-target-row" ${targetMatches(item,filter) ? "" : "hidden"}>
         <label class="check"><input type="checkbox" data-target="${id}" ${checked.includes(item.id) ? "checked" : ""}><span data-no-translate>${title}</span></label>
         <button type="button" class="ai-inspect" data-focus="${id}" data-no-translate aria-label="${inspect} · ${title}">${inspect}</button>
       </div>`;
@@ -1596,7 +1623,7 @@
                 .join("")}</fieldset>`
             : '<p class="help">左侧勾选的栏位允许修改；可选栏位可以留白。</p>'
         }</section>
-        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise">${s.busy ? "按新要求再改" : "请 AI 改一版"}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
+        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise" ${s.busy ? "disabled" : ""}>${esc(UI().t("请 AI 改一版"))}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
           .filter((item) => item.scope === scopeKey())
           .slice(-6)
           .map(
@@ -1656,7 +1683,7 @@
     const openReply=stage.querySelector('[data-open-task-reply]');
     if(openReply)openReply.onclick=()=>openTaskReply(failedRecord.id);
     if(pairMode){
-      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist,refresh,request:requestPair},s.busy);
+      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
         const plan=shownPlans.find(p=>p.id===el.closest('[data-plan]').dataset.plan);
         root.TAPairReviewPanel.report(el,plan,requestPair,persist,s.busy);
@@ -1677,7 +1704,16 @@
       update();
     }
     paintConnection();
-    bind("#studio-profile", "change", event => { syncCreationInputs(); root.NIJANModel.selectProfile(event.target.value); refresh(); });
+    bind("#studio-profile", "change", event => {
+      try {
+        syncCreationInputs();
+        root.NIJANModel.selectProfile(event.target.value);
+        refresh();
+      } catch (error) {
+        paintConnection();
+        UI().toast(UI().t(error.message),{kind:'error'});
+      }
+    });
     bind("#ai-connection", "click", () =>
       document.querySelector('[data-shell="settings"]').click(),
     );
@@ -1732,12 +1768,14 @@
           changeScope();
         }),
     );
+    const rows=stage.querySelectorAll('.ai-target-row');
     bind("#ai-target-search", "input", (event) => {
       const query = event.target.value.toLowerCase();
       s.targetQuery = event.target.value;
-      persist();
-      stage.querySelectorAll("[data-search]").forEach((row) => {
-        row.hidden = !row.dataset.search.includes(query);
+      schedulePersist();
+      rows.forEach((row,index) => {
+        const hidden = !targetMatches(list[index],query);
+        if (row.hidden !== hidden) row.hidden = hidden;
       });
     });
     bind("#ai-field-pick", "change", (event) => {
@@ -1747,7 +1785,7 @@
     });
     bind("#ai-instruction", "input", (event) => {
       s.instruction = event.target.value;
-      persist();
+      schedulePersist();
     });
     bind("#ai-allow-clear", "change", (event) => {
       s.allowClear = event.target.checked;
@@ -1793,12 +1831,12 @@
     });
     bind("#ai-brief", "input", (event) => {
       s.brief = event.target.value;
-      persist();
+      schedulePersist();
     });
     const briefField=stage.querySelector('#ai-brief')?.closest('label');
     if(briefField)root.TAWritingSourcePanel?.mount(briefField,s,()=>{
       root.TAWritingSourceSession.edited(s,s.plans.find(row=>row.id===s.writingDraftId));
-      persist();
+      schedulePersist();
     });
     for(const preview of stage.querySelectorAll('[data-plan]')){
       const plan=shownPlans.find(row=>row.id===preview.dataset.plan);
@@ -1840,7 +1878,7 @@
       (input) =>
         (input.oninput = () => {
           s.answers[Number(input.dataset.answer)].answer = input.value;
-          persist();
+          schedulePersist();
         }),
     );
     stage.querySelectorAll("[data-idea]").forEach(
@@ -1863,7 +1901,7 @@
       const button = stage.querySelector("#ai-create-adjust");
       const hasDiscussion = root.NIJANCreativeDialogue.lastDiscussion(s.creationHistory, s.status);
       if (button) button.textContent = UI().t(!s.creationMessage.trim() && hasDiscussion ? "按最近讨论改稿" : "按输入改稿");
-      persist();
+      schedulePersist();
     });
     bind("#ai-discuss-stop", "click", () => stage.querySelector("#ai-stop")?.click());
     bind("#ai-discuss", "click", () => sendCreation(false));
@@ -1958,11 +1996,15 @@
       editor.querySelector("[data-draft-instruction]").oninput = (event) => {
         request.instruction = event.target.value;
         delete request.reportStamp;
-        persist();
+        schedulePersist();
       };
       editor.querySelector("[data-refine-draft]").onclick = () =>
         refineDraft(plan);
     });
+    // Embedded panels share a save callback for typing and discrete selections.
+    const workbench=stage.querySelector('.ai-workbench');
+    workbench.addEventListener('change',flushPersist);
+    workbench.addEventListener('click',event=>{if(event.target.closest('button'))flushPersist();});
     if (root.TAWorkspace) root.TAWorkspace.enhance(stage);
     const newTargets=stage.querySelector('.ai-target-list');
     if(oldTargets && newTargets && oldTargets.dataset.scope===newTargets.dataset.scope){
@@ -2012,7 +2054,7 @@
     persist(); UI().go('studio');
   }
   if (root.addEventListener) {
-    root.addEventListener("pagehide", persist);
+    root.addEventListener("pagehide", () => { if (state) persist(); });
     root.addEventListener("nijan-task", event => {
       if(controller && root.NIJANModel.recordFor?.(controller.signal)===event.detail)paintStatus();
       paintRecord();
@@ -2022,6 +2064,7 @@
   }
   async function recoverWork(kind,result,sourceKey,record) {
     if(controller)throw new Error('已有任务正在运行，可先打开其他栏目。');
+    flushPersist();
     const shelf=root.TAStudioDrafts,origin=record && root.TAWorkOutcomes.recordKey({...record,sourceKey});
     const fallback='recovered_'+(origin || sourceKey);
     const peer=origin && shelf.pending().find(({plan})=>plan.operations.some(op=>
@@ -2091,9 +2134,15 @@
     return true;
   }
   root.NIJANStudio = {
-    render, openFor, openPair, openDraft, recoverWork, migrateSessionDrafts, refreshSavedDrafts,
+    render, openFor, openPair, openDraft, recoverWork, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     worldTestPlans,
-    resetAfterClear:()=>{cancel();state=null;root.TACreativeRecovery?.clear();try{sessionStorage.removeItem(KEY);}catch(_){}}, running:()=>!!controller,
+    resetAfterClear:()=>{
+      cancel();
+      if (persistTimer !== null) clearTimeout(persistTimer);
+      persistTimer=null;sessionDirty=false;state=null;
+      root.TACreativeRecovery?.clear();
+      try{sessionStorage.removeItem(KEY);}catch(_){}
+    }, running:()=>!!controller,
     entryTitle,
     cardContent,
     bookContent,

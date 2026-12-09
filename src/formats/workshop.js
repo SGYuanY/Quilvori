@@ -578,7 +578,7 @@
   }
 
   function checkConsistency(library, characterId, bookId) {
-    const character = (library.characters || []).find((item) => item.id === characterId);
+    const character = root.TAStore.byId(library.characters, characterId);
     if (!character) return [];
     const findings = [];
     const add = (severity, title, detail, snippet, highlight) => {
@@ -622,7 +622,7 @@
       add('warn', '瞳色对不上', t('check.eyes', { canon: [...canonEyes].join('、'), spoken: spokenEyes[0].value }), snippetAt(spoken, spokenEyes[0].index, spokenEyes[0].raw.length), spokenEyes[0].raw);
     }
 
-    const books = bookId!=null && bookId!=='' ? (library.worldBooks || []).filter((book) => book.id === bookId) : (library.worldBooks || []);
+    const books = bookId!=null && bookId!=='' ? (library.worldBooks || []).filter((book) => root.TAStore.sameId(book.id, bookId)) : (library.worldBooks || []);
     books.forEach((book) => {
       (book.entries || []).filter((entry) => entry.constant && entry.enabled !== false).forEach((entry) => {
         const content = entry.content || '';

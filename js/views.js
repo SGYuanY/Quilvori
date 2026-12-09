@@ -382,6 +382,21 @@
     };
   }
 
+  function chatBackgroundUrl(asset) {
+    const url = UI.imageUrl(asset);
+    if (!url || /["'\\\u0000-\u001f\u007f-\u009f]/u.test(url)) return '';
+    if (url.startsWith('blob:')) return UI.isPreviewBlob(asset,url) ? url : '';
+    const header = /^data:image\/[a-z0-9][\w.+-]*(?:;[\w.-]+=[\w.%+-]+)*(;base64)?,/i.exec(url);
+    if (!header) return '';
+    const payload = url.slice(header[0].length);
+    if (!payload || /%(?![\da-f]{2})/i.test(payload)) return '';
+    if (header[1]) {
+      try { atob(payload.includes('%') ? decodeURIComponent(payload) : payload); }
+      catch { return ''; }
+    }
+    return url;
+  }
+
   function chat(stage) {
     const lib = UI.state.lib;
     const chats = lib.chats.filter((item) => UI.matchQuery(item.name + item.characterName));
@@ -443,8 +458,9 @@
       <div id="chat-log"></div>
     </div></div>`;
     const paper = body.querySelector('#chat-paper');
-    const bg = UI.assetById(lib.settings.chatBackgroundAssetId);
-    if (bg) paper.style.backgroundImage = `linear-gradient(rgba(7,9,13,0.82), rgba(7,9,13,0.9)), url("${bg.dataUrl}")`;
+    const url = chatBackgroundUrl(UI.assetById(lib.settings.chatBackgroundAssetId));
+    paper.style.backgroundImage = url ? `linear-gradient(rgba(7,9,13,0.82), rgba(7,9,13,0.9)), url("${url}")` : '';
+    if (url.startsWith('blob:')) paper.dataset.previewBlob = url;
     const log = body.querySelector('#chat-log');
     let marks = [], hitIndex = null;
     const renderLog = () => {
@@ -865,7 +881,7 @@
     mountPageAssist(stage, 'graph');
     const svg = stage.querySelector('#graph-svg');
     const indexNodes=()=>new Map(graphData.nodes.map(node=>[Store.idKey(node.id),node]));
-    let nodesById;
+    let nodesById, drag;
     const paint = () => {
       nodesById=indexNodes();
       const edges = graphData.edges.map((edge) => {
@@ -884,27 +900,37 @@
       svg.innerHTML = edges + nodes;
       svg.querySelectorAll('[data-node]').forEach((nodeEl) => {
         nodeEl.onpointerdown = (event) => {
-          event.preventDefault();
           const node = nodesById.get(nodeEl.dataset.node);
-          UI.state.sel.node = node.id;
+          if (!node || drag) return;
           const start = point(event);
+          if (!start) return;
+          event.preventDefault();
+          UI.state.sel.node = node.id;
+          drag = new AbortController();
+          const options = {signal:drag.signal};
           const dx = start.x - node.x;
           const dy = start.y - node.y;
           const move = (ev) => {
+            if (ev.pointerId !== event.pointerId) return;
+            if (!nodeEl.isConnected) { finish(ev); return; }
             const next = point(ev);
+            if (!next) return;
             node.x = Math.max(48, Math.min(752, next.x - dx));
             node.y = Math.max(48, Math.min(512, next.y - dy));
             nodeEl.setAttribute('transform', `translate(${node.x} ${node.y})`);
             paintEdgesOnly();
           };
-          const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            UI.markDirty('graph');
-            paintSide();
+          const finish = (ev) => {
+            if (ev.type !== 'blur' && ev.pointerId !== event.pointerId) return;
+            drag.abort();
+            drag = null;
+            if (UI.state.lib.graph === graphData) UI.markDirty('graph');
+            if (svg.isConnected) paintSide();
           };
-          window.addEventListener('pointermove', move);
-          window.addEventListener('pointerup', up);
+          window.addEventListener('pointermove', move, options);
+          window.addEventListener('pointerup', finish, options);
+          window.addEventListener('pointercancel', finish, options);
+          window.addEventListener('blur', finish, options);
         };
       });
       svg.querySelectorAll('[data-edge]').forEach((edgeEl) => {
@@ -926,12 +952,13 @@
       });
     }
     function point(event) {
+      const matrix = svg.getScreenCTM();
+      if (!matrix) return null;
       const svgPoint = svg.createSVGPoint();
       svgPoint.x = event.clientX;
       svgPoint.y = event.clientY;
-      const matrix = svg.getScreenCTM();
       const local = svgPoint.matrixTransform(matrix.inverse());
-      return { x: local.x, y: local.y };
+      return Number.isFinite(local.x) && Number.isFinite(local.y) ? local : null;
     }
     function paintSide() {
       const side = stage.querySelector('#graph-side');
@@ -1405,8 +1432,24 @@
     </div>`;
     const frame = stage.querySelector('#memory-preview');
     const area = stage.querySelector('#memory-html');
-    const paint = () => { frame.srcdoc = area.value || '<p></p>'; };
-    area.addEventListener('input', () => { lib.memoryHtml = area.value; UI.markDirty('memoryHtml'); paint(); });
+    let previewTimer;
+    const detached = new MutationObserver(() => { if (!frame.isConnected) cancelPreview(); });
+    function cancelPreview() {
+      clearTimeout(previewTimer);
+      detached.disconnect();
+    }
+    function paint() {
+      cancelPreview();
+      if (frame.isConnected) frame.srcdoc = area.value || '<p></p>';
+    }
+    area.addEventListener('input', () => {
+      lib.memoryHtml = area.value;
+      UI.markDirty('memoryHtml');
+      if (!frame.isConnected) { cancelPreview(); return; }
+      clearTimeout(previewTimer);
+      detached.observe(document.body,{childList:true,subtree:true});
+      previewTimer = setTimeout(paint,250);
+    });
     paint();
     mountPageAssist(stage, 'memory');
     stage.querySelector('#memory-import').onclick = async () => {

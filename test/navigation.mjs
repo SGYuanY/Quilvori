@@ -368,6 +368,28 @@ await test('trusted main-frame folder workflows and bounded link downloads keep 
   assert.deepEqual(env.calls.slice(beforeInstall), ['pick','install']);
 });
 
+await test('theme and bundle pickers keep the initiating window before and after selection', async () => {
+  for(const channel of ['themes:pick','bundles:install']){
+    let close=false,cancel=false;
+    const env=mainEnvironment({syncPick:(owner,options)=>{
+      assert.equal(owner,env.windows[0]);assert.deepEqual(native(options.properties),['openDirectory']);
+      if(close)owner.close();
+      return {canceled:cancel,filePaths:cancel?[]:[env.configured.cards]};
+    }});
+    const call=sender=>env.handlers.get(channel)({sender,senderFrame:sender.mainFrame},[]);
+    await assert.rejects(call(contents()),/Untrusted/);
+    assert.ok(!env.calls.includes('pick'));
+    const sender=env.windows[0].webContents;
+    cancel=true;
+    assert.deepEqual(native(await call(sender)),channel==='themes:pick'?'':{canceled:true});
+    cancel=false;
+    if(channel==='themes:pick')assert.equal(await call(sender),env.configured.cards);
+    close=true;
+    await assert.rejects(call(sender),/Picker window changed/);
+    assert.ok(!env.calls.includes('install'));
+  }
+});
+
 await test('native folder choices persist together and import the selected cards and world books through the renderer adapter', async () => {
   const io = fs.promises, tempParent = await io.realpath(os.tmpdir());
   const temp = await io.mkdtemp(path.join(tempParent, 'quilvori-native-folders-'));
@@ -392,8 +414,12 @@ await test('native folder choices persist together and import the selected cards
       io.writeFile(path.join(worlds, 'Atlas.json'), atlas), io.writeFile(path.join(worlds, 'cover.png'), pixel),
     ]);
     const choices = [cards, worlds, replacement];
-    let changeAfterListing;
-    const folderIO = Object.assign(Object.create(io), { readdir: async (...args) => {
+    let changeAfterListing, oversized;
+    const folderIO = Object.assign(Object.create(io), { open:async(file,...args)=>{
+      const handle=await io.open(file,...args);
+      if(file===oversized)handle.read=handle.readFile=async()=>{throw Error('Read attempted before size rejection');};
+      return handle;
+    }, readdir: async (...args) => {
       const entries = await io.readdir(...args);
       if (changeAfterListing) await changeAfterListing();
       return entries;
@@ -412,6 +438,15 @@ await test('native folder choices persist together and import the selected cards
     await Promise.all([call('pick', 'cards'), call('pick', 'worlds')]);
     const selected = { ...existing, cards, worlds };
     assert.deepEqual(await call('get'), selected);
+    const sizeLimit=32*1024*1024, largeFile=path.join(cards,'Size check.json');
+    await io.writeFile(largeFile,'');
+    try {
+      await io.truncate(largeFile,sizeLimit);
+      assert.equal((await call('read',largeFile)).byteLength,sizeLimit);
+      await io.truncate(largeFile,sizeLimit+1);
+      oversized=largeFile;
+      await assert.rejects(call('read',largeFile),/32 MiB/);
+    } finally { await io.unlink(largeFile); }
     assert.deepEqual((await call('list', cards)).map(f => f.name).sort(), ['Pilot.JSON', '画片.PNG']);
     assert.deepEqual(await call('list', worlds), [{ name: 'Atlas.json', full: path.join(worlds, 'Atlas.json') }]);
     assert.deepEqual(await call('read', path.join(cards, '画片.PNG')), Buffer.from(image));

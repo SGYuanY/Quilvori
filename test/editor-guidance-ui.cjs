@@ -10,6 +10,7 @@ suite('editor-guidance', async ({open,run,click,wait,input,win,download}) => {
     library.worldBooks=[{id:'chart',name:'Harbor chart',entries:Array.from({length:32},(_,i)=>({
       id:'entry-'+i,comment:i===4?'目标':'Harbor '+i+' · '+('沿海测绘观测与交接记录'.repeat(3)),content:'Sounding '+i,
     }))}];
+    library.worldBooks[0].entries[31].content+='x'.repeat(100000)+' unique archive passage';
     await TAUI.commitLibrary(TAStore.verify(library));
     TAUI.state.sel.book='chart';TAUI.state.sel.character=0;TAUI.go('studio');
     const select=document.querySelector('#ai-book-pick');
@@ -43,10 +44,40 @@ suite('editor-guidance', async ({open,run,click,wait,input,win,download}) => {
   });
   assert.ok(focus.top>0 && Math.abs(focus.after-focus.top)<=1,'inspecting a scrolled row preserves the list position');
   assert.equal(focus.id,'entry-23');
+  assert.ok(await run(()=>{
+    const list=document.querySelector('.ai-target-list');
+    return !list.querySelector('[data-search]') && !list.innerHTML.includes('unique archive passage');
+  }),'world book bodies stay out of target list markup');
+  await input('#ai-target-search','UNIQUE ARCHIVE PASSAGE');
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('.ai-target-row:not([hidden]) [data-target]')].map(el=>el.dataset.target)),['entry-31']);
   await input('#ai-target-search','Sounding 23');
   assert.equal(await run(()=>document.querySelectorAll('.ai-target-row:not([hidden])').length),1);
   await click('[data-focus="entry-23"]');
   assert.equal(await run(()=>document.querySelector('#ai-original').value),'Sounding 23');
+
+  const writes=await run(async()=>{
+    const key='realmweave-studio.v2',saved=()=>JSON.parse(sessionStorage.getItem(key));
+    const setItem=Storage.prototype.setItem,events=[];
+    Storage.prototype.setItem=function(k,v){if(this===sessionStorage && k===key)events.push(k);return setItem.call(this,k,v);};
+    const type=(field,value)=>{const el=document.querySelector(field);el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));};
+    try{
+      for(const text of ['a','ab','abc'])type('#ai-instruction',text);
+      const immediate=events.length;
+      await new Promise(resolve=>setTimeout(resolve,250));
+      const idle=[events.length,saved().instruction];
+      type('#ai-instruction','before selection');document.querySelector('[data-target="entry-23"]').click();
+      const atSelection=saved().instruction;
+      type('#ai-instruction','before mode');document.querySelector('[data-mode=create]').click();
+      const atMode=[saved().mode,saved().instruction];
+      type('#ai-brief','before pagehide');window.dispatchEvent(new Event('pagehide'));
+      const atHide=saved().brief;
+      type('#ai-brief','before navigation');TAUI.go('home');
+      const atNav=saved().brief;
+      return {immediate,idle,atSelection,atMode,atHide,atNav};
+    }finally{Storage.prototype.setItem=setItem;}
+  });
+  assert.deepEqual(writes,{immediate:0,idle:[1,'abc'],atSelection:'before selection',atMode:['create','before mode'],
+    atHide:'before pagehide',atNav:'before navigation'});
 
   win.setContentSize(1280,900);
   await run(()=>{TAI18n.save({lang:'en',scale:1});TAI18n.apply();TAUI.go('characters');});

@@ -260,7 +260,7 @@
     const matches = passages.filter(p => !quote || p.value.includes(quote));
     const references = Array.isArray(item.sources) ? item.sources.filter(ref => ref && (!quote || ref.quote === quote)) : [];
     if (references.length) return matches.filter(p => references.some(ref =>
-      ref.target === p.target && ref.id === p.id && ref.field === p.field));
+      ref.target === p.target && root.TAStore.sameId(ref.id, p.id) && ref.field === p.field));
     const place = String(item.place || "");
     const preferred = matches.filter(p => {
       if (p.target === "character" && (place.includes("card." + p.field) || place.includes("character." + p.field))) return true;
@@ -321,10 +321,10 @@
     if (task === "edit") {
       need(Array.isArray(result.changes), "模型没有返回修改清单，原稿已保留。");
       const seen = new Set();
-      result.changes.forEach((change) => {
+      const changes = result.changes.map((change) => {
         need(object(change), "修改项格式不正确。");
         const target = (context.targets || []).find(
-          (item) => item.target === change.target && item.id === change.id,
+          (item) => item.target === change.target && root.TAStore.sameId(item.id, change.id),
         );
         need(target, "模型尝试修改未选中的对象，原稿已保留。");
         checkFields(
@@ -336,7 +336,7 @@
             target.fields.includes(field),
             "模型尝试修改未选中的栏位，原稿已保留。",
           );
-          const key = `${change.target}/${change.id}/${field}`;
+          const key = `${change.target}/${target.id}/${field}`;
           need(!seen.has(key), "同一个栏位出现了多份修改。");
           seen.add(key);
           const old = target.value[field];
@@ -347,7 +347,7 @@
           if (context.selection) {
             const selection = context.selection;
             need(
-              change.id === selection.id &&
+              root.TAStore.sameId(target.id, selection.id) &&
                 field === selection.field &&
                 typeof old === "string" &&
                 typeof value === "string",
@@ -362,7 +362,9 @@
             );
           }
         });
+        return { ...change, id: target.id };
       });
+      return copy({ ...result, changes });
     } else if (task === "review") {
       need(
         Array.isArray(result.items),
@@ -376,7 +378,8 @@
       };
       collect(context.card);
       collect(context.book);
-      result.items.forEach((item) => {
+      const passages = reviewPassages(context);
+      const items = result.items.map((item) => {
         need(
           object(item) &&
             text(item.title) &&
@@ -408,7 +411,7 @@
             Array.isArray(item.sources) && item.sources.length > 0,
             "检查意见缺少可核实的原文地址。",
           );
-          item.sources.forEach((source) => {
+          const sources = item.sources.map((source) => {
             need(
               object(source) && ["character", "entry"].includes(source.target),
               "检查引用的对象类型不正确。",
@@ -416,14 +419,12 @@
             const target =
               source.target === "character"
                 ? context.card
-                : (context.book?.entries || []).find(
-                    (entry) => entry.id === source.id,
-                  );
+                : root.TAStore.byId(context.book?.entries, source.id);
             const dictionary =
               source.target === "character" ? CARD_FIELDS : ENTRY_FIELDS;
             need(
               target &&
-                target.id === source.id &&
+                root.TAStore.sameId(target.id, source.id) &&
                 own(dictionary, source.field) &&
                 item.evidence.includes(source.quote),
               "检查引用的条目或栏位不在本次原文中。",
@@ -439,17 +440,19 @@
                 ),
               "检查引用与标注地址中的原文不一致。",
             );
+            return { ...source, id: target.id };
           });
           need(
             item.evidence.every((quote) =>
-              item.sources.some((source) => source.quote === quote),
+              sources.some((source) => source.quote === quote),
             ),
             "有检查引用没有对应的原文地址。",
           );
+          item = { ...item, sources };
         }
+        return { ...item, severity: reviewSeverity(item, passages) };
       });
-      const passages = reviewPassages(context);
-      return copy({...result, items: result.items.map(item => ({...item, severity:reviewSeverity(item, passages)}))});
+      return copy({ ...result, items });
     } else if (task.startsWith("organize:")) {
       root.NIJANOrganize.validate(task, result, context);
     } else if (task === "organize") {

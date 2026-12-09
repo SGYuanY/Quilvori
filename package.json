@@ -1,7 +1,7 @@
 {
   "name": "quilvori",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Quilvori, a local character-card and world-book workshop for SillyTavern.",
   "main": "electron/main.js",
   "scripts": {
@@ -18,7 +18,7 @@
     "test:ui": "node scripts/test-ui.mjs",
     "check": "node scripts/check-syntax.mjs",
     "typecheck": "tsc --project tsconfig.json",
-    "validate": "npm run check && node scripts/build-formats.mjs --check && npm test",
+    "validate": "npm run check && node scripts/build-formats.mjs --check && npm run typecheck && npm test",
     "test:story": "node test/story-rules.mjs && node test/story-turn.mjs",
     "test:story-tavern": "node scripts/smoke-story-tavern.mjs",
     "build:story-kit": "node scripts/build-story-kit.mjs"

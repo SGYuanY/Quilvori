@@ -8,11 +8,20 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
+## Quilvori 1.1.2
+
+This patch fixes edge cases across AI drafting, reviews, model transport, and desktop dialogs, and makes typing and large world-book workflows more responsive:
+
+- **More accurate draft revisions and numeric IDs.** Refining a generated draft now keeps that draft's own reference card and world book instead of picking up edit-mode selections, and applies the reference budget to large books. Numeric IDs such as `0`, `1`, and `2` work consistently across AI edits, review citations, world-book editing, and local consistency checks, and review reports no longer rewrite ordinary numbers in prose. Edit mode disables duplicate revision submits while a request is running.
+- **More resilient model connections and streaming.** Model listing checks for `http://` or `https://` endpoints before sending a request. Streaming ignores empty SSE keep-alive frames, reports translated errors for malformed JSON frames, and waits briefly after a final chat choice so trailing token usage is preserved. Failed profile or setting writes report the error and restore the displayed values.
+- **Tighter desktop and view boundaries.** Desktop folder imports enforce a 32 MiB per-file limit, theme and bundle pickers stay bound to the active main window, chat backgrounds accept only verified local images, and relationship-graph drags clean up cleanly on pointer cancel or window blur.
+- **Smoother editing.** Typing or dragging sliders in Settings no longer redraws the background stage on every input while still preserving the saved revision when closing unchanged. AI Studio world-book search no longer duplicates full entry text into DOM attributes, session draft saves are debounced and flushed before actions, and HTML memory preview updates are debounced.
+
+[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
+
 ## Quilvori 1.1.1
 
 Settings can recover saved model connections when their local revision record is missing. If two revisions disagree, choose **Recover saved connections** to review the profile count before confirming. Your profiles keep their existing API keys. Closing Settings after viewing a connection also keeps its revision, so another open window can continue editing.
-
-[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## Quilvori 1.1.0
 

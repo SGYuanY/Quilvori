@@ -81,12 +81,35 @@ async function test(){
   reply(group,{group:{name:'Fixture cast',members:[{characterId:'bravo',talkativeness:.5}]}});
   await check(()=>!NIJANStudio.running() && document.querySelector('.ai-previews').textContent.includes('Fixture cast'),'selected group available for adoption');
   await evaluate(()=>NIJANStudio.openFor({kind:'character',cardId:'alpha',fields:['description']}));
+  const reviseLabel=await evaluate(()=>document.querySelector('#ai-revise').textContent);
+  await evaluate(()=>{
+    const send=NIJANModel.runTask;
+    NIJANModel.runTask=(...args)=>{
+      NIJANModel.runTask=send;
+      window.savedOnSend=JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).instruction;
+      return send(...args);
+    };
+  });
   await fill('#ai-instruction','Mention an atlas.');await click('#ai-revise');const revision=await received();
+  assert.equal(await evaluate(()=>window.savedOnSend),'Mention an atlas.');
+  assert.deepEqual(await evaluate(()=>[document.querySelector('#ai-revise').disabled,document.querySelector('#ai-revise').textContent,
+    document.querySelector('#ai-stop').disabled]),[true,reviseLabel,false]);
   await navigate('characters');await evaluate(()=>NIJANStudio.openFor({kind:'character',cardId:'bravo',fields:['description']}));
   reply(revision,{changes:[{target:'character',id:'alpha',fields:{description:'Quiet with an atlas.'}}]});
   await check(()=>!NIJANStudio.running(),'targeted proposal');await navigate('studio');
+  assert.equal(await evaluate(()=>document.querySelector('#ai-revise').disabled),false);
+  await evaluate(()=>{
+    const apply=TAHistory.apply;
+    TAHistory.apply=(...args)=>{
+      TAHistory.apply=apply;
+      window.savedOnApply=JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).instruction;
+      return apply(...args);
+    };
+  });
+  await fill('#ai-instruction','Retain the next edit while adopting this one.');
   await evaluate(()=>{const op=[...document.querySelectorAll('[data-plan]')].find(n=>n.textContent.includes('Quiet with an atlas.'));if(!op)throw Error('Expected original target');op.querySelector('[data-apply-one]').click();});
   await check(()=>TAUI.state.lib.characters.find(c=>c.id==='alpha').description==='Quiet with an atlas.','apply original target');
+  assert.equal(await evaluate(()=>window.savedOnApply),'Retain the next edit while adopting this one.');
   assert.equal(await evaluate(()=>TAUI.state.lib.characters.find(c=>c.id==='bravo').description),'Walks past the market.');
   await navigate('characters');await evaluate(()=>{TAUI.state.sel.character='alpha';TAUI.renderStage();});
   await click('[data-ai=logic]');const toolbarReview=await received();await navigate('home');reply(toolbarReview,{items:[]});

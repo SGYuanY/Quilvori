@@ -332,12 +332,14 @@
       previewSweep=false;
       const mounted=new Set();
       for(const img of document.images){const src=img.getAttribute('src');if(src?.startsWith('blob:'))mounted.add(src);}
+      const background=document.getElementById('chat-paper')?.dataset.previewBlob;
+      if(background)mounted.add(background);
       for(const [source,url] of previewUrls)if(!mounted.has(url)){URL.revokeObjectURL(url);previewUrls.delete(source);}
     });
   }
   function imageUrl(asset){
     const source=asset?.dataUrl || '';
-    if(!/^data:/i.test(source))return '';
+    if(typeof source!=='string' || !/^data:/i.test(source))return '';
     if(source.length<32768 || !URL.createObjectURL)return source;
     let url=previewUrls.get(source);
     if(!url){
@@ -356,6 +358,7 @@
     }
     sweepPreviews();return url;
   }
+  const isPreviewBlob=(asset,url)=>url.startsWith('blob:') && previewUrls.get(asset?.dataUrl)===url;
 
   function charById(id) {
     return TAStore.byId(state.lib.characters,id);
@@ -792,6 +795,12 @@
   }
 
   let folderPaths = null, folderReadPromise = null, triedAutoRead = false;
+  const folderSizeError = '文件超过 32 MiB，无法导入。';
+  root.TAI18n?.add?.({[folderSizeError]:{
+    en:'This file exceeds the 32 MiB import limit.', ja:'ファイルがインポート上限の 32 MiB を超えています。',
+    ru:'Размер файла превышает предел импорта в 32 МиБ.', ko:'파일이 가져오기 한도인 32 MiB를 초과합니다.',
+    th:'ไฟล์มีขนาดเกินขีดจำกัดการนำเข้า 32 MiB',
+  }});
   let folderChoice = Promise.resolve();
   const folderRevisions = { cards: 0, worlds: 0 };
 
@@ -920,7 +929,11 @@
         const info = document.createElement('details'); info.className = 'paper folder-import-report';
         const summary = document.createElement('summary'); summary.textContent = state.lib.characters.length ? '文件夹读取详情' : '有些文件没能读进来'; info.append(summary);
         if (report.avatarsOmitted) { const note = document.createElement('p'); note.textContent = '为节省空间，较大的头像没有收进来，角色卡文字已保留。'; info.append(note); }
-        report.failed.forEach((failure) => { const line = document.createElement('p'); line.dataset.noTranslate = ''; line.textContent = `${failure.name}：${root.TAI18n ? root.TAI18n.t(failure.reason) : failure.reason}`; info.append(line); });
+        report.failed.forEach((failure) => {
+          const reason = failure.reason.endsWith(folderSizeError) ? folderSizeError : failure.reason;
+          const line = document.createElement('p'); line.dataset.noTranslate = '';
+          line.textContent = `${failure.name}：${root.TAI18n ? root.TAI18n.t(reason) : reason}`; info.append(line);
+        });
         document.getElementById('stage').prepend(info); root.TAI18n?.localize(info);
       }
       return report;
@@ -1025,6 +1038,7 @@
 
   function show(id,work=null) {
     saveShelfPosition();
+    if (state.route === 'studio' && id !== 'studio') root.NIJANStudio?.flushPersist?.();
     if (state.route !== id) root.NIJANOrganizePanel?.hideForNavigation();
     state.route = ROUTES.some((route) => route.id === id) ? id : 'home';
     const tools = document.querySelector('.nav-tools');
@@ -1164,10 +1178,16 @@
   function openSettings(options = {}) {
     const previousFocus = document.activeElement;
     const returnFocus = options.returnFocus || (()=>previousFocus);
-    const reopen = () => openSettings({returnFocus});
+    let saveTimer = null, retryOnInput = !!options.retryOnInput;
+    const reopen = (retry = false) => {
+      clearTimeout(saveTimer);
+      host.flushSettings = null;
+      openSettings({returnFocus,retryOnInput:retry});
+    };
     const prefs = root.TAI18n ? root.TAI18n.prefs : { lang: 'en', teach: true, scale: 1, density: 'comfortable' };
     const tr = (text, vars) => (root.TAI18n ? root.TAI18n.t(text, vars) : text);
     const host = document.getElementById('modal-root');
+    host.flushSettings?.();
     host.classList.add('show');
     host.innerHTML = `<div class="modal paper" role="dialog" aria-modal="true">
       <h3>${tr('设置')}</h3>
@@ -1226,6 +1246,7 @@
     host.querySelector('#set-reasoning').value = model.reasoningEffort || 'auto';
     host.querySelector('#set-key').value = model.key || '';
     const api = root.NIJANModel, choices = host.querySelector('#connection-profiles'), modelId = host.querySelector('#model-id');
+    const profileId = api.profiles().find(row=>row.active)?.id;
     const keyInput=host.querySelector('#set-key'), keyNote=host.querySelector('#model-key-status'), keyRetry=host.querySelector('#model-key-retry');
     const keyRebuild=host.querySelector('#model-key-rebuild'),review=host.querySelector('#model-key-rebuild-review');
     const confirmRebuild=host.querySelector('#model-key-rebuild-confirm'),cancelRebuild=host.querySelector('#model-key-rebuild-cancel');
@@ -1255,13 +1276,13 @@
     function keyEvent(){
       if(!keyNote.isConnected){root.removeEventListener('quilvori-credential-status',keyEvent);return;}
       const status=api.credentialStatus();
-      if(!status.opening && status.generation!==modelGeneration){queueMicrotask(()=>{if(keyNote.isConnected)reopen();});return;}
+      if(!status.opening && status.generation!==modelGeneration){queueMicrotask(refreshCredentialsForm);return;}
       paintKeyStatus();
     }
     if(host.keyStatusListener)root.removeEventListener('quilvori-credential-status',host.keyStatusListener);
     host.keyStatusListener=keyEvent;
     root.addEventListener('quilvori-credential-status',keyEvent);
-    keyRetry.onclick=async()=>{try{await api.retryCredentials();}catch(_){}if(keyNote.isConnected)reopen();};
+    keyRetry.onclick=async()=>{try{await api.retryCredentials();}catch(_){}refreshCredentialsForm();};
     keyRebuild.onclick=()=>{
       reviewedToken=api.credentialStatus().recoveryToken;paintKeyStatus();
       if(!review.hidden)cancelRebuild.focus();
@@ -1274,9 +1295,34 @@
       catch(error){if(keyNote.isConnected){paintKeyStatus();keyRetry.focus();toast(tr(error.message),{kind:'error'});}}
     };
     choices.innerHTML = api.profiles().map(row=>`<option value="${esc(row.id)}" ${row.active?'selected':''}>${esc(row.name)}</option>`).join('');
-    const changeProfile = fn => { try { fn(); reopen(); renderStage(); } catch(error) { toast(tr(error.message)); } };
-    choices.onchange = () => changeProfile(()=>api.selectProfile(choices.value));
-    host.querySelector('#add-profile').onclick = () => changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
+    function restoreSetting(error) {
+      clearTimeout(saveTimer);
+      if (keyNote.isConnected) {
+        const tab = host.querySelector('[data-settings-tab][aria-selected="true"]')?.id;
+        const focus = document.activeElement?.id;
+        reopen(true);
+        if (tab) document.getElementById(tab)?.click();
+        if (focus) document.getElementById(focus)?.focus();
+      }
+      toast(tr(error.message),{kind:'error'});
+    }
+    const guardSetting = handler => event => {
+      try { return handler(event); }
+      catch (error) { restoreSetting(error); }
+    };
+    function refreshCredentialsForm() {
+      if (!keyNote.isConnected) return;
+      try { flushSettings(); reopen(); }
+      catch (error) { restoreSetting(error); }
+    }
+    const changeProfile = fn => guardSetting(() => { flushSettings(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
+    choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
+    host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
+    function saveModel(patch) {
+      if (api.credentialStatus().generation !== modelGeneration || api.profiles().find(row=>row.active)?.id !== profileId)
+        throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
+      return api.save(patch);
+    }
     modelId.value = model.model;
     host.querySelector('#model-window').value = model.contextWindow || '';
     const idleInput = host.querySelector('#model-idle-minutes');
@@ -1333,60 +1379,86 @@
     host.querySelector('#set-density').value = prefs.density === 'compact' ? 'compact' : 'comfortable';
     host.querySelector('#set-cursor').value = String(prefs.cursorSize || 32);
     host.querySelector('#set-cursor-n').textContent = String(prefs.cursorSize || 32);
-    const commit = () => {
-      if (!root.TAI18n) return;
-      root.TAI18n.save({
-        lang: host.querySelector('#set-lang').value,
-        teach: host.querySelector('#set-teach').checked,
-        scale: Number(host.querySelector('#set-scale').value),
-        density: host.querySelector('#set-density').value,
-        cursorSize: Number(host.querySelector('#set-cursor').value) || 32,
-        jsonMode: host.querySelector('#set-json').checked,
-        adult: host.querySelector('#set-adult').checked,
-        replyLength: host.querySelector('#set-length').value,
-        replyChars: Number(host.querySelector('#set-chars').value) || 600,
-      });
-      if (root.NIJANModel && !api.credentialStatus().locked && !api.credentialStatus().opening) {
-        if(api.profiles().find(row=>row.active)?.id!==choices.value)throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
-        root.NIJANModel.save({
-          baseUrl: host.querySelector('#set-base').value.trim(),
-          protocol: host.querySelector('#set-protocol').value,
-          reasoningEffort: host.querySelector('#set-reasoning').value,
-          key: host.querySelector('#set-key').value,
-          profile: host.querySelector('#set-profile').value,
-          temperature: Number(host.querySelector('#set-temp').value),
-        });
-      }
-      renderStage();
-    };
-    host.querySelector('#set-lang').onchange = commit;
-    host.querySelector('#set-teach').onchange = commit;
-    host.querySelector('#set-json').onchange = commit;
-    host.querySelector('#set-base').oninput = () => { commit(); paintInfo(); paintModels(api.rememberedModels(),modelId.value); };
-    host.querySelector('#set-protocol').onchange = commit;
-    host.querySelector('#set-reasoning').onchange = commit;
-    keyInput.oninput = () => {
-      if(api.profiles().find(row=>row.active)?.id!==choices.value){toast(tr('另一窗口已修改模型配置。请重新打开工作台再编辑。'),{kind:'error'});return;}
-      api.save({key:keyInput.value});paintKeyStatus();paintInfo();paintModels(api.rememberedModels(),modelId.value);
+    const windowInput = host.querySelector('#model-window');
+    const preferenceValues = () => ({
+      lang:host.querySelector('#set-lang').value, teach:host.querySelector('#set-teach').checked,
+      jsonMode:host.querySelector('#set-json').checked, adult:host.querySelector('#set-adult').checked,
+      scale:Number(host.querySelector('#set-scale').value), density:host.querySelector('#set-density').value,
+      cursorSize:Number(host.querySelector('#set-cursor').value) || 32,
+      replyLength:host.querySelector('#set-length').value, replyChars:Number(host.querySelector('#set-chars').value) || 600,
+    });
+    const connectionValues = () => ({
+      baseUrl:host.querySelector('#set-base').value.trim(), key:keyInput.value, model:modelId.value.trim(),
+      protocol:host.querySelector('#set-protocol').value, reasoningEffort:host.querySelector('#set-reasoning').value,
+      profile:host.querySelector('#set-profile').value, temperature:Number(host.querySelector('#set-temp').value),
+      contextWindow:Number(windowInput.value) || 0,
+    });
+    // Compare against what this form displayed, including browser-normalized range values.
+    let lastPrefs = preferenceValues(), lastConnection = connectionValues();
+    const changes = (before,after) => Object.fromEntries(Object.entries(after).filter(([key,value])=>value!==before[key]));
+    function savePreferences() {
+      const next = preferenceValues(), patch = changes(lastPrefs,next);
+      if (!Object.keys(patch).length) return;
+      root.TAI18n.save(patch);
+      lastPrefs = next;
+      if (['lang','teach','jsonMode'].some(key=>Object.hasOwn(patch,key))) renderStage();
+    }
+    function saveConnection() {
+      const patch = changes(lastConnection,connectionValues());
+      if (!Object.keys(patch).length) return;
+      const saved = saveModel(patch);
+      if (['model','baseUrl','contextWindow'].some(key=>Object.hasOwn(patch,key))) windowInput.value = saved.contextWindow || '';
+      lastConnection = connectionValues();
+      if (['model','baseUrl','key'].some(key=>Object.hasOwn(patch,key))) paintModels(api.rememberedModels(),saved.model);
+      paintKeyStatus();
+      paintInfo();
+      root.NIJANStudio?.paintConnection?.();
+    }
+    function flushSettings() {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      if (!keyNote.isConnected) return;
+      savePreferences();
+      saveConnection();
+    }
+    const guardedFlush = guardSetting(flushSettings);
+    function scheduleSettings() {
+      // A correction after a rejected write gives immediate feedback on the retry.
+      if (retryOnInput) { retryOnInput=false; guardedFlush(); return; }
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(guardedFlush,180);
+    }
+    for (const id of ['set-lang','set-teach','set-json','set-protocol','set-reasoning','set-profile','set-length','set-adult','set-density']) {
+      host.querySelector('#'+id).onchange = guardedFlush;
+    }
+    for (const id of ['set-base','set-key','model-window','set-temp','set-chars','set-scale']) {
+      host.querySelector('#'+id).oninput = scheduleSettings;
+    }
+    host.querySelector('#set-cursor').oninput = ({target}) => {
+      host.querySelector('#set-cursor-n').textContent = target.value;
+      scheduleSettings();
     };
     const reply = host.querySelector('#set-reply');
     const say = (text) => { reply.textContent = text; };
-    host.querySelector('#set-model').onchange = (event) => {
-      if (root.NIJANModel) root.NIJANModel.save({ model: event.target.value, contextWindow:0 });
-      modelId.value = event.target.value; host.querySelector('#model-window').value = ''; paintInfo();
-    };
-    modelId.oninput = () => { api.save({model:modelId.value.trim(), contextWindow:0}); host.querySelector('#model-window').value=''; paintModels(api.rememberedModels(),modelId.value.trim()); paintInfo(); };
-    host.querySelector('#model-window').oninput = event => api.save({contextWindow:event.target.value});
-    idleInput.onchange = () => {
+    host.querySelector('#set-model').onchange = guardSetting(({target}) => {
+      modelId.value = target.value;
+      windowInput.value = '';
+      flushSettings();
+    });
+    modelId.oninput = () => { windowInput.value=''; scheduleSettings(); };
+    idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
-      idleInput.value = api.save({idleMinutes:idleInput.value}).idleMinutes;
-    };
+      flushSettings();
+      idleInput.value = saveModel({idleMinutes:idleInput.value}).idleMinutes;
+    });
     host.querySelector('#set-connect').onclick = async () => {
       if (!root.NIJANModel) return;
+      try { flushSettings(); }
+      catch (error) { restoreSetting(error); return; }
       say(tr('正在读取模型列表…'));
       try {
-        root.NIJANModel.save({ baseUrl: host.querySelector('#set-base').value.trim(), key: keyInput.value });
         const names = await root.NIJANModel.listModels();
+        if (!keyNote.isConnected) return;
         const current = root.NIJANModel.load().model;
         paintModels(names, names.includes(current) ? current : '');
         paintInfo();
@@ -1398,6 +1470,8 @@
     host.querySelector('#set-test').onclick = async () => {
       flyPlane(host.querySelector('#set-test'));
       if (!root.NIJANModel) return;
+      try { flushSettings(); }
+      catch (error) { restoreSetting(error); return; }
       if (!root.NIJANModel.load().model) { say(tr('先选择一个模型。')); return; }
       say(tr('正在发送…'));
       try {
@@ -1407,34 +1481,30 @@
         say(error.message || tr('没有收到回复。'));
       }
     };
-    host.querySelector('#set-profile').onchange = commit;
-    host.querySelector('#set-temp').oninput = commit;
-    host.querySelector('#set-length').onchange = commit;
-    host.querySelector('#set-chars').oninput = commit;
-    host.querySelector('#set-adult').onchange = commit;
-    host.querySelector('#set-scale').oninput = commit;
-    host.querySelector('#set-density').onchange = commit;
-    host.querySelector('#set-cursor').oninput = () => {
-      host.querySelector('#set-cursor-n').textContent = host.querySelector('#set-cursor').value;
-      commit();
-    };
     const close = async () => {
-      const status=api.credentialStatus();
-      try { commit(); if(!status.locked && !status.opening)await api.flushCredentials(); }
+      try {
+        do {
+          flushSettings();
+          const status = api.credentialStatus();
+          if (!status.locked && !status.opening) await api.flushCredentials();
+        } while (keyNote.isConnected && saveTimer !== null);
+      }
       catch (error) { toast(tr(error.message),{kind:'error'}); }
       if(!keyNote.isConnected)return;
       root.removeEventListener('quilvori-credential-status',keyEvent);
       host.keyStatusListener=null;
+      host.flushSettings=null;
       host.classList.remove('show'); host.innerHTML = ''; host.onclick = null;
       const target=returnFocus();
       (target?.isConnected ? target : document.querySelector('[data-shell=settings]'))?.focus();
     };
     host.querySelector('#set-close').onclick = close;
+    host.flushSettings = guardedFlush;
     host.onclick = (event) => { if (event.target === host) close(); };
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);
     if (root.TAI18n) root.TAI18n.localize(host);
     paintKeyStatus();
-    if(api.credentialStatus().opening)api.ready.then(()=>{if(keyNote.isConnected)reopen();});
+    if(api.credentialStatus().opening)api.ready.then(refreshCredentialsForm);
   }
 
   function mount(registered, loaded = TAStore.load()) {
@@ -1617,6 +1687,7 @@
       if (openAddress(link.href)) event.preventDefault();
     });
     window.addEventListener('beforeunload', event => {
+      document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running());
@@ -1779,7 +1850,7 @@
   root.TAUI = {
     hint, readImage, commitCurrentLibrary, bindWork,editingRevision:()=>editVersion,
     ROUTES, state, esc, pageTitleMarkup, toast, ask, dialogTabStops, downloadBlob, downloadText, downloadJson, pickFile, readText, readDataUrl, copyText,
-    safeName, assetById, imageUrl, charById, selected, matchQuery, markDirty, flush, commitLibrary, applyTheme, ensureTheme, go, openAddress, setAddress, renderStage, show, flyPlane,
+    safeName, assetById, imageUrl, isPreviewBlob, charById, selected, matchQuery, markDirty, flush, commitLibrary, applyTheme, ensureTheme, go, openAddress, setAddress, renderStage, show, flyPlane,
     openSettings, field, fold, mountFolds, area, text, bindFields, picker, bindPicker, empty, confirmLoadDemo, confirmClear, mount,
     t: (key, vars) => (root.TAI18n ? root.TAI18n.t(key, vars) : key),
     estimateLength, mountLengths, showExport, fillLesson, enhanceSelect, readFolders,

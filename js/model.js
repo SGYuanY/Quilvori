@@ -347,6 +347,17 @@
       .replace(/\/+$/, "")
       .replace(/\/(?:chat\/completions|responses|models)$/, "");
   }
+  const protocolError = '接口地址需要以 http:// 或 https:// 开头。';
+  root.TAI18n?.add?.({[protocolError]:{
+    en:'The endpoint must start with http:// or https://.', ja:'接続先の URL は http:// または https:// で始めてください。',
+    ru:'Адрес должен начинаться с http:// или https://.', ko:'주소는 http:// 또는 https://로 시작해야 합니다.',
+    th:'ที่อยู่ต้องขึ้นต้นด้วย http:// หรือ https://',
+  }});
+  function checkedApiRoot(url) {
+    const base = apiRoot(url);
+    if (!/^https?:\/\//i.test(base)) throw new Error(tr(protocolError));
+    return base;
+  }
   function configured() {
     const config = load();
     return !!(apiRoot(config.baseUrl) && config.model && config.key);
@@ -522,10 +533,12 @@
   // (including an SSE keep-alive) renews the idle window for that attempt.
   function watchActivity(record, idleMs, parentSignal) {
     const controller = new AbortController();
-    let timer, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0;
+    let timer, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0, endTrailer = null;
     function renew() {
       clearTimeout(timer);
-      if (!controller.signal.aborted) timer = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      if (endTrailer) { timer = setTimeout(endTrailer, Math.min(idleMs, 2000)); return; }
+      timer = setTimeout(() => {
         timeoutCode = bytesThisAttempt ? 'idle-timeout' : 'first-byte-timeout';
         controller.abort();
       }, idleMs);
@@ -556,6 +569,12 @@
       progress() {
         if (Date.now() - notifiedAt >= 150) { notifiedAt = Date.now(); notify(record); }
       },
+      waitForTrailer(endRead) {
+        if (endTrailer) return;
+        endTrailer = endRead;
+        // Some Chat providers keep the socket open even after their final choice.
+        renew();
+      },
       close() {
         clearTimeout(timer);
         parentSignal?.removeEventListener('abort',cancel);
@@ -578,7 +597,7 @@
         if (chunk.done) { consume(decoder.decode(),true); break; }
         if (!chunk.value.byteLength) continue;
         activity.receive(chunk.value.byteLength);
-        const done = consume(decoder.decode(chunk.value,{stream:true}),false);
+        const done = consume(decoder.decode(chunk.value,{stream:true}),false,cancel);
         activity.progress();
         if (done) { cancel(); break; }
       }
@@ -631,7 +650,8 @@
       scanned = 0,
       eventName = "",
       eventData = [],
-      finished = false;
+      finished = false,
+      chatFinished = false;
     // Responses can repeat a delta as a complete part, item and final response.
     // Use the protocol positions so a snapshot replaces only its own text.
     const outputParts=new Map();
@@ -660,14 +680,18 @@
     }
     const event = () => {
       if (!eventData.length) return;
-      const raw = eventData.join("\n"), type = eventName;
+      const raw = eventData.join("\n").trim(), type = eventName;
       eventData = [];
       eventName = "";
-      if (raw.trim() === "[DONE]") {
+      if (!raw) return;
+      if (raw === "[DONE]") {
         if (protocol === "chat") finished = true;
         return;
       }
-      const value = JSON.parse(raw);
+      let value;
+      try { value = JSON.parse(raw); }
+      catch { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
+      if (!object(value)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
       if (type && !value.type) value.type = type;
       if (
         value.error ||
@@ -689,7 +713,7 @@
           if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
         }
         checkCompletion(value,protocol);
-        if (choice?.finish_reason) finished = true;
+        if (choice?.finish_reason) chatFinished = true;
         if (value.usage) record.usage = value.usage;
       } else {
         if (value.type === 'response.refusal.delta' || value.type === 'response.refusal.done')
@@ -722,13 +746,14 @@
       else if (value.startsWith('data:')) eventData.push(value.slice(5).replace(/^ /,''));
       else if (value.startsWith('event:')) eventName = value.slice(6).trim();
     }
-    await readBody(response,activity,(part,eof) => {
+    await readBody(response,activity,(part,eof,endRead) => {
       if (skipNextLF && part) { if (part[0] === '\n') part = part.slice(1); skipNextLF = false; }
       buffer += part;
       let start = 0;
       for (let i = scanned; i < buffer.length; i++) {
         if (buffer[i] !== '\n' && buffer[i] !== '\r') continue;
         line(buffer.slice(start,i));
+        if (finished) return true;
         if (buffer[i] === '\r') {
           if (buffer[i + 1] === '\n') i++;
           else if (i + 1 === buffer.length) skipNextLF = true;
@@ -738,9 +763,10 @@
       buffer = buffer.slice(start);
       scanned = buffer.length;
       if (eof && !finished) { if (buffer) line(buffer); event(); }
+      if (!eof && chatFinished && !finished) activity.waitForTrailer(endRead);
       return finished;
     });
-    if (!finished) throw incomplete("连接在输出完成前中断，原稿已保留。");
+    if (!finished && !chatFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
     return {text:record.output,reasoning:record.reasoning};
   }
   async function complete(messages, options) {
@@ -749,9 +775,7 @@
       opts = options || {};
     if (codec) await flushCredentials();
     if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error("先在设置里连接，并选一个模型。");
-    const base = apiRoot(config.baseUrl);
-    if (!/^https?:\/\//i.test(base))
-      throw new Error("接口地址需要以 http:// 或 https:// 开头。");
+    const base = checkedApiRoot(config.baseUrl);
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
@@ -1044,10 +1068,11 @@
     if (codec) await flushCredentials();
     if (!config.baseUrl || !config.key)
       throw new Error("先填写接口地址和密钥。");
+    const base = checkedApiRoot(config.baseUrl);
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch(`${apiRoot(config.baseUrl)}/models`, {
+      const response = await fetch(`${base}/models`, {
         signal: controller.signal,
         headers: { Authorization: `Bearer ${config.key}` },
       });

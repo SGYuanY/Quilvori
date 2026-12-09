@@ -2,6 +2,7 @@
 const { constants, promises: fs } = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const maxFileBytes = 32 * 1024 * 1024;
 
 const emptyPaths = () => ({ cards: '', worlds: '' });
 const absolute = value => typeof value === 'string' && !value.includes('\0') && path.isAbsolute(value);
@@ -93,8 +94,16 @@ function createFolderScan(settingsFile, io = fs) {
       if (!named.isFile() || path.dirname(await io.realpath(target)) !== directory) throw changed();
       const handle = await io.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
       try {
-        if (!sameVersion(await handle.stat({ bigint: true }), named)) throw changed();
-        const bytes = await handle.readFile();
+        const stat = await handle.stat({ bigint: true });
+        if (!sameVersion(stat, named)) throw changed();
+        if (stat.size > maxFileBytes) throw new Error('文件超过 32 MiB，无法导入。');
+        // Bound the actual read even if another program appends after stat().
+        const bytes = Buffer.alloc(Number(stat.size));
+        for (let offset = 0; offset < bytes.length;) {
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) throw changed();
+          offset += bytesRead;
+        }
         if (!sameVersion(await io.lstat(target, { bigint: true }), named)) throw changed();
         return bytes;
       } finally { await handle.close(); }
