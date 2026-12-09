@@ -419,7 +419,12 @@
     const history=el('div',null,'playtest-history');history.setAttribute('role','log');history.setAttribute('aria-label',tr('assembler.history'));
     session.messages.forEach((m,i)=>{if(!(job?.regenerate && i===session.messages.length-1 && m.role==='assistant'))history.append(transcriptMessage(m,i));});
     let live=null;
-    if(job){live=transcriptMessage({role:'assistant',content:job.output,reasoning:job.reasoning},null);live.dataset.playtestLive='';history.append(live);}
+    if(job){
+      const record=model().recordFor(job.controller.signal);
+      if(record){job.output=record.output;job.reasoning=record.reasoning;}
+      live=transcriptMessage({role:'assistant',content:job.output,reasoning:job.reasoning},null);
+      live.dataset.playtestLive='';history.append(live);
+    }
     const notices=authored('p',null,'help playtest-notice');notices.setAttribute('role','status');
     const connection=el('div',null,'row'),connectionName=authored('span',null,'help');
     const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());connection.append(connectionName,settings);

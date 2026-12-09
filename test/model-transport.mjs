@@ -894,4 +894,38 @@ await test('blocked, truncated and unfinished Gemini candidates never become a d
   }
   assert.deepEqual(source,{brief:'Keep the original story'});
 });
+await test('throttled streaming progress flushes after 150ms and cancels cleanly on completion',async()=>{
+  model.save(geminiConfig);
+  const previousEvent=ctx.CustomEvent,previousDispatch=ctx.dispatchEvent;
+  const updates=[];
+  ctx.CustomEvent=class{constructor(type,init){this.type=type;this.detail=init?.detail;}};
+  ctx.dispatchEvent=event=>{if(event.type==='nijan-task')updates.push({status:event.detail.status,output:event.detail.output,reasoning:event.detail.reasoning});};
+  try{
+    await withClock(async({advance,settle})=>{
+      const wire=heldResponse();
+      ctx.fetch=async()=>wire.response;
+      const pending=model.testMessage('Trailing progress');
+      await settle();
+      wire.send(geminiEvent({candidates:[{content:{parts:[{thought:true,text:'Summary'}]}}]}));
+      await settle();
+      assert.deepEqual(updates.at(-1),{status:'running',output:'',reasoning:'Summary'});
+      await advance(40);
+      wire.send(geminiEvent({candidates:[{content:{parts:[{text:'First '}]}}]}));
+      await settle();
+      assert.equal(updates.at(-1).output,'','within 150ms throttle window');
+      await advance(110);
+      assert.deepEqual(updates.at(-1),{status:'running',output:'First ',reasoning:'Summary'},'trailing flush emits stalled chunk');
+      await advance(20);
+      wire.send(geminiEvent({candidates:[{content:{parts:[{text:'answer.'}]},finishReason:'STOP'}]}));
+      wire.close();
+      assert.equal(await pending,'First answer.');
+      const countAfterFinish=updates.length;
+      await advance(200);
+      assert.equal(updates.length,countAfterFinish,'no stale running event after close');
+    });
+  }finally{
+    if(previousEvent===undefined)delete ctx.CustomEvent;else ctx.CustomEvent=previousEvent;
+    if(previousDispatch===undefined)delete ctx.dispatchEvent;else ctx.dispatchEvent=previousDispatch;
+  }
+});
 console.log(`${count} model transport checks passed`);

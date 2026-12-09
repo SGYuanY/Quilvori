@@ -587,7 +587,10 @@
   // (including an SSE keep-alive) renews the idle window for that attempt.
   function watchActivity(record, idleMs, parentSignal) {
     const controller = new AbortController();
-    let timer, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0, endTrailer = null;
+    let timer, progressTimer = null, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0, endTrailer = null;
+    function clearProgress() {
+      if (progressTimer !== null) { clearTimeout(progressTimer); progressTimer = null; }
+    }
     function renew() {
       clearTimeout(timer);
       if (controller.signal.aborted) return;
@@ -597,7 +600,7 @@
         controller.abort();
       }, idleMs);
     }
-    const cancel = () => controller.abort();
+    const cancel = () => { clearProgress(); controller.abort(); };
     if (parentSignal?.aborted) cancel();
     else parentSignal?.addEventListener('abort', cancel, {once:true});
     return {
@@ -605,6 +608,7 @@
       get timeoutCode() { return timeoutCode; },
       begin() {
         controller.signal.throwIfAborted();
+        clearProgress();
         bytesThisAttempt = 0;
         record.phase = 'waiting';
         record.httpStatus = null;
@@ -621,7 +625,20 @@
         if (record.phase === 'waiting') record.phase = 'receiving';
       },
       progress() {
-        if (Date.now() - notifiedAt >= 150) { notifiedAt = Date.now(); notify(record); }
+        const elapsed = Date.now() - notifiedAt;
+        if (elapsed >= 150) {
+          clearProgress();
+          notifiedAt = Date.now();
+          notify(record);
+        } else if (progressTimer === null && !controller.signal.aborted) {
+          progressTimer = setTimeout(() => {
+            progressTimer = null;
+            if (!controller.signal.aborted && record.status === 'running') {
+              notifiedAt = Date.now();
+              notify(record);
+            }
+          }, 150 - elapsed);
+        }
       },
       waitForTrailer(endRead) {
         if (endTrailer) return;
@@ -631,6 +648,7 @@
       },
       close() {
         clearTimeout(timer);
+        clearProgress();
         parentSignal?.removeEventListener('abort',cancel);
         controller.abort();
       },
