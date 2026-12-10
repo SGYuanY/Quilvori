@@ -1,7 +1,7 @@
 {
   "name": "quilvori",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Quilvori, a local character-card and world-book workshop for SillyTavern.",
   "main": "electron/main.js",
   "scripts": {

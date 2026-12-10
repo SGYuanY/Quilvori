@@ -690,8 +690,19 @@
     },
   };
 
+  const MOTION_MODES = { full: 1, gentle: 1, off: 1 };
+  const BOOT_MODES = { full: 1, fast: 1, off: 1 };
+
   function language(value) {
     return typeof value === 'string' && Object.prototype.hasOwnProperty.call(LANGUAGES, value) ? value : DEFAULT_LANGUAGE;
+  }
+
+  function motionMode(value) {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(MOTION_MODES, value) ? value : 'full';
+  }
+
+  function bootMode(value) {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(BOOT_MODES, value) ? value : 'full';
   }
 
   function preferenceObject(value) {
@@ -699,8 +710,10 @@
   }
 
   function normalizePreferences(value) {
-    const result = { lang: DEFAULT_LANGUAGE, teach: true, scale: 1, density: 'comfortable', jsonMode: false, adult: false, liveImport: true, replyLength: 'medium', replyChars: 600, cursorSize: 32, ...preferenceObject(value) };
+    const result = { lang: DEFAULT_LANGUAGE, teach: true, scale: 1, density: 'comfortable', motion: 'full', bootAnimation: 'full', jsonMode: false, adult: false, liveImport: true, replyLength: 'medium', replyChars: 600, cursorSize: 32, ...preferenceObject(value) };
     result.lang = language(result.lang);
+    result.motion = motionMode(result.motion);
+    result.bootAnimation = bootMode(result.bootAnimation);
     return result;
   }
 
@@ -752,6 +765,8 @@
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
     document.documentElement.dataset.teach = prefs.teach === false ? 'off' : 'on';
     document.documentElement.dataset.density = prefs.density === 'compact' ? 'compact' : 'comfortable';
+    document.documentElement.dataset.motion = motionMode(prefs.motion);
+    document.documentElement.dataset.bootAnimation = bootMode(prefs.bootAnimation);
     document.documentElement.style.setProperty('--ui-scale', String(Number(prefs.scale) || 1));
     paintCursor(prefs.cursorSize);
     const product = lang === 'zh' || lang === 'ja' ? '叙翎集' : 'Quilvori';

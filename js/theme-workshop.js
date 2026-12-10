@@ -107,18 +107,40 @@
     headActions.append(fileControl('导入酒馆主题 JSON','workshopFile',file=>importFile(file)),urlInput(null));
     sidebar.append(element('h3',tr('主题库')),headActions,element('h4',tr('我的主题')),savedList,element('h4',tr('Discord 主题')),sourceList);
     shell.append(sidebar,detail);pane.append(connection,shell,status);
-    function listButton(name,author,id,fn,saved=false){
+    function themeSwatches(row, entry){
+      if(row?.raw){
+        const r=row.raw, v=row.vars || {};
+        return [
+          rgb(r.main_text_color || v.ink).hex,
+          rgb(r.quote_text_color || v.accent).hex,
+          rgb(r.user_mes_blur_tint_color || v.paper2).hex,
+          rgb(r.blur_tint_color || v.bg).hex,
+        ];
+      }
+      const key=((entry?.id || '')+' '+(entry?.name || '')).toLowerCase();
+      if(key.includes('lavender'))return ['#f2edf9','#f4b8d6','#8a60ba','#26203c'];
+      if(key.includes('inkflow'))return ['#e8f6ff','#70e0d2','#3a5683','#141c2c'];
+      if(key.includes('solarized'))return ['#fdf6e3','#b58900','#2aa198','#586e75'];
+      return ['#f5effb','#ffd479','#c79cff','#251f34'];
+    }
+    function listButton(name,author,id,fn,saved=false,swatches=[]){
       const b=element('button',undefined,'theme-card');b.type='button';b.setAttribute('aria-pressed',String(id===selection));
       b.dataset[saved?'savedTheme':'sourceTheme']=id;b.value=id;const title=element('strong',name);title.dataset.noTranslate='';b.append(title);
-      if(author){const by=element('small',author);by.dataset.noTranslate='';b.append(by);}b.onclick=fn;return b;
+      if(author){const by=element('small',author);by.dataset.noTranslate='';b.append(by);}
+      if(swatches.length){
+        const strip=element('span',undefined,'qv-theme-swatches');strip.setAttribute('aria-hidden','true');
+        swatches.forEach(hex=>{const dot=document.createElement('i');dot.style.background=hex;strip.append(dot);});
+        b.append(strip);
+      }
+      b.onclick=fn;return b;
     }
     function paintList(){
       const saved=ui().state.lib.themes.filter(row=>row.kind==='sillytavern' && row.raw);
       savedList.replaceChildren(...saved.map(row=>listButton(row.name,row.author,row.id,()=>{
         if(!allowed())return;generation++;selectDraft(row,{id:row.id,saved:row});
-      },true)));
+      },true,themeSwatches(row,null))));
       if(!saved.length)savedList.append(element('small',tr('保存后的主题会出现在这里。'),'help'));
-      sourceList.replaceChildren(...root.TAThemeCatalog.map(entry=>listButton(entry.name,entry.author,entry.id,()=>catalog(entry))));
+      sourceList.replaceChildren(...root.TAThemeCatalog.map(entry=>listButton(entry.name,entry.author,entry.id,()=>catalog(entry),false,themeSwatches(null,entry))));
     }
     function authorNote(box,entry){
       if(!entry)return;
@@ -159,13 +181,18 @@
         const focus=submit && !submit.disabled && !submit.closest('[hidden]')?submit:local.querySelector('[data-theme-st="path"]');
         focus?.focus({preventScroll:true});
       }));
-      options.append(revert);detail.append(head,sample,options);
-      if(draft.skippedCSS)detail.append(element('p',tr('预览使用可识别的主题设置。原始 CSS 会随 JSON 保留。'),'help'));
-      if(source?.id==='lavender-blossoms')detail.append(element('p',tr('Info Board 是作者另附的正则与提示词，可从原帖查看。'),'help'));
-      if(draft.postUrl)detail.append(element('p',tr('请尽量支持原作者。喜欢这份作品的话，请到原帖评论区，毫不吝啬地留下您的赞赏。您的赞赏，才是他们最大的动力。'),'help'));
+      options.append(revert);
+      const split=element('div',undefined,'qv-theme-split');
+      const previewPane=element('aside',undefined,'stack qv-theme-preview-pane');
+      previewPane.append(head,sample,options);
+      if(draft.skippedCSS)previewPane.append(element('p',tr('预览使用可识别的主题设置。原始 CSS 会随 JSON 保留。'),'help'));
+      if(source?.id==='lavender-blossoms')previewPane.append(element('p',tr('Info Board 是作者另附的正则与提示词，可从原帖查看。'),'help'));
+      if(draft.postUrl)previewPane.append(element('p',tr('请尽量支持原作者。喜欢这份作品的话，请到原帖评论区，毫不吝啬地留下您的赞赏。您的赞赏，才是他们最大的动力。'),'help'));
       preview();
       const edit=element('section',undefined,'theme-editor stack'),metadata=element('div',undefined,'theme-metadata');
-      edit.append(element('h3',tr('编辑主题')),metadata);detail.append(edit);
+      edit.append(element('h3',tr('编辑主题')),metadata);
+      split.append(edit,previewPane);
+      detail.append(split);
       function textBox(label,key,id){
         const input=document.createElement('input');input.type=key==='postUrl'?'url':'text';input.value=draft[key] || '';
         input.maxLength=key==='postUrl'?2048:160;input.dataset[id]='';input.oninput=()=>{

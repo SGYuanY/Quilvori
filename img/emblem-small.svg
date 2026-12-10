@@ -1,24 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
-  <title id="title">Quilvori · Q, quill and book</title>
+  <title id="title">Quilvori · 星仪翎钥</title>
   <style>
     @media (prefers-reduced-motion: no-preference) {
-      .nacre { animation: nacre 10s ease-in-out infinite; }
-      @keyframes nacre { 0%,100% { stop-color: #f4e4bf; } 48% { stop-color: #c3efea; } 73% { stop-color: #f0d5ef; } }
+      .nacre { animation: nacre 8s ease-in-out infinite; }
+      .star { transform-box: fill-box; transform-origin: center; animation: glint 3.6s ease-in-out infinite; }
+      @keyframes nacre { 0%,100% { stop-color: #fff3ce; } 45% { stop-color: #aef6e6; } 75% { stop-color: #f4d0fa; } }
+      @keyframes glint { 0%,100% { opacity: .82; transform: scale(.94); } 50% { opacity: 1; transform: scale(1.18) rotate(14deg); } }
     }
   </style>
   <defs>
-    <linearGradient id="ink" x2=".9" y2="1"><stop stop-color="#363949"/><stop offset=".6" stop-color="#262238"/><stop offset="1" stop-color="#1c1c2d"/></linearGradient>
-    <linearGradient id="pearl" x1="0" y1=".08" x2="1" y2=".88"><stop stop-color="#a9e7d8"/><stop class="nacre" offset=".36" stop-color="#f4e4bf"/><stop offset=".63" stop-color="#f8d7e6"/><stop offset="1" stop-color="#a8baf2"/></linearGradient>
-    <linearGradient id="rose" x2=".9" y2=".8"><stop stop-color="#ffd7df"/><stop offset=".51" stop-color="#f198b8"/><stop offset="1" stop-color="#e780ae"/></linearGradient>
+    <linearGradient id="bg" x1=".06" y1="0" x2=".94" y2="1"><stop stop-color="#352b54"/><stop offset=".52" stop-color="#1d1831"/><stop offset="1" stop-color="#110e20"/></linearGradient>
+    <linearGradient id="rim" x1=".04" y1=".04" x2=".96" y2=".96"><stop stop-color="#9cf2e2"/><stop offset=".32" stop-color="#fff0c2"/><stop offset=".68" stop-color="#f59eca"/><stop offset="1" stop-color="#b4a8ff"/></linearGradient>
+    <linearGradient id="pearl" x1="0" y1=".08" x2="1" y2=".88"><stop stop-color="#9cf2df"/><stop class="nacre" offset=".34" stop-color="#fff3ce"/><stop offset=".68" stop-color="#f0cef8"/><stop offset="1" stop-color="#a6b6ff"/></linearGradient>
+    <linearGradient id="orbit" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#98f0e2"/><stop offset=".5" stop-color="#ffe7aa"/><stop offset="1" stop-color="#f4a2d6"/></linearGradient>
+    <linearGradient id="quill" x1="0" y1="0" x2="1" y2=".8"><stop stop-color="#ffe6ef"/><stop offset=".48" stop-color="#ff99c4"/><stop offset="1" stop-color="#d8649b"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff6cf"/><stop offset="1" stop-color="#d89c5a"/></linearGradient>
   </defs>
-  <rect x="3" y="3" width="250" height="250" rx="50" fill="url(#ink)" stroke="#81778c" stroke-width="2.5"/>
-  <path d="M138 21C178 18 207 42 209 78C212 116 188 151 152 167C113 185 73 177 53 150C34 121 40 83 65 54C84 33 111 23 138 21ZM139 44C112 46 93 60 81 82C67 108 70 133 86 145C102 158 126 154 147 140C170 124 184 103 184 81C184 58 169 42 145 44Z" fill-rule="evenodd" fill="url(#pearl)"/>
-  <path d="M117 71Q118 79 124 81Q118 83 117 90Q115 83 109 81Q115 79 117 71Z" fill="#fce7b7"/>
-  <path d="M150 77C146 70 137 72 138 79C139 84 146 88 150 92C155 87 162 82 161 76C160 69 153 70 150 77Z" fill="#f68295"/>
-  <path d="M103 126C120 105 139 102 155 114Q167 123 176 136L166 133Q185 145 192 158L184 155Q201 167 222 162C203 182 176 184 148 157L152 168Q135 159 125 142L126 150Q114 129 103 126Z" fill="url(#rose)" stroke="#302637" stroke-width="3.8" stroke-linejoin="round"/>
-  <path d="M111 122Q130 114 153 141T213 166" fill="none" stroke="#ffdde5" stroke-width="3" stroke-linecap="round"/>
-  <path d="M37 191Q85 187 127 212Q171 188 219 189V208Q173 208 127 235Q81 210 37 212Z" fill="#91afbd" stroke="#293040" stroke-width="3"/>
-  <path d="M41 177Q85 175 125 202V222Q86 197 41 198Z" fill="#ecd6ce"/>
-  <path d="M130 202Q169 179 215 177V197Q169 198 130 222Z" fill="#dce9d9"/>
-  <path d="M48 191Q81 190 110 205M147 204Q174 191 207 187" fill="none" stroke="#928798" stroke-width="2.3" stroke-linecap="round"/>
+  <rect x="4" y="4" width="248" height="248" rx="54" fill="url(#bg)" stroke="url(#rim)" stroke-width="3.2"/>
+  <path d="M34 148C17 118 52 73 114 53C173 34 225 43 235 72" fill="none" stroke="url(#orbit)" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+  <path fill-rule="evenodd" fill="url(#pearl)" d="M134 28C177 26 206 53 206 94C206 135 173 169 129 175C85 181 51 157 47 117C43 75 79 31 134 28ZM132 51C98 53 75 79 76 111C77 140 100 155 129 151C160 147 181 122 180 93C179 65 160 50 132 51Z"/>
+  <path d="M235 72C243 99 203 141 142 161C82 181 43 171 34 148" fill="none" stroke="url(#orbit)" stroke-width="5.2" stroke-linecap="round"/>
+  <circle cx="215" cy="96" r="6" fill="#fff4cb"/>
+  <path d="M100 81A17 17 0 1 0 118 106A13 13 0 1 1 100 81Z" fill="#fdeab8"/>
+  <path class="star" d="M124 68C125.8 79 127.5 81.5 139 84C127.5 86.5 125.8 89 124 100C122.2 89 120.5 86.5 109 84C120.5 81.5 122.2 79 124 68Z" fill="#fff7cc"/>
+  <path d="M153 83C149.5 76.5 140.5 79.2 142 86.8C143.4 93 150 97 153 100.5C157.2 95.8 163.8 91.8 164 85.4C164.2 79 156 77 153 83Z" fill="#f76a8c"/>
+  <path d="M113 126C128 110 151 110 171 127C186 140 198 154 222 160C204 174 183 176 162 167C142 158 125 142 113 126Z" fill="url(#quill)"/>
+  <path d="M119 127C142 127 167 146 218 162" fill="none" stroke="url(#gold)" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="115" cy="127" r="8.5" fill="none" stroke="url(#gold)" stroke-width="3.8"/>
+  <path d="M196 155L193 166M206 158L203 168" stroke="url(#gold)" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M44 190C76 185 105 196 128 212V231C103 216 75 206 44 210Z" fill="#faf0de"/>
+  <path d="M128 212C151 196 180 185 212 190V210C181 206 153 216 128 231Z" fill="#cde8e0"/>
+  <path d="M44 210C75 206 103 216 128 231C153 216 181 206 212 210" fill="none" stroke="url(#gold)" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M174 193L187 192L187 219L180.5 213.5L174 221Z" fill="#ff92bf"/>
 </svg>

@@ -323,6 +323,40 @@ test("English startup translates interface labels while leaving marked author te
   locale.localize(label);
   assert.equal(labelText.nodeValue, "Settings");
 });
+test("motion and boot animation preferences default safely, apply to document dataset, and translate in all six languages", () => {
+  const fresh = startup();
+  assert.equal(fresh.context.TAI18n.prefs.motion, "full");
+  assert.equal(fresh.context.TAI18n.prefs.bootAnimation, "full");
+  assert.equal(fresh.doc.documentElement.dataset.motion, "full");
+  assert.equal(fresh.doc.documentElement.dataset.bootAnimation, "full");
+  assert.deepEqual(fresh.writes, []);
+  for (const invalid of ["unknown", "", "__proto__", "constructor", null, 1, ["off"]]) {
+    const saved = JSON.stringify({ motion: invalid, bootAnimation: invalid });
+    const env = startup(saved);
+    assert.equal(env.context.TAI18n.prefs.motion, "full");
+    assert.equal(env.context.TAI18n.prefs.bootAnimation, "full");
+    assert.equal(env.doc.documentElement.dataset.motion, "full");
+    assert.equal(env.doc.documentElement.dataset.bootAnimation, "full");
+    assert.deepEqual(env.writes, []);
+  }
+  const env = startup();
+  for (const [motion, bootAnimation] of [["gentle", "fast"], ["off", "off"], ["full", "full"]]) {
+    env.context.TAI18n.save({ motion, bootAnimation });
+    assert.equal(env.context.TAI18n.prefs.motion, motion);
+    assert.equal(env.context.TAI18n.prefs.bootAnimation, bootAnimation);
+    assert.equal(env.doc.documentElement.dataset.motion, motion);
+    assert.equal(env.doc.documentElement.dataset.bootAnimation, bootAnimation);
+  }
+  const keys = ["流光动效", "炫彩流光", "柔和呼吸", "关闭动态", "开机动画", "星翎启卷（完整）", "极速启幕", "不播放", "预览开机动画", "跳过动画", "星翎启卷"];
+  for (const key of keys) {
+    assert.equal(I.t(key, undefined, "zh"), key);
+    for (const lang of ["en", "ja", "ru", "ko", "th"]) {
+      const translated = I.t(key, undefined, lang);
+      assert.equal(translated, catalog.phrases[key][lang]);
+      assert.notEqual(translated, key);
+    }
+  }
+});
 console.log(
   `${total} locale checks passed; ${Object.keys(catalog.phrases).length} phrases and ${Object.keys(catalog.templates).length} templates`,
 );

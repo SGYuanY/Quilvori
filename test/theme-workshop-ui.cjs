@@ -100,6 +100,7 @@ async function exercise() {
     el.files=files.files;el.dispatchEvent(new Event('change',{bubbles:true}));
   },selectors.file,source);
   await waitFor(()=>run(sel=>document.querySelector(sel)?.value==='Twilight Index',selectors.name),'loaded authored theme');
+  assert.equal(await run(()=>!!document.querySelector('.qv-theme-split .qv-theme-preview-pane [data-workshop-preview]')),true,'3-zone theme studio preview pane');
   await fill(selectors.author,credit);
   await fill(selectors.post,post);
   await fill(selectors.ink,'#dcaaff');

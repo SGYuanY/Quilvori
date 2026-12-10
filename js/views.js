@@ -32,6 +32,40 @@
       if (books[i]) collection.push({ kind: 'book', item: books[i] });
     }
     const latest = cards.find(card => card.updatedAt);
+    const resumeTarget = (() => {
+      const candidates = [
+        ...cards.map(item => ({ kind: 'character', item, ts: String(item.updatedAt || item.createdAt || '') })),
+        ...books.map(item => ({ kind: 'book', item, ts: String(item.updatedAt || item.createdAt || '') })),
+      ];
+      if (!candidates.length) return null;
+      candidates.sort((a, b) => b.ts.localeCompare(a.ts));
+      return candidates[0];
+    })();
+    const resumeMarkup = (() => {
+      if (!resumeTarget) return '';
+      const { kind, item } = resumeTarget;
+      const isChar = kind === 'character';
+      const rName = esc(root.TAIntegrityPanel.displayName(item));
+      const imgId = isChar ? item.avatarAssetId : item.coverAssetId;
+      const thumb = imgId != null && imgId !== '' && assetsById.get(String(imgId));
+      const sub = isChar
+        ? (item.tags?.length ? item.tags.slice(0, 3).join(' · ') : (item.description || '').trim().slice(0, 64))
+        : `${(item.entries || []).length} ${tr('条设定')}`;
+      return `<aside class="qv-resume-banner qv-flow-border sheen-auto" aria-label="${esc(tr('继续上次创作'))}">
+        <div class="qv-resume-inner">
+          <span class="qv-resume-thumb" aria-hidden="true">${thumb ? `<img src="${esc(UI.imageUrl(thumb))}" alt="">` : '<img src="img/emblem-small.svg" alt="" class="qv-resume-emblem">'}</span>
+          <div class="qv-resume-meta">
+            <span class="qv-resume-kicker"><i class="qv-pulse-dot" aria-hidden="true"></i>${tr('继续上次创作')} · ${tr(isChar ? '角色卡' : '世界书')}</span>
+            <strong data-no-translate>${rName}</strong>
+            ${sub ? `<small ${isChar ? 'data-no-translate' : ''}>${esc(sub)}</small>` : ''}
+          </div>
+          <div class="qv-resume-actions">
+            <button type="button" class="btn btn-primary btn-small" data-resume-edit="${esc(item.id)}" data-resume-kind="${kind}">${icon('arrow')}<span>${tr('继续编辑')}</span></button>
+            <button type="button" class="btn btn-small" data-resume-studio="${esc(item.id)}" data-resume-kind="${kind}">${icon('studio')}<span>${tr('去沙盒试聊')}</span></button>
+          </div>
+        </div>
+      </aside>`;
+    })();
     const tint = id => [...String(id || '')].reduce((sum, char) => sum + char.codePointAt(0), 0) % 4;
     stage.innerHTML = `<section class="collection-home" aria-labelledby="collection-heading">
       <header class="collection-heading">
@@ -47,6 +81,7 @@
         </div>
         <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
       </header>
+      ${resumeMarkup}
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
       <nav data-shelf-pages hidden></nav><div class="collection-gallery" data-collection-gallery></div>
@@ -62,7 +97,7 @@
     trash.onclick=root.TAIntegrityPanel.openTrash;host.querySelector('.collection-project').prepend(trash);
     const moveFilter = root.TACollectionControls.mountFilters(host.querySelector('.collection-filters'));
     const showPage = mountGalleryPager(host.querySelector('[data-shelf-pages]'),prefs,items => {
-      grid.innerHTML = items.map(({kind,item}) => {
+      grid.innerHTML = items.map(({kind,item}, index) => {
         const character = kind === 'character', name = root.TAIntegrityPanel.displayName(item);
         const imageId=character ? item.avatarAssetId : item.coverAssetId;
         const avatar=imageId!=null && imageId!=='' && assetsById.get(String(imageId));
@@ -72,7 +107,8 @@
         const title = esc(name), id = esc(item.id);
         const identity=root.TAWorkPage.localId(item,duplicates[kind]);
         const pinned = item.shelfPinned === true, pinAction = esc(tr(pinned ? '取消书架置顶' : '在书架置顶'));
-        return `<article class="collection-item collection-${kind} collection-tone-${tint(item.id)}">
+        const stagger = Math.min(index, 11);
+        return `<article class="collection-item collection-${kind} collection-tone-${tint(item.id)} qv-stagger-item" style="--qv-i:${stagger};--qv-sheen-delay:${((index % 7) * 0.85).toFixed(2)}s">
           <div class="collection-display"><button type="button" class="collection-open" data-collection-open="${id}" data-collection-type="${kind}" aria-label="${esc(tr('workPage.open'))} · ${esc(root.TAWorkPage.itemLabel(item,duplicates[kind]))}">
             <span class="collection-cover ${avatar ? 'collection-has-portrait' : ''}">
               ${avatar ? `<img class="collection-portrait" src="${esc(UI.imageUrl(avatar))}" alt="" loading="lazy" decoding="async"><span class="collection-portrait-shade"></span><span class="collection-portrait-caption" data-no-translate>${title}</span>` : `<span class="collection-book-frame" aria-hidden="true"></span><span class="collection-cover-top">${tr(character ? '角色卡' : '世界书')}</span><span class="collection-cover-emblem" aria-hidden="true"><img src="img/emblem-small.svg" alt=""></span><span class="collection-cover-title" data-no-translate>${title}</span><span class="collection-cover-flourish" aria-hidden="true">✦</span><span class="collection-cover-bottom" aria-hidden="true">QUILVORI</span>`}
@@ -126,6 +162,18 @@
       }
       if (button.hasAttribute('data-collection-peek')) root.TAWorkspace.showPeek({ kind: button.dataset.collectionType, id: button.dataset.collectionPeek }, button, true);
       if (button.hasAttribute('data-collection-import')) document.querySelector(`[data-shell="import-${button.dataset.collectionImport}"]`)?.click();
+      if (button.hasAttribute('data-resume-edit')) {
+        const kind = button.dataset.resumeKind;
+        const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeEdit);
+        if (item) root.TAWorkspace.openEntity({ kind, id: item.id });
+        return;
+      }
+      if (button.hasAttribute('data-resume-studio')) {
+        const kind = button.dataset.resumeKind;
+        const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeStudio);
+        if (item) root.TAWorkspace.editWithAI({ kind, id: item.id });
+        return;
+      }
       if (button.hasAttribute('data-collection-create')) {
         const character = button.dataset.collectionCreate === 'character';
         const item = character ? root.TACharacterEditor.create() : { id: Store.uid('book'), name: tr('新世界书'), description: '', entries: [] };
@@ -216,11 +264,9 @@
         <div id="blocks">${current.blocks.map((block) => `<article class="paper block${block.enabled ? '' : ' off'}" data-id="${UI.esc(block.id)}">
           <div class="handle" draggable="true" data-drag="${UI.esc(block.id)}" title="拖动排序">序</div>
           <div class="stack">
-            <div class="grid-2">
+            <div class="qv-block-head">
               <input data-block="${UI.esc(block.id)}" data-key="name" value="${UI.esc(block.name)}">
               <select data-block="${UI.esc(block.id)}" data-key="kind">${[['system', '系统'], ['author_note', '作者注'], ['style', '文风'], ['jailbreak', '文风锁'], ['custom', '自定义']].map(([value, label]) => `<option value="${value}"${block.kind === value ? ' selected' : ''}>${label}</option>`).join('')}</select>
-            </div>
-            <div class="row">
               <select data-block="${UI.esc(block.id)}" data-key="role">${['system', 'user', 'assistant'].map((role) => `<option ${block.role === role ? 'selected' : ''}>${role}</option>`).join('')}</select>
               <label class="check"><input type="checkbox" data-block="${UI.esc(block.id)}" data-key="enabled" ${block.enabled ? 'checked' : ''}>启用</label>
               <button type="button" class="btn btn-small btn-danger" data-del="${UI.esc(block.id)}">删除</button>
@@ -566,16 +612,21 @@
     const list = lib.assets.filter((asset) => (kind === 'all' || asset.kind === kind) && UI.matchQuery(asset.name));
     const asset = Store.byId(list,UI.state.sel.asset);
     UI.state.sel.asset = asset?.id ?? null;
-    stage.innerHTML = `<div class="toolbar">
-      <button type="button" class="btn btn-primary" data-kind="avatar">上传头像</button>
-      <button type="button" class="btn" data-kind="expression">上传表情</button>
-      <button type="button" class="btn" data-kind="background">上传背景</button>
-      ${['all', 'avatar', 'expression', 'background'].map((value) => `<button type="button" class="btn btn-small${kind === value ? ' btn-primary' : ''}" data-filter="${value}">${{ all: '全部', avatar: '头像', expression: '表情', background: '背景' }[value]}</button>`).join('')}
+    const kindLabels = { all: '全部', avatar: '头像', expression: '表情', background: '背景' };
+    stage.innerHTML = `<div class="toolbar qv-assets-toolbar">
+      <div class="qv-toolbar-group">
+        <button type="button" class="btn btn-primary" data-kind="avatar">上传头像</button>
+        <button type="button" class="btn" data-kind="expression">上传表情</button>
+        <button type="button" class="btn" data-kind="background">上传背景</button>
+      </div>
+      <div class="qv-asset-filters" role="group">
+        ${['all', 'avatar', 'expression', 'background'].map((value) => `<button type="button" class="btn btn-small${kind === value ? ' btn-primary' : ''}" data-filter="${value}">${kindLabels[value]}</button>`).join('')}
+      </div>
       <span class="spacer"></span>
-      <span class="dark-muted">库约 ${Math.round(Store.bytes(lib) / 1024)} KB</span>
+      <span class="dark-muted qv-asset-quota">库约 ${Math.round(Store.bytes(lib) / 1024)} KB</span>
       ${hint(Store.backend === 'indexedDB' ? '图片保存在本机。拖入的图片会作为头像。' : '按种类上传。超过约 400KB 会先问你，超过 1.6MB 不收。拖进来的图先当头像。')}
     </div>
-    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === asset?.id ? ' on' : ''}" data-id="${UI.esc(item.id)}"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><b data-no-translate>${UI.esc(item.name)}</b><small class="muted">${item.kind} · ${Math.max(1, Math.round((item.bytes || 0) / 1024))}KB</small></button>`).join('')}</div><div id="asset-side"></div></div>`;
+    <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === asset?.id ? ' on' : ''}" data-id="${UI.esc(item.id)}"><span class="qv-asset-thumb"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><span class="qv-asset-badge">${UI.esc(kindLabels[item.kind] || item.kind)}</span></span><span class="qv-asset-meta"><b data-no-translate>${UI.esc(item.name)}</b><small class="muted" data-no-translate>${Math.max(1, Math.round((item.bytes || 0) / 1024))} KB</small></span></button>`).join('')}</div><div id="asset-side"></div></div>`;
     if (!list.length) stage.querySelector('#asset-grid').appendChild(UI.empty('素材库是空的', '上传头像、表情或聊天背景。大图会先提醒你。', '', null));
     stage.querySelectorAll('[data-kind]').forEach((button) => { button.onclick = () => ingestImagesFrom(button.dataset.kind); });
     stage.querySelectorAll('[data-filter]').forEach((button) => { button.onclick = () => { UI.state.assetKind = button.dataset.filter; UI.renderStage(); }; });
@@ -1489,7 +1540,7 @@
     const guide=root.TACreationAssist.guide(kind);
     box.innerHTML = `<h3>${UI.esc(UI.t(guide?.title || root.NIJANAI.MODULES[kind] || 'AI 辅助'))}</h3><label class="field"><span class="field-label">写下要求</span><textarea rows="3" data-assist></textarea></label><button type="button" class="btn" data-assist-go>${UI.esc(UI.t(guide?.generate || '生成并预览'))}</button><p class="model-progress" role="status"></p>`;
     const toolbar=guide && stage.querySelector('.toolbar');
-    if(toolbar)toolbar.after(box);else stage.prepend(box);
+    if(toolbar)toolbar.after(box);else stage.append(box);
     root.TATaskActivity.bindAssist(box,kind);
   }
 

@@ -52,7 +52,8 @@
     const loreUndo = UI.state.loreUndo.get(book.id) || [];
     UI.state.loreUndo.set(book.id,loreUndo);
     const undo=root.TAEntryUndo;
-    stage.innerHTML = `<div class="dropwell"><div><strong>把世界书拖到这里</strong><span>酒馆世界信息的 JSON。</span></div><button type="button" class="btn btn-primary" id="book-drop-btn">选择文件</button></div><div id="sticker-host"></div><div id="json-host"></div><div class="toolbar">
+    stage.innerHTML = `<div class="toolbar">
+      <div class="qv-book-medallion" aria-hidden="true" data-no-translate><span>WORLD</span><b data-medallion-title>${UI.esc((book.name || '书').slice(0, 6))}</b><small>${book.entries.length}</small></div>
       <div class="qc-book-selectors">
         <label><span>当前世界书</span><select id="book-select" data-no-translate>${lib.worldBooks.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,book.id) ? ' selected' : ''}>${UI.esc(root.TAWorkPage.itemLabel(item,duplicateBooks))}</option>`).join('')}</select></label>
         <label><span>目录分组</span><select id="lore-group-by"><option value="position"${UI.state.loreGroupBy !== 'category' ? ' selected' : ''}>按注入位置</option><option value="category"${UI.state.loreGroupBy === 'category' ? ' selected' : ''}>按内容分类</option></select></label>
@@ -72,15 +73,6 @@
       </div>
       <p class="note work-export-guide">${UI.esc(UI.t(worldImportTip))} ${UI.esc(UI.t(embeddedBookTip))}</p>
     </div>
-    <details class="ws-assist-details"><summary id="rename-book">书名与简介</summary><div class="paper stack">
-      ${UI.field('书名', `<input type="text" data-book-field="name" value="${UI.esc(book.name)}">`)}
-      ${UI.field('简介', `<textarea rows="3" data-book-field="description">${UI.esc(book.description || '')}</textarea>`)}
-    </div></details>
-    <section id="context-world"></section>
-    <details class="ws-assist-details"><summary>${root.TAWorkspace.icon('check')}逻辑检查与栏位整理</summary><div class="paper lore-try">
-      <div id="book-import"></div>
-      <div id="lore-ai"></div>
-    </div></details>
     <div class="board-layout">
       <div class="board"><div class="ws-list-header"><span>条目目录</span><small></small></div>
         <label class="ws-directory-search">${root.TAWorkspace.icon('search')}<input type="search" id="lore-filter" placeholder="查找条目或正文…" value="${UI.esc(UI.state.loreFilter || '')}" aria-label="查找条目或正文…"></label>
@@ -88,8 +80,24 @@
         <div class="ctx-directory-rows"></div><div class="ws-filter-empty" hidden>没有找到匹配的内容</div>
       </div>
       <div id="lore-editor"></div>
-    </div>`;
+    </div>
+    <section class="qv-aux-dock" id="lore-aux-dock">
+      <section id="context-world"></section>
+      <details class="ws-assist-details"><summary id="rename-book">书名与简介</summary><div class="paper stack">
+        ${UI.field('书名', `<input type="text" data-book-field="name" value="${UI.esc(book.name)}">`)}
+        ${UI.field('简介', `<textarea rows="3" data-book-field="description">${UI.esc(book.description || '')}</textarea>`)}
+      </div></details>
+      <details class="ws-assist-details"><summary>${root.TAWorkspace.icon('check')}逻辑检查与栏位整理</summary><div class="paper lore-try">
+        <div id="book-import"></div>
+        <div id="lore-ai"></div>
+      </div></details>
+      <div class="dropwell"><div><strong>把世界书拖到这里</strong><span>酒馆世界信息的 JSON。</span></div><button type="button" class="btn btn-primary" id="book-drop-btn">选择文件</button></div>
+      <div id="sticker-host"></div><div id="json-host"></div>
+    </section>`;
     root.TAHistoryPanel.mount(stage.querySelector('.toolbar'), 'worldBooks', book);
+    const auxDock = stage.querySelector('#lore-aux-dock');
+    const loreRevision = stage.querySelector('.revision-panel');
+    if (auxDock && loreRevision) auxDock.insertBefore(loreRevision, auxDock.querySelector('.dropwell'));
     const editor = stage.querySelector('#lore-editor');
     let typing;
     editor.addEventListener('focusin',()=>{typing=undefined;});
@@ -121,6 +129,8 @@
       if (display) display.textContent = bookSelect.selectedOptions[0].text;
       const address = editor.querySelector('.ws-address');
       if (address) address.textContent = book.name;
+      const medallion = stage.querySelector('[data-medallion-title]');
+      if (medallion) medallion.textContent = (book.name || '书').slice(0, 6);
       UI.markDirty('worldBooks',book.id);
     };
     bookName.onblur = () => { if (!bookName.value.trim()) bookName.value = book.name; };

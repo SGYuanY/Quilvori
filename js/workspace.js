@@ -52,6 +52,96 @@
   let mounted = false, focusMode = false, returnFocus = null, commandItems = [], commandIndex = 0, peekTimer = null;
   let commandOffset = 0, commandHasMore = false;
   const commandPageSize = 24;
+  const BOOT_SESSION_KEY = 'quilvori.boot.v1';
+  let bootHoldTimer = null, bootRemoveTimer = null, bootCleanup = null;
+
+  function dismissBootSplash(immediate = false) {
+    clearTimeout(bootHoldTimer); bootHoldTimer = null;
+    clearTimeout(bootRemoveTimer); bootRemoveTimer = null;
+    if (bootCleanup) { bootCleanup(); bootCleanup = null; }
+    const el = document.getElementById('qv-boot-splash');
+    if (!el) return;
+    if (immediate) { el.remove(); return; }
+    el.classList.add('is-leaving');
+    bootRemoveTimer = setTimeout(() => { el.remove(); bootRemoveTimer = null; }, 390);
+  }
+
+  function playBootSplash(options = {}) {
+    const force = !!options.force;
+    const i18nPrefs = root.TAI18n?.prefs || { motion: 'full', bootAnimation: 'full' };
+    const mode = i18nPrefs.bootAnimation || 'full';
+    const motion = i18nPrefs.motion || 'full';
+    const reduced = !!root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!force) {
+      if (mode === 'off' || motion === 'off' || reduced) return false;
+      try {
+        if (root.sessionStorage?.getItem(BOOT_SESSION_KEY) === '1') return false;
+        root.sessionStorage?.setItem(BOOT_SESSION_KEY, '1');
+      } catch (_) {}
+    }
+    dismissBootSplash(true);
+    const fast = mode === 'fast';
+    const holdMs = fast ? 920 : 1780;
+    const hues = ['#ffd479', '#ff9ec4', '#c79cff', '#70e0d2'];
+    const sparks = Array.from({ length: 18 }, (_, i) => {
+      const angle = i * 2.3999632;
+      const radius = 108 + (i % 5) * 24;
+      const tx = Math.round(Math.cos(angle) * radius);
+      const ty = Math.round(Math.sin(angle) * radius);
+      const sz = 4 + (i % 3) * 2;
+      const delay = (i * 22) % 360;
+      const clr = hues[i % hues.length];
+      return `<span class="qv-boot-spark" style="--tx:${tx}px;--ty:${ty}px;--sz:${sz}px;--delay:${delay}ms;--clr:${clr}" aria-hidden="true"></span>`;
+    }).join('');
+    const splash = document.createElement('div');
+    splash.id = 'qv-boot-splash';
+    splash.className = `qv-boot-splash${fast ? ' is-fast' : ''}${force ? ' is-preview' : ''}`;
+    splash.setAttribute('role', 'status');
+    splash.setAttribute('aria-live', 'polite');
+    splash.setAttribute('aria-label', tr('星翎启卷'));
+    splash.innerHTML = `<div class="qv-boot-aurora" aria-hidden="true"></div>
+      <div class="qv-boot-ring r1" aria-hidden="true"></div>
+      <div class="qv-boot-ring r2" aria-hidden="true"></div>
+      <div class="qv-boot-stage">
+        <div class="qv-boot-emblem-wrap">
+          <div class="qv-boot-halo" aria-hidden="true"></div>
+          <svg class="qv-boot-orbit" viewBox="0 0 184 184" aria-hidden="true">
+            <defs><linearGradient id="qv-boot-comet-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffd479"/><stop offset="40%" stop-color="#ff9ec4"/><stop offset="72%" stop-color="#c79cff"/><stop offset="100%" stop-color="#70e0d2"/></linearGradient></defs>
+            <circle cx="92" cy="92" r="84"/>
+          </svg>
+          ${sparks}
+          <img class="qv-boot-emblem" src="img/emblem.svg" alt="" width="118" height="118">
+        </div>
+        <div class="qv-boot-wordmark-wrap">
+          <img class="qv-boot-wordmark" src="img/wordmark.svg" alt="叙翎集 · Quilvori">
+        </div>
+        <p class="qv-boot-tagline">${esc(tr('从一个念头，写出人物与世界。'))}</p>
+        <div class="qv-boot-progress" aria-hidden="true"><div class="qv-boot-progress-fill"></div></div>
+      </div>
+      <button type="button" class="qv-boot-skip" data-boot-skip>${esc(tr('跳过动画'))} <kbd>Esc</kbd></button>`;
+    document.body.appendChild(splash);
+    const skipBtn = splash.querySelector('[data-boot-skip]');
+    skipBtn.onclick = (event) => { event.stopPropagation(); dismissBootSplash(); };
+    if (force) splash.onclick = () => dismissBootSplash();
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return;
+      const modalOpen = document.querySelector('#modal-root.show, .workspace-sheet') || !document.getElementById('workspace-command')?.hidden;
+      if (modalOpen) return;
+      event.preventDefault();
+      dismissBootSplash();
+    };
+    const onRoute = () => dismissBootSplash();
+    document.addEventListener('keydown', onKey);
+    root.addEventListener('hashchange', onRoute);
+    root.addEventListener('popstate', onRoute);
+    bootCleanup = () => {
+      document.removeEventListener('keydown', onKey);
+      root.removeEventListener('hashchange', onRoute);
+      root.removeEventListener('popstate', onRoute);
+    };
+    bootHoldTimer = setTimeout(() => dismissBootSplash(), holdMs);
+    return true;
+  }
   function openEntity(ref) {
     closeCommand(); closePeek();
     return root.TASearch.open({ kind: ref.kind, id: ref.id, parentId: ref.bookId, field: ref.kind === 'entry' ? 'content' : 'name', selectOnly: ref.kind !== 'entry' });
@@ -285,6 +375,258 @@
       attributionObserver.observe(side, { childList: true });
     }
   }
+  function syncNavPill() {
+    const list = document.querySelector('.nav-list');
+    if (!list) return;
+    let pill = list.querySelector('.qv-nav-pill');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'qv-nav-pill';
+      pill.setAttribute('aria-hidden', 'true');
+      list.prepend(pill);
+    }
+    const active = list.querySelector('.nav-btn.on');
+    if (!active || active.offsetHeight <= 0 || active.offsetWidth <= 0) {
+      pill.classList.remove('is-visible');
+      return;
+    }
+    const listRect0 = list.getBoundingClientRect();
+    const itemRect0 = active.getBoundingClientRect();
+    if (itemRect0.top < listRect0.top || itemRect0.bottom > listRect0.bottom) {
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const listRect = list.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    const left = Math.max(0, Math.round(itemRect.left - listRect.left + list.scrollLeft));
+    const top = Math.max(0, Math.round(itemRect.top - listRect.top + list.scrollTop));
+    const width = Math.max(0, Math.min(Math.round(itemRect.width), Math.max(0, list.clientWidth - left)));
+    pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    pill.style.width = `${width}px`;
+    pill.style.height = `${Math.round(itemRect.height)}px`;
+    pill.classList.add('is-visible');
+  }
+
+  function bindCoverTilt(stage) {
+    if (!stage || stage.dataset.qvTiltBound) return;
+    stage.dataset.qvTiltBound = '1';
+    const motionOff = () => document.documentElement.dataset.motion === 'off' || !!root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const targetSelector = '.collection-cover, .resource-card, .gallery-card, .asset-card';
+    let activeCard = null;
+    const reset = (card) => {
+      if (!card) return;
+      card.style.removeProperty('--qv-rx');
+      card.style.removeProperty('--qv-ry');
+      card.style.removeProperty('--qx');
+      card.style.removeProperty('--qy');
+      card.classList.remove('is-tilting');
+    };
+    stage.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'mouse' || motionOff()) { reset(activeCard); activeCard = null; return; }
+      const card = event.target.closest(targetSelector);
+      if (activeCard && activeCard !== card) reset(activeCard);
+      activeCard = card;
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const px = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+      const py = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+      const isBook = card.classList.contains('collection-cover');
+      const gentle = document.documentElement.dataset.motion === 'gentle';
+      const factor = isBook ? (gentle ? 4.2 : 8.2) : (gentle ? 2.4 : 4.6);
+      const ry = ((px - 0.5) * factor * 2).toFixed(2);
+      const rx = ((0.5 - py) * factor * 2).toFixed(2);
+      card.style.setProperty('--qv-rx', `${rx}deg`);
+      card.style.setProperty('--qv-ry', `${ry}deg`);
+      card.style.setProperty('--qx', `${(px * 100).toFixed(1)}%`);
+      card.style.setProperty('--qy', `${(py * 100).toFixed(1)}%`);
+      card.classList.add('is-tilting');
+    });
+    stage.addEventListener('pointerleave', () => { reset(activeCard); activeCard = null; });
+  }
+
+  let lastAnimatedRoute = '';
+  function isMotionDisabled() {
+    return document.documentElement.dataset.motion === 'off' || !!root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function animateStageEntrance(stage, route) {
+    if (!stage || isMotionDisabled() || route === lastAnimatedRoute) return;
+    lastAnimatedRoute = route;
+    stage.classList.remove('qv-stage-enter');
+    void stage.offsetWidth;
+    stage.classList.add('qv-stage-enter');
+    const clearStage = () => stage.classList.remove('qv-stage-enter');
+    stage.addEventListener('animationend', clearStage, { once: true });
+    setTimeout(clearStage, 420);
+    const items = stage.querySelectorAll(
+      ':scope > .toolbar, :scope > .paper, :scope > .work > *, .collection-item, .resource-card, .asset-card, .finding, .stat, .section-group, .block'
+    );
+    const cap = Math.min(items.length, 8);
+    for (let i = 0; i < cap; i++) {
+      const el = items[i];
+      el.style.setProperty('--qv-reveal-i', String(i));
+      el.classList.add('qv-reveal');
+      const done = () => el.classList.remove('qv-reveal');
+      el.addEventListener('animationend', done, { once: true });
+      setTimeout(done, 520 + i * 40);
+    }
+  }
+
+  function bindGlobalShimmer() {
+    const main = document.querySelector('.main');
+    if (main && !main.querySelector('.qv-pointer-aura')) {
+      const aura = document.createElement('div');
+      aura.className = 'qv-pointer-aura';
+      aura.setAttribute('aria-hidden', 'true');
+      main.prepend(aura);
+      let raf = 0, mx = 0, my = 0;
+      main.addEventListener('pointermove', (event) => {
+        if (event.pointerType !== 'mouse' || isMotionDisabled()) { aura.classList.remove('is-live'); return; }
+        const rect = main.getBoundingClientRect();
+        mx = event.clientX - rect.left;
+        my = event.clientY - rect.top;
+        if (!raf) {
+          raf = requestAnimationFrame(() => {
+            raf = 0;
+            aura.style.setProperty('--qv-mx', `${mx.toFixed(0)}px`);
+            aura.style.setProperty('--qv-my', `${my.toFixed(0)}px`);
+            aura.classList.add('is-live');
+          });
+        }
+      }, { passive: true });
+      main.addEventListener('pointerleave', () => aura.classList.remove('is-live'));
+    }
+
+    let fxLayer = document.getElementById('qv-fx-layer');
+    if (!fxLayer) {
+      fxLayer = document.createElement('div');
+      fxLayer.id = 'qv-fx-layer';
+      fxLayer.className = 'qv-fx-layer';
+      fxLayer.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(fxLayer);
+    }
+
+    let cursorHalo = fxLayer.querySelector('.qv-cursor-halo');
+    if (!cursorHalo) {
+      cursorHalo = document.createElement('span');
+      cursorHalo.className = 'qv-cursor-halo';
+      fxLayer.appendChild(cursorHalo);
+    }
+
+    const textInputSel = 'input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select, [contenteditable=""], [contenteditable="true"]';
+    const interactiveSel = '.btn:not(:disabled), .nav-btn, .ws-icon-button, .ws-command-trigger, .qc-current-card, .pick, .entry, .persona-item, .theme-card, .collection-open, .gallery-open, .toast-action, .ws-settings-tabs > button, summary';
+    const spotlightSel = '.btn:not(:disabled), .paper, .toolbar, .qc-current-card, .persona-item, .theme-card, .entry, .qv-settings-card';
+    const palette = ['#ffd479', '#ff9ec4', '#c79cff', '#70e0d2'];
+
+    let tx = -200, ty = -200, cx = -200, cy = -200, cursorRaf = 0, cursorSeen = false, lastMote = 0;
+    const isGentle = () => document.documentElement.dataset.motion === 'gentle';
+
+    const tickCursor = () => {
+      cursorRaf = 0;
+      if (isMotionDisabled()) { cursorHalo.classList.remove('is-visible'); return; }
+      cx += (tx - cx) * 0.3;
+      cy += (ty - cy) * 0.3;
+      cursorHalo.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0)`;
+      if (Math.abs(tx - cx) > 0.35 || Math.abs(ty - cy) > 0.35) {
+        cursorRaf = requestAnimationFrame(tickCursor);
+      }
+    };
+
+    document.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'mouse' || isMotionDisabled()) {
+        cursorHalo.classList.remove('is-visible');
+        return;
+      }
+      tx = event.clientX;
+      ty = event.clientY;
+      if (!cursorSeen) { cursorSeen = true; cx = tx; cy = ty; }
+
+      const overText = !!event.target?.closest?.(textInputSel);
+      const overInteractive = !overText && !!event.target?.closest?.(interactiveSel);
+      cursorHalo.classList.toggle('is-visible', !overText);
+      cursorHalo.classList.toggle('is-hover', overInteractive);
+      if (!cursorRaf) cursorRaf = requestAnimationFrame(tickCursor);
+
+      const spot = event.target?.closest?.(spotlightSel);
+      if (spot) {
+        const r = spot.getBoundingClientRect();
+        if (r.width && r.height) {
+          spot.style.setProperty('--qv-bx', `${(event.clientX - r.left).toFixed(0)}px`);
+          spot.style.setProperty('--qv-by', `${(event.clientY - r.top).toFixed(0)}px`);
+        }
+      }
+
+      if (!overText && !isGentle() && fxLayer.childElementCount < 28) {
+        const now = performance.now();
+        if (now - lastMote > 54) {
+          lastMote = now;
+          const mote = document.createElement('span');
+          const color = palette[(Math.random() * palette.length) | 0];
+          mote.className = 'qv-stardust-mote';
+          mote.style.left = `${tx}px`;
+          mote.style.top = `${ty}px`;
+          mote.style.setProperty('--qv-mote-color', color);
+          fxLayer.appendChild(mote);
+          const drop = () => mote.remove();
+          mote.addEventListener('animationend', drop, { once: true });
+          setTimeout(drop, 560);
+        }
+      }
+    }, { passive: true });
+
+    document.addEventListener('pointerleave', () => cursorHalo.classList.remove('is-visible'));
+
+    document.addEventListener('pointerdown', (event) => {
+      if (!event.isTrusted || event.button !== 0 || isMotionDisabled()) return;
+      const overText = !!event.target?.closest?.(textInputSel);
+      if (!overText && fxLayer.childElementCount < 36) {
+        const ring = document.createElement('span');
+        ring.className = 'qv-click-ring';
+        ring.style.left = `${event.clientX}px`;
+        ring.style.top = `${event.clientY}px`;
+        fxLayer.appendChild(ring);
+        const dropRing = () => ring.remove();
+        ring.addEventListener('animationend', dropRing, { once: true });
+        setTimeout(dropRing, 600);
+
+        if (!isGentle()) {
+          for (let i = 0; i < 6; i++) {
+            const angle = (Math.PI * 2 * i) / 6 + (Math.random() - 0.5) * 0.45;
+            const dist = 18 + Math.random() * 20;
+            const spark = document.createElement('span');
+            spark.className = 'qv-click-spark';
+            spark.style.left = `${event.clientX}px`;
+            spark.style.top = `${event.clientY}px`;
+            spark.style.setProperty('--qv-dx', `${(Math.cos(angle) * dist).toFixed(1)}px`);
+            spark.style.setProperty('--qv-dy', `${(Math.sin(angle) * dist).toFixed(1)}px`);
+            spark.style.setProperty('--qv-mote-color', palette[i % palette.length]);
+            fxLayer.appendChild(spark);
+            const dropSpark = () => spark.remove();
+            spark.addEventListener('animationend', dropSpark, { once: true });
+            setTimeout(dropSpark, 620);
+          }
+        }
+      }
+
+      const target = event.target.closest('.btn:not(:disabled), .nav-btn, .pick, .toast-action, .check-tabs button, .ws-settings-tabs > button');
+      if (!target || target.disabled) return;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const size = Math.max(rect.width, rect.height) * 1.45;
+      const ripple = document.createElement('span');
+      ripple.className = 'qv-ripple';
+      ripple.setAttribute('aria-hidden', 'true');
+      ripple.style.width = `${size}px`;
+      ripple.style.height = `${size}px`;
+      ripple.style.left = `${event.clientX - rect.left - size / 2}px`;
+      ripple.style.top = `${event.clientY - rect.top - size / 2}px`;
+      target.appendChild(ripple);
+      const cleanup = () => ripple.remove();
+      ripple.addEventListener('animationend', cleanup, { once: true });
+      setTimeout(cleanup, 620);
+    }, { passive: true });
+  }
+
   function enhance(stage) {
     stage.dataset.route = UI().state.route;
     const resources = stage.querySelector('#sticker-host');
@@ -322,6 +664,9 @@
       button.onclick = () => { const target = [...stage.querySelectorAll('[data-target]')].find((input) => input.dataset.target === button.dataset.contextRemove); if (target) { target.checked = false; target.dispatchEvent(new Event('change', { bubbles: true })); } };
     });
     enhanceAttribution(stage);
+    bindCoverTilt(stage);
+    animateStageEntrance(stage, UI().state.route);
+    requestAnimationFrame(syncNavPill);
   }
   function mount() {
     if (mounted) return; mounted = true;
@@ -338,7 +683,7 @@
         if (name === 'command') openCommand();
         if (name === 'settings') document.querySelector('[data-shell="settings"]')?.click();
         if (name === 'close-command') closeCommand();
-        if (name === 'sidebar') { prefs.collapsed = !prefs.collapsed; savePrefs(); document.querySelector('.shell').classList.toggle('nav-collapsed', prefs.collapsed); action.setAttribute('aria-expanded', String(!prefs.collapsed)); const tools = document.querySelector('.nav-tools'); if (tools && prefs.collapsed) tools.open = true; }
+        if (name === 'sidebar') { prefs.collapsed = !prefs.collapsed; savePrefs(); const shell = document.querySelector('.shell'); shell.classList.toggle('nav-collapsed', prefs.collapsed); action.setAttribute('aria-expanded', String(!prefs.collapsed)); const tools = document.querySelector('.nav-tools'); if (tools && prefs.collapsed) tools.open = true; const pill = document.querySelector('.qv-nav-pill'); if (pill) pill.style.transition = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { syncNavPill(); if (pill) pill.style.removeProperty('transition'); })); setTimeout(() => { if (pill) pill.style.transition = 'none'; syncNavPill(); requestAnimationFrame(() => pill?.style.removeProperty('transition')); }, 230); }
         if (name === 'focus') setFocus(!focusMode);
       }
       const peek = event.target.closest('[data-peek-entry],[data-peek-card]');
@@ -402,7 +747,18 @@
         }
       }
     });
-    addEventListener('resize', closePeek);
+    addEventListener('resize', () => { closePeek(); syncNavPill(); });
+    document.querySelector('.nav-tools')?.addEventListener('toggle', () => requestAnimationFrame(syncNavPill));
+    document.querySelector('.shell')?.addEventListener('transitionend', (event) => {
+      if (event.target === event.currentTarget && event.propertyName === 'grid-template-columns') syncNavPill();
+    });
+    const navListEl = document.querySelector('.nav-list');
+    if (navListEl && typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => requestAnimationFrame(syncNavPill)).observe(navListEl);
+    }
+    requestAnimationFrame(syncNavPill);
+    bindGlobalShimmer();
+    playBootSplash({ force: false });
   }
   function prepareSettings(host) {
     const modal = host.querySelector('.modal'); if (!modal) return;
@@ -421,11 +777,93 @@
     children.forEach((child) => {
       if (child === heading || child === footer) return;
       if (child.querySelector('#set-json')) group = 'writing';
-      if (child.hasAttribute('data-model-heading')) group = 'model';
+      if (child.hasAttribute('data-model-heading')) { group = 'model'; child.hidden = true; }
       if (child.querySelector('#set-profile')) group = 'writing';
       if (child.matches('p.field-label') && child.textContent.trim() === '主题') group = 'appearance';
       panels[group].append(child);
     });
+    const wrapCard = (panel, nodes, cls = '') => {
+      const live = nodes.filter((node) => node && panel.contains(node));
+      if (!live.length) return null;
+      const card = document.createElement('div');
+      card.className = `qv-settings-card${cls ? ' ' + cls : ''}`;
+      live[0].before(card);
+      card.append(...live);
+      return card;
+    };
+    const fieldOf = (panel, sel) => panel.querySelector(sel)?.closest('.field, .row, .check') || panel.querySelector(sel);
+    // Group Model panel into clean cards
+    {
+      const p = panels.model;
+      const profileRow = fieldOf(p, '#profile-name');
+      if (profileRow) profileRow.classList.add('qv-inline-grow');
+      wrapCard(p, [fieldOf(p, '#connection-profiles'), profileRow]);
+      const prov = p.querySelector('#model-provider-label')?.closest('.field');
+      if (prov) prov.classList.add('qv-provider-group');
+      wrapCard(p, [
+        prov,
+        fieldOf(p, '#set-base'),
+        fieldOf(p, '#set-protocol'),
+        fieldOf(p, '#set-key'),
+        fieldOf(p, '#model-key-status'),
+        p.querySelector('#model-key-rebuild-review'),
+        fieldOf(p, '#set-connect'),
+        fieldOf(p, '#set-connect')?.nextElementSibling?.matches?.('p.help') ? fieldOf(p, '#set-connect').nextElementSibling : null,
+      ]);
+      const winField = fieldOf(p, '#model-window'), idleField = fieldOf(p, '#model-idle-minutes');
+      if (winField && idleField) {
+        const pair = document.createElement('div'); pair.className = 'qv-settings-grid';
+        winField.before(pair); pair.append(winField, idleField);
+      }
+      wrapCard(p, [
+        fieldOf(p, '#model-id'),
+        p.querySelector('.qv-settings-grid'),
+        p.querySelector('#model-info'),
+        p.querySelector('#model-idle-help'),
+        fieldOf(p, '#set-model'),
+        fieldOf(p, '#set-reasoning'),
+        p.querySelector('#model-reasoning-help'),
+      ]);
+      wrapCard(p, [fieldOf(p, '#set-ping'), fieldOf(p, '#set-test'), p.querySelector('#set-reply')]);
+    }
+    // Group Writing panel into clean cards
+    {
+      const p = panels.writing;
+      const lenField = fieldOf(p, '#set-length'), charsField = fieldOf(p, '#set-chars');
+      if (lenField && charsField) {
+        const pair = document.createElement('div'); pair.className = 'qv-settings-grid';
+        lenField.before(pair); pair.append(lenField, charsField);
+      }
+      wrapCard(p, [fieldOf(p, '#set-profile'), fieldOf(p, '#set-temp'), p.querySelector('.qv-settings-grid'), ...p.querySelectorAll(':scope > p.help')]);
+      wrapCard(p, [fieldOf(p, '#set-adult'), fieldOf(p, '#set-json'), fieldOf(p, '#set-teach')]);
+    }
+    // Group Appearance panel into clean cards with 4-col color swatches & 2-col sliders
+    {
+      const p = panels.appearance;
+      const motionField = fieldOf(p, '#set-motion'), bootField = fieldOf(p, '#set-boot-animation');
+      const replayRow = fieldOf(p, '#set-boot-replay');
+      const bootHelp = replayRow?.nextElementSibling?.matches?.('p.help') ? replayRow.nextElementSibling : null;
+      const motionPair = document.createElement('div'); motionPair.className = 'qv-settings-grid';
+      if (motionField && bootField) { motionField.before(motionPair); motionPair.append(motionField, bootField); }
+      const langCard = wrapCard(p, [fieldOf(p, '#set-lang'), motionPair.childElementCount ? motionPair : null, replayRow, bootHelp, fieldOf(p, '#set-teach')]);
+      if (langCard) p.prepend(langCard);
+      const colors = ['#set-bg', '#set-paper', '#set-ink', '#set-accent'].map((id) => fieldOf(p, id)).filter(Boolean);
+      let colorGrid = null;
+      if (colors.length) {
+        colorGrid = document.createElement('div'); colorGrid.className = 'qv-color-grid';
+        colors[0].before(colorGrid); colorGrid.append(...colors);
+      }
+      const themeTitle = [...p.children].find((el) => el.matches('p.field-label'));
+      const roomCheck = fieldOf(p, '#set-room-palette');
+      const roomHelp = roomCheck?.nextElementSibling?.matches?.('p.help') ? roomCheck.nextElementSibling : null;
+      wrapCard(p, [themeTitle, p.querySelector('#theme-import-panel'), roomCheck, roomHelp, colorGrid]);
+      const metrics = ['#set-radius', '#set-scale', '#set-cursor', '#set-density'].map((id) => fieldOf(p, id)).filter(Boolean);
+      if (metrics.length) {
+        const grid = document.createElement('div'); grid.className = 'qv-settings-grid';
+        metrics[0].before(grid); grid.append(...metrics);
+        wrapCard(p, [grid]);
+      }
+    }
     footer.className = 'ws-settings-footer';
     const note = document.createElement('small'); note.textContent = tr('设置自动保存在本机'); footer.prepend(note);
     modal.replaceChildren(head, tabs, content, footer); modal.classList.add('ws-settings');
@@ -439,5 +877,5 @@
     });
     activate('model'); topClose.focus();
   }
-  root.TAWorkspace = { icon, mount, enhance, openEntity, editWithAI, showPeek, sourceDetails, prepareSettings };
+  root.TAWorkspace = { icon, mount, enhance, openEntity, editWithAI, showPeek, sourceDetails, prepareSettings, playBootSplash, dismissBootSplash };
 })(globalThis);

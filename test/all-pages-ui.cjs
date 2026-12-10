@@ -40,6 +40,13 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
         assert.ok(fonts.some(f => f.familyName === 'Yellowtail' && f.isCustomFont && f.glyphCount > 0),
           lang + ' renders English lettering with the bundled Yellowtail face on ' + container);
       }
+      if (lang === 'zh') {
+        const {nodeId} = await api.sendCommand('DOM.querySelector', {nodeId:root.nodeId, selector:'#title .qc-title-pair > span:lang(zh)'});
+        assert.ok(nodeId, 'Chinese page title node');
+        const {fonts} = await api.sendCommand('CSS.getPlatformFontsForNode', {nodeId});
+        assert.ok(fonts.some(f => /ZCOOL XiaoWei/i.test(f.familyName) && f.isCustomFont && f.glyphCount > 0),
+          'zh renders page headings with the bundled ZCOOL XiaoWei face: ' + JSON.stringify(fonts));
+      }
     });
   }
   async function checkSidebarLabels(collapsed = false) {
@@ -106,6 +113,16 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   for (const lang of ['en', 'zh', 'en', 'ja', 'ru', 'ko', 'th']) {
     await click('[data-shell=settings]');
     await wait(() => !!document.querySelector('#set-lang'), 'language selector');
+    if (lang === 'zh') {
+      const settingsLayout = await run(() => ({
+        cards: document.querySelectorAll('.ws-settings .qv-settings-card').length,
+        headingHidden: !!document.querySelector('[data-model-heading]')?.hidden,
+        appearanceCard: ['#set-motion', '#set-boot-animation', '#set-teach'].every(
+          sel => !!document.querySelector('#settings-appearance-panel .qv-settings-card ' + sel)
+        ),
+      }));
+      assert.ok(settingsLayout.cards >= 6 && settingsLayout.headingHidden && settingsLayout.appearanceCard, JSON.stringify(settingsLayout));
+    }
     await run(lang => {
       const select = document.getElementById('set-lang');
       select.value = lang; select.dispatchEvent(new Event('change', {bubbles:true}));
@@ -114,7 +131,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     await wait(() => !document.querySelector('#modal-root.show'), 'settings closed');
     await checkSidebarLabels();
     const result = await run(async routes => {
-      const problems = [], captions = [];
+      const problems = [], captions = [], layoutChecks = {};
       function capture(key, host, selector, expected) {
         const caption = host.querySelector(selector);
         if (!caption) throw Error('Missing caption on ' + key);
@@ -134,13 +151,58 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
         const meta = TAUI.ROUTES.find(route => route.id === id);
         const expected = (TAI18n.prefs.lang === 'en' && meta.englishTitle) || TAI18n.t(meta.title);
         capture('header/'+id,document.querySelector('#title'),'.qc-title-pair',expected);
-        if (id === 'home') capture('gallery',stage.querySelector('#collection-heading'),'.qc-title-pair',expected);
+        if (id === 'home') {
+          capture('gallery',stage.querySelector('#collection-heading'),'.qc-title-pair',expected);
+          const navList = document.querySelector('.nav-list');
+          const foldersSummary = document.querySelector('.workspace-folders > summary');
+          const savePill = document.getElementById('save-pill');
+          layoutChecks.homeOverflow = [stage.scrollWidth - stage.clientWidth, navList.scrollWidth - navList.clientWidth];
+          layoutChecks.topbarPills = {
+            foldersH: foldersSummary ? Math.round(foldersSummary.getBoundingClientRect().height) : 0,
+            savePillH: savePill ? Math.round(savePill.getBoundingClientRect().height) : 0,
+            savePad: savePill ? parseFloat(getComputedStyle(savePill).paddingRight) : 0,
+            fxLayer: !!document.querySelector('#qv-fx-layer .qv-cursor-halo'),
+          };
+        }
+        if (id === 'lore') {
+          const board = stage.querySelector('.board-layout'), aux = stage.querySelector('#lore-aux-dock');
+          layoutChecks.loreBoardFirst = !!(board && aux && (board.compareDocumentPosition(aux) & Node.DOCUMENT_POSITION_FOLLOWING));
+        }
+        if (id === 'characters') {
+          const body = stage.querySelector('#char-body'), aux = stage.querySelector('#char-aux-dock');
+          layoutChecks.charBodyFirst = !!(body && aux && (body.compareDocumentPosition(aux) & Node.DOCUMENT_POSITION_FOLLOWING));
+        }
+        if (id === 'graph') {
+          const work = stage.querySelector('.work'), assist = stage.querySelector('.ai-assist');
+          layoutChecks.graphCanvasFirst = !!(work && assist && (work.compareDocumentPosition(assist) & Node.DOCUMENT_POSITION_FOLLOWING));
+        }
+        if (id === 'prompts') {
+          layoutChecks.promptHead = !!stage.querySelector('#blocks .block .qv-block-head');
+        }
+        if (id === 'assets') {
+          const card = stage.querySelector('.asset-card');
+          layoutChecks.assetCard = card ? {
+            badge: card.querySelector('.qv-asset-badge')?.textContent?.trim() || '',
+            title: card.querySelector('.qv-asset-meta b')?.textContent?.trim() || '',
+            size: card.querySelector('.qv-asset-meta small')?.textContent?.trim() || '',
+          } : null;
+        }
       }
       await new Promise(resolve => requestAnimationFrame(resolve));
-      return {problems, errors: window.routeErrors, captions};
+      return {problems, errors: window.routeErrors, captions, layoutChecks};
     }, routes);
     assert.deepEqual(result.problems, [], lang);
     assert.deepEqual(result.errors, [], lang);
+    assert.ok(result.layoutChecks.homeOverflow[0] <= 0 && result.layoutChecks.homeOverflow[1] <= 0, lang + ' no horizontal overflow ' + JSON.stringify(result.layoutChecks.homeOverflow));
+    assert.ok(result.layoutChecks.topbarPills.foldersH > 0 && result.layoutChecks.topbarPills.foldersH <= 42 && result.layoutChecks.topbarPills.savePillH > 0 && result.layoutChecks.topbarPills.savePillH <= 42 && result.layoutChecks.topbarPills.savePad >= 10 && result.layoutChecks.topbarPills.fxLayer, lang + ' compact topbar pills and stardust cursor layer ' + JSON.stringify(result.layoutChecks.topbarPills));
+    assert.equal(result.layoutChecks.loreBoardFirst, true, lang + ' world-book board appears above auxiliary dock');
+    assert.equal(result.layoutChecks.charBodyFirst, true, lang + ' character editor appears above auxiliary dock');
+    assert.equal(result.layoutChecks.graphCanvasFirst, true, lang + ' graph canvas appears above AI assist');
+    assert.equal(result.layoutChecks.promptHead, true, lang + ' prompt block renders single-row header');
+    if (lang === 'zh' && result.layoutChecks.assetCard) {
+      assert.ok(['头像', '表情', '背景'].includes(result.layoutChecks.assetCard.badge), 'localized asset badge ' + JSON.stringify(result.layoutChecks.assetCard));
+      assert.ok(result.layoutChecks.assetCard.title.length > 0 && /KB$/.test(result.layoutChecks.assetCard.size), 'separated asset title and size');
+    }
     for (const {key,expected,lines,words} of result.captions) {
       const where=lang+' '+key;
       assert.deepEqual(lines.map(([tag,language]) => [tag,language]),

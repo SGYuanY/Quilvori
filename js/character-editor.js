@@ -140,7 +140,7 @@
     const books = lib.worldBooks;
     const duplicateBooks=root.TAWorkRelations.duplicateNames(books);
     const galleryOn = UI.state.cardView === 'gallery';
-    stage.innerHTML = `<div class="dropwell"><div><strong>把角色卡拖到这里</strong><span>JSON，或带 chara 数据的 PNG。</span></div><button type="button" class="btn btn-primary" id="card-drop-btn">选择文件</button></div><div id="sticker-host"></div><div id="json-host"></div><div class="toolbar">
+    stage.innerHTML = `${!galleryOn && character ? '<button type="button" class="qc-current-card" aria-haspopup="dialog" data-switch-card></button>' : ''}<div class="toolbar">
       <button type="button" class="btn${galleryOn ? ' btn-primary' : ''}" data-act="view-gallery">画廊</button>
       <button type="button" class="btn${galleryOn ? '' : ' btn-primary'}" data-act="view-edit">编辑</button>
       <button type="button" class="btn btn-primary" data-act="new">新建角色</button>
@@ -153,9 +153,12 @@
       <button type="button" class="btn btn-primary" data-act="png" ${character ? '' : 'disabled'}>导出 PNG</button>
       ${character ? `<p class="note work-export-guide">${UI.esc(UI.t(cardImportTip))}</p>` : ''}
     </div>
-    ${!galleryOn && character ? '<button type="button" class="qc-current-card" aria-haspopup="dialog" data-switch-card></button>' : ''}
-    <div id="card-ai"></div>
-    <div id="char-body"></div>`;
+    <div id="char-body"></div>
+    <section class="qv-aux-dock" id="char-aux-dock">
+      <div id="card-ai"></div>
+      <div class="dropwell"><div><strong>把角色卡拖到这里</strong><span>JSON，或带 chara 数据的 PNG。</span></div><button type="button" class="btn btn-primary" id="card-drop-btn">选择文件</button></div>
+      <div id="sticker-host"></div><div id="json-host"></div>
+    </section>`;
     const cardLinkButton = document.createElement('button'); cardLinkButton.type = 'button'; cardLinkButton.className = 'btn'; cardLinkButton.dataset.cardLinkImport = ''; cardLinkButton.textContent = UI.t('链接导入');
     cardLinkButton.onclick = () => root.TALinkImportPanel.open({ kind: 'character' }); stage.querySelector('[data-act="import"]').insertAdjacentElement('afterend', cardLinkButton);
     mountAiBar(stage.querySelector('#card-ai') || stage, 'card');
@@ -222,6 +225,13 @@
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);
     }
     root.TAStBundle.mount(stage,character,bookOf,makeCardPng,recoverPortrait);
+    const charAux = stage.querySelector('#char-aux-dock');
+    if (charAux) {
+      const drop = charAux.querySelector('.dropwell');
+      for (const panel of [stage.querySelector('#st-bundle'), stage.querySelector('.revision-panel')]) {
+        if (panel) charAux.insertBefore(panel, drop);
+      }
+    }
     const attached = Store.byId(books,character.embeddedBookId ?? character.source?.embeddedBookId);
     if (attached) stage.querySelector('#attach-book').value = attached.id;
     stage.querySelector('#attach-book').addEventListener('change', () => {
@@ -395,6 +405,8 @@
     paintGreetings();
     UI.mountLengths(body);
     root.TAContextPanel.mountCharacter(body,character);
+    const charCtx = body.querySelector(':scope > .ctx-panel');
+    if (charCtx && charAux) charAux.insertBefore(charCtx, charAux.querySelector('.dropwell'));
   }
 
   root.TACharacterEditor = {render:characters,create:blankCharacter};

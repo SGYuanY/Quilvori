@@ -8,6 +8,17 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
+## Quilvori 1.3.0
+
+A full visual refresh built around the **Editorial Gallery** layout, a refreshed brand identity, offline Chinese literary display typography, and fluid shimmer micro-interactions:
+
+- **New emblem, animated artistic wordmark, and boot ceremony.** Introduces the redesigned Quilvori star-feather emblem, dynamic bilingual artistic wordmark (`叙翎集 · Quilvori`), and the **Star-Feather Opening** startup ceremony with one-click skip (`Esc`) and full replay/toggle controls in **Settings → Appearance & language**.
+- **Offline Chinese display typography (`ZCOOL XiaoWei`).** Bundles the full-charset SIL OFL 1.1 `ZCOOL XiaoWei` typeface for Chinese page titles, sidebar navigation, book covers, and section headings, paired with `Yellowtail` English script subtitles and `Sarasa UI SC` body text (including an upstream `unicode-range` guard for `回` / `U+56DE`).
+- **Editorial Gallery workspace redesign.** Rebuilds **World Books** with a 3D cover medallion hero bar, primary board and editor immediately above the fold, glass fold cards, and a two-column auxiliary dock below; upgrades **Character Cards** with a sticky left portrait poster showcase and an aligned pill world-book selector; compacts **Player Personas** into a single-line archive header, spotlight card, full-height sticky shelf, and framed AI rewrite card; upgrades **Theme Workshop** into a three-zone studio with four-dot palette cards, two-column metadata, and a sticky locked live chat preview; and refines **AI Studio**, **Prompts**, **Relationship Graph**, **Consistency**, **Assets**, and grouped-card **Settings**.
+- **Aurora-Glass toasts, capsule buttons, and Stardust Feather motion.** Introduces four-tier capsule buttons with floating action islands, semantic Aurora-Glass toast notifications, custom sleek `<textarea>` scrollbars and resizers, strict anti-wrap topbar guardrails, and the refined **Stardust Feather** cursor halo and click-spark feedback (which automatically fades out over editable inputs and honors **Motion intensity** and `prefers-reduced-motion`).
+
+[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
+
 ## Quilvori 1.2.0
 
 Connect directly to the native Google Gemini API, inspect the full assembled prompt offline, and playtest your character and world book without leaving the workbench:
@@ -15,8 +26,6 @@ Connect directly to the native Google Gemini API, inspect the full assembled pro
 - **Native Google Gemini API and provider presets.** **Settings → Model connection** adds a native **Gemini (native Google API)** protocol using `x-goog-api-key` header authentication, automatic official context-window detection, streamed thinking summaries, and clear safety or truncation reporting. Five one-click provider presets (**OpenAI**, **Google Gemini**, **DeepSeek**, **OpenRouter**, and **Ollama**) fill the endpoint and recommended protocol without clearing saved encrypted keys.
 - **Offline Context Assembler.** **AI Studio → Context Assembler** previews the exact SillyTavern injection order and estimated token breakdown across prompt presets, character card fields, player persona, constant and triggered world-book entries, outlets, and sample dialogue (including card greetings or saved dialogue cases). Includes a six-category token share bar, context-window warning, and one-click copy while staying strictly read-only.
 - **In-workbench Playtest sandbox.** **AI Studio → Playtest** runs live streaming multi-turn test chats through your connected model using the same context assembler (supporting main and alternate greetings, collapsible thinking summaries, background completion when switching tabs, and stop/regenerate/edit/restart). The live Turn Inspector displays token usage, world-book trigger status, and clickable `quilvori-story` branch actions. Playtest sessions stay in tab-only cache without touching your library or saved chats; save any turn as a replayable world-book dialogue test case, or jump directly to targeted revision for the card, book, or specific entry.
-
-[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## Quilvori 1.1.2
 

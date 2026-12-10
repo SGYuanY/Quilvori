@@ -1249,6 +1249,14 @@
       <label class="field"><span class="field-label">${tr('间距')}</span>
         <select id="set-density"><option value="comfortable">${tr('舒适')}</option><option value="compact">${tr('紧凑')}</option></select>
       </label>
+      <label class="field"><span class="field-label">${tr('流光动效')}</span>
+        <select id="set-motion"><option value="full">${tr('炫彩流光')}</option><option value="gentle">${tr('柔和呼吸')}</option><option value="off">${tr('关闭动态')}</option></select>
+      </label>
+      <label class="field"><span class="field-label">${tr('开机动画')}</span>
+        <select id="set-boot-animation"><option value="full">${tr('星翎启卷（完整）')}</option><option value="fast">${tr('极速启幕')}</option><option value="off">${tr('不播放')}</option></select>
+      </label>
+      <div class="row"><button type="button" class="btn btn-small" id="set-boot-replay">${tr('预览开机动画')}</button></div>
+      <p class="help">${tr('每次全新打开时播放星仪启幕动画，可随时点击跳过。')}</p>
       <div class="row"><button type="button" class="btn btn-primary" id="set-close">${tr('关闭')}</button></div>
     </div>`;
     host.querySelector('#set-lang').value = prefs.lang || 'en';
@@ -1398,6 +1406,8 @@
     host.querySelector('#set-radius').oninput = (event) => paintTheme('radius', event.target.value);
     host.querySelector('#set-scale').value = String(prefs.scale || 1);
     host.querySelector('#set-density').value = prefs.density === 'compact' ? 'compact' : 'comfortable';
+    host.querySelector('#set-motion').value = ['full', 'gentle', 'off'].includes(prefs.motion) ? prefs.motion : 'full';
+    host.querySelector('#set-boot-animation').value = ['full', 'fast', 'off'].includes(prefs.bootAnimation) ? prefs.bootAnimation : 'full';
     host.querySelector('#set-cursor').value = String(prefs.cursorSize || 32);
     host.querySelector('#set-cursor-n').textContent = String(prefs.cursorSize || 32);
     const windowInput = host.querySelector('#model-window');
@@ -1405,6 +1415,7 @@
       lang:host.querySelector('#set-lang').value, teach:host.querySelector('#set-teach').checked,
       jsonMode:host.querySelector('#set-json').checked, adult:host.querySelector('#set-adult').checked,
       scale:Number(host.querySelector('#set-scale').value), density:host.querySelector('#set-density').value,
+      motion:host.querySelector('#set-motion').value, bootAnimation:host.querySelector('#set-boot-animation').value,
       cursorSize:Number(host.querySelector('#set-cursor').value) || 32,
       replyLength:host.querySelector('#set-length').value, replyChars:Number(host.querySelector('#set-chars').value) || 600,
     });
@@ -1458,7 +1469,7 @@
       clearTimeout(saveTimer);
       saveTimer = setTimeout(guardedFlush,180);
     }
-    for (const id of ['set-lang','set-teach','set-json','set-protocol','set-reasoning','set-profile','set-length','set-adult','set-density']) {
+    for (const id of ['set-lang','set-teach','set-json','set-protocol','set-reasoning','set-profile','set-length','set-adult','set-density','set-motion','set-boot-animation']) {
       host.querySelector('#'+id).onchange = guardedFlush;
     }
     for (const id of ['set-base','set-key','model-window','set-temp','set-chars','set-scale']) {
@@ -1529,6 +1540,10 @@
       (target?.isConnected ? target : document.querySelector('[data-shell=settings]'))?.focus();
     };
     host.querySelector('#set-close').onclick = close;
+    host.querySelector('#set-boot-replay').onclick = async () => {
+      await close();
+      root.TAWorkspace?.playBootSplash?.({ force: true });
+    };
     host.flushSettings = guardedFlush;
     host.onclick = (event) => { if (event.target === host) close(); };
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);

@@ -20,6 +20,8 @@ software. Contributors and third-party authors retain their copyrights.
 
 Third-party material has separate terms:
 - Sarasa UI SC and the Quilvori Section subset use fonts/OFL-Sarasa.txt.
+- ZCOOL XiaoWei, bundled for Chinese display headings and covers, uses
+  fonts/OFL-ZCOOLXiaoWei.txt (SIL Open Font License 1.1).
 - The English signature in the bilingual wordmark uses lettering adapted
   from Dancing Script. Copyright 2016 The Dancing Script Project Authors.
   See fonts/OFL-DancingScript.txt.
