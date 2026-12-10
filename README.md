@@ -8,108 +8,44 @@ A local collection room and writing workspace for SillyTavern characters and wor
 
 Quilvori prepares material for SillyTavern. Edit character cards and world books, work with a model you configure, and export the results to SillyTavern. Manual editing, importing, local checks, and backups work independently; AI features require a separate model service.
 
-## Quilvori 1.3.0
-
-A full visual refresh built around the **Editorial Gallery** layout, a refreshed brand identity, offline Chinese literary display typography, and fluid shimmer micro-interactions:
-
-- **New emblem, animated artistic wordmark, and boot ceremony.** Introduces the redesigned Quilvori star-feather emblem, dynamic bilingual artistic wordmark (`叙翎集 · Quilvori`), and the **Star-Feather Opening** startup ceremony with one-click skip (`Esc`) and full replay/toggle controls in **Settings → Appearance & language**.
-- **Offline Chinese display typography (`ZCOOL XiaoWei`).** Bundles the full-charset SIL OFL 1.1 `ZCOOL XiaoWei` typeface for Chinese page titles, sidebar navigation, book covers, and section headings, paired with `Yellowtail` English script subtitles and `Sarasa UI SC` body text (including an upstream `unicode-range` guard for `回` / `U+56DE`).
-- **Editorial Gallery workspace redesign.** Rebuilds **World Books** with a 3D cover medallion hero bar, primary board and editor immediately above the fold, glass fold cards, and a two-column auxiliary dock below; upgrades **Character Cards** with a sticky left portrait poster showcase and an aligned pill world-book selector; compacts **Player Personas** into a single-line archive header, spotlight card, full-height sticky shelf, and framed AI rewrite card; upgrades **Theme Workshop** into a three-zone studio with four-dot palette cards, two-column metadata, and a sticky locked live chat preview; and refines **AI Studio**, **Prompts**, **Relationship Graph**, **Consistency**, **Assets**, and grouped-card **Settings**.
-- **Aurora-Glass toasts, capsule buttons, and Stardust Feather motion.** Introduces four-tier capsule buttons with floating action islands, semantic Aurora-Glass toast notifications, custom sleek `<textarea>` scrollbars and resizers, strict anti-wrap topbar guardrails, and the refined **Stardust Feather** cursor halo and click-spark feedback (which automatically fades out over editable inputs and honors **Motion intensity** and `prefers-reduced-motion`).
-
-[Download the latest release for Windows, Apple Silicon Mac, Intel Mac or the web](https://github.com/SGYuanY/Quilvori/releases/latest)
-
-## Quilvori 1.2.0
-
-Connect directly to the native Google Gemini API, inspect the full assembled prompt offline, and playtest your character and world book without leaving the workbench:
-
-- **Native Google Gemini API and provider presets.** **Settings → Model connection** adds a native **Gemini (native Google API)** protocol using `x-goog-api-key` header authentication, automatic official context-window detection, streamed thinking summaries, and clear safety or truncation reporting. Five one-click provider presets (**OpenAI**, **Google Gemini**, **DeepSeek**, **OpenRouter**, and **Ollama**) fill the endpoint and recommended protocol without clearing saved encrypted keys.
-- **Offline Context Assembler.** **AI Studio → Context Assembler** previews the exact SillyTavern injection order and estimated token breakdown across prompt presets, character card fields, player persona, constant and triggered world-book entries, outlets, and sample dialogue (including card greetings or saved dialogue cases). Includes a six-category token share bar, context-window warning, and one-click copy while staying strictly read-only.
-- **In-workbench Playtest sandbox.** **AI Studio → Playtest** runs live streaming multi-turn test chats through your connected model using the same context assembler (supporting main and alternate greetings, collapsible thinking summaries, background completion when switching tabs, and stop/regenerate/edit/restart). The live Turn Inspector displays token usage, world-book trigger status, and clickable `quilvori-story` branch actions. Playtest sessions stay in tab-only cache without touching your library or saved chats; save any turn as a replayable world-book dialogue test case, or jump directly to targeted revision for the card, book, or specific entry.
-
-## Quilvori 1.1.2
-
-This patch fixes edge cases across AI drafting, reviews, model transport, and desktop dialogs, and makes typing and large world-book workflows more responsive:
-
-- **More accurate draft revisions and numeric IDs.** Refining a generated draft now keeps that draft's own reference card and world book instead of picking up edit-mode selections, and applies the reference budget to large books. Numeric IDs such as `0`, `1`, and `2` work consistently across AI edits, review citations, world-book editing, and local consistency checks, and review reports no longer rewrite ordinary numbers in prose. Edit mode disables duplicate revision submits while a request is running.
-- **More resilient model connections and streaming.** Model listing checks for `http://` or `https://` endpoints before sending a request. Streaming ignores empty SSE keep-alive frames, reports translated errors for malformed JSON frames, and waits briefly after a final chat choice so trailing token usage is preserved. Failed profile or setting writes report the error and restore the displayed values.
-- **Tighter desktop and view boundaries.** Desktop folder imports enforce a 32 MiB per-file limit, theme and bundle pickers stay bound to the active main window, chat backgrounds accept only verified local images, and relationship-graph drags clean up cleanly on pointer cancel or window blur.
-- **Smoother editing.** Typing or dragging sliders in Settings no longer redraws the background stage on every input while still preserving the saved revision when closing unchanged. AI Studio world-book search no longer duplicates full entry text into DOM attributes, session draft saves are debounced and flushed before actions, and HTML memory preview updates are debounced.
-
-## Quilvori 1.1.1
-
-Settings can recover saved model connections when their local revision record is missing. If two revisions disagree, choose **Recover saved connections** to review the profile count before confirming. Your profiles keep their existing API keys. Closing Settings after viewing a connection also keeps its revision, so another open window can continue editing.
-
-## Quilvori 1.1.0
-
-In **AI Studio → Create**, open **Writing references** under your brief and drop in TXT or JSON files. Preview the encoding, save the files, and choose the exact passages for this request. **Select for my brief** matches locally. Give each source a purpose such as established facts or style. A draft keeps the text it received, even when a file changes. **Check draft against references** compares a generated card with those passages and links a quoted finding to a targeted revision.
-
-The check reopens with the draft and travels in its full backup. If another window revises the same draft while you are picking passages, you can compare the saved selection with your pending choices before sending.
-
-In the world-book editor, compare an entry with its earlier text or a saved snapshot. Check the passages in the associated cards, keep an intentional exception, or send selected passages for semantic review. Changing which cards participate preserves your choices for individual passages. Each proposed change includes quotations. Accepted edits support snapshots and undo.
-
-On desktop, **Backup → Local restore points** lets you choose a separate folder. After edits settle, Quilvori rehearses the backup and keeps up to five verified copies. The startup recovery screen can read these copies if the active library goes missing. Full local backups contain imported writing references and the excerpts saved with drafts.
-
-## Major release · 1.0.0
-
-Give Iris a sealed letter and she learns the captain survived. Burn it and the secret stays closed on that branch. In **World books**, you can author both choices, rehearse them, and export the companion extension to play the scene in SillyTavern.
-
-- **Review a Tavern turn.** Compare the original reply with a replay, see which entries activated and where their text was confirmed in the model request, and save the recorded scene as a dialogue test.
-- **Recover a deleted work.** The local recycle bin keeps cards, books, images and their library links across restarts. Preview the links before restoring. If a newer edit conflicts, both the current draft and the recovery record stay available.
-- **Keep each edition’s credit.** Cards and books with matching text can be collected separately by author or original post. The refreshed Collection displays their own artwork.
-
-The Windows portable app now uses a separate temporary folder for each launch. Choose Windows, macOS or Web on the release page.
-
-The 1.0.1 patch keeps verified suggestions from a paired review when another suggestion has a bad citation or conflicts with an edit. The preview lists the excluded suggestions. [Download Quilvori 1.0.1](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[Download the latest release (Windows, Apple Silicon Mac, Intel Mac, Web) and view release notes](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## See the workbench
 
-Iris Vale and the Alderwick Coast library are fictional. The turn comparison shows two replies from a local test model, recorded in an isolated SillyTavern chat.
+Screenshots below use Quilvori’s built-in fictional sample library and sample theme.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Collection gallery with the original covers for Iris Vale and Alderwick Coast"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery with brand emblem, wordmark, and sample covers"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="A player hands over the letter and unlocks the captain’s whereabouts in Iris Vale’s branch rehearsal"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="Local recycle bin showing the portrait, expressions, world book and Quick Replies linked to Iris Vale"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="World book editor with 3D cover medallion, capsule action island, directory, and entry editor"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character card editor with sticky left portrait poster showcase and rounded glass field cards"></a></td>
   </tr>
   <tr>
-    <td align="center">Rehearsing a story condition</td>
-    <td align="center">Restoring a character and her links</td>
+    <td align="center">World book workbench</td>
+    <td align="center">Character card editor</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette dot cards, color controls, and sticky live chat preview"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with segmented mode tabs and three-column editing workspace"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Theme workshop</td>
+    <td align="center">AI Studio</td>
   </tr>
 </table>
 
 <details>
-<summary>See turn replay, work pages, editors and version history</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="Original and replayed replies with the same world-book passage confirmed in both requests"></a>
-
-Comparing two recorded Tavern turns
+<summary>See Player Personas and offline Context Assembler</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="Iris Vale with her embedded world book, expression pack, Quick Replies and related draft"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="Alderwick Coast with the three characters that use it"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Player personas manager with compact profile bar, spotlight card, and sticky shelf"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Offline Context Assembler showing SillyTavern injection order and multi-category token share bar"></a></td>
   </tr>
   <tr>
-    <td align="center">Character work page</td>
-    <td align="center">Shared world book</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="The snapshot and current descriptions of Iris Vale in version history"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="Saved and unsaved descriptions of Iris Vale in the field comparison dialog"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Snapshot comparison</td>
-    <td align="center">Reviewing edits from two tabs</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character editor showing Iris Vale and her live card preview"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="World-book trigger test showing the entries matched by a sample conversation"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Character editor</td>
-    <td align="center">World-book trigger preview</td>
+    <td align="center">Player personas</td>
+    <td align="center">Offline Context Assembler</td>
   </tr>
 </table>
 

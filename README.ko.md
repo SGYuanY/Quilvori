@@ -8,62 +8,44 @@
 
 Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드와 월드북을 편집하고, 직접 연결한 모델과 원고를 다듬은 뒤 SillyTavern으로 내보낼 수 있습니다. 수동 편집, 가져오기, 로컬 검사, 백업은 독립적으로 사용할 수 있습니다. AI 기능에는 별도로 설정한 모델 서비스가 필요합니다.
 
-## 주요 업데이트 · 1.0.0 정식 버전
-
-플레이어가 편지를 건네면 해당 분기에서만 캐릭터가 비밀을 알게 됩니다. 월드북에서 조건을 작성하고 편집기에서 두 선택을 시험한 뒤, 동봉된 확장 기능으로 SillyTavern에서 직접 플레이할 수 있습니다.
-
-기록된 턴을 다시 실행해 원래 답변과 비교하고 어떤 본문이 모델 요청에 포함됐는지 확인할 수 있습니다. 컬렉션이나 백업 페이지에서 로컬 휴지통을 열면 재시작 후에도 작품과 연결 항목을 복원할 수 있습니다. Windows, macOS, 웹 버전을 배포합니다.
-
-1.0.1에서는 캐릭터 카드와 월드북을 함께 검토할 때 일부 인용이나 수정안에 문제가 있어도 검증을 통과한 제안을 확인할 수 있습니다. 제외 사유도 표시됩니다. [Quilvori 1.0.1 다운로드](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[최신 정식 버전(Windows / macOS / Web) 다운로드 및 릴리스 노트 보기](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## 화면 미리보기
 
-가상의 캐릭터 Iris Vale와 Alderwick Coast 라이브러리를 사용했습니다. 턴 비교 화면의 두 답변은 별도의 SillyTavern 채팅에서 로컬 테스트 모델로 기록했습니다.
+아래 스크린샷은 내장된 가상의 샘플 작품과 샘플 테마로 촬영했습니다.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Iris Vale와 Alderwick Coast의 표지를 전시한 컬렉션"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="컬렉션 갤러리 메인 화면"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="Iris Vale에게 편지를 건네자 선장의 행방을 담은 항목이 열리는 분기"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="휴지통에서 Iris Vale의 초상화, 표정, 월드북, 빠른 답장 연결을 확인하는 화면"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="월드북 편집기 화면"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="캐릭터 카드 편집기와 실시간 미리보기"></a></td>
   </tr>
   <tr>
-    <td align="center">스토리 조건 시험</td>
-    <td align="center">캐릭터와 연결 항목 복원</td>
+    <td align="center">월드북 편집기</td>
+    <td align="center">캐릭터 카드 편집기</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="테마 공방 3분할 스튜디오와 실시간 채팅 미리보기"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 스튜디오 작업 공간"></a></td>
+  </tr>
+  <tr>
+    <td align="center">테마 공방</td>
+    <td align="center">AI 스튜디오</td>
   </tr>
 </table>
 
 <details>
-<summary>턴 재연, 작품 페이지, 편집기, 버전 기록 더 보기</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="기록된 두 응답과 두 모델 요청에 포함된 월드북 원문"></a>
-
-기록된 턴 비교
+<summary>플레이어 페르소나 및 오프라인 컨텍스트 미리보기 더 보기</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="Iris Vale에 연결된 월드북, 표정 팩, 빠른 답장과 초안"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="Alderwick Coast 월드북을 사용하는 캐릭터 세 명"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="플레이어 페르소나 관리 화면"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="오프라인 컨텍스트 미리보기와 토큰 비율 막대"></a></td>
   </tr>
   <tr>
-    <td align="center">캐릭터 작품 페이지</td>
-    <td align="center">공유 월드북</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="버전 기록에서 비교한 이전 캐릭터 설명과 현재 초안"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="저장된 캐릭터 설명과 현재 탭에서 편집한 설명을 비교하는 화면"></a></td>
-  </tr>
-  <tr>
-    <td align="center">스냅샷 비교</td>
-    <td align="center">두 탭의 수정 내용 검토</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="캐릭터 편집기와 실시간 미리보기"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="예시 대화에 반응한 월드북 항목"></a></td>
-  </tr>
-  <tr>
-    <td align="center">캐릭터 편집기</td>
-    <td align="center">월드북 발동 미리보기</td>
+    <td align="center">플레이어 페르소나</td>
+    <td align="center">오프라인 컨텍스트 미리보기</td>
   </tr>
 </table>
 

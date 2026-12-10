@@ -8,108 +8,44 @@
 
 Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编辑角色卡、整理世界书、连接自己的模型一起改稿，再导出到 SillyTavern。手动编辑、导入、检查和备份等本地功能可以独立使用；AI 功能需要另行配置模型服务。
 
-## Quilvori 1.3.0
-
-围绕「**星缎画册（Editorial Gallery）**」视觉语言完成全站界面重塑、品牌焕新、离线中文字体升级与细腻流光微交互：
-
-- **全新品牌徽章、动感艺术字与「星翎启卷」开机动画。** 启用全新星羽书卷图标与带羽饰/心形点缀的动态双语艺术字标（`叙翎集 · Quilvori`），新增可随时 `Esc` 跳过的「星翎启卷」开机仪式，并在「设置 → 外观与语言」提供动效强度（完全 / 柔和 / 关闭）与开机动画开关、重播控制。
-- **内置离线中文文艺标题字体（站酷小薇体 `ZCOOL XiaoWei`）。** 随包集成完整字符集的 SIL OFL 1.1 站酷小薇体，用于中文页面主标题、侧栏导航、书封与区块标题，与 `Yellowtail` 英文手写副标题及 `Sarasa UI SC` 正文自然搭配（并内置 `U+56DE`「回」字轮廓兜底，确保 `快捷回复` / `回收站` 字形清晰协调）。
-- **全站工作室级界面重排。** **世界书**升级为「3D 翡翠书封横幅 + 首屏双栏主编辑区 + 圆角玻璃折叠卡 + 下方双列辅助抽屉」；**角色卡**宽屏下将立绘预览卡置于左侧作为粘性海报展台，优化「导出时附带」胶囊下拉对齐与省略；**玩家人设**压缩顶部档案栏为单行、升级无缝极光聚光主卡、修复左侧粘性列表与 AI 改稿玻璃卡框；**主题工坊**升级为三区工作室（左侧四色圆点展架 | 中间双列元数据与色球调色 | 右侧粘性锁屏实时聊天气泡预览）；同步精修 **AI 创作**极光分段胶囊头栏、**提示词拼装**、**角色关系图**、**人设一致性检查**、**素材库**与分组卡片式**设置弹窗**。
-- **极光玻璃提示框、四级胶囊按钮与「星尘羽迹」光标反馈。** 落地四级语义胶囊按钮与悬浮操作岛、极光玻璃 `.toast` 通知体系、全站定制 `<textarea>` 极光细滚动条与缩放角、窄屏防挤压顶栏护栏，以及精修版「星尘羽迹」指针微光与点击星芒反馈（进入输入框/文本框自动隐身不挡字，完整遵循动效强度与系统减弱动态偏好）。
-
-[下载最新正式版，支持 Windows、Apple 芯片 Mac、Intel Mac 和 Web](https://github.com/SGYuanY/Quilvori/releases/latest)
-
-## Quilvori 1.2.0
-
-现在可以直接在工作台里接入官方 Gemini、离线预览完整提示词拼装，并当场和自己的角色卡试聊调试：
-
-- **原生 Google Gemini 协议与服务商快捷填充。** 在「设置 → 模型接入」里新增 `Gemini（官方原生）` 协议，使用 `x-goog-api-key` 请求头直连官方接口，连接后自动读取模型真实上下文长度，流式显示思考摘要并清晰提示内容拦截或截断。顶部新增 **OpenAI、Gemini 官方、DeepSeek、OpenRouter、Ollama** 一键快捷填充按钮，自动填入地址与推荐协议，且不会清空已保存的加密密钥。
-- **离线「上下文预览」。** 在「AI 创作」新增「上下文预览」标签，无需联网或消耗模型额度，即可按 SillyTavern 真实顺序预览提示词预设、角色卡、玩家人设、常驻与触发世界书、出口引用和样例对话的完整拼装结果；顶部展示六类 Token 占比条与超窗提醒，支持载入角色开场白或已有对话测试样例，并可一键复制完整拼装预览，全程只读不改动原稿。
-- **工作台内「沙盒试聊」。** 在「AI 创作」新增「沙盒试聊」标签，直接复用已连接模型与拼装引擎进行多轮流式试聊（支持主/备用开场白、推理摘要折叠查看、后台持续接收、停止/重抽/编辑历史与清空重开）。右侧「本轮注入透视」实时展示 Token 占比、世界书触发状态以及 `quilvori-story` 剧情分支动作。试聊缓存独立存于当前标签页、不污染正式聊天记录；满意的回合可一键存为世界书对话测试用例，发现设定问题可直接带上下文跳回定向改稿。
-
-## Quilvori 1.1.2
-
-这次更新集中修复了创作、审稿与模型通信中的边界问题，并优化了大书和高频输入时的流畅度：
-
-- **样稿微调与数字编号更准确。** 对新建样稿「只修改选中的部分」时，会沿用该草稿自己的参考角色卡与参考世界书，大书仍按相关性预算筛选，不再带入编辑模式里的其他作品。使用数字编号（如 `0`、`1`、`2`）的角色卡和世界书条目在改稿、逻辑检查、世界书编辑与本地检查中不再被误拒，检查报告正文里的普通数字也不会再被误替换。编辑模式生成期间会锁定重复提交按钮。
-- **模型连接与流式传输更稳。** 读取模型列表前会先校验 `http://` / `https://` 地址；流式回复会忽略空白心跳帧、对异常 JSON 给出清晰提示，并在回复结束后短暂等待末尾的用量统计。多窗口或配置保存失败时，设置和创作台会提示错误并恢复原显示值。
-- **桌面导入与页面边界更安全。** 桌面文件夹导入限制单个文件不超过 32 MiB，主题和扩展包目录选择框会正确绑定主窗口；聊天背景仅允许加载本地有效图片；关系图拖拽在切窗或被打断时会自动收尾。
-- **设置、大世界书与 HTML 记忆更流畅。** 在设置里连续输入或拖动滑块不再反复重绘后台页面（只看设置再关闭仍保留原版本记录）；创作台的大世界书查找不再把整条正文写进页面节点，输入草稿与 HTML 记忆预览均改为防抖更新。
-
-## Quilvori 1.1.1
-
-「设置 → 模型接入」现在能在本机版本记录缺失时找回已保存的连接。如果两份版本记录不一致，点「恢复已保存的连接」，核对配置数量后再确认，原有配置和密钥都会保留。只查看设置再关闭也会保留原版本，其他窗口可以继续编辑。
-
-## Quilvori 1.1.0
-
-在「AI 创作 → 新建创作」的想法输入框下展开「写卡参考资料」，拖入 TXT 或 JSON，预览文字后保存。点「按要求选取」可在本机匹配片段，也可逐段勾选。每份文件可设为「严格遵循设定」或「只参考文风」。草稿会保存当时发给模型的原文。点「核对草稿与参考资料」可并排核对两处引文，把意见带入定向改稿。
-
-核对结果随草稿保存，也会进入整库备份。若另一窗口更新了同一草稿，而本窗还有尚未采用的选取，发送前可以展开两份参考原文，决定使用哪一份。
-
-修改世界书条目后，可与此前的正文或历史快照对照，在关联角色卡里查找受影响的段落。勾选段落后可请求模型复查，逐条采纳或标记有意保留。增减参与审稿的角色卡时，其他卡上逐段做过的选择会保留。已采纳的修改可查看快照并撤销。
-
-桌面版可在「整库备份 → 本机自动恢复点」选择独立文件夹。存稿改动后，工作台会在空闲时备份并试恢复，保留最近五份通过验证的副本。日常资料库缺失时，可从启动恢复页打开这些副本。整库备份也包含导入的写卡资料和草稿选用的片段。
-
-## 重大更新 · 1.0.0 正式版
-
-把密信交给 Iris，她就会知道船长还活着。把信烧掉，这个分支里的秘密便继续封存。在**世界书**里写下两种选择，即可在编辑器中排演，再导出配套扩展，到 SillyTavern 聊天里实际游玩。
-
-- **核对酒馆回合。** 并排查看原回复与重演回复，检查哪些条目被激活、哪些原文已确认进入模型请求，还可以把记录保存成对话测试用例。
-- **找回已删作品。** 本地回收站在软件重开后仍保留角色卡、世界书、图片及其库内关联。恢复前可查看引用位置。遇到后续改动冲突，当前稿和回收记录都会保留。
-- **分别收藏不同署名的版本。** 正文相同的卡和书也能按作者或原帖分别收藏，新版收藏室展示各自的作品配图。
-
-Windows 便携版每次启动使用独立的临时目录。发布页提供 Windows、macOS 和 Web 版。
-
-1.0.1 修复了卡书联合审稿。个别建议引文有误或改到了同一栏位时，仍可预览其他通过校验的建议，并查看排除原因。[下载 Quilvori 1.0.1 正式版](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[下载最新正式版（Windows、Apple 芯片 Mac、Intel Mac、Web）并查看版本更新日志](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## 界面实拍
 
-截图使用虚构角色 Iris Vale 与 Alderwick Coast 资料库。回合对比中的两段回复来自本机测试模型，由隔离的 SillyTavern 聊天实际记录。
+以下截图均使用软件内置虚构示例作品与示例主题实机截取。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="收藏室中 Iris Vale 与 Alderwick Coast 的示例作品封面"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="叙翎集收藏室首页，展示新版星羽徽章、双语艺术字标与作品封面画廊"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="分支排演中，把密信交给 Iris Vale 后，船长下落条目得到解锁"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="回收站列出 Iris Vale 的头像、表情、世界书与快捷回复关联"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="世界书编辑器，展示 3D 翡翠书封横幅、悬浮胶囊操作岛、条目目录与玻璃卡片编辑区"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器，展示左侧粘性立绘海报展台与右侧圆角玻璃卡片表单"></a></td>
   </tr>
   <tr>
-    <td align="center">在世界书里排演剧情条件</td>
-    <td align="center">恢复角色卡前核对关联</td>
+    <td align="center">世界书工作台</td>
+    <td align="center">角色卡编辑器</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="主题工坊三区工作室，展示四色圆点展架、配色调色与右侧粘性实时聊天气泡预览"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 创作工作台，展示极光分段胶囊模式栏与三栏协同编辑台"></a></td>
+  </tr>
+  <tr>
+    <td align="center">主题工坊</td>
+    <td align="center">AI 创作工作台</td>
   </tr>
 </table>
 
 <details>
-<summary>展开查看回合重演、作品页、编辑器与版本历史</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="两次酒馆回复并排显示，可核对两次模型请求中使用的世界书原文"></a>
-
-对比酒馆实际记录的两个回合
+<summary>展开查看玩家人设与离线上下文预览</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="Iris Vale 关联的世界书、表情包、快捷回复和草稿"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="Alderwick Coast 世界书及使用它的三张角色卡"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="玩家人设页面，展示单行档案栏、极光聚光主卡与左侧粘性人设列表"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="离线上下文预览，展示 SillyTavern 真实注入顺序与多分类 Token 占比条"></a></td>
   </tr>
   <tr>
-    <td align="center">角色作品页</td>
-    <td align="center">共享世界书</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="版本历史中的旧角色描述与当前稿"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="同一角色描述的已保存版本与本窗口待保存版本"></a></td>
-  </tr>
-  <tr>
-    <td align="center">快照对比</td>
-    <td align="center">核对两个标签页的改动</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器与实时预览"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="世界书触发测试列出的条目和上下文开销"></a></td>
-  </tr>
-  <tr>
-    <td align="center">角色卡编辑器</td>
-    <td align="center">世界书触发测试</td>
+    <td align="center">玩家人设管理</td>
+    <td align="center">离线上下文预览</td>
   </tr>
 </table>
 

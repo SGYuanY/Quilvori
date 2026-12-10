@@ -8,62 +8,44 @@
 
 Quilvori は SillyTavern 用の素材を作るためのアプリです。キャラクターカードやワールドブックを編集し、自分で設定したモデルと相談して推敲し、SillyTavern に読み込めるファイルへ書き出せます。手動編集、インポート、ローカル検査、バックアップは単独で使えます。AI 機能には別途モデルサービスが必要です。
 
-## 大型アップデート · 1.0.0 正式版
-
-プレイヤーが手紙を渡すと、その分岐で初めて登場人物が秘密を知ります。ワールドブックで条件を作り、エディターで分岐を試してから、同梱の拡張機能を使って SillyTavern で遊べます。
-
-記録したターンと再演を比較し、モデルへの送信が確認できた本文を調べられます。コレクションとバックアップ画面のごみ箱では、再起動後も作品とその関連を確認して復元できます。Windows 版、macOS 版、Web 版を公開しています。
-
-1.0.1 では、カードとブックの同時講評で一部の引用や修正案に問題があっても、検証済みの提案を確認できます。除外理由も表示されます。[Quilvori 1.0.1 をダウンロード](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[最新リリース（Windows / macOS / Web）のダウンロードと更新履歴](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## 画面紹介
 
-架空の人物 Iris Vale と Alderwick Coast のライブラリを使用しています。ターン比較には、独立した SillyTavern のチャットで記録したローカルテストモデルの応答を使用しました。
+スクリーンショットは内蔵の架空サンプル作品とサンプルテーマを使用しています。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Iris Vale と Alderwick Coast の表紙が並ぶコレクション"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="コレクション画面の表紙ギャラリー"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="Iris Vale に手紙を渡すと船長の居場所が明かされる分岐"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="ごみ箱に表示された Iris Vale の肖像、表情、ワールドブック、クイック返信の関連"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="ワールドブック編集画面"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="キャラクターカード編集画面とライブプレビュー"></a></td>
   </tr>
   <tr>
-    <td align="center">物語の条件を試す</td>
-    <td align="center">関連を確認してキャラクターを復元</td>
+    <td align="center">ワールドブック編集</td>
+    <td align="center">キャラクターカード編集</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="テーマ工房の3カラム編集とチャットプレビュー"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI スタジオの3カラム作業画面"></a></td>
+  </tr>
+  <tr>
+    <td align="center">テーマ工房</td>
+    <td align="center">AI スタジオ</td>
   </tr>
 </table>
 
 <details>
-<summary>ターン再演、作品ページ、エディター、バージョン履歴を表示</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="二つの応答と、それぞれのリクエストで確認されたワールドブック本文"></a>
-
-記録したターンを比較
+<summary>プレイヤーペルソナとオフライン・コンテキストプレビューを表示</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="Iris Vale に紐づくワールドブック、表情パック、クイック返信、下書き"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="Alderwick Coast を使用する3人のキャラクター"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="プレイヤーペルソナ管理画面"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="オフライン・コンテキストプレビューとトークン内訳"></a></td>
   </tr>
   <tr>
-    <td align="center">キャラクターの作品ページ</td>
-    <td align="center">共有ワールドブック</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="履歴に残したキャラクター説明と現在の原稿"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="保存済みの説明とこのタブの説明を比較する画面"></a></td>
-  </tr>
-  <tr>
-    <td align="center">スナップショットの比較</td>
-    <td align="center">2つのタブの変更を確認</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="キャラクター編集とプレビュー"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="会話に一致したワールドブックの項目"></a></td>
-  </tr>
-  <tr>
-    <td align="center">キャラクター編集</td>
-    <td align="center">ワールドブックの発動プレビュー</td>
+    <td align="center">プレイヤーペルソナ</td>
+    <td align="center">オフライン・コンテキストプレビュー</td>
   </tr>
 </table>
 

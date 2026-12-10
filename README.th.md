@@ -8,62 +8,44 @@
 
 Quilvori ช่วยเตรียมเนื้อหาสำหรับ SillyTavern คุณสามารถแก้การ์ดตัวละครและสมุดโลก ทำงานร่วมกับโมเดลที่ตั้งค่าเอง แล้วส่งออกไปใช้ใน SillyTavern ได้ การแก้ไขด้วยตนเอง การนำเข้า การตรวจในเครื่อง และการสำรองข้อมูลใช้งานแยกจาก AI ได้ ส่วนฟังก์ชัน AI ต้องเชื่อมต่อบริการโมเดลต่างหาก
 
-## อัปเดตครั้งใหญ่ · รุ่น 1.0.0
-
-เมื่อผู้เล่นยื่นจดหมาย ตัวละครจะรู้ความลับในเส้นเรื่องนั้น เขียนเงื่อนไขในหนังสือโลก ทดลองทั้งสองทางเลือกในเครื่องมือแก้ไข แล้วใช้ส่วนขยายที่มาพร้อมโปรแกรมเพื่อเล่นฉากนั้นใน SillyTavern
-
-เปรียบเทียบคำตอบเดิมกับการเล่นซ้ำและดูว่าข้อความใดส่งถึงโมเดล จากหน้าคอลเลกชันหรือหน้าสำรองข้อมูล คุณสามารถเปิดถังขยะเพื่อตรวจสอบและกู้คืนผลงานพร้อมรายการที่เชื่อมโยงได้แม้เปิดโปรแกรมใหม่ ดาวน์โหลดได้ทั้งรุ่น Windows, macOS และเว็บ
-
-ในรุ่น 1.0.1 เมื่อตรวจการ์ดตัวละครกับหนังสือโลกร่วมกัน หากบางข้ออ้างข้อความผิดหรือเสนอแก้ช่องเดียวกัน ระบบจะแสดงเหตุผลที่ตัดข้อนั้นออก และยังดูข้อเสนอที่ผ่านการตรวจสอบได้ [ดาวน์โหลด Quilvori 1.0.1](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[ดาวน์โหลดรุ่นล่าสุด (Windows / macOS / Web) และดูบันทึกการอัปเดต](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## ภาพหน้าจอ
 
-ตัวละคร Iris Vale และคลัง Alderwick Coast เป็นตัวอย่างสมมติ คำตอบสองชุดสำหรับการเปรียบเทียบมาจากโมเดลทดสอบในเครื่องและบันทึกผ่านแชต SillyTavern แยกต่างหาก
+ภาพหน้าจอด้านล่างใช้คลังตัวอย่างสมมติและธีมตัวอย่างที่มาพร้อมโปรแกรม
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="คอลเลกชันที่จัดแสดงปกของ Iris Vale และ Alderwick Coast"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori พร้อมปกตัวอย่าง"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="เมื่อยื่นจดหมายให้ Iris Vale ข้อมูลที่อยู่ของกัปตันจะเปิดในเส้นเรื่องนั้น"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="ถังขยะแสดงภาพตัวละคร สีหน้า หนังสือโลก และคำตอบด่วนที่เชื่อมโยงกับ Iris Vale"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="โต๊ะแก้ไขหนังสือโลก"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="ตัวแก้ไขการ์ดตัวละครพร้อมภาพตัวอย่างด้านซ้าย"></a></td>
   </tr>
   <tr>
-    <td align="center">ทดลองเงื่อนไขของเรื่อง</td>
-    <td align="center">กู้คืนตัวละครและรายการที่เชื่อมโยง</td>
+    <td align="center">โต๊ะแก้ไขหนังสือโลก</td>
+    <td align="center">ตัวแก้ไขการ์ดตัวละคร</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="เวิร์กชอปธีมแบบ 3 ส่วนพร้อมตัวอย่างแชตแบบเรียลไทม์"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI สตูดิโอแบบ 3 คอลัมน์"></a></td>
+  </tr>
+  <tr>
+    <td align="center">เวิร์กชอปธีม</td>
+    <td align="center">AI สตูดิโอ</td>
   </tr>
 </table>
 
 <details>
-<summary>ดูการเล่นซ้ำ หน้าผลงาน เครื่องมือแก้ไข และประวัติเวอร์ชัน</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="เปรียบเทียบคำตอบสองครั้งและข้อความหนังสือโลกที่พบในทั้งสองคำขอ"></a>
-
-เปรียบเทียบเทิร์นที่บันทึกไว้
+<summary>ดูหน้าตัวตนผู้เล่นและตัวแสดงตัวอย่างบริบทแบบออฟไลน์</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="หนังสือโลก ชุดสีหน้า ข้อความตอบกลับด่วน และฉบับร่างที่เชื่อมกับ Iris Vale"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="ตัวละครสามตัวที่ใช้หนังสือโลก Alderwick Coast"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="หน้าจัดการตัวตนผู้เล่น"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="ตัวแสดงตัวอย่างบริบทแบบออฟไลน์และแถบสัดส่วนโทเค็น"></a></td>
   </tr>
   <tr>
-    <td align="center">หน้าผลงานของตัวละคร</td>
-    <td align="center">หนังสือโลกที่ใช้ร่วมกัน</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="คำบรรยายตัวละครฉบับก่อนและร่างปัจจุบันในประวัติเวอร์ชัน"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="เปรียบเทียบคำบรรยายฉบับที่บันทึกแล้วกับฉบับที่แก้ในแท็บนี้"></a></td>
-  </tr>
-  <tr>
-    <td align="center">เปรียบเทียบกับสแนปช็อต</td>
-    <td align="center">ตรวจการแก้ไขจากสองแท็บ</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="ตัวแก้ไขตัวละครพร้อมภาพตัวอย่างการ์ด"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="รายการในหนังสือโลกที่ทำงานจากบทสนทนาตัวอย่าง"></a></td>
-  </tr>
-  <tr>
-    <td align="center">ตัวแก้ไขตัวละคร</td>
-    <td align="center">ตัวอย่างการทำงานของหนังสือโลก</td>
+    <td align="center">ตัวตนผู้เล่น</td>
+    <td align="center">ตัวอย่างบริบทแบบออฟไลน์</td>
   </tr>
 </table>
 

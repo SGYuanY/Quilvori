@@ -8,62 +8,44 @@
 
 Quilvori помогает готовить материалы для SillyTavern: редактировать карточки и книги мира, дорабатывать их с выбранной моделью и экспортировать результат. Ручное редактирование, импорт, локальные проверки и резервные копии работают самостоятельно. Для функций ИИ нужен отдельно настроенный сервис моделей.
 
-## Крупное обновление · релиз 1.0.0
-
-Передайте письмо, и персонаж узнает тайну только в этой ветке. Создайте условие в книге мира, проверьте оба варианта в редакторе и разыграйте сцену в SillyTavern с помощью расширения из комплекта.
-
-Запись хода позволяет сравнить исходную реплику с повторной и проверить, какой текст попал в запрос к модели. Локальная корзина доступна из коллекции и со страницы резервных копий. После перезапуска из неё можно восстановить работы и их связи. Доступны сборки для Windows, macOS и браузера.
-
-В версии 1.0.1 при совместном разборе карточки и книги мира рекомендации с ошибочной цитатой или конфликтом правок помечаются отдельно. Остальные проверенные рекомендации доступны для просмотра. [Скачать Quilvori 1.0.1](https://github.com/SGYuanY/Quilvori/releases/tag/v1.0.1)
+[Скачать последний релиз (Windows, macOS, Web) и посмотреть список изменений](https://github.com/SGYuanY/Quilvori/releases/latest)
 
 ## Снимки экрана
 
-На снимках представлены вымышленная героиня Iris Vale и библиотека Alderwick Coast. Для сравнения ходов использованы ответы локальной тестовой модели, записанные в отдельном чате SillyTavern.
+На снимках показаны встроенные демонстрационные работы и пример темы.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Коллекция с обложками Iris Vale и Alderwick Coast"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori с обложками"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/story-conditions.png"><img src="docs/screenshots/story-conditions.png" alt="После передачи письма Iris Vale открывается запись о местонахождении капитана"></a></td>
-    <td width="50%"><a href="docs/screenshots/recycle-bin.png"><img src="docs/screenshots/recycle-bin.png" alt="В корзине видны связанные с Iris Vale портрет, эмоции, книга мира и быстрые ответы"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="Редактор книги мира с обложкой, списком записей и панелью редактирования"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Редактор карточки персонажа с предпросмотром слева"></a></td>
   </tr>
   <tr>
-    <td align="center">Проверка сюжетной развилки</td>
-    <td align="center">Восстановление персонажа и его связей</td>
+    <td align="center">Редактор книги мира</td>
+    <td align="center">Редактор персонажей</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Мастерская тем с палитрами и живым предпросмотром чата"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="ИИ-мастерская с тремя колонками"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Мастерская тем</td>
+    <td align="center">ИИ-мастерская</td>
   </tr>
 </table>
 
 <details>
-<summary>Показать сравнение ходов, работы, редакторы и историю версий</summary>
-
-<a href="docs/screenshots/turn-replay.png"><img src="docs/screenshots/turn-replay.png" alt="Два ответа и фрагмент книги мира, обнаруженный в обоих запросах"></a>
-
-Сравнение записанных ходов
+<summary>Показать персоны игрока и предпросмотр контекста</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/character-work-page.png"><img src="docs/screenshots/character-work-page.png" alt="Книга мира, набор эмоций, быстрые ответы и черновик Iris Vale"></a></td>
-    <td width="50%"><a href="docs/screenshots/shared-world-book.png"><img src="docs/screenshots/shared-world-book.png" alt="Три персонажа, использующих книгу мира Alderwick Coast"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Управление персонами игрока"></a></td>
+    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Локальный предпросмотр контекста и распределения токенов"></a></td>
   </tr>
   <tr>
-    <td align="center">Страница персонажа</td>
-    <td align="center">Общая книга мира</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/snapshot-comparison.png"><img src="docs/screenshots/snapshot-comparison.png" alt="Ранняя и текущая версии описания персонажа в истории изменений"></a></td>
-    <td width="50%"><a href="docs/screenshots/review-unsaved-edits.png"><img src="docs/screenshots/review-unsaved-edits.png" alt="Сохранённое описание Iris Vale и правки из текущей вкладки"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Сравнение со снимком</td>
-    <td align="center">Сравнение правок из двух вкладок</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Редактор персонажа с предварительным просмотром карточки"></a></td>
-    <td width="50%"><a href="docs/screenshots/world-book-trigger.png"><img src="docs/screenshots/world-book-trigger.png" alt="Записи книги мира, сработавшие на пример диалога"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Редактор персонажей</td>
-    <td align="center">Проверка активации записей</td>
+    <td align="center">Персоны игрока</td>
+    <td align="center">Локальный предпросмотр контекста</td>
   </tr>
 </table>
 
