@@ -181,7 +181,7 @@
         editor.innerHTML = '<div class="paper empty"><h3>选一条</h3><p class="muted">左边是按注入位置分的看板。点开一条来改。</p></div>';
         return;
       }
-      editor.innerHTML = `<div class="paper stack folds"><header class="ws-editor-heading"><div><p class="ws-address" data-no-translate>${UI.esc(book.name)}</p><h3 data-no-translate>${UI.esc(current.comment || '未命名')}</h3></div><div class="row"><button type="button" class="btn btn-small" id="lore-ai-organize">${root.TAWorkspace.icon('sections')}整理这条</button><button type="button" class="btn btn-small" id="lore-ai-edit">${root.TAWorkspace.icon('studio')}让 AI 帮忙改</button></div></header>
+      editor.innerHTML = `<div class="paper stack folds"><header class="ws-editor-heading"><div><p class="ws-address" data-no-translate>${UI.esc(book.name)}</p><h3 data-no-translate>${UI.esc(current.comment || '未命名')}</h3></div><div class="row"><button type="button" class="btn btn-small" id="lore-ai-organize">${root.TAWorkspace.icon('sections')}整理这条</button><button type="button" class="btn btn-small" id="lore-ai-edit">${root.TAWorkspace.icon('studio')}让 AI 帮忙改</button><button type="button" class="btn btn-small" data-act="ai-edit-entry">${UI.t('AI 结合全书改稿')}</button></div></header>
         <section data-story-editor></section>
         ${UI.fold('category', '分类', `<select data-field="category"><option value="">未分类</option>${Object.entries(root.NIJANOrganize.CATEGORIES).map(([value, label]) => `<option value="${value}"${current.category === value ? ' selected' : ''}>${UI.t(label)}</option>`).join('')}</select>`)}
         ${UI.fold('comment', '条目名', UI.text('comment', current.comment))}
@@ -220,6 +220,8 @@
           UI.markDirty('worldBooks',book.id); refreshContext();
         },
       });
+      editor.querySelector('[data-act="ai-edit-entry"]').onclick = () =>
+        root.NIJANStudio.openFor({kind:'world', bookId:book.id, entryId:current.id, useLinkedCard:true});
       editor.querySelector('#lore-ai-edit').onclick = () => root.NIJANStudio.openFor({ kind: 'world', bookId: book.id, entryId: current.id });
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
       UI.mountFolds(editor, 'lore');

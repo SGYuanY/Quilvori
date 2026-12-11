@@ -76,7 +76,7 @@
           </span>
           <div class="collection-heading-text">
             <div class="collection-title-row"><span class="collection-title-vine" aria-hidden="true"></span><h2 id="collection-heading">${UI.pageTitleMarkup()}</h2><span class="collection-title-vine" aria-hidden="true"></span></div>
-            <p>${tr('把喜欢的人物与世界，安放在这里。')}</p>
+            <p>${tr('把喜欢的人物与世界，安放在这里。')} <span class="qv-version" data-app-version data-no-translate>v${esc(root.QUILVORI_VERSION)}</span></p>
           </div>
         </div>
         <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>

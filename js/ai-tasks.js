@@ -1267,62 +1267,8 @@
         if (item) item.applied = false;
       });
   }
-  function referenceBook(book, query = "", targetIds = [], budget = 80000, {onlyRelevant=false} = {}) {
-    if (!book) return null;
-    const targets = new Set(targetIds),
-      entries = book.entries || [];
-    const available = entries.filter((entry) => !targets.has(entry.id) && (!onlyRelevant || entry.enabled !== false));
-    const terms = entries
-      .filter((entry) => targets.has(entry.id))
-      .flatMap((entry) => [entry.comment, ...(entry.keys || [])])
-      .filter((term) => typeof term === "string" && term.length >= 2);
-    const text = String(query).toLowerCase();
-    const ranked = available.map((entry, index) => ({
-      entry,
-      index,
-      size: JSON.stringify(entry).length,
-      score:
-        (entry.constant && entry.enabled !== false ? 2 : 0) +
-        [
-          entry.comment,
-          ...(entry.keys || []),
-          ...(entry.secondaryKeys || []),
-        ].filter(
-          (term) =>
-            typeof term === "string" &&
-            term.length >= 2 &&
-            text.includes(term.toLowerCase()),
-        ).length *
-          10 +
-        terms.filter((term) => String(entry.content || "").includes(term))
-          .length *
-          10,
-    }));
-    const fullSize = ranked.reduce((sum, row) => sum + row.size, 0);
-    let chosen = ranked;
-    if (onlyRelevant || fullSize > budget) {
-      let size = 0;
-      chosen = ranked
-        .filter((row) => row.score > 0)
-        .sort((a, b) => b.score - a.score || a.index - b.index)
-        .filter((row) => {
-          if (size + row.size > budget) return false;
-          size += row.size;
-          return true;
-        })
-        .sort((a, b) => a.index - b.index);
-    }
-    return Object.assign({}, copy(book), {
-      entries: chosen.map((row) => copy(row.entry)),
-      scope: {
-        mode: "reference",
-        totalEntries: entries.length,
-        includedEntryIds: chosen.map((row) => row.entry.id),
-        targetOriginalsIn: "targets",
-        targetEntryIds: [...targets],
-        omittedEntries: entries.length - targets.size - chosen.length,
-      },
-    });
+  function referenceBook(...args) {
+    return root.TAReferenceScope.referenceBook(...args);
   }
   function reviewBook(book, entryIds) {
     if (!book || !entryIds) return copy(book);
@@ -1351,6 +1297,7 @@
     copy,
     same,
     referenceBook,
+    describeReference: reference => root.TAReferenceScope.describeReference(reference),
     reviewBook,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

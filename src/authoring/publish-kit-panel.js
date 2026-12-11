@@ -134,7 +134,14 @@
       catch (error) {valid=false;status.textContent=t(error.message);}
       pngButton.disabled=busy || !imageReady;zipButton.disabled=busy || !imageReady || !valid;
     }
-    const posterBlob=()=>new Promise((resolve,reject)=>poster.toBlob(blob=>blob?resolve(blob):reject(new Error('portrait.encode')),'image/png'));
+    function posterBytes() {
+      // Snapshot the fixed-size poster during the click. A hidden or resizing
+      // window can defer canvas.toBlob beyond the native download gesture.
+      const prefix='data:image/png;base64,', url=poster.toDataURL('image/png');
+      if (!url.startsWith(prefix)) throw new Error('portrait.encode');
+      const encoded=url.slice(prefix.length);
+      return Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+    }
     async function download(kind) {
       if (busy || !imageReady || !mounted()) return;
       busy=true;
@@ -142,8 +149,7 @@
       controls.forEach(node=>{node.disabled=true;});
       try {
         if (kind==='png') {
-          const blob=await posterBlob();
-          if (mounted()) ui.downloadBlob(stem+'-poster.png',blob);
+          ui.downloadBlob(stem+'-poster.png',new Blob([posterBytes()],{type:'image/png'}));
         } else {
           const {card,book:world}=cleanCopy(), entries=structuredClone(selection()), paths=entries.map(e=>e.path);
           kit.validatePublishPaths(paths);
@@ -159,7 +165,7 @@
               case 'world': bytes=encoder.encode(JSON.stringify(formats.bookToWorldInfo(world),null,2));break;
               case 'regex': bytes=encoder.encode(JSON.stringify(formats.regexToExport([entry.row])[0],null,2));break;
               case 'qr': bytes=encoder.encode(JSON.stringify(formats.qrToExport(entry.row),null,2));break;
-              case 'poster': bytes=new Uint8Array(await (await posterBlob()).arrayBuffer());break;
+              case 'poster': bytes=posterBytes();break;
               case 'readme': bytes=encoder.encode(kit.buildReadme(card,stats,paths,t));break;
             }
             files.push({path:entry.path,bytes});

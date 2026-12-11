@@ -63,6 +63,9 @@
     if (book) next.worldBooks.unshift(book);
     if (card) next.characters.unshift(card);
     await ui.commitLibrary(next);
+    const item = card || book;
+    root.TASystemMessagePanel?.record({category:'storage',severity:'success',event:'资料导入',
+      title:item.name,summary:file.name,work:{kind:card ? 'character' : 'book',id:item.id,name:item.name}});
     return {card,book,avatarOmitted};
   }
   // webkitRelativePath starts at the directory explicitly chosen by the user.

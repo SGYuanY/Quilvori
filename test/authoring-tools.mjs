@@ -6,7 +6,7 @@ import {webcrypto} from 'node:crypto';
 
 function environment(){
   const env=vm.createContext({console,crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Uint32Array,btoa,atob,Event,dispatchEvent(){}});
-  for(const file of ['formats','store','ai-tasks','studio','creation-assist','studio-drafts','work-backup']){
+  for(const file of ['formats','store','pair-review','ai-tasks','studio','creation-assist','studio-drafts','work-backup']){
     vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env,{filename:file});
   }
   const lib=env.TAStore.emptyLibrary();

@@ -612,6 +612,29 @@
     }
     return body;
   }
+  function transportBody(protocol, messages, config, record, creative, outputLimit) {
+    const effort = record.reasoningEffort;
+    if (protocol === 'gemini') return geminiBody(messages, config, effort, creative);
+    if (protocol === 'anthropic') return anthropicBody(messages, config, record, creative, outputLimit);
+    if (protocol === 'responses') {
+      const body = {model:config.model,input:openAIInput(messages,true),stream:true,store:false};
+      if (effort !== 'auto') body.reasoning = {effort};
+      return body;
+    }
+    const body = {model:config.model,messages:openAIInput(messages,false),stream:true};
+    if (creative) body.temperature = config.temperature;
+    if (effort !== 'auto') body.reasoning_effort = effort;
+    return body;
+  }
+  // One placeholder character keeps native protocols from dropping an empty user turn.
+  function editEnvelopeSize(context) {
+    const config = load(), protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
+    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt('edit',context),'edit')}, {role:'user',content:'0'}];
+    // An unsupported Gemini effort is still reported by the actual transport on send.
+    const effort = config.protocol === 'gemini' && config.reasoningEffort === 'max' ? 'high' : config.reasoningEffort || 'auto';
+    return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
+      {reasoningEffort:effort}, false, protocol === 'anthropic' ? capabilities().maxTokens : undefined)).length)) - 1;
+  }
   const geminiBlocks = new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION']);
   const truncatedOutput = '模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
   function anthropicStop(reason, record) {
@@ -1029,6 +1052,7 @@
     return {text:record.output,reasoning:record.reasoning};
   }
   async function complete(messages, options) {
+    const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
     const config = load(),
       opts = options || {};
@@ -1051,6 +1075,7 @@
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
+      route,
       ...safeMetadata(opts.workRecord || {}),
       task: opts.task || "test",
       label: redact(opts.label || "接口测试"),
@@ -1076,26 +1101,17 @@
       for (let index = 0; index < protocols.length; index += 1) {
         const protocol = protocols[index];
         record.protocol = protocol;
-        let url, body;
+        let url;
         if (nativeGemini) {
           const model = geminiModelId(config.model);
           if (!model) throw new Error(tr('先选择一个模型。'));
           url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-          body = geminiBody(messages,config,record.reasoningEffort,opts.creative);
-        } else if (nativeClaude) {
-          url = base + '/messages';
-          body = anthropicBody(messages,config,record,opts.creative,outputLimit);
-        } else if (protocol === 'responses') {
-          url = base + '/responses';
-          body = {model:config.model,input:openAIInput(messages,true),stream:true,store:false};
-          if (record.reasoningEffort !== 'auto') body.reasoning = {effort:record.reasoningEffort};
-        } else {
-          url = base + '/chat/completions';
-          body = {model:config.model,messages:openAIInput(messages,false),stream:true};
-          if (opts.creative) body.temperature = config.temperature;
-          if (record.reasoningEffort !== 'auto') body.reasoning_effort = record.reasoningEffort;
-        }
+        } else url = base + (nativeClaude ? '/messages' : protocol === 'responses' ? '/responses' : '/chat/completions');
+        const body = transportBody(protocol, messages, config, record, opts.creative, outputLimit);
         const request = async () => {
+          const payload = JSON.stringify(body);
+          if (opts.task === 'edit' && payload.length > (root.TAReferenceScope?.requestLimit ?? 350000))
+            throw new Error(tr('本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。'));
           activity.begin();
           const response = await fetch(
             url,
@@ -1108,7 +1124,7 @@
                 "Content-Type": "application/json",
                 Accept: "text/event-stream, application/json",
               },
-              body: JSON.stringify(body),
+              body: payload,
             },
           );
           activity.headers(response.status);
@@ -1326,6 +1342,8 @@
       !String(input.brief || input.instruction || "").trim()
     )
       throw new Error("先写下创作要求。");
+    if (task === 'edit' && input.reference?.book?.scope?.overLimit)
+      throw new Error(tr('ref.limit', {count:input.reference.book.scope.fitEntries}));
     const serialized = JSON.stringify(input);
     if(input.writingReferences?.length && serialized.length>350000)throw new Error(tr('writing.tooMuch'));
     if(task==='pair-review' && serialized.length>350000)throw new Error(tr('pair.tooLarge'));
@@ -1352,7 +1370,9 @@
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
-        } : null,
+        } : task === 'edit' && input.targets?.length ? {work:input.targets[0].target === 'entry'
+          ? {kind:'book', id:input.bookId, name:input.reference?.book?.name}
+          : {kind:'character', id:input.targets[0].id, name:input.targets[0].name}} : null,
         scopeSummary:describeScope(task,options?.label,input,images),
       }),
     );
@@ -1563,7 +1583,7 @@
     modelsFromPayload,
     listModels,
     countTokens, tokenCountAvailability,
-    complete, imageBlock,
+    complete, imageBlock, editEnvelopeSize,
     runTask, taskLabel,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,

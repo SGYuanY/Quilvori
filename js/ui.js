@@ -68,12 +68,14 @@
 
   function toast(message, options = {}) {
     const host = document.getElementById('toasts');
-    if (!host) return;
-    const value = String(message || '');
+    const messages = root.TASystemMessagePanel;
+    const value = messages?.clean(String(message || '')) ?? String(message || '');
     if (!value.trim()) return;
     const t = (text) => root.TAI18n ? root.TAI18n.t(text) : text;
     const kind = options.kind || (/失败|错误|未能|不支持|超时/.test(value) ? 'error' : /^已|成功|完成/.test(value) ? 'success' : 'info');
-    const title = options.title || t({ success: '好了', error: '出了点问题', warning: '请留意', info: '小提醒' }[kind] || '提示');
+    const title = (options.title && (messages?.clean(options.title) ?? options.title)) || t({ success: '好了', error: '出了点问题', warning: '请留意', info: '小提醒' }[kind] || '提示');
+    const archived = messages?.toast(value, title, kind, options);
+    if (!host) return;
     const icon = root.TAWorkspace?.icon(kind === 'success' ? 'checkmark' : kind === 'error' ? 'tutorial' : 'studio') || '';
     const positions = () => new Map([...host.children].map((item) => [item, item.getBoundingClientRect().top]));
     const shift = (before) => before.forEach((top, item) => {
@@ -86,6 +88,7 @@
     const node = document.createElement('div');
     node.className = `toast toast-${['success', 'error', 'warning', 'info'].includes(kind) ? kind : 'info'}`;
     node.dataset.message = value;
+    if (archived) node.dataset.messageId = archived.id;
     if (options.id) node.dataset.toastId = options.id;
     node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     node.innerHTML = `<span class="toast-symbol" aria-hidden="true">${icon}</span><div class="toast-content"><strong class="toast-title"></strong><p class="toast-message"></p><div class="toast-actions"></div></div><button type="button" class="toast-close" aria-label="${esc(t('关闭提示'))}">${root.TAWorkspace?.icon('close') || '×'}</button><span class="toast-track" aria-hidden="true"><i></i></span>`;
@@ -93,7 +96,7 @@
     const body = node.querySelector('.toast-message'); body.textContent = value;
     const actions = node.querySelector('.toast-actions');
     let leaving = false;
-    const duration = options.duration || Math.min(15000, Math.max(options.action ? 10000 : 5600, value.length * 65));
+    const duration = Math.max(kind === 'error' ? 8000 : 0, options.duration || Math.min(15000, Math.max(options.action ? 10000 : 5600, value.length * 65)));
     const dismiss = (immediate = false) => {
       if (leaving) return; leaving = true;
       node.inert = true;
@@ -112,6 +115,13 @@
       };
       actions.appendChild(action);
     }
+    if (kind === 'error' && archived) {
+      const details = document.createElement('button');
+      details.type = 'button'; details.className = 'toast-action'; details.dataset.toastDetails = '';
+      details.textContent = t('查看详情');
+      details.onclick = () => { if (!leaving) { dismiss(); messages.open(archived.id); } };
+      actions.append(details);
+    }
     if (value.length > 96) {
       const expand = document.createElement('button'); expand.type = 'button'; expand.className = 'toast-expand'; expand.textContent = t('展开'); expand.setAttribute('aria-expanded', 'false');
       expand.onclick = () => { const on = body.classList.toggle('expanded'); expand.textContent = t(on ? '收起' : '展开'); expand.setAttribute('aria-expanded', String(on)); if (on) progress.pause(); };
@@ -124,8 +134,8 @@
     node.onpointerenter = () => progress.pause();
     const resume = () => { if (!leaving && !node.matches(':hover') && !node.contains(document.activeElement) && !body.classList.contains('expanded')) progress.play(); };
     node.onpointerleave = resume;
-    node.onfocusin = () => progress.pause();
-    node.onfocusout = () => requestAnimationFrame(resume);
+    node.addEventListener('focusin', () => progress.pause());
+    node.addEventListener('focusout', () => requestAnimationFrame(resume));
     shift(before);
     [...host.children].filter((item) => !item.classList.contains('toast-leaving')).slice(0, -3).forEach((item) => item.dismissToast?.());
     return { close: dismiss, element: node };
@@ -268,6 +278,7 @@
   }
 
   function showExport(file, summary) {
+    root.TASystemMessagePanel?.exported(file, summary, true);
     const host = document.getElementById('export-slip');
     if (!host) return;
     host.innerHTML = `<div class="export-slip" role="status"><b data-no-translate>${esc(file)}</b><span>${esc(summary)}</span><button type="button" class="btn btn-small" data-close>${esc(root.TAUI.t('知道了'))}</button></div>`;
@@ -302,7 +313,7 @@
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
-      toast('已复制');
+      toast(root.TAUI.t('已复制'), {kind:'success'});
     } catch (error) {
       const area = document.createElement('textarea');
       area.value = text;
@@ -310,7 +321,7 @@
       area.select();
       document.execCommand('copy');
       area.remove();
-      toast('已复制');
+      toast(root.TAUI.t('已复制'), {kind:'success'});
     }
   }
 
@@ -504,7 +515,9 @@
         await TAStore.save(state.lib,undefined,undefined,undefined,scopes);
         if (version !== editVersion) return false;
         resetDirty();
-        state.save = 'saved'; return true;
+        state.save = 'saved';
+        root.TASystemMessagePanel?.record({id:'storage-autosave', category:'storage', severity:'success', event:'资料库已保存', summary:root.TAUI.t('资料库已保存'), read:true});
+        return true;
       } catch (error) {
         if (version === editVersion) {
           if(error.code==='library-revision'){
@@ -512,7 +525,7 @@
             if(version!==editVersion)return false;
             revisionConflict=true;
           }
-          state.save = 'error'; toast(root.TAI18n.t(error.message),{kind:'error'});
+          state.save = 'error'; toast(root.TAI18n.t(error.message),{kind:'error',category:'storage',event:'资料库保存异常'});
         }
         return false;
       } finally { paintSave(); }
@@ -583,6 +596,7 @@
       if (typeof warning === 'string') toast(root.TAI18n.t(warning),{kind:'warning'});
       root.TASearch?.invalidate();
     } catch (error) {
+      root.TASystemMessagePanel?.record({category:'storage', severity:'error', event:'资料库保存异常', summary:error.message, detail:error.message});
       if (version === editVersion) state.save = prior === 'saved' ? 'saved' : 'dirty';
       if (state.save === 'dirty') state.timer = setTimeout(flush,320);
       throw error;
@@ -712,6 +726,7 @@
     if (importCard) importCard.textContent = tr('导入角色卡');
     if (importBook) importBook.textContent = tr('导入世界书');
     if (settingsButton) settingsButton.textContent = tr('设置');
+    root.TASystemMessagePanel?.paintBadge();
     if (demoButton) demoButton.textContent = tr('载入示例');
     if (clearButton) clearButton.textContent = tr('清空库');
     if (footNote) footNote.textContent = tr('示例会替换当前库。清空只删这台浏览器里的稿。');
@@ -920,7 +935,7 @@
       if (report.firstBookId) state.sel.book ||= report.firstBookId;
       const message = (root.TAI18n ? root.TAI18n.t('folder.readResult', report) : `已导入 ${report.cards} 张角色卡、${report.books} 本世界书；${report.unchanged} 个文件已读过。`);
       toast(message + (sourcePaths.chats ? ' · '+report.chats+' '+tChat() : ''), {
-        id:'folder-import', kind:report.failed.length ? 'warning' : 'success', duration:10000,
+        id:'folder-import', category:'storage', event:'资料导入', kind:report.failed.length ? 'warning' : 'success', duration:10000,
         action:report.updatedCardId && {label:root.TAUI.t('查看新版角色卡'), onClick:()=>
           root.TASearch.open({kind:'character',id:report.updatedCardId,field:'name',selectOnly:true})},
       });
@@ -1258,8 +1273,10 @@
       </label>
       <div class="row"><button type="button" class="btn btn-small" id="set-boot-replay">${tr('预览开机动画')}</button></div>
       <p class="help">${tr('每次全新打开时播放星仪启幕动画，可随时点击跳过。')}</p>
-      <div class="row"><button type="button" class="btn btn-primary" id="set-close">${tr('关闭')}</button></div>
+      <div class="row"><span class="qv-settings-version"><span>${tr('当前版本')}</span> <strong data-settings-version data-no-translate>Quilvori v${esc(root.QUILVORI_VERSION)}</strong></span>
+        <button type="button" class="btn btn-small" data-copy-version>${tr('复制版本号')}</button><button type="button" class="btn btn-primary" id="set-close">${tr('关闭')}</button></div>
     </div>`;
+    host.querySelector('[data-copy-version]').onclick = () => root.TAUI.copyText(root.QUILVORI_VERSION);
     host.querySelector('#set-lang').value = prefs.lang || 'en';
     host.querySelector('#set-teach').checked = prefs.teach !== false;
     host.querySelector('#set-json').checked = !!prefs.jsonMode;
@@ -1327,7 +1344,7 @@
         if (tab) document.getElementById(tab)?.click();
         if (focus) document.getElementById(focus)?.focus();
       }
-      toast(tr(error.message),{kind:'error'});
+      toast(tr(error.message),{kind:'error', category:'ai', event:'模型连接异常', settings:true});
     }
     const guardSetting = handler => event => {
       try { return handler(event); }
@@ -1485,6 +1502,9 @@
     };
     const reply = host.querySelector('#set-reply');
     const say = (text) => { reply.textContent = text; };
+    const connectionIssue = (detail, severity = 'error') => root.TASystemMessagePanel?.record({
+      category:'ai', severity, event:'模型连接异常', summary:detail, detail, settings:true,
+    });
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
       windowInput.value = '';
@@ -1509,7 +1529,9 @@
         paintInfo();
         say(names.length ? tr('已连接，共 {count} 个模型。选一个再用。', { count: names.length }) : tr('连上了，但接口没有返回模型。'));
       } catch (error) {
-        say(error.message || tr('连接失败'));
+        const detail = error.message || tr('连接失败');
+        connectionIssue(detail);
+        say(detail);
       }
     };
     host.querySelector('#set-test').onclick = async () => {
@@ -1517,13 +1539,15 @@
       if (!root.NIJANModel) return;
       try { flushSettings(); }
       catch (error) { restoreSetting(error); return; }
-      if (!root.NIJANModel.load().model) { say(tr('先选择一个模型。')); return; }
+      if (!root.NIJANModel.load().model) { const detail = tr('先选择一个模型。'); connectionIssue(detail,'warning'); say(detail); return; }
       say(tr('正在发送…'));
       try {
         const text = await root.NIJANModel.testMessage(host.querySelector('#set-ping').value);
         say(text.trim() ? `${tr('收到回复：')}\n${text}` : tr('没有收到回复。'));
       } catch (error) {
-        say(error.message || tr('没有收到回复。'));
+        const detail = error.message || tr('没有收到回复。');
+        if (!error.code) connectionIssue(detail);
+        say(detail);
       }
     };
     const close = async () => {
@@ -1651,6 +1675,7 @@
             <div class="search"><input id="search" type="search" aria-label="搜索角色卡、人设、世界书等" placeholder="搜索角色卡、人设、世界书等" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
             <button type="button" class="ws-command-trigger" data-workspace="command" aria-keyshortcuts="Control+K Meta+K" aria-label="${esc(tr('搜索或跳转'))}" title="${esc(tr('搜索或跳转'))} · ${commandKey}+K">${icon('search')}<kbd class="ws-key" data-no-translate>${commandKey} K</kbd></button>
             <button type="button" class="ws-icon-button" data-workspace="focus" aria-label="专注模式" title="专注模式" aria-pressed="false">${icon('focus')}</button>
+            <button type="button" class="ws-icon-button qv-message-trigger" data-shell="messages" aria-haspopup="dialog" aria-label="${esc(tr('系统消息中心'))}" data-has-error="false" data-ai-running="false">${icon('chat')}<span data-messages-badge data-no-translate hidden></span></button>
             <button type="button" class="ws-icon-button" data-workspace="settings" aria-label="设置" title="设置">${icon('settings')}</button>
             <span id="save-pill" class="pill"><i></i></span>
             <button type="button" id="review-window-edits" class="btn btn-small" hidden></button>
@@ -1678,6 +1703,7 @@
     document.querySelector('[data-shell="clear"]').onclick = confirmClear;
     document.querySelector('[data-shell="import-card"]').onclick = () => { go('characters'); setTimeout(() => document.querySelector('[data-act="import"]')?.click(), 0); };
     document.querySelector('[data-shell="import-book"]').onclick = () => { go('lore'); setTimeout(() => document.querySelector('#import-book')?.click(), 0); };
+    document.querySelector('[data-shell="messages"]').onclick = () => root.TASystemMessagePanel.open();
     document.querySelector('[data-shell="settings"]').onclick = openSettings;
     if (root.TAI18n) root.TAI18n.apply();
     const searchBox = document.getElementById('search');

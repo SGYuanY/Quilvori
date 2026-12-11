@@ -175,11 +175,12 @@
     s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;persist();
     return true;
   }
+  const hasId = (ids, id) => ids.some(value => root.TAStore.sameId(value, id));
   function card() {
-    return lib().characters.find((item) => item.id === data().cardId) || null;
+    return root.TAStore.byId(lib().characters, data().cardId);
   }
   function book() {
-    return lib().worldBooks.find((item) => item.id === data().bookId) || null;
+    return root.TAStore.byId(lib().worldBooks, data().bookId);
   }
   function cardContent(value) {
     if (!value) return null;
@@ -192,21 +193,21 @@
       ),
     );
   }
-  function bookContent(value) {
+  function bookContent(value, copyEntries = true) {
     return value
       ? {
           id: value.id,
           name: value.name,
           description: value.description || "",
-          entries: AI().copy(value.entries || []),
+          entries: copyEntries ? AI().copy(value.entries || []) : value.entries || [],
         }
       : null;
   }
-  function reference() {
+  function reference(copyEntries = true) {
     const s=data(), refs=s.mode==='create' ? s.creationReferences : s;
     return {
       card: cardContent(root.TAStore.byId(lib().characters,refs.cardId)),
-      book: bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId)),
+      book: bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId), copyEntries),
     };
   }
   function legacyDraft() {
@@ -222,7 +223,7 @@
     }
   }
   function modelReference(query, targets = []) {
-    const value = reference();
+    const value = reference(false);
     value.book = AI().referenceBook(
       value.book,
       query,
@@ -241,6 +242,22 @@
     );
     return value;
   }
+  function editReferences(s) {
+    let options = s.editReferences;
+    if (!options || !root.TAStore.sameId(options.bookId, s.bookId) ||
+        !['auto', 'full', 'selected'].includes(options.mode) || !Array.isArray(options.selectedIds)) {
+      options = s.editReferences = {bookId:s.bookId, mode:'auto', selectedIds:[]};
+    }
+    return options;
+  }
+  function linkedCard(bookId) {
+    const readers = root.TAWorkRelations.readers(lib(), bookId);
+    return root.TAStore.byId(readers, UI().state.sel.character) || readers[0];
+  }
+  function requestTooLarge(context) {
+    if (context.reference.book) return context.reference.book.scope.overLimit;
+    return root.NIJANModel.editEnvelopeSize(context) + root.TAReferenceScope.escapedLength(JSON.stringify(context)) > root.TAReferenceScope.requestLimit;
+  }
   function scopeKey() {
     const s = data();
     return JSON.stringify([
@@ -251,6 +268,8 @@
       s.cardFields.slice().sort(),
       s.entryFields.slice().sort(),
       s.selection,
+      ...(s.mode === 'edit' && s.editReferences?.mode && s.editReferences.mode !== 'auto' && root.TAStore.sameId(s.editReferences.bookId,s.bookId)
+        ? [s.editReferences.mode, s.editReferences.mode === 'selected' ? [...s.editReferences.selectedIds].sort() : []] : []),
     ]);
   }
   function editContext(instruction) {
@@ -266,7 +285,7 @@
       });
     if (s.kind === "world" && book() && s.entryFields.length)
       (book().entries || [])
-        .filter((entry) => s.entries.includes(entry.id))
+        .filter((entry) => hasId(s.entries, entry.id))
         .forEach((entry) =>
           targets.push({
             target: "entry",
@@ -280,16 +299,23 @@
       previous = s.plans.findLast(
         (plan) => plan.scope === key && plan.task === "edit",
       );
-    return {
+    const sources = reference(false);
+    const context = {
       instruction,
       targets,
       bookId: s.bookId,
-      reference: modelReference(instruction, targets),
+      reference: {card:sources.card, book:null},
       allowClear: s.allowClear,
       selection: AI().copy(s.selection),
       history: s.history.filter((item) => item.scope === key).slice(-8),
       previousProposal: previous ? previous.result : null,
     };
+    const engine = root.TAReferenceScope, empty = JSON.stringify(context);
+    const remaining = engine.requestLimit - empty.length + 'null'.length;
+    const wireBudget = engine.requestLimit - root.NIJANModel.editEnvelopeSize(context) - engine.escapedLength(empty) + 'null'.length;
+    context.reference.book = AI().referenceBook(sources.book, instruction, targets.filter(item => item.target === 'entry').map(item => item.id),
+      {...editReferences(s), fullBudget:remaining, wireBudget});
+    return context;
   }
   function current() {
     const s = data();
@@ -299,8 +325,8 @@
     }
     const b = book(),
       item =
-        (b && (b.entries || []).find((entry) => entry.id === s.focus)) ||
-        (b && (b.entries || []).find((entry) => s.entries.includes(entry.id)));
+        root.TAStore.byId(b?.entries, s.focus) ||
+        b?.entries.find(entry => hasId(s.entries, entry.id));
     return item ? { item, target: "entry", fields: s.entryFields } : null;
   }
   function display(value) {
@@ -469,7 +495,7 @@
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
         if(record)data().failedRecordId=record.id;
-        UI().toast(statusText(),{kind:'error',...(record && {action:{
+        UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
           label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
         }})});
         if (error.code === "needs-input") {
@@ -575,6 +601,10 @@
       scope = scopeKey();
     if (!instruction || !context.targets.length) {
       UI().toast(UI().t("先勾选要修改的条目或栏位，并写下要求。"));
+      return;
+    }
+    if (requestTooLarge(context)) {
+      UI().toast(UI().t('ref.limit', {count:context.reference.book?.scope.fitEntries || 0}), {kind:'warning'});
       return;
     }
     await execute("正在阅读选中内容，生成修改建议…", async (signal, active) => {
@@ -1095,7 +1125,7 @@
     return line.length > 18 ? `${line.slice(0, 18)}…` : line;
   }
   function choice(id, label, list, value) {
-    return `<label class="field"><span class="field-label">${label}</span><select id="${id}"><option value="">不选用</option>${list.map((item) => `<option value="${esc(item.id)}"${item.id === value ? " selected" : ""}>${esc(item.name || "未命名")}</option>`).join("")}</select></label>`;
+    return `<label class="field"><span class="field-label">${label}</span><select id="${id}"><option value="">不选用</option>${list.map((item) => `<option data-no-translate value="${esc(item.id)}"${root.TAStore.sameId(item.id, value) ? " selected" : ""}>${esc(item.name || "未命名")}</option>`).join("")}</select></label>`;
   }
   function preview(plan) {
     const pair=plan.task==='pair-review';
@@ -1546,10 +1576,84 @@
     return list.map(item=>{
       const title=esc(item.comment || UI().t("未命名")),id=esc(item.id);
       return `<div class="ai-target-row" ${targetMatches(item,filter) ? "" : "hidden"}>
-        <label class="check"><input type="checkbox" data-target="${id}" ${checked.includes(item.id) ? "checked" : ""}><span data-no-translate>${title}</span></label>
+        <label class="check"><input type="checkbox" data-target="${id}" ${hasId(checked, item.id) ? "checked" : ""}><span data-no-translate>${title}</span></label>
         <button type="button" class="ai-inspect" data-focus="${id}" data-no-translate aria-label="${inspect} · ${title}">${inspect}</button>
       </div>`;
     }).join("") || `<p class="help">${esc(UI().t("先选择或导入一份内容。"))}</p>`;
+  }
+  function mountReferencePanel(stage, s) {
+    const panel = stage.querySelector('[data-ref-scope-panel]');
+    if (!panel) return;
+    const t = UI().t, options = editReferences(s), sourceBook = book(), sourceCard = card();
+    const linked = sourceBook && !sourceCard && linkedCard(sourceBook.id);
+    const label = key => esc(t(key));
+    const names = {auto:'自动（8 万字内全发）', full:'尽量发送全书', selected:'手动挑选参考条目'};
+    panel.innerHTML = `<h3>${label('本次发给 AI 的参考资料')}</h3>
+      <div class="qv-ref-grid"><section data-ref-card data-state="${sourceCard ? 'complete' : 'missing'}">
+        <h4>${label('参考角色卡')}</h4>${sourceCard ? '<strong data-no-translate>'+esc(sourceCard.name)+'</strong> <span data-ref-card-tokens></span>' : '<strong>'+label('未选参考角色卡')+'</strong>'}
+        ${linked ? '<button type="button" class="btn btn-small" data-ref-pick-linked-card>'+label('选上关联角色卡')+' · <span data-no-translate>'+esc(linked.name)+'</span></button>' : ''}
+      </section><section data-ref-book><h4>${label('参考世界书')}</h4>
+        ${sourceBook ? '<strong data-no-translate>'+esc(sourceBook.name)+'</strong>' : label('未选参考世界书')}
+        <p data-ref-count></p><p data-ref-targets class="help"></p><p data-ref-notice role="status"></p>
+      </section></div>
+      ${sourceBook ? `<label class="field"><span class="field-label">${label('世界书参考范围')}</span>
+        <select data-ref-book-mode>${Object.entries(names).map(([key,name]) => '<option value="'+key+'">'+label(name)+'</option>').join('')}</select></label>
+        <div data-ref-manual hidden><input type="search" data-ref-search aria-label="${label('查找参考条目')}" placeholder="${label('查找参考条目')}"><div data-ref-options></div></div>
+        <details data-ref-included><summary>${label('查看本次包含的参考条目')}</summary><ul></ul></details>` : ''}`;
+    const get = selector => panel.querySelector(selector);
+    const pick = get('[data-ref-pick-linked-card]');
+    if (pick) pick.onclick = () => { s.cardId = linked.id; changeScope(); };
+    const select = get('[data-ref-book-mode]'), manual = get('[data-ref-manual]');
+    function paint() {
+      const context = editContext(s.instruction.trim()), info = AI().describeReference(context.reference);
+      const {book:scope} = info, limited = requestTooLarge(context);
+      const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), notice = get('[data-ref-notice]');
+      const cardTokens = get('[data-ref-card-tokens]');
+      if (cardTokens) cardTokens.textContent = t('ref.tokens', info.card);
+      count.textContent = scope.selected ? t('ref.count', scope) : '';
+      targets.textContent = scope.targets ? t('ref.targets', {count:scope.targets}) : '';
+      const autoOmitted = options.mode === 'auto' && scope.omitted > 0;
+      const state = limited || autoOmitted ? 'omitted' : !scope.selected ? 'missing' : 'complete';
+      get('[data-ref-book]').dataset.state = state;
+      notice.textContent = limited ? t('ref.limit', {count:scope.fitEntries}) : autoOmitted ? t('ref.omitted', {count:scope.omitted}) :
+        scope.selected && !scope.omitted ? t('完整参考') : '';
+      panel.dataset.overLimit = String(limited);
+      const submit = stage.querySelector('#ai-revise');
+      if (submit) submit.disabled = s.busy || limited;
+      if (select) {
+        select.value = options.mode; manual.hidden = options.mode !== 'selected';
+        get('[data-ref-included] ul').innerHTML = scope.entries.map(entry =>
+          '<li data-ref-included-id="'+esc(entry.id)+'" data-no-translate>'+esc(entry.name || t('未命名'))+'</li>').join('');
+      }
+    }
+    if (select) {
+      const choices = get('[data-ref-options]'), search = get('[data-ref-search]');
+      let available = [];
+      function showChoices() {
+        if (options.mode !== 'selected' || choices.childElementCount) return;
+        available = sourceBook.entries.filter(entry => s.kind !== 'world' || !s.entryFields.length || !hasId(s.entries, entry.id));
+        choices.innerHTML = available.map(entry => '<label class="check"><input type="checkbox" data-ref-entry="'+esc(entry.id)+'"'+
+          (hasId(options.selectedIds, entry.id) ? ' checked' : '')+'><span data-no-translate>'+esc(entry.comment || t('未命名'))+'</span></label>').join('');
+      }
+      select.onchange = () => { options.mode = select.value; showChoices(); persist(); paint(); };
+      search.oninput = () => {
+        const needle = search.value.trim().toLowerCase();
+        [...choices.children].forEach((row, i) => { row.hidden = !targetMatches(available[i], needle); });
+      };
+      choices.onchange = event => {
+        const item = root.TAStore.byId(available, event.target.dataset.refEntry);
+        if (!item) return;
+        options.selectedIds = options.selectedIds.filter(id => !root.TAStore.sameId(id, item.id));
+        if (event.target.checked) options.selectedIds.push(item.id);
+        persist(); paint();
+      };
+      showChoices();
+    }
+    let frame = 0;
+    stage.querySelector('#ai-instruction').addEventListener('input', () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (panel.isConnected) paint(); });
+    });
+    paint();
   }
   function studioHeading(s) {
     const pairMode=s.mode==="pair", panel=s.mode==="context"?'assembler':s.mode==="playtest"?'playtest':'';
@@ -1620,12 +1724,12 @@
             comment: UI().t(label),
           }));
     const checked = s.kind === "world" ? s.entries : s.cardFields;
-    const selectedTargets = list.filter((item) => checked.includes(item.id));
+    const selectedTargets = list.filter((item) => hasId(checked, item.id));
     const contextChips = `<div class="ws-context"><small>${UI().t('这次只改')}</small>${selectedTargets.slice(0, 6).map((item) => `<button type="button" class="ws-context-chip" data-context-remove="${esc(item.id)}" aria-label="${esc(UI().t('移出本次范围'))}: ${esc(item.comment)}"><span data-no-translate>${esc(item.comment)}</span>${root.TAWorkspace.icon('close')}</button>`).join('')}${selectedTargets.length > 6 ? `<span class="ws-context-empty">+${selectedTargets.length - 6}</span>` : ''}${!selectedTargets.length ? `<span class="ws-context-empty">${UI().t('先在左侧选择修改范围')}</span>` : ''}</div>`;
     stage.innerHTML = `<div class="ai-workbench mode-${s.mode}" data-busy="${s.busy}">${studioHeading(s)}
       <p id="ai-model-details" class="help" data-no-translate hidden></p>
       <div class="ai-reference-grid" ${pairMode ? "hidden" : ""}>${pairMode ? "" : choice("ai-card-pick", s.mode === "edit" && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${pairMode ? "" : choice("ai-book-pick", s.mode === "edit" && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
-      ${!pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
+      ${s.mode === "edit" ? '<section class="paper qv-ref-panel" data-ref-scope-panel></section>' : !pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
       <p class="ai-task-status" role="status" id="ai-status">${esc(statusText(s))}</p>${s.sourceLocation ? `<div class="review-location-notice"><span>原文地址：${esc(s.sourceLocation.label)}</span>${s.sourceReport ? '<button type="button" class="btn btn-small" id="ai-return-review">返回检查报告</button>' : ""}</div>` : ""}
       ${failedRecord ? `<button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}
       ${legacyDraft() ? '<div class="row"><p class="help">上个版本的创作草稿已保留，可先导出备份。</p><button class="btn btn-small" type="button" id="ai-export-legacy">导出旧版草稿</button></div>' : ""}
@@ -1689,6 +1793,7 @@
       <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || shownPlans.some(plan=>plan.id===s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${shownPlans.map(plan => root.TAStudioDrafts.delivery(plan) + preview(plan)).join("") || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
+    mountReferencePanel(stage, s);
     const bind = (selector, event, fn) => {
       const element = stage.querySelector(selector);
       if (element) element.addEventListener(event, fn);
@@ -1763,11 +1868,11 @@
           const target = s.kind === 'world' ? root.TAStore.byId(book()?.entries,input.dataset.target)?.id : input.dataset.target;
           if(target==null)return;
           if (input.checked) {
-            if (!values.includes(target)) values.push(target);
+            if (!hasId(values, target)) values.push(target);
             s.focus = target;
             if (s.kind === "character") s.focusField = input.dataset.target;
           } else {
-            const index = values.indexOf(target);
+            const index = values.findIndex(id => root.TAStore.sameId(id, target));
             if (index >= 0) values.splice(index, 1);
           }
           changeScope();
@@ -2058,8 +2163,8 @@
   function openFor(options) {
     const s = data();
     const sameScope = options.kind === 'character'
-      ? s.kind === 'character' && s.cardId === options.cardId
-      : s.kind === 'world' && s.bookId === options.bookId && s.entries.length === 1 && s.entries[0] === options.entryId;
+      ? s.kind === 'character' && root.TAStore.sameId(s.cardId, options.cardId)
+      : s.kind === 'world' && root.TAStore.sameId(s.bookId, options.bookId) && s.entries.length === 1 && root.TAStore.sameId(s.entries[0], options.entryId);
     if (!sameScope) s.instruction = '';
     s.mode = 'edit'; s.kind = options.kind === 'character' ? 'character' : 'world';
     s.selection = null; s.sourceLocation = null; s.sourceReport = null; s.targetQuery = '';
@@ -2070,6 +2175,10 @@
       s.focusField = s.cardFields[0] || 'description'; s.focus = s.focusField;
     } else {
       s.bookId = root.TAStore.byId(lib().worldBooks,options.bookId)?.id ?? '';
+      if (options.useLinkedCard) {
+        s.cardId = linkedCard(s.bookId)?.id ?? '';
+        s.editReferences = {bookId:s.bookId, mode:'auto', selectedIds:[]};
+      }
       if(Object.hasOwn(options,'referenceCardId'))s.cardId=root.TAStore.byId(lib().characters,options.referenceCardId)?.id ?? '';
       const entry = root.TAStore.byId(book()?.entries,options.entryId);
       s.entries = entry ? [entry.id] : []; s.focus = entry?.id ?? '';

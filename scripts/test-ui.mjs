@@ -90,6 +90,7 @@ try {
     exercise:'workbench-ui.cjs', restart:'workbench-ui.cjs', navigation:'ai-navigation-ui.cjs',
     compatibility:'creative-compat-ui.cjs', 'compatibility-restart':'creative-compat-ui.cjs',
     expressions:'expression-export-ui.cjs', themes:'theme-import-ui.cjs','theme-panel':'theme-st-panel-ui.cjs', 'theme-workshop':'theme-workshop-ui.cjs',
+    'system-messages':'system-messages-ui.cjs',
   };
   const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
   for (const [phase,test] of Object.entries(phases)) {
