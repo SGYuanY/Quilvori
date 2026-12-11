@@ -3,28 +3,42 @@
   'use strict';
   const words = /[\p{L}\p{N}_]/u;
   const wide = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
-  function tokenWeight(ch) {
-    if (wide.test(ch)) return 1.4;
-    if (/\p{Extended_Pictographic}/u.test(ch)) return 2;
-    if (words.test(ch)) return ch.charCodeAt(0) > 127 ? .55 : .25;
-    return /\s/u.test(ch) ? .23 : .65;
+  // Family-level approximations. Keep the original per-code-point arithmetic for balanced.
+  const tokenProfiles = Object.freeze({
+    balanced: Object.freeze({wide:1.4, latin:.25, otherWord:.55, space:.23, symbol:.65, emoji:2}),
+    openai:   Object.freeze({wide:.95, latin:.25, otherWord:.45, space:.16, symbol:.56, emoji:1.8}),
+    claude:   Object.freeze({wide:1.25, latin:.28, otherWord:.52, space:.20, symbol:.70, emoji:2.2}),
+    gemini:   Object.freeze({wide:1.05, latin:.24, otherWord:.47, space:.18, symbol:.60, emoji:1.7}),
+    deepseek: Object.freeze({wide:.75, latin:.29, otherWord:.50, space:.17, symbol:.62, emoji:2}),
+  });
+  const weightsFor = profile => Object.hasOwn(tokenProfiles,profile) ? tokenProfiles[profile] : tokenProfiles.balanced;
+  function tokenWeight(ch, weights = tokenProfiles.balanced) {
+    if (wide.test(ch)) return weights.wide;
+    if (/\p{Extended_Pictographic}/u.test(ch)) return weights.emoji;
+    if (words.test(ch)) return ch.charCodeAt(0) > 127 ? weights.otherWord : weights.latin;
+    return /\s/u.test(ch) ? weights.space : weights.symbol;
   }
-  function estimate(value) {
+  function estimate(value, profile = 'balanced') {
+    const weights = weightsFor(profile);
     let chars = 0, units = 0;
-    for (const ch of String(value ?? '')) { chars++; units += tokenWeight(ch); }
+    for (const ch of String(value ?? '')) { chars++; units += tokenWeight(ch,weights); }
     return { chars, tokens: Math.ceil(units) };
   }
   const sizes = new WeakMap();
-  function entrySize(entry) {
-    if (sizes.get(entry)?.content !== (entry.content ?? '')) {
-      sizes.set(entry, {content:entry.content ?? '', size:estimate(entry.content)});
+  function entrySize(entry, profile = 'balanced') {
+    const content = entry.content ?? '', weights = weightsFor(profile);
+    let cached = sizes.get(entry);
+    if (!cached || cached.content !== content) {
+      cached = {content, profiles:new Map()};
+      sizes.set(entry,cached);
     }
-    return sizes.get(entry).size;
+    if (!cached.profiles.has(weights)) cached.profiles.set(weights,estimate(content,profile));
+    return cached.profiles.get(weights);
   }
-  function totals(book) {
+  function totals(book, profile) {
     const stats = {tokens:0, chars:0, enabled:0, constants:0, constantTokens:0, constantChars:0};
     for (const entry of book.entries) {
-      const size = entrySize(entry);
+      const size = entrySize(entry,profile);
       stats.tokens += size.tokens; stats.chars += size.chars;
       if (entry.enabled === false) continue;
       stats.enabled++;
@@ -145,7 +159,7 @@
       // Object.keys(native.entries) enumerates array-index UIDs numerically,
       // followed by larger (non-index) UIDs in original insertion order.
       const nativeRank=uids[index]<0xffffffff ? uids[index] : 0xffffffff+index;
-      const size=parsed.text===entry.content ? entrySize(entry) : estimate(parsed.text);
+      const size=parsed.text===entry.content ? entrySize(entry,options.tokenProfile) : estimate(parsed.text,options.tokenProfile);
       let storyStatus='';
       if(rules?.hasRule(entry)){
         const rule=rules.rule(entry);
@@ -193,7 +207,7 @@
         if (!result.reason) {
           // Count separators in the budget. An over-budget candidate stops later
           // ordinary allocations. Entries exempt from the cap still occupy space.
-          const cost = estimate(text + '\n').tokens;
+          const cost = estimate(text + '\n',options.tokenProfile).tokens;
           const mayExpand = probe && text.includes('{{');
           const conditional = probe && (conditionalRound || result.conditional || candidate.storyStatus==='noEvents' || runtimeChecks(candidate,result.reason).length>0);
           const maxCost=mayExpand ? Infinity : cost, minCost=mayExpand ? 0 : cost;
@@ -246,7 +260,7 @@
       // ST prepends all regular slots and appends outlets after sorting by order.
       rows.sort((a,b)=>(b.entry.order ?? 100)-(a.entry.order ?? 100));
       if (!outlet) rows.reverse();
-      const size = estimate(rows.map(row=>row.text).join('\n'));
+      const size = estimate(rows.map(row=>row.text).join('\n'),options.tokenProfile);
       if (outlet) outletTokens += size.tokens;
       else { chars += size.chars; spent += size.tokens; }
     }
@@ -485,5 +499,5 @@
     });
     return {book:result,changes};
   }
-  root.TAContext = {estimate, entrySize, totals, simulate, suggestions, analyze, relations, matchesEntry, directoryPage, characterChecks, buildEdition, edition:(book,options)=>buildEdition(book,options).book};
+  root.TAContextTools = root.TAContext = {tokenProfiles, estimate, entrySize, totals, simulate, suggestions, analyze, relations, matchesEntry, directoryPage, characterChecks, buildEdition, edition:(book,options)=>buildEdition(book,options).book};
 })(globalThis);

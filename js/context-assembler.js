@@ -72,7 +72,7 @@
         }
         const settings = { budget: input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
             scanDepth: input.scanDepth ?? Number(book?.stBookFields?.scan_depth ?? 2),
-            recursion: input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene: input.storyScene };
+            recursion: input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene: input.storyScene, tokenProfile: input.tokenProfile };
         const run = book && app.TAContext.simulate(book, scanText, settings);
         const simulation = { selected: run?.selected ?? [], skipped: run?.skipped ?? [], verifyInST: run?.verifyInST ?? [],
             budgetUsed: run?.budgetUsed ?? 0, limit: run?.limit ?? nonnegative(settings.budget, 2048) };
@@ -184,7 +184,7 @@
                 block.omittedReason = 'assembler.emptyBlock';
                 continue;
             }
-            Object.assign(block, app.TAContext.estimate(block.text));
+            Object.assign(block, app.TAContext.estimate(block.text, input.tokenProfile));
             totalChars += block.chars;
             totalTokens += block.tokens;
             byCategory[block.category].chars += block.chars;
@@ -227,6 +227,18 @@
     follow:['跟随角色关联','Use linked book','関連ブックを使う','Связанная книга','연결된 책 사용','ใช้หนังสือที่เชื่อมกับตัวละคร'],
     window:['上下文窗口（token）','Context window (tokens)','コンテキスト長（トークン）','Окно контекста (токены)','컨텍스트 창 (토큰)','ขนาดบริบท (โทเคน)'],
     windowPresets:['选择常用窗口大小','Common window sizes','標準サイズを選択','Готовые размеры окна','자주 쓰는 창 크기','ขนาดบริบทที่ใช้บ่อย'],
+    curve:['分词估算曲线','Token estimation profile','トークン推定プロファイル','Профиль оценки токенов','토큰 추정 프로필','โปรไฟล์ประมาณจำนวนโทเคน'],
+    'curve.balanced':['通用（均衡）','Balanced (general purpose)','汎用（バランス）','Универсальный','범용 (균형)','ทั่วไป (สมดุล)'],
+    'curve.openai':['OpenAI','OpenAI','OpenAI','OpenAI','OpenAI','OpenAI'],
+    'curve.claude':['Claude','Claude','Claude','Claude','Claude','Claude'],
+    'curve.gemini':['Gemini','Gemini','Gemini','Gemini','Gemini','Gemini'],
+    'curve.deepseek':['DeepSeek','DeepSeek','DeepSeek','DeepSeek','DeepSeek','DeepSeek'],
+    count:['精准测算 Token','Count tokens with model','モデルでトークン数を計測','Подсчитать токены моделью','모델로 토큰 수 측정','นับโทเคนด้วยโมเดล'],
+    countHelp:['点击后会将拼装好的消息发送给当前模型测算。','Sends the assembled messages to the selected provider when clicked.','クリックすると、組み立てたメッセージを選択中のプロバイダーに送信します。','При нажатии собранные сообщения отправляются выбранному сервису для подсчёта.','누르면 조립한 메시지를 선택한 서비스에 전송해 측정합니다.','เมื่อกด ระบบจะส่งข้อความที่ประกอบแล้วไปยังผู้ให้บริการที่เลือกเพื่อนับโทเคน'],
+    counting:['正在向模型测算…','Counting tokens…','トークン数を計測中…','Идёт подсчёт токенов…','토큰 측정 중…','กำลังนับโทเคน…'],
+    exact:['模型实测 {exact} token（与本地估算相差 {diff}）','Model count: {exact} tokens ({diff} vs. local estimate)','モデル実測 {exact} トークン（推定との差 {diff}）','По данным модели: {exact} токенов (разница с оценкой: {diff})','모델 실측 {exact}토큰 (로컬 추정치와의 차이 {diff})','โมเดลนับได้ {exact} โทเคน (ต่างจากค่าประมาณในเครื่อง {diff})'],
+    exactOver:['实测超出上下文窗口 {n} token。','The measured input exceeds the context window by {n} tokens.','実測値がコンテキスト長を {n} トークン超えています。','По точному подсчёту окно контекста превышено на {n} токенов.','실측 입력이 컨텍스트 창을 {n}토큰 초과합니다.','จำนวนที่วัดได้เกินขนาดบริบท {n} โทเคน'],
+    exactFits:['实测在上下文窗口内，还可容纳 {n} token。','The measured input fits, with {n} tokens remaining.','実測値はコンテキスト長の範囲内です。残りは {n} トークンです。','Ввод помещается в окно контекста. Осталось токенов: {n}.','실측 입력이 컨텍스트 창에 들어가며 {n}토큰이 남습니다.','จำนวนที่วัดได้อยู่ในขนาดบริบท เหลืออีก {n} โทเคน'],
     sample:['样例对话','Sample dialogue','サンプル会話','Пример диалога','예시 대화','บทสนทนาตัวอย่าง'],
     sampleHelp:['每个非空行是一条消息。可用 user:、assistant: 或 system: 标明身份，未标明的行按用户消息处理。','Each nonempty line is a message. Prefix a line with user:, assistant: or system: to set its role. Unmarked lines use user.','空でない各行を1件のメッセージとします。user:、assistant:、system: でロールを指定できます。省略時は user です。','Каждая непустая строка — сообщение. Укажите роль префиксом user:, assistant: или system:. Без префикса используется user.','빈 줄을 제외한 각 줄이 메시지입니다. user:, assistant:, system:으로 역할을 지정하세요. 기본값은 user입니다.','แต่ละบรรทัดที่ไม่ว่างคือหนึ่งข้อความ ใส่ user:, assistant: หรือ system: เพื่อระบุบทบาท บรรทัดที่ไม่ระบุถือเป็น user'],
     greeting:['主开场白','First greeting','最初の挨拶','Первое приветствие','첫 인사말','คำทักทายแรก'],
@@ -328,12 +340,15 @@
   function linkedBook(lib,card) { return root.TAStore.byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId); }
   function mount(host,lib,preferredCardId) {
     const core=root.TAContextAssembler, byId=root.TAStore.byId;
-    const reportedWindow=()=>root.NIJANModel?.capabilities().context || 8192;
+    const reportedWindow=()=>{
+      const info=root.NIJANModel?.capabilities();
+      return info?.manual || info?.context || 8192;
+    };
     let draft=drafts.get(lib);
     if(!draft){
       const card=byId(lib.characters,preferredCardId);
       draft={cardId:card?.id,bookId:linkedBook(lib,card)?.id,manualBook:false,personaId:null,presetId:null,window:null,
-        budget:null,scanDepth:null,recursion:null,dialogue:'',greetingIndex:0,fromGreeting:false,caseId:null};
+        budget:null,scanDepth:null,recursion:null,tokenProfile:'balanced',dialogue:'',greetingIndex:0,fromGreeting:false,caseId:null};
       drafts.set(lib,draft);
     }
     const selectedCard=()=>byId(lib.characters,draft.cardId), selectedBook=()=>byId(lib.worldBooks,draft.bookId);
@@ -353,7 +368,10 @@
     recursive.type='checkbox';recursive.dataset.assemblerInput='recursion';
     const recurLabel=node('label',null,'check');recurLabel.append(recursive,node('span',tr('递归扫描')));
     const parameters=node('div',null,'assembler-pickers');
-    parameters.append(windowField,field(tr('世界书预算（token）'),budget),field(tr('扫描最近消息数'),scan),recurLabel);
+    const curve=node('select');curve.dataset.assemblerInput='tokenProfile';
+    for(const id of Object.keys(root.TAContext.tokenProfiles)) curve.add(option(t('curve.'+id),id));
+    curve.value=draft.tokenProfile;
+    parameters.append(windowField,field(t('curve'),curve),field(tr('世界书预算（token）'),budget),field(tr('扫描最近消息数'),scan),recurLabel);
     const sample=authored('textarea');sample.dataset.assemblerDialogue='';sample.rows=4;sample.value=draft.dialogue;
     sample.setAttribute('aria-describedby','assembler-dialogue-help');
     const sampleHelp=node('small',t('sampleHelp'),'help');sampleHelp.id='assembler-dialogue-help';
@@ -384,13 +402,50 @@
     const totals=node('strong'),bar=node('div',null,'assembler-bar'),legend=node('ul',null,'assembler-legend');
     bar.setAttribute('aria-hidden','true');
     const warning=node('p',null,'assembler-warning'),positionNote=node('p',t('position9'),'help');
-    warning.setAttribute('role','status');summary.append(totals,bar,legend,warning,positionNote,node('small',t('estimate'),'help'));
+    const numbers=node('div',null,'row'),exact=node('span'),count=button(t('count')),cancel=button(tr('取消'));
+    const countActions=node('div',null,'row'),countStatus=node('small',null,'help');
+    count.dataset.assemblerCount='';cancel.dataset.assemblerCancel='';exact.dataset.assemblerExact='';
+    exact.setAttribute('role','status');countStatus.setAttribute('role','status');
+    numbers.append(totals,exact);countActions.append(count,cancel,countStatus);
+    warning.setAttribute('role','status');summary.append(numbers,bar,legend,warning,positionNote,node('small',t('estimate'),'help'),countActions);
     const order=fold(t('order'),true),copy=button(t('copy'));copy.dataset.assemblerCopy='';
     const orderList=node('ol',null,'assembler-blocks');order.append(copy,orderList);
     const triggers=fold(t('triggers'),true),report=node('div',null,'assembler-report');triggers.append(report);
     host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers);
-    let result;
+    let result, frame, pendingCount;
     const fmt=new Intl.NumberFormat(root.TAI18n.prefs.lang), pct=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
+    const signed=new Intl.NumberFormat(root.TAI18n.prefs.lang,{signDisplay:'exceptZero'});
+    function clearCount() {
+      pendingCount?.abort();pendingCount=undefined;
+      exact.textContent='';exact.hidden=true;
+      countStatus.textContent='';
+    }
+    function countControls() {
+      const available=root.NIJANModel?.tokenCountAvailability?.();
+      const hasMessages=result.blocks.some(block=>block.included);
+      count.disabled=!!pendingCount || !available?.ok || !hasMessages;
+      cancel.hidden=!pendingCount;
+      if(pendingCount)countStatus.textContent=t('counting');
+      else if(!available?.ok)countStatus.textContent=available?.message || tr('精准测算需要 Gemini 或 Claude 原生协议。');
+      else countStatus.textContent=t(hasMessages?'countHelp':'empty');
+    }
+    count.onclick=async()=>{
+      if(frame!==undefined){cancelAnimationFrame(frame);frame=undefined;paint();}
+      countControls();
+      if(count.disabled)return;
+      clearCount();
+      const controller=new AbortController();
+      pendingCount=controller;countControls();
+      const measured=await root.NIJANModel.countTokens(core.toModelMessages(result),{signal:controller.signal});
+      if(controller!==pendingCount || !summary.isConnected || root.TAUI.state.lib!==lib)return;
+      pendingCount=undefined;countControls();
+      if(!measured.ok){countStatus.textContent=measured.message;return;}
+      const tokens=measured.tokens;
+      exact.textContent=t('exact',{exact:fmt.format(tokens),diff:signed.format(tokens-result.totalTokens)});
+      exact.hidden=false;
+      countStatus.textContent=t(tokens>result.contextWindow?'exactOver':'exactFits',{n:fmt.format(Math.abs(tokens-result.contextWindow))});
+    };
+    cancel.onclick=()=>{clearCount();countControls();countStatus.textContent=tr('已取消精准测算。');};
     function drawOrder() {
       orderList.replaceChildren();if(!order.open)return;
       if(!result.blocks.length){orderList.append(node('li',t('empty'),'help'));return;}
@@ -439,12 +494,13 @@
       }
     }
     function paint() {
+      clearCount();
       const persona=byId(lib.personas,draft.personaId),test=selectedCase();
       result=core.assemble({card:selectedCard(),book:selectedBook(),persona,preset:byId(lib.promptPresets,draft.presetId),
         dialogue:draft.dialogue,...(draft.fromGreeting?{messages:[{role:'assistant',content:draft.dialogue}]}:{}),
         budget:draft.budget ?? Number(selectedBook()?.stBookFields?.token_budget ?? 2048),
         scanDepth:draft.scanDepth ?? Number(selectedBook()?.stBookFields?.scan_depth ?? 2),recursion:recursive.checked,
-        contextWindow:draft.window ?? reportedWindow(),storyScene:test?.dialogue===draft.dialogue ? test.storyScene : undefined});
+        contextWindow:draft.window ?? reportedWindow(),tokenProfile:draft.tokenProfile,storyScene:test?.dialogue===draft.dialogue ? test.storyScene : undefined});
       totals.textContent=t('total',{tokens:fmt.format(result.totalTokens),chars:fmt.format(result.totalChars),
         window:fmt.format(result.contextWindow),percent:pct.format(result.utilization)});
       warning.hidden=!result.overLimit;warning.textContent=result.overLimit?t('over',{n:fmt.format(result.totalTokens-result.contextWindow)}):'';
@@ -456,12 +512,12 @@
         item.append(swatch,node('span',t(key)),node('small',fmt.format(stat.tokens)+' · '+pct.format(stat.share)));legend.append(item);
       }
       copy.disabled=!result.blocks.some(block=>block.included);
-      drawOrder();drawReport();
+      countControls();drawOrder();drawReport();
     }
-    let frame;
     function schedule() {
+      clearCount();countControls();
       if(frame!==undefined)return;
-      frame=requestAnimationFrame(()=>{frame=undefined;if(host.isConnected)paint();});
+      frame=requestAnimationFrame(()=>{frame=undefined;if(summary.isConnected)paint();});
     }
     const updateBook=()=>{
       draft.budget=null;draft.scanDepth=null;draft.recursion=null;draft.caseId=null;resetBookControls();
@@ -478,6 +534,7 @@
     follow.onclick=()=>{draft.manualBook=false;draft.bookId=linkedBook(lib,selectedCard())?.id;bookPick.value=String(draft.bookId ?? '');updateBook();paint();};
     personaPick.onchange=()=>{draft.personaId=byId(lib.personas,personaPick.value)?.id;paint();};
     presetPick.onchange=()=>{draft.presetId=byId(lib.promptPresets,presetPick.value)?.id;paint();};
+    curve.onchange=()=>{draft.tokenProfile=curve.value;paint();};
     for(const [el,key] of [[windowInput,'window'],[budget,'budget'],[scan,'scanDepth']]){
       el.oninput=()=>{if(el.validity.valid && Number.isSafeInteger(el.valueAsNumber)){draft[key]=el.valueAsNumber;schedule();}};
       el.onchange=()=>{if(!el.value || !el.validity.valid){el.value=key==='window' ? draft.window ?? reportedWindow() :
@@ -500,9 +557,20 @@
     };
     order.ontoggle=drawOrder;triggers.ontoggle=drawReport;
     paint();
-    root.NIJANModel?.ready?.then(()=>{if(host.isConnected && draft.window===null && Number(windowInput.value)!==reportedWindow()){
-      windowInput.value=reportedWindow();paint();
-    }});
+    function connectionChanged() {
+      if(draft.window===null)windowInput.value=reportedWindow();
+      paint();
+    }
+    const lifetime=new AbortController();
+    root.addEventListener('quilvori-credential-status',connectionChanged,{signal:lifetime.signal});
+    root.addEventListener('pagehide',()=>{clearCount();countControls();},{signal:lifetime.signal});
+    // Both Studio tabs and SPA navigation replace the stage's immediate children.
+    const removed=new MutationObserver(()=>{
+      if(summary.isConnected)return;
+      clearCount();cancelAnimationFrame(frame);removed.disconnect();lifetime.abort();
+    });
+    removed.observe(host.closest('#stage') || host.parentNode,{childList:true});
+    root.NIJANModel?.ready?.then(()=>{if(summary.isConnected)connectionChanged();});
   }
   root.TAContextAssemblerPanel={mount};
 })(globalThis);

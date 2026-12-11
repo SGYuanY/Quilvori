@@ -28,6 +28,36 @@ test('book costs include all text, while constant overhead uses enabled constant
   draft.entries[0].content='新的文字';
   assert.equal(C.entrySize(draft.entries[0]).chars,4); assert.equal(C.totals(draft).constantChars,4);
 });
+test('balanced reproduces the original code-point weights and rounding, including floating-point boundaries',()=>{
+  for(const value of [null,undefined,'',42,'𠀀Ａa한あアกαé_9 ,.\n🙂','?!'.repeat(30),'abc'.repeat(400),' '.repeat(100)]){
+    let chars=0,units=0;
+    for(const ch of String(value??'')){
+      chars++;
+      if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u.test(ch))units+=1.4;
+      else if(/\p{Extended_Pictographic}/u.test(ch))units+=2;
+      else if(/[\p{L}\p{N}_]/u.test(ch))units+=ch.charCodeAt(0)>127?.55:.25;
+      else units+=/\s/u.test(ch)?.23:.65;
+    }
+    for(const curve of [undefined,'balanced','unknown','constructor'])
+      assert.deepEqual(native(C.estimate(value,curve)),{chars,tokens:Math.ceil(units)});
+  }
+});
+test('family estimates flow through cached entry sizes, totals, directive stripping, group costs and world budgets',()=>{
+  assert.equal(C,sandbox.TAContextTools);
+  const content='星港航路 night, Ω! 🙂\n'.repeat(8),row=entry(0,{constant:true,content}),source=book(row);
+  const expected={balanced:[93,94],openai:[73,73],claude:[91,91],gemini:[76,77],deepseek:[71,72]};
+  assert.deepEqual(Object.keys(C.tokenProfiles).sort(),Object.keys(expected).sort());
+  for(const [curve,[tokens,withSeparator]] of Object.entries(expected)){
+    assert.deepEqual(native(C.entrySize(row,curve)),{chars:136,tokens});
+    const sum=C.totals(source,curve);assert.equal(sum.tokens,tokens);assert.equal(sum.constantTokens,tokens);
+    const run=C.simulate(book(entry(1,{content:'@@activate\n'+content,position:'outlet',outletName:'news'})),'',{tokenProfile:curve,budget:95});
+    assert.equal(run.selected[0].cost,tokens);assert.equal(run.outletTokens,tokens);assert.equal(run.budgetUsed,withSeparator);
+    assert.equal(C.simulate(source,'',{tokenProfile:curve,budget:withSeparator}).skipped[0].reason,'超出预算');
+    assert.equal(C.simulate(source,'',{tokenProfile:curve,budget:withSeparator+1}).spent,tokens);
+  }
+  row.content='新';
+  assert.equal(C.entrySize(row,'deepseek').tokens,1);assert.equal(C.entrySize(row,'balanced').tokens,2);
+});
 test('all four ST secondary rules distinguish none, some and all matches',()=>{
   const rules=[0,1,2,3].map(logic=>entry(String(logic),{keys:['base'],secondaryKeys:['alpha','beta'],selective:true,selectiveLogic:logic}));
   for (const [sample,expected] of [['base',['1','2']],['base alpha',['0','1']],['base alpha beta',['0','3']]]) {

@@ -125,7 +125,7 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
       };
       try{
         openSettings();
-        for(const name of ['openai','gemini','deepseek','openrouter','ollama']){
+        for(const name of ['openai','gemini','anthropic','deepseek','openrouter','ollama']){
           const before=read().storageRevision;
           choose(name);await api.flushCredentials();
           const stored=read(),profile=stored.profiles.find(p=>p.id===stored.active);
@@ -155,6 +155,7 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
     assert.deepEqual(presets.states,[
       ['https://api.openai.com/v1','auto',true,true],
       ['https://generativelanguage.googleapis.com/v1beta','gemini',true,true],
+      ['https://api.anthropic.com/v1','anthropic',true,true],
       ['https://api.deepseek.com/v1','chat',true,true],
       ['https://openrouter.ai/api/v1','chat',true,true],
       ['http://localhost:11434/v1','chat',true,true],
@@ -166,13 +167,13 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
     await run(()=>{document.querySelector('.ai-task-log').open=true;});
     await wait(()=>document.querySelector('[data-task-thought]')?.textContent==='Fixture summary' &&
       document.querySelector('[data-task-output]')?.textContent==='Fixture answer','Gemini summary and answer in separate task log fields');
-    console.log('Five provider presets retain encrypted keys, unchanged Settings retain the revision, and Gemini context and thinking summaries are visible.');
+    console.log('Six provider presets retain encrypted keys, unchanged Settings retain the revision, and Gemini context and thinking summaries are visible.');
     await run(() => localStorage.setItem('nijan-model', '{"broken":'));
     await open('backup');
     await run(()=>NIJANModel.ready);
     await click('[data-shell=settings]');
     assert.ok(await run(()=>NIJANModel.credentialStatus().locked &&
-      document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===5));
+      document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===6));
     await click('#set-close');
     await run(async () => {
       await NIJANModel.ready;
@@ -199,7 +200,7 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
     await open('studio');
     assert.ok(await run(() => NIJANModel.credentialStatus().opening && document.querySelector('#studio-profile').disabled));
     await click('[data-shell=settings]');
-    assert.ok(await run(()=>document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===5));
+    assert.ok(await run(()=>document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===6));
     await click('#set-close');
     await input('#ai-instruction', 'Keep this edit');
     await run(() => {

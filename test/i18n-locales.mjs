@@ -226,6 +226,24 @@ test("all six locale choices update the document language and persist", () => {
   I.save({ lang: "unknown" });
   assert.equal(I.prefs.lang, "en");
 });
+test("Claude controls, errors and exact-count templates have complete translations and identical placeholders",()=>{
+  const phrases=['Claude 官方','Claude（Anthropic 原生）','Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
+    '当前模型无法使用扩展思考，已关闭思考继续。','Claude 已因内容限制拦截本次请求，原稿已保留。','精准测算需要 Gemini 或 Claude 原生协议。',
+    '请先在设置里连接模型并解锁密钥。','接口未返回有效的 Token 数。','精准测算超时，请重试。','已取消精准测算。','先在设置里连接，并选一个模型。'];
+  const templates=['curve','curve.balanced','curve.openai','curve.claude','curve.gemini','curve.deepseek','count',
+    'countHelp','counting','exact','exactFits','exactOver'].map(key=>'assembler.'+key);
+  for(const lang of ['zh','en','ja','ru','ko','th']){
+    for(const key of phrases){
+      const expected=lang==='zh'?key:catalog.phrases[key]?.[lang];
+      assert.ok(expected);assert.equal(I.t(key,undefined,lang),expected);
+    }
+    for(const key of templates){
+      const row=catalog.templates[key];
+      assert.ok(row[lang]?.trim());assert.deepEqual(tokens(row[lang]),tokens(row.zh));
+      assert.equal(I.t(key,undefined,lang),row[lang]);
+    }
+  }
+});
 
 test("English captions can be read without changing the selected interface language", () => {
   const env = startup(JSON.stringify({lang: "zh"})), locale = env.context.TAI18n;

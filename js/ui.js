@@ -1178,6 +1178,7 @@
   const modelProviders = {
     openai: {label:'OpenAI', baseUrl:'https://api.openai.com/v1', protocol:'auto'},
     gemini: {label:'Gemini 官方', baseUrl:'https://generativelanguage.googleapis.com/v1beta', protocol:'gemini'},
+    anthropic: {label:'Claude 官方', baseUrl:'https://api.anthropic.com/v1', protocol:'anthropic'},
     deepseek: {label:'DeepSeek', baseUrl:'https://api.deepseek.com/v1', protocol:'chat'},
     openrouter: {label:'OpenRouter', baseUrl:'https://openrouter.ai/api/v1', protocol:'chat'},
     ollama: {label:'Ollama', baseUrl:'http://localhost:11434/v1', protocol:'chat'},
@@ -1210,11 +1211,11 @@
       <div class="field" role="group" aria-labelledby="model-provider-label">
         <span class="field-label" id="model-provider-label">${tr('快捷填充服务商')}</span>
         <div class="row">${Object.entries(modelProviders).map(([id,provider])=>
-          `<button type="button" class="btn btn-small" data-provider="${id}"${id==='gemini' ? '' : ' data-no-translate'}>${tr(provider.label)}</button>`).join('')}</div>
+          `<button type="button" class="btn btn-small" data-provider="${id}"${['gemini','anthropic'].includes(id) ? '' : ' data-no-translate'}>${tr(provider.label)}</button>`).join('')}</div>
         <small class="help" id="model-provider-hint" role="status" hidden>${tr('本地 Ollama 可填写任意占位密钥，例如 ollama。')}</small>
       </div>
       <label class="field"><span class="field-label">地址</span><input id="set-base" type="text" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
-      <label class="field"><span class="field-label">接口协议</span><select id="set-protocol"><option value="auto">自动（优先 Responses）</option><option value="responses">Responses</option><option value="chat">Chat Completions</option><option value="gemini">${tr('Gemini（官方原生）')}</option></select></label>
+      <label class="field"><span class="field-label">接口协议</span><select id="set-protocol"><option value="auto">自动（优先 Responses）</option><option value="responses">Responses</option><option value="chat">Chat Completions</option><option value="gemini">${tr('Gemini（官方原生）')}</option><option value="anthropic">${tr('Claude（Anthropic 原生）')}</option></select></label>
       <label class="field"><span class="field-label">密钥</span><input id="set-key" type="password" autocomplete="off"></label>
       <div class="row"><small class="help" id="model-key-status" role="status" data-no-translate></small><button type="button" class="btn btn-small" id="model-key-retry" hidden>${tr('重试')}</button><button type="button" class="btn btn-small" id="model-key-rebuild" aria-controls="model-key-rebuild-review" aria-expanded="false" hidden>${tr('重建模型连接')}</button></div>
       <div id="model-key-rebuild-review" hidden><p class="help" data-no-translate></p><div class="row"><button type="button" class="btn btn-primary" id="model-key-rebuild-confirm">${tr('确认')}</button><button type="button" class="btn" id="model-key-rebuild-cancel">${tr('取消')}</button></div></div>
@@ -1354,9 +1355,12 @@
       host.querySelector('#model-info').textContent = [tr('接口上下文')+' · '+(info.context || unknown),tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),tr('推荐推理强度')+' · '+(info.recommended || unknown)].join('  |  ');
       host.querySelector('#model-provider-hint').hidden = keyInput.value.trim() !== '' ||
         host.querySelector('#set-base').value.trim() !== modelProviders.ollama.baseUrl;
-      host.querySelector('#model-reasoning-help').textContent = tr(host.querySelector('#set-protocol').value === 'gemini'
-        ? '模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。'
-        : '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
+      const reasoningHelp = {
+        gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
+        anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
+      };
+      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[host.querySelector('#set-protocol').value] ||
+        '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
     };
     paintInfo();
     const selectedModelId = config => config.protocol === 'gemini' ? api.capabilities().id : config.model;
@@ -1439,10 +1443,10 @@
       const patch = changes(lastConnection,connectionValues());
       if (!Object.keys(patch).length) return;
       const saved = saveModel(patch);
-      const changedCatalog = (lastConnection.protocol === 'gemini') !== (saved.protocol === 'gemini');
+      const changedProtocol = lastConnection.protocol !== saved.protocol;
       if (['model','baseUrl','contextWindow'].some(key=>Object.hasOwn(patch,key))) windowInput.value = saved.contextWindow || '';
       lastConnection = connectionValues();
-      if (changedCatalog || ['model','baseUrl','key'].some(key=>Object.hasOwn(patch,key))) paintModels(api.rememberedModels(),selectedModelId(saved));
+      if (changedProtocol || ['model','baseUrl','key'].some(key=>Object.hasOwn(patch,key))) paintModels(api.rememberedModels(),selectedModelId(saved));
       paintKeyStatus();
       paintInfo();
       root.NIJANStudio?.paintConnection?.();

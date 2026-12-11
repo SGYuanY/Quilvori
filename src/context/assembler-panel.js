@@ -56,12 +56,15 @@
   function linkedBook(lib,card) { return root.TAStore.byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId); }
   function mount(host,lib,preferredCardId) {
     const core=root.TAContextAssembler, byId=root.TAStore.byId;
-    const reportedWindow=()=>root.NIJANModel?.capabilities().context || 8192;
+    const reportedWindow=()=>{
+      const info=root.NIJANModel?.capabilities();
+      return info?.manual || info?.context || 8192;
+    };
     let draft=drafts.get(lib);
     if(!draft){
       const card=byId(lib.characters,preferredCardId);
       draft={cardId:card?.id,bookId:linkedBook(lib,card)?.id,manualBook:false,personaId:null,presetId:null,window:null,
-        budget:null,scanDepth:null,recursion:null,dialogue:'',greetingIndex:0,fromGreeting:false,caseId:null};
+        budget:null,scanDepth:null,recursion:null,tokenProfile:'balanced',dialogue:'',greetingIndex:0,fromGreeting:false,caseId:null};
       drafts.set(lib,draft);
     }
     const selectedCard=()=>byId(lib.characters,draft.cardId), selectedBook=()=>byId(lib.worldBooks,draft.bookId);
@@ -81,7 +84,10 @@
     recursive.type='checkbox';recursive.dataset.assemblerInput='recursion';
     const recurLabel=node('label',null,'check');recurLabel.append(recursive,node('span',tr('递归扫描')));
     const parameters=node('div',null,'assembler-pickers');
-    parameters.append(windowField,field(tr('世界书预算（token）'),budget),field(tr('扫描最近消息数'),scan),recurLabel);
+    const curve=node('select');curve.dataset.assemblerInput='tokenProfile';
+    for(const id of Object.keys(root.TAContext.tokenProfiles)) curve.add(option(t('curve.'+id),id));
+    curve.value=draft.tokenProfile;
+    parameters.append(windowField,field(t('curve'),curve),field(tr('世界书预算（token）'),budget),field(tr('扫描最近消息数'),scan),recurLabel);
     const sample=authored('textarea');sample.dataset.assemblerDialogue='';sample.rows=4;sample.value=draft.dialogue;
     sample.setAttribute('aria-describedby','assembler-dialogue-help');
     const sampleHelp=node('small',t('sampleHelp'),'help');sampleHelp.id='assembler-dialogue-help';
@@ -112,13 +118,50 @@
     const totals=node('strong'),bar=node('div',null,'assembler-bar'),legend=node('ul',null,'assembler-legend');
     bar.setAttribute('aria-hidden','true');
     const warning=node('p',null,'assembler-warning'),positionNote=node('p',t('position9'),'help');
-    warning.setAttribute('role','status');summary.append(totals,bar,legend,warning,positionNote,node('small',t('estimate'),'help'));
+    const numbers=node('div',null,'row'),exact=node('span'),count=button(t('count')),cancel=button(tr('取消'));
+    const countActions=node('div',null,'row'),countStatus=node('small',null,'help');
+    count.dataset.assemblerCount='';cancel.dataset.assemblerCancel='';exact.dataset.assemblerExact='';
+    exact.setAttribute('role','status');countStatus.setAttribute('role','status');
+    numbers.append(totals,exact);countActions.append(count,cancel,countStatus);
+    warning.setAttribute('role','status');summary.append(numbers,bar,legend,warning,positionNote,node('small',t('estimate'),'help'),countActions);
     const order=fold(t('order'),true),copy=button(t('copy'));copy.dataset.assemblerCopy='';
     const orderList=node('ol',null,'assembler-blocks');order.append(copy,orderList);
     const triggers=fold(t('triggers'),true),report=node('div',null,'assembler-report');triggers.append(report);
     host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers);
-    let result;
+    let result, frame, pendingCount;
     const fmt=new Intl.NumberFormat(root.TAI18n.prefs.lang), pct=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
+    const signed=new Intl.NumberFormat(root.TAI18n.prefs.lang,{signDisplay:'exceptZero'});
+    function clearCount() {
+      pendingCount?.abort();pendingCount=undefined;
+      exact.textContent='';exact.hidden=true;
+      countStatus.textContent='';
+    }
+    function countControls() {
+      const available=root.NIJANModel?.tokenCountAvailability?.();
+      const hasMessages=result.blocks.some(block=>block.included);
+      count.disabled=!!pendingCount || !available?.ok || !hasMessages;
+      cancel.hidden=!pendingCount;
+      if(pendingCount)countStatus.textContent=t('counting');
+      else if(!available?.ok)countStatus.textContent=available?.message || tr('精准测算需要 Gemini 或 Claude 原生协议。');
+      else countStatus.textContent=t(hasMessages?'countHelp':'empty');
+    }
+    count.onclick=async()=>{
+      if(frame!==undefined){cancelAnimationFrame(frame);frame=undefined;paint();}
+      countControls();
+      if(count.disabled)return;
+      clearCount();
+      const controller=new AbortController();
+      pendingCount=controller;countControls();
+      const measured=await root.NIJANModel.countTokens(core.toModelMessages(result),{signal:controller.signal});
+      if(controller!==pendingCount || !summary.isConnected || root.TAUI.state.lib!==lib)return;
+      pendingCount=undefined;countControls();
+      if(!measured.ok){countStatus.textContent=measured.message;return;}
+      const tokens=measured.tokens;
+      exact.textContent=t('exact',{exact:fmt.format(tokens),diff:signed.format(tokens-result.totalTokens)});
+      exact.hidden=false;
+      countStatus.textContent=t(tokens>result.contextWindow?'exactOver':'exactFits',{n:fmt.format(Math.abs(tokens-result.contextWindow))});
+    };
+    cancel.onclick=()=>{clearCount();countControls();countStatus.textContent=tr('已取消精准测算。');};
     function drawOrder() {
       orderList.replaceChildren();if(!order.open)return;
       if(!result.blocks.length){orderList.append(node('li',t('empty'),'help'));return;}
@@ -167,12 +210,13 @@
       }
     }
     function paint() {
+      clearCount();
       const persona=byId(lib.personas,draft.personaId),test=selectedCase();
       result=core.assemble({card:selectedCard(),book:selectedBook(),persona,preset:byId(lib.promptPresets,draft.presetId),
         dialogue:draft.dialogue,...(draft.fromGreeting?{messages:[{role:'assistant',content:draft.dialogue}]}:{}),
         budget:draft.budget ?? Number(selectedBook()?.stBookFields?.token_budget ?? 2048),
         scanDepth:draft.scanDepth ?? Number(selectedBook()?.stBookFields?.scan_depth ?? 2),recursion:recursive.checked,
-        contextWindow:draft.window ?? reportedWindow(),storyScene:test?.dialogue===draft.dialogue ? test.storyScene : undefined});
+        contextWindow:draft.window ?? reportedWindow(),tokenProfile:draft.tokenProfile,storyScene:test?.dialogue===draft.dialogue ? test.storyScene : undefined});
       totals.textContent=t('total',{tokens:fmt.format(result.totalTokens),chars:fmt.format(result.totalChars),
         window:fmt.format(result.contextWindow),percent:pct.format(result.utilization)});
       warning.hidden=!result.overLimit;warning.textContent=result.overLimit?t('over',{n:fmt.format(result.totalTokens-result.contextWindow)}):'';
@@ -184,12 +228,12 @@
         item.append(swatch,node('span',t(key)),node('small',fmt.format(stat.tokens)+' · '+pct.format(stat.share)));legend.append(item);
       }
       copy.disabled=!result.blocks.some(block=>block.included);
-      drawOrder();drawReport();
+      countControls();drawOrder();drawReport();
     }
-    let frame;
     function schedule() {
+      clearCount();countControls();
       if(frame!==undefined)return;
-      frame=requestAnimationFrame(()=>{frame=undefined;if(host.isConnected)paint();});
+      frame=requestAnimationFrame(()=>{frame=undefined;if(summary.isConnected)paint();});
     }
     const updateBook=()=>{
       draft.budget=null;draft.scanDepth=null;draft.recursion=null;draft.caseId=null;resetBookControls();
@@ -206,6 +250,7 @@
     follow.onclick=()=>{draft.manualBook=false;draft.bookId=linkedBook(lib,selectedCard())?.id;bookPick.value=String(draft.bookId ?? '');updateBook();paint();};
     personaPick.onchange=()=>{draft.personaId=byId(lib.personas,personaPick.value)?.id;paint();};
     presetPick.onchange=()=>{draft.presetId=byId(lib.promptPresets,presetPick.value)?.id;paint();};
+    curve.onchange=()=>{draft.tokenProfile=curve.value;paint();};
     for(const [el,key] of [[windowInput,'window'],[budget,'budget'],[scan,'scanDepth']]){
       el.oninput=()=>{if(el.validity.valid && Number.isSafeInteger(el.valueAsNumber)){draft[key]=el.valueAsNumber;schedule();}};
       el.onchange=()=>{if(!el.value || !el.validity.valid){el.value=key==='window' ? draft.window ?? reportedWindow() :
@@ -228,9 +273,20 @@
     };
     order.ontoggle=drawOrder;triggers.ontoggle=drawReport;
     paint();
-    root.NIJANModel?.ready?.then(()=>{if(host.isConnected && draft.window===null && Number(windowInput.value)!==reportedWindow()){
-      windowInput.value=reportedWindow();paint();
-    }});
+    function connectionChanged() {
+      if(draft.window===null)windowInput.value=reportedWindow();
+      paint();
+    }
+    const lifetime=new AbortController();
+    root.addEventListener('quilvori-credential-status',connectionChanged,{signal:lifetime.signal});
+    root.addEventListener('pagehide',()=>{clearCount();countControls();},{signal:lifetime.signal});
+    // Both Studio tabs and SPA navigation replace the stage's immediate children.
+    const removed=new MutationObserver(()=>{
+      if(summary.isConnected)return;
+      clearCount();cancelAnimationFrame(frame);removed.disconnect();lifetime.abort();
+    });
+    removed.observe(host.closest('#stage') || host.parentNode,{childList:true});
+    root.NIJANModel?.ready?.then(()=>{if(summary.isConnected)connectionChanged();});
   }
   root.TAContextAssemblerPanel={mount};
 })(globalThis);

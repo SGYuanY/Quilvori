@@ -15,10 +15,10 @@
   type Preset = Parameters<typeof TAPromptPresets.presetToExport>[0] & {id?: WorkId};
   type Input = {card?: LibraryCard | null; book?: (LibraryBook & {entries: LibraryEntry[]}) | null; persona?: Persona | null;
     preset?: Preset | null; messages?: readonly Message[]; dialogue?: string; contextWindow?: number; budget?: number;
-    scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number};
+    scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number; tokenProfile?: string};
   const app = globalThis as typeof globalThis & {
-    TAContext: {estimate(text: string): Size; simulate(book: NonNullable<Input['book']>, text: string,
-      options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'>): Simulation & {groups: Map<string, Hit[]>}};
+    TAContext: {estimate(text: string, profile?: string): Size; simulate(book: NonNullable<Input['book']>, text: string,
+      options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'|'tokenProfile'>): Simulation & {groups: Map<string, Hit[]>}};
     TAPersonas: {writing(persona: Persona): Pick<Persona,'name'|'description'|'title'>};
     TAStoryTurn: {restoreScene(scene: unknown,dialogue: string): {messages:{mes:string}[]}|null};
   };
@@ -74,7 +74,7 @@
     }
     const settings = {budget:input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
       scanDepth:input.scanDepth ?? Number(book?.stBookFields?.scan_depth ?? 2),
-      recursion:input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene:input.storyScene};
+      recursion:input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene:input.storyScene, tokenProfile:input.tokenProfile};
     const run = book && app.TAContext.simulate(book,scanText,settings);
     const simulation: Simulation = {selected:run?.selected ?? [],skipped:run?.skipped ?? [],verifyInST:run?.verifyInST ?? [],
       budgetUsed:run?.budgetUsed ?? 0,limit:run?.limit ?? nonnegative(settings.budget,2048)};
@@ -169,7 +169,7 @@
         return outlet?.text ?? '';
       });
       if (!block.text.trim()) { block.included=false; block.omittedReason='assembler.emptyBlock'; continue; }
-      Object.assign(block,app.TAContext.estimate(block.text));
+      Object.assign(block,app.TAContext.estimate(block.text,input.tokenProfile));
       totalChars+=block.chars; totalTokens+=block.tokens;
       byCategory[block.category].chars+=block.chars; byCategory[block.category].tokens+=block.tokens;
     }

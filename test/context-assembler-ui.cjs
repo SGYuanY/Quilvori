@@ -44,6 +44,8 @@ suite('context-assembler',async({open,run,click,input,wait,win})=>{
   const root='[data-assembler-panel]';
   await click('[data-mode=context]');
   await wait(()=>!!document.querySelector('[data-assembler-panel] .assembler-bar'),'offline mode');
+  assert.ok(await run(()=>document.querySelector('[data-assembler-count]').disabled &&
+    document.querySelector('.assembler-metrics').textContent.includes(TAUI.t('精准测算需要 Gemini 或 Claude 原生协议。'))));
   await choose(sel+'card]','0');
   assert.deepEqual(await run(()=>[document.querySelector('[data-assembler-pick=book]').value,
     document.querySelector('[data-assembler-input=window]').value,document.querySelector('[data-assembler-input=budget]').value,

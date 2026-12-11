@@ -64,6 +64,9 @@ function stream(events, chunkSize = 5) {
       )
       .join(""),
   );
+  return byteStream(bytes,chunkSize);
+}
+function byteStream(bytes, chunkSize) {
   let offset = 0;
   return new Response(
     new ReadableStream({
@@ -927,5 +930,260 @@ await test('throttled streaming progress flushes after 150ms and cancels cleanly
     if(previousEvent===undefined)delete ctx.CustomEvent;else ctx.CustomEvent=previousEvent;
     if(previousDispatch===undefined)delete ctx.dispatchEvent;else ctx.dispatchEvent=previousDispatch;
   }
+});
+const claudeBase='https://api.anthropic.com/v1';
+const claudeConfig={baseUrl:claudeBase,protocol:'anthropic',key:'fixture-claude-key',model:'claude-fixture',reasoningEffort:'auto',temperature:.6};
+const claudeReply=(reason='end_turn')=>({type:'message',content:[{type:'text',text:'OK'}],stop_reason:reason});
+const turns=[
+  {role:'system',content:'First instruction'},{role:'assistant',content:'Greeting'},
+  {role:'system',content:'Second instruction'},{role:'assistant',content:'Continued'},
+  {role:'user',content:'One'},{role:'user',content:'Two'},
+];
+const claudeTurns=[{role:'user',content:'.'},{role:'assistant',content:'Greeting\n\nContinued'},{role:'user',content:'One\n\nTwo'}];
+function checkClaudeHeaders(init,desktop=false) {
+  assert.equal(init.redirect,'error');
+  assert.equal(init.headers['x-api-key'],claudeConfig.key);
+  assert.equal(init.headers['anthropic-version'],'2023-06-01');
+  assert.equal(init.headers['anthropic-dangerous-direct-browser-access'],desktop?undefined:'true');
+  assert.ok(!Object.hasOwn(init.headers,'Authorization'));
+}
+await test('Claude uses header authentication and the same root for pasted messages, token-count and catalog URLs',async()=>{
+  for(const suffix of ['/','/messages','/messages/count_tokens/','/models?key='+claudeConfig.key+'#ignored']) {
+    model.save({...claudeConfig,baseUrl:claudeBase+suffix});
+    ctx.fetch=async(url,init)=>{
+      assert.equal(url,claudeBase+'/messages');checkClaudeHeaders(init);
+      assert.deepEqual(JSON.parse(init.body),{model:claudeConfig.model,system:'First instruction\n\nSecond instruction',
+        messages:claudeTurns,max_tokens:4096,stream:true,temperature:.6});
+      return json(claudeReply());
+    };
+    assert.equal((await model.complete([...turns,{role:'tool',content:'omit'}])).text,'OK');
+  }
+  ctx.nijanDesktop={};
+  try{
+    ctx.fetch=async(_url,init)=>{
+      checkClaudeHeaders(init,true);
+      assert.deepEqual(JSON.parse(init.body).messages,[claudeTurns[0]]);
+      return json(claudeReply());
+    };
+    for(const input of [[],[{role:'system',content:'Only instructions'}],[{role:'user',content:'  '}]]) await model.complete(input);
+  }finally{delete ctx.nijanDesktop;}
+  model.save({...claudeConfig,baseUrl:'file:///fixtures'});
+  ctx.fetch=()=>assert.fail('Invalid root contacted a provider');
+  await assert.rejects(model.testMessage('x'),/http/);
+  await assert.rejects(model.listModels(),/http/);
+  assert.equal((await model.countTokens(turns)).code,'request-failed');
+});
+
+await test('Claude discovers paginated display, input and output limits and invalidates stale catalogs on protocol changes',async()=>{
+  model.save(claudeConfig);
+  const cursor='cursor /?+&';
+  let pages=0;
+  ctx.fetch=async(url,init)=>{
+    checkClaudeHeaders(init);assert.equal(init.method,'GET');
+    assert.equal(url,claudeBase+'/models'+(pages?'?after_id='+encodeURIComponent(cursor):''));
+    return ++pages===1 ? json({data:[{name:'no-id'},null,{id:claudeConfig.model,display_name:'Fixture Writer',max_input_tokens:14000,max_tokens:2100}],
+      has_more:true,last_id:cursor}) : json({data:[{id:claudeConfig.model},{id:'another'}],has_more:true,last_id:cursor});
+  };
+  assert.deepEqual(Array.from(await model.listModels()),[claudeConfig.model,'another']);
+  assert.equal(pages,2);assert.equal(model.capabilities().context,14000);
+  assert.equal(model.capabilities().maxTokens,2100);assert.equal(model.capabilities().displayName,'Fixture Writer');
+  for(const effort of ['off','auto','low','medium','high']){
+    model.save({reasoningEffort:effort});
+    ctx.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);assert.equal(body.max_tokens,2100);
+      if(['off','auto'].includes(effort)){assert.equal(body.temperature,.6);assert.ok(!body.thinking);}
+      else{assert.equal(body.thinking.type,'enabled');assert.ok(body.thinking.budget_tokens>=1024 && body.thinking.budget_tokens<body.max_tokens);
+        assert.ok(!Object.hasOwn(body,'temperature'));}
+      return json(claudeReply());
+    };
+    await model.chat(turns);
+  }
+  for(const next of ['gemini','chat','responses','auto']){
+    model.save({protocol:'anthropic'});pages=0;
+    ctx.fetch=async()=>json({data:[{id:'m'+(++pages)}],has_more:true});
+    assert.equal((await model.listModels()).length,5);
+    model.save({protocol:next});assert.deepEqual(Array.from(model.rememberedModels()),[]);
+  }
+  model.save(claudeConfig);
+  ctx.fetch=async()=>{model.save({protocol:'chat'});return json({data:[{id:'stale'}]});};
+  await assert.rejects(model.listModels(),/配置已变化/);
+  assert.deepEqual(Array.from(model.rememberedModels()),[]);
+});
+
+await test('a low Claude output limit still permits a valid request with exactly the reported cap',async()=>{
+  model.save({...claudeConfig,reasoningEffort:'high'});
+  for(const limit of [768,1024,1025]){
+    ctx.fetch=async()=>json({data:[{id:claudeConfig.model,max_tokens:limit}]});await model.listModels();
+    ctx.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);assert.equal(body.max_tokens,limit);
+      if(limit===1025){assert.equal(body.thinking.budget_tokens,1024);assert.ok(!Object.hasOwn(body,'temperature'));}
+      else{assert.ok(!body.thinking);assert.equal(body.temperature,.6);}
+      return json(claudeReply());
+    };
+    await model.chat(turns);
+  }
+  model.save({protocol:'chat'});
+});
+
+await test('Claude maps thinking budgets, leaves auto and off compatible, and retries only a rejected thinking parameter once',async()=>{
+  for(const [effort,budget] of [['auto',0],['none',0],['off',0],['low',1024],['medium',2048],['high',4096]]){
+    model.save({...claudeConfig,reasoningEffort:effort});
+    ctx.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(budget){assert.deepEqual(body.thinking,{type:'enabled',budget_tokens:budget});assert.ok(body.max_tokens>budget);
+        assert.ok(!Object.hasOwn(body,'temperature'));}
+      else{assert.equal(body.temperature,.6);assert.ok(!Object.hasOwn(body,'thinking'));}
+      return json(claudeReply());
+    };await model.testMessage('x');
+  }
+  for(const [message,retry] of [['thinking: extra inputs are not permitted',true],['Invalid model ID',false]]){
+    let calls=0;
+    ctx.fetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);
+      if(++calls===1){assert.ok(body.thinking);return json({error:{message}},400);}
+      assert.ok(!body.thinking);assert.equal(body.temperature,.6);return json(claudeReply());
+    };
+    if(retry){assert.equal(await model.testMessage('x'),'OK');assert.ok(last().transportNote);}
+    else await assert.rejects(model.testMessage('x'),/Invalid model/);
+    assert.equal(calls,retry?2:1);
+  }
+  let attempts=0;
+  ctx.fetch=async()=>{attempts++;return json({error:{message:'thinking is not supported'}},400);};
+  await assert.rejects(model.testMessage('x'),/thinking/);assert.equal(attempts,2);
+});
+
+const anthropicEvent=(type,data={})=>'event: '+type+'\r\ndata: '+JSON.stringify(data)+'\r\n\r\n';
+const claudeText=anthropicEvent('content_block_delta',{delta:{type:'text_delta',text:'正文⚓'}});
+const claudeStop=anthropicEvent('message_stop');
+const claudeReason=reason=>anthropicEvent('message_delta',{delta:{stop_reason:reason},usage:{output_tokens:8}});
+const splitClaude=wire=>byteStream(new TextEncoder().encode(wire),1);
+await test('Claude decodes UTF-8 and split SSE lines, preserves thoughts separately and waits for message_stop',async()=>{
+  model.save(claudeConfig);
+  const thought=anthropicEvent('content_block_delta',{delta:{type:'thinking_delta',thinking:'思考🙂'}});
+  for(const reason of ['end_turn','stop_sequence']){
+    ctx.fetch=async()=>splitClaude(anthropicEvent('message_start',{message:{usage:{input_tokens:7}}})+thought+claudeText+
+      claudeReason(reason)+claudeStop.trimEnd());
+    assert.equal(await model.testMessage('x'),'正文⚓');
+    assert.equal(last().reasoning,'思考🙂');assert.equal(last().stopReason,reason);
+    assert.deepEqual({...last().usage},{input_tokens:7,output_tokens:8});
+  }
+  for(const [tail,code] of [[claudeReason('refusal')+claudeStop,'safety-blocked'],[claudeReason('max_tokens')+claudeStop,'incomplete-output'],
+    [claudeReason('end_turn')+'data: [DONE]\n\n','incomplete-output'],['','incomplete-output']]){
+    ctx.fetch=async()=>splitClaude(claudeText+tail);
+    await assert.rejects(model.testMessage('x'),e=>e.code===code && /原稿/.test(e.message));
+    assert.equal(last().output,'正文⚓');assert.equal(last().status,'error');
+  }
+  const wire=heldResponse();
+  ctx.fetch=async()=>wire.response;
+  const call=model.testMessage('x');
+  wire.send(claudeText+claudeReason('end_turn')+claudeStop);
+  assert.equal(await call,'正文⚓');assert.ok(wire.cancelled);
+  for(const [reason,code] of [['refusal','safety-blocked'],['max_tokens','incomplete-output']]){
+    ctx.fetch=async()=>json(claudeReply(reason));
+    await assert.rejects(model.testMessage('x'),e=>e.code===code);
+  }
+  let socket;
+  const broken=new ReadableStream({start(writer){socket=writer;}});
+  ctx.fetch=async()=>new Response(broken,{headers:{'content-type':'text/event-stream'}});
+  const interrupted=model.testMessage('broken socket');
+  socket.enqueue(new TextEncoder().encode(claudeText+claudeReason('end_turn')));
+  await new Promise(resolve=>setImmediate(resolve));
+  socket.error(new TypeError('terminated'));
+  await assert.rejects(interrupted,e=>e.code==='incomplete-output');assert.equal(last().output,'正文⚓');
+});
+
+await test('provider error frames, HTTP errors and token-count responses redact the Claude key',async()=>{
+  model.save(claudeConfig);
+  const message='Fixture detail '+claudeConfig.key;
+  const safe=text=>text.includes('Fixture detail') && text.includes('[redacted]') && !text.includes(claudeConfig.key);
+  for(const response of [()=>splitClaude(anthropicEvent('error',{error:{message}})),()=>json({error:{message}},403)]){
+    ctx.fetch=async()=>response();
+    await assert.rejects(model.testMessage('x'),e=>safe(e.message));assert.ok(safe(last().error));
+  }
+  ctx.fetch=async()=>json({error:{message}},403);
+  await assert.rejects(model.listModels(),e=>safe(e.message));
+  const result=await model.countTokens(turns);assert.equal(result.code,'request-failed');assert.ok(safe(result.message));
+});
+
+await test('manual native counts send only the matching generation input and never create a generation record',async()=>{
+  const historySize=model.history().length;
+  model.save({...claudeConfig,baseUrl:claudeBase+'/messages/count_tokens?key='+claudeConfig.key});
+  ctx.fetch=async(url,init)=>{
+    assert.equal(url,claudeBase+'/messages/count_tokens');assert.equal(init.method,'POST');checkClaudeHeaders(init);
+    assert.deepEqual(JSON.parse(init.body),{model:claudeConfig.model,system:'First instruction\n\nSecond instruction',messages:claudeTurns});
+    return json({input_tokens:77});
+  };
+  assert.deepEqual({...await model.countTokens(turns)},{ok:true,tokens:77});
+  model.save({...geminiConfig,model:'models/gemini writer'});
+  const contents=[{role:'model',parts:[{text:'Greeting'},{text:'Continued'}]},{role:'user',parts:[{text:'One'},{text:'Two'}]}];
+  for(const withSystem of [true,false]){
+    ctx.fetch=async(url,init)=>{
+      assert.equal(url,geminiBase+'/models/gemini%20writer:countTokens');assert.equal(init.method,'POST');assert.equal(init.redirect,'error');
+      assert.equal(init.headers['x-goog-api-key'],geminiConfig.key);assert.ok(!init.headers.Authorization);
+      const expected={model:'models/gemini writer',contents,systemInstruction:{parts:[{text:'First instruction\n\nSecond instruction'}]}};
+      assert.deepEqual(JSON.parse(init.body),withSystem?{generateContentRequest:expected}:{contents});return json({totalTokens:0});
+    };
+    assert.deepEqual({...await model.countTokens(withSystem?turns:turns.filter(x=>x.role!=='system'))},{ok:true,tokens:0});
+  }
+  ctx.fetch=async(_url,init)=>{
+    assert.deepEqual(JSON.parse(init.body),{contents:[{role:'user',parts:[{text:'System only card'}]}]});
+    return json({totalTokens:14});
+  };
+  assert.deepEqual({...await model.countTokens([{role:'system',content:'System only card'}])},{ok:true,tokens:14});
+  ctx.fetch=()=>assert.fail('Empty Gemini countTokens must not send empty contents');
+  assert.deepEqual({...await model.countTokens([])},{ok:true,tokens:0});
+  assert.equal(model.history().length,historySize);
+});
+
+await test('standalone save without a credential codec notifies credential-status listeners',()=>{
+  const previousEvent=ctx.Event,previousDispatch=ctx.dispatchEvent,events=[];
+  ctx.Event=Event;ctx.dispatchEvent=event=>events.push(event.type);
+  try{
+    model.save({...claudeConfig,protocol:'chat'});
+    model.save({protocol:'anthropic'});
+    assert.deepEqual(events,['quilvori-credential-status','quilvori-credential-status']);
+  }finally{
+    if(previousEvent===undefined)delete ctx.Event;else ctx.Event=previousEvent;
+    if(previousDispatch===undefined)delete ctx.dispatchEvent;else ctx.dispatchEvent=previousDispatch;
+  }
+});
+
+await test('unsupported, incomplete and locked connections never fetch a token count',async()=>{
+  let calls=0;
+  ctx.fetch=async()=>{calls++;return json({totalTokens:1});};
+  for(const protocol of ['auto','responses','chat']){
+    model.save({...geminiConfig,protocol});
+    assert.equal((await model.countTokens(turns)).code,'unsupported-protocol');
+  }
+  for(const key of ['baseUrl','model','key']){
+    model.save({...claudeConfig,[key]:''});assert.equal((await model.countTokens(turns)).code,'not-ready');
+  }
+  const locked=vm.createContext({localStorage:{getItem:()=>null},TAModelKeyCodec:{},fetch:ctx.fetch});
+  vm.runInContext(fs.readFileSync(new URL('../js/model.js',import.meta.url),'utf8'),locked);
+  await locked.NIJANModel.ready;assert.ok(locked.NIJANModel.credentialStatus().locked);
+  assert.equal((await locked.NIJANModel.countTokens(turns)).code,'not-ready');assert.equal(calls,0);
+});
+
+await test('manual counts distinguish abort, timeout, invalid counts and malformed provider JSON',async()=>{
+  model.save({...geminiConfig,idleMinutes:1});
+  const early=new AbortController();early.abort();ctx.fetch=()=>assert.fail('pre-aborted count fetched');
+  assert.equal((await model.countTokens(turns,{signal:early.signal})).code,'cancelled');
+  for(const mode of ['cancel','timeout']){
+    await withClock(async({advance,settle})=>{
+      const wire=heldResponse('application/json'),stop=new AbortController();let signal;
+      ctx.fetch=async(_url,init)=>{signal=init.signal;return wire.response;};
+      const job=model.countTokens(turns,{signal:stop.signal});await settle();
+      wire.send('{"totalTokens":');await settle();
+      if(mode==='cancel')stop.abort();else await advance(60000);
+      assert.equal((await job).code,mode==='cancel'?'cancelled':'timeout');assert.ok(signal.aborted && wire.cancelled);
+    });
+  }
+  for(const payload of [{},{totalTokens:-1},{totalTokens:'12'},null]){
+    ctx.fetch=async()=>json(payload);assert.equal((await model.countTokens(turns)).code,'request-failed');
+  }
+  ctx.fetch=async()=>new Response('broken');
+  assert.match((await model.countTokens(turns)).message,/JSON/);
+  ctx.fetch=async()=>json({error:{message:'Key '+geminiConfig.key+' rejected'}},401);
+  const error=await model.countTokens(turns);assert.match(error.message,/401.*\[redacted\]/);assert.ok(!error.message.includes(geminiConfig.key));
 });
 console.log(`${count} model transport checks passed`);

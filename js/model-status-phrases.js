@@ -2,6 +2,17 @@
 (function(root) {
   'use strict';
   const rows = {
+    '先在设置里连接，并选一个模型。':['Connect in Settings and select a model first.','先に設定で接続し、モデルを選んでください。','Сначала подключитесь в настройках и выберите модель.','먼저 설정에서 연결하고 모델을 선택하세요.','เชื่อมต่อในการตั้งค่าและเลือกโมเดลก่อน'],
+    'Claude 官方':['Anthropic Claude','Anthropic 公式 Claude','Claude от Anthropic','Anthropic 공식 Claude','Claude จาก Anthropic'],
+    'Claude（Anthropic 原生）':['Claude (native Anthropic API)','Claude（Anthropic 公式 API）','Claude (официальный API Anthropic)','Claude (Anthropic 공식 API)','Claude (API ทางการของ Anthropic)'],
+    'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。':['Claude sets a thinking budget for the selected level. Auto and Off leave extended thinking disabled.','Claude は選んだ強度に応じて思考予算を設定します。自動またはオフの場合、拡張思考は無効です。','Бюджет размышлений Claude зависит от выбранного уровня. В автоматическом режиме и при отключении расширенное мышление не используется.','Claude는 선택한 강도에 맞춰 사고 예산을 설정합니다. 자동 또는 끄기를 선택하면 확장 사고를 사용하지 않습니다.','Claude กำหนดงบการคิดตามระดับที่เลือก โหมดอัตโนมัติและโหมดปิดจะไม่เปิดการคิดแบบขยาย'],
+    '当前模型无法使用扩展思考，已关闭思考继续。':['Extended thinking is unavailable on this model. The request continued with thinking off.','このモデルでは拡張思考を使えないため、オフにして処理を続けました。','Расширенное мышление недоступно для этой модели. Запрос продолжен с отключённым мышлением.','이 모델은 확장 사고를 사용할 수 없어 해당 기능을 끄고 요청을 계속했습니다.','โมเดลนี้ใช้การคิดแบบขยายไม่ได้ จึงดำเนินคำขอต่อโดยปิดการคิดแบบขยาย'],
+    'Claude 已因内容限制拦截本次请求，原稿已保留。':['Claude blocked this request due to content restrictions. Your draft is preserved.','コンテンツ制限により Claude がリクエストをブロックしました。原稿は保持されています。','Claude заблокировал запрос из-за ограничений на содержимое. Исходный текст сохранён.','Claude가 콘텐츠 제한으로 요청을 차단했습니다. 원고는 보존되었습니다.','Claude บล็อกคำขอนี้เนื่องจากข้อจำกัดด้านเนื้อหา ต้นฉบับยังคงอยู่'],
+    '精准测算需要 Gemini 或 Claude 原生协议。':['Exact counts require the native Gemini or Claude API.','正確な計測には Gemini または Claude のネイティブ API が必要です。','Для точного подсчёта нужен нативный API Gemini или Claude.','정확한 측정에는 Gemini 또는 Claude의 네이티브 API가 필요합니다.','การนับแบบแม่นยำต้องใช้ API ดั้งเดิมของ Gemini หรือ Claude'],
+    '请先在设置里连接模型并解锁密钥。':['Connect a model in Settings and unlock its key first.','先に設定でモデルに接続し、キーのロックを解除してください。','Подключите модель в настройках и разблокируйте ключ.','먼저 설정에서 모델을 연결하고 키 잠금을 해제하세요.','เชื่อมต่อโมเดลในการตั้งค่าและปลดล็อกคีย์ก่อน'],
+    '接口未返回有效的 Token 数。':['The provider returned an invalid token count.','API が有効なトークン数を返しませんでした。','Сервис вернул некорректное число токенов.','서비스가 유효한 토큰 수를 반환하지 않았습니다.','บริการไม่ได้ส่งจำนวนโทเคนที่ถูกต้องกลับมา'],
+    '精准测算超时，请重试。':['The token count timed out. Try again.','トークンの計測がタイムアウトしました。もう一度お試しください。','Время подсчёта токенов истекло. Попробуйте ещё раз.','토큰 측정 시간이 초과되었습니다. 다시 시도하세요.','การนับโทเคนหมดเวลา โปรดลองอีกครั้ง'],
+    '已取消精准测算。':['Token count cancelled.','トークンの計測をキャンセルしました。','Подсчёт токенов отменён.','토큰 측정을 취소했습니다.','ยกเลิกการนับโทเคนแล้ว'],
     '快捷填充服务商':['Provider presets','プロバイダーのプリセット','Готовые настройки сервисов','서비스 제공자 빠른 설정','ตั้งค่าผู้ให้บริการอย่างรวดเร็ว'],
     'Gemini 官方':['Google Gemini','Google 公式 Gemini','Gemini от Google','Google 공식 Gemini','Gemini จาก Google'],
     'Gemini（官方原生）':['Gemini (native Google API)','Gemini（Google 公式 API）','Gemini (официальный API Google)','Gemini (Google 공식 API)','Gemini (API ทางการของ Google)'],

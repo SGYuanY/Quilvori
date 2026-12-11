@@ -29,6 +29,22 @@ test('an empty library needs no model, produces six zero shares and never mutate
   assert.deepEqual(Object.keys(a.byCategory),['preset','card','persona','worldConstant','worldTriggered','dialogue']);
   assert.ok(Object.values(a.byCategory).every(s=>s.share===0));
 });
+test('switching the curve changes expanded block costs, shares, budget selection and context warnings together',()=>{
+  const lore='星港航路 night, Ω! 🙂\n'.repeat(8);
+  const input=freeze({card:{description:'港湾'.repeat(10)},book:book(entry(0,'after_char',lore)),
+    dialogue:'Reader sees the quay.',budget:95,contextWindow:125});
+  assert.deepEqual(plain(assemble({...input,tokenProfile:'balanced'})),plain(assemble(input)));
+  for(const [profile,sizes,used] of [['balanced',[28,93,6],94],['claude',[25,91,7],91],['deepseek',[15,71,7],72]]){
+    const a=assemble({...input,tokenProfile:profile}),sum=sizes.reduce((x,y)=>x+y);
+    assert.deepEqual(Array.from(a.blocks,b=>b.tokens),sizes);
+    assert.equal(a.totalTokens,sum);assert.equal(a.totalChars,177);
+    assert.equal(a.byCategory.worldConstant.tokens,sizes[1]);assert.equal(a.byCategory.worldConstant.share,sizes[1]/sum);
+    assert.equal(a.simulation.budgetUsed,used);assert.equal(a.utilization,sum/125);assert.equal(a.overLimit,sum>125);
+    const limited=assemble({...input,tokenProfile:profile,budget:80});
+    assert.equal(limited.simulation.selected.length,used<80?1:0);
+    assert.equal(toModelMessages(limited).some(m=>m.content.includes(lore)),used<80);
+  }
+});
 
 test('native preset order, world slots, example turns, note and post-history blocks keep their chronological order',()=>{
   const preset=env.TAPromptPresets.presetFromImport({prompts:[

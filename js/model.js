@@ -10,7 +10,8 @@
   const defaults = {baseUrl:'', model:'', key:'', profile:'default', temperature:.7, protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
   function configOf(raw = {}) {
     const cfg = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,raw[key] ?? value]));
-    cfg.protocol = ['auto','responses','chat','gemini'].includes(cfg.protocol) ? cfg.protocol : 'auto';
+    cfg.protocol = ['auto','responses','chat','gemini','anthropic'].includes(cfg.protocol) ? cfg.protocol : 'auto';
+    if (cfg.protocol === 'anthropic' && cfg.reasoningEffort === 'off') cfg.reasoningEffort = 'none';
     cfg.reasoningEffort = REASONING_EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : 'auto';
     cfg.temperature = Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : .7;
     cfg.contextWindow = Math.max(0,Math.floor(Number(cfg.contextWindow) || 0));
@@ -255,6 +256,7 @@
     const {key,...settings}=reg.active.config;
     localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles}));
     transient=reg;
+    if (typeof Event === 'function') root.dispatchEvent?.(new Event('quilvori-credential-status'));
   }
   async function flushCredentials() {
     if (unlocking) await ready;
@@ -306,7 +308,7 @@
     const updated=configOf({...prev,...next});
     if ((prev.baseUrl !== updated.baseUrl || prev.model !== updated.model) && !Object.hasOwn(next || {},'contextWindow')) updated.contextWindow=0;
     if (!credentialIssue && Object.keys(defaults).every(key=>updated[key]===prev[key])) return prev;
-    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key || (prev.protocol==='gemini') !== (updated.protocol==='gemini')) reg.active.models = [];
+    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key || catalogProtocol(prev.protocol) !== catalogProtocol(updated.protocol)) reg.active.models = [];
     reg.active.config=updated;
     persist(reg);
     return reg.active.config;
@@ -329,13 +331,19 @@
     reg.profiles.push(reg.active); persist(reg);
   }
   const geminiModelId = id => id.trim().replace(/^models\//,'');
+  function catalogProtocol(protocol) {
+    return protocol === 'gemini' || protocol === 'anthropic' ? protocol : 'openai';
+  }
   function metadata(item, protocol) {
     const native = protocol === 'gemini';
     const id = typeof item === 'string' ? item : String((native && item?.name) || item?.id || item?.name || item?.model || '');
-    const context = Number((native ? item?.inputTokenLimit : undefined) ?? item?.context_length ?? item?.context_window ?? item?.max_context_tokens ?? item?.top_provider?.context_length);
+    const context = Number((native ? item?.inputTokenLimit : protocol === 'anthropic' ? item?.max_input_tokens : undefined) ?? item?.context_length ?? item?.context_window ?? item?.max_context_tokens ?? item?.top_provider?.context_length);
+    const maxOutput = protocol === 'anthropic' ? Number(item?.max_tokens ?? item?.max_output_tokens) : 0;
     const offered = item?.supported_reasoning_efforts ?? item?.reasoning?.supported_efforts;
     const recommended = item?.recommended_reasoning_effort ?? item?.default_reasoning_effort ?? item?.reasoning?.default_effort;
     return {id:native ? geminiModelId(id) : id.trim(),context:Number.isSafeInteger(context) && context > 0 ? context : 0,
+      ...(Number.isSafeInteger(maxOutput) && maxOutput > 0 ? {maxTokens:maxOutput} : {}),
+      ...(protocol === 'anthropic' && typeof item?.display_name === 'string' ? {displayName:item.display_name} : {}),
       efforts:Array.isArray(offered) ? offered.filter(value=>REASONING_EFFORTS.includes(value)) : [], recommended:REASONING_EFFORTS.includes(recommended) ? recommended : ''};
   }
   function capabilities() {
@@ -370,14 +378,43 @@
     const path = endpoint.pathname.replace(/\/+$/,'').replace(/(?:\/(?:openai|models|chat\/completions|responses))+$/i,'');
     return endpoint.origin + path;
   }
+  function anthropicRoot(url) {
+    let endpoint;
+    try { endpoint = new URL(checkedApiRoot(url)); }
+    catch { throw new Error(tr(protocolError)); }
+    const path = endpoint.pathname.replace(/\/+$/,'').replace(/\/(?:messages(?:\/count_tokens)?|models)$/i,'');
+    return endpoint.origin + path;
+  }
+  function providerRoot(config) {
+    if (config.protocol === 'anthropic') return anthropicRoot(config.baseUrl);
+    if (config.protocol === 'gemini') return geminiRoot(config.baseUrl);
+    return checkedApiRoot(config.baseUrl);
+  }
   function modelAuth(config) {
+    if (config.protocol === 'anthropic') return {
+      'x-api-key':config.key, 'anthropic-version':'2023-06-01',
+      ...(!root.nijanDesktop ? {'anthropic-dangerous-direct-browser-access':'true'} : {}),
+    };
     return config.protocol === 'gemini' ? {'x-goog-api-key':config.key} : {Authorization:`Bearer ${config.key}`};
   }
   function configured() {
     const config = load();
     return !!(apiRoot(config.baseUrl) && config.model && config.key);
   }
+  function tokenCountAvailability() {
+    const reg = registry(), config = reg.active.config;
+    const notReady = () => ({ok:false,code:'not-ready',message:tr('请先在设置里连接模型并解锁密钥。')});
+    if (unlocking || reg.locked || credentialIssue) return notReady();
+    if (catalogProtocol(config.protocol) === 'openai')
+      return {ok:false,code:'unsupported-protocol',message:tr('精准测算需要 Gemini 或 Claude 原生协议。')};
+    if (!config.baseUrl.trim() || !config.model.trim() || !config.key.trim() || credentialDirty) return notReady();
+    return {ok:true};
+  }
   function modelRows(value, protocol) {
+    if (protocol === 'anthropic') {
+      const list = Array.isArray(value?.data) ? value.data : [];
+      return list.filter(item=>typeof item?.id === 'string' && item.id.trim()).map(item=>metadata(item,protocol));
+    }
     const list = Array.isArray(value)
       ? value
       : (value && (value.data || value.models)) || [];
@@ -460,7 +497,7 @@
     return "";
   }
   const unsupportedEffort = '当前模型或接口不支持所选推理强度，请换一个档位或选择跟随模型。';
-  function geminiBody(messages, config, effort, creative) {
+  function geminiInput(messages) {
     const instructions = [], contents = [];
     for (const message of messages) {
       const text = piece(message.content);
@@ -474,16 +511,64 @@
       if (previous?.role === role) previous.parts.push({text});
       else contents.push({role, parts:[{text}]});
     }
+    return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}), contents};
+  }
+  function geminiBody(messages, config, effort, creative) {
     const thinkingConfig = effort === 'none' ? {thinkingBudget:0} : {includeThoughts:true};
     if (effort === 'max') throw new Error(tr(unsupportedEffort));
     else if (effort !== 'auto' && effort !== 'none') thinkingConfig.thinkingLevel = effort.toUpperCase();
     return {
-      ...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}),
-      contents, generationConfig:{thinkingConfig, ...(creative ? {temperature:config.temperature} : {})},
+      ...geminiInput(messages), generationConfig:{thinkingConfig, ...(creative ? {temperature:config.temperature} : {})},
     };
+  }
+  function anthropicInput(messages) {
+    const system = [], turns = [];
+    for (const message of messages) {
+      const role = message.role, text = piece(message.content);
+      if (!text.trim()) continue;
+      if (role === 'system') system.push(text);
+      else if (role === 'user' || role === 'assistant') {
+        const previous = turns.at(-1);
+        if (previous?.role === role) previous.content += '\n\n' + text;
+        else turns.push({role,content:text});
+      }
+    }
+    // A nonempty user turn is required even for system-only prompts and imported greetings.
+    if (turns[0]?.role !== 'user') turns.unshift({role:'user',content:'.'});
+    return {...(system.length ? {system:system.join('\n\n')} : {}), messages:turns};
+  }
+  const claudeBudgets = {minimal:1024, low:1024, medium:2048, high:4096, xhigh:4096, max:4096};
+  const thinkingFallback = '当前模型无法使用扩展思考，已关闭思考继续。';
+  const claudeTemperature = config => Math.max(0,Math.min(1,config.temperature));
+  function anthropicBody(messages, config, record, creative, outputLimit) {
+    const budget = claudeBudgets[record.reasoningEffort] || 0;
+    const target = Math.max(creative ? 8192 : 4096,budget + 1024);
+    const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(target,outputLimit) : target;
+    const body = {model:config.model,...anthropicInput(messages),max_tokens:maxTokens,stream:true};
+    if (budget && maxTokens > 1024) {
+      body.thinking = {type:'enabled',budget_tokens:Math.min(budget,Math.max(1024,maxTokens-1024))};
+    } else {
+      body.temperature = claudeTemperature(config);
+      if (budget) record.transportNote = thinkingFallback;
+    }
+    return body;
   }
   const geminiBlocks = new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION']);
   const truncatedOutput = '模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
+  function anthropicStop(reason, record) {
+    record.stopReason = reason;
+    if (reason === 'refusal') throw Object.assign(new Error(tr('Claude 已因内容限制拦截本次请求，原稿已保留。')),{code:'safety-blocked'});
+    if (reason !== 'end_turn' && reason !== 'stop_sequence') throw incomplete(tr(truncatedOutput));
+  }
+  function anthropicBlock(block, record) {
+    if ((block?.type === 'text_delta' || block?.type === 'text') && typeof block.text === 'string' && block.text) {
+      record.output += block.text;
+      record.phase = 'writing';
+    } else if ((block?.type === 'thinking_delta' || block?.type === 'thinking') && typeof block.thinking === 'string' && block.thinking) {
+      record.reasoning += block.thinking;
+      record.phase = 'reasoning';
+    }
+  }
   function receiveGemini(data, record) {
     if (!object(data) || data.error) checkCompletion(data,'gemini');
     const candidate = data.candidates?.[0], finish = candidate?.finishReason;
@@ -655,7 +740,7 @@
     };
   }
 
-  async function readBody(response, activity, consume) {
+  async function readBody(response, activity, consume, interrupted) {
     const reader = response.body?.getReader();
     if (!reader) return;
     const decoder = new TextDecoder();
@@ -664,13 +749,18 @@
     try {
       while (true) {
         activity.signal.throwIfAborted();
-        const chunk = await reader.read();
+        let chunk;
+        try { chunk = await reader.read(); }
+        catch (error) {
+          if (interrupted && !activity.signal.aborted) throw incomplete(tr(interrupted));
+          throw error;
+        }
         activity.signal.throwIfAborted();
         if (chunk.done) { consume(decoder.decode(),true); break; }
         if (!chunk.value.byteLength) continue;
-        activity.receive(chunk.value.byteLength);
+        activity.receive?.(chunk.value.byteLength);
         const done = consume(decoder.decode(chunk.value,{stream:true}),false,cancel);
-        activity.progress();
+        activity.progress?.();
         if (done) { cancel(); break; }
       }
     } finally {
@@ -726,6 +816,13 @@
         return {text:record.output,reasoning:record.reasoning};
       }
       if(!object(data) || data.error)checkCompletion(data,protocol);
+      if (protocol === 'anthropic') {
+        if (!Array.isArray(data.content)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
+        for (const block of data.content) anthropicBlock(block,record);
+        record.usage = data.usage;
+        anthropicStop(data.stop_reason,record);
+        return {text:record.output,reasoning:record.reasoning};
+      }
       const parts=extract(data,protocol);
       record.output=parts.text;
       record.reasoning=parts.reasoning;
@@ -794,6 +891,17 @@
         if (receiveGemini(value,record)) choiceFinished = true;
         return;
       }
+      if (protocol === 'anthropic') {
+        if (value.type === 'content_block_delta') anthropicBlock(value.delta,record);
+        if (value.type === 'content_block_start') anthropicBlock(value.content_block,record);
+        if (value.type === 'message_start') record.usage = value.message?.usage;
+        if (value.type === 'message_delta') {
+          if (value.usage) record.usage = {...record.usage,...value.usage};
+          if (value.delta?.stop_reason) anthropicStop(value.delta.stop_reason,record);
+        }
+        if (value.type === 'message_stop') finished = true;
+        return;
+      }
       if (protocol === "chat") {
         const choice=value.choices?.[0];
         const delta=chatPart(choice?.delta || {});
@@ -857,7 +965,7 @@
       if (eof && !finished) { if (buffer) line(buffer); event(); }
       if (!eof && choiceFinished && !finished) activity.waitForTrailer(endRead);
       return finished;
-    });
+    },protocol === 'anthropic' ? '连接在输出完成前中断，原稿已保留。' : undefined);
     if (!finished && !choiceFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
     return {text:record.output,reasoning:record.reasoning};
   }
@@ -865,10 +973,12 @@
     if (unlocking) await ready;
     const config = load(),
       opts = options || {};
+    const nativeClaude = config.protocol === 'anthropic';
+    const outputLimit = nativeClaude ? capabilities().maxTokens : undefined;
     if (codec) await flushCredentials();
-    if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error("先在设置里连接，并选一个模型。");
+    if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error(tr("先在设置里连接，并选一个模型。"));
     const nativeGemini = config.protocol === 'gemini';
-    const base = nativeGemini ? geminiRoot(config.baseUrl) : checkedApiRoot(config.baseUrl);
+    const base = providerRoot(config);
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
@@ -903,6 +1013,9 @@
           if (!model) throw new Error(tr('先选择一个模型。'));
           url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
           body = geminiBody(messages,config,record.reasoningEffort,opts.creative);
+        } else if (nativeClaude) {
+          url = base + '/messages';
+          body = anthropicBody(messages,config,record,opts.creative,outputLimit);
         } else if (protocol === 'responses') {
           url = base + '/responses';
           body = {model:config.model,input:messages,stream:true,store:false};
@@ -920,7 +1033,7 @@
             {
               method: "POST",
               signal: activity.signal,
-              ...(nativeGemini ? {redirect:'error'} : {}),
+              ...(nativeGemini || nativeClaude ? {redirect:'error'} : {}),
               headers: {
                 ...modelAuth(config),
                 "Content-Type": "application/json",
@@ -939,6 +1052,13 @@
           if (response.ok) break;
           detail = await errorDetail(response,activity,config);
           if (response.status !== 400) break;
+          if (nativeClaude && body.thinking && /thinking|budget_tokens/i.test(detail) &&
+              /invalid|unsupported|not (?:supported|allowed|permitted|available)|does not support|cannot|must|unknown|unexpected|extra inputs|不支持|无效/i.test(detail)) {
+            delete body.thinking;
+            body.temperature = claudeTemperature(config);
+            record.transportNote = thinkingFallback;
+            continue;
+          }
           const unsupported = /unsupported|not supported|does not support|only.*default|不支持/i.test(detail) ||
             (nativeGemini && /not (?:allowed|available|enabled)|unknown (?:name|field|parameter)|cannot find field/i.test(detail));
           if (!unsupported) break;
@@ -962,13 +1082,14 @@
               (response.status === 404 && !/model[_\s-]?not[_\s-]?found|unknown model|model.*(not found|does not exist)|模型.*不存在/i.test(detail)))
           )
             continue;
+          if (nativeClaude) throw new Error('HTTP ' + response.status + ' · ' + detail);
           throw new Error(`接口返回 ${response.status}：${detail}`);
         }
         result = await streamResult(response, protocol, record, activity);
         break;
       }
       let thought;
-      while(!nativeGemini && (thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
+      while(!nativeGemini && !nativeClaude && (thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
         result.reasoning=[result.reasoning,thought[2].trim()].filter(Boolean).join('\n');
         result.text=result.text.slice(thought[0].length);
       }
@@ -1168,39 +1289,93 @@
     if (codec) await flushCredentials();
     if (!config.baseUrl || !config.key)
       throw new Error("先填写接口地址和密钥。");
-    const nativeGemini = config.protocol === 'gemini';
-    const base = nativeGemini ? geminiRoot(config.baseUrl) : checkedApiRoot(config.baseUrl);
+    const catalog = catalogProtocol(config.protocol), native = catalog !== 'openai';
+    const base = providerRoot(config);
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), 20000);
     try {
       const rows = [], names = new Set(), seenTokens = new Set();
       let pageToken = '';
       for (let page = 0; page < 5; page++) {
-        const query = pageToken ? '?pageToken=' + encodeURIComponent(pageToken) : '';
+        const cursorName = catalog === 'anthropic' ? 'after_id' : 'pageToken';
+        const query = pageToken ? '?' + cursorName + '=' + encodeURIComponent(pageToken) : '';
         const response = await fetch(base + '/models' + query, {
-          method:'GET', signal:controller.signal, headers:modelAuth(config), ...(nativeGemini ? {redirect:'error'} : {}),
+          method:'GET', signal:controller.signal, headers:modelAuth(config), ...(native ? {redirect:'error'} : {}),
         });
-        if (!response.ok) throw new Error(`模型列表返回 ${response.status}`);
+        if (!response.ok) {
+          if (catalog === 'anthropic') throw new Error('HTTP ' + response.status + ' · ' + await errorDetail(response,controller,config));
+          throw new Error(`模型列表返回 ${response.status}`);
+        }
         const payload = await response.json();
         for (const row of modelRows(payload,config.protocol)) {
-          if (rows.length < 10000 && (!nativeGemini || !names.has(row.id))) rows.push(row);
+          if (rows.length < 10000 && (!native || !names.has(row.id))) rows.push(row);
           names.add(row.id);
         }
-        pageToken = nativeGemini && payload?.nextPageToken;
+        pageToken = catalog === 'anthropic' ? payload?.has_more === true && (payload.last_id || payload.data?.at(-1)?.id)
+          : catalog === 'gemini' && payload?.nextPageToken;
         if (typeof pageToken !== 'string' || !pageToken || seenTokens.has(pageToken)) break;
         seenTokens.add(pageToken);
       }
       const current = registry();
       if (current.active.id !== profileId || current.active.config.baseUrl !== config.baseUrl || current.active.config.key !== config.key ||
-          (current.active.config.protocol === 'gemini') !== nativeGemini) throw new Error('配置已变化，请重新连接');
+          catalogProtocol(current.active.config.protocol) !== catalog) throw new Error('配置已变化，请重新连接');
       current.active.models = rows;
       persist(current);
       return [...names];
     } catch (error) {
-      if (nativeGemini && error.message?.includes(config.key)) throw new Error(cleanError(error.message,config));
+      if (native && error.message?.includes(config.key)) throw new Error(cleanError(error.message,config));
       throw error;
     } finally {
       clearTimeout(timer);
+    }
+  }
+  async function countTokens(messages, {signal} = {}) {
+    const available = tokenCountAvailability();
+    if (!available.ok) return available;
+    const config = load(), controller = new AbortController();
+    let timedOut = false;
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort',cancel,{once:true});
+    const timer = setTimeout(()=>{timedOut=true;cancel();},config.idleMinutes * 60000);
+    try {
+      controller.signal.throwIfAborted();
+      let url, body;
+      if (config.protocol === 'anthropic') {
+        url = anthropicRoot(config.baseUrl) + '/messages/count_tokens';
+        body = {model:config.model,...anthropicInput(messages)};
+      } else {
+        const id = geminiModelId(config.model), input = geminiInput(messages);
+        if (!id) throw new Error(tr('先选择一个模型。'));
+        url = geminiRoot(config.baseUrl) + '/models/' + encodeURIComponent(id) + ':countTokens';
+        if (input.contents.length) {
+          // CountTokensRequest accepts systemInstruction inside generateContentRequest only.
+          body = input.systemInstruction ? {generateContentRequest:{model:'models/'+id,...input}} : {contents:input.contents};
+        } else if (input.systemInstruction) {
+          body = {contents:[{role:'user',parts:input.systemInstruction.parts}]};
+        } else {
+          return {ok:true,tokens:0};
+        }
+      }
+      const response = await fetch(url,{method:'POST',redirect:'error',signal:controller.signal,
+        headers:{...modelAuth(config),'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if (!response.ok) throw new Error('HTTP ' + response.status + ' · ' + await errorDetail(response,controller,config));
+      const raw = await responseText(response,controller,65536);
+      let data;
+      try { data = JSON.parse(raw); }
+      catch { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
+      if (data?.error) throw new Error(data.error.message || tr('接口未返回有效的 Token 数。'));
+      const tokens = config.protocol === 'anthropic' ? data?.input_tokens : data?.totalTokens;
+      if (!Number.isSafeInteger(tokens) || tokens < 0) throw new Error(tr('接口未返回有效的 Token 数。'));
+      return {ok:true,tokens};
+    } catch (error) {
+      if (timedOut) return {ok:false,code:'timeout',message:tr('精准测算超时，请重试。')};
+      if (controller.signal.aborted) return {ok:false,code:'cancelled',message:tr('已取消精准测算。')};
+      return {ok:false,code:'request-failed',message:cleanError(error.message,config)};
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
+      controller.abort();
     }
   }
   async function askJson(task, user, signal) {
@@ -1267,6 +1442,7 @@
     writingGuide,
     modelsFromPayload,
     listModels,
+    countTokens, tokenCountAvailability,
     complete,
     runTask, taskLabel,
     recordFor:signal=>recordsBySignal.get(signal),
