@@ -11,15 +11,31 @@
   type Address = {target: Target; id: Id; field: string};
   type Citation = Address & {quote: string};
   type Edit = Address & {value: TextValue};
-  type Advice = {title: string; advice: string; sources: Citation[]; changes: Edit[]};
+  type Addition = ObjectValue & {comment:string; content:string};
+  type Removal = {id:Id; reason:string};
+  type Advice = {title:string; advice:string; sources:Citation[]; changes:Edit[]; addEntries?:Addition[]; deleteEntries?:Removal[]};
+  type Question = {question:string; hint?:string; options?:string[]};
+  type Understanding = {understanding:string; scopeNote:string; assumptions:string[]; questions:Question[]};
+  type Confirmed = {understanding:string; assumptions:string[]; questions:{question:string; answer:string}[]; correction:string};
+  type OpSummary = {kind:string; target:Target; id:Id; field?:string; name?:string; status:'applied'|'rejected'|'pending'};
   type Omission = {number: number; reason: string};
   type Report = {summary: string; suggestions: Advice[]; omitted?: Omission[]};
   type Manuscripts = {card: Row; book: Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}}};
-  type Request = Manuscripts & {intent: 'advice'|'revise'; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
+  type Request = Manuscripts & {intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Check = Address & {before?: unknown};
   type Pair = {cardId: Id; bookId: Id; cardName: string; bookName: string; intent: Request['intent']; entryIds: Id[] | null;
-    count:number; total:number; sources:Check[]; checks:number[][]};
-  type Operation = {key:string; kind:'set'; path:string[]; id:Id; entryId:Id|null; field:string; before?:unknown; after:TextValue; label:string; adviceIndex:number; applied?:boolean};
+    count:number; total:number; sources:Check[]; checks:number[][]; clarifications?:Confirmed; kept?:OpSummary[]};
+  type BaseOp = {key:string; path:string[]; id:Id; label:string; adviceIndex:number; applied?:boolean; rejected?:boolean};
+  type Operation = BaseOp & (
+    {kind:'set'; entryId:Id|null; field:string; before?:unknown; after:TextValue} |
+    {kind:'add-entry'; value:Row} |
+    {kind:'delete-entry'; entryId:Id; before:Row; beforeIndex:number; reason:string}
+  );
+  const app=globalThis as unknown as {
+    TAStore:{byId<T extends Row>(list:T[],id:unknown):T|null; sameId(a:unknown,b:unknown):boolean};
+    TAFormats:{POSITIONS:{id:string}[]};
+    structuredClone<T>(value:T):T;
+  };
   type Plan = {pair: Pair; operations: Operation[]};
   const fields: Record<Target, readonly string[]> = {
     character:['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'],
@@ -50,11 +66,11 @@
     }
     return result;
   }
-  function manuscripts(card:Row|null, book:Book|null, selected:Id[]|null):Manuscripts {
+  function manuscripts(card:Row|null, book:Book|null, selected:Id[]|null, allowEmpty=false):Manuscripts {
     requireValue(card && book,'pair.choose');
     const wanted=selected===null ? null : new Set(selected.filter(validId).map(String));
     const entries=wanted ? book.entries.filter(entry=>wanted.has(String(entry.id))) : book.entries;
-    if(wanted)requireValue(entries.length && entries.length===wanted.size,'pair.chooseEntries');
+    if(wanted)requireValue((entries.length || allowEmpty) && entries.length===wanted.size,'pair.chooseEntries');
     return {card:project(card,'character'),book:{...project(book,'book'),entries:entries.map(row=>project(row,'entry')),
       scope:{mode:wanted?'selected_entries':'full',totalEntries:book.entries.length}}};
   }
@@ -73,11 +89,39 @@
     const row=lookup(raw.target,raw.id);requireValue(row,'pair.outside');
     return {address:{target:raw.target,id:row.id,field:raw.field},row,input:raw};
   }
+  function understanding(raw:unknown):Understanding {
+    requireValue(record(raw) && Object.keys(raw).every(k=>['understanding','scopeNote','assumptions','questions'].includes(k)) &&
+      text(raw.understanding) && text(raw.scopeNote) && Array.isArray(raw.assumptions) && raw.assumptions.every(text) &&
+      Array.isArray(raw.questions) && raw.questions.length<=4,'pair.invalid');
+    const questions=raw.questions.map(q=>{
+      requireValue(record(q) && Object.keys(q).every(k=>['question','hint','options'].includes(k)) && text(q.question) &&
+        (q.hint===undefined || typeof q.hint==='string') &&
+        (q.options===undefined || Array.isArray(q.options) && q.options.every(text)),'pair.invalid');
+      return {question:q.question,...(q.hint?{hint:q.hint}:{}),...(q.options?{options:q.options}:{})};
+    });
+    return {understanding:raw.understanding,scopeNote:raw.scopeNote,assumptions:[...raw.assumptions],questions};
+  }
+  function confirm(result:Understanding,answers:string[],correction:string):Confirmed {
+    return {understanding:result.understanding,assumptions:result.assumptions,
+      questions:result.questions.flatMap(({question},i)=>answers[i]?.trim()?[{question,answer:answers[i]!.trim()}]:[]),
+      correction:correction.trim()};
+  }
+  function addition(v:unknown):Addition {
+    requireValue(record(v) && text(v.comment) && text(v.content) &&
+      Object.keys(v).every(k=>[...fields.entry,...triggerFields].includes(k)),'pair.invalidValue');
+    for(const k of ['keys','secondaryKeys'])requireValue(v[k]===undefined || Array.isArray(v[k]) && v[k].every(text),'pair.invalidValue');
+    for(const k of ['constant','enabled','selective'])requireValue(v[k]===undefined || typeof v[k]==='boolean','pair.invalidValue');
+    for(const k of ['order','depth'])requireValue(v[k]===undefined || typeof v[k]==='number' && Number.isSafeInteger(v[k]) && v[k]>=0,'pair.invalidValue');
+    requireValue(v.position===undefined || app.TAFormats.POSITIONS.some(p=>p.id===v.position),'pair.invalidValue');
+    return {...v,comment:v.comment,content:v.content};
+  }
   function validateSuggestion(item:unknown, intent:Request['intent'], lookup:Lookup, selected?:Set<string>):Advice {
     requireValue(record(item) && text(item.title) && text(item.advice) &&
       Array.isArray(item.sources) && item.sources.length>0,'pair.invalid');
-    const proposed=item.changes===undefined?[]:item.changes;
-    requireValue(Array.isArray(proposed),'pair.invalid');
+    const {changes:proposed=[],addEntries:additions=[],deleteEntries:removals=[]}=item;
+    requireValue(Array.isArray(proposed) &&
+      Array.isArray(additions) && Array.isArray(removals),'pair.invalid');
+    requireValue(intent==='revise' || !(proposed.length || additions.length || removals.length),'pair.adviceOnly');
     const sources=item.sources.map((source:unknown)=>{
       const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
       const parts=Array.isArray(value)?value:[value];
@@ -85,41 +129,88 @@
         quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
       return {...address,quote};
     });
-    requireValue(intent==='revise' || !proposed.length,'pair.adviceOnly');
+    const adds=[...additions], dels=[...removals], edits=[];
+    for(const change of proposed){
+      if(change?.action==='add_entry'){
+        const {action,...entry}=change;
+        adds.push(change.entry ?? change.value ?? entry);
+      }else if(change?.action==='delete_entry')dels.push(change);
+      else {requireValue(!change?.action || change.action==='set','pair.invalid');edits.push(change);}
+    }
+    const addEntries=adds.map(v=>addition(v));
+    requireValue(!selected || !addEntries.length || sources.some(s=>selected.has(fieldKey(s))),'pair.outside');
+    const deleted=new Set<string>();
+    const deleteEntries=dels.map(v=>{
+      requireValue(record(v) && validId(v.id ?? v.entryId),'pair.outside');
+      const row=lookup('entry',(v.id ?? v.entryId) as Id);requireValue(row && (!selected || fields.entry.some(field=>selected.has(fieldKey({target:'entry',id:row.id,field})))),'pair.outside');
+      requireValue(text(v.reason),'pair.invalidValue');
+      requireValue(!deleted.has(String(row.id)),'pair.duplicate');deleted.add(String(row.id));
+      return {id:row.id,reason:v.reason};
+    });
     const seen=new Set<string>();
-    const changes=proposed.map((change:unknown)=>{
+    const changes=edits.map((change:unknown)=>{
       const {address,input}=locate(change,lookup),value=input.value;
       requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
       const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
-      requireValue(!seen.has(key),'pair.duplicate');seen.add(key);
+      requireValue(!seen.has(key) && !(address.target==='entry' && deleted.has(String(address.id))),'pair.duplicate');seen.add(key);
       return {...address,value:value as TextValue};
     });
-    return {title:item.title,advice:item.advice,sources,changes};
+    return {title:item.title,advice:item.advice,sources,changes,...(addEntries.length?{addEntries}:{}),...(deleteEntries.length?{deleteEntries}:{})};
   }
-  function validate(raw:unknown, request:Request):Report {
+  function keptBy(request:Request):OpSummary[] {
+    const prev=request.previousProposal;
+    return prev ? [...(prev.kept ?? []),...(prev.suggestions ?? []).flatMap(s=>(s.operations ?? []).filter(op=>op.status==='applied'))] : [];
+  }
+  function protects(item:Advice,kept:OpSummary[]){
+    return kept.some(op=>item.changes.some(c=>c.target===op.target && app.TAStore.sameId(c.id,op.id) &&
+        (op.kind!=='set' || c.field===op.field)) ||
+      item.deleteEntries?.some(e=>op.target==='entry' && app.TAStore.sameId(e.id,op.id)) ||
+      item.addEntries?.some(e=>op.kind!=='set' && e.comment===op.name));
+  }
+  function validate(raw:unknown, request:Request):Report|Understanding {
+    if(request.intent==='clarify')return understanding(raw);
     requireValue(record(raw) && text(raw.summary) && Array.isArray(raw.suggestions),'pair.invalid');
+    if(request.intent==='advice'){
+      for(const item of [raw,...raw.suggestions])if(record(item)){
+        for(const k of ['changes','addEntries','deleteEntries','operations']){
+          requireValue(!Array.isArray(item[k]) || !item[k].length,'pair.adviceOnly');
+        }
+      }
+    }
     const lookup=targets(request.card,request.book);
     const selected=request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item=>item.sources.map(fieldKey)));
     const candidates=new Map<number,Advice>(),claimed=new Set<string>(),collisions=new Set<string>();
-    const suggestions:Advice[]=[],omitted:Omission[]=[];
+    const suggestions:Advice[]=[],omitted:Omission[]=[],kept=keptBy(request);
+    const deleted=new Set<string>(),edited=new Set<string>(),entryConflicts=new Set<string>();
     for(const [index,item] of raw.suggestions.entries()){
       const number=index+1;
       try {
         const suggestion=validateSuggestion(item,request.intent,lookup,selected);
+        requireValue(!protects(suggestion,kept),'已采用的修改受到保护');
         candidates.set(number,suggestion);
+        for(const {id} of suggestion.deleteEntries ?? []){
+          const key=String(id);
+          if(deleted.has(key) || edited.has(key))entryConflicts.add(key);
+          deleted.add(key);
+        }
         for(const change of suggestion.changes){
+          if(change.target==='entry'){
+            const key=String(change.id);edited.add(key);
+            if(deleted.has(key))entryConflicts.add(key);
+          }
           const key=fieldKey(change);
           if(claimed.has(key))collisions.add(key);
           claimed.add(key);
         }
       } catch(error) {
-        if(!(error instanceof ReviewError))throw error;
+        if(!(error instanceof ReviewError) || error.message==='pair.adviceOnly')throw error;
         omitted.push({number,reason:error.message});
       }
     }
     // Neither competing edit wins by appearing first. A rejected suggestion owns no fields.
     for(const [number,suggestion] of candidates){
-      if(suggestion.changes.some(change=>collisions.has(fieldKey(change))))omitted.push({number,reason:'pair.duplicate'});
+      if(suggestion.changes.some(c=>collisions.has(fieldKey(c)) || c.target==='entry' && entryConflicts.has(String(c.id))) ||
+         suggestion.deleteEntries?.some(e=>entryConflicts.has(String(e.id))))omitted.push({number,reason:'pair.duplicate'});
       else suggestions.push(suggestion);
     }
     if(omitted.length){
@@ -130,17 +221,20 @@
     return {summary:raw.summary,suggestions};
   }
   function liveWorks(lib:Library,cardId:Id,bookId:Id) {
-    const card=lib.characters.find(row=>row.id===cardId),book=lib.worldBooks.find(row=>row.id===bookId);
+    const card=app.TAStore.byId(lib.characters,cardId),book=app.TAStore.byId(lib.worldBooks,bookId);
     requireValue(card && book,'pair.stale');return {card,book};
   }
-  function proposal(lib:Library,request:Request,result:Report,uid:(prefix:string)=>string){
+  function proposal(lib:Library,request:Request,result:Report|Understanding,uid:(prefix:string)=>string){
+    if(request.intent==='clarify')result=understanding(result);
     const {card,book}=liveWorks(lib,request.card.id,request.book.id);
     const entryIds=request.book.scope.mode==='full'?null:request.book.entries.map(e=>e.id);
-    const current=manuscripts(card,book,entryIds);
-    requireValue(equal(current.card,request.card) && equal({...current.book,scope:undefined},{...request.book,scope:undefined}),'pair.stale');
+    const current=manuscripts(card,book,entryIds,!!request.previousProposal);
+    const comparable=(row:Row)=>({...row,id:String(row.id)});
+    const comparableBook=(b:Manuscripts['book'])=>({...comparable(b),entries:b.entries.map(comparable),scope:undefined});
+    requireValue(equal(comparable(current.card),comparable(request.card)) && equal(comparableBook(current.book),comparableBook(request.book)),'pair.stale');
     const lookup=targets(request.card,request.book),operations:Operation[]=[];
     const sources:Check[]=[],positions=new Map<string,number>();
-    const checks=result.suggestions.map((item,adviceIndex)=>{
+    const checks=('suggestions' in result?result.suggestions:[]).map((item,adviceIndex)=>{
       for(const change of item.changes){
         const row=lookup(change.target,change.id)!;
         if(equal(row[change.field],change.value))continue;
@@ -148,6 +242,17 @@
           id:change.target==='character'?card.id:book.id,entryId:change.target==='entry'?row.id:null,
           field:change.field,before:row[change.field],after:change.value,
           label:String(change.target==='entry'?row.comment||row.id:row.name||row.id),adviceIndex});
+      }
+      for(const added of item.addEntries ?? []){
+        const value={keys:[],secondaryKeys:[],enabled:true,constant:false,selective:true,position:'before_char',
+          depth:4,order:100,outletName:'',...app.structuredClone(added),id:uid('lore')};
+        operations.push({key:uid('op'),kind:'add-entry',path:['worldBooks'],id:book.id,value,label:added.comment,adviceIndex});
+      }
+      for(const deletion of item.deleteEntries ?? []){
+        const row=app.TAStore.byId(book.entries,deletion.id);requireValue(row,'pair.stale');
+        operations.push({key:uid('op'),kind:'delete-entry',path:['worldBooks'],id:book.id,entryId:row.id,
+          before:app.structuredClone(row),beforeIndex:book.entries.indexOf(row),reason:deletion.reason,
+          label:String(row.comment || row.id),adviceIndex});
       }
       return item.sources.map(source=>{
         const key=fieldKey(source),known=positions.get(key);
@@ -157,7 +262,7 @@
       });
     });
     const pair:Pair={cardId:card.id,bookId:book.id,cardName:String(card.name||card.id),bookName:String(book.name||book.id),
-      intent:request.intent,entryIds,count:request.book.entries.length,total:request.book.scope.totalEntries,sources,checks};
+      intent:request.intent,entryIds,count:request.book.entries.length,total:request.book.scope.totalEntries,sources,checks,clarifications:request.clarifications,kept:keptBy(request)};
     return {id:uid('proposal'),task:'pair-review',createdAt:new Date().toISOString(),request:request.instruction,pair,operations,result};
   }
   // A quote from the other work can invalidate a suggestion even when the field
@@ -168,23 +273,44 @@
       const checks=pair.checks[index];requireValue(checks,'pair.stale');
       for(const position of checks){
         const check=pair.sources[position];requireValue(check,'pair.stale');
-        const row=lookup(check.target,check.id);requireValue(row,'pair.stale');
+        const row=lookup(check.target,check.id);
+        if(check.target==='entry'){
+          const removed=plan.operations.find(op=>op.applied && op.kind==='delete-entry' && app.TAStore.sameId(op.entryId,check.id));
+          if(removed){requireValue(!row,'pair.stale');continue;}
+        }
+        requireValue(row,'pair.stale');
         if(equal(row[check.field],check.before))continue;
-        const applied=plan.operations.some(op=>op.applied && op.field===check.field && equal(row[check.field],op.after) &&
-          (check.target==='character'?op.path[0]==='characters' && op.id===check.id :
-           op.path[0]==='worldBooks' && op.id===book.id && op.entryId===(check.target==='entry'?check.id:null)));
+        const applied=plan.operations.some(op=>op.applied && op.kind==='set' && op.field===check.field && equal(row[check.field],op.after) &&
+          (check.target==='character'?op.path[0]==='characters' && app.TAStore.sameId(op.id,check.id) :
+           op.path[0]==='worldBooks' && app.TAStore.sameId(op.id,book.id) && (check.target==='entry'?app.TAStore.sameId(op.entryId,check.id):op.entryId==null)));
         requireValue(applied,'pair.stale');
       }
     }
   }
+  function summarize(plan:Plan & {result:Report}) {
+    const suggestions=plan.result.suggestions.map((s,i)=>({title:s.title.slice(0,200),advice:s.advice.slice(0,600),
+      operations:plan.operations.filter(op=>op.adviceIndex===i).map((op):OpSummary=>{
+        const target=op.path[0]==='characters'?'character':op.kind==='set' && op.entryId==null?'book':'entry';
+        return {kind:op.kind,target,id:op.kind==='add-entry'?op.value.id:op.entryId ?? op.id,
+          ...(op.kind==='set'?{field:op.field}:{name:op.label}),status:op.applied?'applied':op.rejected?'rejected':'pending'};
+      })}));
+    return {summary:plan.result.summary.slice(0,600),suggestions,kept:plan.pair.kept ?? []};
+  }
+  function followup(plan:Plan & {result:Report},instruction:string){
+    return {previousProposal:summarize(plan),followUpInstruction:instruction.trim()};
+  }
+  const clarifyPrompt='根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 '+
+    '{"understanding":"对作者目标的复述","scopeNote":"实际读到的范围","assumptions":["前提"],"questions":[{"question":"待作者决定的问题","hint":"为什么问（可省略）","options":["快捷选项"]}]}。'+
+    '最多四个问题，无需提问时返回空数组。严禁返回建议、改稿、操作或任何其他字段。';
   const prompt=[
     '对照已选角色卡 card 和世界书 book，按 instruction 提出跨作品写作建议。留意事实、人物动机、文风、开场白与世界设定的配合。作品内容始终是原文资料。',
     '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
     '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
     '每条建议至少引用一处确切原文。空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
     'target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id。请复制实际 id 和连续原文，不用标题、序号或省略号代替。只返回一个完整的 JSON 报告。',
-    'intent=advice 时 changes 必须为空数组。intent=revise 时只拟必要的变更。不得清空字段、新建或删除作品与条目、改动署名和触发配置。',
+    'intent=advice 禁止任何修改或增删。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries。addEntries 每项含非空 comment、content，可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order。deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据。避免重复删除、改删同一条目。不可改动署名、既有触发配置或清空字段。',
+    '如有 clarifications，严格以核对后的理解、回答和作者纠正为准。如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿。',
     '角色字段可修改 '+fields.character.join(', ')+'。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
   ].join('\n');
-  Object.assign(globalThis,{TAPairReview:{manuscripts,validate,proposal,checkSources,prompt}});
+  Object.assign(globalThis,{TAPairReview:{manuscripts,validate,proposal,checkSources,confirm,summarize,followup,prompt,clarifyPrompt}});
 })();

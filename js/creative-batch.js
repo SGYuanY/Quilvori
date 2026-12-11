@@ -40,7 +40,7 @@
     return {delivered,issues};
   }
   function plan(virtual,kind,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys}){
-    const merged=root.NIJANCreation.mergeResult(previous?.result,result);
+    const merged=root.NIJANCreation.mergeResult(previous && root.NIJANCreation.draftResult(previous),result);
     root.NIJANCreation.withdraw(virtual,previous);
     const proposal=root.NIJANAI.proposal(virtual,'create:'+kind,merged,context);
     root.NIJANCreation.preserveIds(proposal,previous);

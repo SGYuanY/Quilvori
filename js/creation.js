@@ -74,6 +74,10 @@
     });
     return result;
   }
+  function picked(row,keys){
+    return Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,copy(row[k])]));
+  }
+  const entryFields=()=>[...Object.keys(root.NIJANAI.ENTRY_FIELDS),'constant','enabled','position','depth','order','selective'];
   function preserveIds(plan, previous) {
     if (!previous) return plan;
     const reused = new Set(),
@@ -111,19 +115,37 @@
           ["blocks", "name"],
           ["replies", "label"],
         ]) {
-          (op.value[field] || []).forEach((item) => {
-            const matches = (old.value[field] || []).filter(
-              (row) => row[label] === item[label],
-            );
-            if (matches.length === 1 && matches[0].id) item.id = matches[0].id;
+          const incoming=op.value[field] || [],prior=old.value[field] || [];
+          const byName=new Map(),used=new Set(),unmatched=[];
+          for(const row of prior){
+            if(!byName.has(row[label]))byName.set(row[label],[]);
+            byName.get(row[label]).push(row);
+          }
+          for(const item of incoming){
+            const match=byName.get(item[label])?.shift();
+            if(match?.id!=null){item.id=match.id;used.add(match);}
+            else unmatched.push(item);
+          }
+          // A single renamed row can retain its identity after the named matches.
+          const available=prior.filter(row=>!used.has(row));
+          if(unmatched.length===1 && available.length===1 && available[0].id!=null)unmatched[0].id=available[0].id;
+        }
+        if(op.path[0]==='characters'){
+          op.value={...copy(old.value),...picked(op.value,Object.keys(root.NIJANAI.CARD_FIELDS)),updatedAt:op.value.updatedAt};
+        }else if(op.path[0]==='worldBooks'){
+          const originals=new Map(old.value.entries.map(e=>[root.TAStore.idKey(e.id),e])),keys=entryFields();
+          const entries=op.value.entries.map(e=>{
+            const prior=originals.get(root.TAStore.idKey(e.id));
+            return prior?{...copy(prior),...picked(e,keys)}:e;
           });
+          op.value={...copy(old.value),name:op.value.name,entries};
         }
       });
     plan.operations
       .filter((op) => op.path[0] === "graph" && op.path[1] === "edges")
       .forEach((op) => {
-        op.value.from = ids.get(op.value.from) || op.value.from;
-        op.value.to = ids.get(op.value.to) || op.value.to;
+        op.value.from = ids.get(op.value.from) ?? op.value.from;
+        op.value.to = ids.get(op.value.to) ?? op.value.to;
       });
     return plan;
   }
@@ -137,14 +159,14 @@
       .forEach((op) => {
         const collection = at(virtual, op.path);
         if (op.kind === "add") {
-          const index = collection.findIndex((item) => item.id === op.value.id);
+          const index = collection.findIndex((item) => root.TAStore.sameId(item.id,op.value.id));
           if (index >= 0) collection.splice(index, 1);
         } else {
           const owner = op.id!=null
-            ? (collection || []).find((item) => item.id === op.id)
+            ? root.TAStore.byId(collection,op.id)
             : collection;
           const dest = op.entryId!=null
-            ? owner?.entries.find((entry) => entry.id === op.entryId)
+            ? root.TAStore.byId(owner?.entries,op.entryId)
             : owner;
           if (dest) {
             if (op.before === undefined) delete dest[op.field];
@@ -170,45 +192,86 @@
     const changes = AI.proposal(virtual, "edit", result, context);
     if (!changes.operations.length) return { plan: copy(plan), count: 0 };
     AI.commit(virtual, changes);
-    const updated = at(virtual, source.path).find(
-        (item) => item.id === source.value.id,
-      ),
+    const updated = root.TAStore.byId(at(virtual, source.path),source.value.id),
       next = copy(plan);
     next.operations.find((op) => op.key === source.key).value = copy(updated);
-    if (module === "character")
-      next.result = {
-        character: Object.fromEntries(
-          Object.keys(AI.CARD_FIELDS)
-            .filter((field) => Object.hasOwn(updated, field))
-            .map((field) => [field, copy(updated[field])]),
-        ),
-      };
-    else
-      next.result = {
-        world: {
-          name: updated.name,
-          entries: updated.entries.map((entry) =>
-            Object.fromEntries(
-              [
-                ...Object.keys(AI.ENTRY_FIELDS),
-                "constant",
-                "enabled",
-                "position",
-                "depth",
-                "order",
-                "selective",
-              ]
-                .filter((field) => Object.hasOwn(entry, field))
-                .map((field) => [field, copy(entry[field])]),
-            ),
-          ),
-        },
-      };
+    next.result=draftResult({...next,result:undefined});
     next.draftDiff = copy(changes.operations);
     next.request = context.instruction;
     return { plan: next, count: changes.operations.length };
   }
+  // Older restored drafts can contain a materialized work in place of model output.
+  // Keep IDs and opaque metadata on the operation, outside editable/request data.
+  function draftResult(plan){
+    const kind=plan.task.slice(7);
+    if(kind!=='world' && kind!=='character')return copy(plan.result);
+    const source=plan.result?.[kind] ?? plan.operations.find(op=>op.kind==='add')?.value;
+    if(!source)return copy(plan.result);
+    if(kind==='character')return {character:picked(source,Object.keys(root.NIJANAI.CARD_FIELDS))};
+    const keys=entryFields();
+    return {world:{name:source.name,entries:source.entries.map(e=>picked(e,keys))}};
+  }
+  const fixed = plan => !!plan.locked || plan.operations.some(op=>op.applied);
+  function modulesToRun(selected,plans,only){
+    const fixedKinds=new Set(plans.filter(fixed).map(p=>p.task.slice(7)));
+    return Object.keys(root.NIJANAI.MODULES).filter(k=>(only ? k===only : selected.includes(k)) && !fixedKinds.has(k));
+  }
+  function stageDrafts(lib,plans,modules){
+    const virtual=copy(lib),previousDrafts={},created={};
+    for(const plan of plans){
+      const kind=plan.task.slice(7),pending=plan.operations.filter(op=>!op.applied);
+      if(pending.length)root.NIJANAI.commit(virtual,copy(plan),pending.map(op=>op.key));
+      previousDrafts[kind]=draftResult(plan)[kind];
+      if(!modules.includes(kind))created[kind]=previousDrafts[kind];
+    }
+    return {virtual,previousDrafts,created};
+  }
+
+  // Update only authored input fields. The stored rows carry additional identities,
+  // references, timestamps and format metadata that are absent from model output.
+  function mergeEdits(stored,fresh,before,after){
+    if(typeof after==='string'){after={label:after};}
+    if(typeof before==='string'){before={label:before};}
+    const updated=copy(stored);
+    for(const key of Object.keys(after)){
+      if(!root.NIJANAI.same(before?.[key],after[key]))updated[key]=copy(fresh[key]);
+    }
+    return updated;
+  }
+  const nestedRows={world:'entries',prompt:'blocks',quick:'replies',group:'members',chat:'messages',script:'beats'};
+  function editDraft(lib,plan,result,entryOrder){
+    if(!plan.task.startsWith('create:') || plan.operations.some(op=>op.applied))throw Error('样稿已变化，请重新提出修改要求。');
+    const kind=plan.task.slice(7),before=draftResult(plan)[kind],body=result[kind];
+    const generated=root.NIJANAI.proposal(lib,plan.task,result,{availableCharacters:lib.characters});
+    const next=copy(plan),indices=new Map(),nodeIds=new Map();
+    next.result=copy(result);
+    next.operations=generated.operations.map(op=>{
+      const path=pathKey(op),index=indices.get(path) ?? 0;
+      indices.set(path,index+1);
+      const old=plan.operations.filter(p=>pathKey(p)===path && p.kind===op.kind && p.field===op.field)[op.kind==='set'?0:index];
+      if(!old)return op;
+      if(op.kind==='set')return {...copy(old),after:op.after,rejected:false};
+      const list=op.path[1],source=list?body[list][index]:body,prior=list?before[list][index]:before;
+      const value=mergeEdits(old.value,op.value,prior,source);
+      if(kind==='graph'){
+        if(list==='nodes')nodeIds.set(op.value.id,old.value.id);
+        else {value.from=nodeIds.get(op.value.from);value.to=nodeIds.get(op.value.to);}
+      }
+      const nested=nestedRows[kind];
+      if(nested){
+        value[nested]=source[nested].map((row,i)=>{
+          const origin=kind==='world' && entryOrder ? entryOrder[i] : i;
+          return origin==null || !old.value[nested][origin] ? copy(op.value[nested][i])
+            : mergeEdits(old.value[nested][origin],op.value[nested][i],prior[nested][origin],row);
+        });
+      }
+      return {...copy(old),label:op.label,value,rejected:false};
+    });
+    delete next.draftDiff;
+    return next;
+  }
   root.NIJANCreation = {
+    fixed,modulesToRun,stageDrafts,editDraft,draftResult,
     selectedIdeas,
     context,
     mergeResult,

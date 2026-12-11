@@ -433,6 +433,20 @@ test("motion and boot animation preferences default safely, apply to document da
     }
   }
 });
+test("paired review and per-module draft controls have matching translations in all six languages",()=>{
+  const keys=["先核对理解","AI 理解确认卡","前提假设","我的回答","按此只提建议","按此拟改稿","补充或纠正 AI 的理解","修改栏位","新增条目","删除条目","删除理由","此条目关联了剧情规则、快捷回复或测试，采用前请核对。","已采用的修改受到保护","不满意？继续微调这份方案","按新意见微调","锁定满意","已锁定","所选模块均已锁定或采用。请解锁一栏，或另起一稿。","只重跑这一栏","只针对这一栏的要求（可留空）","开始重跑本栏","直接微调","保存草稿微调","开场白之间用单独一行 --- 分隔","每行填写一项","移除此条目","角色编号","视角","边界","格式","成人设定","亲密设定","脚本名","匹配表达式","替换内容","消息","回复正文","说话人","台词","触发词","成员","情节节拍","目标","新建到对应模块","没有实际修改。","是","否","深度","使用次关键词","恒定启用","条目触发设置"];
+  for(const key of keys)for(const lang of ['zh','en','ja','ru','ko','th']){
+    const label=lang==='zh'?key:catalog.phrases[key]?.[lang];
+    assert.ok(label?.trim(),key+' / '+lang);
+    assert.equal(I.t(key,undefined,lang),label);
+    assert.deepEqual(tokens(label),tokens(key));
+  }
+  for(const [key,row] of Object.entries(catalog.templates).filter(([key])=>key.startsWith('pair.') || key==='studio.pendingChanges')){
+    for(const lang of ['zh','en','ja','ru','ko','th']){
+      assert.ok(row[lang]?.trim(),key+' / '+lang);assert.deepEqual(tokens(row[lang]),tokens(row.zh));
+    }
+  }
+});
 console.log(
   `${total} locale checks passed; ${Object.keys(catalog.phrases).length} phrases and ${Object.keys(catalog.templates).length} templates`,
 );

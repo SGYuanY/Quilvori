@@ -31,7 +31,7 @@
       card=store().byId(readers,p.cardId) || (readers.length===1?readers[0]:null);
     }
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
-    if(p.cardId!==cardId || p.bookId!==bookId)Object.assign(p,{cardId,bookId,entries:null,note:''});
+    if(!store().sameId(p.cardId,cardId) || !store().sameId(p.bookId,bookId))Object.assign(p,{cardId,bookId,entries:null,note:''});
     p.manualBook=kind==='book';s.mode='pair';
   }
   function workPicker(title,items,selected,attribute){
@@ -67,16 +67,18 @@
       range.onchange=()=>{p.entries=range.value==='all'?null:[];persist();refresh();};
       const readers=root.TAWorkRelations.readers(lib,book.id);
       if(readers.length>1)host.append(node('p',tr('pair.shared',{count:readers.length}),'help'));
-      if(card && linkedBook(lib,card)?.id!==book.id)host.append(node('p',tr('pair.independent'),'help'));
+      if(card && !store().sameId(linkedBook(lib,card)?.id,book.id))host.append(node('p',tr('pair.independent'),'help'));
     }
-    const note=node('textarea');note.dataset.pairNote='';note.value=p.note;
+    const note=authored('textarea');note.dataset.pairNote='';note.value=p.note;
     note.rows=2;note.placeholder=tr('pair.noteHint');note.oninput=()=>{p.note=note.value;persist();};
     const advice=button(tr('pair.advice')),revise=button(tr('pair.revise'),'btn btn-primary');
+    const clarify=button(tr('先核对理解'));clarify.dataset.pairAction='clarify';
+    clarify.onclick=()=>request('clarify');
     advice.dataset.pairAction='advice';revise.dataset.pairAction='revise';
     function update(){
       const total=book?.entries.length || 0,n=p.entries===null?total:p.entries.length;
       count.textContent=tr('pair.count',{count:n,total});
-      advice.disabled=revise.disabled=busy || !card || !book || (p.entries!==null && !n);
+      clarify.disabled=advice.disabled=revise.disabled=busy || !card || !book || (p.entries!==null && !n);
     }
     if(book && p.entries!==null){
       const search=node('input');search.type='search';search.dataset.pairSearch='';
@@ -99,20 +101,84 @@
     if(!card || !book)host.append(node('p',tr('pair.choose'),'help'));
     const actions=node('div',null,'row');
     advice.onclick=()=>request('advice');revise.onclick=()=>request('revise');
-    actions.append(advice,revise);
+    actions.append(clarify,advice,revise);
     if(busy){const stop=button(tr('停止'));stop.dataset.pairStop='';actions.append(stop);}
     host.append(field('pair.note',note),actions);update();
   }
   function targetLabel(kind){return tr({character:'角色卡',book:'世界书',entry:'世界书条目'}[kind]);}
   function fieldLabel(name){return tr(root.NIJANAI.CARD_FIELDS[name] || root.NIJANAI.ENTRY_FIELDS[name] || name);}
   function opLabel(plan,op){
+    if(op.kind==='add-entry' || op.kind==='delete-entry')return plan.result.suggestions[op.adviceIndex].title+' · '+op.label;
     const kind=op.path[0]==='characters'?'character':op.entryId==null?'book':'entry';
     const name=kind==='entry'?op.label+' (#'+op.entryId+')':op.label;
     return plan.result.suggestions[op.adviceIndex].title+' · '+targetLabel(kind)+' / '+name+' / '+fieldLabel(op.field);
   }
+  function operationPreview(op){
+    const badge={'set':'修改栏位','add-entry':'新增条目','delete-entry':'删除条目'}[op.kind];
+    const esc=ui().esc;
+    const tag='<span class="pair-op-type" data-pair-kind="'+esc(op.kind)+'">'+esc(tr(badge))+'</span>';
+    if(op.kind==='set')return {tag};
+    const deleted=op.kind==='delete-entry',row=deleted?op.before:op.value;
+    const impact=deleted && root.TAEntryImpact.inspect(ui().state.lib,op.id,[op.entryId]);
+    const warning=impact && (impact.cases.length || impact.quickReplies.length || root.TAStoryRules?.hasRule(row));
+    let settings='';
+    if(!deleted){
+      const position=root.TAFormats.positionById(row.position).label;
+      const rows=[['主关键词',row.keys.join(', ')],['次关键词',row.secondaryKeys.join(', ')],
+        ['恒定启用',tr(row.constant?'是':'否')],['启用',tr(row.enabled?'是':'否')],['使用次关键词',tr(row.selective?'是':'否')],
+        ['注入位置',tr(position)],['深度',row.depth],['顺序',row.order]];
+      settings='<details><summary>'+esc(tr('条目触发设置'))+'</summary><dl>'+rows.map(([name,value])=>
+        '<dt>'+esc(tr(name))+'</dt><dd data-no-translate>'+esc(value)+'</dd>').join('')+'</dl></details>';
+    }
+    return {tag,body:'<div class="pair-entry-preview"><strong data-no-translate>'+esc(row.comment)+'</strong>'+
+      (deleted?'<p><b>'+esc(tr('删除理由'))+'</b> <span data-no-translate>'+esc(op.reason)+'</span></p>':'')+
+      '<pre data-no-translate>'+esc(row.content)+'</pre>'+settings+(warning?'<p class="help">'+esc(tr('此条目关联了剧情规则、快捷回复或测试，采用前请核对。'))+'</p>':'')+'</div>'};
+  }
+  function clarifyCard(host,plan,request,persist,busy){
+    const result=plan.result, answers=plan.answers ??= [];
+    const card=node('section',null,'pair-clarify stack');
+    card.dataset.pairClarify='';card.setAttribute('aria-label',tr('AI 理解确认卡'));
+    card.append(node('h4',tr('AI 理解确认卡')),authored('p',result.understanding),authored('p',result.scopeNote,'help'));
+    if(result.assumptions.length){
+      const list=node('ul');for(const assumption of result.assumptions)list.append(authored('li',assumption));
+      card.append(node('h5',tr('前提假设')),list);
+    }
+    result.questions.forEach((q,i)=>{
+      const box=node('fieldset'),legend=authored('legend',q.question),answer=authored('input');
+      answer.dataset.pairAnswer=String(i);answer.value=answers[i] ?? '';answer.disabled=busy;
+      const chips=node('div',null,'row pair-chips');
+      const update=()=>{answers[i]=answer.value;for(const chip of chips.children)chip.setAttribute('aria-pressed',String(chip.textContent===answer.value));persist();};
+      answer.oninput=update;box.append(legend);
+      if(q.hint)box.append(authored('p',q.hint,'help'));
+      for(const value of q.options || []){
+        const chip=button(value,'btn btn-small');chip.dataset.noTranslate='';chip.dataset.pairOption='';
+        chip.setAttribute('aria-pressed',String(value===answer.value));chip.disabled=busy;
+        chip.onclick=()=>{answer.value=value;update();answer.focus();};chips.append(chip);
+      }
+      box.append(chips,field('我的回答',answer));card.append(box);
+    });
+    const correction=authored('textarea');correction.rows=2;correction.dataset.pairCorrection='';
+    correction.value=plan.correction ?? '';correction.disabled=busy;correction.oninput=()=>{plan.correction=correction.value;persist();};
+    const actions=node('div',null,'row');
+    for(const [intent,key] of [['advice','按此只提建议'],['revise','按此拟改稿']]){
+      const go=button(tr(key));go.dataset.pairConfirm=intent;go.disabled=busy;
+      go.onclick=()=>request(intent,plan,null,{clarifications:root.TAPairReview.confirm(result,answers,correction.value)});
+      actions.append(go);
+    }
+    card.append(field('补充或纠正 AI 的理解',correction),actions);host.append(card);
+  }
+  function followup(host,plan,request,persist,busy){
+    const note=authored('textarea');note.rows=2;note.dataset.pairFollowup='';note.value=plan.followUpNote ?? '';
+    const go=button(tr('按新意见微调'));go.dataset.pairRefine='';
+    const update=()=>{go.disabled=busy || !note.value.trim();};note.disabled=busy;
+    note.oninput=()=>{plan.followUpNote=note.value;update();persist();};update();
+    go.onclick=()=>request(plan.pair.intent,plan,null,{followUpInstruction:note.value.trim()});
+    host.append(field('不满意？继续微调这份方案',note),go);
+  }
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
-    host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),authored('p',result.summary));
+    host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
+    if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
     if(result.omitted?.length){
       const details=node('details'),list=node('ul');
       details.dataset.pairOmitted='';
@@ -145,5 +211,5 @@
       go.onclick=()=>request('revise',plan,selected());host.append(go);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,controls,report,opLabel};
+  root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview};
 })(globalThis);

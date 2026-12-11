@@ -277,4 +277,94 @@ test("a targeted pending-world edit changes one field and preserves the rest of 
   assert.equal(JSON.stringify(plan), original);
   assert.equal(actual.worldBooks.length, 0);
 });
+test("locked and accepted peers keep their latest drafts and identifiers in a single-module request",()=>{
+  const lib=S.emptyLibrary(),before=JSON.stringify(lib);
+  const make=(kind,result)=>({...A.proposal(lib,'create:'+kind,result),result,batchId:'batch'});
+  const actor=make('character',{character:{name:'Pilot',description:'First draft'}});
+  const edited=C.editDraft(lib,actor,{character:{name:'Pilot',description:'Handwritten'}});
+  assert.equal(edited.operations[0].value.id,actor.operations[0].value.id);
+  edited.locked=true;
+  const world=make('world',{world:{name:'Atlas',entries:[{comment:'Pier',content:'A bell.'}]}});
+  const backup=make('backup',{backup:{note:'Retain this copy'}});
+  const plans=[edited,world,backup];
+  assert.deepEqual(plain(C.modulesToRun(['world','backup','character'],plans,'world')),['world']);
+  assert.deepEqual(plain(C.modulesToRun(['character'],plans)),[]);
+  const {virtual,previousDrafts,created}=C.stageDrafts(lib,plans,['world']);
+  const ctx=C.context({brief:'Harbor',modules:['world']},{created,previousDrafts,currentDraft:previousDrafts.world});
+  assert.equal(ctx.created.character.description,'Handwritten');assert.equal(ctx.previousDrafts.backup.note,'Retain this copy');
+  assert.equal(virtual.characters[0].id,edited.operations[0].value.id);assert.equal(virtual.worldBooks[0].entries.length,1);
+  backup.operations[0].applied=true;
+  assert.deepEqual(plain(C.modulesToRun(['character','world','backup'],plans)),['world']);
+  assert.equal(JSON.stringify(lib),before);assert.equal(actor.operations[0].value.description,'First draft');
+});
+test("rerunning a renamed world entry retains zero and duplicate row names never reuse the same ID twice",()=>{
+  const lib=S.emptyLibrary(),make=names=>A.proposal(lib,'create:world',{world:{name:'Tides',entries:names.map(comment=>({comment,content:'Bell'}))}});
+  const old=make(['Pier','One']);old.operations[0].value.entries[0].id=0;
+  const renamed=make(['One','Dock']);C.preserveIds(renamed,old);assert.equal(renamed.operations[0].value.entries[1].id,0);
+  const duplicate=make(['Pier','Pier','One']);C.preserveIds(duplicate,old);
+  const ids=duplicate.operations[0].value.entries.map(e=>e.id);
+  assert.equal(new Set(ids.map(String)).size,3);assert.equal(ids[0],0);
+});
+test("manual world edits preserve metadata and entry zero across rename, removal, insertion and adoption",()=>{
+  const lib=S.emptyLibrary();
+  const result={world:{name:'Ports',entries:[{comment:'Pier',content:'Old',constant:true},{comment:'Gone',content:'Removed'}]}};
+  const plan={...A.proposal(lib,'create:world',result),result};
+  const work=plan.operations[0].value;work.entries[0].id=0;work.entries[0].stExtensions={future:[1,2]};work.creationRecordKeys=['origin'];
+  const body={world:{name:'Edited',entries:[{...result.world.entries[0],comment:'New pier',keys:['bell'],content:'Manual'},
+    {comment:'Beacon',content:'New entry'}]}};
+  const next=C.editDraft(lib,plan,body,[0,null]),updated=next.operations[0].value;
+  assert.equal(updated.id,work.id);assert.deepEqual(plain(updated.creationRecordKeys),['origin']);
+  assert.equal(updated.entries[0].id,0);assert.deepEqual(plain(updated.entries[0].stExtensions),{future:[1,2]});
+  assert.equal(updated.entries[0].constant,true);assert.notEqual(updated.entries[1].id,work.entries[1].id);
+  assert.deepEqual(plain(next.result),body);assert.equal(work.entries[0].comment,'Pier');
+  assert.throws(()=>C.editDraft(lib,plan,{world:{name:'Book',entries:[]}},[]));
+  assert.throws(()=>C.editDraft(lib,plan,{world:{name:'Book',entries:[{comment:'',content:'x'}]}},[null]));
+  assert.equal(lib.worldBooks.length,0);A.commit(lib,next);assert.equal(lib.worldBooks[0].entries[0].content,'Manual');
+});
+test("old restored world drafts keep opaque metadata on the stored rows through editing and subsequent requests",()=>{
+  const lib=S.emptyLibrary(),result={world:{name:'Archive',entries:[{comment:'Key',content:'Old'}]}};
+  const plan={...A.proposal(lib,'create:world',result),batchId:'older',locked:true};
+  const work=plan.operations[0].value;work.entries[0].id=0;
+  Object.assign(work.entries[0],{stExtensions:{future:'private extension'},originalPayload:{opaque:[0,'0']}});
+  plan.result={world:{name:work.name,entries:plain(work.entries)}};
+  const form=C.draftResult(plan);form.world.entries[0].content='Manual';
+  const updated=C.editDraft(lib,plan,form,[0]);
+  assert.equal(updated.operations[0].value.entries[0].id,0);
+  assert.deepEqual(plain(updated.operations[0].value.entries[0].originalPayload),{opaque:[0,'0']});
+  assert.deepEqual(plain(updated.operations[0].value.entries[0].stExtensions),{future:'private extension'});
+  const {previousDrafts,created}=C.stageDrafts(lib,[plan],['character']);
+  for(const value of [form,previousDrafts,created])assert.doesNotMatch(JSON.stringify(value),/private extension|originalPayload|"id":/);
+  const rerun=A.proposal(lib,'create:world',{world:{name:'Revised',entries:[{comment:'Key',content:'New'}]}});
+  C.preserveIds(rerun,updated);
+  assert.equal(rerun.operations[0].value.entries[0].id,0);
+  assert.deepEqual(plain(rerun.operations[0].value.entries[0].stExtensions),{future:'private extension'});
+  assert.deepEqual(plain(rerun.operations[0].value.entries[0].originalPayload),{opaque:[0,'0']});
+  assert.equal(lib.worldBooks.length,0);
+});
+test("all other creation modules validate handwritten results and materialize the same text in their operations",()=>{
+  const lib=S.emptyLibrary();lib.characters=[{id:0,name:'Pilot'}];
+  const cases=[
+    ['sections',{style:'Old'},v=>v.style='Manual'],
+    ['prompt',{name:'P',blocks:[{name:'A',content:'Old'}]},v=>v.blocks[0].content='Manual'],
+    ['group',{name:'Crew',members:[{characterId:'0'}]},v=>v.scenario='Manual'],
+    ['chat',{name:'Chat',messages:[{name:'Pilot',mes:'Old',is_user:false}]},v=>v.messages[0].mes='Manual'],
+    ['regex',{scriptName:'Bell',findRegex:'/bell/g',replaceString:''},v=>v.replaceString='Manual'],
+    ['quick',{name:'Reply',replies:[{label:'Call',message:'Old'}]},v=>v.replies[0].message='Manual'],
+    ['timeline',{notes:[{title:'Note',body:'Old'}]},v=>v.notes[0].body='Manual'],
+    ['graph',{nodes:['Pilot','Bell'],edges:[{from:'Pilot',to:'Bell',label:'Calls'}]},v=>v.edges[0].note='Manual'],
+    ['script',{name:'Scene',beats:[{speaker:'narrator',line:'Old'}]},v=>v.beats[0].line='Manual'],
+    ['memory',{html:'<section><h2>Old</h2></section>'},v=>v.html='<section><h2>Manual</h2></section>'],
+    ['backup',{note:'Old'},v=>v.note='Manual'],
+  ];
+  for(const [kind,value,edit] of cases){
+    const result={[kind]:value},task='create:'+kind,context={availableCharacters:lib.characters};
+    const plan={...A.proposal(lib,task,result,context),result},original=JSON.stringify(plan),nextResult=plain(result);edit(nextResult[kind]);
+    const next=C.editDraft(lib,plan,nextResult);
+    assert.equal(JSON.stringify(plan),original);assert.deepEqual(plain(next.result),nextResult);
+    assert.match(JSON.stringify(next.operations),/Manual/,kind);assert.deepEqual(plain(next.operations.map(op=>op.key)),plain(plan.operations.map(op=>op.key)));
+    const target=A.copy(lib);A.commit(target,next);assert.match(JSON.stringify(target),/Manual/,kind);
+    if(kind==='graph')assert.equal(target.graph.edges[0].to,target.graph.nodes[1].id);
+    if(kind==='memory')assert.throws(()=>C.editDraft(lib,plan,{memory:{html:'<section><h2>A</h2><script></script></section>'}}));
+  }
+});
 console.log(`${total} creation session checks passed`);

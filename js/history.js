@@ -144,7 +144,8 @@
   async function list(kind,id) {
     const db = await database();
     return new Promise((resolve,reject) => {
-      const request = db.transaction('versions').objectStore('versions').index('entity').getAll(idFor(kind,id));
+      const storedId=root.TAStore.byId(root.TAUI?.state.lib[kind],id)?.id ?? id;
+      const request = db.transaction('versions').objectStore('versions').index('entity').getAll(idFor(kind,storedId));
       request.onsuccess = () => resolve(request.result.sort(newestFirst));
       request.onerror = () => reject(request.error);
     });
@@ -159,7 +160,7 @@
     }
     fields(before,after);
     if (before.entries || after.entries) {
-      const old = new Map((before.entries || []).map(e=>[e.id,e])), current = new Map((after.entries || []).map(e=>[e.id,e]));
+      const old = new Map((before.entries || []).map(e=>[String(e.id),e])), current = new Map((after.entries || []).map(e=>[String(e.id),e]));
       for (const id of new Set([...old.keys(),...current.keys()])) {
         const a=old.get(id), b=current.get(id), label=(b?.comment || a?.comment || id);
         if (!a || !b) changes.push({path:label, before:a, after:b});
@@ -180,13 +181,13 @@
     for (const [kind,expected] of targets) {
       if (!collections.has(kind) || expected?.id == null) throw conflict();
       const live=root.TAStore.byId(root.TAUI.state.lib[kind],expected.id);
-      if (!live || live.id !== expected.id || (live !== expected && !same(live,expected))) throw conflict();
+      if (!live || (live !== expected && !same(live,expected))) throw conflict();
       const key=idFor(kind,live.id);
       if (history && !seen.has(key)) {
         const snapshot=version(kind,live,reason);
         if(recordChanges){
-          const after=next[kind].find(work=>work.id===live.id);
-          const includeFile=!fileChangesWork || fileChangesWork[0]===kind && fileChangesWork[1]===live.id;
+          const after=root.TAStore.byId(next[kind],live.id);
+          const includeFile=!fileChangesWork || fileChangesWork[0]===kind && root.TAStore.sameId(fileChangesWork[1],live.id);
           if(after)snapshot.operationChanges=diff(live,after).map(change=>({...change,path:String(change.path)})).concat(includeFile?fileChanges:[]);
         }
         rows.push(snapshot);seen.add(key);
@@ -195,20 +196,20 @@
     return root.TAUI.commitLibrary(next,rows,false,draft,options);
   }
   function preview(plan, keys, library = root.TAUI.state.lib) {
-    const chosen = plan.operations.filter(op => !op.applied && (!keys || keys.includes(op.key)));
+    const chosen = plan.operations.filter(op => !op.applied && !(plan.task==='pair-review' && op.rejected) && (!keys || keys.includes(op.key)));
     const targets = new Map();
     for (const op of chosen) {
       const kind = op.path[0];
       if (!collections.has(kind) || op.kind === 'add') continue;
-      const item = library[kind].find(item=>item.id===op.id);
-      if (item) targets.set(idFor(kind,item.id),[kind,item]);
+      const item = root.TAStore.byId(library[kind],op.id);
+      if (item) targets.set(idFor(kind,String(item.id)),[kind,item]);
     }
     const works = [...targets.values()];
-    const scoped=chosen.length && chosen.every(op=>op.kind==='set' && op.path.length===1 && op.id!=null && targets.has(idFor(op.path[0],op.id)));
+    const scoped=chosen.length && chosen.every(op=>['set','add-entry','delete-entry'].includes(op.kind) && op.path.length===1 && op.id!=null && targets.has(idFor(op.path[0],String(op.id))));
     const next=scoped ? {...library} : structuredClone(library);
     if (scoped) {
       for (const kind of new Set(works.map(([kind])=>kind))) {
-        next[kind]=next[kind].map(item=>targets.has(idFor(kind,item.id)) ? structuredClone(item) : item);
+        next[kind]=next[kind].map(item=>targets.has(idFor(kind,String(item.id))) ? structuredClone(item) : item);
       }
     }
     const receipt=root.NIJANAI.commit(next,structuredClone(plan),keys);

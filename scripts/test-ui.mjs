@@ -40,6 +40,7 @@ try {
     'tutorial-navigation':'tutorial-navigation-ui.cjs',
     'source-editions':'source-editions-ui.cjs',
     'pair-review':'pair-review-ui.cjs',
+    'studio-refinement':'studio-refinement-ui.cjs',
     'context-assembler':'context-assembler-ui.cjs',
     'lore-cascade':'lore-cascade-ui.cjs',
     'playtest':'playtest-ui.cjs',
