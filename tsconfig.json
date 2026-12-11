@@ -30,6 +30,7 @@
     "src/context/assembler.ts",
     "src/authoring/macros.ts",
     "src/authoring/status-preview.ts",
+    "src/authoring/status-builder.ts",
     "src/creation/playtest.ts",
     "src/story/rules.ts",
     "src/story/turn.ts",

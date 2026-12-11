@@ -321,6 +321,7 @@
         <p class="clamp" id="prev-desc"></p>
         <div class="bubble" id="prev-mes"></div>
         <div data-greeting-preview></div>
+        <a class="btn btn-small" data-sb-card-link href="${UI.esc(root.TAStatusBuilderPanel.address(character.id))}">${UI.esc(UI.t('搭建状态栏'))}</a>
         <p class="muted" id="prev-meta" data-no-translate></p>
         <div id="card-lesson"></div>
         <div id="card-import"></div>`;

@@ -598,6 +598,156 @@
     }
     Object.assign(globalThis, { TAStatusPreview: { sanitize, srcdoc, inputLimit: limit } });
 })();
+"use strict";
+// Pure compiler for the line protocol shared by greetings, prompts and Tavern regex scripts.
+(() => {
+    const maxFields = 16;
+    const limits = { title: 96, label: 64, value: 384, number: 1000000 };
+    const kinds = { text: '短文本', meter: '数值进度条', badge: '状态徽章', fold: '折叠栏', note: '提示行' };
+    const themes = { starlight: '星缎暗夜', parchment: '宣纸卷轴', terminal: '终端面板', minimal: '极简清透' };
+    const presetNames = { romance: '日常恋爱', rpg: '冒险系统流', mystery: '古风悬疑' };
+    const identity = text => text;
+    const presets = {
+        romance: { theme: 'starlight', title: '当前状态', fields: [
+                ['text', '时间', '傍晚六点'], ['text', '地点', '街角书店'], ['meter', '好感度', 65, 100],
+                ['text', '衣着', '浅蓝衬衫'], ['badge', '情绪', '雀跃'], ['fold', '内心独白', '希望雨再下一会儿。'],
+            ] },
+        rpg: { theme: 'terminal', title: '冒险手记', fields: [
+                ['text', '地点', '北境驿站'], ['meter', '生命', 82, 100], ['meter', '魔力', 30, 60],
+                ['badge', '当前状态', '休整中'], ['fold', '背包', '铜钥匙与地图'], ['fold', '任务', '找到失踪的信使。'],
+            ] },
+        mystery: { theme: 'parchment', title: '案情札记', fields: [
+                ['text', '时辰', '子时'], ['text', '方位', '东厢房'], ['meter', '信任度', 35, 100], ['meter', '警觉度', 70, 100],
+                ['badge', '神色线索', '目光闪烁'], ['fold', '暗记', '窗棂上有半枚墨印。'],
+            ] },
+    };
+    function createPreset(name = 'romance', t = identity) {
+        const preset = Object.hasOwn(presets, name) ? presets[name] : presets.romance;
+        return { title: t(preset.title), tagName: 'status', theme: preset.theme,
+            fields: preset.fields.map(([type, label, value, max]) => type === 'meter'
+                ? { type, label: t(label), value, min: 0, max: max }
+                : { type, label: t(label), value: t(String(value)) }) };
+    }
+    // Raw greetings can be displayed before their display script is installed.
+    const reservedTags = new Set(('html head body title base link meta style script noscript template slot iframe frame frameset ' +
+        'object embed applet form input button select option optgroup textarea fieldset legend label output datalist ' +
+        'img picture source track audio video canvas svg math plaintext xmp listing noembed noframes ' +
+        'a abbr address area article aside b bdi bdo blockquote br caption cite code col colgroup data dd del details ' +
+        'dfn dialog div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i ins kbd li main map ' +
+        'mark menu meter nav ol p param pre progress q rp rt ruby s samp search section small span strong sub summary ' +
+        'sup table tbody td th thead tfoot time tr u ul var wbr marquee basefont center font').split(' '));
+    function normalizeTagName(value) {
+        const tag = String(value ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '').replace(/^[^a-z]+/, '').slice(0, 24);
+        return tag.length >= 2 && !reservedTags.has(tag) ? tag : 'status';
+    }
+    function line(value, limit) {
+        return String(value ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').slice(0, limit);
+    }
+    function number(value, fallback) {
+        if (value == null || String(value).trim() === '')
+            return fallback;
+        const n = Number(value);
+        return Number.isFinite(n) ? Math.round(Math.max(-limits.number, Math.min(limits.number, n)) * 1000) / 1000 : fallback;
+    }
+    function meterValues(field) {
+        const [raw, denominator] = String(field.value ?? '').split('/');
+        const min = Math.min(limits.number - 1, number(field.min, 0));
+        const max = number(denominator, number(field.max, 100));
+        const upper = max > min ? max : min + 1;
+        return { min, max: upper, value: Math.max(min, Math.min(upper, number(raw, min))) };
+    }
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        '{': '&#123;', '}': '&#125;', '`': '&#96;' };
+    const wireText = (text) => text.replace(/[&<>"'{}`]/g, ch => entities[ch]);
+    const regexLiteral = (text) => text.replace(/[.*+?^$()|[\]\\{}\/]/g, ch => '\\' + ch);
+    // JS interprets $$ in a replacement template. Tavern scans $1 even inside $$1.
+    // Numeric HTML entities keep authored dollars literal in both engines. Captures are inserted only once.
+    const replacementLiteral = (text) => wireText(text).replace(/\$/g, () => '&#36;');
+    const templateLiteral = (text) => text.replace(/\$/g, () => '$$');
+    const palettes = {
+        starlight: '--paper:linear-gradient(135deg,#29213c,#191625);--ink:#f5eef9;--muted:#ddd0e6;--accent:#ebcb8e;--edge:#8d739c;--well:#473951;border-radius:14px;box-shadow:0 3px 12px #27192c33',
+        parchment: '--paper:#f5ecd9;--ink:#332c24;--muted:#615341;--accent:#794824;--edge:#a68a61;--well:#e7dac3;border-radius:3px;font-family:serif',
+        terminal: '--paper:#102c2e;--ink:#dff9ed;--muted:#b3d7c9;--accent:#76edc1;--edge:#457e72;--well:#254747;border-radius:5px;font-family:monospace',
+        minimal: '--paper:Canvas;--ink:CanvasText;--muted:CanvasText;--accent:AccentColor;--edge:GrayText;--well:color-mix(in srgb,CanvasText 9%,Canvas);border-radius:8px',
+    };
+    function stylesheet(theme) {
+        return '<style>' + [
+            '.qv-status-' + theme + '{' + palettes[theme] + '}',
+            '.qv-status{display:grid;gap:.65em;box-sizing:border-box;width:100%;max-width:38em;padding:1em 1.2em;color:var(--ink);background:var(--paper);border:1px solid var(--edge);overflow-wrap:anywhere}',
+            '.qv-status h3{margin:0;padding-bottom:.4em;font-size:1.15em;border-bottom:1px solid var(--edge)}',
+            '.qv-status code{font:inherit;white-space:pre-wrap;color:inherit;background:transparent;padding:0}',
+            '.qv-status .qv-row{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .8em}',
+            '.qv-status .qv-label{color:var(--muted);font-weight:600}',
+            '.qv-status .qv-badge{padding:.05em .7em;border:1px solid var(--edge);border-radius:2em;background:var(--well)}',
+            '.qv-status .qv-track{flex:1 1 6em;max-width:14em;min-width:3em;height:.65em;border-radius:1em;background:var(--well);overflow:hidden}',
+            '.qv-status progress{display:block;width:100%;height:100%;accent-color:var(--accent)}',
+            '.qv-status .qv-range{display:block;height:100%;background:var(--accent)}',
+            '.qv-status .qv-range meter{display:block;width:100%;height:100%;opacity:0}',
+            '.qv-status details{padding:.4em .65em;background:var(--well);border-radius:5px}',
+            '.qv-status .qv-note{margin:0;color:var(--muted);font-size:.9em}',
+        ].join('\n') + '</style>';
+    }
+    function compileStatusBar(spec, t = identity) {
+        const title = line(spec.title, limits.title).trim() || t('当前状态');
+        const tag = normalizeTagName(spec.tagName);
+        const theme = Object.hasOwn(themes, spec.theme) ? spec.theme : 'starlight';
+        const sample = ['<' + tag + '>'], pattern = ['<' + tag + '>'];
+        const html = [templateLiteral(stylesheet(theme) + '<section class="qv-status qv-status-' + theme + '"><h3><code>') +
+                replacementLiteral(title) + '</code></h3>'];
+        let groups = 0;
+        const group = () => '$' + (++groups);
+        for (const field of spec.fields.slice(0, maxFields)) {
+            const type = Object.hasOwn(kinds, field.type) ? field.type : 'text';
+            const label = line(field.label, limits.label).trim() || t(kinds[type]);
+            const key = wireText(label), literal = replacementLiteral(label);
+            const caption = '<strong class="qv-label"><code>' + literal + '</code></strong>';
+            if (type === 'meter') {
+                const { min, max, value } = meterValues(field);
+                const prefix = key + ' [' + min + '..';
+                sample.push(prefix + max + ']: ' + value + '/' + max);
+                // The range in the fixed key also supplies a real capture for a bare reading.
+                // Only one branch contributes each half of the readout in the replacement.
+                const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
+                const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
+                const endKey = '\\]: ';
+                pattern.push(regexLiteral(prefix) + '(?:' + regexLiteral(String(max)) + endKey + '(' + numeric + ')\\/(' + upper + ')|(' +
+                    regexLiteral(String(max)) + ')' + endKey + '(' + numeric + '))');
+                const numerator = group(), denominator = group(), fallbackMax = group(), bare = group();
+                const reading = numerator + bare, ceiling = denominator + fallbackMax;
+                let bar = min < 0 ? '<progress aria-label="' + literal + '">' + reading + '/' + ceiling + '</progress>'
+                    : '<progress value="' + reading + '" max="' + ceiling + '" aria-label="' + literal + '"></progress>';
+                // A native meter exposes the actual lower bound to assistive technology; progress is its zero-based fallback.
+                // Scale the painted portion of the track using only the numerical captures.
+                if (min !== 0)
+                    bar = '<span class="qv-range" style="width:clamp(0%,calc(100% * (' + reading + ' - ' + min + ') / (' +
+                        ceiling + ' - ' + min + ')),100%)"><meter min="' + min + '" max="' + ceiling + '" value="' + reading + '" aria-label="' + literal + '">' + bar + '</meter></span>';
+                html.push('<div class="qv-row">' + caption + '<span class="qv-track">' + bar + '</span><span>' + reading + '/' + ceiling + '</span></div>');
+            }
+            else {
+                sample.push(key + ': ' + wireText(line(field.value, limits.value)));
+                // A capture may only become a text node. Angle brackets and line boundaries are never captured.
+                pattern.push(regexLiteral(key + ': ') + '([^<>\\r\\n]*)');
+                const content = '<code>' + group() + '</code>';
+                if (type === 'fold')
+                    html.push('<details><summary><code>' + literal + '</code></summary>' + content + '</details>');
+                else if (type === 'note')
+                    html.push('<p class="qv-note">' + caption + ' ' + content + '</p>');
+                else
+                    html.push('<div class="qv-row">' + caption + (type === 'badge' ? '<span class="qv-badge">' + content + '</span>' : content) + '</div>');
+            }
+        }
+        sample.push('</' + tag + '>');
+        pattern.push('<\\/' + tag + '>');
+        html.push('</section>');
+        const source = pattern.join('\\r?\\n'), greetingBlock = sample.join('\n'), replaceString = html.join('');
+        const regexScript = { scriptName: title, findRegex: '/' + source + '/g', replaceString, trimStrings: [], placement: [2],
+            disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null };
+        const promptRule = [t('每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。'),
+            t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'), greetingBlock].join('\n');
+        return { promptRule, regexScript, greetingBlock, sampleRendered: greetingBlock.replace(new RegExp(source, 'g'), replaceString) };
+    }
+    Object.assign(globalThis, { TAStatusBuilder: { kinds, themes, presetNames, limits, maxFields, createPreset, normalizeTagName, compileStatusBar } });
+})();
 (function(root) {
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
@@ -805,4 +955,307 @@
     host.ontoggle=draw;draw();
   }
   root.TAAuthoringPreview={mountEditor,mountOutput,blockDiagnostics};
+})(globalThis);
+(function(root) {
+  'use strict';
+  const languages = ['zh','en','ja','ru','ko','th'];
+  const phrases = [
+    ['状态栏工坊','Status-Bar Builder','ステータス欄工房','Конструктор панели статуса','상태창 공방','เวิร์กช็อปแผงสถานะ'],
+    ['搭建状态栏','Build a status bar','ステータス欄を作る','Создать панель статуса','상태창 만들기','สร้างแผงสถานะ'],
+    ['返回正则脚本','Back to regex scripts','正規表現一覧に戻る','К списку регулярных выражений','정규식 목록으로','กลับไปยังสคริปต์นิพจน์ปรกติ'],
+    ['情景模板','Scenario templates','シナリオテンプレート','Шаблоны сценариев','시나리오 템플릿','แม่แบบสถานการณ์'],
+    ['主题风格','Theme','テーマ','Оформление','테마','ธีม'],
+    ['状态栏标题','Status bar title','ステータス欄のタイトル','Заголовок панели','상태창 제목','ชื่อแผงสถานะ'],
+    ['包裹标签名','Wrapper tag','囲みタグ名','Имя обрамляющего тега','감싸는 태그 이름','ชื่อแท็กครอบ'],
+    ['字段积木','Fields','フィールド','Поля','필드','ช่องข้อมูล'],
+    ['添加字段','Add field','フィールドを追加','Добавить поле','필드 추가','เพิ่มช่องข้อมูล'],
+    ['字段类型','Field type','フィールドの種類','Тип поля','필드 유형','ชนิดของช่อง'],
+    ['字段标签','Field label','フィールド名','Подпись поля','필드 이름','ป้ายชื่อช่อง'],
+    ['示例值','Example value','初期値の例','Пример значения','예시 값','ค่าตัวอย่าง'],
+    ['下限','Minimum','下限値','Нижняя граница','최솟값','ค่าต่ำสุด'],
+    ['上限','Maximum','上限値','Верхняя граница','최댓값','ค่าสูงสุด'],
+    ['短文本','Short text','短いテキスト','Короткий текст','짧은 텍스트','ข้อความสั้น'],
+    ['数值进度条','Progress bar','数値ゲージ','Шкала значения','수치 막대','แถบค่าตัวเลข'],
+    ['状态徽章','Status badge','状態バッジ','Значок состояния','상태 배지','ป้ายสถานะ'],
+    ['折叠栏','Collapsible field','折りたたみ欄','Раскрываемое поле','접이식 필드','ช่องพับเก็บได้'],
+    ['提示行','Note','補足行','Примечание','안내 문구','บันทึกเสริม'],
+    ['星缎暗夜','Starlight','星夜のサテン','Звёздный атлас','별빛 새틴','ราตรีแสงดาว'],
+    ['宣纸卷轴','Parchment','和紙の巻物','Бумажный свиток','종이 두루마리','ม้วนกระดาษ'],
+    ['终端面板','Terminal','端末パネル','Терминал','터미널','เทอร์มินัล'],
+    ['极简清透','Minimal','ミニマル','Минимализм','미니멀','เรียบง่าย'],
+    ['输出格式提示词','Output format prompt','出力形式の指示','Инструкция по формату ответа','출력 형식 지침','คำสั่งรูปแบบคำตอบ'],
+    ['初始状态块','Greeting block','初回のステータスブロック','Блок приветствия','첫 메시지 상태 블록','บล็อกสถานะเริ่มต้น'],
+    ['正则查找式','Find expression','検索パターン','Выражение для поиска','찾기 정규식','นิพจน์ค้นหา'],
+    ['正则替换式','Replacement HTML','置換用 HTML','HTML для замены','치환 HTML','HTML ที่ใช้แทน'],
+    ['保存到正则脚本','Save as a new regex script','新しい正規表現として保存','Сохранить как новый скрипт','새 정규식 스크립트로 저장','บันทึกเป็นสคริปต์นิพจน์ปรกติใหม่'],
+    ['应用到角色卡','Apply to character card','キャラクターカードに適用','Применить к карточке','캐릭터 카드에 적용','นำไปใช้กับการ์ดตัวละคร'],
+    ['选择目标角色卡','Choose a character card','対象カードを選択','Выберите карточку','대상 캐릭터 카드 선택','เลือกการ์ดตัวละคร'],
+    ['追加输出格式提示词','Append the output format prompt','出力形式の指示を追記','Дописать инструкцию по формату','출력 형식 지침 덧붙이기','ต่อท้ายคำสั่งรูปแบบคำตอบ'],
+    ['提示词写入位置','Prompt destination','指示の追記先','Куда дописать инструкцию','지침을 추가할 위치','ตำแหน่งที่จะต่อท้ายคำสั่ง'],
+    ['系统提示词','System prompt','システムプロンプト','Системная инструкция','시스템 프롬프트','พรอมต์ระบบ'],
+    ['在主开场白末尾追加状态块','Append the block to the main greeting','メインの挨拶の末尾にブロックを追記','Дописать блок в конец основного приветствия','기본 첫 메시지 끝에 상태 블록 덧붙이기','ต่อท้ายบล็อกสถานะในคำทักทายหลัก'],
+    ['同时保存配套正则脚本','Also save the matching regex script','対応する正規表現も保存','Также сохранить скрипт для этой панели','연결된 정규식 스크립트도 저장','บันทึกสคริปต์นิพจน์ปรกติที่ใช้คู่กันด้วย'],
+    ['原稿将保存在角色卡的版本历史中。','The original card will be saved in its version history.','元のカードはバージョン履歴に保存されます。','Исходная карточка сохранится в истории версий.','원본 카드는 버전 기록에 보관됩니다.','ระบบจะเก็บการ์ดต้นฉบับไว้ในประวัติเวอร์ชัน'],
+    ['应用状态栏前','Before applying the status bar','ステータス欄の適用前','До применения панели статуса','상태창 적용 전','ก่อนใช้แผงสถานะ'],
+    ['已追加到角色卡','Appended to the character card','カードに追記しました','Данные дописаны в карточку','캐릭터 카드에 덧붙였습니다','ต่อท้ายในการ์ดตัวละครแล้ว'],
+    ['已保存新正则脚本','New regex script saved','新しい正規表現を保存しました','Новый скрипт сохранён','새 정규식 스크립트를 저장했습니다','บันทึกสคริปต์นิพจน์ปรกติใหม่แล้ว'],
+    ['打开已保存的脚本','Open saved script','保存したスクリプトを開く','Открыть сохранённый скрипт','저장한 스크립트 열기','เปิดสคริปต์ที่บันทึก'],
+    ['撤销脚本保存','Undo script creation','スクリプトの作成を取り消す','Отменить создание скрипта','스크립트 저장 취소','เลิกทำการสร้างสคริปต์'],
+    ['已将新脚本移入回收站','New script moved to the recycle bin','新しいスクリプトをゴミ箱に移しました','Новый скрипт перемещён в корзину','새 스크립트를 휴지통으로 옮겼습니다','ย้ายสคริปต์ใหม่ไปถังรีไซเคิลแล้ว'],
+    ['脚本或其引用已变化，请在正则列表中检查。','The script or its references have changed. Review it in the regex list.','スクリプトまたは参照先が変更されました。一覧で確認してください。','Скрипт или его связи изменились. Проверьте его в списке.','스크립트 또는 참조가 변경되었습니다. 정규식 목록에서 확인하세요.','สคริปต์หรือการอ้างอิงเปลี่ยนไปแล้ว โปรดตรวจสอบในรายการสคริปต์'],
+    ['每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。','End each reply with the complete block below. Keep the tags, line keys, order and space after each colon. Update only the values.','毎回の返信の末尾に以下のブロック全体を出力してください。タグ、各行のキー、順序、コロンの後の空白を保ち、値だけを更新してください。','Завершайте каждый ответ полным блоком ниже. Сохраняйте теги, ключи строк, порядок и пробел после двоеточия. Обновляйте только значения.','매 답변 끝에 아래 블록 전체를 출력하세요. 태그, 줄별 키, 순서와 콜론 뒤 공백을 유지하고 값만 갱신하세요.','ปิดท้ายทุกคำตอบด้วยบล็อกด้านล่างทั้งบล็อก คงแท็ก ชื่อคีย์ ลำดับบรรทัด และช่องว่างหลังทวิภาค เปลี่ยนเฉพาะค่า'],
+    ['每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。','Use one line per value. Write &, < and > in text as &amp;, &lt; and &gt;. Write readings within their ranges as current/maximum.','値は一行ずつ記入し、文中の &、<、> は &amp;、&lt;、&gt; と表記してください。数値は範囲内で 現在値/上限 とします。','Каждое значение занимает одну строку. Заменяйте в тексте &, < и > на &amp;, &lt; и &gt;. Числа указывайте в пределах диапазона в формате текущее/максимум.','값마다 한 줄을 사용하세요. 텍스트의 &, <, >는 &amp;, &lt;, &gt;로 적으세요. 수치는 범위 내에서 현재값/최댓값 형식으로 쓰세요.','หนึ่งค่าต่อหนึ่งบรรทัด เขียน &, < และ > ในข้อความเป็น &amp;, &lt; และ &gt; ตามลำดับ เขียนตัวเลขในช่วงที่กำหนดเป็น ค่าปัจจุบัน/ค่าสูงสุด'],
+    ['日常恋爱','Everyday romance','日常の恋','Повседневная романтика','일상 로맨스','รักในวันธรรมดา'],
+    ['冒险系统流','RPG adventure','RPG冒険譚','Приключение RPG','RPG 모험','ผจญภัย RPG'],
+    ['古风悬疑','Historical mystery','古風ミステリー','Исторический детектив','시대극 미스터리','สืบสวนย้อนยุค'],
+    ['当前状态','Current status','現在の状態','Текущее состояние','현재 상태','สถานะปัจจุบัน'],
+    ['时间','Time','時刻','Время','시간','เวลา'],
+    ['傍晚六点','Six in the evening','夕方六時','Шесть вечера','저녁 여섯 시','หกโมงเย็น'],
+    ['街角书店','The corner bookshop','街角の書店','Книжная лавка на углу','모퉁이 서점','ร้านหนังสือหัวมุม'],
+    ['好感度','Affection','好感度','Симпатия','호감도','ความชอบพอ'],
+    ['衣着','Outfit','服装','Одежда','옷차림','เครื่องแต่งกาย'],
+    ['浅蓝衬衫','A pale blue shirt','薄青のシャツ','Голубая рубашка','연하늘색 셔츠','เสื้อเชิ้ตสีฟ้าอ่อน'],
+    ['情绪','Mood','気分','Настроение','기분','อารมณ์'],
+    ['雀跃','Delighted','うきうき','Восторг','설렘','ยินดีปรีดา'],
+    ['内心独白','Inner thoughts','心の声','Внутренний монолог','속마음','เสียงในใจ'],
+    ['希望雨再下一会儿。','I hope the rain lasts a little longer.','もう少し雨が続けばいいのに。','Хоть бы дождь ещё немного продлился.','비가 조금만 더 내렸으면.','อยากให้ฝนตกต่ออีกสักพักจัง'],
+    ['冒险手记','Adventure log','冒険手帳','Дневник приключений','모험 수첩','บันทึกผจญภัย'],
+    ['北境驿站','Northern waystation','北境の宿場','Северная станция','북쪽 변경의 역참','สถานีพักม้าชายแดนเหนือ'],
+    ['生命','Health','生命力','Здоровье','생명력','พลังชีวิต'],
+    ['魔力','Mana','魔力','Мана','마나','มานา'],
+    ['休整中','Resting','休息中','На привале','휴식 중','กำลังพัก'],
+    ['背包','Inventory','持ち物','Инвентарь','소지품','สัมภาระ'],
+    ['铜钥匙与地图','A brass key and a map','真鍮の鍵と地図','Латунный ключ и карта','황동 열쇠와 지도','กุญแจทองเหลืองกับแผนที่'],
+    ['任务','Quest','任務','Задание','퀘스트','ภารกิจ'],
+    ['找到失踪的信使。','Find the missing courier.','行方不明の使者を探す。','Найти пропавшего гонца.','실종된 전령을 찾아라.','ตามหาผู้ส่งสารที่หายตัวไป'],
+    ['案情札记','Case notes','事件覚書','Заметки о деле','사건 수첩','บันทึกคดี'],
+    ['时辰','Hour','刻限','Час','시각','ยาม'],
+    ['子时','The midnight watch','子の刻','Полночная стража','자시','ยามจื่อ'],
+    ['方位','Position','方角','Местоположение','방위','ตำแหน่ง'],
+    ['东厢房','East wing','東の離れ','Восточный флигель','동쪽 별채','เรือนปีกตะวันออก'],
+    ['信任度','Trust','信頼度','Доверие','신뢰도','ความไว้ใจ'],
+    ['警觉度','Vigilance','警戒度','Бдительность','경계도','ความระแวดระวัง'],
+    ['神色线索','Telltale expression','表情の手掛かり','Выражение лица','표정 단서','เบาะแสจากสีหน้า'],
+    ['目光闪烁','An evasive glance','泳ぐ視線','Бегающий взгляд','흔들리는 눈빛','หลบสายตา'],
+    ['暗记','Secret mark','隠し印','Тайная метка','비밀 표식','เครื่องหมายลับ'],
+    ['窗棂上有半枚墨印。','Half an ink seal marks the window lattice.','窓の格子に墨の印が半分残っている。','На оконной решётке видна половина чернильной печати.','창살에 먹으로 찍은 인장의 절반이 남아 있다.','บนซี่หน้าต่างมีรอยประทับหมึกอยู่ครึ่งดวง'],
+  ];
+  const row = values => Object.fromEntries(languages.map((lang,i) => [lang,values[i]]));
+  root.TAI18n?.add(Object.fromEntries(phrases.map(values => [values[0],row(values)])),{
+    'statusBuilder.fieldCount':row(['{used} / {limit} 项','{used} / {limit} fields','{used} / {limit} 項目','Полей: {used} / {limit}','필드 {used} / {limit}개','{used} / {limit} ช่อง']),
+  });
+})(globalThis);
+(function(root) {
+  'use strict';
+  const builder = root.TAStatusBuilder;
+  const t = (key,vars) => root.TAUI.t(key,vars);
+  const text = key => root.TAUI.esc(t(key));
+  const sources = {promptRule:'输出格式提示词',greetingBlock:'初始状态块',findRegex:'正则查找式',replaceString:'正则替换式'};
+  let draft;
+  function address(cardId) {
+    return 'regex.html?tool=status-builder'+(cardId == null || cardId === '' ? '' : '&card='+encodeURIComponent(cardId));
+  }
+  function options(choices,selected) {
+    return Object.entries(choices).map(([key,label]) => `<option value="${key}" ${key === selected ? 'selected' : ''}>${text(label)}</option>`).join('');
+  }
+  function field(label,control) {
+    return `<label class="field"><span class="field-label">${text(label)}</span>${control}</label>`;
+  }
+  function check(key,label,checked) {
+    return `<label class="check"><input type="checkbox" data-sb-choice="${key}" ${checked ? 'checked' : ''}><span>${text(label)}</span></label>`;
+  }
+  function append(original,addition) {
+    return original ? original+'\n\n'+addition : addition;
+  }
+
+  function mount(host,{cardId=null}={}) {
+    const ui = root.TAUI, store = root.TAStore, esc = ui.esc;
+    draft ??= {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
+      rule:false,greeting:false,script:false,kind:'text',receipt:null,notice:''};
+    const labels = {post_history_instructions:'历史后指令',system_prompt:'系统提示词'};
+    host.innerHTML = `<section class="status-builder" data-status-builder>
+      <header class="sb-heading"><h2>${text('状态栏工坊')}</h2><a class="btn btn-small" href="regex.html" data-sb-back>${text('返回正则脚本')}</a></header>
+      <div class="sb-columns"><div class="stack sb-editor">
+        <section class="paper stack"><h3>${text('情景模板')}</h3><div class="sb-presets">${Object.entries(builder.presetNames).map(([key,label]) =>
+          `<button type="button" class="btn btn-small" data-sb-preset="${key}">${text(label)}</button>`).join('')}</div>
+          <div class="sb-inputs">${field('状态栏标题',`<input type="text" data-sb-title data-no-translate maxlength="${builder.limits.title}">`)}
+          ${field('包裹标签名','<input type="text" data-sb-tag data-no-translate maxlength="64" spellcheck="false" dir="ltr">')}
+          ${field('主题风格',`<select data-sb-theme>${options(builder.themes,draft.spec.theme)}</select>`)}</div>
+        </section>
+        <section class="paper stack"><header class="sb-heading"><h3>${text('字段积木')}</h3><small data-sb-count></small></header>
+          <ol class="sb-fields" data-sb-fields></ol><div class="sb-add">
+          ${field('字段类型',`<select data-sb-kind>${options(builder.kinds,draft.kind)}</select>`)}
+          <button type="button" class="btn" data-sb-add>${text('添加字段')}</button></div>
+        </section>
+      </div><div class="stack sb-output">
+        <section class="paper stack"><h3>${text('状态栏渲染预览')}</h3>
+          <iframe class="status-preview-frame" data-sb-frame data-no-translate title="${text('状态栏渲染预览')}" sandbox="" referrerpolicy="no-referrer"></iframe>
+          <div class="sb-sources">${Object.entries(sources).map(([key,label]) =>
+            `<details><summary>${text(label)}</summary><pre class="snippet" data-no-translate data-sb-source="${key}"></pre>
+             <button type="button" class="btn btn-small" data-sb-copy="${key}" aria-label="${text('复制内容')} · ${text(label)}">${text('复制内容')}</button></details>`).join('')}</div>
+          <div class="row"><button type="button" class="btn" data-sb-save>${text('保存到正则脚本')}</button></div>
+        </section>
+        <section class="paper stack"><h3>${text('应用到角色卡')}</h3>
+          ${field('角色卡',`<select data-sb-card><option value="">${text('选择目标角色卡')}</option></select>`)}
+          ${check('rule','追加输出格式提示词',draft.rule)}
+          ${field('提示词写入位置',`<select data-sb-destination>${options(labels,draft.destination)}</select>`)}
+          ${check('greeting','在主开场白末尾追加状态块',draft.greeting)}
+          ${check('script','同时保存配套正则脚本',draft.script)}
+          <p class="help">${text('原稿将保存在角色卡的版本历史中。')}</p>
+          <button type="button" class="btn btn-primary" data-sb-apply>${text('应用到角色卡')}</button>
+        </section>
+        <div class="sb-feedback"><span role="status" data-sb-notice></span><div class="row" data-sb-receipt hidden>
+          <button type="button" class="btn btn-small" data-sb-open>${text('打开已保存的脚本')}</button>
+          <button type="button" class="btn btn-small" data-sb-undo>${text('撤销脚本保存')}</button></div></div>
+      </div></div></section>`;
+    const panel = host.querySelector('[data-status-builder]'), get = name => panel.querySelector('[data-sb-'+name+']');
+    const cards = ui.state.lib.characters, duplicates = root.TAWorkRelations.duplicateNames(cards);
+    const cardPick = get('card'), list = get('fields'), frame = get('frame');
+    for (const card of cards) {
+      const option = document.createElement('option');
+      option.value = String(card.id); option.textContent = root.TAWorkPage.itemLabel(card,duplicates);
+      option.dataset.noTranslate = ''; cardPick.add(option);
+    }
+    cardPick.value = String(store.byId(cards,cardId)?.id ?? '');
+    let compiled, pending = false;
+    function refreshOutput() {
+      compiled = builder.compileStatusBar(draft.spec,t);
+      const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered);
+      if (frame.srcdoc !== doc) frame.srcdoc = doc;
+      for (const node of panel.querySelectorAll('[data-sb-source]')) {
+        const key = node.dataset.sbSource;
+        node.textContent = compiled[key] ?? compiled.regexScript[key];
+      }
+    }
+    function refreshActions() {
+      get('destination').disabled = !draft.rule;
+      get('apply').disabled = pending || !store.byId(ui.state.lib.characters,cardPick.value) || !(draft.rule || draft.greeting);
+      get('save').disabled = pending;
+      get('receipt').hidden = !draft.receipt || !store.byId(ui.state.lib.regexScripts,draft.receipt.id);
+      get('notice').textContent = draft.notice ? t(draft.notice) : '';
+    }
+    function renderFields() {
+      const fields = draft.spec.fields;
+      const input = (key,value,type='text') => {
+        const bounds = type === 'number' ? 'step="any"' : 'maxlength="'+builder.limits[key]+'"';
+        return `<input data-sb-field="${key}" data-no-translate type="${type}" ${bounds} value="${esc(value)}">`;
+      };
+      list.innerHTML = fields.map((item,i) => `<li class="sb-field" data-sb-row="${i}">
+        <div class="sb-heading"><strong>${text(builder.kinds[item.type])}</strong><div class="sb-order">
+          ${[['up','上移',i === 0],['down','下移',i === fields.length-1],['remove','删除',false]].map(([action,label,disabled]) =>
+            `<button type="button" class="btn btn-small" data-sb-move="${action}" ${disabled ? 'disabled' : ''}>${text(label)}</button>`).join('')}
+        </div></div><div class="sb-inputs">${field('字段标签',input('label',item.label))}
+          ${field('示例值',input('value',item.value,item.type === 'meter' ? 'number' : 'text'))}
+          ${item.type === 'meter' ? field('下限',input('min',item.min,'number'))+field('上限',input('max',item.max,'number')) : ''}
+        </div></li>`).join('');
+      get('add').disabled = fields.length >= builder.maxFields;
+      get('count').textContent = t('statusBuilder.fieldCount',{used:fields.length,limit:builder.maxFields});
+    }
+    function syncPreset() {
+      for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed',String(button.dataset.sbPreset === draft.preset));
+      get('title').value = draft.spec.title; get('tag').value = draft.spec.tagName; get('theme').value = draft.spec.theme;
+      renderFields(); refreshOutput();
+    }
+    function edited() {
+      draft.preset = null;
+      for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed','false');
+      refreshOutput();
+    }
+    panel.querySelectorAll('[data-sb-preset]').forEach(button => {
+      button.onclick = () => {
+        draft.preset = button.dataset.sbPreset; draft.spec = builder.createPreset(draft.preset,t); syncPreset();
+      };
+    });
+    get('theme').onchange = event => { draft.spec.theme = event.target.value; edited(); };
+    get('title').oninput = event => { draft.spec.title = event.target.value; edited(); };
+    get('tag').oninput = event => { draft.spec.tagName = event.target.value; edited(); };
+    get('tag').onblur = () => { get('tag').value = draft.spec.tagName = builder.normalizeTagName(draft.spec.tagName); };
+    get('kind').onchange = event => { draft.kind = event.target.value; };
+    get('add').onclick = () => {
+      const type = draft.kind;
+      if (draft.spec.fields.length >= builder.maxFields) return;
+      const item = {type,label:t(builder.kinds[type]),value:''};
+      if (type === 'meter') Object.assign(item,{min:0,max:100,value:50});
+      draft.spec.fields.push(item); renderFields(); edited();
+      list.lastElementChild.querySelector('[data-sb-field=label]').focus();
+    };
+    list.oninput = event => {
+      const input = event.target.closest('[data-sb-field]');
+      if (!input) return;
+      draft.spec.fields[Number(input.closest('li').dataset.sbRow)][input.dataset.sbField] = input.value;
+      edited();
+    };
+    list.onclick = event => {
+      const button = event.target.closest('[data-sb-move]');
+      if (!button) return;
+      const fields = draft.spec.fields, i = Number(button.closest('li').dataset.sbRow), move = button.dataset.sbMove;
+      const to = move === 'up' ? i-1 : move === 'down' ? i+1 : i;
+      if (to < 0 || to >= fields.length) return;
+      const [item] = fields.splice(i,1);
+      if (move !== 'remove') fields.splice(to,0,item);
+      renderFields(); edited();
+      (list.children[Math.min(to,fields.length-1)]?.querySelector('[data-sb-field=label]') ?? get('add')).focus();
+    };
+    for (const button of panel.querySelectorAll('[data-sb-copy]')) {
+      button.onclick = () => {
+        const key = button.dataset.sbCopy;
+        return ui.copyText(compiled[key] ?? compiled.regexScript[key]);
+      };
+    }
+    cardPick.onchange = () => { ui.setAddress(address(cardPick.value)); refreshActions(); };
+    get('destination').onchange = event => { draft.destination = event.target.value; };
+    for (const node of panel.querySelectorAll('[data-sb-choice]')) node.onchange = () => {
+      draft[node.dataset.sbChoice] = node.checked; refreshActions();
+    };
+    async function save(toCard) {
+      const lib = ui.state.lib, card = toCard && store.byId(lib.characters,cardPick.value);
+      if (pending || (toCard && (!card || !(draft.rule || draft.greeting)))) return;
+      pending = true; refreshActions();
+      try {
+        const next = {...lib}, targets = [];
+        if (card) {
+          const changed = {...card,updatedAt:new Date().toISOString()};
+          if (draft.rule) changed[draft.destination] = append(card[draft.destination],compiled.promptRule);
+          if (draft.greeting) changed.first_mes = append(card.first_mes,compiled.greetingBlock);
+          next.characters = lib.characters.map(row => store.sameId(row.id,card.id) ? changed : row);
+          targets.push(['characters',card]);
+        }
+        const script = (!toCard || draft.script) && {...compiled.regexScript,id:store.uid('rx')};
+        if (script) next.regexScripts = [script,...lib.regexScripts];
+        await root.TAHistory.commitWorks(next,targets,{reason:'应用状态栏前',historyRequired:!!card,recordChanges:!!card,
+          scopes:script ? undefined : [['characters',card.id]]});
+        if (script) draft.receipt = structuredClone(script);
+        if (card) {
+          draft.rule = draft.greeting = draft.script = false;
+          for (const node of panel.querySelectorAll('[data-sb-choice]')) node.checked = false;
+        }
+        draft.notice = card ? '已追加到角色卡' : '已保存新正则脚本';
+        ui.toast(t(draft.notice),{kind:'success'});
+      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
+      finally { pending = false; refreshActions(); }
+    }
+    get('save').onclick = () => save(false);
+    get('apply').onclick = () => save(true);
+    get('open').onclick = () => {
+      const script = store.byId(ui.state.lib.regexScripts,draft.receipt?.id);
+      if (script) root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
+    };
+    get('undo').onclick = async () => {
+      if (pending || !draft.receipt) return;
+      pending = true;
+      try {
+        const lib = ui.state.lib, live = store.byId(lib.regexScripts,draft.receipt.id);
+        if (!store.sameValue(live,draft.receipt)) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
+        const ops = root.TALibraryActions, plan = ops.plan(lib,'regexScripts',live.id);
+        if (plan.refs.length) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
+        const result = ops.remove(lib,plan);
+        await ui.commitLibrary(result.library,[],false,null,{trash:{add:result.trash}});
+        draft.receipt = null; draft.notice = '已将新脚本移入回收站';
+        ui.toast(t(draft.notice),{kind:'success'});
+      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
+      finally { pending = false; refreshActions(); }
+    };
+    syncPreset(); refreshActions();
+  }
+  root.TAStatusBuilderPanel = {address,mount};
 })(globalThis);

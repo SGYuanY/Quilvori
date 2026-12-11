@@ -100,4 +100,114 @@ test('mixed Markdown, fenced examples, disclosure panels and tables retain their
   assert.ok(doc.includes("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; script-src 'none'; connect-src 'none'"));
   assert.match(doc,/<body><div>ok<\/div><\/body>/);
 });
+vm.runInContext(readFileSync(new URL('../js/formats.js',import.meta.url),'utf8'),env);
+const builder=env.TAStatusBuilder;
+const engine=env.TAFormats.createRegexEngine(key=>key);
+function trial(compiled,sample=compiled.greetingBlock) {
+  const {findRegex,replaceString}=compiled.regexScript;
+  return engine.regexTrial(findRegex,sample,replaceString);
+}
+
+test('all twelve scenario and theme combinations round-trip through the Tavern engine and passive HTML whitelist',()=>{
+  for (const name of ['romance','rpg','mystery']) for (const theme of ['starlight','parchment','terminal','minimal']) {
+    const spec=builder.createPreset(name);spec.theme=theme;
+    const compiled=builder.compileStatusBar(spec);
+    assert.deepEqual(compiled,builder.compileStatusBar(spec));
+    assert.ok(compiled.promptRule.endsWith(compiled.greetingBlock));
+    const result=trial(compiled);
+    assert.equal(result.ok,true,result.error);
+    assert.equal(result.matches.length,1);assert.equal(result.matches[0].index,0);
+    assert.equal(result.matches[0].text,compiled.greetingBlock);
+    assert.equal(result.replaced,compiled.sampleRendered);
+    assert.equal(sanitize(result.replaced),result.replaced,'sanitizer must retain every tag, attribute and CSS declaration');
+    assert.match(result.replaced,/<style>/);assert.match(result.replaced,/<details><summary>/);
+    assert.ok(result.replaced.includes('class="qv-status qv-status-'+theme+'"'));
+    const script=env.TAFormats.regexToExport([{...compiled.regexScript,id:0}])[0];
+    assert.deepEqual(JSON.parse(JSON.stringify(script)),{id:0,scriptName:spec.title,findRegex:compiled.regexScript.findRegex,
+      replaceString:compiled.regexScript.replaceString,trimStrings:[],placement:[2],disabled:false,markdownOnly:true,
+      promptOnly:false,runOnEdit:false,substituteRegex:0,minDepth:null,maxDepth:null});
+    for (const f of spec.fields) {
+      assert.ok(result.replaced.includes('<code>'+f.label+'</code>'));
+      if (f.type==='meter') {
+        assert.ok(result.replaced.includes('<progress value="'+f.value+'" max="'+f.max+'"'));
+        assert.ok(result.replaced.includes('>'+f.value+'/'+f.max+'</span>'));
+      } else assert.ok(result.replaced.includes('<code>'+f.value+'</code>'));
+    }
+    const twice=trial(compiled,'before\n'+compiled.greetingBlock.replaceAll('\n','\r\n')+'\nafter\n'+compiled.greetingBlock);
+    assert.equal(twice.matches.length,2);
+    assert.equal(twice.replaced,'before\n'+compiled.sampleRendered+'\nafter\n'+compiled.sampleRendered);
+  }
+});
+test('library and model text stay literal across HTML, regex, replacement and macro syntax',()=>{
+  const hostile='<script>alert(1)</script> " onclick="x" $1 $& $$ .*+?()[] /\\ '+
+    'url(https://example.invalid/x.png)';
+  const spec={title:'$1 $& $$ {{match}} <&">',tagName:'<123>!',theme:'url(https://example.invalid/x.png)',
+    fields:[{type:'text',label:'$1 $& $$ .*+?()[] /\\',value:hostile},{type:'note',label:'注',value:'{{char}} **literal** &lt;'}]};
+  const compiled=builder.compileStatusBar(spec), r=trial(compiled), safe=sanitize(r.replaced);
+  assert.equal(r.ok,true,r.error);assert.equal(r.matches.length,1);
+  assert.ok(compiled.greetingBlock.startsWith('<status>\n'));assert.equal(r.replaced,compiled.sampleRendered);
+  assert.doesNotMatch(safe,/<script\b|<[^>]+\sonclick=|<(?:link|img|iframe)\b/i);
+  const css=safe.match(/<style>(.*?)<\/style>/s)[1];assert.doesNotMatch(css,/url\s*\(|@import|https?:/i);
+  for (const literal of ['&lt;script&gt;alert(1)&lt;/script&gt;','&quot; onclick=&quot;x&quot;', '$1 $&amp; $$',
+    '.*+?()[] /\\','url(https://example.invalid/x.png)','{{char}} **literal** &amp;lt;','{{match}}']) assert.ok(safe.includes(literal),literal);
+  assert.ok(!compiled.regexScript.replaceString.includes('{{match}}'));
+  for (const literal of ['<script>alert(1)</script>','" onclick="x"','$1 $& $$','.*+?()[]','url(https://example.invalid/x.png)']) {
+    const each=builder.compileStatusBar({...spec,title:literal,fields:[{type:'fold',label:literal,value:literal}]});
+    const result=trial(each);
+    assert.equal(result.matches.length,1);assert.equal(result.replaced,each.sampleRendered);
+    const encoded=literal.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+    const textNode='<code>'+encoded+'</code>';
+    assert.ok(sanitize(result.replaced).includes('<h3>'+textNode+'</h3><details><summary>'+textNode+'</summary>'+textNode+'</details>'));
+  }
+  assert.equal(trial(compiled,compiled.greetingBlock.replace('&lt;script&gt;','<b>')).matches.length,0);
+  const live=trial(compiled,compiled.greetingBlock.replace('&#123;&#123;char&#125;&#125;',()=>'A new value: $1 $$'));
+  assert.ok(sanitize(live.replaced).includes('A new value: $1 $$'));
+  for (const tag of ['x','script','<IFRAME>','textarea','00#','中文']) assert.equal(builder.normalizeTagName(tag),'status');
+  assert.equal(builder.normalizeTagName(' 23!My_Tag-2 '),'my_tag-2');
+  assert.match(builder.normalizeTagName('abc'.repeat(14)),/^[a-z][a-z0-9_-]{1,23}$/);
+});
+test('meter numerators and denominators are independent, with a configured fallback and signed lower bounds',()=>{
+  const compiled=builder.compileStatusBar({title:'Gauge',tagName:'gauge-log',theme:'terminal',
+    fields:[{type:'meter',label:'Charge',min:-25,max:125,value:-5.5}]});
+  for (const [wire,value,max] of [['-5.5/125','-5.5','125'],['30.25/75.5','30.25','75.5'],['0','0','125']]) {
+    const changed=trial(compiled,compiled.greetingBlock.replace('-5.5/125',wire));
+    assert.equal(changed.matches.length,1);
+    assert.ok(changed.replaced.includes('<meter min="-25" max="'+max+'" value="'+value+'"'));
+    assert.ok(changed.replaced.includes('<progress aria-label="Charge">'+value+'/'+max+'</progress>'));
+    assert.ok(changed.replaced.includes('>'+value+'/'+max+'</span>'));
+    assert.ok(changed.replaced.includes('('+value+' - -25) / ('+max+' - -25)'));
+    assert.equal(sanitize(changed.replaced),changed.replaced);
+  }
+  for (const max of [0,-10]) {
+    const signed=builder.compileStatusBar({title:'Debt',tagName:'balance',theme:'parchment',
+      fields:[{type:'meter',label:'Balance',value:-20,min:-40,max}]});
+    assert.ok(signed.greetingBlock.includes('Balance [-40..'+max+']: -20/'+max));
+    const result=trial(signed,signed.greetingBlock.replace('-20/'+max,'-30'));
+    assert.equal(result.matches.length,1);assert.equal(sanitize(result.replaced),result.replaced);
+    assert.ok(result.replaced.includes('<meter min="-40" max="'+max+'" value="-30"'));
+  }
+  const fields=Array.from({length:20},(_,i)=>({type:'meter',label:'Field '+i,value:i+1,min:0,max:100}));
+  const many=builder.compileStatusBar({title:'Many',tagName:'meters',theme:'minimal',fields});
+  assert.equal(trial(many).replaced,many.sampleRendered);
+  assert.equal((many.sampleRendered.match(/<progress /g)||[]).length,16);
+  assert.ok(many.sampleRendered.includes('<progress value="16" max="100"'));
+  assert.ok(!many.greetingBlock.includes('Field 16 ['));
+  const normalized=builder.compileStatusBar({title:'',tagName:'',theme:'minimal',
+    fields:[{type:'meter',label:'One',min:4,max:2,value:150},{type:'meter',label:'Two',value:'3/8'}]});
+  assert.match(normalized.greetingBlock,/One \[4\.\.5\]: 5\/5/);
+  assert.match(normalized.greetingBlock,/Two \[0\.\.8\]: 3\/8/);
+});
+test('long unfinished lines and repeated incomplete blocks finish within the worker time budget',()=>{
+  const compiled=builder.compileStatusBar(builder.createPreset('mystery'));
+  const incomplete=compiled.greetingBlock.slice(0,-'</status>'.length);
+  const samples=[incomplete.repeat(1800),incomplete.replace(/窗棂上有半枚墨印。/,'x'.repeat(220000))];
+  const start=performance.now();
+  for (const input of samples) {
+    const result=trial(compiled,input);
+    assert.ok(result.ok);assert.equal(result.matches.length,0);assert.equal(result.replaced,input);
+  }
+  const elapsed=performance.now()-start;
+  assert.ok(elapsed<1000,'unfinished input took '+elapsed+' ms');
+  console.log('Status builder unmatched trials: '+samples.map(s=>s.length).join(' / ')+' characters, '+elapsed.toFixed(1)+' ms');
+});
 console.log(count+' authoring preview checks passed');

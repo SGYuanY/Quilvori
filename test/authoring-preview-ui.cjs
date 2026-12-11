@@ -9,7 +9,7 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
     if (level==='error' && /content security policy/i.test(message)) csp.push(message);
   });
   win.webContents.session.webRequest.onBeforeRequest((request,done)=>{
-    const remote=/^https?:/.test(request.url);
+    const remote=/^(?:https?|wss?|ftp):/.test(request.url);
     if (remote) requests.push(request.url);
     done({cancel:remote});
   });
@@ -17,7 +17,8 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
     const el=document.querySelector(s);el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));
   },selector,value);
   const text=selector=>run(s=>document.querySelector(s).textContent,selector);
-  async function frameWith(selector,expected) {
+  const frameWith=(selector,expected)=>frameContains(['<'+selector+'>'+expected+'</'+selector+'>']);
+  async function frameContains(fragments) {
     await wait(()=>!!document.querySelector('iframe.status-preview-frame'),'preview frame mounted');
     assert.deepEqual(await run(()=>{
       const f=document.querySelector('iframe.status-preview-frame');
@@ -45,9 +46,9 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
           }
           const {outerHTML}=await api.sendCommand('DOM.getOuterHTML',{backendNodeId:documentId},session);
           assert.doesNotMatch(outerHTML,/<script\b|\sonerror=|<img[^>]*src="https?:|data-script-executed=/i);
-          return outerHTML.includes('<'+selector+'>'+expected+'</'+selector+'>');
+          return fragments.every(fragment=>outerHTML.includes(fragment));
         } finally { if (session) await api.sendCommand('Target.detachFromTarget',{sessionId:session}); }
-      },'rendered '+expected);
+      },'rendered '+fragments.join(', '));
     } finally { api.detach(); }
   }
   const primary='{{char}} greets {{user}} · {{chra}}', alt='{{user}} · {{persona}} · SIGNAL\n'+
@@ -58,6 +59,7 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
   await run(async(first,alternate)=>{
     const lib=TAStore.emptyLibrary();
     lib.characters=[{...TACharacterEditor.create(),id:0,name:'Iris',description:'Card {{chra}}',first_mes:first,
+      post_history_instructions:'Keep this direction.  \n',system_prompt:'Keep this system prompt.',
       alternate_greetings:[alternate],embeddedBookId:'0',stMetadata:{extensions:{regex_scripts:[
         {findRegex:'<summary>Dock</summary>',replaceString:'<summary>Dock light</summary>',placement:[2],markdownOnly:true},
       ]}}}];
@@ -137,6 +139,122 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
   assert.equal(await text('.assembler-metrics strong'),totals);assert.equal(await run(()=>authoringCopy),before);
   await choose('[data-assembler-pick=card]','');await choose('[data-assembler-pick=book]','');
   assert.equal(await run(()=>document.querySelector('[data-assembler-macro-issues]').hidden),true);
+  await open('regex');
+  assert.ok(await run(()=>!!document.querySelector('#new-rx') && !document.querySelector('[data-status-builder]')));
+  await click('[data-sb-launch]');await click('[data-sb-back]');
+  assert.ok(await run(()=>!!document.querySelector('#new-rx')));
+  await win.loadFile(require('node:path').join(__dirname,'..','regex.html'),{query:{tool:'status-builder',card:'0'}});
+  await wait(()=>document.querySelector('[data-sb-card]')?.value==='0','standalone query selects numeric card zero');
+  await click('[data-sb-back]');
+  await run(()=>TAUI.openAddress('characters.html#0'));
+  const originalCard=await run(()=>structuredClone(TAStore.byId(TAUI.state.lib.characters,'0')));
+  const oldScripts=await run(()=>structuredClone(TAUI.state.lib.regexScripts));
+  assert.equal(await run(()=>document.querySelector('[data-sb-card-link]').getAttribute('href')),'regex.html?tool=status-builder&card=0');
+  await click('[data-sb-card-link]');
+  assert.deepEqual(await run(()=>[document.querySelector('[data-sb-card]').value,document.querySelector('[data-sb-apply]').disabled,
+    ...Array.from(document.querySelectorAll('[data-sb-choice]'),node=>node.checked)]),['0',true,false,false,false]);
+
+  await click('[data-sb-preset=mystery]');await frameContains(['class="qv-status qv-status-parchment"','<progress value="35" max="100"']);
+  await click('[data-sb-preset=rpg]');await choose('[data-sb-theme]','minimal');
+  await input('[data-sb-title]','Travel log $1');await input('[data-sb-tag]',' 00!Quest-log');
+  const row=(index,key)=>'[data-sb-row="'+index+'"] [data-sb-field="'+key+'"]';
+  await input(row(1,'min'),'10');await input(row(1,'max'),'150');await input(row(1,'value'),'75');
+  await choose('[data-sb-kind]','note');await click('[data-sb-add]');
+  await input(row(6,'label'),'Dock note');await input(row(6,'value'),'Literal $1 $& $$ and <angle>');
+  await click('[data-sb-row="6"] [data-sb-move=up]');
+  assert.equal(await run(()=>document.querySelector('[data-sb-row="5"] [data-sb-field=label]').value),'Dock note');
+  await click('[data-sb-row="5"] [data-sb-move=down]');
+  await choose('[data-sb-kind]','badge');await click('[data-sb-add]');await click('[data-sb-row="7"] [data-sb-move=remove]');
+  assert.equal(await run(()=>document.querySelectorAll('[data-sb-row]').length),7);
+  const rendered=['class="qv-status qv-status-minimal"','<code>Travel log $1</code>','<progress value="75" max="150"',
+    '<span>75/150</span>','<details><summary><code>Inventory</code></summary>','<code>Dock note</code>',
+    '<code>Literal $1 $&amp; $$ and &lt;angle&gt;</code>'];
+  await frameContains(rendered);
+
+  win.setSize(590,850);
+  await wait(()=>{
+    const editor=document.querySelector('.sb-editor'),out=document.querySelector('.sb-output'),panel=document.querySelector('[data-status-builder]');
+    return out.getBoundingClientRect().top>=editor.getBoundingClientRect().bottom && panel.scrollWidth<=panel.clientWidth+1;
+  },'builder columns stack within a narrow window');
+  win.setSize(1280,900);
+  await run(()=>{TAUI.copyText=async value=>{window.builderCopied=value;};});
+  const copied={};
+  for (const key of ['promptRule','greetingBlock','findRegex','replaceString']) {
+    const selector='[data-sb-source="'+key+'"]';
+    await run(s=>document.querySelector(s).closest('details').querySelector('summary').click(),selector);
+    await click('[data-sb-copy="'+key+'"]');copied[key]=await run(()=>window.builderCopied);
+    assert.equal(copied[key],await text(selector));
+  }
+  assert.match(copied.greetingBlock,/^<quest-log>\n/);
+  assert.equal(await run(()=>TAUI.state.lib.regexScripts.length),oldScripts.length);
+  assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.characters,0)),originalCard);
+
+  for (const choice of ['rule','greeting','script']) await click('[data-sb-choice="'+choice+'"]');
+  const priorVersions=await run(()=>TAHistory.inventory('characters',0).then(history=>history.rows.length));
+  await run(async()=>{
+    const database=TALibraryDB.database;
+    try {
+      TALibraryDB.database=()=>null;
+      await document.querySelector('[data-sb-apply]').onclick();
+    } finally { TALibraryDB.database=database; }
+  });
+  assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.characters,0)),originalCard);
+  assert.deepEqual(await run(()=>TAUI.state.lib.regexScripts),oldScripts);
+  assert.equal(await run(()=>TAHistory.inventory('characters',0).then(history=>history.rows.length)),priorVersions);
+  await click('[data-sb-apply]');
+  await wait(()=>TAUI.state.lib.regexScripts[0].scriptName==='Travel log $1','card and regex saved together');
+  const added=await run(()=>structuredClone(TAUI.state.lib.regexScripts[0]));
+  assert.equal(added.findRegex,copied.findRegex);assert.equal(added.replaceString,copied.replaceString);
+  const applied=await run(()=>TAStore.byId(TAUI.state.lib.characters,'0'));
+  assert.deepEqual(applied,{...originalCard,updatedAt:applied.updatedAt,
+    first_mes:originalCard.first_mes+'\n\n'+copied.greetingBlock,
+    post_history_instructions:originalCard.post_history_instructions+'\n\n'+copied.promptRule});
+  assert.deepEqual(await run(()=>TAUI.state.lib.regexScripts.slice(1)),oldScripts);
+  const snapshot=await run(async()=>(await TAHistory.list('characters',0))[0]);
+  assert.equal(snapshot.reason,'应用状态栏前');assert.deepEqual(snapshot.value,originalCard);
+  assert.deepEqual(snapshot.operationChanges.map(change=>change.path).sort(),['first_mes','post_history_instructions']);
+  const workerMs=await run(async(sample)=>{
+    const script=TAUI.state.lib.regexScripts[0],runner=TARegexRunner.createRunner();
+    const start=performance.now();
+    const [result]=await runner.run(script.findRegex,[sample],script.replaceString);
+    if (!result.ok || result.matches.length || result.replaced!==sample) throw Error('Unclosed block was not preserved');
+    return Math.round(performance.now()-start);
+  },copied.greetingBlock.replace('</quest-log>','x'.repeat(90000)));
+  console.log('Builder worker rejected a 90k-character incomplete block in '+workerMs+' ms (including worker startup).');
+  await click('[data-sb-open]');
+  assert.equal(await run(()=>document.querySelector('#rx-body [data-field=scriptName]').value),'Travel log $1');
+  assert.equal(await run(()=>TAUI.state.sel.regex),added.id);
+  await open('characters');await click('[data-act=view-edit]');await click('[data-authoring-editor=card] > summary');
+  await click('[data-authoring-regex]');await choose('[data-authoring-mode]','status');await frameContains(rendered);
+  await click('.revision-panel > summary');
+  await wait(()=>!!document.querySelector('.revision-panel [data-restore]:not(:disabled)'),'original card can be restored');
+  await click('.revision-panel [data-restore]');await click('#modal-root [data-act=yes]');
+  await wait(original=>TAStore.byId(TAUI.state.lib.characters,0).first_mes===original,'original greeting restored',originalCard.first_mes);
+  const restored=await run(()=>TAStore.byId(TAUI.state.lib.characters,0));
+  assert.deepEqual(restored,{...originalCard,updatedAt:restored.updatedAt});
+
+  await click('[data-sb-card-link]');
+  await click('[data-sb-choice=rule]');
+  await choose('[data-sb-destination]','system_prompt');
+  const systemRule=await text('[data-sb-source=promptRule]');
+  await click('[data-sb-apply]');
+  await wait(rule=>TAStore.byId(TAUI.state.lib.characters,'0').system_prompt.endsWith(rule),'system prompt appended alone',systemRule);
+  const systemOnly=await run(()=>TAStore.byId(TAUI.state.lib.characters,0));
+  assert.deepEqual(systemOnly,{...restored,updatedAt:systemOnly.updatedAt,system_prompt:restored.system_prompt+'\n\n'+systemRule});
+  assert.equal(await run(()=>TAUI.state.lib.regexScripts.length),oldScripts.length+1);
+  await choose('[data-sb-card]','');await input('[data-sb-title]','Separate script');
+  await click('[data-sb-save]');await wait(()=>TAUI.state.lib.regexScripts[0].scriptName==='Separate script','standalone script saved');
+  await click('[data-sb-undo]');
+  await wait(()=>TAUI.state.lib.regexScripts[0].scriptName==='Travel log $1','only the standalone script removed');
+  assert.deepEqual(await run(()=>TAUI.state.lib.regexScripts),[added,...oldScripts]);
+  assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.characters,0)),systemOnly);
+  await click('[data-sb-save]');await wait(()=>TAUI.state.lib.regexScripts[0].scriptName==='Separate script','new script saved again');
+  await click('[data-sb-open]');await input('#rx-body [data-field=scriptName]','Edited elsewhere');
+  await run(()=>TAUI.flush());await click('[data-sb-launch]');await click('[data-sb-undo]');
+  assert.equal(await run(()=>TAUI.state.lib.regexScripts[0].scriptName),'Edited elsewhere');
+  assert.ok(await run(()=>[...document.querySelectorAll('.toast-message')].some(node=>node.textContent===TAUI.t('脚本或其引用已变化，请在正则列表中检查。'))));
+
   assert.deepEqual(requests,[]);assert.deepEqual(csp,[]);
   console.log('Card, world, regex and assembler previews passed with 0 external requests and 0 CSP errors.');
+  console.log('Status-Bar Builder: direct and card links, draft, sandbox, clipboard, append, snapshot restore and guarded script undo passed.');
 });

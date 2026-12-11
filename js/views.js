@@ -696,12 +696,18 @@
 
   function regex(stage) {
     const lib = UI.state.lib;
+    // Standalone entry pages carry a query; in-app navigation stores the same query in the route fragment.
+    const fragment = root.location.hash.slice(1);
+    const search = fragment.startsWith('/') ? new URLSearchParams(fragment.split('?')[1]).get('fields') : root.location.search;
+    const params = new URLSearchParams(search || '');
+    if (params.get('tool') === 'status-builder') return root.TAStatusBuilderPanel.mount(stage,{cardId:params.get('card')});
     const importHelp = UI.t('保存到本机后，可导出当前脚本的 JSON，再到 SillyTavern「扩展 → Regex → 导入」选择该文件。');
     const list = lib.regexScripts.filter((script) => UI.matchQuery(script.scriptName + script.findRegex));
-    const script = list.find((item) => item.id === UI.state.sel.regex) || list[0] || null;
+    const script = Store.byId(list,UI.state.sel.regex) || list[0] || null;
     if (script) UI.state.sel.regex = script.id;
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" id="new-rx">新建脚本</button>
+      <a class="btn" data-sb-launch href="regex.html?tool=status-builder">${UI.esc(UI.t('状态栏工坊'))}</a>
       <button type="button" class="btn" id="import-rx">导入 JSON</button>
       <button type="button" class="btn" id="export-current-rx" ${script ? '' : 'disabled'}>导出当前脚本</button>
       <button type="button" class="btn" id="export-rx" ${lib.regexScripts.length ? '' : 'disabled'}>导出全部</button>

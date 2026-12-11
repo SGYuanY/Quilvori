@@ -234,6 +234,32 @@ test("authoring preview captions and diagnostic placeholders agree in all six la
     }
   }
 });
+test("status builder controls, presets, field examples and format instructions resolve in six languages", () => {
+  const builder=context.TAStatusBuilder;
+  const controls=['状态栏工坊','搭建状态栏','返回正则脚本','情景模板','主题风格','状态栏标题','包裹标签名',
+    '字段积木','添加字段','字段类型','字段标签','示例值','下限','上限','输出格式提示词','初始状态块','正则查找式','正则替换式',
+    '保存到正则脚本','应用到角色卡','选择目标角色卡','追加输出格式提示词','提示词写入位置','系统提示词','在主开场白末尾追加状态块',
+    '同时保存配套正则脚本','原稿将保存在角色卡的版本历史中。','应用状态栏前','已追加到角色卡','已保存新正则脚本','打开已保存的脚本',
+    '撤销脚本保存','已将新脚本移入回收站','脚本或其引用已变化，请在正则列表中检查。',...Object.values(builder.kinds),
+    ...Object.values(builder.themes),...Object.values(builder.presetNames)];
+  for (const lang of ['zh','en','ja','ru','ko','th']) {
+    const translate=key=>{
+      const value=I.t(key,undefined,lang);
+      assert.equal(value,lang==='zh'?key:catalog.phrases[key]?.[lang],key+' / '+lang);
+      assert.ok(value.trim());return value;
+    };
+    controls.forEach(translate);
+    for (const name of Object.keys(builder.presetNames)) {
+      const spec=builder.createPreset(name,translate);
+      const result=builder.compileStatusBar(spec,translate);
+      assert.ok(result.promptRule.endsWith(result.greetingBlock));
+      for (const field of spec.fields) assert.ok(result.greetingBlock.includes(field.label));
+    }
+    const count=catalog.templates['statusBuilder.fieldCount'][lang];
+    assert.deepEqual(tokens(count),['{limit}','{used}']);
+    assert.equal(I.t('statusBuilder.fieldCount',{used:3,limit:16},lang),count.replace('{used}','3').replace('{limit}','16'));
+  }
+});
 test("all six locale choices update the document language and persist", () => {
   for (const lang of ["zh", "en", "ja", "ru", "ko", "th"]) {
     I.save({ lang });
