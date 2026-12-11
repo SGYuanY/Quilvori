@@ -28,6 +28,7 @@
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",
     "src/context/assembler.ts",
+    "src/context/lore-cascade.ts",
     "src/authoring/macros.ts",
     "src/authoring/status-preview.ts",
     "src/authoring/status-builder.ts",

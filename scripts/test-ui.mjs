@@ -39,6 +39,7 @@ try {
     'source-editions':'source-editions-ui.cjs',
     'pair-review':'pair-review-ui.cjs',
     'context-assembler':'context-assembler-ui.cjs',
+    'lore-cascade':'lore-cascade-ui.cjs',
     'playtest':'playtest-ui.cjs',
     'writing-sources':'writing-source-ui.cjs',
     'writing-record-recovery':'writing-record-recovery-ui.cjs',

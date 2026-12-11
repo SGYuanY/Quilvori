@@ -131,7 +131,7 @@
     const definitions = byCategory ? [...Object.entries(root.NIJANOrganize.CATEGORIES).map(([id,label])=>({id,label})), {id:'',label:'未分类'}] : root.TAFormats.POSITIONS;
     let page=0, active=new Set();
     function row(item) {
-      const chosen=item.id===ui().state.sel.entry, enabled=item.enabled!==false;
+      const chosen=root.TAStore.sameId(item.id,ui().state.sel.entry), enabled=item.enabled!==false;
       const label=esc(title(item));
       return `<article class="entry${chosen?' on':''}${enabled?'':' off'}${active.has(String(item.id))?' hit':''}" data-id="${esc(item.id)}" data-no-translate tabindex="0" aria-label="${label}">
         <b>${label}</b><button type="button" class="btn btn-small" data-toggle="${esc(item.id)}">${esc(tr(enabled?'启用':'停用'))}</button>
@@ -156,7 +156,7 @@
       });
     }
     function reveal(id) {
-      const item=book.entries.find(e=>e.id===id);
+      const item=root.TAStore.byId(book.entries,id);
       if (item && !C.matchesEntry(item,search.value)) {search.value=''; ui().state.loreFilter='';}
       draw(page,id);
     }
@@ -246,16 +246,20 @@
       },'当前检查范围内没有发现问题。');
     };
     const linkBody = sectionNodes.links.body;
+    const cascadeHost = node('section'), label = node('label',undefined,'field');
+    const pick = document.createElement('select'), list = node('div',undefined,'ctx-edges');
+    label.append(node('span',tr('从条目查看引用'),'field-label'),pick);
+    linkBody.append(cascadeHost);
+    const refreshCascade = root.TALoreCascadePanel.mount(cascadeHost,openEntry,settings.cascade ??= {});
     paint.links = () => {
-      linkBody.replaceChildren();
+      refreshCascade(book);
       const sources = book.entries.filter(entry=>entry.enabled !== false);
-      if (!sources.length) { message(linkBody,tr('没有启用的条目')); return; }
-      const label = node('label',undefined,'field'), pick = document.createElement('select');
-      label.append(node('span',tr('从条目查看引用'),'field-label'),pick); linkBody.append(label);
-      const list = node('div',undefined,'ctx-edges'); linkBody.append(list);
+      if (!sources.length) { label.remove(); list.remove(); return; }
+      if (!linkBody.contains(label)) linkBody.append(label,list);
+      pick.replaceChildren();
       for (const entry of sources) pick.add(new Option(title(entry),entry.id));
-      const previous = settings.source || ui().state.sel.entry;
-      if (sources.some(entry=>entry.id===previous)) pick.value = previous;
+      const previous = settings.source ?? ui().state.sel.entry;
+      if (sources.some(entry=>root.TAStore.sameId(entry.id,previous))) pick.value = previous;
       const graph = () => {
         settings.source = pick.value; list.replaceChildren();
         const source = root.TAStore.byId(sources,pick.value);
@@ -286,7 +290,7 @@
         frame = 0;
         if (!host.isConnected) return;
         metrics();
-        const entry = book.entries.find(row=>row.id===ui().state.sel.entry);
+        const entry = book.entries.find(row=>root.TAStore.sameId(row.id,ui().state.sel.entry));
         directory.edit(entry);
         if(sectionNodes.trigger.details.open)trigger.entries();
         for (const key of ['health','links','trigger']) if (sectionNodes[key].details.open) paint[key]();

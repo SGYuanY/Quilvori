@@ -269,6 +269,21 @@ test("all six locale choices update the document language and persist", () => {
   I.save({ lang: "unknown" });
   assert.equal(I.prefs.lang, "en");
 });
+test("every Lore Cascade Map label and token template is registered in all six locales", () => {
+  let rows, templates;
+  const source = fs.readFileSync(new URL('../src/context/lore-cascade-phrases.js',import.meta.url),'utf8');
+  vm.runInNewContext(source,{TAI18n:{add(phrases, messages) {rows=phrases; templates=messages;}}});
+  assert.ok(rows['世界书递归触发热力图'] && rows['跳转到此条目'] && templates['cascade.range']);
+  for (const [key,row] of Object.entries({...rows,...templates})) {
+    for (const lang of ['zh','en','ja','ru','ko','th']) {
+      assert.ok(row[lang]?.trim(),key+' / '+lang);
+      assert.deepEqual(tokens(row[lang]),tokens(row.zh),key+' / '+lang);
+      const vars = {nodes:7,edges:5,cycles:1,label:'Example',count:3,start:1,end:48,total:120,tokens:82,budget:250,percent:32.8};
+      const expected = row[lang].replace(/\{(\w+)\}/g,(_,name)=>{assert.ok(Object.hasOwn(vars,name));return vars[name];});
+      assert.equal(I.t(key,vars,lang),expected);
+    }
+  }
+});
 test("Claude controls, errors and exact-count templates have complete translations and identical placeholders",()=>{
   const phrases=['Claude 官方','Claude（Anthropic 原生）','Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
     '当前模型无法使用扩展思考，已关闭思考继续。','Claude 已因内容限制拦截本次请求，原稿已保留。','精准测算需要 Gemini 或 Claude 原生协议。',
