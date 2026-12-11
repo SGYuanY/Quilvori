@@ -151,6 +151,8 @@
       <label class="dark-muted">导出时附带<select id="attach-book"><option value="">不附带世界书</option>${books.map((book) => `<option value="${UI.esc(book.id)}" data-no-translate>${UI.esc(root.TAWorkPage.itemLabel(book,duplicateBooks))}</option>`).join('')}</select></label>
       <button type="button" class="btn btn-primary" data-act="json" ${character ? '' : 'disabled'}>导出 JSON</button>
       <button type="button" class="btn btn-primary" data-act="png" ${character ? '' : 'disabled'}>导出 PNG</button>
+      ${character && !galleryOn ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
+        <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>` : ''}
       ${character ? `<p class="note work-export-guide">${UI.esc(UI.t(cardImportTip))}</p>` : ''}
     </div>
     <div id="char-body"></div>
@@ -221,6 +223,9 @@
     root.TAHistoryPanel.mount(toolbar,'characters',character);
     let workLinks;
     if(!galleryOn){
+      const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
+      crop.onclick=()=>root.TAPortraitStudioPanel.open(character,crop);
+      publish.onclick=()=>root.TAPublishKitPanel.open(character,bookOf(),publish,makeCardPng);
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);
     }

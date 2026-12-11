@@ -11,6 +11,7 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
     'authoring-preview':'authoring-preview-ui.cjs',
+    'publish-studio':'publish-studio-ui.cjs',
     'recycle-bin-delete':'recycle-bin-ui.cjs',
     'recycle-bin-restart':'recycle-bin-ui.cjs',
     'story-editor':'story-editor-ui.cjs',

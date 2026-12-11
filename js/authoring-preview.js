@@ -748,6 +748,230 @@
     }
     Object.assign(globalThis, { TAStatusBuilder: { kinds, themes, presetNames, limits, maxFields, createPreset, normalizeTagName, compileStatusBar } });
 })();
+"use strict";
+// Source rectangles use image pixels. Output dimensions are integer PNG pixels.
+(() => {
+    const ratios = { '2:3': 2 / 3, '3:4': 3 / 4, '1:1': 1 };
+    const byteLimits = { original: Infinity, standard: 1_000_000, compact: 500_000 };
+    const sides = [1600, 1360, 1152, 960, 800, 672, 560, 448, 352, 256];
+    function clamp(value, min, max, fallback) {
+        return typeof value === 'number' && !Number.isNaN(value) ? Math.min(max, Math.max(min, value)) : fallback;
+    }
+    function computeCropRect(input) {
+        const w = Math.floor(clamp(input.naturalWidth, 1, 0xffffffff, 1));
+        const h = Math.floor(clamp(input.naturalHeight, 1, 0xffffffff, 1));
+        const aspect = input.aspect ?? '2:3';
+        const ratio = aspect !== 'free' && Object.hasOwn(ratios, aspect) ? ratios[aspect] : w / h;
+        const zoom = clamp(input.zoom, 1, 4, 1);
+        const sw = Math.min(w, h * ratio) / zoom, sh = Math.min(h, w / ratio) / zoom;
+        const sx = (w - sw) * ((clamp(input.offsetX, -1, 1, 0) + 1) / 2);
+        const sy = (h - sh) * ((clamp(input.offsetY, -1, 1, 0) + 1) / 2);
+        const scale = Math.min(1, clamp(input.maxSide, 1, 1600, 1600) / Math.max(sw, sh));
+        return { sx, sy, sw: Math.min(sw, w - sx), sh: Math.min(sh, h - sy),
+            width: Math.max(1, Math.round(sw * scale)), height: Math.max(1, Math.round(sh * scale)) };
+    }
+    function planOutputs(input, tier = 'standard') {
+        const limit = byteLimits[tier];
+        const sizes = [];
+        for (const side of sides) {
+            const { width, height } = computeCropRect({ ...input, maxSide: Math.min(input.maxSide ?? 1600, side) });
+            const last = sizes.at(-1);
+            if (width !== last?.width || height !== last.height)
+                sizes.push({ width, height });
+            if (tier === 'original')
+                break;
+        }
+        return { sizes, limit };
+    }
+    Object.assign(globalThis, { TAPortraitStudio: { computeCropRect, planOutputs } });
+})();
+"use strict";
+// Publication works on copies of library records. Opaque vendor payloads are never traversed.
+(() => {
+    const runtime = globalThis;
+    const maxFiles = 256, maxBytes = 64 * 1024 * 1024;
+    const draft = /(?:^|[^\p{L}\p{N}])(?:draft|wip|test|debug|todo)(?=$|[^\p{L}\p{N}])|草稿|测试|调试|待改/iu;
+    const present = (v) => String(v ?? '').trim().length > 0;
+    const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+    function sourceSlots(card, book) {
+        const slots = [];
+        function slot(container, key) {
+            if (record(container) && Object.hasOwn(container, key))
+                slots.push([container, key]);
+        }
+        const metadata = card.stMetadata;
+        for (const level of [card, metadata?.header, metadata?.extra, book, book?.stBookFields]) {
+            if (!level)
+                continue;
+            slot(level, 'source');
+            slot(level, 'quilvori_source');
+            slot(level.extensions, 'quilvori_source');
+        }
+        slot(metadata?.extensions, 'quilvori_source');
+        slot(book?.stBookExtensions, 'quilvori_source');
+        for (const entry of book?.entries || []) {
+            slot(entry.stExtensions, 'quilvori_source');
+            for (const level of [entry.stSettings, entry.stEmbedded]) {
+                slot(level, 'quilvori_source');
+                slot(level?.extensions, 'quilvori_source');
+            }
+        }
+        return slots;
+    }
+    function statistics(card, book) {
+        const greetings = [card.first_mes, ...(card.alternate_greetings || [])].filter(present);
+        const entries = book?.entries || [];
+        const text = [card.description, card.personality, card.scenario, ...greetings, card.mes_example,
+            card.system_prompt, card.post_history_instructions, card.creator_notes, book?.description, ...entries.map(entry => entry.content)];
+        let chars = 0, tokens = 0;
+        for (const value of text) {
+            if (!present(value))
+                continue;
+            const size = runtime.TAContext.estimate(value);
+            chars += size.chars;
+            tokens += size.tokens;
+        }
+        const enabled = entries.filter(entry => entry.enabled !== false);
+        return { chars, tokens, greetings: greetings.length, enabled: enabled.length, constant: enabled.filter(entry => entry.constant).length };
+    }
+    function auditPublish(card, book) {
+        const issues = [];
+        const draftTags = [...new Set((card.tags || []).filter(tag => draft.test(tag)))];
+        if (!present(card.creator))
+            issues.push('缺少作者署名');
+        if (!present(card.character_version))
+            issues.push('缺少作品版本号');
+        if (draftTags.length)
+            issues.push('发现草稿标签');
+        if (present(card.creator_notes))
+            issues.push('含有创作者备注');
+        if (sourceSlots(card, book).some(([owner, key]) => owner[key] != null && owner[key] !== ''))
+            issues.push('含有本地来源信息');
+        return { issues, draftTags, stats: statistics(card, book) };
+    }
+    function sanitizeForPublish(original, companion, options = {}) {
+        const card = structuredClone(original), book = companion ? structuredClone(companion) : null;
+        if (options.creator !== undefined)
+            card.creator = options.creator;
+        if (options.version !== undefined)
+            card.character_version = options.version;
+        const remove = options.removeDraftTags;
+        if (remove && Array.isArray(card.tags)) {
+            card.tags = card.tags.filter(tag => !draft.test(tag) || (remove !== true && !remove.includes(tag)));
+        }
+        if (options.clearNotes) {
+            card.creator_notes = '';
+            // Some v2 imports also carry the legacy note inside data.
+            if (card.stMetadata?.extra && Object.hasOwn(card.stMetadata.extra, 'creatorcomment'))
+                card.stMetadata.extra.creatorcomment = '';
+        }
+        if (options.stripSource !== false)
+            for (const [container, key] of sourceSlots(card, book))
+                delete container[key];
+        return { card, book };
+    }
+    function buildReadme(card, stats, paths, t) {
+        const line = (value) => String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+        const lines = [line(card.name), t('publish.byline', { author: line(card.creator) || '—', version: line(card.character_version) || '—' }),
+            t('publish.size', stats), t('publish.counts', stats), '', t('安装说明'), t('在酒馆的角色管理中导入 characters 下的 PNG。')];
+        if (paths.some(path => path.startsWith('worlds/')))
+            lines.push(t('在世界书面板中导入 worlds 下的 JSON。'));
+        if (paths.some(path => path.startsWith('regex/')))
+            lines.push(t('在正则扩展中导入 regex 下的脚本。'));
+        if (paths.some(path => path.startsWith('QuickReplies/')))
+            lines.push(t('在快捷回复设置中导入并启用 QuickReplies 下的回复集。'));
+        return [...lines, '', t('包内文件'), ...paths, ''].join('\r\n');
+    }
+    function validatePublishPaths(paths) {
+        if (!paths.length || paths.length > maxFiles)
+            throw new Error('publish.zipLimit');
+        const files = new Set(), directories = new Set(), encoder = new TextEncoder();
+        const device = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i;
+        for (const path of paths) {
+            if (typeof path !== 'string' || path.length > 1024)
+                throw new Error('publish.zipPath');
+            const parts = path.split('/');
+            if (parts.some(part => !part || /[<>:"\\|?*\u0000-\u001f\u007f]|[. ]$/.test(part) || device.test(part) ||
+                /[\uD800-\uDFFF]/u.test(part) || encoder.encode(part).length > 255))
+                throw new Error('publish.zipPath');
+            const normalized = parts.map(part => part.normalize('NFC').toLowerCase());
+            const key = normalized.join('/');
+            if (files.has(key) || directories.has(key))
+                throw new Error('publish.zipDuplicate');
+            let parent = '';
+            for (const part of normalized.slice(0, -1)) {
+                parent = parent ? parent + '/' + part : part;
+                if (files.has(parent))
+                    throw new Error('publish.zipDuplicate');
+                directories.add(parent);
+            }
+            files.add(key);
+        }
+    }
+    function buildPublishZip(entries) {
+        if (!Array.isArray(entries) || entries.length > maxFiles)
+            throw new Error('publish.zipLimit');
+        validatePublishPaths(entries.map(entry => entry?.path));
+        const encoder = new TextEncoder();
+        const names = entries.map(entry => encoder.encode(entry.path));
+        let size = 22;
+        entries.forEach(({ bytes }, i) => {
+            if (!ArrayBuffer.isView(bytes) || Object.prototype.toString.call(bytes) !== '[object Uint8Array]')
+                throw new Error('publish.zipData');
+            size += 76 + 2 * names[i].length + bytes.byteLength;
+            if (size > maxBytes)
+                throw new Error('publish.zipLimit');
+        });
+        const output = new Uint8Array(size), view = new DataView(output.buffer);
+        let offset = 0;
+        const u16 = (n) => { view.setUint16(offset, n, true); offset += 2; };
+        const u32 = (n) => { view.setUint32(offset, n, true); offset += 4; };
+        const append = (bytes) => { output.set(bytes, offset); offset += bytes.length; };
+        const records = entries.map(({ bytes }, i) => ({ bytes, name: names[i], crc: runtime.TAPng.crc32(bytes), start: 0 }));
+        function common(row) {
+            u16(20);
+            u16(0x0800);
+            u16(0); // ZIP 2.0, UTF-8, STORE
+            u16(0);
+            u16(33); // Fixed DOS date, 1980-01-01
+            u32(row.crc);
+            u32(row.bytes.length);
+            u32(row.bytes.length);
+            u16(row.name.length);
+            u16(0);
+        }
+        for (const row of records) {
+            row.start = offset;
+            u32(0x04034b50);
+            common(row);
+            append(row.name);
+            append(row.bytes);
+        }
+        const directory = offset;
+        for (const row of records) {
+            u32(0x02014b50);
+            u16(20);
+            common(row);
+            u16(0);
+            u16(0);
+            u16(0);
+            u32(0);
+            u32(row.start);
+            append(row.name);
+        }
+        const directorySize = offset - directory;
+        u32(0x06054b50);
+        u16(0);
+        u16(0);
+        u16(records.length);
+        u16(records.length);
+        u32(directorySize);
+        u32(directory);
+        u16(0);
+        return output;
+    }
+    Object.assign(globalThis, { TAPublishKit: { auditPublish, sanitizeForPublish, statistics, buildReadme, validatePublishPaths, buildPublishZip, maxFiles, maxBytes } });
+})();
 (function(root) {
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
@@ -1258,4 +1482,456 @@
     syncPreset(); refreshActions();
   }
   root.TAStatusBuilderPanel = {address,mount};
+})(globalThis);
+(function(root) {
+  'use strict';
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['裁剪与头像预览','Crop and preview portrait','立ち絵のトリミングとプレビュー','Кадрирование и предпросмотр портрета','일러스트 자르기 및 미리보기','ครอปและดูตัวอย่างภาพตัวละคร'],
+    ['发卡打包与宣传图','Publish kit and poster','配布パックと告知画像','Пакет публикации и постер','배포 패키지 및 홍보 이미지','แพ็กเผยแพร่และโปสเตอร์'],
+    ['裁剪画布','Crop canvas','トリミング領域','Область кадрирования','자르기 영역','พื้นที่ครอปภาพ'],
+    ['拖动图片调整构图，方向键微调，Shift 加快移动。','Drag to reframe. Use the arrow keys to fine-tune and hold Shift for larger steps.','ドラッグで構図を調整できます。矢印キーで微調整、Shift を押しながらで大きく移動します。','Перетащите изображение для кадрирования. Стрелки сдвигают рамку, Shift увеличивает шаг.','드래그로 구도를 잡고 방향키로 미세 조정하세요. Shift를 누르면 더 크게 이동합니다.','ลากเพื่อจัดองค์ประกอบ ใช้ปุ่มลูกศรเพื่อปรับทีละน้อย กด Shift ค้างเพื่อขยับไกลขึ้น'],
+    ['选择本地图片','Choose a local image','端末の画像を選択','Выбрать изображение с устройства','로컬 이미지 선택','เลือกรูปจากอุปกรณ์'],
+    ['裁剪比例','Crop ratio','切り抜き比率','Пропорции кадра','자르기 비율','อัตราส่วนการครอป'],
+    ['酒馆竖卡','Tavern card','酒場の縦長カード','Вертикальная карточка Tavern','타번 세로 카드','การ์ดแนวตั้ง Tavern'],
+    ['半身竖图','Half-length portrait','半身の縦絵','Поясной портрет','반신 세로 일러스트','ภาพครึ่งตัวแนวตั้ง'],
+    ['方形头像','Square avatar','正方形のアイコン','Квадратный аватар','정사각형 아바타','อวตารสี่เหลี่ยมจัตุรัส'],
+    ['原图比例','Original ratio','元画像の比率','Исходные пропорции','원본 비율','อัตราส่วนเดิม'],
+    ['输出档位','Output size','出力サイズ','Размер файла','출력 크기','ขนาดไฟล์ผลลัพธ์'],
+    ['原画质（最长边 1600 px）','Highest quality (up to 1600 px)','最高画質（長辺 1600 px まで）','Максимум качества (до 1600 пикс.)','최고 화질(긴 변 1600px 이하)','คุณภาพสูงสุด (ด้านยาวไม่เกิน 1600 พิกเซล)'],
+    ['标准（≤ 1 MB）','Standard (≤ 1 MB)','標準（1 MB 以下）','Стандартный (≤ 1 МБ)','표준(1 MB 이하)','มาตรฐาน (ไม่เกิน 1 MB)'],
+    ['紧凑（≤ 500 KB）','Compact (≤ 500 KB)','軽量（500 KB 以下）','Компактный (≤ 500 КБ)','경량(500 KB 이하)','กะทัดรัด (ไม่เกิน 500 KB)'],
+    ['缩放','Zoom','ズーム','Масштаб','확대율','ซูม'],
+    ['居中复位','Reset and center','中央にリセット','Сбросить и центрировать','가운데로 초기화','รีเซ็ตและจัดกึ่งกลาง'],
+    ['酒馆圆形头像','Tavern round avatar','酒場の丸型アイコン','Круглый аватар Tavern','타번 원형 아바타','อวตารวงกลมใน Tavern'],
+    ['酒馆竖版卡片','Tavern portrait card','酒場の縦型カード','Вертикальная карточка Tavern','타번 세로형 카드','การ์ดตัวละครแนวตั้งใน Tavern'],
+    ['保存为角色立绘','Save as character portrait','キャラクターの立ち絵として保存','Сохранить как портрет персонажа','캐릭터 일러스트로 저장','บันทึกเป็นภาพตัวละคร'],
+    ['正在编码 PNG…','Encoding PNG…','PNG を変換中…','Кодирование PNG…','PNG 인코딩 중…','กำลังเข้ารหัส PNG…'],
+    ['正在读取立绘…','Loading portrait…','立ち絵を読み込み中…','Загрузка портрета…','일러스트 불러오는 중…','กำลังโหลดภาพตัวละคร…'],
+    ['选择图片开始裁剪。','Choose an image to start cropping.','画像を選ぶとトリミングを開始できます。','Выберите изображение для кадрирования.','이미지를 선택하면 자르기를 시작합니다.','เลือกรูปเพื่อเริ่มครอป'],
+    ['裁剪立绘前','Before cropping portrait','立ち絵のトリミング前','До кадрирования портрета','일러스트 자르기 전','ก่อนครอปภาพตัวละคร'],
+    ['已保存裁剪立绘','Cropped portrait saved','トリミングした立ち絵を保存しました','Кадрированный портрет сохранён','자른 일러스트를 저장했습니다','บันทึกภาพตัวละครที่ครอปแล้ว'],
+    ['发布体检与脱敏','Publication checks and privacy','公開前チェックとプライバシー','Проверка и конфиденциальность','배포 점검 및 개인정보 처리','ตรวจสอบก่อนเผยแพร่และความเป็นส่วนตัว'],
+    ['仅作用于本次导出，不改原稿。','These settings apply only to this export. Your original stays intact.','変更は今回の書き出しにのみ適用され、原稿は保持されます。','Настройки действуют только для этой копии. Оригинал сохраняется.','이 설정은 이번 내보내기에만 적용되며 원본은 유지됩니다.','การตั้งค่าเหล่านี้ใช้กับไฟล์ที่ส่งออกครั้งนี้เท่านั้น ต้นฉบับจะคงเดิม'],
+    ['缺少作者署名','Missing author credit','作者名が未記入','Не указан автор','작가 서명 없음','ยังไม่ได้ระบุผู้สร้าง'],
+    ['缺少作品版本号','Missing work version','作品のバージョンが未記入','Не указана версия работы','작품 버전 없음','ยังไม่ได้ระบุเวอร์ชันผลงาน'],
+    ['发现草稿标签','Draft tags found','下書き用タグあり','Найдены черновые метки','초안 태그 발견','พบแท็กฉบับร่าง'],
+    ['含有创作者备注','Contains creator notes','作者メモあり','Есть заметки автора','제작자 메모 포함','มีบันทึกของผู้สร้าง'],
+    ['含有本地来源信息','Contains local source metadata','ローカルの出典情報あり','Есть локальные сведения об источнике','로컬 출처 정보 포함','มีข้อมูลแหล่งที่มาในเครื่อง'],
+    ['原稿体检通过','No publication issues found','公開前チェック完了','Проверка пройдена','원고 점검 통과','ตรวจสอบต้นฉบับผ่านแล้ว'],
+    ['发布署名','Publication credit','公開時の作者名','Автор публикации','배포 시 작가명','ชื่อผู้สร้างที่เผยแพร่'],
+    ['发布版本','Release version','公開バージョン','Версия публикации','배포 버전','เวอร์ชันเผยแพร่'],
+    ['剥离本地来源信息','Remove local source metadata','ローカルの出典情報を除く','Убрать локальные сведения об источнике','로컬 출처 정보 제거','ลบข้อมูลแหล่งที่มาในเครื่อง'],
+    ['清空创作者备注','Clear creator notes','作者メモを空にする','Очистить заметки автора','제작자 메모 비우기','ล้างบันทึกของผู้สร้าง'],
+    ['移除选中的草稿标签','Remove selected draft tags','選択した下書きタグを除く','Удалить выбранные черновые метки','선택한 초안 태그 제거','ลบแท็กฉบับร่างที่เลือก'],
+    ['包含的配套文件','Companion files','同梱ファイル','Сопутствующие файлы','동봉 파일','ไฟล์ประกอบ'],
+    ['配套正则脚本','Companion regex scripts','同梱する正規表現スクリプト','Сопутствующие скрипты Regex','동봉할 정규식 스크립트','สคริปต์นิพจน์ปรกติที่แนบ'],
+    ['快捷回复集','Quick reply sets','クイック返信セット','Наборы быстрых ответов','빠른 답장 세트','ชุดข้อความตอบกลับด่วน'],
+    ['附带宣传长图','Include the poster','告知画像を同梱','Включить постер','홍보 이미지 포함','แนบโปสเตอร์'],
+    ['附带安装说明','Include installation guide','インストール手順を同梱','Включить инструкцию по установке','설치 안내 포함','แนบคู่มือการติดตั้ง'],
+    ['宣传规格长图预览','Poster preview','告知画像のプレビュー','Предпросмотр постера','홍보 이미지 미리보기','ตัวอย่างโปสเตอร์'],
+    ['海报配色','Poster palette','ポスターの配色','Палитра постера','포스터 색상','ชุดสีโปสเตอร์'],
+    ['宣纸暖白','Warm rice paper','温白の画仙紙','Тёплая рисовая бумага','따뜻한 화선지','กระดาษข้าวโทนอุ่น'],
+    ['下载宣传长图','Download poster','告知画像をダウンロード','Скачать постер','홍보 이미지 다운로드','ดาวน์โหลดโปสเตอร์'],
+    ['下载发卡分享 ZIP','Download publication ZIP','配布用 ZIP をダウンロード','Скачать ZIP для публикации','배포용 ZIP 다운로드','ดาวน์โหลด ZIP สำหรับเผยแพร่'],
+    ['角色规格','Character profile','キャラクター仕様','Профиль персонажа','캐릭터 사양','ข้อมูลตัวละคร'],
+    ['作品简介','Synopsis','作品紹介','Описание работы','작품 소개','เรื่องย่อ'],
+    ['开场白节选','Greeting excerpt','冒頭メッセージの抜粋','Отрывок приветствия','첫 메시지 발췌','ตัวอย่างคำทักทาย'],
+    ['安装说明','Installation guide','インストール手順','Инструкция по установке','설치 안내','คู่มือการติดตั้ง'],
+    ['在酒馆的角色管理中导入 characters 下的 PNG。','Import the PNG from characters in Tavern’s character manager.','酒場のキャラクター管理で characters の PNG を読み込みます。','Импортируйте PNG из characters в менеджере персонажей Tavern.','타번의 캐릭터 관리에서 characters 폴더의 PNG를 가져오세요.','นำเข้า PNG จาก characters ในตัวจัดการตัวละครของ Tavern'],
+    ['在世界书面板中导入 worlds 下的 JSON。','Import the JSON from worlds in the World Info panel.','ワールド情報画面で worlds の JSON を読み込みます。','На панели World Info импортируйте JSON из worlds.','월드 정보 패널에서 worlds 폴더의 JSON을 가져오세요.','นำเข้า JSON จาก worlds ในแผงข้อมูลโลก'],
+    ['在正则扩展中导入 regex 下的脚本。','Import the scripts from regex in the Regex extension.','正規表現拡張で regex のスクリプトを読み込みます。','В расширении Regex импортируйте скрипты из regex.','정규식 확장에서 regex 폴더의 스크립트를 가져오세요.','นำเข้าสคริปต์จาก regex ในส่วนขยาย Regex'],
+    ['在快捷回复设置中导入并启用 QuickReplies 下的回复集。','Import the sets from QuickReplies in the Quick Replies settings and enable them.','クイック返信設定で QuickReplies のセットを読み込み、有効にします。','Импортируйте наборы из QuickReplies в настройках быстрых ответов и включите их.','빠른 답장 설정에서 QuickReplies 폴더의 세트를 가져와 활성화하세요.','นำเข้าชุดจาก QuickReplies ในการตั้งค่าข้อความตอบกลับด่วนแล้วเปิดใช้งาน'],
+  ];
+  const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  const templates={
+    'portrait.source':row(['原图 {width} × {height} px · {bytes} 字节','Source {width} × {height} px · {bytes} bytes','元画像 {width} × {height} px · {bytes} バイト','Исходник {width} × {height} пикс. · {bytes} байт','원본 {width} × {height}px · {bytes}바이트','ต้นฉบับ {width} × {height} พิกเซล · {bytes} ไบต์']),
+    'portrait.output':row(['输出 {width} × {height} px · {kb} KB（{bytes} 字节）','Output {width} × {height} px · {kb} KB ({bytes} bytes)','出力 {width} × {height} px · {kb} KB（{bytes} バイト）','Результат {width} × {height} пикс. · {kb} КБ ({bytes} байт)','출력 {width} × {height}px · {kb} KB({bytes}바이트)','ผลลัพธ์ {width} × {height} พิกเซล · {kb} KB ({bytes} ไบต์)']),
+    'portrait.encode':row(['无法生成所选档位的 PNG。','Unable to encode a PNG at this size.','指定サイズの PNG を作成できません。','Не удалось создать PNG указанного размера.','선택한 크기로 PNG를 만들 수 없습니다.','สร้าง PNG ตามขนาดที่เลือกไม่ได้']),
+    'publish.byline':row(['作者 {author} · 版本 {version}','By {author} · Version {version}','作者 {author} · バージョン {version}','Автор {author} · Версия {version}','작가 {author} · 버전 {version}','ผู้สร้าง {author} · เวอร์ชัน {version}']),
+    'publish.size':row(['{chars} 字 · 约 {tokens} Token','{chars} characters · ~{tokens} tokens','{chars} 字 · 約 {tokens} トークン','{chars} знаков · около {tokens} токенов','{chars}자 · 약 {tokens}토큰','{chars} อักขระ · ประมาณ {tokens} โทเคน']),
+    'publish.counts':row(['开场白 {greetings} · 世界书启用 {enabled}，其中常驻 {constant}','Greetings {greetings} · Lore entries enabled {enabled}, always active {constant}','挨拶 {greetings} 件 · 有効な世界設定 {enabled} 件（うち常時 {constant} 件）','Приветствий {greetings} · Активных записей мира {enabled}, постоянных {constant}','첫 메시지 {greetings}개 · 활성 세계서 항목 {enabled}개, 그중 상시 {constant}개','คำทักทาย {greetings} · รายการโลกที่เปิด {enabled} รายการ ทำงานเสมอ {constant} รายการ']),
+    'publish.zipPath':row(['包内文件路径无效。','Invalid package path.','パック内のパスが無効です。','Недопустимый путь в архиве.','패키지 파일 경로가 올바르지 않습니다.','เส้นทางไฟล์ในแพ็กไม่ถูกต้อง']),
+    'publish.zipDuplicate':row(['包内文件名冲突，请调整勾选项。','Package filenames conflict. Adjust the selection.','ファイル名が重複しています。選択を変更してください。','Имена файлов конфликтуют. Измените выбор.','파일 이름이 겹칩니다. 선택 항목을 조정하세요.','ชื่อไฟล์ในแพ็กขัดแย้งกัน โปรดปรับรายการที่เลือก']),
+    'publish.zipLimit':row(['分享包上限为 256 个文件、64 MiB。','The package limit is 256 files and 64 MiB.','配布パックの上限は 256 ファイル、64 MiB です。','Предел архива — 256 файлов и 64 МиБ.','패키지 한도는 파일 256개, 64 MiB입니다.','แพ็กมีขีดจำกัด 256 ไฟล์ และ 64 MiB']),
+    'publish.zipData':row(['包内文件数据无效。','Invalid package file data.','同梱ファイルのデータが無効です。','Недопустимые данные файла архива.','동봉 파일 데이터가 올바르지 않습니다.','ข้อมูลไฟล์ในแพ็กไม่ถูกต้อง']),
+  };
+  root.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),templates);
+})(globalThis);
+(function(root) {
+  'use strict';
+  const clampOffset = v => Math.max(-1,Math.min(1,v));
+
+  function open(character, opener) {
+    const ui = root.TAUI, store = root.TAStore, core = root.TAPortraitStudio;
+    const {t,esc} = ui, label = key=>esc(t(key));
+    const original = structuredClone(character), fingerprint = JSON.stringify(original);
+    const oldAsset = store.byId(ui.state.lib.assets,original.avatarAssetId);
+    const oldUrl = oldAsset?.dataUrl;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'publication-dialog portrait-studio'; dialog.setAttribute('aria-labelledby','portrait-studio-title');
+    dialog.innerHTML = `<header><h2 id="portrait-studio-title">${label('裁剪与头像预览')}</h2>
+      <button type="button" class="btn" data-ps="close">${label('关闭')}</button></header>
+      <p class="studio-work-name" data-no-translate>${esc(character.name)}</p>
+      <div class="portrait-columns"><section>
+        <div class="portrait-stage"><canvas data-ps="crop" width="420" height="480" tabindex="0"
+          aria-label="${label('裁剪画布')}" aria-describedby="portrait-pan-guide"></canvas></div>
+        <p class="help" id="portrait-pan-guide">${label('拖动图片调整构图，方向键微调，Shift 加快移动。')}</p>
+        <button type="button" class="btn" data-ps="file">${label('选择本地图片')}</button>
+      </section><section class="studio-stack">
+        <div class="studio-pair"><label class="field">${label('裁剪比例')}<select data-ps="aspect">
+          ${[['2:3','酒馆竖卡'],['3:4','半身竖图'],['1:1','方形头像'],['free','原图比例']].map(([key,name])=>
+            `<option value="${key}">${key==='free'?'':key+' · '}${label(name)}</option>`).join('')}</select></label>
+        <label class="field">${label('输出档位')}<select data-ps="tier">
+          ${[['original','原画质（最长边 1600 px）'],['standard','标准（≤ 1 MB）'],['compact','紧凑（≤ 500 KB）']].map(([key,name])=>
+            `<option value="${key}" ${key==='standard'?'selected':''}>${label(name)}</option>`).join('')}</select></label></div>
+        <label class="field">${label('缩放')} <output data-ps="scale">1×</output>
+          <input data-ps="zoom" type="range" min="1" max="4" step="0.01" value="1"></label>
+        <button type="button" class="btn" data-ps="reset">${label('居中复位')}</button>
+        <div class="portrait-previews"><figure><canvas width="144" height="144" data-ps="avatar"></canvas>
+          <figcaption>${label('酒馆圆形头像')}</figcaption></figure><figure><canvas width="128" height="192" data-ps="card"></canvas>
+          <figcaption>${label('酒馆竖版卡片')}</figcaption></figure></div>
+        <p class="studio-spec" data-ps="source"></p><p class="studio-spec" data-ps="output" aria-live="polite"></p>
+      </section></div><footer><p role="status" data-ps="status"></p>
+        <button type="button" class="btn btn-primary" data-ps="save" disabled>${label('保存为角色立绘')}</button></footer>`;
+    opener.after(dialog);
+    const get = key=>dialog.querySelector('[data-ps="'+key+'"]');
+    const main = get('crop'), zoom = get('zoom'), save = get('save'), status = get('status');
+    let bitmap, sourceName, offsetX = 0, offsetY = 0, generation = 0, loadId = 0, pickId = 0, timer, ready, drag, saving = false;
+    const mounted = ()=>dialog.isConnected && dialog.open;
+    const selected = ()=>mounted() && store.sameId(ui.state.sel.character,original.id);
+    const input = ()=>({naturalWidth:bitmap.width,naturalHeight:bitmap.height,aspect:get('aspect').value,
+      zoom:Number(zoom.value),offsetX,offsetY});
+    function currentCard() {
+      const current = store.byId(ui.state.lib.characters,original.id);
+      if (!selected() || !current || JSON.stringify(current)!==fingerprint ||
+          store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==oldUrl) throw new Error('sync.staleWork');
+      return current;
+    }
+    function draw(canvas,rect,cover = false) {
+      const ctx = canvas.getContext('2d'), {width,height} = canvas;
+      let {sx,sy,sw,sh} = rect;
+      if (cover) {
+        const w = Math.min(sw,sh*width/height), h = Math.min(sh,sw*height/width);
+        sx += (sw-w)/2; sy += (sh-h)/2; sw=w; sh=h;
+      }
+      ctx.clearRect(0,0,width,height);
+      ctx.drawImage(bitmap,sx,sy,sw,sh,0,0,width,height);
+    }
+    function invalidate() {
+      ++generation; clearTimeout(timer); ready=null; save.disabled=true;
+    }
+    async function encode(revision,rect,plan) {
+      const canvas = new OffscreenCanvas(1,1);
+      const sizes=plan.sizes;
+      try {
+        for (let i=0;i<sizes.length;i++) {
+          const {width,height}=sizes[i];
+          if (revision!==generation || !mounted()) return;
+          canvas.width=width; canvas.height=height; draw(canvas,rect);
+          const blob = await canvas.convertToBlob({type:'image/png'});
+          if (revision!==generation || !mounted()) return;
+          if (blob.size>plan.limit) {
+            // Skip intermediate rungs that would still exceed the budget at the measured bytes/pixel.
+            const targetPixels=width*height*plan.limit/blob.size;
+            while (i+2<sizes.length && sizes[i+1].width*sizes[i+1].height>targetPixels) i++;
+            continue;
+          }
+          ready=blob; get('output').textContent=t('portrait.output',{width,height,bytes:blob.size,kb:(blob.size/1000).toFixed(1)});
+          save.disabled=false; return;
+        }
+        throw new Error('portrait.encode');
+      } catch {
+        if (revision===generation && mounted()) get('output').textContent=t('portrait.encode');
+      }
+    }
+    function refresh() {
+      invalidate();
+      if (!bitmap || saving) return;
+      const crop=input(), rect=core.computeCropRect(crop), scale=600/Math.max(rect.sw,rect.sh);
+      main.width=Math.max(1,Math.round(rect.sw*scale)); main.height=Math.max(1,Math.round(rect.sh*scale));
+      draw(main,rect); draw(get('avatar'),rect,true); draw(get('card'),rect,true);
+      get('scale').value=Number(zoom.value)+'×'; get('output').textContent=t('正在编码 PNG…');
+      const revision=generation, plan=core.planOutputs(crop,get('tier').value);
+      timer=setTimeout(()=>encode(revision,rect,plan),50);
+    }
+    async function load(source,name) {
+      const request=++loadId;
+      invalidate(); drag=null; bitmap?.close(); bitmap=null;
+      for (const canvas of dialog.querySelectorAll('canvas')) canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+      get('source').textContent=get('output').textContent=''; status.textContent=t('正在读取立绘…');
+      try {
+        let blob=source;
+        if (typeof source==='string') {
+          if (!/^data:/i.test(source)) throw new Error('card.localPortrait');
+          blob=await (await fetch(source)).blob();
+        }
+        let image;
+        try { image=await createImageBitmap(blob); }
+        catch {
+          const {png}=await root.TAPortraitImage.read(blob);
+          image=await createImageBitmap(new Blob([png],{type:'image/png'}));
+        }
+        if (!selected() || loadId!==request) { image.close(); return; }
+        bitmap=image; sourceName=name; zoom.value='1'; offsetX=offsetY=0;
+        get('source').textContent=t('portrait.source',{width:image.width,height:image.height,bytes:blob.size});
+        status.textContent=''; refresh();
+      } catch {
+        if (mounted() && loadId===request) status.textContent=t('card.localPortrait');
+      }
+    }
+    get('file').onclick=async()=>{
+      const request=++pickId;
+      const file=await ui.pickFile('.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif');
+      if (file && request===pickId && selected() && !saving) await load(file,file.name);
+    };
+    get('aspect').onchange=get('tier').onchange=zoom.oninput=refresh;
+    get('reset').onclick=()=>{zoom.value='1';offsetX=offsetY=0;refresh();};
+    main.onkeydown=event=>{
+      if (!bitmap || saving || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      const {sw,sh}=core.computeCropRect(input()), step=event.shiftKey?10:1;
+      const dx=Number(event.key==='ArrowRight')-Number(event.key==='ArrowLeft');
+      const dy=Number(event.key==='ArrowDown')-Number(event.key==='ArrowUp');
+      offsetX=clampOffset(offsetX+2*dx*step/Math.max(1,bitmap.width-sw));
+      offsetY=clampOffset(offsetY+2*dy*step/Math.max(1,bitmap.height-sh)); refresh();
+    };
+    main.onpointerdown=event=>{
+      if (!bitmap || saving || !event.isPrimary || event.button!==0) return;
+      main.focus(); main.setPointerCapture(event.pointerId);
+      drag={id:event.pointerId,x:event.clientX,y:event.clientY,offsetX,offsetY,rect:core.computeCropRect(input())};
+    };
+    main.onpointermove=event=>{
+      if (!drag || drag.id!==event.pointerId || !bitmap || saving) return;
+      const box=main.getBoundingClientRect(),{sw,sh}=drag.rect;
+      offsetX=clampOffset(drag.offsetX+2*(drag.x-event.clientX)*sw/(box.width*Math.max(1,bitmap.width-sw)));
+      offsetY=clampOffset(drag.offsetY+2*(drag.y-event.clientY)*sh/(box.height*Math.max(1,bitmap.height-sh))); refresh();
+    };
+    main.onlostpointercapture=main.onpointercancel=main.onpointerup=()=>{drag=null;};
+    save.onclick=async()=>{
+      if (!ready || saving) return;
+      saving=true;
+      const blob=ready, controls=[...dialog.querySelectorAll('button,select,input')];
+      for (const control of controls) control.disabled=true;
+      try {
+        currentCard();
+        const {png}=await root.TAPortraitImage.read(blob);
+        const asset=await root.TACardPortraits.makeAsset(store.uid('asset'),(sourceName || original.name || 'portrait').replace(/\.[^.]+$/,'')+'.png',png);
+        const current=currentCard(), lib=ui.state.lib;
+        const updated={...current,avatarAssetId:asset.id,updatedAt:new Date().toISOString()};
+        delete updated.folderAvatarPending;
+        await root.TAHistory.commitWorks({...lib,assets:[...lib.assets,asset],
+          characters:lib.characters.map(card=>store.sameId(card.id,current.id)?updated:card)},
+          [['characters',original]],{reason:'裁剪立绘前',historyRequired:true,recordChanges:true});
+        if (mounted()) dialog.close();
+        if (store.sameId(ui.state.sel.character,original.id) && opener.isConnected) ui.renderStage();
+        ui.toast(t('已保存裁剪立绘'),{kind:'success'});
+      } catch (err) {
+        if (mounted()) status.textContent=t(err.code || err.message);
+      } finally {
+        saving=false;
+        for (const control of controls) control.disabled=false;
+        save.disabled=!ready;
+      }
+    };
+    get('close').onclick=()=>dialog.close();
+    dialog.oncancel=event=>{if (saving) event.preventDefault();};
+    dialog.onclose=()=>{invalidate();++loadId;bitmap?.close();dialog.remove();};
+    dialog.showModal();
+    if (oldUrl) load(oldUrl,oldAsset.name);
+    else status.textContent=t(oldAsset || original.avatarAssetId!=null && original.avatarAssetId!=='' ? 'card.localPortrait' : '选择图片开始裁剪。');
+  }
+  root.TAPortraitStudioPanel={open};
+})(globalThis);
+(function(root) {
+  'use strict';
+  // Wrap by grapheme, preferring word boundaries when a line contains spaces.
+  function textBlock(ctx,value,x,y,width,maxLines,leading) {
+    const source=String(value ?? '').trim().replace(/\r\n?/g,'\n');
+    const sample=source.slice(0,4096), lines=[];
+    let line='', truncated=sample.length<source.length;
+    for (const {segment} of new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(sample)) {
+      if (segment==='\n') {lines.push(line);line='';}
+      else if (line && ctx.measureText(line+segment).width>width) {
+        const space=line.lastIndexOf(' ');
+        if (space>line.length/2) {lines.push(line.slice(0,space));line=line.slice(space+1)+segment;}
+        else {lines.push(line);line=segment.trimStart();}
+      } else line+=segment;
+      if (lines.length===maxLines) {truncated=true;break;}
+    }
+    if (lines.length<maxLines && line) lines.push(line);
+    if (truncated && lines.length) {
+      const last=Array.from(lines.pop().trimEnd());
+      while (last.length && ctx.measureText(last.join('')+'…').width>width) last.pop();
+      lines.push(last.join('')+'…');
+    }
+    lines.forEach((row,i)=>ctx.fillText(row,x,y+i*leading,width));
+  }
+  function drawPoster(canvas,card,stats,portrait,theme,t) {
+    const ctx=canvas.getContext('2d'), light=theme==='paper';
+    const paper=light?'#f6efdf':'#171e2b', ink=light?'#30291f':'#f8f2e8';
+    const accent=light?'#7e5427':'#e4bd80', panel=light?'#e9ddc6':'#283344';
+    ctx.fillStyle=paper;ctx.fillRect(0,0,960,1280);
+    ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.strokeRect(27,27,906,1226);
+    ctx.fillStyle=panel;ctx.fillRect(55,58,410,532);
+    ctx.textBaseline='top';
+    if (portrait) {
+      const rect=root.TAPortraitStudio.computeCropRect({naturalWidth:portrait.width,naturalHeight:portrait.height,aspect:'free'});
+      const w=Math.min(rect.sw,rect.sh*410/532), h=Math.min(rect.sh,rect.sw*532/410);
+      ctx.drawImage(portrait,(rect.sw-w)/2,(rect.sh-h)/2,w,h,55,58,410,532);
+    } else {
+      ctx.fillStyle=accent;ctx.font='104px serif';ctx.textAlign='center';
+      ctx.fillText(Array.from(card.name || '◇')[0],260,267,350);ctx.textAlign='left';
+    }
+    function block(value,x,y,width,lines,leading,font,color=ink) {
+      ctx.font=font;ctx.fillStyle=color;textBlock(ctx,value,x,y,width,lines,leading);
+    }
+    block(t('角色规格'),501,68,398,1,30,'24px sans-serif',accent);
+    block(card.name || '—',501,126,393,3,63,'bold 54px serif');
+    block(t('发布署名'),501,343,394,1,25,'21px sans-serif',accent);
+    block(card.creator || '—',501,378,394,2,36,'30px sans-serif');
+    block(t('发布版本'),501,467,394,1,26,'21px sans-serif',accent);
+    block(card.character_version ?? '—',501,503,394,2,34,'29px sans-serif');
+    block((card.tags || []).map(tag=>'#'+tag).join('   '),55,615,850,2,32,'24px sans-serif',accent);
+    ctx.fillStyle=panel;ctx.fillRect(55,703,850,113);
+    block(t('publish.size',stats),78,724,803,1,37,'bold 32px serif');
+    block(t('publish.counts',stats),78,772,803,1,30,'22px sans-serif');
+    block(t('作品简介'),56,853,845,1,30,'bold 25px sans-serif',accent);
+    block(card.description || '—',56,899,845,3,37,'28px serif');
+    ctx.fillStyle=accent;ctx.fillRect(56,1031,848,1);
+    block(t('开场白节选'),56,1057,845,1,32,'bold 25px sans-serif',accent);
+    block(card.first_mes || (card.alternate_greetings || []).find(s=>s.trim()) || '—',56,1104,845,3,38,'28px serif');
+  }
+
+  function open(character,companion,opener,makeCardPng) {
+    const ui=root.TAUI, kit=root.TAPublishKit, store=root.TAStore, formats=root.TAFormats;
+    const {t,esc}=ui, label=key=>esc(t(key));
+    const original=structuredClone(character), book=companion ? structuredClone(companion) : null;
+    const lib=ui.state.lib, asset=store.byId(lib.assets,original.avatarAssetId);
+    const hasPortrait=original.avatarAssetId!=null && original.avatarAssetId!=='';
+    const report=kit.auditPublish(original,book);
+    const stem=root.TAStBundle.portableStem(original.name,'character');
+    const dialog=document.createElement('dialog');dialog.className='publication-dialog publish-kit';
+    dialog.setAttribute('aria-labelledby','publish-kit-title');
+    const checkbox=(key,title,checked=false,disabled=false)=>
+      `<label class="check"><input type="checkbox" data-pk="${key}" ${checked?'checked':''} ${disabled?'disabled':''}>${label(title)}</label>`;
+    const choices=(attribute,items,name)=>items.map(item=>`<label class="check"><input type="checkbox" data-pk-${attribute}
+      value="${esc(item.id)}"><span data-no-translate>${esc(item[name] || item.id)}</span></label>`).join('');
+    dialog.innerHTML=`<header><h2 id="publish-kit-title">${label('发卡打包与宣传图')}</h2>
+      <button type="button" class="btn" data-pk="close">${label('关闭')}</button></header>
+      <p class="studio-work-name" data-no-translate>${esc(original.name)}</p>
+      <div class="publish-columns"><div class="studio-stack"><section class="studio-stack">
+        <h3>${label('发布体检与脱敏')}</h3><p class="help">${label('仅作用于本次导出，不改原稿。')}</p>
+        <ul class="publish-audit" data-pk="audit">${(report.issues.length?report.issues:['原稿体检通过']).map(issue=>
+          `<li>${label(issue)}</li>`).join('')}</ul>
+        <div class="studio-pair"><label class="field">${label('发布署名')}<input data-pk="creator" data-no-translate></label>
+        <label class="field">${label('发布版本')}<input data-pk="version" data-no-translate></label></div>
+        ${checkbox('source','剥离本地来源信息',true)}${checkbox('notes','清空创作者备注')}
+        ${report.draftTags.length?`<fieldset><legend>${label('移除选中的草稿标签')}</legend>${report.draftTags.map(tag=>
+          `<label class="check"><input type="checkbox" data-pk-tag value="${esc(tag)}"><span data-no-translate>${esc(tag)}</span></label>`).join('')}</fieldset>`:''}
+      </section><section class="studio-stack"><h3>${label('包含的配套文件')}</h3>
+        ${checkbox('world','另附独立世界书 JSON',!!book,!book)}
+        ${lib.regexScripts.length?`<fieldset><legend>${label('配套正则脚本')}</legend>${choices('regex',lib.regexScripts,'scriptName')}</fieldset>`:''}
+        ${lib.quickReplySets.length?`<fieldset><legend>${label('快捷回复集')}</legend>${choices('qr',lib.quickReplySets,'name')}</fieldset>`:''}
+        ${checkbox('poster-file','附带宣传长图',true)}${checkbox('readme','附带安装说明',true)}
+        <h4>${label('包内文件')}</h4><ul class="publish-files" data-pk="files" data-no-translate></ul>
+      </section></div><section class="studio-stack publish-preview"><h3>${label('宣传规格长图预览')}</h3>
+        <label class="field">${label('海报配色')}<select data-pk="theme"><option value="night">${label('星缎暗夜')}</option>
+        <option value="paper">${label('宣纸暖白')}</option></select></label>
+        <canvas width="960" height="1280" data-pk="poster" role="img" aria-label="${label('宣传规格长图预览')}"></canvas>
+        <p class="studio-spec" data-pk="stats"></p><button class="btn" type="button" data-pk="png" disabled>${label('下载宣传长图')}</button>
+      </section></div><footer><p role="status" data-pk="status"></p>
+        <button type="button" class="btn btn-primary" data-pk="zip" disabled>${label('下载发卡分享 ZIP')}</button></footer>`;
+    opener.after(dialog);
+    const get=key=>dialog.querySelector('[data-pk="'+key+'"]');
+    const checked=attribute=>[...dialog.querySelectorAll('[data-pk-'+attribute+']:checked')].map(node=>node.value);
+    get('creator').value=original.creator ?? '';get('version').value=original.character_version ?? '';
+    const poster=get('poster'), status=get('status'), pngButton=get('png'), zipButton=get('zip');
+    const mounted=()=>dialog.open && dialog.isConnected && store.sameId(ui.state.sel.character,original.id);
+    let portrait, portraitPng, imageReady=!hasPortrait, imageError='', busy=false, valid=false;
+    function selection() {
+      const entries=[{path:'characters/'+stem+'.png',kind:'card'}];
+      if (book && get('world').checked) entries.push({path:'worlds/'+root.TAStBundle.portableStem(book.name,'world')+'.json',kind:'world'});
+      for (const id of checked('regex')) {
+        const row=store.byId(lib.regexScripts,id);
+        entries.push({path:'regex/'+root.TAStBundle.portableStem(row.scriptName,'regex')+'.json',kind:'regex',row});
+      }
+      for (const id of checked('qr')) {
+        const row=store.byId(lib.quickReplySets,id);
+        entries.push({path:'QuickReplies/'+root.TAStBundle.portableStem(row.name,'quick-reply')+'.json',kind:'qr',row});
+      }
+      if (get('poster-file').checked) entries.push({path:stem+'-poster.png',kind:'poster'});
+      if (get('readme').checked) entries.push({path:'README.txt',kind:'readme'});
+      return entries;
+    }
+    function cleanCopy() {
+      return kit.sanitizeForPublish(original,book,{creator:get('creator').value,
+        version:get('version').value===String(original.character_version ?? '')?undefined:get('version').value,
+        clearNotes:get('notes').checked,stripSource:get('source').checked,removeDraftTags:checked('tag')});
+    }
+    function refresh() {
+      const copy=cleanCopy(), stats=kit.statistics(copy.card,copy.book);
+      drawPoster(poster,copy.card,stats,portrait,get('theme').value,t);
+      get('stats').textContent=t('publish.size',stats)+' · '+t('publish.counts',stats);
+      const paths=selection().map(entry=>entry.path);
+      get('files').replaceChildren(...paths.map(path=>{const li=document.createElement('li');li.textContent=path;return li;}));
+      try {kit.validatePublishPaths(paths);valid=true;status.textContent=imageError?t(imageError):imageReady?'':t('正在读取立绘…');}
+      catch (error) {valid=false;status.textContent=t(error.message);}
+      pngButton.disabled=busy || !imageReady;zipButton.disabled=busy || !imageReady || !valid;
+    }
+    const posterBlob=()=>new Promise((resolve,reject)=>poster.toBlob(blob=>blob?resolve(blob):reject(new Error('portrait.encode')),'image/png'));
+    async function download(kind) {
+      if (busy || !imageReady || !mounted()) return;
+      busy=true;
+      const controls=[...dialog.querySelectorAll('select,input,button')].filter(node=>node!==get('close') && !node.disabled);
+      controls.forEach(node=>{node.disabled=true;});
+      try {
+        if (kind==='png') {
+          const blob=await posterBlob();
+          if (mounted()) ui.downloadBlob(stem+'-poster.png',blob);
+        } else {
+          const {card,book:world}=cleanCopy(), entries=structuredClone(selection()), paths=entries.map(e=>e.path);
+          kit.validatePublishPaths(paths);
+          const stats=kit.statistics(card,world), encoder=new TextEncoder();
+          const files=[];
+          for (const entry of entries) {
+            if (!mounted()) return;
+            let bytes;
+            switch(entry.kind) {
+              case 'card':
+                bytes=portraitPng ? root.TAPng.embedChara(portraitPng,JSON.stringify(formats.characterToCard(card,world))) : await makeCardPng(card,world);
+                break;
+              case 'world': bytes=encoder.encode(JSON.stringify(formats.bookToWorldInfo(world),null,2));break;
+              case 'regex': bytes=encoder.encode(JSON.stringify(formats.regexToExport([entry.row])[0],null,2));break;
+              case 'qr': bytes=encoder.encode(JSON.stringify(formats.qrToExport(entry.row),null,2));break;
+              case 'poster': bytes=new Uint8Array(await (await posterBlob()).arrayBuffer());break;
+              case 'readme': bytes=encoder.encode(kit.buildReadme(card,stats,paths,t));break;
+            }
+            files.push({path:entry.path,bytes});
+          }
+          if (mounted()) ui.downloadBlob(stem+'.zip',new Blob([kit.buildPublishZip(files)],{type:'application/zip'}));
+        }
+      } catch (error) {
+        if (mounted()) status.textContent=t(error.code || error.message);
+      } finally {
+        busy=false;controls.forEach(node=>{node.disabled=false;});
+        pngButton.disabled=!imageReady;zipButton.disabled=!imageReady || !valid;
+      }
+    }
+    dialog.oninput=refresh;
+    get('close').onclick=()=>dialog.close();
+    pngButton.onclick=()=>download('png');zipButton.onclick=()=>download('zip');
+    dialog.onclose=()=>{portrait?.close();dialog.remove();};
+    dialog.showModal();refresh();
+    if (hasPortrait) (async()=>{
+      try {
+        const {png}=await root.TAPortraitImage.read(asset?.dataUrl || '');
+        const image=await createImageBitmap(new Blob([png],{type:'image/png'}));
+        if (!mounted()) {image.close();return;}
+        portrait=image;portraitPng=png;imageReady=true;
+      } catch {imageError='card.localPortrait';}
+      if (mounted()) refresh();
+    })();
+  }
+  root.TAPublishKitPanel={open};
 })(globalThis);

@@ -32,6 +32,8 @@
     "src/authoring/macros.ts",
     "src/authoring/status-preview.ts",
     "src/authoring/status-builder.ts",
+    "src/authoring/portrait-studio.ts",
+    "src/authoring/publish-kit.ts",
     "src/creation/playtest.ts",
     "src/story/rules.ts",
     "src/story/turn.ts",
