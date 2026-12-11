@@ -104,6 +104,7 @@ suite('authoring-preview',async({win,open,run,click,input,wait})=>{
   await wait(()=>document.querySelector('[data-authoring-text]').textContent.includes('Later sample <details'),'new worker result');
   await run(async()=>{window.releaseEarlier();await new Promise(requestAnimationFrame);});
   assert.match(await text('[data-authoring-text]'),/^Later sample <details/);
+  await run(()=>TAUI.flush());
   await open('lore');await click('.entry[data-id="0"]');
   await click('[data-authoring-editor=world] > summary');await choose('[data-authoring-persona]','0');
   await wait(()=>document.querySelector('[data-macro-issue=uninitialized]')?.textContent.includes('tide'),'world entry diagnosis');

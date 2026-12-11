@@ -59,8 +59,10 @@ async function exercise() {
     if (select.value !== value) throw Error('Option unavailable: '+value);
     select.dispatchEvent(new Event('change',{bubbles:true}));
   },selector,value);
+  const {waitForWorkbench} = require('./desktop-readiness.cjs');
   async function load() {
     await win.loadFile(entry);
+    await waitForWorkbench(run,'index');
     await waitFor(()=>run(()=>!!window.TAUI?.state.lib && !!document.querySelector('.collection-home')),'home');
   }
   async function appearance() {
