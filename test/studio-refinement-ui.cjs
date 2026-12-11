@@ -48,6 +48,7 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
   async function appearance(selector,pseudo){
     const duration=()=>run((s,p)=>parseFloat(getComputedStyle(document.querySelector(s),p).animationDuration),selector,pseudo);
     const name=()=>run((s,p)=>getComputedStyle(document.querySelector(s),p).animationName,selector,pseudo);
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
     await run(()=>TAI18n.save({motion:'full'}));const full=await duration();
     await run(()=>TAI18n.save({motion:'gentle'}));assert.ok(full>0 && await duration()>full);
     await run(()=>TAI18n.save({motion:'off'}));assert.equal(await name(),'none');

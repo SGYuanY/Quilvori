@@ -172,13 +172,15 @@ suite('editor-copilot',async({win,open,run,wait,click,input,key})=>{
       });}finally{theme.vars=previous;theme.useRoomPalette=room;TAUI.applyTheme();}
     });
     assert.deepEqual(palettes,[['rgb(37, 35, 43)','rgb(247, 238, 238)'],['rgb(248, 244, 237)','rgb(39, 32, 49)']]);
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
     const glow=()=>run(()=>{const s=getComputedStyle(document.querySelector('[data-copilot-drawer]'),'::before');return [s.animationName,parseFloat(s.animationDuration),Number(s.opacity)];});
     const full=await glow();await run(()=>TAI18n.save({motion:'gentle'}));const gentle=await glow();
-    assert.ok(gentle[1]>full[1] && gentle[2]<full[2]);
+    assert.ok(full[0]!=='none' && full[1]>0 && gentle[1]>full[1] && gentle[2]<full[2]);
     await run(()=>TAI18n.save({motion:'off'}));assert.equal((await glow())[0],'none');
     await run(()=>TAI18n.save({motion:'full'}));
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     assert.equal((await glow())[0],'none');
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[]});
     await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:430,height:800,deviceScaleFactor:1,mobile:false});
     await wait(()=>{const d=document.querySelector('[data-copilot-drawer]'),b=d.querySelector('[data-copilot-body]'),r=d.getBoundingClientRect();
       return innerWidth===430 && Math.abs(r.left)<1 && Math.abs(r.right-430)<1 && b.scrollWidth<=b.clientWidth+1 &&

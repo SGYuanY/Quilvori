@@ -68,6 +68,7 @@ suite('system-messages', async ({win,open,run,wait,click,input,key,download}) =>
     await open('index');
     win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
     await run(async (origin,fixtureKey) => {
       window.messageViolations = []; document.addEventListener('securitypolicyviolation',e => messageViolations.push(e.effectiveDirective));
       // Exercise TAUI.copyText and capture the final browser write without replacing the user's system clipboard.
