@@ -608,7 +608,7 @@
         }
       }
 
-      const target = event.target.closest('.btn:not(:disabled), .nav-btn, .pick, .toast-action, .check-tabs button, .ws-settings-tabs > button');
+      const target = event.target.closest('.btn:not(:disabled), .nav-btn, .pick, .toast-action, .check-tabs button, .ws-settings-tabs > button, .fold-name, .qv-palette-card, .rail-char');
       if (!target || target.disabled) return;
       const rect = target.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
@@ -627,8 +627,22 @@
     }, { passive: true });
   }
 
+  function syncRangeTrack(input) {
+    if (!input || input.type !== 'range') return;
+    const min = Number(input.min === '' ? 0 : input.min);
+    const max = Number(input.max === '' ? 100 : input.max);
+    const val = Number(input.value === '' ? min : input.value);
+    const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    input.style.setProperty('--qv-range-pct', `${pct.toFixed(2)}%`);
+  }
+
+  function syncRanges(scope = document) {
+    scope?.querySelectorAll?.('input[type="range"]')?.forEach(syncRangeTrack);
+  }
+
   function enhance(stage) {
     stage.dataset.route = UI().state.route;
+    syncRanges(stage);
     const resources = stage.querySelector('#sticker-host');
     if (resources?.childElementCount && !resources.closest('.ws-resource-details')) {
       const details = document.createElement('details'); details.className = 'ws-assist-details ws-resource-details';
@@ -655,7 +669,9 @@
     if (form && !form.querySelector('.ws-form-heading')) {
       const heading = document.createElement('header'); heading.className = 'ws-form-heading'; heading.innerHTML = `<div><span class="ws-kicker">${tr('角色卡')}</span><h3>${tr('人物设定')}</h3></div><div class="row"><button type="button" class="btn btn-small" data-card-organize>${icon('sections')}${tr('整理分栏')}</button><button type="button" class="btn btn-small" data-card-collaborate>${icon('studio')}${tr('让 AI 帮忙改')}</button></div>`;
       heading.querySelector('[data-card-collaborate]').onclick = () => editWithAI({ kind: 'character', id: UI().state.sel.character });
-      heading.querySelector('[data-card-organize]').onclick = () => root.NIJANOrganizePanel.open({ kind: 'character', cardId: UI().state.sel.character }); form.prepend(heading);
+      heading.querySelector('[data-card-organize]').onclick = () => root.NIJANOrganizePanel.open({ kind: 'character', cardId: UI().state.sel.character });
+      if (root.TAEditorCopilotPanel?.mount) root.TAEditorCopilotPanel.mount(heading.querySelector('.row'), true);
+      form.prepend(heading);
     }
     stage.querySelectorAll('[data-quick-instruction]').forEach((button) => {
       button.onclick = () => { const area = stage.querySelector('#ai-instruction'); if (!area) return; area.value = area.value.trim() ? `${area.value.trim()}\n${button.dataset.quickInstruction}` : button.dataset.quickInstruction; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
@@ -757,6 +773,9 @@
       new ResizeObserver(() => requestAnimationFrame(syncNavPill)).observe(navListEl);
     }
     requestAnimationFrame(syncNavPill);
+    document.addEventListener('input', (event) => { if (event.target?.matches?.('input[type="range"]')) syncRangeTrack(event.target); });
+    document.addEventListener('change', (event) => { if (event.target?.matches?.('input[type="range"]')) syncRangeTrack(event.target); });
+    syncRanges(document);
     bindGlobalShimmer();
     playBootSplash({ force: false });
   }
@@ -854,15 +873,17 @@
         colors[0].before(colorGrid); colorGrid.append(...colors);
       }
       const themeTitle = [...p.children].find((el) => el.matches('p.field-label'));
+      const paletteSection = p.querySelector('#theme-palette-section');
       const roomCheck = fieldOf(p, '#set-room-palette');
       const roomHelp = roomCheck?.nextElementSibling?.matches?.('p.help') ? roomCheck.nextElementSibling : null;
-      wrapCard(p, [themeTitle, p.querySelector('#theme-import-panel'), roomCheck, roomHelp, colorGrid]);
+      wrapCard(p, [themeTitle, p.querySelector('#theme-import-panel'), paletteSection, roomCheck, roomHelp, colorGrid]);
       const metrics = ['#set-radius', '#set-scale', '#set-cursor', '#set-density'].map((id) => fieldOf(p, id)).filter(Boolean);
       if (metrics.length) {
         const grid = document.createElement('div'); grid.className = 'qv-settings-grid';
         metrics[0].before(grid); grid.append(...metrics);
         wrapCard(p, [grid]);
       }
+      syncRanges(modal);
     }
     footer.className = 'ws-settings-footer';
     const note = document.createElement('small'); note.textContent = tr('设置自动保存在本机'); footer.prepend(note);

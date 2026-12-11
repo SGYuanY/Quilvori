@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { resolve, isStock } = require('../js/room-theme');
+const { resolve, isStock, presets } = require('../js/room-theme');
 
 // These are the product's functional groups, rather than snapshots of its colors.
 const groups = [
@@ -173,6 +174,56 @@ test('room palettes preserve the user font size and square-corner preference', (
     assert.equal(result.fontScale, 1.2);
     assert.equal(result.radius, 0);
   }
+});
+
+test('curated theme presets cover dark and light schemes with valid colors and readable contrast', () => {
+  assert.ok(Array.isArray(presets) && presets.length >= 6);
+  const ids = new Set();
+  let darkCount = 0;
+  let lightCount = 0;
+  for (const preset of presets) {
+    assert.ok(preset.id && !ids.has(preset.id), `duplicate preset id: ${preset.id}`);
+    ids.add(preset.id);
+    assert.ok(typeof preset.label === 'string' && preset.label.length > 0);
+    if (preset.useRooms) {
+      assert.ok(Array.isArray(preset.swatches) && preset.swatches.length >= 3);
+      for (const hex of preset.swatches) assert.match(hex, /^#[0-9a-f]{6}$/i);
+      continue;
+    }
+    assert.ok(preset.vars && typeof preset.vars === 'object');
+    for (const hex of Object.values(preset.vars)) assert.match(hex, /^#[0-9a-f]{6}$/i);
+    const resolved = resolve('home', preset.vars, false);
+    assert.equal(resolved.useRooms, false);
+    assert.ok(contrast(resolved.colors.accent, resolved.onAccent) >= 4.5, preset.id);
+    assert.ok(contrast(resolved.colors.paper, resolved.colors.ink) >= 4.5, `${preset.id} ink/paper`);
+    if (resolved.pageScheme === 'light') lightCount++;
+    else darkCount++;
+  }
+  assert.ok(darkCount >= 3 && lightCount >= 2, `expected dark and light presets (${darkCount}/${lightCount})`);
+});
+
+test('UI polish stylesheet invariants prevent scrollbar suppression, fold selector drift, and story-panel double frames', () => {
+  const appCss = fs.readFileSync(new URL('../css/app.css', import.meta.url), 'utf8');
+  const workspaceCss = fs.readFileSync(new URL('../css/workspace.css', import.meta.url), 'utf8');
+  const shimmerCss = fs.readFileSync(new URL('../css/shimmer-layout.css', import.meta.url), 'utf8');
+  const copilotSrc = fs.readFileSync(new URL('../src/authoring/editor-copilot-panel.js', import.meta.url), 'utf8');
+  assert.match(appCss, /@supports not selector\(::-webkit-scrollbar\)\s*\{\s*\*\s*\{[^}]*scrollbar-width:\s*thin/);
+  assert.doesNotMatch(shimmerCss, /\.folds\s*>\s*\.fold\.open\b/);
+  assert.doesNotMatch(shimmerCss, /\.fold-head\b/);
+  assert.doesNotMatch(shimmerCss, /\[data-story-editor\]\s*>\s*\*/);
+  assert.match(shimmerCss, /\.folds\s*>\s*\.fold\.on\b/);
+  assert.match(shimmerCss, /\.qv-copilot-trigger\b/);
+  assert.match(copilotSrc, /qv-copilot-trigger/);
+  assert.match(copilotSrc, /qv-copilot-icon/);
+  // Round-2 visual polish regressions: manual entry list non-collapse, select SVG chevron, URL input & flowing outer frames.
+  assert.match(shimmerCss, /\[data-copilot-manual\]\s*\{[^}]*min-height:\s*12rem/);
+  assert.match(shimmerCss, /\[data-copilot-drawer\]\s+select\s*\{[^}]*background-color:/);
+  assert.match(shimmerCss, /select:not\(\[multiple\]\):not\(\[size\]\)\s*\{[^}]*data:image\/svg\+xml/);
+  assert.match(workspaceCss, /\.paper input\[type="url"\]/);
+  assert.match(shimmerCss, /\[data-workshop-source\]\)\s*\{\s*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(shimmerCss, /@property\s+--qv-border-angle\b/);
+  assert.match(shimmerCss, /@keyframes\s+qv-border-orbit\b/);
+  assert.doesNotMatch(shimmerCss, /\.ai-chat-panel[^{]*\{[^}]*overflow:\s*hidden/);
 });
 
 console.log(`${passed} room theme checks passed${failures.length ? `; ${failures.length} failed` : ''}`);

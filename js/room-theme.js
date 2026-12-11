@@ -2,17 +2,27 @@
 (function (root) {
   'use strict';
   const palettes = {
-    collection: ['#1b1a20','#19171f','#27232e','#302a37','#eee7e3','#c8b4da'],
-    studio: ['#191c25','#161924','#232839','#2d3347','#e5e8f2','#b6b9e7'],
-    portrait: ['#241c22','#1d171d','#30252f','#3c2e39','#f0e2e8','#d9aebf'],
-    atlas: ['#1a2220','#151c1b','#26332e','#304039','#e3eee6','#abc9b2'],
-    manuscript: ['#23211e','#1c1b19','#302c26','#3c362e','#eee7db','#d6c49e'],
-    structure: ['#1b2228','#161c22','#26323c','#30414b','#e1eaf0','#a4c8d5'],
-    reading: ['#24201d','#1c1a18','#312b26','#3d342d','#f1e6d7','#d1baa0'],
-    narrative: ['#241d25','#1d171f','#332735','#403040','#f0e3ed','#ccaccc'],
-    art: ['#252126','#1d191f','#332d36','#403743','#efe6ee','#d2bccf'],
-    utility: ['#1d2025','#171a20','#292e36','#343b45','#e5e9ee','#b9c5d3'],
+    collection: ['#171630','#111026','#222146','#2e2c5c','#f4f0ff','#cda8ff'],
+    studio: ['#111c33','#0c1528','#1b2b4c','#263b66','#edf4ff','#87c0ff'],
+    portrait: ['#251627','#1c101e','#352038','#462b4a','#fcf0f6','#f79ec0'],
+    atlas: ['#102422','#0b1b1a','#193734','#234a46','#e8fbf4','#72e0bf'],
+    manuscript: ['#241c14','#1b140e','#35291e','#463628','#faf1e4','#f0c378'],
+    structure: ['#10212d','#0b1822','#193244','#23455c','#e9f6fc','#72d2ec'],
+    reading: ['#24171a','#1b1013','#352227','#472e34','#faeff0','#f0ad98'],
+    narrative: ['#211530','#180f24','#312047','#422c5e','#f5ecff','#db9ef0'],
+    art: ['#23172b','#1a1020','#332240','#442e54','#f8eefb','#eb9fd8'],
+    utility: ['#141d2e','#0f1624','#1f2d45','#2a3d5c','#edf4fc','#95c4f5'],
   };
+  const presets = [
+    { id: 'room-auto', label: '分区流彩', useRooms: true, swatches: ['#171630', '#193734', '#f79ec0', '#72e0bf'] },
+    { id: 'starlight-amethyst', label: '星夜紫金', useRooms: false, vars: { bg: '#161530', lacquer: '#100f25', paper: '#222146', ink: '#f4f0ff', accent: '#cfaaff' } },
+    { id: 'ivory-frost', label: '月白霜雪', useRooms: false, vars: { bg: '#f3eff9', lacquer: '#e8e1f4', paper: '#ffffff', ink: '#1f1d2e', accent: '#6d47c2' } },
+    { id: 'jade-mist', label: '翡玉秘境', useRooms: false, vars: { bg: '#0f2321', lacquer: '#0a1918', paper: '#183633', ink: '#e8fbf4', accent: '#6ce0bc' } },
+    { id: 'sakura-dusk', label: '绯樱暮霞', useRooms: false, vars: { bg: '#251526', lacquer: '#1b0f1c', paper: '#351f37', ink: '#fcf0f6', accent: '#f79ec0' } },
+    { id: 'obsidian-amber', label: '曜石琥珀', useRooms: false, vars: { bg: '#221a13', lacquer: '#19130d', paper: '#33271c', ink: '#faf1e4', accent: '#f0c272' } },
+    { id: 'porcelain-sky', label: '天青瓷白', useRooms: false, vars: { bg: '#eaf2fb', lacquer: '#dce8f6', paper: '#fbfdff', ink: '#172536', accent: '#286eb0' } },
+    { id: 'abyss-sapphire', label: '苍穹海盐', useRooms: false, vars: { bg: '#101b32', lacquer: '#0b1426', paper: '#1a2a4b', ink: '#edf4ff', accent: '#82beff' } },
+  ];
   const rooms = {
     home:'collection',studio:'studio',characters:'portrait',personas:'portrait',lore:'atlas',
     sections:'manuscript',prompts:'manuscript',graph:'structure',regex:'structure',quick:'structure',
@@ -46,6 +56,6 @@
       pageScheme:contrastInk(colors.bg)==='#000000'?'light':'dark',
       fontScale:Number(stored.fontScale)||1,radius:Number.isFinite(Number(stored.radius)) && stored.radius != null ? Math.max(0,Number(stored.radius)) : 14 };
   }
-  const api={resolve,isStock,rooms,palettes};
+  const api={resolve,isStock,rooms,palettes,presets};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TARoomTheme=api;
 })(typeof globalThis!=='undefined'?globalThis:window);

@@ -12,9 +12,47 @@ body.room-theme {
   --shadow:0 12px 30px #00000020,inset 0 1px #ffffff05;
   color:var(--ink); background:var(--bg);
 }
+body.room-theme[data-page-scheme="light"] {
+  --ink-soft:color-mix(in srgb,var(--ink) 82%,var(--bg));
+  --muted:color-mix(in srgb,var(--ink) 58%,var(--bg));
+  --line:color-mix(in srgb,var(--ink) 12%,transparent);
+  --accent-soft:color-mix(in srgb,var(--brass) 11%,transparent);
+  --accent-line:color-mix(in srgb,var(--brass) 32%,transparent);
+  --control-bg:color-mix(in srgb,var(--bg) 56%,var(--paper));
+  --surface-raised:color-mix(in srgb,var(--paper) 90%,var(--brass));
+  --ok:#1f7a52; --warning:#9a6714; --danger:#c43b54;
+  --shadow:0 10px 28px rgba(24,28,44,.08),0 2px 6px rgba(24,28,44,.04),inset 0 1px rgba(255,255,255,.85);
+}
 body.room-theme:where(:not(.collection-page)) .shell { background:var(--bg); }
-body.room-theme:where(:not(.collection-page)) .main { background:radial-gradient(ellipse at 80% 0%,var(--accent-soft),transparent 65%),var(--bg); }
-body.room-theme:where(:not(.collection-page)) .nav { background:linear-gradient(145deg,color-mix(in srgb,var(--lacquer) 88%,var(--brass)),var(--lacquer) 65%); border-right-color:var(--line); box-shadow:6px 0 26px #00000020; }
+body.room-theme:where(:not(.collection-page)) .main {
+  background:
+    radial-gradient(62% 48% at 14% 6%, color-mix(in srgb, var(--qv-glow-violet, #c79cff) 16%, transparent), transparent 68%),
+    radial-gradient(56% 46% at 88% 12%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 13%, transparent), transparent 68%),
+    radial-gradient(52% 44% at 54% 94%, color-mix(in srgb, var(--qv-glow-rose, #ff9ec4) 11%, transparent), transparent 70%),
+    radial-gradient(ellipse at 80% 0%, var(--accent-soft), transparent 65%),
+    color-mix(in srgb, var(--bg) 90%, #1b1730);
+}
+body.room-theme[data-page-scheme="light"]:where(:not(.collection-page)) .main {
+  background:
+    radial-gradient(62% 48% at 14% 6%, color-mix(in srgb, var(--qv-glow-violet, #c79cff) 14%, transparent), transparent 68%),
+    radial-gradient(56% 46% at 88% 12%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 12%, transparent), transparent 68%),
+    radial-gradient(52% 44% at 54% 94%, color-mix(in srgb, var(--qv-glow-rose, #ff9ec4) 10%, transparent), transparent 70%),
+    var(--bg);
+}
+body.room-theme:where(:not(.collection-page)) .nav {
+  background:
+    radial-gradient(120% 42% at 24% 0%, color-mix(in srgb, var(--qv-glow-violet, #c79cff) 16%, transparent), transparent 72%),
+    radial-gradient(110% 38% at 80% 96%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 11%, transparent), transparent 72%),
+    linear-gradient(162deg, color-mix(in srgb, var(--lacquer) 84%, var(--brass)), color-mix(in srgb, var(--lacquer) 90%, #16132a) 68%);
+  border-right-color:color-mix(in srgb, var(--qv-glow-violet, var(--brass)) 20%, var(--line));
+  box-shadow:6px 0 30px #00000028;
+}
+body.room-theme[data-page-scheme="light"]:where(:not(.collection-page)) .nav {
+  background:
+    radial-gradient(120% 42% at 24% 0%, color-mix(in srgb, var(--qv-glow-violet, #c79cff) 13%, transparent), transparent 72%),
+    linear-gradient(162deg, color-mix(in srgb, var(--lacquer) 92%, var(--brass)), var(--lacquer) 68%);
+  box-shadow:6px 0 24px rgba(28, 26, 52, 0.08);
+}
 body.room-theme:where(:not(.collection-page)) .top { background:transparent; border-bottom-color:var(--line); }
 body.room-theme:where(:not(.collection-page)) .brand .mark { background:transparent; border:0; box-shadow:none; }
 body.room-theme:where(:not(.collection-page)) :is(.brand strong,.top h1) { color:var(--ink); }
@@ -47,7 +85,7 @@ body.room-theme :is(.dark-select-menu,select option,.workspace-context,.ws-comma
 body.room-theme :is(.dark-select-option,.workspace-context>button,.ws-command-result) { color:var(--ink-soft); background:transparent; }
 body.room-theme :is(.dark-select-option.on,.dark-select-option:hover,.dark-select-option[aria-selected="true"],.workspace-context>button:hover,.ws-command-result.on) { color:var(--ink); background:var(--accent-soft); }
 body.room-theme :is(.dark-select-search input,.ws-command input) { background:var(--control-bg); color:var(--ink); border-color:var(--line); }
-body.room-theme:where(:not(.collection-page)) :is(.pick.on,.entry.on,.gallery-card.on,.asset-card.on) { background:var(--paper-2); border-color:var(--accent-line); box-shadow:inset 3px 0 var(--brass),var(--shadow); }
+body.room-theme:where(:not(.collection-page)) :is(.pick.on,.entry.on,.gallery-card.on,.asset-card.on) { background:var(--paper-2); border-color:var(--accent-line); box-shadow:0 0 0 1px color-mix(in srgb,var(--brass) 28%,transparent),var(--shadow); }
 body.room-theme:where(:not(.collection-page)) :is(.pick.on strong,.pick.on b,.entry.on>b,.fold.on .field-label,.fold-name:hover .field-label) { color:var(--brass); }
 body.room-theme:where(:not(.collection-page)) :is(.fold,.block,.timeline,.tl-item,.ai-change) { border-color:var(--line); }
 body.room-theme:where(:not(.collection-page)) :is(.fold-name .field-label,.entry>b,.block strong,.handle,.ai-target-label) { color:var(--ink-soft); }
@@ -97,11 +135,7 @@ body.room-theme :is(.link-intro,.link-status,.link-help,.organize-intro,.organiz
 body.room-theme :is(.organize-entry strong,.organize-field>summary,.link-preview h4) { color:var(--brass); }
 body.room-theme :is(.organize-error,.link-error) { color:var(--danger); }
 body.room-theme .modal.ws-settings {
-  --bg:#1d2025; --lacquer:#171a20; --paper:#292e36; --paper-2:#343b45;
-  --ink:#e5e9ee; --foam:#e5e9ee; --ink-soft:#cbd1d9; --muted:#b0b8c3;
-  --brass:#b9c5d3; --brass-2:#b9c5d3; --on-accent:#16131b;
-  --line:#e5e9ee1c; --accent-soft:#b9c5d31f; --accent-line:#b9c5d34d; --control-bg:#20252c;
-  color:var(--ink); background:var(--paper); border-color:var(--line);
+  color:var(--ink); background:var(--paper); border-color:var(--accent-line);
 }
 body.room-theme .ws-settings :is(input:not([type="color"]):not([type="checkbox"]):not([type="range"]),select,textarea,.dark-select-value) { color:var(--ink); background:var(--control-bg); border-color:var(--line); }
 body.room-theme .ws-settings :is(.help,.field-label,.ws-settings-footer small,.ws-settings-tabs>button) { color:var(--muted); }

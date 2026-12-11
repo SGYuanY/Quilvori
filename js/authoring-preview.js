@@ -2831,12 +2831,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function button(key,attr,cls='btn btn-small'){
     return '<button type="button" class="'+cls+'" '+attr+'>'+label(key)+'</button>';
   }
+  const sparkleIcon='<svg class="qv-copilot-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.2l1.85 4.95L16.8 9l-4.95 1.85L10 15.8l-1.85-4.95L3.2 9l4.95-1.85L10 2.2z"/><path d="M16 14l.65 1.75L18.4 16.4l-1.75.65L16 18.8l-.65-1.75-1.75-.65 1.75-.65L16 14z"/></svg>';
   function mount(host,compact=false){
     const el=document.createElement('button');
-    el.type='button';el.className=compact?'btn btn-small':'btn';el.dataset.act='editor-copilot';
-    el.textContent=tr('AI 写作助手');el.setAttribute('aria-controls','editor-copilot');
+    el.type='button';el.className=compact?'btn btn-small qv-copilot-trigger':'btn qv-copilot-trigger';el.dataset.act='editor-copilot';
+    el.innerHTML=sparkleIcon+'<span>'+label('AI 写作助手')+'</span>';el.setAttribute('aria-controls','editor-copilot');
     el.setAttribute('aria-expanded',String(!!drawer));
     el.onclick=()=>open(el);host.append(el);
+    return el;
   }
   function binding(){
     const state=ui().state;

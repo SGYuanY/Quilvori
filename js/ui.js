@@ -623,6 +623,8 @@
     document.body.classList.toggle('collection-custom-theme', !resolved.useRooms);
     document.body.dataset.room = resolved.room;
     document.body.dataset.route = state.route;
+    document.body.dataset.pageScheme = resolved.pageScheme;
+    document.body.dataset.railScheme = resolved.railScheme;
     for (const [key,value] of Object.entries({
       bg:vars.bg,lacquer:vars.lacquer,paper:vars.paper,'paper-2':resolved.raised,
       foam:vars.ink,ink:vars.ink,brass:vars.accent,'brass-2':vars.accent,
@@ -1084,13 +1086,43 @@
   }
 
   function fold(id, label, inner, help) {
-    return `<div class="fold" data-fold="${esc(id)}"><button type="button" class="fold-name"><span class="field-label">${esc(label)}</span><span class="fold-state">展开</span></button><div class="fold-body" hidden>${inner}${help ? `<span class="help">${esc(help)}</span>` : ''}</div></div>`;
+    return `<div class="fold" data-fold="${esc(id)}"><button type="button" class="fold-name" aria-expanded="false"><span class="fold-dot" aria-hidden="true"></span><span class="field-label">${esc(label)}</span><span class="fold-preview" data-no-translate></span><span class="fold-state">展开</span></button><div class="fold-body" hidden>${inner}${help ? `<span class="help">${esc(help)}</span>` : ''}</div></div>`;
+  }
+
+  function summarizeFold(item) {
+    const body = item.querySelector(':scope > .fold-body');
+    if (!body) return '';
+    const chips = [...body.querySelectorAll('.chip')].map((chip) => chip.textContent.replace(/\s*×\s*$/, '').trim()).filter(Boolean);
+    if (chips.length) {
+      const shown = chips.slice(0, 3).join(' · ');
+      return chips.length > 3 ? `${shown} +${chips.length - 3}` : shown;
+    }
+    const checks = [...body.querySelectorAll('input[type="checkbox"]')];
+    if (checks.length) {
+      return checks.filter((box) => box.checked).map((box) => box.closest('label')?.textContent?.trim() || '').filter(Boolean).join(' · ');
+    }
+    const select = body.querySelector('select');
+    if (select) {
+      const opt = select.selectedOptions?.[0];
+      return select.value ? (opt?.textContent?.trim() || select.value) : '';
+    }
+    const field = body.querySelector('textarea, input:not([type="file"]):not([type="checkbox"]):not([type="radio"])');
+    if (!field) return '';
+    const raw = String(field.value ?? '').replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+    return raw.length > 42 ? `${raw.slice(0, 42)}…` : raw;
   }
 
   function mountFolds(rootNode, slot) {
     if (!rootNode) return;
     if (!state.openFold) state.openFold = {};
     rootNode.querySelectorAll('.fold').forEach((item) => { item.dataset.slot = slot; });
+    const paintPreview = (item) => {
+      const preview = item.querySelector(':scope > .fold-name .fold-preview');
+      const summary = summarizeFold(item);
+      if (preview) preview.textContent = summary;
+      item.classList.toggle('has-value', !!summary);
+    };
     const apply = () => {
       const open = state.openFold[slot] || '';
       document.querySelectorAll(`.fold[data-slot="${slot}"]`).forEach((item) => {
@@ -1098,14 +1130,24 @@
         const body = item.querySelector(':scope > .fold-body');
         if (body) body.hidden = !on;
         item.classList.toggle('on', on);
+        const trigger = item.querySelector(':scope > .fold-name');
+        if (trigger) trigger.setAttribute('aria-expanded', String(on));
         const mark = item.querySelector(':scope > .fold-name .fold-state');
         if (mark) {
           mark.textContent = on ? '收起' : '展开';
           if (root.TAI18n) root.TAI18n.localize(mark);
         }
+        paintPreview(item);
       });
     };
     apply();
+    rootNode.querySelectorAll('.fold').forEach((item) => {
+      const refresh = () => queueMicrotask(() => paintPreview(item));
+      item.addEventListener('input', refresh);
+      item.addEventListener('change', refresh);
+      item.querySelector('.chips')?.addEventListener('click', refresh);
+      item.querySelector('.chips')?.addEventListener('keydown', refresh);
+    });
     rootNode.querySelectorAll('.fold-name').forEach((button) => {
       button.onclick = (event) => {
         event.preventDefault();
@@ -1256,6 +1298,10 @@
       <p class="help">AI 建议先预览，点击应用后保存到对应栏位。可以撤销上一次应用。</p>
       <p class="field-label">主题</p>
       <div id="theme-import-panel" class="stack"></div>
+      <div id="theme-palette-section" class="qv-palette-section">
+        <span class="field-label">${tr('配色方案')}</span>
+        <div id="theme-palette-presets" class="qv-palette-grid" role="group" aria-label="${esc(tr('配色方案'))}"></div>
+      </div>
       <label class="check"><input id="set-room-palette" type="checkbox"><span>按功能分区配色</span></label><p class="help">各页面使用专属色调；调整下方颜色后使用自定义配色。</p><label class="field"><span class="field-label">背景</span><input id="set-bg" type="color"></label>
       <label class="field"><span class="field-label">纸色</span><input id="set-paper" type="color"></label>
       <label class="field"><span class="field-label">墨色</span><input id="set-ink" type="color"></label>
@@ -1398,12 +1444,51 @@
     host.querySelector('#set-chars').value = String(prefs.replyChars || 600);
     host.querySelector('#set-adult').checked = !!prefs.adult;
     const themeChoice = host.querySelector('#set-room-palette');
+    const paletteGrid = host.querySelector('#theme-palette-presets');
+    const presets = root.TARoomTheme.presets || [];
+    const matchPreset = (active, theme) => presets.find((preset) => {
+      if (preset.useRooms) return active.useRooms;
+      if (active.useRooms || theme?.kind === 'sillytavern') return false;
+      const v = preset.vars;
+      return ['bg', 'paper', 'ink', 'accent'].every((k) => String(active.colors[k] || '').toLowerCase() === v[k].toLowerCase());
+    });
+    if (paletteGrid && presets.length) {
+      paletteGrid.innerHTML = presets.map((preset) => {
+        const dots = preset.useRooms ? preset.swatches : [preset.vars.bg, preset.vars.paper, preset.vars.ink, preset.vars.accent];
+        return `<button type="button" class="qv-palette-card" data-palette-preset="${esc(preset.id)}" aria-pressed="false">`
+          + `<span class="qv-palette-orbs" aria-hidden="true">${dots.map((hex) => `<i style="background:${esc(hex)}"></i>`).join('')}</span>`
+          + `<span class="qv-palette-name">${esc(tr(preset.label))}</span>`
+          + `</button>`;
+      }).join('');
+      paletteGrid.querySelectorAll('[data-palette-preset]').forEach((button) => {
+        button.onclick = () => {
+          const preset = presets.find((item) => item.id === button.dataset.palettePreset);
+          if (!preset) return;
+          const theme = ensureTheme();
+          if (preset.useRooms) {
+            theme.useRoomPalette = true;
+          } else {
+            theme.useRoomPalette = false;
+            Object.assign(theme.vars, preset.vars);
+          }
+          applyTheme();
+          syncThemeInputs();
+          markDirty('themes', theme.id);
+        };
+      });
+    }
     const syncThemeInputs = () => {
       const theme=ensureTheme();
       const active = root.TARoomTheme.resolve(state.route, theme.vars, theme.useRoomPalette);
       themeChoice.checked = active.useRooms;
       for (const key of ['bg','paper','ink','accent']) host.querySelector(`#set-${key}`).value = active.colors[key];
       host.querySelector('#set-radius').value = String(active.radius);
+      const matched = matchPreset(active, theme);
+      paletteGrid?.querySelectorAll('[data-palette-preset]').forEach((button) => {
+        const on = matched?.id === button.dataset.palettePreset;
+        button.setAttribute('aria-pressed', String(on));
+        button.classList.toggle('is-active', on);
+      });
     };
     syncThemeInputs();
     root.TAThemeLibrary.mountSettings(host.querySelector('#theme-import-panel'),syncThemeInputs);
@@ -1419,6 +1504,7 @@
       }
       vars[key] = key === 'radius' ? Number(value) : value;
       applyTheme();
+      syncThemeInputs();
       markDirty('themes',theme.id);
     };
     host.querySelector('#set-bg').oninput = (event) => paintTheme('bg', event.target.value);

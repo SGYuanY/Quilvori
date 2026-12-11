@@ -725,6 +725,18 @@
     ['收起', 'Close', '閉じる'],
     ['思考', 'Thinking', '思考'],
     ['这个模型没有返回思考', 'This model did not return any thinking.', 'このモデルは思考を返していません。'],
+    ['配色方案', 'Color palettes', 'カラーパレット'],
+    ['分区流彩', 'Room palettes', '機能別カラー'],
+    ['星夜紫金', 'Starlight Amethyst', '星夜アメジスト'],
+    ['月白霜雪', 'Ivory Frost', '月白フロスト'],
+    ['翡玉秘境', 'Jade Mist', '翡翠ミスト'],
+    ['绯樱暮霞', 'Sakura Dusk', '緋桜ダスク'],
+    ['曜石琥珀', 'Obsidian Amber', '黒曜アンバー'],
+    ['天青瓷白', 'Porcelain Sky', '天青磁器'],
+    ['苍穹海盐', 'Abyss Sapphire', '蒼穹サファイア'],
+    ['创作工具', 'Studio tools', '制作ツール'],
+    ['导出与附带', 'Export & bundle', '書き出し'],
+    ['未填写', 'Empty', '未入力'],
   ];
   const extra = {};
   rows.forEach(([zh, en, ja]) => { extra[zh] = { en, ja }; });

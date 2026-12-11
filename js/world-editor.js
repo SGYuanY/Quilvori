@@ -111,8 +111,12 @@
     editor.addEventListener('focusin',()=>{typing=undefined;});
     const toolbar = stage.querySelector('.toolbar');
     toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
-    mountExtractor(toolbar.querySelector('.qc-book-actions'));
-    root.TAEditorCopilotPanel.mount(toolbar.querySelector('.qc-book-actions'));
+    const bookActions = toolbar.querySelector('.qc-book-actions');
+    const moreTrigger = bookActions?.querySelector('.qc-more-trigger');
+    mountExtractor(bookActions);
+    const copilotTrigger = root.TAEditorCopilotPanel.mount(bookActions);
+    if (bookActions && copilotTrigger) bookActions.prepend(copilotTrigger);
+    if (bookActions && moreTrigger) bookActions.append(moreTrigger);
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
     root.TAWorkPage.editorLinks(toolbar,'book',book);

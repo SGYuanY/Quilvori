@@ -140,21 +140,33 @@
     const books = lib.worldBooks;
     const duplicateBooks=root.TAWorkRelations.duplicateNames(books);
     const galleryOn = UI.state.cardView === 'gallery';
-    stage.innerHTML = `${!galleryOn && character ? '<button type="button" class="qc-current-card" aria-haspopup="dialog" data-switch-card></button>' : ''}<div class="toolbar">
-      <button type="button" class="btn${galleryOn ? ' btn-primary' : ''}" data-act="view-gallery">画廊</button>
-      <button type="button" class="btn${galleryOn ? '' : ' btn-primary'}" data-act="view-edit">编辑</button>
-      <button type="button" class="btn btn-primary" data-act="new">新建角色</button>
-      <button type="button" class="btn" data-act="import">导入 JSON / PNG</button>
-      <button type="button" class="btn" data-act="dup" ${character ? '' : 'disabled'}>复制</button>
-      <button type="button" class="btn btn-danger" data-act="del" ${character ? '' : 'disabled'}>删除</button>
-      <span class="spacer"></span>
-      <label class="dark-muted">导出时附带<select id="attach-book"><option value="">不附带世界书</option>${books.map((book) => `<option value="${UI.esc(book.id)}" data-no-translate>${UI.esc(root.TAWorkPage.itemLabel(book,duplicateBooks))}</option>`).join('')}</select></label>
-      <button type="button" class="btn btn-primary" data-act="json" ${character ? '' : 'disabled'}>导出 JSON</button>
-      <button type="button" class="btn btn-primary" data-act="png" ${character ? '' : 'disabled'}>导出 PNG</button>
-      ${character && !galleryOn ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
-        <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>
-        <button type="button" class="btn" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>` : ''}
-      ${!galleryOn ? `<button type="button" class="btn" data-act="lore-extractor" aria-haspopup="dialog">${UI.esc(UI.t('长文本拆卡'))}</button>` : ''}
+    stage.innerHTML = `${!galleryOn && character ? '<button type="button" class="qc-current-card" aria-haspopup="dialog" data-switch-card></button>' : ''}<div class="toolbar qv-card-toolbar">
+      <div class="qv-card-bar-main">
+        <div class="qv-view-switch" role="group">
+          <button type="button" class="btn${galleryOn ? ' btn-primary' : ''}" data-act="view-gallery">画廊</button>
+          <button type="button" class="btn${galleryOn ? '' : ' btn-primary'}" data-act="view-edit">编辑</button>
+        </div>
+        <div class="qv-bar-group qv-bar-core">
+          <button type="button" class="btn btn-primary" data-act="new">新建角色</button>
+          <button type="button" class="btn" data-act="import">导入 JSON / PNG</button>
+          <button type="button" class="btn" data-act="dup" ${character ? '' : 'disabled'}>复制</button>
+          <button type="button" class="btn btn-danger" data-act="del" ${character ? '' : 'disabled'}>删除</button>
+        </div>
+        ${character && !galleryOn ? '<div class="qv-copilot-slot" data-copilot-slot></div>' : ''}
+      </div>
+      <div class="qv-card-bar-secondary">
+        ${!galleryOn ? `<div class="qv-bar-group qv-bar-studio">
+          ${character ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
+          <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>
+          <button type="button" class="btn" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>` : ''}
+          <button type="button" class="btn" data-act="lore-extractor" aria-haspopup="dialog">${UI.esc(UI.t('长文本拆卡'))}</button>
+        </div>` : ''}
+        <div class="qv-bar-group qv-bar-export">
+          <label class="dark-muted">导出时附带<select id="attach-book"><option value="">不附带世界书</option>${books.map((book) => `<option value="${UI.esc(book.id)}" data-no-translate>${UI.esc(root.TAWorkPage.itemLabel(book,duplicateBooks))}</option>`).join('')}</select></label>
+          <button type="button" class="btn btn-primary" data-act="json" ${character ? '' : 'disabled'}>导出 JSON</button>
+          <button type="button" class="btn btn-primary" data-act="png" ${character ? '' : 'disabled'}>导出 PNG</button>
+        </div>
+      </div>
       ${character ? `<p class="note work-export-guide">${UI.esc(UI.t(cardImportTip))}</p>` : ''}
     </div>
     <div id="char-body"></div>
@@ -228,7 +240,7 @@
     root.TAHistoryPanel.mount(toolbar,'characters',character);
     let workLinks;
     if(!galleryOn){
-      root.TAEditorCopilotPanel.mount(toolbar);
+      root.TAEditorCopilotPanel.mount(toolbar.querySelector('[data-copilot-slot]') || toolbar);
       const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
       const vision=toolbar.querySelector('[data-act="vision-card"]');
       vision.onclick=()=>root.TAVisionCardPanel.open(character,vision);
