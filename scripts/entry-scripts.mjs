@@ -5,6 +5,7 @@ import navigation from '../electron/navigation.js';
 const startMarker = '<!-- Shared scripts (source: index.html) -->';
 const endMarker = '<!-- End shared scripts -->';
 const scriptTag = /^<script\s+src\s*=\s*(["'])(js\/(?:[\w-]+\/)*[\w-]+\.js)\1\s*>\s*<\/script>$/;
+const policyAttribute = /\shttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy'|Content-Security-Policy(?=[\s/>]))/i;
 
 function readEntry(root, name) {
   const file = path.join(root, name);
@@ -14,19 +15,31 @@ function readEntry(root, name) {
     throw new Error(name+' must contain exactly one pair of shared script markers.');
   }
   const before = html.slice(0, start + startMarker.length), after = html.slice(end);
+  const head = before.match(/<head\b[^>]*>[\s\S]*?<\/head>/i)?.[0];
+  if (!head) throw new Error(name+' is missing its head before the shared scripts.');
+  let policy;
+  const withoutPolicy = head.replace(/<!--[\s\S]*?-->|(?:\r?\n[ \t]*)?<meta\b[^>]*>/gi, tag => {
+    if (tag.startsWith('<!--') || !policyAttribute.test(tag)) return tag;
+    if (policy) throw new Error(name+' contains duplicate CSP meta tags.');
+    policy = tag.trim();
+    return '';
+  });
   const block = html.slice(before.length, end);
   const scripts = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
     const tag = scriptTag.exec(line);
     if (!tag) throw new Error(name+' has unexpected content inside its shared scripts block: '+line);
     return tag[2];
   });
-  return {name, file, before, block, after, scripts};
+  return {name, file, html, before:before.replace(head, () => withoutPolicy), block, after, scripts, policy};
 }
 
 export function syncEntryScripts(root, {check = false} = {}) {
   const entries = navigation.appPages.map(name => readEntry(root, name));
   const canonical = entries.find(entry => entry.name === 'index.html');
   if (!canonical.scripts.length) throw new Error('index.html has an empty shared scripts block.');
+  if (!canonical.policy || !/\scontent\s*=\s*(?:"\s*[^"\s][^"]*"|'\s*[^'\s][^']*')/i.test(canonical.policy)) {
+    throw new Error('index.html must define a nonempty CSP meta tag in its head.');
+  }
   const checked = new Set();
   function verifyFile(script, page) {
     if (checked.has(script)) return;
@@ -52,13 +65,17 @@ export function syncEntryScripts(root, {check = false} = {}) {
       if (shared.has(script)) throw new Error(entry.name+' also loads a shared script outside its block: '+script);
       verifyFile(script, entry.name);
     }
-    if (entry.block.replace(/\r\n/g, '\n') !== expected) changed.push(entry);
+    const eol = (entry.block.match(/\r?\n/) || entry.before.match(/\r?\n/))?.[0] ?? '\n';
+    // Enforce the policy before the first resource, including on pages that lost the tag.
+    const before = entry.before.replace(/<head\b[^>]*>(?:\s*<meta\s+charset\b[^>]*>)?/i,
+      start => start + eol + '  ' + canonical.policy);
+    const html = before + expected.replace(/\n/g, eol) + entry.after;
+    if (html !== entry.html) changed.push({name:entry.name, file:entry.file, html});
   }
   if (check && changed.length) {
-    throw new Error('Shared scripts are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
+    throw new Error('Shared scripts or CSP are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
   }
   for (const entry of changed) {
-    const eol = (entry.block.match(/\r?\n/) || entry.before.match(/\r?\n/))?.[0] ?? '\n';
-    writeFileSync(entry.file, entry.before + expected.replace(/\n/g, eol) + entry.after);
+    writeFileSync(entry.file, entry.html);
   }
 }

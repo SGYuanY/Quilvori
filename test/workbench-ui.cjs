@@ -166,7 +166,7 @@ async function exercise() {
     done({cancel:(seed && /\/js\/views.js$/.test(u.pathname)) || (u.protocol.startsWith('http') && u.hostname!=='127.0.0.1')});
   });
   win=new BrowserWindow({show:false,width:1400,height:970,webPreferences:{session:qa,contextIsolation:true,nodeIntegration:false}});
-  win.webContents.on('console-message',(_event,level,message)=>{if(level>=3 && !/ERR_BLOCKED_BY_CLIENT|503|fixture offline|Content Security Policy/.test(message)) errors.push(message);});
+  win.webContents.on('console-message',({level,message})=>{if(level==='error' && !/ERR_BLOCKED_BY_CLIENT|503|fixture offline/.test(message)) errors.push(message);});
   await win.loadFile(path.join(root,'index.html'));
   await run(()=>{
     const lib=TAStore.emptyLibrary();
@@ -611,12 +611,23 @@ async function verifyLinkUndoReferences() {
   await load('characters.html');
   await run(async()=>{
     await TAUI.commitLibrary(TAStore.emptyLibrary());TAUI.renderStage();
-    const card={spec:'chara_card_v2',data:{name:'Beacon keeper',description:'Guards the harbor.',
-      character_book:{name:'Beacon log',entries:[{keys:['light'],content:'The light stays on.'}]}}};
-    TALinkImport.download=async url=>({url,filename:'beacon.json',bytes:new TextEncoder().encode(JSON.stringify(card))});
   });
-  await click('[data-card-link-import]');await input('[data-link-url]','https://example.com/beacon.json');
-  await click('[data-link-form] button[type=submit]');await wait(()=>!!document.querySelector('[data-link-apply]'),'linked card preview');
+  const url='https://example.com/beacon.json', qa=win.webContents.session, requested=[];
+  const card={spec:'chara_card_v2',data:{name:'Beacon keeper',description:'Guards the harbor.',
+    character_book:{name:'Beacon log',entries:[{keys:['light'],content:'The light stays on.'}]}}};
+  qa.protocol.handle('https',request=>{
+    requested.push(request.url);
+    return request.url===url ? Response.json(card,{headers:{'Access-Control-Allow-Origin':'*'}}) : Response.error();
+  });
+  qa.webRequest.onBeforeRequest((request,done)=>done({cancel:/^https?:/i.test(request.url) && request.url!==url}));
+  try {
+    await click('[data-card-link-import]');await input('[data-link-url]',url);
+    await click('[data-link-form] button[type=submit]');await wait(()=>!!document.querySelector('[data-link-apply]'),'linked card preview');
+    assert.deepEqual(requested,[url],'the renderer fetched the HTTPS card under its CSP');
+  } finally {
+    qa.webRequest.onBeforeRequest((request,done)=>done({cancel:/^https?:/i.test(request.url)}));
+    qa.protocol.unhandle('https');
+  }
   await click('[data-link-apply]');await wait(()=>TAUI.state.lib.characters.length===1 && !!document.querySelector('.toast-action'),'linked card saved');
   await run(async()=>{
     const lib=structuredClone(TAUI.state.lib);
@@ -667,7 +678,7 @@ async function verifyRestart() {
   const qa=session.fromPartition('persist:workshop-fixture');
   qa.webRequest.onBeforeRequest((details,done)=>done({cancel:/^https?:/i.test(details.url)}));
   win=new BrowserWindow({show:false,webPreferences:{session:qa}});
-  win.webContents.on('console-message',(_event,level,message)=>{if(level>=3 && !/ERR_BLOCKED_BY_CLIENT|Content Security Policy/.test(message)) errors.push(message);});
+  win.webContents.on('console-message',({level,message})=>{if(level==='error' && !/ERR_BLOCKED_BY_CLIENT/.test(message)) errors.push(message);});
   await load('lore.html');
   assert.equal(await run(()=>TAUI.state.lib.worldBooks[0]?.id),'restart-fixture');
   assert.equal(await run(async()=>(await TAHistory.list('worldBooks','restart-fixture'))[0].label),'After restart');

@@ -38,6 +38,7 @@ function safeExternalUrl(value) {
 }
 
 function installNavigationPolicy(webContents, appRoot, openExternal) {
+  webContents.on('will-attach-webview', event => event.preventDefault());
   const open = value => {
     const url = safeExternalUrl(value);
     if (!url) return;

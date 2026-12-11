@@ -87,9 +87,10 @@ try {
     compatibility:'creative-compat-ui.cjs', 'compatibility-restart':'creative-compat-ui.cjs',
     expressions:'expression-export-ui.cjs', themes:'theme-import-ui.cjs','theme-panel':'theme-st-panel-ui.cjs', 'theme-workshop':'theme-workshop-ui.cjs',
   };
+  const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
   for (const [phase,test] of Object.entries(phases)) {
     const entry = fileURLToPath(new URL('../test/'+test,import.meta.url));
-    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',entry];
+    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',runner,entry];
     // Native children can outlive a terminal pipe on Windows. Keep a real file
     // open until Electron exits, then report the output through the Node parent.
     const logPath = path.join(sandbox,phase+'.log'), log = await open(logPath,'w');

@@ -87,7 +87,7 @@
         ${UI.field('书名', `<input type="text" data-book-field="name" value="${UI.esc(book.name)}">`)}
         ${UI.field('简介', `<textarea rows="3" data-book-field="description">${UI.esc(book.description || '')}</textarea>`)}
       </div></details>
-      <details class="ws-assist-details"><summary>${root.TAWorkspace.icon('check')}逻辑检查与栏位整理</summary><div class="paper lore-try">
+      <details class="ws-assist-details"><summary>${root.TAWorkspace.icon('check')}${UI.esc(UI.t('逻辑检查与栏位整理'))}</summary><div class="paper lore-try">
         <div id="book-import"></div>
         <div id="lore-ai"></div>
       </div></details>

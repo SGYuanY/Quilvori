@@ -165,7 +165,7 @@
     const checks = stage.querySelector('#card-ai');
     if (checks) {
       const details = document.createElement('details'); details.className = 'ws-assist-details';
-      details.innerHTML = `<summary>${root.TAWorkspace.icon('check')}逻辑检查与栏位整理</summary>`;
+      details.innerHTML = `<summary>${root.TAWorkspace.icon('check')}${UI.esc(UI.t('逻辑检查与栏位整理'))}</summary>`;
       checks.parentNode.insertBefore(details, checks); details.appendChild(checks);
     }
     const body = stage.querySelector('#char-body');

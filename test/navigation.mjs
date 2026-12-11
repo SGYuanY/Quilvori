@@ -39,14 +39,37 @@ await test('all shipped app pages retain local navigation including entity hashe
 });
 
 
-await test('the build repairs only the marked scripts and checks the resulting order without writing', () => {
+await test('every entry enforces the same CSP before loading resources', () => {
+  const directives = [
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "font-src 'self' data:", "worker-src 'self' blob:", "connect-src 'self' https: http: data: blob:",
+    "object-src 'none'", "base-uri 'self'", "form-action 'self'",
+  ];
+  assert.equal(policy.appPages.length, 21);
+  const policies = new Set();
+  for (const name of policy.appPages) {
+    const html = fs.readFileSync(path.join(appRoot, name), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    const tags = html.match(/<meta\b[^>]*\shttp-equiv="Content-Security-Policy"[^>]*>/gi) || [];
+    assert.equal(tags.length, 1, name);
+    const head = html.match(/<head>([\s\S]*?)<\/head>/i)[1];
+    assert.ok(head.includes(tags[0]) && head.indexOf(tags[0]) < head.search(/<(?:script|link|style)\b/i), name);
+    const content = tags[0].match(/\scontent="([^"]+)"/i)[1];
+    assert.deepEqual(content.split(';').map(part => part.trim()).filter(Boolean).sort(), directives.toSorted(), name);
+    policies.add(content);
+  }
+  assert.equal(policies.size, 1);
+});
+
+await test('the build repairs the CSP and shared scripts and checks both without writing', () => {
   const temp = fs.realpathSync(tmpdir());
   const root = fs.mkdtempSync(path.join(temp, 'quilvori-entry-scripts-'));
   const file = name => path.join(root, name);
   const read = name => fs.readFileSync(file(name), 'utf8');
   const tags = ['one', 'two'].map(name => '  <script src="js/'+name+'.js"></script>');
+  const csp = '  <meta http-equiv="Content-Security-Policy" content="default-src \'self\'">';
   const entry = (name, scripts) => [
-    '<!DOCTYPE html>', '<title>'+name+'</title>', '<body data-page="'+name+'">',
+    '<!DOCTYPE html>', '<head>', '  <meta charset="utf-8">', csp, '<title>'+name+'</title>', '</head>',
+    '<body data-page="'+name+'">',
     '  <a href="lore.html?entry=sample#book">Open book</a>',
     '  <!-- Shared scripts (source: index.html) -->', ...scripts, '  <!-- End shared scripts -->',
     '  <script src="js/local.js"></script>', '</body>', '',
@@ -67,6 +90,21 @@ await test('the build repairs only the marked scripts and checks the resulting o
     syncEntryScripts(root);
     syncEntryScripts(root, {check:true});
     assert.equal(fs.statSync(file('lore.html')).mtimeMs, stableTime.getTime());
+
+    const lore = entry('lore.html', tags);
+    for (const drift of [lore.replace(csp+'\r\n', ''), lore.replace("default-src 'self'", "default-src 'none'"),
+      lore.replace(csp+'\r\n', '').replace('</head>', csp+'\r\n</head>')]) {
+      fs.writeFileSync(file('lore.html'), drift);
+      assert.throws(() => syncEntryScripts(root, {check:true}), /CSP.*stale in lore\.html/);
+      assert.equal(read('lore.html'), drift);
+      syncEntryScripts(root);
+      assert.equal(read('lore.html'), lore);
+    }
+    for (const invalid of ['<!--'+csp+'-->', csp+'\n'+csp]) {
+      fs.writeFileSync(file('index.html'), entry('index.html', tags).replace(csp, invalid));
+      assert.throws(() => syncEntryScripts(root), /index\.html.*CSP/);
+      assert.equal(read('lore.html'), lore);
+    }
 
     fs.writeFileSync(file('index.html'), entry('index.html', [tags[0], tags[0]]));
     assert.throws(() => syncEntryScripts(root), /Duplicate shared script.*one\.js/);
@@ -229,6 +267,17 @@ function mainEnvironment(options = {}) {
   }, { filename: 'electron/main.js' });
   return { calls, handlers, windows, configured, app, paths, lifecycle, syncIPC };
 }
+
+await test('the application window isolates and sandboxes its renderer and rejects webview attachment', () => {
+  const env = mainEnvironment();
+  const window = env.windows[0], prefs = window.options.webPreferences;
+  assert.equal(prefs.sandbox, true);
+  assert.equal(prefs.contextIsolation, true);
+  assert.equal(prefs.nodeIntegration, false);
+  let prevented = false;
+  window.webContents.emit('will-attach-webview', {preventDefault() { prevented = true; }}, {}, {src:local('index.html')});
+  assert.equal(prevented, true);
+});
 
 await test('the native case-draft prompt has a safe default and accepts only its own trusted window',()=>{
   let response=0,last;
