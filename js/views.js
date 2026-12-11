@@ -755,8 +755,12 @@
     const runner = root.TARegexRunner.createRunner();
     const sampleInput = body.querySelector('#lab'), stop = body.querySelector('#stop-rx');
     const out = body.querySelector('#lab-out');
+    const modeHost=document.createElement('div');
+    out.before(modeHost);
+    const rendered=root.TAAuthoringPreview.mountOutput(modeHost,out,'纯文本');
     let generation = 0, timer;
     function paintRegex(trial, sample) {
+      rendered.set(sample && trial.ok ? trial.replaced : null);
       const read = body.querySelector('#rx-read');
       const error = body.querySelector('#rx-error');
       if (!String(script.findRegex || '').trim()) {
@@ -797,6 +801,7 @@
     }
     function stopTrial() {
       generation++;
+      rendered.set(null);
       clearTimeout(timer);
       runner.cancel();
       stop.hidden = true;

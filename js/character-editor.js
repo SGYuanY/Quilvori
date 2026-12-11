@@ -320,9 +320,11 @@
         <div class="tags" id="prev-tags"></div>
         <p class="clamp" id="prev-desc"></p>
         <div class="bubble" id="prev-mes"></div>
+        <div data-greeting-preview></div>
         <p class="muted" id="prev-meta" data-no-translate></p>
         <div id="card-lesson"></div>
         <div id="card-import"></div>`;
+    const macroPreview=root.TAAuthoringPreview.mountEditor(preview.querySelector('[data-greeting-preview]'),{lib,card:character});
     let portrait;
     const paintPreview = () => {
       const avatar = UI.assetById(character.avatarAssetId);
@@ -375,6 +377,7 @@
       }
       character.updatedAt = stamp();
       paintPreview();
+      macroPreview.refresh();
       if (switcher && (key==='name' || key==='avatarAssetId')) root.TACollectionControls.currentCard(switcher,character);
     },['characters',character.id]);
     mountChips(body.querySelector('#char-tags'), character.tags, '添加标签', paintPreview,['characters',character.id]);
@@ -384,6 +387,7 @@
       greetHost.querySelectorAll('textarea').forEach((area) => {
         area.addEventListener('input', () => {
           character.alternate_greetings[Number(area.dataset.greet)] = area.value;
+          macroPreview.refresh();
           character.updatedAt = stamp();
           UI.markDirty('characters',character.id);
         });
@@ -401,6 +405,7 @@
         paintGreetings();
       };
       UI.mountLengths(greetHost);
+      macroPreview.refresh();
     };
     paintGreetings();
     UI.mountLengths(body);

@@ -177,6 +177,7 @@
         ${UI.fold('category', '分类', `<select data-field="category"><option value="">未分类</option>${Object.entries(root.NIJANOrganize.CATEGORIES).map(([value, label]) => `<option value="${value}"${current.category === value ? ' selected' : ''}>${UI.t(label)}</option>`).join('')}</select>`)}
         ${UI.fold('comment', '条目名', UI.text('comment', current.comment))}
         ${UI.fold('content', '内容', UI.area('content', current.content, 8))}
+        <div data-entry-macro-preview></div>
         ${UI.fold('keys', '主关键词', '<div id="keys" class="chips"></div>')}
         ${UI.fold('keys2', '次关键词', '<div id="keys2" class="chips"></div>', '选择性开启时，通常还要命中一个次关键词')}
         ${UI.fold('order', '顺序', `<input data-field="order" type="number" value="${Number(current.order) || 0}">`, '原样写入酒馆的顺序。')}
@@ -186,6 +187,7 @@
         ${UI.fold('flags', '开关', `<label class="check"><input data-field="constant" type="checkbox" ${current.constant ? 'checked' : ''}>恒定注入</label><label class="check"><input data-field="selective" type="checkbox" ${current.selective ? 'checked' : ''}>选择性</label><label class="check"><input data-field="enabled" type="checkbox" ${current.enabled !== false ? 'checked' : ''}>启用</label><p class="help">恒定注入不看关键词。选择性勾上后，通常还要命中一个次关键词。</p>`)}
         <div class="row"><button type="button" class="btn" id="dup-entry">复制条目</button><button type="button" class="btn btn-danger" id="del-entry">删除条目</button></div>
       </div>`;
+      const macroPreview=root.TAAuthoringPreview.mountEditor(editor.querySelector('[data-entry-macro-preview]'),{lib,book,entry:current});
       const impact=document.createElement('button');
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
@@ -213,6 +215,7 @@
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
       UI.mountFolds(editor, 'lore');
       UI.bindFields(editor, current, (key,after,before,control) => {
+        if (key==='content') macroPreview.refresh();
         const group=control.tagName==='TEXTAREA' || ['text','number'].includes(control.type);
         typing=undo.edited(loreUndo,current,[{key,before,after}],group?typing:undefined);
         if (key === 'comment') {

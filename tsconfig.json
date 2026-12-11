@@ -28,6 +28,8 @@
     "src/creation/pair-review.ts",
     "src/context/dialogue-tests.ts",
     "src/context/assembler.ts",
+    "src/authoring/macros.ts",
+    "src/authoring/status-preview.ts",
     "src/creation/playtest.ts",
     "src/story/rules.ts",
     "src/story/turn.ts",

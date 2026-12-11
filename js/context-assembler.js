@@ -216,6 +216,7 @@
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
   const rows={
+    macroIssues:['宏诊断汇总 · {n} 项','Macro diagnostics · {n}','マクロ診断 · {n} 件','Диагностика макросов · {n}','매크로 진단 · {n}건','ผลตรวจแมโคร · {n} รายการ'],
     tab:['上下文预览','Context Assembler','コンテキストプレビュー','Сборка контекста','컨텍스트 미리보기','ประกอบบริบท'],
     about:['在本机查看模型将读到的消息、注入顺序与估算用量。','Preview the messages, injection order and estimated token use offline.','メッセージの内容、挿入順、推定トークン数をオフラインで確認します。','Просмотрите сообщения, порядок вставки и оценку токенов на устройстве.','메시지와 삽입 순서, 예상 토큰 사용량을 오프라인으로 확인하세요.','ดูข้อความ ลำดับการแทรก และจำนวนโทเคนโดยประมาณแบบออฟไลน์'],
     preset:['提示词预设','Prompt preset','プロンプトプリセット','Пресет промптов','프롬프트 프리셋','ชุดพรอมต์'],
@@ -411,7 +412,8 @@
     const order=fold(t('order'),true),copy=button(t('copy'));copy.dataset.assemblerCopy='';
     const orderList=node('ol',null,'assembler-blocks');order.append(copy,orderList);
     const triggers=fold(t('triggers'),true),report=node('div',null,'assembler-report');triggers.append(report);
-    host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers);
+    const macroIssues=fold('');macroIssues.dataset.assemblerMacroIssues='';macroIssues.append(node('div'));
+    host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers,macroIssues);
     let result, frame, pendingCount;
     const fmt=new Intl.NumberFormat(root.TAI18n.prefs.lang), pct=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
     const signed=new Intl.NumberFormat(root.TAI18n.prefs.lang,{signDisplay:'exceptZero'});
@@ -512,6 +514,7 @@
         item.append(swatch,node('span',t(key)),node('small',fmt.format(stat.tokens)+' · '+pct.format(stat.share)));legend.append(item);
       }
       copy.disabled=!result.blocks.some(block=>block.included);
+      root.TAAuthoringPreview.blockDiagnostics(macroIssues,result.blocks,labelFor);
       countControls();drawOrder();drawReport();
     }
     function schedule() {

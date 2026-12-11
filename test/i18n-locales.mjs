@@ -17,6 +17,7 @@ const localeSources = [
   "collection-controls-phrases",
   "model-status-phrases",
   "authoring-phrases",
+  "authoring-preview",
   "journal-phrases",
   "dialogue-phrases",
   "recovery-phrases",
@@ -217,6 +218,22 @@ test("Gemini connection controls, thinking summaries and terminal errors resolve
   }
 });
 
+test("authoring preview captions and diagnostic placeholders agree in all six languages", () => {
+  const phrases=['宏检查与酒馆预览','宏检查与展开预览','展开文本','纯文本','状态栏渲染预览','预览方式','预览开场白',
+    '默认角色名','默认玩家名','套用已启用的兼容正则脚本','未发现宏问题。','预览已达到长度或复杂度上限。'];
+  const ids=['location','unclosed','extraClose','unknown','suggest','uninitialized'].map(k=>'authoringMacro.'+k);
+  for (const lang of ['zh','en','ja','ru','ko','th']) {
+    for (const key of phrases) {
+      assert.ok(catalog.phrases[key]?.[lang]?.trim(),key+' / '+lang);
+      assert.equal(I.t(key,undefined,lang),catalog.phrases[key][lang]);
+    }
+    for (const key of [...ids,'assembler.macroIssues']) {
+      const row=catalog.templates[key];
+      assert.ok(row?.[lang]?.trim(),key+' / '+lang);
+      assert.deepEqual(tokens(row[lang]),tokens(row.zh));
+    }
+  }
+});
 test("all six locale choices update the document language and persist", () => {
   for (const lang of ["zh", "en", "ja", "ru", "ko", "th"]) {
     I.save({ lang });

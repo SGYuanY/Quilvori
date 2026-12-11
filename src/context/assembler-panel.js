@@ -127,7 +127,8 @@
     const order=fold(t('order'),true),copy=button(t('copy'));copy.dataset.assemblerCopy='';
     const orderList=node('ol',null,'assembler-blocks');order.append(copy,orderList);
     const triggers=fold(t('triggers'),true),report=node('div',null,'assembler-report');triggers.append(report);
-    host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers);
+    const macroIssues=fold('');macroIssues.dataset.assemblerMacroIssues='';macroIssues.append(node('div'));
+    host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers,macroIssues);
     let result, frame, pendingCount;
     const fmt=new Intl.NumberFormat(root.TAI18n.prefs.lang), pct=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
     const signed=new Intl.NumberFormat(root.TAI18n.prefs.lang,{signDisplay:'exceptZero'});
@@ -228,6 +229,7 @@
         item.append(swatch,node('span',t(key)),node('small',fmt.format(stat.tokens)+' · '+pct.format(stat.share)));legend.append(item);
       }
       copy.disabled=!result.blocks.some(block=>block.included);
+      root.TAAuthoringPreview.blockDiagnostics(macroIssues,result.blocks,labelFor);
       countControls();drawOrder();drawReport();
     }
     function schedule() {
