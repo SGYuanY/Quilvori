@@ -12,6 +12,7 @@ try {
   const phases={
     'authoring-preview':'authoring-preview-ui.cjs',
     'publish-studio':'publish-studio-ui.cjs',
+    'ai-extract':'ai-extract-ui.cjs',
     'recycle-bin-delete':'recycle-bin-ui.cjs',
     'recycle-bin-restart':'recycle-bin-ui.cjs',
     'story-editor':'story-editor-ui.cjs',

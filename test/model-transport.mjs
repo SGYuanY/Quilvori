@@ -26,6 +26,7 @@ const ctx = vm.createContext({
   DOMException,
   TextDecoder,
   TextEncoder,
+  atob, btoa,
   Uint8Array,
   Uint32Array,
   DataView,
@@ -43,7 +44,7 @@ const ctx = vm.createContext({
   },
 });
 ctx.globalThis = ctx;
-for (const file of ["formats", "store", "creative-dialogue", "organize", "pair-review", "ai-tasks", "creation-output", "model"])
+for (const file of ["formats", "store", "context-tools", "authoring-preview", "creative-dialogue", "organize", "pair-review", "ai-tasks", "creation-output", "model"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8"),
     ctx,
@@ -1185,5 +1186,119 @@ await test('manual counts distinguish abort, timeout, invalid counts and malform
   assert.match((await model.countTokens(turns)).message,/JSON/);
   ctx.fetch=async()=>json({error:{message:'Key '+geminiConfig.key+' rejected'}},401);
   const error=await model.countTokens(turns);assert.match(error.message,/401.*\[redacted\]/);assert.ok(!error.message.includes(geminiConfig.key));
+});
+
+const rasterData='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA/gAAAAASUVORK5CYII=';
+const raster={type:'image',mimeType:'image/png',data:rasterData};
+const note={type:'text',text:'View this portrait'};
+const dataUrl='data:image/png;base64,'+rasterData;
+const okReply=protocol=>protocol==='gemini'?{candidates:[{content:{parts:[{text:'OK'}]},finishReason:'STOP'}]}:
+  protocol==='anthropic'?{content:[{type:'text',text:'OK'}],stop_reason:'end_turn'}:
+  protocol==='responses'?{status:'completed',output_text:'OK'}:{choices:[{message:{content:'OK'},finish_reason:'stop'}]};
+
+await test('raster blocks map exactly on all four transports, including adjacent Anthropic roles and auto retry',async()=>{
+  const mixed=[{role:'system',content:'Guide'},{role:'user',content:'Earlier'},
+    {role:'user',content:[raster,note]},{role:'user',content:'Later'},{role:'assistant',content:'Plain reply'}];
+  for (const protocol of ['gemini','anthropic','responses','chat','auto']) {
+    model.save({protocol,baseUrl:'http://127.0.0.1:3131/v1',model:'fixture',key:'fixture-secret',reasoningEffort:'auto'});
+    const calls=[];
+    ctx.fetch=async(url,init)=>{
+      const body=JSON.parse(init.body), wire=protocol==='auto'?(url.endsWith('/responses')?'responses':'chat'):protocol;
+      calls.push(wire);
+      if (wire==='gemini') {
+        assert.deepEqual(body.systemInstruction,{parts:[{text:'Guide'}]});
+        assert.deepEqual(body.contents,[{role:'user',parts:[{text:'Earlier'},{inlineData:{mimeType:'image/png',data:rasterData}},
+          {text:note.text},{text:'Later'}]},{role:'model',parts:[{text:'Plain reply'}]}]);
+      } else if (wire==='anthropic') {
+        assert.equal(body.system,'Guide');
+        assert.deepEqual(body.messages,[{role:'user',content:[{type:'text',text:'Earlier'},
+          {type:'image',source:{type:'base64',media_type:'image/png',data:rasterData}},note,{type:'text',text:'Later'}]},mixed[4]]);
+      } else {
+        const content=wire==='responses'?[{type:'input_image',image_url:dataUrl},{type:'input_text',text:note.text}]
+          :[{type:'image_url',image_url:{url:dataUrl}},note];
+        assert.deepEqual(body.input || body.messages,[mixed[0],mixed[1],{role:'user',content},mixed[3],mixed[4]]);
+      }
+      if (protocol==='auto' && wire==='responses') return json({error:{message:'Endpoint not found'}},404);
+      return json(okReply(wire));
+    };
+    assert.equal((await model.complete(mixed)).text,'OK');
+    assert.deepEqual(calls,protocol==='auto'?['responses','chat']:[protocol]);
+  }
+  // Supplying images must not mutate or convert subsequent string-only turns.
+  assert.deepEqual(mixed[2].content,[raster,note]);model.save({protocol:'chat'});
+  ctx.fetch=async(_url,init)=>{assert.deepEqual(JSON.parse(init.body).messages,[mixed[0],mixed[1]]);return json(okReply('chat'));};
+  await model.complete(mixed.slice(0,2));
+});
+
+await test('invalid local image data, SVG and URL-shaped blocks fail before making any request',async()=>{
+  ctx.fetch=()=>assert.fail('invalid image was sent');
+  for (const part of [{...raster,mimeType:'image/svg+xml'},{...raster,data:'https://example.invalid/p.png'},
+    {...raster,data:dataUrl},{...raster,data:rasterData+'%'},{...raster,data:Buffer.from('<svg></svg>').toString('base64')},
+    {type:'image_url',image_url:{url:'https://example.invalid/a.png'}},{type:'text',text:123}]) {
+    await assert.rejects(model.complete([{role:'user',content:[part]}]),/PNG/);
+  }
+  for (const content of [null,{},[],{type:'image',url:'https://example.invalid/portrait'}])
+    await assert.rejects(model.complete([{role:'user',content}]),/PNG/);
+  await assert.rejects(model.complete([{role:'system',content:[raster]}]),/系统指令/);
+  for (const options of [{images:{}},{images:[{...raster,mimeType:'image/svg+xml'}]},{images:[]}])
+    await assert.rejects(model.runTask('vision:card',{fields:['description']},options),/PNG/);
+  for (const [mimeType,data] of [['image/jpeg','/9j/4AAQ'],['image/gif','R0lGODlhAQAB'],
+    ['image/webp',Buffer.from('RIFF1234WEBPVP8 ').toString('base64')]]) assert.equal(model.imageBlock({mimeType,data}).mimeType,mimeType);
+});
+
+await test('image task summaries, streamed output, archived errors and review sources exclude image bytes and credentials',async()=>{
+  const key='image-test-secret', captured=[], events=[];
+  const oldRecords=ctx.TACreationRecords, oldEvent=ctx.CustomEvent, oldDispatch=ctx.dispatchEvent;
+  ctx.TACreationRecords={epoch:()=>0,save:async r=>captured.push(JSON.stringify(r)),history:r=>r.slice()};
+  ctx.CustomEvent=class {constructor(_,init){this.detail=init.detail;}};
+  ctx.dispatchEvent=e=>{if (e.detail) events.push(JSON.stringify(e.detail));};
+  model.save({protocol:'chat',key});
+  try {
+    ctx.fetch=async(_url,init)=>{
+      const {messages}=JSON.parse(init.body);
+      assert.deepEqual(messages[1].content[0],{type:'image_url',image_url:{url:dataUrl}});
+      assert.deepEqual(JSON.parse(messages[1].content[1].text),{fields:['description']});
+      return stream([{choices:[{delta:{content:'{"description":"A cloak '+rasterData.slice(0,30)}}]},
+        {choices:[{delta:{content:rasterData.slice(30)+' '+key+'"}'},finish_reason:'stop'}]},'[DONE]']);
+    };
+    const result=await model.runTask('vision:card',{fields:['description'],creator_notes:'DO NOT SEND'},
+      {images:[{...raster,width:1,height:1}]});
+    assert.equal(result.description,'A cloak [redacted] [redacted]');assert.equal(last().reviewSource,undefined);
+    assert.ok(last().scope.includes('描述与外貌'));assert.equal(last().label,'立绘反推设定');
+    ctx.fetch=async()=>json({choices:[{message:{content:'{"items":[]}'},finish_reason:'stop'}]});
+    await model.runTask('review',{card:{id:0,name:'Original'}},{images:[raster]});
+    assert.equal(last().reviewSource,undefined);
+    ctx.fetch=async()=>json({choices:[{message:{content:'Here is the answer: {"description":"outside JSON"}'},finish_reason:'stop'}]});
+    await assert.rejects(model.runTask('vision:card',{fields:['description']},{images:[raster]}),/JSON/);
+    for (const status of [400,422]) {
+      ctx.fetch=async()=>json({error:{message:'This model does not support vision inlineData '+rasterData+' '+key}},status);
+      await assert.rejects(model.complete([{role:'user',content:[raster]}]),/切换到视觉模型/);
+    }
+    ctx.fetch=async()=>stream([{choices:[{delta:{content:rasterData.slice(0,45)}}]},
+      {error:{message:'Rejected '+rasterData+' '+key}}]);
+    await assert.rejects(model.complete([{role:'user',content:[raster]}]),e=>!e.message.includes(rasterData.slice(0,32)) && !e.message.includes(key));
+    assert.ok(captured.length>=3);
+    for (const text of [...events,...captured,JSON.stringify(model.history())]) {
+      assert.ok(!text.includes(rasterData.slice(0,30)));assert.ok(!text.includes(key));
+    }
+  } finally {ctx.TACreationRecords=oldRecords;ctx.CustomEvent=oldEvent;ctx.dispatchEvent=oldDispatch;}
+});
+
+await test('vision:card and extract:lore accept standalone fenced JSON and reject surrounding prose or multiple blocks',async()=>{
+  model.save({protocol:'chat',key:'fence-secret'});
+  ctx.fetch=async()=>json({choices:[{message:{content:'```json\n{"description":"Fenced cloak"}\n```'},finish_reason:'stop'}]});
+  const fencedVision=await model.runTask('vision:card',{fields:['description']},{images:[raster]});
+  assert.equal(fencedVision.description,'Fenced cloak');
+  ctx.fetch=async()=>json({choices:[{message:{content:'~~~json\r\n{"entries":[{"comment":"Dock","content":"Open at dawn.","keys":["dock"]}]}\r\n~~~'},finish_reason:'stop'}]});
+  const fencedLore=await model.runTask('extract:lore',{sourceText:'The dock opens at dawn.',character:false,world:true});
+  assert.equal(fencedLore.entries[0].comment,'Dock');
+  for (const bad of [
+    'Here:\n```json\n{"description":"prose outside"}\n```',
+    '```json\n{"description":"a"}\n```\n```json\n{"description":"b"}\n```',
+    '```json\n{"description":"ok"}\n``` trailing',
+  ]) {
+    ctx.fetch=async()=>json({choices:[{message:{content:bad},finish_reason:'stop'}]});
+    await assert.rejects(model.runTask('vision:card',{fields:['description']},{images:[raster]}),/JSON/);
+  }
 });
 console.log(`${count} model transport checks passed`);

@@ -497,19 +497,74 @@
     return "";
   }
   const unsupportedEffort = '当前模型或接口不支持所选推理强度，请换一个档位或选择跟随模型。';
+  const rasterTypes = new Set(['image/png','image/jpeg','image/webp','image/gif']);
+  const invalidImage = '请选择有效的本地 PNG、JPEG、WebP 或 GIF 图片。';
+  function imageBlock(image) {
+    const {mimeType,data} = image || {};
+    if (!rasterTypes.has(mimeType) || typeof data !== 'string' || !data.length ||
+        data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error(tr(invalidImage));
+    // Check pad bits and the raster signature before any request, including auto fallback.
+    const header = atob(data.slice(0,24));
+    const tail = data.slice(-4);
+    const matches = mimeType === 'image/png' ? header.startsWith('\x89PNG\r\n\x1a\n') :
+      mimeType === 'image/jpeg' ? header.startsWith('\xff\xd8\xff') :
+      mimeType === 'image/gif' ? /^GIF8[79]a/.test(header) :
+      header.startsWith('RIFF') && header.slice(8,12) === 'WEBP';
+    if (!matches || btoa(atob(tail)) !== tail) throw new Error(tr(invalidImage));
+    return {type:'image',mimeType,data};
+  }
+  function checkedMessages(messages) {
+    if (!Array.isArray(messages)) throw new Error(tr(invalidImage));
+    return Array.from(messages,message => {
+      if (typeof message?.content==='string') return message;
+      if (!Array.isArray(message?.content) || !message.content.length) throw new Error(tr(invalidImage));
+      const content = Array.from(message.content,part => {
+        if (part?.type === 'text' && typeof part.text === 'string') return {type:'text',text:part.text};
+        if (part?.type === 'image') {
+          if (message.role==='system') throw new Error(tr('请将图片放入对话消息中，系统指令仅支持文字。'));
+          return imageBlock(part);
+        }
+        throw new Error(tr(invalidImage));
+      });
+      return {...message,content};
+    });
+  }
+  function openAIInput(messages, responses) {
+    return messages.map(message => {
+      if (!Array.isArray(message.content)) return message;
+      const content = message.content.map(part => {
+        if (part.type === 'text') return {type:responses ? 'input_text' : 'text',text:part.text};
+        const url = 'data:'+part.mimeType+';base64,'+part.data;
+        return responses ? {type:'input_image',image_url:url} : {type:'image_url',image_url:{url}};
+      });
+      return {...message,content};
+    });
+  }
+  const asBlocks = content => typeof content === 'string' ? [{type:'text',text:content}] : content;
+  function redactImages(value, images) {
+    if (!images.length || !value) return value;
+    for (const image of images) value=value.split(image.data).join('[redacted]');
+    return value.replace(/data:image\/[^,\s]+;base64,[A-Za-z0-9+/=]+/gi,'[redacted]')
+      .replace(/[A-Za-z0-9+/]{12,}={0,2}/g, token => {
+        if (images.some(image=>image.data.includes(token))) return '[redacted]';
+        return token;
+      });
+  }
   function geminiInput(messages) {
     const instructions = [], contents = [];
     for (const message of messages) {
-      const text = piece(message.content);
-      if (!text) continue;
       if (message.role === 'system') {
-        instructions.push(text);
+        const text = piece(message.content);
+        if (text) instructions.push(text);
         continue;
       }
+      const parts = Array.isArray(message.content) ? message.content.map(part=>part.type==='image'
+        ? {inlineData:{mimeType:part.mimeType,data:part.data}} : {text:part.text}) : [{text:piece(message.content)}];
+      if (!parts.some(part=>part.text || part.inlineData)) continue;
       const role = message.role === 'assistant' ? 'model' : 'user';
       const previous = contents.at(-1);
-      if (previous?.role === role) previous.parts.push({text});
-      else contents.push({role, parts:[{text}]});
+      if (previous?.role === role) previous.parts.push(...parts);
+      else contents.push({role,parts});
     }
     return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}), contents};
   }
@@ -525,12 +580,16 @@
     const system = [], turns = [];
     for (const message of messages) {
       const role = message.role, text = piece(message.content);
-      if (!text.trim()) continue;
+      const mixed = Array.isArray(message.content) && message.content.some(part=>part.type==='image');
+      if (!mixed && !text.trim()) continue;
       if (role === 'system') system.push(text);
       else if (role === 'user' || role === 'assistant') {
+        const content = mixed ? message.content.map(part=>part.type==='text' ? part :
+          {type:'image',source:{type:'base64',media_type:part.mimeType,data:part.data}}) : text;
         const previous = turns.at(-1);
-        if (previous?.role === role) previous.content += '\n\n' + text;
-        else turns.push({role,content:text});
+        if (previous?.role !== role) turns.push({role,content});
+        else if (typeof previous.content==='string' && typeof content==='string') previous.content += '\n\n'+content;
+        else previous.content = [...asBlocks(previous.content),...asBlocks(content)];
       }
     }
     // A nonempty user turn is required even for system-only prompts and imported greetings.
@@ -666,7 +725,7 @@
         throw incomplete(truncatedOutput);
     }
   }
-  const tr = text => root.TAI18n ? root.TAI18n.t(text) : text;
+  const tr = (text,vars) => root.TAI18n ? root.TAI18n.t(text,vars) : text;
 
   // Each attempt permits a full wait for its first bytes. Any nonempty body chunk
   // (including an SSE keep-alive) renews the idle window for that attempt.
@@ -973,6 +1032,16 @@
     if (unlocking) await ready;
     const config = load(),
       opts = options || {};
+    messages = checkedMessages(messages);
+    const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
+    const redact = value=>images.length && typeof value==='string'
+      ? redactImages(config.key ? value.split(config.key).join('[redacted]') : value,images) : value;
+    const safeMetadata = value=>{
+      if (!images.length) return value;
+      if (Array.isArray(value)) return value.map(safeMetadata);
+      if (object(value)) return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key),safeMetadata(item)]));
+      return redact(value);
+    };
     const nativeClaude = config.protocol === 'anthropic';
     const outputLimit = nativeClaude ? capabilities().maxTokens : undefined;
     if (codec) await flushCredentials();
@@ -982,9 +1051,9 @@
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
-      ...(opts.workRecord || {}),
+      ...safeMetadata(opts.workRecord || {}),
       task: opts.task || "test",
-      label: opts.label || "接口测试",
+      label: redact(opts.label || "接口测试"),
       status: "running",
       phase: 'waiting',
       bytesReceived: 0,
@@ -994,7 +1063,7 @@
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
       output: "",
-      scope: opts.scopeSummary || tr("连接测试，没有发送角色卡或世界书。"),
+      scope: redact(opts.scopeSummary || tr(images.length ? "本次请求包含本地图片。" : "连接测试，没有发送角色卡或世界书。")),
       startedAt: new Date().toISOString(),
     };
     records.push(record);
@@ -1018,11 +1087,11 @@
           body = anthropicBody(messages,config,record,opts.creative,outputLimit);
         } else if (protocol === 'responses') {
           url = base + '/responses';
-          body = {model:config.model,input:messages,stream:true,store:false};
+          body = {model:config.model,input:openAIInput(messages,true),stream:true,store:false};
           if (record.reasoningEffort !== 'auto') body.reasoning = {effort:record.reasoningEffort};
         } else {
           url = base + '/chat/completions';
-          body = {model:config.model,messages,stream:true};
+          body = {model:config.model,messages:openAIInput(messages,false),stream:true};
           if (opts.creative) body.temperature = config.temperature;
           if (record.reasoningEffort !== 'auto') body.reasoning_effort = record.reasoningEffort;
         }
@@ -1051,6 +1120,11 @@
           response = await request();
           if (response.ok) break;
           detail = await errorDetail(response,activity,config);
+          if (images.length && [400,422].includes(response.status) &&
+              /image|vision|multimodal|inline[\s_]*data|图片|视觉|多模态/i.test(detail) &&
+              /unsupported|not (?:support|allow|accept|enable|permi)|does(?:n.t| not) (?:support|accept)|only|unknown|unexpected|invalid.*(?:type|field)|不支持|不接受/i.test(detail)) {
+            throw new Error(tr('当前模型不支持图片输入，请在设置中切换到视觉模型后重试。'));
+          }
           if (response.status !== 400) break;
           if (nativeClaude && body.thinking && /thinking|budget_tokens/i.test(detail) &&
               /invalid|unsupported|not (?:supported|allowed|permitted|available)|does not support|cannot|must|unknown|unexpected|extra inputs|不支持|无效/i.test(detail)) {
@@ -1074,7 +1148,7 @@
         if (!response.ok) {
           if (response.status === 400 && record.reasoningEffort !== 'auto' &&
               (/reasoning|effort/i.test(detail) || (nativeGemini && /thinking|include[\s_-]*thoughts/i.test(detail)))) {
-            throw new Error(`${tr(unsupportedEffort)} ${detail}`);
+            throw new Error(images.length ? tr(unsupportedEffort) : `${tr(unsupportedEffort)} ${detail}`);
           }
           if (
             index + 1 < protocols.length &&
@@ -1082,10 +1156,17 @@
               (response.status === 404 && !/model[_\s-]?not[_\s-]?found|unknown model|model.*(not found|does not exist)|模型.*不存在/i.test(detail)))
           )
             continue;
+          if (images.length) throw new Error('HTTP '+response.status+' · '+tr('图片请求失败，请检查模型设置后重试。'));
           if (nativeClaude) throw new Error('HTTP ' + response.status + ' · ' + detail);
           throw new Error(`接口返回 ${response.status}：${detail}`);
         }
-        result = await streamResult(response, protocol, record, activity);
+        // Providers can echo input in streamed text or errors. Publish image replies only after redaction.
+        const streamRecord = images.length ? {...record} : record;
+        result = await streamResult(response, protocol, streamRecord, activity);
+        if (images.length) {
+          for (const key of ['usage','stopReason','transportNote']) if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
+          result = {text:redact(result.text),reasoning:redact(result.reasoning)};
+        }
         break;
       }
       let thought;
@@ -1108,7 +1189,7 @@
       else if (record.status === 'cancelled') record.error = tr('已停止，原稿已保留。');
       else record.error = tr(error.message);
       if (timeout && record.httpStatus >= 400) record.error = 'HTTP ' + record.httpStatus + ' · ' + record.error;
-      record.error = cleanError(record.error,config);
+      record.error = cleanError(redact(record.error),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
       await root.TACreationRecords?.save(record);
@@ -1139,7 +1220,18 @@
       :trimmed.slice(opening.index,end+1);
     try {return JSON.parse(body);} catch (_) {throw invalid();}
   }
+  function parseStrictJson(raw) {
+    const trimmed = String(raw || '').trim();
+    try { return JSON.parse(trimmed); } catch (_) {}
+    // Allow a single standalone fenced JSON block from real models, but reject surrounding prose or multiple blocks.
+    const fenced = /^(\x60{3}|~{3})(?:json(?=\s|[{\[]))?[ \t]*(?:\r?\n)?([\s\S]*?)(?:\r?\n)?\1$/i.exec(trimmed);
+    if (fenced) {
+      try { return JSON.parse(fenced[2].trim()); } catch (_) {}
+    }
+    throw new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。'));
+  }
   function taskOutput(task, raw) {
+    if (task==='vision:card' || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1149,6 +1241,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
+      'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
@@ -1158,9 +1251,25 @@
     const labels=Object.hasOwn(taskNames,task) ? taskNames[task] : [];
     return !title || labels.includes(title) ? tr(title || labels[0] || '模型请求') : title;
   }
-  function describeScope(task,label,input){
+  function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    if(task==='vision:card'){
+      lines.push(input.fields.map(key=>tr(ai.CARD_FIELDS[key])).join(' / '));
+      for (const image of images) {
+        const bytes=image.data.length/4*3-(image.data.endsWith('==')?2:image.data.endsWith('=')?1:0);
+        lines.push(Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height)
+          ? tr('extract.imageSize',{width:image.width,height:image.height,bytes}) : tr('extract.imageBytes',{bytes}));
+      }
+      return lines.join('\n');
+    }
+    if(task==='extract:lore'){
+      const {chars,tokens}=root.TAContext.estimate(input.sourceText);
+      lines.push(tr('publish.size',{chars,tokens}));
+      if(input.character)lines.push(tr('角色卡'));
+      if(input.world)lines.push(tr('世界书'));
+      return lines.join('\n');
+    }
     if(task==='linked-review'){
       add('世界书条目',input.change.title);
       for(const part of input.passages)add('角色卡',part.character+' / '+tr(ai.CARD_FIELDS[part.field] || part.field));
@@ -1193,7 +1302,15 @@
     return lines.join('\n');
   }
   async function runTask(task, context, options) {
-    const input = context || {};
+    const images = options?.images ?? [];
+    if (!Array.isArray(images)) throw new Error(tr(invalidImage));
+    const blocks = images.map(imageBlock);
+    let input = context || {};
+    if (task==='vision:card') {
+      if (!blocks.length) throw new Error(tr(invalidImage));
+      input=root.TAVisionCard.input(input);
+    }
+    if (task==='extract:lore') input=root.TALoreExtractor.input(input);
     if (
       task === "edit" &&
       (!String(input.instruction || "").trim() || !(input.targets || []).length)
@@ -1226,16 +1343,17 @@
     const response = await complete(
       [
         { role: "system", content: instruction },
-        { role: "user", content: serialized },
+        { role: "user", content: blocks.length ? [...blocks,{type:'text',text:serialized}] : serialized },
       ],
       Object.assign({}, options, {
         task,
+        ...(['vision:card','extract:lore'].includes(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: task.startsWith("create:"),
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
         } : null,
-        scopeSummary:describeScope(task,options?.label,input),
+        scopeSummary:describeScope(task,options?.label,input,images),
       }),
     );
     try {
@@ -1270,7 +1388,7 @@
       const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
-      if (task === "review") response.record.reviewSource = serialized;
+      if (task === "review" && !blocks.length) response.record.reviewSource = serialized;
       notify(response.record);
       return result;
     } catch (error) {
@@ -1333,13 +1451,15 @@
     const available = tokenCountAvailability();
     if (!available.ok) return available;
     const config = load(), controller = new AbortController();
-    let timedOut = false;
+    let timedOut = false, images=[];
     const cancel = () => controller.abort();
     if (signal?.aborted) cancel();
     else signal?.addEventListener('abort',cancel,{once:true});
     const timer = setTimeout(()=>{timedOut=true;cancel();},config.idleMinutes * 60000);
     try {
       controller.signal.throwIfAborted();
+      messages=checkedMessages(messages);
+      images=messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(part=>part.type==='image'):[]);
       let url, body;
       if (config.protocol === 'anthropic') {
         url = anthropicRoot(config.baseUrl) + '/messages/count_tokens';
@@ -1371,7 +1491,7 @@
     } catch (error) {
       if (timedOut) return {ok:false,code:'timeout',message:tr('精准测算超时，请重试。')};
       if (controller.signal.aborted) return {ok:false,code:'cancelled',message:tr('已取消精准测算。')};
-      return {ok:false,code:'request-failed',message:cleanError(error.message,config)};
+      return {ok:false,code:'request-failed',message:cleanError(redactImages(error.message,images),config)};
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort',cancel);
@@ -1443,7 +1563,7 @@
     modelsFromPayload,
     listModels,
     countTokens, tokenCountAvailability,
-    complete,
+    complete, imageBlock,
     runTask, taskLabel,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,

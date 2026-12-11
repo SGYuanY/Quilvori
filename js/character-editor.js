@@ -152,7 +152,9 @@
       <button type="button" class="btn btn-primary" data-act="json" ${character ? '' : 'disabled'}>导出 JSON</button>
       <button type="button" class="btn btn-primary" data-act="png" ${character ? '' : 'disabled'}>导出 PNG</button>
       ${character && !galleryOn ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
-        <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>` : ''}
+        <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>
+        <button type="button" class="btn" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>` : ''}
+      ${!galleryOn ? `<button type="button" class="btn" data-act="lore-extractor" aria-haspopup="dialog">${UI.esc(UI.t('长文本拆卡'))}</button>` : ''}
       ${character ? `<p class="note work-export-guide">${UI.esc(UI.t(cardImportTip))}</p>` : ''}
     </div>
     <div id="char-body"></div>
@@ -171,6 +173,9 @@
       checks.parentNode.insertBefore(details, checks); details.appendChild(checks);
     }
     const body = stage.querySelector('#char-body');
+    const extract=stage.querySelector('[data-act="lore-extractor"]');
+    if (extract) extract.onclick=()=>root.TALoreExtractorPanel.open({route:'characters',card:character,
+      book:Store.byId(UI.state.lib.worldBooks,character?.embeddedBookId ?? character?.source?.embeddedBookId)},extract);
     const switcher = stage.querySelector('[data-switch-card]');
     if (switcher) {
       stage.querySelector('.toolbar').before(switcher);
@@ -224,6 +229,8 @@
     let workLinks;
     if(!galleryOn){
       const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
+      const vision=toolbar.querySelector('[data-act="vision-card"]');
+      vision.onclick=()=>root.TAVisionCardPanel.open(character,vision);
       crop.onclick=()=>root.TAPortraitStudioPanel.open(character,crop);
       publish.onclick=()=>root.TAPublishKitPanel.open(character,bookOf(),publish,makeCardPng);
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);

@@ -34,6 +34,8 @@
     "src/authoring/status-builder.ts",
     "src/authoring/portrait-studio.ts",
     "src/authoring/publish-kit.ts",
+    "src/authoring/vision-card.ts",
+    "src/authoring/lore-extractor.ts",
     "src/creation/playtest.ts",
     "src/story/rules.ts",
     "src/story/turn.ts",

@@ -27,6 +27,13 @@
       const file = event.dataTransfer.files && event.dataTransfer.files[0];
       if (file) importBook(file);
     };
+    const mountExtractor=host=>{
+      const button=document.createElement('button');
+      button.type='button';button.className='btn';button.dataset.act='lore-extractor';
+      button.setAttribute('aria-haspopup','dialog');button.textContent=UI.t('长文本拆卡');
+      button.onclick=()=>root.TALoreExtractorPanel.open({route:'lore',book},button);
+      host.append(button);
+    };
     const mountLinkImport = () => {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.dataset.linkImport = ''; button.textContent = UI.t('链接导入');
       button.onclick = () => root.TALinkImportPanel.open(); stage.querySelector('#import-book').insertAdjacentElement('afterend', button);
@@ -38,6 +45,7 @@
       stage.querySelector('#import-book').onclick = () => importBook();
       stage.querySelector('#book-drop-btn').onclick = () => importBook();
       mountLinkImport();
+      mountExtractor(stage.querySelector('.toolbar'));
       stage.querySelector('.toolbar').append(root.TAStoryEditor.kitButton());
       return;
     }
@@ -103,6 +111,7 @@
     editor.addEventListener('focusin',()=>{typing=undefined;});
     const toolbar = stage.querySelector('.toolbar');
     toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
+    mountExtractor(toolbar.querySelector('.qc-book-actions'));
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
     root.TAWorkPage.editorLinks(toolbar,'book',book);
@@ -320,5 +329,5 @@
     }
   }
 
-  root.TAWorldEditor = {render:lore};
+  root.TAWorldEditor = {render:lore,createEntry:blankEntry};
 })(globalThis);
