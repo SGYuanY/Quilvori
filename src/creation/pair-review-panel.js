@@ -134,7 +134,7 @@
       (deleted?'<p><b>'+esc(tr('删除理由'))+'</b> <span data-no-translate>'+esc(op.reason)+'</span></p>':'')+
       '<pre data-no-translate>'+esc(row.content)+'</pre>'+settings+(warning?'<p class="help">'+esc(tr('此条目关联了剧情规则、快捷回复或测试，采用前请核对。'))+'</p>':'')+'</div>'};
   }
-  function clarifyCard(host,plan,request,persist,busy){
+  function clarifyCard(host,plan,request,persist,busy,intents=[['advice','按此只提建议'],['revise','按此拟改稿']]){
     const result=plan.result, answers=plan.answers ??= [];
     const card=node('section',null,'pair-clarify stack');
     card.dataset.pairClarify='';card.setAttribute('aria-label',tr('AI 理解确认卡'));
@@ -160,7 +160,7 @@
     const correction=authored('textarea');correction.rows=2;correction.dataset.pairCorrection='';
     correction.value=plan.correction ?? '';correction.disabled=busy;correction.oninput=()=>{plan.correction=correction.value;persist();};
     const actions=node('div',null,'row');
-    for(const [intent,key] of [['advice','按此只提建议'],['revise','按此拟改稿']]){
+    for(const [intent,key] of intents){
       const go=button(tr(key));go.dataset.pairConfirm=intent;go.disabled=busy;
       go.onclick=()=>request(intent,plan,null,{clarifications:root.TAPairReview.confirm(result,answers,correction.value)});
       actions.append(go);
@@ -211,5 +211,5 @@
       go.onclick=()=>request('revise',plan,selected());host.append(go);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview};
+  root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview,clarifyCard};
 })(globalThis);

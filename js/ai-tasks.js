@@ -176,6 +176,7 @@
   }
 
   function prompt(task, context) {
+    if (task==='copilot:clarify' || task==='copilot:revise') return root.TAEditorCopilot.prompt(task);
     if (task==='vision:card') return root.TAVisionCard.prompt;
     if (task==='extract:lore') return root.TALoreExtractor.prompt();
     const common =
@@ -307,6 +308,7 @@
   }
 
   function validate(task, result, context = {}) {
+    if (task==='copilot:clarify' || task==='copilot:revise') return root.TAEditorCopilot.validate(task,result,context);
     if (task==='vision:card') return root.TAVisionCard.validate(result,context);
     if (task==='extract:lore') return root.TALoreExtractor.validate(result,context);
     if (["questions", "ideas", "discuss"].includes(task))
@@ -784,6 +786,7 @@
     return collection;
   }
   function proposal(lib, task, raw, context = {}) {
+    if (task==='copilot:clarify' || task==='copilot:revise') return root.TAEditorCopilot.proposal(lib,task,raw,context,uid);
     const result = validate(task, raw, context);
     if (task === 'pair-review') return root.TAPairReview.proposal(lib,context,result,uid);
     if (task.startsWith("organize:")) return root.NIJANOrganize.proposal(lib, task, result, context);
@@ -1144,9 +1147,10 @@
         plan.operations.filter((op) => !op.applied).map((op) => op.key),
     );
     const operations = plan.operations.filter(
-      (op) => chosen.has(op.key) && !op.applied && !(plan.task==='pair-review' && op.rejected),
+      (op) => chosen.has(op.key) && !op.applied && !(['pair-review','copilot:revise'].includes(plan.task) && op.rejected),
     );
     need(operations.length, "没有选中可应用的修改。");
+    if(plan.task==='copilot:revise')root.TAEditorCopilot.assertCurrent(lib,plan.guard);
     if(plan.task==='pair-review'){
       need(plan.pair.intent==='revise','pair.adviceOnly');
       root.TAPairReview.checkSources(lib,plan,operations.map(op=>op.adviceIndex));
@@ -1235,11 +1239,13 @@
       }else dest[op.field] = copy(op.after);
       op.applied = true;
     });
-    return {operations:operations.map(op=>op.kind==='delete-entry'
+    const guard=plan.task==='copilot:revise' && (plan.guard=root.TAEditorCopilot.capture(lib,plan.guard));
+    return {...(guard && {guard}),operations:operations.map(op=>op.kind==='delete-entry'
       ? {...structuredClone(op),beforeIndex:deletionIndices.get(op.key)} : copy(op)),proposalId:plan.id};
   }
   function undo(lib, receipt, plan) {
     need(receipt && receipt.operations.length, "没有可撤销的修改。");
+    if(receipt.guard)root.TAEditorCopilot.assertCurrent(lib,receipt.guard);
     const changed="应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。";
     const restore=[];
     receipt.operations.forEach((op) => {
@@ -1295,6 +1301,7 @@
     for(const {dest,op} of restore.sort((a,b)=>a.op.beforeIndex-b.op.beforeIndex)){
       dest.splice(op.beforeIndex,0,structuredClone(op.before));
     }
+    if(plan?.task==='copilot:revise')plan.guard=root.TAEditorCopilot.capture(lib,plan.guard);
   }
   function referenceBook(...args) {
     return root.TAReferenceScope.referenceBook(...args);

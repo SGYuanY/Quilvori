@@ -112,6 +112,7 @@
     const toolbar = stage.querySelector('.toolbar');
     toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
     mountExtractor(toolbar.querySelector('.qc-book-actions'));
+    root.TAEditorCopilotPanel.mount(toolbar.querySelector('.qc-book-actions'));
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
     root.TAWorkPage.editorLinks(toolbar,'book',book);
@@ -177,6 +178,7 @@
     function paintEditor() {
       typing=undefined;
       const current = Store.byId(book.entries,UI.state.sel.entry);
+      root.TAEditorCopilotPanel.sync();
       if (!current) {
         editor.innerHTML = '<div class="paper empty"><h3>选一条</h3><p class="muted">左边是按注入位置分的看板。点开一条来改。</p></div>';
         return;
@@ -201,6 +203,7 @@
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
       editor.querySelector('.ws-editor-heading .row').prepend(impact);
+      root.TAEditorCopilotPanel.mount(editor.querySelector('.ws-editor-heading .row'),true);
       root.TALinkedReviewPanel.mount(editor.querySelector('.ws-editor-heading .row'),book,current,loreUndo);
       root.TAStoryEditor.mount(editor.querySelector('[data-story-editor]'), {
         book, entry:current,

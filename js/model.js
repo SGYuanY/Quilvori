@@ -468,7 +468,7 @@
         ko: "韩语",
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
-    text += mode==='pair-review' || mode==='persona-revise'
+    text += mode==='pair-review' || mode==='persona-revise' || isCopilot(mode)
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
@@ -627,9 +627,10 @@
     return body;
   }
   // One placeholder character keeps native protocols from dropping an empty user turn.
-  function editEnvelopeSize(context) {
+  function isCopilot(task) {return task==='copilot:clarify' || task==='copilot:revise';}
+  function editEnvelopeSize(context, task='edit') {
     const config = load(), protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
-    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt('edit',context),'edit')}, {role:'user',content:'0'}];
+    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,context),task)}, {role:'user',content:'0'}];
     // An unsupported Gemini effort is still reported by the actual transport on send.
     const effort = config.protocol === 'gemini' && config.reasoningEffort === 'max' ? 'high' : config.reasoningEffort || 'auto';
     return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
@@ -752,7 +753,7 @@
 
   // Each attempt permits a full wait for its first bytes. Any nonempty body chunk
   // (including an SSE keep-alive) renews the idle window for that attempt.
-  function watchActivity(record, idleMs, parentSignal) {
+  function watchActivity(record, idleMs, parentSignal, publishProgress) {
     const controller = new AbortController();
     let timer, progressTimer = null, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0, endTrailer = null;
     function clearProgress() {
@@ -796,12 +797,14 @@
         if (elapsed >= 150) {
           clearProgress();
           notifiedAt = Date.now();
+          publishProgress?.();
           notify(record);
         } else if (progressTimer === null && !controller.signal.aborted) {
           progressTimer = setTimeout(() => {
             progressTimer = null;
             if (!controller.signal.aborted && record.status === 'running') {
               notifiedAt = Date.now();
+              publishProgress?.();
               notify(record);
             }
           }, 150 - elapsed);
@@ -1058,10 +1061,11 @@
       opts = options || {};
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
-    const redact = value=>images.length && typeof value==='string'
+    const copilot=isCopilot(opts.task);
+    const redact = value=>copilot && typeof value==='string' ? root.TASystemMessages.redact(value,[config.key],Number.MAX_SAFE_INTEGER) : images.length && typeof value==='string'
       ? redactImages(config.key ? value.split(config.key).join('[redacted]') : value,images) : value;
     const safeMetadata = value=>{
-      if (!images.length) return value;
+      if (!images.length && !copilot) return value;
       if (Array.isArray(value)) return value.map(safeMetadata);
       if (object(value)) return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key),safeMetadata(item)]));
       return redact(value);
@@ -1094,7 +1098,13 @@
     records.push(record);
     if(opts.signal)recordsBySignal.set(opts.signal,record);
     if (records.length > 24) records.shift();
-    const activity = watchActivity(record,record.idleMs,opts.signal);
+    let privateStream;
+    const publishProgress=()=>{if(privateStream){
+      record.phase=privateStream.phase;
+      record.reasoning=redact(privateStream.reasoning);
+      record.output=redact(privateStream.output);
+    }};
+    const activity = watchActivity(record,record.idleMs,opts.signal,copilot?publishProgress:null);
     try {
       const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
       let result;
@@ -1110,6 +1120,7 @@
         const body = transportBody(protocol, messages, config, record, opts.creative, outputLimit);
         const request = async () => {
           const payload = JSON.stringify(body);
+          if (copilot && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (opts.task === 'edit' && payload.length > (root.TAReferenceScope?.requestLimit ?? 350000))
             throw new Error(tr('本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。'));
           activity.begin();
@@ -1177,9 +1188,9 @@
           throw new Error(`接口返回 ${response.status}：${detail}`);
         }
         // Providers can echo input in streamed text or errors. Publish image replies only after redaction.
-        const streamRecord = images.length ? {...record} : record;
+        const streamRecord = copilot ? (privateStream={...record}) : images.length ? {...record} : record;
         result = await streamResult(response, protocol, streamRecord, activity);
-        if (images.length) {
+        if (images.length || copilot) {
           for (const key of ['usage','stopReason','transportNote']) if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
           result = {text:redact(result.text),reasoning:redact(result.reasoning)};
         }
@@ -1199,6 +1210,7 @@
       return { text: result.text, record };
     } catch (error) {
       const timeout = activity.timeoutCode;
+      publishProgress();
       record.status = activity.signal.aborted && !timeout ? 'cancelled' : 'error';
       if (timeout === 'first-byte-timeout') record.error = tr('等待接口首个数据包超时。可在模型设置延长空闲等待。');
       else if (timeout === 'idle-timeout') record.error = tr('接收中途超时。接口已停止传输，已收到的内容可在任务记录中查看。');
@@ -1247,7 +1259,7 @@
     throw new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。'));
   }
   function taskOutput(task, raw) {
-    if (task==='vision:card' || task==='extract:lore') return parseStrictJson(raw);
+    if (isCopilot(task) || task==='vision:card' || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1259,6 +1271,7 @@
     const taskNames={
       'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
+      'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
       discuss:['创作沟通'], questions:['创作追问'], ideas:['创作灵感'], utility:['辅助任务'],
@@ -1322,6 +1335,10 @@
     if (!Array.isArray(images)) throw new Error(tr(invalidImage));
     const blocks = images.map(imageBlock);
     let input = context || {};
+    if(isCopilot(task)){
+      if(blocks.length)throw new Error(tr('pair.outside'));
+      root.TAEditorCopilot.checkInput(input);
+    }
     if (task==='vision:card') {
       if (!blocks.length) throw new Error(tr(invalidImage));
       input=root.TAVisionCard.input(input);
@@ -1345,6 +1362,8 @@
     if (task === 'edit' && input.reference?.book?.scope?.overLimit)
       throw new Error(tr('ref.limit', {count:input.reference.book.scope.fitEntries}));
     const serialized = JSON.stringify(input);
+    if(isCopilot(task) && editEnvelopeSize(input,task)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
+      throw new Error(tr('copilot.limit'));
     if(input.writingReferences?.length && serialized.length>350000)throw new Error(tr('writing.tooMuch'));
     if(task==='pair-review' && serialized.length>350000)throw new Error(tr('pair.tooLarge'));
     if (serialized.length > 350000)
@@ -1370,7 +1389,9 @@
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
-        } : task === 'edit' && input.targets?.length ? {work:input.targets[0].target === 'entry'
+        } : isCopilot(task) ? {work:input.page==='world'
+          ? {kind:'book',id:input.reference.book.id,name:input.reference.book.name}
+          : {kind:'character',id:input.reference.card.id,name:input.reference.card.name}} : task === 'edit' && input.targets?.length ? {work:input.targets[0].target === 'entry'
           ? {kind:'book', id:input.bookId, name:input.reference?.book?.name}
           : {kind:'character', id:input.targets[0].id, name:input.targets[0].name}} : null,
         scopeSummary:describeScope(task,options?.label,input,images),

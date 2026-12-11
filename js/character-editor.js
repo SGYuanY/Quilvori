@@ -228,6 +228,7 @@
     root.TAHistoryPanel.mount(toolbar,'characters',character);
     let workLinks;
     if(!galleryOn){
+      root.TAEditorCopilotPanel.mount(toolbar);
       const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
       const vision=toolbar.querySelector('[data-act="vision-card"]');
       vision.onclick=()=>root.TAVisionCardPanel.open(character,vision);

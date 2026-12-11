@@ -1279,6 +1279,225 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     Object.assign(globalThis, { TALoreExtractor: { input, normalize, prompt, validate, plan } });
 })();
+"use strict";
+// Local guards include the complete works. Only the writing projection goes on the wire.
+(() => {
+    const app = globalThis;
+    const sameId = (a, b) => app.TAStore.sameId(a, b);
+    const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const id = (v) => typeof v === 'string' ? !!v.trim() : Number.isSafeInteger(v);
+    const text = (v) => typeof v === 'string' && !!v.trim();
+    const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    function requireValue(v, key = 'pair.invalid') { if (!v)
+        throw new Error(key); }
+    const only = (v, keys) => Object.keys(v).every(k => keys.includes(k));
+    function resolve(lib, ids) {
+        const card = app.TAStore.byId(lib.characters, ids.cardId) ?? null, book = app.TAStore.byId(lib.worldBooks, ids.bookId) ?? null;
+        requireValue((ids.cardId == null || card) && (ids.bookId == null || book), 'pair.stale');
+        return { card, book };
+    }
+    const works = (input) => ({ cardId: input.reference.card?.id ?? null, bookId: input.reference.book?.id ?? null });
+    const normalized = (row) => ({ ...row, id: String(row.id) });
+    function capture(lib, ids) {
+        const { card, book } = resolve(lib, ids);
+        return { cardId: ids.cardId, bookId: ids.bookId, card: JSON.stringify(card && normalized(card)),
+            book: JSON.stringify(book && { ...normalized(book), entries: book.entries.map(normalized) }) };
+    }
+    function assertCurrent(lib, guard) {
+        const live = capture(lib, guard);
+        requireValue(guard.card === live.card && guard.book === live.book, 'pair.stale');
+    }
+    function defaults(open) {
+        const field = open === 'greetings' ? 'alternate_greetings' : open;
+        return field && app.TAPairReview.fields.character.includes(field) ? [field] : ['description', 'first_mes'];
+    }
+    function build(lib, s, round, envelope) {
+        const { card, book } = resolve(lib, { cardId: s.cardId ?? null, bookId: s.bookId ?? null });
+        requireValue(s.page === 'character' ? card : book, 'pair.outside');
+        const review = app.TAPairReview, engine = app.TAReferenceScope;
+        const entry = s.page === 'world' && app.TAStore.byId(book?.entries, s.entryId);
+        const input = { ...round, page: s.page, cardFields: s.page === 'character' ? [...s.cardFields] : [],
+            bookRange: book ? s.bookRange : 'none', targets: entry ? [{ target: 'entry', id: entry.id, name: String(entry.comment ?? ''),
+                    fields: [...review.fields.entry], value: review.project(entry, 'entry') }] : [],
+            reference: { card: card && review.project(card, 'character'), book: null } };
+        const empty = JSON.stringify(input), overhead = envelope(input), wire = overhead + engine.escapedLength(empty);
+        if (book) {
+            const projected = { ...review.project(book, 'book'), entries: book.entries.map(e => review.project(e, 'entry')) };
+            input.reference.book = engine.referenceBook(projected, [round.instruction, round.followUpInstruction].filter(Boolean).join('\n'), input.targets.map(t => t.id), { mode: s.mode, selectedIds: s.selectedIds, fullBudget: engine.requestLimit - empty.length + 4,
+                wireBudget: engine.requestLimit - wire + 4 });
+        }
+        return { input, overLimit: !!input.reference.book?.scope.overLimit || wire > engine.requestLimit };
+    }
+    function validConfirmed(v) {
+        return object(v) && only(v, ['understanding', 'assumptions', 'questions', 'correction']) && text(v.understanding) &&
+            Array.isArray(v.assumptions) && v.assumptions.every(text) && typeof v.correction === 'string' &&
+            Array.isArray(v.questions) && v.questions.length <= 4 && v.questions.every(q => object(q) &&
+            only(q, ['question', 'answer']) && text(q.question) && text(q.answer));
+    }
+    function validMark(v) {
+        return object(v) && only(v, ['kind', 'target', 'id', 'field', 'name', 'status']) && id(v.id) &&
+            ['applied', 'rejected', 'pending'].includes(String(v.status)) &&
+            (v.kind === 'set' && (v.target === 'character' || v.target === 'book' || v.target === 'entry') &&
+                typeof v.field === 'string' && app.TAPairReview.fields[v.target].includes(v.field) ||
+                (v.kind === 'add-entry' || v.kind === 'delete-entry') && v.target === 'entry' && text(v.name));
+    }
+    function checkInput(input) {
+        const review = app.TAPairReview;
+        requireValue(object(input) && only(input, ['instruction', 'language', 'clarifications', 'previousProposal', 'followUpInstruction',
+            'page', 'cardFields', 'bookRange', 'targets', 'reference']) && object(input.reference) && only(input.reference, ['card', 'book']));
+        const { card, book } = input.reference;
+        requireValue((input.page === 'character' ? !!card : input.page === 'world' && !!book) && typeof input.instruction === 'string' &&
+            text(input.language) && Array.isArray(input.cardFields) && input.cardFields.every(f => review.fields.character.includes(f)) &&
+            new Set(input.cardFields).size === input.cardFields.length && (input.page === 'character' || !input.cardFields.length), 'pair.outside');
+        requireValue(!card || id(card.id) && equal(review.project(card, 'character'), card), 'pair.outside');
+        requireValue(Array.isArray(input.targets) && input.targets.length <= (input.page === 'world' ? 1 : 0) && input.targets.every(t => object(t) && t.target === 'entry' && id(t.id) && t.value && sameId(t.id, t.value.id) && equal(review.project(t.value, 'entry'), t.value) &&
+            only(t, ['target', 'id', 'fields', 'value', 'name']) && t.name === String(t.value.comment ?? '') && equal(t.fields, review.fields.entry)), 'pair.outside');
+        requireValue(['none', 'current', 'book'].includes(input.bookRange) && (input.bookRange === 'none' || book) &&
+            (input.bookRange !== 'current' || input.targets.length === 1), 'pair.outside');
+        if (book) {
+            const { entries, scope, ...header } = book;
+            requireValue(id(book.id) && equal(review.project(book, 'book'), header) && Array.isArray(entries) && object(scope) &&
+                ['auto', 'full', 'selected'].includes(scope.referenceMode) && Array.isArray(scope.includedEntryIds) &&
+                Array.isArray(scope.targetEntryIds) && entries.every(e => object(e) && id(e.id) && equal(review.project(e, 'entry'), e)) &&
+                equal(entries.map(e => String(e.id)), scope.includedEntryIds.map(String)) &&
+                equal(input.targets.map(t => String(t.id)), scope.targetEntryIds.map(String)) &&
+                new Set([...entries, ...input.targets].map(e => String(e.id))).size === entries.length + input.targets.length, 'pair.outside');
+            requireValue(!scope.overLimit, 'copilot.limit');
+        }
+        if (input.clarifications !== undefined)
+            requireValue(validConfirmed(input.clarifications));
+        const p = input.previousProposal;
+        if (p !== undefined)
+            requireValue(object(p) && only(p, ['summary', 'operations', 'kept']) && typeof p.summary === 'string' &&
+                Array.isArray(p.operations) && p.operations.every(validMark) && Array.isArray(p.kept) && p.kept.every(m => validMark(m) && m.status === 'applied'));
+        if (input.followUpInstruction !== undefined)
+            requireValue(text(input.followUpInstruction) && p);
+    }
+    function readable(input) {
+        const { book, card } = input.reference;
+        return app.TAPairReview.targets(card, book && { ...book, entries: [...book.entries, ...input.targets.map(t => t.value)] });
+    }
+    const kept = (input) => [...(input.previousProposal?.kept ?? []), ...(input.previousProposal?.operations ?? []).filter(op => op.status === 'applied')];
+    function protectedBy(op, m) {
+        if (op.kind === 'add-entry')
+            return m.kind !== 'set' && m.name === op.entry.comment;
+        const target = op.kind === 'set' ? op.target : 'entry';
+        return m.target === target && sameId(m.id, op.id) && (op.kind !== 'set' || m.kind !== 'set' || m.field === op.field);
+    }
+    function report(raw, input) {
+        requireValue(object(raw) && only(raw, ['summary', 'suggestions']) && text(raw.summary) && Array.isArray(raw.suggestions));
+        const review = app.TAPairReview, lookup = readable(input), keep = kept(input);
+        const setFields = new Set(), edited = new Set(), deleted = new Set();
+        const book = input.reference.book, inRange = (entryId) => input.bookRange === 'book' || input.bookRange === 'current' && input.targets.some(t => sameId(t.id, entryId));
+        const suggestions = raw.suggestions.map((item) => {
+            requireValue(object(item) && Array.isArray(item.sources) && item.sources.length, 'pair.badQuote');
+            const sources = item.sources.map(s => review.citation(s, lookup));
+            requireValue(sources.some(source => text(source.quote)) || item.kind === 'add-entry' && book?.scope.totalEntries === 0 &&
+                sources.every(s => s.target === 'book' && ['description', 'name'].includes(s.field)), 'pair.badQuote');
+            let change;
+            if (item.kind === 'add-entry') {
+                requireValue(book && input.bookRange === 'book' && only(item, ['kind', 'sources', 'entry']), 'pair.outside');
+                change = { kind: item.kind, entry: review.addition(item.entry) };
+            }
+            else if (item.kind === 'delete-entry') {
+                requireValue(id(item.id) && inRange(item.id) && only(item, ['kind', 'id', 'sources', 'reason']), 'pair.outside');
+                const row = lookup('entry', item.id);
+                requireValue(row, 'pair.outside');
+                requireValue(text(item.reason), 'pair.invalidValue');
+                const key = String(row.id);
+                requireValue(!deleted.has(key) && !edited.has(key), 'pair.duplicate');
+                deleted.add(key);
+                change = { kind: item.kind, id: row.id, reason: item.reason };
+            }
+            else {
+                requireValue(item.kind === 'set' && only(item, ['kind', 'target', 'id', 'field', 'value', 'sources']), 'pair.outside');
+                const { address } = review.locate(item, lookup);
+                requireValue(address.target === 'character' ? input.page === 'character' && input.cardFields.includes(address.field) :
+                    address.target === 'book' ? input.bookRange === 'book' : inRange(address.id), 'pair.outside');
+                const key = JSON.stringify([address.target, String(address.id), address.field]);
+                requireValue(!setFields.has(key), 'pair.duplicate');
+                setFields.add(key);
+                if (address.target === 'entry') {
+                    requireValue(!deleted.has(String(address.id)), 'pair.duplicate');
+                    edited.add(String(address.id));
+                }
+                change = { kind: 'set', ...address, value: review.replacement(address.field, item.value) };
+            }
+            requireValue(!keep.some(mark => protectedBy(change, mark)), '已采用的修改受到保护');
+            return { ...change, sources };
+        });
+        return { summary: raw.summary, suggestions };
+    }
+    function validate(task, raw, input) {
+        checkInput(input);
+        if (task === 'copilot:clarify')
+            return app.TAPairReview.understanding(raw);
+        requireValue(task === 'copilot:revise');
+        return report(raw, input);
+    }
+    function proposal(lib, task, raw, input, uid) {
+        const result = validate(task, raw, input), ids = works(input), { card, book } = resolve(lib, ids), review = app.TAPairReview;
+        const live = review.targets(card, book);
+        // Compare the actual sent text again for API callers building a proposal after an asynchronous request.
+        const compare = (target, row) => {
+            const now = live(target, row.id);
+            requireValue(now && equal(normalized(review.project(now, target)), normalized(row)), 'pair.stale');
+        };
+        if (input.reference.card)
+            compare('character', input.reference.card);
+        if (input.reference.book) {
+            const { entries, scope, ...header } = input.reference.book;
+            compare('book', header);
+            requireValue(book?.entries.length === scope.totalEntries, 'pair.stale');
+            for (const entry of entries)
+                compare('entry', entry);
+        }
+        for (const target of input.targets)
+            compare('entry', target.value);
+        const operations = [];
+        if ('suggestions' in result)
+            result.suggestions.forEach((item, index) => {
+                const key = uid('op');
+                if (item.kind === 'set') {
+                    const row = live(item.target, item.id);
+                    if (equal(row[item.field], item.value))
+                        return;
+                    operations.push({ kind: item.kind, key, index, path: [item.target === 'character' ? 'characters' : 'worldBooks'],
+                        id: item.target === 'character' ? card.id : book.id, entryId: item.target === 'entry' ? row.id : null,
+                        field: item.field, before: row[item.field], after: item.value, label: String(row.comment ?? row.name ?? row.id) });
+                }
+                else if (item.kind === 'add-entry') {
+                    operations.push({ kind: item.kind, key, index, path: ['worldBooks'], id: book.id, label: item.entry.comment, value: review.newEntry(item.entry, uid('lore')) });
+                }
+                else {
+                    const entry = live('entry', item.id);
+                    operations.push({ kind: item.kind, key, index, path: ['worldBooks'], id: book.id, entryId: entry.id, label: String(entry.comment || entry.id),
+                        before: app.structuredClone(entry), beforeIndex: book.entries.indexOf(entry), reason: item.reason });
+                }
+            });
+        return { id: uid('proposal'), task, request: input.instruction, result, operations, kept: kept(input), guard: capture(lib, ids) };
+    }
+    function summarize(plan) {
+        const operations = plan.operations.map((op) => {
+            const status = op.applied ? 'applied' : op.rejected ? 'rejected' : 'pending';
+            if (op.kind === 'set')
+                return { kind: op.kind, target: op.path[0] === 'characters' ? 'character' : op.entryId == null ? 'book' : 'entry',
+                    id: op.entryId ?? op.id, field: op.field, status };
+            return { kind: op.kind, target: 'entry', id: op.kind === 'add-entry' ? op.value.id : op.entryId, name: op.label, status };
+        });
+        return { summary: plan.result.summary.slice(0, 600), operations, kept: plan.kept };
+    }
+    function prompt(task) {
+        const common = '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
+        if (task === 'copilot:clarify')
+            return common + ' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
+        return common + ' 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。' +
+            ' 修改使用 {"kind":"set","target":"character|book|entry","id":"原编号","field":"栏位","value":"改后完整值","sources":[]}。角色只可改 cardFields；世界书页角色只读。bookRange=none 时世界书只读；current 时只可改或删 targets 列出的条目；book 时可改书名或简介、改删实际提供的条目或新增。' +
+            ' 书可改 name、description；条目可改 comment、content、keys、secondaryKeys。数组用非空字符串数组，不可清空栏位。新增使用 {"kind":"add-entry","entry":{"comment":"名称","content":"正文"},"sources":[]}，可选 keys、secondaryKeys、enabled、constant、selective、position、depth、order。' +
+            ' 删除使用 {"kind":"delete-entry","id":"条目编号","reason":"具体理由","sources":[]}。不得重复修改、重复删除或改删同条。以 clarifications 中的回答与纠正为准。按 followUpInstruction 结合最新原稿微调。previousProposal 中的 applied 与 kept 必须保留，也请留意 rejected 与 pending。只返回这一个 JSON 对象。';
+    }
+    Object.assign(globalThis, { TAEditorCopilot: { build, defaults, works, capture, assertCurrent, checkInput, validate, proposal, summarize, prompt } });
+})();
 (function(root) {
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
@@ -2566,6 +2785,378 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     else dialog.querySelector('[data-message-search]').focus();
   }
   root.TASystemMessagePanel = {open, toast, exported, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
+})(globalThis);
+(function(root){
+  const languages=['zh','en','ja','ru','ko','th'];
+  const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  const phrases=[
+    ['AI 写作助手','AI writing assistant','AI 執筆アシスタント','ИИ-помощник автора','AI 글쓰기 도우미','ผู้ช่วยเขียน AI'],
+    ['全选常用栏位','Select all writing fields','執筆欄をすべて選択','Выбрать все поля текста','일반 작성 필드 모두 선택','เลือกช่องงานเขียนทั้งหมด'],
+    ['允许同时修改世界书','Allow edits to the reference book','参考ブックの編集も許可','Разрешить правки справочной книги','참고 월드북도 수정 허용','อนุญาตให้แก้หนังสือโลกอ้างอิงด้วย'],
+    ['条目修改范围','Entry editing scope','項目の編集範囲','Область редактирования записей','항목 수정 범위','ขอบเขตการแก้ไขรายการ'],
+    ['只改当前条目','Edit the current entry','現在の項目を編集','Править текущую запись','현재 항목만 수정','แก้เฉพาะรายการปัจจุบัน'],
+    ['全书增删改','Edit, add or remove entries across the book','ブック全体の編集・追加・削除','Править, добавлять и удалять записи по всей книге','월드북 전체 항목 추가·수정·삭제','แก้ เพิ่ม หรือลบรายการทั้งเล่ม'],
+    ['写作要求','Writing instructions','執筆の要望','Пожелания автора','작성 요청','คำขอของผู้เขียน'],
+    ['请 AI 改稿','Request edits','AI に改稿を依頼','Запросить правки у ИИ','AI에 수정 요청','ขอให้ AI ช่วยแก้'],
+    ['按此生成改稿','Draft edits with these answers','この回答で改稿案を作成','Подготовить правки по этим ответам','이 답변으로 수정안 작성','สร้างฉบับแก้ตามคำตอบนี้'],
+    ['采用这条','Apply this change','この変更を採用','Применить эту правку','이 변경 적용','ใช้การแก้ไขนี้'],
+    ['先跳过','Skip for now','今回は見送る','Пока пропустить','일단 건너뛰기','ข้ามไปก่อน'],
+    ['采用勾选的修改','Apply checked changes','選択した変更を採用','Применить отмеченные правки','선택한 변경 적용','ใช้การแก้ไขที่เลือก'],
+    ['撤销上一次应用','Undo last application','直前の適用を取り消す','Отменить последнее применение','마지막 적용 취소','เลิกทำการใช้ครั้งล่าสุด'],
+    ['已跳过','Skipped','見送り済み','Пропущено','건너뜀','ข้ามแล้ว'],
+    ['已采用','Applied','採用済み','Применено','적용됨','ใช้แล้ว'],
+    ['采用前原文','Original text','適用前の原文','Исходный текст','적용 전 원문','ต้นฉบับก่อนแก้'],
+    ['建议改为','Proposed text','改稿案','Предлагаемый текст','제안한 수정문','ข้อความที่เสนอ'],
+    ['仅世界书模式','World book only','ワールドブックのみ','Только книга мира','월드북 전용 모드','โหมดหนังสือโลกเท่านั้น'],
+    ['不选用','None','使用しない','Не выбрано','선택 안 함','ไม่เลือก'],
+  ];
+  root.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'copilot.limit':row(['超过单次 350,000 字符上限，请缩小发送范围。','The request exceeds 350,000 characters. Reduce the sending scope.','1 回の上限 350,000 文字を超えています。送信範囲を縮めてください。','Превышен предел в 350 000 символов. Уменьшите объём отправки.','요청 한도인 350,000자를 초과했습니다. 전송 범위를 줄이세요.','เกินขีดจำกัด 350,000 อักขระต่อคำขอ โปรดลดขอบเขตการส่ง']),
+    'copilot.fieldCount':row(['可修改栏位 · {count} 个','Editable fields · {count}','編集可能な欄 · {count} 件','Доступно полей для правки · {count}','수정 가능 필드 · {count}개','ช่องที่แก้ได้ · {count} ช่อง']),
+  });
+})(globalThis);
+(function(root){
+  'use strict';
+  if(!root.document?.createElement)return;
+  const ui=()=>root.TAUI,lib=()=>ui().state.lib,core=()=>root.TAEditorCopilot;
+  const tr=(key,vars)=>ui().t(key,vars), esc=value=>ui().esc(value), label=key=>esc(tr(key));
+  const byId=(rows,id)=>root.TAStore.byId(rows,id);
+  const same=(a,b)=>a==null && b==null || root.TAStore.sameId(a,b);
+  const modes={auto:'自动（8 万字内全发）',full:'尽量发送全书',selected:'手动挑选参考条目'};
+  const phases={waiting:'等待接口响应',receiving:'正在接收接口数据',reasoning:'正在接收推理',writing:'正在接收正文'};
+  const triggerSelector='[data-act="editor-copilot"]';
+  let drawer,session,opener,observer,scopeFrame;
+  const get=selector=>drawer?.querySelector(selector);
+  const author=text=>'<span data-no-translate>'+esc(text)+'</span>';
+  function button(key,attr,cls='btn btn-small'){
+    return '<button type="button" class="'+cls+'" '+attr+'>'+label(key)+'</button>';
+  }
+  function mount(host,compact=false){
+    const el=document.createElement('button');
+    el.type='button';el.className=compact?'btn btn-small':'btn';el.dataset.act='editor-copilot';
+    el.textContent=tr('AI 写作助手');el.setAttribute('aria-controls','editor-copilot');
+    el.setAttribute('aria-expanded',String(!!drawer));
+    el.onclick=()=>open(el);host.append(el);
+  }
+  function binding(){
+    const state=ui().state;
+    if(state.missingAttachment || !document.querySelector('#stage '+triggerSelector))return null;
+    if(state.route==='characters' && state.cardView!=='gallery'){
+      const card=byId(lib().characters,state.sel.character);
+      if(card)return {page:'character',id:card.id,entryId:null,peer:byId(lib().worldBooks,card.embeddedBookId ?? card.source?.embeddedBookId)?.id ?? null};
+    }
+    if(state.route==='lore'){
+      const book=byId(lib().worldBooks,state.sel.book);
+      if(book){
+        const readers=root.TAWorkRelations.readers(lib(),book.id);
+        return {page:'world',id:book.id,entryId:byId(book.entries,state.sel.entry)?.id ?? null,
+          peer:(byId(readers,state.sel.character) || readers[0])?.id ?? null};
+      }
+    }
+    return null;
+  }
+  function create(b){
+    return {page:b.page,id:b.id,entryId:b.entryId,peer:b.peer,manual:false,mode:'auto',selectedIds:[],
+      cardFields:core().defaults(ui().state.openFold?.char),bookRange:b.page==='character'?'none':b.entryId==null?'book':'current',
+      instruction:'',followup:'',plan:null,confirmation:null,receipt:null,controller:null,saving:false,unchecked:new Set(),live:null,error:''};
+  }
+  function invalidate(s){
+    s.controller?.abort();s.controller=null;s.plan=null;s.revision=null;s.confirmation=null;s.followup='';s.live=null;s.error='';s.unchecked.clear();
+  }
+  function sync(){
+    if(!drawer)return;
+    const b=binding();
+    if(!b){close(false);return;}
+    if(!session || b.page!==session.page || !same(b.id,session.id)){
+      if(session)invalidate(session);
+      session=create(b);
+    }else{
+      const s=session, entriesChanged=!same(b.entryId,s.entryId);
+      if(s.peer!=null && !byId(s.page==='world'?lib().characters:lib().worldBooks,s.peer))s.manual=false;
+      const peerChanged=!s.manual && !same(s.peer,b.peer);
+      if(peerChanged || entriesChanged && !s.refreshing)invalidate(s);
+      if(peerChanged){s.peer=b.peer;s.selectedIds=[];}
+      s.entryId=b.entryId;
+      if(s.page==='world' && s.entryId==null)s.bookRange='book';
+    }
+    render();
+  }
+  function selection(s){
+    const cardPage=s.page==='character';
+    return {...s,cardId:cardPage?s.id:s.peer,bookId:cardPage?s.peer:s.id};
+  }
+  function round(s){
+    const extra={};
+    if(s.confirmation){
+      const p=s.confirmation;
+      extra.clarifications=root.TAPairReview.confirm(p.result,p.answers || [],p.correction || '');
+    }
+    if(s.revision){
+      extra.previousProposal=core().summarize(s.revision);
+      if(s.followup.trim())extra.followUpInstruction=s.followup.trim();
+    }
+    return {instruction:s.instruction.trim(),language:root.TAI18n.prefs.lang,...extra};
+  }
+  function prepare(s){
+    // Both actions share one displayed list, even on protocols with different system envelopes.
+    return core().build(lib(),selection(s),round(s),ctx=>Math.max(...['copilot:clarify','copilot:revise'].map(task=>root.NIJANModel.editEnvelopeSize(ctx,task))));
+  }
+  function heading(s){
+    const chosen=selection(s),card=byId(lib().characters,chosen.cardId),book=byId(lib().worldBooks,chosen.bookId);
+    const entry=byId(book?.entries,s.entryId),names=s.page==='character'?[card?.name]:[book?.name,entry?.comment];
+    get('[data-copilot-work]').textContent=names.filter(Boolean).join(' / ');
+    return {card,book};
+  }
+  function picker(rows,selected,key){
+    const duplicates=root.TAWorkRelations.duplicateNames(rows);
+    return '<label class="field">'+label(key)+'<select data-copilot-peer><option value="">'+label('不选用')+'</option>'+
+      rows.map(row=>'<option data-no-translate value="'+esc(row.id)+'" '+(same(row.id,selected)?'selected':'')+'>'+
+        esc(root.TAWorkPage.itemLabel(row,duplicates))+'</option>').join('')+'</select></label>';
+  }
+  function options(s,book){
+    if(s.page==='character'){
+      const fields=root.TAPairReview.fields.character;
+      return picker(lib().worldBooks,s.peer,'参考世界书')+'<details data-copilot-fields><summary>'+esc(tr('copilot.fieldCount',{count:s.cardFields.length}))+
+        '</summary><div class="copilot-fields">'+fields.map(f=>'<label class="check"><input type="checkbox" data-copilot-field="'+f+'" '+
+          (s.cardFields.includes(f)?'checked':'')+'>'+label(root.NIJANAI.CARD_FIELDS[f])+'</label>').join('')+'</div>'+
+        button('全选常用栏位','data-copilot-all-fields')+'</details>'+
+        (book?'<label class="check"><input type="checkbox" data-copilot-linked '+(s.bookRange==='book'?'checked':'')+'>'+label('允许同时修改世界书')+'</label>':'');
+    }
+    return picker(lib().characters,s.peer,'参考角色卡')+
+      '<label class="field">'+label('条目修改范围')+'<select data-copilot-range>'+
+      (s.entryId==null?'':'<option value="current" '+(s.bookRange==='current'?'selected':'')+'>'+label('只改当前条目')+'</option>')+
+      '<option value="book" '+(s.bookRange==='book'?'selected':'')+'>'+label('全书增删改')+'</option></select></label>';
+  }
+  function scopeControls(s,book){
+    if(!book)return '';
+    return '<label class="field">'+label('世界书参考范围')+'<select data-ref-book-mode>'+
+      Object.entries(modes).map(([value,key])=>'<option value="'+value+'" '+(s.mode===value?'selected':'')+'>'+label(key)+'</option>').join('')+'</select></label>'+
+      (s.mode!=='selected'?'':'<div data-copilot-manual>'+book.entries.filter(e=>s.page!=='world' || !same(e.id,s.entryId)).map(e=>
+        '<label class="check"><input type="checkbox" data-ref-entry="'+esc(e.id)+'" '+(s.selectedIds.some(id=>same(id,e.id))?'checked':'')+'>'+
+          author(e.comment || String(e.id))+'</label>').join('')+'</div>');
+  }
+  function paintScope(){
+    if(!drawer)return;
+    const s=session,{card,book}=heading(s),prepared=prepare(s),info=root.NIJANAI.describeReference(prepared.input.reference);
+    const scope=get('[data-copilot-scope]'), stats=info.book;
+    scope.dataset.overLimit=String(prepared.overLimit);
+    get('[data-ref-card]').innerHTML=card?label('参考角色卡')+' · '+author(card.name)+' · '+esc(tr('ref.tokens',info.card)):
+      label(s.page==='world'?'仅世界书模式':'未选参考角色卡');
+    get('[data-ref-count]').innerHTML=book?author(book.name)+' · '+esc(tr('ref.count',stats)):'';
+    get('[data-ref-targets]').textContent=stats.targets?tr('ref.targets',{count:stats.targets}):'';
+    get('[data-ref-included] ul').innerHTML=stats.entries.map(e=>'<li data-ref-included-id="'+esc(e.id)+'" data-no-translate>'+esc(e.name || String(e.id))+'</li>').join('');
+    const details=get('[data-ref-included]');details.hidden=!book;
+    get('[data-ref-notice]').textContent=prepared.overLimit?tr('ref.limit',{count:stats.fitEntries}):
+      s.mode==='auto' && stats.omitted?tr('ref.omitted',{count:stats.omitted}):book && !stats.omitted?tr('完整参考'):'';
+    const busy=!!s.controller || s.saving;
+    for(const el of drawer.querySelectorAll('[data-copilot-action],[data-pair-confirm],[data-copilot-refine]')){
+      const revise=el.dataset.copilotAction!=='clarify';
+      el.disabled=busy || prepared.overLimit || revise && s.page==='character' && !s.cardFields.length && s.bookRange==='none' ||
+        el.hasAttribute('data-copilot-refine') && !s.followup.trim();
+    }
+  }
+  function scheduleScope(){
+    if(scopeFrame)cancelAnimationFrame(scopeFrame);
+    scopeFrame=requestAnimationFrame(()=>{scopeFrame=0;paintScope();});
+  }
+  function live(){
+    if(!drawer)return;
+    const s=session,box=get('[data-copilot-live]'),record=s.live;
+    box.hidden=!s.controller && !record && !s.error;
+    box.dataset.running=String(!!s.controller);
+    get('[data-copilot-phase]').textContent=s.error || (s.controller?tr(phases[record?.phase] || phases.waiting):
+      record?tr(({cancelled:'已停止',error:'未完成',validated:'已校验',received:'正在校验'})[record.status] || '已校验'):'');
+    const reasoning=get('[data-copilot-thinking]');
+    reasoning.textContent=record?.reasoning || '';reasoning.hidden=!reasoning.textContent;
+    get('[data-copilot-stop]').hidden=!s.controller;
+  }
+  root.addEventListener('nijan-task',event=>{
+    const s=session,r=event.detail;
+    if(!s?.controller || root.NIJANModel.recordFor(s.controller.signal)?.id!==r.id)return;
+    s.live={phase:r.phase,status:r.status,reasoning:root.TASystemMessagePanel.clean(r.reasoning)};
+    live();
+  });
+  function showError(s,error,taskId){
+    s.error=root.TASystemMessagePanel.clean(tr(error.message));live();
+    ui().toast(s.error,{kind:'error',taskId});
+  }
+  function showPlan(s){
+    const host=get('[data-copilot-result]'),plan=s.plan;
+    if(!plan)return;
+    const busy=!!s.controller || s.saving;
+    if(plan.task==='copilot:clarify'){
+      root.TAPairReviewPanel.clarifyCard(host,plan,()=>send('revise'),scheduleScope,busy,[['revise','按此生成改稿']]);
+      host.querySelector('[data-pair-confirm]').dataset.copilotConfirm='';
+      return;
+    }
+    host.innerHTML='<p data-no-translate>'+esc(plan.result.summary)+'</p>'+plan.operations.map(op=>{
+      const item=plan.result.suggestions[op.index],preview=root.TAPairReviewPanel.operationPreview(op);
+      const locked=op.applied || op.rejected,field=root.NIJANAI.CARD_FIELDS[op.field] || root.NIJANAI.ENTRY_FIELDS[op.field];
+      const value=v=>esc(Array.isArray(v)?v.join('\n'):v ?? '');
+      const body=op.kind==='set'?'<p>'+label(field || op.field)+'</p><details><summary>'+label('采用前原文')+
+        '</summary><pre data-no-translate>'+value(op.before)+'</pre></details><p>'+label('建议改为')+'</p><pre data-no-translate>'+value(op.after)+'</pre>':preview.body;
+      return '<article data-copilot-operation="'+esc(op.key)+'" data-kind="'+op.kind+'"><label class="check"><input type="checkbox" data-copilot-check '+
+        (locked || busy?' disabled':'')+(!locked && !s.unchecked.has(op.key)?' checked':'')+'>'+preview.tag+' '+author(op.label)+'</label>'+body+
+        '<details><summary>'+label('pair.sources')+'</summary>'+item.sources.map(src=>'<blockquote data-no-translate>'+esc(src.quote || tr('pair.blank'))+'</blockquote>').join('')+'</details>'+
+        (locked?'<p>'+label(op.applied?'已采用':'已跳过')+'</p>':'<div class="row">'+button('采用这条','data-copilot-apply')+button('先跳过','data-copilot-skip')+'</div>')+'</article>';
+    }).join('')+button('采用勾选的修改','data-copilot-apply-checked','btn btn-primary')+
+      '<label class="field">'+label('不满意？继续微调这份方案')+'<textarea rows="2" data-no-translate data-copilot-followup>'+esc(s.followup)+'</textarea></label>'+
+      button('按新意见微调','data-copilot-refine');
+    get('[data-copilot-apply-checked]').disabled=busy || !host.querySelector('[data-copilot-check]:checked');
+  }
+  function render(){
+    if(!drawer)return;
+    const s=session,body=get('[data-copilot-body]'),{book}=heading(s);
+    const expanded=[...body.querySelectorAll('details[open]')].map(el=>el.dataset.copilotFields!==undefined?'[data-copilot-fields]':
+      el.dataset.refIncluded!==undefined?'[data-ref-included]':null).filter(Boolean);
+    const scroll=body.scrollTop,focus=document.activeElement;
+    const attribute=body.contains(focus) && Array.from(focus.attributes).find(a=>/^data-(copilot-|ref-book-mode|ref-entry)/.test(a.name));
+    body.innerHTML='<fieldset data-copilot-options>'+options(s,book)+'</fieldset>'+
+      '<section data-copilot-scope><h3>'+label('本次发给 AI 的参考资料')+'</h3><p data-ref-card></p>'+scopeControls(s,book)+
+      '<p data-ref-count></p><p data-ref-targets></p><details data-ref-included><summary>'+label('查看本次包含的参考条目')+
+      '</summary><ul></ul></details><p data-ref-notice role="status"></p></section>'+
+      '<label class="field">'+label('写作要求')+'<textarea data-no-translate data-copilot-instruction rows="3">'+esc(s.instruction)+'</textarea></label>'+
+      '<div class="row">'+button('先核对理解','data-copilot-action="clarify"')+button('请 AI 改稿','data-copilot-action="revise"','btn btn-primary')+'</div>'+
+      '<section data-copilot-live><div class="row"><span data-copilot-phase data-no-translate role="status"></span>'+button('停止','data-copilot-stop')+
+      '</div><pre data-copilot-thinking data-no-translate></pre></section><section data-copilot-result></section>'+
+      (s.receipt?button('撤销上一次应用','data-copilot-undo'):'');
+    showPlan(s);
+    if(s.controller || s.saving){
+      for(const control of body.querySelectorAll('input,select,textarea,button'))control.disabled=!control.hasAttribute('data-copilot-stop');
+    }
+    paintScope();live();
+    for(const selector of expanded)get(selector).open=true;
+    if(attribute)body.querySelector('['+attribute.name+'="'+CSS.escape(attribute.value)+'"]')?.focus({preventScroll:true});
+    body.scrollTop=scroll;
+  }
+  async function send(intent){
+    const s=session;
+    if(!drawer || s.controller || s.saving)return;
+    const {input,overLimit}=prepare(s);
+    if(overLimit){paintScope();return;}
+    const task='copilot:'+intent,guard=core().capture(lib(),core().works(input)),controller=new AbortController();
+    s.controller=controller;s.error='';s.live=null;render();
+    try{
+      const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal});
+      if(session!==s || s.controller!==controller || controller.signal.aborted)return;
+      core().assertCurrent(lib(),guard);
+      s.plan=root.NIJANAI.proposal(lib(),task,result,input);
+      if(intent==='clarify')s.confirmation=s.plan;
+      else s.revision=s.plan;
+      s.unchecked.clear();s.followup='';
+    }catch(error){
+      if(session===s && s.controller===controller && !controller.signal.aborted)showError(s,error,root.NIJANModel.recordFor(controller.signal)?.id);
+    }finally{
+      if(s.controller===controller){s.controller=null;if(session===s)render();}
+    }
+  }
+  async function write(undo,keys){
+    const s=session;
+    if(!drawer || s.controller || s.saving)return;
+    s.saving=true;s.error='';render();
+    try{
+      if(undo){
+        const {receipt,plan}=s.receipt,restored=structuredClone(plan),next=structuredClone(lib());
+        root.NIJANAI.undo(next,receipt,restored);
+        const works=[],scopes=[];
+        for(const op of receipt.operations){
+          const kind=op.path[0],item=byId(lib()[kind],op.id);
+          if(!works.some(([k,r])=>k===kind && same(r.id,item.id))){works.push([kind,item]);scopes.push([kind,item.id]);}
+        }
+        await root.TAHistory.commitWorks(next,works,{reason:'回滚前',historyRequired:true,recordChanges:true,scopes});
+        Object.assign(plan,restored);s.receipt=null;
+        if(s.plan!==plan){s.plan=null;s.revision=null;s.confirmation=null;s.followup='';}
+      }else{
+        const plan=s.plan,receipt=await root.TAHistory.apply(plan,keys);
+        s.receipt={receipt,plan};
+      }
+      s.refreshing=true;ui().renderStage();
+    }catch(error){if(s===session)showError(s,error);}
+    finally{s.saving=false;s.refreshing=false;if(s===session)render();}
+  }
+  function handleClick(event){
+    const el=event.target.closest('button');
+    if(!el || el.disabled)return;
+    const s=session,op=s.plan?.operations.find(o=>o.key===el.closest('[data-copilot-operation]')?.dataset.copilotOperation);
+    if(el.matches('[data-copilot-close]'))close();
+    else if(el.matches('[data-copilot-stop]'))s.controller?.abort();
+    else if(el.matches('[data-copilot-all-fields]')){invalidate(s);s.cardFields=[...root.TAPairReview.fields.character];render();}
+    else if(el.dataset.copilotAction)send(el.dataset.copilotAction);
+    else if(el.matches('[data-copilot-refine]'))send('revise');
+    else if(el.matches('[data-copilot-apply]') && op)write(false,[op.key]);
+    else if(el.matches('[data-copilot-skip]') && op){op.rejected=true;render();}
+    else if(el.matches('[data-copilot-apply-checked]'))write(false,s.plan.operations.filter(o=>!o.rejected && !o.applied && !s.unchecked.has(o.key)).map(o=>o.key));
+    else if(el.matches('[data-copilot-undo]'))write(true);
+  }
+  function handleChange(event){
+    const el=event.target,s=session;
+    if(el.matches('[data-copilot-check]')){
+      const key=el.closest('article').dataset.copilotOperation;
+      if(el.checked)s.unchecked.delete(key);else s.unchecked.add(key);
+      get('[data-copilot-apply-checked]').disabled=!get('[data-copilot-check]:checked');return;
+    }
+    if(!el.matches('[data-copilot-peer],[data-copilot-field],[data-copilot-linked],[data-copilot-range],[data-ref-book-mode],[data-ref-entry]'))return;
+    invalidate(s);
+    if(el.matches('[data-copilot-peer]')){
+      s.manual=true;s.peer=byId(s.page==='character'?lib().worldBooks:lib().characters,el.value)?.id ?? null;
+      s.selectedIds=[];s.receipt=null;if(s.page==='character')s.bookRange='none';
+    }else if(el.matches('[data-copilot-field]'))s.cardFields=[...drawer.querySelectorAll('[data-copilot-field]:checked')].map(c=>c.dataset.copilotField);
+    else if(el.matches('[data-copilot-linked]'))s.bookRange=el.checked?'book':'none';
+    else if(el.matches('[data-copilot-range]'))s.bookRange=el.value;
+    else if(el.matches('[data-ref-book-mode]'))s.mode=el.value;
+    else s.selectedIds=[...drawer.querySelectorAll('[data-ref-entry]:checked')].map(c=>c.dataset.refEntry);
+    render();
+  }
+  function position(){
+    if(!drawer)return;
+    const main=drawer.parentElement,stage=document.getElementById('stage');
+    drawer.style.setProperty('--copilot-top',Math.max(0,stage.getBoundingClientRect().top-main.getBoundingClientRect().top)+'px');
+  }
+  function leftInput(event){
+    if(event.target.closest('#stage'))scheduleScope();
+  }
+  function escape(event){
+    if(event.key!=='Escape' || event.defaultPrevented || document.querySelector('dialog[open],#modal-root.show,[popover]:popover-open'))return;
+    event.preventDefault();close();
+  }
+  function open(trigger){
+    opener=trigger;
+    if(drawer){get('[data-copilot-close]').focus();return;}
+    const main=document.querySelector('.main');
+    drawer=document.createElement('aside');drawer.id='editor-copilot';drawer.dataset.copilotDrawer='';
+    drawer.setAttribute('aria-labelledby','copilot-title');
+    drawer.innerHTML='<header><div><h2 id="copilot-title">'+label('AI 写作助手')+'</h2><p data-copilot-work data-no-translate></p></div>'+
+      button('关闭','data-copilot-close')+'</header><div data-copilot-body></div>';
+    main.append(drawer);main.classList.add('copilot-open');position();sync();
+    drawer.onclick=handleClick;drawer.onchange=handleChange;
+    drawer.oninput=e=>{
+      if(e.target.matches('[data-copilot-instruction]'))session.instruction=e.target.value;
+      if(e.target.matches('[data-copilot-followup]')){
+        session.followup=e.target.value;
+        paintScope();
+        return;
+      }
+      scheduleScope();
+    };
+    observer=new ResizeObserver(position);
+    for(const el of main.children)if(el!==drawer)observer.observe(el);
+    document.addEventListener('keydown',escape);document.addEventListener('input',leftInput);document.addEventListener('change',leftInput);
+    document.querySelectorAll(triggerSelector).forEach(el=>el.setAttribute('aria-expanded','true'));
+    get('[data-copilot-close]').focus({preventScroll:true});
+  }
+  function close(restore=true){
+    if(!drawer)return;
+    const panel=drawer,wasHeader=opener?.closest('.ws-editor-heading');
+    session?.controller?.abort();if(session)session.controller=null;
+    drawer=null;observer?.disconnect();cancelAnimationFrame(scopeFrame);scopeFrame=0;
+    document.removeEventListener('keydown',escape);document.removeEventListener('input',leftInput);document.removeEventListener('change',leftInput);
+    panel.parentElement.classList.remove('copilot-open');panel.inert=true;panel.removeAttribute('id');panel.removeAttribute('data-copilot-drawer');panel.dataset.closing='';
+    const animations=panel.getAnimations().filter(a=>a.animationName==='copilot-out');
+    if(animations.length)Promise.allSettled(animations.map(a=>a.finished)).then(()=>panel.remove());else panel.remove();
+    document.querySelectorAll(triggerSelector).forEach(el=>el.setAttribute('aria-expanded','false'));
+    if(restore)(opener?.isConnected?opener:(wasHeader && document.querySelector('.ws-editor-heading '+triggerSelector)) || document.querySelector(triggerSelector))?.focus();
+  }
+  root.TAEditorCopilotPanel={mount,sync};
 })(globalThis);
 (function(root) {
   'use strict';

@@ -196,7 +196,7 @@
     return root.TAUI.commitLibrary(next,rows,false,draft,options);
   }
   function preview(plan, keys, library = root.TAUI.state.lib) {
-    const chosen = plan.operations.filter(op => !op.applied && !(plan.task==='pair-review' && op.rejected) && (!keys || keys.includes(op.key)));
+    const chosen = plan.operations.filter(op => !op.applied && !(['pair-review','copilot:revise'].includes(plan.task) && op.rejected) && (!keys || keys.includes(op.key)));
     const targets = new Map();
     for (const op of chosen) {
       const kind = op.path[0];
@@ -221,6 +221,7 @@
     await commitWorks(next,works,{reason,historyRequired:true,recordChanges:true,draft,
       scopes:scoped ? works.map(([kind,item])=>[kind,item.id]) : undefined});
     if(draft){delete plan.draftRevision;delete plan.draftSaveError;}
+    if(receipt.guard)plan.guard=receipt.guard;
     for (const op of receipt.operations) plan.operations.find(row=>row.key===op.key).applied = true;
     return receipt;
   }

@@ -145,9 +145,10 @@ await publish('js/authoring-preview.js', [
   compile('src/authoring/status-builder.ts'),
   compile('src/authoring/portrait-studio.ts'), compile('src/authoring/publish-kit.ts'),
   compile('src/authoring/vision-card.ts'), compile('src/authoring/lore-extractor.ts'),
+  compile('src/authoring/editor-copilot.ts'),
   ...await Promise.all(['phrases','panel','status-builder-phrases','status-builder-panel',
     'publish-studio-phrases','portrait-studio-panel','publish-kit-panel',
-    'system-messages-phrases','system-messages-panel',
+    'system-messages-phrases','system-messages-panel','editor-copilot-phrases','editor-copilot-panel',
     'ai-extract-phrases','ai-extract-panel','vision-card-panel','lore-extractor-panel'].map(async name =>
     (await readFile(path.join(root,'src/authoring/'+name+'.js'),'utf8')).trimEnd())),
 ]);

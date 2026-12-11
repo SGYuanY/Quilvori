@@ -764,6 +764,7 @@
         root.TAI18n.localize(document.getElementById('modal-root'));
       }
       root.TASearch?.focus(stage, state.route);
+      root.TAEditorCopilotPanel?.sync();
       sweepPreviews();
     } catch (error) {
       console.error(error);

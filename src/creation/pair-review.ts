@@ -1,6 +1,6 @@
 // The model receives only the selected manuscripts. Resolve every quotation and
 // replacement against that input before building ordinary, undoable field edits.
-(() => {
+function createQuilvoriPairReview() {
   type Id = string | number;
   type ObjectValue = Record<string, unknown>;
   type Row = ObjectValue & {id: Id};
@@ -74,11 +74,11 @@
     return {card:project(card,'character'),book:{...project(book,'book'),entries:entries.map(row=>project(row,'entry')),
       scope:{mode:wanted?'selected_entries':'full',totalEntries:book.entries.length}}};
   }
-  function targets(card:Row,book:Book) {
-    const entries=new Map(book.entries.map(row=>[String(row.id),row]));
+  function targets(card:Row|null,book:Book|null) {
+    const entries=new Map(book?.entries.map(row=>[String(row.id),row]));
     return (target:Target,id:Id)=>{
       if(target==='entry')return entries.get(String(id));
-      const row=target==='character'?card:book;return String(row.id)===String(id)?row:undefined;
+      const row=target==='character'?card:book;return row && app.TAStore.sameId(row.id,id)?row:undefined;
     };
   }
   type Lookup=ReturnType<typeof targets>;
@@ -122,13 +122,7 @@
     requireValue(Array.isArray(proposed) &&
       Array.isArray(additions) && Array.isArray(removals),'pair.invalid');
     requireValue(intent==='revise' || !(proposed.length || additions.length || removals.length),'pair.adviceOnly');
-    const sources=item.sources.map((source:unknown)=>{
-      const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
-      const parts=Array.isArray(value)?value:[value];
-      requireValue(typeof quote==='string' && (quote.trim() ? parts.some(v=>typeof v==='string' && v.includes(quote)) :
-        quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
-      return {...address,quote};
-    });
+    const sources=item.sources.map((source:unknown)=>citation(source,lookup));
     const adds=[...additions], dels=[...removals], edits=[];
     for(const change of proposed){
       if(change?.action==='add_entry'){
@@ -149,13 +143,27 @@
     });
     const seen=new Set<string>();
     const changes=edits.map((change:unknown)=>{
-      const {address,input}=locate(change,lookup),value=input.value;
-      requireValue(arrayFields.has(address.field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
+      const {address,input}=locate(change,lookup),value=replacement(address.field,input.value);
       const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
       requireValue(!seen.has(key) && !(address.target==='entry' && deleted.has(String(address.id))),'pair.duplicate');seen.add(key);
       return {...address,value:value as TextValue};
     });
     return {title:item.title,advice:item.advice,sources,changes,...(addEntries.length?{addEntries}:{}),...(deleteEntries.length?{deleteEntries}:{})};
+  }
+  function citation(source:unknown,lookup:Lookup):Citation {
+    const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
+    const parts=Array.isArray(value)?value:[value];
+    requireValue(typeof quote==='string' && (quote.trim() ? parts.some(v=>typeof v==='string' && v.includes(quote)) :
+      quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
+    return {...address,quote};
+  }
+  function replacement(field:string,value:unknown):TextValue {
+    requireValue(arrayFields.has(field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
+    return value as TextValue;
+  }
+  function newEntry(added:Addition,id:Id) {
+    return {keys:[],secondaryKeys:[],enabled:true,constant:false,selective:true,position:'before_char',
+      depth:4,order:100,outletName:'',...app.structuredClone(added),id};
   }
   function keptBy(request:Request):OpSummary[] {
     const prev=request.previousProposal;
@@ -244,8 +252,7 @@
           label:String(change.target==='entry'?row.comment||row.id:row.name||row.id),adviceIndex});
       }
       for(const added of item.addEntries ?? []){
-        const value={keys:[],secondaryKeys:[],enabled:true,constant:false,selective:true,position:'before_char',
-          depth:4,order:100,outletName:'',...app.structuredClone(added),id:uid('lore')};
+        const value=newEntry(added,uid('lore'));
         operations.push({key:uid('op'),kind:'add-entry',path:['worldBooks'],id:book.id,value,label:added.comment,adviceIndex});
       }
       for(const deletion of item.deleteEntries ?? []){
@@ -312,5 +319,7 @@
     '如有 clarifications，严格以核对后的理解、回答和作者纠正为准。如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿。',
     '角色字段可修改 '+fields.character.join(', ')+'。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
   ].join('\n');
-  Object.assign(globalThis,{TAPairReview:{manuscripts,validate,proposal,checkSources,confirm,summarize,followup,prompt,clarifyPrompt}});
-})();
+  return {manuscripts,validate,proposal,checkSources,confirm,summarize,followup,prompt,clarifyPrompt,
+    fields,project,targets,locate,citation,replacement,addition,newEntry,understanding};
+}
+Object.assign(globalThis,{TAPairReview:createQuilvoriPairReview()});
