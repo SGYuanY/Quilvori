@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
+import './regex-workshop.mjs';
 import {webcrypto} from 'node:crypto';
 
 function environment(){

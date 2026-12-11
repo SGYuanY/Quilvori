@@ -443,23 +443,49 @@
         'place-items place-content place-self color background opacity box-shadow border border-radius outline outline-offset accent-color color-scheme ' +
         'font line-height letter-spacing word-spacing text-align text-indent text-shadow text-decoration text-transform text-overflow white-space word-break ' +
         'overflow-wrap vertical-align list-style list-style-type list-style-position table-layout border-collapse border-spacing caption-side ' +
-        'object-fit object-position aspect-ratio transform transform-origin visibility isolation columns column-count column-width').split(' '));
+        'object-fit object-position aspect-ratio transform transform-origin visibility isolation columns column-count column-width ' +
+        'animation animation-name animation-duration animation-timing-function animation-iteration-count animation-direction animation-delay animation-fill-mode ' +
+        'backdrop-filter filter').split(' '));
     const family = /^(?:margin|padding|inset)(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?$|^border-(?:[a-z-]+)$|^background-(?:color|image|size|position|repeat|origin|clip|attachment|blend-mode)$|^flex-(?:grow|shrink|basis|direction|wrap|flow)$|^grid-(?:template(?:-columns|-rows|-areas)?|auto-(?:flow|columns|rows)|(?:row|column)(?:-start|-end|-gap)?|gap)$|^font-(?:size|family|weight|style|variant|stretch)$|^text-decoration-(?:line|color|style|thickness)$/;
     const functions = new Set(('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark var calc min max clamp ' +
         'linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient ' +
         'repeat minmax fit-content matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scale3d ' +
         'rotate rotatex rotatey rotatez skew skewx skewy perspective').split(' '));
-    function cssValue(value) {
+    function cssValue(value, property = '') {
         if (/[\\@<>{}\u0000-\u0008\u000b\u000e-\u001f]/.test(value))
             return false;
         // Remove only individually verified raster URLs before checking the remaining tokens.
         const remaining = value.replace(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]+))\s*\)/gi, (token, a, b, c) => raster(a ?? b ?? c) ? 'none' : token);
         if (/[:;]|\/\//.test(remaining))
             return false;
+        // These properties have their own function grammar. Reject indirection and URLs here,
+        // including local image data, before accepting a whole filter list.
+        if (property === 'backdrop-filter')
+            return /^(?:none|blur\(\s*(?:0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|vw|vh))\s*\))$/i.test(value);
+        if (property === 'filter') {
+            if (value.toLowerCase() === 'none')
+                return true;
+            const filter = /\s*(?:(?:brightness|saturate)\(\s*(?:\d+(?:\.\d+)?|\.\d+)%?\s*\)|drop-shadow\((?:[-#\w.,% \t]|(?:rgb|rgba|hsl|hsla)\([-\d.,%\s/]+\))+\))/iy;
+            let at = 0;
+            while (at < value.length) {
+                filter.lastIndex = at;
+                if (!filter.test(value))
+                    return false;
+                at = filter.lastIndex;
+            }
+            return true;
+        }
         // Consume complete identifiers even when there is no following parenthesis.
         // A long CSS variable, font name or color token must still cost a single scan.
         for (const match of remaining.matchAll(/([-\w\u0080-\uffff]+)(\s*\()?/g)) {
-            if (match[2] && !functions.has(match[1].toLowerCase()))
+            if (!match[2])
+                continue;
+            const fn = match[1].toLowerCase();
+            if (property === 'animation' || property === 'animation-timing-function') {
+                if (!['steps', 'cubic-bezier', 'linear'].includes(fn))
+                    return false;
+            }
+            else if (!functions.has(fn))
                 return false;
         }
         return true;
@@ -494,12 +520,18 @@
             if (colon < 1)
                 continue;
             const prop = decl.slice(0, colon).trim(), key = prop.toLowerCase(), value = decl.slice(colon + 1).trim();
-            if (value && (properties.has(key) || family.test(key) || /^--[\w-]+$/.test(prop)) && cssValue(value))
+            if (value && (properties.has(key) || family.test(key) || /^--[\w-]+$/.test(prop)) && cssValue(value, key))
                 kept.push(prop + ':' + value);
         }
         return kept.join(';');
     }
-    function stylesheet(input, nesting = 0) {
+    function frameSelector(selector) {
+        return selector.split(',').every(part => {
+            const step = part.trim();
+            return /^(from|to)$/i.test(step) || /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(step) && parseFloat(step) <= 100;
+        });
+    }
+    function stylesheet(input, nesting = 0, frames = false) {
         if (nesting > 4)
             return '';
         const css = cleanComments(input), rules = [];
@@ -523,7 +555,21 @@
                 break;
             const body = css.slice(start, close - 1);
             start = close;
-            if (/^@media\s+[\w\s():.,%/-]+$/i.test(selector)) {
+            if (frames) {
+                if (frameSelector(selector)) {
+                    const safe = declarations(body);
+                    if (safe)
+                        rules.push(selector + '{' + safe + '}');
+                }
+                continue;
+            }
+            const name = /^@keyframes\s+((?:-?[a-z_\u0080-\uffff]|--)[\w\u0080-\uffff-]*)$/i.exec(selector)?.[1];
+            if (name && !/^(?:none|initial|inherit|unset|revert|revert-layer|default)$/i.test(name)) {
+                const nested = stylesheet(body, nesting + 1, true);
+                if (nested)
+                    rules.push('@keyframes ' + name + '{' + nested + '}');
+            }
+            else if (/^@media\s+[\w\s():.,%/-]+$/i.test(selector)) {
                 const nested = stylesheet(body, nesting + 1);
                 if (nested)
                     rules.push(selector + '{' + nested + '}');
@@ -534,7 +580,7 @@
                     rules.push(selector + '{' + safe + '}');
             }
         }
-        return rules.join('\n');
+        return rules.join(frames ? '' : '\n');
     }
     function attributes(source, tag, svg) {
         const result = [], seen = new Set();
@@ -560,6 +606,7 @@
                 if (!value)
                     continue;
             }
+            else if (key === 'aria-hidden' && value === 'true') { /* decorative ornament */ }
             else if (['id', 'class', 'title', 'lang', 'dir', 'aria-label'].includes(key)) { /* inert text */ }
             else if (tag === 'img' && key === 'src' && raster(value)) { /* verified inline image */ }
             else if (tag === 'img' && key === 'alt') { /* inert text */ }
@@ -720,11 +767,15 @@
         return markdown(chunks.join('')).replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
     }
     const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; script-src 'none'; connect-src 'none'";
-    function srcdoc(input) {
+    function srcdoc(input, preview = {}) {
+        const palette = preview.background === 'dark' ? ':root{color-scheme:dark}body{background:#201d28;color:#f1eaf3}'
+            : preview.background === 'light' ? ':root{color-scheme:light}body{background:#f5efe6;color:#312c30}' : '';
+        const motion = preview.motion === 'off' ? '.qv-status{animation:none!important}'
+            : preview.motion === 'gentle' ? '.qv-status{animation-duration:12s!important}' : '';
         return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">' +
             '<meta name="color-scheme" content="light dark"><style>:root{color-scheme:light dark}body{margin:1rem;font:1rem/1.55 system-ui,sans-serif;' +
             'color:CanvasText;background:Canvas;overflow-wrap:anywhere}img{max-width:100%}pre{white-space:pre-wrap}table{border-collapse:collapse}' +
-            'th,td{padding:.2em .45em}summary{cursor:pointer}blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid GrayText}</style>' +
+            'th,td{padding:.2em .45em}summary{cursor:pointer}blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid GrayText}' + palette + motion + '</style>' +
             '</head><body>' + sanitize(input) + '</body></html>';
     }
     Object.assign(globalThis, { TAStatusPreview: { sanitize, srcdoc, inputLimit: limit } });
@@ -735,7 +786,14 @@
     const maxFields = 16;
     const limits = { title: 96, label: 64, value: 384, number: 1000000 };
     const kinds = { text: '短文本', meter: '数值进度条', badge: '状态徽章', fold: '折叠栏', note: '提示行' };
-    const themes = { starlight: '星缎暗夜', parchment: '宣纸卷轴', terminal: '终端面板', minimal: '极简清透' };
+    const themes = {
+        starlight: '星缎暗夜', parchment: '宣纸卷轴', terminal: '终端面板', minimal: '极简清透',
+        aurora: '极光流光玻璃', phone: '手机界面风', cyber: '赛博霓虹 HUD', scroll: '古风烫金卷轴',
+        gothic: '哥特暗金彩窗', bento: '双栏拼图卡片',
+    };
+    const motions = { none: '关闭动效', shimmer: '流光扫过', breathe: '柔和呼吸' };
+    const layouts = { single: '单栏', double: '双栏网格' };
+    const ornaments = { none: '无装饰', star: '星芒', feather: '羽毛', heart: '桃心', corner: '角花' };
     const presetNames = { romance: '日常恋爱', rpg: '冒险系统流', mystery: '古风悬疑' };
     const identity = text => text;
     const presets = {
@@ -800,9 +858,24 @@
         parchment: '--paper:#f5ecd9;--ink:#332c24;--muted:#615341;--accent:#794824;--edge:#a68a61;--well:#e7dac3;border-radius:3px;font-family:serif',
         terminal: '--paper:#102c2e;--ink:#dff9ed;--muted:#b3d7c9;--accent:#76edc1;--edge:#457e72;--well:#254747;border-radius:5px;font-family:monospace',
         minimal: '--paper:Canvas;--ink:CanvasText;--muted:CanvasText;--accent:AccentColor;--edge:GrayText;--well:color-mix(in srgb,CanvasText 9%,Canvas);border-radius:8px',
+        aurora: '--paper:linear-gradient(135deg,#132c38,#293a62 54%,#34264b);--ink:#effcff;--muted:#c4e4e8;--accent:#83f3df;--edge:#6bc7c9;--well:#263d5d;border-radius:18px;box-shadow:0 4px 20px #07192266',
+        phone: '--paper:#f5f7fb;--ink:#182033;--muted:#5c6680;--accent:#6b6ff5;--edge:#cdd4e5;--well:#e8ecf5;border-radius:22px;font-family:system-ui,sans-serif',
+        cyber: '--paper:linear-gradient(135deg,#0c1020,#15133a);--ink:#f5f4ff;--muted:#b8c1e8;--accent:#53f3ff;--edge:#a35cff;--well:#1b2050;border-radius:2px;box-shadow:0 0 18px #754cff66',
+        scroll: '--paper:linear-gradient(135deg,#5e3216,#8a531f 48%,#42220f);--ink:#ffedbd;--muted:#e4c683;--accent:#ffd66d;--edge:#d7a653;--well:#70451e;border-radius:5px;font-family:serif;box-shadow:inset 0 0 0 3px #d7a65366',
+        gothic: '--paper:linear-gradient(135deg,#15131d,#292130);--ink:#f6e8ce;--muted:#cfb9a1;--accent:#d5aa5a;--edge:#8f6b48;--well:#302638;border-radius:9px;box-shadow:inset 0 0 24px #0008',
+        bento: '--paper:#f0f4f1;--ink:#1b2926;--muted:#5d7069;--accent:#d36e4c;--edge:#9cb5aa;--well:#dfeae3;border-radius:16px',
     };
-    function stylesheet(theme) {
-        return '<style>' + [
+    const glyphs = { star: '✦', feather: '🪶', heart: '♥', corner: '❧' };
+    const skinDetails = {
+        aurora: '.qv-status-aurora{backdrop-filter:blur(12px);background:linear-gradient(115deg,#265f656e,#45346c98),var(--paper)}',
+        phone: '.qv-status-phone h3{margin-inline:auto;padding:.25em 1.15em;border:0;border-radius:2em;background:var(--ink);color:var(--well)}',
+        cyber: '.qv-status-cyber h3{letter-spacing:.12em;border-bottom:2px dashed var(--accent);text-shadow:0 0 .45em var(--accent)}',
+        scroll: '.qv-status-scroll h3{border-block:3px double var(--accent);text-align:center;padding:.35em}',
+        gothic: '.qv-status-gothic h3{border-radius:50% 50% 0 0;text-align:center;padding:.85em .5em .45em;background:repeating-linear-gradient(65deg,#522d42 0 1.6em,#806446 1.65em 1.72em,#293443 1.8em 3.4em)}',
+        bento: '.qv-status-bento .qv-row,.qv-status-bento details,.qv-status-bento .qv-note{border-radius:12px;background:var(--well);padding:.65em .8em}',
+    };
+    function stylesheet(theme, spec) {
+        const rules = [
             '.qv-status-' + theme + '{' + palettes[theme] + '}',
             '.qv-status{display:grid;gap:.65em;box-sizing:border-box;width:100%;max-width:38em;padding:1em 1.2em;color:var(--ink);background:var(--paper);border:1px solid var(--edge);overflow-wrap:anywhere}',
             '.qv-status h3{margin:0;padding-bottom:.4em;font-size:1.15em;border-bottom:1px solid var(--edge)}',
@@ -816,14 +889,36 @@
             '.qv-status .qv-range meter{display:block;width:100%;height:100%;opacity:0}',
             '.qv-status details{padding:.4em .65em;background:var(--well);border-radius:5px}',
             '.qv-status .qv-note{margin:0;color:var(--muted);font-size:.9em}',
-        ].join('\n') + '</style>';
+        ];
+        if (skinDetails[theme])
+            rules.push(skinDetails[theme]);
+        if (spec.layout === 'double')
+            rules.push('.qv-status-double{grid-template-columns:repeat(2,minmax(0,1fr))}', '.qv-status-double h3{grid-column:1/-1}');
+        if (spec.ornament && Object.hasOwn(glyphs, spec.ornament))
+            rules.push('.qv-status .qv-ornament{float:right;margin-inline-start:.5em;color:var(--accent)}');
+        if (spec.motion === 'shimmer')
+            rules.push('@keyframes qv-shimmer{from{background-position:180% 0}to{background-position:-80% 0}}', '.qv-status-motion-shimmer{background:linear-gradient(110deg,transparent 38%,#ffffff34 50%,transparent 62%),var(--paper);background-size:220% 100%,100% 100%;animation:qv-shimmer 7s linear infinite}');
+        if (spec.motion === 'breathe')
+            rules.push('@keyframes qv-breathe{from{filter:brightness(1)}50%{filter:brightness(1.13)}to{filter:brightness(1)}}', '.qv-status-motion-breathe{animation:qv-breathe 4.5s ease-in-out infinite}');
+        if (spec.motion === 'shimmer' || spec.motion === 'breathe')
+            rules.push('@media (prefers-reduced-motion: reduce){.qv-status-motion-' + spec.motion + '{animation:none}}');
+        return '<style>' + rules.join('\n') + '</style>';
     }
     function compileStatusBar(spec, t = identity) {
         const title = line(spec.title, limits.title).trim() || t('当前状态');
         const tag = normalizeTagName(spec.tagName);
         const theme = Object.hasOwn(themes, spec.theme) ? spec.theme : 'starlight';
+        const classes = ['qv-status', 'qv-status-' + theme];
+        if (spec.layout === 'double')
+            classes.push('qv-status-double');
+        if (spec.motion === 'shimmer' || spec.motion === 'breathe')
+            classes.push('qv-status-motion-' + spec.motion);
+        const accent = typeof spec.accentColor === 'string' && spec.accentColor.length === 7 && /^#[\da-f]{6}$/i.test(spec.accentColor)
+            ? ' style="--accent:' + spec.accentColor + '"' : '';
+        const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs, spec.ornament)
+            ? '<span class="qv-ornament" aria-hidden="true">' + glyphs[spec.ornament] + '</span>' : '';
         const sample = ['<' + tag + '>'], pattern = ['<' + tag + '>'];
-        const html = [templateLiteral(stylesheet(theme) + '<section class="qv-status qv-status-' + theme + '"><h3><code>') +
+        const html = [templateLiteral(stylesheet(theme, spec) + '<section class="' + classes.join(' ') + '"' + accent + '><h3>' + ornament + '<code>') +
                 replacementLiteral(title) + '</code></h3>'];
         let groups = 0;
         const group = () => '$' + (++groups);
@@ -877,7 +972,143 @@
             t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'), greetingBlock].join('\n');
         return { promptRule, regexScript, greetingBlock, sampleRendered: greetingBlock.replace(new RegExp(source, 'g'), replaceString) };
     }
-    Object.assign(globalThis, { TAStatusBuilder: { kinds, themes, presetNames, limits, maxFields, createPreset, normalizeTagName, compileStatusBar } });
+    Object.assign(globalThis, { TAStatusBuilder: { kinds, themes, motions, layouts, ornaments, presetNames, limits, maxFields, createPreset, normalizeTagName, compileStatusBar } });
+})();
+"use strict";
+// Shared by the status builder and regex editor. Authored patterns run only in the disposable Worker.
+(() => {
+    const app = globalThis;
+    const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+    const flags = { g: '全局全部替换', i: '忽略大小写', m: '按行首尾匹配', s: '点号跨行匹配' };
+    function updateFlag(input, flag, checked) {
+        const parsed = app.TAFormats.splitRegexInput(input);
+        if (parsed.error || !Object.hasOwn(flags, flag))
+            return input;
+        const next = new Set(parsed.flags ?? '');
+        if (checked)
+            next.add(flag);
+        else
+            next.delete(flag);
+        // Only escape unescaped delimiters. Preserve bare literal whitespace and existing escape pairs.
+        const source = (parsed.source ?? '').replace(/\\[^\r\n]|[/\r\n]/g, token => {
+            if (token === '/')
+                return '\\/';
+            if (token === '\r')
+                return '\\r';
+            return token === '\n' ? '\\n' : token;
+        });
+        return '/' + source + '/' + [...'gimsuy'].filter(key => next.has(key)).join('');
+    }
+    const scenes = {
+        think: { label: '隐藏模型思考标签', findRegex: '/<think>[\\s\\S]*?<\\/think>/gi', replaceString: '' },
+        thought: { label: '把括号心理改为斜体', findRegex: '/[(（]([^()（）\\r\\n]+)[)）]/g', replaceString: '*$1*' },
+        status: { label: '隐藏状态标签', findRegex: '/<status>[\\s\\S]*?<\\/status>/gi', replaceString: '' },
+        blank: { label: '删除多余连续空行', findRegex: '/\\r?\\n(?:[ \\t]*\\r?\\n){2,}/g', replaceString: '\n\n' },
+        action: { label: '去掉动作包裹星号', findRegex: '/\\*([^*\\r\\n]+)\\*/g', replaceString: '$1' },
+    };
+    function sceneExample(key, t) {
+        const line = t('雨停了。'), thought = t('也许该出发了。');
+        let original, expected = line;
+        switch (key) {
+            case 'think':
+            case 'status':
+                original = '<' + key + '>' + thought + '\n' + line + '</' + key + '>' + line;
+                break;
+            case 'thought':
+                original = '(' + thought + ') ' + line;
+                expected = '*' + thought + '* ' + line;
+                break;
+            case 'blank':
+                original = line + '\n\n\n\n' + thought;
+                expected = line + '\n\n' + thought;
+                break;
+            case 'action':
+                original = '*' + thought + '* ' + line;
+                expected = thought + ' ' + line;
+                break;
+        }
+        return { ...scenes[key], original, expected, unchanged: line };
+    }
+    function exampleForScript(script, t) {
+        const expression = script.findRegex, source = app.TAFormats.splitRegexInput(expression).source ?? expression;
+        const byScene = Object.entries(scenes).find(([, rule]) => rule.findRegex === expression);
+        if (byScene)
+            return sceneExample(byScene[0], t).original;
+        const tag = /<([a-z][\w-]*)>/i.exec(source)?.[1];
+        const line = t('雨停了。');
+        if (tag)
+            return '<' + tag + '>' + line + '</' + tag + '>' + line;
+        if (source.includes('\\*'))
+            return '*' + line + '*';
+        if (source.includes('“') || source.includes('"'))
+            return '“' + line + '”';
+        if (source.includes('…'))
+            return line + '……';
+        // Construct a short candidate for common literal, prefix, digit and word patterns.
+        const example = source.replace(/^\^|\$$/g, '').replace(/\[([^\]]+)\]/g, (_, chars) => chars.startsWith('^') ? 'a' : chars[0])
+            .replace(/\\([dwsntr])|\\(.)/g, (_, special, literal) => ({ d: '1', w: 'A', s: ' ', n: '\n', t: '\t', r: '\r' }[special] ?? literal))
+            .replace(/(.)\{(\d+)(?:,\d*)?\}/g, (_, char, min) => char.repeat(Math.min(32, Number(min))))
+            .replace(/\(\?:|[()?*+]/g, '').split('|')[0] ?? '';
+        return example || line;
+    }
+    function embedInCard(card, script) {
+        const metadata = card.stMetadata, extensions = metadata?.extensions, stored = extensions?.regex_scripts;
+        if (stored != null && !Array.isArray(stored))
+            throw new Error('卡内正则列表格式异常，未写入。');
+        const scripts = [...(stored ?? [])];
+        let index = scripts.findIndex(row => record(row) && app.TAStore.sameId(row.id, script.id));
+        if (index < 0 && script.scriptName)
+            index = scripts.findIndex(row => record(row) && row.scriptName === script.scriptName);
+        const incoming = app.structuredClone(script), previous = scripts[index];
+        if (index >= 0 && record(previous))
+            scripts[index] = { ...previous, ...incoming, id: previous.id ?? incoming.id };
+        else
+            scripts.push(incoming);
+        return { ...card, stMetadata: { ...metadata, extensions: { ...extensions, regex_scripts: scripts } } };
+    }
+    async function runChain(runner, scripts, sample, onStep, active) {
+        let output = sample;
+        for (const script of scripts) {
+            if (!active())
+                throw new Error('正则串联已停止。');
+            if (script.disabled)
+                continue;
+            const [trial] = await runner.run(script.findRegex, [output], script.replaceString ?? '');
+            if (!active())
+                throw new Error('正则串联已停止。');
+            onStep(script, trial);
+            if (!trial.ok)
+                throw new Error(trial.error);
+            output = trial.replaced;
+        }
+        return output;
+    }
+    function validateRevision(result) {
+        if (!record(result) || Object.keys(result).length !== 1 || !record(result.regex))
+            throw new Error('模型返回的正则修改格式不正确。');
+        const { findRegex, replaceString, scriptName } = result.regex;
+        if (typeof findRegex !== 'string' || !findRegex.length || typeof replaceString !== 'string' ||
+            scriptName !== undefined && typeof scriptName !== 'string' ||
+            Object.keys(result.regex).some(key => !['scriptName', 'findRegex', 'replaceString'].includes(key)))
+            throw new Error('模型返回的正则修改格式不正确。');
+        // The current name, ID and all Tavern switches remain owned by the script.
+        return { regex: { findRegex, replaceString } };
+    }
+    async function compareRevision(runner, before, after, sample) {
+        // A broken original can still be repaired. The proposal must compile and finish its own trial.
+        const [updated] = await runner.run(after.findRegex, [sample], after.replaceString ?? '');
+        if (!updated?.ok)
+            throw new Error(updated?.error || '正则表达式无法编译。');
+        let original;
+        try {
+            [original] = await runner.run(before.findRegex, [sample], before.replaceString ?? '');
+        }
+        catch (error) {
+            original = { ok: false, error: error.message, replaced: '' };
+        }
+        return { before: { ok: original.ok, error: original.error, output: original.replaced }, after: updated.replaced };
+    }
+    Object.assign(globalThis, { TARegexWorkshop: { flags, updateFlag, scenes, sceneExample, exampleForScript, embedInCard, runChain, validateRevision, compareRevision } });
 })();
 "use strict";
 // Source rectangles use image pixels. Output dimensions are integer PNG pixels.
@@ -1789,6 +2020,36 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ['目光闪烁','An evasive glance','泳ぐ視線','Бегающий взгляд','흔들리는 눈빛','หลบสายตา'],
     ['暗记','Secret mark','隠し印','Тайная метка','비밀 표식','เครื่องหมายลับ'],
     ['窗棂上有半枚墨印。','Half an ink seal marks the window lattice.','窓の格子に墨の印が半分残っている。','На оконной решётке видна половина чернильной печати.','창살에 먹으로 찍은 인장의 절반이 남아 있다.','บนซี่หน้าต่างมีรอยประทับหมึกอยู่ครึ่งดวง'],
+    ['极光流光玻璃','Aurora glass','オーロラガラス','Аврора','오로라 글라스','กระจกแสงออโรรา'],
+    ['手机界面风','Phone interface','スマホ画面風','Интерфейс телефона','휴대폰 인터페이스','สไตล์หน้าจอโทรศัพท์'],
+    ['赛博霓虹 HUD','Cyber neon HUD','サイバーネオン HUD','Киберпанк HUD','사이버 네온 HUD','HUD นีออนไซเบอร์'],
+    ['古风烫金卷轴','Gilded scroll','金箔古風巻物','Позолоченный свиток','금박 두루마리','ม้วนโบราณปิดทอง'],
+    ['哥特暗金彩窗','Gothic stained glass','ゴシック彩色窓','Готический витраж','고딕 스테인드글라스','กระจกสีโกธิก'],
+    ['双栏拼图卡片','Bento cards','2 列のタイルカード','Карточки бенто','벤토 카드','การ์ดเบนโตะสองคอลัมน์'],
+    ['关闭动效','Motion off','動きなし','Без анимации','동작 끄기','ปิดการเคลื่อนไหว'],
+    ['流光扫过','Shimmer','光が走る','Сияющий проход','빛이 흐르기','แสงระยิบพาดผ่าน'],
+    ['柔和呼吸','Gentle breathing','穏やかな呼吸','Мягкое дыхание','부드러운 호흡','หายใจอย่างนุ่มนวล'],
+    ['单栏','Single column','1 列','Одна колонка','한 열','คอลัมน์เดียว'],
+    ['双栏网格','Double-column grid','2 列グリッド','Две колонки','두 열 그리드','ตารางสองคอลัมน์'],
+    ['无装饰','No ornament','装飾なし','Без орнамента','장식 없음','ไม่มีเครื่องประดับ'],
+    ['星芒','Star','星','Звезда','별','ดาว'],
+    ['羽毛','Feather','羽根','Перо','깃털','ขนนก'],
+    ['桃心','Heart','ハート','Сердце','하트','หัวใจ'],
+    ['角花','Corner flourish','隅飾り','Угловой орнамент','모서리 장식','ลายมุม'],
+    ['主题色（可选）','Accent color (optional)','アクセント色（任意）','Акцентный цвет (необязательно)','강조 색상 (선택 사항)','สีเน้น (ไม่บังคับ)'],
+    ['预览环境','Preview environment','プレビュー環境','Среда предпросмотра','미리보기 환경','สภาพแวดล้อมตัวอย่าง'],
+    ['电脑宽','Desktop width','デスクトップ幅','Ширина компьютера','컴퓨터 너비','ความกว้างเดสก์ท็อป'],
+    ['手机宽','Phone width','スマホ幅','Ширина телефона','휴대폰 너비','ความกว้างโทรศัพท์'],
+    ['深色酒馆背景','Dark tavern background','暗い酒場の背景','Тёмный фон таверны','어두운 선술집 배경','พื้นหลังโรงเตี๊ยมมืด'],
+    ['浅色酒馆背景','Light tavern background','明るい酒場の背景','Светлый фон таверны','밝은 선술집 배경','พื้นหลังโรงเตี๊ยมสว่าง'],
+    ['查看底层代码（一般不用看）','View source code (usually unnecessary)','基礎コードを見る（通常は不要）','Показать исходный код (обычно не нужен)','원본 코드 보기 (보통 필요 없음)','ดูโค้ดพื้นฐาน (ปกติไม่จำเป็น)'],
+    ['同时写入角色卡内置正则（导出 PNG 自带，导入酒馆即用）','Also write an embedded regex to the character card (included in exported PNG)','カード内蔵の正規表現にも書き込む（PNG に含まれ、酒場へ導入後すぐ使えます）','Также записать встроенное правило в карточку (оно попадёт в PNG)','캐릭터 카드 내장 정규식에도 쓰기 (PNG로 내보내면 함께 들어갑니다)','เขียนนิพจน์ในตัวลงการ์ดด้วย (ติดไปกับ PNG และใช้ได้ทันทีในโรงเตี๊ยม)'],
+    ['动效','Motion','動き','Анимация','동작','การเคลื่อนไหว'],
+    ['排版','Layout','レイアウト','Разметка','레이아웃','การจัดวาง'],
+    ['边角装饰','Ornament','装飾','Орнамент','장식','เครื่องประดับ'],
+    ['预览宽度','Preview width','プレビュー幅','Ширина предпросмотра','미리보기 너비','ความกว้างตัวอย่าง'],
+    ['酒馆背景','Tavern background','酒場の背景','Фон таверны','선술집 배경','พื้นหลังโรงเตี๊ยม'],
+    ['使用皮肤默认色','Use theme color','テーマの色に戻す','Использовать цвет темы','테마 색상 사용','ใช้สีของธีม'],
   ];
   const row = values => Object.fromEntries(languages.map((lang,i) => [lang,values[i]]));
   root.TAI18n?.add(Object.fromEntries(phrases.map(values => [values[0],row(values)])),{
@@ -1821,7 +2082,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function mount(host,{cardId=null}={}) {
     const ui = root.TAUI, store = root.TAStore, esc = ui.esc;
     draft ??= {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
-      rule:false,greeting:false,script:false,kind:'text',receipt:null,notice:''};
+      rule:false,greeting:false,script:false,embed:false,kind:'text',receipt:null,notice:''};
     const labels = {post_history_instructions:'历史后指令',system_prompt:'系统提示词'};
     host.innerHTML = `<section class="status-builder" data-status-builder>
       <header class="sb-heading"><h2>${text('状态栏工坊')}</h2><a class="btn btn-small" href="regex.html" data-sb-back>${text('返回正则脚本')}</a></header>
@@ -1830,7 +2091,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           `<button type="button" class="btn btn-small" data-sb-preset="${key}">${text(label)}</button>`).join('')}</div>
           <div class="sb-inputs">${field('状态栏标题',`<input type="text" data-sb-title data-no-translate maxlength="${builder.limits.title}">`)}
           ${field('包裹标签名','<input type="text" data-sb-tag data-no-translate maxlength="64" spellcheck="false" dir="ltr">')}
-          ${field('主题风格',`<select data-sb-theme>${options(builder.themes,draft.spec.theme)}</select>`)}</div>
+          ${field('主题风格',`<select data-sb-theme>${options(builder.themes,draft.spec.theme)}</select>`)}
+          ${field('动效',`<select data-sb-motion>${options(builder.motions,draft.spec.motion)}</select>`)}
+          ${field('排版',`<select data-sb-layout>${options(builder.layouts,draft.spec.layout)}</select>`)}
+          ${field('边角装饰',`<select data-sb-ornament>${options(builder.ornaments,draft.spec.ornament)}</select>`)}
+          ${field('主题色（可选）',`<input type="color" data-sb-accent data-no-translate value="${esc(draft.spec.accentColor || '#83d6ca')}">`)}
+          <button type="button" class="btn btn-small" data-sb-reset-accent>${text('使用皮肤默认色')}</button></div>
         </section>
         <section class="paper stack"><header class="sb-heading"><h3>${text('字段积木')}</h3><small data-sb-count></small></header>
           <ol class="sb-fields" data-sb-fields></ol><div class="sb-add">
@@ -1839,10 +2105,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         </section>
       </div><div class="stack sb-output">
         <section class="paper stack"><h3>${text('状态栏渲染预览')}</h3>
+          <div class="sb-preview-controls"><strong>${text('预览环境')}</strong>
+            ${field('预览宽度',`<select data-sb-viewport><option value="desktop">${text('电脑宽')}</option><option value="phone">${text('手机宽')}</option></select>`)}
+            ${field('酒馆背景',`<select data-sb-background><option value="dark">${text('深色酒馆背景')}</option><option value="light">${text('浅色酒馆背景')}</option></select>`)}</div>
           <iframe class="status-preview-frame" data-sb-frame data-no-translate title="${text('状态栏渲染预览')}" sandbox="" referrerpolicy="no-referrer"></iframe>
-          <div class="sb-sources">${Object.entries(sources).map(([key,label]) =>
-            `<details><summary>${text(label)}</summary><pre class="snippet" data-no-translate data-sb-source="${key}"></pre>
-             <button type="button" class="btn btn-small" data-sb-copy="${key}" aria-label="${text('复制内容')} · ${text(label)}">${text('复制内容')}</button></details>`).join('')}</div>
           <div class="row"><button type="button" class="btn" data-sb-save>${text('保存到正则脚本')}</button></div>
         </section>
         <section class="paper stack"><h3>${text('应用到角色卡')}</h3>
@@ -1851,12 +2117,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           ${field('提示词写入位置',`<select data-sb-destination>${options(labels,draft.destination)}</select>`)}
           ${check('greeting','在主开场白末尾追加状态块',draft.greeting)}
           ${check('script','同时保存配套正则脚本',draft.script)}
+          <label class="check"><input type="checkbox" data-sb-embed ${draft.embed ? 'checked' : ''}><span>${text('同时写入角色卡内置正则（导出 PNG 自带，导入酒馆即用）')}</span></label>
           <p class="help">${text('原稿将保存在角色卡的版本历史中。')}</p>
           <button type="button" class="btn btn-primary" data-sb-apply>${text('应用到角色卡')}</button>
         </section>
         <div class="sb-feedback"><span role="status" data-sb-notice></span><div class="row" data-sb-receipt hidden>
           <button type="button" class="btn btn-small" data-sb-open>${text('打开已保存的脚本')}</button>
           <button type="button" class="btn btn-small" data-sb-undo>${text('撤销脚本保存')}</button></div></div>
+          <details class="sb-source-fold"><summary>${text('查看底层代码（一般不用看）')}</summary><div class="sb-sources">${Object.entries(sources).map(([key,label]) =>
+            `<details><summary>${text(label)}</summary><pre class="snippet" data-no-translate data-sb-source="${key}"></pre>
+             <button type="button" class="btn btn-small" data-sb-copy="${key}" aria-label="${text('复制内容')} · ${text(label)}">${text('复制内容')}</button></details>`).join('')}</div></details>
       </div></div></section>`;
     const panel = host.querySelector('[data-status-builder]'), get = name => panel.querySelector('[data-sb-'+name+']');
     const cards = ui.state.lib.characters, duplicates = root.TAWorkRelations.duplicateNames(cards);
@@ -1868,10 +2138,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     cardPick.value = String(store.byId(cards,cardId)?.id ?? '');
     let compiled, pending = false;
+    const environment = () => {
+      frame.dataset.viewport = get('viewport').value;
+      const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered,{background:get('background').value,motion:document.documentElement.dataset.motion});
+      if (frame.srcdoc !== doc) frame.srcdoc = doc;
+    };
     function refreshOutput() {
       compiled = builder.compileStatusBar(draft.spec,t);
-      const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered);
-      if (frame.srcdoc !== doc) frame.srcdoc = doc;
+      environment();
       for (const node of panel.querySelectorAll('[data-sb-source]')) {
         const key = node.dataset.sbSource;
         node.textContent = compiled[key] ?? compiled.regexScript[key];
@@ -1879,7 +2153,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     function refreshActions() {
       get('destination').disabled = !draft.rule;
-      get('apply').disabled = pending || !store.byId(ui.state.lib.characters,cardPick.value) || !(draft.rule || draft.greeting);
+      get('apply').disabled = pending || !store.byId(ui.state.lib.characters,cardPick.value) || !(draft.rule || draft.greeting || draft.embed);
       get('save').disabled = pending;
       get('receipt').hidden = !draft.receipt || !store.byId(ui.state.lib.regexScripts,draft.receipt.id);
       get('notice').textContent = draft.notice ? t(draft.notice) : '';
@@ -1904,6 +2178,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     function syncPreset() {
       for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed',String(button.dataset.sbPreset === draft.preset));
       get('title').value = draft.spec.title; get('tag').value = draft.spec.tagName; get('theme').value = draft.spec.theme;
+      get('motion').value = draft.spec.motion || 'none'; get('layout').value = draft.spec.layout || 'single';
+      get('ornament').value = draft.spec.ornament || 'none'; get('accent').value = draft.spec.accentColor || '#83d6ca';
       renderFields(); refreshOutput();
     }
     function edited() {
@@ -1913,10 +2189,30 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     panel.querySelectorAll('[data-sb-preset]').forEach(button => {
       button.onclick = () => {
-        draft.preset = button.dataset.sbPreset; draft.spec = builder.createPreset(draft.preset,t); syncPreset();
+        draft.preset = button.dataset.sbPreset; draft.spec = builder.createPreset(draft.preset,t); draft.embedId=null; syncPreset();
       };
     });
-    get('theme').onchange = event => { draft.spec.theme = event.target.value; edited(); };
+    get('theme').onchange = event => {
+      draft.spec.theme = event.target.value;
+      if (draft.spec.theme === 'bento' && !draft.spec.layout) get('layout').value = draft.spec.layout = 'double';
+      edited();
+    };
+    get('motion').onchange = event => { draft.spec.motion = event.target.value; edited(); };
+    get('layout').onchange = event => { draft.spec.layout = event.target.value; edited(); };
+    get('ornament').onchange = event => { draft.spec.ornament = event.target.value; edited(); };
+    get('accent').oninput = event => { draft.spec.accentColor = event.target.value; edited(); };
+    get('viewport').onchange = environment;
+    get('background').onchange = environment;
+    const motionObserver=new MutationObserver(()=>{
+      if(frame.isConnected)environment();else motionObserver.disconnect();
+    });
+    motionObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-motion']});
+    const unmount=new MutationObserver(()=>{
+      if(panel.isConnected)return;
+      unmount.disconnect();motionObserver.disconnect();
+    });
+    unmount.observe(host,{childList:true});
+    get('reset-accent').onclick = () => { delete draft.spec.accentColor; get('accent').value='#83d6ca'; edited(); };
     get('title').oninput = event => { draft.spec.title = event.target.value; edited(); };
     get('tag').oninput = event => { draft.spec.tagName = event.target.value; edited(); };
     get('tag').onblur = () => { get('tag').value = draft.spec.tagName = builder.normalizeTagName(draft.spec.tagName); };
@@ -1957,29 +2253,38 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     for (const node of panel.querySelectorAll('[data-sb-choice]')) node.onchange = () => {
       draft[node.dataset.sbChoice] = node.checked; refreshActions();
     };
+    get('embed').onchange = () => { draft.embed = get('embed').checked; refreshActions(); };
     async function save(toCard) {
       const lib = ui.state.lib, card = toCard && store.byId(lib.characters,cardPick.value);
-      if (pending || (toCard && (!card || !(draft.rule || draft.greeting)))) return;
+      if (pending || (toCard && (!card || !(draft.rule || draft.greeting || draft.embed)))) return;
       pending = true; refreshActions();
       try {
+        const embedded = !!card && draft.embed;
+        const script = {...compiled.regexScript,id:embedded ? (draft.embedId ?? store.uid('rx')) : store.uid('rx')};
+        const saveScript = !toCard || draft.script;
         const next = {...lib}, targets = [];
         if (card) {
-          const changed = {...card,updatedAt:new Date().toISOString()};
+          const changed = {...(embedded ? root.TARegexWorkshop.embedInCard(card,script) : card),updatedAt:new Date().toISOString()};
           if (draft.rule) changed[draft.destination] = append(card[draft.destination],compiled.promptRule);
           if (draft.greeting) changed.first_mes = append(card.first_mes,compiled.greetingBlock);
+
           next.characters = lib.characters.map(row => store.sameId(row.id,card.id) ? changed : row);
           targets.push(['characters',card]);
         }
-        const script = (!toCard || draft.script) && {...compiled.regexScript,id:store.uid('rx')};
-        if (script) next.regexScripts = [script,...lib.regexScripts];
+        if (saveScript) next.regexScripts = [script,...lib.regexScripts];
         await root.TAHistory.commitWorks(next,targets,{reason:'应用状态栏前',historyRequired:!!card,recordChanges:!!card,
-          scopes:script ? undefined : [['characters',card.id]]});
-        if (script) draft.receipt = structuredClone(script);
-        if (card) {
-          draft.rule = draft.greeting = draft.script = false;
-          for (const node of panel.querySelectorAll('[data-sb-choice]')) node.checked = false;
+          scopes:saveScript ? undefined : [['characters',card.id]]});
+        if (saveScript) draft.receipt = structuredClone(script);
+        if (embedded) {
+          const attached=store.byId(next.characters,card.id).stMetadata.extensions.regex_scripts;
+          draft.embedId=attached.find(row=>row?.scriptName===script.scriptName)?.id ?? script.id;
         }
-        draft.notice = card ? '已追加到角色卡' : '已保存新正则脚本';
+        if (card) {
+          draft.rule = draft.greeting = draft.script = draft.embed = false;
+          for (const node of panel.querySelectorAll('[data-sb-choice]')) node.checked = false;
+          get('embed').checked = false;
+        }
+        draft.notice = card ? (embedded ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         ui.toast(t(draft.notice),{kind:'success'});
       } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
       finally { pending = false; refreshActions(); }
@@ -2008,6 +2313,65 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     syncPreset(); refreshActions();
   }
   root.TAStatusBuilderPanel = {address,mount};
+})(globalThis);
+(function(root) {
+  'use strict';
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['常用场景模板','Common scenarios','よく使う場面','Частые сценарии','자주 쓰는 상황','สถานการณ์ที่ใช้บ่อย'],
+    ['隐藏模型思考标签','Hide model thinking tags','モデルの思考タグを隠す','Скрыть теги рассуждений модели','모델 사고 태그 숨기기','ซ่อนแท็กการคิดของโมเดล'],
+    ['把括号心理改为斜体','Turn parenthetical thoughts into italics','括弧内の心理を斜体にする','Выделить мысли в скобках курсивом','괄호 속 생각을 기울임꼴로 바꾸기','เปลี่ยนความคิดในวงเล็บเป็นตัวเอียง'],
+    ['隐藏状态标签','Hide status tags','状態タグを隠す','Скрыть теги статуса','상태 태그 숨기기','ซ่อนแท็กสถานะ'],
+    ['删除多余连续空行','Remove extra consecutive blank lines','余分な連続空行を削除する','Удалить лишние пустые строки','불필요한 연속 빈 줄 삭제','ลบบรรทัดว่างที่ซ้ำเกินไป'],
+    ['去掉动作包裹星号','Remove action asterisks','動作を囲むアスタリスクを外す','Убрать звёздочки вокруг действий','행동을 감싼 별표 제거','ลบเครื่องหมายดอกจันรอบการกระทำ'],
+    ['全局全部替换','Replace all matches','すべて置換','Заменять все совпадения','모든 일치 항목 바꾸기','แทนที่ทุกตำแหน่งที่ตรงกัน'],
+    ['忽略大小写','Ignore letter case','大文字と小文字を無視','Игнорировать регистр','대소문자 무시','ไม่สนใจตัวพิมพ์เล็กใหญ่'],
+    ['按行首尾匹配','Match line beginnings and endings','行頭と行末に対応','Учитывать начало и конец строки','줄의 시작과 끝에 맞추기','จับคู่ต้นและท้ายบรรทัด'],
+    ['点号跨行匹配','Let dot match line breaks','ドットで改行にも対応','Точка совпадает с переводом строки','점으로 줄바꿈도 일치시키기','ให้จุดจับคู่กับการขึ้นบรรทัดใหม่'],
+    ['一键填入示例','Fill a matching example','例文を自動入力','Вставить подходящий пример','맞는 예시 채우기','เติมตัวอย่างที่เหมาะสม'],
+    ['命中高亮预览','Highlight matches','一致箇所をハイライト','Подсветить совпадения','일치 항목 강조 표시','ไฮไลต์ส่วนที่ตรงกัน'],
+    ['多条正则串联试跑','Run enabled rules in sequence','有効な正規表現を連続実行','Последовательно запустить включённые правила','활성 정규식을 순서대로 실행','ทดลองใช้กฎที่เปิดใช้งานต่อกัน'],
+    ['选择要串联的正则','Choose rules for the sequence','連続実行する正規表現を選択','Выберите правила для цепочки','연속 실행할 정규식 선택','เลือกกฎสำหรับการทำงานต่อเนื่อง'],
+    ['全选已启用正则','Select all enabled rules','有効な正規表現をすべて選択','Выбрать все включённые правила','활성 정규식 모두 선택','เลือกกฎที่เปิดใช้งานทั้งหมด'],
+    ['运行串联试跑','Run sequence','連続実行する','Запустить цепочку','연속 실행','เรียกใช้ชุดต่อเนื่อง'],
+    ['串联结果','Sequence result','連続実行の結果','Результат цепочки','연속 실행 결과','ผลลัพธ์ชุดต่อเนื่อง'],
+    ['匹配选项','Matching options','一致条件','Параметры поиска','일치 옵션','ตัวเลือกการจับคู่'],
+    ['当前脚本','Current script','現在のスクリプト','Текущий скрипт','현재 스크립트','สคริปต์ปัจจุบัน'],
+    ['写入角色卡内置正则','Write an embedded regex to the character card','キャラクターカード内蔵の正規表現に書き込む','Записать встроенное правило в карточку','캐릭터 카드 내장 정규식에 쓰기','เขียนนิพจน์ปรกติในตัวลงการ์ดตัวละคร'],
+    ['目标角色卡','Target character card','対象キャラクターカード','Целевая карточка','대상 캐릭터 카드','การ์ดตัวละครเป้าหมาย'],
+    ['让 AI 帮我改这条正则','Ask AI to revise this regex','この正規表現を AI に直してもらう','Попросить AI исправить это правило','AI에게 이 정규식을 고쳐 달라고 하기','ให้ AI ช่วยแก้นิพจน์นี้'],
+    ['用一句话描述要改什么','Describe the change in one sentence','変更内容を一文で説明','Опишите изменение одним предложением','바꿀 내용을 한 문장으로 설명','อธิบายสิ่งที่ต้องการเปลี่ยนในประโยคเดียว'],
+    ['可选的期望输出','Optional expected output','期待する出力（任意）','Ожидаемый результат (необязательно)','원하는 출력 (선택 사항)','ผลลัพธ์ที่ต้องการ (ไม่บังคับ)'],
+    ['请求 AI 修改','Ask AI to revise','AI に修正を依頼','Попросить AI изменить','AI 수정 요청','ขอให้ AI แก้ไข'],
+    ['采用修改','Adopt revision','修正を採用','Принять изменение','수정 적용','ใช้การแก้ไข'],
+    ['修改前','Before','変更前','До изменения','수정 전','ก่อนแก้ไข'],
+    ['修改后','After','変更後','После изменения','수정 후','หลังแก้ไข'],
+    ['修改前后对照','Before and after','変更前後の比較','Сравнение до и после','수정 전후 비교','เปรียบเทียบก่อนและหลัง'],
+    ['正则结果无法通过本地校验。','The regex result did not pass local validation.','正規表現の結果はローカル検証に失敗しました。','Результат не прошёл локальную проверку.','정규식 결과가 로컬 검증을 통과하지 못했습니다.','ผลลัพธ์นิพจน์ไม่ผ่านการตรวจสอบในเครื่อง'],
+    ['当前正则在 AI 返回期间已被手改，请重新检查后再采用。','The current regex was edited while AI was working. Review it before adopting the revision.','AI の処理中に現在の正規表現が手動編集されました。確認してから採用してください。','Текущее правило изменили вручную во время запроса AI. Проверьте его перед применением.','AI 작업 중 현재 정규식이 수동으로 변경되었습니다. 적용 전에 확인하세요.','มีการแก้นิพจน์ปัจจุบันระหว่างที่ AI ทำงาน โปรดตรวจสอบก่อนใช้'],
+    ['内置正则已写入角色卡。','The embedded regex was written to the character card.','内蔵正規表現をカードに書き込みました。','Встроенное правило записано в карточку.','내장 정규식을 캐릭터 카드에 썼습니다.','เขียนนิพจน์ในตัวลงการ์ดตัวละครแล้ว'],
+    ['请先选择目标角色卡。','Choose a target character card first.','対象カードを先に選択してください。','Сначала выберите карточку.','먼저 대상 캐릭터 카드를 선택하세요.','เลือกการ์ดตัวละครเป้าหมายก่อน'],
+    ['未选择串联脚本。','No sequence scripts selected.','連続実行するスクリプトが選択されていません。','Правила для цепочки не выбраны.','연속 실행할 스크립트를 선택하지 않았습니다.','ยังไม่ได้เลือกสคริปต์สำหรับชุด'],
+    ['正则串联已停止。','Regex sequence stopped.','正規表現の連続実行を停止しました。','Цепочка регулярных выражений остановлена.','정규식 연속 실행을 중지했습니다.','หยุดการทำงานของนิพจน์ต่อเนื่องแล้ว'],
+    ['命中','matched','一致','совпало','일치','ตรงกัน'],
+    ['未命中','not matched','不一致','нет совпадения','불일치','ไม่ตรงกัน'],
+    ['直接写查找式','Edit the expression','検索式を編集','Ввести выражение','찾기 식 직접 입력','แก้นิพจน์โดยตรง'],
+    ['雨停了。','The rain stopped.','雨がやんだ。','Дождь закончился.','비가 그쳤다.','ฝนหยุดแล้ว'],
+    ['也许该出发了。','Time to leave.','そろそろ出発しよう。','Пора в путь.','이제 떠날 때다.','ถึงเวลาออกเดินทางแล้ว'],
+    ['卡内正则列表格式异常，未写入。','The card’s embedded rules must be a list.','カードの内蔵ルールはリスト形式である必要があります。','Встроенные правила карточки должны быть списком.','카드의 내장 규칙은 목록이어야 합니다.','กฎในตัวของการ์ดต้องเป็นรายการ'],
+    ['模型返回的正则修改格式不正确。','The model returned an invalid regex revision.','モデルが返した修正の形式が正しくありません。','Модель вернула изменение правила в неверном формате.','모델의 정규식 수정 형식이 잘못되었습니다.','รูปแบบการแก้นิพจน์จากโมเดลไม่ถูกต้อง'],
+    ['采用 AI 正则修改前','Before adopting the AI regex revision','AI の正規表現修正を採用する前','До принятия правки AI','AI 정규식 수정 적용 전','ก่อนใช้การแก้นิพจน์จาก AI'],
+    ['试跑输出','Trial output','試行結果','Результат прогона','시험 실행 출력','ผลลัพธ์การทดลอง'],
+    ['试跑输出与期望不同。','The trial output differs from the expected text.','試行結果が期待値と異なります。','Результат отличается от ожидаемого текста.','시험 결과가 기대한 텍스트와 다릅니다.','ผลการทดลองต่างจากข้อความที่คาดไว้'],
+  ];
+  /** @param {string[]} values */
+  const row=values=>Object.fromEntries(languages.map((language,index)=>[language,values[index]]));
+  /** @type {{TAI18n?:{add(phrases:object,templates:object):void}}} */
+  const app=/** @type {any} */ (root);
+  app.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'regexWorkshop.step':row(['第 {step} 步 · {name} · {status}','Step {step} · {name} · {status}','ステップ {step} · {name} · {status}','Шаг {step} · {name} · {status}','{step}단계 · {name} · {status}','ขั้นที่ {step} · {name} · {status}']),
+    'regexWorkshop.sampleSize':row(['试跑样例 · {count} 个字符','Trial sample · {count} characters','試行サンプル · {count} 文字','Пример · {count} симв.','시험 예시 · {count}자','ตัวอย่างทดสอบ · {count} อักขระ']),
+  });
 })(globalThis);
 (function(root) {
   'use strict';

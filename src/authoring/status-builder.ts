@@ -1,16 +1,29 @@
 // Pure compiler for the line protocol shared by greetings, prompts and Tavern regex scripts.
 (() => {
   type Kind = 'text' | 'meter' | 'badge' | 'fold' | 'note';
-  type Theme = 'starlight' | 'parchment' | 'terminal' | 'minimal';
+  type Theme = 'starlight' | 'parchment' | 'terminal' | 'minimal' | 'aurora' | 'phone' | 'cyber' | 'scroll' | 'gothic' | 'bento';
+  type Motion = 'none' | 'shimmer' | 'breathe';
+  type Layout = 'single' | 'double';
+  type Ornament = 'none' | 'star' | 'feather' | 'heart' | 'corner';
   type Preset = 'romance' | 'rpg' | 'mystery';
   type Translate = (source: string) => string;
   interface Field { type: Kind; label: string; value: string | number; min?: number; max?: number }
-  interface StatusBarSpec { title: string; tagName: string; theme: Theme; fields: Field[] }
+  interface StatusBarSpec {
+    title: string; tagName: string; theme: Theme; fields: Field[];
+    motion?: Motion; layout?: Layout; ornament?: Ornament; accentColor?: string;
+  }
 
   const maxFields = 16;
   const limits = {title: 96, label: 64, value: 384, number: 1000000};
   const kinds: Record<Kind, string> = {text:'短文本', meter:'数值进度条', badge:'状态徽章', fold:'折叠栏', note:'提示行'};
-  const themes: Record<Theme, string> = {starlight:'星缎暗夜', parchment:'宣纸卷轴', terminal:'终端面板', minimal:'极简清透'};
+  const themes: Record<Theme, string> = {
+    starlight:'星缎暗夜', parchment:'宣纸卷轴', terminal:'终端面板', minimal:'极简清透',
+    aurora:'极光流光玻璃', phone:'手机界面风', cyber:'赛博霓虹 HUD', scroll:'古风烫金卷轴',
+    gothic:'哥特暗金彩窗', bento:'双栏拼图卡片',
+  };
+  const motions: Record<Motion, string> = {none:'关闭动效', shimmer:'流光扫过', breathe:'柔和呼吸'};
+  const layouts: Record<Layout, string> = {single:'单栏', double:'双栏网格'};
+  const ornaments: Record<Ornament, string> = {none:'无装饰', star:'星芒', feather:'羽毛', heart:'桃心', corner:'角花'};
   const presetNames: Record<Preset, string> = {romance:'日常恋爱', rpg:'冒险系统流', mystery:'古风悬疑'};
   const identity: Translate = text => text;
   const presets: Record<Preset, {theme: Theme; title: string; fields: [Kind,string,string | number,number?][]}> = {
@@ -78,9 +91,24 @@
     parchment:'--paper:#f5ecd9;--ink:#332c24;--muted:#615341;--accent:#794824;--edge:#a68a61;--well:#e7dac3;border-radius:3px;font-family:serif',
     terminal:'--paper:#102c2e;--ink:#dff9ed;--muted:#b3d7c9;--accent:#76edc1;--edge:#457e72;--well:#254747;border-radius:5px;font-family:monospace',
     minimal:'--paper:Canvas;--ink:CanvasText;--muted:CanvasText;--accent:AccentColor;--edge:GrayText;--well:color-mix(in srgb,CanvasText 9%,Canvas);border-radius:8px',
+    aurora:'--paper:linear-gradient(135deg,#132c38,#293a62 54%,#34264b);--ink:#effcff;--muted:#c4e4e8;--accent:#83f3df;--edge:#6bc7c9;--well:#263d5d;border-radius:18px;box-shadow:0 4px 20px #07192266',
+    phone:'--paper:#f5f7fb;--ink:#182033;--muted:#5c6680;--accent:#6b6ff5;--edge:#cdd4e5;--well:#e8ecf5;border-radius:22px;font-family:system-ui,sans-serif',
+    cyber:'--paper:linear-gradient(135deg,#0c1020,#15133a);--ink:#f5f4ff;--muted:#b8c1e8;--accent:#53f3ff;--edge:#a35cff;--well:#1b2050;border-radius:2px;box-shadow:0 0 18px #754cff66',
+    scroll:'--paper:linear-gradient(135deg,#5e3216,#8a531f 48%,#42220f);--ink:#ffedbd;--muted:#e4c683;--accent:#ffd66d;--edge:#d7a653;--well:#70451e;border-radius:5px;font-family:serif;box-shadow:inset 0 0 0 3px #d7a65366',
+    gothic:'--paper:linear-gradient(135deg,#15131d,#292130);--ink:#f6e8ce;--muted:#cfb9a1;--accent:#d5aa5a;--edge:#8f6b48;--well:#302638;border-radius:9px;box-shadow:inset 0 0 24px #0008',
+    bento:'--paper:#f0f4f1;--ink:#1b2926;--muted:#5d7069;--accent:#d36e4c;--edge:#9cb5aa;--well:#dfeae3;border-radius:16px',
   };
-  function stylesheet(theme: Theme) {
-    return '<style>'+[
+  const glyphs = {star:'✦', feather:'🪶', heart:'♥', corner:'❧'};
+  const skinDetails: Partial<Record<Theme,string>> = {
+    aurora:'.qv-status-aurora{backdrop-filter:blur(12px);background:linear-gradient(115deg,#265f656e,#45346c98),var(--paper)}',
+    phone:'.qv-status-phone h3{margin-inline:auto;padding:.25em 1.15em;border:0;border-radius:2em;background:var(--ink);color:var(--well)}',
+    cyber:'.qv-status-cyber h3{letter-spacing:.12em;border-bottom:2px dashed var(--accent);text-shadow:0 0 .45em var(--accent)}',
+    scroll:'.qv-status-scroll h3{border-block:3px double var(--accent);text-align:center;padding:.35em}',
+    gothic:'.qv-status-gothic h3{border-radius:50% 50% 0 0;text-align:center;padding:.85em .5em .45em;background:repeating-linear-gradient(65deg,#522d42 0 1.6em,#806446 1.65em 1.72em,#293443 1.8em 3.4em)}',
+    bento:'.qv-status-bento .qv-row,.qv-status-bento details,.qv-status-bento .qv-note{border-radius:12px;background:var(--well);padding:.65em .8em}',
+  };
+  function stylesheet(theme: Theme, spec: StatusBarSpec) {
+    const rules = [
       '.qv-status-'+theme+'{'+palettes[theme]+'}',
       '.qv-status{display:grid;gap:.65em;box-sizing:border-box;width:100%;max-width:38em;padding:1em 1.2em;color:var(--ink);background:var(--paper);border:1px solid var(--edge);overflow-wrap:anywhere}',
       '.qv-status h3{margin:0;padding-bottom:.4em;font-size:1.15em;border-bottom:1px solid var(--edge)}',
@@ -94,15 +122,35 @@
       '.qv-status .qv-range meter{display:block;width:100%;height:100%;opacity:0}',
       '.qv-status details{padding:.4em .65em;background:var(--well);border-radius:5px}',
       '.qv-status .qv-note{margin:0;color:var(--muted);font-size:.9em}',
-    ].join('\n')+'</style>';
+    ];
+    if (skinDetails[theme]) rules.push(skinDetails[theme]!);
+    if (spec.layout === 'double') rules.push('.qv-status-double{grid-template-columns:repeat(2,minmax(0,1fr))}', '.qv-status-double h3{grid-column:1/-1}');
+    if (spec.ornament && Object.hasOwn(glyphs,spec.ornament))
+      rules.push('.qv-status .qv-ornament{float:right;margin-inline-start:.5em;color:var(--accent)}');
+    if (spec.motion === 'shimmer') rules.push(
+      '@keyframes qv-shimmer{from{background-position:180% 0}to{background-position:-80% 0}}',
+      '.qv-status-motion-shimmer{background:linear-gradient(110deg,transparent 38%,#ffffff34 50%,transparent 62%),var(--paper);background-size:220% 100%,100% 100%;animation:qv-shimmer 7s linear infinite}');
+    if (spec.motion === 'breathe') rules.push(
+      '@keyframes qv-breathe{from{filter:brightness(1)}50%{filter:brightness(1.13)}to{filter:brightness(1)}}',
+      '.qv-status-motion-breathe{animation:qv-breathe 4.5s ease-in-out infinite}');
+    if (spec.motion === 'shimmer' || spec.motion === 'breathe')
+      rules.push('@media (prefers-reduced-motion: reduce){.qv-status-motion-'+spec.motion+'{animation:none}}');
+    return '<style>'+rules.join('\n')+'</style>';
   }
 
   function compileStatusBar(spec: StatusBarSpec, t: Translate = identity) {
     const title = line(spec.title,limits.title).trim() || t('当前状态');
     const tag = normalizeTagName(spec.tagName);
     const theme = Object.hasOwn(themes,spec.theme) ? spec.theme : 'starlight';
+    const classes = ['qv-status','qv-status-'+theme];
+    if (spec.layout === 'double') classes.push('qv-status-double');
+    if (spec.motion === 'shimmer' || spec.motion === 'breathe') classes.push('qv-status-motion-'+spec.motion);
+    const accent = typeof spec.accentColor === 'string' && spec.accentColor.length === 7 && /^#[\da-f]{6}$/i.test(spec.accentColor)
+      ? ' style="--accent:'+spec.accentColor+'"' : '';
+    const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs,spec.ornament)
+      ? '<span class="qv-ornament" aria-hidden="true">'+glyphs[spec.ornament]+'</span>' : '';
     const sample = ['<'+tag+'>'], pattern = ['<'+tag+'>'];
-    const html = [templateLiteral(stylesheet(theme)+'<section class="qv-status qv-status-'+theme+'"><h3><code>')+
+    const html = [templateLiteral(stylesheet(theme,spec)+'<section class="'+classes.join(' ')+'"'+accent+'><h3>'+ornament+'<code>')+
       replacementLiteral(title)+'</code></h3>'];
     let groups = 0;
     const group = () => '$'+(++groups);
@@ -149,5 +197,5 @@
       t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'),greetingBlock].join('\n');
     return {promptRule,regexScript,greetingBlock,sampleRendered:greetingBlock.replace(new RegExp(source,'g'),replaceString)};
   }
-  Object.assign(globalThis,{TAStatusBuilder:{kinds,themes,presetNames,limits,maxFields,createPreset,normalizeTagName,compileStatusBar}});
+  Object.assign(globalThis,{TAStatusBuilder:{kinds,themes,motions,layouts,ornaments,presetNames,limits,maxFields,createPreset,normalizeTagName,compileStatusBar}});
 })();

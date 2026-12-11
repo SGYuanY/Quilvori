@@ -1259,7 +1259,7 @@
     throw new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。'));
   }
   function taskOutput(task, raw) {
-    if (isCopilot(task) || task==='vision:card' || task==='extract:lore') return parseStrictJson(raw);
+    if (isCopilot(task) || task==='vision:card' || task==='extract:lore' || task==='regex:revise') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1269,7 +1269,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
-      'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'],
+      'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
@@ -1283,6 +1283,11 @@
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    if(task==='regex:revise'){
+      add('当前脚本',input.regex.scriptName);
+      lines.push(tr('regexWorkshop.sampleSize',{count:input.sample.length}));
+      return lines.join('\n');
+    }
     if(task==='vision:card'){
       lines.push(input.fields.map(key=>tr(ai.CARD_FIELDS[key])).join(' / '));
       for (const image of images) {
@@ -1426,6 +1431,15 @@
         return report.results[kind];
       }
       result = root.NIJANAI.validate(task, taskOutput(task,response.text), input);
+      if (task==='regex:revise') {
+        const runner=root.TARegexRunner.createRunner(), signal=options?.signal;
+        signal?.throwIfAborted();
+        signal?.addEventListener('abort',runner.cancel,{once:true});
+        try {
+          result.trial=await root.TARegexWorkshop.compareRevision(runner,input.regex,result.regex,input.sample);
+          signal?.throwIfAborted();
+        } finally { signal?.removeEventListener('abort',runner.cancel); }
+      }
       const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;

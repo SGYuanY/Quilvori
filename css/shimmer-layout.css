@@ -10,6 +10,44 @@
   unicode-range: U+0000-56DD, U+56DF-10FFFF;
 }
 
+/* Status builder preview and regex workshop */
+.sb-preview-controls, .rx-scenarios, .rx-flags .row {
+  display:flex; align-items:end; flex-wrap:wrap; gap:.45rem .8rem;
+}
+.sb-preview-controls .field { flex:1 1 9rem; min-width:0; }
+.sb-output .status-preview-frame[data-viewport="phone"] { width:min(100%,390px); margin-inline:auto; }
+.sb-source-fold, .rx-tool, .rx-flags {
+  min-width:0; padding:.65rem .85rem; border:1px solid var(--line); border-radius:12px;
+  background:color-mix(in srgb,var(--paper-2) 78%,transparent); overflow-wrap:anywhere;
+}
+.sb-source-fold summary, .rx-tool summary { cursor:pointer; font-weight:600; }
+.rx-tool[open] > * + * { margin-block-start:.6rem; }
+#rx-body .work > *, #rx-body .grid-2 > *, .rx-compare > * { min-width:0; }
+.rx-tool [hidden] { display:none; }
+.rx-tool .snippet, .regex-highlight {
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:18rem; overflow:auto; text-align:start;
+}
+.regex-highlight { color:var(--ink); line-height:1.8; }
+.regex-highlight mark {
+  padding:.08em .2em; border-radius:.3em; color:var(--ink);
+  background:color-mix(in srgb,var(--brass) 35%,var(--paper));
+}
+.regex-highlight mark::before { content:attr(data-match-number); font:bold .68em var(--sans); vertical-align:super; margin-inline-end:.2em; }
+[data-regex-chain-list] { display:grid; gap:.3rem; max-height:12rem; overflow:auto; }
+[data-regex-chain-steps] { list-style:none; padding:0; }
+.rx-compare { display:grid; gap:.7rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); }
+.rx-compare section {
+  padding:.7rem .85rem;
+  border:1px solid color-mix(in srgb,var(--qv-glow-violet,#c79cff) 24%,var(--line));
+  border-radius:11px;
+  background:color-mix(in srgb,var(--paper) 68%,transparent);
+}
+#rx-body select, #rx-body input, #rx-body textarea, .sb-editor select { max-width:100%; min-width:0; }
+@media(max-width:600px) {
+  #rx-body .work, #rx-body .grid-2, .rx-compare { grid-template-columns:minmax(0,1fr); }
+  .rx-tool .btn, .rx-scenarios .btn { white-space:normal; overflow-wrap:anywhere; }
+}
+
 :root {
   --font-display-zh: "ZCOOL XiaoWei", "STZhongsong", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", var(--sans);
   --qv-glow-gold: #ffd479;

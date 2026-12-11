@@ -694,6 +694,134 @@
     paintSide();
   }
 
+  function mountRegexEmbedding(panel,script) {
+    const select=panel.querySelector('select'), button=panel.querySelector('button');
+    const cards=UI.state.lib.characters, duplicates=root.TAWorkRelations.duplicateNames(cards);
+    for (const card of cards) {
+      const option=new Option(root.TAWorkPage.itemLabel(card,duplicates),String(card.id));
+      option.dataset.noTranslate='';select.add(option);
+    }
+    select.onchange=()=>{button.disabled=!Store.byId(UI.state.lib.characters,select.value);};
+    select.onchange();
+    button.onclick=async()=>{
+      const lib=UI.state.lib, card=Store.byId(lib.characters,select.value), current=Store.byId(lib.regexScripts,script.id);
+      if (!card || !current || button.disabled) return;
+      button.disabled=true;
+      try {
+        const changed={...root.TARegexWorkshop.embedInCard(card,current),updatedAt:new Date().toISOString()};
+        const next={...lib,characters:lib.characters.map(row=>Store.sameId(row.id,card.id) ? changed : row)};
+        await root.TAHistory.commitWorks(next,[['characters',card]],{reason:'写入角色卡内置正则',historyRequired:true,
+          recordChanges:true,scopes:[['characters',card.id]]});
+        UI.toast(UI.t('内置正则已写入角色卡。'),{kind:'success'});
+      } catch (error) { UI.toast(UI.t(error.message),{kind:'error'}); }
+      finally {select.onchange();}
+    };
+  }
+
+  function mountRegexChain(panel,sample) {
+    const get=name=>panel.querySelector('[data-regex-chain-'+name+']');
+    const runner=root.TARegexRunner.createRunner(), list=get('list'), steps=get('steps'), out=get('out'), stop=get('stop');
+    let generation=0;
+    function cancel() {
+      generation++;runner.cancel();stop.hidden=true;
+    }
+    function refresh() {
+      cancel();
+      const selected=new Set([...list.querySelectorAll('input:checked')].map(box=>box.value));
+      list.replaceChildren();
+      for (const script of UI.state.lib.regexScripts.filter(row=>!row.disabled)) {
+        const label=document.createElement('label'), box=document.createElement('input'), name=document.createElement('span');
+        label.className='check';box.type='checkbox';box.value=String(script.id);box.checked=selected.has(box.value);
+        name.dataset.noTranslate='';name.textContent=script.scriptName;
+        label.append(box,name);list.append(label);
+      }
+    }
+    stop.onclick=()=>{cancel();out.textContent=UI.t('正则串联已停止。');};
+    get('all').onclick=()=>{for(const box of list.querySelectorAll('input'))box.checked=true;};
+    get('run').onclick=async()=>{
+      cancel();steps.replaceChildren();
+      const scripts=[...list.querySelectorAll('input:checked')].map(box=>Store.byId(UI.state.lib.regexScripts,box.value))
+        .filter(script=>script && !script.disabled);
+      if (!scripts.length) {out.textContent=UI.t('未选择串联脚本。');return;}
+      const current=generation, active=()=>current===generation && panel.isConnected;
+      stop.hidden=false;out.textContent=UI.t('正在试跑正则…');
+      const report=(script,trial)=>{
+        const step=document.createElement('li');step.dataset.noTranslate='';
+        const status=trial.ok ? UI.t(trial.matches.length?'命中':'未命中') : UI.t(trial.error);
+        step.textContent=UI.t('regexWorkshop.step',{step:steps.childElementCount+1,name:script.scriptName,status});
+        steps.append(step);
+      };
+      try {
+        const output=await root.TARegexWorkshop.runChain(runner,scripts,sample.value,report,active);
+        if(active())out.textContent=output;
+      } catch(error) {if(active())out.textContent=UI.t(error.message);}
+      finally {if(active())stop.hidden=true;}
+    };
+    refresh();
+    return refresh;
+  }
+
+  function mountRegexRevision(panel,script,sample) {
+    const activity=root.TATaskActivity, key='regex:revise/'+Store.idKey(script.id), job=activity.state(key);
+    const get=name=>panel.querySelector('[data-regex-revise-'+name+']');
+    const brief=get('brief'), expected=get('expected'), go=get('go'), apply=get('apply'), stop=get('stop');
+    const preview=get('preview'), status=get('status'), live=()=>Store.byId(UI.state.lib.regexScripts,script.id);
+    brief.value=job.prompt;expected.value=job.expected ?? '';
+    brief.oninput=()=>{job.prompt=brief.value;};expected.oninput=()=>{job.expected=expected.value;};
+    let shown;
+    function paint() {
+      const plan=job.result, pending=job.phase==='running';
+      go.disabled=pending || !!job.applying;stop.hidden=!pending;
+      preview.hidden=!plan;apply.hidden=!plan;
+      const stale=plan && !Store.sameValue(live(),plan.original);
+      apply.disabled=!plan || stale || pending || !!job.applying;
+      const phases={running:'正在生成…',saved:'修改已保存',stopped:'已停止请求，原稿保持原样。'};
+      status.textContent=UI.t(stale ? '当前正则在 AI 返回期间已被手改，请重新检查后再采用。' : job.error || phases[job.phase] ||
+        (plan?.expected && plan.expected!==plan.trial.after ? '试跑输出与期望不同。' : ''));
+      if (!plan || shown===plan) return;
+      shown=plan;get('sample').textContent=plan.sample;
+      for(const [column,value,output] of [['before',plan.original,plan.trial.before.ok ? plan.trial.before.output : UI.t(plan.trial.before.error)],
+        ['after',plan.regex,plan.trial.after]]) {
+        get(column+'-find').textContent=value.findRegex;
+        get(column+'-replace').textContent=value.replaceString ?? '';
+        get(column+'-output').textContent=output;
+      }
+    }
+    activity.watch(panel,()=>key,paint);
+    for (const event of ['input','change']) panel.closest('#rx-body').addEventListener(event,()=>{if(job.result)paint();});
+    stop.onclick=()=>activity.cancel(job);
+    go.onclick=()=>{
+      if(!activity.modelReady(job,go))return;
+      if(!brief.value.trim()){status.textContent=UI.t('先写下要求。');brief.focus();return;}
+      const current=live();
+      if(!current)return;
+      const original=structuredClone(current), context={
+        brief:brief.value.trim(),regex:{scriptName:original.scriptName,findRegex:original.findRegex,replaceString:original.replaceString ?? ''},
+        sample:sample.value,...(expected.value!==''?{expected:expected.value}:{}),
+      };
+      job.result=null;
+      return activity.start(job,async signal=>{
+        const result=await root.NIJANModel.runTask('regex:revise',context,{label:UI.t('让 AI 帮我改这条正则'),signal});
+        return {...result,original,sample:context.sample,expected:context.expected};
+      });
+    };
+    apply.onclick=async()=>{
+      const plan=job.result;
+      if (!plan || job.applying || !Store.sameValue(live(),plan.original)) {paint();return;}
+      job.applying=true;paint();
+      try {
+        const lib=UI.state.lib;
+        const next={...lib,regexScripts:lib.regexScripts.map(row=>Store.sameId(row.id,script.id)?{...row,...plan.regex}:row)};
+        await root.TAHistory.commitWorks(next,[['regexScripts',plan.original]],{reason:'采用 AI 正则修改前',
+          historyRequired:true,recordChanges:true,scopes:[['regexScripts',script.id]]});
+        job.result=null;job.phase='saved';job.error='';
+        if(panel.isConnected)UI.renderStage();
+        UI.toast(UI.t('修改已保存'),{kind:'success'});
+      } catch(error) {job.error=UI.t(error.message);}
+      finally {job.applying=false;activity.notify(job);}
+    };
+  }
+
   function regex(stage) {
     const lib = UI.state.lib;
     // Standalone entry pages carry a query; in-app navigation stores the same query in the route fragment.
@@ -745,28 +873,86 @@
     if (!script) { stage.querySelector('#rx-body').appendChild(UI.empty('还没有脚本', '新建一条，或导入酒馆的正则 JSON。', '', null)); return; }
     stage.querySelector('#del-rx').onclick = () => deleteWork('regexScripts',script);
     const body = stage.querySelector('#rx-body');
+    const label=key=>UI.esc(UI.t(key));
+    const comparisons=['before','after'].map((side,index)=>`<section><h4>${label(index?'修改后':'修改前')}</h4>
+      ${[['find','正则查找式'],['replace','替换'],['output','试跑输出']].map(([key,caption])=>
+        `<span class="field-label">${label(caption)}</span><pre class="snippet" data-no-translate data-regex-revise-${side}-${key}></pre>`).join('')}</section>`).join('');
     body.innerHTML = `<div class="work"><div class="paper stack">
       ${UI.field('名称', UI.text('scriptName', script.scriptName))}
       ${UI.field('查找', UI.text('findRegex', script.findRegex), '可写 /表达式/gi ，或不加斜杠')}
       <p class="help" id="rx-error"></p>
-      ${UI.field('替换', UI.text('replaceString', script.replaceString), '可用 $1')}
+      <fieldset class="rx-flags"><legend>${label('匹配选项')}</legend><div class="row">${Object.entries(root.TARegexWorkshop.flags)
+        .map(([flag,caption])=>`<label class="check"><input type="checkbox" data-rx-flag="${flag}"><span>${label(caption)}</span></label>`).join('')}</div></fieldset>
+      ${UI.field('替换', UI.area('replaceString', script.replaceString,3), '可用 $1')}
       ${script.trimStrings?.length ? `<details><summary>裁剪字符串</summary>${script.trimStrings.map((value, index) => `<label class="field"><span>#${index + 1}</span><textarea rows="2" data-trim-index="${index}">${UI.esc(value)}</textarea></label>`).join('')}</details>` : ''}
       <div class="stack" id="places">${F.PLACEMENTS.map((place) => `<label class="check"><input type="checkbox" value="${place.id}" ${(script.placement || []).includes(place.id) ? 'checked' : ''}>${place.label}</label>`).join('')}<span class="help">勾选这则脚本作用的位置，与酒馆一致。</span></div>
       <label class="check"><input data-field="disabled" type="checkbox" ${script.disabled ? 'checked' : ''}>停用</label>
       <label class="check"><input data-field="markdownOnly" type="checkbox" ${script.markdownOnly ? 'checked' : ''}>仅 Markdown 显示</label>
       <label class="check"><input data-field="promptOnly" type="checkbox" ${script.promptOnly ? 'checked' : ''}>仅提示词</label>
       <div class="grid-2">${UI.field('最小深度', `<input data-field="minDepth" type="number" value="${script.minDepth ?? ''}">`)}${UI.field('最大深度', `<input data-field="maxDepth" type="number" value="${script.maxDepth ?? ''}">`)}</div>
-    </div><aside class="paper stack" id="rx-side"><p class="eyebrow">表达式</p><div id="rx-read"></div><p class="eyebrow">试一句</p>${hint('贴一行字。下面给出匹配、捕获组和替换结果，不写入库。')}<textarea id="lab" rows="6" data-nolen>${UI.esc(UI.state.lab || '')}</textarea><div class="row"><button type="button" class="btn" id="run-rx">试跑</button><button type="button" class="btn" id="stop-rx" hidden>停止试跑</button></div><pre id="lab-out" class="snippet" role="status"></pre></aside></div>`;
+      <details class="rx-tool" data-regex-embed><summary>${label('写入角色卡内置正则')}</summary>
+        ${UI.field(label('目标角色卡'),`<select data-regex-card><option value="">${label('选择目标角色卡')}</option></select>`)}
+        <button type="button" class="btn" data-regex-embed-go>${label('写入角色卡内置正则')}</button></details>
+      <details class="rx-tool" data-regex-revise><summary>${label('让 AI 帮我改这条正则')}</summary>
+        ${UI.field(label('用一句话描述要改什么'),'<textarea rows="3" data-regex-revise-brief data-no-translate></textarea>')}
+        ${UI.field(label('可选的期望输出'),'<textarea rows="2" data-regex-revise-expected data-no-translate></textarea>')}
+        <div class="row"><button type="button" class="btn" data-regex-revise-go>${label('请求 AI 修改')}</button>
+        <button type="button" class="btn btn-small" data-regex-revise-stop hidden>${label('停止')}</button></div>
+        <p class="model-progress" data-regex-revise-status role="status"></p>
+        <div data-regex-revise-preview hidden><span class="field-label">${label('原文示例')}</span>
+          <pre class="snippet" data-regex-revise-sample data-no-translate></pre><div class="rx-compare">${comparisons}</div></div>
+        <button type="button" class="btn btn-primary" data-regex-revise-apply disabled hidden>${label('采用修改')}</button></details>
+    </div><aside class="paper stack" id="rx-side"><p class="eyebrow">表达式</p><div id="rx-read"></div><p class="eyebrow">试一句</p>
+      ${hint('贴一行字。下面给出匹配、捕获组和替换结果，不写入库。')}<textarea id="lab" rows="6" data-no-translate data-nolen>${UI.esc(UI.state.lab || '')}</textarea>
+      <div class="row"><button type="button" class="btn" id="run-rx">试跑</button><button type="button" class="btn" id="stop-rx" hidden>停止试跑</button>
+      <button type="button" class="btn btn-small" data-regex-fill-example>${label('一键填入示例')}</button></div>
+      <pre id="lab-out" class="snippet" data-no-translate role="status"></pre>
+      <details class="rx-tool" open><summary>${label('命中高亮预览')}</summary><pre data-regex-highlight data-no-translate class="regex-highlight"></pre></details>
+      <details class="rx-tool" data-regex-chain><summary>${label('多条正则串联试跑')}</summary>
+        <p class="help">${label('选择要串联的正则')}</p><div data-regex-chain-list></div>
+        <div class="row"><button type="button" class="btn btn-small" data-regex-chain-all>${label('全选已启用正则')}</button>
+          <button type="button" class="btn btn-primary" data-regex-chain-run>${label('运行串联试跑')}</button>
+          <button type="button" class="btn btn-small" data-regex-chain-stop hidden>${label('停止试跑')}</button></div>
+        <ol data-regex-chain-steps></ol><span class="field-label">${label('串联结果')}</span><pre data-regex-chain-out data-no-translate class="snippet" role="status"></pre></details>
+    </aside></div>`;
+    for (const input of body.querySelectorAll('[data-field=scriptName],[data-field=findRegex],[data-field=replaceString],[data-trim-index]')) input.dataset.noTranslate='';
     body.querySelectorAll('[data-trim-index]').forEach(node => { node.oninput = () => { script.trimStrings[Number(node.dataset.trimIndex)] = node.value; UI.markDirty('regexScripts',script.id); }; });
     const runner = root.TARegexRunner.createRunner();
     const sampleInput = body.querySelector('#lab'), stop = body.querySelector('#stop-rx');
     const out = body.querySelector('#lab-out');
+    const workshop=root.TARegexWorkshop;
+    const findInput=body.querySelector('[data-field=findRegex]');
+    const flagBoxes=[...body.querySelectorAll('[data-rx-flag]')];
+    function syncFlagBoxes() {
+      const parsed=F.splitRegexInput(findInput.value);
+      for (const box of flagBoxes) {
+        box.checked=(parsed.flags ?? '').includes(box.dataset.rxFlag);box.disabled=!!parsed.error;
+      }
+    }
+    for (const box of flagBoxes) box.onchange=()=>{
+      findInput.value=workshop.updateFlag(findInput.value,box.dataset.rxFlag,box.checked);
+      findInput.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    findInput.addEventListener('input',syncFlagBoxes);
+    syncFlagBoxes();
     const modeHost=document.createElement('div');
     out.before(modeHost);
     const rendered=root.TAAuthoringPreview.mountOutput(modeHost,out,'纯文本');
     let generation = 0, timer;
     function paintRegex(trial, sample) {
       rendered.set(sample && trial.ok ? trial.replaced : null);
+      const highlight=body.querySelector('[data-regex-highlight]'), parts=document.createDocumentFragment();
+      let cursor=0,index=0;
+      if (sample && trial.ok) {
+        for (const [start,length] of trial.ranges ?? trial.matches.map(hit=>[hit.index,hit.text.length])) {
+          parts.append(document.createTextNode(sample.slice(cursor,start)));
+          const mark=document.createElement('mark');
+          mark.dataset.matchNumber=String(++index);mark.textContent=sample.slice(start,start+length);
+          parts.append(mark);cursor=start+length;
+        }
+        parts.append(document.createTextNode(sample.slice(cursor)));
+      }
+      highlight.replaceChildren(parts);
       const read = body.querySelector('#rx-read');
       const error = body.querySelector('#rx-error');
       if (!String(script.findRegex || '').trim()) {
@@ -808,6 +994,7 @@
     function stopTrial() {
       generation++;
       rendered.set(null);
+      body.querySelector('[data-regex-highlight]').replaceChildren();
       clearTimeout(timer);
       runner.cancel();
       stop.hidden = true;
@@ -820,7 +1007,7 @@
         stop.hidden = false;
         out.textContent = UI.t('正在试跑正则…');
         try {
-          const [trial] = await runner.run(script.findRegex,[sample],script.replaceString);
+          const [trial] = await runner.run(script.findRegex,[sample],script.replaceString,{includeRanges:true});
           if (generation === current && body.isConnected) paintRegex(trial,sample);
         } catch (error) {
           if (generation === current && body.isConnected) out.textContent = UI.t(error.message);
@@ -833,6 +1020,7 @@
     UI.bindFields(body, script, (key) => {
       if (key === 'minDepth' || key === 'maxDepth') script[key] = script[key] === '' ? null : Number(script[key]);
       if (key === 'findRegex' || key === 'replaceString') schedule();
+      if (key === 'disabled' || key==='scriptName') refreshChain();
     },['regexScripts',script.id]);
     body.querySelectorAll('#places input').forEach((box) => {
       box.onchange = () => {
@@ -843,6 +1031,13 @@
     sampleInput.oninput = () => { UI.state.lab = sampleInput.value; schedule(); };
     body.querySelector('#run-rx').onclick = () => schedule(true);
     stop.onclick = () => { stopTrial(); out.textContent = UI.t('正则试跑已取消。'); };
+    body.querySelector('[data-regex-fill-example]').onclick=()=>{
+      sampleInput.value=workshop.exampleForScript(script,UI.t);UI.state.lab=sampleInput.value;schedule(true);
+    };
+    const refreshChain=mountRegexChain(body.querySelector('[data-regex-chain]'),sampleInput);
+    mountRegexEmbedding(body.querySelector('[data-regex-embed]'),script);
+    mountRegexRevision(body.querySelector('[data-regex-revise]'),script,sampleInput);
+    root.TAHistoryPanel.mount(body.querySelector('[data-regex-revise]'),'regexScripts',script);
     schedule(true);
   }
 

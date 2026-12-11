@@ -8,7 +8,7 @@
     });
     self.onmessage = ({data}) => {
       const results = data.samples.map(sample => {
-        const result = engine.regexTrial(data.pattern,sample,data.replacement);
+        const result = engine.regexTrial(data.pattern,sample,data.replacement,data.includeRanges);
         delete result.pattern;
         return result;
       });
@@ -39,7 +39,7 @@
   function createRunner() {
     let pending;
     function cancel() { if (pending) pending(new Error(stopped)); }
-    function run(pattern, samples, replacement) {
+    function run(pattern, samples, replacement, {includeRanges=false}={}) {
       cancel();
       return new Promise((resolve,reject) => {
         let worker, timer;
@@ -56,7 +56,7 @@
           worker.onmessage = event => finish(null,event.data);
           worker.onerror = worker.onmessageerror = () => finish(new Error('正则试跑失败，请检查表达式。'));
           timer = setTimeout(() => finish(new Error(timedOut)),1500);
-          worker.postMessage({pattern,samples,replacement});
+          worker.postMessage({pattern,samples,replacement,includeRanges});
         } catch (_) { finish(new Error(unavailable)); }
       });
     }

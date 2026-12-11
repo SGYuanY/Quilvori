@@ -22,22 +22,42 @@
     'place-items place-content place-self color background opacity box-shadow border border-radius outline outline-offset accent-color color-scheme '+
     'font line-height letter-spacing word-spacing text-align text-indent text-shadow text-decoration text-transform text-overflow white-space word-break '+
     'overflow-wrap vertical-align list-style list-style-type list-style-position table-layout border-collapse border-spacing caption-side '+
-    'object-fit object-position aspect-ratio transform transform-origin visibility isolation columns column-count column-width').split(' '));
+    'object-fit object-position aspect-ratio transform transform-origin visibility isolation columns column-count column-width '+
+    'animation animation-name animation-duration animation-timing-function animation-iteration-count animation-direction animation-delay animation-fill-mode '+
+    'backdrop-filter filter').split(' '));
   const family=/^(?:margin|padding|inset)(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?$|^border-(?:[a-z-]+)$|^background-(?:color|image|size|position|repeat|origin|clip|attachment|blend-mode)$|^flex-(?:grow|shrink|basis|direction|wrap|flow)$|^grid-(?:template(?:-columns|-rows|-areas)?|auto-(?:flow|columns|rows)|(?:row|column)(?:-start|-end|-gap)?|gap)$|^font-(?:size|family|weight|style|variant|stretch)$|^text-decoration-(?:line|color|style|thickness)$/;
   const functions = new Set(('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark var calc min max clamp '+
     'linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient '+
     'repeat minmax fit-content matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scale3d '+
     'rotate rotatex rotatey rotatez skew skewx skewy perspective').split(' '));
-  function cssValue(value: string) {
+  function cssValue(value: string, property = '') {
     if (/[\\@<>{}\u0000-\u0008\u000b\u000e-\u001f]/.test(value)) return false;
     // Remove only individually verified raster URLs before checking the remaining tokens.
     const remaining=value.replace(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]+))\s*\)/gi,
       (token,a: string,b: string,c: string)=>raster(a ?? b ?? c) ? 'none' : token);
     if (/[:;]|\/\//.test(remaining)) return false;
+    // These properties have their own function grammar. Reject indirection and URLs here,
+    // including local image data, before accepting a whole filter list.
+    if (property === 'backdrop-filter') return /^(?:none|blur\(\s*(?:0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|vw|vh))\s*\))$/i.test(value);
+    if (property === 'filter') {
+      if (value.toLowerCase() === 'none') return true;
+      const filter = /\s*(?:(?:brightness|saturate)\(\s*(?:\d+(?:\.\d+)?|\.\d+)%?\s*\)|drop-shadow\((?:[-#\w.,% \t]|(?:rgb|rgba|hsl|hsla)\([-\d.,%\s/]+\))+\))/iy;
+      let at = 0;
+      while (at < value.length) {
+        filter.lastIndex = at;
+        if (!filter.test(value)) return false;
+        at = filter.lastIndex;
+      }
+      return true;
+    }
     // Consume complete identifiers even when there is no following parenthesis.
     // A long CSS variable, font name or color token must still cost a single scan.
     for (const match of remaining.matchAll(/([-\w\u0080-\uffff]+)(\s*\()?/g)) {
-      if (match[2] && !functions.has(match[1]!.toLowerCase())) return false;
+      if (!match[2]) continue;
+      const fn = match[1]!.toLowerCase();
+      if (property === 'animation' || property === 'animation-timing-function') {
+        if (!['steps','cubic-bezier','linear'].includes(fn)) return false;
+      } else if (!functions.has(fn)) return false;
     }
     return true;
   }
@@ -61,12 +81,18 @@
       const end=boundary(css,start,';'), decl=css.slice(start,end); start=end+1;
       const colon=decl.indexOf(':'); if (colon<1) continue;
       const prop=decl.slice(0,colon).trim(), key=prop.toLowerCase(), value=decl.slice(colon+1).trim();
-      if (value && (properties.has(key) || family.test(key) || /^--[\w-]+$/.test(prop)) && cssValue(value))
+      if (value && (properties.has(key) || family.test(key) || /^--[\w-]+$/.test(prop)) && cssValue(value,key))
         kept.push(prop+':'+value);
     }
     return kept.join(';');
   }
-  function stylesheet(input: string, nesting=0): string {
+  function frameSelector(selector: string) {
+    return selector.split(',').every(part => {
+      const step = part.trim();
+      return /^(from|to)$/i.test(step) || /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(step) && parseFloat(step)<=100;
+    });
+  }
+  function stylesheet(input: string, nesting=0, frames=false): string {
     if (nesting>4) return '';
     const css=cleanComments(input), rules: string[]=[];
     for (let start=0;start<css.length;) {
@@ -82,13 +108,22 @@
       }
       if (depth) break;
       const body=css.slice(start,close-1); start=close;
-      if (/^@media\s+[\w\s():.,%/-]+$/i.test(selector)) {
+      if (frames) {
+        if (frameSelector(selector)) {
+          const safe=declarations(body); if (safe) rules.push(selector+'{'+safe+'}');
+        }
+        continue;
+      }
+      const name=/^@keyframes\s+((?:-?[a-z_\u0080-\uffff]|--)[\w\u0080-\uffff-]*)$/i.exec(selector)?.[1];
+      if (name && !/^(?:none|initial|inherit|unset|revert|revert-layer|default)$/i.test(name)) {
+        const nested=stylesheet(body,nesting+1,true); if (nested) rules.push('@keyframes '+name+'{'+nested+'}');
+      } else if (/^@media\s+[\w\s():.,%/-]+$/i.test(selector)) {
         const nested=stylesheet(body,nesting+1); if (nested) rules.push(selector+'{'+nested+'}');
       } else if (/^[\w\s.#*:>,+~()\[\]="'^$|\u0080-\uffff-]+$/.test(selector)) {
         const safe=declarations(body); if (safe) rules.push(selector+'{'+safe+'}');
       }
     }
-    return rules.join('\n');
+    return rules.join(frames?'':'\n');
   }
   function attributes(source: string, tag: string, svg: boolean) {
     const result: string[]=[], seen=new Set<string>();
@@ -102,6 +137,7 @@
       const key=m[1]!.toLowerCase(); if (seen.has(key)) continue; seen.add(key);
       let value=decode(m[2] ?? m[3] ?? m[4] ?? ''), name=key;
       if (key==='style') { value=declarations(value); if (!value) continue; }
+      else if (key==='aria-hidden' && value==='true') { /* decorative ornament */ }
       else if (['id','class','title','lang','dir','aria-label'].includes(key)) { /* inert text */ }
       else if (tag==='img' && key==='src' && raster(value)) { /* verified inline image */ }
       else if (tag==='img' && key==='alt') { /* inert text */ }
@@ -202,11 +238,15 @@
     return markdown(chunks.join('')).replace(/\u0000(\d+)\u0000/g,(_,i: string)=>tokens[Number(i)]!);
   }
   const policy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; script-src 'none'; connect-src 'none'";
-  function srcdoc(input: string) {
+  function srcdoc(input: string, preview: {background?: string; motion?: string} = {}) {
+    const palette=preview.background==='dark' ? ':root{color-scheme:dark}body{background:#201d28;color:#f1eaf3}'
+      : preview.background==='light' ? ':root{color-scheme:light}body{background:#f5efe6;color:#312c30}' : '';
+    const motion=preview.motion==='off' ? '.qv-status{animation:none!important}'
+      : preview.motion==='gentle' ? '.qv-status{animation-duration:12s!important}' : '';
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'">'+
       '<meta name="color-scheme" content="light dark"><style>:root{color-scheme:light dark}body{margin:1rem;font:1rem/1.55 system-ui,sans-serif;'+
       'color:CanvasText;background:Canvas;overflow-wrap:anywhere}img{max-width:100%}pre{white-space:pre-wrap}table{border-collapse:collapse}'+
-      'th,td{padding:.2em .45em}summary{cursor:pointer}blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid GrayText}</style>'+
+      'th,td{padding:.2em .45em}summary{cursor:pointer}blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid GrayText}'+palette+motion+'</style>'+
       '</head><body>'+sanitize(input)+'</body></html>';
   }
   Object.assign(globalThis,{TAStatusPreview:{sanitize,srcdoc,inputLimit:limit}});

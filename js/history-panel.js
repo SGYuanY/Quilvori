@@ -101,7 +101,7 @@
       });
     }
     const {lib,replyReference}=ui().state;
-    const {missing,blocked}=root.TAWorkRestore.snapshotReview(lib,row.kind,row.value,expected,replyReference);
+    const {missing,blocked}=row.kind==='regexScripts' ? {missing:[]} : root.TAWorkRestore.snapshotReview(lib,row.kind,row.value,expected,replyReference);
     if(blocked)throw new Error(blocked);
     const {content,choices,ready}=linkChoices(lib,missing);
     const answer=ui().ask({title,body,content,actions:[{id:'yes',label:title},{id:'no',label:tr('取消')}]});
@@ -187,9 +187,9 @@
         works=result.works;
         box.querySelector('[data-total]').textContent=tr('共 {n} 个快照，内容估算占用 {size}',{n:result.count,size:size(result.bytes)});
         select.replaceChildren(...works.map(work=>{
-          const item=ui().state.lib[work.kind]?.find(row=>row.id===work.id);
-          const name=item?.name || work.name || String(work.id);
-          const label=[tr({characters:'角色卡',worldBooks:'世界书',personas:'persona.titlePage'}[work.kind]),name,
+          const item=root.TAStore.byId(ui().state.lib[work.kind],work.id);
+          const name=item?.name || item?.scriptName || work.name || String(work.id);
+          const label=[tr({characters:'角色卡',worldBooks:'世界书',personas:'persona.titlePage',regexScripts:'正则脚本'}[work.kind]),name,
             ...(work.kind==='personas' && item?[item.profile,item.avatarKey]:[]),!item?tr('已移除的作品'):'',size(work.bytes)].filter(Boolean).join(' · ');
           return new Option(label,work.entity);
         }));
@@ -212,7 +212,7 @@
     host.innerHTML='<summary>'+txt('版本历史')+'</summary><div class="paper stack"></div>';
     anchor.insertAdjacentElement('afterend',host);
     const panel=host.lastElementChild, at=selector=>panel.querySelector(selector);
-    const live=()=>ui().state.lib[kind].find(row=>row.id===item.id);
+    const live=()=>root.TAStore.byId(ui().state.lib[kind],item.id);
     const status=text=>{at('[role=status]').textContent=text;};
     let applyManagement, revision=0, selected=0, chosen,compared,shownOperation;
     function compare() {
@@ -230,7 +230,7 @@
       compared=structuredClone(live());
       const differences=history.diff(chosen.value,compared);
       if (!differences.length) {
-        const {missing}=root.TAWorkRestore.snapshotReview(ui().state.lib,kind,chosen.value,compared);
+        const {missing}=kind==='regexScripts' ? {missing:[]} : root.TAWorkRestore.snapshotReview(ui().state.lib,kind,chosen.value,compared);
         restore.disabled=!missing.length;
         target.textContent=tr(missing.length?'history.missingLinks':'与当前稿相同');
         return;

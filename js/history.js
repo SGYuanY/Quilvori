@@ -1,7 +1,7 @@
 /* IndexedDB snapshots and retention are scoped to one authored work. */
 (function (root) {
   'use strict';
-  const collections = new Set(['characters','personas','worldBooks']);
+  const collections = new Set(['characters','personas','worldBooks','regexScripts']);
   const idFor = (kind,id) => JSON.stringify([kind,id]);
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   // Restored snapshots can be written long after they were taken.
@@ -18,7 +18,7 @@
   });
   const conflict = () => new Error('资料库已变化，请重新打开。');
   function summary(row,seq) {
-    return {seq,entity:row.entity,kind:row.kind,id:row.id,name:row.value?.name || '',time:row.time,label:row.label,reason:row.reason,
+    return {seq,entity:row.entity,kind:row.kind,id:row.id,name:row.value?.name || row.value?.scriptName || '',time:row.time,label:row.label,reason:row.reason,
       bytes:new TextEncoder().encode(JSON.stringify(row.value)+(row.operationChanges?JSON.stringify(row.operationChanges):'')).byteLength};
   }
   function remove(tx,keys) {
@@ -97,7 +97,7 @@
     }
   }
   async function inventory(kind,id) {
-    const entity=idFor(kind,id);
+    const entity=idFor(kind,root.TAStore.byId(root.TAUI?.state.lib[kind],id)?.id ?? id);
     const tx=database().transaction(['versionInfo','versionLimits']);
     const [rows,limit]=await Promise.all([read(tx.objectStore('versionInfo').index('entity').getAll(entity)),
       read(tx.objectStore('versionLimits').get(entity))]);
@@ -229,8 +229,8 @@
     if (!collections.has(row.kind) || row.value?.id !== row.id) throw new Error('请选择要保存的作品');
     const library=root.TAUI.state.lib;
     const current=root.TAStore.byId(library[row.kind],row.id);
-    if (!current || current.id!==row.id || !same(current,expected)) throw conflict();
-    const restored=root.TAWorkRestore.restoreSnapshot(library,row.kind,row.value,current,choices,root.TAUI.state.replyReference);
+    if (!current || !root.TAStore.sameId(current.id,row.id) || !same(current,expected)) throw conflict();
+    const restored=row.kind==='regexScripts' ? {...structuredClone(row.value),id:current.id} : root.TAWorkRestore.restoreSnapshot(library,row.kind,row.value,current,choices,root.TAUI.state.replyReference);
     const next={...library,[row.kind]:library[row.kind].map(item=>item===current ? restored : item)};
     await commitWorks(next,[[row.kind,expected]],{reason:'回滚前',historyRequired:true,recordChanges:true,
       scopes:[[row.kind,row.id]],restore:{seq:row.seq,entity:row.entity}});
@@ -240,7 +240,7 @@
     save:(kind,item,label)=>{
       const snapshot=version(kind,item,'手动快照',label);
       return guardedWrite((tx,abort)=>{
-        if (!root.TAUI.state.lib[kind].some(row=>row.id===item.id)) {abort(conflict());return;}
+        if (!root.TAStore.byId(root.TAUI.state.lib[kind],item.id)) {abort(conflict());return;}
         append(tx,[snapshot]);
       });
     }};

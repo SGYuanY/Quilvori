@@ -195,6 +195,17 @@
     section.className='paper regex-examples regex-guide';section.open=true;
     section.append(node('summary',tr('离线试写正则')));
     const intro=node('p',tr('示例会删去每行开头的旁白标签。修改原文和模板即可试跑。'));intro.className='help';
+    const workshop=root.TARegexWorkshop, scenarios=node('div');scenarios.className='rx-scenarios';
+    scenarios.setAttribute('role','group');scenarios.setAttribute('aria-label',tr('常用场景模板'));
+    for (const [key,scene] of Object.entries(workshop.scenes)) {
+      const button=node('button',tr(scene.label));button.type='button';button.className='btn btn-small';
+      button.dataset.regexScene=key;
+      button.onclick=()=>{
+        const sample=workshop.sceneExample(key,tr);
+        loadExample({...sample,mode:'pattern',find:sample.findRegex,replace:sample.replaceString,scene:key});
+      };
+      scenarios.append(button);
+    }
     const grid=node('div');grid.className='regex-samples';
     const samples=[['original','原文示例'],['expected','希望得到的文字'],['unchanged','应保持原样的例子']];
     const status=node('p');status.className='help';status.id='rx-template-status';status.setAttribute('role','status');
@@ -206,14 +217,14 @@
     const aiHelp=node('p',tr('需要更复杂的规则时，描述你想改动的文字。确认生成结果后可保存到本机。'));aiHelp.className='help';
     aiArea.closest('label').before(aiHelp,includeLabel);
     for(const [key,label] of samples){
-      const area=node('textarea');area.rows=2;area.dataset.regexExample=key;area.dataset.nolen='';area.value=state[key];
+      const area=node('textarea');area.rows=2;area.dataset.regexExample=key;area.dataset.noTranslate='';area.dataset.nolen='';area.value=state[key];
       area.oninput=()=>{state[key]=area.value;if(!state.aiChoiceExplicit)state.includeInAI=include.checked=true;update();};
       grid.append(field(label,area));
     }
     const mode=node('select');mode.dataset.regexTemplate='';
-    mode.add(option(tr('替换指定文字'),'replace'));mode.add(option(tr('删除每行开头的文字'),'prefix'));mode.value=state.mode;
-    const find=node('input'),replace=node('input');find.type=replace.type='text';find.value=state.find;replace.value=state.replace;
-    find.dataset.regexFind='';replace.dataset.regexReplace='';
+    mode.add(option(tr('替换指定文字'),'replace'));mode.add(option(tr('删除每行开头的文字'),'prefix'));mode.add(option(tr('直接写查找式'),'pattern'));mode.value=state.mode;
+    const find=node('input'),replace=node('textarea');find.type='text';replace.rows=2;find.value=state.find;replace.value=state.replace;
+    find.dataset.regexFind='';replace.dataset.regexReplace='';find.dataset.noTranslate=replace.dataset.noTranslate='';
     const replaceField=field('替换为',replace),tools=node('div');tools.className='regex-template-grid';tools.append(field('离线模板',mode),field('匹配文字',find),replaceField);
     const outcome=node('div');outcome.className='regex-template-result';
     const trial=node('pre');trial.className='snippet';trial.dataset.noTranslate='';trial.dataset.templatePreview='';
@@ -225,7 +236,7 @@
     const buttons=node('div');buttons.className='row';buttons.append(use,stop,example);
     const beforeAfter=node('div');beforeAfter.className='regex-samples regex-before-after';
     beforeAfter.append(grid.firstElementChild,outcome);
-    section.append(intro,beforeAfter,tools,grid,status,buttons);
+    section.append(intro,scenarios,beforeAfter,tools,grid,status,buttons);
     box.before(section);
     const runner=root.TARegexRunner.createRunner();
     let generation=0,timer,verifiedPattern;
@@ -234,7 +245,7 @@
       verifiedPattern=null;use.disabled=true;stop.hidden=true;
     }
     stop.onclick=()=>{resetTrial();status.textContent=tr('正则试跑已取消。');};
-    function update(){
+    function update(immediate=false){
       resetTrial();
       replaceField.hidden=state.mode==='prefix';
       outcome.hidden=!state.find || !state.original;
@@ -246,7 +257,7 @@
         if(!section.isConnected)return;
         stop.hidden=false;
         try{
-          const pattern=templateRegex(state.mode,state.find,state.replace);
+          const pattern=state.mode==='pattern' ? {findRegex:state.find,replaceString:state.replace} : templateRegex(state.mode,state.find,state.replace);
           const texts=state.unchanged?[state.original,state.unchanged]:[state.original];
           const [first,second]=await runner.run(pattern.findRegex,texts,pattern.replaceString);
           if(current!==generation || !section.isConnected)return;
@@ -256,19 +267,20 @@
           status.textContent=tr(issue || '样例验证通过');
         }catch(error){if(current===generation)status.textContent=tr(error.message);}
         finally{if(current===generation)stop.hidden=true;}
-      },140);
+      },immediate ? 0 : 140);
     }
-    example.onclick=()=>{
-      Object.assign(state,exampleValues());if(!state.aiChoiceExplicit)state.includeInAI=include.checked=true;
+    function loadExample(value){
+      Object.assign(state,value);if(!state.aiChoiceExplicit)state.includeInAI=include.checked=true;
       for(const [key] of samples)section.querySelector('[data-regex-example="'+key+'"]').value=state[key];
-      mode.value=state.mode;find.value=state.find;replace.value=state.replace;update();
-    };
+      mode.value=state.mode;find.value=state.find;replace.value=state.replace;update(true);
+    }
+    example.onclick=()=>loadExample({...exampleValues(),scene:null});
     mode.onchange=()=>{state.mode=mode.value;update();};
     find.oninput=()=>{state.find=find.value;update();};
     replace.oninput=()=>{state.replace=replace.value;update();};
     use.onclick=async()=>{
       if(!verifiedPattern || use.disabled)return;
-      const script=root.TAFormats.regexFromImport({scriptName:tr(state.mode==='prefix'?'删除每行开头的文字':'替换指定文字')+' · '+state.find,...verifiedPattern,placement:[2]})[0];
+      const script=root.TAFormats.regexFromImport({scriptName:(state.mode==='pattern' ? tr(workshop.scenes[state.scene]?.label || '直接写查找式') : tr(state.mode==='prefix'?'删除每行开头的文字':'替换指定文字')+' · '+state.find),...verifiedPattern,placement:[2]})[0];
       script.id=root.TAStore.uid('rx');
       const live=ui().state.lib,next={...live,regexScripts:[script,...live.regexScripts]};
       use.disabled=true;

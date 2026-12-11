@@ -11,6 +11,7 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
     'authoring-preview':'authoring-preview-ui.cjs',
+    'regex-workshop':'regex-workshop-ui.cjs',
     'publish-studio':'publish-studio-ui.cjs',
     'ai-extract':'ai-extract-ui.cjs',
     'editor-copilot':'editor-copilot-ui.cjs',

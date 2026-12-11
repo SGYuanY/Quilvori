@@ -683,12 +683,14 @@
       const trimmed = raw.trim();
       if (trimmed.startsWith('/')) {
         let index = 1;
-        let escaped = false;
+        let escaped = false, inClass = false;
         for (; index < trimmed.length; index += 1) {
           const ch = trimmed[index];
           if (escaped) { escaped = false; continue; }
           if (ch === '\\') { escaped = true; continue; }
-          if (ch === '/') break;
+          if (ch === '[') inClass = true;
+          if (ch === ']') inClass = false;
+          if (ch === '/' && !inClass) break;
         }
         if (index >= trimmed.length) return { error: '开头写了斜杠，却没有用来结束的斜杠。' };
         const source = trimmed.slice(1, index);
@@ -922,18 +924,23 @@
       return { ok: true, empty: false, error: '', flags: split.flags, flagText, groups: walked.groups, reading: steps.join(' '), steps, pattern };
     }
 
-    function regexTrial(input, sample, replacement) {
+    function regexTrial(input, sample, replacement, includeRanges = false) {
       const described = describeRegex(input);
       const text = String(sample ?? '');
       if (!described.ok) return Object.assign({ matches: [], replaced: '', unmatched: [], miss: false }, described);
       if (!text) return Object.assign({ matches: [], replaced: '', unmatched: [], miss: false }, described);
-      const matches = [];
+      const matches = [], ranges = [];
       let moreMatches = false;
       try {
         const flags = described.pattern.flags.includes('g') ? described.pattern.flags : `${described.pattern.flags}g`;
         const globalPattern = new RegExp(described.pattern.source, flags);
         for (const match of text.matchAll(globalPattern)) {
-          if (matches.length === 8) { moreMatches = true; break; }
+          if (includeRanges) ranges.push([match.index,match[0].length]);
+          if (matches.length === 8) {
+            moreMatches = true;
+            if (!includeRanges) break;
+            continue;
+          }
           matches.push({
             text: match[0],
             index: match.index,
@@ -963,11 +970,11 @@
         cursor = Math.max(cursor, end);
       });
       if (!moreMatches && cursor < text.length) unmatched.push(text.slice(cursor));
-      return Object.assign({ matches, replaced, moreMatches, unmatched: unmatched.filter((part) => part.length), miss: matches.length === 0 }, described);
+      return Object.assign({ matches, replaced, moreMatches, ...(includeRanges ? {ranges} : {}), unmatched: unmatched.filter((part) => part.length), miss: matches.length === 0 }, described);
     }
-    return {describeRegex,regexTrial};
+    return {splitRegexInput,describeRegex,regexTrial};
   }
-  const {describeRegex,regexTrial} = createRegexEngine(t);
+  const {splitRegexInput,describeRegex,regexTrial} = createRegexEngine(t);
 
   function t(key, vars) {
     return root.TAI18n ? root.TAI18n.t(key, vars) : key;
@@ -1130,7 +1137,7 @@
     regexToExport,
     regexFromImport,
     regexFromString,
-    createRegexEngine,
+    createRegexEngine, splitRegexInput,
     describeRegex,
     regexTrial,
     explainCard,

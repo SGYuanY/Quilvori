@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const collections={'create:character':'characters','create:world':'worldBooks'};
-  const kinds=new Set([...Object.values(collections),'personas']);
+  const kinds=new Set([...Object.values(collections),'personas','regexScripts']);
   const own=(x,k)=>Object.hasOwn(x,k);
   const object=x=>x!==null && typeof x==='object' && !Array.isArray(x);
   const text=x=>typeof x==='string';
@@ -127,6 +127,7 @@
     return state;
   }
   function remapWork(row,kind,ref) {
+    if(kind==='regexScripts')return;
     function prop(obj,k,collection){if(obj && obj[k]!=null)obj[k]=ref(collection,obj[k]);}
     if(kind==='personas'){
       prop(row,'worldBookId','worldBooks');prop(row,'avatarAssetId','assets');
@@ -142,7 +143,7 @@
     const out=structuredClone(local), copies=[], batchMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map();
-    for(const kind of ['characters','worldBooks','personas','assets','stickerPacks','writingReferences']){
+    for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences']){
       for(const item of library[kind] || []){
         owners.set(entity(kind,idKey(item.id)),item.id);
         if(kind==='worldBooks')bookEntries.set(item.id,item.entries);
