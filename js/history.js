@@ -175,8 +175,8 @@
   // Discrete work edits and their snapshots share the same library transaction.
   // Legacy storage still supports manual writes. AI adoption and rollback keep
   // their existing requirement for durable version history.
-  function commitWorks(next, targets, {reason, historyRequired=false, recordChanges=false, fileChanges=[], fileChangesWork, draft=null, ...options} = {}) {
-    const history = reason && targets.length && (historyRequired ? database() : root.TALibraryDB?.database());
+  function commitWorks(next, targets, {reason, historyRequired=false, recordChanges=false, fileChanges=[], fileChangesWork, draft=null, draftWorks=[], ...options} = {}) {
+    const history = reason && (targets.length || draftWorks.length) && (historyRequired ? database() : root.TALibraryDB?.database());
     const rows=[], seen=new Set();
     for (const [kind,expected] of targets) {
       if (!collections.has(kind) || expected?.id == null) throw conflict();
@@ -191,6 +191,15 @@
           if(after)snapshot.operationChanges=diff(live,after).map(change=>({...change,path:String(change.path)})).concat(includeFile?fileChanges:[]);
         }
         rows.push(snapshot);seen.add(key);
+      }
+    }
+    for(const [kind,original] of draftWorks){
+      const after=root.TAStore.byId(next[kind],original.id);
+      if(!after || root.TAStore.byId(root.TAUI.state.lib[kind],original.id))throw conflict();
+      if(history){
+        const snapshot=version(kind,original,reason);
+        if(recordChanges)snapshot.operationChanges=diff(original,after);
+        rows.push(snapshot);
       }
     }
     return root.TAUI.commitLibrary(next,rows,false,draft,options);

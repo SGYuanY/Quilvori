@@ -82,6 +82,13 @@
         <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
       </header>
       ${resumeMarkup}
+      <details class="starter-guide" data-starter-guide ${root.TAI18n.prefs.hideStarterGuide?'':'open'}>
+        <summary>${esc(tr('新手上手指南'))}</summary>
+        <nav aria-label="${esc(tr('新手上手指南'))}">${[
+          ['studio.html?tool=create-kit','新建一套完整角色卡'],['regex.html?tool=status-builder','搭建花式状态栏'],
+          ['characters.html?tool=lore-extractor','长文本一键拆卡'],['characters.html?tool=publish-kit','打包发卡与宣传图'],
+        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}</nav>
+      </details>
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
       <nav data-shelf-pages hidden></nav><div class="collection-gallery" data-collection-gallery></div>
@@ -89,6 +96,8 @@
       <footer class="collection-foot"><span data-collection-count role="status" aria-live="polite"></span><span class="collection-foot-mark" aria-hidden="true">QUILVORI <i>✦</i> EX LIBRIS</span></footer>
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
+    const guide=host.querySelector('[data-starter-guide]');
+    guide.ontoggle=()=>{if(guide.isConnected && root.TAI18n.prefs.hideStarterGuide===guide.open)root.TAI18n.save({hideStarterGuide:!guide.open});};
     const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
     syncButton.textContent=tr('overview.title');
     host.querySelector('.collection-project').before(root.TASyncOverviewPanel.mountButton(syncButton));

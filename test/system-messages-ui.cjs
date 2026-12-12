@@ -69,6 +69,16 @@ suite('system-messages', async ({win,open,run,wait,click,input,key,download}) =>
     win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+    const reopened=await run(()=>{
+      TASystemMessagePanel.open();
+      document.querySelector('[data-message-filter="storage"]').click();
+      document.querySelector('[data-messages-close]').click();
+      // Native close events are queued. A second open can occur in the very same turn.
+      TASystemMessagePanel.open();
+      return [...document.querySelectorAll('[data-message-center]')].map(panel=>[
+        panel.open,panel.querySelector('[data-message-filter][aria-pressed=true]').dataset.messageFilter]);
+    });
+    assert.deepEqual(reopened,[[true,'all']]);await dismiss();
     await run(async (origin,fixtureKey) => {
       window.messageViolations = []; document.addEventListener('securitypolicyviolation',e => messageViolations.push(e.effectiveDirective));
       // Exercise TAUI.copyText and capture the final browser write without replacing the user's system clipboard.

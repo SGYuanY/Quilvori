@@ -440,5 +440,5 @@
     if (charCtx && charAux) charAux.insertBefore(charCtx, charAux.querySelector('.dropwell'));
   }
 
-  root.TACharacterEditor = {render:characters,create:blankCharacter};
+  root.TACharacterEditor = {render:characters,create:blankCharacter,exportPng:exportCharacterPng};
 })(globalThis);

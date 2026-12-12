@@ -74,7 +74,7 @@
       ) {
         state.creationBatchId =
           state.plans.findLast((plan) => plan.task.startsWith("create:"))
-            ?.batchId || "";
+            ?.batchId ?? "";
       }
       if (!saved || !Object.prototype.hasOwnProperty.call(saved, "cardId"))
         state.cardId =
@@ -84,8 +84,8 @@
           UI().state.sel.book ?? lib().worldBooks[0]?.id ?? "";
       state.cardId=root.TAStore.byId(lib().characters,state.cardId)?.id ?? '';
       state.bookId=root.TAStore.byId(lib().worldBooks,state.bookId)?.id ?? '';
-      const oldInput=saved && !Object.hasOwn(saved,'creationReferences') && state.creationBatchId
-        ? state.plans.findLast(plan=>plan.batchId===state.creationBatchId && plan.creationInput)?.creationInput : null;
+      const oldInput=saved && !Object.hasOwn(saved,'creationReferences') && root.TAStore.idKey(state.creationBatchId)!==undefined
+        ? state.plans.findLast(plan=>root.TAStore.sameId(plan.batchId,state.creationBatchId) && plan.creationInput)?.creationInput : null;
       const refs=oldInput || state.creationReferences || {};
       state.creationReferences={cardId:root.TAStore.byId(lib().characters,refs.cardId)?.id ?? '',bookId:root.TAStore.byId(lib().worldBooks,refs.bookId)?.id ?? ''};
       if(!Array.isArray(state.creationCast))state.creationCast=[];
@@ -649,7 +649,7 @@
     return data()
       .plans.filter(
         (plan) =>
-          plan.batchId === batchId &&
+          root.TAStore.sameId(plan.batchId,batchId) &&
           plan.task.startsWith("create:"),
       )
       .sort(
@@ -697,8 +697,8 @@
     const s = data();
     syncCreationInputs();
     if(onlyPlan && (!s.plans.includes(onlyPlan) || root.NIJANCreation.fixed(onlyPlan)))return false;
-    const batchId=onlyPlan?.batchId || s.creationBatchId || root.TAStore.uid('batch');
-    const archived=onlyPlan && (batchId!==s.creationBatchId || s.mode!=='create') ? onlyPlan.creationInput || {} : null;
+    const batchId=root.TAStore.idKey(onlyPlan?.batchId) ?? root.TAStore.idKey(s.creationBatchId) ?? root.TAStore.uid('batch');
+    const archived=onlyPlan && (!root.TAStore.sameId(batchId,s.creationBatchId) || s.mode!=='create') ? onlyPlan.creationInput || {} : null;
     const brief=(archived ? archived.brief : s.brief) || onlyPlan?.creationInput?.brief || onlyPlan?.request || '';
     const selected=archived ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : s.modules;
     if(onlyPlan && !brief.trim() && !instruction)instruction=UI().t('只重跑这一栏');
@@ -740,6 +740,15 @@
       const {virtual,created,previousDrafts}=root.NIJANCreation.stageDrafts(lib(),existing,modules);
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
       const contextFor=module=>{
+        if(module==='status'){
+          const settings={};
+          for(const kind of ['character','world']){
+            const work=created[kind] ?? previousDrafts[kind] ?? reference[kind==='character'?'card':'book'];
+            if(work)settings[kind]=AI().copy(work);
+          }
+          return {brief:snapshot.brief,instruction,ideas:contextIdeas(snapshot),answers:snapshot.answers,
+            created:settings,currentDraft:previousDrafts.status ?? null};
+        }
         const context = root.NIJANCreation.context(snapshot, {
           instruction,
           previousDrafts,
@@ -750,7 +759,7 @@
         // A joint commission may use the works the author asked to create in the same batch.
         const sourceId=(kind,collection,fallback)=>{
           if(!inputs.modules.includes(kind) && !previousFor(kind))return fallback;
-          const source=s.plans.find(row=>row.batchId===batchId && row.task==='create:'+kind);
+          const source=s.plans.find(row=>root.TAStore.sameId(row.batchId,batchId) && row.task==='create:'+kind);
           return source?.operations.find(op=>op.kind==='add' && op.path[0]===collection)?.value.id ?? fallback;
         };
         if(castModules.has(module)){
@@ -789,7 +798,7 @@
           if(previous)s.plans=s.plans.filter(row=>row.id!==previous.id);
           rememberPlan(plan,plan.result,'create:'+batchId+':'+module);
           await protectDraft(plan);
-          if(s.creationBatchId===batchId && (previous?.id===s.writingDraftId || !onlyPlan && modules.filter(root.TACreativeBatch.isWork).length===1 && root.TACreativeBatch.isWork(module))){
+          if(root.TAStore.sameId(s.creationBatchId,batchId) && (previous?.id===s.writingDraftId || !onlyPlan && modules.filter(root.TACreativeBatch.isWork).length===1 && root.TACreativeBatch.isWork(module))){
             root.TAWritingSourceSession?.attach(s,plan,true);
           }
           if(plan.draftSaveError && recordId){
@@ -1002,19 +1011,55 @@
       return null;
     }
   }
+  async function adoptBundle(batchId){
+    const s=data(),bundle=root.TACreationBundle,drafts=root.TAStudioDrafts;
+    if(s.busy)return;
+    const unlock=lockDraftForm();
+    try{
+      const {next,targets,draftWorks,receipt,members}=bundle.prepare(lib(),s.plans,batchId,UI().t);
+      const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
+      await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
+        recordChanges:true,draft:changes.length?changes:null});
+      const applied=new Set(receipt.operations.map(op=>op.key));
+      for(const plan of members){
+        for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
+        if(drafts.isWork(plan)){delete plan.draftRevision;delete plan.draftSaveError;}
+      }
+      s.receipt=receipt;trackSelection(receipt.operations);status('整套草稿已采纳');persist();refresh();
+    }catch(error){UI().toast(UI().t(error.message),{kind:'error'});}
+    finally{unlock();}
+  }
+  async function undoBundle(s){
+    const receipt=s.receipt,next=structuredClone(lib()),plans=structuredClone(receipt.bundle.plans);
+    AI().undo(next,receipt);
+    const changes=[];
+    for(const plan of plans){
+      const draft=root.TAStudioDrafts.onUndo(plan);
+      if(draft){changes.push(draft);plan.draftRevision=draft.row.revision;}
+    }
+    await UI().commitLibrary(next,[],false,changes.length?changes:null);
+    const restored=new Map(plans.map(plan=>[root.TAStore.idKey(plan.id),plan]));
+    s.plans=s.plans.map(plan=>{
+      const key=root.TAStore.idKey(plan.id),copy=restored.get(key);restored.delete(key);return copy || plan;
+    }).concat([...restored.values()]);
+  }
   async function undo() {
     flushPersist();
     try {
       const s = data();
-      const next = AI().copy(lib()), plan = s.plans.find(item=>item.id===s.receipt?.proposalId);
-      const copy = plan ? AI().copy(plan) : s.receipt?.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
-      AI().undo(next,s.receipt,copy);
-      const draft=root.TAStudioDrafts.onUndo(copy);
-      await UI().commitLibrary(next,[],false,draft);
-      if (copy) {
-        if(draft)copy.draftRevision=draft.row.revision;
-        if(plan)Object.assign(plan,copy);
-        else s.plans.push(copy);
+      if(!s.receipt)return;
+      if(s.receipt.bundle)await undoBundle(s);
+      else{
+        const next = AI().copy(lib()), plan = s.plans.find(item=>item.id===s.receipt.proposalId);
+        const copy = plan ? AI().copy(plan) : s.receipt.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
+        AI().undo(next,s.receipt,copy);
+        const draft=root.TAStudioDrafts.onUndo(copy);
+        await UI().commitLibrary(next,[],false,draft);
+        if (copy) {
+          if(draft)copy.draftRevision=draft.row.revision;
+          if(plan)Object.assign(plan,copy);
+          else s.plans.push(copy);
+        }
       }
       trackSelection(s.receipt.operations, true);
       s.receipt = null;
@@ -1140,7 +1185,7 @@
       <div class="ws-change-heading">${detail.tag || ''}<label class="check">
       <input type="checkbox" data-operation="${key}" ${stateLabel?'disabled':'checked'}>
       <span data-no-translate>${esc(pair?root.TAPairReviewPanel.opLabel(plan,op):op.label)}</span>${stateLabel?' · '+UI().t(stateLabel):''}
-      </label>${actions}</div>${diff}</article>`;
+      </label>${actions}</div>${plan.task==='create:status'?`<details><summary>${esc(UI().t('查看底层代码（一般不用看）'))}</summary>${diff}</details>`:diff}</article>`;
   }
   function preview(plan) {
     const pair=plan.task==='pair-review',clarifying=pair && plan.pair.intent==='clarify',busy=data().busy;
@@ -1348,7 +1393,7 @@
         ordered = data()
           .plans.filter(
             (row) =>
-              row.batchId === plan.batchId && row.task.startsWith("create:"),
+              root.TAStore.sameId(row.batchId,plan.batchId) && row.task.startsWith("create:"),
           )
           .sort(
             (a, b) =>
@@ -1389,11 +1434,29 @@
     const s=data(),p=s.pairSelection;
     s.plans.forEach((plan) => {
       if(plan.task==='pair-review' ? (s.mode!=='pair' || !root.TAStore.sameId(plan.pair?.cardId,p?.cardId) || !root.TAStore.sameId(plan.pair?.bookId,p?.bookId)) : s.mode==='pair')return;
-      const key = plan.batchId || plan.id;
+      const key = root.TAStore.idKey(plan.batchId) ?? plan.id;
       if (!batches.has(key)) batches.set(key, []);
       batches.get(key).push(plan);
     });
     return [...batches.values()].reverse().flat();
+  }
+  function batchPreviews(plans,s){
+    const first=new Set(),counts=new Map(),bundle=root.TACreationBundle;
+    for(const plan of plans){
+      const id=root.TAStore.idKey(plan.batchId);
+      if(id!==undefined && bundle.pending(plan))counts.set(id,(counts.get(id) || 0)+1);
+    }
+    const result=s.receipt?.bundle;
+    const card=result && root.TAStore.byId(lib().characters,result.cardId);
+    const action=(key,label)=>`<button type="button" class="btn btn-small" data-bundle-${key}>${esc(UI().t(label))}</button>`;
+    const bar=result && s.mode!=='pair' ? `<div class="paper bundle-result" role="status"><strong>${esc(UI().t('整套草稿已采纳'))}</strong>
+      ${card?action('open','打开角色卡')+action('png','一键导出成品 PNG'):''}${result.status?action('workshop','去状态栏工坊继续调'):''}</div>` : '';
+    return bar+plans.map(plan=>{
+      const id=root.TAStore.idKey(plan.batchId),offer=counts.get(id)>=2 && !first.has(id);
+      first.add(id);
+      return (offer?`<button type="button" class="btn btn-primary" data-adopt-bundle="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t('整套采纳并自动绑定'))}</button>`:'')+
+        root.TAStudioDrafts.delivery(plan)+preview(plan);
+    }).join('');
   }
   function worldTestPlans(bookId) {
     // Only proposals from this session can be tested. Opening a world book does
@@ -1823,7 +1886,7 @@
             )
               .map(
                 ([key, label]) =>
-                  `<label class="check"><input type="checkbox" data-module="${key}" ${s.modules.includes(key) ? "checked" : ""}>${label}</label>`,
+                  `<label class="check"><input type="checkbox" data-module="${key}" ${s.modules.includes(key) ? "checked" : ""}>${esc(UI().t(label))}</label>`,
               )
               .join(
                 "",
@@ -1837,7 +1900,7 @@
       }
       ${pairMode ? '<section class="paper stack ai-pair-panel" data-pair-panel></section>' : ""}
       ${s.mode === "review" ? `<section class="paper ai-review"><div class="ai-panel-heading"><h3>逻辑与人设检查</h3><button class="btn btn-primary" id="ai-review" type="button" ${s.busy ? "disabled" : ""}>对照原文检查</button></div><p class="help">检查所选角色卡和世界书，展示原文证据、位置和原因。可选空栏不算错误。</p>${book() && s.entries.length ? `<label class="check"><input type="checkbox" id="ai-review-all" ${s.reviewAll ? "checked" : ""}>检查整本世界书（${book().entries.length} 条）</label><p class="help">${s.reviewAll ? "本次检查整本书。" : `本次只检查已选的 ${s.entries.length} 条，报告不会代表整本书。`}</p>` : '<p class="help">大书可以先在“修改已有”勾选条目，再回这里分批检查。</p>'}${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}${findings()}</section>` : ""}
-      <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || shownPlans.some(plan=>plan.id===s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${shownPlans.map(plan => root.TAStudioDrafts.delivery(plan) + preview(plan)).join("") || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
+      <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || shownPlans.some(plan=>plan.id===s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${batchPreviews(shownPlans,s) || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
     mountReferencePanel(stage, s);
@@ -2017,8 +2080,9 @@
     });
     for(const preview of stage.querySelectorAll('[data-plan]')){
       const plan=shownPlans.find(row=>row.id===preview.dataset.plan);
+      const paint=root.TAStudioDrafts.mountPreview(preview,plan);
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
-        root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation});
+        root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint});
       }
       if(!plan || !['create:character','create:world'].includes(plan.task) ||
          (!plan.writingReport && !plan.creationInput?.writingSelections?.length && !lib().writingReferences?.length))continue;
@@ -2052,6 +2116,13 @@
         s.modules=[...moduleChoices.querySelectorAll('[data-module]:checked')].map(box=>box.dataset.module);
         persist();paintModules();
       };
+      const kit=document.createElement('button');kit.type='button';kit.className='btn btn-small';
+      kit.dataset.completeKit='';kit.disabled=s.busy;kit.textContent=UI().t('完整出卡套装');
+      kit.onclick=()=>{
+        for(const box of moduleChoices.querySelectorAll('[data-module]'))box.checked=root.TACreationBundle.modules.includes(box.dataset.module);
+        moduleChoices.onchange();
+      };
+      moduleChoices.prepend(kit);moduleChoices.prepend(moduleChoices.querySelector('legend'));
       paintModules();
     }
     stage.querySelectorAll("[data-answer]").forEach(
@@ -2108,6 +2179,15 @@
       refresh();
     });
     bind("#ai-undo", "click", undo);
+    for(const button of stage.querySelectorAll('[data-adopt-bundle]'))button.onclick=()=>adoptBundle(button.dataset.adoptBundle);
+    const bundle=s.receipt?.bundle, bundleCard=()=>root.TAStore.byId(lib().characters,bundle?.cardId);
+    bind('[data-bundle-open]','click',()=>{const card=bundleCard();if(card)root.TASearch.open({kind:'character',id:card.id,field:'name',selectOnly:true});});
+    bind('[data-bundle-png]','click',async()=>{
+      const current=bundleCard();if(!current)return;
+      try{await root.TACharacterEditor.exportPng(current,root.TAStore.byId(lib().worldBooks,current.embeddedBookId ?? current.source?.embeddedBookId));}
+      catch(error){UI().toast(UI().t('export.cardFailed',{reason:UI().t(error.message)}),{kind:'error'});}
+    });
+    bind('[data-bundle-workshop]','click',()=>root.TAStatusBuilderPanel.openSpec(bundle.status,bundle.cardId,bundle.scriptId));
     stage.querySelectorAll("[data-open-delivery]").forEach(btn => { btn.onclick=()=>root.TAStudioDrafts.openWork(s.plans.find(plan=>plan.id===btn.dataset.openDelivery)); });
     stage.querySelectorAll("[data-apply]").forEach(
       (button) =>
@@ -2255,7 +2335,7 @@
     const fallback='recovered_'+(origin || sourceKey);
     const peer=origin && shelf.pending().find(({plan})=>plan.operations.some(op=>
       Array.isArray(op.value?.creationRecordKeys) && op.value.creationRecordKeys.includes(origin)));
-    const preferred=peer?.plan.batchId || record?.workBatch || fallback;
+    const preferred=root.TAStore.idKey(peer?.plan.batchId) ?? root.TAStore.idKey(record?.workBatch) ?? fallback;
     const batchId=shelf.findSaved(preferred,kind) ? fallback : preferred;
     if(shelf.findSaved(batchId,kind))throw new Error('草稿已在另一窗口更新，请重新打开。');
     const inputs={brief:record?.workBrief || '',modules:record?.workKinds || [kind]};
@@ -2293,7 +2373,7 @@
     let plan=s.plans.find(row=>row.id===id);
     if(!plan || (!plan.draftRevision && saved.revision)){
       plan=structuredClone(saved.plan);
-      s.plans=s.plans.filter(row=>row.batchId!==plan.batchId || row.task!==plan.task).concat(plan);
+      s.plans=s.plans.filter(row=>!root.TAStore.sameId(row.batchId,plan.batchId) || row.task!==plan.task).concat(plan);
     }
     const unlock=lockDraftForm();
     openingDraft=true;
@@ -2301,7 +2381,7 @@
       if(!controller){
         plan=await currentWritingDraft(plan,true);
         if(!plan || s!==state || UI().state.route!==route)return false;
-        if(s.creationBatchId!==plan.batchId || !s.brief){
+        if(!root.TAStore.sameId(s.creationBatchId,plan.batchId) || !s.brief){
           const input=plan.creationInput || {};
           const modules=root.NIJANCreation.modulesForDraft(plan,s.plans);
           Object.assign(s,{brief:input.brief ?? plan.request ?? '',modules,questions:structuredClone(input.questions || []),
@@ -2322,6 +2402,7 @@
   root.NIJANStudio = {
     openPlaytest:()=>{data().mode='playtest';persist();UI().go('studio');},
     render, openFor, openPair, openDraft, recoverWork, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
+    selectKit(){const s=data();if(!s.busy){s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},
     worldTestPlans,
     resetAfterClear:()=>{
       cancel();root.TAPlaytestPanel?.reset();

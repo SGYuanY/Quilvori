@@ -10,7 +10,7 @@
     // Older drafts only captured the brief and sources. Recover the modules
     // actually present in this batch, in the same order as the creation UI.
     const present=new Set([plan.task]);
-    for(const other of plans)if(other?.batchId===plan.batchId)present.add(other.task);
+    for(const other of plans)if(root.TAStore.sameId(other?.batchId,plan.batchId))present.add(other.task);
     return Object.keys(root.NIJANAI.MODULES).filter(kind=>present.has('create:'+kind));
   }
   function selectedIdeas(ideas) {
@@ -204,6 +204,10 @@
   // Keep IDs and opaque metadata on the operation, outside editable/request data.
   function draftResult(plan){
     const kind=plan.task.slice(7);
+    if(kind==='regex' && !plan.result?.regex){
+      const stored=plan.operations.find(op=>op.kind==='add' && op.path[0]==='regexScripts')?.value;
+      if(stored)return {regex:picked(stored,['scriptName','findRegex','replaceString'])};
+    }
     if(kind!=='world' && kind!=='character')return copy(plan.result);
     const source=plan.result?.[kind] ?? plan.operations.find(op=>op.kind==='add')?.value;
     if(!source)return copy(plan.result);
@@ -251,6 +255,7 @@
       const old=plan.operations.filter(p=>pathKey(p)===path && p.kind===op.kind && p.field===op.field)[op.kind==='set'?0:index];
       if(!old)return op;
       if(op.kind==='set')return {...copy(old),after:op.after,rejected:false};
+      if(kind==='status')return {...copy(old),label:op.label,value:{...old.value,...op.value,id:old.value.id},rejected:false};
       const list=op.path[1],source=list?body[list][index]:body,prior=list?before[list][index]:before;
       const value=mergeEdits(old.value,op.value,prior,source);
       if(kind==='graph'){

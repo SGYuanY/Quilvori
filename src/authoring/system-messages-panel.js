@@ -205,6 +205,8 @@
     const running = !id && (active?.id || store().counts().running);
     filter = running ? 'ai' : 'all'; query = ''; expanded = id || running || '';
     if (!dialog?.open) {
+      // A previous native close event may still be queued when the next task opens the center.
+      dialog?.remove();
       const previous = document.activeElement, panel = node('dialog', null, 'qv-message-center');
       dialog = panel; panel.dataset.messageCenter = ''; panel.setAttribute('aria-labelledby', 'qv-messages-title');
       const header = node('header'), heading = node('h2', tr('系统消息中心'));

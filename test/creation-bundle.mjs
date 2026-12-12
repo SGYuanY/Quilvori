@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import test from 'node:test';
+import {webcrypto} from 'node:crypto';
+
+const env=vm.createContext({structuredClone,crypto:webcrypto,TextEncoder,TextDecoder,console});
+for(const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks','creation']){
+  vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
+}
+const {TAStatusAI:design,TAStatusBuilder:builder,NIJANAI:ai,TAStore:store,TACreationBundle:bundle}=env;
+const plain=value=>JSON.parse(JSON.stringify(value));
+const example=()=>structuredClone(design.example);
+test('status tasks require a closed schema before deterministic compilation',()=>{
+  for(const task of ['create:status','status:design']){
+    assert.match(ai.prompt(task,{}),/accentColor/);
+    for(const theme of Object.keys(builder.themes)){
+      const spec=example();spec.status.theme=theme;spec.status.title='守夜 🌙';
+      const checked=ai.validate(task,spec);
+      assert.equal(checked.status.theme,theme);
+      assert.match(builder.compileStatusBar(checked.status).sampleRendered,/守夜 🌙/u);
+    }
+    for(const invalid of [
+      s=>s.extra=1,s=>s.status.findRegex='x',s=>s.status.fields[0].replaceString='x',
+      s=>s.status.tagName='script',s=>s.status.tagName='bad tag',s=>s.status.theme='toString',
+      s=>s.status.motion='moving',s=>s.status.layout='grid',s=>s.status.ornament=false,s=>delete s.status.motion,
+      s=>s.status.accentColor='#fff',s=>s.status.accentColor='#000000\n',s=>s.status.accentColor='#123456; padding:0',
+      s=>s.status.fields=[],s=>s.status.fields=Array(17).fill(s.status.fields[0]),
+      s=>s.status.fields[0].type='html',s=>s.status.fields[0].value='<b>markup</b>',
+      s=>s.status.fields[0].max=2,s=>s.status.fields[0].label='x'.repeat(65),s=>s.status.fields[0].value='\ud800',
+      s=>s.status.fields[0].value='a\nb',s=>s.status.fields[0].label='\ufffd',s=>s.status.fields[1].min=null,
+      s=>s.status.fields[1].value='10',s=>s.status.fields[1].value=101,s=>s.status.fields[1].max=0,
+    ]){
+      const spec=example();invalid(spec);assert.throws(()=>ai.validate(task,spec),/status|\$/);
+    }
+  }
+});
+
+function plan(lib,kind,result){
+  return {...ai.proposal(lib,'create:'+kind,result),batchId:'same',result};
+}
+function kit(lib){
+  const plans=[
+    plan(lib,'character',{character:{name:'Mira',description:'Keeper',first_mes:'Hello',post_history_instructions:'Keep watch.'}}),
+    plan(lib,'world',{world:{name:'Tides',entries:[{comment:'Pier',content:'At dawn.',keys:['pier']}]}}),
+    plan(lib,'status',example()),
+    plan(lib,'regex',{regex:{scriptName:example().status.title,findRegex:'/bell/g',replaceString:'ring'}}),
+    plan(lib,'quick',{quick:{name:'Buttons',replies:[{label:'Listen',message:'Listen.'}]}}),
+  ];
+  for(const [i,id] of [0,'0',0,'ordinary',0].entries())plans[i].operations[0].value.id=id;
+  Object.assign(plans[0].operations[0].value,{stMetadata:{header:{custom:0},extra:{future:[1]},extensions:{vendor:{x:0},regex_scripts:[{id:'old',extra:'keep'}]}}});
+  plans[0].locked=true;
+  return plans;
+}
+test('inline status edits recompile the same script and preserve its identity',()=>{
+  const lib=store.emptyLibrary(),original=plan(lib,'status',example()),result=example();
+  original.operations[0].value.id=0;
+  result.status.theme='gothic';result.status.fields.push({type:'fold',label:'Bag',value:'Map'});
+  const updated=env.NIJANCreation.editDraft(lib,original,result);
+  assert.equal(updated.operations[0].key,original.operations[0].key);
+  assert.equal(updated.operations[0].value.id,0);
+  assert.equal(updated.operations[0].value.replaceString,builder.compileStatusBar(result.status).regexScript.replaceString);
+  assert.match(updated.operations[0].value.findRegex,/Bag/);
+  assert.equal(original.result.status.theme,'aurora');
+  result.status.motion='external';assert.throws(()=>env.NIJANCreation.editDraft(lib,original,result));
+});
+test('one kit receipt binds zero IDs, preserves opaque data and undoes only that batch',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib),unrelated=plan(lib,'regex',{regex:{scriptName:'Other',findRegex:'x',replaceString:'y'}});
+  unrelated.batchId='other';plans.push(unrelated);
+  const before=plain(plans),{next,receipt,draftWorks}=bundle.prepare(lib,plans,'same',s=>s);
+  const [card]=next.characters,[book]=next.worldBooks,[quick]=next.quickReplySets;
+  const compiled=builder.compileStatusBar(plans[2].result.status);
+  assert.equal(card.embeddedBookId,'0');assert.equal(book.id,'0');assert.equal(card.id,0);
+  assert.equal(card.first_mes,'Hello\n\n'+compiled.greetingBlock);assert.equal(card.post_history_instructions,'Keep watch.\n\n'+compiled.promptRule);
+  assert.deepEqual(plain(card.stMetadata.extensions.regex_scripts.map(s=>s.id)),['old',0,'ordinary']);
+  assert.deepEqual(plain(next.regexScripts.map(s=>s.id)),[0,'ordinary']);
+  assert.deepEqual(plain(card.stMetadata.extensions.vendor),{x:0});
+  assert.deepEqual(plain(card.stMetadata.extra),{future:[1]});
+  assert.deepEqual(plain(card.stMetadata.header),{custom:0});
+  assert.equal(quick.workSource.characterId,0);assert.equal(quick.workSource.bookId,'0');
+  assert.equal(draftWorks.length,4);assert.equal(draftWorks[0][1].first_mes,'Hello');
+  assert.deepEqual(plain(plans),before);assert.deepEqual(plain(receipt.bundle.plans),before.slice(0,5));
+  assert.equal(lib.characters.length,0);
+  const changed=structuredClone(next);changed.characters[0].name='Later edit';assert.throws(()=>ai.undo(changed,receipt));
+  ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
+});
+test('binding a previously adopted card snapshots it and excludes skipped and foreign drafts',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib),card=plans[0].operations[0];
+  ai.commit(lib,plans[0]);plans[3].operations[0].rejected=true;
+  const {next,receipt,targets}=bundle.prepare(lib,plans,'same',s=>s);
+  assert.equal(next.regexScripts.length,1);assert.equal(next.characters.length,1);
+  assert.equal(targets[0][1].id,card.value.id);
+  ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
+});
+test('older regex drafts expose their editable fields and retain opaque script options',()=>{
+  const lib=store.emptyLibrary(),draft=plan(lib,'regex',{regex:{scriptName:'Bell',findRegex:'bell',replaceString:'ring'}});
+  const saved=draft.operations[0].value;saved.id=0;saved.extensions={vendor:[0]};delete draft.result;
+  const result=env.NIJANCreation.draftResult(draft);
+  assert.deepEqual(Object.keys(result.regex),['scriptName','findRegex','replaceString']);
+  result.regex.replaceString='chime';
+  const updated=env.NIJANCreation.editDraft(lib,draft,result).operations[0].value;
+  assert.equal(updated.id,0);assert.equal(updated.replaceString,'chime');assert.deepEqual(plain(updated.extensions),{vendor:[0]});
+});
+test('a changed standalone status script cannot silently bind an incompatible greeting',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib);
+  ai.commit(lib,plans[2]);lib.regexScripts[0].findRegex='/manual/g';
+  const before=plain(lib);assert.throws(()=>bundle.prepare(lib,plans,'same',s=>s));assert.deepEqual(plain(lib),before);
+});
+test('numeric and string batch zero group only their own pending modules',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib);
+  plans.forEach((plan,i)=>{plan.batchId=i%2 ? '0' : 0;});
+  const other=plan(lib,'backup',{backup:{note:'Other batch'}});
+  for(const id of [0,'0']){
+    const all=[...plans,other],result=bundle.prepare(lib,all,id,s=>s);
+    assert.equal(result.members.length,5);
+    assert.deepEqual(plain(env.NIJANCreation.modulesForDraft(plans[0],all)),plain(bundle.modules));
+    assert.equal(result.next.settings.backupNote,lib.settings.backupNote);
+  }
+});

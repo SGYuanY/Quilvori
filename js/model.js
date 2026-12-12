@@ -473,7 +473,7 @@
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
       const guide = writingGuide();
-      if (!["create:regex", "create:backup", "create:graph"].includes(mode)) {
+      if (!["create:regex", "create:status", "create:backup", "create:graph"].includes(mode)) {
         if (guide.style) text += `\n创作正文参考文风：${guide.style}`;
         text += `\n单段正文目标约 ${guide.count} 字，按该栏用途调整。可选栏位不必填满。`;
       }
@@ -1061,11 +1061,11 @@
       opts = options || {};
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
-    const copilot=isCopilot(opts.task);
-    const redact = value=>copilot && typeof value==='string' ? root.TASystemMessages.redact(value,[config.key],Number.MAX_SAFE_INTEGER) : images.length && typeof value==='string'
+    const privateText=isCopilot(opts.task) || isStatusTask(opts.task);
+    const redact = value=>privateText && typeof value==='string' ? root.TASystemMessages.redact(value,[config.key],Number.MAX_SAFE_INTEGER) : images.length && typeof value==='string'
       ? redactImages(config.key ? value.split(config.key).join('[redacted]') : value,images) : value;
     const safeMetadata = value=>{
-      if (!images.length && !copilot) return value;
+      if (!images.length && !privateText) return value;
       if (Array.isArray(value)) return value.map(safeMetadata);
       if (object(value)) return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key),safeMetadata(item)]));
       return redact(value);
@@ -1104,7 +1104,7 @@
       record.reasoning=redact(privateStream.reasoning);
       record.output=redact(privateStream.output);
     }};
-    const activity = watchActivity(record,record.idleMs,opts.signal,copilot?publishProgress:null);
+    const activity = watchActivity(record,record.idleMs,opts.signal,privateText?publishProgress:null);
     try {
       const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
       let result;
@@ -1120,7 +1120,7 @@
         const body = transportBody(protocol, messages, config, record, opts.creative, outputLimit);
         const request = async () => {
           const payload = JSON.stringify(body);
-          if (copilot && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
+          if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (opts.task === 'edit' && payload.length > (root.TAReferenceScope?.requestLimit ?? 350000))
             throw new Error(tr('本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。'));
           activity.begin();
@@ -1188,9 +1188,9 @@
           throw new Error(`接口返回 ${response.status}：${detail}`);
         }
         // Providers can echo input in streamed text or errors. Publish image replies only after redaction.
-        const streamRecord = copilot ? (privateStream={...record}) : images.length ? {...record} : record;
+        const streamRecord = privateText ? (privateStream={...record}) : images.length ? {...record} : record;
         result = await streamResult(response, protocol, streamRecord, activity);
-        if (images.length || copilot) {
+        if (images.length || privateText) {
           for (const key of ['usage','stopReason','transportNote']) if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
           result = {text:redact(result.text),reasoning:redact(result.reasoning)};
         }
@@ -1259,7 +1259,7 @@
     throw new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。'));
   }
   function taskOutput(task, raw) {
-    if (isCopilot(task) || task==='vision:card' || task==='extract:lore' || task==='regex:revise') return parseStrictJson(raw);
+    if (isStatusTask(task) || isCopilot(task) || task==='vision:card' || task==='extract:lore' || task==='regex:revise') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1269,7 +1269,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
-      'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'],
+      'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'], 'status:design':['AI 一句话做状态栏成品'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
@@ -1280,9 +1280,17 @@
     const labels=Object.hasOwn(taskNames,task) ? taskNames[task] : [];
     return !title || labels.includes(title) ? tr(title || labels[0] || '模型请求') : title;
   }
+  function isStatusTask(task){return task==='status:design' || task==='create:status';}
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    if(isStatusTask(task)){
+      const card=input.card || input.created?.character, book=input.created?.world;
+      if(card)add('参考角色卡',card.name);
+      if(book)add('世界书',book.name);
+      if(input.currentDraft)add('花式状态栏',input.currentDraft.title || tr('未命名'));
+      return lines.join('\n');
+    }
     if(task==='regex:revise'){
       add('当前脚本',input.regex.scriptName);
       lines.push(tr('regexWorkshop.sampleSize',{count:input.sample.length}));
@@ -1389,7 +1397,7 @@
       ],
       Object.assign({}, options, {
         task,
-        ...(['vision:card','extract:lore'].includes(task) ? {label:taskLabel(task,options?.label)} : {}),
+        ...(['vision:card','extract:lore'].includes(task) || isStatusTask(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: task.startsWith("create:"),
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',

@@ -12,6 +12,7 @@ try {
   const phases={
     'authoring-preview':'authoring-preview-ui.cjs',
     'regex-workshop':'regex-workshop-ui.cjs',
+    'v180-creation-bundle':'v180-creation-bundle-ui.cjs',
     'publish-studio':'publish-studio-ui.cjs',
     'ai-extract':'ai-extract-ui.cjs',
     'editor-copilot':'editor-copilot-ui.cjs',
@@ -96,9 +97,13 @@ try {
     'system-messages':'system-messages-ui.cjs',
   };
   const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
+  const args=process.argv.slice(2), reduced='--force-prefers-reduced-motion';
+  const selected=args.filter(arg=>arg!==reduced);
+  for(const phase of selected)if(!Object.hasOwn(phases,phase))throw new Error('Unknown UI test phase: '+phase);
   for (const [phase,test] of Object.entries(phases)) {
+    if(selected.length && !selected.includes(phase))continue;
     const entry = fileURLToPath(new URL('../test/'+test,import.meta.url));
-    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',runner,entry];
+    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',...(args.includes(reduced)?[reduced]:[]),runner,entry];
     // Native children can outlive a terminal pipe on Windows. Keep a real file
     // open until Electron exits, then report the output through the Node parent.
     const logPath = path.join(sandbox,phase+'.log'), log = await open(logPath,'w');

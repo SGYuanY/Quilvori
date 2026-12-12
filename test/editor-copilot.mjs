@@ -124,5 +124,5 @@ test('six complete dictionaries have identical placeholder names/multiplicities 
     for(const line of Object.values(v)){assert.ok(line.trim(),key);assert.deepEqual(placeholders(line),placeholders(v.zh),key);}
   }
   const lock=JSON.parse(read('package-lock.json'));
-  assert.deepEqual([JSON.parse(read('package.json')).version,lock.version,lock.packages[''].version,env.QUILVORI_VERSION],Array(4).fill('1.7.0'));
+  assert.deepEqual([JSON.parse(read('package.json')).version,lock.version,lock.packages[''].version,env.QUILVORI_VERSION],Array(4).fill('1.8.0'));
 });

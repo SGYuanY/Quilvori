@@ -65,6 +65,18 @@ const test = (name, fn) => {
   console.log("ok", name);
 };
 
+test("starter guide uses only the existing UI preference and survives a fresh load", () => {
+  const page=startup(JSON.stringify({lang:'ru',future:{setting:0},hideStarterGuide:'true'}));
+  assert.equal(page.context.TAI18n.prefs.hideStarterGuide,false);
+  page.context.TAI18n.save({hideStarterGuide:true});
+  assert.deepEqual(page.writes.map(([key])=>key),['nijan-ui']);
+  const restored=startup(page.storage.get('nijan-ui')).context.TAI18n;
+  assert.equal(restored.prefs.hideStarterGuide,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.prefs.future)),{setting:0});
+  assert.equal(restored.prefs.lang,'ru');
+  restored.save({hideStarterGuide:false});assert.equal(restored.load().hideStarterGuide,false);
+});
+
 test("first launch and missing language use English without writing settings or reading library data", () => {
   for (const saved of [undefined, "", "{}", '{"teach":false,"scale":1.2}']) {
     const env = startup(saved), locale = env.context.TAI18n;

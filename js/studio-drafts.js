@@ -4,7 +4,7 @@
   const rows=new Map();
   const kinds={'create:character':'characters','create:world':'worldBooks'};
   const keyFor=plan=>plan.batchId+'|'+plan.task;
-  const isWork=plan=>!!(plan && Object.hasOwn(kinds,plan.task) && plan.batchId);
+  const isWork=plan=>!!(plan && Object.hasOwn(kinds,plan.task) && root.TAStore.idKey(plan.batchId)!==undefined);
   let ready=false, generation=0;
   function itemOperation(plan){
     return Array.isArray(plan.operations) && plan.operations.find(op=>op?.kind==='add' && op.path?.[0]===kinds[plan.task] &&
@@ -65,6 +65,7 @@
   }
   // Also used inside the transaction that moves a generated work into or out of the library.
   function writeTo(store,change,abort){
+    if(Array.isArray(change)){for(const row of change)writeTo(store,row,abort);return;}
     const get=store.get(change.id);
     get.onsuccess=()=>{
       if(revisionOf(get.result)!==change.expected){
@@ -75,8 +76,10 @@
   }
   function committed(change){
     if(!change)return;
-    if(change.row)rows.set(change.id,change.row);
-    else rows.delete(change.id);
+    for(const item of Array.isArray(change)?change:[change]){
+      if(item.row)rows.set(item.id,item.row);
+      else rows.delete(item.id);
+    }
     changed();
   }
   async function write(change,guardLibrary=false){
@@ -249,11 +252,99 @@
     if(arrays)label.append(element('small','help',ui.t(greetings?'开场白之间用单独一行 --- 分隔':'每行填写一项')));
     box.append(label);
   }
-  function inlineEditor(panel,plan,save,close){
+  const statusSamples=new WeakMap();
+  let motionObserver;
+  function renderStatusFrame(frame){
+    const sample=statusSamples.get(frame);
+    if(sample===undefined)return;
+    const doc=root.TAStatusPreview.srcdoc(sample,{motion:document.documentElement.dataset.motion});
+    if(doc!==frame.srcdoc)frame.srcdoc=doc;
+  }
+  function mountPreview(host,plan){
+    const status=plan?.task==='create:status';
+    if(!status && plan?.task!=='create:regex')return;
+    const ui=root.TAUI,model=root.NIJANCreation.draftResult(plan);
+    if(!model?.[status?'status':'regex'])return;
+    const section=element('section','draft-live-preview stack');
+    host.querySelector('.ai-plan-request').after(section);
+    const feedback=element('small','help');feedback.setAttribute('role','status');
+    if(status){
+      const frame=element('iframe','status-preview-frame');frame.dataset.draftStatus='';frame.dataset.noTranslate='';
+      frame.setAttribute('sandbox','');frame.referrerPolicy='no-referrer';frame.title=ui.t('状态栏渲染预览');section.append(frame,feedback);
+      if(!motionObserver){
+        motionObserver=new MutationObserver(()=>document.querySelectorAll('[data-draft-status]').forEach(renderStatusFrame));
+        motionObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-motion']});
+      }
+      const paint=(result=model)=>{
+        try{
+          const spec=root.TAStatusAI.validate(result).status;
+          const {sampleRendered}=root.TAStatusBuilder.compileStatusBar(spec,ui.t);
+          statusSamples.set(frame,sampleRendered);renderStatusFrame(frame);
+          frame.hidden=false;feedback.textContent='';
+        }catch(error){feedback.textContent=ui.t(error.message);frame.hidden=true;}
+      };
+      paint();return paint;
+    }
+    const runner=root.TARegexRunner.createRunner(),sample=element('textarea'),output=element('pre','snippet');
+    const label=element('label','field');label.append(element('span','field-label',ui.t('离线试跑样例')),sample);
+    sample.rows=2;sample.maxLength=24000;sample.dataset.noTranslate='';sample.dataset.draftSample='';
+    output.dataset.noTranslate='';output.dataset.draftTrial='';section.append(label,feedback,output);
+    let script=model.regex,seq=0;
+    sample.value=root.TARegexWorkshop.exampleForScript(script,ui.t);
+    async function paint(result=model){
+      script=result.regex;
+      const own=++seq;
+      try{
+        const [trial]=await runner.run(script.findRegex,[sample.value],script.replaceString);
+        if(own!==seq || !host.isConnected)return;
+        feedback.textContent=trial.ok ? ui.t('statusAI.matches',{count:trial.matches.length}) : ui.t(trial.error);
+        output.textContent=trial.ok ? trial.replaced : '';
+      }catch(error){if(own===seq && host.isConnected){feedback.textContent=ui.t(error.message);output.textContent='';}}
+    }
+    sample.oninput=()=>paint({regex:script});paint();return paint;
+  }
+  function statusEditor(panel,spec,refresh){
+    const b=root.TAStatusBuilder,t=root.TAUI.t;
+    const fields=element('div','draft-editor-fields'),rows=element('div','stack');panel.append(fields,rows);
+    function input(host,obj,key,label,choices,type='text',after=refresh){
+      const wrapper=element('label','field'),el=element(choices?'select':'input');
+      if(choices)for(const [value,text] of Object.entries(choices))el.add(new Option(t(text),value));
+      else{el.type=type;el.dataset.noTranslate='';if(type==='number')el.step='any';else if(b.limits[key])el.maxLength=b.limits[key];}
+      el.value=obj[key];el.dataset.inlineField=key;
+      el[choices?'onchange':'oninput']=()=>{obj[key]=type==='number'?el.valueAsNumber:el.value;after();};
+      wrapper.append(element('span','field-label',t(label)),el);host.append(wrapper);
+    }
+    input(fields,spec,'title','状态栏标题');input(fields,spec,'tagName','包裹标签名');
+    input(fields,spec,'theme','主题风格',b.themes);input(fields,spec,'motion','动效',b.motions);
+    input(fields,spec,'layout','排版',b.layouts);input(fields,spec,'ornament','边角装饰',b.ornaments);
+    input(fields,spec,'accentColor','主题色（可选）',null,'color');
+    const add=control('添加字段','inlineAdd');panel.append(add);
+    function draw(){
+      rows.replaceChildren();add.disabled=spec.fields.length>=b.maxFields;
+      for(const [index,row] of spec.fields.entries()){
+        const group=element('fieldset','draft-editor-fields');group.append(element('legend','',String(index+1)));
+        input(group,row,'type','字段类型',b.kinds,'text',()=>{
+          if(row.type==='meter')Object.assign(row,{min:0,max:100,value:50});
+          else{row.value=String(row.value);delete row.min;delete row.max;}
+          draw();refresh();rows.children[index].querySelector('select').focus();
+        });
+        input(group,row,'label','字段标签');input(group,row,'value','示例值',null,row.type==='meter'?'number':'text');
+        if(row.type==='meter'){input(group,row,'min','下限',null,'number');input(group,row,'max','上限',null,'number');}
+        const remove=control('删除','inlineRemove');remove.disabled=spec.fields.length===1;
+        remove.onclick=()=>{spec.fields.splice(index,1);draw();refresh();add.focus();};
+        group.append(remove);rows.append(group);
+      }
+    }
+    add.onclick=()=>{spec.fields.push({type:'text',label:t('短文本'),value:''});draw();refresh();rows.lastElementChild.querySelector('input').focus();};
+    draw();
+  }
+  function inlineEditor(panel,plan,save,close,paint){
     const ui=root.TAUI,kind=plan.task.slice(7),result=root.NIJANCreation.draftResult(plan),body=result[kind];
     const entryOrder=(body.entries || []).map((_,i)=>i);
-    const heading=element('div','draft-editor-fields');panel.append(heading);
-    for(const key of fields[kind])editorField(heading,body,key);
+    const heading=element('div',kind==='status'?'stack':'draft-editor-fields');panel.append(heading);
+    if(kind==='status')statusEditor(heading,body,()=>paint(result));
+    else for(const key of fields[kind])editorField(heading,body,key);
+    if(kind==='regex')heading.addEventListener('input',()=>paint(result));
     for(const [list,keys] of Object.entries(lists[kind] || {})){
       if(!body[list])continue;
       const rows=element('div','stack'),world=kind==='world';
@@ -286,7 +377,7 @@
     };
     cancel.onclick=close;actions.append(done,cancel);panel.append(actions);
   }
-  function controls(host,plan,{busy,update,rerun}){
+  function controls(host,plan,{busy,update,rerun,paint}){
     const heading=host.querySelector('.ai-panel-heading'),actions=element('div','row draft-actions');
     host.dataset.locked=String(!!plan.locked);host.dataset.createModule=plan.task.slice(7);
     const lock=control(plan.locked?'已锁定':'锁定满意','lockPlan');
@@ -298,7 +389,7 @@
       const panel=element('section','draft-inline-panel');panel.dataset[boxAttr]='';panel.hidden=true;
       panel.id=attr+'-'+plan.id;panel.setAttribute('aria-label',root.TAUI.t(key));heading.after(panel);
       button.setAttribute('aria-controls',panel.id);button.setAttribute('aria-expanded','false');actions.append(button);
-      const close=()=>{panel.hidden=true;button.setAttribute('aria-expanded','false');button.focus();};
+      const close=()=>{panel.hidden=true;button.setAttribute('aria-expanded','false');if(attr==='editDraft')paint?.();button.focus();};
       button.onclick=()=>{
         if(!panel.hidden){close();return;}
         panel.replaceChildren();draw(panel,close);
@@ -313,7 +404,7 @@
       go.onclick=()=>rerun(input.value.trim(),plan);cancel.onclick=close;panel.append(label,go,cancel);
       input.onkeydown=e=>{if(e.key==='Enter' && !e.isComposing){e.preventDefault();go.click();}};
     });
-    toggle('直接微调','editDraft','inlineDraftEditor',(panel,close)=>inlineEditor(panel,plan,update,close));
+    toggle('直接微调','editDraft','inlineDraftEditor',(panel,close)=>inlineEditor(panel,plan,update,close,paint));
   }
-  root.TAStudioDrafts={controls,load,readCurrent,replace,keep,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
+  root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,keep,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
 })(globalThis);

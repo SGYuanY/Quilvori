@@ -712,6 +712,7 @@
   function normalizePreferences(value) {
     const result = { lang: DEFAULT_LANGUAGE, teach: true, scale: 1, density: 'comfortable', motion: 'full', bootAnimation: 'full', jsonMode: false, adult: false, liveImport: true, replyLength: 'medium', replyChars: 600, cursorSize: 32, ...preferenceObject(value) };
     result.lang = language(result.lang);
+    result.hideStarterGuide = result.hideStarterGuide === true;
     result.motion = motionMode(result.motion);
     result.bootAnimation = bootMode(result.bootAnimation);
     return result;

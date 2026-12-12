@@ -1025,7 +1025,12 @@
     activeAddress={route,url};
     selectAddress(activeAddress);
     const work=root.TAWorkPage?.readAddress(route,url);
+    const tool=url?.searchParams.get('tool');
+    if(route==='studio' && tool==='create-kit')root.NIJANStudio.selectKit();
+    const cardTool=route==='characters' && ['lore-extractor','publish-kit'].includes(tool);
+    if(cardTool)state.cardView='edit';
     show(route,work);
+    if(cardTool)document.querySelector('#stage [data-act="'+tool+'"]')?.click();
     const part=url?.searchParams.get('part');
     if(part)root.TAWorkPage?.focusPart(document.getElementById('stage'),part);
   }

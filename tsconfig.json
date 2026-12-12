@@ -34,6 +34,7 @@
     "src/authoring/macros.ts",
     "src/authoring/status-preview.ts",
     "src/authoring/status-builder.ts",
+    "src/authoring/status-ai.ts",
     "src/authoring/regex-workshop.ts",
     "src/authoring/regex-workshop-phrases.js",
     "src/authoring/portrait-studio.ts",
