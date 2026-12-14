@@ -4,7 +4,7 @@ const {unzipSync} = require('fflate');
 const suite = require('./desktop-fixture.cjs');
 require('../js/png.js');
 
-suite('portrait-export',async ({open,run,click,wait,download}) => {
+suite('portrait-export',async ({open,run,click,wait,download,win}) => {
   await open('characters');
   const pictures = await run(() => {
     const canvas = document.createElement('canvas');
@@ -95,6 +95,34 @@ suite('portrait-export',async ({open,run,click,wait,download}) => {
     const merged=(await download('[data-act=sync-apply]')).bytes;manuscript(JSON.parse(TAPng.readChara(merged)));
     assert.deepEqual(art(merged),url===null?bytes(pictures.disk):art(exported),kind+' sync portrait');
   }
+
+  // The browser has no desktop IPC. ZIP still offers linked assets and
+  // manual choices, including a numeric library ID and a string reference.
+  await seed(pictures.png);
+  await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.regexScripts=[{id:0,scriptName:'Harbor',findRegex:'/cloud/g',replaceString:'rain',workSource:{characterId:'0'}}];
+    lib.promptPresets=[{id:'0',name:'Pilot notes',blocks:[{id:0,name:'Tone',content:'Quiet'}]}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    TAUI.renderStage();document.querySelector('#st-bundle').open=true;
+  });
+  assert.deepEqual(await run(()=>[!!document.querySelector('#st-bundle [data-install]'),
+    document.querySelector('[data-bundle-regex]').checked,document.querySelector('[data-bundle-preset]').checked]),[false,true,false]);
+  await click('[data-bundle-preset]');
+  for(const width of [430,1280]) {
+    win.setContentSize(width,900);
+    assert.ok(await run(()=>{
+      const el=document.querySelector('#st-bundle');
+      return el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1;
+    }),'bundle fits '+width+'px');
+  }
+  const manifest=await run(()=>Array.from(document.querySelectorAll('#st-bundle [data-files] li'),el=>el.textContent));
+  const linked=unzipSync((await download(zipButton)).bytes);
+  assert.deepEqual(Object.keys(linked),manifest);
+  assert.equal(JSON.parse(Buffer.from(linked['Regex/Harbor.json'])).id,0);
+  const native=JSON.parse(Buffer.from(linked['OpenAI Settings/Pilot notes.json']));
+  assert.ok(native.prompts.some(row=>row.identifier==='chatHistory' && row.marker));
+  assert.ok(native.prompts.some(row=>row.identifier==='0' && row.content==='Quiet'));
 
   const broken='data:image/png;base64,AAEC';
   await seed(broken);await click(pngButton);

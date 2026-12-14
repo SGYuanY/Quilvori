@@ -194,6 +194,21 @@
   }
 
 
+  function mountTavernSync(stage, type, current, rows) {
+    if (!root.nijanDesktop?.stSyncInspect) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn';
+    button.id = 'st-sync-' + type;
+    button.textContent = UI.t('同步到本机酒馆');
+    button.disabled = !current;
+    button.onclick = () => root.TAStSyncPanel.open(type === 'preset'
+      ? {presets:[current], mode:'standalone'}
+      : {choices:{type,rows,currentId:current.id}});
+    const bar = stage.querySelector('.toolbar');
+    bar.insertBefore(button,bar.querySelector('.btn-danger, .note, .authoring-export-help'));
+  }
+
   function prompts(stage) {
     const lib = UI.state.lib;
     const presets = lib.promptPresets.filter(item => UI.matchQuery([item.name,...item.blocks.map(block=>block.name)].join(' ')));
@@ -205,6 +220,7 @@
       <button type="button" class="btn btn-primary" id="export-preset" ${current ? '' : 'disabled'}>导出预设</button>
       ${hint('添加一块后，拖左侧「序」排列。关掉的块仍会导出，只是未启用。')}
     </div>`;
+    mountTavernSync(stage,'preset',current);
     stage.insertAdjacentHTML('beforeend', UI.picker(presets, current && current.id, (item) => `${item.blocks.length} 块`));
     UI.bindPicker(stage, (id) => { UI.state.sel.preset = id; UI.renderStage(); });
     stage.querySelector('#new-preset').onclick = () => {
@@ -850,6 +866,7 @@
       <button type="button" class="btn" id="export-rx" ${lib.regexScripts.length ? '' : 'disabled'}>导出全部</button>
       <button type="button" class="btn btn-danger" id="del-rx" ${script ? '' : 'disabled'}>删除</button>
     </div><p class="help regex-export-help">${UI.esc(importHelp)}</p>${UI.picker(list, script && script.id, (item) => (item.disabled ? '停用' : '启用'))}<div id="rx-body"></div>`;
+    mountTavernSync(stage,'regex',script,lib.regexScripts);
     mountPageAssist(stage, 'regex');
     UI.bindPicker(stage, (id) => { UI.state.sel.regex = id; UI.renderStage(); });
     stage.querySelector('#new-rx').onclick = () => {
@@ -1053,7 +1070,7 @@
   function quick(stage) {
     const lib = UI.state.lib;
     const sets = lib.quickReplySets.filter((set) => UI.matchQuery(set.name + set.replies.map((reply) => reply.label).join(' ')));
-    const set = sets.find((item) => item.id === UI.state.sel.qr) || sets[0] || null;
+    const set = UI.selected(sets, UI.state.sel.qr);
     if (set) UI.state.sel.qr = set.id;
     stage.innerHTML = `<div class="toolbar">
       <button type="button" class="btn btn-primary" id="new-qr">手动新建回复集</button>
@@ -1062,6 +1079,7 @@
       <button type="button" class="btn btn-danger" id="del-qr" ${set ? '' : 'disabled'}>删除</button>
       <span class="help authoring-export-help" data-export-guide>${UI.esc(UI.t(root.TACreationAssist.guide('quick').destination))}</span>
     </div>${UI.picker(sets, set && set.id, (item) => `${item.replies.length} 条`)}<div id="qr-body"></div>`;
+    mountTavernSync(stage,'quick',set,lib.quickReplySets);
     mountPageAssist(stage, 'quick');
     root.TACreationAssist.selectedReply(stage,set);
     UI.bindPicker(stage, (id) => { UI.state.sel.qr = id; UI.renderStage(); });

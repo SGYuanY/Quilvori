@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { unzipSync } from 'fflate';
 
 const require = createRequire(import.meta.url);
 require('../js/png');
@@ -62,6 +64,75 @@ test('the reviewed selection becomes native files with the selected world embedd
   assert.equal(embeddedOnly.length,1); assert.equal(JSON.parse(TAPng.readChara(embeddedOnly[0].bytes)).data.character_book.name,book.name);
   const standalone = await bundle.materialize(bundle.plan(library,card,null,onlyCard),makeCard);
   assert.equal(JSON.parse(TAPng.readChara(standalone[0].bytes)).data.character_book,undefined);
+});
+
+test('ZIP-only companions are native exports, never direct-install settings or arbitrary JSON',async t=>{
+  const {root}=await fixture(t);
+  const regexScripts=[{id:0,scriptName:'Filter: night',findRegex:'/fog/g',replaceString:'mist'}];
+  const promptPresets=[{id:'0',name:'Harbor/Night',blocks:[{id:0,name:'Voice',content:'Keep it quiet.'}]}];
+  const data={...library,regexScripts,promptPresets}, before=structuredClone(data);
+  const rows=bundle.plan(data,card,book,{...selection,regexScripts:['0'],promptPresets:[0]});
+  const files=await bundle.materialize(rows,makeCard);
+  const regexPath='Regex/Filter night.json', presetPath='OpenAI Settings/HarborNight.json';
+  assert.deepEqual(files.map(row=>row.path),[...expected,regexPath,presetPath]);
+  const zip=unzipSync(new Uint8Array(await bundle.zip(files).arrayBuffer()));
+  assert.deepEqual(decode(zip[regexPath]),TAFormats.regexToExport(regexScripts)[0]);
+  const preset=decode(zip[presetPath]);
+  assert.equal(preset.format,undefined);
+  assert.equal(preset.prompts.find(row=>row.identifier==='0').content,'Keep it quiet.');
+  assert.equal(preset.prompts.filter(row=>row.marker).length,9);
+  assert.deepEqual(preset.prompt_order[0].order.slice(-2).map(row=>row.identifier),['0','chatHistory']);
+  assert.deepEqual(data,before);
+  await assert.rejects(installBundle(root,files),{code:'invalid-layout'});
+  assert.deepEqual(await fs.readdir(path.join(root,'characters')),[]);
+  const spoof=(path,doc)=>({path,bytes:Buffer.from(JSON.stringify(doc))});
+  for(const file of [spoof(presetPath,{format:'tavern-atelier.prompt.v1',prompts:[],prompt_order:[]}),
+    spoof(regexPath,{version:2,qrList:[]}),spoof('Regex/other.json',decode(zip[regexPath]))]) {
+    assert.throws(()=>bundle.zip([files[0],file]),{code:'invalid-file'});
+  }
+  for(const name of ['settings.json','Regex/../AB.json','Regex/CON .json','OpenAI Settings/COM0.json',
+    'Regex/CONOUT$.json','OpenAI Settings/fake.js','OpenAI Settings/sub/invalid.json']) {
+    assert.throws(()=>bundle.validatePaths([expected[0],name],{zip:true}));
+  }
+});
+
+test('section export fills missing active works without applying edits or overwriting disabled text',async()=>{
+  const store=require('../js/store'), lib=store.emptyLibrary();
+  const context={TAI18n:{add(){}},TAStore:store,TAStBundle:bundle,TAFormats,structuredClone,TextEncoder};
+  runInNewContext(await fs.readFile(new URL('../js/sections.js',import.meta.url),'utf8'),context);
+  const {syncPackage}=context.TASections;
+  for(const key of ['style','format','bond'])Object.assign(lib.sections[key],{on:true,templateLanguage:'en'});
+  lib.sections.style.custom='A pending change';
+  lib.sections.bond.custom='Fresh world entry';
+  lib.promptPresets.push({id:'preset_sections',name:'Keep this name',blocks:[
+    {id:'sec_style',name:'Style',content:'Edited independently',role:'system',enabled:true},
+    {id:'sec_pov',stIdentifier:0,name:'Viewpoint',content:'Do not export',enabled:true},
+  ]});
+  lib.regexScripts.push({id:'sec_format_rx',scriptName:'Edited format',findRegex:'/custom/g',replaceString:'*'});
+  const before=structuredClone(lib), {mode,files,presets,regex}=syncPackage(lib);
+  assert.equal(mode,'inject');
+  assert.equal(presets[0].blocks.length,1);
+  assert.equal(presets[0].blocks[0].content,'Edited independently');
+  assert.ok(presets[0].disabledIdentifiers.includes('0'));
+  assert.ok(presets[0].disabledIdentifiers.includes('sec_nsfw'));
+  assert.equal(regex[0].findRegex,'/custom/g');
+  assert.deepEqual(Array.from(files,file=>file.path),['worlds/Quilvori sections.json','QuickReplies/Output format.json']);
+  assert.equal(decode(files[0].bytes).entries['0'].content,'Fresh world entry');
+  assert.equal(decode(files[1].bytes).qrList.length,1);
+  files.forEach(file=>bundle.checkContent(file));
+  assert.deepEqual(lib,before);
+  lib.sections.format.on=false;
+  const disabled=syncPackage(lib);
+  assert.equal(disabled.regex[0].disabled,true);
+  assert.ok(!disabled.files.some(file=>file.path.startsWith('QuickReplies/')));
+  const removed=store.emptyLibrary();
+  removed.sections.format.on=true;
+  assert.equal(syncPackage(removed).presets.length,0,'format alone requires no preset selection');
+  removed.sections.style.sync={sec_style:{base:{enabled:true}}};
+  const [disableOnly]=syncPackage(removed).presets;
+  assert.ok(disableOnly.disabledIdentifiers.includes('sec_style'));
+  assert.equal(disableOnly.blocks.length,0);
+  assert.equal(removed.promptPresets.length,0);
 });
 
 test('advanced ST quick reply metadata, IDs and context links survive editing and packaging',async()=>{

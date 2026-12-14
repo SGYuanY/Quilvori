@@ -14,6 +14,7 @@ const cardFiles = require('./card-sync');
 const {targetAliases} = require('./sync-file');
 const syncDirectories = require('./sync-directory');
 const personaFiles = require('./persona-sync');
+const stSync = require('./st-sync');
 const themeInstall = require('./theme-install');
 const themeCatalog = require('../js/theme-catalog');
 const { MAX_BYTES: themeLimit } = require('../js/theme-format');
@@ -237,6 +238,16 @@ handleTrusted('folders:writeExpressions', async (event,payload) => {
     return {ok:false,code:err.code || 'write-failed',reason:err.message,file:err.file || '',recovery:err.recovery || ''};
   }
 });
+// Fixed arity: renderer arguments can never supply the filesystem adapter.
+for (const [action, invoke] of Object.entries({
+  inspect:target=>stSync.inspect(target),
+  plan:(target,payload)=>stSync.plan(target,payload),
+  apply:(target,payload,options)=>stSync.apply(target,payload,options),
+  rollback:(target,options)=>stSync.rollback(target,options),
+})) {
+  handleTrusted('st-sync:'+action,(event,...args)=>ownsWindow(event,mainWindow)
+    ? invoke(...args) : {ok:false,code:'unsafe-path'});
+}
 handleTrusted('themes:pick', pickDirectory);
 handleTrusted('themes:inspect',(_event,target)=>themeInstall.inspectTarget(target));
 handleTrusted('themes:read',(_event,target,name)=>themeInstall.readTheme(target,name));

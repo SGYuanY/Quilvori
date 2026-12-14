@@ -308,6 +308,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
     'card-sync:pick','card-sync:read','card-sync:write','card-sync:restore',
     'sync-directory:pick','sync-directory:refresh','sync-directory:read','sync-directory:confirm','sync-directory:locate','sync-directory:peek','sync-directory:aliases','sync-directory:close',
+    'st-sync:inspect','st-sync:plan','st-sync:apply','st-sync:rollback',
     'persona-sync:bind','persona-sync:write','persona-sync:restore',
   ].sort());
   for (const kind of ['remote', 'iframe', 'unknown-local']) {

@@ -214,3 +214,5 @@ var TAPromptPresets = (() => {
 
   return {presetToExport, presetFromImport, presetOrderScopes};
 })();
+// Keep the classic script global visible to TypeScript. In CommonJS the top-level this is exports.
+if (this && this !== globalThis) Object.assign(this, TAPromptPresets);

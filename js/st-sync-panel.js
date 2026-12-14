@@ -1,0 +1,254 @@
+/* One desktop preview across the editors. Only the selected native payload and
+   its revision cross the bridge. No SillyTavern settings are read here. */
+(function (root) {
+  'use strict';
+  const errors={
+    'invalid-profile':'themeST.invalidProfile','choose-user':'themeST.chooseUser','unknown-user':'themeST.unknownUser',
+    'unsafe-path':'路径包含链接或不安全的文件。请选择实际的本地目录。','unsafe-directory':'目标目录包含链接或已经变更',
+    'invalid-settings':'themeST.invalidSettings','invalid-preset':'无法安全合并这份预设，请检查提示词块和顺序。',
+    'invalid-file':'文件内容无效','invalid-name':'文件名不能用于酒馆目录','invalid-layout':'资源包的目录结构无效',
+    'size':'资源包最多支持 4096 个文件、256 MiB','duplicate':'文件名或条目标识重复，请检查所选项目。',
+    'unsupported-filesystem':'当前磁盘不支持安全替换文件。','profile-changed':'酒馆文件已更改。请刷新预览后重试。',
+    'rollback-conflict':'同步后文件有变动。为保留这些修改，已取消回滚。',
+    'invalid-backup':'备份无效或已更改，请检查后重新连接。','recovery-needed':'themeST.recovery',
+    'target-busy':'themeST.busy','read-failed':'无法读取酒馆文件，请检查路径和权限。',
+    'write-failed':'写入失败，请检查磁盘空间和权限',
+  };
+  const states={create:'新增',update:'更新',unchanged:'一致跳过'};
+
+  function open(options) {
+    const bridge=root.nijanDesktop;
+    if (!bridge?.stSyncInspect || document.getElementById('st-sync')) return;
+    const {t,esc}=root.TAUI, profile=root.TAThemeSTPanel;
+    const {files=[],regex=[],presets=[],story=false,mode='standalone',choices,note=''}=structuredClone(options);
+    const dialog=document.createElement('dialog');
+    dialog.id='st-sync';
+    dialog.setAttribute('aria-labelledby','st-sync-title');
+    const label=key=>esc(t(key));
+    const button=(id,key,style='')=>'<button type="button" class="btn '+style+'" data-st-sync="'+id+'">'+label(key)+'</button>';
+    const dropdown=(id,key)=>'<label class="field"><span class="field-label">'+label(key)+'</span><select data-st-sync="'+id+'" data-no-translate></select></label>';
+    dialog.innerHTML=`
+      <header><h2 id="st-sync-title">${label('同步到本机酒馆')}</h2>${button('close','关闭')}</header>
+      <div class="st-sync-scroll">
+        <div class="st-sync-connect">
+          <label class="field"><span class="field-label">${label('themeST.path')}</span>
+            <input type="text" data-st-sync="path" data-no-translate autocomplete="off" spellcheck="false">
+          </label>
+          ${button('browse','themeST.browse')}${button('refresh','themeST.connect')}
+        </div>
+        <p class="help" data-st-sync="storage" hidden>${label('themeST.rememberFailed')}</p>
+        <div class="st-sync-options">
+          ${dropdown('user','themeST.profile')}
+          ${dropdown('mode','提示词同步方式')}
+          ${dropdown('preset','目标酒馆预设')}
+        </div>
+        <p class="help" data-st-sync="note" data-no-translate></p>
+        <fieldset data-st-sync="choices" hidden><legend>${choices ? label(choices.type==='regex'?'全局正则脚本':'快捷回复') : ''}</legend></fieldset>
+        <label class="check"><input type="checkbox" data-st-sync="story">${label('安装或更新剧情伴侣扩展 quilvori-story')}</label>
+        <section data-st-sync="preview" hidden>
+          <h3>${label('同步预览')}<small data-st-sync="summary"></small></h3>
+          <div data-st-sync="items"></div>
+        </section>
+        <p class="help">${label('同步时请勿在酒馆修改设置。若酒馆正在运行，完成后请刷新酒馆页面。')}</p>
+        <div class="st-sync-last" hidden><span data-st-sync="last" data-no-translate></span>${button('rollback','回滚上次同步')}</div>
+      </div>
+      <footer><p role="status" aria-live="polite" data-no-translate data-st-sync="status"></p>${button('apply','执行同步','btn-primary')}</footer>`;
+    const node=Object.fromEntries([...dialog.querySelectorAll('[data-st-sync]')].map(el=>[el.dataset.stSync,el]));
+    const saved=profile.remembered();
+    node.path.value=saved.path;
+    node.mode.replaceChildren(new Option(t('独立酒馆预设'),'standalone'),new Option(t('无损合并到现有预设'),'inject'));
+    node.mode.value=mode;
+    node.mode.parentElement.hidden=!presets.length;
+    node.story.checked=story;
+    node.note.textContent=note;
+    let target=null,last=null,plan=null,busy=false;
+    const skipped=new Set();
+    const choiceInputs=[];
+    const raw=(tag,value)=>{
+      const el=document.createElement(tag);
+      el.dataset.noTranslate=''; el.textContent=value;
+      return el;
+    };
+    if (choices) {
+      node.choices.hidden=false;
+      for (const row of choices.rows) {
+        const line=document.createElement('label'), input=document.createElement('input');
+        line.className='check'; input.type='checkbox'; input.value=String(row.id);
+        input.checked=root.TAStore.sameId(row.id,choices.currentId);
+        line.append(input,raw('span',row.scriptName || row.name || String(row.id)));
+        node.choices.append(line);
+        choiceInputs.push(input);
+      }
+    }
+
+    function status(text='',kind='info') {
+      node.status.textContent=text;
+      node.status.dataset.kind=kind;
+    }
+    function renderLast(transaction) {
+      last=transaction;
+      node.last.parentElement.hidden=!last;
+      node.last.textContent=last?t('stSync.last',{count:last.count,date:new Date(last.date).toLocaleString(document.documentElement.lang)}):'';
+    }
+    function invalidate() {
+      plan=null;
+      node.items.replaceChildren();
+      node.preview.hidden=true;
+      node.apply.disabled=true;
+    }
+    function clearProfile() {
+      invalidate(); renderLast(null);
+      target=null;
+      node.user.replaceChildren();
+      node.preset.replaceChildren();
+      node.user.parentElement.hidden=node.preset.parentElement.hidden=node.storage.hidden=true;
+      skipped.clear(); status();
+    }
+    function updateSelection() {
+      const count=node.items.querySelectorAll('input:checked').length;
+      node.apply.disabled=busy || !plan || !count;
+      node.summary.textContent=t('stSync.selected',{count,total:node.items.childElementCount});
+    }
+    function renderPlan(items) {
+      const list=document.createDocumentFragment(), occurrences=new Map();
+      for (const {key,name,path,state,identifier} of items) {
+        const line=document.createElement('label'), input=document.createElement('input');
+        line.className='check'; line.dataset.state=state;
+        // Plan keys can change when another file is selected. Keep the user's
+        // exclusions on a rescan, even if an earlier item has disappeared.
+        const labelKey=JSON.stringify([path,identifier ?? name]);
+        const index=occurrences.get(labelKey) || 0;
+        occurrences.set(labelKey,index+1);
+        const identity=labelKey+index;
+        input.type='checkbox'; input.value=key;
+        input.disabled=state==='unchanged';
+        input.checked=!input.disabled && !skipped.has(identity);
+        input.onchange=()=>{
+          if (input.checked) skipped.delete(identity);
+          else skipped.add(identity);
+          updateSelection();
+        };
+        const badge=document.createElement('span'), details=raw('span',name || path);
+        badge.className='st-sync-state'; badge.textContent=t(states[state]);
+        if (name && name!==path) details.append(raw('small',path));
+        line.append(input,details,badge);
+        list.append(line);
+      }
+      node.items.replaceChildren(list);
+      node.preview.hidden=false;
+      updateSelection();
+    }
+    function payload() {
+      const result={files:[...files],regex:[...regex],presets,story:node.story.checked,
+        mode:node.mode.value,presetFile:node.mode.value==='inject'?node.preset.value:''};
+      if (choices) {
+        const rows=choices.rows.filter((_,index)=>choiceInputs[index].checked);
+        if (choices.type==='regex') result.regex.push(...root.TAFormats.regexToExport(rows));
+        else for (const row of rows) {
+          const path='QuickReplies/'+root.TAStBundle.quickReplyFilename(row.name);
+          result.files.push({path,bytes:new TextEncoder().encode(JSON.stringify(root.TAFormats.qrToExport(row),null,2))});
+        }
+      }
+      return result;
+    }
+    function checked(result) {
+      if (result?.ok!==true) throw result;
+      return result;
+    }
+    async function preview() {
+      invalidate();
+      node.preset.parentElement.hidden=!(target && presets.length && node.mode.value==='inject');
+      if (!target) return status(t('themeST.needPath'));
+      if (!node.preset.parentElement.hidden && !node.preset.value) {
+        return status(t(node.preset.options.length>1?'请选择要合并的酒馆预设。':'此用户还没有预设，请切换到独立酒馆预设。'));
+      }
+      const data=payload();
+      if (!data.files.length && !data.regex.length && !presets.length && !data.story) return status(t('请至少选择一项同步内容。'));
+      const result=checked(await bridge.stSyncPlan(target,data));
+      plan={data,revision:result.revision};
+      renderLast(result.last);
+      renderPlan(result.items);
+      status(result.items.some(item=>item.state!=='unchanged')?t('仅写入勾选项。取消勾选即可保留原内容。'):t('所有内容已一致。'));
+    }
+    async function inspect(user=node.user.value) {
+      const path=node.path.value.trim(), presetFile=node.preset.value;
+      const same=target?.path===path && target.user===user;
+      if (!same) clearProfile();
+      else { invalidate(); renderLast(null); target=null; }
+      if (!path) return status(t('themeST.needPath'));
+      const result=await bridge.stSyncInspect({path,user});
+      const choose=['choose-user','unknown-user'].includes(result?.code);
+      if (!choose) checked(result);
+      node.user.replaceChildren(...(choose?[new Option(t('themeST.chooseProfile'),'')]:[]),
+        ...result.users.map(name=>new Option(name,name)));
+      node.user.parentElement.hidden=false;
+      if (choose) return status(t(errors[result.code]));
+      node.user.value=result.user;
+      target={path,user:result.user};
+      node.storage.hidden=profile.remember(target);
+      renderLast(result.last);
+      node.preset.replaceChildren(new Option(t('选择预设文件'),''),...result.presets.map(name=>new Option(name,name)));
+      if (same && result.presets.includes(presetFile)) node.preset.value=presetFile;
+      else if (result.presets.length===1) node.preset.value=result.presets[0];
+      await preview();
+    }
+    async function during(action,writing=false) {
+      if (busy) return;
+      busy=true;
+      dialog.setAttribute('aria-busy','true');
+      const focused=document.activeElement;
+      const controls=dialog.querySelectorAll('input:enabled,button:enabled,select:enabled');
+      for (const el of controls) el.disabled=true;
+      status(t(writing?'正在写入酒馆文件…':'正在扫描酒馆文件…'));
+      try { await action(); }
+      catch (error) {
+        invalidate();
+        const key=errors[error?.code] || errors[writing?'write-failed':'read-failed'];
+        status(t(key)+(error?.file?' · '+error.file:''),'error');
+      } finally {
+        for (const el of controls) el.disabled=false;
+        busy=false; updateSelection();
+        dialog.setAttribute('aria-busy','false');
+        if (dialog.contains(focused) && !focused.disabled) focused.focus({preventScroll:true});
+      }
+    }
+    async function write(rollback) {
+      const selected=Array.from(node.items.querySelectorAll('input:checked'),el=>el.value);
+      const result=checked(rollback ? await bridge.stSyncRollback(target,{revision:last.revision})
+        : await bridge.stSyncApply(target,plan.data,{revision:plan.revision,selected}));
+      invalidate();
+      let message=t(rollback?'stSync.rolledBack':'stSync.synced',{count:result.count});
+      if (result.cleanup) message+=' '+t('清理未完成，请检查列出的路径')+' · .quilvori-st-sync/';
+      try { await inspect(); }
+      catch (error) {
+        // A failed follow-up scan cannot turn a committed write into a failure.
+        invalidate();
+        message+=' '+t(errors[error?.code] || errors['read-failed']);
+      }
+      status(message,'success');
+    }
+    node.path.oninput=clearProfile;
+    node.path.onkeydown=event=>{ if (event.key==='Enter') { event.preventDefault(); node.refresh.click(); } };
+    node.refresh.onclick=()=>during(()=>inspect());
+    node.browse.onclick=()=>during(async()=>{
+      const path=await bridge.themePick();
+      if (!path) return status(t('themeST.canceled'));
+      node.path.value=path;
+      await inspect('');
+    });
+    node.user.onchange=()=>during(()=>inspect());
+    node.mode.onchange=node.preset.onchange=()=>during(preview);
+    node.story.onchange=node.choices.onchange=()=>during(preview);
+    node.apply.onclick=()=>during(()=>write(false),true);
+    node.rollback.onclick=()=>during(()=>write(true),true);
+    node.close.onclick=()=>dialog.close();
+    dialog.oncancel=event=>{ if (busy) event.preventDefault(); };
+    dialog.onclose=()=>dialog.remove();
+    clearProfile();
+    document.body.append(dialog);
+    dialog.showModal();
+    if (saved.path) during(()=>inspect(saved.user));
+    else { status(t('themeST.needPath')); node.path.focus(); dialog.setAttribute('aria-busy','false'); }
+  }
+  root.TAStSyncPanel={open};
+})(globalThis);

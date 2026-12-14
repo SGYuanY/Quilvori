@@ -172,7 +172,7 @@
   function rowsFor(lib,target,create=false) {
     const rows=lib[target.bucket], layout=containers[target.bucket];
     if(!layout)return rows;
-    let parent=rows.find(row=>row.id===layout.id);
+    let parent=root.TAStore.byId(rows,layout.id);
     if(!parent && create) {
       parent={id:layout.id,name:manuscript(layout.name,target.language),[layout.children]:[]};
       if(layout.description)parent.description=manuscript(layout.description,target.language);
@@ -306,6 +306,54 @@
     const reply=document.querySelector('#qr-list [data-id="'+CSS.escape(target.id)+'"] [data-k="message"]');
     if(reply){reply.focus({preventScroll:true});reply.scrollIntoView({block:'center'});}
   }
+  // Snapshot the four works only. Missing enabled rows may have a pending
+  // review, so synthesize them for export without accepting a library edit.
+  function syncPackage(lib) {
+    const {byId,sameId}=root.TAStore, bundle=root.TAStBundle, formats=root.TAFormats;
+    const works={}, disabledIdentifiers=[];
+    for(const [bucket,layout] of Object.entries({...containers,regexScripts:{id:'sec_format_rx'}})) {
+      const saved=byId(lib[bucket],layout.id);
+      works[bucket]=saved ? [structuredClone(saved)] : [];
+    }
+    for(const key of Object.keys(definitions)) {
+      const group=lib.sections[key];
+      for(const target of targets(key,group)) {
+        const saved=byId(rowsFor(works,target),target.id);
+        if(group.on) {
+          if(!saved)rowsFor(works,target,true).push(fullRow(target,target.fields));
+        } else if(target.bucket==='promptPresets') {
+          // A previously generated block may still be active in SillyTavern
+          // after the local preset was removed. Keep a disable-only proposal.
+          if(group.sync?.[target.id])rowsFor(works,target,true);
+          disabledIdentifiers.push(String(saved?.stIdentifier ?? target.id));
+        } else if(saved && target.bucket==='worldBooks')saved.enabled=false;
+        else if(saved && target.bucket==='regexScripts')saved.disabled=true;
+      }
+    }
+    const files=[], presets=[], [preset]=works.promptPresets, [book]=works.worldBooks, [set]=works.quickReplySets;
+    if(preset) {
+      // Disabled sections only turn off corresponding native slots. Do not
+      // insert new disabled blocks or overwrite their last authored text.
+      preset.blocks=preset.blocks.filter(block=>!disabledIdentifiers.some(id=>sameId(id,block.stIdentifier ?? block.id)));
+      presets.push({...preset,disabledIdentifiers});
+    }
+    const add=(path,value)=>files.push({path,bytes:new TextEncoder().encode(JSON.stringify(value,null,2))});
+    if(book?.entries.length)add('worlds/'+bundle.portableStem(book.name,'world')+'.json',formats.bookToWorldInfo(book));
+    if(lib.sections.format.on && set?.replies.length)add('QuickReplies/'+bundle.quickReplyFilename(set.name),formats.qrToExport(set));
+    return {mode:'inject',files,presets,regex:formats.regexToExport(works.regexScripts)};
+  }
+  function syncSections() {
+    try {
+      const assets=syncPackage(UI.state.lib);
+      if(!assets.files.length && !assets.presets.length && !assets.regex.length) {
+        UI.toast(UI.t('请先启用需要同步的段落。'));
+        return;
+      }
+      root.TAStSyncPanel.open({...assets,note:UI.t('优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。')});
+    } catch(error) {
+      UI.toast(UI.t(error.code==='invalid-name'?'文件名不能用于酒馆目录':'文件内容无效'),{kind:'error'});
+    }
+  }
   function render(stage) {
     const lib=UI.state.lib,s=lib.sections;
     const label=key=>UI.esc(UI.t(key));
@@ -357,9 +405,13 @@
         <footer class="section-outputs"><strong>${label('sections.outputs')}</strong><div class="row" data-section-outputs="${key}"></div>
         <button type="button" class="btn btn-small" data-review-section="${key}">${label('sections.review')}</button></footer></section>`;
     }
-    stage.innerHTML=`<div class="stack section-workshop"><p class="section-intro">${label('blurb.sections')}</p><details class="section-transfer"><summary>${label('sections.transfer')}</summary>
-      <ul>${['sections.stPrompt','sections.stWorld','sections.stRegex','sections.stQuick'].map(key=>'<li>'+label(key)+'</li>').join('')}</ul></details>
-      ${Object.entries(groups).map(([key,definition])=>groupCard(key,definition)).join('')}</div>`;
+    stage.innerHTML=`<div class="stack section-workshop"><p class="section-intro">${label('blurb.sections')}</p>
+      ${Object.entries(groups).map(([key,definition])=>groupCard(key,definition)).join('')}
+      <details class="section-transfer"><summary>${label('sections.transfer')}</summary>
+      ${root.nijanDesktop?.stSyncInspect?'<button type="button" class="btn btn-primary" id="st-sync-sections">'+label('一键同步到本机酒馆')+'</button>':''}
+      <ul>${['sections.stPrompt','sections.stWorld','sections.stRegex','sections.stQuick'].map(key=>'<li>'+label(key)+'</li>').join('')}</ul></details></div>`;
+    const transfer=stage.querySelector('#st-sync-sections');
+    if(transfer)transfer.onclick=syncSections;
     function outputs(key){
       const host=stage.querySelector('[data-section-outputs="'+key+'"]');
       host.replaceChildren(...targets(key,s[key]).map(target=>{
@@ -444,5 +496,5 @@
       area.oninput=()=>update(area.dataset.custom,group=>{group.custom=area.value;});
     });
   }
-  root.TASections={render};
+  root.TASections={render,syncPackage};
 })(globalThis);

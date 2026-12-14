@@ -1,0 +1,63 @@
+/* Local SillyTavern sync. The footer stays reachable even with thousands of files. */
+#st-sync {
+  --sync-pad:clamp(.85rem,2.5vw,1.45rem);
+  width:min(53rem,calc(100vw - 1.5rem));max-width:none;max-height:calc(100dvh - 2rem);padding:0;
+  color:var(--ink);background:var(--paper);border:1px solid color-mix(in srgb,var(--brass) 26%,var(--line));
+  box-shadow:0 2rem 7rem #03060f88;border-radius:calc(var(--radius) + 5px);font:inherit;
+  overflow-wrap:anywhere;overscroll-behavior:contain;
+}
+#st-sync[open] {display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);}
+#st-sync::backdrop {background:#050910b8;backdrop-filter:blur(7px);}
+#st-sync [hidden],#st-sync p:empty {display:none;}
+#st-sync :is(h2,h3,p,.field,.check) {margin:0;}
+#st-sync :is(h2,h3) {font:600 1.25em/1.35 var(--serif);}
+#st-sync h3 {font-size:1.07em;margin-block-end:.55rem;}
+#st-sync :is(header,footer,h3,.st-sync-last,.st-sync-connect) {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.55rem;}
+#st-sync :is(header,footer) {padding:.85rem var(--sync-pad);}
+#st-sync header {border-bottom:1px solid var(--line);background:linear-gradient(115deg,color-mix(in srgb,var(--brass) 11%,transparent),transparent);}
+#st-sync footer {border-top:1px solid var(--line);background:var(--paper-2);}
+#st-sync .st-sync-scroll {display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;padding:var(--sync-pad);overflow:auto;}
+#st-sync :is(.st-sync-connect .field,.st-sync-last span,footer p) {flex:1 1 17rem;min-width:0;}
+#st-sync .st-sync-connect {align-items:end;}
+#st-sync .st-sync-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem;}
+#st-sync .st-sync-options:not(:has(.field:not([hidden]))) {display:none;}
+#st-sync .st-sync-options .field {position:relative;}
+#st-sync .st-sync-options select {appearance:none;padding-inline-end:2rem;}
+#st-sync .st-sync-options .field::after {
+  content:"";position:absolute;inset-inline-end:1rem;bottom:1.1rem;width:.48rem;height:.48rem;
+  border:solid var(--ink-soft);border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none;
+}
+#st-sync :is(.field,input[type=text],select,fieldset) {min-width:0;max-width:100%;}
+#st-sync :is(.btn,.check) {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+#st-sync :is(input[type=text],select) {width:100%;min-height:2.45rem;text-overflow:ellipsis;}
+#st-sync input[type=text] {padding:.4rem .7rem;}
+#st-sync :is(.help,small,legend,.st-sync-last) {font:400 .88em/1.5 var(--sans);color:var(--ink-soft);}
+#st-sync fieldset {display:flex;flex-wrap:wrap;gap:.5rem 1rem;margin:0;padding:.6rem .8rem;max-height:11rem;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);}
+#st-sync input[type=checkbox] {flex:none;inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--brass);}
+#st-sync [data-st-sync=items] {display:grid;gap:2px;}
+#st-sync [data-state] {
+  display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,max-content);gap:.75rem;
+  padding:.6rem .8rem;background:var(--paper-2);border-radius:6px;
+}
+#st-sync [data-state] small {display:block;}
+#st-sync [data-state=unchanged] {background:transparent;color:var(--ink-soft);}
+#st-sync .st-sync-state {font-size:.9em;border-radius:2em;padding:.12em .7em;background:color-mix(in srgb,currentColor 10%,transparent);}
+#st-sync :is([data-state=create] .st-sync-state,[data-kind=success]) {color:var(--ok);}
+#st-sync [data-state=update] .st-sync-state {color:var(--brass);}
+#st-sync [data-kind=error] {color:var(--danger);}
+#st-sync .st-sync-last {border-top:1px solid var(--line);padding-block-start:.8rem;}
+#st-sync [role=status] {font-size:.9em;max-block-size:22dvh;overflow:auto;}
+@media(max-width:540px) {
+  #st-sync :is(.st-sync-connect .field,footer p) {flex-basis:100%;}
+  #st-sync :is(.st-sync-connect,footer) .btn {flex:1 1 auto;}
+  #st-sync [data-state] {gap:.4rem;padding:.5rem;}
+  #st-sync .st-sync-state {max-inline-size:7.2rem;text-align:center;}
+}
+@media(prefers-reduced-motion:reduce) {
+  #st-sync *,#st-sync ::before,#st-sync ::after {animation:none!important;transition:none!important;}
+}
+#st-bundle :is(fieldset,label.check,.check span,.stack) {min-width:0;overflow-wrap:anywhere;}
+#st-bundle [data-install],#st-sync-sections,.toolbar [id^=st-sync-],.toolbar [data-story-install] {
+  max-inline-size:100%;white-space:normal;height:auto;overflow-wrap:anywhere;
+}
+#st-sync-sections,.story-replay-disclosure + .story-actions {margin-block-start:.75rem;}

@@ -1,19 +1,18 @@
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import storyFiles from '../electron/story-files.js';
 import {zipSync} from 'fflate';
 import {writeChecksum} from './package-files.mjs';
 
 // Embed the reviewed, fixed set of extension files. This also works in the
 // desktop file:// renderer and offline Web without reading arbitrary local files.
 async function storyKitArchive(root) {
-  const dir=path.join(root,'extensions','quilvori-story');
   const text=async(file)=>(await readFile(file,'utf8')).replaceAll('\r\n','\n');
   const entries={};
-  for(const file of ['manifest.json','index.js','trace.js','strings.js','style.css','rules.js']){
-    entries['quilvori-story/'+file]=Buffer.from(await text(path.join(dir,file)));
+  for(const file of storyFiles){
+    entries['quilvori-story/'+path.basename(file)]=Buffer.from(await text(path.join(root,file)));
   }
-  entries['quilvori-story/LICENSE']=Buffer.from(await text(path.join(root,'LICENSE')));
   return Buffer.from(zipSync(entries,{level:6,mtime:new Date(1980,0,1)}));
 }
 

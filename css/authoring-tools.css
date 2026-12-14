@@ -1,3 +1,4 @@
+@import "./st-sync.css";
 /* Authored text and work references in the local writing tools. */
 .reply-reference,.regex-examples { background:var(--paper-2,var(--paper)); padding:12px 15px; border-radius:9px; }
 .reply-reference h4,.regex-examples summary,.studio-draft-shelf summary {font:600 14px/1.55 var(--sans);margin:0 0 6px;}

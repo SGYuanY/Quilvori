@@ -4,6 +4,7 @@ import {mkdtemp,mkdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import storyFiles from '../electron/story-files.js';
 import {publicFiles} from '../scripts/package-files.mjs';
 
 test('both distributions emit identical bytes from LF and CRLF checkouts without altering binary artwork',async t=>{
@@ -17,7 +18,7 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
   execFileSync('git',['init','-q'],{cwd:root,windowsHide:true});
   execFileSync('git',['config','core.autocrlf','false'],{cwd:root,windowsHide:true});
   const texts=['index.html','NOTICE','LICENSE','LICENSING.md','CONTRIBUTING.md','img/resources/ATTRIBUTION.md',
-    'js/library.js','js/rehearsal-worker.js','js/backup-preview-worker.js','css/work.css','img/cover.svg','fonts/OFL.txt','electron/main.js','electron/preload.js'];
+    ...storyFiles.filter(name=>name!=='LICENSE'), 'js/library.js','js/rehearsal-worker.js','js/backup-preview-worker.js','css/work.css','img/cover.svg','fonts/OFL.txt','electron/main.js','electron/preload.js'];
   const lf=Buffer.from('\uFEFF潮汐 café\nkeep\ra literal CR\n','utf8');
   const crlf=Buffer.from(lf.toString('utf8').replaceAll('\n','\r\n'),'utf8');
   const artwork=Buffer.from([0,255,13,10,128,13,0,10]);
@@ -39,6 +40,7 @@ test('both distributions emit identical bytes from LF and CRLF checkouts without
     assert.equal(after.has('electron/main.js'),desktop);
     assert.equal(after.has('img/quilvori.icns'),desktop);
     if(desktop)assert.deepEqual(after.get('img/quilvori.icns'),artwork);
+    for(const file of storyFiles)assert.deepEqual(after.get(file),desktop || file==='LICENSE'?lf:undefined);
   }
   assert.deepEqual(await readFile(path.join(root,'index.html')),crlf);
   for(const worker of ['js/rehearsal-worker.js','js/backup-preview-worker.js']){

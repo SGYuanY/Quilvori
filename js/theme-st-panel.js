@@ -12,13 +12,20 @@
     'theme-value':'invalidTheme','theme-css':'invalidTheme','theme-size':'themeSize',
   };
 
-  function restore() {
+  function remembered() {
     let path='', user='';
     try {
       const local = JSON.parse(root.localStorage.getItem(preference) || 'null');
       if (typeof local?.path === 'string' && typeof local.user === 'string') ({path,user}=local);
     } catch (_) { /* The path can always be entered manually. */ }
-    return {path,user,users:[],themes:[],current:'',selected:'',revision:'',connected:false,busy:'',
+    return {path,user};
+  }
+  function remember({path,user}) {
+    try { root.localStorage.setItem(preference,JSON.stringify({path,user})); return true; }
+    catch (_) { return false; }
+  }
+  function restore(profile) {
+    return {...profile,remembered:profile,users:[],themes:[],current:'',selected:'',revision:'',connected:false,busy:'',
       includeExistingCSS:false,includeDraftCSS:false,themeRevision:'',draftRevision:0,notice:null,rememberFailed:false};
   }
 
@@ -118,9 +125,8 @@
     state.current=result.currentTheme || ''; state.revision=result.revision; state.connected=true;
     state.selected=state.themes.includes(previous) ? previous : state.themes.includes(state.current) ? state.current : state.themes[0] || '';
     resetConsent();
-    state.rememberFailed=false;
-    try { root.localStorage.setItem(preference,JSON.stringify({path,user:state.user})); }
-    catch (_) { state.rememberFailed=true; }
+    state.rememberFailed=!remember(state);
+    if (!state.rememberFailed) state.remembered={path,user:state.user};
     status('connected',{user:state.user});
   }
 
@@ -169,7 +175,10 @@
       section.append(element('p','help','browser'),element('p','help','extras'));
       return;
     }
-    state ||= restore();
+    // A different workshop can switch profiles without reloading the page.
+    const profile=remembered();
+    if (!state || (!state.busy &&
+        (state.remembered.path!==profile.path || state.remembered.user!==profile.user))) state=restore(profile);
     const path=element('input'); path.type='text'; path.autocomplete='off'; path.spellcheck=false; path.dataset.themeSt='path'; path.dataset.noTranslate='';
     const pick=button('browse','pick'), connect=button('connect','connect',true), pathRow=element('div','row theme-st-actions');
     pathRow.append(pick,connect);
@@ -255,5 +264,5 @@
     draftChanged();
   }
 
-  root.TAThemeSTPanel={mount,draftChanged};
+  root.TAThemeSTPanel={mount,draftChanged,remembered,remember};
 })(globalThis);

@@ -23,6 +23,7 @@ const localeSources = [
   "recovery-phrases",
   "theme-phrases",
   "theme-st-phrases",
+  "st-sync-phrases",
   "integrity-phrases",
   "pair-review",
   "personas",

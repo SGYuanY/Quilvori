@@ -60,14 +60,18 @@
     }
     notify(wasDirty);
   }
-  function kitButton() {
-    const button = action(t('kit'), 'kit', async () => {
+  function kitButton(suffix = '') {
+    const button = action(t('kit'), 'kit' + suffix, async () => {
       button.disabled = true;
       try { await root.TAStoryKit.download(ui()); }
       catch (error) { ui().toast(ui().t(error.message), {kind:'error'}); }
       finally { button.disabled = false; }
     }, 'btn');
-    return button;
+    if (!root.nijanDesktop?.stSyncInspect) return button;
+    const buttons = document.createDocumentFragment();
+    buttons.append(button, action(ui().t('一键安装/更新到本机酒馆'), 'install' + suffix,
+      () => root.TAStSyncPanel.open({story:true}), 'btn'));
+    return buttons;
   }
   function mount(host, {book, entry, onChange}) {
     const rules = root.TAStoryRules;
@@ -102,6 +106,11 @@
     header.append(heading, actions);
     const body = node('div', undefined, 'story-rule-body');
     host.replaceChildren(header, body, replayHost);
+    if (root.nijanDesktop?.stSyncInspect) {
+      const companion = node('div', undefined, 'story-actions');
+      companion.append(kitButton('-inline'));
+      host.append(companion);
+    }
     root.TAStoryReplay.mount(replayHost, {book, entry});
 
     function makeDraft() {
