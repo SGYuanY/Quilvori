@@ -334,15 +334,27 @@
   function catalogProtocol(protocol) {
     return protocol === 'gemini' || protocol === 'anthropic' ? protocol : 'openai';
   }
+  function tokenLimit(...values) {
+    for (const value of values) {
+      if (typeof value !== 'string' && typeof value !== 'number') continue;
+      const n = Number(value);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
+    return 0;
+  }
   function metadata(item, protocol) {
     const native = protocol === 'gemini';
     const id = typeof item === 'string' ? item : String((native && item?.name) || item?.id || item?.name || item?.model || '');
-    const context = Number((native ? item?.inputTokenLimit : protocol === 'anthropic' ? item?.max_input_tokens : undefined) ?? item?.context_length ?? item?.context_window ?? item?.max_context_tokens ?? item?.top_provider?.context_length);
-    const maxOutput = protocol === 'anthropic' ? Number(item?.max_tokens ?? item?.max_output_tokens) : 0;
+    const context = tokenLimit(native && item?.inputTokenLimit, protocol === 'anthropic' && item?.max_input_tokens,
+      item?.context_length, item?.context_window, item?.max_context_tokens, item?.max_input_tokens,
+      item?.inputTokenLimit, item?.top_provider?.context_length, item?.context);
+    const maxOutput = tokenLimit(native && item?.outputTokenLimit, protocol === 'anthropic' && item?.max_tokens,
+      item?.max_completion_tokens, item?.max_output_tokens, item?.top_provider?.max_completion_tokens,
+      item?.top_provider?.max_output_tokens, item?.outputTokenLimit, item?.maxTokens, item?.max_tokens);
     const offered = item?.supported_reasoning_efforts ?? item?.reasoning?.supported_efforts;
     const recommended = item?.recommended_reasoning_effort ?? item?.default_reasoning_effort ?? item?.reasoning?.default_effort;
-    return {id:native ? geminiModelId(id) : id.trim(),context:Number.isSafeInteger(context) && context > 0 ? context : 0,
-      ...(Number.isSafeInteger(maxOutput) && maxOutput > 0 ? {maxTokens:maxOutput} : {}),
+    return {id:native ? geminiModelId(id) : id.trim(),context,
+      ...(maxOutput ? {maxTokens:maxOutput} : {}),
       ...(protocol === 'anthropic' && typeof item?.display_name === 'string' ? {displayName:item.display_name} : {}),
       efforts:Array.isArray(offered) ? offered.filter(value=>REASONING_EFFORTS.includes(value)) : [], recommended:REASONING_EFFORTS.includes(recommended) ? recommended : ''};
   }
@@ -351,6 +363,19 @@
     const id = row.config.protocol === 'gemini' ? geminiModelId(row.config.model) : row.config.model;
     const report = (row.models || []).find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
+  }
+  function requestLimit(contextTokens = capabilities().context) {
+    // Only a reported model capability expands the wire budget. Manual windows are local estimates.
+    return root.TAReferenceScope?.effectiveRequestLimit?.(tokenLimit(contextTokens)) ?? 350000;
+  }
+  function usesStudioBudget(task) {
+    return task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
+  }
+  function isLongTask(task) {
+    return task?.startsWith('create:') || ['edit','pair-review','extract:lore'].includes(task);
+  }
+  function tooLarge(task) {
+    return new Error(tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。'));
   }
   function apiRoot(url) {
     return String(url || "")
@@ -601,40 +626,54 @@
   const claudeTemperature = config => Math.max(0,Math.min(1,config.temperature));
   function anthropicBody(messages, config, record, creative, outputLimit) {
     const budget = claudeBudgets[record.reasoningEffort] || 0;
-    const target = Math.max(creative ? 8192 : 4096,budget + 1024);
+    const long = isLongTask(record.task);
+    const target = long ? 16384 : Math.max(creative ? 8192 : 4096,budget + 1024);
     const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(target,outputLimit) : target;
     const body = {model:config.model,...anthropicInput(messages),max_tokens:maxTokens,stream:true};
-    if (budget && maxTokens > 1024) {
-      body.thinking = {type:'enabled',budget_tokens:Math.min(budget,Math.max(1024,maxTokens-1024))};
+    // Claude requires at least 1,024 thinking tokens. Keep 75% for long structured replies.
+    const thinkingRoom = long ? Math.floor(maxTokens / 4) : Math.max(1024,maxTokens-1024);
+    if (budget && maxTokens > 1024 && thinkingRoom >= 1024) {
+      body.thinking = {type:'enabled',budget_tokens:Math.min(budget,thinkingRoom)};
     } else {
       body.temperature = claudeTemperature(config);
       if (budget) record.transportNote = thinkingFallback;
     }
     return body;
   }
-  function transportBody(protocol, messages, config, record, creative, outputLimit) {
+  function transportBody(protocol, messages, config, record, creative, outputLimit, json) {
     const effort = record.reasoningEffort;
-    if (protocol === 'gemini') return geminiBody(messages, config, effort, creative);
+    const limit = isLongTask(record.task) && outputLimit;
+    if (protocol === 'gemini') {
+      const body = geminiBody(messages, config, effort, creative);
+      if (limit) body.generationConfig.maxOutputTokens = limit;
+      if (json) body.generationConfig.responseMimeType = 'application/json';
+      return body;
+    }
     if (protocol === 'anthropic') return anthropicBody(messages, config, record, creative, outputLimit);
     if (protocol === 'responses') {
       const body = {model:config.model,input:openAIInput(messages,true),stream:true,store:false};
+      if (limit) body.max_output_tokens = limit;
+      if (json) body.text = {format:{type:'json_object'}};
       if (effort !== 'auto') body.reasoning = {effort};
       return body;
     }
     const body = {model:config.model,messages:openAIInput(messages,false),stream:true};
+    if (limit) body.max_completion_tokens = limit;
+    if (json) body.response_format = {type:'json_object'};
     if (creative) body.temperature = config.temperature;
     if (effort !== 'auto') body.reasoning_effort = effort;
     return body;
   }
-  // One placeholder character keeps native protocols from dropping an empty user turn.
   function isCopilot(task) {return task==='copilot:clarify' || task==='copilot:revise';}
+  // One placeholder character keeps native protocols from dropping an empty user turn.
   function editEnvelopeSize(context, task='edit') {
     const config = load(), protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
     const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,context),task)}, {role:'user',content:'0'}];
     // An unsupported Gemini effort is still reported by the actual transport on send.
     const effort = config.protocol === 'gemini' && config.reasoningEffort === 'max' ? 'high' : config.reasoningEffort || 'auto';
+    const outputLimit = tokenLimit(capabilities().maxTokens);
     return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
-      {reasoningEffort:effort}, false, protocol === 'anthropic' ? capabilities().maxTokens : undefined)).length)) - 1;
+      {task,reasoningEffort:effort}, task.startsWith('create:'), outputLimit, true)).length)) - 1;
   }
   const geminiBlocks = new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION']);
   const truncatedOutput = '模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
@@ -735,6 +774,7 @@
           : data.error.message || "接口未完成请求。",
       );
     if (protocol === "responses") {
+      if(data.incomplete_details?.reason==='content_filter') throw Object.assign(incomplete(tr(truncatedOutput)),{code:'safety-blocked'});
       if (
         (data.status && data.status !== "completed") ||
         (data.output || []).some(
@@ -745,6 +785,7 @@
     } else {
       const finish =
         data.choices && data.choices[0] && data.choices[0].finish_reason;
+      if (finish==='content_filter') throw Object.assign(incomplete(tr(truncatedOutput)),{code:'safety-blocked'});
       if (finish && finish !== "stop")
         throw incomplete(truncatedOutput);
     }
@@ -869,7 +910,8 @@
     try {
       const data = JSON.parse(text), error = data?.error;
       message = (typeof error === 'string' ? error : error?.message) || data?.message;
-      if (config.protocol === 'gemini' && response.status === 400 && Array.isArray(error?.details)) {
+      if (typeof error?.param === 'string') message = [message,error.param].filter(Boolean).join(' ');
+      if (config.protocol === 'gemini' && [400,422].includes(response.status) && Array.isArray(error?.details)) {
         // Google may identify the rejected option only in a BadRequest field violation.
         for (const detail of error.details) {
           if (!Array.isArray(detail?.fieldViolations)) continue;
@@ -880,6 +922,17 @@
       if (error?.code) message = message ? message + ' (' + error.code + ')' : error.code;
     } catch (_) {}
     return cleanError(message || text.trim() || response.statusText,config);
+  }
+
+  // Retry a rejected optional field only while it is still present, never on a generic bad request.
+  function removeRejectedFormat(parameters, protocol, detail) {
+    const field = protocol === 'gemini' ? 'responseMimeType' : protocol === 'responses' ? 'text' : 'response_format';
+    if (!Object.hasOwn(parameters,field)) return false;
+    const named = protocol === 'gemini' ? /response[\s_-]*mime[\s_-]*type/i :
+      protocol === 'responses' ? /text[.\s_-]+format|['"]text['"]/i : /response[\s_-]*format/i;
+    if (!named.test(detail) && !/json[_ -](object|mode)/i.test(detail)) return false;
+    delete parameters[field];
+    return true;
   }
 
   async function streamResult(response, protocol, record, activity) {
@@ -925,6 +978,7 @@
     // Responses can repeat a delta as a complete part, item and final response.
     // Use the protocol positions so a snapshot replaces only its own text.
     const outputParts=new Map();
+    let unfinishedItem=false;
     function updatePart(outputIndex=0,contentIndex=0,part,append=false){
       if(typeof part!=='string')return;
       if(!outputParts.has(outputIndex))outputParts.set(outputIndex,new Map());
@@ -946,7 +1000,8 @@
         });
       }else return;
       record.output=ordered(outputParts).map(item=>ordered(item).join('')).join('\n');
-      if(value.item?.status==='incomplete' || value.item?.status==='failed')throw incomplete(tr('模型输出未完成，原稿已保留。'));
+      // The terminal event carries the reason, including a possible safety refusal.
+      if(value.item?.status==='incomplete' || value.item?.status==='failed')unfinishedItem=true;
     }
     const event = () => {
       if (!eventData.length) return;
@@ -1017,7 +1072,8 @@
             if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
             record.usage=final.usage;
           }
-          if(value.type==='response.incomplete')throw incomplete(tr('模型输出未完成，原稿已保留。'));
+          if(value.type==='response.incomplete' && final?.incomplete_details?.reason==='content_filter')checkCompletion(final,protocol);
+          if(unfinishedItem || value.type==='response.incomplete')throw incomplete(tr('模型输出未完成，原稿已保留。'));
           checkCompletion(final,protocol);
           finished = true;
         }
@@ -1054,6 +1110,28 @@
     if (!finished && !choiceFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
     return {text:record.output,reasoning:record.reasoning};
   }
+  // Keep the original system and user turns intact. Only when the whole fragment
+  // would exceed the wire limit, send its largest fitting suffix as the anchor.
+  // Stitch against the entire local response regardless of the transmitted length.
+  function continuationBody(build,messages,limit,record) {
+    const body=build(messages), excess=JSON.stringify(body).length-limit;
+    if(excess<=0)return body;
+    const anchor=messages[2].content, size=text=>JSON.stringify(text).length-2;
+    const room=size(anchor)-excess;
+    if(room<128)throw tooLarge(record.task);
+    let lo=Math.max(0,anchor.length-room), hi=anchor.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(size(anchor.slice(mid))>room)lo=mid+1;
+      else hi=mid;
+    }
+    if(/[\uDC00-\uDFFF]/.test(anchor[lo]))lo++;
+    const tail=anchor.slice(lo);
+    if(tail.length<128)throw tooLarge(record.task);
+    record.transportNote='为保留原请求，本轮仅重发已有正文的末段。';
+    return build(messages.map((turn,i)=>i===2?{...turn,content:tail}:turn));
+  }
+
   async function complete(messages, options) {
     const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
@@ -1071,7 +1149,8 @@
       return redact(value);
     };
     const nativeClaude = config.protocol === 'anthropic';
-    const outputLimit = nativeClaude ? capabilities().maxTokens : undefined;
+    const info = capabilities(), outputLimit = tokenLimit(info.maxTokens);
+    const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error(tr("先在设置里连接，并选一个模型。"));
     const nativeGemini = config.protocol === 'gemini';
@@ -1117,12 +1196,12 @@
           if (!model) throw new Error(tr('先选择一个模型。'));
           url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
         } else url = base + (nativeClaude ? '/messages' : protocol === 'responses' ? '/responses' : '/chat/completions');
-        const body = transportBody(protocol, messages, config, record, opts.creative, outputLimit);
+        const build = turns => transportBody(protocol,turns,config,record,opts.creative,outputLimit,opts.json ?? isLongTask(record.task));
+        const body = opts.continuation ? continuationBody(build,messages,wireLimit,record) : build(messages);
         const request = async () => {
           const payload = JSON.stringify(body);
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
-          if (opts.task === 'edit' && payload.length > (root.TAReferenceScope?.requestLimit ?? 350000))
-            throw new Error(tr('本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。'));
+          if (payload.length > wireLimit) throw tooLarge(opts.task);
           activity.begin();
           const response = await fetch(
             url,
@@ -1152,6 +1231,19 @@
               /unsupported|not (?:support|allow|accept|enable|permi)|does(?:n.t| not) (?:support|accept)|only|unknown|unexpected|invalid.*(?:type|field)|不支持|不接受/i.test(detail)) {
             throw new Error(tr('当前模型不支持图片输入，请在设置中切换到视觉模型后重试。'));
           }
+          if (!nativeClaude && [400,422].includes(response.status) &&
+              /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail)) {
+            if (removeRejectedFormat(parameters,protocol,detail)) {
+              record.transportNote = '接口不支持 JSON 模式，已移除此参数重试。';
+              continue;
+            }
+            const maxField = nativeGemini ? 'maxOutputTokens' : protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens';
+            if (Object.hasOwn(parameters,maxField) && detail.includes(maxField)) {
+              delete parameters[maxField];
+              record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
+              continue;
+            }
+          }
           if (response.status !== 400) break;
           if (nativeClaude && body.thinking && /thinking|budget_tokens/i.test(detail) &&
               /invalid|unsupported|not (?:supported|allowed|permitted|available)|does not support|cannot|must|unknown|unexpected|extra inputs|不支持|无效/i.test(detail)) {
@@ -1166,7 +1258,7 @@
           // Each option is removed at most once, and only after its own rejection.
           if (Object.hasOwn(parameters,'temperature') && /temperature/i.test(detail)) {
             delete parameters.temperature;
-            record.transportNote = "接口不支持温度参数，已使用模型默认值。";
+            record.transportNote ||= "接口不支持温度参数，已使用模型默认值。";
           } else if (nativeGemini && record.reasoningEffort === 'auto' && parameters.thinkingConfig &&
                      /thinking[\s_-]*config|include[\s_-]*thoughts|\bthinking\b/i.test(detail)) {
             delete parameters.thinkingConfig;
@@ -1196,11 +1288,9 @@
         }
         break;
       }
-      let thought;
-      while(!nativeGemini && !nativeClaude && (thought=result.text.match(/^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i))){
-        result.reasoning=[result.reasoning,thought[2].trim()].filter(Boolean).join('\n');
-        result.text=result.text.slice(thought[0].length);
-      }
+      result = separateThoughts(result);
+      if (opts.continuation && result.text.trim())
+        result.text=root.TAJsonRecovery.join(opts.continuation.output,result.text);
       record.output = result.text;
       record.reasoning = result.reasoning;
       if (!result.text.trim()) throw Object.assign(new Error(tr(result.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
@@ -1220,6 +1310,12 @@
       record.error = cleanError(redact(record.error),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
+      const partial=separateThoughts({text:record.output,reasoning:record.reasoning});
+      record.reasoning=partial.reasoning;
+      record.output=partial.text;
+      if (opts.continuation && record.output.trim() && record.errorCode==='incomplete-output')
+        record.output=root.TAJsonRecovery.join(opts.continuation.output,record.output);
+      retainRequest(record,messages,opts,config.key);
       await root.TACreationRecords?.save(record);
       notify(record);
       const wrapped = new Error(record.error);
@@ -1230,34 +1326,75 @@
       activity.close();
     }
   }
-  function parseJson(raw) {
-    const trimmed = String(raw || "").trim();
-    try {return JSON.parse(trimmed);} catch (_) {}
-    // Read one entire payload. Never pick the first of several candidate edits.
-    const invalid=()=>new Error("模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。");
-    const opening=/\x60{3}|~~~|[{\[]/.exec(trimmed);
-    if(!opening)throw invalid();
-    const prefix=trimmed.slice(0,opening.index),marker=opening[0];
-    const fenced=marker.length===3;
-    const end=fenced?trimmed.lastIndexOf(marker):Math.max(trimmed.lastIndexOf('}'),trimmed.lastIndexOf(']'));
-    if(end<=opening.index)throw invalid();
-    const suffix=trimmed.slice(end+(fenced?marker.length:1));
-    if(/[{}\[\]<>]|\x60{3}|~~~/.test(prefix+suffix) ||
-        (!fenced && prefix.trim() && !/[:：\n]\s*$/.test(prefix)))throw invalid();
-    const body=fenced?trimmed.slice(opening.index+marker.length,end).trim().replace(/^json(?=\s|[{\[])/i,'').trim()
-      :trimmed.slice(opening.index,end+1);
-    try {return JSON.parse(body);} catch (_) {throw invalid();}
+  // Persist only the task prompt and data that actually went to the model.
+  // Never serialize transport options, connection profiles, headers or image blocks.
+  function safeText(text, key) {
+    if (typeof text !== 'string') return text;
+    // Some local servers use a one-letter placeholder. Do not rewrite every
+    // occurrence of that letter in JSON field names and manuscript text.
+    const short = key && key.length < 8;
+    const literal = short && key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
+    const clean = short ? text.replace(new RegExp('(?<![\\w-])'+literal+'(?![\\w-]|"\\s*:)', 'g'),'[redacted]') :
+      key ? text.split(key).join('[redacted]') : text;
+    return clean.replace(/\bBearer\s+[^\s"',;<>}\]]+/gi,'Bearer [redacted]')
+      .replace(/(["']?(?:x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi,'$1[redacted]');
   }
-  function parseStrictJson(raw) {
-    const trimmed = String(raw || '').trim();
-    try { return JSON.parse(trimmed); } catch (_) {}
-    // Allow a single standalone fenced JSON block from real models, but reject surrounding prose or multiple blocks.
-    const fenced = /^(\x60{3}|~{3})(?:json(?=\s|[{\[]))?[ \t]*(?:\r?\n)?([\s\S]*?)(?:\r?\n)?\1$/i.exec(trimmed);
-    if (fenced) {
-      try { return JSON.parse(fenced[2].trim()); } catch (_) {}
+  function retainRequest(record, messages, options, key) {
+    if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:')) return;
+    if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
+    if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
+        messages.some(message=>typeof message.content!=='string')) return;
+    const clean = text=>safeText(text,key);
+    const snapshot = value=>JSON.parse(JSON.stringify(value,(name,item)=>
+      /^(?:api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : clean(item)));
+    for (const name of ['output','reasoning','workBrief','label','error','scope','model']) record[name]=clean(record[name]);
+    try {
+      const context = JSON.parse(messages[1].content);
+      if (!object(context)) return;
+      const request = snapshot({instruction:messages[0].content,context,creationInput:options.creationInput,
+        draftId:options.draftId,origin:options.continuation?.recovery.origin || record.id,
+        batch:options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1});
+      // Invalid business results and ambiguous/malformed documents cannot be fixed by appending text.
+      const prefix = root.TAJsonRecovery.inspect(record.task,record.output);
+      if (!prefix.closed || prefix.openFence || record.errorCode==='incomplete-output') record.recovery=request;
+    } catch { /* Keep the original diagnostics even if this is not a single resumable JSON prefix. */ }
+  }
+  const resuming = new WeakSet();
+  async function continueOutput(source, options={}) {
+    const request=source?.recovery;
+    if (!request || source.status!=='error' || request.nextId || request.round>=2 || resuming.has(source))
+      throw Error(tr('本次输出已无法继续补全。'));
+    resuming.add(source);
+    const signal=options.signal || new AbortController().signal;
+    try {
+      const result=await runTask(source.task,request.context,{
+        signal,continuation:source, json:false, label:source.label, workBatch:source.workBatch ?? request.batch,
+        workKinds:source.workKinds, creationInput:request.creationInput,draftId:request.draftId,
+        writingSelections:request.creationInput?.writingSelections,
+      });
+      return {result,record:recordsBySignal.get(signal)};
+    } finally {
+      const next=recordsBySignal.get(signal);
+      // Only the latest fragment may extend a chain. A connection failure without
+      // a reply leaves the original anchor available for a later manual attempt.
+      if (next && next!==source && next.output.trim()) {
+        request.nextId=next.id;
+        await root.TACreationRecords?.save(source);
+        notify(source);
+      }
+      resuming.delete(source);
     }
-    throw new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。'));
   }
+  function separateThoughts({text,reasoning}) {
+    const separated = root.TAJsonRecovery.thoughts(text);
+    return {text:separated.text,reasoning:[reasoning,separated.reasoning].filter(Boolean).join('\n')};
+  }
+
+  function parseJson(raw, strict=false) {
+    try {return root.TAJsonRecovery.parse(String(raw || ''),strict);}
+    catch {throw Object.assign(new Error(tr('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。')),{code:'invalid-output'});}
+  }
+  function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
     if (isStatusTask(task) || isCopilot(task) || task==='vision:card' || task==='extract:lore' || task==='regex:revise') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
@@ -1334,13 +1471,15 @@
       add('可修改栏位',(target.name ?? target.id)+' · '+fields.join(', '));
     }
     add('参考角色卡',(input.card || input.reference?.card)?.name || tr('未选用'));
-    const book=input.book || input.reference?.book;
-    if(book){
+    function addBook(title,book) {
+      if (!book) return add(title,tr('未选用'));
       const included=book.entries.length, total=book.scope?.totalEntries ?? included;
-      const scope=book.scope?.mode==='reference' ? '参考条目（选中原文另外完整发送）' : book.scope?.mode==='selected_entries' ? '选中条目' : '条目';
-      add('世界书',book.name+' · '+included+' / '+total+' · '+tr(scope));
+      const scope=book.scope?.targetEntryIds?.length ? '参考条目（选中原文另外完整发送）' : book.scope?.mode==='selected_entries' ? '选中条目' : '条目';
+      add(title,book.name+' · '+included+' / '+total+' · '+tr(scope));
       add('提供的条目',book.entries.map(entry=>entry.comment || entry.id).join(', ') || tr('无'));
-    }else add('世界书',tr('未选用'));
+    }
+    addBook('世界书',input.book || input.reference?.book);
+    if(input.reference?.sourceBook) addBook('参考世界书',input.reference.sourceBook);
     return lines.join('\n');
   }
   async function runTask(task, context, options) {
@@ -1372,33 +1511,41 @@
       !String(input.brief || input.instruction || "").trim()
     )
       throw new Error("先写下创作要求。");
-    if (task === 'edit' && input.reference?.book?.scope?.overLimit)
-      throw new Error(tr('ref.limit', {count:input.reference.book.scope.fitEntries}));
+    if (usesStudioBudget(task)) {
+      const books = [input.reference?.book, input.reference?.sourceBook];
+      if (task === 'create:status') books.push(input.created?.world);
+      const limited = books.find(book => book?.scope?.overLimit);
+      if (limited) throw new Error(tr('ref.limit', {count:limited.scope.fitEntries}));
+    }
     const serialized = JSON.stringify(input);
     if(isCopilot(task) && editEnvelopeSize(input,task)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
       throw new Error(tr('copilot.limit'));
-    if(input.writingReferences?.length && serialized.length>350000)throw new Error(tr('writing.tooMuch'));
-    if(task==='pair-review' && serialized.length>350000)throw new Error(tr('pair.tooLarge'));
-    if (serialized.length > 350000)
-      throw new Error(
-        "本次内容过多，请到 AI 创作台的“修改已有”减少勾选条目，再分批修改或检查。",
-      );
+    const inputLimit=usesStudioBudget(task) ? requestLimit() : 350000;
+    if (serialized.length > inputLimit) {
+      if (input.writingReferences?.length) throw new Error(tr('writing.tooMuch'));
+      throw tooLarge(task);
+    }
     let writingSelections;
     if (['create:character','create:world'].includes(task) && input.writingReferences?.length && options?.writingSelections?.length) {
       const sources=root.TAWritingSourceSession, selected=sources.snapshot(options.writingSelections);
       // Archive only selections that actually appear in this specific outgoing request.
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
-    const instruction = systemPrompt(root.NIJANAI.prompt(task, input), task);
-    const response = await complete(
-      [
-        { role: "system", content: instruction },
-        { role: "user", content: blocks.length ? [...blocks,{type:'text',text:serialized}] : serialized },
-      ],
+    const resume=options?.continuation;
+    const instruction = resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task, input), task);
+    const messages = [
+      {role:'system',content:instruction},
+      {role:'user',content:blocks.length ? [...blocks,{type:'text',text:serialized}] : serialized},
+    ];
+    if (resume) messages.push({role:'assistant',content:resume.output},
+      {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
+    const key=load().key;
+    const response = await complete(messages,
       Object.assign({}, options, {
         task,
         ...(['vision:card','extract:lore'].includes(task) || isStatusTask(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: task.startsWith("create:"),
+        json: options?.json ?? true,
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
@@ -1414,7 +1561,7 @@
       let result;
       if (response.record.workKinds && root.NIJANCreationOutput) {
         const kind=task.slice(7);
-        const report=root.NIJANCreationOutput.collect(response.text,response.record.workKinds,input);
+        const report=root.NIJANCreationOutput.collect(resume ? parseJson(response.text) : response.text,response.record.workKinds,input);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
         const terminal=report.code==='needs-input' || report.code==='model-error';
@@ -1432,7 +1579,14 @@
         response.record.status=!recoverable ? 'error' : problems.size ? 'partial' : 'validated';
         response.record.error=[...problems].map(key=>report.errors[key]).filter(Boolean).join(' · ');
         response.record.result=report.results[kind];
-        if(recoverable && writingSelections)response.record.writingSelections=writingSelections;
+        if(recoverable && writingSelections){
+          response.record.writingSelections=writingSelections;
+          if(inputLimit>350000)response.record.writingLimit=inputLimit;
+        }
+        if(!recoverable && report.code==='invalid-output'){
+          response.record.errorCode=report.code;
+          retainRequest(response.record,messages,options || {},key);
+        }
         await root.TACreationRecords?.save(response.record);
         notify(response.record);
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
@@ -1459,6 +1613,7 @@
         error.code === "needs-input" ? "needs_input" : "error";
       response.record.error = error.message;
       response.record.errorCode = error.code || 'invalid-output';
+      retainRequest(response.record,messages,options || {},key);
       await root.TACreationRecords?.save(response.record);
       notify(response.record);
       throw error;
@@ -1570,7 +1725,7 @@
           content: typeof user === "string" ? user : JSON.stringify(user),
         },
       ],
-      { signal, task: "utility", label: "辅助任务" },
+      { signal, task: "utility", json: true, label: "辅助任务" },
     );
     try {
       const result = parseJson(response.text);
@@ -1626,8 +1781,8 @@
     modelsFromPayload,
     listModels,
     countTokens, tokenCountAvailability,
-    complete, imageBlock, editEnvelopeSize,
-    runTask, taskLabel,
+    complete, imageBlock, editEnvelopeSize, requestLimit,
+    runTask, taskLabel, continueOutput,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

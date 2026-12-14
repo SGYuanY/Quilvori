@@ -2,6 +2,11 @@
 (function (root) {
   'use strict';
   const rows={
+    '为保留原请求，本轮仅重发已有正文的末段。':['Only the end of the reply was resent to keep the full original request.','元の依頼を保つため、受信済みの本文は末尾だけを再送しました。','Чтобы сохранить исходный запрос целиком, повторно отправлен только конец ответа.','원래 요청을 유지하기 위해 기존 본문의 마지막 부분만 다시 보냈습니다.','ส่งซ้ำเฉพาะส่วนท้ายของคำตอบเพื่อให้ส่งคำขอเดิมได้ครบถ้วน'],
+    '继续补全剩余输出':['Continue the incomplete response','残りの出力を続ける','Продолжить прерванный ответ','남은 출력 이어 쓰기','เขียนคำตอบส่วนที่เหลือต่อ'],
+    '抢救已完成部分为草稿':['Save completed parts as a draft','完成した部分を下書きに保存','Сохранить готовую часть в черновик','완성된 부분을 초안으로 저장','บันทึกส่วนที่เขียนเสร็จเป็นฉบับร่าง'],
+    '本次输出已无法继续补全。':['This response can no longer be continued.','この応答はこれ以上続けられません。','Этот ответ уже нельзя продолжить.','이 응답을 더 이상 이어 쓸 수 없습니다.','ไม่สามารถเขียนคำตอบนี้ต่อได้แล้ว'],
+    '已达到两轮续写上限。':['Both continuation attempts have been used.','続きの生成は上限の2回に達しました。','Использованы обе попытки продолжения.','이어 쓰기 2회를 모두 사용했습니다.','เขียนต่อครบสองครั้งแล้ว'],
     '接收中':['Receiving','受信中','Получение данных','수신 중','กำลังรับข้อมูล'],
     '正在校验':['Validating','検証中','Идёт проверка','검증 중','กำลังตรวจสอบ'],
     '已校验':['Validated','検証済み','Проверено','검증 완료','ตรวจสอบแล้ว'],
@@ -83,6 +88,10 @@
   root.TAI18n.add(Object.fromEntries(Object.entries(rows).map(([key,values])=>[key,
     Object.fromEntries(['en','ja','ru','ko','th'].map((lang,i)=>[lang,values[i]])),
   ])),{
+    'recovery.resume':{zh:'续写第 {round} / 2 轮。将向当前模型重发原请求和已有正文。',en:'Continuation {round} of 2 sends the original request and partial reply to the current model.',ja:'続きの生成 {round} / 2 回目。元の依頼と受信済みの本文を現在のモデルに再送します。',ru:'Продолжение {round} из 2. Исходный запрос и часть ответа будут отправлены текущей модели.',ko:'이어 쓰기 {round} / 2회. 현재 모델에 원래 요청과 지금까지 받은 본문을 다시 보냅니다.',th:'เขียนต่อครั้งที่ {round} จาก 2 โดยส่งคำขอเดิมและข้อความที่ได้รับไปยังโมเดลปัจจุบัน'},
+    'recovery.entries':{zh:'已抢救 {count} 条完整条目，丢弃末尾 {discarded} 条截断片段。消耗 0 Token。',en:'Recovered {count} complete entries. Discarded {discarded} cut-off fragments. 0 tokens.',ja:'完全な項目を {count} 件復元し、末尾の不完全な断片を {discarded} 件除外しました。0 トークン。',ru:'Восстановлено полных записей: {count}. Отброшено оборванных фрагментов: {discarded}. 0 токенов.',ko:'완전한 항목 {count}개 복구, 끝에서 잘린 부분 {discarded}개 제외. 0 토큰.',th:'กู้คืนรายการครบถ้วน {count} รายการ ตัดส่วนท้ายที่ไม่ครบ {discarded} ส่วน ใช้ 0 โทเคน'},
+    'recovery.fields':{zh:'已抢救 {count} 个完整字段，丢弃末尾 {discarded} 个截断片段。消耗 0 Token。',en:'Recovered {count} complete fields. Discarded {discarded} cut-off fragments. 0 tokens.',ja:'完全なフィールドを {count} 件復元し、末尾の不完全な断片を {discarded} 件除外しました。0 トークン。',ru:'Восстановлено полей: {count}. Отброшено оборванных фрагментов: {discarded}. 0 токенов.',ko:'완전한 필드 {count}개 복구, 끝에서 잘린 부분 {discarded}개 제외. 0 토큰.',th:'กู้คืนช่องข้อมูลครบถ้วน {count} ช่อง ตัดส่วนท้ายที่ไม่ครบ {discarded} ส่วน ใช้ 0 โทเคน'},
+    'recovery.advice':{zh:'已抢救 {count} 条完整建议，丢弃末尾 {discarded} 条截断片段。消耗 0 Token。',en:'Recovered {count} complete suggestions. Discarded {discarded} cut-off fragments. 0 tokens.',ja:'完全な提案を {count} 件復元し、末尾の不完全な断片を {discarded} 件除外しました。0 トークン。',ru:'Восстановлено рекомендаций: {count}. Отброшено оборванных фрагментов: {discarded}. 0 токенов.',ko:'완전한 제안 {count}개 복구, 끝에서 잘린 부분 {discarded}개 제외. 0 토큰.',th:'กู้คืนข้อเสนอครบถ้วน {count} ข้อ ตัดส่วนท้ายที่ไม่ครบ {discarded} ส่วน ใช้ 0 โทเคน'},
     'work.invalidField':{zh:'{field}的格式不正确。',en:'Invalid format for {field}.',ja:'「{field}」の形式が正しくありません。',ru:'Некорректный формат поля «{field}».',ko:'{field} 필드의 형식이 잘못되었습니다.',th:'รูปแบบของช่อง {field} ไม่ถูกต้อง'},
   });
 })(globalThis);

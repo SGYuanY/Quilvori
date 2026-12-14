@@ -198,3 +198,74 @@ test('draft compare-and-swap rejects stale review or undo and restores the origi
   write(D.onAdopt(restored.row.plan,receipt));
   assert.deepEqual(plain(D.rehydrate([live])),[]);
 });
+
+// The Studio reference panel and every module use the same escaped wire budget.
+test('large windows expand full and manual references without changing the 80k relevance boundary',()=>{
+  const {env}=environment(),scope=env.TAReferenceScope;
+  const {effectiveRequestLimit:limit,requestBook}=scope;
+  for(const value of [undefined,0,-1,NaN,Infinity,127999])assert.equal(limit(value),350000);
+  assert.ok(limit(128000)>350000);
+  assert.ok(limit(256000)>limit(128000));
+  assert.equal(limit(1048576),1200000);
+  let contextTokens;
+  env.NIJANModel={requestLimit:()=>limit(contextTokens),editEnvelopeSize:()=>2100};
+  const entries=Array.from({length:52},(_,id)=>({id,comment:'Archive '+id,content:'文'.repeat(7300),constant:id===0}));
+  const book={id:'0',name:'A',entries};
+  const select=(mode,task='create:character',targets=[])=>requestBook(book,'',targets,
+    {mode,selectedIds:entries.map(e=>String(e.id))},task,{reference:{book:null}});
+  assert.equal(select('full').scope.overLimit,true);
+  assert.equal(select('selected').scope.overLimit,true);
+  contextTokens=1048576;
+  assert.deepEqual(plain(select('auto').scope.includedEntryIds),[0]);
+  for(const mode of ['full','selected']){
+    const projection=select(mode);
+    assert.equal(projection.scope.overLimit,false);
+    assert.deepEqual(plain(projection.entries),entries);
+    const edit=select(mode,'edit',['0']);
+    assert.equal(edit.scope.fitEntries,51);
+    assert.deepEqual(plain(edit.scope.targetEntryIds),[0]);
+  }
+  contextTokens=undefined;
+  assert.equal(select('full').scope.overLimit,true);
+});
+
+test('quick replies count repeated escaped source IDs and send only the selected source entries',()=>{
+  const {env,lib,assist}=environment(),scope=env.TAReferenceScope;
+  let budget=350000;
+  const envelope=1500;
+  env.NIJANModel={requestLimit:()=>budget,editEnvelopeSize:(_,task)=>{assert.equal(task,'create:quick');return envelope;}};
+  lib.worldBooks=[{id:0,name:'Archive',entries:[{id:0,content:'A'},{id:1,content:'excluded'},{id:'end"\\',content:'B\nC'}]}];
+  const selected={bookId:'0',mode:'selected',selectedIds:['0','end"\\']};
+  const request=(created)=>assist.quickContext(lib,{bookId:'0',creationRefOptions:selected},'Quick',{brief:'Quick',created});
+  const result=request({}), ids=[0,'end"\\'];
+  assert.deepEqual(plain(result.quickSource.entryIds),ids);
+  assert.deepEqual(plain(result.reference.book.scope.includedEntryIds),ids);
+  assert.doesNotMatch(JSON.stringify(result),/excluded/);
+  assert.equal(result.quickSource.scope,'selected');
+  budget=envelope+scope.escapedLength(JSON.stringify(result));
+  assert.equal(request({}).reference.book.scope.overLimit,false);
+  budget--;
+  assert.equal(request({}).reference.book.scope.fitEntries,1);
+  assert.equal(request({character:{name:'x'.repeat(100)}}).reference.book.scope.fitEntries,0);
+});
+
+test('portable draft reference scopes preserve book-local IDs, follow merged copies and reject mixed scopes',()=>{
+  const {env,lib}=environment(),backup=env.TAWorkBackup;
+  const empty={drafts:[],versions:[],limits:[],records:[]};
+  const options={bookId:'0',mode:'selected',selectedIds:['0','end']};
+  const input={modules:['character'],bookId:0,creationRefOptions:options};
+  const plan={id:'p',task:'create:character',batchId:'b',creationInput:input,result:{character:{name:'Draft'}},
+    operations:[{key:'op',kind:'add',path:['characters'],value:{id:'draft-work',name:'Draft'}}]};
+  const packet={...empty,drafts:[{time:1,plan}]};
+  const saved=backup.normalize(packet);
+  assert.deepEqual(plain(saved.drafts[0].plan.creationInput.creationRefOptions),options);
+  lib.worldBooks=[{id:'copy',entries:[{id:0},{id:'end'}]}];
+  const maps=new Map([['worldBooks',new Map([['0','copy']])]]);
+  const merged=backup.merge(empty,saved,lib,maps).state.drafts[0].plan.creationInput;
+  assert.equal(merged.bookId,'copy');
+  assert.deepEqual(plain(merged.creationRefOptions),{bookId:'copy',mode:'selected',selectedIds:[0,'end']});
+  for(const invalid of [{bookId:1},{selectedIds:[0,'0']},{mode:'invalid'}]){
+    input.creationRefOptions={...options,...invalid};
+    assert.throws(()=>backup.normalize(packet),/creationRefOptions/);
+  }
+});

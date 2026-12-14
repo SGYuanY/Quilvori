@@ -5,7 +5,13 @@
     const app = globalThis;
     const includes = (ids, id) => ids.some(value => app.TAStore.sameId(value, id));
     const budget = (value, fallback) => Number.isFinite(value) ? Math.max(0, Math.floor(value)) : fallback;
-    const FULL_LIMIT = 260000, REQUEST_LIMIT = 350000;
+    const FULL_LIMIT = 260000, REQUEST_LIMIT = 350000, MAX_REQUEST = 1200000;
+    // Character budgets are estimates. Reserve output room before expanding the
+    // wire ceiling and keep the legacy limits for unreported or small windows.
+    function effectiveRequestLimit(contextTokens) {
+        const tokens = budget(contextTokens, 0);
+        return tokens < 128000 ? REQUEST_LIMIT : Math.min(MAX_REQUEST, Math.floor((tokens - 16384) * 3.2));
+    }
     // The context itself is a JSON string inside the protocol's request body.
     const escapedLength = (json) => JSON.stringify(json).length - 2;
     function referenceBook(book, query = '', targetIds = [], limitOrOptions = 80000, extra = {}) {
@@ -51,7 +57,8 @@
             }).sort((a, b) => a.index - b.index);
         }
         if (mode !== 'auto' || options.fullBudget !== undefined || options.wireBudget !== undefined) {
-            const cap = mode === 'full' ? FULL_LIMIT : REQUEST_LIMIT;
+            const request = Math.min(MAX_REQUEST, budget(options.requestLimit, REQUEST_LIMIT));
+            const cap = mode === 'full' && request <= REQUEST_LIMIT ? FULL_LIMIT : request;
             const limit = Math.min(cap, budget(options.fullBudget, cap));
             const wireLimit = budget(options.wireBudget, Infinity);
             // The projection contains each ID twice. Count the exact JSON envelope as well as entry text.
@@ -62,7 +69,9 @@
                 const count = fit + 1;
                 const id = JSON.stringify(row.entry.id), commas = fit ? 2 : 0;
                 const next = payload + row.size + id.length + commas;
-                const nextWire = wirePayload + row.wireSize + escapedLength(id) + commas;
+                // quickSource.entryIds is a second list outside the book itself.
+                const wireId = escapedLength(id);
+                const nextWire = wirePayload + row.wireSize + wireId + commas + (options.mirrorIds ? wireId + (fit ? 1 : 0) : 0);
                 const digits = String(count).length - 1 + String(available.length - count).length - String(available.length).length;
                 if (envelope + digits + next > limit || wireEnvelope + digits + nextWire > wireLimit)
                     break;
@@ -78,6 +87,18 @@
         resultScope.includedEntryIds = chosen.map(row => row.entry.id);
         return JSON.parse(JSON.stringify({ ...header, entries: chosen.map(row => row.entry), scope: resultScope }));
     }
+    // Call with a null placeholder for the book in the otherwise complete request.
+    // This counts system instructions, protocol wrapping and escaping exactly once.
+    function requestBook(book, query, targetIds, selection, task, context) {
+        if (!book)
+            return null;
+        const model = app.NIJANModel, requestLimit = model.requestLimit();
+        const empty = JSON.stringify(context);
+        const fullBudget = requestLimit - empty.length + 'null'.length;
+        const wireBudget = requestLimit - model.editEnvelopeSize(context, task) - escapedLength(empty) + 'null'.length;
+        return referenceBook(book, query, targetIds, { mode: selection.mode, selectedIds: selection.selectedIds,
+            fullBudget, wireBudget, requestLimit, mirrorIds: task === 'create:quick' });
+    }
     function describeReference(reference) {
         const { card, book } = reference;
         const size = (value) => app.TAContext.estimate(value ? JSON.stringify(value) : '');
@@ -90,7 +111,7 @@
                 entries: (book?.entries || []).map(({ id, comment }) => ({ id, name: comment || '' })) },
         };
     }
-    app.TAReferenceScope = { referenceBook, describeReference, escapedLength, requestLimit: REQUEST_LIMIT };
+    app.TAReferenceScope = { referenceBook, requestBook, describeReference, escapedLength, effectiveRequestLimit, requestLimit: REQUEST_LIMIT };
 })();
 "use strict";
 // The model receives only the selected manuscripts. Resolve every quotation and

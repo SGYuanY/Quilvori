@@ -13,6 +13,7 @@ try {
     'authoring-preview':'authoring-preview-ui.cjs',
     'regex-workshop':'regex-workshop-ui.cjs',
     'v180-creation-bundle':'v180-creation-bundle-ui.cjs',
+    'v190-creation-recovery':'v190-creation-recovery-ui.cjs',
     'publish-studio':'publish-studio-ui.cjs',
     'ai-extract':'ai-extract-ui.cjs',
     'editor-copilot':'editor-copilot-ui.cjs',

@@ -27,6 +27,7 @@
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
     "src/creation/reference-scope.ts",
+    "src/creation/json-recovery.ts",
     "src/authoring/system-messages.ts",
     "src/context/dialogue-tests.ts",
     "src/context/assembler.ts",

@@ -13,7 +13,9 @@
     const selected=sources.snapshot(record.writingSelections);
     if(!selected.length)return;
     // Imported records must fit the same input limit as the request they describe.
-    if(JSON.stringify(sources.request(selected)).length>350000)throw Error('writing.tooMuch');
+    const limit=record.writingLimit ?? 350000;
+    if(!Number.isSafeInteger(limit) || limit<350000 || limit>1200000 ||
+       JSON.stringify(sources.request(selected)).length>limit)throw Error('writing.tooMuch');
     return selected;
   }
   function portable(record){
@@ -28,7 +30,10 @@
       if(record[key]!==undefined)row[key]=record[key];
     }
     const selected=writingSnapshot(record);
-    if(selected)row.writingSelections=selected;
+    if(selected){
+      row.writingSelections=selected;
+      if(record.writingLimit>350000)row.writingLimit=record.writingLimit;
+    }
     if(row.emptyReason){
       row.output='';
       if(!['error','cancelled'].includes(row.status))row.status='error';
@@ -38,7 +43,7 @@
   }
   function replace(rows,epoch){
     saved.clear();generation=epoch??0;
-    for(const row of rows)if(isWork(row))saved.set(row.id,row);
+    for(const row of rows)if(isWork(row) || row.recovery)saved.set(row.id,{...row,epoch:generation});
   }
   function history(live){
     const rows=new Map(saved);
@@ -57,7 +62,7 @@
       .then(buffer=>Array.from(new Uint8Array(buffer),byte=>byte.toString(16).padStart(2,'0')).join(''));
   }
   async function save(record){
-    if(!isWork(record) || record.epoch!==generation ||
+    if((!isWork(record) && !record.recovery) || record.epoch!==generation ||
       (!record.output?.trim() && !['error','cancelled'].includes(record.status)))return;
     const db=root.TALibraryDB?.database();
     try{
@@ -71,6 +76,11 @@
       if(!db)throw new Error('存储不可用');
       // Only recoverable responses carry the same excerpts that were sent with the request.
       const row=portable(record);
+      // Full request data stays local. portable() intentionally excludes it from backups.
+      if(record.recovery){
+        row.recovery=record.recovery;
+        if(!isWork(record))row.localRecovery=true;
+      }
       let current=false;
       let kept=[];
       await new Promise((resolve,reject)=>{
@@ -95,7 +105,7 @@
         tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
       });
       if(current && record.epoch===generation){
-        saved.set(row.id,row);
+        saved.set(row.id,{...row,epoch:generation});
         const currentIds=new Set(kept);
         for(const id of saved.keys())if(!currentIds.has(id))saved.delete(id);
         delete record.archiveWarning;

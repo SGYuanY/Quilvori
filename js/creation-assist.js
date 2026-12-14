@@ -97,23 +97,31 @@
     for(const item of items)select.add(option(item.name || tr('未命名'),item.id,true));
     select.value=selected;return select;
   }
-  function quickContext(lib,setting,brief){
+  function quickContext(lib,setting,brief,context={brief}){
     const card=root.TAStore.byId(lib.characters,setting.characterId);
     const book=root.TAStore.byId(lib.worldBooks,setting.bookId);
-    let referenceBook=null;
+    const reference={card:root.NIJANStudio.cardContent(card),book:null};
+    const options=setting.creationRefOptions;
+    const scoped=options && root.TAStore.sameId(options.bookId,book?.id);
+    const mode=(scoped ? options.mode!=='auto' : setting.scope==='selected') ? 'selected' : 'relevant';
+    const quickSource={characterId:card?.id??'',characterName:card?.name||'',bookId:book?.id??'',bookName:book?.name||'',scope:mode,entryIds:[]};
+    Object.assign(context,{reference,quickSource});
     if(book){
-      const value=root.NIJANStudio.bookContent(book);
-      if(setting.scope==='selected'){
-        const ids=new Set((setting.entryIds || []).map(String));
-        referenceBook={...value,entries:value.entries.filter(entry=>ids.has(String(entry.id))),scope:{mode:'selected_entries',totalEntries:book.entries.length}};
+      const value=root.NIJANStudio.bookContent(book,false);
+      if(options){
+        // A generated peer has its own IDs. Never replay a manual selection
+        // against a different world book.
+        reference.book=root.TAReferenceScope.requestBook(value,brief,[],scoped?options:{mode:'auto'},'create:quick',context);
+      }else if(mode==='selected'){
+        const entries=value.entries.filter(entry=>(setting.entryIds || []).some(id=>root.TAStore.sameId(id,entry.id)));
+        reference.book={...value,entries:structuredClone(entries),scope:{mode:'selected_entries',totalEntries:book.entries.length}};
       }else{
         const terms=[brief,card?.name,card?.scenario].filter(Boolean).join('\n');
-        referenceBook=root.NIJANAI.referenceBook(value,terms,[],80000,{onlyRelevant:true});
+        reference.book=root.NIJANAI.referenceBook(value,terms,[],80000,{onlyRelevant:true});
       }
+      quickSource.entryIds=reference.book.entries.map(e=>e.id);
     }
-    return {brief,reference:{card:card?root.NIJANStudio.cardContent(card):null,book:referenceBook},
-      quickSource:{characterId:card?.id??'',characterName:card?.name||'',bookId:book?.id??'',bookName:book?.name||'',scope:setting.scope==='selected'?'selected':'relevant',
-        entryIds:(referenceBook?.entries||[]).map(e=>e.id)}};
+    return context;
   }
   function quickSourcesAvailable(plan){
     const ref=plan.operations.find(op=>op.path[0]==='quickReplySets')?.value?.workSource;

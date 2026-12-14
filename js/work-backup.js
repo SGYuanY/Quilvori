@@ -57,6 +57,14 @@
       if(!object(p.creationInput))fail('draft.creationInput');
       const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId','castIds']);
       if(!own(input,'modules'))input.modules=root.NIJANCreation.modulesForDraft(p,plans);
+      if(own(p.creationInput,'creationRefOptions')){
+        const options=p.creationInput.creationRefOptions;
+        if(!object(options) || !['auto','selected','full'].includes(options.mode) ||
+          !(root.TAStore.sameId(options.bookId,input.bookId) || (options.bookId==='' && !id(input.bookId))) ||
+          !Array.isArray(options.selectedIds) || !options.selectedIds.every(id))fail('draft.creationRefOptions');
+        unique(options.selectedIds,root.TAStore.idKey,'draft.creationRefOptions');
+        input.creationRefOptions=only(options,['bookId','mode','selectedIds']);
+      }
       if(own(p.creationInput,'writingSelections')){
         if(!root.TAWritingSourceSession?.valid(p.creationInput.writingSelections))fail('draft.writingSelections');
         input.writingSelections=root.TAWritingSourceSession.snapshot(p.creationInput.writingSelections);
@@ -235,6 +243,12 @@
           if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
           if(p.creationInput)for(const [k,bucket] of [['cardId','characters'],['bookId','worldBooks']]){
             const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);
+          }
+          const options=p.creationInput?.creationRefOptions;
+          if(options && id(options.bookId)){
+            options.bookId=p.creationInput.bookId;
+            const entries=bookEntries.get(options.bookId);
+            options.selectedIds=options.selectedIds.map(key=>root.TAStore.byId(entries,key)?.id ?? key);
           }
           if(p.creationInput?.castIds)p.creationInput.castIds=p.creationInput.castIds.map(id=>incomingId('characters',id));
           if(p.creationInput?.writingSelections)for(const source of p.creationInput.writingSelections)source.id=incomingId('writingReferences',source.id);

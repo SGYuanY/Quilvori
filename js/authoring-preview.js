@@ -3206,6 +3206,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ["自动（8 万字内全发）","Automatic (send all up to 80,000 characters)","自動（8万文字まで全送信）","Автоматически (целиком до 80 000 символов)","자동(8만 자까지 전체 전송)","อัตโนมัติ (ส่งทั้งหมดภายใน 80,000 อักขระ)"],
     ["尽量发送全书","Send the full book if it fits","可能な限り全書を送信","Отправить всю книгу, если поместится","가능하면 책 전체 전송","ส่งหนังสือทั้งเล่มหากขนาดไม่เกินกำหนด"],
     ["手动挑选参考条目","Choose reference entries","参考エントリを手動選択","Выбрать справочные записи","참고 항목 직접 선택","เลือกรายการอ้างอิงเอง"],
+    ["自动按相关性精简","Automatically filter by relevance","関連度に応じて自動選択","Автоматически отбирать по релевантности","관련도에 따라 자동 선택","คัดกรองตามความเกี่ยวข้องอัตโนมัติ"],
+    ["全选参考条目","Select all entries","すべての参考項目を選択","Выбрать все записи","참고 항목 전체 선택","เลือกทุกรายการ"],
+    ["清空参考条目","Clear selection","参考項目の選択を解除","Снять выделение","참고 항목 선택 해제","ล้างการเลือก"],
+    ["勾选常驻条目","Include always-on entries","常時有効な項目を追加","Добавить постоянно активные записи","항상 활성화된 항목 추가","เพิ่มรายการที่เปิดใช้งานเสมอ"],
     ["查找参考条目","Search reference entries","参考エントリを検索","Поиск справочных записей","참고 항목 검색","ค้นหารายการอ้างอิง"],
     ["查看本次包含的参考条目","View included reference entries","送信する参考エントリを表示","Посмотреть включённые записи","포함된 참고 항목 보기","ดูรายการอ้างอิงที่รวมไว้"],
     ["完整参考","All reference entries included","全参考エントリを含む","Включены все справочные записи","모든 참고 항목 포함","รวมรายการอ้างอิงทั้งหมด"],
@@ -3221,6 +3225,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     'ref.count': row(["已参考 {included} / 共 {total} 条 · 约 {tokens} Token","{included} of {total} entries referenced · ~{tokens} tokens","全 {total} 件中 {included} 件を参照 · 約 {tokens} トークン","Включено {included} из {total} записей · около {tokens} токенов","전체 {total}개 중 {included}개 참고 · 약 {tokens}토큰","อ้างอิง {included} จาก {total} รายการ · ประมาณ {tokens} โทเคน"]),
     'ref.targets': row(["另有 {count} 条修改目标，将完整发送原文。","The original text of {count} edit targets is sent separately.","変更対象 {count} 件の原文は別途すべて送信します。","Исходный текст выбранных для правки записей ({count}) отправляется отдельно.","수정 대상 {count}개의 원문은 별도로 모두 전송합니다.","ส่งต้นฉบับของรายการที่จะแก้ไข {count} รายการแยกต่างหาก"]),
     'ref.omitted': row(["超过 8 万字，已按相关性自动省略 {count} 条。","Over 80,000 characters. Relevance filtering omitted {count} entries.","8万文字を超えたため、関連度に基づき {count} 件を省略しました。","Объём больше 80 000 символов. По релевантности пропущено записей: {count}.","8만 자를 초과해 관련도에 따라 {count}개 항목을 제외했습니다.","เกิน 80,000 อักขระ จึงตัดออก {count} รายการตามความเกี่ยวข้อง"]),
+    'ref.manualOmitted': row(["已按手动选择省略 {count} 条。","Your selection leaves out {count} entries.","手動選択により {count} 件を省略します。","По вашему выбору пропущено записей: {count}.","직접 선택한 범위에서 {count}개 항목을 제외했습니다.","ละเว้น {count} รายการตามที่คุณเลือก"]),
     'ref.limit': row(["超过单次请求上限，最多可装入 {count} 条参考。请手动减少参考条目或修改目标。","Request limit exceeded. Up to {count} reference entries fit. Select fewer references or edit targets.","送信上限を超えています。収まる参考エントリは最大 {count} 件です。参考または変更対象を減らしてください。","Превышен лимит запроса. Помещается до {count} справочных записей. Уменьшите число ссылок или целей правки.","요청 한도를 초과했습니다. 참고 항목은 최대 {count}개까지 담을 수 있습니다. 참고 항목이나 수정 대상을 줄이세요.","ขนาดเกินขีดจำกัดคำขอ ใส่รายการอ้างอิงได้สูงสุด {count} รายการ โปรดลดรายการอ้างอิงหรือรายการที่จะแก้ไข"]),
   };
   root.TAI18n?.add(Object.fromEntries(phrases.map(values => [values[0], row(values)])), templates);

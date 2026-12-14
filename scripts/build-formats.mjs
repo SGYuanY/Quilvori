@@ -60,6 +60,7 @@ await publish('js/formats.js', [
   compile('src/sync/file-hints.ts'),
   '(function () {', compile('src/formats/card-world.ts'), compile('src/formats/backup-blob.ts'), adapter.trimEnd(), '})();',
   compile('src/formats/portrait-image.ts'),
+  compile('src/creation/json-recovery.ts'),
 ]);
 for (const [source, destination] of [
   ['src/restore/work-restore.ts','js/work-restore.js'],

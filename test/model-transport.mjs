@@ -1301,4 +1301,162 @@ await test('vision:card and extract:lore accept standalone fenced JSON and rejec
     await assert.rejects(model.runTask('vision:card',{fields:['description']},{images:[raster]}),/JSON/);
   }
 });
+
+const taskReply = (protocol, result) => {
+  const content = JSON.stringify(result);
+  if (protocol === 'gemini') return json(geminiReply(content));
+  if (protocol === 'responses') return json({status:'completed',output_text:content});
+  if (protocol === 'anthropic') return json({content:[{type:'text',text:content}],stop_reason:'end_turn'});
+  return json({choices:[{message:{content},finish_reason:'stop'}]});
+};
+await test('reported context and output limits drive the actual structured request and its exact envelope estimate',async()=>{
+  for (const [protocol,fields] of [
+    ['chat',{context_length:'1048576',max_completion_tokens:'32768'}],
+    ['responses',{context_window:1048576,max_output_tokens:32768}],
+    ['gemini',{inputTokenLimit:1048576,outputTokenLimit:32768,context_window:1024,max_tokens:512}],
+    ['anthropic',{max_input_tokens:1048576,max_tokens:32768}],
+    ['chat',{context_length:0,top_provider:{context_length:1048576,max_completion_tokens:32768}}],
+  ]) {
+    model.save({protocol,model:'writer',reasoningEffort:'auto',contextWindow:512});
+    ctx.fetch=async()=>json({data:[{id:'writer',...fields}]});
+    await model.listModels();
+    assert.equal(model.capabilities().context,1048576);
+    assert.equal(model.capabilities().maxTokens,32768);
+    assert.equal(model.requestLimit(),1200000);
+    const input={brief:'Draft "Pilot".\n'+ 'A'.repeat(360000)};
+    ctx.fetch=async(_url,{body})=>{
+      assert.equal(body.length,model.editEnvelopeSize(input,'create:character')+ctx.TAReferenceScope.escapedLength(JSON.stringify(input)));
+      const payload=JSON.parse(body);
+      if (protocol==='gemini') assert.equal(payload.generationConfig.maxOutputTokens,32768);
+      if (protocol==='responses') assert.equal(payload.max_output_tokens,32768);
+      if (protocol==='chat') assert.equal(payload.max_completion_tokens,32768);
+      if (protocol==='anthropic') assert.equal(payload.max_tokens,16384);
+      return taskReply(protocol,{character:{name:'Pilot'}});
+    };
+    assert.equal((await model.runTask('create:character',input)).character.name,'Pilot');
+    model.save({model:'unreported',contextWindow:1048576});
+    assert.equal(model.requestLimit(),350000);
+    ctx.fetch=()=>assert.fail('unreported context cannot unlock a larger request');
+    await assert.rejects(model.runTask('create:character',input),/分批/);
+  }
+});
+
+await test('edit, paired review and creation check the wire length after escaping and block over-limit projections',async()=>{
+  model.save({protocol:'chat',model:'large'});
+  ctx.fetch=async()=>json({data:[{id:'large',context_length:1048576}]});
+  await model.listModels();
+  const card={id:0,name:'Pilot'}, book={id:0,name:'Draft',entries:[]};
+  const sourceBook={id:7,name:'Archive',entries:[{id:0,comment:'Port'}],scope:{totalEntries:52}};
+  const edit={targets:[{target:'character',id:0,fields:['name'],value:card}],reference:{book,sourceBook}};
+  for(const [task,context,result] of [
+    ['edit',edit,{changes:[]}],
+    ['pair-review',{...ctx.TAPairReview.manuscripts(card,book,null),intent:'advice'},{summary:'OK',suggestions:[]}],
+    ['create:character',{}, {character:{name:'Pilot'}}],
+  ]){
+    const input={...context,instruction:'A'.repeat(360000)};
+    let calls=0;
+    ctx.fetch=async(_url,{body})=>{
+      calls++;
+      assert.equal(body.length,model.editEnvelopeSize(input,task)+ctx.TAReferenceScope.escapedLength(JSON.stringify(input)));
+      return taskReply('chat',result);
+    };
+    await model.runTask(task,input);
+    if(task==='edit'){
+      assert.match(last().scope,/Draft · 0 \/ 0/);
+      assert.match(last().scope,/Archive · 1 \/ 52/);
+    }
+    input.instruction='"'.repeat(350000);
+    assert.ok(JSON.stringify(input).length<model.requestLimit());
+    await assert.rejects(model.runTask(task,input),/分批|pair.tooLarge/);
+    assert.equal(calls,1);
+  }
+  const limited={scope:{overLimit:true,fitEntries:3}};
+  ctx.fetch=()=>assert.fail('partial projections must not be sent');
+  await assert.rejects(model.runTask('edit',{...edit,instruction:'Revise',reference:{book,sourceBook:limited}}),/ref.limit/);
+  await assert.rejects(model.runTask('create:status',{brief:'Panel',created:{world:limited}}),/ref.limit/);
+  await assert.rejects(model.runTask('create:quick',{brief:'Replies',reference:{book:limited}}),/ref.limit/);
+});
+
+await test('long Claude tasks reserve at least three quarters of their capped output for content',async()=>{
+  model.save({...claudeConfig,reasoningEffort:'high'});
+  for(const limit of [undefined,32768,8192,2100]){
+    ctx.fetch=async()=>json({data:[{id:claudeConfig.model,max_output_tokens:limit}]});
+    await model.listModels();
+    for(const task of ['create:world','edit','pair-review','extract:lore']){
+      ctx.fetch=async(_url,{body})=>{
+        const payload=JSON.parse(body), expected=Math.min(limit || 16384,16384);
+        assert.equal(payload.max_tokens,expected);
+        if(expected<4096) assert.ok(!payload.thinking);
+        else assert.equal(payload.thinking.budget_tokens,expected/4);
+        return json(claudeReply());
+      };
+      await model.complete(turns,{task});
+    }
+  }
+});
+
+await test('Chat, Responses and Gemini retry only the rejected JSON field on 400 or 422',async()=>{
+  for (const [protocol,error] of [
+    ['chat',{message:'Unsupported parameter',param:'response_format'}],
+    ['responses',{message:'text.format is not supported'}],
+    ['gemini',{message:'Invalid argument',details:[{fieldViolations:[{
+      field:'generation_config.response_mime_type',description:'Unknown field',
+    }]}]}],
+  ]) {
+    model.save({protocol,model:'writer',reasoningEffort:'auto'});
+    for (const status of [400,422]){
+      const attempts=[];
+      ctx.fetch=async(_url,{body})=>{
+        attempts.push(JSON.parse(body));
+        if(attempts.length===1) return json({error},status);
+        return taskReply(protocol,{character:{name:'Pilot'}});
+      };
+      await model.runTask('create:character',{brief:'A ferry pilot'});
+      assert.equal(attempts.length,2);
+      const [first,second]=attempts;
+      if(protocol==='gemini'){
+        assert.equal(first.generationConfig.responseMimeType,'application/json');
+        delete first.generationConfig.responseMimeType;
+      }else if(protocol==='responses'){
+        assert.deepEqual(first.text,{format:{type:'json_object'}});
+        delete first.text;
+      }else{
+        assert.deepEqual(first.response_format,{type:'json_object'});
+        delete first.response_format;
+      }
+      assert.deepEqual(first,second);
+      assert.match(last().transportNote,/JSON/);
+    }
+    ctx.fetch=async(_url,{body})=>{
+      const payload=JSON.parse(body);
+      assert.ok(!payload.response_format && !payload.text && !payload.generationConfig?.responseMimeType);
+      return json(okReply(protocol));
+    };
+    await model.testMessage('Test');
+    await model.chat(turns);
+    await model.complete(turns,{task:'create:world',json:false});
+  }
+});
+
+await test('JSON fallback composes with other optional fields and never retries unrelated failures',async()=>{
+  model.save({protocol:'chat',model:'relay'});
+  ctx.fetch=async()=>json({data:[{id:'relay',max_completion_tokens:32768}]});
+  await model.listModels();
+  const fields=['response_format','max_completion_tokens','temperature'];
+  let count=0;
+  ctx.fetch=async(_url,{body})=>{
+    const payload=JSON.parse(body), field=fields[count++];
+    assert.deepEqual(fields.filter(key=>Object.hasOwn(payload,key)),fields.slice(count-1));
+    return field ? json({error:{message:field+' unsupported'}},400) : taskReply('chat',{character:{name:'Pilot'}});
+  };
+  await model.runTask('create:character',{brief:'A ferry pilot'});
+  assert.equal(count,4);assert.match(last().transportNote,/JSON/);
+  for (const [status,message,attempts] of [[401,'response_format unsupported',1],[429,'response_format unsupported',1],
+    [400,'Unsupported model',1],[422,'Invalid input',1],[422,'response_format unsupported',2]]){
+    let calls=0;
+    ctx.fetch=async()=>{calls++;return json({error:{message}},status);};
+    await assert.rejects(model.runTask('questions',{brief:'Port'}),new RegExp(String(status)));
+    assert.equal(calls,attempts);
+  }
+});
 console.log(`${count} model transport checks passed`);

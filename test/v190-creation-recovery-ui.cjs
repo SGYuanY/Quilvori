@@ -1,0 +1,327 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {once} = require('node:events');
+const http = require('node:http');
+const suite = require('./desktop-fixture.cjs');
+const {poll,waitForWorkbench} = require('./desktop-readiness.cjs');
+
+suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
+  const requests = [], external = [], violations = [], unexpected = [];
+  const model = 'reference-writer', secret = 'sk-loopback-creation-never-archive';
+  const server = http.createServer(async (req,res) => {
+    res.setHeader('Access-Control-Allow-Origin','*');
+    res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization');
+    res.setHeader('Access-Control-Allow-Private-Network','true');
+    if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}
+    res.setHeader('Content-Type','application/json');
+    if(req.method==='GET' && req.url==='/v1/models'){
+      res.end(JSON.stringify({data:[{id:model,context_length:1048576,max_completion_tokens:32768}]}));
+      return;
+    }
+    if(req.method!=='POST' || req.url!=='/v1/chat/completions'){
+      unexpected.push(req.method+' '+req.url);res.writeHead(404);res.end();return;
+    }
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    requests.push({res,body:JSON.parse(Buffer.concat(chunks).toString())});
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const base='http://127.0.0.1:'+server.address().port, api=win.webContents.debugger;
+  win.webContents.session.webRequest.onBeforeRequest((request,done)=>{
+    const outside=/^(https?|wss?|ftp):/i.test(request.url) && new URL(request.url).origin!==base;
+    if(outside)external.push(request.url);
+    done({cancel:outside});
+  });
+  win.webContents.on('console-message',({level,message})=>{
+    if(level==='error' && /content.security.policy|violates.*directive/i.test(message))violations.push(message);
+  });
+  const mode='[data-ref-book-mode]', panel='[data-ref-scope-panel]';
+  const failure='[data-failed-recovery]', details='[data-task-recovery]';
+  const more=' [data-continue-output]', rescue=' [data-salvage-output]';
+  const select=(selector,value)=>run((s,v)=>{
+    const el=document.querySelector(s);
+    el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));
+  },selector,value);
+  const modules=(...kinds)=>run(kinds=>{
+    for(const box of document.querySelectorAll('[data-module]')){
+      if(kinds.includes(box.dataset.module)!==box.checked)box.click();
+    }
+  },kinds);
+  const included=()=>run(()=>[...document.querySelectorAll('[data-ref-included-id][data-no-translate]')].map(el=>el.dataset.refIncludedId));
+  const idle=()=>wait(()=>!NIJANStudio.running(),'idle studio');
+  const context=({body})=>JSON.parse(body.messages[1].content);
+  let received=0;
+  async function next(){
+    await poll(()=>requests.length>received,'loopback request '+(received+1));
+    return requests[received++];
+  }
+  function reply({res},output,finish='stop'){
+    const content=typeof output==='string'?output:JSON.stringify(output);
+    res.end(JSON.stringify({choices:[{message:{content},finish_reason:finish}]}));
+  }
+  async function layout(...selectors){
+    for(const width of [430,1280]){
+      await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+      await wait(w=>innerWidth===w,'viewport '+width,width);
+      const sizes=await run(list=>list.map(selector=>{
+        const el=document.querySelector(selector);
+        return [selector,el.clientWidth,el.scrollWidth,el.getBoundingClientRect().right];
+      }),['html','#stage',...selectors]);
+      assert.ok(sizes.every(([,client,scroll,right])=>client>0 && scroll<=client+1 && right<=width+1),width+'px '+JSON.stringify(sizes));
+    }
+  }
+  async function draft(kind,name){
+    await wait((kind,name)=>!NIJANStudio.running() && TAStudioDrafts.pending().some(({plan})=>
+      plan.result?.[kind]?.name===name && document.querySelector('[data-plan="'+CSS.escape(plan.id)+'"] [data-apply]:enabled')),
+      'pending and previewed '+name,kind,name);
+    return run((kind,name)=>TAStudioDrafts.pending().find(({plan})=>plan.result?.[kind]?.name===name).plan,kind,name);
+  }
+  async function interrupted(raw,exhausted=false){
+    await idle();
+    const record=await run(()=>{const {id,output,status}=NIJANModel.history().at(-1);return {id,output,status};});
+    assert.equal(record.status,'error');
+    assert.equal(record.output,raw);
+    assert.ok(await run((s,a,b,limit)=>document.querySelector(s+b+':enabled')?.offsetWidth>0 &&
+      document.querySelector(s+a+(limit?':disabled':':enabled'))?.offsetWidth>0,failure,more,rescue,exhausted));
+    return record.id;
+  }
+  async function archived(id){
+    const loaded=once(win.webContents,'did-finish-load');
+    win.webContents.reload();await loaded;await waitForWorkbench(run,'studio');
+    await click('.ai-task-log > summary');
+    await wait(()=>!!document.querySelector('#ai-task-select'),'archived creation log');
+    await select('#ai-task-select',id);
+    assert.equal(await run(()=>document.querySelector('#ai-task-select').value),id);
+  }
+  try {
+    await open('studio');api.attach('1.3');
+    await run(async(base,model,key)=>{
+      await NIJANModel.ready;
+      NIJANModel.save({baseUrl:base+'/v1',key,model,protocol:'chat'});await NIJANModel.flushCredentials();
+      TAI18n.save({lang:'zh'});
+      const lib=TAStore.emptyLibrary();
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'Keeper <A>',description:'An old keeper.'}];
+      lib.worldBooks=[{id:0,name:'Port <B>',entries:Array.from({length:52},(_,i)=>({
+        id:i===51?'last':i,comment:'Beacon <'+i+'>',keys:['Signal-'+i],enabled:true,constant:i===0,
+        content:'Log '+i+' '+'at dawn. '.repeat(810),stExtensions:{preserve:i},
+      }))}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+      TAUI.go('studio');
+    },base,model,secret);
+    await click('[data-mode=create]');await modules('character','quick');
+    await input('#ai-brief','Write a new navigator and a greeting.');
+    await select('#ai-card-pick','0');await select('#ai-book-pick','0');
+    await select(mode,'auto');
+    assert.deepEqual(await included(),['0']);
+    assert.match(await run(()=>document.querySelector('[data-ref-notice]').textContent),/省略 51 条/);
+    await select(mode,'full');
+    const fit=(await included()).length;
+    assert.ok(fit>0 && fit<52);
+    assert.ok(await run(n=>document.querySelector('[data-ref-scope-panel]').dataset.overLimit==='true' &&
+      document.querySelector('#ai-create').disabled && document.querySelector('[data-ref-notice]').textContent.includes('最多可装入 '+n+' 条'),fit));
+    assert.equal(requests.length,0);
+
+    // Real catalog lookup should expand both the projected book and the final serialized request.
+    await run(async()=>{await NIJANModel.listModels();await NIJANModel.flushCredentials();});
+    assert.equal((await included()).length,52);
+    assert.ok(await run(()=>!document.querySelector('#ai-create').disabled));
+    await click('#ai-connection');
+    const info=await run(()=>document.querySelector('#model-info').textContent);
+    for(const limit of [1048576,32768,1200000])assert.ok(info.includes(String(limit)),info);
+    await click('#set-close');await wait(()=>!document.querySelector('#modal-root.show'),'closed settings');
+    await select(mode,'selected');await click('[data-ref-all]');assert.equal((await included()).length,52);
+    await click('[data-ref-clear]');assert.deepEqual(await included(),[]);
+    await click('[data-ref-constant]');assert.deepEqual(await included(),['0']);
+    await input('[data-ref-search]','Beacon <51>');
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-ref-entry]')].filter(el=>!el.closest('label').hidden).map(el=>el.dataset.refEntry)),['last']);
+    await click('[data-ref-entry="last"]');await input('[data-ref-search]','');
+    await click('[data-mode=edit]');assert.equal(await run(()=>document.querySelector('[data-ref-book-mode]').value),'auto');
+    await click('[data-mode=create]');assert.deepEqual(await included(),['0','last']);
+    await layout(panel,'[data-ref-manual]');
+    await select(mode,'full');
+    const book=await run(()=>TAStore.byId(TAUI.state.lib.worldBooks,'0'));
+    assert.deepEqual(await included(),book.entries.map(e=>String(e.id)));
+    assert.ok(await run(()=>document.querySelector('[data-ref-card] [data-no-translate]').textContent==='Keeper <A>' &&
+      /[1-9]\d* Token/.test(document.querySelector('[data-ref-card-tokens]').textContent) &&
+      /52.*52.*[1-9]\d* Token/.test(document.querySelector('[data-ref-count]').textContent)));
+    await layout(panel);
+    await click('#ai-create');
+    const first=await next(),{response_format,...plain}=first.body;
+    assert.deepEqual(response_format,{type:'json_object'});
+    assert.equal(first.body.max_completion_tokens,32768);
+    assert.ok(JSON.stringify(first.body).length>350000 && JSON.stringify(first.body).length<=1200000);
+    const reference=context(first).reference;
+    assert.equal(reference.card.id,0);assert.deepEqual(reference.book.entries,book.entries);
+    assert.equal(reference.book.scope.referenceMode,'full');
+    first.res.writeHead(400);first.res.end(JSON.stringify({error:{message:'Unsupported parameter: response_format'}}));
+    const fallback=await next();assert.deepEqual(fallback.body,plain);
+    reply(fallback,['<analysis>Read all logs.</analysis>','[说明] <tag> Below is the result.',
+      '```json','{"character":{"name":"Mira","description":"Night shift.\nMorning watch.","tags":["Sea",],},}',
+      '```','结束。<标签> [注]'].join('\n'));
+    const quick=await next();
+    assert.deepEqual(context(quick).reference.book.entries,book.entries);
+    assert.deepEqual(context(quick).quickSource.entryIds,book.entries.map(e=>e.id));
+    reply(quick,{quick:{name:'Watch',replies:[{label:'Call',message:'Good morning!'}]}});
+    const character=await draft('character','Mira');
+    assert.equal(character.result.character.description,'Night shift.\nMorning watch.');
+    assert.deepEqual(character.result.character.tags,['Sea']);
+    assert.equal(character.creationInput.creationRefOptions.mode,'full');
+    assert.ok(await run(()=>{
+      const row=NIJANModel.history().find(r=>r.task==='create:character');
+      return row.status==='validated' && row.transportNote && row.reasoning.includes('Read all logs.') &&
+        !row.output.includes('Read all logs.') && !!document.querySelector('[data-create-module=quick]');
+    }));
+    await click('[data-draft-editor] summary');
+    await input('[data-draft-instruction]','Specify the shift.');
+    await click('[data-refine-draft]');
+    const revise=await next(),edit=context(revise);
+    assert.deepEqual(edit.reference.book.entries,book.entries);
+    reply(revise,{changes:[{id:edit.targets[0].id,target:'character',fields:{description:'Dawn shift.'}}]});
+    await idle();assert.equal((await draft('character','Mira')).result.character.description,'Dawn shift.');
+    await click('[data-draft-editor] summary');
+    await wait(()=>document.querySelector('[data-refine-reference]')?.textContent.includes('已参考 52 / 共 52 条'),'full draft references');
+    await select(mode,'selected');
+    assert.deepEqual(await included(),['0','last']);
+    assert.ok(await run(()=>document.querySelector('[data-refine-reference]').textContent.includes('已参考 2 / 共 52 条') &&
+      document.querySelector('[data-refine-reference] [data-no-translate]').textContent==='Port <B>'));
+    await input('[data-draft-instruction]','Mention the two specific logs.');await click('[data-refine-draft]');
+    const narrow=await next(),target=context(narrow);
+    assert.deepEqual(target.reference.book.entries,[book.entries[0],book.entries.at(-1)]);
+    reply(narrow,{changes:[{id:target.targets[0].id,target:'character',fields:{description:'Both logs mention dawn.'}}]});
+    await idle();
+    const revised=await draft('character','Mira');
+    assert.equal(revised.result.character.description,'Both logs mention dawn.');
+    assert.deepEqual(revised.creationInput.creationRefOptions,{bookId:0,mode:'selected',selectedIds:[0,'last']});
+
+    await click('#ai-create-new');await modules('world');
+    await input('#ai-brief','Continue the lighthouse log.');
+    await select(mode,'selected');await click('[data-ref-clear]');await click('[data-ref-constant]');await click('[data-ref-entry="last"]');
+    await click('#ai-create');
+    const original=await next();
+    assert.deepEqual(context(original).reference.book.entries,[book.entries[0],book.entries.at(-1)]);
+    const complete={comment:'Harbor',keys:['pier'],content:'First bell, with literal braces: { }.'};
+    const anchor='A distant ship approaches', prefix='{"world":{"name":"Night","entries":['+JSON.stringify(complete)+
+      ',{"comment":"Tower","content":"'+anchor;
+    reply(original,prefix,'length');await interrupted(prefix);
+    assert.equal(await run(()=>TAStudioDrafts.pending().length),1);
+    await layout(failure,failure+more,failure+rescue);
+    await click(failure+more);
+    const continuation=await next(),messages=continuation.body.messages;
+    assert.deepEqual(messages.slice(0,2),original.body.messages);
+    assert.deepEqual(messages.slice(2).map(m=>m.role),['assistant','user']);
+    assert.equal(messages[2].content,prefix);
+    assert.equal(continuation.body.response_format,undefined);
+    reply(continuation,anchor+' the harbor."}]}}');
+    const resumed=await draft('world','Night');
+    assert.deepEqual(resumed.result.world.entries.map(e=>e.content),[complete.content,anchor+' the harbor.']);
+    assert.equal(resumed.creationInput.creationRefOptions.mode,'selected');
+    assert.deepEqual(resumed.creationInput.creationRefOptions.selectedIds,[0,'last']);
+
+    // A second truncated reply stays recoverable from the on-device task log across a real reload.
+    await click('#ai-create-new');await modules('world');
+    await input('#ai-brief','Write a separate log of the dawn watch.');await click('#ai-create');
+    const cut='{"world":{"name":"Dawn","entries":['+JSON.stringify(complete)+
+      ',{"comment":"Pier","content":"Second bell."},{"comment":"Lost","content":"unfinished';
+    reply(await next(),cut,'length');
+    const id=await interrupted(cut);
+    assert.equal(await run(()=>TAStudioDrafts.pending().length),2);
+    assert.ok(await run(async(id,key,raw)=>{
+      const read=TALibraryDB.database().transaction('creationRecords').objectStore('creationRecords').getAll();
+      const rows=await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});
+      return rows.some(row=>row.id===id && row.output===raw) && !JSON.stringify(rows).includes(key);
+    },id,secret,cut));
+    await archived(id);
+    await wait((selector,a,b)=>[a,b].every(k=>document.querySelector(selector+k+':enabled')?.offsetWidth>0),'recovery actions after reload',details,more,rescue);
+    assert.equal(await run(()=>document.querySelector('[data-task-output]').textContent),cut);
+    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.entries',{count:2,discarded:1})),details));
+    await layout(details,details+more,details+rescue);
+    const before=requests.length;await click(details+rescue);
+    const salvaged=await draft('world','Dawn');
+    assert.deepEqual(salvaged.result.world.entries.map(e=>[e.comment,e.content]),[['Harbor',complete.content],['Pier','Second bell.']]);
+    assert.equal(requests.length,before,'offline salvage must never bill another request');
+    assert.equal(await run(()=>TAStudioDrafts.pending().length),3);
+
+    // A provider may signal stop even when the last field is cut off. Each continuation
+    // receives the accumulated prefix, then the UI must stop after two billed attempts.
+    await click('#ai-create-new');await modules('character');
+    await input('#ai-brief','Write a second keeper.');await click('#ai-create');
+    const halfCard='{"character":{"name":"Sam","description":"Entire first field.","personality":"unfin';
+    reply(await next(),halfCard,'stop');await interrupted(halfCard);
+    await click(failure+more);
+    const firstPart=await next();
+    assert.equal(firstPart.body.messages[2].content,halfCard);
+    reply(firstPart,'ished thought','length');
+    const longer=halfCard+'ished thought';
+    await interrupted(longer);
+    await click(failure+more);
+    const secondPart=await next();
+    assert.equal(secondPart.body.messages[2].content,longer);
+    reply(secondPart,' and more','length');
+    await interrupted(longer+' and more',true);
+    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.fields',{count:2,discarded:1})),failure));
+    await click(failure+rescue);
+    const partial=await draft('character','Sam');
+    assert.equal(partial.result.character.description,'Entire first field.');
+    assert.equal(partial.result.character.personality,undefined);
+    assert.equal(requests.length,received);
+
+    // The same large window works for paired review. Only the first cited suggestion is complete.
+    await click('[data-mode=pair]');
+    await select('[data-pair-card]','0');await select('[data-pair-book]','0');
+    await input('[data-pair-note]','Check the keeper against the whole log.');
+    await click('[data-pair-action=revise]');
+    const pair=await next();
+    assert.equal(context(pair).book.entries.length,52);
+    assert.ok(JSON.stringify(pair.body).length>350000);
+    const suggestion={title:'Keeper duty',advice:'Mention the duty.',
+      sources:[{target:'character',id:'0',field:'description',quote:'old keeper'}],
+      changes:[{target:'character',id:0,field:'description',value:'An old keeper on watch.'}]};
+    const report='{"summary":"Keep the watch.","suggestions":['+JSON.stringify(suggestion)+',{"title":"Later';
+    reply(pair,report,'length');await interrupted(report);
+    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.advice',{count:1,discarded:1})),failure));
+    await click(failure+rescue);
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-plan] [data-pair-kind=set]'),'rescued paired suggestion');
+    assert.equal(await run(()=>document.querySelectorAll('[data-plan] [data-pair-kind]').length),1);
+    assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.characters,'0').description),'An old keeper.');
+    assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.worldBooks,'0')),book);
+    assert.deepEqual(await run(()=>[TAUI.state.lib.characters.length,TAUI.state.lib.worldBooks.length]),[1,1]);
+
+    // Device-only request data must not enter the portable work state or break backup normalization.
+    const backup=await run(async key=>{
+      const {state}=await TALibraryDB.workingState(true);
+      const {records,drafts}=TAWorkBackup.normalize(state);
+      return {
+        unsafe:JSON.stringify(state).includes(key) || records.some(row=>row.recovery || row.task==='pair-review'),
+        hasCut:records.some(row=>row.output.includes('unfinished')),
+        options:drafts.find(({plan})=>plan.result.world?.name==='Night').plan.creationInput.creationRefOptions,
+        count:drafts.length,
+      };
+    },secret);
+    assert.deepEqual(backup,{unsafe:false,hasCut:true,options:resumed.creationInput.creationRefOptions,count:4});
+    await archived(id);
+    assert.equal(await run(()=>document.querySelector('[data-task-output]').textContent),cut);
+    assert.ok(await run(s=>!document.querySelector(s+':enabled'),details+rescue),'salvaged output must not create duplicate drafts after a refresh');
+    assert.equal(await run(()=>TAStudioDrafts.pending().length),4);
+
+    // A newly written book does not replace the explicit external references for quick replies.
+    await click('[data-mode=create]');await click('#ai-create-new');await modules('world','quick');
+    await select('#ai-book-pick','0');await select(mode,'selected');
+    await click('[data-ref-clear]');await click('[data-ref-constant]');await click('[data-ref-entry="last"]');
+    await input('#ai-brief','Write a fleet guide and its replies.');await click('#ai-create');
+    const peer={name:'Fleet',entries:[{comment:'Ship',content:'Ready to sail.'}]};
+    reply(await next(),{world:peer});
+    const companion=await next(),batch=context(companion);
+    assert.deepEqual(batch.created.world,peer);
+    assert.equal(batch.reference.book.id,0);
+    assert.deepEqual(batch.reference.book.entries,[book.entries[0],book.entries.at(-1)]);
+    assert.deepEqual(batch.quickSource.entryIds,[0,'last']);
+    reply(companion,{quick:{name:'Departure',replies:[{label:'Leave',message:'Sail away!'}]}});
+    await idle();assert.equal(await run(()=>NIJANModel.history().at(-1).status),'validated');
+    assert.equal(requests.length,received);assert.deepEqual(unexpected,[]);assert.deepEqual(external,[]);assert.deepEqual(violations,[]);
+    console.log('Creation recovery: 52 full references, quick and edit, JSON fallback and repair, continued and offline drafts. 430/1280px. External requests: 0. CSP errors: 0.');
+  } finally {
+    if(api.isAttached())api.detach();
+    server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+  }
+});

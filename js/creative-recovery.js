@@ -116,15 +116,51 @@
     host.append(options,go,feedback);available();
   }
 
-  function mountRecord(host,record,records,session){
+  function rescueLabel(task,part) {
+    const key=task==='pair-review'?'recovery.advice':task==='create:world'?'recovery.entries':'recovery.fields';
+    return ui().t(key,{count:part.count,discarded:part.discarded});
+  }
+  function mountActions(host,record,busy=false){
+    const request=record?.recovery;
+    if(!request || record.status!=='error')return;
+    const panel=element('div'),actions=element('div');
+    panel.className='stack';actions.className='row';
+    function action(key,mode,disabled){
+      const control=button(key,async()=>{
+        if(control.disabled)return;
+        control.disabled=true;
+        try{await root.NIJANStudio.recoverOutput(record,mode);}
+        catch(error){ui().toast(t(error.message),{kind:'error'});}
+        finally{control.disabled=disabled || busy;}
+      });
+      control.disabled=disabled || busy;
+      control.dataset[mode+'Output']=record.id;
+      actions.append(control);
+    }
+    if(!request.nextId){
+      action('继续补全剩余输出','continue',request.round>=2);
+      const note=element('p',request.round>=2 ? t('已达到两轮续写上限。') :
+        ui().t('recovery.resume',{round:request.round+1}));
+      note.className='help';panel.append(note);
+    }
+    const rescued=root.NIJANCreationOutput.salvage(record);
+    if(rescued && !request.salvaged){
+      action('抢救已完成部分为草稿','salvage',false);
+      const note=element('p',rescueLabel(record.task,rescued));
+      note.className='help';panel.append(note);
+    }
+    if(actions.childElementCount){panel.append(actions);host.append(panel);}
+  }
+
+  function mountRecord(host,record,records,session,busy=false){
     if(!root.TACreationRecords.isWork(record)){
-      host.replaceChildren();delete host.dataset.recoveryFor;return;
+      host.replaceChildren();delete host.dataset.recoveryFor;mountActions(host,record,busy);return;
     }
     ensureHash(record);
     const rows=describe(record,records,session);
     const extras=kinds.filter(kind=>!root.TAWorkOutcomes.interrupted(record) && !rows.some(row=>row.kind===kind) && (record.workRun || !hasPastedWork(kind,record.sourceKey)) && record.output?.trim() &&
       !['running','received'].includes(record.status) && inspect(record,kind).result);
-    const signature=JSON.stringify([record.id,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
+    const signature=JSON.stringify([record.id,busy,record.recovery?.nextId,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
       [kind,status,source.id,name,detail,workId,draftId])]);
     if(host.dataset.recoveryFor===signature)return;
     host.dataset.recoveryFor=signature;
@@ -179,7 +215,9 @@
       }
       list.append(li);
     }
-    host.replaceChildren(heading,list);
+    host.replaceChildren();
+    mountActions(host,record,busy);
+    host.append(heading,list);
     if(extras.length)picker(host,extras,record,null,session);
   }
   function mountPaste(host){
@@ -190,5 +228,5 @@
     label.append(element('span',t('粘贴完整的原始结果')),area);
     details.append(label);picker(details,kinds,null,area);host.append(details);
   }
-  root.TACreativeRecovery={mountRecord,mountPaste,recordError,clear:()=>{copiedText='';}};
+  root.TACreativeRecovery={mountRecord,mountActions,rescueLabel,mountPaste,recordError,clear:()=>{copiedText='';}};
 })(globalThis);

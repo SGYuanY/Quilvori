@@ -163,6 +163,16 @@ test('only eligible archived excerpts pass the portable selection schema and req
   assert.equal(archive.portable({...work,status:'error',errorCode:'incomplete-output'}).writingSelections,undefined);
 });
 
+test('new large-window records retain validated excerpts within the original bounded request budget',()=>{
+  const doc={id:0,edition:'1',...root.TAWritingReferences.parse('Port.txt',new TextEncoder().encode('Tides'))};
+  const selected=root.TAWritingSourceSession.select(doc,[doc.parts[0].key]);
+  selected.parts[0].text='a'.repeat(365000);
+  const row=record('large','hash',{writingSelections:[selected],writingLimit:550000});
+  const saved=archive.portable(row);
+  assert.equal(archive.writingSnapshot(saved)[0].parts[0].text.length,365000);
+  for(const writingLimit of [350000,1200001,'large'])assert.throws(()=>archive.portable({...row,writingLimit}),/writing.tooMuch/);
+});
+
 test('a full-backup merge assigns a response only to the work that owns it',()=>{
   const r=record('request','first-hash'),later=record('revision','next-hash');
   const manual={id:'shared',name:'Untitled',description:'Written by hand'};

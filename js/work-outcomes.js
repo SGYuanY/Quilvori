@@ -132,7 +132,7 @@
         return '这次请求没有留下可恢复的正文。';
     }
     function interrupted(record) {
-        return record.status === 'cancelled' || ['cancelled', 'first-byte-timeout', 'idle-timeout', 'request-failed', 'incomplete-output'].includes(record.errorCode || '');
+        return record.status === 'cancelled' || ['cancelled', 'first-byte-timeout', 'idle-timeout', 'request-failed', 'incomplete-output', 'safety-blocked'].includes(record.errorCode || '');
     }
     function resolve(selected, records, library, drafts, session, parse) {
         const group = groupFor(selected, records);

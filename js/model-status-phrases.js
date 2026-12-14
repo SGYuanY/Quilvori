@@ -2,6 +2,11 @@
 (function(root) {
   'use strict';
   const rows = {
+    '最大输出（token）':['Maximum output (tokens)','最大出力（トークン）','Максимальный ответ (токены)','최대 출력(토큰)','ขีดจำกัดผลลัพธ์ (โทเคน)'],
+    '创作请求上限（字符）':['Writing request limit (characters)','創作リクエスト上限（文字数）','Лимит творческого запроса (символы)','창작 요청 한도(글자 수)','ขีดจำกัดคำขอเขียน (อักขระ)'],
+    '本次请求超过字符上限，请减少参考内容或分批处理。':['The request exceeds the character limit. Reduce the reference material or split the task.','リクエストの文字数が上限を超えています。参考資料を減らすか、分割して送信してください。','Запрос превышает лимит символов. Уменьшите объём материалов или разделите задачу.','요청 글자 수가 한도를 초과했습니다. 참고 자료를 줄이거나 나누어 처리하세요.','คำขอยาวเกินขีดจำกัดจำนวนอักขระ โปรดลดข้อมูลอ้างอิงหรือแบ่งงานเป็นส่วน ๆ'],
+    '接口不支持 JSON 模式，已移除此参数重试。':['The provider does not support JSON mode. Retried without it.','API が JSON モードに対応していないため、この指定を外して再試行しました。','Сервис не поддерживает режим JSON. Запрос повторён без него.','서비스가 JSON 모드를 지원하지 않아 해당 옵션을 빼고 다시 요청했습니다.','บริการไม่รองรับโหมด JSON จึงลองอีกครั้งโดยไม่ใช้พารามิเตอร์นี้'],
+    '接口不支持输出上限参数，已使用模型默认值。':['The provider does not support the output limit parameter. Used the model default.','API が出力上限の指定に対応していないため、モデルの初期値を使用しました。','Сервис не поддерживает параметр лимита ответа. Использовано значение модели по умолчанию.','서비스가 출력 한도 설정을 지원하지 않아 모델 기본값을 사용했습니다.','บริการไม่รองรับพารามิเตอร์จำกัดผลลัพธ์ จึงใช้ค่าเริ่มต้นของโมเดล'],
     '先在设置里连接，并选一个模型。':['Connect in Settings and select a model first.','先に設定で接続し、モデルを選んでください。','Сначала подключитесь в настройках и выберите модель.','먼저 설정에서 연결하고 모델을 선택하세요.','เชื่อมต่อในการตั้งค่าและเลือกโมเดลก่อน'],
     'Claude 官方':['Anthropic Claude','Anthropic 公式 Claude','Claude от Anthropic','Anthropic 공식 Claude','Claude จาก Anthropic'],
     'Claude（Anthropic 原生）':['Claude (native Anthropic API)','Claude（Anthropic 公式 API）','Claude (официальный API Anthropic)','Claude (Anthropic 공식 API)','Claude (API ทางการของ Anthropic)'],

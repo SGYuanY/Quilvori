@@ -485,7 +485,7 @@
       includeFiles?syncData(ctrl,false):null,
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
-    const work=root.TAWorkBackup.normalize({drafts,versions,records:model,limits:keys.map((key,i)=>{
+    const work=root.TAWorkBackup.normalize({drafts,versions,records:model.filter(row=>!row.localRecovery),limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
     })});
     return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,

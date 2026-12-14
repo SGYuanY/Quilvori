@@ -148,18 +148,21 @@
   }
   function parse(raw) {
     if(typeof raw!=='string')return raw;
-    const trimmed=raw.trim().replace(/^\uFEFF/,'');
-    const parser=root.NIJANModel?.parseJson || JSON.parse;
+    const trimmed=root.TAJsonRecovery.thoughts(raw).text.trim();
+    const parser=root.NIJANModel?.parseJson || root.TAJsonRecovery.parse;
     try{return parser(trimmed);}catch(_){}
     const fence=String.fromCharCode(96).repeat(3);
     const documentFence=new RegExp('(?:^|\\n)[ \\t]*'+fence+'(?:json)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n[ \\t]*'+fence+'(?=[ \\t]*(?:\\r?\\n|$))','gi');
     const fenced=[...trimmed.matchAll(documentFence)];
     // Separate card and book documents are supported. A broken second document
     // or a reasoning block around an example is not a completed delivery.
-    if(fenced.length && !/[{}\[\]<>]|\x60{3}|~~~/.test(trimmed.replace(documentFence,''))){
+    if(fenced.length===2 && !/[{}\[\]<>]|\x60{3}|~~~/.test(trimmed.replace(documentFence,''))){
       try {
         const values=fenced.map(match=>JSON.parse(match[1]));
-        return values.length===1?values[0]:values;
+        // Keep the legacy two-document card + book delivery, never two alternatives.
+        const documents=values.map(value=>collect(value,['character','world']));
+        if(documents.every(doc=>doc.present.length===1 && !doc.code) &&
+          documents[0].present[0]!==documents[1].present[0])return values;
       } catch(_){}
     }
     fail('模型返回的内容不是完整 JSON，原稿已保留。请重试或缩小范围。');
@@ -234,5 +237,20 @@
     }
     return report();
   }
-  root.NIJANCreationOutput={collect};
+  function salvage(record){
+    const {task,output,recovery}=record;
+    if(!recovery || !['create:world','create:character','pair-review'].includes(task))return null;
+    try {
+      const {payload,discarded}=root.TAJsonRecovery.inspect(task,output);
+      if(!payload)return null;
+      // Validate the extracted subset through the same business rules as a complete reply.
+      const result=task==='pair-review' ? root.NIJANAI.validate(task,payload,recovery.context) :
+        collect(payload,task,recovery.context).results[task.slice(7)];
+      if(!result)return null;
+      const count=task==='pair-review' ? result.suggestions?.length :
+        task==='create:world' ? result.world.entries.length : Object.keys(result.character).length;
+      return count ? {result,count,discarded} : null;
+    } catch {return null;}
+  }
+  root.NIJANCreationOutput={collect,salvage};
 })(globalThis);

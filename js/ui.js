@@ -1421,7 +1421,13 @@
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
       const info = api.capabilities(), unknown = tr('接口未提供');
-      host.querySelector('#model-info').textContent = [tr('接口上下文')+' · '+(info.context || unknown),tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),tr('推荐推理强度')+' · '+(info.recommended || unknown)].join('  |  ');
+      host.querySelector('#model-info').textContent = [
+        tr('接口上下文')+' · '+(info.context || unknown),
+        tr('最大输出（token）')+' · '+(info.maxTokens || unknown),
+        tr('创作请求上限（字符）')+' · '+api.requestLimit(info.context),
+        tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
+        tr('推荐推理强度')+' · '+(info.recommended || unknown),
+      ].join('  |  ');
       host.querySelector('#model-provider-hint').hidden = keyInput.value.trim() !== '' ||
         host.querySelector('#set-base').value.trim() !== modelProviders.ollama.baseUrl;
       const reasoningHelp = {
