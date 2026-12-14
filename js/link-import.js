@@ -159,7 +159,12 @@
       else delete character.source;
       const talk=Number(data.extensions?.talkativeness??card.talkativeness??.5);if(Number.isFinite(talk))character.talkativeness=talk;
       delete character.book;
-      if (CARD_FIELDS.some((field) => ['tags','alternate_greetings'].includes(field) ? !Array.isArray(character[field]) || !character[field].every((value) => typeof value === 'string') : field !== 'talkativeness' && typeof character[field] !== 'string')) throw error('invalid-card');
+      if (CARD_FIELDS.some(field => {
+        const value = character[field];
+        if (field === 'tags' || field === 'alternate_greetings') return !Array.isArray(value) || !value.every(item => typeof item === 'string');
+        if (field === 'character_version' && Number.isFinite(value)) return false;
+        return field !== 'talkativeness' && typeof value !== 'string';
+      })) throw error('invalid-card');
       character.name = character.name.trim() || filename(file.url).replace(/\.(json|png)$/i,'') || '角色卡';
       let embedded = null, embeddedError = false;
       if (data?.character_book) {

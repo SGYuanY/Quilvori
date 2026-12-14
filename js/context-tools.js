@@ -143,7 +143,8 @@
   }
   function simulate(book, dialogue, options = {}) {
     const scene=options.storyScene ? root.TAStoryTurn?.restoreScene(options.storyScene,dialogue) : null;
-    const transcript=scene ? scene.messages.map(msg=>msg.mes) : String(dialogue || '').split(/\r?\n/);
+    // A structured message may span several lines. Only free-form samples use one line per turn.
+    const transcript=scene ? scene.messages.map(msg=>msg.mes) : options.messageTexts ?? String(dialogue || '').split(/\r?\n/);
     const lines = transcript.map((text,i)=>({text,line:i+1})).filter(row=>row.text.trim());
     const limit = Math.max(0, Math.floor(Number(options.budget ?? 2048) || 0));
     const uids=root.TAFormats.entryNumbers(book.entries);

@@ -105,4 +105,28 @@ search.focus({querySelector:()=>{ throw Error('Shelf navigation unexpectedly foc
 lib.worldBooks[0].entries=[];
 await search.open(shared.target);
 assert.equal(calls.at(-1)[0],'toast');
+
+// Exercise the same keyboard command and download handler as Ctrl/Cmd+K.
+const input={id:'workspace-command-input',focus(){},setAttribute(){},removeAttribute(){}};
+const palette={hidden:true,querySelector:()=>input},results={querySelectorAll:()=>[]};
+const nodes={'workspace-command':palette,'workspace-command-input':input,'workspace-command-results':results,
+  'workspace-context':{hidden:true,replaceChildren(){}},'qv-fx-layer':{querySelector:()=>({})}};
+let keydown,download;
+Object.assign(ctx,{clearTimeout,requestAnimationFrame(){},addEventListener(){},TAI18n:{prefs:{motion:'off'}}});
+Object.assign(ctx.document,{activeElement:input,getElementById:id=>nodes[id],querySelectorAll:()=>[],
+  querySelector:selector=>selector==='#workspace-command footer'?{querySelector:()=>({replaceChildren(){}})}:null,
+  addEventListener:(type,handler)=>{if(type==='keydown')keydown=handler;}});
+ctx.document.body.insertAdjacentHTML=()=>{};
+Object.assign(ctx.TAUI,{ROUTES:[],esc:text=>text,safeName:text=>text,downloadJson:(_,value)=>{download=value;}});
+for (const file of ['formats','workspace']) vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),ctx);
+ctx.TAWorkspace.mount();
+for(const [id,binding] of [[0,{embeddedBookId:'0'}],['0',{source:{embeddedBookId:0}}]]){
+  const library=ctx.TAStore.normalize({characters:[{id:0,name:'Keeper',...binding}],worldBooks:[{id,name:'Gate',entries:[{id:0,content:'Open'}]}]});
+  ctx.TAUI.state.lib=library;ctx.TAUI.state.sel={character:'0'};download=null;
+  keydown({ctrlKey:true,key:'k',preventDefault(){}});
+  assert.match(results.innerHTML,/导出角色卡 JSON · Keeper/);
+  input.value='导出角色卡 JSON';input.oninput();
+  keydown({key:'Enter',preventDefault(){}});
+  assert.equal(download.data.character_book?.entries[0].content,'Open');
+}
 console.log('Full-text fields, literal matching, pagination, editor focus and safe cross-page navigation passed.');

@@ -1111,11 +1111,39 @@
       }
       return items;
     }
+    // Entry IDs identify the same draft across devices. ST UIDs belong to this
+    // book's file binding, so a second merge must reuse the first assignment.
+    function mergeEntryUids(rows,old) {
+      function nativeUid(row) {
+        const raw=row?.stUid;
+        const uid=typeof raw==='string' && /^(0|[1-9]\d*)$/.test(raw) ? Number(raw) : raw;
+        return Number.isSafeInteger(uid) && uid>=0 ? uid : undefined;
+      }
+      const used=new Set(), collisions=[];
+      for(const local of old.values()){
+        const uid=nativeUid(local);
+        if(uid!==undefined)used.add(uid);
+      }
+      for(const row of rows){
+        const local=old.get(idKey(row.id));
+        if(nativeUid(local)!==undefined){row.stUid=local.stUid;continue;}
+        const uid=nativeUid(row);
+        if(uid===undefined)continue;
+        if(used.has(uid))collisions.push(row);
+        else {used.add(uid);row.stUid=uid;}
+      }
+      // Reserve all non-conflicting incoming numbers before filling any gaps.
+      let next=0;
+      for(const row of collisions){
+        while(used.has(next))next++;
+        row.stUid=next++;
+      }
+    }
     function byKey(active, backup, path, by) {
       const old = indexed(active,by,path), incoming = indexed(backup,by,path);
       // Keep the shelf order; use the backup order within books, presets, packs and other works.
       const ids = path.includes('.') ? new Set([...incoming.keys(),...old.keys()]) : new Set([...old.keys(),...incoming.keys()]);
-      return Array.from(ids, id => {
+      const rows=Array.from(ids, id => {
         const local=old.get(id);
         if(!incoming.has(id))return structuredClone(local);
         let row;
@@ -1138,6 +1166,8 @@
         if(local && by==='bookmark' && own(local,'id'))row.id=local.id;
         return row;
       });
+      if(path==='worldBooks.entries')mergeEntryUids(rows,old);
+      return rows;
     }
     function messageIdCounts(rows) {
       const counts = new Map();

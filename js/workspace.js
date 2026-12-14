@@ -214,14 +214,14 @@
   }
   function performTargetAction(kind, id, action) {
     const lib = UI().state.lib, card = kind === 'character';
-    const target = (card ? lib.characters : lib.worldBooks).find(row => row.id === id);
+    const target = root.TAStore.byId(card ? lib.characters : lib.worldBooks, id);
     if (!target) { UI().toast(tr('搜索目标已不存在')); return; }
     if (action === 'organize') {
-      root.NIJANOrganizePanel.open(card ? { kind: 'character', cardId: id } : { kind: 'world', bookId: id });
+      root.NIJANOrganizePanel.open(card ? { kind: 'character', cardId: target.id } : { kind: 'world', bookId: target.id });
       return;
     }
     const bookId = target.embeddedBookId ?? target.source?.embeddedBookId;
-    const payload = card ? root.TAFormats.characterToCard(target, lib.worldBooks.find(row => row.id === bookId)) : root.TAFormats.bookToWorldInfo(target);
+    const payload = card ? root.TAFormats.characterToCard(target, root.TAStore.byId(lib.worldBooks, bookId)) : root.TAFormats.bookToWorldInfo(target);
     UI().downloadJson(UI().safeName(target.name) + '.json', payload);
   }
   function *commandActions(query) {
@@ -237,7 +237,7 @@
       const commandText = [prefix, phrase, action].join(' ').toLowerCase();
       if (terms.length && !terms.some(term => commandText.includes(term) || term.includes(action === 'export' ? '导出' : '整理'))) continue;
       for (const item of state.lib[type.collection]) {
-        if (!terms.length && state.sel[type.selection] !== item.id) continue;
+        if (!terms.length && !root.TAStore.sameId(state.sel[type.selection], item.id)) continue;
         const title = item.name || tr('未命名');
         if (includes(commandText + ' ' + title)) yield { label: prefix + ' · ' + title, detail: tr(type.label), icon: type.route, raw: true, run: () => performTargetAction(kind, item.id, action) };
       }

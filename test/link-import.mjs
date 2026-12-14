@@ -104,6 +104,15 @@ await test('character links preserve fields, optional blanks, alternate greeting
  }
  await assert.rejects(()=>L.prepare(file(world()),{kind:'character'}),err=>err.code==='not-character-card');card.data.alternate_greetings='bad';await assert.rejects(()=>L.prepare(file(card),{kind:'character'}),err=>err.code==='invalid-card');
 });
+await test('link imports preserve numeric and text character versions without accepting malformed versions',async()=>{
+ const card=version=>({spec:'chara_card_v2',data:{name:'Keeper',description:'Port',character_version:version}});
+ for(const version of [0,2.5,'0','1.2.3']){
+  const prepared=await L.prepare(file(card(version)),{kind:'character'}),lib=S.emptyLibrary();
+  A.commit(lib,L.plan(lib,prepared,'Keeper'));
+  assert.equal(context.TAFormats.characterToCard(lib.characters[0]).data.character_version,version);
+ }
+ for(const version of [false,{},[]]) await assert.rejects(()=>L.prepare(file(card(version)),{kind:'character'}),err=>err.code==='invalid-card');
+});
 await test('PNG character import adds an avatar and optional embedded book in one undoable plan',async()=>{
  const pixel=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZlsAAAAASUVORK5CYII=','base64'));
  const card={spec:'chara_card_v2',data:{name:'店主',description:'人物资料',character_book:{name:'店内设定',entries:[entry]}}};

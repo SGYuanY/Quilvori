@@ -109,6 +109,19 @@ test('the world editor and assembler produce identical budget, hits, skipped rea
   assert.ok(a.simulation.verifyInST.some(hit=>hit.entry.id===2));
 });
 
+test('scan depth counts structured messages and greetings, including all their lines',()=>{
+  const card={name:'Mira',first_mes:'Pier at dawn.\nWaves roll in.'};
+  const source=book(...['Pier','Waves','Earlier'].map((key,id)=>
+    entry(id,'before_char',key,{keys:[key],constant:false})));
+  const messages=[{role:'user',content:'Earlier'},{role:'assistant',content:card.first_mes}];
+  const selected=input=>Array.from(assemble({card,book:source,scanDepth:1,...input}).simulation.selected,
+    hit=>[hit.entry.id,Array.from(hit.lines)]);
+  assert.deepEqual(selected({messages}),[[0,[2]],[1,[2]]]);
+  assert.deepEqual(selected({greetingIndex:0}),[[0,[1]],[1,[1]]]);
+  assert.deepEqual(selected({dialogue:card.first_mes}),[[1,[2]]]);
+  assert.deepEqual(selected({messages,scanDepth:0}),[]);
+});
+
 test('captured story choices gate the same entry as the world editor and preserve multiline history depth',()=>{
   const gate={version:1,id:'letter',speaker:'Mara',reveal:'Read it',alternative:'Burn it'};
   const source=book(entry(0,'after_char','A letter',{stExtensions:{quilvori_story:gate}}),

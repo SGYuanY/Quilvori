@@ -54,10 +54,11 @@
         const profile = persona && app.TAPersonas.writing(persona);
         const character = card?.name || 'Character', player = profile?.name || 'User';
         const names = (text) => text.replace(/\{\{(char|user)\}\}/gi, (_, key) => key.toLowerCase() === 'char' ? character : player);
-        let history, scanText;
+        let history, scanText, messageTexts;
         if (input.messages !== undefined) {
             history = input.messages;
-            scanText = history.map(message => message.content).join('\n');
+            messageTexts = history.map(message => message.content);
+            scanText = messageTexts.join('\n');
         }
         else if (input.dialogue || input.greetingIndex === undefined) {
             // Pass the original transcript to the simulator: blank lines and scene offsets carry evidence.
@@ -69,8 +70,9 @@
         else {
             scanText = greeting(card, input.greetingIndex);
             history = [{ role: 'assistant', content: scanText }];
+            messageTexts = [scanText];
         }
-        const settings = { budget: input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
+        const settings = { messageTexts, budget: input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
             scanDepth: input.scanDepth ?? Number(book?.stBookFields?.scan_depth ?? 2),
             recursion: input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene: input.storyScene, tokenProfile: input.tokenProfile };
         const run = book && app.TAContext.simulate(book, scanText, settings);

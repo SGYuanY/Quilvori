@@ -214,3 +214,34 @@ for(const [localId,backupId] of [[7,'7'],['0',0]]){
   assert.throws(()=>ctx.TAWorkBackup.normalize({...emptyState(),limits:[{kind:'characters',id:localId,keep:1},{kind:'characters',id:backupId,keep:2}]}),/limits/);
 }
 console.log('Mixed ID representations preserve the local work, nested records, copy links, snapshot ownership and retention.');
+
+// Two devices duplicated the same entry before either side saw the other's addition.
+for(const file of ['world-sync','card-sync']){
+  vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),ctx);
+}
+{
+  const local={worldBooks:[{id:0,entries:[{id:'local',content:'Local copy',stUid:1},{id:0,content:'Shared',stUid:0}]}]};
+  const backup={worldBooks:[{id:'0',entries:[
+    {id:'remote',content:'Other copy',stUid:'1',stExtensions:{vendor:{color:'blue'}}},
+    {id:'0',content:'Shared',stUid:'0'},{id:'later',content:'Already numbered',stUid:2},
+  ]}]};
+  const preview=ctx.TABackupReview.plan(local,backup);
+  const merged=ctx.TABackupReview.apply(preview,new Map());
+  const book=merged.worldBooks[0], remote=store.byId(book.entries,'remote');
+  assert.equal(store.byId(book.entries,'0').stUid,0);
+  assert.equal(store.byId(book.entries,'local').stUid,1);
+  assert.equal(store.byId(book.entries,'later').stUid,2);
+  assert.equal(remote.stUid,3,'the backup addition avoids both local and later incoming UIDs');
+  assert.deepEqual(plain(remote.stExtensions),{vendor:{color:'blue'}});
+  const standalone=ctx.TAFormats.bookToWorldInfo(book);
+  assert.equal(standalone.entries[1].content,'Local copy');
+  assert.equal(standalone.entries[3].content,'Other copy');
+  assert.doesNotThrow(()=>ctx.TAWorldSync.review(standalone,book,standalone));
+  const card={spec:'chara_card_v2',data:{name:'Pilot',character_book:ctx.TAFormats.bookToCharacterBook(book)}};
+  assert.doesNotThrow(()=>ctx.TACardSync.review(card,{id:0,name:'Pilot'},book,card));
+  const retry=ctx.TABackupReview.plan(merged,backup);
+  assert.ok(retry.conflicts.every(row=>row.path.at(-1)!=='stUid'));
+  const accepted=ctx.TABackupReview.apply(retry,new Map(retry.conflicts.map(c=>[c.key,'backup'])));
+  assert.equal(store.byId(accepted.worldBooks[0].entries,'remote').stUid,3);
+  assert.equal(backup.worldBooks[0].entries[0].stUid,'1');
+}

@@ -7,7 +7,7 @@ suite('context-assembler',async({open,run,click,input,wait,win})=>{
   await run(async()=>{
     const lib=TAStore.emptyLibrary();
     lib.characters=[{id:0,name:'设置',description:'{{char}} greets {{user}}. {{outlet::news}}',
-      first_mes:'quay',alternate_greetings:['A quiet morning.'],embeddedBookId:'7'},
+      first_mes:'quay',alternate_greetings:['A quiet morning.','quay at dawn.\nWaves roll in.'],embeddedBookId:'7'},
       {id:'spare',name:'Visitor',description:'Spare.',embeddedBookId:8}];
     lib.worldBooks=[{id:7,name:'Harbor',stBookFields:{token_budget:320,scan_depth:2},entries:[
       {id:0,comment:'Dispatch',position:'outlet',outletName:'news',constant:true,content:'<em>Local news</em>'},
@@ -71,6 +71,12 @@ suite('context-assembler',async({open,run,click,input,wait,win})=>{
   assert.match(await run(report),/Runtime item/);assert.match(await run(report),/Dispatch/);
   await choose('[data-assembler-greeting]','1');await click('[data-assembler-fill]');
   assert.equal(await run(()=>document.querySelector('[data-assembler-dialogue]').value),'A quiet morning.');
+  await input('[data-assembler-input=scanDepth]','1');
+  await choose('[data-assembler-greeting]','2');await click('[data-assembler-fill]');
+  await click('[data-assembler-copy]');
+  const multiline=await run(()=>assemblerCopy);
+  assert.match(multiline,/\[assistant\]\nquay at dawn\.\nWaves roll in\./);
+  assert.match(multiline,/Found the beacon\./);
   await choose('[data-assembler-case]','0');
   assert.equal(await run(()=>document.querySelector('[data-assembler-input=budget]').value),'400');
   await input('[data-assembler-input=budget]','0');

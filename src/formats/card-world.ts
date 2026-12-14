@@ -13,7 +13,7 @@ interface LibraryCard extends Partial<CardText> {
   stMetadata?: {header?: Fields; extra?: Fields; extensions?: Fields};
 }
 interface LibraryEntry {
-  id?: WorkId; stUid?: number; comment?: string; content?: string;
+  id?: WorkId; stUid?: WorkId; comment?: string; content?: string;
   keys?: string[]; secondaryKeys?: string[]; secondary_keys?: string[];
   constant?: boolean; selective?: boolean; enabled?: boolean; order?: number;
   position?: string; depth?: number; outletName?: string; selectiveLogic?: number;
@@ -214,14 +214,19 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     matchCharacterDescription:'match_character_description',matchCharacterPersonality:'match_character_personality',
     matchCharacterDepthPrompt:'match_character_depth_prompt',matchScenario:'match_scenario',matchCreatorNotes:'match_creator_notes',
   };
+  function numericUid(value: unknown): number | undefined {
+    const uid = typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ? Number(value) : value;
+    return typeof uid === 'number' && Number.isSafeInteger(uid) ? uid : undefined;
+  }
   function entryNumbers(entries: readonly Pick<LibraryEntry, 'stUid'>[]): number[] {
-    const reserved = new Set(entries.map(entry => entry.stUid).filter(Number.isSafeInteger));
+    const ids = entries.map(entry => numericUid(entry.stUid));
+    const reserved = new Set(ids);
     const used = new Set<number>();
     let next = 0;
-    return entries.map(entry => {
-      if (entry.stUid != null && Number.isSafeInteger(entry.stUid) && entry.stUid >= 0 && !used.has(entry.stUid)) {
-        used.add(entry.stUid);
-        return entry.stUid;
+    return ids.map(uid => {
+      if (uid !== undefined && uid >= 0 && !used.has(uid)) {
+        used.add(uid);
+        return uid;
       }
       while (reserved.has(next) || used.has(next)) next++;
       used.add(next);
@@ -435,10 +440,9 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       for (const [key, alias] of Object.entries(stExtensionNames)) {
         if (!['caseSensitive', 'matchWholeWords', 'outletName'].includes(key) && nativeExtensions[alias] !== undefined && settings[key] === undefined) settings[key] = nativeExtensions[alias];
       }
-      const sourceUid = entry.uid ?? (standalone ? key : entry.id);
-      const uid = typeof sourceUid === 'string' && /^(0|[1-9]\d*)$/.test(sourceUid) ? Number(sourceUid) : sourceUid;
+      const uid = numericUid(entry.uid ?? (standalone ? key : entry.id));
       return {
-        ...(typeof uid === 'number' && Number.isSafeInteger(uid) ? { stUid: uid } : {}),
+        ...(uid !== undefined ? { stUid: uid } : {}),
         ...(Object.keys(settings).length ? { stSettings: settings } : {}),
         ...(embedded && Object.keys(extras).length ? { stEmbedded: extras } : {}),
         ...(Object.keys(extensions).length ? { stExtensions: extensions } : {}),
@@ -457,7 +461,8 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
         selectiveLogic: entryNumber(entry.selectiveLogic ?? nativeExtensions.selectiveLogic, 0),
         caseSensitive: optionalSwitch(entry.caseSensitive ?? nativeExtensions.case_sensitive),
         matchWholeWords: optionalSwitch(entry.matchWholeWords ?? nativeExtensions.match_whole_words),
-        ...((entry.category || nativeExtensions.realmweave_category) ? { category: entryText(entry.category || nativeExtensions.realmweave_category) } : {}),
+        ...(Object.hasOwn(entry,'category') || Object.hasOwn(nativeExtensions,'realmweave_category')
+          ? {category:entryText(entry.category ?? nativeExtensions.realmweave_category)} : {}),
       };
     });
   }
@@ -474,10 +479,12 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     const spec = fields(file);
     // A world-book envelope can keep metadata beside data.entries. Card metadata
     // must never be mistaken for the attribution of its embedded companion book.
-    const source = resourceSource(fields(spec.extensions).quilvori_source)
-      || (!embedded ? resourceSource(fields(wrapped.extensions).quilvori_source) : null);
     const candidate = fields(spec.originalData);
     const original = Array.isArray(candidate.entries) ? candidate : null;
+    const ownExtensions = fields(spec.extensions), envelope = embedded ? {} : fields(wrapped.extensions);
+    const source = resourceSource(ownExtensions.quilvori_source) || resourceSource(envelope.quilvori_source)
+      || (!Object.hasOwn(ownExtensions,'quilvori_source') && !Object.hasOwn(envelope,'quilvori_source')
+        ? resourceSource(fields(original?.extensions).quilvori_source) : null);
     const entries = worldInfoToEntries(file,Boolean(embedded) || fromCharacterBook);
     if (original) {
       const companions = new Map(worldInfoToEntries(original,true).map((entry,index)=>[entry.stUid ?? index,entry]));
@@ -485,6 +492,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
         const companion = entry.stUid === undefined ? undefined : companions.get(entry.stUid);
         if (!companion) continue;
         if (!hasStoryGate(entry.stExtensions) && hasStoryGate(companion.stExtensions)) entry.enabled = companion.enabled;
+        if (entry.category === undefined && companion.category) entry.category = companion.category;
         if (companion.stEmbedded) entry.stEmbedded = companion.stEmbedded;
         if (companion.stExtensions) entry.stExtensions = {...companion.stExtensions,...entry.stExtensions};
       }

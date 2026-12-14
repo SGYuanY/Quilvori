@@ -18,7 +18,7 @@
     scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number; tokenProfile?: string};
   const app = globalThis as typeof globalThis & {
     TAContext: {estimate(text: string, profile?: string): Size; simulate(book: NonNullable<Input['book']>, text: string,
-      options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'|'tokenProfile'>): Simulation & {groups: Map<string, Hit[]>}};
+      options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'|'tokenProfile'> & {messageTexts?: string[]}): Simulation & {groups: Map<string, Hit[]>}};
     TAPersonas: {writing(persona: Persona): Pick<Persona,'name'|'description'|'title'>};
     TAStoryTurn: {restoreScene(scene: unknown,dialogue: string): {messages:{mes:string}[]}|null};
   };
@@ -58,10 +58,11 @@
     const profile = persona && app.TAPersonas.writing(persona);
     const character = card?.name || 'Character', player = profile?.name || 'User';
     const names = (text: string) => text.replace(/\{\{(char|user)\}\}/gi, (_,key: string) => key.toLowerCase()==='char' ? character : player);
-    let history: readonly Message[], scanText: string;
+    let history: readonly Message[], scanText: string, messageTexts: string[] | undefined;
     if (input.messages !== undefined) {
       history = input.messages;
-      scanText = history.map(message=>message.content).join('\n');
+      messageTexts = history.map(message=>message.content);
+      scanText = messageTexts.join('\n');
     } else if (input.dialogue || input.greetingIndex === undefined) {
       // Pass the original transcript to the simulator: blank lines and scene offsets carry evidence.
       scanText = input.dialogue ?? '';
@@ -71,8 +72,9 @@
     } else {
       scanText = greeting(card,input.greetingIndex);
       history = [{role:'assistant',content:scanText}];
+      messageTexts = [scanText];
     }
-    const settings = {budget:input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
+    const settings = {messageTexts,budget:input.budget ?? Number(book?.stBookFields?.token_budget ?? 2048),
       scanDepth:input.scanDepth ?? Number(book?.stBookFields?.scan_depth ?? 2),
       recursion:input.recursion ?? Boolean(book?.stBookFields?.recursive_scanning), storyScene:input.storyScene, tokenProfile:input.tokenProfile};
     const run = book && app.TAContext.simulate(book,scanText,settings);

@@ -3,8 +3,8 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const context = vm.createContext({structuredClone});
-for (const name of ['resource-source','formats','world-sync']) {
+const context = vm.createContext({structuredClone,URL,TextEncoder,TextDecoder,crypto:globalThis.crypto});
+for (const name of ['resource-source','formats','world-sync','store','link-import']) {
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),context);
 }
 const {TAWorldSync:sync,TAFormats:formats} = context;
@@ -20,6 +20,24 @@ function solve(plan,choices) { return plain(sync.resolve(plan,choices)); }
 const choices = (plan,side) => Object.fromEntries(plan.rows.filter(row=>row.kind==='conflict').map(row=>[row.key,side]));
 const keys = plan => Array.from(plan.rows,row=>[row.uid,row.field,row.kind]);
 const error = code => e => e.code===code;
+
+test('removing public credit on disk keeps the link to a locally edited manuscript',async()=>{
+  const base=raw(),links=context.TALinkImport;
+  base.extensions={quilvori_source:{author:{name:'Pilot'},postUrl:'https://example.org/source',
+    license:{status:'personal'},catalogId:'harbor'},vendor:{edition:2}};
+  const prepared=await links.prepare({url:'https://example.org/Harbor.json',filename,
+    bytes:new TextEncoder().encode(JSON.stringify(base))});
+  const lib=context.TAStore.emptyLibrary(),work=links.plan(lib,prepared,'Harbor').operations[0].value;
+  work.entries[0].content='My local edit';
+  const disk=structuredClone(base);delete disk.extensions.quilvori_source;
+  const out=solve(review(base,work,disk));
+  assert.deepEqual(out.book.source,plain({kind:'link',url:prepared.url,fingerprint:prepared.fingerprint,importedAt:work.source.importedAt}));
+  assert.deepEqual(out.document.extensions,{vendor:{edition:2}});
+  assert.equal(out.document.entries[0].content,'My local edit');
+  lib.worldBooks=[out.book];
+  assert.ok(context.TAStore.sameId(links.findExisting(lib,prepared)?.id,work.id));
+  assert.equal(sync.hasLocalChanges(out.document,out.book,filename),false);
+});
 
 test('a sparse World Info file keeps its exact original fields and scalar representations',()=>{
   const file={version:'v2',entries:{7:{comment:'Lamp',content:'On duty',constant:'0',key:'amber,green',opaque:{nested:[],color:null}},20:{uid:'20',content:'Signal',order:'90'}}};

@@ -198,6 +198,10 @@
           book.entries = book.entries.map(entry => {
             const previous = prior.get(entry.stUid);
             prior.delete(entry.stUid);
+            // Standalone World Info omits embedded-only fields unless it includes originalData.
+            if (previous?.stEmbedded && !current.stOriginalData) {
+              entry.stEmbedded = {...previous.stEmbedded,...entry.stEmbedded};
+            }
             return {...entry,id:previous?.id ?? Store.uid('lore'),...(previous?.graphSource ? {graphSource:previous.graphSource} : {})};
           });
           Object.assign(target,book);

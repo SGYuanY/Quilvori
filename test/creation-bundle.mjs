@@ -117,3 +117,108 @@ test('numeric and string batch zero group only their own pending modules',()=>{
     assert.equal(result.next.settings.backupNote,lib.settings.backupNote);
   }
 });
+
+test('later unrelated modules never replay prior card, script or reply bindings',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib),{next}=bundle.prepare(lib,plans,'same',s=>s);
+  for(const p of plans)p.operations[0].applied=true;
+  const card=next.characters[0];
+  card.embeddedBookId='';card.first_mes='Edited greeting';card.post_history_instructions='Edited rule';
+  card.stMetadata.extensions.regex_scripts[2].replaceString='Edited embedded script';
+  next.quickReplySets[0].workSource.entryIds=[];
+  next.quickReplySets[0].workSource.bookId='';
+  plans.push(plan(next,'backup',{backup:{note:'New note'}}),
+    plan(next,'memory',{memory:{html:'<section><h2>New memory</h2></section>'}}));
+  for(const changedStatus of [false,true]){
+    if(changedStatus)next.regexScripts[0].findRegex='/edited/g';
+    const before=plain(next),later=bundle.prepare(next,plans,'same',s=>s);
+    assert.deepEqual(plain(later.receipt.operations.map(o=>o.field)),['backupNote','memoryHtml']);
+    assert.equal(later.targets.length,0);
+    assert.equal(later.receipt.bundle.cardId,undefined);
+    assert.equal(later.receipt.bundle.status,undefined);
+    assert.deepEqual(plain(later.next.characters),before.characters);
+    assert.deepEqual(plain(later.next.quickReplySets),before.quickReplySets);
+    ai.undo(later.next,later.receipt);
+    assert.deepEqual(plain(later.next),before);
+  }
+});
+
+test('new book binds to a previously adopted card without overriding an explicit selection',()=>{
+  for(const choice of [undefined,'','other']){
+    const lib=store.emptyLibrary(),plans=kit(lib);
+    lib.worldBooks.push({id:'other',name:'Other',entries:[]});
+    ai.commit(lib,plans[0]);
+    if(choice!==undefined)lib.characters[0].embeddedBookId=choice;
+    const {next,receipt}=bundle.prepare(lib,plans,'same',s=>s);
+    assert.equal(next.characters[0].embeddedBookId,choice ?? '0');
+    assert.equal(next.characters[0].stMetadata.extensions.regex_scripts.length,3);
+    ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
+  }
+});
+
+test('quick replies only retain available sources and entries after skipping batch members',()=>{
+  for(const [skipCard,skipWorld] of [[false,true],[true,false],[true,true],[false,false]]){
+    const lib=store.emptyLibrary(),plans=kit(lib),[card,world,,,quick]=plans;
+    card.operations[0].rejected=skipCard;world.operations[0].rejected=skipWorld;
+    world.operations[0].value.entries[0].id=0;
+    const draft=quick.operations[0].value;
+    draft.workSource={characterId:'0',characterName:'Mira',bookId:0,bookName:'Tides',entryIds:['0','gone'],scope:'selected'};
+    const {next,receipt}=bundle.prepare(lib,plans,'same',s=>s);
+    const ref=store.verify(next).quickReplySets[0].workSource;
+    assert.ok(store.hasReplySources(next,ref));
+    assert.equal(ref.characterId,skipCard?'':0);
+    assert.equal(ref.bookId,skipWorld?'':'0');
+    assert.deepEqual(plain(ref.entryIds),skipWorld?[]:['0']);
+    assert.equal(ref.scope,'selected');
+    assert.deepEqual(draft.workSource.entryIds,['0','gone']);
+    ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
+  }
+});
+
+test('a valid external quick reply reference survives adoption alongside new works',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib);
+  lib.characters.push({id:1,name:'External'});
+  lib.worldBooks.push({id:1,name:'External book',entries:[{id:0}]});
+  plans[4].operations[0].value.workSource={characterId:'1',bookId:'1',entryIds:['0','removed'],vendor:{flag:true}};
+  const {next}=bundle.prepare(lib,plans,'same',s=>s);
+  const ref=next.quickReplySets[0].workSource;
+  assert.ok(store.hasReplySources(next,ref));
+  assert.deepEqual(plain(ref),{characterId:1,characterName:'External',bookId:1,bookName:'External book',entryIds:['0'],vendor:{flag:true}});
+});
+
+test('reject and restore survive a new session and stale revisions cannot change the saved choice',async()=>{
+  const lib=store.emptyLibrary(),records=new Map();
+  const db={transaction(){
+    const tx={
+      objectStore(kind){return {
+        get(key){
+          const req={result:kind==='drafts'?records.get(key):undefined};
+          queueMicrotask(()=>req.onsuccess?.());return req;
+        },
+        put(row){records.set(row.id,structuredClone(row));queueMicrotask(()=>tx.oncomplete());},
+      };},
+      abort(){tx.onabort();},
+    };
+    return tx;
+  }};
+  const ctx=vm.createContext({structuredClone,Event,dispatchEvent(){},TAUI:{state:{lib}},TAStore:store,
+    TALibraryDB:{database:()=>db,revision:()=>0,touchWork(){}}});
+  for(const name of ['studio-drafts','work-backup'])
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name});
+  const drafts=ctx.TAStudioDrafts;
+  for(const draft of kit(lib).slice(0,2)){
+    await drafts.keep(draft);
+    const stale=structuredClone(draft);
+    await drafts.setRejected(draft,draft.operations[0],true);
+    assert.notEqual(draft.draftRevision,stale.draftRevision);
+    drafts.replace(structuredClone([...records.values()]));
+    const reopened=drafts.rehydrate([]).find(row=>row.id===draft.id);
+    assert.equal(bundle.pending(reopened),false);
+    const backup=ctx.TAWorkBackup.normalize({drafts:[{time:1,plan:reopened}],versions:[],limits:[],records:[]});
+    assert.equal(bundle.pending(backup.drafts[0].plan),false);
+    await assert.rejects(drafts.setRejected(stale,stale.operations[0],true),/另一窗口/);
+    assert.equal(stale.operations[0].rejected,undefined);
+    await drafts.setRejected(reopened,reopened.operations[0],false);
+    drafts.replace(structuredClone([...records.values()]));
+    assert.equal(bundle.pending(drafts.rehydrate([draft]).find(row=>row.id===draft.id)),true);
+  }
+});

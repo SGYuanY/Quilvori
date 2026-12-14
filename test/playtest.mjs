@@ -36,6 +36,17 @@ test('greetings preserve original alternate indices, skip blanks and open an ind
   assert.throws(()=>P.regenerateState(s),/noReply/);
 });
 
+test('preview and playtest both scan a multiline greeting as a single message',()=>{
+  const card={id:0,name:'Mira',first_mes:'Pier at dawn.\nWaves roll in.'};
+  const book={id:0,entries:[{id:0,keys:['Pier'],content:'High tide.',position:'before_char'}]};
+  const options={scanDepth:1,budget:500,recursion:false,contextWindow:8192};
+  const session=P.createSession({...options,cardId:0,bookId:0,personaId:null,presetId:null},card);
+  const preview=A.assemble({...options,card,book,messages:[{role:'assistant',content:card.first_mes}]});
+  const turn=P.buildTurn(session,{...ctx.TAStore.emptyLibrary(),characters:[card],worldBooks:[book]});
+  assert.deepEqual(Array.from(preview.simulation.selected,x=>x.entry.id),[0]);
+  assert.deepEqual(plain(A.toModelMessages(preview)),plain(turn.modelMessages));
+});
+
 test('two turns follow the batch-2 wire order and exclude summaries from the next request',()=>{
   const before=JSON.stringify(fixture);
   const s=P.appendUser(freeze(fresh()),'quay'),built=P.buildTurn(freeze(s),fixture);

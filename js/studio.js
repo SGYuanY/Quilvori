@@ -979,6 +979,9 @@
     flushPersist();
     try {
       const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      // A single reply set cannot use the bundle's pending or skipped sources.
+      if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
+        throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
       const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
       data().receipt=receipt;
       const work=root.TAStudioDrafts.libraryItem(plan);
@@ -2204,16 +2207,26 @@
     stage.querySelectorAll('[data-apply-one]').forEach((button) => {
       button.onclick = () => apply(s.plans.find((plan) => plan.id === button.dataset.applyOne), [button.dataset.key]);
     });
-    stage.querySelectorAll('[data-reject-one]').forEach((button) => {
-      button.onclick = () => {
-        const plan = s.plans.find((item) => item.id === button.dataset.rejectOne);
-        const op = plan?.operations.find((item) => item.key === button.dataset.key);
-        if (!op || op.applied) return;
-        op.rejected = !op.rejected;
-        persist(); refresh();
-        if (op.rejected) UI().toast(UI().t('这项建议已跳过，原文保持原样。'), { id: 'ai-suggestion', kind: 'info', action: { label: UI().t('恢复此项'), onClick: () => {
-          if (s.plans.includes(plan) && !op.applied) { op.rejected = false; persist(); refresh(); }
-        } } });
+    async function chooseSuggestion(plan,op,rejected){
+      if(s!==state || s.busy || !s.plans.includes(plan) || !op || op.applied || !!op.rejected===rejected)return;
+      if(root.TAStudioDrafts.isWork(plan)){
+        const unlock=lockDraftForm(),prior=plan.draftRevision;
+        try{
+          await root.TAStudioDrafts.setRejected(plan,op,rejected);
+          if(s!==state || !s.plans.includes(plan))return;
+          if(s.writingDraftId===plan.id && s.writingDraftRevision===prior)s.writingDraftRevision=plan.draftRevision;
+        }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
+        finally{unlock();}
+      }else op.rejected=rejected;
+      persist();refresh();
+      if(rejected)UI().toast(UI().t('这项建议已跳过，原文保持原样。'), {id:'ai-suggestion',kind:'info',
+        action:{label:UI().t('恢复此项'),onClick:()=>chooseSuggestion(plan,op,false)}});
+    }
+    stage.querySelectorAll('[data-reject-one]').forEach(button=>{
+      button.onclick=()=>{
+        const plan=s.plans.find(item=>item.id===button.dataset.rejectOne);
+        const op=plan?.operations.find(item=>item.key===button.dataset.key);
+        return chooseSuggestion(plan,op,!op?.rejected);
       };
     });
     stage.querySelectorAll("[data-discard]").forEach(

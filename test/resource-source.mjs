@@ -106,6 +106,32 @@ await test('world envelopes retain outer attribution without borrowing attributi
   assert.equal(F.worldInfoToBook([character]).source, undefined);
 });
 
+await test('extracted books recover missing credits and categories from originalData by UID without overriding edits', () => {
+  const original = credit('Companion author'), edited = credit('Current author');
+  const file = { entries: {
+    0: {uid:'0', content:'Edited'},
+    5: {uid:5, content:'New', extensions:{realmweave_category:'item'}},
+    8: {uid:8, content:'Uncategorized', extensions:{realmweave_category:''}},
+  }, originalData: {extensions:{quilvori_source:original, publisher:'Atlas'}, entries:[
+    {id:5, content:'Old', extensions:{realmweave_category:'location'}},
+    {id:8, content:'Old', extensions:{realmweave_category:'location'}},
+    {id:0, content:'Old', extensions:{realmweave_category:'location', vendor:{flag:true}}},
+  ]}};
+  const exported = F.bookToWorldInfo(F.worldInfoToBook(file));
+  for(const value of [exported,exported.originalData]) {
+    assert.deepEqual(native(value.extensions.quilvori_source),original);
+    assert.equal(value.extensions.publisher,'Atlas');
+    const byUid = id => Object.values(value.entries).find(row=>S.sameId(row.uid ?? row.id,id));
+    assert.equal(byUid(0).content,'Edited');
+    assert.equal(byUid(0).extensions.realmweave_category,'location');
+    assert.equal(byUid(0).extensions.vendor.flag,true);
+    assert.equal(byUid(5).extensions.realmweave_category,'item');
+    assert.ok(!byUid(8).extensions?.realmweave_category);
+  }
+  assert.deepEqual(native(F.worldInfoToBook({...file, extensions:{quilvori_source:edited}}).source),edited);
+  assert.equal(F.worldInfoToBook({...file, extensions:{quilvori_source:null}}).source,undefined);
+});
+
 await test('old cards and world books without source metadata remain importable and export no invented credit', () => {
   const exported = F.characterToCard(card(), book());
   assert.equal(exported.data.extensions.quilvori_source, undefined);

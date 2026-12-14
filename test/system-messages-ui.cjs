@@ -275,6 +275,63 @@ suite('system-messages', async ({win,open,run,wait,click,input,key,download}) =>
       await TAUI.commitLibrary(lib); TAUI.go('studio');
     });
     assert.ok(await run(() => document.querySelector('[data-ref-scope-panel]').dataset.overLimit==='true' && document.querySelector('#ai-revise').disabled));
+    // Keep a completed model response in the middle of a long, mixed history.
+    const reasoning='Compare the tide tables.\nCheck the last signal.';
+    const output='The ferry leaves at dawn.\nBring a lantern.\nEnd of the harbour report.';
+    const target=await run((reasoning,output)=>{
+      TAI18n.save({motion:'full'});
+      const notice=i=>TASystemMessagePanel.record({summary:'Harbour notice '+i+'\nWeather log',category:'system'});
+      for(let i=0;i<36;i++)notice(i);
+      window.dispatchEvent(new CustomEvent('nijan-task',{detail:{
+        id:'long-history',label:'Harbour report',status:'validated',reasoning,output,
+      }}));
+      for(let i=36;i<72;i++)notice(i);
+      return JSON.parse(sessionStorage.getItem(TASystemMessages.key)).find(row=>row.taskId==='long-history').id;
+    },reasoning,output);
+    const card='[data-message-card="'+target+'"]';
+    for(const width of [430,1280]){
+      if(width===1280)await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+      await click(trigger);
+      const before=await run(selector=>{
+        const list=document.querySelector('[data-message-list]'),cards=[...list.children];
+        const fits=cards.every(el=>{
+          const head=el.querySelector('[data-message-toggle]');
+          return head.offsetHeight>0 && el.clientHeight>=head.scrollHeight;
+        });
+        const row=document.querySelector(selector);
+        list.scrollTop=0;
+        const top=cards[0].getBoundingClientRect().top;
+        list.scrollTop=list.scrollHeight;
+        const moved=list.scrollTop>0 && cards[0].getBoundingClientRect().top<top;
+        row.scrollIntoView({block:'center',behavior:'instant'});
+        return {count:cards.length,fits,moved,scroll:list.scrollHeight,visible:list.clientHeight,
+          overflow:getComputedStyle(list).overflowY,card:row.offsetHeight,detail:row.lastElementChild.offsetHeight};
+      },card);
+      assert.ok(before.count>=73 && before.fits,JSON.stringify(before));
+      assert.ok(before.visible>0 && before.scroll>before.visible && before.moved,JSON.stringify(before));
+      assert.ok(['auto','scroll'].includes(before.overflow));
+      await click(card+' [data-message-toggle]');
+      await wait((s,h,d)=>{
+        const row=document.querySelector(s),detail=row.querySelector('[data-message-detail]');
+        return row.dataset.expanded==='true' && row.offsetHeight>h+60 && detail.offsetHeight>d+60 &&
+          detail.clientHeight>=detail.firstElementChild.scrollHeight-1;
+      },'expanded model details fit at '+width+'px',card,before.card,before.detail);
+      const visible=await run(s=>{
+        const row=document.querySelector(s),list=row.parentElement;
+        const body=row.querySelector('[data-message-text="结果与报错"]');
+        body.scrollIntoView({block:'center',behavior:'instant'});
+        const box=body.getBoundingClientRect();
+        const fits=[list,row,body.parentElement].every(el=>{
+          const rect=el.getBoundingClientRect();
+          return box.top>=rect.top-1 && box.bottom<=rect.bottom+1;
+        });
+        return {reasoning:row.querySelector('[data-message-text="思考过程"]').innerText,output:body.innerText,
+          fits:fits && body.clientHeight>0 && body.scrollHeight<=body.clientHeight+1 &&
+            document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===body};
+      },card);
+      assert.deepEqual(visible,{reasoning,output,fits:true});
+      await dismiss();
+    }
     assert.equal(requests.length,3);
     safe(JSON.stringify(await rows())); assert.deepEqual(external,[]); assert.deepEqual(csp,[]);
     assert.deepEqual(await run(() => messageViolations),[]);

@@ -48,6 +48,7 @@
     const plan=only(p,['id','batchId','task','request','createdAt','scope','sourceKey']);
     for(const field of ['request','scope','sourceKey'])if(own(plan,field)&&!text(plan[field]))fail('draft.'+field);
     plan.operations=[{key:op.key,kind:'add',path:[kind],value:work,label:text(op.label)?op.label:String(work.name||'')}];
+    if(op.rejected===true)plan.operations[0].rejected=true;
     if(p.result!=null && (!object(p.result)||!object(p.result[module])))fail('draft.result');
     plan.result=p.result ? {[module]:structuredClone(p.result[module])} :
       {[module]:kind==='characters'?only(work,Object.keys(root.NIJANAI.CARD_FIELDS)):{name:work.name,entries:structuredClone(work.entries||[])}};

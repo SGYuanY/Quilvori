@@ -357,7 +357,14 @@
     const before = read(plan.local,plan.filename), after = read(document,plan.filename);
     const previous = byUid(before), current = byUid(after), authored = byUid(plan.library);
     const ids = new Set(plan.library.entries.map(entry => String(entry.id)));
-    const book = overlay(without(plan.library,['entries']),without(before,['entries']),without(after,['entries'])) as Obj;
+    const book = overlay(without(plan.library,['entries']),without(before,['entries','source']),without(after,['entries','source'])) as Obj;
+    // The file owns public credit only. A missing credit must not remove the
+    // original import URL or fingerprint used to recognize a locally edited copy.
+    if (!same(before.source,after.source)) {
+      const local = object(book.source) ? without(book.source,['author','postUrl','license','catalogId']) : {};
+      const source = {...local,...(object(after.source) ? after.source : {})};
+      assign(book,'source',Object.keys(source).length ? source : undefined);
+    }
     const entries = inDisplayOrder(document).map(uid => {
       const work = authored.get(uid), from = previous.get(uid), to = current.get(uid)!;
       if (work && from) {

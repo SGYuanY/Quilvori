@@ -110,6 +110,17 @@
     plan.draftRevision=change.row.revision;
     delete plan.draftSaveError;
   }
+  async function setRejected(plan,op,rejected){
+    if(!plan.operations.includes(op) || op.applied)return;
+    if(isWork(plan) && root.TALibraryDB?.database()){
+      // Publish the choice only after the revision-checked draft write succeeds.
+      const next={...plan,operations:plan.operations.map(item=>item===op?{...item,rejected}:item)};
+      await keep(next,true);
+      plan.draftRevision=next.draftRevision;
+      delete plan.draftSaveError;
+    }
+    op.rejected=rejected;
+  }
   async function importSession(plans,library){
     let migrated=false;
     for(const plan of plans){
@@ -406,5 +417,5 @@
     });
     toggle('直接微调','editDraft','inlineDraftEditor',(panel,close)=>inlineEditor(panel,plan,update,close,paint));
   }
-  root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,keep,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
+  root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,keep,setRejected,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
 })(globalThis);

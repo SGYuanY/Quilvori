@@ -182,6 +182,45 @@ test('ST character metadata, V3 PNG, companion book IDs and activation settings 
   const png=ctx.TAPng.embedChara(pixel,JSON.stringify(result));
   assert.equal(JSON.parse(ctx.TAPng.readChara(png)).data.character_book.entries[0].id,12);
 });
+test('legacy numeric-string UIDs stay reserved in standalone and embedded exports',()=>{
+  const {S,F}=environment();
+  const book=S.normalize({worldBooks:[{id:0,entries:[{id:'new',content:'New'},{id:0,stUid:'0',content:'Zero'},
+    {id:'old',stUid:'7',content:'Seven'},{id:'duplicate',stUid:7,content:'Duplicate'}]}]}).worldBooks[0];
+  const nativeBook=F.bookToWorldInfo(book),embedded=F.bookToCharacterBook(book);
+  assert.equal(nativeBook.entries[0].content,'Zero');assert.equal(nativeBook.entries[7].content,'Seven');
+  assert.deepEqual(native(embedded.entries.map(row=>row.id)),[1,0,7,2]);
+  assert.equal(F.nextEntryUid(book.entries),3);
+  assert.equal(book.entries[1].stUid,'0');assert.equal(book.entries[2].stUid,'7');
+});
+test('the world JSON editor keeps embedded-only fields with their UID across edits and reordering',async()=>{
+  const {ctx,F,S,I}=environment();
+  const book=I.makeBook({name:'Harbor',entries:[
+    {id:7,content:'Other',priority:1},
+    {id:'0',content:'Original',priority:17,use_regex:true,case_sensitive:true,vendor:{flag:0}},
+  ]},'',true);
+  const state={lib:S.normalize({worldBooks:[book]})};
+  ctx.TAUI={state,esc:text=>text,renderStage(){},toast:assert.fail,commitLibrary:next=>{state.lib=S.normalize(next);}};
+  ctx.TAI18n={prefs:{jsonMode:true}};
+  vm.runInContext(fs.readFileSync(new URL('../js/work-editor-tools.js',import.meta.url),'utf8'),ctx);
+  const box={},button={},host={querySelector:key=>key==='#json-box'?box:button};
+  const convert=async edit=>{
+    ctx.TAWorkEditorTools.mountJson({querySelector:()=>host},'book',state.lib.worldBooks[0]);
+    const json=JSON.parse(host.innerHTML.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)[1]);
+    edit(json);box.value=JSON.stringify(json);
+    await button.onclick();
+    return F.characterToCard({name:'Keeper'},state.lib.worldBooks[0]).data.character_book.entries;
+  };
+  const unchanged=await convert(()=>{});
+  assert.equal(S.byId(unchanged,0).priority,17);
+  const rows=await convert(json=>{json.entries[0].content='Edited';json.entries[9]={uid:9,content:'New'};});
+  const zero=S.byId(rows,0);
+  assert.equal(zero.content,'Edited');assert.equal(zero.use_regex,true);assert.equal(zero.case_sensitive,true);
+  assert.equal(zero.vendor.flag,0);assert.equal(S.byId(rows,7).priority,1);
+  assert.equal(S.byId(rows,9).vendor,undefined);
+  const revised=await convert(json=>{json.originalData={entries:[{id:0,content:'Edited',priority:0,use_regex:false}]};});
+  const explicit=S.byId(revised,0);
+  assert.equal(explicit.priority,0);assert.equal(explicit.use_regex,false);assert.equal(explicit.vendor.flag,0);
+});
 test('standard user folder scanning reads only supported files, reports bad chats and retains header and swipes',async()=>{
   const {S,I}=environment();
   const file=(path,contents)=>({webkitRelativePath:path,name:path.split('/').at(-1),arrayBuffer:async()=>new TextEncoder().encode(contents).buffer});
