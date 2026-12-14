@@ -445,6 +445,23 @@ test("motion and boot animation preferences default safely, apply to document da
     }
   }
 });
+test("iterative review and draft locks use complete localized captions and count templates",()=>{
+  const keys=["锁定保留","解锁这条建议","只重改这条","重拟这条建议","这条建议的修改要求（可留空）","锁定的建议受到保护",
+    "手改内容","保存到预览","添加一项","移除此项","请检查必填内容和列表格式，保留选区外原文。",
+    "锁定此栏","锁定此条","只改这一栏","只重写这条","继续追加新条目","本轮主题或设定方向（可留空）","期望追加条数（3–15）",
+    "开始追加","返回的条目均与现有标题重复。","请先解锁要修改的栏位或条目。","样稿已变化，请重新提出修改要求。"];
+  for(const lang of ["zh","en","ja","ru","ko","th"]){
+    for(const key of keys){
+      const expected=lang==="zh"?key:catalog.phrases[key]?.[lang];
+      assert.ok(expected?.trim(),key+" / "+lang);
+      assert.equal(I.t(key,undefined,lang),expected);
+      assert.deepEqual(tokens(expected),tokens(key));
+    }
+    const label=catalog.templates["studio.appended"][lang];
+    assert.deepEqual(tokens(label),tokens("{count}"));
+    assert.equal(I.t("studio.appended",{count:5},lang),label.replace("{count}","5"));
+  }
+});
 test("paired review and per-module draft controls have matching translations in all six languages",()=>{
   const keys=["先核对理解","AI 理解确认卡","前提假设","我的回答","按此只提建议","按此拟改稿","补充或纠正 AI 的理解","修改栏位","新增条目","删除条目","删除理由","此条目关联了剧情规则、快捷回复或测试，采用前请核对。","已采用的修改受到保护","不满意？继续微调这份方案","按新意见微调","锁定满意","已锁定","所选模块均已锁定或采用。请解锁一栏，或另起一稿。","只重跑这一栏","只针对这一栏的要求（可留空）","开始重跑本栏","直接微调","保存草稿微调","开场白之间用单独一行 --- 分隔","每行填写一项","移除此条目","角色编号","视角","边界","格式","成人设定","亲密设定","脚本名","匹配表达式","替换内容","消息","回复正文","说话人","台词","触发词","成员","情节节拍","目标","新建到对应模块","没有实际修改。","是","否","深度","使用次关键词","恒定启用","条目触发设置"];
   for(const key of keys)for(const lang of ['zh','en','ja','ru','ko','th']){

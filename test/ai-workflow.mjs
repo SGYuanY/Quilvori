@@ -132,6 +132,56 @@ test("edit resolves model and selection IDs to the stored entry before applying 
   A.commit(library, plan);
   assert.equal(entry.content, change.fields.content);
 });
+test("hand-edited previews validate the selection, preserve undo values and keep model input immutable",()=>{
+  const {library,entry,ctx}=setup();
+  entry.id=0;entry.content="Start OLD end";
+  Object.assign(ctx.targets[0],{id:0,value:A.copy(entry)});
+  ctx.selection={id:"0",field:"content",start:6,end:9,text:"OLD"};
+  const raw={changes:[{target:"entry",id:"0",fields:{content:"Start AI end"}}]};
+  const plan={...A.proposal(library,"edit",raw,ctx),result:A.copy(raw)},op=plan.operations[0];
+  const original=JSON.stringify(plan);
+  for(const value of ["","  ","Moved text",null,1,["Start AI end"]]){
+    assert.throws(()=>A.editOperation(plan,op,value));
+    assert.equal(JSON.stringify(plan),original);
+  }
+  A.editOperation(plan,op,"Start hand-written end");
+  assert.equal(op.after,plan.result.changes[0].fields.content);
+  assert.equal(op.before,"Start OLD end");
+  assert.equal(raw.changes[0].fields.content,"Start AI end");
+  const receipt=A.commit(library,plan);
+  assert.equal(entry.content,"Start hand-written end");
+  assert.throws(()=>A.editOperation(plan,op,"Start again end"));
+  A.undo(library,receipt,plan);
+  assert.equal(entry.content,"Start OLD end");
+});
+test("pair edits keep array boundaries, entry identity and trigger settings, including after undo",()=>{
+  const {library,card,book}=setup();
+  card.id=book.id=0;card.alternate_greetings=["Before"];
+  const ref=context.TAPairReview.manuscripts(card,book,null);
+  const target={target:"character",id:"0",field:"alternate_greetings"};
+  const raw={summary:"More greetings",suggestions:[{title:"Arrival",advice:"Use two scenes",
+    sources:[{...target,quote:"Before"}],changes:[{...target,value:["Pending"]}],
+    addEntries:[{comment:"New",content:"Pending",constant:true,order:22,keys:["east"]}]}]};
+  const plan=A.proposal(library,"pair-review",raw,{...ref,intent:"revise"});
+  const [set,add]=plan.operations,original=JSON.stringify(plan);
+  const extra={comment:"Port",content:"Ship at dawn",keys:["a,b","wharf"],secondaryKeys:[]};
+  for(const value of ["text",[null],[""],[],[{}]])assert.throws(()=>A.editOperation(plan,set,value));
+  for(const patch of [{comment:" "},{content:null},{keys:"east"},{secondaryKeys:[3]},{id:5},{order:1}])
+    assert.throws(()=>A.editOperation(plan,add,{...extra,...patch}));
+  assert.equal(JSON.stringify(plan),original);
+  const id=add.value.id,prior=JSON.stringify(library),greetings=["First\n\nSecond","Another"];
+  A.editOperation(plan,set,greetings);A.editOperation(plan,add,extra);
+  greetings[1]="Not part of the saved edit";extra.keys.pop();
+  const receipt=A.commit(library,plan,[set.key,add.key]);
+  assert.deepEqual(native(card.alternate_greetings),["First\n\nSecond","Another"]);
+  assert.deepEqual(native(book.entries.at(-1)),native(add.value));
+  assert.deepEqual(native(add.value.keys),["a,b","wharf"]);
+  assert.equal(add.value.order,22);assert.equal(add.value.constant,true);
+  assert.equal(add.value.id,id);assert.equal(add.label,"Port");
+  assert.equal(plan.result.suggestions[0].addEntries[0].comment,"Port");
+  A.undo(library,receipt,plan);
+  assert.equal(JSON.stringify(library),prior);
+});
 test("clarification and missing result fields never become an empty world book", () => {
   const { library, ctx } = setup(),
     before = JSON.stringify(library);

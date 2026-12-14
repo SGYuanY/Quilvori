@@ -196,6 +196,11 @@
       if (module === "character" || module === "world") instruction += "modules 是作者整批勾选的作品清单。本轮只请求本模块；即使 brief 提到其他作品，也请先返回本模块。关联设定优先用 created 或 previousDrafts 里的已有内容。";
       if (module === "character") instruction += CARD_GUIDE;
       if (module === "world") instruction += WORLD_GUIDE;
+      if (context?.lockedFields?.length) instruction += "lockedFields 列出的角色卡栏位必须逐字保留，包括空白、换行和数组顺序。";
+      if (context?.lockedEntryIds?.length) instruction += "lockedEntries 标明世界书锁定条目的编号、位置和标题。保留这些条目的完整原文与相对顺序，不在输出中添加 ID。";
+      if (module==='world' && context?.append) instruction =
+        '为已有世界书分批追加条目。只返回 '+JSON.stringify(SHAPES.world)+'。name 沿用 append.name，entries 只给本次新增的 append.count 条。'+
+        'append.existing 是已有条目标题与关键词清单，禁止重复或改写它们。按 instruction 补充指定主题，未指定时按 brief、已选 ideas、answers 和已有清单查漏补缺。尊重 created 和 reference 中的既有设定。'+WORLD_GUIDE;
       if (module === "status") instruction += root.TAStatusAI.prompt();
       if (module === "quick") instruction += "参考 reference 中作者实际选择的角色卡和世界书条目。为该角色的具体场景写可点击的按钮标签和消息，作者未选资料时提供通用回复。";
       if (module === "regex") instruction += "如果带有 regexExamples，则用 original 和 expected 推导查找/替换，unchanged 是必须保留的反例。返回 ST 可用的 findRegex 和 replaceString。";
@@ -921,7 +926,7 @@
                   enabled: true,
                   position: "before_char",
                   depth: 4,
-                  order: 100 - index,
+                  order: Math.max(0, 100 - index),
                   outletName: "",
                 },
                 entry,
@@ -1149,9 +1154,51 @@
       id: uid("proposal"),
       task,
       operations,
+      ...(task==='edit' && {allowClear:context.allowClear===true,editSelection:copy(context.selection)}),
       request: String(context.instruction || context.brief || ""),
       createdAt: new Date().toISOString(),
     };
+  }
+
+  // Preserve the operation identity, source guard and original value for Undo.
+  // Only the editable payload and its copy in the follow-up context change.
+  function editOperation(plan, op, value) {
+    const pair = plan.task === 'pair-review';
+    need((pair || plan.task==='edit') && plan.operations.includes(op) && !op.applied, 'pair.stale');
+    const suggestion=pair && plan.result.suggestions[op.adviceIndex];
+    if (op.kind==='add-entry' && suggestion) {
+      need(object(value) && Object.keys(ENTRY_FIELDS).every(k=>own(value,k)) &&
+        Object.keys(value).every(k=>own(ENTRY_FIELDS,k)), 'pair.invalidValue');
+      const edited=root.TAPairReview.addition(value);
+      const additions=plan.operations.filter(item=>item.kind==='add-entry' && item.adviceIndex===op.adviceIndex);
+      const added=suggestion.addEntries?.[additions.indexOf(op)];
+      need(added,'pair.stale');
+      Object.assign(added,copy(edited));
+      Object.assign(op.value,copy(edited));
+      op.label=op.value.comment;
+    } else {
+      need(op.kind==='set','pair.invalidValue');
+      const target=op.path[0]==='characters'?'character':op.entryId==null?'book':'entry';
+      const id=op.entryId ?? op.id, field=op.field;
+      const matches=item=>item.target===target && root.TAStore.sameId(item.id,id);
+      if (pair) {
+        const change=suggestion.changes.find(item=>matches(item) && item.field===field);
+        need(change,'pair.stale');
+        change.value=copy(root.TAPairReview.replacement(field,value));
+      } else {
+        const change=plan.result.changes.find(item=>matches(item) && own(item.fields,field));
+        need(change,'pair.stale');
+        need(!['name','comment','content'].includes(field) || text(value),'pair.invalidValue');
+        need(!Array.isArray(value) || value.every(text),'pair.invalidValue');
+        validate('edit',{changes:[{target,id,fields:{[field]:value}}]},{
+          targets:[{target,id,fields:[field],value:{[field]:op.before}}],
+          selection:plan.editSelection,allowClear:plan.allowClear,
+        });
+        change.fields[field]=copy(value);
+      }
+      op.after=copy(value);
+    }
+    if(pair)plan.pair.revision=uid('review');
   }
 
   function commit(lib, plan, selectedKeys) {
@@ -1341,6 +1388,7 @@
     prompt,
     validate,
     proposal,
+    editOperation,
     commit,
     undo,
     copy,

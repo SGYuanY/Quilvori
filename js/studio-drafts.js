@@ -243,13 +243,14 @@
   function control(key,attr){
     const el=element('button','btn btn-small',root.TAUI.t(key));el.type='button';el.dataset[attr]='';return el;
   }
-  function editorField(box,row,key){
+  function editorField(box,row,key,locked=false){
     const ui=root.TAUI,dict=root.NIJANAI,label=element('label','field');
     const name=labels[key] || dict.CARD_FIELDS[key] || dict.ENTRY_FIELDS[key] || key;
     const arrays=['keys','secondaryKeys','tags','alternate_greetings'].includes(key);
     const greetings=key==='alternate_greetings';
     const short=['name','comment','speaker','characterId','talkativeness','label','from','to','title','scriptName','trigger'].includes(key);
     const input=element(short?'input':'textarea');
+    input.disabled=locked;
     input.dataset.noTranslate='';input.dataset.inlineField=key;
     if(!short)input.rows=arrays || key==='html'?4:2;
     if(key==='talkativeness'){input.type='number';input.min='0';input.max='1';input.step='any';}
@@ -354,7 +355,7 @@
     const entryOrder=(body.entries || []).map((_,i)=>i);
     const heading=element('div',kind==='status'?'stack':'draft-editor-fields');panel.append(heading);
     if(kind==='status')statusEditor(heading,body,()=>paint(result));
-    else for(const key of fields[kind])editorField(heading,body,key);
+    else for(const key of fields[kind])editorField(heading,body,key,root.NIJANCreation.isLocked(plan,key));
     if(kind==='regex')heading.addEventListener('input',()=>paint(result));
     for(const [list,keys] of Object.entries(lists[kind] || {})){
       if(!body[list])continue;
@@ -367,7 +368,10 @@
           group.append(element('legend','',ui.t(labels[list])+' '+(i+1)));
           for(const key of keys)editorField(group,item,key);
           if(world){
+            const entry=itemOperation(plan).value.entries[entryOrder[i]];
+            group.disabled=!!entry && root.NIJANCreation.isLocked(plan,entry.id);
             const remove=control('移除此条目','inlineRemove');
+            remove.disabled=group.disabled || body.entries.length===1;
             remove.onclick=()=>{body.entries.splice(i,1);entryOrder.splice(i,1);draw();
               (rows.children[i]?.querySelector('input') || rows.previousElementSibling)?.focus();};
             group.append(remove);
@@ -388,7 +392,68 @@
     };
     cancel.onclick=close;actions.append(done,cancel);panel.append(actions);
   }
-  function controls(host,plan,{busy,update,rerun,paint}){
+  function draftParts(host,plan,{busy,update,rewrite}){
+    const op=itemOperation(plan),diff=host.querySelector('.ai-change .ai-diff');
+    if(!op || !diff || op.rejected)return;
+    const t=root.TAUI.t,world=plan.task==='create:world',work=op.value;
+    const list=element('div','stack draft-parts'),full=element('details');
+    diff.before(list,full);
+    full.append(element('summary','',t('查看完整内容')),diff);
+    const items=world?work.entries:Object.keys(root.NIJANAI.CARD_FIELDS);
+    const lockAttr=world?'lockEntry':'lockField',rewriteAttr=world?'rewriteEntry':'rewriteField';
+    const lockedIds=new Set(plan.lockedEntryIds?.map(root.TAStore.idKey));
+    items.forEach((item,index)=>{
+      const key=world?item.id:item,locked=world?lockedIds.has(root.TAStore.idKey(key)):root.NIJANCreation.isLocked(plan,key);
+      const action=world?{entryId:key}:{field:key};
+      const group=element('div','stack'),row=element('div','row');
+      const title=element('strong','',world?item.comment:t(root.NIJANAI.CARD_FIELDS[key]));
+      if(world)title.dataset.noTranslate='';
+      title.id='draft-part-'+plan.id+'-'+index;
+      group.setAttribute('role','group');group.setAttribute('aria-labelledby',title.id);
+      const lock=control(locked?'已锁定':world?'锁定此条':'锁定此栏',lockAttr);
+      lock.dataset[lockAttr]=key;lock.setAttribute('aria-pressed',String(locked));lock.disabled=busy || !!plan.locked;
+      async function save(remove=false){
+        const top=list.scrollTop;
+        if(!await update(plan,null,null,{...action,remove}))return;
+        const fresh=document.querySelector('[data-plan="'+CSS.escape(plan.id)+'"] .draft-parts');
+        if(!fresh)return;
+        fresh.scrollTop=top;
+        (fresh.children[index] || fresh.lastElementChild)?.querySelector('[aria-pressed]')?.focus({preventScroll:true});
+      }
+      lock.onclick=()=>save();
+      const revise=control(world?'只重写这条':'只改这一栏',rewriteAttr);
+      revise.dataset[rewriteAttr]=key;revise.disabled=lock.disabled || locked;
+      revise.onclick=()=>rewrite(plan,action);
+      row.append(title,lock,revise);
+      if(world){
+        const remove=control('移除此条目','removeEntry');
+        remove.dataset.removeEntry=key;remove.disabled=revise.disabled || items.length===1;
+        remove.onclick=()=>save(true);row.append(remove);
+      }
+      group.append(row);
+      const text=world?item.content:work[key];
+      if(text?.length){
+        const content=element('div','help',Array.isArray(text)?text.join('\n\n'):text);
+        content.dataset.noTranslate='';group.append(content);
+      }
+      list.append(group);
+    });
+  }
+  function appendPanel(panel,plan,append,close){
+    const topic=element('textarea'),count=element('input');
+    topic.rows=2;topic.dataset.noTranslate='';topic.dataset.appendTopic='';
+    count.type='number';count.min='3';count.max='15';count.step='1';count.value='5';count.required=true;
+    count.dataset.appendCount='';
+    for(const [input,label] of [[topic,'本轮主题或设定方向（可留空）'],[count,'期望追加条数（3–15）']]){
+      const field=element('label','field');
+      field.append(element('span','field-label',root.TAUI.t(label)),input);panel.append(field);
+    }
+    const row=element('div','row'),go=control('开始追加','startAppend'),cancel=control('取消','cancelAppend');
+    go.classList.add('btn-primary');cancel.onclick=close;
+    go.onclick=()=>{if(count.reportValidity())append(plan,{topic:topic.value.trim(),count:count.valueAsNumber});};
+    row.append(go,cancel);panel.append(row);
+  }
+  function controls(host,plan,{busy,update,rerun,paint,rewrite,append}){
     const heading=host.querySelector('.ai-panel-heading'),actions=element('div','row draft-actions');
     host.dataset.locked=String(!!plan.locked);host.dataset.createModule=plan.task.slice(7);
     const lock=control(plan.locked?'已锁定':'锁定满意','lockPlan');
@@ -415,6 +480,10 @@
       go.onclick=()=>rerun(input.value.trim(),plan);cancel.onclick=close;panel.append(label,go,cancel);
       input.onkeydown=e=>{if(e.key==='Enter' && !e.isComposing){e.preventDefault();go.click();}};
     });
+    if(isWork(plan))draftParts(host,plan,{busy,update,rewrite});
+    if(plan.task==='create:world' && !plan.locked){
+      toggle('继续追加新条目','appendWorld','appendWorldBox',(panel,close)=>appendPanel(panel,plan,append,close));
+    }
     toggle('直接微调','editDraft','inlineDraftEditor',(panel,close)=>inlineEditor(panel,plan,update,close,paint));
   }
   root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,keep,setRejected,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};

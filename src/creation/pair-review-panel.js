@@ -175,6 +175,37 @@
     go.onclick=()=>request(plan.pair.intent,plan,null,{followUpInstruction:note.value.trim()});
     host.append(field('不满意？继续微调这份方案',note),go);
   }
+  function iteration(article,plan,index,request,persist,busy){
+    const actions=node('div',null,'row draft-actions'),lock=button('','btn btn-small');
+    const rewrite=button(tr('只重改这条'),'btn btn-small'),box=node('div');
+    const note=authored('textarea'),send=button(tr('重拟这条建议'),'btn btn-primary');
+    const ops=plan.operations.filter(op=>op.adviceIndex===index);
+    article.dataset.pairIndex=lock.dataset.pairLock=rewrite.dataset.pairRewrite=String(index);
+    note.dataset.pairRewriteNote=send.dataset.pairRewriteSend=String(index);
+    lock.disabled=note.disabled=send.disabled=busy;
+    note.rows=2;note.value=plan.rewriteNotes?.[index] ?? '';
+    note.oninput=()=>{(plan.rewriteNotes ??= {})[index]=note.value;persist();};
+    send.onclick=()=>request(plan.pair.intent,plan,null,{rewriteIndex:index,followUpInstruction:note.value.trim()});
+    const show=open=>{
+      rewrite.setAttribute('aria-expanded',String(open));box.hidden=!open;
+      if(open)note.focus();
+    };
+    const update=()=>{
+      const locked=plan.lockedAdvice?.includes(index) ?? false;
+      lock.setAttribute('aria-pressed',String(locked));lock.textContent=tr(locked?'解锁这条建议':'锁定保留');
+      rewrite.disabled=busy || locked || (ops.length>0 && ops.every(op=>op.applied));
+      if(rewrite.disabled)show(false);
+    };
+    lock.onclick=()=>{
+      const locks=new Set(plan.lockedAdvice);
+      if(locks.has(index))locks.delete(index);else locks.add(index);
+      plan.lockedAdvice=[...locks];plan.pair.revision=store().uid('review');
+      update();persist();
+    };
+    rewrite.onclick=()=>show(box.hidden);
+    actions.append(lock,rewrite);box.append(field('这条建议的修改要求（可留空）',note),send);
+    article.append(actions,box);show(false);update();
+  }
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
@@ -201,7 +232,7 @@
         const link=authored('a',targetLabel(source.target)+' / '+name+(source.target==='entry'?' (#'+source.id+')':'')+' / '+fieldLabel(source.field));
         link.href=root.TASearch.href(target);citations.append(link,authored('blockquote',source.quote || tr('pair.blank')));
       }
-      article.append(citations);host.append(article);
+      article.append(citations);iteration(article,plan,index,request,persist,busy);host.append(article);
     });
     if(checks.length){
       const go=button(tr('pair.follow'));go.dataset.pairFollow='';

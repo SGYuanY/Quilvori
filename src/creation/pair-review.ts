@@ -21,7 +21,8 @@ function createQuilvoriPairReview() {
   type Omission = {number: number; reason: string};
   type Report = {summary: string; suggestions: Advice[]; omitted?: Omission[]};
   type Manuscripts = {card: Row; book: Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}}};
-  type Request = Manuscripts & {intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
+  type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:Edit[]; addEntries:Addition[]; deleteEntries:Removal[]};
+  type Request = Manuscripts & {rewrite?:Rewrite; intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Check = Address & {before?: unknown};
   type Pair = {cardId: Id; bookId: Id; cardName: string; bookName: string; intent: Request['intent']; entryIds: Id[] | null;
     count:number; total:number; sources:Check[]; checks:number[][]; clarifications?:Confirmed; kept?:OpSummary[]};
@@ -37,6 +38,7 @@ function createQuilvoriPairReview() {
     structuredClone<T>(value:T):T;
   };
   type Plan = {pair: Pair; operations: Operation[]};
+  type Reviewed = Plan & {result:Report; lockedAdvice?:number[]; pickedAdvice?:number[]};
   const fields: Record<Target, readonly string[]> = {
     character:['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'],
     book:['name','description'],
@@ -153,8 +155,12 @@ function createQuilvoriPairReview() {
   function citation(source:unknown,lookup:Lookup):Citation {
     const {address,row,input}=locate(source,lookup),value=row[address.field],quote=input.quote;
     const parts=Array.isArray(value)?value:[value];
-    requireValue(typeof quote==='string' && (quote.trim() ? parts.some(v=>typeof v==='string' && v.includes(quote)) :
-      quote==='' && parts.every(v=>v==null || v==='')),'pair.badQuote');
+    requireValue(typeof quote==='string','pair.badQuote');
+    if(!quote.trim())requireValue(quote==='' && parts.every(v=>v==null || v===''),'pair.badQuote');
+    else if(!parts.some(v=>typeof v==='string' && v.includes(quote))){
+      const fold=(s:string)=>s.replace(/\s+/gu,' '),needle=fold(quote);
+      requireValue(parts.some(v=>typeof v==='string' && fold(v).includes(needle)),'pair.badQuote');
+    }
     return {...address,quote};
   }
   function replacement(field:string,value:unknown):TextValue {
@@ -175,9 +181,73 @@ function createQuilvoriPairReview() {
       item.deleteEntries?.some(e=>op.target==='entry' && app.TAStore.sameId(e.id,op.id)) ||
       item.addEntries?.some(e=>op.kind!=='set' && e.comment===op.name));
   }
+  // A locked edit reserves its target. When there are no edits (advice only),
+  // the cited fields identify the topic that the author wants to keep.
+  function lockedBy(request:Request):OpSummary[]{
+    return request.previousProposal?.suggestions?.flatMap(s=>s.locked ? s.reserved : []) ?? [];
+  }
+  function conflictsWithLock(item:Advice,locked:OpSummary[]){
+    if(protects(item,locked))return true;
+    if(item.changes.length || item.addEntries?.length || item.deleteEntries?.length)return false;
+    return item.sources.some(s=>locked.some(op=>op.target===s.target && app.TAStore.sameId(op.id,s.id) &&
+      (op.kind!=='set' || op.field===s.field)));
+  }
+  // Both before sending and when checking the live response, use only this
+  // suggestion's fields. A missing field here is not evidence of a blank one.
+  function focused(input:Manuscripts,scope:Rewrite):Manuscripts {
+    const keys=new Set(scope.sources.map(fieldKey));
+    const pick=(target:Target,row:Row)=>{
+      const partial:Row={id:row.id};
+      for(const field of fields[target])if(keys.has(fieldKey({target,id:row.id,field})) && row[field]!==undefined)
+        partial[field]=row[field];
+      return partial;
+    };
+    const entries=input.book.entries.filter(e=>scope.sources.some(s=>s.target==='entry' && app.TAStore.sameId(s.id,e.id)) ||
+      app.TAStore.byId(scope.deleteEntries,e.id)).map(e=>app.TAStore.byId(scope.deleteEntries,e.id)?e:pick('entry',e));
+    return {card:pick('character',input.card),book:{...pick('book',input.book),entries,
+      scope:{mode:'selected_entries',totalEntries:input.book.scope.totalEntries}}};
+  }
+  function payload(ops:Operation[]){
+    const changes:Edit[]=[],addEntries:Addition[]=[],deleteEntries:Removal[]=[];
+    for(const op of ops){
+      if(op.kind==='set'){
+        changes.push({target:op.path[0]==='characters'?'character':op.entryId==null?'book':'entry',
+          id:op.entryId ?? op.id,field:op.field,value:op.after});
+      }else if(op.kind==='delete-entry')deleteEntries.push({id:op.entryId,reason:op.reason});
+      else{
+        const {id,...entry}=project(op.value,'entry');
+        addEntries.push(addition(entry));
+      }
+    }
+    return {changes,addEntries,deleteEntries};
+  }
+  function rewrite(plan:Reviewed,index:number,instruction:string,input:Manuscripts){
+    const item=plan.result.suggestions[index];
+    requireValue(item && !plan.lockedAdvice?.includes(index),'pair.outside');
+    const ops=plan.operations.filter(op=>op.adviceIndex===index),pending=ops.filter(op=>!op.applied);
+    requireValue(!ops.length || pending.length,'pair.outside');
+    const scope:Rewrite={index,title:item.title,advice:item.advice,sources:[],...payload(pending)};
+    const lookup=targets(input.card,input.book);
+    function include({target,id,field}:Address){
+      const row=lookup(target,id);
+      if(row && !scope.sources.some(s=>s.target===target && app.TAStore.sameId(s.id,id) && s.field===field))
+        scope.sources.push({target,id:row.id,field});
+    }
+    item.sources.forEach(include);
+    for(const change of scope.changes){
+      requireValue(lookup(change.target,change.id),'pair.outside');include(change);
+    }
+    for(const deletion of scope.deleteEntries){
+      requireValue(lookup('entry',deletion.id),'pair.outside');
+      for(const field of fields.entry)include({target:'entry',id:deletion.id,field});
+    }
+    requireValue(scope.sources.length,'pair.outside');
+    return {...focused(input,scope),rewrite:scope,followUpInstruction:instruction.trim()};
+  }
   function validate(raw:unknown, request:Request):Report|Understanding {
     if(request.intent==='clarify')return understanding(raw);
     requireValue(record(raw) && text(raw.summary) && Array.isArray(raw.suggestions),'pair.invalid');
+    if(request.rewrite)requireValue(raw.suggestions.length===1,'pair.invalid');
     if(request.intent==='advice'){
       for(const item of [raw,...raw.suggestions])if(record(item)){
         for(const k of ['changes','addEntries','deleteEntries','operations']){
@@ -188,13 +258,22 @@ function createQuilvoriPairReview() {
     const lookup=targets(request.card,request.book);
     const selected=request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item=>item.sources.map(fieldKey)));
     const candidates=new Map<number,Advice>(),claimed=new Set<string>(),collisions=new Set<string>();
-    const suggestions:Advice[]=[],omitted:Omission[]=[],kept=keptBy(request);
+    const suggestions:Advice[]=[],omitted:Omission[]=[],kept=keptBy(request),locked=lockedBy(request);
     const deleted=new Set<string>(),edited=new Set<string>(),entryConflicts=new Set<string>();
     for(const [index,item] of raw.suggestions.entries()){
       const number=index+1;
       try {
         const suggestion=validateSuggestion(item,request.intent,lookup,selected);
         requireValue(!protects(suggestion,kept),'已采用的修改受到保护');
+        requireValue(!conflictsWithLock(suggestion,locked),'锁定的建议受到保护');
+        const scope=request.rewrite;
+        if(scope){
+          const allowed=new Set(scope.sources.map(fieldKey)),editable=new Set(scope.changes.map(fieldKey));
+          requireValue(suggestion.sources.every(s=>allowed.has(fieldKey(s))) &&
+            suggestion.changes.every(c=>editable.has(fieldKey(c))) &&
+            (suggestion.addEntries?.length ?? 0)<=scope.addEntries.length &&
+            (suggestion.deleteEntries ?? []).every(e=>app.TAStore.byId(scope.deleteEntries,e.id)),'pair.outside');
+        }
         candidates.set(number,suggestion);
         for(const {id} of suggestion.deleteEntries ?? []){
           const key=String(id);
@@ -236,7 +315,8 @@ function createQuilvoriPairReview() {
     if(request.intent==='clarify')result=understanding(result);
     const {card,book}=liveWorks(lib,request.card.id,request.book.id);
     const entryIds=request.book.scope.mode==='full'?null:request.book.entries.map(e=>e.id);
-    const current=manuscripts(card,book,entryIds,!!request.previousProposal);
+    const live=manuscripts(card,book,entryIds,!!request.previousProposal || !!request.rewrite);
+    const current=request.rewrite?focused(live,request.rewrite):live;
     const comparable=(row:Row)=>({...row,id:String(row.id)});
     const comparableBook=(b:Manuscripts['book'])=>({...comparable(b),entries:b.entries.map(comparable),scope:undefined});
     requireValue(equal(comparable(current.card),comparable(request.card)) && equal(comparableBook(current.book),comparableBook(request.book)),'pair.stale');
@@ -294,17 +374,62 @@ function createQuilvoriPairReview() {
       }
     }
   }
-  function summarize(plan:Plan & {result:Report}) {
-    const suggestions=plan.result.suggestions.map((s,i)=>({title:s.title.slice(0,200),advice:s.advice.slice(0,600),
-      operations:plan.operations.filter(op=>op.adviceIndex===i).map((op):OpSummary=>{
+  function summarize(plan:Reviewed) {
+    const suggestions=plan.result.suggestions.map((s,i)=>{
+      const operations=plan.operations.filter(op=>op.adviceIndex===i).map((op):OpSummary=>{
         const target=op.path[0]==='characters'?'character':op.kind==='set' && op.entryId==null?'book':'entry';
         return {kind:op.kind,target,id:op.kind==='add-entry'?op.value.id:op.entryId ?? op.id,
           ...(op.kind==='set'?{field:op.field}:{name:op.label}),status:op.applied?'applied':op.rejected?'rejected':'pending'};
-      })}));
+      });
+      const locked=!!plan.lockedAdvice?.includes(i);
+      const targets=operations.length?operations:s.sources.map(({target,id,field}):OpSummary=>({kind:'set',target,id,field,status:'pending'}));
+      const reserved=locked?targets.map(op=>op.target==='entry' && op.kind==='set'?{...op,kind:'entry'}:op):[];
+      return {title:s.title.slice(0,200),advice:s.advice.slice(0,600),operations,locked,reserved};
+    });
     return {summary:plan.result.summary.slice(0,600),suggestions,kept:plan.pair.kept ?? []};
   }
-  function followup(plan:Plan & {result:Report},instruction:string){
+  function followup(plan:Reviewed,instruction:string){
     return {previousProposal:summarize(plan),followUpInstruction:instruction.trim()};
+  }
+  // Preserve operation keys for receipts, the original evidence snapshots for
+  // retained advice, and the fresh evidence for each newly drafted suggestion.
+  function combine(previous:Reviewed,fresh:Plan & {result:Report},index?:number):Reviewed {
+    const single=index!==undefined;
+    if(single){
+      requireValue(previous.result.suggestions[index] && !previous.lockedAdvice?.includes(index) &&
+        fresh.result.suggestions.length===1,'pair.outside');
+      const prior=summarize(previous).suggestions;
+      requireValue(!conflictsWithLock(fresh.result.suggestions[0]!,prior.flatMap(s=>s.reserved)),'锁定的建议受到保护');
+      const other=prior.flatMap((s,i)=>s.operations.filter(op=>i!==index || op.status==='applied'));
+      requireValue(!protects(fresh.result.suggestions[0]!,[...(previous.pair.kept ?? []),...other]),'pair.duplicate');
+    }
+    const sources:Check[]=[],checks:number[][]=[],operations:Operation[]=[],suggestions:Advice[]=[];
+    const lockedAdvice:number[]=[],pickedAdvice:number[]=[];
+    const positions=new Map<Plan,Map<number,number>>();
+    function append(from:Reviewed,i:number,ops:Operation[],rebuild=false){
+      const next=suggestions.length,item=from.result.suggestions[i]!;
+      // Manual editing addresses additions by their position inside this advice.
+      // Include accepted rows, even when they came from an earlier response.
+      suggestions.push(rebuild?{...item,...payload(ops)}:item);
+      if(from.lockedAdvice?.includes(i))lockedAdvice.push(next);
+      if(!from.pickedAdvice || from.pickedAdvice.includes(i))pickedAdvice.push(next);
+      for(const op of ops)operations.push(op.adviceIndex===next?op:{...op,adviceIndex:next});
+      const known=positions.get(from) ?? new Map<number,number>();positions.set(from,known);
+      checks.push(from.pair.checks[i]!.map(old=>{
+        if(!known.has(old))known.set(old,sources.push(from.pair.sources[old]!)-1);
+        return known.get(old)!;
+      }));
+    }
+    previous.result.suggestions.forEach((_,i)=>{
+      const ops=previous.operations.filter(op=>op.adviceIndex===i),applied=ops.filter(op=>op.applied);
+      if(i===index)append(fresh,0,[...applied,...fresh.operations],applied.length>0);
+      else if(single || previous.lockedAdvice?.includes(i))append(previous,i,ops);
+      else if(applied.length)append(previous,i,applied,applied.length!==ops.length);
+    });
+    if(!single)fresh.result.suggestions.forEach((_,i)=>append(fresh,i,fresh.operations.filter(op=>op.adviceIndex===i)));
+    const pair={...(single?previous.pair:fresh.pair),sources,checks,kept:previous.pair.kept};
+    return {pair,operations,result:{...(single?previous.result:fresh.result),suggestions},lockedAdvice,
+      pickedAdvice:single?previous.pickedAdvice:previous.pickedAdvice && pickedAdvice};
   }
   const clarifyPrompt='根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 '+
     '{"understanding":"对作者目标的复述","scopeNote":"实际读到的范围","assumptions":["前提"],"questions":[{"question":"待作者决定的问题","hint":"为什么问（可省略）","options":["快捷选项"]}]}。'+
@@ -317,9 +442,11 @@ function createQuilvoriPairReview() {
     'target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id。请复制实际 id 和连续原文，不用标题、序号或省略号代替。只返回一个完整的 JSON 报告。',
     'intent=advice 禁止任何修改或增删。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries。addEntries 每项含非空 comment、content，可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order。deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据。避免重复删除、改删同一条目。不可改动署名、既有触发配置或清空字段。',
     '如有 clarifications，严格以核对后的理解、回答和作者纠正为准。如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿。',
+    'previousProposal 中 locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
+    '有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项。只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
     '角色字段可修改 '+fields.character.join(', ')+'。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
   ].join('\n');
-  return {manuscripts,validate,proposal,checkSources,confirm,summarize,followup,prompt,clarifyPrompt,
+  return {manuscripts,validate,proposal,checkSources,confirm,summarize,followup,rewrite,combine,prompt,clarifyPrompt,
     fields,project,targets,locate,citation,replacement,addition,newEntry,understanding};
 }
 Object.assign(globalThis,{TAPairReview:createQuilvoriPairReview()});

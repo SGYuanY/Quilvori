@@ -377,8 +377,16 @@ select option, select optgroup { background: #282c25; color: #e0e4d4; }
 .ai-plan-request { color: #8b93a9; }
 .ai-change { padding: 17px 0 0; }
 .ws-change-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
-.ws-change-actions { display: flex; gap: 6px; }
+.ws-change-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-change .draft-inline-panel { min-width: 0; overflow-wrap: anywhere; }
+.ai-change .draft-inline-panel textarea { width: 100%; min-width: 0; }
 .ws-change-actions .btn { font-size: calc(10.5px * var(--ui-scale, 1)); padding: 4px 8px; min-height: 25px; }
+.draft-parts { max-height: 24rem; overflow: auto; overflow-wrap: anywhere; min-width: 0; margin-block: .75rem; }
+.draft-parts > .stack { flex: none; padding-block: .55rem; border-bottom: 1px solid var(--line); }
+.draft-parts .row > strong { margin-inline-end: auto; min-width: 0; }
+.draft-parts button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.draft-parts .help { white-space: pre-wrap; max-height: 6rem; overflow: auto; }
+.draft-parts [aria-pressed=true] { border-color: var(--brass); }
 .ai-change.rejected { opacity: .5; }
 .ai-change.rejected .ai-diff { display: none; }
 .ai-diff { gap: 12px; margin-top: 13px; }

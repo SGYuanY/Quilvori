@@ -2,6 +2,12 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '锁定保留':['锁定保留','Lock to keep','ロックして残す','Закрепить','잠금 유지','ล็อกเก็บไว้'],
+    '解锁这条建议':['解锁这条建议','Unlock suggestion','この提案のロックを解除','Открепить рекомендацию','이 제안 잠금 해제','ปลดล็อกข้อเสนอนี้'],
+    '只重改这条':['只重改这条','Revise only this suggestion','この提案だけ練り直す','Переработать только эту рекомендацию','이 제안만 다시 작성','แก้เฉพาะข้อเสนอนี้'],
+    '重拟这条建议':['重拟这条建议','Redraft suggestion','提案を作り直す','Обновить рекомендацию','제안 다시 작성','เขียนข้อเสนอนี้ใหม่'],
+    '这条建议的修改要求（可留空）':['这条建议的修改要求（可留空）','Instructions for this suggestion (optional)','この提案への修正指示（任意）','Пожелания к этой рекомендации (необязательно)','이 제안에 대한 수정 요청 (선택 사항)','คำขอแก้ไขข้อเสนอนี้ (ไม่บังคับ)'],
+    '锁定的建议受到保护':['锁定的建议受到保护','This would conflict with a locked suggestion.','ロックした提案と競合します。','Эта правка конфликтует с закреплённой рекомендацией.','잠긴 제안과 충돌합니다.','การแก้ไขนี้ขัดกับข้อเสนอที่ล็อกไว้'],
     'pair.omitted':["{count} 条建议未通过校验，查看原因","{count} suggestions were excluded. View reasons","検証対象外となった提案 {count} 件の理由を見る","Исключено рекомендаций: {count}. Посмотреть причины","검증을 통과하지 못한 제안 {count}개 · 이유 보기","ข้อเสนอที่ไม่ผ่านการตรวจสอบ {count} ข้อ ดูเหตุผล"],
     'pair.read':['已审阅 {count} / {total} 个条目','Reviewed {count} of {total} entries','{total} 件中 {count} 件を講評','Рассмотрено записей: {count} из {total}','전체 {total}개 중 {count}개 검토 완료','ตรวจแล้ว {count} จาก {total} รายการ'],
     'pair.openResult':['打开本次审稿','Open this review','この講評を開く','Открыть этот разбор','이 검토 열기','เปิดผลการตรวจนี้'],
@@ -36,6 +42,10 @@
     'pair.stale':["送审作品、引用原文或审阅范围已经改变，请重新审阅。","The works, source passages or review scope have changed. Request a fresh review.","作品、引用元または対象範囲が変わりました。再度講評してください。","Произведения, цитируемый текст или область изменились. Повторите разбор.","작품, 인용 원문 또는 검토 범위가 바뀌었습니다. 다시 검토하세요.","ผลงาน ข้อความอ้างอิง หรือขอบเขตเปลี่ยนไปแล้ว โปรดตรวจใหม่"],
     'pair.tooLarge':["原文和审稿意见超过单次请求上限。请缩小审阅范围或精简意见后再试。","The manuscripts and feedback exceed the request limit. Choose fewer entries or shorten the feedback.","原稿と意見がリクエスト上限を超えました。項目を絞るか意見を短くしてください。","Тексты и замечания превышают лимит запроса. Выберите меньше записей или сократите замечания.","원문과 의견이 요청 한도를 초과합니다. 항목 수를 줄이거나 의견을 줄여 주세요.","ต้นฉบับและความเห็นเกินขีดจำกัดคำขอ โปรดลดจำนวนรายการหรือย่อความเห็น"],
   };
-  root.TAI18n.add({},Object.fromEntries(Object.entries(phrases).map(([key,values])=>[key,
-    Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]))])));
+  const labels={},templates={};
+  for(const [key,values] of Object.entries(phrases)){
+    const table=key.startsWith('pair.')?templates:labels;
+    table[key]=Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  }
+  root.TAI18n.add(labels,templates);
 })(globalThis);

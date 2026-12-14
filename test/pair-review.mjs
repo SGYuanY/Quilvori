@@ -222,3 +222,153 @@ test('stepwise adoption tolerates its own entry removals and additions; successi
   assert.equal(core.followup(next,'Third round').previousProposal.kept.length,2);
   lib.worldBooks[0].entries.push({id:'0',content:entry.quote});assert.throws(()=>core.checkSources(lib,p,[2]),/pair.stale/);
 });
+
+test('citations fold whitespace only within one value, never joining array items or skipping punctuation',()=>{
+  const {core,context}=fixture();
+  context.card.description='Noon,\r\n\t  dusk\u00a0\u00a0or midnight.';
+  context.card.tags=['A small\r\n  ferry','night watch'];
+  const check=(quote,field='description')=>core.validate(review(suggestion('Time',{sources:[{...card,field,quote}]})),context);
+  for(const quote of ['Noon,\r\n\t  dusk','Noon, dusk or midnight.','Noon,\t\tdusk\r\nor midnight.'])
+    assert.equal(check(quote).suggestions[0].sources[0].quote,quote);
+  assert.equal(check('small ferry','tags').suggestions.length,1);
+  for(const quote of ['Noon dusk','Noon,dusk','Noon, the dusk','Noon, dusk and midnight.','Noon,\u200bdusk',' ','\r\n',''])
+    assert.throws(()=>check(quote),/pair.badQuote/);
+  assert.throws(()=>check('ferry night','tags'),/pair.badQuote/);
+});
+
+test('targeted rewrite sends only the cited and editable fields and cannot alter neighboring decisions',()=>{
+  const {lib,core,ai,context}=fixture();
+  const prior=ai.proposal(lib,'pair-review',review(
+    suggestion('Card',{sources:[card],changes:[{...card,value:'Dawn.'}]}),
+    suggestion('Ferry',{changes:[{...entry,value:'Locked handwritten edit.'}]}),
+    suggestion('Book',{changes:[{target:'book',id:'0',field:'description',value:'More details.'}]})),context);
+  const [first,locked,third]=prior.operations;
+  const receipt=ai.commit(lib,prior,[first.key]);locked.selected=false;prior.lockedAdvice=[1];
+  const current=core.manuscripts(lib.characters[0],lib.worldBooks[0],null);
+  assert.throws(()=>core.rewrite(prior,1,'',current),/pair.outside/);
+  const focused={...context,...core.rewrite(prior,2,'  More specific.  ',current)};
+  assert.equal(focused.followUpInstruction,'More specific.');
+  assert.deepEqual(plain(focused.card),{id:0});
+  assert.deepEqual(plain(focused.book.entries),[{id:0,content:context.book.entries[0].content}]);
+  assert.doesNotMatch(JSON.stringify(focused),/Keeper|Dawn|Locked handwritten edit|originalPayload/);
+  const valid=suggestion('Book, revised',{changes:[{target:'book',id:0,field:'description',value:'Harbor schedule.'}]});
+  for(const bad of [review(),review(valid,valid),review({...valid,sources:[{...card,quote:''}]}),
+    review({...valid,changes:[{...entry,value:'Overwrite the lock.'}]}),
+    review({...valid,addEntries:[add]}),review({...valid,deleteEntries:[del]})])
+    assert.throws(()=>core.validate(bad,focused),/pair.invalid|pair.outside/);
+  const next=ai.proposal(lib,'pair-review',review(valid),focused);
+  Object.assign(prior,core.combine(prior,next,2));
+  assert.deepEqual(plain(prior.result.suggestions.map(s=>s.title)),['Card','Ferry','Book, revised']);
+  assert.deepEqual(plain(prior.lockedAdvice),[1]);
+  assert.equal(prior.operations[0],first);assert.equal(first.applied,true);
+  assert.equal(prior.operations[1],locked);assert.equal(locked.selected,false);
+  assert.notEqual(prior.operations[2].key,third.key);assert.equal(prior.operations[2].adviceIndex,2);
+  const r2=ai.commit(lib,prior,[prior.operations[2].key]);
+  assert.equal(lib.worldBooks[0].description,'Harbor schedule.');
+  ai.undo(lib,r2,prior);ai.undo(lib,receipt,prior);
+  assert.equal(lib.characters[0].description,context.card.description);
+  assert.equal(lib.worldBooks[0].description,context.book.description);
+});
+
+test('follow-up merges applied and locked rows with fresh evidence, and unlocking removes only the lock',()=>{
+  const {lib,core,ai,context}=fixture();
+  const current=()=>core.manuscripts(lib.characters[0],lib.worldBooks[0],null);
+  const p=ai.proposal(lib,'pair-review',review(
+    suggestion('Card',{sources:[card],changes:[{...card,value:'New departure.'}]}),
+    suggestion('Replace me',{changes:[{target:'book',id:0,field:'description',value:'Pending.'}]}),
+    suggestion('Retain',{sources:[card],changes:[{...entry,value:'A second departure.'}]})),context);
+  const [applied,,locked]=p.operations;
+  const saved=p.result.suggestions[2];locked.selected=false;locked.rejected=true;p.lockedAdvice=[2];
+  ai.commit(lib,p,[applied.key]);
+  const ctx={...context,...current(),...core.followup(p,'Change only the book description.')};
+  assert.equal(ctx.previousProposal.suggestions[2].locked,true);
+  const fresh=ai.proposal(lib,'pair-review',review(
+    suggestion('Already applied',{changes:[{...card,value:'Overwrite earlier work.'}]}),
+    suggestion('Same entry',{changes:[{...entry,field:'keys',value:['unexpected']}]}),
+    suggestion('Remove',{deleteEntries:[del]}),
+    suggestion('Book',{sources:[{...card,quote:'New departure.'}],changes:[{target:'book',id:0,field:'description',value:'New harbor.'}]})),ctx);
+  assert.deepEqual(plain(fresh.result.omitted.map(o=>o.reason)),['已采用的修改受到保护','锁定的建议受到保护','锁定的建议受到保护']);
+  Object.assign(p,core.combine(p,fresh));
+  assert.deepEqual(plain(p.lockedAdvice),[1]);assert.equal(p.result.suggestions[1],saved);
+  assert.deepEqual(plain(p.operations[1]),{...plain(locked),adviceIndex:1});
+  assert.equal(p.operations[0].applied,true);assert.equal(p.operations[2].before,'Harbor notes.');
+  core.checkSources(lib,p,[0,1,2]);
+  p.lockedAdvice=[];
+  const again={...context,...current(),...core.followup(p,'Unlock the ferry.')};
+  assert.equal(core.validate(review(suggestion('Remove',{deleteEntries:[del]})),again).suggestions.length,1);
+  assert.throws(()=>core.validate(review(suggestion('Overwrite',{changes:[{...card,value:'Too late.'}]})),again),/已采用/);
+  lib.characters[0].description='A later manuscript.';
+  assert.throws(()=>core.checkSources(lib,p,[1]),/pair.stale/);
+  assert.throws(()=>core.checkSources(lib,p,[2]),/pair.stale/);
+});
+
+test('advice-only locks reserve cited fields across feedback and retain unchecked selections',()=>{
+  const {lib,core,ai,context}=fixture();context.intent='advice';
+  const p=ai.proposal(lib,'pair-review',review(suggestion('Book'),suggestion('Card',{sources:[card]})),context);
+  p.pickedAdvice=[1];p.lockedAdvice=[0];
+  const local={...context,...core.rewrite(p,1,'Check the voice.',context)};
+  const fresh=ai.proposal(lib,'pair-review',review(suggestion('Voice',{sources:[card]})),local);
+  Object.assign(p,core.combine(p,fresh,1));
+  assert.deepEqual(plain(p.pickedAdvice),[1]);assert.equal(p.result.suggestions[0].title,'Book');
+  const next=ai.proposal(lib,'pair-review',review(suggestion('Repeat'),suggestion('Tone',{sources:[card]})),
+    {...context,...core.followup(p,'Keep the book advice.')});
+  Object.assign(p,core.combine(p,next));
+  assert.equal(p.operations.length,0);assert.deepEqual(plain(p.lockedAdvice),[0]);
+  assert.deepEqual(plain(p.result.suggestions.map(s=>s.title)),['Book','Tone']);
+  assert.deepEqual(plain(p.pickedAdvice),[1]);
+});
+
+test('partial adoption inside one suggestion retains its receipt and limits additions and removals',()=>{
+  const {lib,core,ai,context}=fixture();
+  const p=ai.proposal(lib,'pair-review',review(suggestion('Timing',{changes:[{...card,value:'New timing.'}],addEntries:[add],deleteEntries:[del]})),context);
+  const [accepted]=p.operations,receipt=ai.commit(lib,p,[accepted.key]);
+  const focused={...context,...core.rewrite(p,0,'Keep the timing.',core.manuscripts(lib.characters[0],lib.worldBooks[0],null))};
+  assert.deepEqual(plain(focused.rewrite.changes),[]);
+  assert.doesNotMatch(JSON.stringify(focused),/Private extension|New timing/);
+  for(const invalid of [{changes:[{...card,value:'Overwrite.'}]},{addEntries:[add,add]},{deleteEntries:[{...del,id:1}]}])
+    assert.throws(()=>core.validate(review(suggestion('Outside',invalid)),focused),/pair.outside/);
+  const next=ai.proposal(lib,'pair-review',review(suggestion('Revised',{addEntries:[{...add,comment:'Lantern'}],deleteEntries:[del]})),focused);
+  Object.assign(p,core.combine(p,next,0));assert.equal(p.operations[0],accepted);
+  const r=ai.commit(lib,p);assert.deepEqual(lib.worldBooks[0].entries.map(e=>e.comment),['Keeper','Lantern']);
+  ai.undo(lib,r,p);ai.undo(lib,receipt,p);
+  assert.equal(lib.worldBooks[0].entries[0].originalPayload,'Private extension');
+  assert.equal(lib.characters[0].description,context.card.description);
+});
+
+test('mixed adoption keeps manual edits aligned with the retained operations after single and general revisions',()=>{
+  for(const single of [false,true]){
+    const {lib,core,ai,context}=fixture();
+    const bell={...add,comment:'Bell'},horn={...add,comment:'Horn'},keeper={id:1,reason:'Moved.'};
+    const p=ai.proposal(lib,'pair-review',review(suggestion('Group',{
+      changes:[{...card,value:'Today.'}],addEntries:[bell,horn],deleteEntries:[del,keeper],
+    })),context);
+    const [edit,first,second,,remove]=p.operations;
+    const receipt=ai.commit(lib,p,[edit.key,(single?first:second).key,remove.key]);
+    const live=core.manuscripts(lib.characters[0],lib.worldBooks[0],null);
+    const ctx={...context,...live,...(single?core.rewrite(p,0,'One more.',live):core.followup(p,'Finish.'))};
+    const revised=single?review(suggestion('New',{addEntries:[{...add,comment:'Beacon'}],deleteEntries:[del]})):review();
+    Object.assign(p,core.combine(p,ai.proposal(lib,'pair-review',revised,ctx),single?0:undefined));
+    const item=p.result.suggestions[0];
+    assert.deepEqual(plain(item.addEntries.map(e=>e.comment)),single?['Bell','Beacon']:['Horn']);
+    assert.deepEqual(plain(item.deleteEntries.map(e=>e.id)),single?[1,0]:[1]);
+    if(single)ai.editOperation(p,p.operations.find(op=>op.kind==='add-entry' && !op.applied),
+      {comment:'Pier',content:'New pier.',keys:[],secondaryKeys:[]});
+    ai.undo(lib,receipt,p);
+    ai.editOperation(p,edit,'Tomorrow.');
+    ai.editOperation(p,single?first:second,{comment:'Horn again',content:'Ring.',keys:['horn'],secondaryKeys:[]});
+    assert.equal(item.changes[0].value,'Tomorrow.');
+    assert.deepEqual(plain(item.addEntries.map(e=>e.comment)),single?['Horn again','Pier']:['Horn again']);
+  }
+});
+
+test('a single rewrite cannot use a different field of an entry reserved by a sibling lock',()=>{
+  const {lib,core,ai,context}=fixture();
+  const p=ai.proposal(lib,'pair-review',review(
+    suggestion('Ferry',{changes:[{...entry,value:'Handwritten.'}]}),
+    suggestion('Keys',{changes:[{...entry,field:'keys',value:['tide']}]})),context);
+  p.lockedAdvice=[0];
+  const current={...context,...core.rewrite(p,1,'Change keys.',context)};
+  const fresh=ai.proposal(lib,'pair-review',review(suggestion('New keys',{changes:[{...entry,field:'keys',value:['seal']}]})),current);
+  assert.throws(()=>core.combine(p,fresh,1),/锁定的建议受到保护/);
+  assert.deepEqual(plain(p.operations.map(op=>op.after)),['Handwritten.',['tide']]);
+});

@@ -49,6 +49,20 @@
     for(const field of ['request','scope','sourceKey'])if(own(plan,field)&&!text(plan[field]))fail('draft.'+field);
     plan.operations=[{key:op.key,kind:'add',path:[kind],value:work,label:text(op.label)?op.label:String(work.name||'')}];
     if(op.rejected===true)plan.operations[0].rejected=true;
+    if(p.locked===true)plan.locked=true;
+    if(own(p,'lockedFields')){
+      if(kind!=='characters' || !Array.isArray(p.lockedFields) ||
+        !p.lockedFields.every(key=>text(key) && own(root.NIJANAI.CARD_FIELDS,key)))fail('draft.lockedFields');
+      unique(p.lockedFields,key=>key,'draft.lockedFields');
+      plan.lockedFields=p.lockedFields.slice();
+    }
+    if(own(p,'lockedEntryIds')){
+      if(kind!=='worldBooks' || !Array.isArray(p.lockedEntryIds))fail('draft.lockedEntryIds');
+      const ids=new Set(work.entries.map(entry=>root.TAStore.idKey(entry.id)));
+      if(!p.lockedEntryIds.every(key=>id(key) && ids.has(root.TAStore.idKey(key))))fail('draft.lockedEntryIds');
+      unique(p.lockedEntryIds,root.TAStore.idKey,'draft.lockedEntryIds');
+      plan.lockedEntryIds=p.lockedEntryIds.slice();
+    }
     if(p.result!=null && (!object(p.result)||!object(p.result[module])))fail('draft.result');
     plan.result=p.result ? {[module]:structuredClone(p.result[module])} :
       {[module]:kind==='characters'?only(work,Object.keys(root.NIJANAI.CARD_FIELDS)):{name:work.name,entries:structuredClone(work.entries||[])}};

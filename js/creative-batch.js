@@ -43,11 +43,11 @@
     const merged=root.NIJANCreation.mergeResult(previous && root.NIJANCreation.draftResult(previous),result);
     root.NIJANCreation.withdraw(virtual,previous);
     const proposal=root.NIJANAI.proposal(virtual,'create:'+kind,merged,context);
+    proposal.result=merged;
     root.NIJANCreation.preserveIds(proposal,previous);
     proposal.batchId=batchId;
     proposal.creationInput=inputs;
     proposal.draftRevision=previous?.draftRevision ?? null;
-    proposal.result=merged;
     if(isWork(kind) && sourceKey){
       proposal.sourceKey=sourceKey;
       const collection=kind==='character'?'characters':'worldBooks';

@@ -17,9 +17,10 @@ const root = vm.createContext({
   DataView,
   TextEncoder,
   TextDecoder,
+  structuredClone,
   crypto: webcrypto,
 });
-for (const name of ["formats", "store", "creative-dialogue", "ai-tasks", "creation-output", "creation"])
+for (const name of ["formats", "store", "creative-dialogue", "ai-tasks", "creation-output", "creation", "creative-batch", "work-outcomes", "work-backup"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${name}.js`, import.meta.url), "utf8"),
     root,
@@ -304,6 +305,110 @@ test("rerunning a renamed world entry retains zero and duplicate row names never
   const duplicate=make(['Pier','Pier','One']);C.preserveIds(duplicate,old);
   const ids=duplicate.operations[0].value.entries.map(e=>e.id);
   assert.equal(new Set(ids.map(String)).size,3);assert.equal(ids[0],0);
+});
+test("retained character fields override model output in the preview, virtual library and next request",()=>{
+  const lib=S.emptyLibrary(),raw={character:{name:'Pilot',first_mes:'  Keep\r\n  this. ',alternate_greetings:['A','B'],personality:'Calm'}};
+  const first={...A.proposal(lib,'create:character',raw),result:raw,batchId:'batch',draftRevision:'current'};
+  const locked=C.changeDraft(C.changeDraft(first,{field:'first_mes'}),{field:'alternate_greetings'});
+  assert.equal(first.lockedFields,undefined);
+  assert.throws(()=>C.changeDraft(locked,{field:'createdAt'}));
+  const result={character:{name:'Captain',first_mes:'Discarded',alternate_greetings:['Oops'],personality:'Cheerful'}};
+  const {virtual}=C.stageDrafts(lib,[locked],['character']);
+  const next=root.TACreativeBatch.plan(virtual,'character',result,{},{previous:locked,batchId:'batch'});
+  for(const card of [virtual.characters[0],next.result.character,next.operations[0].value,C.draftResult(next).character]){
+    assert.equal(card.first_mes,raw.character.first_mes);
+    assert.deepEqual(plain(card.alternate_greetings),['A','B']);
+    assert.equal(card.personality,'Cheerful');
+  }
+  assert.equal(next.draftRevision,'current');assert.deepEqual(plain(next.lockedFields),['first_mes','alternate_greetings']);
+  assert.throws(()=>C.editDraft(lib,next,result),/解锁/);
+  assert.equal(C.isLocked(C.changeDraft(next,{field:'first_mes'}),'first_mes'),false);
+  assert.equal(lib.characters.length,0);
+});
+test("a shortened, reordered world reply cannot drop a locked zero ID, change its body or move it behind another lock",()=>{
+  const lib=S.emptyLibrary(),entries=['Quay','Pier','Canal','Bridge'].map(comment=>({comment,content:'Before',keys:[comment]}));
+  const raw={world:{name:'Port',entries}},first={...A.proposal(lib,'create:world',raw),result:raw,batchId:'batch'};
+  const prior=first.operations[0].value.entries;
+  Object.assign(prior[0],{id:0,stExtensions:{untouched:true},enabled:false});
+  const locked=C.changeDraft(C.changeDraft(first,{entryId:'0'}),{entryId:prior[2].id});
+  assert.deepEqual(plain(locked.lockedEntryIds),[0,prior[2].id]);
+  assert.throws(()=>C.changeDraft(locked,{entryId:'0',remove:true}),/解锁/);
+  assert.equal(C.isLocked(C.changeDraft(locked,{entryId:'0'}),0),false);
+  const {virtual}=C.stageDrafts(lib,[locked],['world']);
+  const changed={world:{name:'Updated',entries:[{comment:'Canal',content:'Overwritten'},{comment:'Pier',content:'After'}]}};
+  const next=root.TACreativeBatch.plan(virtual,'world',changed,{},{previous:locked,batchId:'batch'});
+  const book=next.operations[0].value;
+  assert.deepEqual(plain(book.entries.map(e=>e.id)),plain(prior.slice(0,3).map(e=>e.id)));
+  assert.deepEqual(plain(virtual.worldBooks[0]),plain(book));
+  for(const index of [0,2])assert.deepEqual(plain(book.entries[index]),plain(prior[index]));
+  assert.deepEqual(plain(next.result.world.entries.map(e=>e.content)),['Before','After','Before']);
+  assert.doesNotMatch(JSON.stringify(next.result),/stExtensions|"id":/);
+  assert.throws(()=>C.refinePlan(virtual,next,{changes:[{target:'entry',id:'0',fields:{content:'Overwritten'}}]},
+    {bookId:book.id,targets:[{target:'entry',id:0,fields:['content'],value:book.entries[0]}]}),/解锁/);
+  assert.throws(()=>C.editDraft(lib,next,{world:{name:book.name,entries:[changed.world.entries[1]]}},[1]),/解锁/);
+  const removed=C.changeDraft(next,{entryId:prior[1].id,remove:true});
+  assert.deepEqual(plain(removed.operations[0].value.entries),plain([prior[0],prior[2]]));
+  assert.deepEqual(plain(removed.result.world.entries.map(e=>e.comment)),['Quay','Canal']);
+  assert.equal(next.operations[0].value.entries.length,3);
+  const duplicate={world:{name:'Updated',entries:[{comment:' Quay ',content:'Replacement'},{comment:'Canal',content:'Replacement'}]}};
+  const retried=root.TACreativeBatch.plan(virtual,'world',duplicate,{},{previous:next,batchId:'batch'});
+  assert.deepEqual(plain(retried.operations[0].value.entries),plain([prior[0],prior[2]]));
+});
+test("worlds past 101 entries still validate after a new batch and a manual edit",()=>{
+  const lib=S.emptyLibrary(),result={world:{name:'Atlas',entries:Array.from({length:105},(_,i)=>({comment:'District '+i,content:'Text'}))}};
+  const plan={...A.proposal(lib,'create:world',result),result,batchId:'many'};
+  const added=C.appendWorld(lib,plan,{world:{name:'Atlas',entries:[{comment:'Last',content:'Tail'}]}});
+  const edited=C.draftResult(added);
+  edited.world.entries[105].content='Edited tail';
+  const rows=C.editDraft(lib,added,edited).operations[0].value.entries;
+  assert.equal(rows.length,106);assert.equal(rows[105].content,'Edited tail');
+  assert.ok(rows.every(e=>e.order>=0));
+  assert.deepEqual(plain(rows.slice(0,-1)),plain(plan.operations[0].value.entries));
+});
+test("append validates first, ignores duplicate titles, and preserves the same draft, work, rows and creation receipts",()=>{
+  const lib=S.emptyLibrary(),value={world:{name:'Atlas',entries:[{comment:'Pier',content:'Original'}]}};
+  const plan={...A.proposal(lib,'create:world',value),result:value,batchId:'batch',lockedEntryIds:['0'],draftRevision:'head'};
+  const original=plan.operations[0].value;
+  Object.assign(original.entries[0],{id:0,stExtensions:{unknown:7}});
+  root.TAWorkOutcomes.stamp(original,null,'first','hash1');
+  const prior=JSON.stringify(plan);
+  const result={world:{name:'Ignore',entries:[
+    {comment:' Pier ',content:'Duplicate'},{comment:'Hill',content:'First'},{comment:'Hill',content:'Repeated'},
+    {comment:'Signal',content:'Second',order:8},
+  ]}};
+  const updated=C.appendWorld(lib,plan,result,{recordId:'second',sourceKey:'hash2'}),work=updated.operations[0].value;
+  assert.equal(updated.draftRevision,'head');assert.equal(updated.id,plan.id);
+  assert.equal(work.id,original.id);assert.equal(work.name,'Atlas');assert.deepEqual(plain(updated.lockedEntryIds),['0']);
+  assert.deepEqual(plain(work.entries[0]),plain(original.entries[0]));
+  assert.deepEqual(plain(work.entries.map(e=>e.content)),['Original','First','Second']);
+  assert.equal(work.entries[2].order,8);
+  assert.deepEqual(plain(work.creationRecordKeys),['["first","hash1"]','["second","hash2"]']);
+  assert.equal(new Set(work.entries.map(e=>S.idKey(e.id))).size,3);
+  assert.throws(()=>C.appendWorld(lib,updated,result),/重复/);
+  result.world.entries[1].keys=123;
+  assert.throws(()=>C.appendWorld(lib,plan,result));
+  assert.equal(JSON.stringify(plan),prior);assert.equal(lib.worldBooks.length,0);
+  A.commit(lib,updated);assert.deepEqual(plain(lib.worldBooks[0]),plain(work));
+  assert.throws(()=>C.appendWorld(lib,updated,value),/样稿/);
+});
+test("portable lock lists rehydrate with the recorded ID types, reject stale and duplicate addresses",()=>{
+  const lib=S.emptyLibrary(),backup=root.TAWorkBackup;
+  const card={...A.proposal(lib,'create:character',{character:{name:'Captain'}}),lockedFields:['first_mes'],batchId:'b'};
+  const world={...A.proposal(lib,'create:world',{world:{name:'Atlas',entries:[{comment:'Pier',content:'Text'}]}}),
+    locked:true,lockedEntryIds:['0'],batchId:'b'};
+  world.operations[0].value.entries[0].id=0;
+  const packet={drafts:[{time:1,plan:card},{time:2,plan:world}],records:[],versions:[],limits:[]};
+  const saved=backup.normalize(packet),rows=backup.transfer({},saved,'replace').data.drafts;
+  assert.deepEqual(plain(rows[0].plan.lockedFields),['first_mes']);
+  assert.equal(rows[1].plan.locked,true);assert.deepEqual(plain(rows[1].plan.lockedEntryIds),['0']);
+  assert.ok(C.isLocked(rows[1].plan,0));assert.ok(rows.every(row=>row.revision===row.plan.draftRevision));
+  for(const ids of [[0,'0'],['missing'],[{}],false]){
+    world.lockedEntryIds=ids;assert.throws(()=>backup.normalize(packet),/lockedEntryIds/);
+  }
+  world.lockedEntryIds=[0];
+  for(const fields of [['first_mes','first_mes'],['id'],['__proto__'],false]){
+    card.lockedFields=fields;assert.throws(()=>backup.normalize(packet),/lockedFields/);
+  }
 });
 test("manual world edits preserve metadata and entry zero across rename, removal, insertion and adoption",()=>{
   const lib=S.emptyLibrary();

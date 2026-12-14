@@ -78,6 +78,49 @@
     return Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,copy(row[k])]));
   }
   const entryFields=()=>[...Object.keys(root.NIJANAI.ENTRY_FIELDS),'constant','enabled','position','depth','order','selective'];
+  const titleKey=entry=>(entry.comment ?? '').trim().toLowerCase();
+  const stale='样稿已变化，请重新提出修改要求。';
+  const unlockFirst='请先解锁要修改的栏位或条目。';
+  function isLocked(plan,key){
+    return plan.task==='create:character'
+      ? !!plan.lockedFields?.includes(key)
+      : !!plan.lockedEntryIds?.some(id=>root.TAStore.sameId(id,key));
+  }
+  // A title match helps preserve identity, but is never permission to change a
+  // locked row. Reinsert the complete originals in their previous slots, even
+  // when the reply omitted or reordered them, or shortened the book.
+  function restoreLocked(plan,previous,op,old){
+    if(plan.task==='create:character' && previous.lockedFields?.length){
+      plan.lockedFields=previous.lockedFields.slice();
+      for(const key of plan.lockedFields){
+        if(!Object.hasOwn(root.NIJANAI.CARD_FIELDS,key))throw Error(stale);
+        if(Object.hasOwn(old.value,key))op.value[key]=copy(old.value[key]);
+        else delete op.value[key];
+      }
+      if(isLocked(plan,'name'))op.label=old.label;
+    }else if(plan.task==='create:world' && previous.lockedEntryIds?.length){
+      plan.lockedEntryIds=previous.lockedEntryIds.slice();
+      const idKey=root.TAStore.idKey,locked=new Set(plan.lockedEntryIds.map(idKey));
+      const prior=old.value.entries,names=new Set(),known=new Map();
+      for(const entry of prior){
+        if(locked.has(idKey(entry.id)))names.add(titleKey(entry));
+        else known.set(idKey(entry.id),titleKey(entry));
+      }
+      const revised=op.value.entries.filter(entry=>{
+        const id=idKey(entry.id),name=titleKey(entry);
+        return !locked.has(id) && (!names.has(name) || known.get(id)===name);
+      });
+      const entries=[];
+      let cursor=0;
+      for(const entry of prior){
+        if(locked.has(idKey(entry.id)))entries.push(copy(entry));
+        else if(cursor<revised.length)entries.push(revised[cursor++]);
+      }
+      op.value.entries=entries.concat(revised.slice(cursor));
+    }else return;
+    // Future requests and the editable form must see the retained values too.
+    plan.result=draftResult({...plan,result:undefined});
+  }
   function preserveIds(plan, previous) {
     if (!previous) return plan;
     const reused = new Set(),
@@ -127,7 +170,8 @@
             else unmatched.push(item);
           }
           // A single renamed row can retain its identity after the named matches.
-          const available=prior.filter(row=>!used.has(row));
+          const locked=field==='entries' && new Set(previous.lockedEntryIds?.map(root.TAStore.idKey));
+          const available=prior.filter(row=>!used.has(row) && !(locked && locked.has(root.TAStore.idKey(row.id))));
           if(unmatched.length===1 && available.length===1 && available[0].id!=null)unmatched[0].id=available[0].id;
         }
         if(op.path[0]==='characters'){
@@ -140,6 +184,7 @@
           });
           op.value={...copy(old.value),name:op.value.name,entries};
         }
+        restoreLocked(plan,previous,op,old);
       });
     plan.operations
       .filter((op) => op.path[0] === "graph" && op.path[1] === "edges")
@@ -191,6 +236,7 @@
     if (!source) throw new Error("没有找到可调整的样稿。");
     const changes = AI.proposal(virtual, "edit", result, context);
     if (!changes.operations.length) return { plan: copy(plan), count: 0 };
+    if(changes.operations.some(op=>isLocked(plan,module==='character'?op.field:op.entryId)))throw Error(unlockFirst);
     AI.commit(virtual, changes);
     const updated = root.TAStore.byId(at(virtual, source.path),source.value.id),
       next = copy(plan);
@@ -216,6 +262,59 @@
     return {world:{name:source.name,entries:source.entries.map(e=>picked(e,keys))}};
   }
   const fixed = plan => !!plan.locked || plan.operations.some(op=>op.applied);
+  function changeDraft(plan,action){
+    if(fixed(plan))throw Error(stale);
+    const next={...plan},store=root.TAStore;
+    if(plan.task==='create:character'){
+      const field=action.field;
+      if(!Object.hasOwn(root.NIJANAI.CARD_FIELDS,field))throw Error(stale);
+      next.lockedFields=isLocked(plan,field)?plan.lockedFields.filter(key=>key!==field):[...(plan.lockedFields || []),field];
+    }else if(plan.task==='create:world'){
+      const op=plan.operations.find(item=>item.kind==='add'),entries=op.value.entries;
+      const entry=store.byId(entries,action.entryId);
+      if(!entry)throw Error(stale);
+      const locked=isLocked(plan,entry.id);
+      if(action.remove){
+        if(locked)throw Error(unlockFirst);
+        if(entries.length===1)throw Error('新世界书需要书名和有效条目。');
+        const value={...op.value,entries:entries.filter(item=>!store.sameId(item.id,entry.id))};
+        next.operations=plan.operations.map(item=>item===op?{...op,value}:item);
+        next.result=draftResult({...next,result:undefined});
+        delete next.draftDiff;
+      }else{
+        next.lockedEntryIds=locked?plan.lockedEntryIds.filter(id=>!store.sameId(id,entry.id)):[...(plan.lockedEntryIds || []),entry.id];
+      }
+    }else throw Error(stale);
+    return next;
+  }
+  function appendWorld(lib,plan,result,{recordId,sourceKey}={}){
+    if(plan.task!=='create:world' || fixed(plan))throw Error(stale);
+    // Validate the entire reply before changing the pending draft. In particular
+    // a model cannot supply its own IDs, extensions or a replacement book name.
+    const additions=root.NIJANAI.proposal(lib,plan.task,result).operations[0].value.entries;
+    const next=copy(plan),op=next.operations.find(item=>item.kind==='add'),book=op.value;
+    const titles=new Set(book.entries.map(titleKey));
+    const before=book.entries.length;
+    for(const [index,entry] of additions.entries()){
+      const key=titleKey(entry);
+      if(titles.has(key))continue;
+      titles.add(key);
+      if(result.world.entries[index].order===undefined)entry.order=Math.max(0,100-book.entries.length);
+      book.entries.push(entry);
+    }
+    if(book.entries.length===before)throw Error('返回的条目均与现有标题重复。');
+    if(sourceKey){
+      next.sourceKey=sourceKey;
+      const earlier=plan.operations.find(item=>item.kind==='add').value;
+      root.TAWorkOutcomes.stamp(book,earlier,recordId,sourceKey);
+      if(Array.isArray(earlier.creationRecordKeys)){
+        book.creationRecordKeys=[...new Set([...earlier.creationRecordKeys,...(book.creationRecordKeys || [])])];
+      }
+    }
+    next.result=draftResult({...next,result:undefined});
+    delete next.draftDiff;
+    return next;
+  }
   function modulesToRun(selected,plans,only){
     const fixedKinds=new Set(plans.filter(fixed).map(p=>p.task.slice(7)));
     return Object.keys(root.NIJANAI.MODULES).filter(k=>(only ? k===only : selected.includes(k)) && !fixedKinds.has(k));
@@ -270,13 +369,16 @@
             : mergeEdits(old.value[nested][origin],op.value[nested][i],prior[nested][origin],row);
         });
       }
+      if(kind==='character' && plan.lockedFields?.some(key=>!root.NIJANAI.same(old.value[key],value[key])))throw Error(unlockFirst);
+      if(kind==='world' && plan.lockedEntryIds?.some(id=>!root.NIJANAI.same(
+        root.TAStore.byId(old.value.entries,id),root.TAStore.byId(value.entries,id))))throw Error(unlockFirst);
       return {...copy(old),label:op.label,value,rejected:false};
     });
     delete next.draftDiff;
     return next;
   }
   root.NIJANCreation = {
-    fixed,modulesToRun,stageDrafts,editDraft,draftResult,
+    fixed,modulesToRun,stageDrafts,editDraft,draftResult,isLocked,changeDraft,appendWorld,
     selectedIdeas,
     context,
     mergeResult,

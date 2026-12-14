@@ -5,10 +5,10 @@
   const sameId=(a,b)=>store().sameId(a,b);
   const casesFor=bookId=>ui().state.lib.dialogueTests.filter(row=>sameId(row.bookId,bookId));
   const pending=op=>!op.applied && !op.rejected;
-  const bookEdit=op=>op?.kind==='set' && Array.isArray(op.path) && op.path.length===1 && op.path[0]==='worldBooks';
+  const bookEdit=op=>['set','add-entry','delete-entry'].includes(op?.kind) && Array.isArray(op.path) && op.path.length===1 && op.path[0]==='worldBooks';
   function planBooks(plan) {
     if(!['edit','pair-review'].includes(plan?.task) || !Array.isArray(plan.operations))return [];
-    return [...new Set(plan.operations.filter(op=>bookEdit(op) && pending(op)).map(op=>op.id))];
+    return [...new Map(plan.operations.filter(op=>bookEdit(op) && pending(op)).map(op=>[store().idKey(op.id),op.id])).values()];
   }
   function planLabel(plan) {
     const time=new Date(plan.createdAt).toLocaleString(document.documentElement.lang);
