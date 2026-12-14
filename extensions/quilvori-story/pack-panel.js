@@ -1,0 +1,221 @@
+import { label } from './strings.js';
+
+function node(tag, text, className) {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    if (className) el.className = className;
+    return el;
+}
+function authored(text) {
+    const el = node('bdi', text);
+    el.dataset.noTranslate = '';
+    return el;
+}
+function button(key, handler) {
+    const el = node('button', label(key), 'menu_button');
+    el.type = 'button';
+    el.onclick = handler;
+    return el;
+}
+function issue(error) {
+    const code = error?.code === 'busy' ? 'packBusy' : error?.code;
+    const line = node('div', label(code) || label('request-failed'), 'qs-pack-issue');
+    if (error.name && !(error instanceof Error)) line.prepend(authored(error.name), ' · ');
+    if (error.message && error.message !== error.code) line.append(' · ', authored(error.message));
+    return line;
+}
+
+// A loaded but inactive Quick Reply extension can still save sets. An absent
+// extension cannot import them. Keep this distinction in the final summary.
+function warning(item) {
+    return item.warning === 'quick-unavailable' ? 'quick-disabled' : item.warning;
+}
+
+async function showPack(file, importer, isBusy) {
+    const existing = document.getElementById('quilvori-pack');
+    if (existing?.open) return;
+    existing?.remove();
+    const dialog = node('dialog');
+    dialog.id = 'quilvori-pack';
+    const title = node('h3', label('packImport'));
+    title.id = 'quilvori-pack-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const body = node('div', undefined, 'qs-pack-body');
+    const status = node('div', label('packReading'));
+    status.setAttribute('role', 'status');
+    const footer = node('footer');
+    const close = button('packClose', () => { dialog.close(); dialog.remove(); });
+    const apply = button('packApply', applySelected);
+    apply.hidden = true;
+    footer.append(close, apply);
+    body.append(authored(file.name), status);
+    dialog.append(title, body, footer);
+    dialog.onclose = () => dialog.remove();
+    dialog.oncancel = event => { if (close.disabled) event.preventDefault(); };
+    document.body.append(dialog);
+    dialog.showModal();
+
+    let pack;
+    try {
+        if (isBusy()) { status.textContent = label('packBusy'); return; }
+        if (file.size > globalThis.TAStPack.maxBytes) { status.textContent = label('size'); return; }
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        if (!dialog.open) return;
+        pack = globalThis.TAStPack.parse(content);
+    } catch (error) {
+        status.textContent = label(['size', 'duplicate'].includes(error.code) ? error.code : 'packInvalid');
+        return;
+    }
+
+    const controls = node('fieldset');
+    const list = node('div', undefined, 'qs-pack-list');
+    const mode = node('select'), target = node('select');
+    const targetField = node('label', label('packTarget'));
+    const hint = node('small');
+    const skipped = new Set();
+    const selected = new Set();
+    let plan;
+    if (pack.promptPresets?.length) {
+        const modeField = node('label', label('packMode'));
+        mode.append(new Option(label('packMerge'), 'inject'), new Option(label('packSave'), 'standalone'));
+        let current, names = [];
+        try { ({ current, names } = importer.targets()); }
+        catch (error) { controls.append(issue(error)); }
+        target.dataset.noTranslate = '';
+        for (const name of names) target.add(new Option(name, name));
+        if (names.includes(current)) target.value = current;
+        else mode.value = 'standalone';
+        mode.options[0].disabled = !names.length;
+        modeField.append(mode);
+        targetField.append(target);
+        controls.append(modeField, targetField, hint);
+        mode.onchange = target.onchange = preview;
+    }
+    controls.append(list);
+    body.insertBefore(node('p', label('packTrust')), status);
+    body.insertBefore(controls, status);
+    await preview();
+
+    function count() {
+        status.textContent = label('packSelected') + ' · ' + selected.size;
+        apply.disabled = !selected.size;
+    }
+
+    async function preview() {
+        apply.hidden = true;
+        controls.disabled = true;
+        selected.clear();
+        list.replaceChildren();
+        targetField.hidden = mode.value !== 'inject';
+        hint.textContent = label(targetField.hidden ? 'packSaveHint' : 'packMergeHint');
+        status.textContent = label('packReading');
+        try {
+            plan = await importer.preview(pack, { mode: mode.value || 'standalone', target: target.value });
+            if (!dialog.open) return;
+            for (const item of plan.items) {
+                const row = node('label', undefined, 'qs-pack-row');
+                const check = node('input');
+                check.type = 'checkbox';
+                check.disabled = !!item.error || item.state === 'unchanged';
+                check.checked = !check.disabled && !skipped.has(item.key);
+                if (check.checked) selected.add(item.key);
+                check.onchange = () => {
+                    if (check.checked) { skipped.delete(item.key); selected.add(item.key); }
+                    else { skipped.add(item.key); selected.delete(item.key); }
+                    count();
+                };
+                const detail = node('span', label(item.type) + ' · ');
+                detail.append(authored(item.name));
+                row.append(check, detail);
+                if (item.warning) detail.append(issue({ code: warning(item) }));
+                if (item.error) detail.append(issue({ code: item.error, message: item.message }));
+                else {
+                    const state = node('strong', label(item.state));
+                    state.dataset.state = item.state;
+                    row.append(state);
+                }
+                list.append(row);
+            }
+            apply.hidden = false;
+            count();
+        } catch (error) {
+            status.replaceChildren(issue(error));
+        } finally {
+            controls.disabled = false;
+        }
+    }
+
+    async function applySelected() {
+        if (apply.disabled || apply.hidden || !selected.size) return;
+        if (isBusy()) { status.textContent = label('packBusy'); return; }
+        close.disabled = controls.disabled = apply.disabled = true;
+        status.textContent = label('packWriting');
+        try {
+            const result = await importer.apply(plan, new Set(selected));
+            status.replaceChildren(label('packApplied') + ' · ' + result.applied, ...result.errors.map(issue));
+            const notices = new Set();
+            for (const item of plan.items) {
+                if (item.error === 'quick-unavailable') notices.add(item.error);
+                if (item.warning && selected.has(item.key)) notices.add(warning(item));
+            }
+            for (const code of notices) status.append(issue({ code }));
+        } catch (error) {
+            status.replaceChildren(issue(error));
+        } finally {
+            // A partial write invalidates the preview. Keep warnings in view and
+            // never submit the old selection again, even on a delayed double tap.
+            apply.hidden = true;
+            close.disabled = false;
+            status.scrollIntoView({ block: 'nearest' });
+            close.focus();
+        }
+    }
+}
+
+export function mountPackPanel(importer, isBusy) {
+    if (document.getElementById('quilvori-pack-file')) return;
+    const picker = node('input');
+    picker.id = 'quilvori-pack-file';
+    picker.hidden = true;
+    picker.type = 'file';
+    picker.accept = '.quilvori-st.json,application/json';
+    document.body.append(picker);
+    picker.onchange = () => {
+        const file = picker.files[0];
+        picker.value = '';
+        if (file) showPack(file, importer, isBusy);
+    };
+    // ST normally treats dropped JSON files as characters. Intercept only a
+    // single Quilvori pack and leave its other drop targets alone.
+    document.addEventListener('drop', event => {
+        const files = event.dataTransfer?.files;
+        if (files?.length !== 1 || !files[0].name.toLowerCase().endsWith('.quilvori-st.json')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        document.body.classList.remove('dragover');
+        showPack(files[0], importer, isBusy);
+    }, true);
+
+    const settings = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (settings) {
+        const drawer = node('div', undefined, 'inline-drawer');
+        drawer.id = 'quilvori-pack-settings';
+        const header = node('div', undefined, 'inline-drawer-toggle inline-drawer-header');
+        const icon = node('div', undefined, 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
+        icon.setAttribute('aria-label', label('packImport'));
+        header.append(node('b', label('packImport')), icon);
+        const content = node('div', undefined, 'inline-drawer-content');
+        content.append(node('p', label('packDrop')), button('packBrowse', () => picker.click()));
+        drawer.append(header, content);
+        settings.append(drawer);
+    }
+    const menu = document.getElementById('extensionsMenu');
+    if (menu) {
+        const entry = node('div', undefined, 'list-group-item flex-container flexGap5');
+        entry.id = 'quilvori-pack-wand';
+        entry.setAttribute('role', 'button');
+        entry.append(node('i', undefined, 'fa-solid fa-file-import extensionsMenuExtensionButton'), node('span', label('packImport')));
+        entry.onclick = () => picker.click();
+        menu.append(entry);
+    }
+}

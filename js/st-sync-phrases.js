@@ -2,6 +2,9 @@
 (function (root) {
   'use strict';
   const phrases={
+    '下载酒馆单文件包':['Download SillyTavern pack','SillyTavern用単一ファイルをダウンロード','Скачать пакет SillyTavern одним файлом','SillyTavern 단일 파일 팩 다운로드','ดาวน์โหลดชุด SillyTavern แบบไฟล์เดียว'],
+    '导出酒馆单文件包':['Export SillyTavern pack','SillyTavern用単一ファイルを書き出す','Экспортировать пакет SillyTavern одним файлом','SillyTavern 단일 파일 팩 내보내기','ส่งออกชุด SillyTavern แบบไฟล์เดียว'],
+    '在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。':['Open the Quilvori companion in SillyTavern to preview and select what to import.','SillyTavernでQuilvori拡張機能を開き、内容を確認してインポートする項目を選びます。','Откройте расширение Quilvori в SillyTavern, проверьте содержимое и выберите, что импортировать.','SillyTavern에서 Quilvori 확장 기능을 열고 내용을 미리 본 다음 가져올 항목을 선택하세요.','เปิดส่วนขยาย Quilvori ใน SillyTavern เพื่อดูตัวอย่างและเลือกสิ่งที่จะนำเข้า'],
     '同步到本机酒馆':['Sync to local SillyTavern','ローカルのSillyTavernに同期','Синхронизировать с локальным SillyTavern','로컬 SillyTavern과 동기화','ซิงค์กับ SillyTavern ในเครื่อง'],
     '一键同步到本机酒馆':['Sync all to local SillyTavern','ローカルのSillyTavernに一括同期','Синхронизировать всё с локальным SillyTavern','로컬 SillyTavern에 한 번에 동기화','ซิงค์ทั้งหมดกับ SillyTavern ในเครื่อง'],
     '一键安装/更新到本机酒馆':['Install or update in local SillyTavern','ローカルのSillyTavernにインストール・更新','Установить или обновить в локальном SillyTavern','로컬 SillyTavern에 설치 또는 업데이트','ติดตั้งหรืออัปเดตใน SillyTavern ในเครื่อง'],

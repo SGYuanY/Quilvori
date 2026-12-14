@@ -3,6 +3,7 @@
   'use strict';
   const store=typeof module!=='undefined' && module.exports ? require('./store') : root.TAStore;
   const syncMerge = () => typeof module !== 'undefined' && module.exports ? require('./st-sync-merge') : root.TAStSyncMerge;
+  // <st-pack>
   const encoder = new TextEncoder();
   const imageExtensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };
   const maxFiles = 4096, maxBytes = 256 * 1024 * 1024;
@@ -18,6 +19,7 @@
     }
     return name;
   }
+  // </st-pack>
   // Used by both the standalone browser downloads and the desktop transaction.
   function expressionFiles(character, files) {
     const windows = /^win/i.test(root.process?.platform || root.navigator?.platform || '');
@@ -119,6 +121,10 @@
       } catch (_) { /* Report the affected file by its previewed name. */ }
       throw error('invalid-file',path);
     }
+    checkImage(path,bytes);
+  }
+  // <st-pack>
+  function checkImage(path,bytes) {
     const ext = path.slice(path.lastIndexOf('.')+1).toLowerCase();
     const ascii = (a,b) => String.fromCharCode(...bytes.subarray(a,b));
     const magic = (...expected) => expected.every((byte,i)=>bytes[i]===byte);
@@ -129,6 +135,7 @@
       : ext === 'avif' && ascii(4,8)==='ftyp' && /avif|avis/.test(ascii(8,64));
     if (!valid) throw error('invalid-file',path);
   }
+  // </st-pack>
   function imageType(dataUrl) {
     const match = typeof dataUrl === 'string' && /^data:(image\/[a-z0-9.+-]+)(?:;[^,]*)?,/i.exec(dataUrl);
     if (!match) throw error('invalid-image');
@@ -282,6 +289,7 @@
       +(lib.quickReplySets?.length || assets.length || lib.stickerPacks?.length ? '<p class="help">'+esc(t('表情图的文件名对应酒馆表情标签。快捷回复集可在酒馆的快捷回复设置中启用。'))+'</p>' : '')
       +'<h4>'+esc(t('包内文件'))+'</h4><ul data-files data-no-translate></ul><p class="help" data-zip-help></p>'
       +'<div class="row"><button type="button" class="btn btn-primary" data-zip>'+esc(t('下载 ZIP'))+'</button>'
+      +'<button type="button" class="btn" data-st-pack>'+esc(t('下载酒馆单文件包'))+'</button>'
       +(root.nijanDesktop?.stSyncInspect ? '<button type="button" class="btn" data-install>'+esc(t('同步到本机酒馆'))+'</button>' : '')
       +'</div><p role="status" aria-live="polite" data-bundle-status data-no-translate></p></div>';
     stage.querySelector('.toolbar').after(details);
@@ -318,7 +326,7 @@
       } catch (err) { status.textContent = message(err); }
       for (const button of details.querySelectorAll('button')) button.disabled = !valid;
     }
-    async function run(install) {
+    async function run(action) {
       if (busy) return;
       busy = true;
       const inputs = [...details.querySelectorAll('input,button')];
@@ -327,12 +335,13 @@
         const records = structuredClone(currentPlan()), filename = records[0].card.name + '.zip';
         for (const node of inputs) node.disabled = true;
         status.textContent = t('正在准备资源包…');
-        if (install) {
+        if (action!=='zip') {
           const files = await materialize(records.filter(row=>!row.script && !row.preset),makeCardPng);
           const regex = root.TAFormats.regexToExport(records.filter(row=>row.script).map(row=>row.script));
           const presets = records.filter(row=>row.preset).map(row=>row.preset);
           status.textContent = '';
-          await root.TAStSyncPanel.open({files,regex,presets,mode:'standalone'});
+          if (action==='install') await root.TAStSyncPanel.open({files,regex,presets,mode:'standalone'});
+          else status.textContent = t('已导出')+' '+root.TAStPack.download(records[0].card.name,{files,regex,presets});
         } else {
           const files = await materialize(records,makeCardPng);
           ui.downloadBlob(filename,zip(files));
@@ -348,11 +357,12 @@
     details.addEventListener('toggle',()=>{ if (details.open) preview(); });
     details.addEventListener('change',preview); field('bundle-name').oninput = preview;
     stage.querySelector('#attach-book').addEventListener('change',preview);
-    field('zip').onclick = ()=>run(false);
-    if (field('install')) field('install').onclick = ()=>run(true);
+    field('zip').onclick = ()=>run('zip');
+    field('st-pack').onclick = ()=>run('pack');
+    if (field('install')) field('install').onclick = ()=>run('install');
     queueMicrotask(preview);
   }
-  const api = {segment,expressionFiles,portableStem,quickReplyFilename,validatePaths,validateFiles,checkContent,plan,materialize,zip,mount};
+  const api = {maxFiles,maxBytes,segment,checkImage,expressionFiles,portableStem,quickReplyFilename,validatePaths,validateFiles,checkContent,plan,materialize,zip,mount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TAStBundle = api;
 })(globalThis);

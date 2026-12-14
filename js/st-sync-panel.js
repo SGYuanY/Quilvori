@@ -18,7 +18,10 @@
 
   function open(options) {
     const bridge=root.nijanDesktop;
-    if (!bridge?.stSyncInspect || document.getElementById('st-sync')) return;
+    const existing=document.getElementById('st-sync');
+    if (existing?.open) return;
+    existing?.remove();
+    if (!bridge?.stSyncInspect) return;
     const {t,esc}=root.TAUI, profile=root.TAThemeSTPanel;
     const {files=[],regex=[],presets=[],story=false,mode='standalone',choices,note=''}=structuredClone(options);
     const dialog=document.createElement('dialog');
@@ -241,7 +244,7 @@
     node.story.onchange=node.choices.onchange=()=>during(preview);
     node.apply.onclick=()=>during(()=>write(false),true);
     node.rollback.onclick=()=>during(()=>write(true),true);
-    node.close.onclick=()=>dialog.close();
+    node.close.onclick=()=>{ dialog.close(); dialog.remove(); };
     dialog.oncancel=event=>{ if (busy) event.preventDefault(); };
     dialog.onclose=()=>dialog.remove();
     clearProfile();

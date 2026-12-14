@@ -13,6 +13,7 @@ const device=path.join(sandbox,'sync-device'), external=[], csp=[];
 app.setPath('userData',device); app.setPath('sessionData',device);
 app.on('browser-window-created',(_event,win)=>{
   win.hide();
+  win.webContents.setBackgroundThrottling(false);
   win.webContents.on('console-message',({message})=>{if(/content security policy|violates.*directive/i.test(message)) csp.push(message);});
 });
 app.whenReady().then(()=>session.defaultSession.webRequest.onBeforeRequest((request,done)=>{
@@ -114,6 +115,19 @@ app.whenReady().then(async()=>{
   await click('#st-bundle > summary');
   assert.ok(await run(()=>['bundle-regex','bundle-preset','qr'].every(key=>document.querySelector('#st-bundle [data-'+key+']')?.checked)));
   await run(()=>TAThemeSTPanel.mount(document.createElement('div')));
+  assert.deepEqual(await run(()=>{
+    // Reopen in the same event loop turn, before the queued native close event.
+    const launch=()=>TAStSyncPanel.open({story:true}), current=()=>document.getElementById('st-sync');
+    launch();
+    const first=current();
+    launch();
+    const single=current()===first && document.querySelectorAll('#st-sync').length===1;
+    first.close();
+    launch();
+    const next=current(), replaced=next!==first && next?.open && !first.isConnected;
+    next.querySelector('[data-st-sync=close]').click();
+    return [single,replaced,!current()];
+  }),[true,true,true]);
   await click('#st-bundle [data-install]'); await idle();
   await action('browse');
   assert.equal(await run(()=>document.querySelector('[data-st-sync=user]').options.length),3);

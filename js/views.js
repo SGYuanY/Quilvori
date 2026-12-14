@@ -195,6 +195,22 @@
 
 
   function mountTavernSync(stage, type, current, rows) {
+    const bar = stage.querySelector('.toolbar');
+    const anchor = bar.querySelector('.btn-danger, .note, .authoring-export-help');
+    const pack = document.createElement('button');
+    pack.type = 'button';
+    pack.className = 'btn';
+    pack.dataset.stPack = type;
+    pack.textContent = UI.t('下载酒馆单文件包');
+    pack.disabled = !current;
+    pack.onclick = () => {
+      try {
+        const assets = type==='preset' ? {presets:[current]} : type==='regex'
+          ? {regex:F.regexToExport([current])} : {quickReplySets:[F.qrToExport(current)]};
+        root.TAStPack.download(type==='regex' ? current.scriptName : current.name,assets);
+      } catch (error) { UI.toast(root.TAStPack.message(error),{kind:'error'}); }
+    };
+    bar.insertBefore(pack,anchor);
     if (!root.nijanDesktop?.stSyncInspect) return;
     const button = document.createElement('button');
     button.type = 'button';
@@ -205,8 +221,7 @@
     button.onclick = () => root.TAStSyncPanel.open(type === 'preset'
       ? {presets:[current], mode:'standalone'}
       : {choices:{type,rows,currentId:current.id}});
-    const bar = stage.querySelector('.toolbar');
-    bar.insertBefore(button,bar.querySelector('.btn-danger, .note, .authoring-export-help'));
+    bar.insertBefore(button,anchor);
   }
 
   function prompts(stage) {

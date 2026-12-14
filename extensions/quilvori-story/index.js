@@ -1,12 +1,16 @@
 import './rules.js';
 import { is_send_press, isChatSaving, user_avatar } from '../../../../script.js';
-import { getSortedEntries } from '../../../world-info.js';
+import * as worldInfo from '../../../world-info.js';
+import * as openai from '../../../openai.js';
 import { hasPendingFileAttachment } from '../../../chats.js';
 import { branchChat } from '../../../bookmarks.js';
 import { download } from '../../../utils.js';
 import { label } from './strings.js';
 import { assess, exportTurn, mountCapture, recorded } from './trace.js';
+import { createImporter } from './importer.js';
+import { mountPackPanel } from './pack-panel.js';
 
+const { getSortedEntries } = worldInfo;
 const getContext = () => globalThis.SillyTavern.getContext();
 const { eventSource: bus, eventTypes: events } = getContext();
 const rules = globalThis.TAStoryRules;
@@ -30,6 +34,10 @@ let catalogueKey = '';
 let refreshId = 0;
 let busy = false;
 let hiddenSpeaker = false;
+
+const importBusy = () => busy || generating() || isChatSaving;
+const importer = createImporter(getContext, importBusy, { worldInfoCache: worldInfo.worldInfoCache, openai });
+bus.on(events.APP_READY, () => mountPackPanel(importer, importBusy));
 
 // Only the per-scan candidate copies change. ST retains its normal keyword,
 // recursion, probability and token-budget rules after a story gate opens.

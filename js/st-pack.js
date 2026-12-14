@@ -1,0 +1,262 @@
+/* The v1 JSON document is the interchange boundary. Only the decoder and the
+   native merge rules ship in the companion. No library or provider settings. */
+// <st-pack>
+(function (root) {
+  'use strict';
+  const commonJS = typeof module !== 'undefined' && module.exports;
+  const bundle = commonJS ? require('./st-bundle') : root.TAStBundle;
+  const merge = commonJS ? require('./st-sync-merge') : root.TAStSyncMerge;
+  const {sameValue,idKey,sameId} = commonJS ? require('./store') : root.TAStore;
+  if (commonJS) require('./png');
+  const {maxBytes,maxFiles} = bundle;
+  const format = 'quilvori.st-pack.v1';
+  const lists = ['expressions','worldBooks','regexScripts','quickReplySets','promptPresets'];
+  const types = {png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif'};
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const text = value => typeof value === 'string';
+  const strings = value => Array.isArray(value) && value.every(text);
+  const fail = (code='invalid-file',file='') => { throw Object.assign(new Error(code),{code,file}); };
+  function fields(row,allowed) {
+    if (!object(row) || Object.keys(row).some(k=>!allowed.includes(k))) fail();
+  }
+  function name(value,suffix='') {
+    bundle.segment(value);
+    if (!value.trim() || /\s$|[\u0080-\u009f]|[\ud800-\udfff]/u.test(value)) fail('invalid-name',value);
+    if (suffix) bundle.segment(value+suffix);
+    return value;
+  }
+  function size(source) {
+    if (!text(source)) fail();
+    // At most three UTF-8 bytes per UTF-16 code unit. Avoid a second copy for
+    // ordinary files, and bound the scratch space even for near-limit inputs.
+    if (source.length > maxBytes) fail('size');
+    if (source.length <= maxBytes/3) return;
+    const encoder = new TextEncoder(), buffer = new Uint8Array(65536);
+    let total = 0;
+    for (let offset=0;offset<source.length;) {
+      const {read,written} = encoder.encodeInto(source.slice(offset),buffer);
+      if ((total+=written)>maxBytes) fail('size');
+      offset+=read;
+    }
+  }
+  function bytes(image) {
+    const value = image.base64;
+    if (!text(value) || !value.length || value.length%4 || value.length>maxBytes || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) fail();
+    try {
+      if (Uint8Array.fromBase64) return Uint8Array.fromBase64(value,{lastChunkHandling:'strict'});
+      const raw = atob(value);
+      if (btoa(raw)!==value) fail();
+      const result = new Uint8Array(raw.length);
+      for (let i=0;i<raw.length;i++) result[i]=raw.charCodeAt(i);
+      return result;
+    } catch { fail(); }
+  }
+  function checkImage(image,file) {
+    const ext = file.slice(file.lastIndexOf('.')+1).toLowerCase();
+    if (!Object.hasOwn(types,ext) || image.mime!==types[ext]) fail('invalid-image',file);
+    const data = bytes(image);
+    bundle.checkImage(file,data);
+    return data;
+  }
+  function cardData(data) {
+    const {chara,ccv3} = root.TAPng.cardVariants(data);
+    return ccv3 ?? chara;
+  }
+  function checkCard(image) {
+    fields(image,['name','stem','mime','base64']);
+    const stem = name(image.stem,'.png');
+    if (image.name!==stem) fail('invalid-name',stem);
+    const data = checkImage(image,stem+'.png');
+    let variants;
+    try { variants = root.TAPng.cardVariants(data); } catch { fail(); }
+    if (!Object.keys(variants).length) fail();
+    for (const [key,card] of Object.entries(variants)) {
+      if (card?.spec!==(key==='ccv3'?'chara_card_v3':'chara_card_v2') || card.data?.name!==stem ||
+          (card.name!=null && card.name!==stem) || !text(card.data.description)) fail();
+    }
+  }
+  function checkWorld(book) {
+    fields(book,['name','data']);
+    const {data} = book;
+    if (!object(data) || !object(data.entries) || (data.name!=null && !text(data.name))) fail();
+    for (const [uid,row] of Object.entries(data.entries)) {
+      if (!object(row) || !/^\d+$/.test(uid) || (row.uid!=null && !sameId(row.uid,uid)) ||
+          !text(row.content) || ['key','keysecondary'].some(k=>row[k]!=null && !strings(row[k])) ||
+          (row.disable!=null && typeof row.disable!=='boolean')) fail();
+    }
+  }
+  function checkReplies(set) {
+    if (!object(set) || set.version!==2 || !Array.isArray(set.qrList) ||
+        ['disableSend','placeBeforeInput','injectInput','onlyBorderColor'].some(k=>k in set && typeof set[k]!=='boolean') ||
+        (set.color!=null && !text(set.color)) ||
+        (set.idIndex!=null && (!Number.isSafeInteger(set.idIndex) || set.idIndex<0))) fail();
+    // Quick Reply restores classes using Object.assign. Never accept keys that
+    // can change their prototypes or replace the implementation of a method.
+    const ids = new Set();
+    const unsafe = row => !object(row) || ['__proto__','constructor','prototype','toJSON','init','save','execute',
+      'hookQuickReply','render','renderSettings','rerender','unrender','updateRender','hasContext','dom','settingsDom']
+      .some(key=>Object.hasOwn(row,key));
+    if (unsafe(set)) fail();
+    for (const row of set.qrList) {
+      if (unsafe(row) || ['showLabel','preventAutoExecute','isHidden','executeOnStartup','executeOnUser','executeOnAi',
+        'executeOnChatChange','executeOnGroupMemberDraft','executeOnNewChat','executeBeforeGeneration']
+        .some(k=>k in row && typeof row[k]!=='boolean')) fail();
+      if (!text(row.label) || !text(row.message) || (row.title!=null && !text(row.title)) ||
+          (row.contextList!=null && (!Array.isArray(row.contextList) || row.contextList.some(link=>
+            unsafe(link) || (link.set!=null && !text(link.set)) || (link.isChained!=null && typeof link.isChained!=='boolean'))))) fail();
+      if (row.id!=null) {
+        const key=idKey(row.id);
+        if (key===undefined || ids.has(key)) fail();
+        ids.add(key);
+      }
+    }
+  }
+  function standalone(preset) {
+    // A disable-only section targets existing prompts. In a new preset there
+    // is nothing to turn off, so give it the native empty nine-slot layout.
+    return merge.preset(null,[preset],'standalone').data ??
+      merge.preset(null,[{...preset,disabledIdentifiers:[]}],'standalone').data;
+  }
+  function validate(pack) {
+    fields(pack,['format','character',...lists]);
+    if (pack.format!==format) fail();
+    let count = Object.hasOwn(pack,'character') ? 1 : 0;
+    for (const key of lists) {
+      if (!Object.hasOwn(pack,key)) continue;
+      if (!Array.isArray(pack[key])) fail();
+      count+=pack[key].length;
+    }
+    if (!count) fail();
+    if (count>maxFiles) fail('size');
+    if (Object.hasOwn(pack,'character')) checkCard(pack.character);
+    const targets = new Set();
+    function unique(kind,value) {
+      const key = kind+'/'+value.normalize('NFC').toLowerCase();
+      if (targets.has(key)) fail('duplicate',value);
+      targets.add(key);
+    }
+    for (const image of pack.expressions ?? []) {
+      fields(image,['character','name','mime','base64']);
+      name(image.character); name(image.name);
+      const dot = image.name.lastIndexOf('.');
+      if (dot<=0) fail('invalid-image',image.name);
+      const label = name(image.name.slice(0,dot));
+      // The sprite endpoint replaces an existing label regardless of suffix.
+      unique('sprite',image.character+'/'+label);
+      checkImage(image,image.name);
+    }
+    for (const book of pack.worldBooks ?? []) {
+      checkWorld(book);
+      unique('world',name(book.name,'.json'));
+    }
+    merge.regex({},pack.regexScripts ?? []);
+    const scripts = new Set();
+    for (const script of pack.regexScripts ?? []) {
+      if (!text(script.replaceString) || !Array.isArray(script.placement)) fail();
+      if (scripts.has(script.scriptName)) fail('duplicate',script.scriptName);
+      scripts.add(script.scriptName);
+    }
+    for (const set of pack.quickReplySets ?? []) {
+      checkReplies(set);
+      unique('reply',name(set.name,'.json'));
+    }
+    for (const preset of pack.promptPresets ?? []) {
+      fields(preset,['id','name','blocks','stOrderCharacterId','disabledIdentifiers','data']);
+      unique('preset',name(preset.name,'.json'));
+      if ((preset.id!=null && idKey(preset.id)===undefined) || !sameValue(preset.data,standalone(preset))) fail('invalid-preset');
+    }
+    return pack;
+  }
+  function parse(source) {
+    size(source);
+    let pack;
+    try { pack=JSON.parse(source.replace(/^\uFEFF/,'')); } catch { fail(); }
+    return validate(pack);
+  }
+  const api = {format,maxBytes,maxFiles,bytes,parse,cardData,sameValue,...merge};
+  // </st-pack>
+
+  function base64(data) {
+    if (data.toBase64) return data.toBase64();
+    const parts = [];
+    for (let i=0;i<data.length;i+=0x6000) parts.push(btoa(String.fromCharCode(...data.subarray(i,i+0x6000))));
+    return parts.join('');
+  }
+  // Preserve authored metadata and pixels, including when a source PNG
+  // already has two distinct native editions. Fill only the missing edition.
+  function cardBytes(data) {
+    let variants;
+    try { variants=root.TAPng.cardVariants(data); } catch { fail(); }
+    const {chara,ccv3}=variants;
+    if (chara && ccv3) return data;
+    if (!chara && !ccv3) fail();
+    return root.TAPng.writeCardVariants(data,chara
+      ? {ccv3:{...chara,spec:'chara_card_v3',spec_version:'3.0'}}
+      : {chara:{...ccv3,spec:'chara_card_v2',spec_version:'2.0'}});
+  }
+  function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[]}) {
+    if (![files,regex,presets,worldBooks,quickReplySets].every(Array.isArray)) fail();
+    if (files.length+regex.length+presets.length+worldBooks.length+quickReplySets.length>maxFiles) fail('size');
+    const pack={format,expressions:[],worldBooks:[],quickReplySets:[],
+      regexScripts:regex,promptPresets:[]};
+    let total=0;
+    for (const {path,bytes:data} of files) {
+      if (!text(path) || !(data instanceof Uint8Array) || !data.length) fail();
+      if ((total+=data.length)>maxBytes) fail('size');
+      const parts=path.split('/').map(part=>name(part)), [dir,file,sprite]=parts;
+      if (dir==='characters' && parts.length===2 && file.endsWith('.png')) {
+        if (pack.character) fail('duplicate',file);
+        const stem=file.slice(0,-4);
+        pack.character={name:stem,stem,mime:'image/png',base64:base64(cardBytes(data))};
+      } else if (dir==='characters' && parts.length===3) {
+        const mime=types[sprite.split('.').pop().toLowerCase()];
+        pack.expressions.push({character:file,name:sprite,mime,base64:base64(data)});
+      } else if (parts.length===2 && file.endsWith('.json')) {
+        let native;
+        try { native=root.TAPng.readJsonBytes(data); } catch { fail(); }
+        if (dir==='worlds') pack.worldBooks.push({name:file.slice(0,-5),data:native});
+        else if (dir==='QuickReplies' && file===native?.name+'.json') pack.quickReplySets.push(native);
+        else fail('invalid-layout',path);
+      } else fail('invalid-layout',path);
+    }
+    pack.worldBooks.push(...worldBooks);
+    pack.quickReplySets.push(...quickReplySets);
+    for (const item of presets) {
+      const {id,blocks,stOrderCharacterId,disabledIdentifiers}=item;
+      if (item.name!=null && !text(item.name)) fail('invalid-preset');
+      const preset={name:bundle.portableStem(item.name,'preset'),blocks};
+      if (id!=null) preset.id=id;
+      if (stOrderCharacterId!=null) preset.stOrderCharacterId=stOrderCharacterId;
+      if (disabledIdentifiers!=null) preset.disabledIdentifiers=disabledIdentifiers;
+      pack.promptPresets.push({...preset,data:standalone(preset)});
+    }
+    for (const key of lists) if (!pack[key].length) delete pack[key];
+    return pack;
+  }
+  function serialize(assets) {
+    const pack=assemble(assets);
+    const source=JSON.stringify(pack);
+    size(source);
+    validate(pack);
+    return source;
+  }
+  const create = assets=>JSON.parse(serialize(assets));
+  function download(name,assets) {
+    const file=bundle.portableStem(name,'Quilvori')+'.quilvori-st.json';
+    const ui=root.TAUI;
+    ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}));
+    ui.showExport(file,ui.t('在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'));
+    return file;
+  }
+  function message(error) {
+    const messages={'invalid-name':'文件名不能用于酒馆目录','invalid-image':'无法读取表情图片',
+      'invalid-preset':'提示词预设字段格式无效','duplicate':'文件名或条目标识重复，请检查所选项目。',
+      'size':'资源包最多支持 4096 个文件、256 MiB'};
+    return root.TAUI.t(messages[error?.code] || '文件内容无效')+(error?.file?' · '+error.file:'');
+  }
+  Object.assign(api,{create,serialize,download,message});
+  // <st-pack>
+  if (commonJS) module.exports=api;
+  else root.TAStPack=api;
+})(globalThis);
+// </st-pack>

@@ -385,6 +385,7 @@
     'graph.edges': {text:['label','note']},
   };
   const topRows = Object.keys(rowTypes).filter(key => !key.includes('.'));
+  // <st-pack>
   const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
     Object.prototype.toString.call(value) === '[object Object]';
   const validId = value => (typeof value === 'string' && !!value.trim()) || Number.isSafeInteger(value);
@@ -393,6 +394,7 @@
     const key=idKey(left);
     return key!==undefined && key===idKey(right);
   }
+  // </st-pack>
   function linkedMarkerParts(key){
     let parts;
     try{parts=JSON.parse(key);}catch{return null;}
@@ -434,6 +436,7 @@
     const entries = new Set((book.entries || []).map(entry => idKey(entry.id)));
     return source.entryIds.every(id => validId(id) && entries.has(idKey(id)));
   }
+  // <st-pack>
   const own = (value, field) => Object.hasOwn(value, field);
   function sameValue(a,b) {
     if (a === b) return true;
@@ -442,6 +445,7 @@
     const keys=Object.keys(a);
     return keys.length === Object.keys(b).length && keys.every(key => own(b,key) && sameValue(a[key],b[key]));
   }
+  // </st-pack>
   function invalid(path, message = '存档结构无效') {
     throw new Error((root.TAI18n?.t(message) || message) + ' (' + path + ')');
   }

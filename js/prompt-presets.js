@@ -180,6 +180,7 @@ var TAPromptPresets = (() => {
     return preset;
   }
 
+  // <st-pack>
   /**
    * Older library records may omit optional block fields.
    * @param {{name?: string, blocks?: Partial<PromptBlock>[], stOrderCharacterId?: PromptId}} preset
@@ -212,6 +213,7 @@ var TAPromptPresets = (() => {
     };
   }
 
+  // </st-pack>
   return {presetToExport, presetFromImport, presetOrderScopes};
 })();
 // Keep the classic script global visible to TypeScript. In CommonJS the top-level this is exports.

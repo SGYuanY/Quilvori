@@ -342,16 +342,17 @@
     if(lib.sections.format.on && set?.replies.length)add('QuickReplies/'+bundle.quickReplyFilename(set.name),formats.qrToExport(set));
     return {mode:'inject',files,presets,regex:formats.regexToExport(works.regexScripts)};
   }
-  function syncSections() {
+  function transferSections(download) {
     try {
       const assets=syncPackage(UI.state.lib);
       if(!assets.files.length && !assets.presets.length && !assets.regex.length) {
         UI.toast(UI.t('请先启用需要同步的段落。'));
         return;
       }
+      if (download) return root.TAStPack.download(assets.presets[0]?.name || manuscript('叙翎集段落',root.TAI18n.prefs.lang),assets);
       root.TAStSyncPanel.open({...assets,note:UI.t('优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。')});
     } catch(error) {
-      UI.toast(UI.t(error.code==='invalid-name'?'文件名不能用于酒馆目录':'文件内容无效'),{kind:'error'});
+      UI.toast(root.TAStPack.message(error),{kind:'error'});
     }
   }
   function render(stage) {
@@ -408,10 +409,12 @@
     stage.innerHTML=`<div class="stack section-workshop"><p class="section-intro">${label('blurb.sections')}</p>
       ${Object.entries(groups).map(([key,definition])=>groupCard(key,definition)).join('')}
       <details class="section-transfer"><summary>${label('sections.transfer')}</summary>
+      <button type="button" class="btn" data-st-pack="sections">${label('下载酒馆单文件包')}</button>
       ${root.nijanDesktop?.stSyncInspect?'<button type="button" class="btn btn-primary" id="st-sync-sections">'+label('一键同步到本机酒馆')+'</button>':''}
       <ul>${['sections.stPrompt','sections.stWorld','sections.stRegex','sections.stQuick'].map(key=>'<li>'+label(key)+'</li>').join('')}</ul></details></div>`;
     const transfer=stage.querySelector('#st-sync-sections');
-    if(transfer)transfer.onclick=syncSections;
+    if(transfer)transfer.onclick=()=>transferSections(false);
+    stage.querySelector('[data-st-pack]').onclick=()=>transferSections(true);
     function outputs(key){
       const host=stage.querySelector('[data-section-outputs="'+key+'"]');
       host.replaceChildren(...targets(key,s[key]).map(target=>{

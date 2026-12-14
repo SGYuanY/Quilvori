@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import workshop from '../js/st-pack.js';
+import bundle from '../js/st-bundle.js';
+import merge from '../js/st-sync-merge.js';
+import '../js/formats.js';
+import '../extensions/quilvori-story/pack.js';
+
+const companion=globalThis.TAStPack;
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
+const gate={version:1,id:'light',speaker:'Mara',reveal:'Light the lamp'};
+const book={id:0,name:'Harbor',stBookExtensions:{vendor:{foreign:0}},entries:[{
+  id:'0',stUid:0,keys:['lamp'],constant:true,content:'The pier',category:'Clue',
+  stSettings:{foreign:false},stExtensions:{quilvori_story:gate,vendor:[0,'0']},
+}]};
+const world=TAFormats.bookToWorldInfo(book);
+const card=TAFormats.characterToCard({id:0,name:'Mara',description:'Keeper',stMetadata:{extensions:{vendor:'kept'}}},book);
+const qr=TAFormats.qrToExport({id:'0',name:'Signal',replies:[{id:0,label:'Light',message:'Go',stSettings:{id:0,custom:1}}]});
+const preset={id:0,name:'Narrative',stOrderCharacterId:'0',disabledIdentifiers:[0],
+  blocks:[{id:'0',stIdentifier:'voice',content:'Listen',stSettings:{injection_depth:0}}],
+  api_key:'private fixture',workSource:{characterId:0}};
+const encode=value=>Buffer.from(JSON.stringify(value));
+const png=doc=>TAPng.embedChara(pixel,JSON.stringify(doc));
+const assets={files:[
+  {path:'characters/Mara.png',bytes:png(card)}, {path:'characters/Mara/joy.png',bytes:pixel},
+  {path:'worlds/Harbor.json',bytes:encode(world)}, {path:'QuickReplies/Signal.json',bytes:encode(qr)},
+],regex:TAFormats.regexToExport([{id:0,scriptName:'Echo',findRegex:'/a/g',replaceString:'b'}]),presets:[preset],
+worldBooks:[{name:'Another',data:{entries:{0:{uid:'0',content:'a'}}}}]};
+const sample=workshop.create(assets);
+
+test('the exported native pack is self-contained and identical in the web and companion decoders',()=>{
+  const original=JSON.stringify(assets);
+  const source=workshop.serialize(assets);
+  assert.equal(JSON.stringify(assets),original);
+  assert.equal(source.includes('private fixture'),false);
+  assert.equal(source.includes('workSource'),false);
+  assert.equal(sample.format,'quilvori.st-pack.v1');
+  assert.deepEqual(companion.parse(source),sample);
+  assert.deepEqual(workshop.parse('\uFEFF'+source),sample);
+  const {character,expressions,worldBooks,regexScripts,quickReplySets,promptPresets}=sample;
+  const variants=TAPng.cardVariants(companion.bytes(character));
+  assert.deepEqual(variants.chara,card);
+  assert.deepEqual(variants.ccv3.data,card.data);
+  assert.equal(variants.ccv3.spec,'chara_card_v3');
+  assert.equal(variants.ccv3.data.character_book.entries[0].extensions.quilvori_story.id,'light');
+  assert.deepEqual(Buffer.from(workshop.bytes(expressions[0])),pixel);
+  assert.equal(expressions[0].character,'Mara');
+  assert.deepEqual(worldBooks[0].data,world);
+  assert.equal(worldBooks[0].data.entries['0'].uid,0);
+  assert.equal(worldBooks[0].data.entries['0'].extensions.realmweave_category,'Clue');
+  assert.equal(worldBooks[0].data.entries['0'].foreign,false);
+  assert.deepEqual(worldBooks[0].data.entries['0'].extensions.vendor,[0,'0']);
+  assert.equal(worldBooks[1].data.entries[0].uid,'0');
+  assert.deepEqual(quickReplySets,[qr]);
+  assert.equal(quickReplySets[0].qrList[0].id,0);
+  assert.equal(regexScripts[0].id,0);
+  const [exported]=promptPresets;
+  assert.deepEqual([exported.id,exported.stOrderCharacterId,exported.blocks[0].id,exported.disabledIdentifiers],[0,'0','0',[0]]);
+  assert.deepEqual(exported.data,merge.preset(null,[preset],'standalone').data);
+  assert.deepEqual(exported.data.prompts.filter(row=>row.marker).map(row=>row.identifier),merge.markerIds);
+  for (const [key,value] of Object.entries(sample)) {
+    if (key!=='format') assert.deepEqual(companion.parse(JSON.stringify({format:sample.format,[key]:value}))[key],value);
+  }
+});
+
+test('a V3-only input keeps its authored data and gets a V2 edition for older clients',()=>{
+  const v3={...card,spec:'chara_card_v3',spec_version:'3.0',data:{...card.data,group_only_greetings:['Welcome']}};
+  const doc=workshop.create({files:[{path:'characters/Mara.png',bytes:png(v3)}]});
+  const variants=TAPng.cardVariants(companion.bytes(doc.character));
+  assert.deepEqual(variants.ccv3,v3);
+  assert.deepEqual(variants.chara.data,v3.data);
+  const disabled=workshop.create({presets:[{name:'Off',blocks:[],disabledIdentifiers:[0]}]});
+  assert.equal(disabled.promptPresets[0].data.prompts.filter(row=>row.marker).length,9);
+  assert.deepEqual(companion.parse(JSON.stringify(disabled)),disabled);
+});
+
+function reject(change,code) {
+  const doc=structuredClone(sample);
+  change(doc);
+  for (const pack of [workshop,companion]) {
+    assert.throws(()=>pack.parse(JSON.stringify(doc)),code?{code}:Error,String(change));
+  }
+}
+test('native targets reject traversal, control characters, reserved devices and ambiguous replacements',()=>{
+  for (const name of ['../root','a\\b','C:temp','LPT1','COM².bin','CONIN$','NUL.txt','aux .json',' .',' a ','.hidden',
+    'a\u0001','a\u007f','a\u009f','a\uD800','*','x?y','a"b','bad|target','x'.repeat(251)]) {
+    reject(p=>{p.worldBooks[0].name=name;},'invalid-name');
+  }
+  reject(p=>{p.character.stem='..';});
+  reject(p=>{p.expressions[0].character='a/b';});
+  reject(p=>{p.expressions[0].name='LPT1.png';});
+  reject(p=>{p.quickReplySets[0].name='aux';});
+  reject(p=>{p.promptPresets[0].name='../test';});
+  reject(p=>{p.worldBooks[1].name='HARBOR';},'duplicate');
+  reject(p=>{p.expressions.push({...p.expressions[0],name:'Joy.jpg'});},'duplicate');
+  reject(p=>{p.regexScripts.push({...p.regexScripts[0],id:'0',scriptName:'Other'});},'duplicate');
+  assert.throws(()=>workshop.create({files:[{path:'settings.json',bytes:encode({})}]}),{code:'invalid-layout'});
+});
+
+test('reject damaged metadata, unsafe fields and forged standalone settings before preview',()=>{
+  for (const change of [
+    p=>{p.format='unknown';},p=>{p.character=null;},p=>{p.worldBooks={};},p=>{p.settings={};},
+    p=>{p.character.base64=pixel.toString('base64');},
+    p=>{p.character.base64=Buffer.from(png({...card,data:{...card.data,name:'Other'}})).toString('base64');},
+    p=>{const raw=workshop.bytes(p.character);raw[20]^=1;p.character.base64=Buffer.from(raw).toString('base64');},
+    p=>{p.expressions[0].base64='AA?=';},p=>{p.expressions[0].mime='image/jpeg';},
+    p=>{p.expressions[0].base64=Buffer.from('not a PNG').toString('base64');},
+    p=>{p.worldBooks[0].data.entries=[];},p=>{p.worldBooks[0].data.entries[0].content=42;},
+    p=>{p.regexScripts[0].id={};},p=>{p.regexScripts[0].placement=['scripts'];},
+    p=>{p.quickReplySets[0].version=1;},p=>{p.quickReplySets[0].qrList[0].message=null;},
+    p=>{p.quickReplySets[0].qrList[0].contextList=[JSON.parse('{"__proto__":{}}')];},
+    p=>{p.quickReplySets[0].qrList[0].executeOnUser='yes';},
+    p=>{p.promptPresets[0].data.prompts.pop();},p=>{p.promptPresets[0].data.proxy_password='private';},
+    p=>{p.promptPresets[0].blocks[0].content='altered';},p=>{p.promptPresets[0].disabledIdentifiers=[false];},
+  ]) reject(change);
+  assert.throws(()=>companion.parse('{'));
+  assert.throws(()=>workshop.create({}));
+});
+
+test('limits apply to the UTF-8 document including whitespace and the sum of all assets',()=>{
+  assert.equal(workshop.maxBytes,256*1024*1024);
+  assert.equal(companion.maxFiles,4096);
+  assert.throws(()=>companion.parse(' '.repeat(workshop.maxBytes+1)),{code:'size'});
+  const rows=Array.from({length:4096},(_,i)=>({name:String(i),data:{entries:{}}}));
+  const full={format:workshop.format,worldBooks:rows};
+  assert.equal(companion.parse(JSON.stringify(full)).worldBooks.length,4096);
+  assert.throws(()=>companion.parse(JSON.stringify({...full,quickReplySets:[qr]})),{code:'size'});
+  const source=JSON.stringify({format:workshop.format,worldBooks:[{name:'海岸',data:world}]});
+  const limited={TAStBundle:{...bundle,maxBytes:Buffer.byteLength(source)},TAStSyncMerge:merge,TAStore:globalThis.TAStore,TextEncoder};
+  vm.runInNewContext(readFileSync(new URL('../js/st-pack.js',import.meta.url),'utf8'),limited);
+  assert.equal(limited.TAStPack.parse(source).worldBooks[0].name,'海岸');
+  assert.throws(()=>limited.TAStPack.parse(source+' '),{code:'size'});
+});

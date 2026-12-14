@@ -1148,6 +1148,23 @@
     }catch(error){UI().toast(UI().t(error.message),{kind:'error'});}
     finally{unlock();}
   }
+  async function transferBundle(button){
+    const s=data(),bundle=root.TACreationBundle;
+    if(s.busy || button.disabled)return;
+    const sync=button.hasAttribute('data-bundle-sync');
+    const batchId=button.dataset.bundleSync ?? button.dataset.stPack;
+    button.disabled=true;
+    try{
+      const plans=bundle.packPlans(s.plans,s.receipt?.bundle);
+      const {name,assets}=await bundle.transfer(lib(),plans,batchId,UI().t);
+      if(sync)root.TAStSyncPanel.open(assets);
+      else root.TAStPack.download(name,assets);
+    }catch(error){
+      const message=error.code && error.code!=='card.localPortrait'?root.TAStPack.message(error):UI().t(error.message);
+      UI().toast(message,{kind:'error'});
+    }
+    finally{button.disabled=false;}
+  }
   async function undoBundle(s){
     const receipt=s.receipt,next=structuredClone(lib()),plans=structuredClone(receipt.bundle.plans);
     AI().undo(next,receipt);
@@ -1703,13 +1720,32 @@
     }
     const result=s.receipt?.bundle;
     const card=result && root.TAStore.byId(lib().characters,result.cardId);
+    const packages=new Map();
+    for(const plan of bundle.packPlans(plans,result)){
+      const id=root.TAStore.idKey(plan.batchId);
+      if(id===undefined)continue;
+      if(!packages.has(id))packages.set(id,new Set());
+      packages.get(id).add(plan.task);
+    }
+    const resultId=root.TAStore.idKey(result?.batchId);
+    const transfer=id=>{
+      const tasks=packages.get(id);
+      if(!tasks || (tasks.size<2 && (counts.get(id) || 0)<2 && id!==resultId))return '';
+      packages.delete(id);
+      const button=(key,label)=>`<button type="button" class="btn btn-small" data-${key}="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t(label))}</button>`;
+      // A desktop character install accepts at most one standalone world book.
+      const sync=root.nijanDesktop?.stSyncInspect && !['character','world','sections'].every(k=>tasks.has('create:'+k));
+      return button('st-pack','导出酒馆单文件包')+(sync?button('bundle-sync','同步到本机酒馆'):'');
+    };
     const action=(key,label)=>`<button type="button" class="btn btn-small" data-bundle-${key}>${esc(UI().t(label))}</button>`;
     const bar=result && s.mode!=='pair' ? `<div class="paper bundle-result" role="status"><strong>${esc(UI().t('整套草稿已采纳'))}</strong>
-      ${card?action('open','打开角色卡')+action('png','一键导出成品 PNG'):''}${result.status?action('workshop','去状态栏工坊继续调'):''}</div>` : '';
+      ${card?action('open','打开角色卡')+action('png','一键导出成品 PNG'):''}${result.status?action('workshop','去状态栏工坊继续调'):''}
+      ${counts.has(resultId)?'':transfer(resultId)}</div>` : '';
     return bar+plans.map(plan=>{
       const id=root.TAStore.idKey(plan.batchId),offer=counts.get(id)>=2 && !first.has(id);
       first.add(id);
-      return (offer?`<button type="button" class="btn btn-primary" data-adopt-bundle="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t('整套采纳并自动绑定'))}</button>`:'')+
+      const actions=(offer?`<button type="button" class="btn btn-primary" data-adopt-bundle="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t('整套采纳并自动绑定'))}</button>`:'')+transfer(id);
+      return (actions?'<div class="row">'+actions+'</div>':'')+
         root.TAStudioDrafts.delivery(plan)+preview(plan);
     }).join('');
   }
@@ -2472,6 +2508,7 @@
     });
     bind("#ai-undo", "click", undo);
     for(const button of stage.querySelectorAll('[data-adopt-bundle]'))button.onclick=()=>adoptBundle(button.dataset.adoptBundle);
+    for(const button of stage.querySelectorAll('[data-st-pack],[data-bundle-sync]'))button.onclick=()=>transferBundle(button);
     const bundle=s.receipt?.bundle, bundleCard=()=>root.TAStore.byId(lib().characters,bundle?.cardId);
     bind('[data-bundle-open]','click',()=>{const card=bundleCard();if(card)root.TASearch.open({kind:'character',id:card.id,field:'name',selectOnly:true});});
     bind('[data-bundle-png]','click',async()=>{
