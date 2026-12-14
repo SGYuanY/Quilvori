@@ -49,6 +49,7 @@ try {
     'context-assembler':'context-assembler-ui.cjs',
     'lore-cascade':'lore-cascade-ui.cjs',
     'playtest':'playtest-ui.cjs',
+    'v1100-playtest-sandbox':'v1100-playtest-sandbox-ui.cjs',
     'writing-sources':'writing-source-ui.cjs',
     'writing-record-recovery':'writing-record-recovery-ui.cjs',
     'writing-source-revisions':'writing-source-revisions-ui.cjs',

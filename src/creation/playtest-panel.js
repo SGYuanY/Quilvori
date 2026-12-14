@@ -7,10 +7,11 @@
   const byId=(rows,id)=>root.TAStore.byId(rows,id);
   const panel=()=>document.querySelector('[data-playtest-panel]');
   let session=null,input='',editing=null,beforeEdit='',issue='',cacheIssue='',timer=null,job=null,saving=false,view='next';
+  let raw=false,direct=false,filters={regex:[],quick:[]},disposeDisplay;
   function persist(){
     clearTimeout(timer);timer=null;
     if(!session)return;
-    try{sessionStorage.setItem(key,JSON.stringify({session,input,editing,beforeEdit,issue}));cacheIssue='';}
+    try{sessionStorage.setItem(key,JSON.stringify({session,input,editing,beforeEdit,issue,filters}));cacheIssue='';}
     catch{cacheIssue='playtest.cacheFull';}
     panel()?.paintNotices();
   }
@@ -21,14 +22,18 @@
   function initialize(preferredCardId){
     if(session)return;
     try{
-      const raw=sessionStorage.getItem(key);
-      if(raw){
-        const value=JSON.parse(raw);
+      const cached=sessionStorage.getItem(key);
+      if(cached){
+        const value=JSON.parse(cached);
         if(!value || !core.validSession(value.session))throw Error();
         session=value.session;input=typeof value.input==='string'?value.input:'';
         editing=Number.isInteger(value.editing) && session.messages[value.editing]?value.editing:null;
         beforeEdit=editing!==null && typeof value.beforeEdit==='string'?value.beforeEdit:'';
         issue=typeof value.issue==='string'?value.issue:'';
+        for(const kind of ['regex','quick']){
+          const rows=value.filters?.[kind],works=kind==='regex'?library().regexScripts:library().quickReplySets;
+          if(Array.isArray(rows))filters[kind]=rows.filter(row=>typeof row?.checked==='boolean' && byId(works,row.id));
+        }
         view=!input && editing===null && session.lastInspection?'sent':'next';return;
       }
     }catch{cacheIssue='playtest.cacheRead';}
@@ -36,6 +41,7 @@
     session=core.createSession({bookId:book?.id,contextWindow:model().capabilities().context || 8192,...bookDefaults(book)},card);
   }
   function reset(){
+    disposeDisplay?.();raw=direct=false;filters={regex:[],quick:[]};
     const previous=job;job=null;previous?.controller.abort();
     clearTimeout(timer);timer=null;session=null;editing=null;input=beforeEdit=issue=cacheIssue='';view='next';
     try{sessionStorage.removeItem(key);}catch{cacheIssue='playtest.cacheFull';}
@@ -71,7 +77,8 @@
     try{
       const result=await model().chat(built.modelMessages,{signal:active.controller.signal,label:t('tab'),scopeSummary:t('scope')});
       if(job!==active)return;
-      session=core.finishTurn(base,built,result.text,result.record.reasoning,inspection);
+      session=regenerate ? core.addSwipe(session,built,result.text,result.record.reasoning,inspection)
+        : core.finishTurn(base,built,result.text,result.record.reasoning,inspection);
       if(!panel())ui().toast(t('ready'),{id:'playtest-result',kind:'success',
         action:{label:t('return'),onClick:()=>root.NIJANStudio.openPlaytest()}});
     }catch(error){
@@ -93,6 +100,8 @@
         if(answer!=='restart' || expected!==session || job || saving){redraw();return;}
       }
       if(card && !byId(library().characters,card.id)){errorToast(Error('playtest.stale'));redraw();return;}
+      direct=false;
+      if(!root.TAStore.sameId(card?.id,session.cardId))filters.quick=[];
       session=core.createSession(selection,card);input=beforeEdit=issue='';editing=null;view='next';persist();redraw();
     }catch(error){errorToast(error);redraw();}
   }
@@ -103,7 +112,7 @@
     try{
       if(!await ui().flush() || session!==owner)throw Error('playtest.stale');
       const lib=library(),book=byId(lib.worldBooks,last.bookId);
-      if(!book || !root.TAStore.sameId(book.id,owner.bookId))throw Error('playtest.stale');
+      if(!book)throw Error('playtest.stale');
       if(byId(lib.dialogueTests,last.savedId))return;
       const test=core.toDialogueTest(owner,last,book,root.TAStore.uid);
       if(byId(lib.dialogueTests,test.id))throw Error('playtest.stale');
@@ -111,10 +120,38 @@
       root.TAStore.verify(candidate);
       // Appending also changes the collection's order, as in the world editor's new-case path.
       await ui().commitLibrary(candidate);
-      if(session===owner){session={...owner,turns:[...owner.turns.slice(0,-1),{...last,savedId:test.id}]};persist();}
+      if(session===owner){session=core.markCaseSaved(owner,test.id);persist();}
       ui().toast(t('saved',{name:test.name}),{kind:'success'});
     }catch(error){errorToast(error);}
     finally{saving=false;redraw();}
+  }
+  async function saveExample(index,card){
+    if(job || saving || editing!==null || !root.TAStore.sameId(card.id,session.cardId))return;
+    const owner=session,expected=structuredClone(card);
+    saving=true;redraw();
+    try{
+      if(!await ui().flush() || session!==owner)throw Error('playtest.stale');
+      const lib=library(),current=byId(lib.characters,owner.cardId);
+      if(!root.TAStore.sameValue(current,expected))throw Error('资料库已变化，请重新打开。');
+      const updated={...current,mes_example:core.appendExample(owner,index,current.mes_example),updatedAt:new Date().toISOString()};
+      const next={...lib,characters:lib.characters.map(row=>root.TAStore.sameId(row.id,current.id)?updated:row)};
+      await root.TAHistory.commitWorks(next,[['characters',expected]],{reason:'收进对话示例前',
+        historyRequired:true,recordChanges:true,scopes:[['characters',current.id]]});
+      ui().toast(tr('已收进角色卡的对话示例，可在角色卡历史中撤销。'),{kind:'success'});
+    }catch(error){errorToast(error);}
+    finally{saving=false;redraw();}
+  }
+  async function switchSwipe(index,choice){
+    if(job || saving || editing!==null)return;
+    const owner=session;
+    if(index<owner.messages.length-1){
+      const answer=await ui().ask({title:tr('切换候选回复'),body:tr('切换这条回复会删除后续对话和候选回复。继续吗？'),
+        actions:[{id:'cancel',label:tr('取消')},{id:'switch',label:tr('切换候选回复'),kind:'btn-primary'}]});
+      if(answer!=='switch' || owner!==session || job || saving || editing!==null)return;
+    }
+    try{
+      session=core.selectSwipe(owner,index,choice);view=session.lastInspection?'sent':'next';issue='';persist();redraw();
+    }catch(error){errorToast(error);}
   }
   function el(tag,text,cls){
     const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;
@@ -175,16 +212,221 @@
     const label=el('label',null,'check');label.append(recursive,el('span',tr('递归扫描')));box.append(label);
     return box;
   }
-  function transcriptMessage(message,index){
+  // Only explicit choices override the links of the current card and book.
+  function checklist(kind,rows,linked,change){
+    const box=details(tr(kind==='regex'?'试聊启用资料库正则':'试聊快捷回复集')),list=el('div',null,'playtest-options');
+    box.className='assembler-fold';box.hidden=!rows.length;
+    if(kind==='regex')box.dataset.playtestRegexPicker='';
+    else box.dataset.playtestQuickPicker='';
+    const count=el('small',null,'help'),selected=()=>rows.filter(row=>byId(filters[kind],row.id)?.checked ?? linked(row));
+    const refresh=()=>{count.textContent=' · '+selected().length+' / '+rows.length;};
+    box.firstChild.append(count);box.append(list);
+    for(const row of rows){
+      const label=el('label',null,'check'),check=el('input');check.type='checkbox';
+      if(kind==='regex')check.dataset.playtestRegex=row.id;
+      else check.dataset.playtestQuickSet=row.id;
+      check.checked=byId(filters[kind],row.id)?.checked ?? linked(row);
+      check.onchange=()=>{
+        filters[kind]=filters[kind].filter(item=>!root.TAStore.sameId(item.id,row.id));
+        filters[kind].push({id:row.id,checked:check.checked});
+        refresh();schedulePersist();change();
+      };
+      label.append(check,authored('span',(kind==='regex'?row.scriptName:row.name) || String(row.id)));
+      if(linked(row))label.append(el('small',tr('已关联作品'),'help'));
+      list.append(label);
+    }
+    refresh();return {box,selected};
+  }
+  function quickReplies(lib,card,book,compose){
+    const linked=set=>root.TAStore.sameId(set.workSource?.characterId,card?.id) || root.TAStore.sameId(set.workSource?.bookId,book?.id);
+    const picker=checklist('quick',lib.quickReplySets,linked,refresh);
+    const bar=el('div',null,'playtest-replies'),buttons=el('div',null,'row'),label=el('label',null,'check'),sendNow=el('input');
+    sendNow.type='checkbox';sendNow.dataset.playtestDirect='';sendNow.checked=direct;
+    sendNow.onchange=()=>{direct=sendNow.checked;};
+    label.append(sendNow,el('span',tr('点击直接发送')));bar.append(buttons,label);
+    function connection(ok){
+      sendNow.disabled=!ok || !!job || saving || editing!==null;
+      for(const button of buttons.children)button.disabled=!!job || saving || editing!==null;
+    }
+    function refresh(){
+      buttons.replaceChildren();
+      for(const set of picker.selected())for(const reply of set.replies){
+        if(!reply.message?.trim())continue;
+        const button=action('quick-reply',reply.label || reply.title || reply.message,()=>{
+          if(job || saving || editing!==null)return;
+          const persona=byId(lib.personas,session.personaId),player=persona && root.TAPersonas.writing(persona);
+          const message=reply.message.replace(/\{\{(char|user)\}\}/gi,(_,key)=>key.toLowerCase()==='char'?card?.name || 'Character':player?.name || 'User');
+          compose.value+=(compose.value && !compose.value.endsWith('\n')?'\n':'')+message;
+          compose.dispatchEvent(new Event('input',{bubbles:true}));
+          if(direct && canSend())void send();
+          else compose.focus();
+        });
+        button.dataset.noTranslate='';button.title=reply.title || reply.message;buttons.append(button);
+      }
+      bar.hidden=!buttons.childElementCount;connection(canSend());
+    }
+    refresh();return {bar,picker:picker.box,connection};
+  }
+  function applies(script,role){
+    if(!script || script.disabled || script.promptOnly || typeof script.findRegex!=='string')return false;
+    const p=script.placement;
+    if(role==='user')return Array.isArray(p) && p.includes(1);
+    return role==='assistant' && (p==null || Array.isArray(p) && (!p.length || p.includes(2)));
+  }
+  // A cache entry belongs to an immutable message, never to its position in the log.
+  // The display result and its HTML stay outside both session storage and buildTurn.
+  const displayCache=new WeakMap();
+  async function transform(runner,scripts,content,active){
+    const errors=[];
+    let hits=0,text=content;
+    for(const script of scripts){
+      if(!active())return;
+      try{
+        // Match the card preview's SillyTavern replacement macro. The Worker resolves $&.
+        const replacement=String(script.replaceString ?? '').replace(/\{\{match\}\}/gi,()=>'$&');
+        const [trial]=await runner.run(script.findRegex,[text],replacement);
+        if(!active())return;
+        if(!trial.ok)throw Error(trial.error);
+        if(!trial.matches.length)continue;
+        hits++;
+        text=trial.replaced;
+        if(text.length>root.TAStatusPreview.inputLimit){
+          text=text.slice(0,root.TAStatusPreview.inputLimit);
+          errors.push(tr('预览已达到长度或复杂度上限。'));
+          break;
+        }
+      }catch(error){
+        if(!active())return;
+        errors.push([script.scriptName,tr(error.message)].filter(Boolean).join(' · '));
+      }
+    }
+    return {text,hits,errors};
+  }
+  function paintResult(row,result){
+    const {box,message}=row,body=box.querySelector('.playtest-output');
+    row.refreshMotion=null;
+    body.replaceChildren();
+    const plain=authored('p',message.content,'playtest-text'),preview=el('div');
+    preview.append(plain);body.append(preview);
+    if(!result || (!result.hits && !result.errors.length))return;
+    const {hits,text,errors}=result,meta=el('div',null,'playtest-effects');
+    if(hits){
+      const label=el('small',t('hits',{n:hits}),'help');label.dataset.playtestHits=hits;
+      const toggle=action('toggle-raw','',()=>{original=!original;paint();});
+      let original=false;
+      function paint(){
+        toggle.textContent=tr(original?'渲染效果':'原始文本');
+        row.refreshMotion=null;
+        if(!original && /<[a-z][\w:-]*(?=[\s/>])/i.test(text)){
+          const frame=authored('iframe',null,'playtest-preview');
+          frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');
+          frame.title=tr('状态栏渲染预览');
+          row.refreshMotion=()=>{frame.srcdoc=root.TAStatusPreview.srcdoc(text,{motion:document.documentElement.dataset.motion});};
+          row.refreshMotion();preview.replaceChildren(frame);
+        }else{
+          plain.textContent=original?message.content:text;preview.replaceChildren(plain);
+        }
+      }
+      meta.append(label,toggle);paint();
+    }
+    body.append(meta);
+    for(const error of errors){
+      const note=authored('small',error);note.dataset.playtestError='';meta.append(note);
+    }
+  }
+  function displayTools(history,rows,lib,card){
+    const embedded=card?.stMetadata?.extensions?.regex_scripts;
+    const local=Array.isArray(embedded)?embedded:[];
+    const available=lib.regexScripts.filter(script=>(applies(script,'assistant') || applies(script,'user')) &&
+      !local.some(item=>root.TAStore.sameId(item?.id,script.id)));
+    const picker=checklist('regex',available,()=>false,render);
+    const modes=el('div',null,'playtest-modes'),runners=[];
+    for(const id of ['rendered','raw']){
+      const button=action(id,tr(id==='raw'?'原始文本':'渲染效果'),()=>{raw=id==='raw';render();});modes.append(button);
+    }
+    let generation=0;
+    function cancel(){
+      generation++;
+      for(const runner of runners)runner.cancel();
+      runners.length=0;
+    }
+    function render(){
+      cancel();
+      for(const button of modes.children){
+        const pressed=(button.dataset.playtestAction==='raw')===raw;
+        button.setAttribute('aria-pressed',String(pressed));button.classList.toggle('btn-primary',pressed);
+      }
+      const scripts=[...local,...picker.selected()],queue=[],current=generation;
+      const active=()=>current===generation && history.isConnected;
+      const chains=new Map();
+      for(const row of rows){
+        const {message,box}=row;
+        if(!chains.has(message.role)){
+          const chain=raw?[]:scripts.filter(script=>applies(script,message.role));
+          const signature=JSON.stringify([root.TAI18n.prefs.lang,chain.map(s=>[s.scriptName,s.findRegex,s.replaceString])]);
+          chains.set(message.role,{chain,signature});
+        }
+        const {chain,signature}=chains.get(message.role),cached=displayCache.get(message);
+        const result=chain.length && cached?.signature===signature?cached.result:null;
+        paintResult(row,result);
+        const pending=!!chain.length && !result;box.setAttribute('aria-busy',String(pending));
+        if(pending)queue.push({row,chain,signature});
+      }
+      // Keep timeouts local to one message. Bound concurrency and start with the newest reply.
+      async function run(runner){
+        while(active() && queue.length){
+          const {row,chain,signature}=queue.pop();
+          const result=await transform(runner,chain,row.message.content,active);
+          if(!active())return;
+          if(!result.errors.length)displayCache.set(row.message,{signature,result});
+          const atEnd=history.scrollHeight-history.scrollTop-history.clientHeight<40;
+          paintResult(row,result);row.box.setAttribute('aria-busy','false');
+          if(atEnd)history.scrollTop=history.scrollHeight;
+        }
+      }
+      const count=Math.min(2,queue.length);
+      for(let i=0;i<count;i++){
+        const runner=root.TARegexRunner.createRunner();runners.push(runner);void run(runner);
+      }
+    }
+    const observer=new MutationObserver(records=>{
+      if(!history.isConnected){dispose();return;}
+      if(records.some(record=>record.attributeName==='data-motion'))for(const row of rows)row.refreshMotion?.();
+    });
+    function dispose(){
+      observer.disconnect();cancel();
+      if(disposeDisplay===dispose)disposeDisplay=null;
+    }
+    disposeDisplay=dispose;
+    observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-motion']});
+    observer.observe(document.body,{childList:true,subtree:true});
+    return {picker:picker.box,modes,render};
+  }
+  function transcriptMessage(message,index,card){
     const box=el('article',null,'playtest-message');box.dataset.role=message.role;
     const heading=el('div',null,'playtest-message-head');
     heading.append(el('strong',tr('persona.'+message.role+'Role')));
     if(index!==null){
+      const busy=!!job || saving || editing!==null;
+      if(message.swipes){
+        const current=message.swipeIndex,total=message.swipes.length,group=el('div',null,'playtest-swipes');
+        const prev=action('swipe-prev','‹',()=>switchSwipe(index,current-1)),next=action('swipe-next','›',()=>switchSwipe(index,current+1));
+        prev.setAttribute('aria-label',tr('上一个候选回复'));next.setAttribute('aria-label',tr('下一个候选回复'));
+        prev.disabled=busy || current===0;next.disabled=busy || current===total-1;
+        const counter=el('span',(current+1)+' / '+total);counter.dataset.playtestSwipe='';
+        group.append(prev,counter,next);heading.append(group);
+      }
+      if(card && message.role==='assistant' && !message.greeting && session.messages[index-1]?.role==='user'){
+        const save=action('save-example',tr('收进对话示例'),()=>saveExample(index,card));
+        save.disabled=busy;heading.append(save);
+      }
       const edit=action('edit-message',tr('编辑'),()=>startEdit(index));edit.disabled=!!job || saving;edit.dataset.index=index;heading.append(edit);
     }
     const thought=details(t('reasoning'));thought.className='playtest-reasoning';thought.hidden=!message.reasoning;
     thought.append(authored('pre',message.reasoning || ''));
-    const output=authored('p',message.content,'playtest-text');box.append(heading,thought,output);return box;
+    const output=el('div',null,'playtest-output');
+    if(index===null)output.append(authored('p',message.content,'playtest-text'));
+    box.append(heading,thought,output);return box;
   }
   function startEdit(index){
     if(job || saving || !session.messages[index])return;
@@ -193,11 +435,16 @@
     panel()?.querySelector('[data-playtest-input]')?.focus();
   }
   function mount(host,preferredCardId){
+    disposeDisplay?.();
     initialize(preferredCardId);
     const lib=library(),card=byId(lib.characters,session.cardId),book=byId(lib.worldBooks,session.bookId);
     const setup=controls(lib),layout=el('div',null,'playtest-layout'),left=el('section',null,'playtest-chat'),right=el('aside',null,'playtest-inspector');
     const history=el('div',null,'playtest-history');history.setAttribute('role','log');history.setAttribute('aria-label',tr('assembler.history'));
-    session.messages.forEach((m,i)=>{if(!(job?.regenerate && i===session.messages.length-1 && m.role==='assistant'))history.append(transcriptMessage(m,i));});
+    const rows=[];
+    session.messages.forEach((message,i)=>{
+      if(job?.regenerate && i===session.messages.length-1 && message.role==='assistant')return;
+      const box=transcriptMessage(message,i,card);history.append(box);rows.push({message,box});
+    });
     let live=null;
     if(job){
       const record=model().recordFor(job.controller.signal);
@@ -209,6 +456,10 @@
     const connection=el('div',null,'row'),connectionName=authored('span',null,'help');
     const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());connection.append(connectionName,settings);
     const compose=authored('textarea');compose.rows=3;compose.value=input;compose.dataset.playtestInput='';
+    const display=displayTools(history,rows,lib,card),quick=quickReplies(lib,card,book,compose);
+    const tools=el('div',null,'playtest-tools');tools.append(display.picker,quick.picker);
+    tools.hidden=display.picker.hidden && quick.picker.hidden;
+    connection.append(display.modes);
     const actions=el('div',null,'row');
     const submit=action('send',editing===null?t('send'):t('applyEdit'),()=>{
       if(editing===null){void send();return;}
@@ -219,7 +470,7 @@
     const previous=action('edit',t('edit'),()=>startEdit(session.messages.length-1));
     const clear=action('restart',t('restart'),()=>restart(session,card));
     actions.append(submit,cancelEdit,stop,again,previous,clear);
-    left.append(connection,history,notices,field(editing===null?t('input'):t('editing'),compose),actions);
+    left.append(connection,history,notices,quick.bar,field(editing===null?t('input'):t('editing'),compose),actions);
     const lens=el('select');lens.dataset.playtestView='';opt(lens,'next',t('next'));opt(lens,'sent',t('sent'));
     const overview=el('div',null,'assembler-metrics'),categories=el('ul',null,'assembler-legend');
     const total=el('strong'),bar=el('div',null,'assembler-bar'),warning=el('p',null,'assembler-warning');
@@ -242,7 +493,7 @@
     const footer=el('div',null,'row playtest-footer');footer.append(caseButton,target,revise);
     const positionNote=el('small',tr('assembler.position9'),'help');positionNote.hidden=byId(lib.personas,session.personaId)?.position!==9;
     right.append(el('h3',t('inspector')),field(t('view'),lens),overview,positionNote,source,activation,story,footer);
-    layout.append(left,right);host.replaceChildren(setup,layout);
+    layout.append(left,right);host.replaceChildren(setup,tools,layout);display.render();
     let displayed=null,frame=null;
     const percent=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
     host.paintNotices=()=>{notices.textContent=[issue,cacheIssue?tr(cacheIssue):'',job?t('running'):''].filter(Boolean).join(' · ');notices.hidden=!notices.textContent;};
@@ -255,14 +506,15 @@
     };
     host.paintConnection=()=>{
       const ok=canSend(),busy=!!job || saving,last=session.messages.at(-1);
+      quick.connection(ok);
       connectionName.textContent=ok?model().load().model:t('noModel');settings.disabled=!!job;
       submit.disabled=busy || (editing===null && (!ok || (!input.trim() && last?.role!=='user'))) || (editing!==null && !input.trim());
-      compose.disabled=busy;stop.hidden=!job;again.disabled=busy || editing!==null || !!input.trim() || !ok || last?.role!=='assistant' ||
+      compose.disabled=busy;stop.hidden=!job;again.disabled=busy || editing!==null || !!input.trim() || !ok || last?.role!=='assistant' || last.greeting ||
         session.messages.at(-2)?.role!=='user';
       previous.disabled=busy || editing!==null || !session.messages.length;clear.disabled=busy;
       lens.disabled=!!job;lens.options[1].disabled=!job && !session.lastInspection;
-      const sent=session.turns.at(-1);
-      caseButton.disabled=busy || view!=='sent' || !session.lastInspection || !root.TAStore.sameId(sent?.bookId,book?.id) || !!byId(lib.dialogueTests,sent?.savedId);
+      const sent=session.turns.at(-1),sentBook=byId(lib.worldBooks,sent?.bookId);
+      caseButton.disabled=busy || view!=='sent' || !session.lastInspection || !sentBook || !!byId(lib.dialogueTests,sent?.savedId);
       target.disabled=revise.disabled=busy || (!card && !book);
     };
     function drawMessages(){
@@ -295,6 +547,10 @@
       try{displayed=job?.inspection || (view==='sent' && session.lastInspection) || core.inspect(core.buildTurn(nextState(),library()));}
       catch(e){displayed=null;error=tr(e.message);}
       lens.value=job?'sent':view;bar.replaceChildren();categories.replaceChildren();
+      // A swipe may have been sent with a different book than the next-turn selection.
+      const origin=!job && view==='sent' && session.lastInspection && byId(lib.worldBooks,session.turns.at(-1)?.bookId);
+      caseButton.textContent=t('saveCase');
+      if(origin && !root.TAStore.sameId(origin.id,book?.id))caseButton.append(authored('span',' · '+origin.name));
       total.textContent=displayed?t('usage',{used:displayed.totalTokens,limit:displayed.contextWindow}):error;
       warning.hidden=!displayed?.overLimit;warning.textContent=displayed?.overLimit?tr('assembler.over',{n:displayed.totalTokens-displayed.contextWindow}):'';
       for(const [key,stat] of Object.entries(displayed?.byCategory || {})){
@@ -330,6 +586,7 @@
     }
     host.paintNotices();drawInspection();updateBadge();history.scrollTop=history.scrollHeight;
   }
-  root.addEventListener?.('pagehide',()=>{if(session)persist();});
+  root.addEventListener?.('pagehide',()=>{disposeDisplay?.();if(session)persist();});
+  root.addEventListener?.('pageshow',event=>{if(event.persisted)redraw();});
   root.TAPlaytestPanel={mount,reset,running:()=>!!job,paintConnection:()=>panel()?.paintConnection?.(),updateBadge};
 })(globalThis);

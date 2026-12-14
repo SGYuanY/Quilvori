@@ -93,6 +93,80 @@ test('editing and regeneration trim only affected replies, summaries, story acti
   assert.throws(()=>P.editMessage(twice,98,'x'),/empty/);
 });
 
+test('swipes preserve the selected raw reply, inspection, saved case and send-time settings across reloads',()=>{
+  const sent=P.appendUser(fresh(),'quay'),built=P.buildTurn(sent,fixture);
+  const first=freeze(P.finishTurn(sent,built,'First reply','First summary'));
+  assert.equal(P.validSession(plain(first)),true);
+  const changed={...first,budget:0,scanDepth:1},retry=P.regenerateState(changed),secondTurn=P.buildTurn(retry,fixture);
+  const second=freeze(P.addSwipe(freeze(changed),secondTurn,'Second reply','Second summary'));
+  assert.equal(second.messages.at(-1).swipeIndex,1);
+  assert.deepEqual(Array.from(second.messages.at(-1).swipes,s=>s.content),['First reply','Second reply']);
+  assert.equal(second.turns.length,1);assert.equal(second.turns[0].budget,0);
+  assert.deepEqual(plain(second.lastInspection),plain(P.inspect(secondTurn)));
+  const saved=plain(P.markCaseSaved(second,0));assert.equal(P.validSession(saved),true);
+  const previous=freeze(P.selectSwipe(freeze(saved),2,0));
+  assert.equal(previous.messages.at(-1).content,'First reply');assert.equal(previous.messages.at(-1).reasoning,'First summary');
+  assert.deepEqual(plain(previous.turns),plain(first.turns));assert.deepEqual(plain(previous.lastInspection),plain(first.lastInspection));
+  assert.equal(previous.budget,0);assert.equal(P.toDialogueTest(previous,previous.turns[0],book,()=>0).budget,128);
+  const restored=freeze(P.selectSwipe(previous,2,1));
+  assert.deepEqual(plain(restored),saved);assert.equal(restored.turns[0].savedId,0);
+  assert.equal(P.toDialogueTest(restored,restored.turns[0],book,()=>0).budget,0);
+  for(const [s,expected] of [[previous,'First reply'],[restored,'Second reply']]){
+    const next=P.buildTurn(P.appendUser(s,'Again?'),fixture);
+    assert.deepEqual(plain(next.modelMessages.slice(-2)),[{role:'assistant',content:expected},{role:'user',content:'Again?'}]);
+    assert.doesNotMatch(JSON.stringify(next.modelMessages),/summary|swipes|inspection/);
+  }
+  const third=P.addSwipe(previous,secondTurn,'Third reply');
+  assert.equal(third.messages.at(-1).swipes.length,3);assert.equal(third.messages.at(-1).swipeIndex,2);
+  assert.equal(P.selectSwipe(third,2,2),third);assert.equal(P.validSession(plain(third)),true);
+  assert.throws(()=>P.selectSwipe(third,2,3),/stale/);assert.throws(()=>P.selectSwipe(third,0,0),/stale/);
+  assert.throws(()=>P.addSwipe(first,secondTurn,' '),/stale/);assert.equal(first.messages.at(-1).swipes,undefined);
+});
+
+test('changing an earlier answer trims its dependent turns, branches and swipes, including after a manual edit',()=>{
+  const sent=P.appendUser(fresh(),'quay'),built=P.buildTurn(sent,fixture);
+  const once=freeze(P.addSwipe(P.finishTurn(sent,built,'A'),built,'B','Summary B'));
+  const next=P.chooseStory(once,book,'0','reveal','Mara'),again=P.buildTurn(next,fixture);
+  const twice=freeze(P.addSwipe(P.finishTurn(next,again,'C'),again,'D'));
+  assert.equal(P.validSession(plain(twice)),true);assert.equal(P.selectSwipe(twice,2,1),twice);
+  assert.deepEqual(plain(P.selectSwipe(twice,2,0)),plain(P.selectSwipe(once,2,0)));
+  const cut=P.editMessage(twice,1,'Replacement question');
+  assert.equal(cut.messages.length,2);assert.equal(cut.turns.length,0);assert.equal(cut.storyChoices.length,0);
+  assert.equal(cut.messages.some(m=>m.swipes),false);
+  const edited=freeze(P.editMessage(twice,4,'Writer revision'));
+  assert.equal(edited.messages.at(-1).swipes,undefined);
+  const alternatives=freeze(P.addSwipe(edited,again,'New answer','New summary'));
+  const manual=freeze(P.selectSwipe(alternatives,4,0));
+  assert.equal(manual.messages[4].content,'Writer revision');assert.equal(manual.messages[4].reasoning,undefined);
+  assert.deepEqual(plain(manual.turns),plain(once.turns));assert.equal(manual.lastInspection,undefined);
+  assert.equal(P.validSession(plain(manual)),true);assert.throws(()=>P.markCaseSaved(manual,0),/stale/);
+  assert.deepEqual(plain(P.selectSwipe(manual,4,1)),plain(alternatives));
+});
+
+test('invalid cached swipe roles, indices, text and nested snapshots are rejected',()=>{
+  const sent=P.appendUser(fresh(),'quay'),turn=P.buildTurn(sent,fixture);
+  const complete=freeze(P.addSwipe(P.finishTurn(sent,turn,'A'),turn,'B','Summary'));
+  for(const corrupt of [
+    m=>m.swipeIndex=-1,m=>m.swipeIndex=2,m=>m.swipeIndex='1',m=>m.swipes=null,m=>delete m.swipes,
+    m=>m.swipes[0]=null,m=>m.role='user',m=>m.greeting=true,m=>m.content='different',m=>m.reasoning='different',
+    m=>m.swipes[0].reasoning={},m=>m.swipes[0].turn.inputCount=1,m=>m.swipes[1].turn.expectations=null,
+    m=>m.swipes[1].inspection.modelMessages=[null],m=>delete m.swipes[1].inspection,
+  ]){
+    const cached=plain(complete);corrupt(cached.messages.at(-1));assert.equal(P.validSession(cached),false,String(corrupt));
+  }
+});
+
+test('example blocks append only the adjacent player and selected answer, preserving existing text and zero card IDs',()=>{
+  const sent=P.appendUser(fresh(),'One\nTwo'),turn=P.buildTurn(sent,fixture);
+  const pair=freeze(P.addSwipe(P.finishTurn(sent,turn,'A','Private'),turn,'B\nMore','Hidden'));
+  const block='<START>\n{{user}}: One\nTwo\n{{char}}: B\nMore';
+  assert.equal(P.appendExample(pair,2),block);
+  assert.equal(P.appendExample({...pair,cardId:'0'},2,'Previous  '),'Previous  \n'+block);
+  assert.equal(P.appendExample(P.selectSwipe(pair,2,0),2,'Previous\n'),'Previous\n<START>\n{{user}}: One\nTwo\n{{char}}: A');
+  assert.throws(()=>P.appendExample(pair,0),/stale/);assert.throws(()=>P.appendExample(pair,1),/stale/);
+  assert.throws(()=>P.appendExample({...pair,cardId:null},2),/stale/);
+});
+
 test('case export verifies and replays the sent input, excluding the answer, draft and runtime-only expectations',()=>{
   const before=JSON.stringify(fixture);
   const sent=P.appendUser(P.chooseStory(fresh(),book,0,'reveal','Mara'),'quay');

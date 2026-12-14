@@ -2,7 +2,9 @@
 (() => {
   type Id = WorkId;
   type Role = 'system'|'user'|'assistant';
-  type Message = {role:Role; content:string; reasoning?:string; greeting?:boolean};
+  type Reply = {content:string; reasoning?:string};
+  type Swipe = Reply & {turn?:Turn; inspection?:Inspection};
+  type Message = Reply & {role:Role; greeting?:boolean; swipes?:Swipe[]; swipeIndex?:number};
   type WireMessage = {role:Role; content:string};
   type Card = LibraryCard & {id:Id};
   type Entry = LibraryEntry & {id:Id};
@@ -137,6 +139,43 @@
     if(last?.role!=='assistant' || last.greeting || session.messages[index-1]?.role!=='user')throw Error('playtest.noReply');
     return before(session,index);
   }
+  function latestSwipe(session:Session):Swipe {
+    const index=session.messages.length-1,reply=session.messages[index],turn=session.turns.at(-1);
+    if(reply?.role!=='assistant' || reply.greeting)throw Error('playtest.noReply');
+    // Editing a reply drops its request snapshot. Never borrow an earlier turn's evidence.
+    return {content:reply.content,...(reply.reasoning!==undefined?{reasoning:reply.reasoning}:{}),
+      ...(turn?.inputCount===index?{turn,inspection:session.lastInspection}:{})};
+  }
+  function addSwipe(session:Session,built:Built,text:string,reasoning='',inspection=inspect(built)):Session {
+    const previous=session.messages.at(-1)?.swipes ?? [latestSwipe(session)];
+    const next=finishTurn(regenerateState(session),built,text,reasoning,inspection);
+    const swipes=[...previous,latestSwipe(next)];
+    return {...next,messages:[...next.messages.slice(0,-1),{...next.messages.at(-1)!,swipes,swipeIndex:previous.length}]};
+  }
+  function selectSwipe(session:Session,index:number,swipeIndex:number):Session {
+    const message=session.messages[index],swipes=message?.swipes,selected=swipes?.[swipeIndex];
+    if(!integer(index) || !integer(swipeIndex) || !message || !selected)throw Error('playtest.stale');
+    if(message.swipeIndex===swipeIndex)return session;
+    // As with editing, later requests depended on the replaced answer.
+    const base=before(session,index),{turn,inspection,content,reasoning}=selected;
+    return {...base,messages:[...base.messages,{role:'assistant',content,...(reasoning!==undefined?{reasoning}:{}),swipes,swipeIndex}],
+      turns:turn?[...base.turns,turn]:base.turns,lastInspection:inspection};
+  }
+  function markCaseSaved(session:Session,id:Id):Session {
+    const turn=session.turns.at(-1);
+    if(!turn || !session.lastInspection || !validId(id))throw Error('playtest.stale');
+    const saved={...turn,savedId:id};
+    const messages=session.messages.map((message,index)=>index===turn.inputCount && message.swipes ?
+      {...message,swipes:message.swipes.map((candidate,i)=>i===message.swipeIndex?{...candidate,turn:saved}:candidate)}:message);
+    return {...session,messages,turns:[...session.turns.slice(0,-1),saved]};
+  }
+  function appendExample(session:Session,index:number,previous=''):string {
+    const player=session.messages[index-1],reply=session.messages[index];
+    if(!validId(session.cardId) || !integer(index) || player?.role!=='user' || reply?.role!=='assistant' ||
+        reply.greeting || !player.content.trim() || !reply.content.trim())throw Error('playtest.stale');
+    const separator=previous && !previous.endsWith('\n')?'\n':'';
+    return previous+separator+'<START>\n{{user}}: '+player.content+'\n{{char}}: '+reply.content;
+  }
   function editMessage(session:Session,index:number,text:string):Session {
     const original=session.messages[index];
     if(!integer(index) || !original || !text.trim())throw Error('playtest.empty');
@@ -176,18 +215,34 @@
       Array.isArray(v.entries) && v.entries.every(e=>object(e) && validId(e.id) && typeof e.name==='string' &&
         ['constant','triggered','skipped'].includes(String(e.kind)) && typeof e.reason==='string' && textList(e.hits) && textList(e.verify));
   }
+  function isTurn(t:unknown,count:number):t is Turn {
+    return object(t) && controlValues(t) && (t.bookId===null || validId(t.bookId)) &&
+      integer(t.inputCount) && t.inputCount<count && (t.storyScene===undefined || isScene(t.storyScene)) &&
+      (t.savedId===undefined || validId(t.savedId)) && Array.isArray(t.expectations) &&
+      t.expectations.every(e=>object(e) && validId(e.id) && typeof e.name==='string' && typeof e.active==='boolean');
+  }
+  function validSwipes(m:Record<string,unknown>,index:number,previous:unknown) {
+    if(m.swipes===undefined)return m.swipeIndex===undefined;
+    if(m.role!=='assistant' || m.greeting || !object(previous) || previous.role!=='user' ||
+        !Array.isArray(m.swipes) || m.swipes.length<2 || !integer(m.swipeIndex) || m.swipeIndex>=m.swipes.length)return false;
+    const selected=m.swipes[m.swipeIndex];
+    return m.swipes.every((s,i)=>object(s) && typeof s.content==='string' && !!s.content.trim() &&
+      (s.reasoning===undefined || typeof s.reasoning==='string') &&
+      (s.turn===undefined ? i===0 && s.inspection===undefined :
+        isTurn(s.turn,index+1) && s.turn.inputCount===index && (i===0 && s.inspection===undefined || isInspection(s.inspection)))) &&
+      selected.content===m.content && selected.reasoning===m.reasoning;
+  }
   function validSession(v:unknown):v is Session {
     if(!object(v) || v.version!==1 || !controlValues(v) || !integer(v.greetingIndex) || typeof v.manualBook!=='boolean' ||
         ![v.cardId,v.bookId,v.personaId,v.presetId].every(id=>id===null || validId(id)) ||
-        !Array.isArray(v.messages) || !v.messages.every(m=>message(m) && (m.reasoning===undefined || typeof m.reasoning==='string')))return false;
+        !Array.isArray(v.messages) || !v.messages.every((m,i,rows)=>message(m) &&
+          (m.reasoning===undefined || typeof m.reasoning==='string') && validSwipes(m,i,rows[i-1])))return false;
     const count=v.messages.length;
     return Array.isArray(v.storyChoices) && v.storyChoices.every(c=>object(c) && integer(c.index) && c.index<count &&
         validId(c.bookId) && validId(c.entryId) && isMarker(c.marker)) &&
-      Array.isArray(v.turns) && v.turns.every(t=>object(t) && controlValues(t) && (t.bookId===null || validId(t.bookId)) &&
-        integer(t.inputCount) && t.inputCount<count && (t.storyScene===undefined || isScene(t.storyScene)) &&
-        Array.isArray(t.expectations) && t.expectations.every(e=>object(e) && validId(e.id) && typeof e.name==='string' && typeof e.active==='boolean')) &&
+      Array.isArray(v.turns) && v.turns.every(t=>isTurn(t,count)) &&
       (v.lastInspection===undefined || isInspection(v.lastInspection));
   }
   Object.assign(globalThis,{TAPlaytest:{greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,finishTurn,
-    regenerateState,editMessage,toDialogueTest,validSession}});
+    regenerateState,addSwipe,selectSwipe,markCaseSaved,appendExample,editMessage,toDialogueTest,validSession}});
 })();

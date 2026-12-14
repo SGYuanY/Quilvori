@@ -118,6 +118,25 @@
 .assembler-report { display: grid; gap: .6rem; }
 .assembler-panel [hidden] { display: none; }
 .playtest-layout { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:clamp(.75rem,2vw,1.5rem); }
+.playtest-tools { display:flex; flex-wrap:wrap; align-items:start; gap:.65rem; }
+.playtest-tools details { flex:1 1 18rem; font-size:.9em; }
+.playtest-options { display:grid; gap:.4rem; max-height:12rem; overflow:auto; }
+.playtest-panel :is(.row,.check,.btn,.help) { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.playtest-panel .playtest-layout .btn, .playtest-panel .playtest-tools .check { white-space:normal; }
+.playtest-options .check { align-items:baseline; }
+.playtest-options .check small { margin-inline-start:auto; flex-shrink:0; }
+.playtest-modes,.playtest-swipes,.playtest-effects,.playtest-replies { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.playtest-modes { margin-inline-start:auto; gap:.15rem; }
+.playtest-swipes { font-size:.85em; font-variant-numeric:tabular-nums; }
+.playtest-swipes .btn { padding:.08rem .55rem; font-size:1.25rem; line-height:1; }
+.playtest-message-head > strong { margin-inline-end:auto; }
+.playtest-preview { display:block; width:100%; height:clamp(11rem,23vh,18rem); margin-block:.55rem; border:1px solid var(--line); border-radius:var(--radius,8px); }
+.playtest-effects { margin-top:.4rem; overflow-wrap:anywhere; }
+.playtest-effects [data-playtest-error] { flex-basis:100%; color:var(--brass); }
+.playtest-replies { gap:.55rem .8rem; }
+.playtest-replies .row { gap:.35rem; }
+.playtest-panel .playtest-replies .btn { border-radius:999px; padding-inline:.9rem; border-color:color-mix(in srgb,var(--brass) 40%,var(--line)); }
+.playtest-replies .check { margin-inline-start:auto; }
 .playtest-chat, .playtest-inspector { display:grid; align-content:start; min-width:0; gap:.8rem; }
 .playtest-inspector { padding-inline-start:1rem; border-inline-start:1px solid var(--line); }
 .playtest-inspector > h3, .playtest-story h4 { margin:0; }
