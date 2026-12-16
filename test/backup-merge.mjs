@@ -245,3 +245,37 @@ for(const file of ['world-sync','card-sync']){
   assert.equal(store.byId(accepted.worldBooks[0].entries,'remote').stUid,3);
   assert.equal(backup.worldBooks[0].entries[0].stUid,'1');
 }
+
+// A linked sticker rule and its display script must follow the same independent
+// copy as the character and book, including when the backup used a string "0".
+for (const [localId,backupId] of [[0,'0'],['0',0]]) {
+  const source={characterId:backupId,bookId:backupId,stickerPackId:backupId};
+  const pack={id:backupId,name:'Night',mode:'both',fallbackExpression:'smile',filterAvailable:false,tagPrefix:'表情',
+    future:{vendor:[0,'0']},stickers:[{...smile,label:'smile',vendor:{mark:false}}]};
+  const snapshot={stickerPacks:[pack],characters:[{id:backupId,name:'Guest',embeddedBookId:backupId,stickerPackId:backupId}],
+    worldBooks:[{id:backupId,name:'Pier',stickerPackId:backupId,entries:[{id:backupId,content:'[表情:smile]',workSource:{...source}}]}],
+    regexScripts:[{id:0,scriptName:'Stickers',workSource:{...source,entryIds:[backupId]}}]};
+  const backup=ctx.TAFormats.backupLibrary(JSON.parse(JSON.stringify(ctx.TAFormats.backupOf(snapshot))));
+  for (const restored of [store.normalize(snapshot),store.verify(snapshot),store.merge(store.emptyLibrary(),backup)]) {
+    assert.deepEqual(plain(store.byId(restored.stickerPacks,localId)),pack);
+  }
+  const local={stickerPacks:[{id:localId,name:'Local',stickers:[{...smile,author:'Keep'}]}]};
+  const preview=ctx.TABackupReview.plan(local,backup);
+  const copies=ctx.TABackupReview.apply(preview,new Map(preview.conflicts.map(c=>[c.key,'copy'])),local);
+  const copied=copies.stickerPacks.find(row=>store.sameId(row.backupCopyOf,localId));
+  assert.ok(copied && !store.sameId(copied.id,backupId));
+  assert.deepEqual(plain(store.byId(copies.stickerPacks,backupId)),local.stickerPacks[0]);
+  for (const key of ['mode','fallbackExpression','filterAvailable','tagPrefix','stickers','future']) {
+    assert.deepEqual(plain(copied[key]),pack[key]);
+  }
+  const book=store.byId(copies.worldBooks,localId), entry=store.byId(book.entries,localId);
+  for (const row of [store.byId(copies.characters,localId),book,entry.workSource,copies.regexScripts[0].workSource]) {
+    assert.equal(row.stickerPackId,copied.id);
+  }
+  assert.deepEqual(plain(backup),snapshot);
+}
+for (const bad of [{mode:'other'},{filterAvailable:'false'},{tagPrefix:3},{fallbackExpression:[]},{stickers:[{...smile,label:42}]}]) {
+  assert.throws(()=>store.verify({stickerPacks:[{id:0,...bad}]}),/stickerPacks/);
+}
+assert.deepEqual(plain(store.verify(oldPack).stickerPacks),oldPack.stickerPacks);
+console.log('Sticker modes, false values, labels and opaque fields survive restore with consistent copy IDs.');

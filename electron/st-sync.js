@@ -6,6 +6,7 @@ const {inspectPath,resolveTarget,busy,sameFile,parse,encodeJson} = require('./st
 const {profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,trustStore,interrupted,fail,digest,fingerprint} = require('./st-sync-files');
 const bundle = require('../js/st-bundle');
 const merge = require('../js/st-sync-merge');
+const {checkReplies} = require('../js/st-pack');
 const settings='settings.json', folder='OpenAI Settings';
 const errors=new Set(['invalid-profile','unsafe-path','unsafe-directory','invalid-settings','invalid-preset',
   'invalid-file','invalid-name','invalid-layout','size','duplicate','unsupported-filesystem','profile-changed',
@@ -76,13 +77,21 @@ function inspect(input,io=fs,store) {
 }
 
 async function proposal(payload) {
-  const {files=[],regex=[],presets=[],mode='standalone',presetFile='',story:install=false}=payload || {};
+  const fields=['files','regex','presets','mode','presetFile','story','expressionConfig','quickReplyBindings'];
+  if (!payload || typeof payload!=='object' || (Object.getPrototypeOf(payload)!==Object.prototype && Object.getPrototypeOf(payload)!==null) ||
+      Reflect.ownKeys(payload).some(key=>!fields.includes(key))) fail('invalid-file');
+  const {files=[],regex=[],presets=[],mode='standalone',presetFile='',story:install=false}=payload;
   if (![files,regex,presets].every(Array.isArray) || typeof install!=='boolean' ||
       !['inject','standalone'].includes(mode) || typeof presetFile!=='string') fail('invalid-layout');
   const count=files.length+regex.length+presets.length+presets.reduce((n,p)=>n+(p?.blocks?.length || 0)+(p?.disabledIdentifiers?.length || 0),0);
   if (count>maxFiles) fail('size');
+  const patch={};
+  for (const field of ['expressionConfig','quickReplyBindings']) {
+    if (Object.hasOwn(payload,field)) patch[field]=payload[field];
+  }
+  const configure=Object.keys(patch).length>0;
   let json;
-  try { json=JSON.stringify({regex,presets,mode,presetFile,install}); } catch { fail('invalid-file'); }
+  try { json=JSON.stringify({regex,presets,mode,presetFile,install,...patch}); } catch { fail('invalid-file'); }
   let total=Buffer.byteLength(json);
   if (total>limit) fail('size');
   const names=new Set(), jobs=[];
@@ -96,15 +105,29 @@ async function proposal(payload) {
     }
     jobs.push({file,type,...job});
   }
-  if (files.some(f=>f?.path?.startsWith?.('characters/'))) bundle.validateFiles(files);
+  const sprites=[], replies=[];
+  if (files.some(f=>f?.path?.startsWith?.('characters/'))) {
+    bundle.validateFiles(files,{folderOverride:patch.expressionConfig?.folderOverride});
+  }
   for (const f of files) {
     if (kind(f?.path)!=='asset') fail('invalid-layout');
     if (!(f.bytes instanceof Uint8Array) || !f.bytes.byteLength) fail('invalid-file',f.path);
     // Recheck the incoming bytes in the main process, including images
     // supplied directly over IPC without the editor's export checks.
-    bundle.checkContent(f);
+    const doc=bundle.checkContent(f);
+    if (configure) {
+      const [dir,filename,image]=f.path.split('/');
+      if (dir==='characters' && image) sprites.push({character:filename,name:image});
+      else if (dir==='characters') patch.avatar=filename;
+      // The native set name is not necessarily its sanitized filename.
+      else if (dir==='QuickReplies') {
+        if (patch.quickReplyBindings) checkReplies(doc);
+        replies.push(doc.name);
+      }
+    }
     add(f.path,{bytes:Buffer.from(f.bytes)});
   }
+  if (configure) merge.checkSettingsTargets(patch,sprites,replies);
   if (install) {
     // The renderer can request the kit, never supply code or select source files.
     for (const [file,source] of story) {
@@ -119,12 +142,13 @@ async function proposal(payload) {
     const file=bundle.portableStem(preset?.name,'preset')+'.json';
     add(folder+'/'+file,{presets:[preset],mode});
   }
-  if (regex.length) add(settings,{regex});
+  if (regex.length) patch.regex=regex;
+  if (configure || regex.length) add(settings,{patch});
   if (jobs.length>maxFiles) fail('size');
   return {jobs,request:digest(json)};
 }
 
-function differences(job,before) {
+function differences(job,before,original,selected) {
   if (job.bytes) {
     let bytes=job.bytes, replaceCard=false;
     if (before.stat && /^characters\/[^/]+\.png$/.test(job.file) && before.hash!==digest(bytes)) {
@@ -136,15 +160,61 @@ function differences(job,before) {
     return {items:[{key:'file',name:path.basename(job.file),state,replaceCard}],output:()=>bytes};
   }
   if (job.mode==='inject' && !before.stat) fail('invalid-preset',job.file);
-  const original=before.stat ? documentOf(before,job.regex?'invalid-settings':'invalid-preset') : null;
-  const compute=selected=>job.regex ? merge.regex(original,job.regex,selected)
-    : merge.preset(original,job.presets,job.mode,selected);
-  const result=compute();
-  return {items:result.items,output(selected) {
-    const data=selected.size===result.items.length ? result.data : compute(selected).data;
+  const {items,data}=job.patch ? merge.settings(original,job.patch,selected)
+    : merge.preset(before.stat ? documentOf(before,'invalid-preset') : null,job.presets,job.mode,selected);
+  return {items,output() {
     if (!data) fail('invalid-file',job.file);
     return encodeJson(data,before.bytes);
   }};
+}
+
+// Each group is satisfied by one selected or already identical resource.
+// Keys travel with the preview so the dialog can explain the exact choices
+// enforced in the main process, including multiple variants of one emotion.
+function dependencies(patch,files,items,prefix) {
+  const avatar=files.get('characters/'+patch.avatar);
+  const sprites=[], labels=new Map(), custom=new Map(), bindings=[];
+  const imageKeys=new Map();
+  for (const [file,id] of files) {
+    const [dir,folder,image]=file.split('/');
+    if (dir!=='characters' || !image) continue;
+    imageKeys.set('/characters/'+encodeURIComponent(folder)+'/'+encodeURIComponent(image),id);
+    if (!patch.expressionConfig) continue;
+    sprites.push(id);
+    // Chat-only assets can have valid legacy filenames that are not
+    // registrable expression labels. They still occupy the reviewed folder.
+    let label;
+    try { label=key(merge.expressionLabel(image)); }
+    catch (error) {
+      if (error.code==='invalid-name') continue;
+      throw error;
+    }
+    if (!labels.has(label)) labels.set(label,[]);
+    labels.get(label).push(id);
+  }
+  for (const item of items) {
+    const needs=[];
+    if (item.kind==='customLabel' || item.kind==='fallbackExpression') {
+      const label=key(item.name);
+      if (labels.has(label)) needs.push(labels.get(label));
+      if (item.kind==='customLabel') custom.set(label,prefix+item.key);
+      else if (custom.has(label)) needs.push([custom.get(label)]);
+    } else if (item.kind==='folderOverride') needs.push([avatar],sprites);
+    else if (item.kind==='filterAvailable' && sprites.length) needs.push(sprites);
+    else if (item.kind==='quickReplySet') {
+      needs.push([avatar],[files.get('QuickReplies/'+bundle.quickReplyFilename(item.name))]);
+      bindings.push(prefix+item.key);
+    } else if (item.kind==='enableExtension') needs.push(bindings);
+    else if (item.kind==='regex' && item.identifier.startsWith('quilvori-sticker-')) {
+      const script=patch.regex[Number(item.key.slice(1))];
+      for (const [,url] of script.replaceString?.matchAll(/src="(\/characters\/[^/"]+\/[^/"]+)"/g) ?? []) {
+        if (imageKeys.has(url)) needs.push([imageKeys.get(url)]);
+      }
+    }
+    if (needs.length) item.requires=needs;
+  }
+  // Resolve and present the global switch after the requested bindings.
+  items.sort((a,b)=>Number(a.kind==='enableExtension')-Number(b.kind==='enableExtension'));
 }
 
 async function scan(ctx,profile,previous,payload,options) {
@@ -164,30 +234,46 @@ async function scan(ctx,profile,previous,payload,options) {
   const revision=digest(JSON.stringify([profile.directory,ctx.identities(),previous?.info.hash,request,
     watched.map(fingerprint),jobs.map(job=>[job.file,job.bytes && digest(job.bytes)])]));
   if (options && revision!==options.revision) fail('profile-changed');
-  documentOf(current,'invalid-settings');
+  const original=documentOf(current,'invalid-settings');
   const selected=options?.selected;
   if (selected!==undefined && (!Array.isArray(selected) || selected.length>maxFiles)) fail('invalid-layout');
-  const checked=selected && new Set(selected);
+  const choices=new Map(), files=new Map(), available=new Set();
+  for (const id of selected ?? []) {
+    if (typeof id!=='string' || !/^\d+\/\w+$/.test(id)) fail('invalid-layout');
+    const [index,name]=id.split('/');
+    if (!choices.has(index)) choices.set(index,new Set());
+    choices.get(index).add(name);
+  }
   const items=[], changes=[];
   let size=0, storyChanged=0, storySelected=0;
   for (const [i,job] of jobs.entries()) {
-    const delta=differences(job,job.before), local=new Set();
+    const checked=selected && (choices.get(String(i)) ?? new Set());
+    const delta=differences(job,job.before,original,checked);
+    if (job.patch) dependencies(job.patch,files,delta.items,i+'/');
+    let write=false;
     for (const item of delta.items) {
       const id=i+'/'+item.key;
       if (items.length>=maxFiles) fail('size');
       const row={key:id,path:job.file,name:item.name,state:item.state,identifier:item.identifier};
+      if (item.kind) row.kind=item.kind;
+      if (item.requires) row.requires=item.requires;
       if (item.replaceCard) row.replaceCard=true;
+      if (job.type==='asset') files.set(job.file,id);
       if (job.type==='story') {
         row.group='story';
         if (item.state!=='unchanged') storyChanged++;
       }
       items.push(row);
       // Only an explicit selection authorizes a whole-card replacement.
-      if (item.state!=='unchanged' && (checked ? checked.has(id) : !item.replaceCard)) local.add(item.key);
+      const chosen=item.state!=='unchanged' && (checked ? checked.has(item.key) : !item.replaceCard);
+      const ready=!item.requires || item.requires.every(group=>group.some(key=>available.has(key)));
+      if (options && chosen && !ready) fail('invalid-layout',job.file);
+      if (ready && (chosen || item.state==='unchanged')) available.add(id);
+      if (chosen) write=true;
     }
-    if (job.type==='story') storySelected+=local.size;
-    if (options && local.size) {
-      const bytes=delta.output(local);
+    if (job.type==='story' && write) storySelected++;
+    if (options && write) {
+      const bytes=delta.output();
       size+=bytes.length;
       if (size>limit) fail('size');
       if (digest(bytes)!==job.before.hash) changes.push({before:job.before,bytes});

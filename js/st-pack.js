@@ -130,8 +130,25 @@
     return merge.preset(null,[preset],'standalone').data ??
       merge.preset(null,[{...preset,disabledIdentifiers:[]}],'standalone').data;
   }
+  // v1.10.0 exported authored main as a marker and retained numeric native
+  // identifiers. Reconstruct that exact document from the validated blocks.
+  // Never trust a preset payload that merely resembles the older layout.
+  function checkStandalone(preset, legacy) {
+    const current = standalone(preset);
+    if (sameValue(preset.data,current)) return;
+    if (!legacy) fail('invalid-preset');
+    const numbers = new Map();
+    for (const {stIdentifier:id} of preset.blocks) if (Number.isSafeInteger(id)) numbers.set(String(id),id);
+    const restore = row => numbers.has(row.identifier) ? {...row,identifier:numbers.get(row.identifier)} : row;
+    const prior = {...current,
+      prompts:current.prompts.map(row=>row.identifier==='main' ? {...row,marker:true} : restore(row)),
+      prompt_order:current.prompt_order.map(scope=>({...scope,order:scope.order.map(restore)})),
+    };
+    if (!sameValue(preset.data,prior)) fail('invalid-preset');
+    preset.data = current;
+  }
   function validate(pack) {
-    fields(pack,['format','character',...lists]);
+    fields(pack,['format','character','expressionConfig','quickReplyBindings',...lists]);
     if (pack.format!==format) fail();
     let count = Object.hasOwn(pack,'character') ? 1 : 0;
     for (const key of lists) {
@@ -174,10 +191,17 @@
       unique('reply',name(set.name,'.json'));
       return normalized;
     });
+    const configured = Object.hasOwn(pack,'expressionConfig') || Object.hasOwn(pack,'quickReplyBindings');
     for (const preset of pack.promptPresets ?? []) {
       fields(preset,['id','name','blocks','stOrderCharacterId','disabledIdentifiers','data']);
       unique('preset',name(preset.name,'.json'));
-      if ((preset.id!=null && idKey(preset.id)===undefined) || !sameValue(preset.data,standalone(preset))) fail('invalid-preset');
+      if (preset.id!=null && idKey(preset.id)===undefined) fail('invalid-preset');
+      checkStandalone(preset,!configured);
+    }
+    if (configured) {
+      const patch = pack.character ? {avatar:pack.character.stem+'.png'} : {};
+      for (const key of ['expressionConfig','quickReplyBindings']) if (Object.hasOwn(pack,key)) patch[key]=pack[key];
+      merge.checkSettingsTargets(patch,pack.expressions ?? [],(pack.quickReplySets ?? []).map(set=>set.name));
     }
     return pack;
   }
@@ -222,11 +246,13 @@
     }
     return copy;
   }
-  function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[]}) {
+  function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[],expressionConfig,quickReplyBindings}) {
     if (![files,regex,presets,worldBooks,quickReplySets].every(Array.isArray)) fail();
     if (files.length+regex.length+presets.length+worldBooks.length+quickReplySets.length>maxFiles) fail('size');
     const pack={format,expressions:[],worldBooks:[],quickReplySets:[],
       regexScripts:regex,promptPresets:[]};
+    if (expressionConfig!==undefined) pack.expressionConfig=expressionConfig;
+    if (quickReplyBindings!==undefined) pack.quickReplyBindings=quickReplyBindings;
     let total=0;
     for (const {path,bytes:data} of files) {
       if (!text(path) || !(data instanceof Uint8Array) || !data.length) fail();
@@ -280,7 +306,7 @@
       'size':'资源包最多支持 4096 个文件、256 MiB'};
     return root.TAUI.t(messages[error?.code] || '文件内容无效')+(error?.file?' · '+error.file:'');
   }
-  Object.assign(api,{create,serialize,download,message});
+  Object.assign(api,{create,serialize,download,message,checkReplies});
   // <st-pack>
   if (commonJS) module.exports=api;
   else root.TAStPack=api;

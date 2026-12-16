@@ -9,10 +9,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { client, debugPort, until } from './smoke-chromium.mjs';
 import { browserDownloads } from './smoke-browser-downloads.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
 import { startTestTavern } from './smoke-test-tavern.mjs';
+import store from '../js/store.js';
+import merge from '../js/st-sync-merge.js';
+import pack from '../js/st-pack.js';
+import bundle from '../js/st-bundle.js';
+import '../js/formats.js';
 import '../js/story-turn.js';
 
 const checkout = (process.argv[2] === '--st-source' ? process.argv[3] : process.argv[2]) || process.env.QUILVORI_ST_TEST_CHECKOUT;
@@ -335,6 +341,157 @@ async function verifyInjectionSources(browser, mock) {
   console.log('Native unused outlets, persona duplicates, direct WI slots, late removal, fixed templates, expanded macros, WI regex and squashed messages retained their correct provenance.');
 }
 
+// Import a real v1 document through the extension dialog. Use a different
+// sprite folder so the native /expression-set command can only succeed if
+// expressionOverrides is actually consumed for this character.
+const guest = 'Quilvori Sprite Guest', custom = 'harborwave', folder = 'Quilvori Harbor 海';
+// Sorting before Default reproduces ST's first-option color picker behavior.
+const replySet = '000 Quilvori Harbor Signals', replyLabel = 'Raise the harbor flag';
+function seedExpressionSettings(prefs) {
+  const ext = prefs.extension_settings;
+  ext.expressions = { ...ext.expressions, api: 99, custom: ['priorwave'], filterAvailable: true, fallback_expression: 'neutral' };
+  ext.expressionOverrides = [{ name: 'Other guest', path: 'Original' }];
+  ext.quickReplyV2 = {
+    isEnabled: false, config: { setList: [{ set: 'Default', isVisible: true }] },
+    characterConfigs: { [avatar]: { setList: [{ set: 'Default', isVisible: false }] } },
+  };
+}
+async function stickerDocument(server) {
+  const image = TAPng.portraitBytes(await readFile(path.join(server.cards, avatar)));
+  const dataUrl = 'data:image/png;base64,' + Buffer.from(image).toString('base64');
+  const stickers = [{ name: 'joy.png', dataUrl }, { name: custom + '-1.png', dataUrl }];
+  const card = TAFormats.characterToCard({ id: 0, name: guest, description: 'A harbor guest.', first_mes: 'At the quay.' });
+  const files = [{ path: 'characters/' + guest + '.png', bytes: TAPng.embedChara(image, JSON.stringify(card)) },
+    ...stickers.map(({ name }) => ({ path: 'characters/' + folder + '/' + name, bytes: image }))];
+  const workshop = { TAUI: {}, TAFormats, TAStore: store, TAStBundle: bundle, TAStSyncMerge: merge };
+  runInNewContext(await readFile(path.join(root, 'js/work-editor-tools.js'), 'utf8'), workshop);
+  const { tags, ...rule } = workshop.TAWorkEditorTools.stickerRule(folder, stickers);
+  assert.equal(tags.length, 2);
+  const regex = TAFormats.regexToExport([{ ...rule, id: 'quilvori-sticker-smoke', scriptName: 'Harbor stickers' }]);
+  const quickReplySets = [TAFormats.qrToExport({ id: 0, name: replySet,
+    replies: [{ id: 0, label: replyLabel, message: 'Raise the flag.' }] })];
+  return pack.serialize({ files, regex, quickReplySets,
+    expressionConfig: { customLabels: merge.deriveCustomExpressions(stickers.map(row => row.name)),
+      folderOverride: folder, fallbackExpression: custom, filterAvailable: false },
+    quickReplyBindings: { enableExtension: true, sets: [replySet] } });
+}
+
+async function capturePack(tab, name) {
+  const directory = process.env.QUILVORI_STORY_SAMPLE_DIR;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await tab.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  const { data } = await tab.send('Page.captureScreenshot', { format: 'png' });
+  await writeFile(path.join(directory, name + '.png'), Buffer.from(data, 'base64'));
+}
+
+async function importStickerPack(server, { tab }) {
+  const source = await stickerDocument(server);
+  const review = async () => {
+    assert.ok(await tab.evaluate(text => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([text], 'Harbor.quilvori-st.json', { type: 'application/json' }));
+      return !document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }, source));
+    return until(() => tab.evaluate(() => {
+      const dialog = document.querySelector('#quilvori-pack[open]');
+      if (!dialog || dialog.querySelector('footer button:last-child').hidden) return false;
+      return Array.from(dialog.querySelectorAll('.qs-pack-row'), row => ({
+        name: row.textContent, kind: row.dataset.kind, state: row.querySelector('[data-state]')?.dataset.state,
+        selected: row.querySelector('input').checked,
+      }));
+    }), 'native expression pack preview');
+  };
+  await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 980, deviceScaleFactor: 1, mobile: false });
+  const selectedEditor = () => tab.evaluate(() => window.quickReplyApi.settingsUi.currentSet.value);
+  const priorEditor = await selectedEditor();
+  assert.ok(priorEditor && priorEditor !== replySet);
+  const rows = await review();
+  await capturePack(tab, 'companion-preview');
+  assert.deepEqual(rows.map(row => row.kind).sort(), ['character', 'expression', 'expression', 'quick', 'regex',
+    'customLabel', 'folderOverride', 'filterAvailable', 'fallbackExpression', 'quickReplySet', 'enableExtension'].sort());
+  assert.ok(rows.some(row => row.name.includes(folder)) && rows.some(row => row.name.includes(custom)));
+  assert.ok(rows.filter(row => row.name.includes(replySet)).length >= 2, JSON.stringify(rows));
+  assert.ok(rows.every(row => row.state && (row.selected || row.state === 'unchanged')), JSON.stringify(rows));
+  await tab.evaluate(() => document.querySelector('#quilvori-pack footer button:last-child').click());
+  const status = await until(() => tab.evaluate(() => {
+    const el = document.querySelector('#quilvori-pack');
+    if (!el.querySelector('footer button:last-child').hidden || el.querySelector('footer button').disabled) return false;
+    const receipt = el.querySelector('[role=status]');
+    return { text: receipt.textContent, errors: [...receipt.querySelectorAll('.qs-pack-issue')].map(n => n.textContent) };
+  }), 'native expression pack receipt');
+  await capturePack(tab, 'companion-receipt');
+  assert.deepEqual(status.errors, [], status.text);
+  assert.equal(await selectedEditor(), priorEditor, 'must not reselect or implicitly save the first set');
+  assert.equal(await tab.evaluate(name => window.quickReplyApi.getSetByName(name).color, replySet), 'transparent');
+  const applied = await tab.evaluate(() => document.querySelectorAll('#quilvori-pack [data-state="packApplied"]').length);
+  assert.equal(applied, rows.filter(row => row.selected).length, status.text);
+  await tab.evaluate(() => document.querySelector('#quilvori-pack footer button').click());
+  await until(() => tab.evaluate(() => !document.querySelector('#quilvori-pack')), 'close expression pack receipt');
+  const again = await review();
+  assert.ok(again.every(row => row.state === 'unchanged' && !row.selected), JSON.stringify(again));
+  await tab.evaluate(() => document.querySelector('#quilvori-pack footer button').click());
+  console.log('Native companion imported the card, two sprites, display regex, quick replies and settings. Repeat preview was unchanged.');
+}
+
+async function verifyExpressions(server, { tab }) {
+  const file = guest + '.png';
+  await tab.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
+  const disk = JSON.parse(await readFile(path.join(path.dirname(server.worlds), 'settings.json'), 'utf8')).extension_settings;
+  assert.equal(disk.expressions.api, 99);
+  assert.deepEqual(disk.expressions.custom.slice().sort(), [custom, 'priorwave'].sort());
+  assert.equal(disk.expressions.filterAvailable, false);
+  assert.equal(disk.expressions.fallback_expression, custom);
+  assert.deepEqual(disk.expressionOverrides, [{ name: 'Other guest', path: 'Original' }, { name: guest, path: folder }]);
+  assert.equal(disk.quickReplyV2.isEnabled, true);
+  assert.deepEqual(disk.quickReplyV2.config.setList, [{ set: 'Default', isVisible: true }]);
+  assert.deepEqual(disk.quickReplyV2.characterConfigs[avatar].setList, [{ set: 'Default', isVisible: false }]);
+  assert.deepEqual(disk.quickReplyV2.characterConfigs[file].setList, [{ set: replySet, isVisible: true }]);
+  assert.ok(!Object.hasOwn(disk.quickReplyV2.characterConfigs, guest));
+  const native = await tab.evaluate(async (file, label, folder) => {
+    const ctx = window.SillyTavern.getContext();
+    const index = ctx.characters.findIndex(row => row.avatar === file);
+    if (index < 0) throw Error('Imported expression card not found');
+    await ctx.selectCharacterById(index);
+    const { getExpressionsList } = await import('/scripts/extensions/expressions/index.js');
+    const { getRegexedString } = await import('/scripts/extensions/regex/engine.js');
+    const labels = await getExpressionsList();
+    const sprites = await (await fetch('/api/sprites/get?name=' + encodeURIComponent(folder))).json();
+    const text = '[表情:joy] / [sticker:' + label + ']';
+    const markdown = getRegexedString(text, 2, { isMarkdown: true });
+    const prompt = getRegexedString(text, 2, { isPrompt: true });
+    return { registered: labels.includes(label), sprites: sprites.map(row => row.label).sort(), text, markdown, prompt };
+  }, file, custom, folder);
+  assert.ok(native.registered);
+  assert.deepEqual(native.sprites, [custom, 'joy'].sort());
+  assert.equal(native.prompt, native.text);
+  const prefix = '/characters/' + encodeURIComponent(folder) + '/';
+  assert.ok(native.markdown.includes('src="' + prefix + 'joy.png"') &&
+    native.markdown.includes('src="' + prefix + encodeURIComponent(custom + '-1.png') + '"'), native.markdown);
+  for (const [label, filename] of [['joy', 'joy.png'], [custom, custom + '-1.png']]) {
+    await until(() => tab.evaluate(() => !document.querySelector('.expression-animating')), 'previous sprite transition');
+    await tab.evaluate(async label => {
+      const command = await window.SillyTavern.getContext().executeSlashCommandsWithOptions('/expression-set ' + label);
+      if (command?.isError) throw Error('Native expression selection failed');
+    }, label);
+    const real = await until(() => tab.evaluate((label, name) => {
+      const image = document.querySelector('#expression-image');
+      const button = [...document.querySelectorAll('#qr--bar .qr--button-label')].find(node => node.textContent === name);
+      const visible = el => el?.getClientRects().length && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      if (!image?.naturalWidth || image.dataset.expression !== label || !visible(image) || !visible(button)) return false;
+      const qr = window.quickReplyApi.settings;
+      return { path: new URL(image.src).pathname, active: qr.isEnabled,
+        sets: qr.charConfig.setList.map(link => [link.set.name, link.isVisible]) };
+    }, label, replyLabel), 'visible native sprite ' + label + ' and character Quick Reply button');
+    assert.deepEqual(real, { path: prefix + encodeURIComponent(filename), active: true, sets: [[replySet, true]] });
+  }
+  await capturePack(tab, 'native-character');
+  console.log('Verified actual /expression-set image, visible character Quick Reply, display-only sticker regex and preserved global settings.');
+}
+
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'quilvori-story-native-'));
 let server, browser, mock, passed = false;
 try {
@@ -342,12 +499,15 @@ try {
   await cardSyncFixture({ scratch, profile: path.join(scratch, 'workshop-profile'), web: true, tavern: server });
   const directory = path.dirname(server.worlds), settings = path.join(directory, 'settings.json');
   const prefs = JSON.parse(await readFile(settings, 'utf8')); prefs.firstRun = false;
+  seedExpressionSettings(prefs);
   await writeFile(settings, JSON.stringify(prefs));
   await cp(path.join(root, 'extensions', 'quilvori-story'), path.join(directory, 'extensions', 'quilvori-story'), { recursive: true });
   await server.write(world, { name: world, entries: {0: nativeEntry} });
   browser = await launch(scratch, server.origin);
   const expected = await cycle(server, browser, mock);
   await verifyInjectionSources(browser,mock);
+  await importStickerPack(server, browser);
+  await verifyExpressions(server, browser);
   const completedRequests=mock.requests.length;
   await browser.close(); browser = null; await server.close(); server = null;
   server = await startTestTavern(checkout, scratch, { reuse: true });
@@ -357,6 +517,7 @@ try {
   assert.equal(restored.reply, expected.originalReply); assert.equal(selected(restored).injection, 'confirmed');
   await browser.tab.evaluate(name => window.SillyTavern.getContext().openCharacterChat(name), expected.alternate);
   assert.equal(selected(await readDownload(browser, expected.replyIndex)).injection, 'not-injected');
+  await verifyExpressions(server, browser);
   assert.equal(mock.requests.length, completedRequests);
   passed = true;
   console.log('Verified cold server/browser restart, per-branch storage, canceled retry and Quilvori receipt import.');

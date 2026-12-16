@@ -5,10 +5,10 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const storage=new Map(),events=new EventTarget();
-const ctx=vm.createContext({structuredClone,URL,TextDecoder,AbortController,CustomEvent,crypto:webcrypto,setTimeout,clearTimeout,
+const ctx=vm.createContext({structuredClone,URL,TextDecoder,TextEncoder,atob,AbortController,CustomEvent,crypto:webcrypto,setTimeout,clearTimeout,
   dispatchEvent:e=>events.dispatchEvent(e),localStorage:{getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
   fetch:()=>assert.fail('Online request in playtest unit test')});
-for(const script of ['prompt-presets','story-rules','story-turn','formats','store','personas','context-tools','dialogue-tests','context-assembler','playtest','model'])
+for(const script of ['prompt-presets','story-rules','story-turn','formats','store','png','st-bundle','st-sync-merge','authoring-preview','personas','context-tools','dialogue-tests','context-assembler','playtest','model'])
   vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx,{filename:script+'.js'});
 const P=ctx.TAPlaytest,A=ctx.TAContextAssembler,M=ctx.NIJANModel,plain=x=>JSON.parse(JSON.stringify(x));
 function freeze(value){if(value && typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;}
@@ -304,4 +304,95 @@ test('cached turns follow assistant order and the latest inspection belongs to t
   assert.equal(saved.turns[0].savedId,undefined);
   assert.equal(saved.messages[4].swipes[1].turn.savedId,0);
   assert.deepEqual(plain(P.selectSwipe(P.selectSwipe(saved,4,0),4,1)),plain(saved));
+});
+
+const dot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const animation='data:image/gif;base64,R0lGODdhAQABAIEAAP+AAQAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==';
+const artCard={...card,name:"雪 & 'Rain",stickerPackId:'0',expressionAssetIds:['0',0,91]};
+const art=freeze({stickerPacks:[
+  {id:0,fallbackExpression:'joy',mode:'both',stickers:[
+    {name:'happy-2.png',label:'joy',dataUrl:dot},{name:'猫.gif',label:"猫+$1&'(a)",dataUrl:animation},
+    {name:'joy.soft.png',dataUrl:dot},{name:'only.svg',dataUrl:'data:image/svg+xml;base64,PHN2Zy8+'},
+  ]},
+  {id:'other',stickers:[{name:'forbidden.png',dataUrl:dot}]},
+],assets:[{id:0,name:'Nervousness',dataUrl:dot},{id:'hidden',name:'sadness.png',dataUrl:dot}]});
+const workshop=()=>{
+  ctx.TAUI ??= {};
+  vm.runInContext(readFileSync(new URL('../js/work-editor-tools.js',import.meta.url),'utf8'),ctx);
+  return ctx.TAWorkEditorTools;
+};
+
+test('only the active pack and attached assets enter the preview, including mixed zero IDs and variants',()=>{
+  const rows=P.expressionRows(art,artCard);
+  assert.deepEqual(Array.from(rows,r=>r.file),['joy-2.png',"猫+$1&'(a).gif",'joy.soft.png','Nervousness.png']);
+  assert.equal(rows[0].fallback,true);
+  assert.equal(P.expressionRows(art,null).length,0);
+  assert.equal(P.expressionRows(art,{...card,stickerPackId:0},{stickerPackId:'0'}).length,3);
+  assert.deepEqual(Array.from(P.expressionRows(art,{...card},{stickerPackId:'other'}),r=>r.label),['forbidden']);
+  const match=P.expressionMatcher(rows);
+  for(const [token,file] of [['[表情:joy]','joy-2.png'],['[sticker:JOY.soft]','joy.soft.png'],
+    ["[表情:猫+$1&'(a)]","猫+$1&'(a).gif"],['[emotion：nervousness]','Nervousness.png'],
+    ['[JOY] [unavailable] [情绪:joy.soft]','joy.soft.png'],[':JOY:','joy-2.png'],
+    ['<emotion>joy</emotion>','joy-2.png'],['<mood:joy.soft>','joy.soft.png'],['nervousness','Nervousness.png']])
+    assert.equal(match(token)?.file,file,token);
+  for(const text of ['[表情:forbidden]','[sticker:sadness]','[表情:jo','joyful','Bring joy to the world.','[表情:unknown]'])
+    assert.equal(match(text),undefined,text);
+});
+
+test('one ST display rule selects an exact local PNG or GIF, with literal regex and HTML characters and unchanged wire messages',()=>{
+  const rows=P.expressionRows(art,artCard),editor=workshop();
+  const stickers=art.stickerPacks[0].stickers.slice(0,3);
+  const rule=editor.stickerRule(artCard.name,stickers);
+  assert.deepEqual(plain(rule.placement),[2]);assert.equal(rule.markdownOnly,true);assert.equal(rule.promptOnly,false);
+  assert.deepEqual(plain(rule.tags),['[表情:joy]',"[表情:猫+$1&'(a)]",'[表情:joy.soft]']);
+  const render=(rule,raw)=>{
+    const trial=ctx.TAFormats.createRegexEngine(k=>k).regexTrial(rule.findRegex,raw,{...rule,playtest:true});
+    assert.equal(trial.ok,true);return P.stickerBranches(trial.replaced);
+  };
+  const raw="Before [sticker:猫+$1&'(a)]\n[表情:joy.soft] after [表情:joyXsoft]";
+  const html=render(rule,raw);
+  assert.equal(html,`Before <img class="quilvori-sticker" src="${rows[1].src}" alt="猫+&#36;1&amp;&#39;(a)">\n<img class="quilvori-sticker" src="${rows[2].src}" alt="joy.soft"> after [表情:joyXsoft]`);
+  assert.equal(render(editor.stickerRule(artCard.name,[stickers[0]]),'[表情:joy]'),`<img class="quilvori-sticker" src="${rows[0].src}" alt="joy">`);
+  assert.ok(!/\/characters\/|{{if/.test(P.stickerDocument(html,rows)));
+  const doc=P.stickerDocument(html,rows);
+  assert.ok(doc.indexOf(animation)>0 && doc.indexOf(dot)>doc.indexOf(animation) && doc.includes('after [表情:joyXsoft]'));
+  const input=P.appendUser(fresh(),'quay'),built=P.buildTurn(input,fixture);
+  const finished=P.finishTurn(input,built,raw);
+  assert.equal(P.buildTurn(P.appendUser(finished,'continue'),fixture).modelMessages.at(-2).content,raw);
+  assert.ok(!JSON.stringify(finished).includes('data:image'));
+  for(const name of ['../x.png','JOY-2.PNG','con.png','bad?.png','{{user}}.png'])
+    assert.throws(()=>editor.stickerRule(artCard.name,[stickers[0],{name,dataUrl:dot}]),undefined,name);
+  assert.throws(()=>editor.stickerRule('../outside',stickers));
+});
+
+test('sandbox substitutes only exact, unambiguous paths and rejects SVG, fake raster, traversal, active markup and external requests',()=>{
+  const rows=P.expressionRows(art,artCard),src=rows[0].src;
+  const forged='data:image/png;base64,'+Buffer.from('<svg onload="leak()"></svg>').toString('base64');
+  for(const dataUrl of [forged,'data:image/svg+xml;base64,PHN2Zy8+','https://bad.invalid/image','blob:unverified',
+    dot.replace('image/png','image/jpeg'),'data:image/png;base64,AQID',dot+'" onerror="leak()'])
+    assert.equal(P.safeExpression({dataUrl}),false,dataUrl);
+  const mutable={dataUrl:dot};assert.ok(P.safeExpression(mutable));mutable.dataUrl=forged;assert.equal(P.safeExpression(mutable),false);
+  const host=src.slice(0,src.lastIndexOf('/')+1);
+  const bad=[forged,'https://bad.invalid/x','file:///etc/passwd','/characters/else/joy-2.png',
+    host+'../joy-2.png',host+'%2e%2e%2fjoy-2.png',host+'joy-2.png?param',host+'joy-2.png#out',host+'x.svg',
+    host+'%252e%252e%252fjoy-2.png',host+'..\\joy-2.png',host+'forbidden.png'];
+  const blocked=P.stickerDocument(bad.map(path=>'<img src="'+path+'" onerror="leak()">').join('')+
+    '<svg><script>leak()</script></svg><img srcset="https://bad.invalid/x">',rows);
+  assert.doesNotMatch(blocked,/ src=|srcset|leak\(|onerror|bad\.invalid|<script|<svg[^>]*onload/);
+  assert.match(blocked,/script-src 'none'/);assert.match(blocked,/connect-src 'none'/);
+  assert.doesNotMatch(P.stickerDocument('<img src="'+src+'">',[rows[0],{...rows[0],dataUrl:animation}]),/ src=/);
+  assert.doesNotMatch(P.stickerDocument('<img src="'+forged+'">',[]),/ src=/);
+  assert.doesNotMatch(P.stickerDocument('<img src="'+src+'">',[{...rows[0],dataUrl:forged}]),/ src=/);
+  assert.ok(P.stickerDocument('literal src="'+src+'"',rows).includes(src),'plain prose is not an image');
+  const doc=P.stickerDocument("<img alt='Joy' SRC = '"+rows[0].src.replaceAll("'","%27")+"'>"+
+    '<img src="'+src+'" onerror="leak()" srcset="https://bad.invalid/x"><script>leak()</script>',rows);
+  assert.equal(doc.split(dot).length,2);assert.doesNotMatch(doc,/leak\(|onerror|srcset|bad\.invalid/);
+});
+
+test('workshop multi-image rules support two-digit capture numbers without accidental macro evaluation',()=>{
+  const images=Array.from({length:14},(_,i)=>({name:'face'+i+'.png',dataUrl:dot}));
+  const rule=workshop().stickerRule('Mara',images);
+  const trial=ctx.TAFormats.createRegexEngine(k=>k).regexTrial(rule.findRegex,'[表情:face13] + [sticker:face1]',{...rule,playtest:true});
+  assert.equal(P.stickerBranches(trial.replaced),'<img class="quilvori-sticker" src="/characters/Mara/face13.png" alt="face13"> + <img class="quilvori-sticker" src="/characters/Mara/face1.png" alt="face1">');
+  assert.equal(P.stickerBranches('{{if::[::{{getvar::secret}}}}'), '{{if::[::{{getvar::secret}}}}');
 });

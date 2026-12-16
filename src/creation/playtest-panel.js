@@ -291,6 +291,40 @@
     }
     refresh();return {bar,picker:picker.box,connection};
   }
+  function expressionPreview(rows,transcript){
+    const box=el('section',null,'playtest-expressions');
+    box.hidden=!rows.length;
+    if(!rows.length)return {box,update(){}};
+    const portrait=authored('img'),buttons=el('div',null,'playtest-expression-options'),caption=authored('strong');
+    portrait.dataset.playtestPortrait='';portrait.decoding='async';
+    buttons.setAttribute('role','group');buttons.setAttribute('aria-label',tr('手动预览表情'));
+    caption.setAttribute('aria-live','polite');
+    const match=core.expressionMatcher(rows);
+    let selected;
+    function paint(row){
+      if(!row || row===selected)return;
+      selected=row;
+      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.label;
+      for(const [index,button] of [...buttons.children].entries()){
+        button.setAttribute('aria-pressed',String(rows[index]===row));
+      }
+    }
+    const counts=new Map();
+    for(const row of rows)counts.set(row.label,(counts.get(row.label) || 0)+1);
+    for(const row of rows){
+      const button=action('expression',counts.get(row.label)>1?row.file:row.label,()=>paint(row));
+      button.dataset.noTranslate='';button.dataset.playtestExpression=row.label;button.title=row.file;
+      buttons.append(button);
+    }
+    const info=el('div'),head=el('div',null,'row');
+    head.append(el('span',tr('表情预览'),'help'),caption);
+    info.append(head,buttons,el('small',tr('点击标签预览。角色回复中的表情标记会自动切换立绘。'),'help'));
+    box.append(portrait,info);
+    const latest=transcript.slice().reverse().find(row=>row.message.role==='assistant' && match(row.message.content));
+    paint(latest && match(latest.message.content) || rows.find(r=>r.fallback) || rows.find(r=>r.label==='neutral') || rows[0]);
+    return {box,update:text=>paint(match(text))};
+  }
+
   function applies(script,role,depth){
     if(!script || script.disabled || typeof script.findRegex!=='string' || !script.findRegex)return false;
     // Legacy local scripts may omit both flags. A native display script can target prompts as well.
@@ -319,7 +353,8 @@
         if(!trial.ok)throw Error(trial.error);
         if(!trial.matches.length)continue;
         hits++;
-        text=trial.replaced;
+        text=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-')
+          ? core.stickerBranches(trial.replaced) : trial.replaced;
         if(text.length>root.TAStatusPreview.inputLimit){
           text=text.slice(0,root.TAStatusPreview.inputLimit);
           errors.push(tr('预览已达到长度或复杂度上限。'));
@@ -332,7 +367,7 @@
     }
     return {text,hits,errors};
   }
-  function paintResult(row,result){
+  function paintResult(row,result,expressions){
     const {box,message}=row,body=box.querySelector('.playtest-output');
     row.refreshMotion=null;
     body.replaceChildren();
@@ -351,7 +386,7 @@
           const frame=authored('iframe',null,'playtest-preview');
           frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');
           frame.title=tr('状态栏渲染预览');
-          row.refreshMotion=()=>{frame.srcdoc=root.TAStatusPreview.srcdoc(text,{motion:document.documentElement.dataset.motion});};
+          row.refreshMotion=()=>{frame.srcdoc=core.stickerDocument(text,expressions,document.documentElement.dataset.motion);};
           row.refreshMotion();preview.replaceChildren(frame);
         }else{
           plain.textContent=original?message.content:text;preview.replaceChildren(plain);
@@ -364,12 +399,18 @@
       const note=authored('small',error);note.dataset.playtestError='';meta.append(note);
     }
   }
-  function displayTools(history,rows,lib,card){
+  function displayTools(history,rows,lib,card,book,expressions){
     const embedded=card?.stMetadata?.extensions?.regex_scripts;
     const local=Array.isArray(embedded)?embedded:[];
     const available=lib.regexScripts.filter(script=>(applies(script,'assistant') || applies(script,'user')) &&
       !local.some(item=>root.TAStore.sameId(item?.id,script.id)));
-    const picker=checklist('regex',available,()=>false,render);
+    const linked=script=>{
+      const source=script.workSource,pack=byId(lib.stickerPacks,source?.stickerPackId);
+      return pack && ['chat','both'].includes(pack.mode) && root.TAStore.sameId(source.characterId,card?.id) &&
+        (source.bookId==null || root.TAStore.sameId(source.bookId,book?.id)) &&
+        (root.TAStore.sameId(pack.id,card?.stickerPackId) || root.TAStore.sameId(pack.id,book?.stickerPackId));
+    };
+    const picker=checklist('regex',available,linked,render);
     const modes=el('div',null,'playtest-modes'),runners=[];
     for(const id of ['rendered','raw']){
       const button=action(id,tr(id==='raw'?'原始文本':'渲染效果'),()=>{raw=id==='raw';render();});modes.append(button);
@@ -389,13 +430,13 @@
       const scripts=[...picker.selected(),...local],queue=[],current=generation;
       const active=()=>current===generation && history.isConnected;
       const options=JSON.stringify(scripts.map(s=>s && [s.scriptName,s.findRegex,s.replaceString,s.disabled,s.placement,
-        s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings]));
+        s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings,s.stId ?? s.id,s.workSource?.stickerPackId]));
       for(const [index,row] of rows.entries()){
         const {message,box}=row,depth=rows.length-1-index;
         const chain=raw?[]:scripts.filter(script=>applies(script,message.role,depth));
         const signature=root.TAI18n.prefs.lang+'/'+depth+'/'+options,cached=displayCache.get(message);
         const result=chain.length && cached?.signature===signature?cached.result:null;
-        paintResult(row,result);
+        paintResult(row,result,expressions);
         const pending=!!chain.length && !result;box.setAttribute('aria-busy',String(pending));
         if(pending)queue.push({row,chain,signature});
       }
@@ -407,7 +448,7 @@
           if(!active())return;
           if(!result.errors.length)displayCache.set(row.message,{signature,result});
           const atEnd=history.scrollHeight-history.scrollTop-history.clientHeight<40;
-          paintResult(row,result);row.box.setAttribute('aria-busy','false');
+          paintResult(row,result,expressions);row.box.setAttribute('aria-busy','false');
           if(atEnd)history.scrollTop=history.scrollHeight;
         }
       }
@@ -483,7 +524,9 @@
     const connection=el('div',null,'row'),connectionName=authored('span',null,'help');
     const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());connection.append(connectionName,settings);
     const compose=authored('textarea');compose.rows=3;compose.value=input;compose.dataset.playtestInput='';
-    const display=displayTools(history,rows,lib,card),quick=quickReplies(lib,card,book,compose);
+    const expressions=core.expressionRows(lib,card,book),portrait=expressionPreview(expressions,rows);
+    if(job)portrait.update(job.output);
+    const display=displayTools(history,rows,lib,card,book,expressions),quick=quickReplies(lib,card,book,compose);
     const tools=el('div',null,'playtest-tools');tools.append(display.picker,quick.picker);
     tools.hidden=display.picker.hidden && quick.picker.hidden;
     connection.append(display.modes);
@@ -497,7 +540,7 @@
     const previous=action('edit',t('edit'),()=>startEdit(session.messages.length-1));
     const clear=action('restart',t('restart'),()=>restart(session,card));
     actions.append(submit,cancelEdit,stop,again,previous,clear);
-    left.append(connection,history,notices,quick.bar,field(editing===null?t('input'):t('editing'),compose),actions);
+    left.append(connection,portrait.box,history,notices,quick.bar,field(editing===null?t('input'):t('editing'),compose),actions);
     const lens=el('select');lens.dataset.playtestView='';opt(lens,'next',t('next'));opt(lens,'sent',t('sent'));
     const overview=el('div',null,'assembler-metrics'),categories=el('ul',null,'assembler-legend');
     const total=el('strong'),bar=el('div',null,'assembler-bar'),warning=el('p',null,'assembler-warning');
@@ -528,6 +571,7 @@
       if(!live || !job)return;
       const nearBottom=history.scrollHeight-history.scrollTop-history.clientHeight<40;
       live.querySelector('.playtest-text').textContent=job.output;
+      portrait.update(job.output);
       const note=live.querySelector('details');note.hidden=!job.reasoning;note.querySelector('pre').textContent=job.reasoning;
       if(nearBottom)history.scrollTop=history.scrollHeight;
     };

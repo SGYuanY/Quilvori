@@ -7,12 +7,19 @@ import sync from '../electron/st-sync.js';
 import syncFiles from '../electron/st-sync-files.js';
 import themes from '../electron/theme-install.js';
 import storyFiles from '../electron/story-files.js';
+import bundle from '../js/st-bundle.js';
+import merge from '../js/st-sync-merge.js';
+import pack from '../js/st-pack.js';
 import '../js/formats.js';
 
 const bytes=value=>Buffer.from(JSON.stringify(value));
 const json=async file=>JSON.parse((await fs.readFile(file,'utf8')).replace(/^\uFEFF/,''));
 const world=(name,content)=>({path:'worlds/'+name+'.json',bytes:bytes({entries:{0:{content}}})});
 const quick=name=>({path:'QuickReplies/'+name+'.json',bytes:bytes({version:2,name,qrList:[]})});
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+const cardPng=card=>TAPng.embedChara(pixel,JSON.stringify(TAFormats.characterToCard(card)));
+const avatar=name=>({path:'characters/'+name+'.png',bytes:cardPng({name,description:'Guide'})});
+const sprite=(folder,name)=>({path:'characters/'+folder+'/'+name,bytes:pixel});
 const script=(id,scriptName,findRegex)=>TAFormats.regexToExport([{id,scriptName,findRegex}])[0];
 const preset={id:0,name:'Writing',blocks:[{name:'Style',id:0,content:'Present tense',enabled:true}]};
 const expectOK=result=>{ assert.equal(result.ok,true,JSON.stringify(result)); return result; };
@@ -154,6 +161,224 @@ test('three states, per-file and per-script choices, opaque settings and BOM sur
   assert.equal(await exists(file(qr.path)),false);
   assert.equal(await exists(file('worlds/Added.json')),false);
   assert.equal(await exists(receipt),false);
+});
+
+test('one final settings publication binds the real avatar, keeps unrelated settings and rolls back byte-for-byte after reopening',async t=>{
+  const {profile,root,file,receipt}=await fixture(t);
+  const reopen=()=>sync.createSync(path.join(root,'desktop'));
+  const service=reopen();
+  const expressions={custom:['existing','Shy'],api:77,fallback_expression:'joy',filterAvailable:true,vendor:{source:0}};
+  const overrides=[{name:'Other',path:'Archive'},{name:'Mei 1',path:'old',extra:0}];
+  const other={setList:[{set:'Foreign',isVisible:false}]}, global={setList:[{set:'Always',isVisible:true}]};
+  const character={setList:[{set:'Keep',isVisible:false},{set:'Crew',isVisible:false,flag:0}],vendor:'intact'};
+  const source={opaque:'private value',extension_settings:{
+    expressions,expressionOverrides:overrides,regex:[script('kept','Keep','old')],
+    quickReplyV2:{isEnabled:false,config:global,characterConfigs:{'Mei.png':other,'Mei 1.png':character}},
+  }};
+  const before=Buffer.from('\uFEFF'+JSON.stringify(source,null,2).replaceAll('\n','\r\n')+'\r\n');
+  await fs.writeFile(file('settings.json'),before);
+  const files=[avatar('Mei 1'),sprite('Seaside','Joy.png'),sprite('Seaside','Shy-1.png'),
+    sprite('Seaside','sparkle.soft.png'),quick('Crew'),quick('Actions')];
+  const payload={files,regex:[script('new','Signal','bell')],
+    expressionConfig:{customLabels:[...merge.ST_DEFAULT_EXPRESSIONS,'JOY','shy','sparkle','Sparkle'],folderOverride:'Seaside'},
+    quickReplyBindings:{enableExtension:true,sets:['Crew','Actions','Crew']}};
+  const preview=expectOK(await service.plan(profile,payload));
+  assert.equal(JSON.stringify(preview).includes('private value'),false);
+  const changes=preview.items.filter(row=>row.path==='settings.json');
+  assert.deepEqual(changes.map(row=>[row.kind,row.name,row.state]),[
+    ['regex','Signal','create'],['customLabel','shy','unchanged'],['customLabel','sparkle','create'],
+    ['folderOverride','Seaside','update'],['quickReplySet','Crew','update'],['quickReplySet','Actions','create'],
+    ['enableExtension','true','update'],
+  ]);
+  assert.equal(changes.find(row=>row.kind==='folderOverride').identifier,'Mei 1');
+  assert.equal(changes.find(row=>row.kind==='quickReplySet').identifier,'Mei 1.png');
+  const writes=[];
+  const io={...fs,async link(from,to){
+    if (from.endsWith('.new')) writes.push(to);
+    return fs.link(from,to);
+  }};
+  const result=expectOK(await service.apply(profile,payload,preview,io));
+  assert.equal(result.count,files.length+1);
+  assert.deepEqual(writes,[...files.map(row=>file(row.path)),file('settings.json'),receipt]);
+  assert.deepEqual((await json(receipt)).files.map(row=>row.file),[...files.map(row=>row.path),'settings.json']);
+  const ext=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(ext.expressions,{...expressions,custom:['existing','Shy','sparkle']});
+  assert.deepEqual(ext.expressionOverrides,[overrides[0],{...overrides[1],path:'Seaside'}]);
+  assert.deepEqual(ext.quickReplyV2,{isEnabled:true,config:global,characterConfigs:{'Mei.png':other,
+    'Mei 1.png':{vendor:'intact',setList:[character.setList[0],{...character.setList[1],isVisible:true},{set:'Actions',isVisible:true}]}}});
+  assert.deepEqual(ext.regex,[source.extension_settings.regex[0],payload.regex[0]]);
+  const again=expectOK(await reopen().plan(profile,payload));
+  assert.ok(again.items.every(row=>row.state==='unchanged'));
+  assert.equal(expectOK(await reopen().apply(profile,payload,again)).count,0);
+  expectOK(await reopen().rollback(profile,result.last));
+  assert.deepEqual(await fs.readFile(file('settings.json')),before);
+  for (const {path} of files) assert.equal(await exists(file(path)),false);
+});
+
+test('partial selections enforce sprite, avatar, reply and generated regex dependencies without forcing unrelated options',async t=>{
+  const {file,profile,plan,apply,vault}=await fixture(t);
+  const name='Mara', files=[avatar(name),sprite(name,'glow-1.png'),sprite(name,'glow-2.png'),quick('Night')];
+  const sticker={...script('quilvori-sticker-0','Sticker','glow'),
+    replaceString:'<img class="quilvori-sticker" src="/characters/Mara/glow-1.png" alt="glow">'};
+  const payload={files,regex:[sticker],expressionConfig:{customLabels:['glow'],folderOverride:name,
+    fallbackExpression:'glow',filterAvailable:false},quickReplyBindings:{sets:['Night'],enableExtension:true}};
+  const preview=await plan(payload), {revision,items}=preview;
+  const id=kind=>items.find(row=>row.kind===kind).key;
+  const [card,first,second,reply]=items.map(row=>row.key);
+  for (const selected of [[card,id('folderOverride')],[first,id('folderOverride')],[card,id('quickReplySet')],
+    [reply,id('quickReplySet')],[id('enableExtension')],[id('customLabel')],[id('filterAvailable')],
+    [second,id('fallbackExpression')],[second,id('regex')]]) {
+    assert.equal((await sync.apply(profile,payload,{revision,selected})).code,'invalid-layout');
+    assert.equal(await exists(vault),false);
+  }
+  const changed={...payload,expressionConfig:{...payload.expressionConfig,filterAvailable:true}};
+  assert.equal((await sync.apply(profile,changed,preview)).code,'profile-changed');
+  const selected=[card,second,reply,id('folderOverride'),id('customLabel'),id('fallbackExpression'),id('filterAvailable')];
+  await apply(payload,{revision,selected});
+  const installed=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(installed,{expressionOverrides:[{name,path:name}],expressions:{custom:['glow'],fallback_expression:'glow',filterAvailable:false}});
+  assert.equal(await exists(file(files[1].path)),false);
+  // Previously installed files remain valid dependencies on a fresh scan.
+  const next=await plan(payload);
+  const bind=next.items.filter(row=>['enableExtension','quickReplySet'].includes(row.kind)).map(row=>row.key);
+  assert.equal((await apply(payload,{revision:next.revision,selected:bind})).count,1);
+  const updated=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(updated.quickReplyV2.characterConfigs['Mara.png'].setList,[{set:'Night',isVisible:true}]);
+  assert.equal(updated.quickReplyV2.isEnabled,true);
+  assert.deepEqual(updated.expressions,installed.expressions);
+  assert.equal(updated.regex,undefined);
+});
+
+test('malformed settings patches and unavailable references are rejected before creating any files',async t=>{
+  const {profile,file}=await fixture(t), files=[avatar('Mara'),sprite('Mara','glow.png'),quick('Night')];
+  for (const patch of [
+    {expressionConfig:null},{expressionConfig:undefined},{expressionConfig:[]},{expressionConfig:{api:1}},
+    {expressionConfig:{filterAvailable:1}},{expressionConfig:{customLabels:'a'}},{expressionConfig:{customLabels:[null]}},
+    {expressionConfig:{customLabels:['constructor']}},{expressionConfig:{customLabels:['__proto__']}},
+    {expressionConfig:{customLabels:['  ']}},{expressionConfig:{customLabels:['bad/name']}},
+    {expressionConfig:{fallbackExpression:'..'}},{expressionConfig:{folderOverride:'../folder'}},
+    {expressionConfig:{folderOverride:'Other'}},{expressionConfig:{customLabels:['x'.repeat(256)]}},
+    {expressionConfig:JSON.parse('{"__proto__":{"test":true}}')},{expressionConfig:{avatar:'Other.png'}},
+    {quickReplyBindings:{sets:[]}},{quickReplyBindings:{sets:['Night'],enableExtension:'true'}},
+    {quickReplyBindings:{sets:['prototype']}},{quickReplyBindings:{sets:['Missing']}},
+    {quickReplyBindings:{sets:['Other\\Night']}},{quickReplyBindings:{sets:[0]}},
+    {quickReplyBindings:JSON.parse('{"sets":["Night"],"constructor":{}}')},
+    {quickReplyBindings:{sets:['Night'],avatar:'Mara.png'}},{avatar:'Mara.png'},
+    {files:[quick('Night')],quickReplyBindings:{sets:['Night']}},
+    ...[JSON.parse('{"__proto__":{}}'),{qrList:[{id:0,label:'X',message:'X',constructor:{}}]},
+      {qrList:[{id:0,label:'X',message:'X',contextList:[{prototype:1}]}]},
+      {qrList:[{id:0,label:'X',message:'X',executeOnStartup:'true'}]}].map(extra=>({
+      files:[avatar('Mara'),{path:'QuickReplies/Night.json',bytes:bytes({version:2,name:'Night',qrList:[],...extra})}],
+      quickReplyBindings:{sets:['Night'],enableExtension:true},
+    })),
+    {files:[avatar('Mara'),{path:'QuickReplies/Night.json',bytes:quick('Ni:ght').bytes}],quickReplyBindings:{sets:['Night']}},
+    JSON.parse('{"__proto__":{"test":true}}'),
+  ]) {
+    const payload={files,...patch}, result=await sync.plan(profile,payload);
+    assert.match(result.code,/^invalid-(?:file|name|layout)$/);
+    assert.equal((await sync.apply(profile,payload,{revision:'invalid'})).code,result.code);
+  }
+  assert.equal(Object.hasOwn(Object.prototype,'test'),false);
+  assert.deepEqual(await fs.readdir(file('characters')),[]);
+  assert.deepEqual((await fs.readdir(profile)).sort(),['characters','settings.json']);
+  assert.equal(await fs.readFile(file('settings.json'),'utf8'),'{"keep":"original"}');
+});
+
+test('a final settings failure rolls back new sprites and replies, and a changed dependency blocks activation',async t=>{
+  for (const race of [false,true]) {
+    const {file,plan,profile,vault}=await fixture(t);
+    const files=[avatar('Mara'),sprite('Mara','glow.png'),quick('Night')];
+    const payload={files,expressionConfig:{customLabels:['glow'],folderOverride:'Mara'},
+      quickReplyBindings:{sets:['Night'],enableExtension:true}};
+    const settings=file('settings.json'), before=await fs.readFile(settings), image=file(files[1].path);
+    if (race) {
+      await fs.mkdir(path.dirname(image));
+      await fs.writeFile(image,pixel);
+    }
+    let publishing=false;
+    const io={...fs,async link(from,to){
+      if (race && to===file(files[2].path)) await fs.writeFile(image,'external edit');
+      if (to===settings && from.endsWith('.new')) { publishing=true; throw Object.assign(new Error(),{code:'ENOSPC'}); }
+      return fs.link(from,to);
+    }};
+    const result=await sync.apply(profile,payload,await plan(payload),io);
+    assert.equal(result.code,race?'profile-changed':'write-failed');
+    assert.equal(publishing,!race);
+    assert.deepEqual(await fs.readFile(settings),before);
+    assert.equal(await exists(file(files[0].path)),false);
+    assert.equal(await exists(file('QuickReplies')),false);
+    assert.equal(await exists(vault),false);
+    if (race) assert.equal(await fs.readFile(image,'utf8'),'external edit');
+    else assert.equal(await exists(path.dirname(image)),false);
+  }
+});
+
+test('bundle settings follow selected sticker modes, variant filenames, attached images and the exported card name',async t=>{
+  const {plan,apply,file}=await fixture(t), dataUrl='data:image/png;base64,'+pixel.toString('base64');
+  const character={name:'Original',id:0,description:'Guide',stickerPackId:'0',expressionAssetIds:['0']};
+  const library={
+    stickerPacks:[
+      {id:0,mode:'both',stickers:[{name:'sky-1.png',label:'glow',dataUrl},{name:'sky.soft.png',label:'glow',dataUrl}]},
+      {id:'chat',mode:'chat',stickers:[{name:'wave.jpg',label:'wave',dataUrl}]},
+      {id:'legacy',stickers:[{name:'Joy.png',dataUrl}]},
+    ],
+    assets:[{id:0,name:'Calm.png',dataUrl}],
+    quickReplySets:[{id:0,name:'Crew',replies:[]},{id:1,name:'Hidden',replies:[]}],
+    regexScripts:[{id:0,stId:'quilvori-sticker-0',scriptName:'Sticker',workSource:{stickerPackId:'0'},
+      findRegex:'glow',replaceString:'<img class="quilvori-sticker" src="/characters/Original/glow-1.png" alt="glow">',placement:[2],markdownOnly:true}],
+  };
+  const saved=structuredClone(library), name='Mei 1 #海';
+  const selection={name,packs:['0','chat','legacy'],expressions:[0],quickReplies:['0'],regexScripts:['0']};
+  const rows=bundle.plan(library,character,null,selection);
+  const settings={syncExpressions:true,bindQuickReplies:true,fallbackExpression:'glow',filterAvailable:false};
+  const patch=bundle.settingsFor(rows,settings);
+  assert.deepEqual(patch,{expressionConfig:{customLabels:['glow','calm'],folderOverride:name,
+    fallbackExpression:'glow',filterAvailable:false},quickReplyBindings:{enableExtension:true,sets:['Crew']}});
+  assert.deepEqual(bundle.settingsFor(rows,{}),{});
+  const files=await bundle.materialize(rows.filter(row=>!row.script),cardPng);
+  const regex=TAFormats.regexToExport(rows.filter(row=>row.script).map(row=>row.script));
+  const payload={files,regex,...patch}, portable=pack.create(payload);
+  assert.deepEqual(portable.expressions.map(row=>row.name),['glow-1.png','glow.soft.png','wave.png','Joy.png','Calm.png']);
+  assert.deepEqual(portable.expressionConfig,patch.expressionConfig);
+  assert.deepEqual(portable.quickReplyBindings,patch.quickReplyBindings);
+  assert.equal(portable.regexScripts[0].replaceString,
+    '<img class="quilvori-sticker" src="/characters/'+encodeURIComponent(name)+'/glow-1.png" alt="glow">');
+  const preview=await plan(payload);
+  assert.equal(preview.items.filter(row=>row.kind==='customLabel').length,2);
+  await apply(payload,preview);
+  const ext=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(ext.expressions,{custom:['glow','calm'],fallback_expression:'glow',filterAvailable:false});
+  assert.deepEqual(ext.quickReplyV2.characterConfigs[name+'.png'].setList,[{set:'Crew',isVisible:true}]);
+  const chat=bundle.plan(library,character,null,{...selection,packs:['chat'],expressions:[],quickReplies:[]});
+  assert.deepEqual(bundle.settingsFor(chat,settings),{});
+  assert.equal(chat.some(row=>row.script),false);
+  assert.equal(chat[1].path,'characters/'+name+'/wave.png');
+  assert.deepEqual(library,saved);
+  library.stickerPacks[0].stickers[0].label='changed';
+  assert.throws(()=>bundle.plan(library,character,null,selection),{code:'stale-sticker-script'});
+  assert.throws(()=>bundle.expressionFilename({name:'foo.png',label:'../glow',dataUrl}),{code:'invalid-name'});
+});
+
+test('legacy image names are still exportable when a derived label is unsuitable for settings',async t=>{
+  const {plan,apply,file}=await fixture(t), dataUrl='data:image/png;base64,'+pixel.toString('base64');
+  const names=['微 笑.png','.常用.png','问:号?.png','NUL.png','constructor.png','心情 -1.png'];
+  const library={stickerPacks:[{id:0,stickers:names.map(name=>({name,dataUrl}))}],quickReplySets:[{id:0,name:'Wave'}]};
+  const rows=bundle.plan(library,{name:'Mei',description:'Guide'},null,{name:'Mei',packs:['0'],expressions:[],quickReplies:['0']});
+  const preview=bundle.expressionPreview(rows);
+  assert.deepEqual(preview.invalid,['constructor.png','心情 -1.png']);
+  assert.deepEqual(preview.customLabels,['微 笑','常用','问号','_nul']);
+  const patch=bundle.settingsFor(rows,{bindQuickReplies:true});
+  assert.deepEqual(patch,{quickReplyBindings:{enableExtension:true,sets:['Wave']}});
+  assert.throws(()=>bundle.settingsFor(rows,{syncExpressions:true}),{code:'invalid-name'});
+  const files=await bundle.materialize(rows,cardPng);
+  const payload={files,...patch}, portable=pack.create(payload);
+  assert.deepEqual(portable.expressions.map(row=>row.name),['微 笑.png','常用.png','问号.png','_NUL.png','constructor.png','心情 -1.png']);
+  assert.equal(Object.hasOwn(portable,'expressionConfig'),false);
+  const actual=await plan(payload);
+  assert.equal(actual.items.some(row=>row.kind==='customLabel'),false);
+  await apply(payload,actual);
+  assert.deepEqual(await fs.readFile(file('characters/Mei/constructor.png')),pixel);
+  assert.equal((await json(file('settings.json'))).extension_settings.expressions,undefined);
 });
 
 test('preset injection preserves unrelated slots and settings, independent files keep native parameters on resync',async t=>{
@@ -775,4 +1000,36 @@ test('committed cleanup can continue after an earlier verified backup was alread
   expectOK(await sync.rollback(profile,{recover:pending.recovery.revision}));
   assert.equal(await exists(dir),false);
   expectOK(await sync.rollback(profile,(await sync.inspect(profile)).last));
+});
+
+test('uncolored workshop replies use the native transparent default without rewriting explicit or imported colors',async()=>{
+  const sets=[{name:'港口问候',replies:[{label:'挥手',message:'你好'}]},
+    {name:'Color',replies:[{label:'Go',message:'Now',color:'#c6A15A'}]},
+    {name:'Native',stSettings:{color:'',opaque:4},replies:[]}];
+  const input=structuredClone(sets);
+  const records=[{path:'characters/Rain.png',card:{name:'Rain',description:'Harbor'}},
+    ...sets.map(quickReply=>({path:'QuickReplies/'+quickReply.name+'.json',quickReply}))];
+  const quickReplyBindings={enableExtension:true,sets:sets.map(row=>row.name)};
+  const files=await bundle.materialize(records,cardPng,{quickReplyBindings});
+  const exported=files.slice(1).map(row=>JSON.parse(new TextDecoder().decode(row.bytes)));
+  assert.deepEqual(exported.map(set=>set.color),['transparent','#c6A15A','']);
+  assert.equal(exported[2].opaque,4);
+  assert.deepEqual(sets,input);
+});
+
+test('without an explicit binding, earlier Quick Reply files remain byte-identical and scan as unchanged',async t=>{
+  const {file,plan}=await fixture(t);
+  const set={id:0,name:'Crew',replies:[{id:0,label:'Signal',message:'Ring the bell.'}]};
+  const prior=Buffer.from(JSON.stringify(TAFormats.qrToExport(set),null,2));
+  await fs.mkdir(file('QuickReplies'));
+  await fs.writeFile(file('QuickReplies/Crew.json'),prior);
+  const rows=[{path:'characters/Mara.png',card:{name:'Mara',description:'Guide'}},
+    {path:'QuickReplies/Crew.json',quickReply:set}];
+  for (const options of [undefined,{}, {quickReplyBindings:{sets:['Another']}}]) {
+    const files=await bundle.materialize(rows,cardPng,options);
+    assert.deepEqual(Buffer.from(files[1].bytes),prior);
+    const preview=await plan({files});
+    assert.equal(preview.items.find(row=>row.path==='QuickReplies/Crew.json').state,'unchanged');
+    assert.deepEqual(await fs.readFile(file('QuickReplies/Crew.json')),prior);
+  }
 });

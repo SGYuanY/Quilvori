@@ -377,8 +377,8 @@
     'quickReplySets.replies': {text:['label','message','title','color']},
     scripts: {text:['name'], children:['beats']},
     'scripts.beats': {text:['speaker','speakerName','line','trigger']},
-    stickerPacks: {text:['name'], children:['stickers']},
-    'stickerPacks.stickers': {key:null, text:['name','dataUrl']},
+    stickerPacks: {text:['name','fallbackExpression','tagPrefix'], children:['stickers']},
+    'stickerPacks.stickers': {key:null, text:['name','dataUrl','label']},
     themes: {text:['name']},
     'timeline.notes': {text:['title','body','messageStamp'], indices:['floor']},
     'timeline.beats': {text:['title','summary','messageStamp'], indices:['floor']},
@@ -514,6 +514,10 @@
           if (!own(row,axis)) row[axis] = axis === 'x' ? 400 : 280;
           if (!Number.isFinite(row[axis])) invalid(location + '.' + axis);
         }
+      }
+      if (path === 'stickerPacks') {
+        if (own(row,'mode') && !['sprites','chat','both'].includes(row.mode)) invalid(location+'.mode');
+        if (own(row,'filterAvailable') && typeof row.filterAvailable!=='boolean') invalid(location+'.filterAvailable');
       }
       if (path === 'regexScripts') {
         if (!own(row,'placement')) row.placement = [2];
@@ -1017,6 +1021,14 @@
     for(const book of result.worldBooks){
       const old=record(original.worldBooks,book.id);
       link(book,old,'coverAssetId','assets');link(book,old,'stickerPackId','stickerPacks');
+      for (const entry of book.entries) {
+        const source=entry.workSource;
+        if (!isRecord(source) || !validId(source.stickerPackId)) continue;
+        const prior=record(old?.entries,entry.id)?.workSource;
+        link(source,prior,'stickerPackId','stickerPacks');
+        link(source,prior,'characterId','characters');
+        link(source,prior,'bookId','worldBooks');
+      }
     }
     for(const test of result.dialogueTests)link(test,record(original.dialogueTests,test.id),'bookId','worldBooks');
     for(const persona of result.personas){
@@ -1026,8 +1038,10 @@
     for(const selected of result.settings.personaDefaults){
       link(selected,record(original.settings.personaDefaults,selected.profile,'profile'),'id','personas');
     }
-    for(const set of result.quickReplySets){
-      const ref=set.workSource,old=record(original.quickReplySets,set.id)?.workSource;
+    for(const bucket of ['quickReplySets','regexScripts']) for(const set of result[bucket]){
+      const ref=set.workSource,old=record(original[bucket],set.id)?.workSource;
+      if (bucket==='regexScripts' && !validId(ref?.stickerPackId)) continue;
+      link(ref,old,'stickerPackId','stickerPacks');
       link(ref,old,'characterId','characters');link(ref,old,'bookId','worldBooks');
       if(Array.isArray(ref?.entryIds)){
         const book=record(result.worldBooks,ref.bookId);

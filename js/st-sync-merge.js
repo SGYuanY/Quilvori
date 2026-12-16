@@ -85,6 +85,225 @@
     return {data:{...settings,extension_settings:updated},items};
   }
 
+  // /api/sprites/get lowercases the stem and groups joy-1 and joy.soft under joy.
+  const ST_DEFAULT_EXPRESSIONS = Object.freeze([
+    'admiration','amusement','anger','annoyance','approval','caring','confusion','curiosity',
+    'desire','disappointment','disapproval','disgust','embarrassment','excitement','fear','gratitude',
+    'grief','joy','love','nervousness','optimism','pride','realization','relief','remorse','sadness','surprise','neutral',
+  ]);
+  const own = (row,key) => Object.hasOwn(row,key);
+  const fold = name => name.normalize('NFC').toLowerCase();
+  const reserved = new Set([...Object.getOwnPropertyNames(Object.prototype),'prototype'].map(fold));
+  const assets = () => commonJS ? require('./st-bundle') : root.TAStBundle;
+  function record(value, code = 'invalid-settings') {
+    if (!object(value)) fail(code);
+    const proto = Object.getPrototypeOf(value);
+    if ((proto && (Object.getPrototypeOf(proto) !== null || proto.constructor?.prototype !== proto ||
+         proto.constructor?.name !== 'Object')) ||
+        ['__proto__','prototype','constructor'].some(key => own(value,key))) fail(code);
+    return value;
+  }
+  function fields(row, keys) {
+    record(row,'invalid-file');
+    for (const key of Reflect.ownKeys(row)) {
+      const property = Object.getOwnPropertyDescriptor(row,key);
+      if (!keys.includes(key) || !property.enumerable || !own(property,'value')) fail('invalid-file');
+    }
+  }
+  function safeName(value,suffix='') {
+    if (!text(value) || !value || value.length>255 || value.trim()!==value ||
+        /[\u0080-\u009f\ud800-\udfff]/u.test(value) || reserved.has(fold(value))) fail('invalid-name');
+    const {segment} = assets();
+    segment(value);
+    if (suffix) segment(value+suffix);
+    return value;
+  }
+  function avatarStem(avatar) {
+    if (!safeName(avatar).endsWith('.png')) fail('invalid-name');
+    return safeName(avatar.slice(0,-4));
+  }
+  function expressionLabel(filename) {
+    if (!/\.(png|jpe?g|webp|avif|gif)$/i.test(safeName(filename))) fail('invalid-name');
+    const stem = safeName(filename.slice(0,filename.lastIndexOf('.'))).toLowerCase();
+    return safeName(stem.match(/^(.+?)(?:[-.].*?)?$/u)?.[1] ?? stem);
+  }
+  function names(values, convert, defaults=[]) {
+    if (!Array.isArray(values)) fail('invalid-file');
+    if (values.length>assets().maxFiles) fail('size');
+    // IPC and JSON contain dense arrays of plain strings. Do not accept sparse
+    // entries, custom iterators or toJSON hooks on direct JavaScript exports.
+    if (Reflect.ownKeys(values).length!==values.length+1 || !Array.isArray(Object.getPrototypeOf(values))) fail('invalid-file');
+    const seen = new Set(defaults), result = [];
+    for (let i=0;i<values.length;i++) {
+      const property = Object.getOwnPropertyDescriptor(values,i);
+      if (!property?.enumerable || !own(property,'value')) fail('invalid-file');
+      const name = convert(property.value), id = fold(name);
+      if (!seen.has(id)) result.push(name);
+      seen.add(id);
+    }
+    return result;
+  }
+  function deriveCustomExpressions(filenames) {
+    return names(filenames,expressionLabel,ST_DEFAULT_EXPRESSIONS);
+  }
+
+  function extensionsOf(original, selected) {
+    if (selected !== undefined) {
+      try { Set.prototype.has.call(selected,''); } catch { fail('invalid-file'); }
+    }
+    return record(record(original).extension_settings ?? {});
+  }
+  function section(parent, key, fallback) {
+    if (!own(parent,key)) return fallback;
+    const value = parent[key];
+    if (!Array.isArray(fallback)) return record(value);
+    if (!Array.isArray(value)) fail('invalid-settings');
+    return value;
+  }
+  function changeList(original, extensions, selected) {
+    const items = [], updates = {};
+    function add(key,kind,identifier,name,before,after) {
+      const change = state(before,after);
+      items.push({key,kind,identifier,name,state:change});
+      return change!=='unchanged' && included(selected,key);
+    }
+    function result() {
+      const data = Object.keys(updates).length ? {...original,extension_settings:{...extensions,...updates}} : original;
+      return {data,items};
+    }
+    return {add,updates,result};
+  }
+
+  const expressionFields = ['customLabels','folderOverride','fallbackExpression','filterAvailable'];
+  const bindingFields = ['enableExtension','sets'];
+  function expressions(original, config, selected) {
+    fields(config,['avatar',...expressionFields]);
+    const ext = extensionsOf(original,selected), {add,updates,result} = changeList(original,ext,selected);
+    const existing = section(ext,'expressions',{}), next = {};
+    if (own(config,'avatar')) avatarStem(config.avatar);
+    if (own(config,'customLabels')) {
+      const labels = names(config.customLabels,value=>safeName(value),ST_DEFAULT_EXPRESSIONS);
+      const current = section(existing,'custom',[]);
+      if (!current.every(text)) fail('invalid-settings');
+      const seen = new Set(current.map(fold));
+      for (const [index,label] of labels.entries()) {
+        const before = seen.has(fold(label)) ? label : undefined;
+        if (add('e'+index,'customLabel',label,label,before,label)) (next.custom ??= current.slice()).push(label);
+      }
+    }
+    if (own(config,'folderOverride')) {
+      const name = avatarStem(config.avatar), path = safeName(config.folderOverride);
+      const overrides = section(ext,'expressionOverrides',[]);
+      for (const row of overrides) {
+        if (!text(record(row).name) || !text(row.path)) fail('invalid-settings');
+      }
+      const index = lookup(overrides,row=>row.name)(name);
+      const before = overrides[index], after = {...before,name,path};
+      if (add('folderOverride','folderOverride',name,path,before,after)) {
+        const rows = updates.expressionOverrides = overrides.slice();
+        rows[index ?? rows.length] = after;
+      }
+    }
+    if (own(config,'fallbackExpression')) {
+      const fallback = safeName(config.fallbackExpression), before = existing.fallback_expression;
+      if (before!=null && !text(before)) fail('invalid-settings');
+      if (add('fallbackExpression','fallbackExpression','fallback_expression',fallback,before,fallback)) next.fallback_expression=fallback;
+    }
+    if (own(config,'filterAvailable')) {
+      const value = config.filterAvailable, before = existing.filterAvailable;
+      if (!flag(value)) fail('invalid-file');
+      if (before!==undefined && !flag(before)) fail('invalid-settings');
+      if (add('filterAvailable','filterAvailable','filterAvailable',String(value),before,value)) next.filterAvailable=value;
+    }
+    if (Object.keys(next).length) updates.expressions = {...existing,...next};
+    return result();
+  }
+
+  function quickReplyBindings(original, bindings, selected) {
+    fields(bindings,['avatar',...bindingFields]);
+    const avatar = bindings.avatar;
+    avatarStem(avatar);
+    const sets = names(bindings.sets,value=>safeName(value,'.json'));
+    if (!sets.length || (own(bindings,'enableExtension') && !flag(bindings.enableExtension))) fail('invalid-file');
+    const ext = extensionsOf(original,selected), {add,updates,result} = changeList(original,ext,selected);
+    const quick = section(ext,'quickReplyV2',{}), configs = section(quick,'characterConfigs',{});
+    const character = section(configs,avatar,{}), list = section(character,'setList',[]);
+    if (own(quick,'isEnabled') && !flag(quick.isEnabled)) fail('invalid-settings');
+    for (const row of list) {
+      if (!text(record(row).set) || (own(row,'isVisible') && !flag(row.isVisible))) fail('invalid-settings');
+    }
+    const next = {};
+    if (bindings.enableExtension && add('enableExtension','enableExtension','isEnabled','true',quick.isEnabled,true)) {
+      next.isEnabled = true;
+    }
+    const find = lookup(list,row=>row.set);
+    let rows;
+    for (const [i,set] of sets.entries()) {
+      const index = find(set), before = list[index], after = {...before,set,isVisible:true};
+      if (!add('q'+i,'quickReplySet',avatar,set,before,after)) continue;
+      rows ??= list.slice();
+      rows[index ?? rows.length] = after;
+    }
+    if (rows) next.characterConfigs = {...configs,[avatar]:{...character,setList:rows}};
+    if (Object.keys(next).length) {
+      // ST 1.19 falls back to its defaults (losing characterConfigs) if config
+      // is absent. Match its first-load migration without touching a live config.
+      if (!own(quick,'config')) {
+        const legacy = ext.quickReply;
+        const set = legacy?.selectedPreset ?? legacy?.name ?? 'Default';
+        if (!text(set)) fail('invalid-settings');
+        next.config = {setList:[{set,isVisible:true}]};
+        if (!own(ext,'quickReplyV2') && !own(next,'isEnabled') && flag(legacy?.quickReplyEnabled)) {
+          next.isEnabled = legacy.quickReplyEnabled;
+        }
+      } else {
+        section(record(quick.config),'setList',[]);
+      }
+      updates.quickReplyV2 = {...quick,...next};
+    }
+    return result();
+  }
+
+  // The caller supplies the verified avatar at the point of application.
+  // It is never an author-controlled field of a portable settings object.
+  function settings(original, patch, selected) {
+    fields(patch,['avatar','regex','expressionConfig','quickReplyBindings']);
+    extensionsOf(original,selected);
+    const target = own(patch,'avatar') ? {avatar:patch.avatar} : {};
+    if (own(target,'avatar')) avatarStem(target.avatar);
+    const items = [];
+    let data = original;
+    function append(result) {
+      data = result.data;
+      items.push(...result.items);
+    }
+    if (own(patch,'regex')) {
+      const result = regex(data,patch.regex,selected);
+      append({data:result.data,items:result.items.map(item=>({...item,kind:'regex'}))});
+    }
+    if (own(patch,'expressionConfig')) {
+      fields(patch.expressionConfig,expressionFields);
+      append(expressions(data,{...patch.expressionConfig,...target},selected));
+    }
+    if (own(patch,'quickReplyBindings')) {
+      fields(patch.quickReplyBindings,bindingFields);
+      append(quickReplyBindings(data,{...patch.quickReplyBindings,...target},selected));
+    }
+    return {data,items};
+  }
+
+  // Reject references to resources outside the reviewed selection. Reuse this
+  // check in the desktop main process and both v1 pack decoders.
+  function checkSettingsTargets(patch, sprites, replyNames) {
+    settings({},patch);
+    const folder = patch.expressionConfig?.folderOverride;
+    if (folder!==undefined && !sprites.some(image=>image.character===folder)) fail('invalid-layout');
+    if (patch.quickReplyBindings) {
+      const available = new Set(replyNames);
+      if (patch.quickReplyBindings.sets.some(set=>!available.has(set))) fail('invalid-layout');
+    }
+  }
+
   // These are native file fields, independent of the workshop's display language.
   // Leave provider, credentials and model selection to SillyTavern.
   const defaults = {
@@ -274,7 +493,8 @@
     return {data:chosen.size ? data : existing,items};
   }
 
-  const api = {regex,preset,markerIds};
+  const api = {regex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
+    expressions,quickReplyBindings,settings,checkSettingsTargets};
   if (commonJS) module.exports = api;
   else root.TAStSyncMerge = api;
 })(globalThis);

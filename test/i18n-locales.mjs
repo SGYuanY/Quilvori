@@ -477,6 +477,45 @@ test("paired review and per-module draft controls have matching translations in 
     }
   }
 });
+test("sticker workshop captions and generated rule templates are complete in six languages",()=>{
+  const labels=[
+    "钦佩","好笑","愤怒","恼火","赞同","关心",
+    "困惑","好奇","渴望","失望","不赞同","厌恶",
+    "尴尬","兴奋","害怕","感激","悲痛","喜悦",
+    "爱意","紧张","乐观","自豪","恍然大悟","如释重负",
+    "懊悔","难过","惊讶","平静","表情包与差分工坊","表情模式",
+    "原生立绘差分","聊天内嵌表情包","立绘和聊天同时启用","回退表情","仅使用可用表情","沿用酒馆设置",
+    "将多张图片拖到这里，或点击加入图片。","文件名","表情标签","ST 标准标签","自定义标签（同步时自动注册）","一键映射标准表情",
+    "请选择标准表情","实际导出文件名","改名后请保留原图片格式。","文件名无效，请检查保留字、路径字符和长度。","文件名或导出名重复，忽略大小写。","标签无效，不能包含路径字符、点或连字符。",
+    "图片无效或格式不支持，请使用 PNG、JPEG、GIF、WebP 或 AVIF。","规格裁剪与压缩","保持原比例","原尺寸","标准压缩","紧凑压缩",
+    "更改会应用到所有使用这套表情的作品。裁剪会覆盖原图，动图只保留第一帧。","裁剪此图","批量裁剪","删除此图","目标世界书","目标角色",
+    "请先选择目标角色和世界书。","生成/更新配套贴纸规则与显示正则","贴纸规则","贴纸显示","已更新世界书条目与显示正则。","请先修正标记有误的图片。",
+    "请勿重复添加同一张图片。","请先添加图片。","添加、改名或删除后，请重新生成贴纸规则。","启用过滤","停用过滤","表情包名称",
+    "一套表情","自定义标签（仅聊天）","多图贴纸需要酒馆默认启用的新版宏引擎。","表情标签留空时使用文件名。连字符或点后面的部分会保留为差分后缀。","水平偏移","垂直偏移",
+    "自定义表情标签","同步写入酒馆表情设置（自定义标签与目录映射）","导入后自动为该角色启用已选快捷回复集",
+    "勾选的设置会随单文件包或本机同步生效。ZIP 只包含资源文件。","仅原生立绘和双开模式会注册表情。",
+    "启用酒馆快捷回复扩展","请先勾选此设置所需的资源。",
+    "先选定一张卡或一本书","先选定一套表情包","这张卡或这本书没有表情包",
+  ];
+  for (const lang of ["zh","en","ja","ru","ko","th"]) {
+    for (const key of labels) {
+      const label=lang==="zh"?key:catalog.phrases[key]?.[lang];
+      assert.ok(label?.trim(),key+" / "+lang);
+      assert.equal(I.t(key,undefined,lang),label);
+      assert.deepEqual(tokens(label),tokens(key));
+    }
+    for (const [key,token] of [["instructions","{tags}"],["delete","{name}"],["crop","{count}"]]) {
+      const template=catalog.templates["sticker."+key][lang];
+      assert.deepEqual(tokens(template),[token]);
+    }
+    for (const key of ["stSync.customLabel","stSync.folderOverride","stSync.quickReplySet","stSync.fallback"]) {
+      const row=catalog.templates[key];
+      assert.ok(row[lang]?.trim(),key+" / "+lang);
+      assert.deepEqual(tokens(row[lang]),tokens(row.zh));
+    }
+    assert.ok(I.t("sticker.instructions",{tags:"[表情:sea_wave]"},lang).includes("[表情:sea_wave]"));
+  }
+});
 console.log(
   `${total} locale checks passed; ${Object.keys(catalog.phrases).length} phrases and ${Object.keys(catalog.templates).length} templates`,
 );

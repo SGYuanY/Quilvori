@@ -23,7 +23,8 @@
     existing?.remove();
     if (!bridge?.stSyncInspect) return;
     const {t,esc}=root.TAUI, profile=root.TAThemeSTPanel;
-    const {files=[],regex=[],presets=[],story=false,mode='standalone',choices,note=''}=structuredClone(options);
+    const {files=[],regex=[],presets=[],story=false,mode='standalone',choices,note='',
+      expressionConfig,quickReplyBindings}=structuredClone(options);
     const dialog=document.createElement('dialog');
     dialog.id='st-sync';
     dialog.setAttribute('aria-labelledby','st-sync-title');
@@ -132,9 +133,21 @@
       skipped.clear(); status();
     }
     function updateSelection() {
+      plan?.refreshDependencies?.();
       const count=node.items.querySelectorAll('input:checked').length;
       node.apply.disabled=busy || !plan || !count;
       node.summary.textContent=t('stSync.selected',{count,total:node.items.childElementCount});
+    }
+    function settingName(kind,name,identifier) {
+      switch (kind) {
+        case 'customLabel': return t('stSync.customLabel',{label:name});
+        case 'folderOverride': return t('stSync.folderOverride',{avatar:identifier,folder:name});
+        case 'quickReplySet': return t('stSync.quickReplySet',{avatar:identifier,set:name});
+        case 'fallbackExpression': return t('stSync.fallback',{label:name});
+        case 'filterAvailable': return t('stSync.filterAvailable',{state:t(name==='true'?'启用过滤':'停用过滤')});
+        case 'enableExtension': return t('启用酒馆快捷回复扩展');
+        default: return name;
+      }
     }
     function renderPlan(items) {
       const list=document.createDocumentFragment(), occurrences=new Map();
@@ -145,12 +158,14 @@
         state:!changed.length?'unchanged':changed.length===kit.length && changed.every(row=>row.state==='create')?'create':'update',
       });
       plan.keys=new Map();
-      for (const {key,name,path,state,identifier,group,replaceCard} of rows) {
+      const controls=[];
+      for (const {key,name,path,state,identifier,group,replaceCard,kind,requires} of rows) {
         const line=document.createElement('label'), input=document.createElement('input');
         line.className='check'; line.dataset.state=state;
+        if (kind) line.dataset.settingKind=kind;
         // Plan keys can change when another file is selected. Keep the user's
         // exclusions on a rescan, even if an earlier item has disappeared.
-        const labelKey=JSON.stringify([path,identifier ?? name]);
+        const labelKey=JSON.stringify([path,kind,identifier ?? name,kind==='quickReplySet' ? name : null]);
         const index=occurrences.get(labelKey) || 0;
         occurrences.set(labelKey,index+1);
         const identity=labelKey+index;
@@ -163,9 +178,12 @@
           else skipped.add(identity);
           updateSelection();
         };
-        const badge=document.createElement('span'), details=raw('span',name || path);
+        const badge=document.createElement('span'), details=raw('span',settingName(kind,name,identifier) || path);
         badge.className='st-sync-state'; badge.textContent=t(states[state]);
         if (name && name!==path) details.append(raw('small',path));
+        const hint=requires && state!=='unchanged' && raw('small','');
+        if (hint) details.append(hint);
+        controls.push({key,input,requires,hint,identity,state});
         if (group==='story') {
           line.dataset.group=group;
           details.append(raw('small',t('整套安装，跳过一致的文件。')));
@@ -179,6 +197,18 @@
         line.append(input,details,badge);
         list.append(line);
       }
+      plan.refreshDependencies=()=>{
+        const available=new Set();
+        for (const {key,input,requires,hint,identity,state} of controls) {
+          const ready=!requires || requires.every(group=>group.some(id=>available.has(id)));
+          if (hint) {
+            hint.textContent=ready?'':t('请先勾选此设置所需的资源。');
+            input.disabled=!ready;
+            input.checked=ready && !skipped.has(identity);
+          }
+          if (ready && (input.checked || state==='unchanged')) available.add(key);
+        }
+      };
       node.items.replaceChildren(list);
       node.preview.hidden=false;
       updateSelection();
@@ -186,6 +216,8 @@
     function payload() {
       const result={files:[...files],regex:[...regex],presets,story:node.story.checked,
         mode:node.mode.value,presetFile:node.mode.value==='inject'?node.preset.value:''};
+      if (expressionConfig!==undefined) result.expressionConfig=expressionConfig;
+      if (quickReplyBindings!==undefined) result.quickReplyBindings=quickReplyBindings;
       if (choices) {
         const rows=choices.rows.filter((_,index)=>choiceInputs[index].checked);
         if (choices.type==='regex') result.regex.push(...root.TAFormats.regexToExport(rows));
@@ -209,7 +241,8 @@
         return status(t(node.preset.options.length>1?'请选择要合并的酒馆预设。':'此用户还没有预设，请切换到独立酒馆预设。'));
       }
       const data=payload();
-      if (!data.files.length && !data.regex.length && !presets.length && !data.story) return status(t('请至少选择一项同步内容。'));
+      if (!data.files.length && !data.regex.length && !presets.length && !data.story &&
+          !data.expressionConfig && !data.quickReplyBindings) return status(t('请至少选择一项同步内容。'));
       const result=checked(await bridge.stSyncPlan(target,data));
       plan={data,revision:result.revision};
       renderLast(result.last);

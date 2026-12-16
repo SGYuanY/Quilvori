@@ -61,54 +61,417 @@
     paint(false);
   }
 
-  function mountSticker(stage, owner) {
-    const host = stage.querySelector('#sticker-host');
-    if (!host) return;
-    const lib = UI.state.lib;
-    if (!Array.isArray(lib.stickerPacks)) lib.stickerPacks = [];
-    const selectedPack = Store.byId(lib.stickerPacks,owner?.stickerPackId);
-    const duplicates = root.TAWorkRelations.duplicateNames(lib.stickerPacks);
-    host.innerHTML = `<div class="paper stack"><p class="eyebrow">表情包（可选）</p><p class="help">一套可以同时挂到人物卡和世界书。没选的话，导出只有卡和世界书。</p><label class="field"><span class="field-label">使用的一套</span><select id="pack-select"><option value="">不使用</option>${lib.stickerPacks.map((pack) => `<option value="${UI.esc(pack.id)}" data-no-translate${selectedPack === pack ? ' selected' : ''}>${UI.esc(root.TAWorkPage.itemLabel(pack,duplicates))}</option>`).join('')}</select></label><div class="row"><button type="button" class="btn btn-small" id="pack-new">新建一套</button><button type="button" class="btn btn-small" id="pack-add">加入图片</button><button type="button" class="btn btn-small" id="pack-export">导出表情文件夹</button></div></div>`;
-    host.querySelector('#pack-select').onchange = (event) => {
-      if (!owner) { UI.toast('先选定一张卡或一本书'); return; }
-      owner.stickerPackId = Store.byId(lib.stickerPacks,event.target.value)?.id ?? null;
-      UI.markDirty(UI.state.route==='lore' ? 'worldBooks' : 'characters',owner.id);
-      UI.renderStage();
-    };
-    host.querySelector('#pack-new').onclick = () => {
-      const name = window.prompt('表情包名称', '一套表情');
-      if (!name) return;
-      const pack = { id: Store.uid('pack'), name: name.trim(), stickers: [] };
-      lib.stickerPacks.push(pack);
-      if (owner) owner.stickerPackId = pack.id;
-      UI.markDirty();
-      UI.renderStage();
-    };
-    host.querySelector('#pack-add').onclick = async () => {
-      const packId = owner?.stickerPackId;
-      if (packId == null || packId === '') { UI.toast('先选定一套表情包'); return; }
-      const collection = UI.state.route === 'lore' ? 'worldBooks' : 'characters';
-      try {
-        const files = await UI.pickFile('image/*', true);
-        if (!files?.length) return;
-        const stickers = [];
-        for (const file of files) {
-          stickers.push({name:file.name,dataUrl:await readImage(file)});
-        }
-        await commitCurrentLibrary(candidate => {
-          const pack = Store.byId(candidate.stickerPacks,packId);
-          if (!pack || !candidate[collection].some(item => item.id === owner.id)) throw new Error('资料库已变化，请重新打开。');
-          pack.stickers = (pack.stickers || []).concat(stickers);
-        });
-        UI.renderStage();
-      } catch (error) { UI.toast(UI.t(error.message),{kind:'error'}); }
-    };
-    host.querySelector('#pack-export').onclick = () => {
-      const pack = Store.byId(lib.stickerPacks,owner?.stickerPackId);
-      if (!pack) { UI.toast('这张卡或这本书没有表情包'); return; }
-      return exportStickerFiles(pack, owner.name || pack.name);
-    };
+  const standardHints = ['钦佩','好笑','愤怒','恼火','赞同','关心','困惑','好奇','渴望','失望','不赞同','厌恶','尴尬','兴奋',
+    '害怕','感激','悲痛','喜悦','爱意','紧张','乐观','自豪','恍然大悟','如释重负','懊悔','难过','惊讶','平静'];
+  const invalidName='文件名无效，请检查保留字、路径字符和长度。';
+  const invalidLabel='标签无效，不能包含路径字符、点或连字符。';
+  const duplicateName='文件名或导出名重复，忽略大小写。';
+  const invalidImage='图片无效或格式不支持，请使用 PNG、JPEG、GIF、WebP 或 AVIF。';
+  const changed='资料库已变化，请重新打开。';
+  const folded=name=>name.normalize('NFC').toLowerCase();
+  const escPattern=value=>value.replace(/[.*+?^${}()|[\]\\/]/g,'\\$&');
+  const escAlt=value=>value.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/'/g,'&#39;').replace(/\$/g,'&#36;').replace(/{/g,'&#123;').replace(/}/g,'&#125;');
+
+  function stickerInfo(image){
+    const bundle=root.TAStBundle, merge=root.TAStSyncMerge;
+    try{
+      bundle.segment(image.name);
+      if(image.name!==image.name.trim() || /[\u0080-\u009f\ud800-\udfff]/u.test(image.name))throw Error();
+      if(!/\.(png|jpe?g|gif|webp|avif)$/i.test(image.name))return {error:'改名后请保留原图片格式。'};
+      const suffix=image.name.slice(image.name.lastIndexOf('.')+1).toLowerCase().replace(/^jpg$/,'jpeg');
+      if(!image.dataUrl?.slice(0,32).toLowerCase().startsWith('data:image/'+suffix+';base64,')){
+        return {error:/^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(image.dataUrl)?'改名后请保留原图片格式。':invalidImage};
+      }
+    }catch{return {error:invalidName};}
+    try{
+      const file=bundle.expressionFilename(image),label=merge.expressionLabel(file);
+      if(/[-.]|{{|}}/.test(image.label || '') || /{{|}}/.test(file))throw Error();
+      return {file,label};
+    }catch{return {error:invalidLabel};}
   }
+
+  function inspectStickers(images){
+    const originals=new Map(),exports=new Map();
+    return images.map(image=>{
+      const row=stickerInfo(image);
+      if(!row.error){
+        const original=folded(image.name),file=folded(row.file);
+        for(const [names,key] of [[originals,original],[exports,file]]){
+          const other=names.get(key);
+          if(other)other.error=row.error=duplicateName;
+          else names.set(key,row);
+        }
+      }
+      return row;
+    });
+  }
+
+  // Each branch captures only the literal "[". ST 1.19 fills unchosen captures
+  // with an empty string before evaluating its built-in conditional macros.
+  // No untrusted part of a message becomes an HTML attribute or a macro argument.
+  function stickerRule(folder,stickers){
+    const directory=encodeURIComponent(root.TAStBundle.segment(folder));
+    if(!stickers?.length)throw Error('请先添加图片。');
+    const names=new Set(),patterns=[],replacements=[],tags=[];
+    for(const [index,row] of inspectStickers(stickers).entries()){
+      if(row.error)throw Error(row.error);
+      const {label,file}=row,stem=file.slice(0,file.lastIndexOf('.'));
+      let tag=stickers[index].label || label;
+      // The base label chooses its first variant. Named variants and files with
+      // the same stem but a different format still get an unambiguous chat token.
+      if(names.has(folded(tag)))tag=stem;
+      if(names.has(folded(tag)))tag=file;
+      while(names.has(folded(tag)))tag+='_'+(index+1);
+      names.add(folded(tag));tags.push('[表情:'+tag+']');
+      const image='<img class="quilvori-sticker" src="/characters/'+directory+'/'+encodeURIComponent(file)+'" alt="'+escAlt(tag)+'">';
+      patterns.push('(\\[)(?:表情|sticker):'+escPattern(tag)+'\\]');
+      replacements.push(stickers.length===1?image:'{{if::$'+(index+1)+'::'+image+'}}');
+    }
+    return {tags,findRegex:'/'+patterns.join('|')+'/gi',replaceString:replacements.join(''),
+      placement:[2],markdownOnly:true,promptOnly:false,trimStrings:[],substituteRegex:0,disabled:false,
+      runOnEdit:true,minDepth:null,maxDepth:null};
+  }
+
+  async function linkStickers(pack,character,book){
+    if(!character || !book)throw Error('请先选择目标角色和世界书。');
+    const lib=UI.state.lib,folder=root.TAStBundle.portableStem(character.name,'character');
+    if(Store.byId(lib.stickerPacks,pack.id)!==pack || Store.byId(lib.characters,character.id)!==character ||
+        Store.byId(lib.worldBooks,book.id)!==book)throw Error(changed);
+    const {tags,...rule}=stickerRule(folder,pack.stickers);
+    const matches=row=>Store.sameId(row.workSource?.stickerPackId,pack.id) &&
+      Store.sameId(row.workSource?.characterId,character.id) && Store.sameId(row.workSource?.bookId,book.id);
+    const entry=book.entries.find(matches),script=lib.regexScripts.find(matches);
+    const source={stickerPackId:pack.id,characterId:character.id,bookId:book.id};
+    const nextEntry={...(entry || root.TAWorldEditor.createEntry()),comment:UI.t('贴纸规则')+' · '+pack.name,
+      content:UI.t('sticker.instructions',{tags:tags.join(' ')}),constant:true,enabled:true,selective:false,
+      workSource:{...entry?.workSource,...source}};
+    const id=script?.id ?? 'quilvori-sticker-'+Store.uid();
+    const nextScript={...script,id,stId:script?.stId ?? id,scriptName:UI.t('贴纸显示')+' · '+folder+' · '+pack.name,
+      ...rule,workSource:{...script?.workSource,...source,entryIds:[nextEntry.id]}};
+    const replace=(rows,previous,next)=>previous?rows.map(row=>row===previous?next:row):[...rows,next];
+    if(Store.sameValue(nextEntry,entry) && Store.sameValue(nextScript,script))return;
+    const nextBook={...book,entries:replace(book.entries,entry,nextEntry)};
+    const next={...lib,worldBooks:replace(lib.worldBooks,book,nextBook),regexScripts:replace(lib.regexScripts,script,nextScript)};
+    await root.TAHistory.commitWorks(next,[['worldBooks',book]],{reason:'贴纸规则',recordChanges:true});
+  }
+
+  function stickerField(key,control){
+    return '<label class="field"><span class="field-label">'+UI.esc(UI.t(key))+'</span>'+control+'</label>';
+  }
+  function stickerOptions(rows,current,raw=false){
+    const selected=typeof current==='boolean'?String(current):current;
+    return rows.map(([value,label])=>'<option value="'+UI.esc(value)+'"'+(Store.sameId(selected,value)?' selected':'')+
+      (raw?' data-no-translate':'')+'>'+UI.esc(raw?label:UI.t(label))+'</option>').join('');
+  }
+  function stickerButton(id,label,primary=false){
+    return '<button type="button" class="btn btn-small'+(primary?' btn-primary':'')+'" '+id+'>'+UI.esc(UI.t(label))+'</button>';
+  }
+  function stickerPrompt(title,body,content,confirm){
+    const action='sticker-confirm';
+    const result=UI.ask({title:UI.t(title),body,content,actions:[
+      {id:'cancel',label:UI.t('取消')},{id:action,label:UI.t(confirm),kind:'btn-primary'}]});
+    const note=document.querySelector('#modal-root .modal > p');
+    if(note)note.dataset.noTranslate='';
+    return result.then(value=>value===action);
+  }
+
+  async function cropStickers(images){
+    const studio=root.TAPortraitStudio,content=document.createElement('div');
+    content.className='sticker-crop';
+    const list=images.map((image,index)=>[index,image.name]);
+    const select=(key,rows,value,raw)=>'<select data-crop="'+key+'">'+stickerOptions(rows,value,raw)+'</select>';
+    const slider=key=>'<input type="range" data-crop="'+key+'" min="'+(key==='zoom'?1:-1)+'" max="'+(key==='zoom'?4:1)+'" step="0.01" value="'+(key==='zoom'?1:0)+'">';
+    content.innerHTML='<canvas width="320" height="240"></canvas><div class="stack">'+
+      stickerField('文件名',select('image',list,0,true))+
+      stickerField('裁剪比例',select('aspect',[['free','保持原比例'],['1:1','1:1'],['2:3','2:3'],['3:4','3:4']],'free'))+
+      stickerField('输出档位',select('tier',[['original','原画质（最长边 1600 px）'],['standard','标准（≤ 1 MB）'],['compact','紧凑（≤ 500 KB）']],'standard'))+
+      stickerField('缩放',slider('zoom'))+stickerField('水平偏移',slider('offsetX'))+stickerField('垂直偏移',slider('offsetY'))+
+      stickerButton('data-crop="reset"','居中复位')+'</div>';
+    const field=key=>content.querySelector('[data-crop="'+key+'"]'),canvas=content.querySelector('canvas');
+    const params=bitmap=>({naturalWidth:bitmap.width,naturalHeight:bitmap.height,aspect:field('aspect').value,
+      zoom:+field('zoom').value,offsetX:+field('offsetX').value,offsetY:+field('offsetY').value});
+    function draw(surface,bitmap,rect,width,height){
+      surface.width=width;surface.height=height;
+      surface.getContext('2d').drawImage(bitmap,rect.sx,rect.sy,rect.sw,rect.sh,0,0,width,height);
+    }
+    async function decode(image){
+      if(!root.TAPlaytest.safeExpression(image))throw Error(invalidImage);
+      const bytes=Uint8Array.from(atob(image.dataUrl.split(',')[1]),c=>c.charCodeAt(0));
+      try{return await createImageBitmap(new Blob([bytes]));}catch{throw Error(invalidImage);}
+    }
+    let preview=await decode(images[0]),request=0;
+    function paint(){
+      const rect=studio.computeCropRect({...params(preview),maxSide:480});
+      draw(canvas,preview,rect,rect.width,rect.height);
+    }
+    content.oninput=paint;
+    field('reset').onclick=()=>{field('zoom').value=1;field('offsetX').value=field('offsetY').value=0;paint();};
+    field('image').onchange=async()=>{
+      const pending=++request;
+      try{
+        const next=await decode(images[+field('image').value]);
+        if(pending!==request){next.close();return;}
+        preview.close();preview=next;paint();
+      }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}
+    };
+    try{
+      paint();
+      if(!await stickerPrompt('规格裁剪与压缩',UI.t('sticker.crop',{count:images.length})+' '+
+          UI.t('更改会应用到所有使用这套表情的作品。裁剪会覆盖原图，动图只保留第一帧。'),content,images.length>1?'批量裁剪':'裁剪此图'))return;
+    }finally{request++;preview.close();}
+    const result=[],surface=new OffscreenCanvas(1,1);
+    for(const image of images){
+      const bitmap=await decode(image);
+      try{
+        const input=params(bitmap),rect=studio.computeCropRect(input),plan=studio.planOutputs(input,field('tier').value);
+        let encoded;
+        for(const {width,height} of plan.sizes){
+          draw(surface,bitmap,rect,width,height);
+          const blob=await surface.convertToBlob({type:'image/png'});
+          if(blob.size<=plan.limit){encoded=await UI.readDataUrl(blob);break;}
+        }
+        if(!encoded)throw Error('portrait.encode');
+        result.push({...image,name:image.name.replace(/\.[^.]+$/,'')+'.png',dataUrl:encoded});
+      }finally{bitmap.close();}
+    }
+    return result;
+  }
+
+
+  function mountSticker(stage,owner){
+    const host=stage.querySelector('#sticker-host');
+    if(!host)return;
+    const lib=UI.state.lib,world=UI.state.route==='lore',collection=world?'worldBooks':'characters';
+    const packs=lib.stickerPacks ?? [],pack=Store.byId(packs,owner?.stickerPackId),images=pack?.stickers || [];
+    const {t,esc}=UI,query=selector=>host.querySelector(selector);
+    const standard=root.TAStSyncMerge.ST_DEFAULT_EXPRESSIONS;
+    const options=standard.map((label,index)=>[label,label+' · '+t(standardHints[index])]);
+    const modes=[['sprites','原生立绘差分'],['chat','聊天内嵌表情包'],['both','立绘和聊天同时启用']];
+    const works=(rows,selected)=>{
+      const names=root.TAWorkRelations.duplicateNames(rows);
+      return stickerOptions(rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,names)]),Store.byId(rows,selected)?.id,true);
+    };
+    const prior=pack && lib.regexScripts.find(script=>Store.sameId(script.workSource?.stickerPackId,pack.id) &&
+      Store.sameId(world?script.workSource?.bookId:script.workSource?.characterId,owner?.id))?.workSource;
+    const linked=world && pack?lib.characters.filter(card=>Store.sameId(card.stickerPackId,pack.id) ||
+      Store.sameId(card.embeddedBookId ?? card.source?.embeddedBookId,owner?.id)):[];
+    const selected=world?prior?.characterId ?? (linked.length===1?linked[0].id:null):
+      owner?.embeddedBookId ?? owner?.source?.embeddedBookId ?? prior?.bookId;
+    const nameField=(key,value)=>'<input type="text" data-no-translate data-sticker-'+key+' value="'+esc(value)+'" autocomplete="off" spellcheck="false">';
+    const mode=pack?.mode ?? 'sprites';
+    const unchanged=stickerOptions([['','沿用酒馆设置']]);
+    const thumbnail=(image,index)=>'<article data-sticker-index="'+index+'">'+
+      '<figure><img loading="lazy" decoding="async" alt="" data-no-translate></figure>'+
+      stickerField('文件名',nameField('name',image.name))+
+      stickerField('表情标签',nameField('label',image.label))+
+      stickerField('一键映射标准表情','<select data-sticker-standard>'+stickerOptions([['','请选择标准表情']])+stickerOptions(options,null,true)+'</select>')+
+      '<output data-sticker-kind></output><div class="help">'+esc(t('实际导出文件名'))+' · <span data-sticker-file data-no-translate></span></div>'+
+      '<small role="alert" data-sticker-error></small><div class="row">'+stickerButton('data-sticker-crop','裁剪此图')+
+      stickerButton('data-sticker-delete','删除此图')+'</div></article>';
+    host.innerHTML='<section class="paper stack sticker-workshop"><h3>'+esc(t('表情包与差分工坊'))+'</h3>'+
+      '<div class="sticker-controls">'+stickerField('使用的一套','<select id="pack-select">'+
+        stickerOptions([['','不使用']])+works(packs,pack?.id)+'</select>')+
+      (pack?stickerField('表情模式','<select id="pack-mode">'+stickerOptions(modes,mode)+'</select>'):'')+
+      '<div class="row">'+stickerButton('id="pack-new"','新建一套')+stickerButton('id="pack-export"','导出表情文件夹')+'</div></div>'+
+      '<div class="sticker-drop" data-sticker-drop>'+stickerButton('id="pack-add"','加入图片',true)+
+      '<span>'+esc(t('将多张图片拖到这里，或点击加入图片。'))+'</span></div>'+
+      (pack?'<div class="sticker-controls" data-sprite-settings>'+
+        stickerField('回退表情','<select id="pack-fallback">'+unchanged+'</select>')+
+        stickerField('仅使用可用表情','<select id="pack-filter">'+unchanged+stickerOptions([['true','启用过滤'],['false','停用过滤']],pack.filterAvailable)+'</select>')+
+      '</div><div data-chat-settings><div class="sticker-controls">'+
+        stickerField(world?'目标角色':'目标世界书','<select id="pack-target">'+stickerOptions([['','不选用']])+
+          works(world?lib.characters:lib.worldBooks,selected)+'</select>')+
+        stickerButton('id="pack-generate"','生成/更新配套贴纸规则与显示正则',true)+'</div>'+
+        '<p class="help">'+esc(t('添加、改名或删除后，请重新生成贴纸规则。'))+
+          (images.length>1?' '+esc(t('多图贴纸需要酒馆默认启用的新版宏引擎。')):'')+'</p></div>'+
+      '<div class="row"><span class="help">'+esc(t('表情标签留空时使用文件名。连字符或点后面的部分会保留为差分后缀。'))+'</span>'+
+        stickerButton('id="pack-crop-all"','批量裁剪')+'</div>'+
+      '<div class="sticker-gallery">'+images.map(thumbnail).join('')+'</div>':'')+'</section>';
+
+    function refresh(){
+      if(!host.isConnected)return;
+      const scroll=stage.scrollTop,open=host.closest('details')?.open;
+      UI.renderStage();
+      const details=stage.querySelector('#sticker-host')?.closest('details');
+      if(open && details)details.open=true;
+      stage.scrollTop=scroll;
+    }
+    function notify(){
+      UI.markDirty('stickerPacks',pack.id);
+      stage.querySelector('#st-bundle')?.dispatchEvent(new CustomEvent('quilvori:stickers-changed'));
+    }
+    let busy=false,invalid=false;
+    const guarded=handler=>async()=>{
+      if(busy)return;
+      busy=true;host.setAttribute('aria-busy','true');
+      try{await handler();}
+      catch(error){UI.toast(t(error.message),{kind:'error'});}
+      finally{busy=false;host.removeAttribute('aria-busy');}
+    };
+    query('#pack-select').onchange=event=>{
+      if(!owner){UI.toast(t('先选定一张卡或一本书'));return;}
+      owner.stickerPackId=Store.byId(packs,event.target.value)?.id ?? null;
+      UI.markDirty(collection,owner.id);refresh();
+    };
+    query('#pack-new').onclick=guarded(async()=>{
+      if(!owner)throw Error('先选定一张卡或一本书');
+      const expected=owner.stickerPackId;
+      const content=document.createElement('div');
+      content.innerHTML=stickerField('表情包名称',nameField('pack',t('一套表情')));
+      const input=content.querySelector('input');
+      const pending=stickerPrompt('新建一套',t('一套可以同时挂到人物卡和世界书。没选的话，导出只有卡和世界书。'),content,'新建一套');
+      input.select();
+      if(!await pending || !input.value.trim())return;
+      await commitCurrentLibrary(candidate=>{
+        const current=Store.byId(candidate[collection],owner.id);
+        if(!current || ((Store.idKey(expected)!==undefined || Store.idKey(current.stickerPackId)!==undefined) &&
+            !Store.sameId(current.stickerPackId,expected)))throw Error(changed);
+        const next={id:Store.uid('pack'),name:input.value.trim(),mode:'sprites',stickers:[]};
+        (candidate.stickerPacks ??= []).push(next);current.stickerPackId=next.id;
+      });
+      refresh();
+    });
+    query('#pack-export').onclick=()=>{
+      if(!pack){UI.toast(t('这张卡或这本书没有表情包'));return;}
+      if(host.querySelector('input:invalid')){UI.toast(t('请先修正标记有误的图片。'));return;}
+      return exportStickerFiles(pack,owner.name || pack.name);
+    };
+    async function add(files){
+      if(!pack)throw Error('先选定一套表情包');
+      if(!files?.length)return;
+      const additions=[];
+      if(files.length>root.TAStBundle.maxFiles || files.reduce((n,file)=>n+file.size,0)>root.TAStBundle.maxBytes)
+        throw Error('资源包最多支持 4096 个文件、256 MiB');
+      for(const file of files){
+        const image={name:file.name,dataUrl:await readImage(file)};
+        const error=stickerInfo(image).error;
+        if(error || !root.TAPlaytest.safeExpression(image))throw Error(file.name+' · '+t(error || invalidImage));
+        additions.push(image);
+      }
+      await commitCurrentLibrary(candidate=>{
+        const current=Store.byId(candidate.stickerPacks,pack.id);
+        if(!current || !Store.byId(candidate[collection],owner.id))throw Error(changed);
+        const previous=current.stickers || [],all=[...previous,...additions];
+        const conflict=inspectStickers(all).slice(previous.length).find(row=>row.error);
+        if(conflict)throw Error(conflict.error);
+        current.stickers=all;
+      });
+      refresh();
+    }
+    query('#pack-add').onclick=guarded(async()=>{
+      if(!pack)throw Error('先选定一套表情包');
+      await add(await UI.pickFile('image/png,image/jpeg,image/gif,image/webp,image/avif',true));
+    });
+    const drop=query('[data-sticker-drop]');
+    host.ondragover=event=>{event.preventDefault();event.stopPropagation();drop.classList.add('hot');};
+    host.ondragleave=event=>{event.stopPropagation();if(!host.contains(event.relatedTarget))drop.classList.remove('hot');};
+    host.ondrop=event=>{
+      event.preventDefault();event.stopPropagation();drop.classList.remove('hot');
+      const files=Array.from(event.dataTransfer?.files || []);
+      return guarded(()=>add(files))();
+    };
+    if(!pack)return;
+    const target=query('#pack-target'),fallback=query('#pack-fallback');
+    if(!world)stage.querySelector('#attach-book')?.addEventListener('change',event=>{
+      target.value=event.target.value;
+      target.dispatchEvent(new Event('change'));
+    });
+    const tiles=Array.from(host.querySelectorAll('[data-sticker-index]'),(tile,index)=>{
+      const image=images[index],safe=root.TAPlaytest.safeExpression(image);
+      const preview=tile.querySelector('img');
+      if(safe)preview.src=UI.imageUrl(image);else preview.hidden=true;
+      const name=tile.querySelector('[data-sticker-name]'),label=tile.querySelector('[data-sticker-label]');
+      const mapping=tile.querySelector('[data-sticker-standard]');
+      name.oninput=label.oninput=()=>validate(true);
+      mapping.onchange=()=>{label.value=mapping.value;validate(true);};
+      tile.querySelector('[data-sticker-delete]').onclick=guarded(()=>revise(index,true));
+      tile.querySelector('[data-sticker-crop]').onclick=guarded(()=>revise(index,false));
+      return {tile,image,name,label,safe};
+    });
+    function validate(save=false){
+      const draft=tiles.map(({image,name,label})=>{
+        const next={...image,name:name.value};
+        if(label.value)next.label=label.value;
+        else if(next.label)delete next.label;
+        return next;
+      });
+      const entries=inspectStickers(draft);
+      invalid=false;
+      for(const [index,{tile,name,label,safe}] of tiles.entries()){
+        const row=entries[index],problem=row.error || (!safe?invalidImage:'');
+        const text=problem?t(problem):'';
+        invalid ||= !!problem;
+        tile.querySelector('[data-sticker-error]').textContent=text;
+        tile.querySelector('[data-sticker-file]').textContent=row.file || '—';
+        tile.dataset.invalid=String(!!problem);
+        name.setCustomValidity(row.error && row.error!==invalidLabel?text:'');
+        label.setCustomValidity(row.error===invalidLabel?text:'');
+        label.placeholder=row.label || '';
+        const kind=tile.querySelector('[data-sticker-kind]');
+        kind.textContent=!row.label?'':t(standard.includes(row.label)?'ST 标准标签':
+          pack.mode==='chat'?'自定义标签（仅聊天）':'自定义标签（同步时自动注册）');
+        kind.dataset.standard=String(standard.includes(row.label));
+      }
+      if(save){
+        // Bad legacy images remain untouched and must not block an unrelated
+        // rename. Check the final names against both saved and edited rows.
+        const final=inspectStickers(draft.map((row,i)=>entries[i].error?images[i]:row));
+        let edited=false;
+        for(const [index,row] of draft.entries()){
+          const image=images[index];
+          if(entries[index].error || final[index].error || (image.name===row.name && image.label===row.label))continue;
+          edited=true;image.name=row.name;
+          if(row.label!=null)image.label=row.label;else delete image.label;
+        }
+        if(edited)notify();
+      }
+      const labels=new Set(entries.flatMap(row=>row.label?[row.label]:[]));
+      if(pack.fallbackExpression)labels.add(pack.fallbackExpression);
+      fallback.innerHTML=unchanged+stickerOptions(Array.from(labels,label=>[label,label]),pack.fallbackExpression,true);
+    }
+    function showMode(){
+      query('[data-sprite-settings]').hidden=pack.mode==='chat';
+      query('[data-chat-settings]').hidden=!['both','chat'].includes(pack.mode);
+      validate();
+    }
+    query('#pack-mode').onchange=event=>{pack.mode=event.target.value;showMode();notify();};
+    fallback.onchange=()=>{
+      if(fallback.value)pack.fallbackExpression=fallback.value;else delete pack.fallbackExpression;
+      notify();
+    };
+    query('#pack-filter').onchange=event=>{
+      if(!event.target.value)delete pack.filterAvailable;else pack.filterAvailable=event.target.value==='true';
+      notify();
+    };
+    async function revise(index,remove){
+      const snapshot=structuredClone(images);
+      if(remove){
+        if(!await stickerPrompt('删除此图',t('sticker.delete',{name:snapshot[index].name}),null,'删除此图'))return;
+      }else if(!images.length)throw Error('请先添加图片。');
+      else if(index===null?invalid:tiles[index].tile.dataset.invalid==='true')throw Error('请先修正标记有误的图片。');
+      const updated=remove?[]:await cropStickers(index===null?snapshot:[snapshot[index]]);
+      if(!updated)return;
+      await commitCurrentLibrary(candidate=>{
+        const current=Store.byId(candidate.stickerPacks,pack.id);
+        if(!current || !Store.sameValue(current.stickers,snapshot))throw Error(changed);
+        if(index===null)current.stickers=updated;else current.stickers.splice(index,1,...updated);
+        const conflict=!remove && inspectStickers(current.stickers).find((row,i)=>(index===null || i===index) && row.error);
+        if(conflict)throw Error(conflict.error);
+      });
+      refresh();
+    }
+    query('#pack-crop-all').onclick=guarded(()=>revise(null,false));
+    query('#pack-generate').onclick=guarded(async()=>{
+      if(invalid)throw Error('请先修正标记有误的图片。');
+      const card=world?Store.byId(lib.characters,target.value):owner;
+      const book=world?owner:Store.byId(lib.worldBooks,target.value);
+      await linkStickers(pack,card,book);
+      refresh();UI.toast(t('已更新世界书条目与显示正则。'),{kind:'success'});
+    });
+    showMode();
+  }
+
 
   async function exportStickerFiles(pack, characterName, cardReceipt) {
     const report = (message, kind) => {
@@ -132,7 +495,8 @@
       return key ? UI.t(key,{path:err.recovery || err.file || characterName}) : UI.t(err?.reason || err?.message || 'write-failed');
     };
     try {
-      const files = root.TAStBundle.expressionFiles(characterName,stickers);
+      const files = root.TAStBundle.expressionFiles(characterName,stickers.map(image=>
+        image.label || pack.mode && !stickerInfo(image).error?{...image,name:root.TAStBundle.expressionFilename(image)}:image));
       if (root.nijanDesktop) {
         const paths = await root.nijanDesktop.getPaths();
         if (!paths?.cards) {
@@ -275,5 +639,5 @@
     };
   }
 
-  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,exportStickerFiles,mountJson,mountAiBar};
+  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar};
 })(globalThis);

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { createImporter } from '../extensions/quilvori-story/importer.js';
+import { messages } from '../extensions/quilvori-story/strings.js';
 import '../js/formats.js';
 
 const require = createRequire(import.meta.url);
@@ -130,13 +131,15 @@ function host(t) {
         if (url.startsWith('/api/sprites/get?name=')) {
             assert.equal(options.method, 'GET');
             const folder = decodeURIComponent(url.split('=')[1]);
-            return Response.json([...sprites.keys()].map(file => ({ label: 'joy', path: '/characters/' + folder + '/' + file + '?t=0' })));
+            const images = state.folders?.get(folder) ?? sprites;
+            return Response.json([...images.keys()].map(file => ({ label: 'joy', path: '/characters/' + folder + '/' + file + '?t=0' })));
         }
         if (url.startsWith('/characters/')) {
             const [folder, file] = url.split('/').slice(2).map(decodeURIComponent);
             assert.equal(url, '/characters/' + encodeURIComponent(folder) + '/' + encodeURIComponent(file));
-            assert.ok(sprites.has(file));
-            return new Response(sprites.get(file));
+            const images = state.folders?.get(folder) ?? sprites;
+            assert.ok(images.has(file));
+            return new Response(images.get(file));
         }
         if (url === '/api/characters/all') return Response.json([...cards.values()].map(item => item.meta));
         if (url === '/api/characters/get') return Response.json(cards.get(data.avatar_url).meta);
@@ -165,15 +168,16 @@ function host(t) {
             return new Response('OK');
         }
         if (url === '/api/sprites/upload') {
-            for (const name of sprites.keys()) {
-                if (name.slice(0, name.lastIndexOf('.')) === data.get('spriteName')) sprites.delete(name);
+            const images = state.folders?.get(data.get('name')) ?? sprites;
+            for (const name of images.keys()) {
+                if (name.slice(0, name.lastIndexOf('.')) === data.get('spriteName')) images.delete(name);
             }
             state.onUpload?.(data);
             if (state.copyFailures > 0) {
                 state.copyFailures--;
                 return new Response(null, { status: 500 });
             }
-            sprites.set(data.get('avatar').name, new Uint8Array(await data.get('avatar').arrayBuffer()));
+            images.set(data.get('avatar').name, new Uint8Array(await data.get('avatar').arrayBuffer()));
             return Response.json({ ok: true });
         }
         if (url === '/api/worldinfo/edit') {
@@ -624,4 +628,347 @@ test('a newly occupied character or an unexpected file_name never redirects depe
     assert.equal(result.errors[0].message, 'Rain1.png');
     assert.equal(writes.length, 1);
     assert.equal(cards.has('Rain1.png'), true);
+});
+
+const expressionConfig = { customLabels: ['joy', 'Cloud', 'mist', 'mist'], folderOverride: 'Rain',
+    fallbackExpression: 'mist', filterAvailable: false };
+const quickReplyBindings = { enableExtension: true, sets: ['Replies'] };
+const complete = { files, expressionConfig, quickReplySets: [quick], quickReplyBindings };
+const json = value => JSON.parse(JSON.stringify(value));
+
+// ST's live settings contain class instances, callbacks and references to sets.
+// JSON.stringify is the native settings/save boundary, not structuredClone.
+function liveQuickReplies({ api, adapters, ctx, events }) {
+    const { QuickReplySet } = adapters.quickReply;
+    for (const name of ['Global', 'Before', 'Other']) QuickReplySet.list.push(QuickReplySet.from({ ...quick, name }));
+    class QuickReplyConfig {
+        static from(props) {
+            const instance = new this();
+            instance.setList = props.setList.map(row => ({ set: api.getSetByName(row.set), isVisible: row.isVisible }))
+                .filter(row => row.set);
+            instance.onUpdate = () => assert.fail('Do not trigger a native metadata save');
+            return instance;
+        }
+        toJSON() { return { setList: this.setList.map(row => ({ set: row.set.name, isVisible: row.isVisible })) }; }
+    }
+    adapters.quickReply.QuickReplyConfig = QuickReplyConfig;
+    const config = name => QuickReplyConfig.from({ setList: [{ set: name, isVisible: false }] });
+    const characterConfigs = { 'Rain.png': config('Before'), 'Else.png': config('Other') };
+    const settings = { isEnabled: false, isCombined: true, config: config('Global'), characterConfigs };
+    ctx.extensionSettings.quickReplyV2 = settings;
+    ctx.characterId = 0;
+    api.settings = { ...settings, charConfig: characterConfigs['Rain.png'], chatConfig: config('Other'),
+        onSave: () => events.push('buttons-refreshed') };
+    return api.settings;
+}
+
+test('an unmodified v1.10 JSON pack without settings still imports without enabling Quick Reply', async t => {
+    const { importer, api, ctx, events } = host(t);
+    ctx.extensionSettings.quickReplyV2 = { isEnabled: false };
+    const doc = companion.parse('{"format":"quilvori.st-pack.v1","quickReplySets":[{"version":2,"name":"Legacy","qrList":[]}]}');
+    const review = await importer.preview(doc);
+    assert.deepEqual(review.items.map(row => [row.type, row.warning]), [['quick', 'quick-unavailable']]);
+    assert.deepEqual(await importer.apply(review, all(review)), { applied: 1, errors: [] });
+    assert.deepEqual(api.listSets(), ['Legacy']);
+    assert.deepEqual(ctx.extensionSettings.quickReplyV2, { isEnabled: false });
+    assert.ok(!events.includes('save'));
+});
+
+test('sprite and Quick Reply imports precede a single verified settings save and immediate native activation', async t => {
+    const fixture = host(t);
+    const { importer, api, ctx, state, events, adapters, writes } = fixture;
+    const live = liveQuickReplies(fixture);
+    const { config, chatConfig } = live;
+    const other = live.characterConfigs['Else.png'];
+    ctx.extensionSettings.expressions = { custom: ['zulu', 'Cloud'], api: 3, fallback_expression: 'joy', filterAvailable: true, vendor: 0 };
+    ctx.extensionSettings.expressionOverrides = [{ name: 'Else', path: 'Other' }, { name: 'Rain', path: 'Previous', keep: true }];
+    const originalSave = adapters.saveSettings;
+    adapters.saveSettings = () => {
+        assert.equal(writes.at(-1).url, '/api/quick-replies/save');
+        assert.ok(events.includes('quick-init'));
+        originalSave();
+        state.settings.expressions.custom.sort();
+    };
+    const doc = parse({ ...complete, regex: [script(0, 'New', '/x/')] });
+    const plan = await importer.preview(doc);
+    assert.deepEqual(plan.items.map(row => [row.type, row.state]), [
+        ['character', 'create'], ['expression', 'create'], ['regex', 'update'], ['customLabel', 'unchanged'],
+        ['customLabel', 'create'], ['folderOverride', 'update'], ['fallbackExpression', 'update'], ['filterAvailable', 'update'],
+        ['enableExtension', 'update'], ['quickReplySet', 'create'], ['quick', 'create'],
+    ]);
+    assert.equal(plan.items.find(row => row.type === 'quick').warning, undefined);
+    assert.deepEqual(writes, []);
+    const outcomes = [];
+    assert.deepEqual(await importer.apply(plan, all(plan), undefined, rows => outcomes.push(...rows)), { applied: 10, errors: [] });
+    assert.ok(outcomes.every(row => row.outcome === 'packApplied'));
+    assert.equal(events.filter(event => event === 'save').length, 1);
+    assert.ok(events.indexOf('buttons-refreshed') > events.indexOf('save'));
+    assert.equal(state.settings.regex[0].id, '0');
+    assert.deepEqual(state.settings.expressions, { custom: ['Cloud', 'mist', 'zulu'], api: 3, fallback_expression: 'mist',
+        filterAvailable: false, vendor: 0 });
+    assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Else', path: 'Other' }, { name: 'Rain', path: 'Rain', keep: true }]);
+    assert.deepEqual(state.settings.quickReplyV2, { isEnabled: true, isCombined: true, config: json(config),
+        characterConfigs: { 'Rain.png': { setList: [{ set: 'Before', isVisible: false }, { set: 'Replies', isVisible: true }] },
+            'Else.png': json(other) } });
+    assert.equal(api.settings, live);
+    assert.equal(live.config, config);
+    assert.equal(live.chatConfig, chatConfig);
+    assert.equal(live.characterConfigs['Else.png'], other);
+    assert.equal(live.isEnabled, true);
+    assert.equal(live.charConfig, live.characterConfigs['Rain.png']);
+    assert.equal(live.charConfig.scope, 'character');
+    assert.equal(live.charConfig.setList[1].set, api.getSetByName('Replies'));
+    assert.deepEqual(json(live.charConfig), state.settings.quickReplyV2.characterConfigs['Rain.png']);
+    assert.deepEqual(await applyAll(importer, doc), { applied: 0, errors: [] });
+});
+
+for (const suffix of ['Rain1', 'Rain 1']) {
+    test('verified avatar suffix follows the actual filename without replacing original resources — ' + suffix, async t => {
+        const fixture = host(t);
+        const { importer, state, ctx, sprites, writes } = fixture;
+        const live = liveQuickReplies(fixture);
+        const original = live.charConfig;
+        ctx.characterId = '0';
+        ctx.extensionSettings.expressionOverrides = [{ name: 'Rain', path: 'Old' }];
+        state.saveAs = suffix;
+        state.folders = new Map([[suffix, new Map()]]);
+        sprites.set('joy-1.jpg', Buffer.from('old'));
+        const image = '<img class="quilvori-sticker" src="/characters/Rain/joy-1.png" alt="joy">';
+        const sticker = { ...script('quilvori-sticker-0', 'Sticker', '/(\\[)(?:表情|sticker):joy\\]/gi'), replaceString: image,
+            markdownOnly: true, promptOnly: false, substituteRegex: 0 };
+        const doc = parse({ ...complete, regex: [sticker, { ...sticker, id: 'author', scriptName: 'Original' }] });
+        const plan = await importer.preview(doc);
+        const rows = [];
+        const result = await importer.apply(plan, all(plan), undefined, items => rows.push(...items));
+        assert.deepEqual(result.errors, []);
+        assert.equal(writes[1].data.get('name'), suffix);
+        assert.equal(sprites.get('joy-1.jpg').toString(), 'old');
+        assert.ok(state.folders.get(suffix).has('joy-1.png'));
+        assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Rain', path: 'Old' }, { name: suffix, path: suffix }]);
+        assert.deepEqual(state.settings.quickReplyV2.characterConfigs['Rain.png'], json(original));
+        assert.deepEqual(state.settings.quickReplyV2.characterConfigs[suffix + '.png'].setList, [{ set: 'Replies', isVisible: true }]);
+        assert.equal(live.charConfig, live.characterConfigs[suffix + '.png']);
+        assert.equal(live.characterConfigs['Rain.png'], original);
+        assert.equal(rows.find(row => row.type === 'folderOverride').identifier, suffix);
+        assert.equal(rows.find(row => row.type === 'quickReplySet').identifier, suffix + '.png');
+        assert.equal(state.settings.regex.find(row => row.id === sticker.id).replaceString, image.replace('Rain', encodeURIComponent(suffix)));
+        assert.equal(state.settings.regex.find(row => row.id === 'author').replaceString, image);
+    });
+}
+
+for (const reason of ['unchecked', 'failed', 'missing after upload', 'occupied suffix']) {
+    test('skip directory mapping when the target sprites cannot be proved present — ' + reason, async t => {
+        const { importer, state, sprites, ctx } = host(t);
+        if (reason === 'failed') state.copyFailures = 1;
+        if (reason === 'missing after upload') t.mock.method(sprites, 'set', () => sprites);
+        if (reason === 'occupied suffix') {
+            state.saveAs = 'Rain1';
+            state.folders = new Map([['Rain1', new Map([['joy-1.png', Buffer.from('another writer')]])]]);
+        }
+        ctx.extensionSettings.expressionOverrides = [{ name: 'Else', path: 'Other' }];
+        const plan = await importer.preview(parse({ files, expressionConfig: { folderOverride: 'Rain' } }));
+        const keys = all(plan);
+        if (reason === 'unchecked') keys.delete(plan.items.find(row => row.type === 'expression').key);
+        const result = await importer.apply(plan, keys);
+        assert.ok(result.errors.some(error => error.code === 'folder-skipped'));
+        assert.deepEqual(ctx.extensionSettings.expressionOverrides, [{ name: 'Else', path: 'Other' }]);
+        assert.deepEqual(state.settings, {});
+        if (state.folders) assert.equal(state.folders.get('Rain1').get('joy-1.png').toString(), 'another writer');
+    });
+}
+
+test('failed reply uploads never enable or bind missing sets, and unchecked expression options stay intact', async t => {
+    const { importer, state, ctx, reject } = host(t);
+    ctx.extensionSettings.quickReplyV2 = { isEnabled: false, characterConfigs: {} };
+    ctx.extensionSettings.expressions = { api: 4, fallback_expression: 'joy', filterAvailable: true };
+    reject('/api/quick-replies/save');
+    const plan = await importer.preview(parse(complete));
+    const keys = plan.items.filter(row => !['filterAvailable', 'fallbackExpression'].includes(row.type)).map(row => row.key);
+    const result = await importer.apply(plan, keys);
+    assert.ok(result.errors.some(issue => issue.code === 'binding-skipped'));
+    assert.deepEqual(state.settings.quickReplyV2, { isEnabled: false, characterConfigs: {} });
+    assert.deepEqual(state.settings.expressions, { api: 4, fallback_expression: 'joy', filterAvailable: true, custom: ['Cloud', 'mist'] });
+    assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Rain', path: 'Rain' }]);
+});
+
+for (const section of ['expressions', 'expressionOverrides', 'quickReplyV2']) {
+    test('missing ' + section + ' on read-back rolls back the entire live patch and leaves native bindings alone', async t => {
+        const fixture = host(t);
+        const { importer, ctx, state, events, adapters } = fixture;
+        const live = liveQuickReplies(fixture);
+        const original = json(ctx.extensionSettings);
+        const settings = ctx.extensionSettings.quickReplyV2;
+        const save = adapters.saveSettings;
+        adapters.saveSettings = () => { save(); delete state.settings[section]; };
+        const result = await applyAll(importer, parse({ ...complete, regex: [script(0, 'New', '/x/')] }));
+        assert.equal(result.applied, 3);
+        assert.equal(result.errors[0].code, 'save-failed');
+        assert.deepEqual(json(ctx.extensionSettings), original);
+        assert.equal(ctx.extensionSettings.quickReplyV2, settings);
+        assert.equal(live.isEnabled, false);
+        assert.equal(live.charConfig.setList.length, 1);
+        assert.ok(!events.includes('buttons-refreshed'));
+    });
+}
+
+test('already matching original resources are copied only when the reviewed character is actually saved under a suffix', async t => {
+    const { importer, state, ctx, sprites, writes } = host(t);
+    state.saveAs = 'Rain1';
+    state.folders = new Map([['Rain1', new Map()]]);
+    sprites.set('joy-1.png', pixel);
+    ctx.extensionSettings.expressionOverrides = [{ name: 'Rain', path: 'Rain' }];
+    ctx.extensionSettings.quickReplyV2 = { config: { setList: [] }, isEnabled: true,
+        characterConfigs: { 'Rain.png': { setList: [{ set: 'Replies', isVisible: true }] } } };
+    const plan = await importer.preview(parse(complete));
+    assert.deepEqual(plan.items.filter(row => row.conditional).map(row => row.type), ['expression', 'folderOverride', 'quickReplySet']);
+    const result = await importer.apply(plan, all(plan));
+    assert.deepEqual(result.errors, []);
+    assert.equal(writes[1].data.get('name'), 'Rain1');
+    assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Rain', path: 'Rain' }, { name: 'Rain1', path: 'Rain1' }]);
+    const { characterConfigs } = state.settings.quickReplyV2;
+    assert.deepEqual(characterConfigs['Rain1.png'], characterConfigs['Rain.png']);
+});
+
+test('a returned filename outside the native suffix pattern cannot redirect settings or sprites', async t => {
+    const { importer, state, writes, ctx } = host(t);
+    state.saveAs = 'Other';
+    const result = await applyAll(importer, parse(complete));
+    assert.ok(result.errors.some(issue => issue.code === 'saved-as'));
+    assert.ok(result.errors.some(issue => issue.code === 'binding-skipped'));
+    assert.ok(result.errors.some(issue => issue.code === 'folder-skipped'));
+    assert.ok(!writes.some(item => item.url === '/api/sprites/upload'));
+    assert.equal(ctx.extensionSettings.expressionOverrides, undefined);
+    assert.equal(ctx.extensionSettings.quickReplyV2, undefined);
+});
+
+for (const skip of ['character', 'quick']) {
+    test('skipping the ' + skip + ' upload never binds it, even when its settings were checked', async t => {
+        const { importer, state } = host(t);
+        const plan = await importer.preview(parse(complete));
+        const chosen = plan.items.filter(row => row.type !== skip).map(row => row.key);
+        const result = await importer.apply(plan, chosen);
+        assert.ok(result.errors.some(issue => issue.code === 'binding-skipped'));
+        assert.equal(state.settings.quickReplyV2, undefined);
+        if (skip === 'character') assert.equal(state.settings.expressionOverrides, undefined);
+    });
+}
+
+test('a changed live setting invalidates the preview without overwriting the latest edit', async t => {
+    const { importer, ctx, events } = host(t);
+    ctx.extensionSettings.expressions = { custom: ['before'], api: 4 };
+    const plan = await importer.preview(parse(complete));
+    ctx.extensionSettings.expressions.custom.push('during preview');
+    const result = await importer.apply(plan, all(plan));
+    assert.equal(result.errors.at(-1).code, 'stale');
+    assert.ok(!events.includes('save'));
+    assert.deepEqual(ctx.extensionSettings.expressions, { custom: ['before', 'during preview'], api: 4 });
+});
+
+test('the native Quick Reply UI is checked after rendering without misreporting verified expression settings', async t => {
+    const fixture = host(t);
+    const { importer, state } = fixture;
+    const live = liveQuickReplies(fixture);
+    live.onSave = () => { live.charConfig.setList.pop(); };
+    const plan = await importer.preview(parse(complete));
+    let rows;
+    const result = await importer.apply(plan, all(plan), undefined, items => { rows = items; });
+    assert.equal(result.errors[0].code, 'refresh-failed');
+    assert.equal(rows.find(row => row.type === 'quickReplySet').outcome, 'refresh-failed');
+    assert.equal(rows.find(row => row.type === 'folderOverride').outcome, 'packApplied');
+    assert.equal(state.settings.quickReplyV2.characterConfigs['Rain.png'].setList[1].set, 'Replies');
+});
+
+for (const skip of ['sprite', 'customLabel', 'missing after upload']) {
+    test('a fallback and a generated display rule require the reviewed images, independent scripts still apply — ' + skip, async t => {
+        const { importer, state, sprites } = host(t);
+        const image = { path: 'characters/Rain/mist.png', bytes: pixel };
+        const sticker = { ...script('quilvori-sticker-rain', 'Mist', '/(\\[)(?:表情|sticker):mist\\]/gi'),
+            replaceString: '<img class="quilvori-sticker" src="/characters/Rain/mist.png" alt="mist">',
+            markdownOnly: true, promptOnly: false, substituteRegex: 0 };
+        if (skip === 'missing after upload') t.mock.method(sprites, 'set', () => sprites);
+        const doc = parse({ files: [files[0], image], expressionConfig: { customLabels: ['mist'], fallbackExpression: 'mist' },
+            regex: [sticker, script('regular', 'Ordinary rule', '/text/g')] });
+        const plan = await importer.preview(doc);
+        const keys = plan.items.filter(row => row.type !== (skip === 'sprite' ? 'expression' : skip)).map(row => row.key);
+        const result = await importer.apply(plan, keys);
+        assert.ok(result.errors.some(row => row.code === 'resource-skipped' && row.name === 'mist'));
+        assert.equal(state.settings.expressions, undefined);
+        assert.equal(state.settings.regex.some(row => row.id === sticker.id), skip === 'customLabel');
+        assert.ok(state.settings.regex.some(row => row.id === 'regular'));
+    });
+}
+
+for (const [color, rendered] of [['', 'rgba(0, 0, 0, 0)'], ['#c6A15A', 'rgb(198, 161, 90)']]) {
+    test('the first sorted Quick Reply keeps its intended color, verified binding and rescan — ' + (color || 'unset'), async t => {
+        const fixture = host(t);
+        const { importer, api, state, writes } = fixture;
+        const live = liveQuickReplies(fixture);
+        const name = '000 港口问候';
+        const doc = parse({ files: [files[0]], quickReplySets: [{ ...quick, name, color }],
+            quickReplyBindings: { sets: [name], enableExtension: true } });
+        // ST's drawer selects the first set on rerender. The native color
+        // picker turns an empty string into black, and serializes CSS as RGB.
+        api.settingsUi.rerender = () => {
+            const set = api.getSetByName(name);
+            if (set.color === '') set.color = 'rgb(0, 0, 0)';
+            else if (set.color === 'transparent' || set.color === color) set.color = rendered;
+        };
+        assert.deepEqual(await applyAll(importer, doc), { applied: 4, errors: [] });
+        assert.equal(api.getSetByName(name).color, rendered);
+        assert.equal(doc.quickReplySets[0].color, color, 'never mutate the parsed input');
+        assert.equal(writes.find(row => row.url === '/api/quick-replies/save').data.color, color || 'transparent');
+        assert.equal(live.isEnabled, true);
+        assert.deepEqual(state.settings.quickReplyV2.characterConfigs['Rain.png'].setList.at(-1), { set: name, isVisible: true });
+        assert.deepEqual(await applyAll(importer, doc), { applied: 0, errors: [] });
+        const review = async () => (await importer.preview(doc)).items.find(row => row.type === 'quick').state;
+        api.getSetByName(name).color = 'rgb(0, 0, 0)';
+        assert.equal(await review(), 'update', 'actual black and the intended color differ');
+        api.getSetByName(name).color = rendered;
+        api.getSetByName(name).qrList[0].message = 'Edited by the user';
+        assert.equal(await review(), 'update', 'still compare the entire set');
+    });
+}
+
+test('native binding refresh preserves the open Quick Reply editor and avoids its implicit color save', async t => {
+    const fixture = host(t);
+    const { importer, api, events } = fixture;
+    liveQuickReplies(fixture);
+    const editor = api.getSetByName('Other');
+    const options = [{ value: 'Other' }];
+    const ui = api.settingsUi = {
+        currentSet: { value: 'Other', options, add(option) { options.push(option); } },
+        currentQrSet: editor, isEnabled: { checked: false },
+        prepareGlobalSetList() { events.push('global-list'); },
+        prepareCharacterSetList() { events.push('character-list'); },
+        prepareChatSetList() { events.push('chat-list'); },
+        onQrSetChange() { assert.fail('must not replace the selected set'); },
+        rerender() { assert.fail('full rerender changes the selected set and saves the first color'); },
+    };
+    const option = globalThis.Option;
+    globalThis.Option = class { constructor(text, value) { Object.assign(this, { text, value, dataset: {} }); } };
+    t.after(() => { if (option === undefined) delete globalThis.Option; else globalThis.Option = option; });
+    const doc = parse({ files: [files[0]], quickReplySets: [quick], quickReplyBindings });
+    assert.deepEqual(await applyAll(importer, doc), { applied: 4, errors: [] });
+    assert.equal(ui.currentQrSet, editor);
+    assert.equal(ui.currentSet.value, 'Other');
+    assert.deepEqual(options.map(row => row.value), ['Other', 'Replies']);
+    assert.equal(options[1].dataset.noTranslate, '');
+    assert.equal(ui.isEnabled.checked, true);
+    assert.ok(['global-list', 'character-list', 'chat-list'].every(event => events.includes(event)));
+    assert.deepEqual(await applyAll(importer, doc), { applied: 0, errors: [] });
+    assert.equal(options.length, 2);
+});
+
+test('status names localize boolean settings and preserve authored Quick Reply names on partial imports', async t => {
+    const { importer, ctx, reject } = host(t);
+    ctx.getCurrentLocale = () => 'th-TH';
+    ctx.extensionSettings.quickReplyV2 = { isEnabled: false, characterConfigs: {} };
+    reject('/api/quick-replies/save');
+    const progress = [];
+    const result = await applyAll(importer, parse(complete), event => progress.push(event));
+    const skipped = result.errors.filter(row => row.code === 'binding-skipped');
+    assert.deepEqual(skipped.map(row => row.name), ['Replies', messages.th.enableExtension]);
+    assert.equal(progress.length, 1);
+    assert.ok(progress[0].name.includes(messages.th.filterAvailable));
+    assert.doesNotMatch(progress[0].name, /\b(true|false)\b/);
 });

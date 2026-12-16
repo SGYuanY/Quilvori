@@ -11,6 +11,16 @@ function authored(text) {
     el.dataset.noTranslate = '';
     return el;
 }
+function describe(item) {
+    const detail = node('span', label(item.type) + ' · ');
+    if (item.type === 'folderOverride' || item.type === 'quickReplySet') {
+        detail.append(authored(item.identifier), ' → ');
+    }
+    if (item.type === 'filterAvailable' || item.type === 'enableExtension') {
+        detail.append(label(item.name === 'true' ? 'packOn' : 'packOff'));
+    } else detail.append(authored(item.name));
+    return detail;
+}
 function button(key, handler) {
     const el = node('button', label(key), 'menu_button');
     el.type = 'button';
@@ -131,9 +141,10 @@ async function showPack(file, importer, isBusy) {
             if (!dialog.open) return;
             for (const item of plan.items) {
                 const row = node('label', undefined, 'qs-pack-row');
+                row.dataset.kind = item.type;
                 const check = node('input');
                 check.type = 'checkbox';
-                check.disabled = !!item.error || item.state === 'unchanged';
+                check.disabled = !!item.error || (item.state === 'unchanged' && !item.conditional);
                 check.checked = !check.disabled && !skipped.has(item.key);
                 if (check.checked) selected.add(item.key);
                 check.onchange = () => {
@@ -141,14 +152,13 @@ async function showPack(file, importer, isBusy) {
                     else { skipped.add(item.key); selected.delete(item.key); }
                     count();
                 };
-                const detail = node('span', label(item.type) + ' · ');
-                detail.append(authored(item.name));
+                const detail = describe(item);
                 row.append(check, detail);
                 if (item.warning) detail.append(issue({ code: warning(item) }));
                 if (item.error) detail.append(issue({ code: item.error, message: item.message }));
                 else {
                     const state = node('strong');
-                    states.set(item.key, { state, action: item.action ?? item.state });
+                    states.set(item.key, { state, detail, action: item.conditional ? 'packSuffix' : item.action ?? item.state });
                     row.append(state);
                 }
                 list.append(row);
@@ -162,15 +172,30 @@ async function showPack(file, importer, isBusy) {
         }
     }
 
+    function showResults(results) {
+        const saved = new Map(results.map(item => [item.key, item]));
+        for (const [key, { state, action, detail }] of states) {
+            const item = saved.get(key);
+            const outcome = item?.outcome || (action === 'unchanged' ? action : 'packSkipped');
+            if (item) detail.replaceWith(describe(item));
+            state.dataset.state = outcome;
+            state.textContent = label(outcome);
+        }
+    }
+
     async function applySelected() {
         if (apply.disabled || apply.hidden || !selected.size) return;
         if (isBusy()) { status.textContent = label('busy-skipped') + ' · ' + selected.size; return; }
         close.disabled = controls.disabled = apply.disabled = true;
         status.textContent = label('packWriting');
+        let refreshSprites, quickEnabled;
         try {
             const result = await importer.apply(plan, new Set(selected), ({ applied, pending, name }) => {
                 status.replaceChildren(label('packApplied') + ' · ' + applied,
                     issue({ name, code: 'packPending', message: String(pending) }));
+            }, (rows, flags) => {
+                ({ refreshSprites, quickEnabled } = flags);
+                showResults(rows);
             });
             status.replaceChildren(label('packApplied') + ' · ' + result.applied, ...result.errors.map(issue));
             for (const { backup, name } of result.errors) {
@@ -185,9 +210,11 @@ async function showPack(file, importer, isBusy) {
                 status.append(button('packRetry', preview));
             }
             const notices = new Set();
+            if (refreshSprites) notices.add('packReopen');
             for (const item of plan.items) {
                 if (item.error === 'quick-unavailable') notices.add(item.error);
-                if (item.warning && selected.has(item.key)) notices.add(warning(item));
+                if (item.type === 'quick' && selected.has(item.key) && quickEnabled === false) notices.add('quick-disabled');
+                if (item.warning && selected.has(item.key) && quickEnabled !== true) notices.add(warning(item));
             }
             for (const code of notices) status.append(issue({ code }));
         } catch (error) {

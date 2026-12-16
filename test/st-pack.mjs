@@ -224,3 +224,76 @@ test('an adopted card with LF or CRLF receives each pending status block exactly
     assert.equal(JSON.stringify([lib,plans]),original);
   }
 });
+
+test('v1 keeps optional expression settings and character set bindings identical in both readers and omits them from old exports',()=>{
+  const legacy = workshop.serialize(assets);
+  const extra = {expressionConfig:{customLabels:['serene','雨'],folderOverride:'Mara',fallbackExpression:'joy',filterAvailable:false},
+    quickReplyBindings:{enableExtension:true,sets:['Signal']}};
+  const source=workshop.serialize({...assets,...extra});
+  for (const reader of [workshop,companion]) {
+    assert.deepEqual(reader.parse(legacy),sample);
+    assert.deepEqual(reader.parse(source),{...sample,...extra});
+    assert.equal(Object.hasOwn(reader.parse(legacy),'expressionConfig'),false);
+    assert.equal(Object.hasOwn(reader.parse(legacy),'quickReplyBindings'),false);
+    const result=reader.settings({},{...extra,avatar:'Mara 1.png'});
+    assert.deepEqual(result.data.extension_settings.expressionOverrides,[{name:'Mara 1',path:'Mara'}]);
+    assert.deepEqual(result.data.extension_settings.quickReplyV2.characterConfigs['Mara 1.png'].setList,[{set:'Signal',isVisible:true}]);
+    assert.deepEqual(reader.deriveCustomExpressions(['SADNESS-1.png','BLUE.2.webp']),['blue']);
+  }
+  assert.equal(workshop.serialize(assets),legacy);
+});
+
+test('both decoders reject unbound settings, unsafe names and malformed or oversized config in v1 packs',()=>{
+  for (const value of [null,[],1,'yes',{customLabels:1},{customLabels:[null]},{filterAvailable:1},
+    {api:1},{avatar:'Other.png'},{filterAvailable:null},{fallbackExpression:false},JSON.parse('{"__proto__":{}}')]) {
+    reject(p=>{p.expressionConfig=value;});
+  }
+  for (const value of [null,false,[],{}, {sets:'Signal'},{sets:[]},{sets:[1]},
+    {enableExtension:'true',sets:['Signal']},{sets:['Signal'],avatar:'Mara.png'},JSON.parse('{"constructor":{},"sets":["Signal"]}')]) {
+    reject(p=>{p.quickReplyBindings=value;});
+  }
+  for (const name of ['','  ','A/B','x\\y','NUL','..','a\u001f','bad?','x.','.hidden','a\u0090','\uD800','constructor',
+    'prototype','__proto__','toString','x'.repeat(256),'云'.repeat(86)]) {
+    reject(p=>{p.expressionConfig={customLabels:[name]};},'invalid-name');
+    reject(p=>{p.expressionConfig={folderOverride:name};},'invalid-name');
+    reject(p=>{p.expressionConfig={fallbackExpression:name};},'invalid-name');
+    reject(p=>{p.quickReplyBindings={sets:[name]};},'invalid-name');
+  }
+  reject(p=>{p.expressionConfig={customLabels:Array(4097).fill('tone')};},'size');
+  reject(p=>{p.quickReplyBindings={sets:Array(4097).fill('Signal')};},'size');
+  reject(p=>{p.quickReplyBindings={sets:['S'.repeat(251)]};},'invalid-name');
+  reject(p=>{p.expressionConfig={folderOverride:'Missing'};},'invalid-layout');
+  reject(p=>{p.quickReplyBindings={sets:['Missing']};},'invalid-layout');
+  reject(p=>{delete p.character;p.quickReplyBindings={sets:['Signal']};});
+  reject(p=>{delete p.character;p.expressionConfig={folderOverride:'Mara'};});
+  assert.throws(()=>workshop.serialize({...assets,expressionConfig:Object.create({customLabels:['X']})}),{code:'invalid-file'});
+});
+
+test('the original v1.10.0 main marker and numeric native identifiers import without accepting forged preset data',()=>{
+  const current=workshop.create({presets:[{name:'Original',blocks:[
+    {id:'main',name:'Voice',content:'Keep my main prompt.'},
+    {id:'workshop',stIdentifier:0,content:'Keep zero.'},
+    {id:'off',stIdentifier:7,content:'Disabled',enabled:false,stOrderOmitted:true},
+  ]}]});
+  const legacy=structuredClone(current), value=legacy.promptPresets[0].data;
+  value.prompts.find(row=>row.identifier==='main').marker=true;
+  for (const row of [...value.prompts,...value.prompt_order[0].order]) {
+    if (['0','7'].includes(row.identifier)) row.identifier=Number(row.identifier);
+  }
+  for (const api of [workshop,companion]) {
+    const source=JSON.stringify(legacy);
+    const decoded=api.parse(source);
+    assert.deepEqual(decoded,current);
+    assert.equal(api.preset(null,decoded.promptPresets,'standalone').data.prompts[0].content,'Keep my main prompt.');
+    for (const mutate of [
+      data=>{data.extra=true;},
+      data=>{data.prompts[0].content='Tampered';},
+      data=>{data.prompt_order[0].order.find(row=>row.identifier===0).identifier='0';},
+    ]) {
+      const bad=JSON.parse(source);
+      mutate(bad.promptPresets[0].data);
+      assert.throws(()=>api.parse(JSON.stringify(bad)),{code:'invalid-preset'});
+    }
+    assert.throws(()=>api.parse(JSON.stringify({...legacy,expressionConfig:{customLabels:['calm']}})),{code:'invalid-preset'});
+  }
+});

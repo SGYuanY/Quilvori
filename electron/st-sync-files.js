@@ -438,10 +438,11 @@ async function transact(ctx,previous,changes,watched,undo=false) {
         const pos=bytes.indexOf('"state":"ready"',offset);
         if (pos<0) fail('write-failed');
         offset=pos+'"state":"'.length;
-        if (i===changes.length) {
-          // The receipt is the final publication. Verify both sides and all
-          // untouched settings, unchecked files and unchanged dependencies.
-          for (const [j,item] of journal.files.entries()) {
+        if (i===changes.length || (!undo && row.file==='settings.json' && i>0)) {
+          // Verify installed files and untouched dependencies immediately
+          // before enabling their settings, and again before the receipt.
+          for (let j=0;j<i;j++) {
+            const item=journal.files[j];
             if (!matches(await ctx.read(item.file),item.after) ||
                 !matches(await ctx.read(staging(id,j,'bak')),item.before)) fail('profile-changed',item.file);
           }

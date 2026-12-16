@@ -281,3 +281,97 @@ test('dragging prompt identifiers as DOM strings preserves every scope and rejec
     assert.throws(()=>preset(file,input,mode),{code:'duplicate'});
   }
 });
+
+const nativeMerge=require('../js/st-sync-merge');
+test('ST labels use the native lowercase sprite family, preserving first-seen order and excluding all defaults',()=>{
+  const standard='admiration amusement anger annoyance approval caring confusion curiosity desire disappointment disapproval disgust embarrassment excitement fear gratitude grief joy love nervousness optimism pride realization relief remorse sadness surprise neutral'.split(' ');
+  assert.deepEqual(nativeMerge.ST_DEFAULT_EXPRESSIONS,standard);
+  const files=[...standard.map(name=>name.toUpperCase()+'.png'),'joy-2.png','Love.smile.JPG','Wistful-1.webp',
+    'wistful.soft.png','豆豆.gif','quiet_day.avif','豆豆-2.png','É.png','e\u0301.png'];
+  assert.deepEqual(nativeMerge.deriveCustomExpressions(files),['wistful','豆豆','quiet_day','é']);
+  for (const file of ['joy','/joy.png','bad\\path.jpg','...png','constructor.png','x.svg','f\0.png',null,1]) {
+    assert.throws(()=>nativeMerge.deriveCustomExpressions([file]),{code:'invalid-name'});
+  }
+});
+
+test('one settings pass has independent, stable, selectable rows for scripts, labels, overrides and visible character sets',()=>{
+  const current={unrelated:{opaque:1},extension_settings:{
+    expressions:{api:3,custom:['Former','former'],fallback_expression:'love',filterAvailable:true,plugin:0},
+    expressionOverrides:[{name:'Mara',path:'Keep'},{name:'Mara 1',path:'Old',vendor:1}],
+    quickReplyV2:{isEnabled:false,isPopout:true,config:{setList:[{set:'Global',isVisible:false}]},
+      characterConfigs:{'Mara.png':{setList:[{set:'Other',isVisible:true}]},
+        'Mara 1.png':{opaque:true,setList:[{set:'Manual',isVisible:false},{set:'Choir',isVisible:false,extra:3}]}}},
+    regex:[script(0,'Verse','/old/')],regex_presets:[{global:[{id:0}]}],
+  }};
+  const patch={avatar:'Mara 1.png',regex:[script('0','Verse','/new/')],
+    expressionConfig:{customLabels:['Former','joy','JOY','wave','wave','笑'],folderOverride:'Harbor',filterAvailable:false,fallbackExpression:'wave'},
+    quickReplyBindings:{enableExtension:true,sets:['Choir','Cast','Cast']}};
+  const saved=structuredClone([current,patch]);
+  const {items,data}=nativeMerge.settings(current,patch);
+  assert.deepEqual(items.map(({kind,state})=>[kind,state]),[
+    ['regex','update'],['customLabel','unchanged'],['customLabel','create'],['customLabel','create'],
+    ['folderOverride','update'],['fallbackExpression','update'],['filterAvailable','update'],['enableExtension','update'],
+    ['quickReplySet','update'],['quickReplySet','create'],
+  ]);
+  assert.equal(new Set(items.map(row=>row.key)).size,items.length);
+  const ext=data.extension_settings;
+  assert.deepEqual(ext.expressions,{api:3,custom:['Former','former','wave','笑'],fallback_expression:'wave',filterAvailable:false,plugin:0});
+  assert.deepEqual(ext.expressionOverrides,[{name:'Mara',path:'Keep'},{name:'Mara 1',path:'Harbor',vendor:1}]);
+  assert.deepEqual(ext.quickReplyV2,{...current.extension_settings.quickReplyV2,isEnabled:true,characterConfigs:{
+    'Mara.png':{setList:[{set:'Other',isVisible:true}]},
+    'Mara 1.png':{opaque:true,setList:[{set:'Manual',isVisible:false},{set:'Choir',isVisible:true,extra:3},{set:'Cast',isVisible:true}]},
+  }});
+  assert.equal(ext.regex_presets[0].global[0].id,'0');
+  assert.deepEqual(states(nativeMerge.settings(data,patch)),Array(items.length).fill('unchanged'));
+  assert.equal(nativeMerge.settings(current,patch,new Set()).data,current);
+  const partial=nativeMerge.settings(current,patch,new Set(items.filter(i=>i.name==='wave' && i.kind==='customLabel' || i.name==='Choir').map(i=>i.key)));
+  assert.deepEqual(partial.items,items);
+  const expected=structuredClone(current);
+  expected.extension_settings.expressions.custom.push('wave');
+  expected.extension_settings.quickReplyV2.characterConfigs['Mara 1.png'].setList[1].isVisible=true;
+  assert.deepEqual(partial.data,expected);
+  assert.deepEqual([current,patch],saved);
+});
+
+test('a fresh Quick Reply profile retains the native global defaults and never disables a running extension',()=>{
+  const patch={avatar:'0.png',sets:['Zero'],enableExtension:false};
+  const initial=nativeMerge.quickReplyBindings({},patch).data;
+  assert.deepEqual(initial,{extension_settings:{quickReplyV2:{config:{setList:[{set:'Default',isVisible:true}]},
+    characterConfigs:{'0.png':{setList:[{set:'Zero',isVisible:true}]}}}}});
+  const legacy={quickReplyEnabled:true,selectedPreset:'Custom'};
+  const result=nativeMerge.quickReplyBindings({extension_settings:{quickReply:legacy}},patch).data.extension_settings;
+  assert.deepEqual(result.quickReply,legacy);
+  assert.equal(result.quickReplyV2.config.setList[0].set,'Custom');
+  assert.equal(result.quickReplyV2.isEnabled,true);
+  assert.equal(nativeMerge.quickReplyBindings({extension_settings:result},patch).data.extension_settings.quickReplyV2.isEnabled,true);
+  assert.deepEqual(nativeMerge.expressions({},{customLabels:['neutral']}).data,{});
+  assert.deepEqual(nativeMerge.expressions({},{avatar:'0.png',folderOverride:'Mapped'}).data,
+    {extension_settings:{expressionOverrides:[{name:'0',path:'Mapped'}]}});
+});
+
+test('invalid native trees, ambiguous targets and untrusted settings fields cannot replace local settings',()=>{
+  const patch={avatar:'0.png',expressionConfig:{customLabels:['test'],folderOverride:'Target'},quickReplyBindings:{sets:['Set']}};
+  for (const extension_settings of [{expressions:false},{expressions:{custom:[false]}},{expressionOverrides:{}},
+    {expressionOverrides:[{name:0,path:'Other'}]},{quickReplyV2:{isEnabled:0}},{quickReplyV2:{config:[]}},
+    {quickReplyV2:{characterConfigs:[]}}, {quickReplyV2:{characterConfigs:{'0.png':{setList:[{set:0}]}}}},
+    {quickReplyV2:JSON.parse('{"characterConfigs":{"__proto__":{}}}')},
+  ]) assert.throws(()=>nativeMerge.settings({extension_settings},patch),{code:'invalid-settings'});
+  assert.throws(()=>nativeMerge.settings({extension_settings:{expressionOverrides:[{name:'0',path:'One'},{name:'0',path:'Two'}]}},patch),{code:'duplicate'});
+  for (const unsafe of [null,[],Object.create({customLabels:['foreign']}),JSON.parse('{"__proto__":{"field":true}}'),
+    {api:2},{customLabels:'bad'},{filterAvailable:'true'},{avatar:'Other.png'}]) {
+    assert.throws(()=>nativeMerge.settings({},{...patch,expressionConfig:unsafe}),{code:'invalid-file'});
+  }
+  for (const avatar of ['','0','constructor.png','../0.png','X/Y.png','__proto__.png',1]) {
+    assert.throws(()=>nativeMerge.settings({},{...patch,avatar}),{code:'invalid-name'});
+  }
+  for (const invalid of [[],{[Symbol.toStringTag]:'Set'},null]) {
+    assert.throws(()=>nativeMerge.settings({},patch,invalid),{code:'invalid-file'});
+  }
+  for (const values of [new Array(1),Object.assign(['valid'],{toJSON:()=>['different']}),
+    Object.defineProperty(['valid'],0,{get(){throw Error('unexpected getter');}}),
+    Object.assign(['valid'],JSON.parse('{"prototype":{}}'))]) {
+    assert.throws(()=>nativeMerge.settings({},{expressionConfig:{customLabels:values}}),{code:'invalid-file'});
+    assert.throws(()=>nativeMerge.quickReplyBindings({},{avatar:'0.png',sets:values}),{code:'invalid-file'});
+  }
+  assert.equal(Object.hasOwn(Object.prototype,'field'),false);
+});

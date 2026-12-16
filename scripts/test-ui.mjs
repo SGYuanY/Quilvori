@@ -50,6 +50,7 @@ try {
     'lore-cascade':'lore-cascade-ui.cjs',
     'playtest':'playtest-ui.cjs',
     'v1100-playtest-sandbox':'v1100-playtest-sandbox-ui.cjs',
+    'v1110-expression-pack':'v1110-expression-pack-ui.cjs',
     'v1100-st-sync':'v1100-st-sync-ui.cjs',
     'v1100-st-pack':'v1100-st-pack-ui.cjs',
     'draft-save-race':'draft-save-race-ui.cjs',

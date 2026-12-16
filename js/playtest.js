@@ -2,6 +2,124 @@
 "use strict";
 // Transcript operations have no storage, transport or DOM dependencies.
 (() => {
+    const images = globalThis;
+    const verified = new WeakMap();
+    // Never let a library URL reach a browser element before validating both the
+    // declared media type and the actual byte container. No fetch or SVG decoder.
+    function safeExpression(image) {
+        const source = image?.dataUrl;
+        if (typeof source !== 'string' || !source)
+            return false;
+        const known = verified.get(image);
+        if (known?.source === source)
+            return known.valid;
+        let valid = false;
+        try {
+            const mime = /^data:image\/(png|jpeg|gif|webp|avif);base64,/i.exec(source);
+            const data = mime && source.slice(mime[0].length);
+            if (mime && data && data.length <= Math.ceil(images.TAStBundle.maxBytes / 3) * 4 && !(data.length % 4) &&
+                /^[a-z\d+/]+={0,2}$/i.test(data)) {
+                const bytes = Uint8Array.from(images.atob(data), c => c.charCodeAt(0));
+                images.TAStBundle.checkImage('expression.' + mime[1], bytes);
+                valid = true;
+            }
+        }
+        catch { /* A malformed old attachment stays in the library without being displayed. */ }
+        verified.set(image, { source, valid });
+        return valid;
+    }
+    const folded = (value) => value.normalize('NFC').toLowerCase();
+    function expressionRows(lib, card, book) {
+        if (!card)
+            return [];
+        const folder = images.TAStBundle.portableStem(card.name ?? '', 'character');
+        const rows = [], seen = new Set();
+        function append(image, fallback) {
+            if (!image || seen.has(image) || !safeExpression(image))
+                return;
+            seen.add(image);
+            try {
+                const file = images.TAStBundle.expressionFilename(image), label = images.TAStSyncMerge.expressionLabel(file);
+                const src = '/characters/' + encodeURIComponent(folder) + '/' + encodeURIComponent(file);
+                const row = { file, label, stem: file.slice(0, file.lastIndexOf('.')), src, dataUrl: image.dataUrl,
+                    fallback: !!fallback && folded(fallback) === folded(label) };
+                verified.set(row, { source: row.dataUrl, valid: true });
+                rows.push(row);
+            }
+            catch { /* Ignore unusable file names, preserving other valid expressions. */ }
+        }
+        for (const id of [card.stickerPackId, book?.stickerPackId]) {
+            const pack = app.TAStore.byId(lib.stickerPacks ?? [], id);
+            for (const image of pack?.stickers ?? [])
+                append(image, pack?.mode === 'chat' ? undefined : pack?.fallbackExpression);
+        }
+        for (const id of card.expressionAssetIds ?? [])
+            append(app.TAStore.byId(lib.assets ?? [], id));
+        return rows;
+    }
+    function expressionMatcher(rows) {
+        // Leave free prose alone. Besides explicit sticker tokens, authors commonly
+        // mark emotions with [joy], :joy:, <emotion>joy</emotion> or a standalone tag.
+        const labels = new Map();
+        for (const row of rows)
+            for (const key of [row.label, row.stem, row.file]) {
+                if (!labels.has(folded(key)))
+                    labels.set(folded(key), row);
+            }
+        return (text) => {
+            if (!rows.length || !text)
+                return;
+            const tags = /\[(?:(?:表情|情绪|情感|sticker|emotion|expression|mood)\s*[:：]\s*)?((?:\[[^[\]\r\n]{0,255}\]|[^[\]\r\n]){1,255})\]|<(?:emotion|expression|mood|情绪|表情)>([^<>\r\n]{1,255})<\/(?:emotion|expression|mood|情绪|表情)>|<(?:emotion|expression|mood|情绪|表情)[:：]([^<>\r\n]{1,255})>|:([^:\s]{1,255}):/giu;
+            let matched;
+            for (const token of text.matchAll(tags)) {
+                const key = (token[1] ?? token[2] ?? token[3] ?? token[4]).trim();
+                matched = labels.get(folded(key)) ?? matched;
+            }
+            return matched ?? (text.length <= 260 ? labels.get(folded(text.trim())) : undefined);
+        };
+    }
+    // The regex Worker already expanded each numbered capture. Only resolve the
+    // workshop's two literal condition values, never arbitrary SillyTavern macros.
+    function stickerBranches(text) {
+        return text.replace(/\{\{if::(\[?)::(<img class="quilvori-sticker" src="\/characters\/[^"<>/]+\/[^"<>/]+" alt="[^"<>]*">)\}\}/g, (_, chosen, image) => chosen ? image : '');
+    }
+    function stickerDocument(text, rows, motion) {
+        const preview = images.TAStatusPreview;
+        const available = new Map();
+        for (const row of rows) {
+            if (!safeExpression(row))
+                continue;
+            // Never guess which of two different images with the same native path to show.
+            if (!available.has(row.src))
+                available.set(row.src, row.dataUrl);
+            else if (available.get(row.src) !== row.dataUrl)
+                available.set(row.src, null);
+        }
+        const source = text.slice(0, preview.inputLimit), substitutions = new Map();
+        const nonce = 'data:image/png;base64,' + images.TAStore.uid();
+        // Pass only inert placeholders through the status sanitizer. Inlining a large
+        // PNG first would cut off the rest of the reply at the sanitizer's input limit.
+        const location = /(\s)src\s*=\s*(?:"(\/characters\/[^"<>]+)"|'(\/characters\/[^'<>]+)'|(\/characters\/[^\s"'<>]+))/gi;
+        const pending = source.replace(/<img\s[^<>]*>/gi, tag => tag.replace(location, (all, space, a, b, c) => {
+            const data = available.get(a ?? b ?? c);
+            if (!data)
+                return all;
+            const marker = nonce + substitutions.size;
+            substitutions.set(marker, data);
+            return space + 'src="' + marker + '"';
+        }));
+        const doc = preview.srcdoc(pending, { motion });
+        let remaining = 32 * 1024 * 1024;
+        return doc.replace(/<img\b[^<>]*>/g, tag => tag.replace(/ src="([^"]*)"/g, (attr, url) => {
+            const image = substitutions.get(url);
+            if (!image)
+                return safeExpression({ dataUrl: url }) ? attr : '';
+            if (image.length > remaining)
+                return '';
+            remaining -= image.length;
+            return ' src="' + image + '"';
+        }));
+    }
     const app = globalThis;
     const validId = (value) => typeof value === 'string' && !!value.trim() || typeof value === 'number' && Number.isSafeInteger(value);
     const integer = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -262,13 +380,17 @@
             Array.isArray(v.storyChoices) && v.storyChoices.every(c => object(c) && integer(c.index) && c.index < count &&
             validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
     }
-    Object.assign(globalThis, { TAPlaytest: { greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, finishTurn,
+    Object.assign(globalThis, { TAPlaytest: { safeExpression, expressionRows, expressionMatcher, stickerBranches, stickerDocument,
+            greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, finishTurn,
             regenerateState, addSwipe, selectSwipe, markCaseSaved, previewExample, appendExample, editMessage, toDialogueTest, validSession } });
 })();
 (function(root){
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '表情预览':['Expression preview','表情のプレビュー','Предпросмотр эмоций','표정 미리 보기','ตัวอย่างสีหน้า'],
+    '手动预览表情':['Preview an expression','表情を手動で確認','Выбрать эмоцию для просмотра','표정 직접 미리 보기','เลือกดูสีหน้าด้วยตนเอง'],
+    '点击标签预览。角色回复中的表情标记会自动切换立绘。':['Select a label to preview it. Expression tags in replies change the portrait automatically.','ラベルを押すと表情を確認できます。返信内の表情タグで立ち絵が自動的に切り替わります。','Выберите метку для просмотра. Теги эмоций в ответах автоматически меняют портрет.','라벨을 눌러 미리 보세요. 답변의 표정 태그에 따라 초상이 자동으로 바뀝니다.','กดป้ายเพื่อดูตัวอย่าง แท็กสีหน้าในคำตอบจะเปลี่ยนภาพตัวละครโดยอัตโนมัติ'],
     '试聊启用资料库正则':['Library regex for playtesting','試しチャットに使うライブラリの正規表現','Регулярные выражения из библиотеки','테스트 채팅에 사용할 라이브러리 정규식','เปิดใช้นิพจน์ปกติจากคลังในการทดลองแชต'],
     '试聊快捷回复集':['Quick reply sets','試しチャットのクイック返信セット','Наборы быстрых ответов','테스트 채팅 빠른 답장 세트','ชุดคำตอบด่วนสำหรับทดลองแชต'],
     '已关联作品':['Linked to this work','作品にリンク済み','Связано с работой','작품에 연결됨','เชื่อมโยงกับผลงานแล้ว'],
@@ -620,6 +742,40 @@
     }
     refresh();return {bar,picker:picker.box,connection};
   }
+  function expressionPreview(rows,transcript){
+    const box=el('section',null,'playtest-expressions');
+    box.hidden=!rows.length;
+    if(!rows.length)return {box,update(){}};
+    const portrait=authored('img'),buttons=el('div',null,'playtest-expression-options'),caption=authored('strong');
+    portrait.dataset.playtestPortrait='';portrait.decoding='async';
+    buttons.setAttribute('role','group');buttons.setAttribute('aria-label',tr('手动预览表情'));
+    caption.setAttribute('aria-live','polite');
+    const match=core.expressionMatcher(rows);
+    let selected;
+    function paint(row){
+      if(!row || row===selected)return;
+      selected=row;
+      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.label;
+      for(const [index,button] of [...buttons.children].entries()){
+        button.setAttribute('aria-pressed',String(rows[index]===row));
+      }
+    }
+    const counts=new Map();
+    for(const row of rows)counts.set(row.label,(counts.get(row.label) || 0)+1);
+    for(const row of rows){
+      const button=action('expression',counts.get(row.label)>1?row.file:row.label,()=>paint(row));
+      button.dataset.noTranslate='';button.dataset.playtestExpression=row.label;button.title=row.file;
+      buttons.append(button);
+    }
+    const info=el('div'),head=el('div',null,'row');
+    head.append(el('span',tr('表情预览'),'help'),caption);
+    info.append(head,buttons,el('small',tr('点击标签预览。角色回复中的表情标记会自动切换立绘。'),'help'));
+    box.append(portrait,info);
+    const latest=transcript.slice().reverse().find(row=>row.message.role==='assistant' && match(row.message.content));
+    paint(latest && match(latest.message.content) || rows.find(r=>r.fallback) || rows.find(r=>r.label==='neutral') || rows[0]);
+    return {box,update:text=>paint(match(text))};
+  }
+
   function applies(script,role,depth){
     if(!script || script.disabled || typeof script.findRegex!=='string' || !script.findRegex)return false;
     // Legacy local scripts may omit both flags. A native display script can target prompts as well.
@@ -648,7 +804,8 @@
         if(!trial.ok)throw Error(trial.error);
         if(!trial.matches.length)continue;
         hits++;
-        text=trial.replaced;
+        text=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-')
+          ? core.stickerBranches(trial.replaced) : trial.replaced;
         if(text.length>root.TAStatusPreview.inputLimit){
           text=text.slice(0,root.TAStatusPreview.inputLimit);
           errors.push(tr('预览已达到长度或复杂度上限。'));
@@ -661,7 +818,7 @@
     }
     return {text,hits,errors};
   }
-  function paintResult(row,result){
+  function paintResult(row,result,expressions){
     const {box,message}=row,body=box.querySelector('.playtest-output');
     row.refreshMotion=null;
     body.replaceChildren();
@@ -680,7 +837,7 @@
           const frame=authored('iframe',null,'playtest-preview');
           frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');
           frame.title=tr('状态栏渲染预览');
-          row.refreshMotion=()=>{frame.srcdoc=root.TAStatusPreview.srcdoc(text,{motion:document.documentElement.dataset.motion});};
+          row.refreshMotion=()=>{frame.srcdoc=core.stickerDocument(text,expressions,document.documentElement.dataset.motion);};
           row.refreshMotion();preview.replaceChildren(frame);
         }else{
           plain.textContent=original?message.content:text;preview.replaceChildren(plain);
@@ -693,12 +850,18 @@
       const note=authored('small',error);note.dataset.playtestError='';meta.append(note);
     }
   }
-  function displayTools(history,rows,lib,card){
+  function displayTools(history,rows,lib,card,book,expressions){
     const embedded=card?.stMetadata?.extensions?.regex_scripts;
     const local=Array.isArray(embedded)?embedded:[];
     const available=lib.regexScripts.filter(script=>(applies(script,'assistant') || applies(script,'user')) &&
       !local.some(item=>root.TAStore.sameId(item?.id,script.id)));
-    const picker=checklist('regex',available,()=>false,render);
+    const linked=script=>{
+      const source=script.workSource,pack=byId(lib.stickerPacks,source?.stickerPackId);
+      return pack && ['chat','both'].includes(pack.mode) && root.TAStore.sameId(source.characterId,card?.id) &&
+        (source.bookId==null || root.TAStore.sameId(source.bookId,book?.id)) &&
+        (root.TAStore.sameId(pack.id,card?.stickerPackId) || root.TAStore.sameId(pack.id,book?.stickerPackId));
+    };
+    const picker=checklist('regex',available,linked,render);
     const modes=el('div',null,'playtest-modes'),runners=[];
     for(const id of ['rendered','raw']){
       const button=action(id,tr(id==='raw'?'原始文本':'渲染效果'),()=>{raw=id==='raw';render();});modes.append(button);
@@ -718,13 +881,13 @@
       const scripts=[...picker.selected(),...local],queue=[],current=generation;
       const active=()=>current===generation && history.isConnected;
       const options=JSON.stringify(scripts.map(s=>s && [s.scriptName,s.findRegex,s.replaceString,s.disabled,s.placement,
-        s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings]));
+        s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings,s.stId ?? s.id,s.workSource?.stickerPackId]));
       for(const [index,row] of rows.entries()){
         const {message,box}=row,depth=rows.length-1-index;
         const chain=raw?[]:scripts.filter(script=>applies(script,message.role,depth));
         const signature=root.TAI18n.prefs.lang+'/'+depth+'/'+options,cached=displayCache.get(message);
         const result=chain.length && cached?.signature===signature?cached.result:null;
-        paintResult(row,result);
+        paintResult(row,result,expressions);
         const pending=!!chain.length && !result;box.setAttribute('aria-busy',String(pending));
         if(pending)queue.push({row,chain,signature});
       }
@@ -736,7 +899,7 @@
           if(!active())return;
           if(!result.errors.length)displayCache.set(row.message,{signature,result});
           const atEnd=history.scrollHeight-history.scrollTop-history.clientHeight<40;
-          paintResult(row,result);row.box.setAttribute('aria-busy','false');
+          paintResult(row,result,expressions);row.box.setAttribute('aria-busy','false');
           if(atEnd)history.scrollTop=history.scrollHeight;
         }
       }
@@ -812,7 +975,9 @@
     const connection=el('div',null,'row'),connectionName=authored('span',null,'help');
     const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());connection.append(connectionName,settings);
     const compose=authored('textarea');compose.rows=3;compose.value=input;compose.dataset.playtestInput='';
-    const display=displayTools(history,rows,lib,card),quick=quickReplies(lib,card,book,compose);
+    const expressions=core.expressionRows(lib,card,book),portrait=expressionPreview(expressions,rows);
+    if(job)portrait.update(job.output);
+    const display=displayTools(history,rows,lib,card,book,expressions),quick=quickReplies(lib,card,book,compose);
     const tools=el('div',null,'playtest-tools');tools.append(display.picker,quick.picker);
     tools.hidden=display.picker.hidden && quick.picker.hidden;
     connection.append(display.modes);
@@ -826,7 +991,7 @@
     const previous=action('edit',t('edit'),()=>startEdit(session.messages.length-1));
     const clear=action('restart',t('restart'),()=>restart(session,card));
     actions.append(submit,cancelEdit,stop,again,previous,clear);
-    left.append(connection,history,notices,quick.bar,field(editing===null?t('input'):t('editing'),compose),actions);
+    left.append(connection,portrait.box,history,notices,quick.bar,field(editing===null?t('input'):t('editing'),compose),actions);
     const lens=el('select');lens.dataset.playtestView='';opt(lens,'next',t('next'));opt(lens,'sent',t('sent'));
     const overview=el('div',null,'assembler-metrics'),categories=el('ul',null,'assembler-legend');
     const total=el('strong'),bar=el('div',null,'assembler-bar'),warning=el('p',null,'assembler-warning');
@@ -857,6 +1022,7 @@
       if(!live || !job)return;
       const nearBottom=history.scrollHeight-history.scrollTop-history.clientHeight<40;
       live.querySelector('.playtest-text').textContent=job.output;
+      portrait.update(job.output);
       const note=live.querySelector('details');note.hidden=!job.reasoning;note.querySelector('pre').textContent=job.reasoning;
       if(nearBottom)history.scrollTop=history.scrollHeight;
     };

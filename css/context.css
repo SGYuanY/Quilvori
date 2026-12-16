@@ -154,3 +154,38 @@
 .playtest-hit small { color:var(--muted); }.playtest-notice { overflow-wrap:anywhere; }
 .ai-mode-tabs [data-mode=playtest][data-running=true]::after { content:'●'; color:var(--brass); margin-inline-start:.4em; }
 @media (max-width:900px) { .playtest-layout { grid-template-columns:minmax(0,1fr); }.playtest-inspector { border-inline-start:0; border-block-start:1px solid var(--line); padding:1rem 0 0; } }
+
+/* The card and world editors share the same pack. Use the available panel width
+   so the gallery also works alongside an open directory or inspector. */
+.sticker-workshop { min-width:0; }
+.sticker-workshop [hidden] { display:none!important; }
+.sticker-workshop :is(h3,p,.field), .sticker-crop .field { margin:0; }
+.sticker-workshop :is(input,select,.field,.dark-select,.row,.btn), .sticker-crop :is(input,select,.field,div) { min-width:0; max-width:100%; }
+.sticker-workshop :is(.btn,.field-label,.help,output,small), .sticker-crop .field-label { white-space:normal; overflow-wrap:anywhere; }
+.sticker-workshop :is(input,select), .sticker-crop :is(input,select) { width:100%; }
+.sticker-workshop :is(.sticker-controls,.sticker-gallery) { display:grid; min-width:0; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); }
+.sticker-controls { align-items:end; }
+#sticker-host .sticker-controls .btn, #sticker-host .sticker-gallery .btn { height:auto; white-space:normal; overflow-wrap:anywhere; }
+.sticker-workshop .sticker-gallery:has(article:only-child) { max-width:22rem; }
+.sticker-gallery input[type=text] { min-height:2.15rem; padding-inline:.65rem; }
+.sticker-workshop .sticker-drop { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:.6rem; padding:1rem; color:var(--muted); border:1px dashed var(--line); border-radius:var(--radius,8px); font-size:.88rem; }
+.sticker-drop.hot { background:var(--accent-soft); outline:2px solid var(--brass); }
+.sticker-workshop [data-chat-settings] { display:grid; gap:.4rem; }
+.sticker-gallery article { display:grid; align-content:start; min-width:0; gap:.48rem; padding:.8rem; border:1px solid var(--line); border-radius:var(--radius,8px); }
+.sticker-gallery figure { display:grid; place-items:center; margin:0; min-width:0; height:10.5rem; background:var(--paper-2); border-radius:var(--radius,8px); }
+.sticker-gallery img { max-width:100%; width:100%; height:10.5rem; object-fit:contain; }
+.sticker-gallery output { justify-self:start; font-size:.78rem; font-weight:600; color:var(--brass); }
+.sticker-gallery output[data-standard=true] { color:var(--ink); }
+.sticker-gallery :is([data-sticker-error],output):empty { display:none; }
+.sticker-gallery [data-sticker-error] { color:var(--danger); }
+.sticker-gallery [data-invalid=true], .sticker-gallery input:invalid { border-color:var(--danger); }
+.sticker-crop { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.8rem; align-items:center; }
+.sticker-crop canvas { width:100%; max-height:35vh; object-fit:contain; background:var(--paper-2); }
+.sticker-crop .stack { gap:.4rem; }
+.playtest-expressions { display:grid; min-width:0; grid-template-columns:minmax(5rem,27%) minmax(0,1fr); align-items:center; gap:.85rem; padding:.7rem; border:1px solid var(--line); border-radius:var(--radius,8px); }
+.playtest-expressions img { width:100%; max-height:11rem; object-fit:contain; }
+.playtest-expressions :is(strong,.help) { overflow-wrap:anywhere; }
+.playtest-expression-options { display:flex; flex-wrap:wrap; gap:.3rem; max-height:6rem; overflow-y:auto; padding:.5rem 0; }
+.playtest-panel .playtest-expression-options .btn { border-radius:999px; padding:.24rem .65rem; }
+.playtest-expression-options .btn[aria-pressed=true] { border-color:var(--brass); background:var(--accent-soft); }
+@media (max-width:520px) { .playtest-expressions { padding:.45rem; gap:.5rem; }.sticker-gallery figure,.sticker-gallery img { height:9rem; } }

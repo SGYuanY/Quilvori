@@ -1,4 +1,5 @@
 import './pack.js';
+import { label } from './strings.js';
 
 const pack = globalThis.TAStPack;
 const fail = (code, message = '') => { throw Object.assign(new Error(message || code), { code }); };
@@ -7,10 +8,14 @@ const state = (before, after) => before == null ? 'create' : pack.sameValue(befo
 const plain = value => JSON.parse(JSON.stringify(value));
 const fold = value => value.normalize('NFC').toLowerCase();
 const stem = file => file.slice(0, file.lastIndexOf('.'));
+// Boolean values are machine data. Progress and error messages identify
+// these settings by localized names, including when a dependency was skipped.
+const itemName = row => ['enableExtension', 'filterAvailable'].includes(row.type) ? label(row.type) : row.name;
 
 function errorInfo(error) {
     const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate',
-        'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as', 'preset-changed'].includes(error.code)
+        'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as',
+        'folder-skipped', 'binding-skipped', 'preset-changed'].includes(error.code)
         ? error.code : 'request-failed';
     const issue = { code, message: error.message === code ? '' : error.message };
     if (error.backup) issue.backup = error.backup;
@@ -133,9 +138,10 @@ function editCharacter(character, avatar, old) {
 
 const favorite = row => row.fav ?? row.data?.extensions?.fav ?? false;
 
-async function readCharacter(host, avatar) {
+async function readCharacter(host, avatar, occupied) {
     if (!host.getCharacters || !Array.isArray(host.characters)) fail('unavailable');
     const list = await request(host, '/api/characters/all', {});
+    for (const row of list) if (typeof row.avatar === 'string') occupied.add(fold(row.avatar));
     const local = host.characters.find(row => row.avatar === avatar);
     if (!exists(list.map(row => row.avatar), avatar)) {
         if (local) fail('stale');
@@ -203,6 +209,44 @@ async function registerPreset(getContext, openai, name, data, before) {
             || !pack.sameValue(check.live?.prompt_order, data.prompt_order)))) fail('refresh-failed');
 }
 
+// ST 1.19's color picker emits RGB strings for the first set in the
+// localized list. Compare equivalent spellings on copies, never discard
+// a real color difference or alter the authored reply metadata.
+function quickSnapshot(set) {
+    const data = plain(set);
+    const color = data.color;
+    if (color === '' || color === 'transparent') data.color = 'rgba(0, 0, 0, 0)';
+    else if (typeof color === 'string' && /^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(color)) {
+        const hex = color.length === 4 ? color.slice(1).replace(/./g, '$&$&') : color.slice(1);
+        data.color = 'rgb(' + hex.match(/../g).map(pair => parseInt(pair, 16)).join(', ') + ')';
+    }
+    return data;
+}
+
+// Rebuilding the entire ST drawer reselects the first set and the color
+// widget can save it without a user edit. Refresh only affected controls.
+function refreshQuickUi(api, set) {
+    const ui = api.settingsUi;
+    if (!ui?.currentSet?.options || !ui.prepareCharacterSetList || !ui.prepareGlobalSetList || !ui.prepareChatSetList) {
+        return ui?.rerender?.();
+    }
+    if (set) {
+        const options = [...ui.currentSet.options];
+        if (!options.some(item => item.value === set.name)) {
+            const option = new Option(set.name, set.name);
+            option.dataset.noTranslate = '';
+            const next = options.find(item => item.value.toLowerCase().localeCompare(set.name.toLowerCase()) > 0);
+            ui.currentSet.add(option, next ?? null);
+        }
+        // QuickReplySet caches the rendered editor even if its rows changed.
+        if (set.settingsDom) set.settingsDom = null;
+        if (ui.currentSet.value === set.name) ui.onQrSetChange();
+        ui.prepareGlobalSetList();
+        ui.prepareChatSetList();
+    } else if (ui.isEnabled) ui.isEnabled.checked = api.settings.isEnabled;
+    ui.prepareCharacterSetList();
+}
+
 async function quickRegistry(ctx, adapters) {
     const settings = ctx.extensionSettings;
     if (settings?.disabledExtensions?.includes('quick-reply')) fail('quick-unavailable');
@@ -216,6 +260,7 @@ async function quickRegistry(ctx, adapters) {
         };
         function hydrate(source) {
             const set = QuickReplySet.from(structuredClone(source));
+            if (set.color === '') set.color = 'transparent';
             set.qrList = source.qrList.map(item => QuickReply.from(structuredClone(item)));
             return set;
         }
@@ -225,7 +270,7 @@ async function quickRegistry(ctx, adapters) {
                 if (!exists(api.listSets(), name)) return null;
                 // Both sides go through ST's toJSON methods. They add defaults
                 // and omit workshop-only fields such as atelierColor.
-                return { stored: plain(api.getSetByName(name)), incoming: plain(hydrate(source)) };
+                return { stored: quickSnapshot(api.getSetByName(name)), incoming: quickSnapshot(hydrate(source)) };
             },
             reserve(source) {
                 let set = api.getSetByName(source.name);
@@ -243,7 +288,7 @@ async function quickRegistry(ctx, adapters) {
                     }
                     set.init();
                     set.rerender?.();
-                    await api.settingsUi?.rerender?.();
+                    await refreshQuickUi(api, set);
                 };
             },
         };
@@ -346,11 +391,99 @@ async function writeSprite(host, image, old, ready) {
     }
 }
 
-// saveSettings() catches HTTP failures internally. A debounce timer, a resolved
-// save promise and even a SETTINGS_UPDATED event are not proof of persistence.
-async function persistRegex(ctx, adapters, next, progress) {
+// QuickReplySettings.from() replaces nested records with classes and links to
+// live sets. Snapshot just these settings through their native JSON contract.
+function settingsSnapshot(ctx, adapters, patch) {
     const settings = ctx.extensionSettings;
-    const fields = ['regex', ...('regex_presets' in next ? ['regex_presets'] : [])];
+    if (!settings || !(adapters.saveSettings || ctx.saveSettings || ctx.saveSettingsDebounced)) fail('unavailable');
+    const snapshot = {};
+    if (patch.regex) {
+        snapshot.regex = settings.regex ?? [];
+        if (Array.isArray(settings.regex_presets)) snapshot.regex_presets = settings.regex_presets;
+    }
+    if (patch.expressionConfig) {
+        snapshot.expressions = settings.expressions;
+        if (patch.expressionConfig.folderOverride) snapshot.expressionOverrides = settings.expressionOverrides;
+    }
+    if (patch.quickReplyBindings) {
+        snapshot.quickReplyV2 = settings.quickReplyV2;
+        if (!settings.quickReplyV2?.config) snapshot.quickReply = settings.quickReply;
+    }
+    return plain(snapshot);
+}
+
+// The native expression picker sorts custom labels in place. Accept only a
+// permutation, never a missing/extra label or changes to unrelated options.
+function sameSetting(key, a, b) {
+    if (a === undefined || b === undefined) return a === b;
+    const normalize = value => key === 'expressions' && Array.isArray(value?.custom)
+        ? { ...value, custom: [...value.custom].sort() } : value;
+    return pack.sameValue(normalize(plain(a)), normalize(b));
+}
+
+// Preserve the live settings instance, global/chat lists and event handlers.
+// settings.save() would rewrite chat metadata and enqueue a second settings save.
+async function refreshBindings(ctx, adapters, avatar, next) {
+    const api = ctx.quickReplyApi ?? globalThis.quickReplyApi;
+    const live = api?.settings;
+    if (!live) return;
+    const list = next.characterConfigs?.[avatar]?.setList;
+    const active = ctx.groupId == null && ctx.characters?.[ctx.characterId]?.avatar === avatar;
+    let config;
+    if (list) {
+        const { QuickReplyConfig } = adapters.quickReply ?? await import('../../quick-reply/src/QuickReplyConfig.js');
+        const expected = list.map(({ set, isVisible = true }) => ({ set, isVisible }));
+        config = QuickReplyConfig.from({ setList: structuredClone(expected) });
+        if (!pack.sameValue(plain(config).setList, expected)) fail('refresh-failed');
+        config.scope = 'character';
+        live.characterConfigs[avatar] = config;
+        if (active) live.charConfig = config;
+    }
+    if (next.isEnabled !== undefined) live.isEnabled = next.isEnabled;
+    await refreshQuickUi(api);
+    await live.onSave?.();
+    if ((next.isEnabled !== undefined && live.isEnabled !== next.isEnabled) ||
+        (config && (live.characterConfigs[avatar] !== config || (active && live.charConfig !== config) ||
+            config.setList.length !== list.length || list.some(({ set, isVisible = true }, i) =>
+                config.setList[i].set !== api.getSetByName(set) || config.setList[i].isVisible !== isVisible)))) fail('refresh-failed');
+}
+
+// getExpressionsList() reads custom labels directly. Keep the host's native
+// controls in sync without dispatching input events, executing chat automations
+// or changing the classification API. ST clears its private sprite cache when
+// the user reopens a chat.
+function refreshExpressions(ctx, avatar, changed) {
+    if (!globalThis.document) return;
+    const { expressions } = ctx.extensionSettings;
+    const custom = document.getElementById('expression_custom');
+    const fallback = document.getElementById('expression_fallback');
+    const filter = document.getElementById('expressions_filter_available');
+    function add(select, name) {
+        if (!select || [...select.options].some(option => option.value === name)) return;
+        const option = new Option(name, name);
+        option.dataset.noTranslate = '';
+        select.add(option);
+    }
+    for (const item of changed) {
+        if (item.type === 'customLabel') {
+            if (custom?.options.length === 1 && custom.options[0].disabled) custom.options[0].remove();
+            add(custom, item.name);
+            add(fallback, item.name);
+        }
+        if (item.type === 'filterAvailable' && filter) filter.checked = expressions.filterAvailable;
+        if (item.type === 'fallbackExpression' && fallback) fallback.value = expressions.fallback_expression;
+        if (item.type === 'folderOverride' && ctx.groupId == null && ctx.characters?.[ctx.characterId]?.avatar === avatar) {
+            const input = document.getElementById('expression_override');
+            if (input) input.value = item.name;
+        }
+    }
+}
+
+// saveSettings() POSTs the complete native payload to /api/settings/save but
+// catches HTTP failures internally. Neither a resolved promise nor an event
+// proves that the server actually persisted the selected changes.
+async function persistSettings(ctx, adapters, next, fields, progress) {
+    const settings = ctx.extensionSettings;
     const previous = new Map(fields.map(key => [key, settings[key]]));
     const save = adapters.saveSettings ?? ctx.saveSettings;
     const event = ctx.eventTypes?.SETTINGS_UPDATED;
@@ -370,14 +503,16 @@ async function persistRegex(ctx, adapters, next, progress) {
             });
             const { settings: raw } = await request(ctx, '/api/settings/get', {}, 'json', controller.signal);
             const stored = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.extension_settings;
-            if (!fields.every(key => pack.sameValue(stored?.[key], next[key]))) fail('save-failed');
+            if (!fields.every(key => sameSetting(key, stored?.[key], next[key]) && sameSetting(key, settings[key], next[key]))) {
+                fail('save-failed');
+            }
         };
         await Promise.race([persist(), new Promise((_, reject) => { timer = setTimeout(reject, adapters.saveTimeout ?? 10000); })]);
     } catch {
         // A concurrent editor owns any changes made while saving. Roll back
         // only our own unchanged values so a fresh preview can retry the save.
         for (const [key, value] of previous) {
-            if (pack.sameValue(settings[key], next[key])) {
+            if (sameSetting(key, settings[key], next[key])) {
                 if (value === undefined) delete settings[key];
                 else settings[key] = value;
             }
@@ -387,6 +522,230 @@ async function persistRegex(ctx, adapters, next, progress) {
         clearTimeout(timer);
         controller.abort();
         if (listener) bus.removeListener(event, listener);
+    }
+}
+
+function spriteFolder(target, folder) {
+    return target.avatar && stem(target.avatar) !== target.original && fold(folder) === fold(target.original)
+        ? stem(target.avatar) : folder;
+}
+
+function stickerScript(script) {
+    return typeof script.id === 'string' && script.id.startsWith('quilvori-sticker-')
+        && script.markdownOnly && !script.promptOnly && script.substituteRegex === 0 && pack.sameValue(script.placement, [2])
+        && script.findRegex.startsWith('/(\\[)(?:表情|sticker):') && script.findRegex.endsWith('\\]/gi');
+}
+
+function remapStickers(scripts, target) {
+    // Match only complete workshop image tags referencing reviewed files.
+    const folder = encodeURIComponent(target.original);
+    const replacement = encodeURIComponent(stem(target.avatar));
+    const files = new Set(target.images.filter(({ image }) => image.character === target.original)
+        .map(({ image }) => encodeURIComponent(image.name)));
+    const tag = /<img class="quilvori-sticker" src="\/characters\/([^"/]+)\/([^"/]+)" alt="[^"<>]*">/g;
+    return scripts.map(script => !stickerScript(script) ? script : { ...script,
+        replaceString: script.replaceString.replace(tag, (match, dir, file) => dir === folder && files.has(file)
+            ? match.replace('/characters/' + folder + '/', () => '/characters/' + replacement + '/') : match),
+    });
+}
+
+function settingsPatch(source, target) {
+    const patch = {};
+    if (source.regexScripts?.length) patch.regex = source.regexScripts;
+    if (source.expressionConfig) {
+        patch.expressionConfig = { ...source.expressionConfig };
+        const folder = patch.expressionConfig.folderOverride;
+        if (folder) patch.expressionConfig.folderOverride = spriteFolder(target, folder);
+    }
+    if (source.quickReplyBindings) patch.quickReplyBindings = source.quickReplyBindings;
+    if (target.avatar && (patch.expressionConfig || patch.quickReplyBindings)) patch.avatar = target.avatar;
+    if (target.avatar && patch.regex && stem(target.avatar) !== target.original) {
+        patch.regex = remapStickers(patch.regex, target);
+    }
+    return patch;
+}
+
+function reviewSettings(ctx, adapters, source, target, items) {
+    const patch = settingsPatch(source, target);
+    const rows = pack.settings({}, patch).items.map(({ key, kind, name, identifier }) =>
+        ({ key: kind + '-' + key, type: kind, name, identifier, setting: key }));
+    if (!rows.length) return;
+    items.push(...rows);
+    try {
+        const before = settingsSnapshot(ctx, adapters, patch);
+        const review = pack.settings({ extension_settings: before }, patch);
+        for (const [i, row] of rows.entries()) {
+            row.state = review.items[i].state;
+            if (target.character?.state === 'create' && row.state === 'unchanged' &&
+                (['folderOverride', 'quickReplySet'].includes(row.type) || (row.type === 'regex' && stickerScript(patch.regex[i])))) {
+                row.conditional = true;
+            }
+        }
+        return { rows, before, source, target };
+    } catch (error) {
+        const { code, message } = errorInfo(error);
+        for (const row of rows) Object.assign(row, { error: code, message });
+    }
+}
+
+const available = row => row && !row.error && (row.state === 'unchanged' || row.outcome === 'packApplied');
+
+// A sprite can back a label, a fallback, the folder mapping and one or more
+// generated sticker tags. Check its bytes once after uploads, including when
+// the user declined the mapping but kept individual display rules.
+function spriteChecks(ctx, target) {
+    const cache = new Map(), verified = new Map(), files = new Map(), labels = new Map();
+    for (const entry of target.images) {
+        const { character, name } = entry.image;
+        files.set('/characters/' + encodeURIComponent(character) + '/' + encodeURIComponent(name), entry);
+        try {
+            const label = fold(pack.expressionLabel(name));
+            if (!labels.has(label)) labels.set(label, []);
+            labels.get(label).push(entry);
+        } catch { /* A legacy image may not be registrable as a custom label. */ }
+    }
+    async function present(entry) {
+        if (!entry || !available(entry.row)) return false;
+        if (!verified.has(entry)) {
+            const { image } = entry;
+            const character = spriteFolder(target, image.character);
+            const stored = await readSprite(ctx, { ...image, character }, cache);
+            verified.set(entry, stored?.filename === image.name && sameBytes(stored.bytes, pack.bytes(image)));
+        }
+        return verified.get(entry);
+    }
+    async function folder(name) {
+        const images = target.images.filter(({ image }) => spriteFolder(target, image.character) === name);
+        for (const image of images) if (!await present(image)) return false;
+        return images.length > 0;
+    }
+    async function any(images) {
+        for (const image of images) if (await present(image)) return true;
+        return false;
+    }
+    async function display(script) {
+        for (const [, url] of script.replaceString.matchAll(/<img class="quilvori-sticker" src="(\/characters\/[^/"]+\/[^/"]+)"/g)) {
+            if (!await present(files.get(url))) return false;
+        }
+        return true;
+    }
+    return { labels, folder, any, display };
+}
+
+async function verifyAvatar(ctx, target) {
+    if (!available(target.character)) return false;
+    const avatar = target.avatar;
+    const row = ctx.characters.find(item => item.avatar === avatar);
+    const stored = await request(ctx, '/api/characters/get', { avatar_url: avatar });
+    return row && stored.avatar === avatar && stored.name === target.original && stored.data?.description === target.description
+        && (row.shallow || row.data?.description === target.description);
+}
+
+// Revalidate even unchanged dependencies. An unchecked update, a failed
+// upload or a stale preview must never result in a new dangling reference.
+async function eligibleSettings(ctx, adapters, job, chosen, result) {
+    const { target, rows } = job;
+    const selected = new Set(chosen);
+    const skip = (row, code) => {
+        selected.delete(row);
+        row.outcome = 'packSkipped';
+        result.errors.push({ name: itemName(row), code });
+    };
+    const sprites = spriteChecks(ctx, target);
+    if (target.images.length) {
+        const custom = new Map(rows.filter(row => row.type === 'customLabel').map(row => [fold(row.name), row]));
+        for (const row of chosen) {
+            if (row.type === 'regex') {
+                const script = job.source.regexScripts[Number(row.setting.slice(1))];
+                if (stickerScript(script) && !await sprites.display(script)) skip(row, 'resource-skipped');
+            } else if (row.type === 'fallbackExpression' || row.type === 'customLabel') {
+                const key = fold(row.name), images = sprites.labels.get(key);
+                const label = custom.get(key);
+                if ((images && !await sprites.any(images)) || (label && !available(label) && !selected.has(label))) {
+                    skip(row, 'resource-skipped');
+                }
+            } else if (row.type === 'filterAvailable' && !await sprites.any(target.images)) skip(row, 'resource-skipped');
+        }
+    }
+    const folder = chosen.find(row => row.type === 'folderOverride');
+    const enable = chosen.find(row => row.type === 'enableExtension');
+    const bindings = rows.filter(row => row.type === 'quickReplySet' &&
+        (selected.has(row) || (enable && row.state === 'unchanged' && row.identifier === target.avatar)));
+    if (!folder && !enable && !bindings.length) return selected;
+    const verified = await verifyAvatar(ctx, target);
+    if (folder) {
+        folder.name = spriteFolder(target, folder.name);
+        if (!verified || !await sprites.folder(folder.name)) skip(folder, 'folder-skipped');
+    }
+    let bound = false;
+    for (const row of bindings) {
+        const entry = target.replies.get(row.name);
+        if (verified && available(entry?.row) && (ctx.quickReplyApi ?? globalThis.quickReplyApi)?.getSetByName) {
+            const current = (await quickRegistry(ctx, adapters)).read(entry.set);
+            if (current && pack.sameValue(current.stored, current.incoming)) {
+                bound = true;
+                continue;
+            }
+        }
+        if (selected.has(row)) skip(row, 'binding-skipped');
+    }
+    if (enable && !bound) skip(enable, 'binding-skipped');
+    return selected;
+}
+
+async function applySettings({ job, indices }, ready, adapters, result, onProgress) {
+    const { source, target, before } = job;
+    const chosen = indices.map(i => job.rows[i]);
+    try {
+        const selected = await eligibleSettings(ready(), adapters, job, chosen, result);
+        if (!selected.size) return;
+        const ctx = ready();
+        const patch = settingsPatch(source, target);
+        const current = settingsSnapshot(ctx, adapters, patch);
+        const keys = new Set([...Object.keys(before), ...Object.keys(current)]);
+        for (const key of keys) if (!sameSetting(key, current[key], before[key])) fail('stale');
+        const selection = new Set([...selected].map(row => row.setting));
+        const { data, items } = pack.settings({ extension_settings: current }, patch, selection);
+        const next = data.extension_settings;
+        const fields = Object.keys(next).filter(key => next[key] !== current[key]);
+        const changes = new Map(items.map(item => [item.key, item]));
+        for (const row of selected) {
+            const item = changes.get(row.setting);
+            if (item.identifier !== row.identifier && item.state === 'update') fail('stale');
+            row.identifier = item.identifier;
+            if (item.state === 'unchanged') row.outcome = 'unchanged';
+        }
+        const changed = [...selected].filter(row => !row.outcome);
+        if (!changed.length) return;
+        await persistSettings(ctx, adapters, next, fields, () => onProgress?.({
+            applied: result.applied, pending: changed.length, name: changed.map(itemName).join(', '),
+        }));
+        result.applied += changed.length;
+        for (const row of changed) row.outcome = 'packApplied';
+        async function refresh(types, update) {
+            const affected = changed.filter(row => types.includes(row.type));
+            if (!affected.length) return;
+            try { await update(); }
+            catch {
+                for (const row of affected) row.outcome = 'refresh-failed';
+                result.errors.push({ name: affected.map(itemName).join(', '), code: 'refresh-failed' });
+            }
+        }
+        await refresh(['customLabel', 'folderOverride', 'fallbackExpression', 'filterAvailable'],
+            () => refreshExpressions(ctx, target.avatar, changed));
+        await refresh(['enableExtension', 'quickReplySet'], () => refreshBindings(ready(), adapters, target.avatar, next.quickReplyV2));
+        await refresh(['regex'], async () => {
+            const events = ctx.eventTypes ?? {};
+            if (events.REGEX_SCRIPTS_UPDATED) await emit(ctx, events.REGEX_SCRIPTS_UPDATED);
+            else if (events.MAIN_API_CHANGED && ctx.mainApi) await emit(ctx, events.MAIN_API_CHANGED, { apiId: ctx.mainApi });
+            else await emit(ctx, events.SETTINGS_UPDATED);
+        });
+    } catch (error) {
+        const issue = errorInfo(error);
+        if (issue.code === 'busy') issue.code = 'busy-skipped';
+        const failed = chosen.filter(row => !row.outcome);
+        for (const row of failed) row.outcome = 'packSkipped';
+        result.errors.push({ name: failed.map(itemName).join(', '), ...issue });
     }
 }
 
@@ -426,21 +785,28 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 const { code, message } = errorInfo(error);
                 for (const row of rows) Object.assign(row, { error: code, message });
             }
+            return rows[0];
         }
 
         const character = source.character;
+        const extended = !!(source.expressionConfig || source.quickReplyBindings || source.regexScripts?.some(stickerScript));
+        const resources = { original: character?.stem, images: [], replies: new Map() };
         if (character) {
             const avatar = character.stem + '.png';
-            await add('character', [character.name], {
+            const occupied = new Set();
+            resources.avatar = avatar;
+            resources.character = await add('character', [character.name], {
                 folder: character.stem,
-                read: host => readCharacter(host, avatar),
+                read: host => readCharacter(host, avatar, occupied),
                 async diff(old) {
                     await verifyImage(avatar, character);
+                    resources.description = pack.cardData(pack.bytes(character)).data.description;
                     return [old == null ? 'create' : await sameCharacter(old.bytes, pack.bytes(character)) ? 'unchanged' : 'update'];
                 },
                 equal: (a, b) => a === b || !!(a && b && a.chat === b.chat && a.fav === b.fav
                     && a.create_date === b.create_date && sameBytes(a.bytes, b.bytes)),
                 async write(host, old) {
+                    let actual = avatar;
                     if (old) {
                         await request(host, '/api/characters/edit', editCharacter(character, avatar, old), 'empty');
                     } else {
@@ -448,36 +814,57 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         const reply = await request(host, '/api/characters/import', body);
                         if (typeof reply.file_name !== 'string' || !reply.file_name) fail('request-failed', '/api/characters/import');
                         if (reply.file_name !== character.stem) {
-                            return async () => {
-                                try { await host.getCharacters(); }
-                                finally { fail('saved-as', reply.file_name + '.png'); }
-                            };
+                            actual = reply.file_name + '.png';
+                            // ST 1.19 uses Rain1, some hosts use Rain 1. Follow
+                            // only a newly allocated suffix, never another card.
+                            const suffix = reply.file_name.slice(character.stem.length);
+                            if (!extended || !reply.file_name.startsWith(character.stem) || !/^ ?[1-9]\d*$/.test(suffix)
+                                || occupied.has(fold(actual))) {
+                                return async () => {
+                                    try { await host.getCharacters(); }
+                                    finally { fail('saved-as', actual); }
+                                };
+                            }
                         }
                     }
                     return async () => {
                         await host.getCharacters();
                         const ctx = getContext();
-                        const row = ctx.characters.find(item => item.avatar === avatar);
-                        const stored = await request(ctx, '/api/characters/get', { avatar_url: avatar });
-                        const description = pack.cardData(pack.bytes(character)).data.description;
-                        if (!row || stored.avatar !== avatar || stored.data?.description !== description ||
+                        if (actual !== avatar) pack.settings({}, { avatar: actual });
+                        const row = ctx.characters.find(item => item.avatar === actual);
+                        const stored = await request(ctx, '/api/characters/get', { avatar_url: actual });
+                        const description = resources.description;
+                        if (!row || stored.avatar !== actual || stored.data?.description !== description ||
+                            (actual !== avatar && (row.name !== character.name || stored.name !== character.name)) ||
                             (!row.shallow && row.data?.description !== description) ||
                             (old && [row, stored].some(item => item.chat !== old.chat || favorite(item) !== old.fav))) fail('refresh-failed');
+                        resources.avatar = actual;
+                        if (actual !== avatar) resources.character.name = actual;
                     };
                 },
             });
         }
         for (const image of source.expressions ?? []) {
-            await add('expression', [image.character + '/' + image.name], {
+            const folder = () => spriteFolder(resources, image.character);
+            const resolved = () => ({ ...image, character: folder() });
+            const row = await add('expression', [image.character + '/' + image.name], {
                 folder: image.character,
-                read: (host, cache) => readSprite(host, image, cache),
+                read: (host, cache) => readSprite(host, resolved(), cache),
                 async diff(old) {
                     await verifyImage(image.name, image);
                     return [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(image)) ? 'unchanged' : 'update'];
                 },
-                equal: sameSprite,
-                write: (host, old) => writeSprite(host, image, old, ready),
+                // There is no preview approval to replace an existing image
+                // in a different directory chosen by the server.
+                equal: (before, current) => folder() === image.character ? sameSprite(before, current) : current === null,
+                write(host, old) {
+                    row.name = folder() + '/' + image.name;
+                    return writeSprite(host, resolved(), old, ready);
+                },
             });
+            if (extended && resources.character?.state === 'create' && row.state === 'unchanged' &&
+                fold(image.character) === fold(resources.original)) row.conditional = true;
+            resources.images.push({ row, image });
         }
         for (const { name, data } of source.worldBooks ?? []) {
             const cache = adapters.worldInfoCache;
@@ -499,33 +886,15 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 },
             });
         }
-        const scripts = source.regexScripts ?? [];
-        if (scripts.length) {
-            const merge = (settings, selected) => pack.regex({ extension_settings: settings }, scripts, selected);
-            await add('regex', scripts.map(script => script.scriptName), {
-                read(host) {
-                    const settings = host.extensionSettings;
-                    if (!settings || !(adapters.saveSettings || host.saveSettings || host.saveSettingsDebounced)) fail('unavailable');
-                    const snapshot = { regex: settings.regex ?? [] };
-                    if (Array.isArray(settings.regex_presets)) snapshot.regex_presets = settings.regex_presets;
-                    return structuredClone(snapshot);
-                },
-                diff: old => merge(old).items.map(item => item.state),
-                async write(host, old, indices, progress) {
-                    const result = merge(old, new Set(indices.map(i => 'r' + i)));
-                    await persistRegex(host, adapters, result.data.extension_settings, progress);
-                    return async () => {
-                        const events = host.eventTypes ?? {};
-                        if (events.REGEX_SCRIPTS_UPDATED) await emit(host, events.REGEX_SCRIPTS_UPDATED);
-                        else if (events.MAIN_API_CHANGED && host.mainApi) await emit(host, events.MAIN_API_CHANGED, { apiId: host.mainApi });
-                        else await emit(host, events.SETTINGS_UPDATED);
-                    };
-                },
-            });
-        }
+        const settings = reviewSettings(ctx, adapters, source, resources, items);
         for (const set of source.quickReplySets ?? []) {
-            await add('quick', [set.name], {
-                warning: ctx.extensionSettings?.quickReplyV2?.isEnabled === false ? 'quick-unavailable' : undefined,
+            // Only the private copy of a newly bound set needs a native color.
+            // Old unbound v1 files keep their exact upload payload.
+            if (set.color === '' && source.quickReplyBindings?.sets.includes(set.name)) set.color = 'transparent';
+            const row = await add('quick', [set.name], {
+                warning: ctx.extensionSettings?.quickReplyV2?.isEnabled === false &&
+                    !(source.quickReplyBindings?.enableExtension && source.quickReplyBindings.sets.includes(set.name))
+                    ? 'quick-unavailable' : undefined,
                 read: async host => (await quickRegistry(host, adapters)).read(set),
                 diff: old => [state(old?.stored, old?.incoming)],
                 equal: (a, b) => pack.sameValue(a?.stored, b?.stored),
@@ -542,6 +911,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     };
                 },
             });
+            resources.replies.set(set.name, { row, set });
         }
         const presets = source.promptPresets ?? [];
         const groups = mode === 'inject' ? [presets] : presets.map(preset => [preset]);
@@ -587,9 +957,12 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 },
             });
         }
+        // Keep the v1.10 preview order. Save settings only after every
+        // selected asset, including cyclic Quick Reply links, has settled.
+        if (settings) jobs.push(settings);
         ready();
         const plan = { items: structuredClone(items) };
-        pending.set(plan, jobs);
+        pending.set(plan, { jobs, resources });
         const selected = items.map(row => row.key);
         for (const issue of conflicts(plan, selected)) {
             for (const row of plan.items) {
@@ -600,13 +973,13 @@ export function createImporter(getContext, isBusy, adapters = {}) {
     }
 
     function selection(plan, selected) {
-        const jobs = pending.get(plan);
+        const jobs = pending.get(plan)?.jobs;
         if (!jobs) fail('stale');
         const keys = new Set(selected), groups = [];
         for (const job of jobs) {
             const indices = job.rows.flatMap((row, index) =>
-                keys.has(row.key) && !row.error && row.state !== 'unchanged' ? [index] : []);
-            if (indices.length) groups.push({ job, indices, name: indices.map(i => job.rows[i].name).join(', ') });
+                keys.has(row.key) && !row.error && (row.state !== 'unchanged' || row.conditional) ? [index] : []);
+            if (indices.length) groups.push({ job, indices, name: indices.map(i => itemName(job.rows[i])).join(', ') });
         }
         return groups;
     }
@@ -623,16 +996,18 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         return issues;
     }
 
-    async function apply(plan, selected, onProgress) {
+    async function apply(plan, selected, onProgress, onResults) {
         ready();
         if (applying) fail('busy');
         const keys = new Set(selected);
         const groups = selection(plan, keys);
+        const { resources } = pending.get(plan);
+        const settings = groups.at(-1)?.job.source ? groups.pop() : null;
         const result = { applied: 0, errors: conflicts(plan, keys) };
         pending.delete(plan);
         if (result.errors.length) return result;
         const replies = [];
-        let blocked;
+        let blocked, interrupted = false;
         applying = true;
         try {
             for (const [index, { job, indices, name }] of groups.entries()) {
@@ -643,28 +1018,47 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     // Never share a sprite directory across writes, even for
                     // consecutive images in the same character's folder.
                     const current = await job.read(ready(), new Map());
+                    if (type === 'expression' && job.rows[0].conditional && sameSprite(job.before, current)) {
+                        job.rows[0].outcome = 'unchanged';
+                        continue;
+                    }
                     if (!job.equal(job.before, current)) fail('stale');
-                    const progress = () => onProgress?.({ applied: result.applied, pending: indices.length, name });
-                    const refresh = await job.write(ready(), current, indices, progress);
+                    const refresh = await job.write(ready(), current, indices);
                     saved = true;
                     result.applied += indices.length;
                     const activate = await refresh?.();
-                    if (type === 'quick') replies.push({ name, activate });
+                    if (type === 'quick') replies.push({ name, activate, row: job.rows[0] });
+                    else for (const i of indices) job.rows[i].outcome = 'packApplied';
                 } catch (error) {
                     if (type === 'character') blocked = fold(job.folder);
                     const issue = errorInfo(error);
                     if (saved && !['preset-changed', 'saved-as'].includes(issue.code)) issue.code = 'refresh-failed';
                     if (issue.code === 'busy') {
                         for (const skipped of groups.slice(index)) result.errors.push({ name: skipped.name, code: 'busy-skipped' });
+                        interrupted = true;
                         break;
                     }
+                    if (saved) for (const i of indices) job.rows[i].outcome = issue.code;
                     result.errors.push({ name, ...issue });
                 }
             }
-            for (const { name, activate } of replies) {
-                try { await activate(); }
-                catch (error) { result.errors.push({ name, code: 'refresh-failed', message: error.message }); }
+            for (const { name, activate, row } of replies) {
+                try { await activate(); row.outcome = 'packApplied'; }
+                catch (error) {
+                    row.outcome = 'refresh-failed';
+                    result.errors.push({ name, code: 'refresh-failed', message: error.message });
+                }
             }
+            if (settings) {
+                if (interrupted) result.errors.push({ name: settings.name, code: 'busy-skipped' });
+                else await applySettings(settings, ready, adapters, result, onProgress);
+            }
+            if (settings) groups.push(settings);
+            const ctx = getContext();
+            const active = ctx.groupId == null && ctx.characters?.[ctx.characterId]?.avatar;
+            const refreshSprites = active && active === resources.avatar && resources.images.some(({ row }) => row.outcome === 'packApplied');
+            onResults?.(groups.flatMap(({ job, indices }) => indices.map(i => ({ ...job.rows[i] }))),
+                { refreshSprites, quickEnabled: ctx.extensionSettings?.quickReplyV2?.isEnabled });
         } finally { applying = false; }
         return result;
     }

@@ -7,6 +7,14 @@ export const messages = {
         packPending: 'Waiting for SillyTavern to save',
         packRetry: 'Review and retry',
         packDownload: 'Download original image',
+        customLabel: 'Custom expression', folderOverride: 'Character sprite folder',
+        fallbackExpression: 'Fallback expression', filterAvailable: 'Use only available expressions',
+        enableExtension: 'Quick Reply v2', quickReplySet: 'Character quick replies',
+        packOn: 'On', packOff: 'Off', packSkipped: 'Skipped',
+        packSuffix: 'Apply if renamed', packReopen: 'Reopen this chat to refresh cached sprites.',
+        'folder-skipped': 'Folder mapping skipped. The character or some sprites could not be verified.',
+        'resource-skipped': 'Setting skipped because a required sprite or label is unavailable.',
+        'binding-skipped': 'Quick reply setting skipped. The character or set could not be verified.',
         conflict: 'Block ID conflict',
         'save-failed': 'Could not confirm that SillyTavern saved these settings. Review and retry.',
         'busy-skipped': 'Skipped while SillyTavern was busy',
@@ -52,6 +60,14 @@ export const messages = {
         packPending: '等待酒馆保存',
         packRetry: '重新预览并重试',
         packDownload: '下载原图备份',
+        customLabel: '自定义表情标签', folderOverride: '角色立绘目录',
+        fallbackExpression: '回退表情', filterAvailable: '仅使用可用表情',
+        enableExtension: '快捷回复扩展', quickReplySet: '角色快捷回复绑定',
+        packOn: '开启', packOff: '关闭', packSkipped: '已跳过',
+        packSuffix: '另存时同步', packReopen: '请重新打开当前聊天，刷新缓存的立绘。',
+        'folder-skipped': '角色或立绘未全部核实，已跳过目录映射。',
+        'resource-skipped': '所需的立绘或标签不可用，已跳过这项设置。',
+        'binding-skipped': '角色或回复集未核实，已跳过这项快捷回复设置。',
         conflict: '块标识冲突',
         'save-failed': '无法确认酒馆已保存设置，请重新预览后重试。',
         'busy-skipped': '因酒馆忙碌而跳过',
@@ -97,6 +113,14 @@ export const messages = {
         packPending: 'SillyTavern の保存待ち',
         packRetry: '再確認して再試行',
         packDownload: '元の画像をダウンロード',
+        customLabel: 'カスタム表情タグ', folderOverride: 'キャラクターの立ち絵フォルダー',
+        fallbackExpression: '代替表情', filterAvailable: '利用可能な表情のみ使用',
+        enableExtension: 'クイック返信拡張機能', quickReplySet: 'キャラクターのクイック返信セット',
+        packOn: 'オン', packOff: 'オフ', packSkipped: 'スキップ済み',
+        packSuffix: '別名保存時に適用', packReopen: 'キャッシュされた立ち絵を更新するには、このチャットを開き直してください。',
+        'folder-skipped': 'キャラクターまたは一部の立ち絵を確認できなかったため、フォルダーの設定をスキップしました。',
+        'resource-skipped': '必要な立ち絵またはラベルがないため、この設定をスキップしました。',
+        'binding-skipped': 'キャラクターまたは返信セットを確認できなかったため、クイック返信の設定をスキップしました。',
         conflict: 'ブロック ID が重複',
         'save-failed': '設定の保存を確認できません。内容を確認して再試行してください。',
         'busy-skipped': 'SillyTavern が処理中のためスキップ',
@@ -138,6 +162,14 @@ export const messages = {
         packPending: 'SillyTavern 저장 대기 중',
         packRetry: '다시 확인하고 재시도',
         packDownload: '원본 이미지 다운로드',
+        customLabel: '사용자 지정 표정 태그', folderOverride: '캐릭터 스프라이트 폴더',
+        fallbackExpression: '대체 표정', filterAvailable: '사용 가능한 표정만 사용',
+        enableExtension: '빠른 답장 확장 기능', quickReplySet: '캐릭터에 연결할 빠른 답장 세트',
+        packOn: '켜짐', packOff: '꺼짐', packSkipped: '건너뜀',
+        packSuffix: '다른 이름으로 저장 시 적용', packReopen: '캐시된 스프라이트를 새로 고치려면 이 채팅을 다시 여세요.',
+        'folder-skipped': '캐릭터 또는 일부 스프라이트를 확인할 수 없어 폴더 연결을 건너뛰었습니다.',
+        'resource-skipped': '필요한 이미지나 라벨이 없어 이 설정을 건너뛰었습니다.',
+        'binding-skipped': '캐릭터 또는 답장 세트를 확인할 수 없어 빠른 답장 설정을 건너뛰었습니다.',
         conflict: '블록 ID 충돌',
         'save-failed': '설정 저장을 확인하지 못했습니다. 다시 확인하고 재시도하세요.',
         'busy-skipped': 'SillyTavern이 작업 중이라 건너뜀',
@@ -179,6 +211,14 @@ export const messages = {
         packPending: 'Ожидание сохранения в SillyTavern',
         packRetry: 'Проверить и повторить',
         packDownload: 'Скачать исходное изображение',
+        customLabel: 'Своя метка эмоции', folderOverride: 'Папка спрайтов персонажа',
+        fallbackExpression: 'Запасная эмоция', filterAvailable: 'Только доступные эмоции',
+        enableExtension: 'Расширение быстрых ответов', quickReplySet: 'Быстрые ответы персонажа',
+        packOn: 'Вкл.', packOff: 'Выкл.', packSkipped: 'Пропущено',
+        packSuffix: 'При смене имени', packReopen: 'Откройте этот чат заново, чтобы обновить спрайты в кеше.',
+        'folder-skipped': 'Не удалось проверить персонажа или часть спрайтов. Привязка папки пропущена.',
+        'resource-skipped': 'Настройка пропущена. Нужный спрайт или метка недоступны.',
+        'binding-skipped': 'Не удалось проверить персонажа или набор. Настройка быстрых ответов пропущена.',
         conflict: 'Конфликт ID блоков',
         'save-failed': 'Не удалось подтвердить сохранение настроек. Проверьте их и повторите попытку.',
         'busy-skipped': 'Пропущено, так как SillyTavern занят',
@@ -220,6 +260,14 @@ export const messages = {
         packPending: 'กำลังรอ SillyTavern บันทึก',
         packRetry: 'ตรวจสอบแล้วลองอีกครั้ง',
         packDownload: 'ดาวน์โหลดภาพต้นฉบับ',
+        customLabel: 'ป้ายกำกับสีหน้าที่กำหนดเอง', folderOverride: 'โฟลเดอร์ภาพตัวละคร',
+        fallbackExpression: 'สีหน้าสำรอง', filterAvailable: 'ใช้เฉพาะสีหน้าที่มีอยู่',
+        enableExtension: 'ส่วนขยายตอบกลับด่วน', quickReplySet: 'ชุดตอบกลับด่วนที่ผูกกับตัวละคร',
+        packOn: 'เปิด', packOff: 'ปิด', packSkipped: 'ข้ามแล้ว',
+        packSuffix: 'ใช้เมื่อเปลี่ยนชื่อ', packReopen: 'เปิดแชตนี้อีกครั้งเพื่อรีเฟรชภาพตัวละครที่แคชไว้',
+        'folder-skipped': 'ข้ามการผูกโฟลเดอร์เพราะไม่สามารถยืนยันตัวละครหรือภาพบางภาพได้',
+        'resource-skipped': 'ข้ามการตั้งค่านี้เนื่องจากไม่มีภาพตัวละครหรือป้ายกำกับที่จำเป็น',
+        'binding-skipped': 'ข้ามการตั้งค่าตอบกลับด่วนเพราะไม่สามารถยืนยันตัวละครหรือชุดตอบกลับได้',
         conflict: 'รหัสบล็อกซ้ำกัน',
         'save-failed': 'ยืนยันการบันทึกการตั้งค่าไม่ได้ โปรดตรวจสอบแล้วลองอีกครั้ง',
         'busy-skipped': 'ข้ามเนื่องจาก SillyTavern กำลังทำงาน',
@@ -255,8 +303,12 @@ export const messages = {
     },
 };
 
-export function label(key) {
-    const language = (globalThis.SillyTavern?.getContext().getCurrentLocale?.() || document.documentElement.lang || 'en')
-        .toLowerCase().split(/[-_]/)[0];
-    return messages[language]?.[key] || messages.en[key];
-}
+// Standalone ST extensions do not load the workshop's global translation API.
+const TAI18n = {
+    t(key) {
+        const language = (globalThis.SillyTavern?.getContext().getCurrentLocale?.() || globalThis.document?.documentElement?.lang || 'en')
+            .toLowerCase().split(/[-_]/)[0];
+        return messages[language]?.[key] || messages.en[key];
+    },
+};
+export const label = TAI18n.t;

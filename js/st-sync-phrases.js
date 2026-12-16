@@ -2,6 +2,8 @@
 (function (root) {
   'use strict';
   const phrases={
+    '启用酒馆快捷回复扩展':['Enable the SillyTavern Quick Reply extension','SillyTavern のクイック返信拡張機能を有効にする','Включить расширение Quick Reply в SillyTavern','SillyTavern 빠른 답장 확장 기능 켜기','เปิดส่วนขยาย Quick Reply ใน SillyTavern'],
+    '请先勾选此设置所需的资源。':['Select the resources required for this setting first.','先にこの設定に必要なリソースを選択してください。','Сначала выберите ресурсы, необходимые для этой настройки.','이 설정에 필요한 리소스를 먼저 선택하세요.','เลือกทรัพยากรที่จำเป็นสำหรับการตั้งค่านี้ก่อน'],
     '下载酒馆单文件包':['Download SillyTavern pack','SillyTavern用単一ファイルをダウンロード','Скачать пакет SillyTavern одним файлом','SillyTavern 단일 파일 팩 다운로드','ดาวน์โหลดชุด SillyTavern แบบไฟล์เดียว'],
     '导出酒馆单文件包':['Export SillyTavern pack','SillyTavern用単一ファイルを書き出す','Экспортировать пакет SillyTavern одним файлом','SillyTavern 단일 파일 팩 내보내기','ส่งออกชุด SillyTavern แบบไฟล์เดียว'],
     '在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。':['Open the Quilvori companion in SillyTavern to preview and select what to import.','SillyTavernでQuilvori拡張機能を開き、内容を確認してインポートする項目を選びます。','Откройте расширение Quilvori в SillyTavern, проверьте содержимое и выберите, что импортировать.','SillyTavern에서 Quilvori 확장 기능을 열고 내용을 미리 본 다음 가져올 항목을 선택하세요.','เปิดส่วนขยาย Quilvori ใน SillyTavern เพื่อดูตัวอย่างและเลือกสิ่งที่จะนำเข้า'],
@@ -80,6 +82,11 @@
   phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。']=
     phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。仅停用有本机生成或同步记录的提示词块。资料库不会被修改。'];
   const templates={
+    'stSync.filterAvailable':['仅使用可用表情 · {state}','Use only available expressions · {state}','利用可能な表情のみ使う · {state}','Только доступные эмоции · {state}','사용 가능한 표정만 사용 · {state}','ใช้เฉพาะอารมณ์ที่มีอยู่ · {state}'],
+    'stSync.customLabel':['自定义表情标签 · {label}','Custom expression · {label}','カスタム表情ラベル · {label}','Своя метка эмоции · {label}','사용자 지정 표정 태그 · {label}','ป้ายกำกับอารมณ์ที่กำหนดเอง · {label}'],
+    'stSync.folderOverride':['表情目录映射 · {avatar} → {folder}','Sprite folder · {avatar} → {folder}','表情フォルダー · {avatar} → {folder}','Папка спрайтов · {avatar} → {folder}','표정 폴더 연결 · {avatar} → {folder}','โฟลเดอร์ภาพแสดงอารมณ์ · {avatar} → {folder}'],
+    'stSync.quickReplySet':['快捷回复绑定 · {avatar} → {set}','Quick Reply binding · {avatar} → {set}','クイック返信の割り当て · {avatar} → {set}','Привязка быстрых ответов · {avatar} → {set}','빠른 답장 연결 · {avatar} → {set}','ผูกชุดตอบกลับด่วน · {avatar} → {set}'],
+    'stSync.fallback':['回退表情 · {label}','Fallback expression · {label}','代替表情 · {label}','Запасная эмоция · {label}','대체 표정 · {label}','ภาพแสดงอารมณ์สำรอง · {label}'],
     'stSync.selected':['已选 {count} / {total} 项','{count} of {total} selected','{total} 項目中 {count} 件を選択','Выбрано {count} из {total}','{total}개 중 {count}개 선택','เลือก {count} จาก {total} รายการ'],
     'stSync.last':['上次同步 · {date} · {count} 个文件','Last sync · {date} · Files ({count})','前回の同期 · {date} · {count} ファイル','Последняя синхронизация · {date} · Файлы ({count})','마지막 동기화 · {date} · 파일 {count}개','ซิงค์ล่าสุด · {date} · {count} ไฟล์'],
     'stSync.synced':['同步完成，已写入 {count} 个文件。','Sync complete · Files written ({count})','同期完了。{count} ファイルを書き込みました。','Синхронизация завершена · Записано файлов ({count})','동기화 완료. 파일 {count}개를 저장했어요.','ซิงค์เสร็จแล้ว เขียน {count} ไฟล์'],

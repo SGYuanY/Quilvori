@@ -93,8 +93,17 @@ app.whenReady().then(async()=>{
       .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth).map(el=>[q,el.clientWidth,el.scrollWidth])));
     assert.deepEqual(overflow,[],width+'px sync layout');
     if (sample && process.env.QUILVORI_SYNC_SAMPLE_DIR) {
+      // The hidden window needs a painted compositor frame after emulating a new viewport.
+      await run(async showSettings=>{
+        await document.fonts.ready;
+        if (showSettings) document.querySelector('#st-sync [data-setting-kind=customLabel]')
+          .scrollIntoView({block:'center',behavior:'instant'});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      },sample==='settings');
       const image=await win.webContents.capturePage();
-      await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,'sample-st-sync-'+width+'.png'),image.toPNG());
+      assert.ok(!image.isEmpty(),'painted sync preview at '+width);
+      const base=sample==='settings'?'sample-settings-':'sample-st-sync-';
+      await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,base+width+'.png'),image.toPNG());
     }
   }
   await waitForWorkbench(run,'index');
@@ -328,7 +337,59 @@ app.whenReady().then(async()=>{
   await action('rollback','success');
   for (const source of require('../electron/story-files')) await absent(extension+path.basename(source));
   assert.ok(await run(()=>!document.querySelector('[data-st-sync=rollback]').getClientRects().length));
+  await close();
+  // Reuse the real picker grant, IPC and backup path for expressions and
+  // character bindings. An unchanged reply file is still a valid target.
+  const beforeOptions=await fs.readFile(filename('settings.json'));
+  await run(async dataUrl=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.stickerPacks=[{id:0,name:'Lanterns',mode:'sprites',fallbackExpression:'quay',filterAvailable:false,
+      stickers:[{name:'quay-2.png',dataUrl},{name:'joy.png',dataUrl}]}];
+    TAStore.byId(lib.characters,'0').stickerPackId='0';
+    await TAUI.commitLibrary(lib);
+    TAI18n.save({lang:'zh'});
+  },'data:image/png;base64,'+pixel.toString('base64'));
+  await open('characters');await click('[data-act=view-edit]');await click('#st-bundle > summary');
+  for (const option of ['sync-expressions','bind-quick-replies']) await click('#st-bundle [data-'+option+']');
+  await click('#st-bundle [data-install]');await idle();
+  const settingsRows=()=>run(()=>[...document.querySelectorAll('#st-sync [data-setting-kind]')].map(row=>({
+    kind:row.dataset.settingKind,state:row.dataset.state,text:row.textContent,checked:row.querySelector('input').checked,
+  })));
+  const rows=await settingsRows();
+  for(const [kind,content] of [['customLabel','quay'],['folderOverride','Mara'],['quickReplySet','Crew'],
+    ['fallbackExpression','quay'],['filterAvailable',''],['enableExtension','']]) {
+    const item=rows.find(row=>row.kind===kind);
+    assert.ok(item?.checked && item.state==='create' && item.text.includes(content),kind+' · '+JSON.stringify(rows));
+  }
+  const toggleSprite=()=>run(()=>{
+    const line=[...document.querySelectorAll('#st-sync [data-state=create]')].find(el=>el.textContent.includes('quay-2.png'));
+    line.querySelector('input').click();
+    return ['customLabel','fallbackExpression','folderOverride','quickReplySet'].map(kind=>{
+      const box=document.querySelector('#st-sync [data-setting-kind="'+kind+'"] input');
+      return [box.disabled,box.checked];
+    });
+  });
+  // The old joy.png still exists, so the folder can remain mapped without quay.
+  assert.deepEqual(await toggleSprite(),[[true,false],[true,false],[false,true],[false,true]]);
+  assert.deepEqual(await toggleSprite(),Array(4).fill([false,true]));
+  await fits(430,'settings');await fits(1280,'settings');
+  await action('apply','success');
+  const ext=(await json('settings.json')).extension_settings;
+  assert.deepEqual(ext.expressions,{custom:['quay'],fallback_expression:'quay',filterAvailable:false});
+  assert.deepEqual(ext.expressionOverrides,[{name:'Mara',path:'Mara'}]);
+  assert.equal(ext.quickReplyV2.isEnabled,true);
+  assert.deepEqual(ext.quickReplyV2.characterConfigs['Mara.png'].setList,[{set:'Crew',isVisible:true}]);
+  assert.equal(ext.regex.find(rule=>rule.id==='0').vendor,42);
+  assert.deepEqual(await fs.readFile(filename('characters/Mara/quay-2.png')),pixel);
+  const again=await settingsRows();
+  assert.equal(again.length,rows.length);
+  assert.ok(again.every(row=>row.state==='unchanged' && !row.checked));
+  await action('rollback','success');
+  assert.deepEqual(await fs.readFile(filename('settings.json')),beforeOptions);
+  await absent('characters/Mara/quay-2.png');
+  assert.deepEqual(await fs.readFile(filename(sprite)),pixel);
   await close();api.detach();
+  console.log('Verified expression and Quick Reply preview, partial file reuse, native settings and exact rollback.');
   assert.deepEqual(external,[]);assert.deepEqual(csp,[]);
   console.log('Local ST sync passed real desktop IPC, shared profiles, stale preview, selective writes, section injection, presets, regex, quick replies, story install and protected rollback. 430/1280 px, external requests: 0, CSP errors: 0.');
 }).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});

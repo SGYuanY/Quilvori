@@ -34,7 +34,9 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
       },selector);
       assert.deepEqual(bounds,{visible:true,overflow:[]},selector+' at '+width+'px');
       if(sample && process.env.QUILVORI_PACK_SAMPLE_DIR){
+        await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
         const image=await win.webContents.capturePage();
+        assert.ok(!image.isEmpty(),'painted package preview at '+width);
         await fs.writeFile(path.join(process.env.QUILVORI_PACK_SAMPLE_DIR,'sample-'+sample+'-'+width+'.png'),image.toPNG());
       }
     }
@@ -146,6 +148,42 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.deepEqual(card.regexScripts.map(s=>s.id),[0,2]);
   assert.deepEqual(card.quickReplySets.map(q=>q.name),['Guide']);
   assert.deepEqual(card.promptPresets.map(p=>[p.name,p.stOrderCharacterId]),[['Beacon',0],['Book style',undefined]]);
+  // The same checked selection must reach the JSON download without changing
+  // the saved library. Both settings groups are opt-in, including for old packs.
+  for(const key of ['expressionConfig','quickReplyBindings'])assert.equal(Object.hasOwn(card,key),false);
+  const bundleControl=key=>'#st-bundle [data-'+key+']';
+  assert.ok(await run(q=>document.querySelector(q).textContent.includes('calm') &&
+    !document.querySelector(q).textContent.includes('joy'),bundleControl('custom-labels')));
+  await click(bundleControl('sync-expressions'));
+  await click(bundleControl('bind-quick-replies'));
+  const initial=await pack(characterPack);
+  assert.deepEqual(initial.expressionConfig,{customLabels:['calm'],folderOverride:'Mara'});
+  assert.deepEqual(initial.quickReplyBindings,{enableExtension:true,sets:['Guide']});
+  const selectOption=(key,value)=>run((q,value)=>{
+    const select=document.querySelector(q);
+    select.value=value;
+    if(select.value!==value)throw Error('Missing option '+value);
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  },bundleControl(key),value);
+  await selectOption('fallback-expression','calm');
+  await selectOption('filter-available','false');
+  await click(bundleControl('qr')+'[value="1"]');
+  await input(bundleControl('bundle-name'),'Mara voyage');
+  const configured=await pack(characterPack,'expression-config');
+  assert.deepEqual(configured.expressionConfig,{customLabels:['calm'],folderOverride:'Mara voyage',
+    fallbackExpression:'calm',filterAvailable:false});
+  assert.deepEqual(configured.quickReplyBindings,{enableExtension:true,sets:['Guide','Other']});
+  assert.ok(configured.expressions.every(row=>row.character==='Mara voyage'));
+  assert.deepEqual(configured.quickReplySets.map(row=>row.name),['Guide','Other']);
+  await click(bundleControl('expression'));
+  const justStandard=await pack(characterPack);
+  assert.equal(justStandard.expressionConfig.customLabels?.length ?? 0,0);
+  assert.equal(Object.hasOwn(justStandard.expressionConfig,'fallbackExpression'),false);
+  await click(bundleControl('expression'));
+  await input(bundleControl('bundle-name'),'Mara');
+  await click(bundleControl('qr')+'[value="1"]');
+  await click(bundleControl('sync-expressions'));
+  await click(bundleControl('bind-quick-replies'));
   const attach=value=>run(async value=>{
     const select=document.querySelector('#attach-book');
     select.value=value;
@@ -164,6 +202,32 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.deepEqual(filtered.expressions.map(row=>row.name),['calm.png']);
   assert.equal(cardOf(filtered).character_book.entries[0].content,'Ring twice.');
   for(const name of ['worldBooks','regexScripts','quickReplySets','promptPresets'])assert.equal(filtered[name]?.length ?? 0,0);
+
+  // A pack created on the world-book page follows that book into the bundle.
+  // Sharing the same book must not select another character's display rule.
+  await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    const dataUrl=TAStore.byId(lib.assets,'0').dataUrl;
+    const pack={id:7,name:'Harbor gestures',mode:'both',stickers:[{name:'salute.png',dataUrl}]};
+    lib.stickerPacks.push(pack);
+    TAStore.byId(lib.worldBooks,'0').stickerPackId='7';
+    const {tags,...rule}=TAWorkEditorTools.stickerRule('Mara',pack.stickers);
+    for(const characterId of ['0','guest'])lib.regexScripts.push({...rule,id:'quilvori-sticker-'+characterId,
+      scriptName:'Salute '+characterId,workSource:{characterId,bookId:'0',stickerPackId:'7'}});
+    await TAUI.commitLibrary(lib);
+  });
+  await open('characters');await click('[data-act=view-edit]');await click('#st-bundle > summary');
+  const bookPack=bundleControl('pack')+'[value="7"]';
+  const selectedBookPack=()=>run(q=>document.querySelector(q).checked,bookPack);
+  assert.equal(await selectedBookPack(),true);
+  const linked=await pack(characterPack);
+  assert.ok(linked.expressions.some(row=>row.name==='salute.png'));
+  assert.deepEqual(linked.regexScripts.filter(row=>row.scriptName.startsWith('Salute')).map(row=>row.scriptName),['Salute 0']);
+  await attach('');assert.equal(await selectedBookPack(),false);
+  await attach('0');assert.equal(await selectedBookPack(),true);
+  await click(bookPack);
+  await attach('');await attach('0');assert.equal(await selectedBookPack(),false);
+  assert.equal((await pack(characterPack)).regexScripts.some(row=>row.scriptName.startsWith('Salute')),false);
 
   await run(()=>TAI18n.save({lang:'en'}));
   await open('prompts');await input('#blocks textarea','An edited prompt.');await run(()=>TAUI.flush());

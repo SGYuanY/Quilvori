@@ -66,7 +66,7 @@
   }
   // Extra JSON exports are for ZIP downloads only. Desktop installation may
   // update settings and presets exclusively through the main-process merger.
-  function validatePaths(paths, {zip=false}={}) {
+  function validatePaths(paths, {zip=false,folderOverride}={}) {
     if (!Array.isArray(paths) || !paths.length || paths.length > maxFiles) throw error('size');
     const seen = new Set(), spriteFolders = [];
     let cardName = '', worlds = 0;
@@ -89,7 +89,7 @@
         spriteFolders.push(parts[1]);
       } else throw error('invalid-layout',relative);
     }
-    if (!cardName || spriteFolders.some(folder=>folder !== cardName)) throw error('invalid-layout');
+    if (!cardName || spriteFolders.some(folder=>folder !== (folderOverride ?? cardName))) throw error('invalid-layout');
   }
   function validateFiles(files, options) {
     if (!Array.isArray(files)) throw error('invalid-layout');
@@ -111,7 +111,7 @@
       try {
         const doc = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
         if (path.startsWith('worlds/') && doc?.entries && typeof doc.entries === 'object' && !Array.isArray(doc.entries)) return;
-        if (doc?.version===2 && Array.isArray(doc.qrList) && path === 'QuickReplies/' + quickReplyFilename(doc.name)) return;
+        if (doc?.version===2 && Array.isArray(doc.qrList) && path === 'QuickReplies/' + quickReplyFilename(doc.name)) return doc;
         if (zip && path.startsWith('Regex/') && typeof doc?.scriptName === 'string' && typeof doc.findRegex === 'string' &&
             typeof doc.replaceString === 'string' && Array.isArray(doc.placement) &&
             path === 'Regex/' + portableStem(doc.scriptName,'regex') + '.json') return;
@@ -462,11 +462,19 @@
     if (!match) throw error('invalid-image');
     return match[1].toLowerCase();
   }
-  function imageRecord(stem, image) {
+  function expressionFilename(image) {
     const mime = imageType(image.dataUrl);
     const ext = imageExtensions[mime] || 'png'; // Rasterize SVG and other browser-readable sources.
-    const label = portableStem(String(image.name || '').replace(/\.(png|jpe?g|gif|webp|avif|svg|bmp|apng)$/i,''),'expression');
-    return {path:'characters/' + stem + '/' + label + '.' + ext, image, mime};
+    const original = String(image.name || '').replace(/\.(png|jpe?g|gif|webp|avif|svg|bmp|apng)$/i,'');
+    if (image.label == null || image.label==='') return portableStem(original,'expression')+'.'+ext;
+    // ST identifies variants by the suffix after the first "-" or ".".
+    const label=segment(image.label), variant=original.match(/^.+?([-.].*)$/u)?.[1] ?? '';
+    const filename=segment(label+variant+'.'+ext);
+    if (/[-.]/.test(label) || syncMerge().expressionLabel(filename)!==label.toLowerCase()) throw error('invalid-name',label);
+    return filename;
+  }
+  function imageRecord(stem, image, native=true) {
+    return {path:'characters/'+stem+'/'+expressionFilename(image),image,mime:imageType(image.dataUrl),native};
   }
   function plan(library, character, book, selection) {
     const stem = segment(selection.name);
@@ -479,7 +487,9 @@
     }
     const packs=new Set(selection.packs.map(store.idKey)), replies=new Set(selection.quickReplies.map(store.idKey));
     for (const pack of library.stickerPacks || []) {
-      if (packs.has(store.idKey(pack.id))) for (const sticker of pack.stickers || []) records.push(imageRecord(stem,sticker));
+      if (packs.has(store.idKey(pack.id))) {
+        for (const sticker of pack.stickers || []) records.push(imageRecord(stem,sticker,pack.mode!=='chat'));
+      }
     }
     const attached=new Set((character.expressionAssetIds || []).map(store.idKey));
     for (const id of selection.expressions) {
@@ -494,8 +504,22 @@
       }
     }
     const regex = new Set((selection.regexScripts || []).map(store.idKey));
-    for (const script of library.regexScripts || []) {
-      if (regex.has(store.idKey(script.id))) records.push({path:'Regex/' + portableStem(script.scriptName,'regex') + '.json', script});
+    for (let script of library.regexScripts || []) {
+      if (!regex.has(store.idKey(script.id))) continue;
+      const packId=script.workSource?.stickerPackId;
+      if (packId!=null) {
+        const pack=store.byId(library.stickerPacks,packId);
+        if (!packs.has(store.idKey(packId)) || !pack?.stickers?.length || !['chat','both'].includes(pack.mode)) continue;
+        const files=new Set(pack.stickers.map(image=>encodeURIComponent(expressionFilename(image))));
+        // Rewrite only generated sprite URLs on the export copy. A renamed
+        // or removed image needs a new rule from the workshop.
+        const replaceString=script.replaceString.replace(/src="\/characters\/[^/"]+\/([^/"]+)"/g,(_,file)=>{
+          if (!files.has(file)) throw error('stale-sticker-script',script.scriptName);
+          return 'src="/characters/'+encodeURIComponent(stem)+'/'+file+'"';
+        });
+        script={...script,replaceString};
+      }
+      records.push({path:'Regex/' + portableStem(script.scriptName,'regex') + '.json', script});
     }
     const presets = new Set((selection.promptPresets || []).map(store.idKey));
     for (const preset of library.promptPresets || []) {
@@ -503,6 +527,40 @@
     }
     validatePaths(records.map(row=>row.path),{zip:true});
     return records;
+  }
+  function expressionNames(records) {
+    return records.filter(row=>row.image && row.native).map(row=>row.path.split('/')[2]);
+  }
+  function expressionPreview(records) {
+    const merge=syncMerge(), labels=new Set(), invalid=[];
+    // A valid v1.10 image filename need not be a valid new settings key.
+    // Restrict registration only; never block the old asset-only export.
+    const names=expressionNames(records).filter(name=>{
+      try { labels.add(merge.expressionLabel(name)); return true; }
+      catch (err) {
+        if (err.code!=='invalid-name') throw err;
+        invalid.push(name);
+        return false;
+      }
+    });
+    return {labels,invalid,customLabels:merge.deriveCustomExpressions(names)};
+  }
+  function settingsFor(records,{syncExpressions,bindQuickReplies,fallbackExpression,filterAvailable}) {
+    const patch={}, names=expressionNames(records);
+    if (syncExpressions && names.length) {
+      const merge=syncMerge(), folderOverride=records[0].card.name;
+      const config={customLabels:merge.deriveCustomExpressions(names),folderOverride};
+      if (fallbackExpression && names.some(name=>merge.expressionLabel(name)===fallbackExpression)) {
+        config.fallbackExpression=fallbackExpression;
+      }
+      if (typeof filterAvailable==='boolean') config.filterAvailable=filterAvailable;
+      patch.expressionConfig=config;
+    }
+    if (bindQuickReplies) {
+      const sets=records.filter(row=>row.quickReply).map(row=>row.quickReply.name);
+      if (sets.length) patch.quickReplyBindings={enableExtension:true,sets};
+    }
+    return patch;
   }
   async function rasterize(dataUrl) {
     const image = new Image();
@@ -523,7 +581,8 @@
       return Uint8Array.from(binary, char=>char.charCodeAt(0));
     } catch (_) { throw error('invalid-image',row.path); }
   }
-  async function materialize(records, makeCardPng) {
+  async function materialize(records, makeCardPng, {quickReplyBindings}={}) {
+    const bound = new Set(quickReplyBindings?.sets ?? []);
     const files = [];
     let total = 0;
     for (const row of records) {
@@ -535,6 +594,10 @@
           : row.script ? root.TAFormats.regexToExport([row.script])[0]
           : row.preset ? syncMerge().preset(null,[row.preset],'standalone').data
           : root.TAFormats.qrToExport(row.quickReply);
+        // ST turns an empty picker value black. Use its transparent default
+        // only for newly authored, explicitly bound sets. Older asset-only
+        // exports and imported native metadata must retain their exact bytes.
+        if (row.quickReply && bound.has(value.name) && !row.quickReply.stSettings && value.color==='') value.color='transparent';
         bytes = encoder.encode(JSON.stringify(value,null,2));
       }
       total += bytes.byteLength;
@@ -585,6 +648,7 @@
     'unsafe-directory':'目标目录包含链接或已经变更', 'conflict':'目标文件已存在',
     'write-failed':'写入失败，请检查磁盘空间和权限', 'unsupported-filesystem':'该磁盘不支持安全安装，请下载 ZIP',
     'cleanup-failed':'清理未完成，请检查列出的路径', 'invalid-preset':'提示词预设字段格式无效',
+    'stale-sticker-script':'添加、改名或删除后，请重新生成贴纸规则。',
   };
   function mount(stage, character, bookOf, makeCardPng, recoverPortrait) {
     const ui = root.TAUI, lib = ui.state.lib, t = ui.t, esc = ui.esc;
@@ -593,8 +657,15 @@
     const assets = [...new Set((character.expressionAssetIds || []).map(id=>root.TAStore.byId(lib.assets,id)).filter(Boolean))];
     const embedded = character.stMetadata?.extensions?.regex_scripts;
     const linked = row => store.sameId(row.workSource?.characterId,character.id) || store.sameId(row.workSource?.bookId,bookOf()?.id);
-    const linkedRegex = row => linked(row) || (Array.isArray(embedded) &&
-      embedded.some(script=>store.sameId(script?.id,row.stId ?? row.id)));
+    const linkedPack = row => store.sameId(row.id,character.stickerPackId) || store.sameId(row.id,bookOf()?.stickerPackId);
+    const linkedRegex = row => {
+      const source=row.workSource;
+      if (source?.stickerPackId!=null) return store.sameId(source.characterId,character.id) &&
+        (source.bookId==null || store.sameId(source.bookId,bookOf()?.id));
+      return linked(row) || (Array.isArray(embedded) && embedded.some(script=>store.sameId(script?.id,row.stId ?? row.id)));
+    };
+    const hasImages=assets.length || lib.stickerPacks?.length;
+    const hasReplies=lib.quickReplySets?.length;
     function group(key,label,rows,match) {
       if (!rows?.length) return '';
       const boxes = rows.map(row=>'<label class="check"><input type="checkbox" data-'+key+' value="'+esc(row.id)+'" '+
@@ -604,12 +675,21 @@
     details.innerHTML = '<summary>'+esc(t('酒馆资源包'))+'</summary><div class="paper stack">'
       +'<label class="field"><span class="field-label">'+esc(t('包内角色名'))+'</span><input data-bundle-name data-no-translate value="'+esc(portableStem(character.name,'character'))+'"></label>'
       +'<p data-embedded data-no-translate class="help"></p><label class="check"><input data-world-file type="checkbox" checked>'+esc(t('另附独立世界书 JSON'))+'</label>'
-      +group('pack','表情包',lib.stickerPacks,row=>store.sameId(row.id,character.stickerPackId))
+      +group('pack','表情包',lib.stickerPacks,linkedPack)
       +group('expression','角色关联表情',assets,()=>true)
+      +(hasImages ? '<div class="stack"><p class="help">'+esc(t('自定义表情标签'))+' · <span data-custom-labels data-no-translate></span></p>'
+        +'<label class="check"><input data-sync-expressions type="checkbox"><span>'+esc(t('同步写入酒馆表情设置（自定义标签与目录映射）'))+'</span></label>'
+        +'<p class="help" data-expression-folder data-no-translate></p>'
+        +'<div class="row"><label class="field"><span class="field-label">'+esc(t('回退表情'))+'</span>'
+        +'<select data-fallback-expression data-no-translate></select></label>'
+        +'<label class="field"><span class="field-label">'+esc(t('仅使用可用表情'))+'</span>'
+        +'<select data-filter-available><option value="">'+esc(t('沿用酒馆设置'))+'</option>'
+        +'<option value="true">'+esc(t('启用过滤'))+'</option><option value="false">'+esc(t('停用过滤'))+'</option></select></label></div></div>' : '')
       +group('qr','快捷回复',lib.quickReplySets,set=>store.sameId(set.workSource?.characterId,character.id))
+      +(hasReplies ? '<label class="check"><input data-bind-quick-replies type="checkbox"><span>'+esc(t('导入后自动为该角色启用已选快捷回复集'))+'</span></label>' : '')
       +group('bundle-regex','关联全局正则',lib.regexScripts,linkedRegex)
       +group('bundle-preset','关联提示词预设',lib.promptPresets,linked)
-      +(lib.quickReplySets?.length || assets.length || lib.stickerPacks?.length ? '<p class="help">'+esc(t('表情图的文件名对应酒馆表情标签。快捷回复集可在酒馆的快捷回复设置中启用。'))+'</p>' : '')
+      +(hasReplies || hasImages ? '<p class="help">'+esc(t('勾选的设置会随单文件包或本机同步生效。ZIP 只包含资源文件。'))+'</p>' : '')
       +'<h4>'+esc(t('包内文件'))+'</h4><ul data-files data-no-translate></ul><p class="help" data-zip-help></p>'
       +'<div class="row"><button type="button" class="btn btn-primary" data-zip>'+esc(t('下载 ZIP'))+'</button>'
       +'<button type="button" class="btn" data-st-pack>'+esc(t('下载酒馆单文件包'))+'</button>'
@@ -620,14 +700,49 @@
     const selected = (key,rows)=>[...details.querySelectorAll('[data-'+key+']:checked')]
       .map(node=>root.TAStore.byId(rows,node.value)?.id).filter(id=>id!=null);
     const status = field('bundle-status');
+    const manual = new WeakMap();
+    const sync=field('sync-expressions'), bind=field('bind-quick-replies');
+    const fallback=field('fallback-expression'), filter=field('filter-available');
     let busy = false;
     function message(err) {
       return t(messages[err.code] || err.message || '写入失败，请检查磁盘空间和权限') + (err.file ? ' · '+err.file : '');
     }
     function currentPlan() {
+      const packs=selected('pack',lib.stickerPacks);
+      for (const box of details.querySelectorAll('[data-bundle-regex]')) {
+        const script=store.byId(lib.regexScripts,box.value), packId=script?.workSource?.stickerPackId;
+        if (packId==null) continue;
+        const pack=store.byId(lib.stickerPacks,packId);
+        box.disabled=!pack?.stickers?.length || !['chat','both'].includes(pack.mode) || !packs.some(id=>store.sameId(id,packId));
+        box.checked=!box.disabled && (manual.get(box) ?? linkedRegex(script));
+      }
       return plan(lib,character,bookOf(),{name:field('bundle-name').value,worldFile:field('world-file').checked,
-        packs:selected('pack',lib.stickerPacks), expressions:selected('expression',assets), quickReplies:selected('qr',lib.quickReplySets),
+        packs, expressions:selected('expression',assets), quickReplies:selected('qr',lib.quickReplySets),
         regexScripts:selected('bundle-regex',lib.regexScripts), promptPresets:selected('bundle-preset',lib.promptPresets)});
+    }
+    function updateSettings(records) {
+      if (bind) {
+        bind.disabled=!records.some(row=>row.quickReply);
+        bind.checked=!bind.disabled && !!manual.get(bind);
+      }
+      if (!sync) return;
+      const {labels,invalid,customLabels}=expressionPreview(records);
+      sync.disabled=!labels.size || !!invalid.length;
+      sync.checked=!sync.disabled && !!manual.get(sync);
+      filter.disabled=fallback.disabled=!sync.checked;
+      const packs=selected('pack',lib.stickerPacks).map(id=>store.byId(lib.stickerPacks,id))
+        .filter(pack=>pack?.mode!=='chat' && pack?.stickers?.length);
+      // A conflicting combination of packs has no implicit global preference.
+      const common=key=>packs.every(pack=>pack[key]===packs[0][key]) ? packs[0]?.[key] : undefined;
+      const desired=manual.get(fallback) ?? common('fallbackExpression')?.toLowerCase();
+      fallback.replaceChildren(new Option(t('沿用酒馆设置'),''),...Array.from(labels,value=>new Option(value,value)));
+      fallback.value=labels.has(desired) ? desired : '';
+      filter.value=manual.get(filter) ?? String(common('filterAvailable') ?? '');
+      field('custom-labels').textContent=customLabels.join(' · ') || t('无');
+      const folder=records[0].card.name;
+      field('expression-folder').textContent=invalid.length
+        ? t('这些图片可导出。同步表情设置前，请先改名或取消勾选。')+' · '+invalid.join(' · ')
+        : labels.size ? t('stSync.folderOverride',{avatar:folder,folder}) : t('仅原生立绘和双开模式会注册表情。');
     }
     function preview(keepStatus = false) {
       if (busy || !details.isConnected) return;
@@ -639,6 +754,7 @@
       let valid = false;
       try {
         const records = currentPlan();
+        updateSettings(records);
         field('zip-help').textContent = t(records.some(row=>row.script || row.preset)
           ? '请在酒馆单独导入 ZIP 中的正则和预设，避免覆盖同名预设。'
           : '解压到酒馆用户目录，再刷新酒馆。也可以在相应的酒馆工具中分别导入。');
@@ -652,19 +768,24 @@
     async function run(action) {
       if (busy) return;
       busy = true;
-      const inputs = [...details.querySelectorAll('input,button')];
+      const inputs = [...details.querySelectorAll('input,button,select')];
       try {
         // Capture the reviewed selection before awaiting image conversion or the picker.
         const records = structuredClone(currentPlan()), filename = records[0].card.name + '.zip';
+        const settings=action==='zip' ? {} : settingsFor(records,{
+          syncExpressions:sync?.checked,bindQuickReplies:bind?.checked,fallbackExpression:fallback?.value,
+          filterAvailable:filter?.value ? filter.value==='true' : undefined,
+        });
         for (const node of inputs) node.disabled = true;
         status.textContent = t('正在准备资源包…');
         if (action!=='zip') {
-          const files = await materialize(records.filter(row=>!row.script && !row.preset),makeCardPng);
+          const files = await materialize(records.filter(row=>!row.script && !row.preset),makeCardPng,settings);
           const regex = root.TAFormats.regexToExport(records.filter(row=>row.script).map(row=>row.script));
           const presets = records.filter(row=>row.preset).map(row=>row.preset);
           status.textContent = '';
-          if (action==='install') await root.TAStSyncPanel.open({files,regex,presets,mode:'standalone'});
-          else status.textContent = t('已导出')+' '+root.TAStPack.download(records[0].card.name,{files,regex,presets});
+          const assets={files,regex,presets,...settings};
+          if (action==='install') await root.TAStSyncPanel.open({...assets,mode:'standalone'});
+          else status.textContent = t('已导出')+' '+root.TAStPack.download(records[0].card.name,assets);
         } else {
           const files = await materialize(records,makeCardPng);
           ui.downloadBlob(filename,zip(files));
@@ -678,11 +799,14 @@
       }
     }
     details.addEventListener('toggle',()=>{ if (details.open) preview(); });
-    const manual = new WeakSet();
-    details.addEventListener('change',event=>{ manual.add(event.target); preview(); });
+    details.addEventListener('change',({target})=>{
+      manual.set(target,target.type==='checkbox'?target.checked:target.value);
+      preview();
+    });
+    details.addEventListener('quilvori:stickers-changed',preview);
     field('bundle-name').oninput = preview;
     stage.querySelector('#attach-book').addEventListener('change',()=>{
-      for (const [key,rows,match] of [['bundle-regex',lib.regexScripts,linkedRegex],['bundle-preset',lib.promptPresets,linked]]) {
+      for (const [key,rows,match] of [['pack',lib.stickerPacks,linkedPack],['bundle-regex',lib.regexScripts,linkedRegex],['bundle-preset',lib.promptPresets,linked]]) {
         for (const box of details.querySelectorAll('[data-'+key+']')) {
           if (manual.has(box)) continue;
           const row=store.byId(rows,box.value);
@@ -696,7 +820,8 @@
     if (field('install')) field('install').onclick = ()=>run('install');
     queueMicrotask(preview);
   }
-  const api = {maxFiles,maxBytes,segment,checkImage,mergeCardPng,expressionFiles,portableStem,quickReplyFilename,validatePaths,validateFiles,checkContent,plan,materialize,zip,mount};
+  const api = {maxFiles,maxBytes,segment,checkImage,mergeCardPng,expressionFiles,expressionFilename,portableStem,quickReplyFilename,
+    validatePaths,validateFiles,checkContent,plan,expressionPreview,settingsFor,materialize,zip,mount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TAStBundle = api;
 })(globalThis);
