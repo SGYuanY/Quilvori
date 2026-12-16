@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const http=require('node:http');
 const {once}=require('node:events');
 const suite=require('./desktop-fixture.cjs');
-const {poll}=require('./desktop-readiness.cjs');
+const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
 const frameStyles=require('./status-frame-styles.cjs');
 require('../js/png.js');
 
@@ -69,6 +69,14 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
     assert.ok(result.every(row=>row.widths.every(([client,scroll])=>client>0 && scroll<=client+1)),'430px '+selector+' fits '+JSON.stringify(result));
   }
   const library=()=>run(()=>JSON.stringify(TAUI.state.lib));
+  async function reload(){
+    // The theme preview can queue a save. An unfinished write blocks navigation.
+    await wait(()=>TAUI.state.save==='saved','library saved before reload');
+    const loaded=once(win.webContents,'did-finish-load',{signal:AbortSignal.timeout(30000)});
+    win.webContents.reload();
+    await loaded;
+    await waitForWorkbench(run,'index');
+  }
   try{
     await open('index');api.attach('1.3');await media('no-preference');
     await api.sendCommand('Emulation.setDeviceMetricsOverride',{width:430,height:850,deviceScaleFactor:1,mobile:false});
@@ -81,9 +89,9 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
     assert.equal(await run(()=>document.querySelector('[data-app-version]').textContent),'v1.10.1');
     await appearance(guide);await click(guide+' summary');
     await wait(()=>JSON.parse(localStorage.getItem('nijan-ui')).hideStarterGuide===true,'collapsed preference');
-    win.webContents.reload();await wait(()=>document.querySelector('[data-starter-guide]')?.open===false,'collapsed after reload');
+    await reload();await wait(()=>document.querySelector('[data-starter-guide]')?.open===false,'collapsed after reload');
     await click(guide+' summary');await wait(()=>JSON.parse(localStorage.getItem('nijan-ui')).hideStarterGuide===false,'expanded preference');
-    win.webContents.reload();await wait(()=>document.querySelector('[data-starter-guide]')?.open===true,'expanded after reload');
+    await reload();await wait(()=>document.querySelector('[data-starter-guide]')?.open===true,'expanded after reload');
     await click(guide+' [href*="lore-extractor"]');await wait(()=>!!document.querySelector('dialog.extract-dialog[open]'),'extractor shortcut');
     await click('[data-x=close]');await run(()=>TAUI.go('home'));
     await click(guide+' [href*="publish-kit"]');await wait(()=>!!document.querySelector('dialog.publish-kit[open],dialog.publish-kit-dialog[open]'),'publish shortcut');
@@ -214,7 +222,7 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
     assert.equal(await library(),committed);
     await click('[data-bundle-open]');await wait(()=>TAUI.state.route==='characters' && TAUI.state.sel.character===TAUI.state.lib.characters.find(c=>c.name==='Aster').id,'open finished card');
     await run(()=>TAUI.go('studio'));await click('[data-bundle-workshop]');await wait(()=>document.querySelector('[data-sb-title]')?.value==='Night log','continue with the adopted spec');
-    await run(()=>TAUI.go('studio'));win.webContents.reload();await wait(()=>!!document.querySelector('[data-bundle-png]'),'undo receipt after reload');
+    await run(()=>TAUI.go('studio'));await reload();await wait(()=>!!document.querySelector('[data-bundle-png]'),'undo receipt after reload');
     await click('#ai-undo');await wait(()=>document.querySelectorAll('[data-create-module]').length===5 && TAStudioDrafts.pending().length===2,'restore all pending drafts');
     const restored=JSON.parse(await library()),baseline=JSON.parse(before);
     // Every durable library write advances its save timestamp, including an undo.

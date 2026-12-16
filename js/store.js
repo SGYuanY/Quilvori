@@ -42,6 +42,7 @@
       regexScripts: [],
       quickReplySets: [],
       timeline: { notes: [], beats: [] },
+      memoryHtml: '',
       graph: { nodes: [], edges: [] },
       scripts: [],
       stickerPacks: [],

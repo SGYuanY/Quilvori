@@ -14,6 +14,16 @@ function environment() {
   return {ctx,storage,S:ctx.TAStore,F:ctx.TAFormats,I:ctx.TAFolderImport};
 }
 const native=v=>JSON.parse(JSON.stringify(v));
+
+test('verifying a new library preserves its field set and empty memory',()=>{
+  const {S}=environment(),lib=S.emptyLibrary();
+  const fields=Object.keys(lib).sort();
+  assert.equal(lib.memoryHtml,'');
+  const verified=S.verify(lib);
+  assert.deepEqual(Object.keys(verified).sort(),fields);
+  assert.equal(verified.memoryHtml,'');
+});
+
 test('legacy replacement identities persist atomically, preserve extension fields and stay outside portable backups',()=>{
   const {ctx,storage,S,F}=environment(),property='__quilvoriLocalStorage';
   const draft=S.emptyLibrary();draft.worldBooks=[{id:0,name:'First collection',entries:[{id:'00'}]}];

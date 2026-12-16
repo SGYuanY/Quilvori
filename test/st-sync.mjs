@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import sync from '../electron/st-sync.js';
+import syncFiles from '../electron/st-sync-files.js';
 import themes from '../electron/theme-install.js';
 import storyFiles from '../electron/story-files.js';
 import '../js/formats.js';
@@ -479,6 +480,58 @@ test('an interrupted undo preserves the original transaction and is itself rever
   assert.deepEqual(expectOK(await sync.inspect(profile)).last,result.last);
   for (const row of payload.files) assert.deepEqual(await fs.readFile(file(row.path)),row.bytes);
   expectOK(await sync.rollback(profile,result.last));
+});
+
+test('a userData parent alias supports a fresh sync and rollback after reopening',async t=>{
+  const {root,profile,file}=await fixture(t);
+  const parent=path.join(root,'Long User Name'), alias=path.join(root,'alias');
+  await fs.mkdir(parent);
+  await fs.symlink(parent,alias,process.platform==='win32'?'junction':'dir');
+  const userData=path.join(alias,'app'), api=sync.createSync(userData);
+  const asset=world('Port','open'), payload={files:[asset]};
+  assert.equal(expectOK(await api.inspect(profile)).last,null);
+  const preview=expectOK(await api.plan(profile,payload));
+  assert.equal(await exists(userData),false);
+  const result=expectOK(await api.apply(profile,payload,preview));
+  assert.deepEqual(await fs.readFile(file(asset.path)),asset.bytes);
+  const reopened=sync.createSync(userData);
+  assert.deepEqual(expectOK(await reopened.inspect(profile)).last,result.last);
+  expectOK(await reopened.rollback(profile,result.last));
+  assert.equal(await exists(file(asset.path)),false);
+  assert.equal(expectOK(await sync.createSync(path.join(parent,'app')).inspect(profile)).last,null);
+});
+
+test('private trust store reads and writes reject links below userData',async t=>{
+  const {root}=await fixture(t);
+  const userData=path.join(root,'app'), dir=path.join(userData,'st-sync'), outside=path.join(root,'outside');
+  const id='a'.repeat(64), name=id+'.json', target=path.join(dir,name), kept=path.join(outside,name);
+  const store=syncFiles.trustStore(userData);
+  const linkDir=dest=>fs.symlink(outside,dest,process.platform==='win32'?'junction':'dir');
+  async function blocked(code) {
+    await assert.rejects(store.read(id),{code});
+    await assert.rejects(store.write(id,{last:null}),{code});
+    assert.deepEqual(await fs.readdir(outside),[name]);
+    assert.deepEqual(await json(kept),{keep:true});
+  }
+  await fs.mkdir(userData);
+  await fs.mkdir(outside);
+  await fs.writeFile(kept,bytes({keep:true}));
+  await linkDir(dir);
+  await blocked('unsafe-path');
+  await fs.unlink(dir);
+  await fs.mkdir(dir);
+  await fs.link(kept,target);
+  await blocked('invalid-backup');
+  assert.equal((await fs.stat(kept)).nlink,2);
+  await fs.unlink(target);
+  try { await fs.symlink(kept,target,'file'); }
+  catch (error) {
+    if (process.platform!=='win32' || error.code!=='EPERM') throw error;
+    await linkDir(target);
+  }
+  await blocked('unsafe-path');
+  assert.equal((await fs.lstat(target)).isSymbolicLink(),true);
+  assert.deepEqual(await fs.readdir(dir),[name]);
 });
 
 test('a receipt belongs to one profile and one private trust store, and cannot remove a new inode',async t=>{

@@ -130,26 +130,66 @@ function trustStore(userData) {
     const records=new Map();
     return {read:id=>records.get(id),write:(id,state)=>records.set(id,state)};
   }
-  const dir=path.join(userData,'st-sync'), file=id=>path.join(dir,id+'.json');
+  // Only the OS-provided root may contain aliases (8.3 names or /var).
+  // Keep the directory and every file below it subject to strict checks.
+  async function directory(create=false) {
+    if (create) await privateIO.mkdir(userData,{recursive:true,mode:0o700});
+    let rootDir;
+    try { rootDir=await privateIO.realpath(userData); }
+    catch (error) {
+      if (!create && error.code==='ENOENT') return null;
+      throw error;
+    }
+    const dir=path.join(rootDir,'st-sync');
+    let stat=await inspectPath(privateIO,dir,'dir',null,true);
+    if (!stat && create) {
+      try { await privateIO.mkdir(dir,{mode:0o700}); }
+      catch (error) { if (error.code!=='EEXIST') throw error; }
+      stat=await inspectPath(privateIO,dir,'dir',null,true);
+      if (!stat) fail('unsafe-directory');
+    }
+    return stat ? {dir,stat} : null;
+  }
+  async function inspectFile(file,expected=null) {
+    const stat=await inspectPath(privateIO,file,'file',expected,true);
+    if (stat && stat.nlink!==1n) fail('invalid-backup');
+    return stat;
+  }
   return {
     async read(id) {
-      if (!await inspectPath(privateIO,dir,'dir',null,true)) return null;
-      const stat=await inspectPath(privateIO,file(id),'file',null,true);
+      const store=await directory();
+      if (!store) return null;
+      const file=path.join(store.dir,id+'.json'), stat=await inspectFile(file);
       if (!stat) return null;
-      if (stat.nlink!==1n) fail('invalid-backup');
-      return parse(await readRegular(privateIO,file(id),stat,2048),'invalid-backup');
+      const bytes=await readRegular(privateIO,file,stat,2048);
+      await inspectFile(file,stat);
+      return parse(bytes,'invalid-backup');
     },
     async write(id,state) {
-      await privateIO.mkdir(dir,{recursive:true,mode:0o700});
-      if (!await inspectPath(privateIO,dir,'dir',null,true)) fail('unsafe-directory');
-      const tmp=path.join(dir,randomUUID()+'.tmp');
+      const {dir,stat}=await directory(true);
+      const file=path.join(dir,id+'.json'), tmp=path.join(dir,randomUUID()+'.tmp');
+      const previous=await inspectFile(file);
       const handle=await privateIO.open(tmp,'wx',0o600);
+      let staged;
       try {
-        try { await handle.writeFile(JSON.stringify(state)); await handle.sync(); }
-        finally { await handle.close(); }
-        await privateIO.rename(tmp,file(id));
+        try {
+          staged=await handle.stat({bigint:true});
+          await inspectFile(tmp,staged);
+          await handle.writeFile(JSON.stringify(state));
+          await handle.sync();
+        } finally { await handle.close(); }
+        await inspectPath(privateIO,dir,'dir',stat,true);
+        await inspectFile(tmp,staged);
+        if (await inspectFile(file,previous) && !previous) fail('profile-changed');
+        await privateIO.rename(tmp,file);
       } catch (error) {
-        await privateIO.unlink(tmp).catch(()=>{});
+        if (staged) {
+          try {
+            await inspectPath(privateIO,dir,'dir',stat,true);
+            await inspectFile(tmp,staged);
+            await privateIO.unlink(tmp);
+          } catch { /* Never unlink a replacement. */ }
+        }
         throw error;
       }
     },
