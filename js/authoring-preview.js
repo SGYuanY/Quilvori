@@ -5,18 +5,47 @@
     const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
     const app = globalThis;
     let sequence = 0;
-    function redact(value, keys = [], limit = 6000, keepTail = false) {
+    // Header echoes can arrive as name/value objects in either order, nested
+    // JSON strings or unfinished tuples. Punctuation inside a quoted secret is
+    // not a reliable closing delimiter. Suppress the entire affected field.
+    const protectedEntry = /(?:["'](?:name|key)["']\s*:\s*|\[\s*)["'](?:private_key|(?:x[-_](?:goog[-_])?)?api[-_]?key|access_token|authorization)["']/i;
+    function scrubHeaders(text) {
+        if (!/key|token|authorization/i.test(text))
+            return text;
+        // Inspect serialized JSON at arbitrary nesting depth without parsing a
+        // partial stream or using a delimiter that could be part of the key value.
+        const flat = text.includes('\\') ? text.replace(/\\[nrt]/g, ' ').replaceAll('\\', '') : text;
+        if (protectedEntry.test(flat) ||
+            /(?:private_key|(?:x[-_](?:goog[-_])?)?api[-_]?key|access_token|authorization)(?:["']\s*[:=]|\s*[:=]\s*[\[{])/i.test(flat))
+            return '•••';
+        return text.replace(/\b(?:x[-_](?:goog[-_])?)?api[-_]key(?:[ \t]*[:=]|[ \t]+)[^\r\n]*/gi, '•••');
+    }
+    function redact(value, keys = [], limit = 6000, keepTail = false, modelId = false) {
         let text = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value) || '';
         // Scrub the complete input before clipping, including a data URI split over several lines.
-        text = text.replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
-            .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••')
-            .replace(/(["']?(?:x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi, '$1•••')
+        text = text.replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/gi, '•••')
+            .replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
+            .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••');
+        text = scrubHeaders(text)
+            // Also match a key inside a serialized JSON string and an unfinished value arriving over SSE.
+            .replace(/\\?["']?(?:private_key|(?:x[-_](?:goog[-_])?)?api[-_ ]?key|access_token|authorization)\\?["']?\s*[:=]\s*(?:\\"[^\r\n]*|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\r\n,;}\]]*)/gi, '•••')
             .replace(/\b(?:sk-[\w-]{8,}|AIza[\w-]{20,})/g, '•••')
-            .replace(/^(?:[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/=]*/gm, '•••')
-            .replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
-        for (const key of keys)
-            if (key)
+            .replace(/^(?:[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/=]*/gm, '•••');
+        // A long repository path is a valid model ID, even when it resembles base64.
+        if (!modelId)
+            text = text.replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
+        for (const key of keys) {
+            if (!key || !text.includes(key))
+                continue;
+            // A one-letter local placeholder or a small header value is not a substring
+            // secret inside an unrelated model path, version number or translated word.
+            if (key.length < 8) {
+                const literal = key.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+                text = text.replace(new RegExp('(?<![\\w./-])' + literal + '(?![\\w./-])', 'g'), '•••');
+            }
+            else
                 text = text.split(key).join('•••');
+        }
         if (text.length <= limit)
             return text;
         if (!keepTail)
@@ -33,7 +62,7 @@
     }
     function create(storage, credentials = () => [], changed = () => { }) {
         let rows = [];
-        const clean = (value, limit) => redact(value, credentials(), limit);
+        const clean = (value, limit, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
         function normalize(raw, extraKeys = []) {
             const keys = [...credentials(), ...extraKeys];
             const text = (value, limit, keepTail = false) => redact(value, keys, limit, keepTail);
@@ -44,21 +73,58 @@
                 id: text(raw.id, 120) || app.crypto?.randomUUID() || 'msg-' + Date.now() + '-' + (++sequence),
                 createdAt: text(raw.createdAt, 48) || new Date().toISOString(), category, severity,
                 event: text(raw.event, 120) || '界面提示', title: text(raw.title, 180), summary: text(raw.summary, 420),
-                detail: text(raw.detail, 2800), route: text(raw.route, 80),
+                detail: redact(raw.detail, keys, 2800, false, Array.isArray(raw.models)), route: text(raw.route, 80),
                 ...(object(work) && (work.kind === 'character' || work.kind === 'book') &&
                     (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
                     ? { work: { kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240) } } : {}),
                 taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
-                model: text(raw.model, 160), protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
+                model: Array.isArray(raw.models) ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
+                protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
                 reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
                 usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+                ...(Array.isArray(raw.models) ? { models: raw.models.filter((id) => typeof id === 'string')
+                        .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true)) } :
+                    raw.catalogOmitted === true ? { catalogOmitted: true } : {}),
+                ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
+                    ? { syncRevision: raw.syncRevision, syncChanges: text(raw.syncChanges, 2800) } : {}),
             };
         }
-        function save() {
+        // Stream updates should not serialize thousands of unchanged model IDs each time.
+        // Only the persisted history has a catalog budget, newest first. The current page
+        // always retains the full arrays, including if the browser rejects a storage write.
+        const snapshots = new WeakMap();
+        function persist() {
+            if (!storage)
+                return;
+            let remaining = 768 * 1024;
+            const serialized = rows.map(row => {
+                if (!row.models?.length)
+                    return JSON.stringify(row);
+                let cached = snapshots.get(row);
+                if (!cached || cached.read !== row.read) {
+                    const compact = JSON.stringify({ ...row, models: undefined, catalogOmitted: true });
+                    const full = JSON.stringify(row);
+                    cached = { read: row.read, full: full.length <= 768 * 1024 ? full : '', compact };
+                    snapshots.set(row, cached);
+                }
+                if (!cached.full || cached.full.length > remaining)
+                    return cached.compact;
+                remaining -= cached.full.length;
+                return cached.full;
+            });
             try {
-                storage?.setItem(KEY, JSON.stringify(rows));
+                storage.setItem(KEY, '[' + serialized.join(',') + ']');
             }
-            catch { /* In-memory history remains accessible. */ }
+            catch {
+                const compact = rows.map((row, i) => snapshots.get(row)?.compact ?? serialized[i]);
+                try {
+                    storage.setItem(KEY, '[' + compact.join(',') + ']');
+                }
+                catch { /* In-memory only. */ }
+            }
+        }
+        function save() {
+            persist();
             changed();
         }
         try {
@@ -73,7 +139,7 @@
                     return row;
                 });
             if (rows.length)
-                storage?.setItem(KEY, JSON.stringify(rows));
+                persist();
         }
         catch { /* Invalid or unavailable session storage starts a new in-memory history. */ }
         function put(raw, extraKeys = []) {
@@ -3246,6 +3312,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ["模型任务已中断","Model task interrupted","モデルのタスクが中断されました","Задача модели прервана","모델 작업 중단됨","งานของโมเดลถูกขัดจังหวะ"],
     ["模型任务需要处理","Model task needs attention","モデルのタスクに確認が必要","Задача модели требует внимания","모델 작업 확인 필요","งานของโมเดลต้องได้รับการตรวจสอบ"],
     ["模型连接异常","Model connection error","モデル接続エラー","Ошибка подключения к модели","모델 연결 오류","ข้อผิดพลาดในการเชื่อมต่อโมเดล"],
+    ["模型连接成功","Model connected","モデルに接続しました","Модель подключена","모델 연결 성공","เชื่อมต่อโมเดลแล้ว"],
+    ["模型测试成功","Model test passed","モデルのテストに成功しました","Проверка модели прошла успешно","모델 테스트 성공","ทดสอบโมเดลสำเร็จ"],
+    ["本次读取的模型 ID","Model IDs from this connection","今回取得したモデル ID","Полученные ID моделей","이번 연결에서 읽은 모델 ID","รหัสโมเดลที่พบในการเชื่อมต่อครั้งนี้"],
+    ["会话存储空间有限，请重新连接以查看模型列表。","Session storage is limited. Reconnect to see the model list.","セッションの保存容量に限りがあります。再接続してモデル一覧を確認してください。","В хранилище сеанса мало места. Подключитесь заново, чтобы увидеть список моделей.","세션 저장 공간이 부족합니다. 다시 연결하여 모델 목록을 확인하세요.","พื้นที่จัดเก็บของเซสชันมีจำกัด เชื่อมต่ออีกครั้งเพื่อดูรายชื่อโมเดล"],
     ["资料库保存异常","Library save failed","ライブラリの保存に失敗","Ошибка сохранения библиотеки","라이브러리 저장 실패","บันทึกคลังไม่สำเร็จ"],
     ["资料库已保存","Library saved","ライブラリを保存しました","Библиотека сохранена","라이브러리 저장됨","บันทึกคลังแล้ว"],
     ["角色卡导出","Character card export","キャラクターカードのエクスポート","Экспорт карточки персонажа","캐릭터 카드 내보내기","ส่งออกการ์ดตัวละคร"],
@@ -3309,8 +3379,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport;
   const live = new Map();
   function keys() {
-    const key = root.NIJANModel?.load?.()?.key;
-    return key ? [key] : [];
+    const config = root.NIJANModel?.load?.();
+    if (!config) return [];
+    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,false);
+    return [config.key, config.vertexProxyKey, config.vertexServiceAccount,
+      ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }
   function store() {
     if (!history) {
@@ -3330,23 +3403,36 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return {route, ...(item && {work:{kind:work.kind, id:item.id, name:item.name}})};
   }
   function record(fields) { return store().put({...origin(), ...fields}); }
+  function previousSync(revision) {
+    const row=revision && store().list('storage').find(item=>item.syncRevision===revision);
+    return row?.syncChanges || row?.detail;
+  }
   function toast(message, title, kind, options) {
     const related = options.taskId && store().list('ai').find(row => row.taskId === options.taskId);
-    if (related) return store().put({...related, detail:message});
+    if (related) return store().put({...related, detail:options.detail || message,
+      ...(options.event && {event:options.event,summary:message})});
+    // The download event, optional export slip and this toast describe a single transfer.
+    const previous = options.exportFile && lastExport(options.exportFile);
+    if (previous) pendingExport = null;
     const alert = kind === 'error' || kind === 'warning';
-    return record({category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
+    return record({...previous,category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
       event:options.event || (kind === 'error' ? '界面报错' : kind === 'warning' ? '界面警告' : '界面提示'),
-      title, summary:message, detail:message, ...(options.work && {work:options.work}), settings:options.settings});
+      title:options.exportFile || (options.models || options.syncChanges ? '' : title), summary:message, detail:options.detail || message,
+      models:options.models, model:options.model, protocol:options.protocol, syncRevision:options.syncRevision, syncChanges:options.syncChanges,
+      ...(options.work && {work:options.work}), settings:options.settings});
+  }
+  function lastExport(filename) {
+    return pendingExport?.file === store().clean(filename,240) && pendingExport.route === ui()?.state?.route &&
+      Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
   }
   function exported(filename, summary, receipt = false) {
     if (!filename) return;
     const source = origin(), file = store().clean(filename, 240);
-    const previous = receipt && pendingExport?.file === file && pendingExport.route === source.route &&
-      Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
+    const previous = receipt && !pendingExport?.receipt && lastExport(filename);
     const event = source.work?.kind === 'character' ? '角色卡导出' : source.work?.kind === 'book' ? '世界书导出' : '文件导出';
     const row = store().put({...source, ...previous, category:'storage', severity:'info', event,
       title:file, summary:summary || file, detail:[file, summary].filter(Boolean).join('\n')});
-    pendingExport = receipt ? null : {id:row.id, file, route:source.route, time:Date.now()};
+    pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
   }
   document.addEventListener('tavern-export', e => exported(e.detail?.filename));
   root.addEventListener('nijan-task', e => {
@@ -3396,7 +3482,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return [tr(statuses[row.status] || row.status), row.status === 'running' && tr(phases[row.phase] || row.phase),
       row.model, row.protocol, row.usage && tr('用量') + ' · ' + row.usage].filter(Boolean).join(' · ');
   }
+  const lists = new WeakMap();
+  function modelList(row) {
+    if (!row.models) return '';
+    if (!lists.has(row)) lists.set(row,row.models.join('\n'));
+    return lists.get(row);
+  }
   function blocks(row) {
+    if (row.models) return [['',row.detail || row.summary],['本次读取的模型 ID',modelList(row)]];
+    if (row.catalogOmitted) return [['',row.detail || row.summary],['本次读取的模型 ID',tr('会话存储空间有限，请重新连接以查看模型列表。')]];
     if (row.category !== 'ai' || !row.taskId) return [['', row.detail || row.summary]];
     return [['发送范围', row.scope], ['思考过程', row.reasoning],
       ['结果与报错', [row.output, row.error, row.detail !== row.error ? row.detail : ''].filter(Boolean).join('\n')]];
@@ -3405,7 +3499,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const text = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
       row.taskId ? taskMeta(row) : '', ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])]
       .filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, 20000));
+    return ui().copyText(store().clean(text, row.models ? Number.MAX_SAFE_INTEGER : 20000, !!row.models));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -3449,6 +3543,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       for (const [key] of blocks(row)) {
         if (key) inner.append(node('h4', tr(key)));
         const pre = node('pre'); pre.dataset.noTranslate = ''; pre.dataset.messageText = key;
+        if (key === '本次读取的模型 ID') {
+          // One text node in the existing scrollable detail pane, independent of catalog size.
+          pre.dataset.messageModels = ''; pre.tabIndex = 0;
+          pre.setAttribute('role','region'); pre.setAttribute('aria-label',tr(key));
+        }
         inner.append(pre);
       }
       const buttons = node('div', null, 'row');
@@ -3481,7 +3580,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const list = dialog.querySelector('[data-message-list]');
     const needle = query.trim().toLocaleLowerCase();
     const rows = store().list(filter).filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
-      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol].join('\n').toLocaleLowerCase().includes(needle));
+      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
+      modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
     rows.forEach((row, i) => {
       const el = existing.get(row.id) || card(row.id);
@@ -3545,7 +3645,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
-  root.TASystemMessagePanel = {open, toast, exported, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
+  root.TASystemMessagePanel = {open, toast, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
 })(globalThis);
 (function(root){
   const languages=['zh','en','ja','ru','ko','th'];

@@ -29,7 +29,8 @@ function store(raw) {
   return {getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k),entries:()=>Array.from(map)};
 }
 function model(localStorage,provider,extra={}) {
-  const ctx=vm.createContext({localStorage,TAModelKeyCodec:provider,crypto:webcrypto,structuredClone,Event,AbortController,setTimeout,clearTimeout,...extra});
+  const ctx=vm.createContext({localStorage,TAModelKeyCodec:provider,crypto:webcrypto,structuredClone,Event,AbortController,setTimeout,clearTimeout,URL,TextEncoder,...extra});
+  vm.runInContext(source('model-providers'),ctx);
   vm.runInContext(source('model'),ctx);
   return ctx.NIJANModel;
 }
@@ -270,6 +271,166 @@ test('switching profiles sharing one endpoint and key keeps a late model list ou
   reply({ok:true,json:async()=>({data:[{id:'stale-model'}]})});
   await assert.rejects(request,/配置已变化/);
   assert.deepEqual(Array.from(api.rememberedModels()),[]);
+});
+
+const vertexAccount=JSON.stringify({
+  type:'service_account',project_id:'sample-project',client_email:'sample@example.invalid',private_key_id:'fixture-01',
+  private_key:'-----BEGIN PRIVATE KEY-----\nfixture-private-signing-material\n-----END PRIVATE KEY-----\n',
+});
+const protectedConfig={
+  providerId:'vertexai',vertexAuthMode:'full',vertexRegion:'us-east5',vertexServiceAccount:vertexAccount,
+  vertexProjectId:'express-only',vertexProxyUrl:'https://relay.invalid/v1?key=fixture-query',vertexProxyKey:'fixture-proxy',
+  key:'fixture-express',customHeaders:[{name:'X-Route',value:'fixture-route'}],model:'writer',useDesktopProxy:false,
+};
+const assertProtected=value=>assert.doesNotMatch(value,/PRIVATE KEY|private_key|fixture-(?:query|route|proxy|express|private-signing|secondary|url-key)/);
+test('old named profiles and sealedKey bytes survive adding and clearing independently encrypted provider credentials',async()=>{
+  const provider=codec(),rows=[];
+  for(const [id,name] of [['writer','Author'],['reader','Reviewer']]){
+    rows.push({id,name,sealedKey:await provider.seal(id,'old-'+id),models:[{id:'model-'+id,context:4096,efforts:['high']}],
+      config:{baseUrl:'https://api.openai.com/v1',model:'model-'+id,protocol:'auto',reasoningEffort:'high',idleMinutes:8,
+        temperature:.3,contextWindow:32000,profile:'weak-en'}});
+  }
+  const original=JSON.stringify({format:2,profiles:rows,active:'reader'});
+  const disk=store(original),writer=model(disk,provider);
+  await writer.ready;
+  assert.equal(disk.getItem('nijan-model'),original);
+  assert.equal(writer.load().providerId,'openai');assert.equal(writer.load().key,'old-reader');
+  assert.equal(writer.capabilities().context,4096);
+  writer.newProfile('Cloud');writer.save(protectedConfig);
+  const cloud=writer.profiles().find(row=>row.active).id;
+  await writer.flushCredentials();
+  const saved=disk.getItem('nijan-model'),loaded=JSON.parse(saved);
+  assertProtected(saved);
+  assert.deepEqual(loaded.profiles.slice(0,2).map(r=>r.sealedKey),rows.map(r=>r.sealedKey));
+  for(const slot of ['sealedKey','sealedVertexServiceAccount','sealedVertexProxyKey','sealedCustomHeaders','sealedVertexProxyUrl'])
+    assert.ok(loaded.profiles[2][slot],slot);
+  const reopened=model(disk,provider);await reopened.ready;
+  const cloudConfig=reopened.load();
+  for(const [key,value] of Object.entries(protectedConfig))
+    assert.deepEqual(JSON.parse(JSON.stringify(cloudConfig[key])),value,key);
+  reopened.save(cloudConfig);await reopened.flushCredentials();
+  assert.equal(disk.getItem('nijan-model'),saved,'unchanged header rows must not invalidate a second editor');
+  reopened.selectProfile('reader');
+  assert.equal(reopened.load().key,'old-reader');assert.equal(reopened.load().vertexServiceAccount,'');
+  assert.equal(reopened.load().customHeaders.length,0);
+  reopened.save({customHeaders:{'X-Test':'fixture-secondary'},baseUrl:'https://fixture.invalid/?key=fixture-url-key'});
+  reopened.selectProfile('writer');
+  for(const [key,value] of Object.entries(rows[0].config))assert.equal(reopened.load()[key],value,key);
+  assert.deepEqual(Array.from(reopened.rememberedModels()),['model-writer']);
+  assert.equal(reopened.load().key,'old-writer');assert.equal(reopened.load().customHeaders.length,0);
+  reopened.selectProfile(cloud);
+  reopened.save({vertexServiceAccount:'',customHeaders:[],vertexProxyKey:''});
+  await reopened.flushCredentials();
+  const clearedRaw=disk.getItem('nijan-model');
+  assertProtected(clearedRaw);
+  const cleared=JSON.parse(clearedRaw).profiles.find(row=>row.id===cloud);
+  assert.ok(!cleared.sealedVertexServiceAccount && !cleared.sealedCustomHeaders && !cleared.sealedVertexProxyKey);
+  assert.equal(cleared.sealedKey,loaded.profiles[2].sealedKey);
+  const again=model(disk,provider);await again.ready;
+  assert.equal(again.load().key,'fixture-express');assert.equal(again.load().vertexServiceAccount,'');
+  again.selectProfile('reader');
+  assert.equal(again.load().baseUrl,'https://fixture.invalid/?key=fixture-url-key');
+  assert.equal(again.load().customHeaders[0].value,'fixture-secondary');assert.equal(again.load().key,'old-reader');
+  await again.flushCredentials();assertProtected(disk.getItem('nijan-model'));
+});
+
+test('temporary credentials are never written through address fields, even with long legacy profile ids',async()=>{
+  const id='p'.repeat(512),baseUrl='https://fixture.invalid/path/fixture-url-key';
+  const old=JSON.stringify({active:id,profiles:[{id,name:'Writer',config:{baseUrl,key:'fixture-url-key',model:'legacy'}}]});
+  const provider=codec(),seal=provider.seal;
+  provider.seal=async (profile,value)=>{assert.ok(profile.length<=512);return seal(profile,value);};
+  const disk=store(old),client=model(disk,provider);await client.ready;
+  assertProtected(disk.getItem('nijan-model'));
+  client.save({vertexServiceAccount:vertexAccount});await client.flushCredentials();
+  assertProtected(disk.getItem('nijan-model'));
+  const reopened=model(disk,provider);await reopened.ready;
+  assert.equal(reopened.load().baseUrl,baseUrl);assert.equal(reopened.load().key,'fixture-url-key');
+  assert.equal(reopened.load().vertexServiceAccount,vertexAccount);
+  const preset=model(store(JSON.stringify({providerId:'ollama',model:'demo'})),codec());await preset.ready;
+  assert.equal(preset.load().baseUrl,'http://localhost:11434/v1');assert.equal(preset.load().protocol,'chat');
+  assert.equal(preset.configured(),true);
+});
+
+test('browser AES-GCM keys remain non-extractable, and swapping encrypted fields never unlocks them',async()=>{
+  // Only the tiny get/add key store is simulated. Encryption, binding and
+  // decryption below run the actual browser codec against Web Crypto.
+  let key;
+  const indexedDB={open(){
+    const request={result:{close(){},transaction(){
+      const tx={objectStore:()=>({
+        get(){const read={result:key};queueMicrotask(()=>{read.onsuccess();tx.oncomplete?.();});return read;},
+        add(value,name){assert.equal(name,'model');key=value;},
+      })};
+      return tx;
+    }}};
+    queueMicrotask(()=>request.onsuccess());return request;
+  }};
+  const web=vm.createContext({indexedDB,crypto:webcrypto,TextEncoder,TextDecoder,btoa,atob});
+  vm.runInContext(source('model-credentials'),web);
+  const {seal,open}=web.TAModelKeyCodec;
+  const provider={...codec(),seal,open},disk=store(),client=model(disk,provider);
+  await client.ready;client.save(protectedConfig);await client.flushCredentials();
+  assert.equal(key.extractable,false);await assert.rejects(webcrypto.subtle.exportKey('raw',key));
+  const raw=disk.getItem('nijan-model'),saved=JSON.parse(raw),row=saved.profiles[0];
+  assertProtected(raw);
+  for(const field of ['sealedKey','sealedVertexServiceAccount','sealedVertexProxyKey','sealedCustomHeaders'])
+    assert.match(row[field],/^web1\./);
+  const reloaded=model(disk,provider);await reloaded.ready;
+  assert.equal(reloaded.load().vertexServiceAccount,vertexAccount);
+  [row.sealedKey,row.sealedVertexServiceAccount]=[row.sealedVertexServiceAccount,row.sealedKey];
+  const tampered=JSON.stringify(saved);
+  disk.setItem('nijan-model',tampered);
+  const locked=model(disk,provider);await locked.ready;
+  assert.equal(locked.credentialStatus().locked,true);assert.equal(locked.credentialStatus().recoverable,false);
+  assert.equal(locked.load().vertexServiceAccount,'');assert.equal(locked.load().key,'');
+  assert.throws(()=>locked.save({model:'lost'}));assert.equal(disk.getItem('nijan-model'),tampered);
+  disk.setItem('nijan-model',raw);await locked.retryCredentials();
+  assert.equal(locked.load().vertexServiceAccount,vertexAccount);
+});
+
+test('a bad provider envelope or failed verification preserves the prior registry through retry and explicit recovery',async()=>{
+  const provider=codec(),disk=store(),client=model(disk,provider);await client.ready;
+  client.save({model:'before',key:'fixture-express'});await client.flushCredentials();
+  const before=disk.getItem('nijan-model'),read=provider.open;
+  provider.open=async(id,value)=>{
+    const plain=await read(id,value);
+    if(plain===vertexAccount)throw Error('platform error '+vertexAccount);
+    return plain;
+  };
+  client.save(protectedConfig);await assert.rejects(client.flushCredentials());
+  assertProtected(JSON.stringify(client.credentialStatus()));assert.equal(disk.getItem('nijan-model'),before);
+  provider.open=read;await client.retryCredentials();
+  const after=JSON.parse(disk.getItem('nijan-model'));
+  assert.ok(after.profiles[0].sealedVertexServiceAccount);
+  after.profiles[0].sealedVertexServiceAccount='web1.invalid';
+  const damaged=JSON.stringify(after);disk.setItem('nijan-model',damaged);
+  const blocked=model(disk,provider);await blocked.ready;
+  assert.equal(blocked.credentialStatus().recoverable,true);
+  assert.equal(disk.getItem('nijan-model'),damaged);
+  await blocked.rebuildCredentials(blocked.credentialStatus().recoveryToken);
+  blocked.save(protectedConfig);await blocked.flushCredentials();
+  assert.equal(disk.getItem('nijan-model'),damaged);assertProtected(provider.slots.get(1));
+  const reopened=model(disk,provider);await reopened.ready;
+  assert.equal(reopened.load().vertexServiceAccount,vertexAccount);
+});
+
+test('unprotected consumers retain new credentials only in memory and reject invalid provider settings before saving',async()=>{
+  const disk=store(),client=model(disk);
+  client.save(protectedConfig);
+  assertProtected(JSON.stringify(disk.entries()));
+  assert.equal(client.load().vertexServiceAccount,vertexAccount);
+  assert.equal(client.load().customHeaders[0].value,'fixture-route');
+  const before=disk.getItem('nijan-model');
+  for(const patch of [{providerId:'unknown'},{vertexAuthMode:'bad'},{vertexRegion:'../../bad'},{vertexServiceAccount:{}},
+    {customHeaders:'X-Test: bad'},{customHeaders:{'Host':'other.invalid'}},{allowEmptyKey:1},{useDesktopProxy:'yes'},
+    {azureDeployment:123},{azureApiVersion:{}},{cloudflareAccountId:[]},{model:vertexAccount},
+    {vertexServiceAccount:'x'.repeat(65537)},{openRouterTitle:vertexAccount}]){
+    assert.throws(()=>client.save(patch));
+    assert.equal(disk.getItem('nijan-model'),before);
+  }
+  assert.throws(()=>client.newProfile(vertexAccount),{code:'invalid-service-account'});
+  const fresh=model(disk);assert.equal(fresh.load().key,'');assert.equal(fresh.load().vertexServiceAccount,'');
+  assert.equal(fresh.load().vertexProxyKey,'');assert.equal(fresh.load().customHeaders.length,0);
 });
 test('single, zero-length and capped global previews correspond to the replacement result',()=>{
   const ctx=vm.createContext({});vm.runInContext(source('formats'),ctx);

@@ -39,7 +39,8 @@ export async function generateAndRestore({read,click,edit,waitFor,until}) {
     for(const input of document.querySelectorAll('[data-module]')){
       if(input.checked!==['character','world'].includes(input.dataset.module))input.click();
     }
-    NIJANModel.save({baseUrl:'https://package-fixture.invalid/v1',protocol:'chat'});
+    // This offline fixture intercepts window.fetch in both editions.
+    NIJANModel.save({baseUrl:'https://package-fixture.invalid/v1',protocol:'chat',useDesktopProxy:false});
     await NIJANModel.flushCredentials();
     const fetchOriginal=window.fetch;
     window.restorePackageFetch=()=>{window.fetch=fetchOriginal;};

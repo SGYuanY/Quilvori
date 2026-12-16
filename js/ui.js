@@ -67,7 +67,7 @@
   }
 
   function toast(message, options = {}) {
-    const host = document.getElementById('toasts');
+    const host = options.host || document.getElementById('toasts');
     const messages = root.TASystemMessagePanel;
     const value = messages?.clean(String(message || '')) ?? String(message || '');
     if (!value.trim()) return;
@@ -88,6 +88,7 @@
     const node = document.createElement('div');
     node.className = `toast toast-${['success', 'error', 'warning', 'info'].includes(kind) ? kind : 'info'}`;
     node.dataset.message = value;
+    if (options.showDetails) node.dataset.noTranslate = '';
     if (archived) node.dataset.messageId = archived.id;
     if (options.id) node.dataset.toastId = options.id;
     node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
@@ -115,7 +116,7 @@
       };
       actions.appendChild(action);
     }
-    if (kind === 'error' && archived) {
+    if ((kind === 'error' || options.showDetails) && archived) {
       const details = document.createElement('button');
       details.type = 'button'; details.className = 'toast-action'; details.dataset.toastDetails = '';
       details.textContent = t('查看详情');
@@ -225,16 +226,25 @@
     setTimeout(() => plane.remove(), 800);
   }
 
-  function downloadBlob(filename, blob) {
-    document.dispatchEvent(new CustomEvent('tavern-export', { detail: { filename, blob } }));
+  function downloadBlob(filename, blob, {waitForSave=false}={}) {
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
+    const completion = waitForSave && root.nijanDesktop?.waitForBundleDownload?.(url);
+    const exported = () => document.dispatchEvent(new CustomEvent('tavern-export', {detail:{filename,blob}}));
+    if (!completion) exported();
     link.href = url;
     link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+    if (!completion) return;
+    return completion.then(state=>{
+      if (state==='completed') { exported(); return; }
+      const cancelled=state==='cancelled';
+      throw Object.assign(new Error(cancelled?'已取消下载酒馆资源包。':'未能确认酒馆资源包下载完成，请检查下载记录。'),
+        {code:cancelled?'download-cancelled':'download-unconfirmed',file:filename});
+    });
   }
 
   function downloadText(filename, text, mime) {
@@ -1238,15 +1248,6 @@
     renderStage();
   }
 
-  const modelProviders = {
-    openai: {label:'OpenAI', baseUrl:'https://api.openai.com/v1', protocol:'auto'},
-    gemini: {label:'Gemini 官方', baseUrl:'https://generativelanguage.googleapis.com/v1beta', protocol:'gemini'},
-    anthropic: {label:'Claude 官方', baseUrl:'https://api.anthropic.com/v1', protocol:'anthropic'},
-    deepseek: {label:'DeepSeek', baseUrl:'https://api.deepseek.com/v1', protocol:'chat'},
-    openrouter: {label:'OpenRouter', baseUrl:'https://openrouter.ai/api/v1', protocol:'chat'},
-    ollama: {label:'Ollama', baseUrl:'http://localhost:11434/v1', protocol:'chat'},
-  };
-
   function openSettings(options = {}) {
     const previousFocus = document.activeElement;
     const returnFocus = options.returnFocus || (()=>previousFocus);
@@ -1268,34 +1269,7 @@
       </label>
       <label class="check"><input id="set-teach" type="checkbox"> ${tr('显示逐步说明和导入解读')}</label>
       <label class="check"><input id="set-json" type="checkbox"> 书写时用 JSON 互转（默认关闭）</label>
-      <p class="field-label" data-model-heading>${tr('模型接入')}</p>
-      <label class="field"><span class="field-label">模型配置</span><select id="connection-profiles" data-no-translate></select></label>
-      <div class="row"><input id="profile-name" placeholder="配置名称"><button class="btn" id="add-profile" type="button">新建配置</button></div>
-      <div class="field" role="group" aria-labelledby="model-provider-label">
-        <span class="field-label" id="model-provider-label">${tr('快捷填充服务商')}</span>
-        <div class="row">${Object.entries(modelProviders).map(([id,provider])=>
-          `<button type="button" class="btn btn-small" data-provider="${id}"${['gemini','anthropic'].includes(id) ? '' : ' data-no-translate'}>${tr(provider.label)}</button>`).join('')}</div>
-        <small class="help" id="model-provider-hint" role="status" hidden>${tr('本地 Ollama 可填写任意占位密钥，例如 ollama。')}</small>
-      </div>
-      <label class="field"><span class="field-label">地址</span><input id="set-base" type="text" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
-      <label class="field"><span class="field-label">接口协议</span><select id="set-protocol"><option value="auto">自动（优先 Responses）</option><option value="responses">Responses</option><option value="chat">Chat Completions</option><option value="gemini">${tr('Gemini（官方原生）')}</option><option value="anthropic">${tr('Claude（Anthropic 原生）')}</option></select></label>
-      <label class="field"><span class="field-label">密钥</span><input id="set-key" type="password" autocomplete="off"></label>
-      <div class="row"><small class="help" id="model-key-status" role="status" data-no-translate></small><button type="button" class="btn btn-small" id="model-key-retry" hidden>${tr('重试')}</button><button type="button" class="btn btn-small" id="model-key-rebuild" aria-controls="model-key-rebuild-review" aria-expanded="false" hidden>${tr('重建模型连接')}</button></div>
-      <div id="model-key-rebuild-review" hidden><p class="help" data-no-translate></p><div class="row"><button type="button" class="btn btn-primary" id="model-key-rebuild-confirm">${tr('确认')}</button><button type="button" class="btn" id="model-key-rebuild-cancel">${tr('取消')}</button></div></div>
-      <div class="row"><button type="button" class="btn btn-primary" id="set-connect">连接</button></div>
-      <p class="help">点连接后，从接口列出的模型里选一个。不用手填名称。</p>
-      <label class="field"><span class="field-label">手动输入模型 ID</span><input id="model-id" autocomplete="off"></label>
-      <label class="field"><span class="field-label">上下文窗口（手动，token）</span><input id="model-window" type="number" min="1"></label><p id="model-info" class="help"></p>
-      <label class="field"><span class="field-label">空闲等待（分钟）</span><input id="model-idle-minutes" type="number" min="1" max="60" step="1" aria-describedby="model-idle-help"></label>
-      <p id="model-idle-help" class="help">默认 5 分钟。每次收到接口数据都会重新计时，长时间静默的模型可延长等待。</p>
-      <label class="field"><span class="field-label">选用模型</span><select id="set-model" disabled><option value="">先点连接</option></select></label>
-      <label class="field"><span class="field-label">推理强度</span><select id="set-reasoning"><option value="auto">跟随模型（默认）</option><option value="none">关闭推理 · none</option><option value="minimal">极低 · minimal</option><option value="low">低 · low</option><option value="medium">中 · medium</option><option value="high">高 · high</option><option value="xhigh">极高 · xhigh</option><option value="max">最高 · max</option></select></label>
-      <p class="help" id="model-reasoning-help"></p>
-      <label class="field"><span class="field-label">测试一句</span><input id="set-ping" type="text" value="请只回复：收到"></label>
-      <div class="row"><button type="button" class="btn" id="set-test">发送测试</button></div>
-      <p id="set-reply" class="help">还没有发送。</p>
-      <label class="field"><span class="field-label">模型倾向</span><select id="set-profile"><option value="default">默认中文</option><option value="weak-zh">中文弱，用英文提示</option><option value="weak-en">英文弱，用中文提示</option><option value="strict">审核严，不含 18+</option></select></label>
-      <label class="field"><span class="field-label">温度</span><input id="set-temp" type="range" min="0" max="2" step="0.1"></label>
+      ${root.TAModelSettingsPanel.markup()}
       <label class="field"><span class="field-label">回复篇幅</span><select id="set-length"><option value="short">短，约 200 字</option><option value="medium">中，约 600 字</option><option value="long">长，约 1500 字</option><option value="custom">自定义字数</option></select></label>
       <label class="field"><span class="field-label">自定义字数</span><input id="set-chars" type="number" min="50" max="8000" step="50"></label>
       <p class="help">篇幅与文风用于新建创作。逻辑检查按原文证据输出，不套用创作篇幅。</p>
@@ -1332,125 +1306,7 @@
     host.querySelector('#set-lang').value = prefs.lang || 'en';
     host.querySelector('#set-teach').checked = prefs.teach !== false;
     host.querySelector('#set-json').checked = !!prefs.jsonMode;
-    const model = root.NIJANModel ? root.NIJANModel.load() : { baseUrl: '', model: '', key: '', profile: 'default' };
-    host.querySelector('#set-base').value = model.baseUrl || '';
-    host.querySelector('#set-protocol').value = model.protocol || 'auto';
-    host.querySelector('#set-reasoning').value = model.reasoningEffort || 'auto';
-    host.querySelector('#set-key').value = model.key || '';
-    const api = root.NIJANModel, choices = host.querySelector('#connection-profiles'), modelId = host.querySelector('#model-id');
-    const profileId = api.profiles().find(row=>row.active)?.id;
-    const keyInput=host.querySelector('#set-key'), keyNote=host.querySelector('#model-key-status'), keyRetry=host.querySelector('#model-key-retry');
-    const keyRebuild=host.querySelector('#model-key-rebuild'),review=host.querySelector('#model-key-rebuild-review');
-    const confirmRebuild=host.querySelector('#model-key-rebuild-confirm'),cancelRebuild=host.querySelector('#model-key-rebuild-cancel');
-    const modelGeneration=api.credentialStatus().generation;
-    let reviewedToken=null;
-    function paintKeyStatus(){
-      const status=api.credentialStatus();
-      keyNote.textContent=tr(status.issue || (status.opening?'正在解锁保存的密钥…':status.pending?'正在保护模型密钥…':
-        root.nijanDesktop?'模型密钥由操作系统保护。':'模型密钥使用此浏览器的本地加密密钥保护。'));
-      keyRetry.hidden=!status.issue;
-      keyRetry.disabled=status.opening;
-      keyRebuild.hidden=!status.recoverable;
-      const restoring=status.recoveryKind==='restore';
-      keyRebuild.textContent=tr(restoring?'恢复已保存的连接':'重建模型连接');
-      review.querySelector('p').textContent=restoring?
-        tr('model.recoverSavedCount',{count:status.recoveryCount}):
-        tr('原配置将留在此设备。请重新填写模型地址和密钥。');
-      if(reviewedToken!==status.recoveryToken || !status.recoverable)reviewedToken=null;
-      review.hidden=reviewedToken==null;
-      keyRebuild.setAttribute('aria-expanded',String(!review.hidden));
-      const locked=status.opening || status.locked;
-      for(const el of host.querySelectorAll('#settings-model-panel input,#settings-model-panel select,#settings-model-panel button')){
-        if([keyRetry,keyRebuild,confirmRebuild,cancelRebuild].includes(el))continue;
-        if(locked)el.disabled=true;
-      }
-    }
-    function keyEvent(){
-      if(!keyNote.isConnected){root.removeEventListener('quilvori-credential-status',keyEvent);return;}
-      const status=api.credentialStatus();
-      if(!status.opening && status.generation!==modelGeneration){queueMicrotask(refreshCredentialsForm);return;}
-      paintKeyStatus();
-    }
-    if(host.keyStatusListener)root.removeEventListener('quilvori-credential-status',host.keyStatusListener);
-    host.keyStatusListener=keyEvent;
-    root.addEventListener('quilvori-credential-status',keyEvent);
-    keyRetry.onclick=async()=>{try{await api.retryCredentials();}catch(_){}refreshCredentialsForm();};
-    keyRebuild.onclick=()=>{
-      reviewedToken=api.credentialStatus().recoveryToken;paintKeyStatus();
-      if(!review.hidden)cancelRebuild.focus();
-    };
-    cancelRebuild.onclick=()=>{reviewedToken=null;paintKeyStatus();keyRebuild.focus();};
-    confirmRebuild.onclick=async()=>{
-      const token=reviewedToken;reviewedToken=null;
-      const job=api.rebuildCredentials(token);paintKeyStatus();
-      try{await job;if(host.classList.contains('show'))host.querySelector('#set-base')?.focus();}
-      catch(error){if(keyNote.isConnected){paintKeyStatus();keyRetry.focus();toast(tr(error.message),{kind:'error'});}}
-    };
-    choices.innerHTML = api.profiles().map(row=>`<option value="${esc(row.id)}" ${row.active?'selected':''}>${esc(row.name)}</option>`).join('');
-    function restoreSetting(error) {
-      clearTimeout(saveTimer);
-      if (keyNote.isConnected) {
-        const tab = host.querySelector('[data-settings-tab][aria-selected="true"]')?.id;
-        const focus = document.activeElement?.id;
-        reopen(true);
-        if (tab) document.getElementById(tab)?.click();
-        if (focus) document.getElementById(focus)?.focus();
-      }
-      toast(tr(error.message),{kind:'error', category:'ai', event:'模型连接异常', settings:true});
-    }
-    const guardSetting = handler => event => {
-      try { return handler(event); }
-      catch (error) { restoreSetting(error); }
-    };
-    function refreshCredentialsForm() {
-      if (!keyNote.isConnected) return;
-      try { flushSettings(); reopen(); }
-      catch (error) { restoreSetting(error); }
-    }
-    const changeProfile = fn => guardSetting(() => { flushSettings(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
-    choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
-    host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
-    function saveModel(patch) {
-      if (api.credentialStatus().generation !== modelGeneration || api.profiles().find(row=>row.active)?.id !== profileId)
-        throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
-      return api.save(patch);
-    }
-    modelId.value = model.model;
-    host.querySelector('#model-window').value = model.contextWindow || '';
-    const idleInput = host.querySelector('#model-idle-minutes');
-    idleInput.value = model.idleMinutes;
-    const paintInfo = () => {
-      const info = api.capabilities(), unknown = tr('接口未提供');
-      host.querySelector('#model-info').textContent = [
-        tr('接口上下文')+' · '+(info.context || unknown),
-        tr('最大输出（token）')+' · '+(info.maxTokens || unknown),
-        tr('创作请求上限（字符）')+' · '+api.requestLimit(info.context),
-        tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
-        tr('推荐推理强度')+' · '+(info.recommended || unknown),
-      ].join('  |  ');
-      host.querySelector('#model-provider-hint').hidden = keyInput.value.trim() !== '' ||
-        host.querySelector('#set-base').value.trim() !== modelProviders.ollama.baseUrl;
-      const reasoningHelp = {
-        gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
-        anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
-      };
-      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[host.querySelector('#set-protocol').value] ||
-        '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
-    };
-    paintInfo();
-    const selectedModelId = config => config.protocol === 'gemini' ? api.capabilities().id : config.model;
-    const selectedId = selectedModelId(model);
-    const known = [...new Set([...api.rememberedModels(), selectedId].filter(Boolean))];
-    const paintModels = (names, selected) => {
-      const pick = host.querySelector('#set-model');
-      pick.disabled = !names.length;
-      pick.innerHTML = `<option value="">${names.length ? '选择模型' : '先点连接'}</option>${names.map((id) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(id)}</option>`).join('')}`;
-      if (selected && names.includes(selected)) pick.value = selected;
-      if (root.TAI18n) root.TAI18n.localize(pick);
-    };
-    paintModels(known, selectedId || '');
-    host.querySelector('#set-profile').value = model.profile || 'default';
-    host.querySelector('#set-temp').value = String(model.temperature ?? 0.7);
+    const connection = root.TAModelSettingsPanel.mount(host,{flushSettings,scheduleSettings,reopen});
     host.querySelector('#set-length').value = prefs.replyLength || 'medium';
     host.querySelector('#set-chars').value = String(prefs.replyChars || 600);
     host.querySelector('#set-adult').checked = !!prefs.adult;
@@ -1529,7 +1385,6 @@
     host.querySelector('#set-boot-animation').value = ['full', 'fast', 'off'].includes(prefs.bootAnimation) ? prefs.bootAnimation : 'full';
     host.querySelector('#set-cursor').value = String(prefs.cursorSize || 32);
     host.querySelector('#set-cursor-n').textContent = String(prefs.cursorSize || 32);
-    const windowInput = host.querySelector('#model-window');
     const preferenceValues = () => ({
       lang:host.querySelector('#set-lang').value, teach:host.querySelector('#set-teach').checked,
       jsonMode:host.querySelector('#set-json').checked, adult:host.querySelector('#set-adult').checked,
@@ -1538,14 +1393,7 @@
       cursorSize:Number(host.querySelector('#set-cursor').value) || 32,
       replyLength:host.querySelector('#set-length').value, replyChars:Number(host.querySelector('#set-chars').value) || 600,
     });
-    const connectionValues = () => ({
-      baseUrl:host.querySelector('#set-base').value.trim(), key:keyInput.value, model:modelId.value.trim(),
-      protocol:host.querySelector('#set-protocol').value, reasoningEffort:host.querySelector('#set-reasoning').value,
-      profile:host.querySelector('#set-profile').value, temperature:Number(host.querySelector('#set-temp').value),
-      contextWindow:Number(windowInput.value) || 0,
-    });
-    // Compare against what this form displayed, including browser-normalized range values.
-    let lastPrefs = preferenceValues(), lastConnection = connectionValues();
+    let lastPrefs = preferenceValues();
     const changes = (before,after) => Object.fromEntries(Object.entries(after).filter(([key,value])=>value!==before[key]));
     function savePreferences() {
       const next = preferenceValues(), patch = changes(lastPrefs,next);
@@ -1554,112 +1402,43 @@
       lastPrefs = next;
       if (['lang','teach','jsonMode'].some(key=>Object.hasOwn(patch,key))) renderStage();
     }
-    function saveConnection() {
-      const patch = changes(lastConnection,connectionValues());
-      if (!Object.keys(patch).length) return;
-      const saved = saveModel(patch);
-      const changedProtocol = lastConnection.protocol !== saved.protocol;
-      if (['model','baseUrl','contextWindow'].some(key=>Object.hasOwn(patch,key))) windowInput.value = saved.contextWindow || '';
-      lastConnection = connectionValues();
-      if (changedProtocol || ['model','baseUrl','key'].some(key=>Object.hasOwn(patch,key))) paintModels(api.rememberedModels(),selectedModelId(saved));
-      paintKeyStatus();
-      paintInfo();
-      root.NIJANStudio?.paintConnection?.();
-    }
     function flushSettings() {
       clearTimeout(saveTimer);
       saveTimer = null;
-      if (!keyNote.isConnected) return;
+      if (!connection.connected()) return;
       savePreferences();
-      saveConnection();
+      return connection.save();
     }
-    const guardedFlush = guardSetting(flushSettings);
-    for (const button of host.querySelectorAll('[data-provider]')) {
-      button.onclick = () => {
-        const provider = modelProviders[button.dataset.provider];
-        host.querySelector('#set-base').value = provider.baseUrl;
-        host.querySelector('#set-protocol').value = provider.protocol;
-        guardedFlush();
-      };
-    }
+    const {guardedFlush} = connection;
     function scheduleSettings() {
       // A correction after a rejected write gives immediate feedback on the retry.
       if (retryOnInput) { retryOnInput=false; guardedFlush(); return; }
       clearTimeout(saveTimer);
       saveTimer = setTimeout(guardedFlush,180);
     }
-    for (const id of ['set-lang','set-teach','set-json','set-protocol','set-reasoning','set-profile','set-length','set-adult','set-density','set-motion','set-boot-animation']) {
+    for (const id of ['set-lang','set-teach','set-json','set-length','set-adult','set-density','set-motion','set-boot-animation']) {
       host.querySelector('#'+id).onchange = guardedFlush;
     }
-    for (const id of ['set-base','set-key','model-window','set-temp','set-chars','set-scale']) {
+    for (const id of ['set-chars','set-scale']) {
       host.querySelector('#'+id).oninput = scheduleSettings;
     }
     host.querySelector('#set-cursor').oninput = ({target}) => {
       host.querySelector('#set-cursor-n').textContent = target.value;
       scheduleSettings();
     };
-    const reply = host.querySelector('#set-reply');
-    const say = (text) => { reply.textContent = text; };
-    const connectionIssue = (detail, severity = 'error') => root.TASystemMessagePanel?.record({
-      category:'ai', severity, event:'模型连接异常', summary:detail, detail, settings:true,
-    });
-    host.querySelector('#set-model').onchange = guardSetting(({target}) => {
-      modelId.value = target.value;
-      windowInput.value = '';
-      flushSettings();
-    });
-    modelId.oninput = () => { windowInput.value=''; scheduleSettings(); };
-    idleInput.onchange = guardSetting(() => {
-      if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
-      flushSettings();
-      idleInput.value = saveModel({idleMinutes:idleInput.value}).idleMinutes;
-    });
-    host.querySelector('#set-connect').onclick = async () => {
-      if (!root.NIJANModel) return;
-      try { flushSettings(); }
-      catch (error) { restoreSetting(error); return; }
-      say(tr('正在读取模型列表…'));
-      try {
-        const names = await root.NIJANModel.listModels();
-        if (!keyNote.isConnected) return;
-        const current = selectedModelId(api.load());
-        paintModels(names, names.includes(current) ? current : '');
-        paintInfo();
-        say(names.length ? tr('已连接，共 {count} 个模型。选一个再用。', { count: names.length }) : tr('连上了，但接口没有返回模型。'));
-      } catch (error) {
-        const detail = error.message || tr('连接失败');
-        connectionIssue(detail);
-        say(detail);
-      }
-    };
-    host.querySelector('#set-test').onclick = async () => {
-      flyPlane(host.querySelector('#set-test'));
-      if (!root.NIJANModel) return;
-      try { flushSettings(); }
-      catch (error) { restoreSetting(error); return; }
-      if (!root.NIJANModel.load().model) { const detail = tr('先选择一个模型。'); connectionIssue(detail,'warning'); say(detail); return; }
-      say(tr('正在发送…'));
-      try {
-        const text = await root.NIJANModel.testMessage(host.querySelector('#set-ping').value);
-        say(text.trim() ? `${tr('收到回复：')}\n${text}` : tr('没有收到回复。'));
-      } catch (error) {
-        const detail = error.message || tr('没有收到回复。');
-        if (!error.code) connectionIssue(detail);
-        say(detail);
-      }
-    };
     const close = async () => {
       try {
         do {
-          flushSettings();
-          const status = api.credentialStatus();
-          if (!status.locked && !status.opening) await api.flushCredentials();
-        } while (keyNote.isConnected && saveTimer !== null);
+          if (!flushSettings()) {
+            if (connection.connected()) toast(connection.validDraft(),{kind:'error'});
+            return;
+          }
+          await connection.settle();
+        } while (connection.connected() && saveTimer !== null);
       }
       catch (error) { toast(tr(error.message),{kind:'error'}); }
-      if(!keyNote.isConnected)return;
-      root.removeEventListener('quilvori-credential-status',keyEvent);
-      host.keyStatusListener=null;
+      if(!connection.connected())return;
+      connection.detach();
       host.flushSettings=null;
       host.classList.remove('show'); host.innerHTML = ''; host.onclick = null;
       const target=returnFocus();
@@ -1668,14 +1447,14 @@
     host.querySelector('#set-close').onclick = close;
     host.querySelector('#set-boot-replay').onclick = async () => {
       await close();
+      if (connection.connected()) return;
       root.TAWorkspace?.playBootSplash?.({ force: true });
     };
     host.flushSettings = guardedFlush;
     host.onclick = (event) => { if (event.target === host) close(); };
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);
     if (root.TAI18n) root.TAI18n.localize(host);
-    paintKeyStatus();
-    if(api.credentialStatus().opening)api.ready.then(refreshCredentialsForm);
+    connection.finish();
   }
 
   function mount(registered, loaded = TAStore.load()) {

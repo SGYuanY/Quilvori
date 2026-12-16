@@ -24,7 +24,7 @@ function setup(protocol='chat'){
       const data=responses.shift();
       return data instanceof Response ? data : Response.json(data);
     }});
-  for(const name of ['formats','store','context-tools','authoring-preview','pair-review','work-outcomes','ai-tasks','creation-output','creation-records','model'])
+  for(const name of ['formats','store','context-tools','authoring-preview','pair-review','work-outcomes','ai-tasks','creation-output','creation-records','model-providers','model'])
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
   return {env,model:env.NIJANModel,calls,responses,last:()=>env.NIJANModel.history().at(-1)};
 }

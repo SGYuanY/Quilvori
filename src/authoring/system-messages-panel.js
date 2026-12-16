@@ -12,8 +12,11 @@
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport;
   const live = new Map();
   function keys() {
-    const key = root.NIJANModel?.load?.()?.key;
-    return key ? [key] : [];
+    const config = root.NIJANModel?.load?.();
+    if (!config) return [];
+    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,false);
+    return [config.key, config.vertexProxyKey, config.vertexServiceAccount,
+      ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }
   function store() {
     if (!history) {
@@ -33,23 +36,36 @@
     return {route, ...(item && {work:{kind:work.kind, id:item.id, name:item.name}})};
   }
   function record(fields) { return store().put({...origin(), ...fields}); }
+  function previousSync(revision) {
+    const row=revision && store().list('storage').find(item=>item.syncRevision===revision);
+    return row?.syncChanges || row?.detail;
+  }
   function toast(message, title, kind, options) {
     const related = options.taskId && store().list('ai').find(row => row.taskId === options.taskId);
-    if (related) return store().put({...related, detail:message});
+    if (related) return store().put({...related, detail:options.detail || message,
+      ...(options.event && {event:options.event,summary:message})});
+    // The download event, optional export slip and this toast describe a single transfer.
+    const previous = options.exportFile && lastExport(options.exportFile);
+    if (previous) pendingExport = null;
     const alert = kind === 'error' || kind === 'warning';
-    return record({category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
+    return record({...previous,category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
       event:options.event || (kind === 'error' ? '界面报错' : kind === 'warning' ? '界面警告' : '界面提示'),
-      title, summary:message, detail:message, ...(options.work && {work:options.work}), settings:options.settings});
+      title:options.exportFile || (options.models || options.syncChanges ? '' : title), summary:message, detail:options.detail || message,
+      models:options.models, model:options.model, protocol:options.protocol, syncRevision:options.syncRevision, syncChanges:options.syncChanges,
+      ...(options.work && {work:options.work}), settings:options.settings});
+  }
+  function lastExport(filename) {
+    return pendingExport?.file === store().clean(filename,240) && pendingExport.route === ui()?.state?.route &&
+      Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
   }
   function exported(filename, summary, receipt = false) {
     if (!filename) return;
     const source = origin(), file = store().clean(filename, 240);
-    const previous = receipt && pendingExport?.file === file && pendingExport.route === source.route &&
-      Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
+    const previous = receipt && !pendingExport?.receipt && lastExport(filename);
     const event = source.work?.kind === 'character' ? '角色卡导出' : source.work?.kind === 'book' ? '世界书导出' : '文件导出';
     const row = store().put({...source, ...previous, category:'storage', severity:'info', event,
       title:file, summary:summary || file, detail:[file, summary].filter(Boolean).join('\n')});
-    pendingExport = receipt ? null : {id:row.id, file, route:source.route, time:Date.now()};
+    pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
   }
   document.addEventListener('tavern-export', e => exported(e.detail?.filename));
   root.addEventListener('nijan-task', e => {
@@ -99,7 +115,15 @@
     return [tr(statuses[row.status] || row.status), row.status === 'running' && tr(phases[row.phase] || row.phase),
       row.model, row.protocol, row.usage && tr('用量') + ' · ' + row.usage].filter(Boolean).join(' · ');
   }
+  const lists = new WeakMap();
+  function modelList(row) {
+    if (!row.models) return '';
+    if (!lists.has(row)) lists.set(row,row.models.join('\n'));
+    return lists.get(row);
+  }
   function blocks(row) {
+    if (row.models) return [['',row.detail || row.summary],['本次读取的模型 ID',modelList(row)]];
+    if (row.catalogOmitted) return [['',row.detail || row.summary],['本次读取的模型 ID',tr('会话存储空间有限，请重新连接以查看模型列表。')]];
     if (row.category !== 'ai' || !row.taskId) return [['', row.detail || row.summary]];
     return [['发送范围', row.scope], ['思考过程', row.reasoning],
       ['结果与报错', [row.output, row.error, row.detail !== row.error ? row.detail : ''].filter(Boolean).join('\n')]];
@@ -108,7 +132,7 @@
     const text = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
       row.taskId ? taskMeta(row) : '', ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])]
       .filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, 20000));
+    return ui().copyText(store().clean(text, row.models ? Number.MAX_SAFE_INTEGER : 20000, !!row.models));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -152,6 +176,11 @@
       for (const [key] of blocks(row)) {
         if (key) inner.append(node('h4', tr(key)));
         const pre = node('pre'); pre.dataset.noTranslate = ''; pre.dataset.messageText = key;
+        if (key === '本次读取的模型 ID') {
+          // One text node in the existing scrollable detail pane, independent of catalog size.
+          pre.dataset.messageModels = ''; pre.tabIndex = 0;
+          pre.setAttribute('role','region'); pre.setAttribute('aria-label',tr(key));
+        }
         inner.append(pre);
       }
       const buttons = node('div', null, 'row');
@@ -184,7 +213,8 @@
     const list = dialog.querySelector('[data-message-list]');
     const needle = query.trim().toLocaleLowerCase();
     const rows = store().list(filter).filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
-      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol].join('\n').toLocaleLowerCase().includes(needle));
+      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
+      modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
     rows.forEach((row, i) => {
       const el = existing.get(row.id) || card(row.id);
@@ -248,5 +278,5 @@
     if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
-  root.TASystemMessagePanel = {open, toast, exported, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
+  root.TASystemMessagePanel = {open, toast, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
 })(globalThis);

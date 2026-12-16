@@ -2,6 +2,10 @@
 (function (root) {
   'use strict';
   const rows = {
+    '已取消下载酒馆资源包。':['SillyTavern package download cancelled.','SillyTavern パッケージのダウンロードをキャンセルしました。','Загрузка пакета SillyTavern отменена.','SillyTavern 패키지 다운로드를 취소했습니다.','ยกเลิกการดาวน์โหลดแพ็กเกจ SillyTavern แล้ว'],
+    '未能确认酒馆资源包下载完成，请检查下载记录。':['Could not confirm the SillyTavern download. Check your downloads.','SillyTavern パッケージの保存を確認できません。ダウンロード履歴をご確認ください。','Не удалось подтвердить загрузку пакета SillyTavern. Проверьте историю загрузок.','SillyTavern 패키지 다운로드를 확인하지 못했습니다. 다운로드 기록을 확인하세요.','ยืนยันการดาวน์โหลดแพ็กเกจ SillyTavern ไม่ได้ โปรดตรวจสอบประวัติการดาวน์โหลด'],
+    '酒馆单文件包已导出':["SillyTavern pack exported","SillyTavern 用単一ファイルを書き出しました","Файл пакета SillyTavern экспортирован","SillyTavern 단일 파일 팩 내보내기 완료","ส่งออกแพ็กเกจ SillyTavern แบบไฟล์เดียวแล้ว"],
+    '酒馆 ZIP 已导出':["SillyTavern ZIP exported","SillyTavern 用 ZIP を書き出しました","ZIP-архив SillyTavern экспортирован","SillyTavern ZIP 내보내기 완료","ส่งออก ZIP สำหรับ SillyTavern แล้ว"],
     '这些图片可导出。同步表情设置前，请先改名或取消勾选。': ['You can export these images. Rename or deselect them before syncing expression settings.','これらの画像は書き出せます。表情設定を同期する前に名前を変更するか、選択を外してください。','Эти изображения можно экспортировать. Перед синхронизацией настроек эмоций переименуйте их или снимите выделение.','이 이미지는 내보낼 수 있어요. 표정 설정을 동기화하려면 이름을 바꾸거나 선택을 해제하세요.','ส่งออกรูปภาพเหล่านี้ได้ โปรดเปลี่ยนชื่อหรือยกเลิกการเลือกก่อนซิงค์การตั้งค่าอารมณ์'],
     '自定义表情标签': ['Custom expression labels','カスタム表情ラベル','Свои метки эмоций','사용자 지정 표정 태그','ป้ายกำกับอารมณ์ที่กำหนดเอง'],
     '同步写入酒馆表情设置（自定义标签与目录映射）': ['Sync expression settings to SillyTavern (custom labels and sprite folder)','SillyTavern に表情設定を同期する（カスタムラベルとフォルダーの割り当て）','Синхронизировать настройки эмоций с SillyTavern (свои метки и привязка папки)','SillyTavern에 표정 설정 동기화(사용자 지정 태그 및 폴더 연결)','ซิงค์การตั้งค่าอารมณ์กับ SillyTavern (ป้ายกำกับที่กำหนดเองและการผูกโฟลเดอร์)'],
@@ -39,5 +43,14 @@
   };
   root.TAI18n.add(Object.fromEntries(Object.entries(rows).map(([key,values]) => [key,
     Object.fromEntries(['en','ja','ru','ko','th'].map((lang,index) => [lang,values[index]])),
-  ])));
+  ])), {
+    'bundle.receipt':{
+      zh:"角色卡 {cards}、世界书 {worlds}、表情 {expressions}、快捷回复 {replies}、正则 {regex}、预设 {presets}。",
+      en:"Cards ({cards}) · World books ({worlds}) · Expressions ({expressions}) · Quick Replies ({replies}) · Regex scripts ({regex}) · Presets ({presets})",
+      ja:"キャラクターカード {cards}、ワールドブック {worlds}、表情 {expressions}、クイック返信 {replies}、正規表現 {regex}、プリセット {presets}。",
+      ru:"Карточки ({cards}) · Книги мира ({worlds}) · Эмоции ({expressions}) · Быстрые ответы ({replies}) · Регулярные выражения ({regex}) · Пресеты ({presets})",
+      ko:"캐릭터 카드 {cards}개, 월드북 {worlds}개, 표정 {expressions}개, 빠른 답장 {replies}개, 정규식 {regex}개, 프리셋 {presets}개.",
+      th:"การ์ดตัวละคร {cards} สมุดโลก {worlds} ภาพแสดงอารมณ์ {expressions} ชุดตอบกลับด่วน {replies} สคริปต์นิพจน์ทั่วไป {regex} พรีเซ็ต {presets}",
+    },
+  });
 })(globalThis);

@@ -9,10 +9,57 @@ async function syncRequest(channel,...args) {
   throw {name:names[channel.split(':')[0]],code:result.code,message:result.code};
 }
 
+// IPC events and the invoke reply use different delivery paths. Keep the
+// callback alive until even the last chunk counted by the main process arrives.
+const activeModels=new Map();
+ipcRenderer.on('model-transport:event',(_event,id,chunk)=>activeModels.get(id)?.(chunk));
+async function modelRequest(payload,onEvent) {
+  const id=payload?.requestId;
+  if (typeof onEvent!=='function' || typeof id!=='string') return {ok:false,code:'invalid-url'};
+  if (activeModels.has(id)) return {ok:false,code:'busy'};
+  let received=0, expected, done, failed=false;
+  const delivered=new Promise(resolve=>{done=resolve;});
+  activeModels.set(id,chunk=>{
+    if (failed) return;
+    try { onEvent(chunk); }
+    catch {
+      failed=true;
+      ipcRenderer.invoke('model-transport:cancel',id).catch(()=>{});
+      done();
+      return;
+    }
+    if (++received===expected) done();
+  });
+  try {
+    const {sent,...result}=await ipcRenderer.invoke('model-transport:request',payload);
+    expected=sent;
+    if (received<expected) await delivered;
+    return failed ? {ok:false,code:'cancelled'} : result;
+  } catch { return {ok:false,code:'network'}; }
+  finally { activeModels.delete(id); }
+}
+
+// Observe only the result of a renderer-created download. The native save dialog
+// and the browser's choice of destination stay untouched.
+const downloadWaiters=new Map();
+ipcRenderer.on('bundles:download-finished',(_event,url,state)=>downloadWaiters.get(url)?.(state));
+function waitForBundleDownload(url) {
+  if (typeof url!=='string' || !url.startsWith('blob:') || downloadWaiters.has(url)) return Promise.resolve('interrupted');
+  return new Promise(resolve=>{
+    const done=state=>{clearTimeout(timer);downloadWaiters.delete(url);resolve(state);};
+    const timer=setTimeout(()=>done('unconfirmed'),300000);
+    downloadWaiters.set(url,done);
+  });
+}
+
 contextBridge.exposeInMainWorld('nijanDesktop', {
+  waitForBundleDownload,
   confirmCaseUnload: language => ipcRenderer.sendSync('dialogue:confirm-unload',language),
   sealModelKey: (id,key) => ipcRenderer.invoke('model-key:seal',id,key),
   openModelKey: (id,blob) => ipcRenderer.invoke('model-key:open',id,blob),
+  modelRequest,
+  cancelModelRequest: id => ipcRenderer.invoke('model-transport:cancel',id),
+  vertexAccessToken: input => ipcRenderer.invoke('model-transport:vertex',input),
   getPaths: () => ipcRenderer.invoke('folders:get'),
   restorePoints:{
     status:()=>syncRequest('restore-points:status'),

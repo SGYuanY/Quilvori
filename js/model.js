@@ -1,16 +1,34 @@
-/* Model transport. Task prompts and write permissions live in ai-tasks.js. */
+/* Model profiles, task orchestration and recovery. Protocols live in src/model/. */
 (function (root) {
   "use strict";
   const KEY = "nijan-model";
-  const REASONING_EFFORTS = ['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const providers = root.TAModelProviders;
+  const {efforts:REASONING_EFFORTS, geminiModelId, catalogProtocol, tokenLimit, metadata, modelsFromPayload,
+    isLongTask, transportBody, unsupportedEffort, responseText, errorDetail, streamResult, cleanError} = providers;
   const records = [];
   const recordsBySignal = new WeakMap();
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
-  const defaults = {baseUrl:'', model:'', key:'', profile:'default', temperature:.7, protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
+  const defaults = {...providers.defaults, baseUrl:'', model:'', key:'', profile:'default', temperature:.7,
+    protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
+  const privateMaterial = /-----BEGIN [^-]*PRIVATE KEY-----|["']private_key["']\s*:/i;
   function configOf(raw = {}) {
     const cfg = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,raw[key] ?? value]));
-    cfg.protocol = ['auto','responses','chat','gemini','anthropic'].includes(cfg.protocol) ? cfg.protocol : 'auto';
+    for (const [key,value] of Object.entries(providers.defaults)) {
+      if (Object.hasOwn(raw,key) && (raw[key]==null || typeof raw[key]!==typeof value)) throw providers.fail('invalid-provider');
+    }
+    if (['key','baseUrl','model','profile'].some(key=>typeof cfg[key]!=='string')) throw providers.fail('invalid-provider');
+    if (cfg.vertexServiceAccount.length>65536 || ['model','profile','azureDeployment','azureApiVersion','cloudflareAccountId',
+      'vertexProjectId','openRouterTitle'].some(key=>privateMaterial.test(cfg[key]))) throw providers.fail('invalid-service-account');
+    cfg.protocol = providers.protocols.includes(cfg.protocol) ? cfg.protocol : 'auto';
+    const provider=providers.getProvider(raw.providerId ?? providers.inferProvider(cfg.baseUrl,cfg.protocol));
+    if (!provider) throw providers.fail('invalid-provider');
+    cfg.providerId=provider.id;
+    if (raw.providerId && raw.baseUrl==null) cfg.baseUrl=provider.baseUrl;
+    if (raw.providerId && raw.protocol==null) cfg.protocol=provider.protocol;
+    if (!['express','full','proxy'].includes(cfg.vertexAuthMode) || !providers.vertexRegions.includes(cfg.vertexRegion))
+      throw providers.fail('invalid-vertex');
+    cfg.customHeaders=providers.validateHeaders(cfg.customHeaders);
     if (cfg.protocol === 'anthropic' && cfg.reasoningEffort === 'off') cfg.reasoningEffort = 'none';
     cfg.reasoningEffort = REASONING_EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : 'auto';
     cfg.temperature = Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : .7;
@@ -45,12 +63,42 @@
     if(!codec?.registryState || !codec.publishRegistry)throw new Error(credentialError);
     return codec.registryState(diskRegistry);
   };
+  // Keep the original sealedKey envelope and profile binding unchanged. Other
+  // protected values are independently bound to BOTH a profile and a field.
+  const slots = {
+    key:'sealedKey', vertexServiceAccount:'sealedVertexServiceAccount', vertexProxyKey:'sealedVertexProxyKey',
+    customHeaders:'sealedCustomHeaders', baseUrl:'sealedBaseUrl', vertexProxyUrl:'sealedVertexProxyUrl',
+    openRouterReferer:'sealedOpenRouterReferer',
+  };
+  const addresses = new Set(['baseUrl','vertexProxyUrl','openRouterReferer']);
+  const sensitiveUrl = (value,source) => /[?#@]/.test(value) || privateMaterial.test(value) ||
+    [source.key,source.vertexProxyKey].some(key=>key?.length>=8 && value.includes(key));
+  function splitConfig(source) {
+    const config={...source}, secrets={};
+    for (const field of Object.keys(slots)) {
+      const value=config[field];
+      if (addresses.has(field) && !sensitiveUrl(value,source)) continue;
+      delete config[field];
+      if (field==='customHeaders' ? value.length : value)
+        secrets[field]=field==='customHeaders' ? JSON.stringify(value) : value;
+    }
+    return {config,secrets};
+  }
+  async function credentialId(id,field) {
+    if (field==='key') return id;
+    const binding=JSON.stringify([id,field]);
+    if (binding.length<=512) return binding;
+    // A legacy profile id may already be at the desktop vault's length limit.
+    const hash=await root.crypto.subtle.digest('SHA-256',new TextEncoder().encode(binding));
+    return 'field:'+Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  }
   function checkConfig(raw) {
     if(!object(raw))throw new Error(damagedConfig);
     for(const [key,value] of Object.entries(defaults)){
       if(raw[key]==null)continue;
       if(typeof raw[key]!==typeof value && !(typeof value==='number' && typeof raw[key]==='string'))throw new Error(damagedConfig);
     }
+    try { configOf(raw); } catch { throw new Error(damagedConfig); }
   }
   function readConnections(original) {
     if(original===null)return {raw:{},reg:defaultRegistry()};
@@ -76,7 +124,10 @@
       ids.add(row.id);
       checkConfig(row.config);
       if(row.key && row.key!==row.config.key)throw new Error(damagedConfig);
-      if(Object.hasOwn(row,'sealedKey') && (typeof row.sealedKey!=='string' || !row.sealedKey || codec?.malformedEnvelope?.(row.sealedKey)))throw new Error(damagedConfig);
+      for (const slot of Object.values(slots)) {
+        if (Object.hasOwn(row,slot) && (typeof row[slot]!=='string' || !row[slot] || codec?.malformedEnvelope?.(row[slot])))
+          throw new Error(damagedConfig);
+      }
       if(row.models!=null && !Array.isArray(row.models))throw new Error(damagedConfig);
       const models=(row.models || []).map(value=>{
         if(typeof value==='string')return metadata(value);
@@ -108,22 +159,22 @@
   async function encodeRegistry(reg, expected, {cancel, newSlot=false, priorKeys=envelopes}={}) {
     const saved = [], next = new Map();
     for (const row of reg.profiles) {
-      const {key,...config} = row.config;
-      let sealed;
-      if (key) {
-        const prior = priorKeys.get(row.id);
-        if (prior?.key === key) sealed = prior.sealed;
-        else {
-          sealed = await codec.seal(row.id,key);
-          if (await codec.open(row.id,sealed) !== key) throw new Error(credentialError);
+      const {config,secrets}=splitConfig(row.config), protectedFields={};
+      for (const [field,value] of Object.entries(secrets)) {
+        const id=await credentialId(row.id,field), prior=priorKeys.get(id);
+        let sealed=prior?.value===value && prior.sealed;
+        if (!sealed) {
+          sealed=await codec.seal(id,value);
+          if (await codec.open(id,sealed)!==value) throw new Error(credentialError);
         }
-        next.set(row.id,{key,sealed});
+        next.set(id,{value,sealed});
+        protectedFields[slots[field]]=sealed;
       }
-      saved.push({id:row.id,name:row.name,config,models:row.models || [],...(sealed ? {sealedKey:sealed} : {})});
+      saved.push({id:row.id,name:row.name,config,models:row.models || [],...protectedFields});
     }
     const index=expected.index+(newSlot ? 1 : 0);
     const revision=root.crypto.randomUUID();
-    const {key:privateKey,...settings}=reg.active.config;
+    const {config:settings}=splitConfig(reg.active.config);
     const data = JSON.stringify({...settings,format:2,storageRevision:revision,active:reg.active.id,profiles:saved});
     const publish = async () => {
       if (cancel?.()) return;
@@ -163,11 +214,19 @@
   async function openConnections(source) {
     const {raw,reg}=readConnections(source.raw),opened=new Map();
     for (const row of reg.profiles) {
-      if (!row.sealedKey) continue;
-      const key = await codec.open(row.id,row.sealedKey);
-      if(row.config.key && row.config.key!==key)throw new Error(damagedConfig);
-      opened.set(row.id,{key,sealed:row.sealedKey});
-      row.config = {...row.config,key};
+      for (const [field,slot] of Object.entries(slots)) {
+        const sealed=row[slot];
+        if (!sealed) continue;
+        const id=await credentialId(row.id,field);
+        const value=await codec.open(id,sealed);
+        if (typeof value!=='string' || !value) throw new Error(damagedConfig);
+        const plain=splitConfig(row.config).secrets[field];
+        if (plain && plain!==value) throw new Error(damagedConfig);
+        try {
+          row.config[field]=field==='customHeaders' ? providers.validateHeaders(JSON.parse(value)) : value;
+        } catch { throw new Error(damagedConfig); }
+        opened.set(id,{value,sealed});
+      }
     }
     if(raw.key && !reg.profiles.some(row=>row.config.key===raw.key)){
       if(reg.active.config.key)throw new Error(damagedConfig);
@@ -181,8 +240,10 @@
   }
   async function loadConnections(source) {
     const {raw,reg,opened}=await openConnections(source);
-    const migrate=source.raw!==null && (raw.format!==2 || Object.hasOwn(raw,'key') ||
-      (raw.profiles || []).some(row=>Object.hasOwn(row,'key') || Object.hasOwn(row.config,'key')));
+    const unprotected=data=>Object.keys(slots).some(field=>Object.hasOwn(data,field) &&
+      (!addresses.has(field) || sensitiveUrl(data[field] || '',data)));
+    const migrate=source.raw!==null && (raw.format!==2 || unprotected(raw) ||
+      (raw.profiles || []).some(row=>Object.hasOwn(row,'key') || unprotected(row.config)));
     const split=!source.index && !!raw.storageRevision && raw.storageRevision!==source.revision;
     if(split && (source.revision!==null || migrate)){
       await assertStoredSource(source);
@@ -249,11 +310,11 @@
     const src=diskRegistry(),{raw,reg:old}=readConnections(src.raw);
     if(src.index || raw.format===2)throw new Error(credentialError);
     const profiles=reg.profiles.map(row=>{
-      const {key,...config}=row.config, prior=old.profiles.find(p=>p.id===row.id);
-      if(prior?.config.key)config.key=prior.config.key;
-      return {...row,config};
+      const {config}=splitConfig(row.config), prior=old.profiles.find(p=>p.id===row.id);
+      if (prior?.config.key && !privateMaterial.test(prior.config.key)) config.key=prior.config.key;
+      return {id:row.id,name:row.name,config,models:row.models};
     });
-    const {key,...settings}=reg.active.config;
+    const {config:settings}=splitConfig(reg.active.config);
     localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles}));
     transient=reg;
     if (typeof Event === 'function') root.dispatchEvent?.(new Event('quilvori-credential-status'));
@@ -302,16 +363,23 @@
     return job;
   }
   function load() { return configOf(registry().active.config); }
-  function save(next) {
+  const connectionFields = [...Object.keys(providers.defaults),'baseUrl','key'];
+  const sameField=(a,b,key)=>key==='customHeaders' ? JSON.stringify(a[key])===JSON.stringify(b[key]) : a[key]===b[key];
+  const sameCatalog=(a,b)=>catalogProtocol(a.protocol)===catalogProtocol(b.protocol) &&
+    connectionFields.every(key=>sameField(a,b,key));
+  let catalogRevision=0;
+  function save(next={}) {
     const reg = registry(), prev = reg.active.config;
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
-    const updated=configOf({...prev,...next});
-    if ((prev.baseUrl !== updated.baseUrl || prev.model !== updated.model) && !Object.hasOwn(next || {},'contextWindow')) updated.contextWindow=0;
-    if (!credentialIssue && Object.keys(defaults).every(key=>updated[key]===prev[key])) return prev;
-    if (prev.baseUrl !== updated.baseUrl || prev.key !== updated.key || catalogProtocol(prev.protocol) !== catalogProtocol(updated.protocol)) reg.active.models = [];
+    const provider=providers.getProvider(next.providerId), selecting=provider && provider.id!==prev.providerId;
+    const updated=configOf({...prev,...(selecting ? {baseUrl:provider.baseUrl,protocol:provider.protocol} : {}),...next});
+    if ((selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) && !Object.hasOwn(next,'contextWindow'))
+      updated.contextWindow=0;
+    if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
+    if (!sameCatalog(prev,updated)) { reg.active.models=[]; catalogRevision++; }
     reg.active.config=updated;
     persist(reg);
-    return reg.active.config;
+    return configOf(updated);
   }
   function profiles() {
     const reg = registry();
@@ -321,42 +389,17 @@
     const reg = registry(), row = reg.profiles.find(p=>p.id===id);
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
     if (!row) throw new Error('请选择模型配置');
+    catalogRevision++;
     reg.active = row; persist(reg);
   }
   function newProfile(name) {
     if (!name?.trim()) throw new Error('请输入配置名称');
+    if (privateMaterial.test(name)) throw providers.fail('invalid-service-account');
     const reg = registry();
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
+    catalogRevision++;
     reg.active = {id:root.crypto.randomUUID(),name:name.trim(),config:configOf(),models:[]};
     reg.profiles.push(reg.active); persist(reg);
-  }
-  const geminiModelId = id => id.trim().replace(/^models\//,'');
-  function catalogProtocol(protocol) {
-    return protocol === 'gemini' || protocol === 'anthropic' ? protocol : 'openai';
-  }
-  function tokenLimit(...values) {
-    for (const value of values) {
-      if (typeof value !== 'string' && typeof value !== 'number') continue;
-      const n = Number(value);
-      if (Number.isSafeInteger(n) && n > 0) return n;
-    }
-    return 0;
-  }
-  function metadata(item, protocol) {
-    const native = protocol === 'gemini';
-    const id = typeof item === 'string' ? item : String((native && item?.name) || item?.id || item?.name || item?.model || '');
-    const context = tokenLimit(native && item?.inputTokenLimit, protocol === 'anthropic' && item?.max_input_tokens,
-      item?.context_length, item?.context_window, item?.max_context_tokens, item?.max_input_tokens,
-      item?.inputTokenLimit, item?.top_provider?.context_length, item?.context);
-    const maxOutput = tokenLimit(native && item?.outputTokenLimit, protocol === 'anthropic' && item?.max_tokens,
-      item?.max_completion_tokens, item?.max_output_tokens, item?.top_provider?.max_completion_tokens,
-      item?.top_provider?.max_output_tokens, item?.outputTokenLimit, item?.maxTokens, item?.max_tokens);
-    const offered = item?.supported_reasoning_efforts ?? item?.reasoning?.supported_efforts;
-    const recommended = item?.recommended_reasoning_effort ?? item?.default_reasoning_effort ?? item?.reasoning?.default_effort;
-    return {id:native ? geminiModelId(id) : id.trim(),context,
-      ...(maxOutput ? {maxTokens:maxOutput} : {}),
-      ...(protocol === 'anthropic' && typeof item?.display_name === 'string' ? {displayName:item.display_name} : {}),
-      efforts:Array.isArray(offered) ? offered.filter(value=>REASONING_EFFORTS.includes(value)) : [], recommended:REASONING_EFFORTS.includes(recommended) ? recommended : ''};
   }
   function capabilities() {
     const row = registry().active;
@@ -371,85 +414,25 @@
   function usesStudioBudget(task) {
     return task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
   }
-  function isLongTask(task) {
-    return task?.startsWith('create:') || ['edit','pair-review','extract:lore'].includes(task);
-  }
   function tooLarge(task) {
     return new Error(tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。'));
   }
-  function apiRoot(url) {
-    return String(url || "")
-      .trim()
-      .replace(/\/+$/, "")
-      .replace(/\/(?:chat\/completions|responses|models)$/, "");
-  }
-  const protocolError = '接口地址需要以 http:// 或 https:// 开头。';
-  root.TAI18n?.add?.({[protocolError]:{
-    en:'The endpoint must start with http:// or https://.', ja:'接続先の URL は http:// または https:// で始めてください。',
-    ru:'Адрес должен начинаться с http:// или https://.', ko:'주소는 http:// 또는 https://로 시작해야 합니다.',
-    th:'ที่อยู่ต้องขึ้นต้นด้วย http:// หรือ https://',
-  }});
-  function checkedApiRoot(url) {
-    const base = apiRoot(url);
-    if (!/^https?:\/\//i.test(base)) throw new Error(tr(protocolError));
-    return base;
-  }
-  function geminiRoot(url) {
-    const base = checkedApiRoot(url);
-    let endpoint;
-    try { endpoint = new URL(base); }
-    catch { throw new Error(tr(protocolError)); }
-    // Use only the origin and API path, even if a pasted URL includes a query key.
-    const path = endpoint.pathname.replace(/\/+$/,'').replace(/(?:\/(?:openai|models|chat\/completions|responses))+$/i,'');
-    return endpoint.origin + path;
-  }
-  function anthropicRoot(url) {
-    let endpoint;
-    try { endpoint = new URL(checkedApiRoot(url)); }
-    catch { throw new Error(tr(protocolError)); }
-    const path = endpoint.pathname.replace(/\/+$/,'').replace(/\/(?:messages(?:\/count_tokens)?|models)$/i,'');
-    return endpoint.origin + path;
-  }
-  function providerRoot(config) {
-    if (config.protocol === 'anthropic') return anthropicRoot(config.baseUrl);
-    if (config.protocol === 'gemini') return geminiRoot(config.baseUrl);
-    return checkedApiRoot(config.baseUrl);
-  }
-  function modelAuth(config) {
-    if (config.protocol === 'anthropic') return {
-      'x-api-key':config.key, 'anthropic-version':'2023-06-01',
-      ...(!root.nijanDesktop ? {'anthropic-dangerous-direct-browser-access':'true'} : {}),
-    };
-    return config.protocol === 'gemini' ? {'x-goog-api-key':config.key} : {Authorization:`Bearer ${config.key}`};
-  }
   function configured() {
-    const config = load();
-    return !!(apiRoot(config.baseUrl) && config.model && config.key);
+    const reg=registry();
+    return !unlocking && !reg.locked && !credentialIssue && providers.configured(reg.active.config);
   }
   function tokenCountAvailability() {
     const reg = registry(), config = reg.active.config;
     const notReady = () => ({ok:false,code:'not-ready',message:tr('请先在设置里连接模型并解锁密钥。')});
     if (unlocking || reg.locked || credentialIssue) return notReady();
-    if (catalogProtocol(config.protocol) === 'openai')
+    if (!['anthropic','gemini'].includes(config.protocol))
       return {ok:false,code:'unsupported-protocol',message:tr('精准测算需要 Gemini 或 Claude 原生协议。')};
-    if (!config.baseUrl.trim() || !config.model.trim() || !config.key.trim() || credentialDirty) return notReady();
-    return {ok:true};
-  }
-  function modelRows(value, protocol) {
-    if (protocol === 'anthropic') {
-      const list = Array.isArray(value?.data) ? value.data : [];
-      return list.filter(item=>typeof item?.id === 'string' && item.id.trim()).map(item=>metadata(item,protocol));
+    if (credentialDirty || !config.model.trim() || (!config.baseUrl.trim() && config.providerId!=='vertexai')) return notReady();
+    if (config.providerId==='vertexai') {
+      try { providers.validateConnection(config); } catch(error) {return {ok:false,code:error.code,message:error.message};}
     }
-    const list = Array.isArray(value)
-      ? value
-      : (value && (value.data || value.models)) || [];
-    if (!Array.isArray(list)) return [];
-    return list.filter(item => protocol !== 'gemini' || item?.supportedGenerationMethods === undefined ||
-      (Array.isArray(item.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent')))
-      .map(item=>metadata(item,protocol)).filter(row=>row.id);
-  }
-  function modelsFromPayload(value, protocol) {
-    return [...new Set(modelRows(value,protocol).map(row=>row.id))];
+    try { providers.modelAuth(config); } catch { return notReady(); }
+    return {ok:true};
   }
   function allowsAdult() {
     return load().profile !== "strict";
@@ -514,14 +497,6 @@
       root.dispatchEvent(new CustomEvent("nijan-task", { detail: record }));
     } catch (_) {}
   }
-  function piece(value) {
-    if (typeof value === "string") return value;
-    if (Array.isArray(value)) return value.map(piece).join("");
-    if (value && typeof value === "object")
-      return piece(value.text || value.content || "");
-    return "";
-  }
-  const unsupportedEffort = '当前模型或接口不支持所选推理强度，请换一个档位或选择跟随模型。';
   const rasterTypes = new Set(['image/png','image/jpeg','image/webp','image/gif']);
   const invalidImage = '请选择有效的本地 PNG、JPEG、WebP 或 GIF 图片。';
   function imageBlock(image) {
@@ -554,18 +529,6 @@
       return {...message,content};
     });
   }
-  function openAIInput(messages, responses) {
-    return messages.map(message => {
-      if (!Array.isArray(message.content)) return message;
-      const content = message.content.map(part => {
-        if (part.type === 'text') return {type:responses ? 'input_text' : 'text',text:part.text};
-        const url = 'data:'+part.mimeType+';base64,'+part.data;
-        return responses ? {type:'input_image',image_url:url} : {type:'image_url',image_url:{url}};
-      });
-      return {...message,content};
-    });
-  }
-  const asBlocks = content => typeof content === 'string' ? [{type:'text',text:content}] : content;
   function redactImages(value, images) {
     if (!images.length || !value) return value;
     for (const image of images) value=value.split(image.data).join('[redacted]');
@@ -574,95 +537,6 @@
         if (images.some(image=>image.data.includes(token))) return '[redacted]';
         return token;
       });
-  }
-  function geminiInput(messages) {
-    const instructions = [], contents = [];
-    for (const message of messages) {
-      if (message.role === 'system') {
-        const text = piece(message.content);
-        if (text) instructions.push(text);
-        continue;
-      }
-      const parts = Array.isArray(message.content) ? message.content.map(part=>part.type==='image'
-        ? {inlineData:{mimeType:part.mimeType,data:part.data}} : {text:part.text}) : [{text:piece(message.content)}];
-      if (!parts.some(part=>part.text || part.inlineData)) continue;
-      const role = message.role === 'assistant' ? 'model' : 'user';
-      const previous = contents.at(-1);
-      if (previous?.role === role) previous.parts.push(...parts);
-      else contents.push({role,parts});
-    }
-    return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}), contents};
-  }
-  function geminiBody(messages, config, effort, creative) {
-    const thinkingConfig = effort === 'none' ? {thinkingBudget:0} : {includeThoughts:true};
-    if (effort === 'max') throw new Error(tr(unsupportedEffort));
-    else if (effort !== 'auto' && effort !== 'none') thinkingConfig.thinkingLevel = effort.toUpperCase();
-    return {
-      ...geminiInput(messages), generationConfig:{thinkingConfig, ...(creative ? {temperature:config.temperature} : {})},
-    };
-  }
-  function anthropicInput(messages) {
-    const system = [], turns = [];
-    for (const message of messages) {
-      const role = message.role, text = piece(message.content);
-      const mixed = Array.isArray(message.content) && message.content.some(part=>part.type==='image');
-      if (!mixed && !text.trim()) continue;
-      if (role === 'system') system.push(text);
-      else if (role === 'user' || role === 'assistant') {
-        const content = mixed ? message.content.map(part=>part.type==='text' ? part :
-          {type:'image',source:{type:'base64',media_type:part.mimeType,data:part.data}}) : text;
-        const previous = turns.at(-1);
-        if (previous?.role !== role) turns.push({role,content});
-        else if (typeof previous.content==='string' && typeof content==='string') previous.content += '\n\n'+content;
-        else previous.content = [...asBlocks(previous.content),...asBlocks(content)];
-      }
-    }
-    // A nonempty user turn is required even for system-only prompts and imported greetings.
-    if (turns[0]?.role !== 'user') turns.unshift({role:'user',content:'.'});
-    return {...(system.length ? {system:system.join('\n\n')} : {}), messages:turns};
-  }
-  const claudeBudgets = {minimal:1024, low:1024, medium:2048, high:4096, xhigh:4096, max:4096};
-  const thinkingFallback = '当前模型无法使用扩展思考，已关闭思考继续。';
-  const claudeTemperature = config => Math.max(0,Math.min(1,config.temperature));
-  function anthropicBody(messages, config, record, creative, outputLimit) {
-    const budget = claudeBudgets[record.reasoningEffort] || 0;
-    const long = isLongTask(record.task);
-    const target = long ? 16384 : Math.max(creative ? 8192 : 4096,budget + 1024);
-    const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(target,outputLimit) : target;
-    const body = {model:config.model,...anthropicInput(messages),max_tokens:maxTokens,stream:true};
-    // Claude requires at least 1,024 thinking tokens. Keep 75% for long structured replies.
-    const thinkingRoom = long ? Math.floor(maxTokens / 4) : Math.max(1024,maxTokens-1024);
-    if (budget && maxTokens > 1024 && thinkingRoom >= 1024) {
-      body.thinking = {type:'enabled',budget_tokens:Math.min(budget,thinkingRoom)};
-    } else {
-      body.temperature = claudeTemperature(config);
-      if (budget) record.transportNote = thinkingFallback;
-    }
-    return body;
-  }
-  function transportBody(protocol, messages, config, record, creative, outputLimit, json) {
-    const effort = record.reasoningEffort;
-    const limit = isLongTask(record.task) && outputLimit;
-    if (protocol === 'gemini') {
-      const body = geminiBody(messages, config, effort, creative);
-      if (limit) body.generationConfig.maxOutputTokens = limit;
-      if (json) body.generationConfig.responseMimeType = 'application/json';
-      return body;
-    }
-    if (protocol === 'anthropic') return anthropicBody(messages, config, record, creative, outputLimit);
-    if (protocol === 'responses') {
-      const body = {model:config.model,input:openAIInput(messages,true),stream:true,store:false};
-      if (limit) body.max_output_tokens = limit;
-      if (json) body.text = {format:{type:'json_object'}};
-      if (effort !== 'auto') body.reasoning = {effort};
-      return body;
-    }
-    const body = {model:config.model,messages:openAIInput(messages,false),stream:true};
-    if (limit) body.max_completion_tokens = limit;
-    if (json) body.response_format = {type:'json_object'};
-    if (creative) body.temperature = config.temperature;
-    if (effort !== 'auto') body.reasoning_effort = effort;
-    return body;
   }
   function isCopilot(task) {return task==='copilot:clarify' || task==='copilot:revise';}
   // One placeholder character keeps native protocols from dropping an empty user turn.
@@ -674,121 +548,6 @@
     const outputLimit = tokenLimit(capabilities().maxTokens);
     return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
       {task,reasoningEffort:effort}, task.startsWith('create:'), outputLimit, true)).length)) - 1;
-  }
-  const geminiBlocks = new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII','IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION']);
-  const truncatedOutput = '模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
-  function anthropicStop(reason, record) {
-    record.stopReason = reason;
-    if (reason === 'refusal') throw Object.assign(new Error(tr('Claude 已因内容限制拦截本次请求，原稿已保留。')),{code:'safety-blocked'});
-    if (reason !== 'end_turn' && reason !== 'stop_sequence') throw incomplete(tr(truncatedOutput));
-  }
-  function anthropicBlock(block, record) {
-    if ((block?.type === 'text_delta' || block?.type === 'text') && typeof block.text === 'string' && block.text) {
-      record.output += block.text;
-      record.phase = 'writing';
-    } else if ((block?.type === 'thinking_delta' || block?.type === 'thinking') && typeof block.thinking === 'string' && block.thinking) {
-      record.reasoning += block.thinking;
-      record.phase = 'reasoning';
-    }
-  }
-  function receiveGemini(data, record) {
-    if (!object(data) || data.error) checkCompletion(data,'gemini');
-    const candidate = data.candidates?.[0], finish = candidate?.finishReason;
-    if (object(data.usageMetadata)) record.usage = {...record.usage,...data.usageMetadata};
-    const block = data.promptFeedback?.blockReason;
-    if ((block && block !== 'BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish)) {
-      throw Object.assign(new Error(tr('Gemini 已因内容限制拦截本次请求，原稿已保留。')), {code:'safety-blocked'});
-    }
-    const parts = candidate?.content?.parts ?? [];
-    if (!Array.isArray(parts)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
-    for (const part of parts) {
-      if (typeof part?.text !== 'string' || !part.text) continue;
-      if (part.thought === true) {
-        record.reasoning += part.text;
-        record.phase = 'reasoning';
-      } else {
-        record.output += part.text;
-        record.phase = 'writing';
-      }
-    }
-    if (finish && finish !== 'STOP' && finish !== 'FINISH_REASON_UNSPECIFIED') throw incomplete(tr(truncatedOutput));
-    return finish === 'STOP';
-  }
-  function extract(data, protocol) {
-    if (protocol === "responses") {
-      const output = Array.isArray(data.output) ? data.output : [];
-      const messages = output.filter(item => item.type === 'message' && (!item.role || item.role === 'assistant'));
-      const refusal = messages.flatMap(item => item.content || []).find(part => part.type === 'refusal');
-      if (refusal?.refusal) throw new Error(refusal.refusal);
-      return {
-        text:
-          piece(data.output_text) ||
-          messages
-            .map((item) =>
-              piece(
-                (item.content || []).filter(
-                  (part) => part.type === "output_text" || part.type === "text",
-                ),
-              ),
-            )
-            .join("\n"),
-        reasoning: output
-          .filter((item) => item.type === "reasoning")
-          .map((item) => piece(item.summary) || piece(item.content))
-          .filter(Boolean)
-          .join("\n"),
-      };
-    }
-    const message =
-      (data.choices && data.choices[0] && data.choices[0].message) || {};
-    const parts = chatPart(message);
-    if (!parts.reasoning) parts.reasoning = piece(data.reasoning_content);
-    return parts;
-  }
-  function chatPart(message) {
-    const content = message.content;
-    const refusal=message.refusal || (Array.isArray(content) && content.find(part=>part?.type==='refusal')?.refusal);
-    if (refusal) throw new Error(piece(refusal));
-    const hidden = Array.isArray(content) ? content.filter(part => /^(reasoning|thinking)/.test(part?.type || '')) : [];
-    const visible = hidden.length ? content.filter(part => !hidden.includes(part)) : content;
-    return {
-      text: piece(visible),
-      reasoning: piece(message.reasoning_content) || piece(message.reasoning) || piece(hidden.map(part => part.text || part.thinking)),
-    };
-  }
-  function cleanError(message, config) {
-    let messageText = String(message || '请求失败');
-    if (config.key) messageText = messageText.split(config.key).join('[redacted]');
-    return messageText.replace(/\bBearer\s+\S+/gi,'Bearer [redacted]').slice(0,500);
-  }
-  function incomplete(message) {
-    return Object.assign(new Error(message),{code:'incomplete-output'});
-  }
-  function checkCompletion(data, protocol) {
-    if (!data || typeof data !== "object" || Array.isArray(data))
-      throw new Error("接口返回了无效的响应。");
-    if (data.error)
-      throw new Error(
-        typeof data.error === "string"
-          ? data.error
-          : data.error.message || "接口未完成请求。",
-      );
-    if (protocol === "responses") {
-      if(data.incomplete_details?.reason==='content_filter') throw Object.assign(incomplete(tr(truncatedOutput)),{code:'safety-blocked'});
-      if (
-        (data.status && data.status !== "completed") ||
-        (data.output || []).some(
-          (item) => item.status === "incomplete" || item.status === "failed",
-        )
-      )
-        throw incomplete("模型输出未完成，原稿已保留。");
-    } else {
-      const finish =
-        data.choices && data.choices[0] && data.choices[0].finish_reason;
-      if (finish==='content_filter') throw Object.assign(incomplete(tr(truncatedOutput)),{code:'safety-blocked'});
-      if (finish && finish !== "stop")
-        throw incomplete(truncatedOutput);
-    }
   }
   const tr = (text,vars) => root.TAI18n ? root.TAI18n.t(text,vars) : text;
 
@@ -866,250 +625,6 @@
     };
   }
 
-  async function readBody(response, activity, consume, interrupted) {
-    const reader = response.body?.getReader();
-    if (!reader) return;
-    const decoder = new TextDecoder();
-    const cancel = () => { reader.cancel().catch(() => {}); };
-    activity.signal.addEventListener('abort',cancel,{once:true});
-    try {
-      while (true) {
-        activity.signal.throwIfAborted();
-        let chunk;
-        try { chunk = await reader.read(); }
-        catch (error) {
-          if (interrupted && !activity.signal.aborted) throw incomplete(tr(interrupted));
-          throw error;
-        }
-        activity.signal.throwIfAborted();
-        if (chunk.done) { consume(decoder.decode(),true); break; }
-        if (!chunk.value.byteLength) continue;
-        activity.receive?.(chunk.value.byteLength);
-        const done = consume(decoder.decode(chunk.value,{stream:true}),false,cancel);
-        activity.progress?.();
-        if (done) { cancel(); break; }
-      }
-    } finally {
-      activity.signal.removeEventListener('abort',cancel);
-      reader.releaseLock();
-    }
-  }
-
-  async function responseText(response, activity, limit = Infinity) {
-    let text = '';
-    await readBody(response,activity,part => {
-      text += part.slice(0,limit - text.length);
-      return text.length >= limit;
-    });
-    return text;
-  }
-
-  async function errorDetail(response, activity, config) {
-    const text = await responseText(response,activity,8192);
-    let message;
-    try {
-      const data = JSON.parse(text), error = data?.error;
-      message = (typeof error === 'string' ? error : error?.message) || data?.message;
-      if (typeof error?.param === 'string') message = [message,error.param].filter(Boolean).join(' ');
-      if (config.protocol === 'gemini' && [400,422].includes(response.status) && Array.isArray(error?.details)) {
-        // Google may identify the rejected option only in a BadRequest field violation.
-        for (const detail of error.details) {
-          if (!Array.isArray(detail?.fieldViolations)) continue;
-          for (const violation of detail.fieldViolations)
-            message = [message,violation?.field,violation?.description].filter(value=>typeof value==='string' && value).join(' ');
-        }
-      }
-      if (error?.code) message = message ? message + ' (' + error.code + ')' : error.code;
-    } catch (_) {}
-    return cleanError(message || text.trim() || response.statusText,config);
-  }
-
-  // Retry a rejected optional field only while it is still present, never on a generic bad request.
-  function removeRejectedFormat(parameters, protocol, detail) {
-    const field = protocol === 'gemini' ? 'responseMimeType' : protocol === 'responses' ? 'text' : 'response_format';
-    if (!Object.hasOwn(parameters,field)) return false;
-    const named = protocol === 'gemini' ? /response[\s_-]*mime[\s_-]*type/i :
-      protocol === 'responses' ? /text[.\s_-]+format|['"]text['"]/i : /response[\s_-]*format/i;
-    if (!named.test(detail) && !/json[_ -](object|mode)/i.test(detail)) return false;
-    delete parameters[field];
-    return true;
-  }
-
-  async function streamResult(response, protocol, record, activity) {
-    if (
-      !String(response.headers.get("content-type") || "").toLowerCase().includes(
-        "text/event-stream",
-      )
-    ) {
-      const text = await responseText(response,activity);
-      let data;
-      try { data = JSON.parse(text); }
-      catch (_) { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
-      if (protocol === 'gemini') {
-        let stopped = false;
-        for (const frame of Array.isArray(data) ? data : [data]) {
-          if (receiveGemini(frame,record)) stopped = true;
-        }
-        if (!stopped) throw incomplete(tr(truncatedOutput));
-        return {text:record.output,reasoning:record.reasoning};
-      }
-      if(!object(data) || data.error)checkCompletion(data,protocol);
-      if (protocol === 'anthropic') {
-        if (!Array.isArray(data.content)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
-        for (const block of data.content) anthropicBlock(block,record);
-        record.usage = data.usage;
-        anthropicStop(data.stop_reason,record);
-        return {text:record.output,reasoning:record.reasoning};
-      }
-      const parts=extract(data,protocol);
-      record.output=parts.text;
-      record.reasoning=parts.reasoning;
-      record.usage = data.usage;
-      checkCompletion(data, protocol);
-      return parts;
-    }
-    let buffer = "",
-      skipNextLF = false,
-      scanned = 0,
-      eventName = "",
-      eventData = [],
-      finished = false,
-      choiceFinished = false;
-    // Responses can repeat a delta as a complete part, item and final response.
-    // Use the protocol positions so a snapshot replaces only its own text.
-    const outputParts=new Map();
-    let unfinishedItem=false;
-    function updatePart(outputIndex=0,contentIndex=0,part,append=false){
-      if(typeof part!=='string')return;
-      if(!outputParts.has(outputIndex))outputParts.set(outputIndex,new Map());
-      const item=outputParts.get(outputIndex);
-      item.set(contentIndex,append?(item.get(contentIndex)||'')+part:part);
-    }
-    const ordered=parts=>Array.from(parts).sort(([a],[b])=>a-b).map(([,value])=>value);
-    function updateResponse(value){
-      const {type,output_index,content_index}=value;
-      if(type==='response.output_text.delta' || type==='response.output_text.done'){
-        updatePart(output_index,content_index,type.endsWith('.delta')?value.delta:value.text,type.endsWith('.delta'));
-      }else if(type==='response.content_part.done' || type==='response.output_item.done'){
-        const item=value.item;
-        if(item && (item.type!=='message' || (item.role && item.role!=='assistant')))return;
-        const parts=item?.content || [value.part];
-        parts.forEach((part,index)=>{
-          if(part?.type==='refusal')throw new Error(part.refusal || tr('模型没有返回正文，原稿已保留。'));
-          if(part?.type==='output_text' || part?.type==='text')updatePart(output_index,item?index:content_index,part.text);
-        });
-      }else return;
-      record.output=ordered(outputParts).map(item=>ordered(item).join('')).join('\n');
-      // The terminal event carries the reason, including a possible safety refusal.
-      if(value.item?.status==='incomplete' || value.item?.status==='failed')unfinishedItem=true;
-    }
-    const event = () => {
-      if (!eventData.length) return;
-      const raw = eventData.join("\n").trim(), type = eventName;
-      eventData = [];
-      eventName = "";
-      if (!raw) return;
-      if (raw === "[DONE]") {
-        if (protocol === "chat" || (protocol === "gemini" && choiceFinished)) finished = true;
-        return;
-      }
-      let value;
-      try { value = JSON.parse(raw); }
-      catch { throw new Error(tr('接口未返回完整的 JSON 响应。')); }
-      if (!object(value)) throw new Error(tr('接口未返回完整的 JSON 响应。'));
-      if (type && !value.type) value.type = type;
-      if (
-        value.error ||
-        value.type === "error" ||
-        value.type === "response.failed"
-      )
-        throw new Error(
-          (typeof value.error === 'string' ? value.error : value.error?.message) ||
-          value.message || value.response?.error?.message || tr('模型输出未完成，原稿已保留。'),
-        );
-      if (protocol === 'gemini') {
-        if (receiveGemini(value,record)) choiceFinished = true;
-        return;
-      }
-      if (protocol === 'anthropic') {
-        if (value.type === 'content_block_delta') anthropicBlock(value.delta,record);
-        if (value.type === 'content_block_start') anthropicBlock(value.content_block,record);
-        if (value.type === 'message_start') record.usage = value.message?.usage;
-        if (value.type === 'message_delta') {
-          if (value.usage) record.usage = {...record.usage,...value.usage};
-          if (value.delta?.stop_reason) anthropicStop(value.delta.stop_reason,record);
-        }
-        if (value.type === 'message_stop') finished = true;
-        return;
-      }
-      if (protocol === "chat") {
-        const choice=value.choices?.[0];
-        const delta=chatPart(choice?.delta || {});
-        record.output+=delta.text;
-        record.reasoning+=delta.reasoning;
-        if(choice?.message){
-          const snapshot=chatPart(choice.message);
-          if(snapshot.text)record.output=snapshot.text;
-          if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
-        }
-        checkCompletion(value,protocol);
-        if (choice?.finish_reason) choiceFinished = true;
-        if (value.usage) record.usage = value.usage;
-      } else {
-        if (value.type === 'response.refusal.delta' || value.type === 'response.refusal.done')
-          throw new Error(value.delta || value.refusal || tr('模型没有返回正文，原稿已保留。'));
-        updateResponse(value);
-        if (
-          value.type === "response.reasoning_summary_text.delta" ||
-          value.type === "response.reasoning_text.delta"
-        )
-          record.reasoning += value.delta || "";
-        if (value.type === "response.completed" || value.type === "response.incomplete") {
-          const final=value.response;
-          if(object(final)){
-            const snapshot=extract(final,protocol);
-            if(snapshot.text)record.output=snapshot.text;
-            if(snapshot.reasoning)record.reasoning=snapshot.reasoning;
-            record.usage=final.usage;
-          }
-          if(value.type==='response.incomplete' && final?.incomplete_details?.reason==='content_filter')checkCompletion(final,protocol);
-          if(unfinishedItem || value.type==='response.incomplete')throw incomplete(tr('模型输出未完成，原稿已保留。'));
-          checkCompletion(final,protocol);
-          finished = true;
-        }
-      }
-      if (record.output) record.phase = 'writing';
-      else if (record.reasoning) record.phase = 'reasoning';
-    };
-    // A line may span reads, including the CR and LF of a single separator.
-    function line(value) {
-      if (value === '') { event(); eventName = ''; }
-      else if (value.startsWith('data:')) eventData.push(value.slice(5).replace(/^ /,''));
-      else if (value.startsWith('event:')) eventName = value.slice(6).trim();
-    }
-    await readBody(response,activity,(part,eof,endRead) => {
-      if (skipNextLF && part) { if (part[0] === '\n') part = part.slice(1); skipNextLF = false; }
-      buffer += part;
-      let start = 0;
-      for (let i = scanned; i < buffer.length; i++) {
-        if (buffer[i] !== '\n' && buffer[i] !== '\r') continue;
-        line(buffer.slice(start,i));
-        if (finished) return true;
-        if (buffer[i] === '\r') {
-          if (buffer[i + 1] === '\n') i++;
-          else if (i + 1 === buffer.length) skipNextLF = true;
-        }
-        start = i + 1;
-      }
-      buffer = buffer.slice(start);
-      scanned = buffer.length;
-      if (eof && !finished) { if (buffer) line(buffer); event(); }
-      if (!eof && choiceFinished && !finished) activity.waitForTrailer(endRead);
-      return finished;
-    },protocol === 'anthropic' ? '连接在输出完成前中断，原稿已保留。' : undefined);
-    if (!finished && !choiceFinished) throw incomplete("连接在输出完成前中断，原稿已保留。");
-    return {text:record.output,reasoning:record.reasoning};
-  }
   // Keep the original system and user turns intact. Only when the whole fragment
   // would exceed the wire limit, send its largest fitting suffix as the anchor.
   // Stitch against the entire local response regardless of the transmitted length.
@@ -1140,21 +655,26 @@
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
     const privateText=isCopilot(opts.task) || isStatusTask(opts.task);
-    const redact = value=>privateText && typeof value==='string' ? root.TASystemMessages.redact(value,[config.key],Number.MAX_SAFE_INTEGER) : images.length && typeof value==='string'
-      ? redactImages(config.key ? value.split(config.key).join('[redacted]') : value,images) : value;
+    const redact = value => {
+      if (typeof value!=='string') return value;
+      const secrets=providers.secrets(config,false);
+      if (privateText) return root.TASystemMessages.redact(value,secrets,Number.MAX_SAFE_INTEGER);
+      return redactImages(removeSecrets(value,secrets),images);
+    };
     const safeMetadata = value=>{
-      if (!images.length && !privateText) return value;
       if (Array.isArray(value)) return value.map(safeMetadata);
-      if (object(value)) return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key),safeMetadata(item)]));
+      if (object(value)) {
+        const entries=Object.entries(value);
+        const cleaned=entries.map(([key,item])=>[redact(key),safeMetadata(item)]);
+        return cleaned.every(([key,item],i)=>entries[i][0]===key && entries[i][1]===item) ? value : Object.fromEntries(cleaned);
+      }
       return redact(value);
     };
-    const nativeClaude = config.protocol === 'anthropic';
     const info = capabilities(), outputLimit = tokenLimit(info.maxTokens);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
-    if (!apiRoot(config.baseUrl) || !config.model || !config.key) throw new Error(tr("先在设置里连接，并选一个模型。"));
+    providers.validateConnection(config);
     const nativeGemini = config.protocol === 'gemini';
-    const base = providerRoot(config);
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
@@ -1167,7 +687,7 @@
       bytesReceived: 0,
       httpStatus: null,
       idleMs: Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : config.idleMinutes * 60000,
-      model: config.model,
+      model: redact(config.model),
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
       output: "",
@@ -1177,25 +697,25 @@
     records.push(record);
     if(opts.signal)recordsBySignal.set(opts.signal,record);
     if (records.length > 24) records.shift();
-    let privateStream;
-    const publishProgress=()=>{if(privateStream){
-      record.phase=privateStream.phase;
-      record.reasoning=redact(privateStream.reasoning);
-      record.output=redact(privateStream.output);
-    }};
-    const activity = watchActivity(record,record.idleMs,opts.signal,privateText?publishProgress:null);
+    // An upstream can echo a token in text, thoughts or usage. Only publish
+    // sanitized snapshots, keeping the raw decoder state local to this call.
+    let streamRecord;
+    const publishProgress=()=>{
+      if (!streamRecord) return;
+      record.phase=streamRecord.phase;
+      record.reasoning=redact(streamRecord.reasoning);
+      record.output=redact(streamRecord.output);
+      for (const key of ['usage','stopReason','transportNote'])
+        if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
+    };
+    const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
     try {
       const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
       let result;
       for (let index = 0; index < protocols.length; index += 1) {
         const protocol = protocols[index];
         record.protocol = protocol;
-        let url;
-        if (nativeGemini) {
-          const model = geminiModelId(config.model);
-          if (!model) throw new Error(tr('先选择一个模型。'));
-          url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-        } else url = base + (nativeClaude ? '/messages' : protocol === 'responses' ? '/responses' : '/chat/completions');
+        const url = providers.requestUrl(config,protocol);
         const build = turns => transportBody(protocol,turns,config,record,opts.creative,outputLimit,opts.json ?? isLongTask(record.task));
         const body = opts.continuation ? continuationBody(build,messages,wireLimit,record) : build(messages);
         const request = async () => {
@@ -1203,24 +723,13 @@
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (payload.length > wireLimit) throw tooLarge(opts.task);
           activity.begin();
-          const response = await fetch(
-            url,
-            {
-              method: "POST",
-              signal: activity.signal,
-              ...(nativeGemini || nativeClaude ? {redirect:'error'} : {}),
-              headers: {
-                ...modelAuth(config),
-                "Content-Type": "application/json",
-                Accept: "text/event-stream, application/json",
-              },
-              body: payload,
-            },
-          );
+          const response = await providers.request(config,url,{
+            method:'POST',signal:activity.signal,body:payload,
+            headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
+          });
           activity.headers(response.status);
           return response;
         };
-        const parameters = nativeGemini ? body.generationConfig : body;
         let response, detail;
         for (;;) {
           response = await request();
@@ -1231,38 +740,7 @@
               /unsupported|not (?:support|allow|accept|enable|permi)|does(?:n.t| not) (?:support|accept)|only|unknown|unexpected|invalid.*(?:type|field)|不支持|不接受/i.test(detail)) {
             throw new Error(tr('当前模型不支持图片输入，请在设置中切换到视觉模型后重试。'));
           }
-          if (!nativeClaude && [400,422].includes(response.status) &&
-              /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail)) {
-            if (removeRejectedFormat(parameters,protocol,detail)) {
-              record.transportNote = '接口不支持 JSON 模式，已移除此参数重试。';
-              continue;
-            }
-            const maxField = nativeGemini ? 'maxOutputTokens' : protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens';
-            if (Object.hasOwn(parameters,maxField) && detail.includes(maxField)) {
-              delete parameters[maxField];
-              record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
-              continue;
-            }
-          }
-          if (response.status !== 400) break;
-          if (nativeClaude && body.thinking && /thinking|budget_tokens/i.test(detail) &&
-              /invalid|unsupported|not (?:supported|allowed|permitted|available)|does not support|cannot|must|unknown|unexpected|extra inputs|不支持|无效/i.test(detail)) {
-            delete body.thinking;
-            body.temperature = claudeTemperature(config);
-            record.transportNote = thinkingFallback;
-            continue;
-          }
-          const unsupported = /unsupported|not supported|does not support|only.*default|不支持/i.test(detail) ||
-            (nativeGemini && /not (?:allowed|available|enabled)|unknown (?:name|field|parameter)|cannot find field/i.test(detail));
-          if (!unsupported) break;
-          // Each option is removed at most once, and only after its own rejection.
-          if (Object.hasOwn(parameters,'temperature') && /temperature/i.test(detail)) {
-            delete parameters.temperature;
-            record.transportNote ||= "接口不支持温度参数，已使用模型默认值。";
-          } else if (nativeGemini && record.reasoningEffort === 'auto' && parameters.thinkingConfig &&
-                     /thinking[\s_-]*config|include[\s_-]*thoughts|\bthinking\b/i.test(detail)) {
-            delete parameters.thinkingConfig;
-          } else break;
+          if (!providers.retryWithoutOption(body,protocol,config,record,response.status,detail)) break;
         }
         if (!response.ok) {
           if (response.status === 400 && record.reasoningEffort !== 'auto' &&
@@ -1276,16 +754,12 @@
           )
             continue;
           if (images.length) throw new Error('HTTP '+response.status+' · '+tr('图片请求失败，请检查模型设置后重试。'));
-          if (nativeClaude) throw new Error('HTTP ' + response.status + ' · ' + detail);
-          throw new Error(`接口返回 ${response.status}：${detail}`);
+          throw providers.diagnose(detail,config,response.status);
         }
-        // Providers can echo input in streamed text or errors. Publish image replies only after redaction.
-        const streamRecord = privateText ? (privateStream={...record}) : images.length ? {...record} : record;
-        result = await streamResult(response, protocol, streamRecord, activity);
-        if (images.length || privateText) {
-          for (const key of ['usage','stopReason','transportNote']) if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
-          result = {text:redact(result.text),reasoning:redact(result.reasoning)};
-        }
+        streamRecord={...record};
+        await streamResult(response,protocol,streamRecord,activity);
+        publishProgress();
+        result={text:record.output,reasoning:record.reasoning};
         break;
       }
       result = separateThoughts(result);
@@ -1315,7 +789,7 @@
       record.output=partial.text;
       if (opts.continuation && record.output.trim() && record.errorCode==='incomplete-output')
         record.output=root.TAJsonRecovery.join(opts.continuation.output,record.output);
-      retainRequest(record,messages,opts,config.key);
+      retainRequest(record,messages,opts,providers.secrets(config,false));
       await root.TACreationRecords?.save(record);
       notify(record);
       const wrapped = new Error(record.error);
@@ -1328,25 +802,33 @@
   }
   // Persist only the task prompt and data that actually went to the model.
   // Never serialize transport options, connection profiles, headers or image blocks.
-  function safeText(text, key) {
-    if (typeof text !== 'string') return text;
-    // Some local servers use a one-letter placeholder. Do not rewrite every
-    // occurrence of that letter in JSON field names and manuscript text.
-    const short = key && key.length < 8;
-    const literal = short && key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
-    const clean = short ? text.replace(new RegExp('(?<![\\w-])'+literal+'(?![\\w-]|"\\s*:)', 'g'),'[redacted]') :
-      key ? text.split(key).join('[redacted]') : text;
-    return clean.replace(/\bBearer\s+[^\s"',;<>}\]]+/gi,'Bearer [redacted]')
-      .replace(/(["']?(?:x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi,'$1[redacted]');
+  function removeSecrets(text, secrets) {
+    if (typeof text!=='string') return text;
+    // A local server may use a one-letter key or a numeric header. Preserve
+    // property names, authored words and numbers when filtering model output.
+    for (const secret of secrets) {
+      if (secret.length>=8 || text===secret) text=text.split(secret).join('[redacted]');
+    }
+    return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,'[redacted]');
   }
-  function retainRequest(record, messages, options, key) {
+  function safeText(text, secrets) {
+    if (typeof text!=='string') return text;
+    text=removeSecrets(text,secrets);
+    for (const secret of secrets) if (secret.length<8) {
+      const literal=secret.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
+      text=text.replace(new RegExp('(?<![\\w-])'+literal+'(?![\\w-]|"\\s*:)', 'g'),'[redacted]');
+    }
+    return text.replace(/\bBearer\s+[^\s"',;<>}\]]+/gi,'Bearer [redacted]')
+      .replace(/(["']?(?:private_key|x-goog-api-key|x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi,'$1[redacted]');
+  }
+  function retainRequest(record, messages, options, secrets) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:')) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
     if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
         messages.some(message=>typeof message.content!=='string')) return;
-    const clean = text=>safeText(text,key);
+    const clean = text=>safeText(text,secrets);
     const snapshot = value=>JSON.parse(JSON.stringify(value,(name,item)=>
-      /^(?:api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : clean(item)));
+      /^(?:private_key|x-goog-api-key|api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : clean(item)));
     for (const name of ['output','reasoning','workBrief','label','error','scope','model']) record[name]=clean(record[name]);
     try {
       const context = JSON.parse(messages[1].content);
@@ -1539,7 +1021,7 @@
     ];
     if (resume) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
-    const key=load().key;
+    const secrets=providers.secrets(load(),false);
     const response = await complete(messages,
       Object.assign({}, options, {
         task,
@@ -1585,7 +1067,7 @@
         }
         if(!recoverable && report.code==='invalid-output'){
           response.record.errorCode=report.code;
-          retainRequest(response.record,messages,options || {},key);
+          retainRequest(response.record,messages,options || {},secrets);
         }
         await root.TACreationRecords?.save(response.record);
         notify(response.record);
@@ -1613,57 +1095,62 @@
         error.code === "needs-input" ? "needs_input" : "error";
       response.record.error = error.message;
       response.record.errorCode = error.code || 'invalid-output';
-      retainRequest(response.record,messages,options || {},key);
+      retainRequest(response.record,messages,options || {},secrets);
       await root.TACreationRecords?.save(response.record);
       notify(response.record);
       throw error;
     }
   }
-  async function listModels() {
+  async function listModels({signal}={}) {
     if (unlocking) await ready;
-    const active=registry().active, profileId=active.id, config=configOf(active.config);
+    const active=registry().active, config=configOf(active.config), revision=++catalogRevision, epoch=generation;
     if (codec) await flushCredentials();
-    if (!config.baseUrl || !config.key)
-      throw new Error("先填写接口地址和密钥。");
-    const catalog = catalogProtocol(config.protocol), native = catalog !== 'openai';
-    const base = providerRoot(config);
-    const controller = new AbortController(),
-      timer = setTimeout(() => controller.abort(), 20000);
+    providers.validateConnection(config,false);
+    const controller=new AbortController(), cancel=()=>controller.abort();
+    const timer=setTimeout(cancel,20000);
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort',cancel,{once:true});
     try {
-      const rows = [], names = new Set(), seenTokens = new Set();
-      let pageToken = '';
-      for (let page = 0; page < 5; page++) {
-        const cursorName = catalog === 'anthropic' ? 'after_id' : 'pageToken';
-        const query = pageToken ? '?' + cursorName + '=' + encodeURIComponent(pageToken) : '';
-        const response = await fetch(base + '/models' + query, {
-          method:'GET', signal:controller.signal, headers:modelAuth(config), ...(native ? {redirect:'error'} : {}),
-        });
-        if (!response.ok) {
-          if (catalog === 'anthropic') throw new Error('HTTP ' + response.status + ' · ' + await errorDetail(response,controller,config));
-          throw new Error(`模型列表返回 ${response.status}`);
-        }
-        const payload = await response.json();
-        for (const row of modelRows(payload,config.protocol)) {
-          if (rows.length < 10000 && (!native || !names.has(row.id))) rows.push(row);
+      const rows=[], names=new Set(), seenTokens=new Set();
+      let cursor='';
+      for (let page=0;page<5;page++) {
+        const url=providers.requestUrl(config,config.protocol,'models',cursor);
+        const response=await providers.request(config,url,{method:'GET',signal:controller.signal});
+        if (!response.ok) throw providers.diagnose(await errorDetail(response,controller,config),config,response.status);
+        const result=providers.catalogPage(await response.json(),config);
+        controller.signal.throwIfAborted();
+        const secrets=providers.secrets(config,false);
+        for (const row of result.rows) {
+          if (names.has(row.id)) continue;
+          // A broken gateway must not turn echoed authentication into a saved model ID.
+          if ([row.id,row.displayName].some(text=>privateMaterial.test(text) || removeSecrets(text,secrets)!==text))
+            throw providers.fail('protocol-error');
+          if (rows.length<10000) rows.push(row);
           names.add(row.id);
         }
-        pageToken = catalog === 'anthropic' ? payload?.has_more === true && (payload.last_id || payload.data?.at(-1)?.id)
-          : catalog === 'gemini' && payload?.nextPageToken;
-        if (typeof pageToken !== 'string' || !pageToken || seenTokens.has(pageToken)) break;
-        seenTokens.add(pageToken);
+        cursor=result.cursor;
+        if (!cursor || seenTokens.has(cursor)) break;
+        seenTokens.add(cursor);
       }
-      const current = registry();
-      if (current.active.id !== profileId || current.active.config.baseUrl !== config.baseUrl || current.active.config.key !== config.key ||
-          catalogProtocol(current.active.config.protocol) !== catalog) throw new Error('配置已变化，请重新连接');
-      current.active.models = rows;
+      const current=registry();
+      if (epoch!==generation || revision!==catalogRevision || current.active.id!==active.id || !sameCatalog(current.active.config,config))
+        throw new Error(tr('配置已变化，请重新连接'));
+      current.active.models=rows;
       persist(current);
       return [...names];
     } catch (error) {
-      if (native && error.message?.includes(config.key)) throw new Error(cleanError(error.message,config));
-      throw error;
+      if (controller.signal.aborted) throw providers.fail(signal?.aborted?'cancelled':'timeout');
+      throw providers.diagnose(error,config);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
     }
+  }
+  async function connect(options) {
+    const models=await root.NIJANModel.listModels(options);
+    const {providerId,protocol,model}=load();
+    return {providerId,provider:providers.providerLabel(providers.getProvider(providerId)),protocol,models,
+      selectedModel:protocol==='gemini'?geminiModelId(model):model};
   }
   async function countTokens(messages, {signal} = {}) {
     const available = tokenCountAvailability();
@@ -1678,26 +1165,12 @@
       controller.signal.throwIfAborted();
       messages=checkedMessages(messages);
       images=messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(part=>part.type==='image'):[]);
-      let url, body;
-      if (config.protocol === 'anthropic') {
-        url = anthropicRoot(config.baseUrl) + '/messages/count_tokens';
-        body = {model:config.model,...anthropicInput(messages)};
-      } else {
-        const id = geminiModelId(config.model), input = geminiInput(messages);
-        if (!id) throw new Error(tr('先选择一个模型。'));
-        url = geminiRoot(config.baseUrl) + '/models/' + encodeURIComponent(id) + ':countTokens';
-        if (input.contents.length) {
-          // CountTokensRequest accepts systemInstruction inside generateContentRequest only.
-          body = input.systemInstruction ? {generateContentRequest:{model:'models/'+id,...input}} : {contents:input.contents};
-        } else if (input.systemInstruction) {
-          body = {contents:[{role:'user',parts:input.systemInstruction.parts}]};
-        } else {
-          return {ok:true,tokens:0};
-        }
-      }
-      const response = await fetch(url,{method:'POST',redirect:'error',signal:controller.signal,
-        headers:{...modelAuth(config),'Content-Type':'application/json'},body:JSON.stringify(body)});
-      if (!response.ok) throw new Error('HTTP ' + response.status + ' · ' + await errorDetail(response,controller,config));
+      providers.validateConnection(config);
+      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config);
+      if (!body) return {ok:true,tokens:0};
+      const response=await providers.request(config,url,{method:'POST',signal:controller.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if (!response.ok) throw providers.diagnose(await errorDetail(response,controller,config),config,response.status);
       const raw = await responseText(response,controller,65536);
       let data;
       try { data = JSON.parse(raw); }
@@ -1743,10 +1216,10 @@
       notify(response.record);
     }
   }
-  async function testMessage(message) {
+  async function testMessage(message, {signal}={}) {
     return (
       await complete([{ role: "user", content: message || "请只回复：收到" }], {
-        label: "连接测试",
+        label: "连接测试", signal,
       })
     ).text;
   }
@@ -1779,7 +1252,7 @@
     systemPrompt,
     writingGuide,
     modelsFromPayload,
-    listModels,
+    listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit,
     runTask, taskLabel, continueOutput,

@@ -6,9 +6,9 @@ import { test } from 'node:test';
 
 function environment() {
   const storage=new Map();
-  const ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,structuredClone,atob,btoa,
+  const ctx=vm.createContext({console,URL,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,structuredClone,atob,btoa,
     localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}});
-  for (const file of ['resource-source','png','formats','store','folder-import','model','history']) {
+  for (const file of ['resource-source','png','formats','store','folder-import','model-providers','model','history']) {
     vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),ctx,{filename:file});
   }
   return {ctx,storage,S:ctx.TAStore,F:ctx.TAFormats,I:ctx.TAFolderImport};

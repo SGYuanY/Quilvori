@@ -8,7 +8,7 @@ const storage=new Map(),events=new EventTarget();
 const ctx=vm.createContext({structuredClone,URL,TextDecoder,TextEncoder,atob,AbortController,CustomEvent,crypto:webcrypto,setTimeout,clearTimeout,
   dispatchEvent:e=>events.dispatchEvent(e),localStorage:{getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)},
   fetch:()=>assert.fail('Online request in playtest unit test')});
-for(const script of ['prompt-presets','story-rules','story-turn','formats','store','png','st-bundle','st-sync-merge','authoring-preview','personas','context-tools','dialogue-tests','context-assembler','playtest','model'])
+for(const script of ['prompt-presets','story-rules','story-turn','formats','store','png','st-bundle','st-sync-merge','authoring-preview','personas','context-tools','dialogue-tests','context-assembler','playtest','model-providers','model'])
   vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx,{filename:script+'.js'});
 const P=ctx.TAPlaytest,A=ctx.TAContextAssembler,M=ctx.NIJANModel,plain=x=>JSON.parse(JSON.stringify(x));
 function freeze(value){if(value && typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;}

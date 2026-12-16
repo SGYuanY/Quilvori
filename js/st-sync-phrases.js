@@ -2,6 +2,15 @@
 (function (root) {
   'use strict';
   const phrases={
+    '酒馆同步恢复成功':['SillyTavern sync recovery complete','SillyTavern 同期の復旧が完了しました','Восстановление синхронизации с SillyTavern завершено','SillyTavern 동기화 복구 완료','กู้คืนการซิงค์กับ SillyTavern สำเร็จ'],
+    '酒馆同步恢复失败':['SillyTavern sync recovery failed','SillyTavern 同期を復旧できませんでした','Не удалось восстановить синхронизацию с SillyTavern','SillyTavern 동기화 복구 실패','กู้คืนการซิงค์กับ SillyTavern ไม่สำเร็จ'],
+    '酒馆同步成功':["SillyTavern sync complete","SillyTavern との同期が完了しました","Синхронизация с SillyTavern выполнена","SillyTavern 동기화 완료","ซิงค์กับ SillyTavern สำเร็จ"],
+    '酒馆同步失败':["SillyTavern sync failed","SillyTavern との同期に失敗しました","Сбой синхронизации с SillyTavern","SillyTavern 동기화 실패","ซิงค์กับ SillyTavern ไม่สำเร็จ"],
+    '酒馆回滚成功':["SillyTavern sync undone","SillyTavern の同期を元に戻しました","Синхронизация с SillyTavern отменена","SillyTavern 동기화 실행 취소 완료","เลิกทำการซิงค์กับ SillyTavern สำเร็จ"],
+    '酒馆回滚失败':["Could not undo SillyTavern sync","SillyTavern の同期を元に戻せませんでした","Не удалось отменить синхронизацию с SillyTavern","SillyTavern 동기화 실행 취소 실패","เลิกทำการซิงค์กับ SillyTavern ไม่สำเร็จ"],
+    '上次同步明细':["Last sync details","前回の同期の詳細","Сведения о последней синхронизации","지난 동기화 세부 정보","รายละเอียดการซิงค์ครั้งล่าสุด"],
+    '本次选择':["Current selection","今回の選択内容","Выбранные элементы","현재 선택 항목","รายการที่เลือกครั้งนี้"],
+    '未找到上次同步的明细。':["Details of the last sync are unavailable.","前回の同期の詳細が見つかりません。","Сведения о последней синхронизации недоступны.","지난 동기화 세부 정보를 찾을 수 없습니다.","ไม่พบรายละเอียดการซิงค์ครั้งล่าสุด"],
     '启用酒馆快捷回复扩展':['Enable the SillyTavern Quick Reply extension','SillyTavern のクイック返信拡張機能を有効にする','Включить расширение Quick Reply в SillyTavern','SillyTavern 빠른 답장 확장 기능 켜기','เปิดส่วนขยาย Quick Reply ใน SillyTavern'],
     '请先勾选此设置所需的资源。':['Select the resources required for this setting first.','先にこの設定に必要なリソースを選択してください。','Сначала выберите ресурсы, необходимые для этой настройки.','이 설정에 필요한 리소스를 먼저 선택하세요.','เลือกทรัพยากรที่จำเป็นสำหรับการตั้งค่านี้ก่อน'],
     '下载酒馆单文件包':['Download SillyTavern pack','SillyTavern用単一ファイルをダウンロード','Скачать пакет SillyTavern одним файлом','SillyTavern 단일 파일 팩 다운로드','ดาวน์โหลดชุด SillyTavern แบบไฟล์เดียว'],
@@ -82,6 +91,10 @@
   phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。']=
     phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。仅停用有本机生成或同步记录的提示词块。资料库不会被修改。'];
   const templates={
+    'stSync.affected':['涉及 {count} 个文件。','Files affected ({count})','対象ファイルは {count} 件です。','Затронуто файлов — {count}.','관련 파일 {count}개.','ไฟล์ที่เกี่ยวข้อง {count} รายการ'],
+    'stSync.receiptCounts':["文件新增 {filesAdded}、更新 {filesUpdated}，设置项新增 {settingsAdded}、更新 {settingsUpdated}。","Files added {filesAdded}, updated {filesUpdated}. Settings added {settingsAdded}, updated {settingsUpdated}.","ファイルは {filesAdded} 件追加、{filesUpdated} 件更新。設定は {settingsAdded} 件追加、{settingsUpdated} 件更新。","Добавлено файлов — {filesAdded}, обновлено — {filesUpdated}. Добавлено настроек — {settingsAdded}, обновлено — {settingsUpdated}.","파일 추가 {filesAdded}개, 업데이트 {filesUpdated}개. 설정 추가 {settingsAdded}개, 업데이트 {settingsUpdated}개.","เพิ่มไฟล์ {filesAdded} รายการ อัปเดต {filesUpdated} รายการ เพิ่มการตั้งค่า {settingsAdded} รายการ อัปเดต {settingsUpdated} รายการ"],
+    'stSync.receiptTarget':["酒馆用户 · {user}","SillyTavern user · {user}","SillyTavern ユーザー · {user}","Пользователь SillyTavern · {user}","SillyTavern 사용자 · {user}","ผู้ใช้ SillyTavern · {user}"],
+    'stSync.bindings':["表情设置 {expressions} 项，快捷回复绑定 {replies} 项。","Expression settings ({expressions}) · Quick Reply bindings ({replies})","表情設定 {expressions} 件、クイック返信の関連付け {replies} 件。","Настройки эмоций ({expressions}) · Привязки быстрых ответов ({replies})","표정 설정 {expressions}개, 빠른 답장 연결 {replies}개.","การตั้งค่าภาพแสดงอารมณ์ {expressions} รายการ การผูกชุดตอบกลับด่วน {replies} รายการ"],
     'stSync.filterAvailable':['仅使用可用表情 · {state}','Use only available expressions · {state}','利用可能な表情のみ使う · {state}','Только доступные эмоции · {state}','사용 가능한 표정만 사용 · {state}','ใช้เฉพาะอารมณ์ที่มีอยู่ · {state}'],
     'stSync.customLabel':['自定义表情标签 · {label}','Custom expression · {label}','カスタム表情ラベル · {label}','Своя метка эмоции · {label}','사용자 지정 표정 태그 · {label}','ป้ายกำกับอารมณ์ที่กำหนดเอง · {label}'],
     'stSync.folderOverride':['表情目录映射 · {avatar} → {folder}','Sprite folder · {avatar} → {folder}','表情フォルダー · {avatar} → {folder}','Папка спрайтов · {avatar} → {folder}','표정 폴더 연결 · {avatar} → {folder}','โฟลเดอร์ภาพแสดงอารมณ์ · {avatar} → {folder}'],

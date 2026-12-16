@@ -11,6 +11,8 @@
   },
   "files": [
     "js/prompt-presets.js",
+    "src/model/registry.ts",
+    "src/model/adapters.ts",
     "src/formats/card-world.ts",
     "src/formats/backup-blob.ts",
     "src/sync/file-hints.ts",

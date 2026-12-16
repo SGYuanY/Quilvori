@@ -16,6 +16,30 @@
   };
   const states={create:'新增',update:'更新',unchanged:'一致跳过'};
 
+  // Count native files once. A settings.json edit or a prompt block inserted into an
+  // existing preset updates a file even when every selected setting is new.
+  function receipt(items, selected, settingName, t) {
+    const chosen=new Set(selected), files=new Map(), settings=[], details=[];
+    let expressions=0,replies=0;
+    for (const {key,path,name,state,kind,identifier} of items) {
+      if (!chosen.has(key) || state==='unchanged') continue;
+      const setting=path==='settings.json' || /\/b\d+$/.test(key);
+      files.set(path,setting?'update':state);
+      if (setting) {
+        settings.push(state);
+        if (['customLabel','folderOverride','fallbackExpression','filterAvailable'].includes(kind)) expressions++;
+        if (kind==='quickReplySet') replies++;
+      }
+      const label=settingName(kind,name,identifier);
+      details.push([t(states[state]),path,label && label!==path && label!==path.split('/').at(-1) ? label : ''].filter(Boolean).join(' · '));
+    }
+    const filesAdded=[...files.values()].filter(state=>state==='create').length;
+    const settingsAdded=settings.filter(state=>state==='create').length;
+    return [t('stSync.receiptCounts',{filesAdded,filesUpdated:files.size-filesAdded,
+      settingsAdded,settingsUpdated:settings.length-settingsAdded}),
+      t('stSync.bindings',{expressions,replies}),...details].join('\n');
+  }
+
   function open(options) {
     const bridge=root.nijanDesktop;
     const existing=document.getElementById('st-sync');
@@ -61,6 +85,10 @@
       </div>
       <footer><p role="status" aria-live="polite" data-no-translate data-st-sync="status"></p>${button('apply','执行同步','btn-primary')}</footer>`;
     const node=Object.fromEntries([...dialog.querySelectorAll('[data-st-sync]')].map(el=>[el.dataset.stSync,el]));
+    // A modal dialog makes the page toast stack inert and covers it with its backdrop.
+    const toasts=document.createElement('div');
+    toasts.className='toasts';
+    dialog.append(toasts);
     const saved=profile.remembered();
     node.path.value=saved.path;
     node.mode.replaceChildren(new Option(t('独立酒馆预设'),'standalone'),new Option(t('无损合并到现有预设'),'inject'));
@@ -119,7 +147,8 @@
       node.location.textContent=[user,error.file].filter(Boolean).join(' · ');
       node.recover.hidden=!error.recovery;
       if (error.recovery) {
-        pending={input:{path:node.path.value.trim(),user},revision:error.recovery.revision};
+        pending={input:{path:node.path.value.trim(),user},revision:error.recovery.revision,
+          committed:error.recovery.committed,file:error.file,count:error.recovery.count};
         node.recover.textContent=t(error.recovery.committed?'完成清理':'撤销中断的操作');
       }
       status(t(errors['recovery-needed'])+(pending?'':' '+t('无法自动恢复，请保留整个备份目录并手动核对文件。')),'error');
@@ -244,7 +273,7 @@
       if (!data.files.length && !data.regex.length && !presets.length && !data.story &&
           !data.expressionConfig && !data.quickReplyBindings) return status(t('请至少选择一项同步内容。'));
       const result=checked(await bridge.stSyncPlan(target,data));
-      plan={data,revision:result.revision};
+      plan={data,revision:result.revision,items:result.items};
       renderLast(result.last);
       renderPlan(result.items);
       status(result.items.some(item=>item.state!=='unchanged')?t('仅写入勾选项。取消勾选即可保留原内容。'):t('所有内容已一致。'));
@@ -303,14 +332,39 @@
         if (dialog.contains(focused) && !focused.disabled) focused.focus({preventScroll:true});
       }
     }
-    async function write(rollback) {
-      const selected=Array.from(node.items.querySelectorAll('input:checked'),el=>plan.keys.get(el.value)).flat();
-      const result=checked(rollback ? await bridge.stSyncRollback(target,{revision:last.revision})
-        : await bridge.stSyncApply(target,plan.data,{revision:plan.revision,selected}));
+    function notify(operation, message, result) {
+      const {rollback,target,details,recovering}=operation;
+      const event=recovering ? result?'酒馆同步恢复成功':'酒馆同步恢复失败' :
+        rollback ? result?'酒馆回滚成功':'酒馆回滚失败' : result?'酒馆同步成功':'酒馆同步失败';
+      const action=recovering ? recovering.committed?'完成清理':'撤销中断的操作' : rollback?'上次同步明细':'本次选择';
+      const detail=[message,t('stSync.receiptTarget',{user:target.user}),target.path,t(action),details].join('\n');
+      root.TAUI.toast(message,{kind:result?'success':'error',title:t(event),
+        category:'storage',event,detail,host:toasts,showDetails:true,syncChanges:details,
+        syncRevision:!rollback && result?.count ? result.last?.revision : undefined});
+    }
+    async function write(rollback,recovering=null) {
+      const selected=rollback ? [] : Array.from(node.items.querySelectorAll('input:checked'),el=>plan.keys.get(el.value)).flat();
+      // Capture the reviewed revision before inspect() replaces the plan. A rollback may be
+      // requested from another editor, so never describe it using that editor's current plan.
+      const operation={target:recovering?.input || target,rollback,recovering,details:recovering
+        ? [t('stSync.affected',{count:recovering.count}),recovering.file].filter(Boolean).join('\n')
+        : rollback ? root.TASystemMessagePanel?.previousSync(last.revision) || t('未找到上次同步的明细。')
+        : receipt(plan.items,selected,settingName,t)};
+      let result;
+      try {
+        result=checked(rollback ? await bridge.stSyncRollback(operation.target,
+          recovering ? {recover:recovering.revision} : {revision:last.revision})
+          : await bridge.stSyncApply(target,plan.data,{revision:plan.revision,selected}));
+      } catch (error) {
+        const message=t(errors[error?.code] || errors['write-failed'])+(error?.file?' · '+error.file:'');
+        notify(operation,message);
+        throw error;
+      }
       invalidate();
-      let message=t(rollback?'stSync.rolledBack':'stSync.synced',{count:result.count});
+      let message=recovering ? t('恢复完成。') : t(rollback?'stSync.rolledBack':'stSync.synced',{count:result.count});
       if (result.cleanup) message+=' '+t('清理未完成，请检查列出的路径')+' · .quilvori-st-sync/';
-      try { await inspect(); }
+      notify(operation,message,result);
+      try { await inspect(operation.target.user); }
       catch (error) {
         // A failed follow-up scan cannot turn a committed write into a failure.
         invalidate();
@@ -336,13 +390,7 @@
     node.story.onchange=node.choices.onchange=()=>during(preview);
     node.apply.onclick=()=>during(()=>write(false),true);
     node.rollback.onclick=()=>during(()=>write(true),true);
-    node.recover.onclick=()=>during(async()=>{
-      if (!pending) return;
-      const {input,revision}=pending;
-      checked(await bridge.stSyncRollback(input,{recover:revision}));
-      await inspect(input.user);
-      status(t('恢复完成。'),'success');
-    },true);
+    node.recover.onclick=()=>{ if (pending) return during(()=>write(true,pending),true); };
     node.close.onclick=()=>{ dialog.close(); dialog.remove(); };
     dialog.oncancel=event=>{ if (busy) event.preventDefault(); };
     dialog.onclose=()=>dialog.remove();
@@ -352,5 +400,5 @@
     if (saved.path) during(()=>inspect(saved.user));
     else { status(t('themeST.needPath')); node.path.focus(); dialog.setAttribute('aria-busy','false'); }
   }
-  root.TAStSyncPanel={open};
+  root.TAStSyncPanel={open,receipt};
 })(globalThis);

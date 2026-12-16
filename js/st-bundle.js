@@ -765,6 +765,27 @@
       } catch (err) { status.textContent = message(err); }
       for (const button of details.querySelectorAll('button')) button.disabled = !valid;
     }
+    function exported(action,filename,records,settings) {
+      const event=action==='zip'?'酒馆 ZIP 已导出':'酒馆单文件包已导出';
+      const count=key=>records.filter(row=>row[key]).length;
+      const summary=t('bundle.receipt',{cards:count('card'),worlds:count('world'),expressions:count('image'),
+        replies:count('quickReply'),regex:count('script'),presets:count('preset')});
+      const expression=settings.expressionConfig, bindings=settings.quickReplyBindings;
+      const detail=[filename,summary];
+      if (expression) {
+        const folder=expression.folderOverride;
+        detail.push(t('stSync.folderOverride',{avatar:records[0].card.name,folder}));
+        for (const label of expression.customLabels) detail.push(t('stSync.customLabel',{label}));
+        if (expression.fallbackExpression) detail.push(t('stSync.fallback',{label:expression.fallbackExpression}));
+        if (typeof expression.filterAvailable==='boolean')
+          detail.push(t('stSync.filterAvailable',{state:t(expression.filterAvailable?'启用过滤':'停用过滤')}));
+      }
+      for (const set of bindings?.sets ?? [])
+        detail.push(t('stSync.quickReplySet',{avatar:records[0].card.name+'.png',set}));
+      status.textContent=t('已导出')+' '+filename;
+      ui.toast(t(event)+' · '+filename,{kind:'success',category:'storage',event,exportFile:filename,
+        detail:detail.join('\n'),showDetails:true});
+    }
     async function run(action) {
       if (busy) return;
       busy = true;
@@ -785,13 +806,19 @@
           status.textContent = '';
           const assets={files,regex,presets,...settings};
           if (action==='install') await root.TAStSyncPanel.open({...assets,mode:'standalone'});
-          else status.textContent = t('已导出')+' '+root.TAStPack.download(records[0].card.name,assets);
+          else exported(action,await root.TAStPack.download(records[0].card.name,assets,{waitForSave:true}),records,settings);
         } else {
           const files = await materialize(records,makeCardPng);
-          ui.downloadBlob(filename,zip(files));
-          status.textContent = t('已导出')+' '+filename;
+          await ui.downloadBlob(filename,zip(files),{waitForSave:true});
+          exported(action,filename,records,settings);
         }
-      } catch (err) { status.textContent = message(err); recoverPortrait?.(err); }
+      } catch (err) {
+        status.textContent=message(err);
+        if (err.code==='download-cancelled' || err.code==='download-unconfirmed') {
+          ui.toast(status.textContent,{kind:err.code==='download-cancelled'?'warning':'error',
+            category:'storage',event:err.message,showDetails:true});
+        } else recoverPortrait?.(err);
+      }
       finally {
         busy = false;
         for (const node of inputs) node.disabled = false;

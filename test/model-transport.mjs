@@ -23,6 +23,7 @@ const ctx = vm.createContext({
   Error,
   AbortController,
   URL,
+  ReadableStream, Response,
   DOMException,
   TextDecoder,
   TextEncoder,
@@ -44,7 +45,7 @@ const ctx = vm.createContext({
   },
 });
 ctx.globalThis = ctx;
-for (const file of ["formats", "store", "context-tools", "authoring-preview", "creative-dialogue", "organize", "pair-review", "ai-tasks", "creation-output", "model"])
+for (const file of ["formats", "store", "context-tools", "authoring-preview", "creative-dialogue", "organize", "pair-review", "ai-tasks", "creation-output", "model-providers", "model"])
   vm.runInContext(
     fs.readFileSync(new URL(`../js/${file}.js`, import.meta.url), "utf8"),
     ctx,
@@ -1160,6 +1161,7 @@ await test('unsupported, incomplete and locked connections never fetch a token c
     model.save({...claudeConfig,[key]:''});assert.equal((await model.countTokens(turns)).code,'not-ready');
   }
   const locked=vm.createContext({localStorage:{getItem:()=>null},TAModelKeyCodec:{},fetch:ctx.fetch});
+  vm.runInContext(fs.readFileSync(new URL('../js/model-providers.js',import.meta.url),'utf8'),locked);
   vm.runInContext(fs.readFileSync(new URL('../js/model.js',import.meta.url),'utf8'),locked);
   await locked.NIJANModel.ready;assert.ok(locked.NIJANModel.credentialStatus().locked);
   assert.equal((await locked.NIJANModel.countTokens(turns)).code,'not-ready');assert.equal(calls,0);
@@ -1458,5 +1460,367 @@ await test('JSON fallback composes with other optional fields and never retries 
     await assert.rejects(model.runTask('questions',{brief:'Port'}),new RegExp(String(status)));
     assert.equal(calls,attempts);
   }
+});
+
+const plainValue=value=>JSON.parse(JSON.stringify(value));
+const fixtureChat=text=>({choices:[{message:{content:text},finish_reason:'stop'}]});
+const providerPreset=(providerId,fields={})=>{
+  const provider=ctx.TAModelProviders.getProvider(providerId);
+  return model.save({...ctx.TAModelProviders.defaults,providerId,baseUrl:provider.baseUrl,protocol:provider.protocol,
+    key:'fixture-provider-secret',model:'writer',reasoningEffort:'auto',...fields});
+};
+await test('local presets connect, list and generate without an Authorization placeholder; custom keyless endpoints must be local',async()=>{
+  for(const providerId of ['ollama','lmstudio','koboldcpp','llamacpp','vllm','tabbyapi']){
+    model.save({providerId,key:'',model:'local-writer'});
+    const provider=ctx.TAModelProviders.getProvider(providerId),calls=[];
+    assert.equal(model.configured(),true);
+    assert.equal(model.load().baseUrl,provider.baseUrl);
+    ctx.fetch=async(url,init)=>{
+      calls.push(url);
+      assert.equal(Object.keys(init.headers).some(name=>/^(?:authorization|api-key|x-goog-api-key|x-api-key)$/i.test(name)),false);
+      return init.method==='GET'?json({data:[{id:'local-writer'},{id:'second'},{id:'local-writer'}]}):json(fixtureChat('Local reply'));
+    };
+    const receipt=await model.connect();
+    assert.deepEqual(plainValue(receipt),{providerId,provider:provider.label,protocol:'chat',models:['local-writer','second'],selectedModel:'local-writer'});
+    const signal=new AbortController().signal;
+    assert.equal(await model.testMessage('hello',{signal}),'Local reply');
+    assert.equal(model.recordFor(signal).status,'received_raw');
+    assert.deepEqual(calls,[provider.baseUrl+'/models',provider.baseUrl+'/chat/completions']);
+  }
+  let requests=0;
+  ctx.fetch=async(_url,{headers})=>{
+    requests++;assert.ok(!headers.Authorization);
+    return json({data:[{id:'third'}]});
+  };
+  providerPreset('custom',{protocol:'chat',baseUrl:'http://127.0.0.1:11434/v1',key:''});
+  assert.equal(model.configured(),false);await assert.rejects(model.listModels(),{code:'invalid-key'});
+  model.save({allowEmptyKey:true});
+  for(const baseUrl of ['http://127.0.0.1:11434/v1','http://[::1]:1234','http://192.168.1.2:5000/v1']){
+    model.save({baseUrl});assert.ok(model.configured());
+    assert.deepEqual(Array.from((await model.fetchModels()).models),['third']);
+  }
+  for(const baseUrl of ['http://localhost.remote.invalid/v1','https://127.0.0.1.invalid/v1','https://example.invalid']){
+    model.save({baseUrl});assert.equal(model.configured(),false);
+    await assert.rejects(model.listModels(),{code:'invalid-key'});
+    await assert.rejects(model.testMessage('test'),{code:'invalid-key'});
+  }
+  assert.equal(requests,3);
+});
+
+await test('newline-delimited local output decodes split UTF-8 and requires a successful finish',async()=>{
+  providerPreset('ollama',{key:''});
+  const local=(tail)=>{
+    const text=[{message:{thinking:'plan'},done:false},{message:{content:'本地⚓'},done:false},...tail]
+      .map(item=>JSON.stringify(item)).join('\r\n');
+    const bytes=new TextEncoder().encode(text);
+    return new Response(new ReadableStream({start(controller){
+      for(const byte of bytes)controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    }}),{headers:{'content-type':'application/x-ndjson; charset=utf-8'}});
+  };
+  ctx.fetch=async()=>local([{done:true,done_reason:'stop',prompt_eval_count:1,eval_count:3}]);
+  assert.equal(await model.testMessage('test'),'本地⚓');
+  assert.equal(last().reasoning,'plan');assert.equal(last().usage.completion_tokens,3);
+  for(const tail of [[],[{done:true,done_reason:'length'}]]){
+    ctx.fetch=async()=>local(tail);
+    await assert.rejects(model.testMessage('test'),{code:'incomplete-output'});
+    assert.equal(last().output,'本地⚓');
+  }
+});
+
+await test('OpenRouter attribution, validated custom headers, stale discovery and sensitive error details are isolated',async()=>{
+  const secret='private-route-header';
+  providerPreset('openrouter',{openRouterReferer:'https://example.invalid/app',openRouterTitle:'Fixture App',
+    customHeaders:{'X-Route':secret}});
+  const modified=model.load();modified.customHeaders[0].value='ignored-mutation';
+  assert.equal(model.load().customHeaders[0].value,secret);
+  ctx.fetch=async(url,{headers,method})=>{
+    assert.equal(headers.Authorization,'Bearer fixture-provider-secret');
+    assert.equal(headers['HTTP-Referer'],'https://example.invalid/app');
+    assert.equal(headers['X-Title'],'Fixture App');assert.equal(headers['X-Route'],secret);
+    assert.ok(!url.includes(secret));
+    return method==='GET'?json({data:[{id:'writer',context_length:5000}]}):json(fixtureChat('OK'));
+  };
+  assert.deepEqual(Array.from(await model.listModels()),['writer']);
+  assert.equal(model.capabilities().context,5000);
+  assert.equal(await model.testMessage('Hello'),'OK');
+  assert.throws(()=>model.save({customHeaders:[{name:'AuThOrIzAtIoN',value:'bad'}]}),{code:'invalid-header'});
+  assert.throws(()=>model.save({customHeaders:{'X-Route':'bad\r\nAuthorization: leaked'}}),{code:'invalid-header'});
+  assert.equal(model.load().customHeaders[0].value,secret);
+  ctx.fetch=async()=>json({error:{message:'denied '+secret+' fixture-provider-secret'}},403);
+  const safe=e=>e.code==='auth-failed' && e.message.includes('403') && !/private-route-header|fixture-provider-secret/.test(e.message);
+  await assert.rejects(model.testMessage('hello'),safe);
+  await assert.rejects(model.listModels(),safe);
+  assert.ok(!JSON.stringify(last()).includes(secret));
+  model.save({customHeaders:{'X-Route':'regional-writer','X-Token':secret}});
+  ctx.fetch=async()=>json({data:[{id:'regional-writer'}]});
+  assert.deepEqual(Array.from(await model.listModels()),['regional-writer']);
+  ctx.fetch=async()=>json(fixtureChat('regional-writer '+secret));
+  assert.equal(await model.testMessage('echo'),'regional-writer [redacted]');
+  assert.doesNotMatch(last().output,/private-route-header/);
+  ctx.fetch=async()=>json({data:[{id:secret}]});
+  await assert.rejects(model.connect(),{code:'protocol-error'});
+  assert.deepEqual(Array.from(model.rememberedModels()),['regional-writer']);
+  ctx.fetch=async()=>{model.save({customHeaders:{'X-Route':'different'}});return json({data:[{id:'stale'}]});};
+  await assert.rejects(model.listModels(),/配置已变化/);
+  assert.deepEqual(Array.from(model.rememberedModels()),[]);
+  model.save({openRouterTitle:'a\r\nX-Title: b'});
+  await assert.rejects(model.listModels(),{code:'invalid-header'});
+});
+
+await test('HTTP error bodies with echoed header tuples and objects cannot leak into model records',async()=>{
+  providerPreset('openai',{protocol:'chat'});
+  for (const detail of [JSON.stringify([['api-key','fixture-echo']]),JSON.stringify({name:'x-goog-api-key',value:'fixture-echo'})]) {
+    ctx.fetch=async()=>json({error:{message:'Rejected '+detail}},403);
+    await assert.rejects(model.testMessage('hello'),error=>error.code==='auth-failed' && !error.message.includes('fixture-echo'));
+    assert.doesNotMatch(last().error,/fixture-echo|api-key/i);
+  }
+});
+
+await test('Azure maps Chat to a deployment and Responses to the API version plus deployment model',async()=>{
+  const endpoint='https://fixture.openai.azure.invalid',version='2025-04-01-preview';
+  providerPreset('azure',{baseUrl:endpoint+'/openai/',azureDeployment:'writer-prod',azureApiVersion:version});
+  const calls=[];
+  ctx.fetch=async(url,{headers,method,body})=>{
+    assert.equal(headers['api-key'],'fixture-provider-secret');assert.equal(headers.Authorization,undefined);
+    calls.push(url);
+    if(method==='GET')return json({data:[{id:'writer'}]});
+    const value=JSON.parse(body);
+    if(url.includes('/responses?')){
+      assert.equal(value.model,'writer-prod');assert.equal(value.input[0].content,'Hello');
+      return json({status:'completed',output_text:'Responses reply'});
+    }
+    assert.equal(value.model,undefined);assert.equal(value.messages[0].content,'Hello');
+    return json(fixtureChat('Chat reply'));
+  };
+  assert.deepEqual(Array.from(await model.listModels()),['writer']);
+  assert.equal(await model.testMessage('Hello'),'Chat reply');
+  model.save({protocol:'responses'});
+  assert.equal(await model.testMessage('Hello'),'Responses reply');
+  assert.deepEqual(calls,['/models','/deployments/writer-prod/chat/completions','/responses']
+    .map(path=>endpoint+'/openai'+path+'?api-version='+version));
+  ctx.fetch=()=>assert.fail('invalid Azure settings must not send');
+  for(const [azureDeployment,azureApiVersion] of [['',version],['../escape',version],['writer','bad&extra=1']]){
+    model.save({azureDeployment,azureApiVersion});assert.equal(model.configured(),false);
+    await assert.rejects(model.listModels(),{code:'invalid-deployment'});
+  }
+});
+
+await test('Workers AI uses the account-scoped catalog, name IDs and OpenAI endpoint with Bearer auth',async()=>{
+  const root='https://api.cloudflare.com/client/v4/accounts/test-account/ai';
+  providerPreset('cloudflare',{cloudflareAccountId:'test-account',model:'@cf/fixture'});
+  let page=0;
+  ctx.fetch=async(url,{headers,method,body})=>{
+    assert.equal(headers.Authorization,'Bearer fixture-provider-secret');
+    if(method==='GET'){
+      page++;
+      assert.equal(url,root+'/models/search?task=Text+Generation&per_page=1000'+(page===1?'':'&page=2'));
+      return json({success:true,result:[{id:'internal-id',name:page===1?'@cf/fixture':'@cf/other'}],result_info:{page,total_pages:2}});
+    }
+    assert.equal(url,root+'/v1/chat/completions');assert.equal(JSON.parse(body).model,'@cf/fixture');
+    return json(fixtureChat('Worker reply'));
+  };
+  assert.deepEqual(Array.from(await model.listModels()),['@cf/fixture','@cf/other']);
+  assert.equal(await model.testMessage('Hello'),'Worker reply');
+  model.save({cloudflareAccountId:'bad/../id'});
+  assert.equal(model.configured(),false);assert.deepEqual(Array.from(model.rememberedModels()),[]);
+  await assert.rejects(model.connect(),{code:'invalid-account'});
+});
+
+await test('Cohere v2 catalog, JSON, typed SSE and truncated message-end are handled natively',async()=>{
+  providerPreset('cohere',{model:'command-a'});
+  let page=0;
+  ctx.fetch=async(url,{method,body,headers})=>{
+    assert.equal(headers.Authorization,'Bearer fixture-provider-secret');
+    if(method==='GET'){
+      assert.equal(url,'https://api.cohere.ai/v1/models?endpoint=chat'+(page?'&page_token=next%20%2B':''));
+      return ++page===1 ? json({models:[{name:'command-a',endpoints:['chat']},{name:'embed',endpoints:['embed']}],next_page_token:'next +'}) :
+        json({models:[{name:'command-r',endpoints:['chat','embed']}]});
+    }
+    assert.equal(url,'https://api.cohere.ai/v2/chat');
+    assert.deepEqual(JSON.parse(body),{stream:true,model:'command-a',messages:[{role:'user',content:'Hello'}]});
+    return json({message:{role:'assistant',content:[{type:'text',text:'First '},{type:'text',text:'answer'}]},
+      finish_reason:'COMPLETE',usage:{tokens:{input_tokens:1,output_tokens:2}}});
+  };
+  assert.deepEqual(Array.from(await model.listModels()),['command-a','command-r']);
+  assert.equal(await model.testMessage('Hello'),'First answer');assert.equal(last().usage.tokens.output_tokens,2);
+  const delta='event: content-delta\r\ndata: {"delta":{"message":{"content":{"text":"流🌊"}}}}\r\n\r\n';
+  for(const finish of ['COMPLETE','MAX_TOKENS','']){
+    const end=finish?'event: message-end\ndata: '+JSON.stringify({delta:{finish_reason:finish,usage:{billed_units:{output_tokens:1}}}})+'\n\n':'';
+    ctx.fetch=async()=>byteStream(new TextEncoder().encode(delta+end),1);
+    if(finish==='COMPLETE'){
+      assert.equal(await model.testMessage('SSE'),'流🌊');assert.equal(last().usage.billed_units.output_tokens,1);
+    } else await assert.rejects(model.testMessage('SSE'),{code:'incomplete-output'});
+  }
+  ctx.fetch=async()=>json({message:{content:[{type:'text',text:'Partial'}]},finish_reason:'MAX_TOKENS'});
+  await assert.rejects(model.testMessage('incomplete'),{code:'incomplete-output'});
+});
+
+const vertexFixture=JSON.stringify({
+  type:'service_account',client_email:'fixture@example.invalid',project_id:'project-fixture',private_key_id:'fixture-key-id',
+  token_uri:'https://oauth2.googleapis.com/token',
+  private_key:'-----BEGIN PRIVATE KEY-----\nsynthetic-test-only\n-----END PRIVATE KEY-----\n',
+});
+await test('Vertex Express and proxy use separate credentials, model roots and Gemini thinking configuration',async()=>{
+  providerPreset('vertexai',{model:'models/gemini-writer',reasoningEffort:'low',vertexServiceAccount:vertexFixture,
+    vertexProxyUrl:'https://relay.invalid/prefix/v1/',vertexProxyKey:'private-relay-secret'});
+  assert.equal(model.configured(),true);
+  const calls=[];
+  ctx.fetch=async(url,init)=>{
+    calls.push(url);
+    const proxy=url.startsWith('https://relay.invalid/');
+    assert.equal(init.headers['x-goog-api-key'],proxy?undefined:'fixture-provider-secret');
+    assert.equal(init.headers.Authorization,proxy?'Bearer private-relay-secret':undefined);
+    assert.ok(!url.includes('secret') && !JSON.stringify(init).includes('PRIVATE KEY'));
+    if(init.method==='GET')return json({publisherModels:[{name:'publishers/google/models/gemini-writer'}]});
+    if(url.endsWith(':countTokens'))return json({totalTokens:32});
+    assert.deepEqual(JSON.parse(init.body).generationConfig.thinkingConfig,{includeThoughts:true,thinkingLevel:'LOW'});
+    return json(geminiReply('OK'));
+  };
+  const catalog=await model.connect();
+  assert.equal(catalog.selectedModel,'gemini-writer');
+  assert.deepEqual(Array.from(catalog.models),['gemini-writer']);
+  assert.equal(await model.testMessage('Hello'),'OK');
+  model.save({vertexRegion:'us-central1'});
+  assert.equal((await model.countTokens([{role:'user',content:'test'}])).tokens,32);
+  model.save({vertexProjectId:'express-project'});
+  assert.equal(await model.testMessage('Hello'),'OK');
+  model.save({vertexAuthMode:'proxy'});
+  assert.deepEqual(Array.from(await model.listModels()),['gemini-writer']);
+  assert.equal(await model.testMessage('Hello'),'OK');
+  const suffix='/publishers/google/models/gemini-writer:streamGenerateContent?alt=sse';
+  assert.deepEqual(calls,[
+    'https://aiplatform.googleapis.com/v1beta1/publishers/google/models',
+    'https://aiplatform.googleapis.com/v1'+suffix,
+    'https://us-central1-aiplatform.googleapis.com/v1/publishers/google/models/gemini-writer:countTokens',
+    'https://aiplatform.googleapis.com/v1/projects/express-project/locations/us-central1'+suffix,
+    'https://relay.invalid/prefix/v1/publishers/google/models','https://relay.invalid/prefix/v1'+suffix,
+  ]);
+  model.save({vertexProxyKey:''});assert.equal(model.configured(),false);
+  await assert.rejects(model.testMessage('missing proxy key'),{code:'invalid-key'});
+  model.save({vertexAuthMode:'full'});assert.equal(model.configured(),false);
+  assert.equal(model.tokenCountAvailability().code,'desktop-required');
+  await assert.rejects(model.connect(),{code:'desktop-required'});
+  await assert.rejects(model.testMessage('Full in a browser'),{code:'desktop-required'});
+});
+
+const desktopFixture=(send,value,type='application/json',status=200)=>{
+  send({type:'headers',status,headers:{'content-type':type}});
+  const bytes=new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value));
+  for(let start=0;start<bytes.length;start+=3)send({type:'chunk',bytes:bytes.slice(start,start+3)});
+  return {ok:true};
+};
+await test('Vertex Full signs only in the desktop bridge, forces Google routing and redacts every generated token',async()=>{
+  providerPreset('vertexai',{model:'',vertexRegion:'europe-west4',vertexAuthMode:'full',vertexProjectId:'unused-express-field',
+    baseUrl:'https://must-not-use.invalid',key:'',vertexServiceAccount:vertexFixture,useDesktopProxy:false});
+  const calls=[],requests=[],sessionToken='synthetic-ephemeral-token';
+  ctx.fetch=()=>assert.fail('Full must not use browser fetch');
+  ctx.nijanDesktop={
+    async vertexAccessToken({requestId,serviceAccount}){
+      assert.equal(serviceAccount,vertexFixture);requests.push(requestId);
+      return {ok:true,accessToken:sessionToken,projectId:'project-fixture',expiresAt:Date.now()+3500000};
+    },
+    async modelRequest(request,send){
+      assert.equal(request.requestId,requests.at(-1));assert.equal(request.headers.Authorization,'Bearer '+sessionToken);
+      assert.ok(!JSON.stringify(request).includes('PRIVATE KEY'));calls.push(request.url);
+      if(request.method==='GET')return desktopFixture(send,{publisherModels:[{name:'publishers/google/models/gemini-x'}]});
+      if(request.url.endsWith(':countTokens'))return desktopFixture(send,{totalTokens:10});
+      if(calls.length===4)return desktopFixture(send,{error:{message:'Access denied '+sessionToken}},'application/json',401);
+      return desktopFixture(send,geminiEvent(geminiReply('OK ⚓ '+sessionToken)),'text/event-stream');
+    },
+    async cancelModelRequest(){},
+  };
+  try {
+    assert.deepEqual(Array.from(await model.listModels()),['gemini-x']);
+    model.save({model:'gemini-x'});assert.ok(model.configured());
+    assert.equal(await model.testMessage('Hello'),'OK ⚓ [redacted]');
+    assert.equal((await model.countTokens([{role:'user',content:'test'}])).tokens,10);
+    await assert.rejects(model.testMessage('invalid'),e=>e.code==='auth-failed' && !e.message.includes(sessionToken));
+    assert.doesNotMatch(JSON.stringify(model.history()),/synthetic-ephemeral-token|synthetic-test-only/);
+    assert.equal(new Set(requests).size,4);
+    const root='https://europe-west4-aiplatform.googleapis.com/v1/projects/project-fixture/locations/europe-west4/publishers/google/models/gemini-x';
+    assert.deepEqual(calls,['https://aiplatform.googleapis.com/v1beta1/publishers/google/models',root+':streamGenerateContent?alt=sse',
+      root+':countTokens',root+':streamGenerateContent?alt=sse']);
+    for(const vertexServiceAccount of ['bad JSON','{}',JSON.stringify({...JSON.parse(vertexFixture),token_uri:'https://elsewhere.invalid'})]){
+      model.save({vertexServiceAccount});assert.equal(model.configured(),false);
+      assert.equal(model.tokenCountAvailability().code,'invalid-service-account');
+      await assert.rejects(model.connect(),{code:'invalid-service-account'});
+    }
+    assert.equal(requests.length,4);
+  } finally {delete ctx.nijanDesktop;}
+});
+
+await test('desktop proxy forwards cancellation by request id, preserves error bodies and respects opt-out',async()=>{
+  providerPreset('openai',{protocol:'chat'});
+  const cancelled=[];let id;
+  let started,done;
+  const pending=new Promise(resolve=>{started=resolve;});
+  ctx.nijanDesktop={
+    async modelRequest(request,send) {
+      if (!id) {
+        id=request.requestId;started();
+        send({type:'headers',status:200,headers:{'content-type':'text/event-stream'}});
+        return new Promise(resolve=>{done=resolve;});
+      }
+      return desktopFixture(send,{error:{message:'deployment missing fixture-provider-secret'}},'application/json',404);
+    },
+    async cancelModelRequest(requestId){cancelled.push(requestId);done?.({ok:false,code:'cancelled'});},
+  };
+  try{
+    ctx.fetch=()=>assert.fail('desktop proxy unexpectedly fell back to a browser request');
+    const run=new AbortController(), reply=model.testMessage('cancel',{signal:run.signal});
+    await pending;run.abort();await assert.rejects(reply,{code:'cancelled'});
+    assert.deepEqual(cancelled,[id]);assert.equal(model.recordFor(run.signal).status,'cancelled');
+    await assert.rejects(model.testMessage('missing'),e=>e.code==='model-not-found' && /404.*deployment missing/.test(e.message) &&
+      !e.message.includes('fixture-provider-secret'));
+    model.save({useDesktopProxy:false});
+    ctx.fetch=async()=>json(fixtureChat('fetched'));
+    assert.equal(await model.testMessage('opt out'),'fetched');
+  }finally{delete ctx.nijanDesktop;}
+});
+
+await test('server and gateway timeouts retain HTTP status and legacy errors with a localized timeout hint',async()=>{
+  providerPreset('openai',{protocol:'chat'});
+  for (const status of [408,504]) {
+    ctx.fetch=async()=>json({error:{message:'gateway busy'}},status);
+    await assert.rejects(model.connect(),error=>error.httpStatus===status && error.code==='request-failed' &&
+      error.message.includes('HTTP '+status) && /gateway busy.*超时/.test(error.message));
+    await assert.rejects(model.testMessage('hello'),error=>error.code==='request-failed' &&
+      error.message.includes('HTTP '+status) && /gateway busy.*超时/.test(error.message));
+    assert.equal(last().httpStatus,status);
+  }
+});
+
+await test('catalog summaries retain every unique ID; old, aborted and failed reads never replace the latest catalog',async()=>{
+  providerPreset('openai');
+  const ids=Array.from({length:10021},(_,i)=>'fixture-'+i);
+  ctx.fetch=async()=>json({data:[...ids.map(id=>({id})),{id:ids[0]}]});
+  const summary=await model.fetchModels();
+  assert.deepEqual(Array.from(summary.models),ids);assert.equal(summary.selectedModel,'writer');
+  assert.equal(model.rememberedModels().length,10000);
+  let reply;
+  ctx.fetch=()=>new Promise(resolve=>{reply=resolve;});
+  const stale=model.connect();
+  ctx.fetch=async()=>json({data:[{id:'latest'}]});
+  await model.listModels();reply(json({data:[{id:'stale'}]}));await assert.rejects(stale,/配置已变化/);
+  const cancel=new AbortController();
+  ctx.fetch=async()=>{cancel.abort();return json({data:[{id:'cancelled'}]});};
+  await assert.rejects(model.connect({signal:cancel.signal}),{code:'cancelled'});
+  ctx.fetch=async()=>{throw new TypeError('Failed to fetch');};
+  await assert.rejects(model.connect(),{code:'cors'});
+  for(const [status,code] of [[401,'auth-failed'],[403,'auth-failed'],[404,'model-not-found'],[405,'protocol-error']]){
+    ctx.fetch=async()=>json({error:{message:'denied'}},status);
+    await assert.rejects(model.connect(),{code});
+  }
+  for(const value of [{bad:'shape'},null,{error:'invalid',data:[]}]){
+    ctx.fetch=async()=>json(value);
+    await assert.rejects(model.connect(),{code:'protocol-error'});
+  }
+  await withClock(async({advance})=>{
+    ctx.fetch=async(_url,{signal})=>new Promise((_ok,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    const timed=assert.rejects(model.connect(),{code:'timeout'});
+    await advance(20001);await timed;
+  });
+  assert.deepEqual(Array.from(model.rememberedModels()),['latest']);
 });
 console.log(`${count} model transport checks passed`);

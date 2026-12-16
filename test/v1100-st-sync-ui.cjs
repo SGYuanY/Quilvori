@@ -189,7 +189,22 @@ app.whenReady().then(async()=>{
   await action('refresh','error');
   assert.ok(await run(()=>document.querySelector('[data-st-sync=location][data-no-translate]').textContent.includes('in-progress.json') &&
     document.querySelector('[data-st-sync=apply]').disabled && !document.querySelector('[data-st-sync=rollback]').getClientRects().length));
+  // A changed marker must be reported without consuming the authenticated recovery.
+  const marker=path.join(folder,'data','writer','.quilvori-st-sync','in-progress.json');
+  const originalMarker=await fs.readFile(marker);
+  await fs.appendFile(marker,' ');
+  await action('recover','error');
+  const recoveryReceipt=event=>run(key=>{
+    const row=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).find(item=>item.event===key);
+    return [row?.severity,!!row?.detail.includes('writer'),!!row?.detail.includes('in-progress.json'),
+      !!row?.detail.includes('撤销中断的操作'),!!document.querySelector('#st-sync .toast[data-message-id="'+row?.id+'"]')];
+  },event);
+  assert.deepEqual(await recoveryReceipt('酒馆同步恢复失败'),['error',true,true,true,true]);
+  assert.equal((await fs.readFile(marker)).length,originalMarker.length+1);
+  await fs.writeFile(marker,originalMarker);
+  await action('refresh','error');
   await action('recover','success');
+  assert.deepEqual(await recoveryReceipt('酒馆同步恢复成功'),['success',true,true,true,true]);
   await assert.rejects(fs.stat(path.join(folder,'data','writer','worlds','Interrupted.json')),{code:'ENOENT'});
   assert.ok(await run(()=>document.querySelector('[data-st-sync=recovery]').hidden));
   await close();

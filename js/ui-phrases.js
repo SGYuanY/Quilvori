@@ -2,6 +2,31 @@
 (function () {
   if (!globalThis.TAI18n) return;
   const rows = [
+    ["国际主流官方","International providers","海外の公式サービス"],
+    ["云平台与企业端点","Cloud and enterprise endpoints","クラウドと企業向けエンドポイント"],
+    ["国内主流官方","Providers in China","中国の公式サービス"],
+    ["聚合与中转网关","Aggregators and gateways","集約サービスとゲートウェイ"],
+    ["本地推理后端","Local inference servers","ローカル推論サーバー"],
+    ["接口地址需要以 http:// 或 https:// 开头。","The endpoint must start with http:// or https://.","接続先の URL は http:// または https:// で始めてください。"],
+    ["请检查额外请求头的名称和值。不能重复或覆盖鉴权和传输请求头。","Check the custom header names and values. Avoid duplicates and reserved authentication or transport headers.","追加ヘッダーの名前と値を確認してください。重複や認証・転送用ヘッダーの上書きはできません。"],
+    ["请选择有效的模型提供方。","Choose a valid model provider.","有効なモデル提供元を選んでください。"],
+    ["请填写有效的接口密钥。","Enter a valid API key.","有効な API キーを入力してください。"],
+    ["服务账号 JSON 无效。请核对项目 ID、邮箱、私钥和令牌地址。","Invalid service account JSON. Check the project ID, email, private key and token URL.","サービス アカウントの JSON が無効です。プロジェクト ID、メールアドレス、秘密鍵、トークンの URL を確認してください。"],
+    ["Vertex AI 完整模式需要桌面版。网页版请改用 Express 或反向代理。","Vertex AI Full requires the desktop app. On the web, use Express or a reverse proxy.","Vertex AI のフルモードにはデスクトップ版が必要です。ウェブ版では Express またはリバースプロキシを使用してください。"],
+    ["请填写 Azure 部署名和有效的 API 版本。","Enter the Azure deployment name and a valid API version.","Azure のデプロイ名と有効な API バージョンを入力してください。"],
+    ["请填写有效的 Cloudflare 账户 ID。","Enter a valid Cloudflare account ID.","有効な Cloudflare アカウント ID を入力してください。"],
+    ["请核对 Vertex AI 的鉴权模式、区域和项目 ID。","Check the Vertex AI authentication mode, region and project ID.","Vertex AI の認証方式、リージョン、プロジェクト ID を確認してください。"],
+    ["鉴权失败，请检查密钥和访问权限。","Authentication failed. Check the key and access permissions.","認証に失敗しました。キーとアクセス権限を確認してください。"],
+    ["找不到模型或部署，请核对接口地址、部署名和模型 ID。","Model or deployment not found. Check the endpoint, deployment name and model ID.","モデルまたはデプロイが見つかりません。接続先、デプロイ名、モデル ID を確認してください。"],
+    ["接口协议不匹配，请核对提供方、接口地址和协议。","Protocol mismatch. Check the provider, endpoint and protocol.","API の形式が一致しません。提供元、接続先、プロトコルを確認してください。"],
+    ["浏览器无法连接。请检查网络和跨域权限，或启用桌面请求通道。","The browser could not connect. Check your network and CORS permissions, or enable desktop requests.","ブラウザーから接続できません。ネットワークと CORS の設定を確認するか、デスクトップ版の通信機能を有効にしてください。"],
+    ["连接超时，请检查网络后重试。","Connection timed out. Check your network and retry.","接続がタイムアウトしました。ネットワークを確認して再試行してください。"],
+    ["无法连接模型服务，请检查网络和接口地址。","Could not reach the model service. Check the network and endpoint.","モデルサービスに接続できません。ネットワークと接続先を確認してください。"],
+    ["为保护凭据，已阻止模型请求重定向。","A redirect was blocked to protect your credentials.","認証情報を保護するため、リダイレクトをブロックしました。"],
+    ["当前请求过多，请稍后重试。","Too many requests. Try again shortly.","リクエストが多すぎます。少し待って再試行してください。"],
+    ["接口不支持温度参数，已使用模型默认值。","This API does not support temperature. The model default was used.","この API は温度の指定に対応していないため、モデルの既定値を使用しました。"],
+    ["模型输出未完成，原稿已保留。","The model output was incomplete. Your draft is preserved.","モデルの出力が完了していません。原稿は保持されています。"],
+    ["模型没有返回正文，原稿已保留。","The model returned no text. Your draft is preserved.","モデルが本文を返しませんでした。原稿は保持されています。"],
     ['人物', 'Characters', '人物'],
     ['本地稿', 'Local', 'ローカル'],
     ['人物卡文件夹', 'Character folder', 'キャラフォルダ'],
@@ -822,6 +847,11 @@
   const extra = {};
   rows.forEach(([zh, en, ja]) => { extra[zh] = { en, ja }; });
   globalThis.TAI18n.add(extra, {
+    "model.customProvider": {
+      "zh": "自定义 · {protocol} 兼容",
+      "en": "Custom · {protocol} compatible",
+      "ja": "カスタム · {protocol} 互換"
+    },
     "sticker.instructions": {
       "zh": "仅在情绪合适时偶尔使用一张贴纸，每次回复最多一张，不要连续发送。请原样使用以下标签，其他时候正常对话。\n{tags}",
       "en": "Use a sticker occasionally when it fits the mood. Include at most one per reply and never in consecutive replies. Use the tags exactly as written below. Otherwise, continue the conversation normally.\n{tags}",

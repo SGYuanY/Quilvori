@@ -9,6 +9,7 @@
     title: string; summary: string; detail: string; route: string; work?: Work; taskId: string;
     status: string; phase: string; model: string; protocol: string; scope: string; reasoning: string;
     output: string; error: string; usage: string; settings: boolean; read: boolean;
+    models?: string[]; catalogOmitted?: boolean; syncRevision?: string; syncChanges?: string;
   };
   type Input = Partial<Record<keyof Message, unknown>>;
   type Task = Input & {startedAt?: string; label?: string; errorCode?: string; httpStatus?: number};
@@ -17,16 +18,41 @@
   const app = globalThis as unknown as {crypto?: {randomUUID(): string}; TASystemMessages: unknown};
   let sequence = 0;
 
-  function redact(value: unknown, keys: string[] = [], limit = 6000, keepTail = false): string {
+  // Header echoes can arrive as name/value objects in either order, nested
+  // JSON strings or unfinished tuples. Punctuation inside a quoted secret is
+  // not a reliable closing delimiter. Suppress the entire affected field.
+  const protectedEntry = /(?:["'](?:name|key)["']\s*:\s*|\[\s*)["'](?:private_key|(?:x[-_](?:goog[-_])?)?api[-_]?key|access_token|authorization)["']/i;
+  function scrubHeaders(text: string): string {
+    if (!/key|token|authorization/i.test(text)) return text;
+    // Inspect serialized JSON at arbitrary nesting depth without parsing a
+    // partial stream or using a delimiter that could be part of the key value.
+    const flat = text.includes('\\') ? text.replace(/\\[nrt]/g,' ').replaceAll('\\','') : text;
+    if (protectedEntry.test(flat) ||
+        /(?:private_key|(?:x[-_](?:goog[-_])?)?api[-_]?key|access_token|authorization)(?:["']\s*[:=]|\s*[:=]\s*[\[{])/i.test(flat)) return '•••';
+    return text.replace(/\b(?:x[-_](?:goog[-_])?)?api[-_]key(?:[ \t]*[:=]|[ \t]+)[^\r\n]*/gi,'•••');
+  }
+  function redact(value: unknown, keys: string[] = [], limit = 6000, keepTail = false, modelId = false): string {
     let text = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value) || '';
     // Scrub the complete input before clipping, including a data URI split over several lines.
-    text = text.replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
-      .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••')
-      .replace(/(["']?(?:x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi, '$1•••')
+    text = text.replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/gi, '•••')
+      .replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
+      .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••');
+    text = scrubHeaders(text)
+      // Also match a key inside a serialized JSON string and an unfinished value arriving over SSE.
+      .replace(/\\?["']?(?:private_key|(?:x[-_](?:goog[-_])?)?api[-_ ]?key|access_token|authorization)\\?["']?\s*[:=]\s*(?:\\"[^\r\n]*|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\r\n,;}\]]*)/gi, '•••')
       .replace(/\b(?:sk-[\w-]{8,}|AIza[\w-]{20,})/g, '•••')
-      .replace(/^(?:[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/=]*/gm, '•••')
-      .replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
-    for (const key of keys) if (key) text = text.split(key).join('•••');
+      .replace(/^(?:[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/=]*/gm, '•••');
+    // A long repository path is a valid model ID, even when it resembles base64.
+    if (!modelId) text = text.replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
+    for (const key of keys) {
+      if (!key || !text.includes(key)) continue;
+      // A one-letter local placeholder or a small header value is not a substring
+      // secret inside an unrelated model path, version number or translated word.
+      if (key.length < 8) {
+        const literal = key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
+        text = text.replace(new RegExp('(?<![\\w./-])'+literal+'(?![\\w./-])','g'),'•••');
+      } else text = text.split(key).join('•••');
+    }
     if (text.length <= limit) return text;
     if (!keepTail) return text.slice(0, limit - 1) + '…';
     const head = Math.floor((limit - 1) / 2);
@@ -39,7 +65,7 @@
   }
   function create(storage?: Storage, credentials: () => string[] = () => [], changed: () => void = () => {}) {
     let rows: Message[] = [];
-    const clean = (value: unknown, limit?: number) => redact(value, credentials(), limit);
+    const clean = (value: unknown, limit?: number, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
     function normalize(raw: Input, extraKeys: string[] = []): Message {
       const keys = [...credentials(), ...extraKeys];
       const text = (value: unknown, limit: number, keepTail = false) => redact(value, keys, limit, keepTail);
@@ -50,18 +76,50 @@
         id: text(raw.id, 120) || app.crypto?.randomUUID() || 'msg-' + Date.now() + '-' + (++sequence),
         createdAt: text(raw.createdAt, 48) || new Date().toISOString(), category, severity,
         event: text(raw.event, 120) || '界面提示', title: text(raw.title, 180), summary: text(raw.summary, 420),
-        detail: text(raw.detail, 2800), route: text(raw.route, 80),
+        detail: redact(raw.detail, keys, 2800, false, Array.isArray(raw.models)), route: text(raw.route, 80),
         ...(object(work) && (work.kind === 'character' || work.kind === 'book') &&
           (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
           ? {work: {kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240)}} : {}),
         taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
-        model: text(raw.model, 160), protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
+        model: Array.isArray(raw.models) ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
+        protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
         reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
         usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+        ...(Array.isArray(raw.models) ? {models:raw.models.filter((id):id is string => typeof id === 'string')
+          .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true))} :
+          raw.catalogOmitted === true ? {catalogOmitted:true} : {}),
+        ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
+          ? {syncRevision:raw.syncRevision, syncChanges:text(raw.syncChanges,2800)} : {}),
       };
     }
+    // Stream updates should not serialize thousands of unchanged model IDs each time.
+    // Only the persisted history has a catalog budget, newest first. The current page
+    // always retains the full arrays, including if the browser rejects a storage write.
+    const snapshots = new WeakMap<Message, {read:boolean; full:string; compact:string}>();
+    function persist() {
+      if (!storage) return;
+      let remaining=768 * 1024;
+      const serialized=rows.map(row=>{
+        if (!row.models?.length) return JSON.stringify(row);
+        let cached=snapshots.get(row);
+        if (!cached || cached.read!==row.read) {
+          const compact=JSON.stringify({...row,models:undefined,catalogOmitted:true});
+          const full=JSON.stringify(row);
+          cached={read:row.read,full:full.length<=768*1024 ? full : '',compact};
+          snapshots.set(row,cached);
+        }
+        if (!cached.full || cached.full.length>remaining) return cached.compact;
+        remaining-=cached.full.length;
+        return cached.full;
+      });
+      try { storage.setItem(KEY,'['+serialized.join(',')+']'); }
+      catch {
+        const compact=rows.map((row,i)=>snapshots.get(row)?.compact ?? serialized[i]);
+        try { storage.setItem(KEY,'['+compact.join(',')+']'); } catch { /* In-memory only. */ }
+      }
+    }
     function save() {
-      try { storage?.setItem(KEY, JSON.stringify(rows)); } catch { /* In-memory history remains accessible. */ }
+      persist();
       changed();
     }
     try {
@@ -74,7 +132,7 @@
         }
         return row;
       });
-      if (rows.length) storage?.setItem(KEY, JSON.stringify(rows));
+      if (rows.length) persist();
     } catch { /* Invalid or unavailable session storage starts a new in-memory history. */ }
     function put(raw: Input, extraKeys: string[] = []) {
       const row = normalize(raw, extraKeys);

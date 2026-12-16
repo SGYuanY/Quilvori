@@ -22,6 +22,9 @@ test('offline and desktop bundles use the package version and registered script 
   assert.equal(ctx.QUILVORI_VERSION, JSON.parse(read('package.json')).version);
   const scripts = read('index.html').match(/src="js\/[^"]+"/g);
   assert.ok(scripts.indexOf('src="js/pair-review.js"') >= 0);
+  const layer=scripts.indexOf('src="js/model-providers.js"');
+  assert.ok(layer>=0 && layer<scripts.indexOf('src="js/model.js"'));
+  assert.equal(scripts.filter(script=>script==='src="js/model-providers.js"').length,1);
   for (const caller of ['ai-tasks','studio']) assert.ok(scripts.indexOf('src="js/pair-review.js"') < scripts.indexOf('src="js/' + caller + '.js"'));
 });
 
@@ -85,6 +88,145 @@ test('live task snapshots merge by ID and scrub credentials, images and long tex
   safe(reloaded.list()[0].detail); safe(values.get(M.key)); safe(reloaded.clean(raw));
 });
 
+test('PEM blocks and private JSON or header credentials are scrubbed before clipping and on session restore',()=>{
+  const {values,storage,history}=store();
+  const pem='-----BEGIN ENCRYPTED PRIVATE KEY-----\r\nABC-fixture-rsa\r\n-----END ENCRYPTED PRIVATE KEY-----';
+  const json=JSON.stringify({private_key:'fixture not PEM, with spaces "or quotes"',token_type:'synthetic'});
+  const examples=[
+    JSON.stringify([['api-key','fixture-azure'],['x-goog-api-key','fixture-google']]),
+    JSON.stringify({name:'X-Goog-Api-Key',value:'fixture-object'}),
+    JSON.stringify({value:'fixture-object',key:'api-key'}), 'x-goog-api-key  fixture-google',
+    'Headers [{"name":"api-key","value":"fixture-stream', '["API-KEY","fixture-unterminated',
+    pem,pem.replaceAll('\r\n','\\n'),json,JSON.stringify({nested:json}),
+    '{"private_key":"fixture unfinished',"'PRIVATE_KEY': 'fixture secret'",'x-goog-api-key: fixture-google',
+    '"API-Key": "fixture-azure"', 'api-key=fixture-query', '-----BEGIN PRIVATE KEY-----\nfixture-partial'];
+  for(const raw of examples){
+    assert.doesNotMatch(M.redact(raw),/private[ _]key|fixture|x-goog-api-key|api-key/i);
+    assert.doesNotMatch(M.redact(raw),/or quotes/i,'do not reveal the rest of an escaped private JSON field');
+    assert.ok(M.redact(raw).includes('•••'));
+  }
+  for (const raw of ['{"name":"X-Route","value":"public"}','Catalog · api-key-model']) assert.equal(M.redact(raw),raw);
+  const message=examples.join('\n');
+  assert.doesNotMatch(M.redact(message),/fixture|private[ _]key|or quotes/i,'adjacent incomplete fields stay private');
+  history.put({models:examples,detail:'x'.repeat(2780)+pem,summary:message,title:json});
+  assert.doesNotMatch(values.get(M.key),/fixture|BEGIN ENCRYPTED/i);
+  values.set(M.key,JSON.stringify([{detail:message,models:[pem,json]}]));
+  const restored=M.create(storage);
+  assert.doesNotMatch(JSON.stringify(restored.list()),/fixture|PRIVATE KEY/i);
+  assert.doesNotMatch(values.get(M.key),/fixture|PRIVATE KEY/i);
+});
+
+test('quoted braces and delimiters inside echoed credentials cannot expose a value or its tail',()=>{
+  const {history,values,storage}=store();
+  const examples=[
+    {name:'API-Key',value:'fixture-{part}-fixture'},
+    {value:'fixture-{part}-fixture',key:'x-goog-api-key'},
+    ['x-goog-api-key','a]fixture'], {name:'api-key',value:['fixture',{value:'fixture'}]},
+    {nested:JSON.stringify({name:'api-key',value:'a}fixture'})},
+    {private_key:{inner:'fixture'}},
+  ].map(v=>JSON.stringify(v));
+  for (const field of ['api-key','X-Goog-Api-Key','private_key']) {
+    let nested=JSON.stringify({[field]:'fixture-{part}]tail-fixture'},null,2);
+    for(let depth=0;depth<4;depth++) {
+      examples.push(nested);
+      nested=JSON.stringify({error:nested});
+    }
+  }
+  examples.push('Headers {"name":"api-key","value":"abc}fixture',
+    'x-goog-api-key: first,fixture', 'api-key=first]fixture', 'api-key: first}fixture');
+  for(const value of examples) {
+    assert.doesNotMatch(M.redact(value),/fixture|api-key|private_key/i);
+    history.put({detail:value,models:[value]});
+  }
+  assert.doesNotMatch(values.get(M.key),/fixture|api-key|private_key/i);
+  values.set(M.key,JSON.stringify([{models:examples}]));
+  assert.doesNotMatch(JSON.stringify(M.create(storage).list()),/fixture|api-key|private_key/i);
+});
+
+test('a full catalog survives refresh with long model paths, short placeholder credentials and no inline HTML',()=>{
+  const {storage,values}=store(), history=M.create(storage,()=>['a','1','true','fixture-private-value']);
+  const models=Array.from({length:2500},(_,i)=>'catalog/team-1/alpha-'+i);
+  models.push('模型/设置/<tag>','repo/'+'long-model-name-'.repeat(12));
+  const entry=history.put({category:'ai',severity:'success',event:'模型连接成功',models,model:models[0],protocol:'chat'});
+  assert.deepEqual(plain(entry.models),models);
+  history.mark(entry.id);
+  const saved=JSON.parse(values.get(M.key))[0];
+  assert.ok(saved.read);
+  assert.deepEqual(saved.models,models);
+  const row=M.create(storage).list('ai')[0];
+  assert.deepEqual(plain(row.models),models);
+  assert.equal(row.protocol,'chat');
+  assert.equal(row.model,models[0]);
+  const selected=models.at(-1);
+  history.put({category:'ai',models,model:selected,detail:'Model · '+selected});
+  const latest=M.create(storage).list('ai')[0];
+  assert.equal(latest.model,selected);
+  assert.ok(latest.detail.endsWith(selected));
+});
+
+test('catalog budget and storage pressure retain full in-memory lists and the most recent session summaries',()=>{
+  const {storage,values,history}=store(),names=Array.from({length:6000},(_,i)=>'model-'+i+'x'.repeat(70));
+  history.put({summary:'older',models:names});
+  history.put({summary:'recent',models:names});
+  assert.equal(history.list()[1].models.length,names.length);
+  const restored=M.create(storage).list();
+  assert.equal(restored[0].models.length,names.length);
+  assert.ok(restored[1].catalogOmitted && !restored[1].models);
+  assert.equal(restored[1].summary,'older');
+  const small=M.create({getItem:()=>null,setItem:(k,v)=>{if(v.length>8000)throw Error('quota');values.set(k,v);}});
+  small.put({summary:'current',models:names});
+  assert.equal(small.list()[0].models.length,names.length);
+  assert.equal(JSON.parse(values.get(M.key))[0].catalogOmitted,true);
+  assert.equal(JSON.parse(values.get(M.key))[0].summary,'current');
+});
+
+test('a task response and a pack export each merge with their toast, and rollback resolves the exact sync revision',()=>{
+  const {values,storage}=store(), listeners={};
+  const listen=(name,fn)=>{listeners[name]=fn;};
+  const env=vm.createContext({TASystemMessages:M,TAUI:{state:{route:'home'}},sessionStorage:storage,
+    addEventListener:listen,document:{addEventListener:listen,createElement(){},querySelector:()=>null}});
+  vm.runInContext(read('src/authoring/system-messages-panel.js'),env);
+  const panel=env.TASystemMessagePanel;
+  listeners['nijan-task']({detail:{id:'ping',status:'received_raw',model:'local',protocol:'chat',output:'reply'}});
+  panel.toast('ok','Test','success',{taskId:'ping',event:'模型测试成功',detail:'Tested local'});
+  const filename='设置.quilvori-st.json';
+  listeners['tavern-export']({detail:{filename}});
+  panel.exported(filename,'Export slip',true);
+  panel.toast('saved','Done','success',{event:'酒馆单文件包已导出',exportFile:filename,category:'storage',detail:'3 files'});
+  const rows=JSON.parse(values.get(M.key));
+  assert.deepEqual(rows.map(r=>[r.event,r.severity]),[['酒馆单文件包已导出','success'],['模型测试成功','success']]);
+  assert.equal(rows[0].title,filename);assert.equal(rows[0].detail,'3 files');
+  assert.equal(rows[1].output,'reply');assert.equal(rows[1].detail,'Tested local');
+  for(const key of ['b','c']) panel.toast(key,'Sync','success',{category:'storage',detail:'reader '+key,syncRevision:key.repeat(64)});
+  assert.equal(panel.previousSync('b'.repeat(64)),'reader b');
+  assert.equal(panel.previousSync('c'.repeat(64)),'reader c');
+  assert.equal(panel.previousSync('d'.repeat(64)),undefined);
+  panel.toast('sync','Done','success',{category:'storage',detail:'user name and changes',
+    syncRevision:'e'.repeat(64),syncChanges:'changes only'});
+  assert.equal(panel.previousSync('e'.repeat(64)),'changes only');
+});
+
+test('SillyTavern receipts count distinct files, selected settings and bindings without unchecked rows',()=>{
+  const env=vm.createContext({});
+  vm.runInContext(read('js/st-sync-panel.js'),env);
+  const items=[
+    {key:'0/file',path:'characters/Original.png',state:'create',name:'Original'},
+    {key:'1/file',path:'worlds/Excluded.json',state:'update',name:'Excluded'},
+    {key:'2/file',path:'QuickReplies/Already.json',state:'unchanged',name:'Already'},
+    {key:'3/b0',path:'OpenAI Settings/Target.json',state:'create',name:'Intro'},
+    {key:'3/b1',path:'OpenAI Settings/Target.json',state:'update',name:'Directions'},
+    {key:'4/q0',path:'settings.json',state:'create',kind:'quickReplySet',name:'Crew'},
+    {key:'4/c0',path:'settings.json',state:'create',kind:'customLabel',name:'joy'},
+    {key:'4/r0',path:'settings.json',state:'update',kind:'regex',name:'Signal'},
+  ];
+  const result=env.TAStSyncPanel.receipt(items,items.filter(i=>i.name!=='Excluded').map(i=>i.key),
+    (_kind,name)=>name,(key,vars)=>vars?JSON.stringify(vars):key);
+  assert.doesNotMatch(result,/Excluded|Already/);
+  assert.match(result,/Original\.png/);assert.match(result,/Crew/);assert.match(result,/joy/);
+  assert.deepEqual(JSON.parse(result.split('\n')[0]),{filesAdded:1,filesUpdated:2,settingsAdded:3,settingsUpdated:2});
+  assert.deepEqual(JSON.parse(result.split('\n')[1]),{expressions:1,replies:1});
+});
+
 test('reference selection preserves order and full entries, excludes actual targets, and describes the outgoing projection', () => {
   const small = book([entry(0,'zero'),entry(2,'正文','Beacon'),entry('3','other')]), before = JSON.stringify(small);
   const all = A.referenceBook(small,'',['0','0','missing']);
@@ -134,6 +276,8 @@ test('80,000 character boundary, full hard limit and request-specific remaining 
 test('every new phrase and template supplies six texts with matching placeholders', () => {
   const catalog={};
   vm.runInNewContext(read('src/authoring/system-messages-phrases.js'), {TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates)}});
+  vm.runInNewContext(read('src/model/phrases.js'), {TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates)}});
+  assert.ok(catalog['模型提供方']);assert.ok(catalog['model.connected']);assert.ok(catalog['model.tested']);
   assert.ok(catalog['系统消息中心']); assert.ok(catalog['ref.count']);
   const vars=text=>[...text.matchAll(/\{(\w+)\}/g)].map(m=>m[1]).sort();
   for (const [key,row] of Object.entries(catalog)) {

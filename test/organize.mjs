@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 const ctx=vm.createContext({console,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,crypto:webcrypto,structuredClone,btoa,atob,Date,Map,Set,setTimeout,clearTimeout,AbortController,localStorage:{getItem:()=>null,setItem(){}}});
-for(const file of ['formats','store','organize','ai-tasks','model'])vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),ctx,{filename:file});
+for(const file of ['formats','store','organize','ai-tasks','model-providers','model'])vm.runInContext(fs.readFileSync(new URL(`../js/${file}.js`,import.meta.url),'utf8'),ctx,{filename:file});
 const A=ctx.NIJANAI,O=ctx.NIJANOrganize,S=ctx.TAStore,F=ctx.TAFormats;
 const native=value=>JSON.parse(JSON.stringify(value));
 let count=0;

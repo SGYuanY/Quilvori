@@ -293,12 +293,15 @@
     return source;
   }
   const create = assets=>JSON.parse(serialize(assets));
-  function download(name,assets) {
+  function download(name,assets,options) {
     const file=bundle.portableStem(name,'Quilvori')+'.quilvori-st.json';
     const ui=root.TAUI;
-    ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}));
-    ui.showExport(file,ui.t('在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'));
-    return file;
+    const saved=ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}),options);
+    const finished=()=>{
+      ui.showExport(file,ui.t('在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'));
+      return file;
+    };
+    return saved?.then ? saved.then(finished) : finished();
   }
   function message(error) {
     const messages={'invalid-name':'文件名不能用于酒馆目录','invalid-image':'无法读取表情图片',

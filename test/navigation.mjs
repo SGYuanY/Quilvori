@@ -22,6 +22,7 @@ async function test(name, run) { await run(); total++; console.log('ok', name); 
 function contents(url = local('index.html')) {
   const web = new EventEmitter();
   web.id = 7; web.isDestroyed = () => false;
+  web.session = new EventEmitter();
   web.mainFrame = { url, parent: null };
   web.setWindowOpenHandler = handler => { web.openWindow = handler; };
   return web;
@@ -302,6 +303,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
   const env = mainEnvironment();
   assert.deepEqual([...env.handlers.keys()].sort(), [
     'model-key:seal','model-key:open',
+    'model-transport:request','model-transport:cancel','model-transport:vertex',
     'restore-points:status','restore-points:pick','restore-points:enable','restore-points:save','restore-points:read','restore-points:check',
     'folders:get','folders:pick','folders:list','folders:read','folders:writeExpressions','bundles:install',
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
@@ -321,6 +323,37 @@ await test('every registered privileged IPC rejects remote and subframe callers 
       assert.equal(env.calls.length, before, channel);
     }
   }
+});
+
+await test('desktop bundle receipts stay with the initiating frame, wait for completion and never expose the save path',()=>{
+  const env=mainEnvironment(), win=env.windows[0], sender=win.webContents, session=sender.session, sent=[];
+  const frame=sender.mainFrame;
+  frame.send=(...args)=>sent.push(args);
+  function begin(owner=sender,name='sample.zip',url='blob:null/fixture') {
+    const item=Object.assign(new EventEmitter(),{getFilename:()=>name,getURL:()=>url,getSavePath:()=>assert.fail('private path')});
+    session.emit('will-download',{},item,owner);
+    return state=>item.emit('done',{},state);
+  }
+  begin(contents())('completed');
+  begin(sender,'ordinary.json')('completed');
+  begin(sender,'file.zip','https://example.invalid/file')('completed');
+  const first=begin();
+  assert.deepEqual(sent,[]);
+  first('cancelled');first('completed');
+  begin(sender,'sample.quilvori-st.json')('completed');
+  assert.deepEqual(sent,[['bundles:download-finished','blob:null/fixture','cancelled'],['bundles:download-finished','blob:null/fixture','completed']]);
+  const stale=begin();sender.mainFrame=contents().mainFrame;stale('completed');
+  assert.equal(sent.length,2);
+  win.close();assert.equal(session.listenerCount('will-download'),0);
+});
+
+await test('model channels reject a different local window before networking or signing',async()=>{
+  const env=mainEnvironment(), sender=contents(), event={sender,senderFrame:sender.mainFrame};
+  for (const action of ['request','vertex']) {
+    const result=await env.handlers.get('model-transport:'+action)(event,{requestId:'foreign'});
+    assert.deepEqual(native(result),{ok:false,code:'cancelled'});
+  }
+  assert.equal(await env.handlers.get('model-transport:cancel')(event,'foreign'),undefined);
 });
 
 for (const kind of ['card','world']) {

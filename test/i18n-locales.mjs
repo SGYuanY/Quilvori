@@ -16,6 +16,7 @@ const localeSources = [
   "bundle-phrases",
   "collection-controls-phrases",
   "model-status-phrases",
+  "model-providers",
   "authoring-phrases",
   "authoring-preview",
   "journal-phrases",
@@ -214,6 +215,65 @@ test("all interface catalog entries have Russian, Korean and Thai translations",
           `${lang}: placeholder mismatch in ${key}`,
         );
       }
+});
+test("model provider groups, adapter diagnostics, sync and export receipts resolve in every language", () => {
+  const keys = [...context.TAModelProviders.groups.map(group=>group.label),
+    '接口地址需要以 http:// 或 https:// 开头。',
+    '请检查额外请求头的名称和值。不能重复或覆盖鉴权和传输请求头。',
+    '请选择有效的模型提供方。',
+    '请填写有效的接口密钥。',
+    '服务账号 JSON 无效。请核对项目 ID、邮箱、私钥和令牌地址。',
+    'Vertex AI 完整模式需要桌面版。网页版请改用 Express 或反向代理。',
+    '请填写 Azure 部署名和有效的 API 版本。',
+    '请填写有效的 Cloudflare 账户 ID。',
+    '请核对 Vertex AI 的鉴权模式、区域和项目 ID。',
+    '鉴权失败，请检查密钥和访问权限。',
+    '找不到模型或部署，请核对接口地址、部署名和模型 ID。',
+    '接口协议不匹配，请核对提供方、接口地址和协议。',
+    '浏览器无法连接。请检查网络和跨域权限，或启用桌面请求通道。',
+    '连接超时，请检查网络后重试。',
+    '无法连接模型服务，请检查网络和接口地址。',
+    '为保护凭据，已阻止模型请求重定向。',
+    '当前请求过多，请稍后重试。',
+    '接口不支持温度参数，已使用模型默认值。',
+    '模型输出未完成，原稿已保留。',
+    '模型没有返回正文，原稿已保留。',
+    '酒馆同步成功',
+    '酒馆同步恢复成功',
+    '酒馆同步恢复失败',
+    '酒馆同步失败',
+    '酒馆回滚成功',
+    '酒馆回滚失败',
+    '上次同步明细',
+    '本次选择',
+    '未找到上次同步的明细。',
+    '酒馆单文件包已导出',
+    '酒馆 ZIP 已导出',
+    '已取消下载酒馆资源包。',
+    '未能确认酒馆资源包下载完成，请检查下载记录。',
+  ];
+  const templates=['model.customProvider','stSync.affected','stSync.receiptCounts','stSync.receiptTarget','stSync.bindings','bundle.receipt'];
+  for (const file of ['model/phrases','authoring/system-messages-phrases']) {
+    const source=fs.readFileSync(new URL('../src/'+file+'.js',import.meta.url),'utf8');
+    vm.runInNewContext(source,{TAI18n:{add(phrases,messages) {
+      keys.push(...Object.keys(phrases || {}));
+      templates.push(...Object.keys(messages || {}));
+    }}});
+  }
+  for (const lang of ['zh','en','ja','ru','ko','th']) {
+    for (const key of keys) {
+      const label=lang==='zh'?key:catalog.phrases[key]?.[lang];
+      assert.ok(label?.trim(),key+' / '+lang);
+      assert.equal(I.t(key,undefined,lang),label);
+      assert.deepEqual(tokens(label),tokens(key),key+' / '+lang);
+    }
+    for (const key of templates) {
+      const row=catalog.templates[key];
+      assert.ok(row?.[lang]?.trim(),key+' / '+lang);
+      assert.deepEqual(tokens(row[lang]),tokens(row.zh),key+' / '+lang);
+      assert.equal(I.t(key,undefined,lang),row[lang]);
+    }
+  }
 });
 test("Gemini connection controls, thinking summaries and terminal errors resolve in all six languages", () => {
   const keys = ['快捷填充服务商','Gemini 官方','Gemini（官方原生）','本地 Ollama 可填写任意占位密钥，例如 ollama。',

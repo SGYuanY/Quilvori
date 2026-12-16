@@ -1,0 +1,512 @@
+/* Per-profile connection editor. The shell owns scheduling and the non-model preferences. */
+(function(root) {
+  'use strict';
+  const providers = root.TAModelProviders;
+  const quick = ['openai','gemini','anthropic','deepseek','openrouter','ollama'];
+  const tr = (key, vars) => root.TAI18n.t(key, vars);
+  const esc = value => root.TAUI.esc(value);
+  function markup() {
+    const label = key => esc(tr(key));
+    const field = (id, title, type='text', placeholder='') => `<label class="field">
+      <span class="field-label">${label(title)}</span>
+      <input id="${id}" type="${type}" autocomplete="off" spellcheck="false" data-no-translate placeholder="${esc(placeholder)}"></label>`;
+    const menu = providers.groups.map(group => `<optgroup label="${label(group.label)}">${providers.providers
+      .filter(provider => provider.group===group.id)
+      .map(provider => `<option value="${provider.id}" data-no-translate>${esc(providers.providerLabel(provider))}</option>`).join('')}</optgroup>`).join('');
+    return `<p class="field-label" data-model-heading>${label('模型接入')}</p>
+      <label class="field"><span class="field-label">${label('模型配置')}</span><select id="connection-profiles" data-no-translate></select></label>
+      <div class="row"><input id="profile-name" type="text" placeholder="${label('配置名称')}" data-no-translate>
+        <button class="btn" id="add-profile" type="button">${label('新建配置')}</button></div>
+      <div class="field" role="group" aria-labelledby="model-provider-label">
+        <label for="set-provider" class="field-label" id="model-provider-label">${label('模型提供方')}</label>
+        <select id="set-provider" aria-describedby="model-profile-hint" data-no-translate>${menu}</select>
+        <div class="row" role="group" aria-label="${label('快捷填充服务商')}">${quick.map(id=>
+          `<button type="button" class="btn btn-small" data-provider="${id}" data-no-translate>${esc(providers.getProvider(id).label)}</button>`).join('')}</div>
+        <small class="help" id="model-profile-hint" hidden>${label('切换提供方会保留此配置的密钥和请求头。要单独保存另一套凭据，请新建配置。')}</small>
+        <small class="help" id="model-provider-hint" role="status" data-no-translate hidden></small>
+      </div>
+      ${field('set-base','接口地址','text','https://api.openai.com/v1')}
+      <label class="field"><span class="field-label">${label('接口协议')}</span><select id="set-protocol">
+        <option value="auto">${label('自动（优先 Responses）')}</option>
+        <option value="responses" data-no-translate>Responses</option><option value="chat" data-no-translate>Chat Completions</option>
+        <option value="gemini">${label('Gemini（官方原生）')}</option>
+        <option value="anthropic">${label('Claude（Anthropic 原生）')}</option>
+        <option value="cohere" data-no-translate>Cohere v2</option>
+      </select></label>
+      <div id="model-specific" class="stack">
+        <div data-fields="vertex" class="stack" hidden>
+          <label class="field"><span class="field-label">${label('鉴权方式')}</span>
+            <select id="vertex-auth-mode">
+              <option value="express" data-no-translate>${label('Express · API 密钥')}</option>
+              <option value="full" data-no-translate>${label('Full · 服务账号 JSON')}</option>
+              <option value="proxy">${label('反向代理')}</option>
+            </select></label>
+          <label class="field"><span class="field-label">${label('区域')}</span><select id="vertex-region" data-no-translate>
+            ${providers.vertexRegions.map(region=>`<option>${region}</option>`).join('')}</select></label>
+          ${field('vertex-project-id','项目 ID（可选）')}
+          <div id="vertex-full" class="stack" hidden>
+            <p class="help" id="vertex-desktop-warning" hidden>${label('Vertex AI 完整模式需要桌面版。网页版请改用 Express 或反向代理。')}</p>
+            <div id="vertex-secrets" class="stack">
+              ${field('vertex-service-account','粘贴服务账号 JSON','password')}
+              <div class="row">
+                <input type="file" id="vertex-json-file" accept=".json,application/json" hidden>
+                <button type="button" id="vertex-import" class="btn btn-small">${label('导入 JSON 文件')}</button>
+                <button type="button" id="vertex-clear" class="btn btn-small">${label('清除服务账号')}</button>
+              </div>
+              <p class="help" id="vertex-account-status" role="status" data-no-translate></p>
+            </div>
+          </div>
+          <div id="vertex-proxy" class="stack" hidden>
+            ${field('vertex-proxy-url','反代地址')}
+            ${field('vertex-proxy-key','反代密钥','password')}
+          </div>
+        </div>
+        <div data-fields="azure" class="stack" hidden>
+          ${field('azure-deployment','部署名')}
+          ${field('azure-api-version','API 版本','text',providers.defaults.azureApiVersion)}
+        </div>
+        <div data-fields="cloudflare" hidden>${field('cloudflare-account-id','Cloudflare 账户 ID')}</div>
+        <div data-fields="openrouter" class="stack" hidden>
+          ${field('openrouter-referer','HTTP-Referer（可选）','text','https://example.org')}
+          ${field('openrouter-title','X-Title（可选）','text','Quilvori')}
+        </div>
+        <label class="check" data-fields="custom" hidden>
+          <input type="checkbox" id="model-allow-empty-key">${label('允许本地地址免密钥连接')}</label>
+      </div>
+      ${field('set-key','密钥','password')}
+      <div id="model-advanced" class="stack">
+        <label class="check"><input id="use-desktop-proxy" type="checkbox">${label('通过桌面主进程请求，避免跨域限制')}</label>
+        <details class="ws-assist-details" id="model-headers">
+          <summary>${label('额外请求头')}</summary>
+          <div class="stack">
+            <div id="model-header-list" class="stack"></div>
+            <p id="model-header-error" role="status" class="help" hidden></p>
+            <div class="row"><button type="button" class="btn btn-small" id="model-header-add">${label('添加请求头')}</button></div>
+          </div>
+        </details>
+      </div>
+      <div class="row"><small class="help" id="model-key-status" role="status" data-no-translate></small><button type="button" class="btn btn-small" id="model-key-retry" hidden>${tr('重试')}</button><button type="button" class="btn btn-small" id="model-key-rebuild" aria-controls="model-key-rebuild-review" aria-expanded="false" hidden>${tr('重建模型连接')}</button></div>
+      <div id="model-key-rebuild-review" hidden><p class="help" data-no-translate></p><div class="row"><button type="button" class="btn btn-primary" id="model-key-rebuild-confirm">${tr('确认')}</button><button type="button" class="btn" id="model-key-rebuild-cancel">${tr('取消')}</button></div></div>
+      <div class="row"><button type="button" class="btn btn-primary" id="set-connect">${label('连接')}</button></div>
+      <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
+      <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
+      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label><p id="model-info" class="help"></p>
+      <label class="field"><span class="field-label">${label('空闲等待（分钟）')}</span><input id="model-idle-minutes" type="number" min="1" max="60" step="1" aria-describedby="model-idle-help"></label>
+      <p id="model-idle-help" class="help">${label('默认 5 分钟。每次收到接口数据都会重新计时，长时间静默的模型可延长等待。')}</p>
+      <label class="field" hidden><span class="field-label">${label('搜索模型 ID（最多显示 300 个匹配项）')}</span><input id="model-filter" type="search" autocomplete="off" data-no-translate></label>
+      <label class="field"><span class="field-label">${label('选用模型')}</span><select id="set-model" data-no-translate disabled><option value="">${label('先点连接')}</option></select></label>
+      <label class="field"><span class="field-label">${label('推理强度')}</span><select id="set-reasoning"><option value="auto">${label('跟随模型（默认）')}</option><option value="none">${label('关闭推理 · none')}</option><option value="minimal">${label('极低 · minimal')}</option><option value="low">${label('低 · low')}</option><option value="medium">${label('中 · medium')}</option><option value="high">${label('高 · high')}</option><option value="xhigh">${label('极高 · xhigh')}</option><option value="max">${label('最高 · max')}</option></select></label>
+      <p class="help" id="model-reasoning-help"></p>
+      <label class="field"><span class="field-label">${label('测试一句')}</span><input id="set-ping" type="text" data-no-translate value="${label('请只回复：收到')}"></label>
+      <div class="row"><button type="button" class="btn" id="set-test">${label('发送测试')}</button></div>
+      <p id="set-reply" class="help" role="status" data-no-translate>${label('还没有发送。')}</p>
+      <label class="field"><span class="field-label">${label('模型倾向')}</span><select id="set-profile"><option value="default">${label('默认中文')}</option><option value="weak-zh">${label('中文弱，用英文提示')}</option><option value="weak-en">${label('英文弱，用中文提示')}</option><option value="strict">${label('审核严，不含 18+')}</option></select></label>
+      <label class="field"><span class="field-label">${label('温度')}</span><input id="set-temp" type="range" min="0" max="2" step="0.1"></label>`;
+  }
+
+  function mount(host,{flushSettings,scheduleSettings,reopen}) {
+    const {toast,flyPlane}=root.TAUI, api=root.NIJANModel, model=api.load();
+    const field=id=>host.querySelector('#'+id);
+    const choices=field('connection-profiles'), modelId=field('model-id'), windowInput=field('model-window');
+    const provider=field('set-provider'), protocol=field('set-protocol'), base=field('set-base');
+    const mode=field('vertex-auth-mode'), proxy=field('use-desktop-proxy'), allowEmpty=field('model-allow-empty-key');
+    const connectStatus=field('model-connect-status'), reply=field('set-reply');
+    const desktop=!!root.nijanDesktop?.modelRequest;
+    const values={
+      'set-provider':'providerId', 'set-base':'baseUrl', 'set-key':'key', 'model-id':'model', 'set-protocol':'protocol',
+      'set-reasoning':'reasoningEffort', 'set-profile':'profile', 'set-temp':'temperature',
+      'vertex-auth-mode':'vertexAuthMode', 'vertex-region':'vertexRegion', 'vertex-project-id':'vertexProjectId',
+      'vertex-proxy-url':'vertexProxyUrl','vertex-proxy-key':'vertexProxyKey',
+      'azure-deployment':'azureDeployment', 'azure-api-version':'azureApiVersion',
+      'cloudflare-account-id':'cloudflareAccountId', 'openrouter-referer':'openRouterReferer',
+      'openrouter-title':'openRouterTitle',
+    };
+    for (const [id,key] of Object.entries(values)) field(id).value=model[key] ?? '';
+    proxy.checked=model.useDesktopProxy;
+    allowEmpty.checked=model.allowEmptyKey;
+    proxy.parentElement.hidden=!desktop;
+    const connected=()=>keyNote.isConnected;
+    const profileId = api.profiles().find(row=>row.active)?.id;
+    const keyInput=host.querySelector('#set-key'), keyNote=host.querySelector('#model-key-status'), keyRetry=host.querySelector('#model-key-retry');
+    const keyRebuild=host.querySelector('#model-key-rebuild'),review=host.querySelector('#model-key-rebuild-review');
+    const confirmRebuild=host.querySelector('#model-key-rebuild-confirm'),cancelRebuild=host.querySelector('#model-key-rebuild-cancel');
+    const modelGeneration=api.credentialStatus().generation;
+    let reviewedToken=null;
+    function paintKeyStatus(){
+      const status=api.credentialStatus();
+      keyNote.textContent=tr(status.issue || (status.opening?'正在解锁保存的密钥…':status.pending?'正在保护模型密钥…':
+        root.nijanDesktop?'模型密钥由操作系统保护。':'模型密钥使用此浏览器的本地加密密钥保护。'));
+      keyRetry.hidden=!status.issue;
+      keyRetry.disabled=status.opening;
+      keyRebuild.hidden=!status.recoverable;
+      const restoring=status.recoveryKind==='restore';
+      keyRebuild.textContent=tr(restoring?'恢复已保存的连接':'重建模型连接');
+      review.querySelector('p').textContent=restoring?
+        tr('model.recoverSavedCount',{count:status.recoveryCount}):
+        tr('原配置将留在此设备。请重新填写模型地址和密钥。');
+      if(reviewedToken!==status.recoveryToken || !status.recoverable)reviewedToken=null;
+      review.hidden=reviewedToken==null;
+      keyRebuild.setAttribute('aria-expanded',String(!review.hidden));
+      const locked=status.opening || status.locked;
+      for(const el of host.querySelectorAll('#settings-model-panel input,#settings-model-panel select,#settings-model-panel button')){
+        if([keyRetry,keyRebuild,confirmRebuild,cancelRebuild].includes(el))continue;
+        if(locked)el.disabled=true;
+      }
+    }
+    function keyEvent(){
+      if(!keyNote.isConnected){root.removeEventListener('quilvori-credential-status',keyEvent);return;}
+      const status=api.credentialStatus();
+      if(!status.opening && status.generation!==modelGeneration){queueMicrotask(refreshCredentialsForm);return;}
+      paintKeyStatus();
+    }
+    if(host.keyStatusListener)root.removeEventListener('quilvori-credential-status',host.keyStatusListener);
+    host.keyStatusListener=keyEvent;
+    root.addEventListener('quilvori-credential-status',keyEvent);
+    keyRetry.onclick=async()=>{try{await api.retryCredentials();}catch(_){}refreshCredentialsForm();};
+    keyRebuild.onclick=()=>{
+      reviewedToken=api.credentialStatus().recoveryToken;paintKeyStatus();
+      if(!review.hidden)cancelRebuild.focus();
+    };
+    cancelRebuild.onclick=()=>{reviewedToken=null;paintKeyStatus();keyRebuild.focus();};
+    confirmRebuild.onclick=async()=>{
+      const token=reviewedToken;reviewedToken=null;
+      const job=api.rebuildCredentials(token);paintKeyStatus();
+      try{await job;if(host.classList.contains('show'))host.querySelector('#set-base')?.focus();}
+      catch(error){if(keyNote.isConnected){paintKeyStatus();keyRetry.focus();toast(tr(error.message),{kind:'error'});}}
+    };
+    choices.innerHTML = api.profiles().map(row=>`<option value="${esc(row.id)}" ${row.active?'selected':''}>${esc(row.name)}</option>`).join('');
+    function restoreSetting(error) {
+      if (keyNote.isConnected) {
+        const tab = host.querySelector('[data-settings-tab][aria-selected="true"]')?.id;
+        const focus = document.activeElement?.id;
+        reopen(true);
+        if (tab) document.getElementById(tab)?.click();
+        if (focus) document.getElementById(focus)?.focus();
+      }
+      toast(tr(error.message),{kind:'error', category:'ai', event:'模型连接异常', settings:true});
+    }
+    const guardSetting = handler => event => {
+      try { return handler(event); }
+      catch (error) { restoreSetting(error); }
+    };
+    function refreshCredentialsForm() {
+      if (!keyNote.isConnected) return;
+      try { flushSettings(); reopen(); }
+      catch (error) { restoreSetting(error); }
+    }
+    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
+    choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
+    host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
+    function saveModel(patch) {
+      if (api.credentialStatus().generation !== modelGeneration || api.profiles().find(row=>row.active)?.id !== profileId)
+        throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
+      return api.save(patch);
+    }
+    host.querySelector('#model-window').value = model.contextWindow || '';
+    const idleInput = host.querySelector('#model-idle-minutes');
+    idleInput.value = model.idleMinutes;
+    const paintInfo = () => {
+      const info = api.capabilities(), unknown = tr('接口未提供');
+      host.querySelector('#model-info').textContent = [
+        tr('接口上下文')+' · '+(info.context || unknown),
+        tr('最大输出（token）')+' · '+(info.maxTokens || unknown),
+        tr('创作请求上限（字符）')+' · '+api.requestLimit(info.context),
+        tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
+        tr('推荐推理强度')+' · '+(info.recommended || unknown),
+      ].join('  |  ');
+      const reasoningHelp = {
+        gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
+        anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
+      };
+      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[host.querySelector('#set-protocol').value] ||
+        '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
+    };
+    function paintModels(names, selected) {
+      const pick=field('set-model'), filter=field('model-filter');
+      filter.closest('label').hidden=names.length<=300;
+      filter.value='';
+      const paint=()=>{
+        const query=filter.value.trim().toLowerCase();
+        const matches=query ? names.filter(name=>name.toLowerCase().includes(query)) : names;
+        const visible=matches.slice(0,300);
+        if (selected && matches.includes(selected) && !visible.includes(selected)) {
+          visible.pop();
+          visible.unshift(selected);
+        }
+        pick.disabled=!visible.length;
+        pick.replaceChildren(new Option(tr(names.length?'选择模型':'先点连接'),''),
+          ...visible.map(name=>new Option(name,name)));
+        if (visible.includes(selected)) pick.value=selected;
+      };
+      filter.oninput=paint;
+      paint();
+    }
+    const selectedModelId = config => config.protocol === 'gemini' ? providers.geminiModelId(config.model) : config.model;
+    const selected = selectedModelId(model);
+    paintModels([...new Set([...api.rememberedModels(),selected].filter(Boolean))],selected);
+    paintInfo();
+
+    function paintProvider() {
+      const item=providers.getProvider(provider.value);
+      const vertex=item.id==='vertexai', full=vertex && mode.value==='full', reverse=vertex && mode.value==='proxy';
+      for (const row of host.querySelectorAll('[data-fields]')) row.hidden=!item.fields.includes(row.dataset.fields);
+      field('model-specific').hidden=!item.fields.some(name=>name!=='local');
+      base.closest('label').hidden=vertex || item.id==='cloudflare';
+      base.placeholder=item.id==='azure'?'https://example.openai.azure.com':'https://api.openai.com/v1';
+      keyInput.closest('label').hidden=full || reverse;
+      protocol.disabled=vertex || item.id==='cohere' || item.id==='cloudflare';
+      for (const option of protocol.options)
+        option.disabled=item.id==='azure' && providers.catalogProtocol(option.value)!=='openai';
+      field('vertex-region').closest('label').hidden=reverse;
+      field('vertex-project-id').closest('label').hidden=mode.value!=='express';
+      field('vertex-full').hidden=!full;
+      field('vertex-proxy').hidden=!reverse;
+      field('vertex-desktop-warning').hidden=desktop;
+      field('vertex-secrets').hidden=!desktop;
+      proxy.disabled=full;
+      proxy.checked=full || desktopPreference;
+      field('model-profile-hint').hidden=!(keyInput.value.trim() || field('vertex-proxy-key').value.trim() ||
+        headers.childElementCount || account);
+      const hint=field('model-provider-hint');
+      hint.hidden=true;
+      if (item.allowEmptyKey && !keyInput.value.trim()) {
+        hint.hidden=false;
+        hint.textContent=tr(item.id==='ollama'?'Ollama 密钥可留空，无需填写占位词 ollama。':'本地模型无需占位密钥。');
+      } else if (item.fields.includes('custom') && allowEmpty.checked && !providers.isLocalEndpoint(base.value)) {
+        hint.hidden=false;
+        hint.textContent=tr('免密钥仅适用于本机和局域网地址。');
+      }
+    }
+    let desktopPreference=model.useDesktopProxy;
+
+    const headers=field('model-header-list'), headerError=field('model-header-error');
+    function addHeader({name='',value=''}={}) {
+      const row=document.createElement('div');
+      row.className='row qv-inline-grow';
+      row.innerHTML=`<input data-header-name type="text" data-no-translate autocomplete="off" spellcheck="false"
+          aria-label="${esc(tr('请求头名称'))}" placeholder="${esc(tr('请求头名称'))}">
+        <input data-header-value data-no-translate type="password" autocomplete="off"
+          aria-label="${esc(tr('请求头值'))}" placeholder="${esc(tr('请求头值'))}">
+        <button type="button" class="btn btn-small" data-header-remove>${esc(tr('移除请求头'))}</button>`;
+      headers.append(row);
+      const [keyInput,valueInput,remove]=row.children;
+      keyInput.value=name; valueInput.value=value;
+      keyInput.oninput=valueInput.oninput=scheduleSettings;
+      remove.onclick=guardSetting(()=>{row.remove();flushSettings();field('model-header-add').focus();});
+      return keyInput;
+    }
+    for (const header of model.customHeaders) addHeader(header);
+    field('model-headers').open=!!model.customHeaders.length;
+    field('model-header-add').onclick=()=>addHeader().focus();
+    function readHeaders() {
+      const rows=Array.from(headers.children, row=>({
+        name:row.querySelector('[data-header-name]').value,
+        value:row.querySelector('[data-header-value]').value,
+      })).filter(({name,value})=>name || value);
+      try {
+        const result=providers.validateHeaders(rows);
+        headerError.hidden=true;
+        return result;
+      } catch (error) {
+        headerError.textContent=error.message;
+        headerError.hidden=false;
+        return null;
+      }
+    }
+
+    const accountInput=field('vertex-service-account'), accountStatus=field('vertex-account-status');
+    const fileInput=field('vertex-json-file');
+    let account=model.vertexServiceAccount, importVersion=0, accountError='';
+    function paintAccount() {
+      if (accountError) accountStatus.textContent=accountError;
+      else if (!account) accountStatus.textContent=tr('粘贴或导入后将自动读取项目 ID。');
+      else {
+        try {
+          const {projectId}=providers.serviceAccount(account);
+          accountStatus.textContent=tr('model.accountProject',{project:projectId});
+        } catch (error) { accountStatus.textContent=error.message; }
+      }
+      field('vertex-clear').hidden=!account && !accountError;
+      field('vertex-clear').textContent=tr(accountError?'撤销本次输入':'清除服务账号');
+    }
+    // Never put a decrypted account back into the DOM. A bad replacement leaves the saved account intact.
+    function replaceAccount(text) {
+      accountInput.value='';
+      accountError='';
+      try {
+        providers.serviceAccount(text);
+        account=text;
+      } catch (error) { accountError=error.message; }
+      paintAccount();
+      guardedFlush();
+    }
+    paintAccount();
+    paintProvider();
+    accountInput.oninput=()=>{importVersion++; replaceAccount(accountInput.value);};
+    field('vertex-import').onclick=()=>fileInput.click();
+    fileInput.onchange=async()=>{
+      const file=fileInput.files[0];
+      if (!file) return;
+      fileInput.value='';
+      const version=++importVersion;
+      let text='';
+      try {
+        if (file.size<=65536) text=await file.text();
+      } catch { /* Present one safe error, without the filename or parser diagnostics. */ }
+      if (connected() && version===importVersion && provider.value==='vertexai' && mode.value==='full') replaceAccount(text);
+    };
+    field('vertex-clear').onclick=()=>{
+      importVersion++;
+      if (!accountError) account='';
+      accountError=''; accountInput.value='';
+      paintAccount(); guardedFlush();
+    };
+
+    function connectionValues() {
+      const result={};
+      for (const [id,key] of Object.entries(values)) {
+        const raw=field(id).value;
+        result[key]=id==='set-temp' ? Number(raw) : field(id).type==='password' ? raw : raw.trim();
+      }
+      return {...result,contextWindow:Number(windowInput.value) || 0,allowEmptyKey:allowEmpty.checked,
+        useDesktopProxy:desktopPreference,vertexServiceAccount:account};
+    }
+    // Compare with what the browser displayed. Opening settings must never rewrite a stored profile.
+    let last=connectionValues(), lastHeaders=JSON.stringify(model.customHeaders);
+    function save() {
+      const next=connectionValues(), customHeaders=readHeaders();
+      const patch=Object.fromEntries(Object.entries(next).filter(([key,value])=>value!==last[key]));
+      if (customHeaders && JSON.stringify(customHeaders)!==lastHeaders) patch.customHeaders=customHeaders;
+      if (Object.keys(patch).length) {
+        const saved=saveModel(patch);
+        windowInput.value=saved.contextWindow || '';
+        last=connectionValues();
+        if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
+        if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow'].includes(key))) {
+          paintModels(api.rememberedModels(),selectedModelId(saved));
+          connectStatus.textContent=tr('点连接后，从接口列出的模型里选一个。不用手填名称。');
+        }
+        paintProvider();
+        paintKeyStatus();
+        paintInfo();
+        root.NIJANStudio?.paintConnection?.();
+      }
+      return !!customHeaders && !(provider.value==='vertexai' && mode.value==='full' && accountError);
+    }
+    const guardedFlush=guardSetting(flushSettings);
+    function chooseProvider(id) {
+      const item=providers.getProvider(id);
+      if (!item) return;
+      importVersion++;
+      provider.value=item.id;
+      base.value=item.baseUrl;
+      protocol.value=item.protocol;
+      paintProvider();
+      guardedFlush();
+    }
+    for (const button of host.querySelectorAll('[data-provider]')) button.onclick=()=>chooseProvider(button.dataset.provider);
+    provider.onchange=()=>chooseProvider(provider.value);
+    for (const id of Object.keys(values)) {
+      if (id==='set-provider') continue;
+      if (field(id).tagName==='SELECT') field(id).onchange=guardedFlush;
+      else field(id).oninput=scheduleSettings;
+    }
+    allowEmpty.onchange=guardedFlush;
+    proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
+    windowInput.oninput=scheduleSettings;
+    host.querySelector('#set-model').onchange = guardSetting(({target}) => {
+      modelId.value = target.value;
+      windowInput.value = '';
+      flushSettings();
+    });
+    modelId.oninput = () => { windowInput.value=''; scheduleSettings(); };
+    idleInput.onchange = guardSetting(() => {
+      if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
+      flushSettings();
+      idleInput.value = saveModel({idleMinutes:idleInput.value}).idleMinutes;
+    });
+
+    function validDraft() {
+      if (!headerError.hidden) {
+        field('model-headers').open=true;
+        return headerError.textContent;
+      }
+      return accountError;
+    }
+    function problem(target,detail,taskId) {
+      const safe=root.TASystemMessagePanel?.clean(detail) ?? detail;
+      target.textContent=safe;
+      toast(safe,{kind:'error',category:'ai',taskId,settings:true,...(!taskId && {event:'模型连接异常'})});
+    }
+    function readyToSend(target) {
+      try {
+        if (flushSettings()) return true;
+        problem(target,validDraft());
+      } catch (error) { restoreSetting(error); }
+      return false;
+    }
+    const connect=field('set-connect'), test=field('set-test');
+    connect.onclick=async()=>{
+      if (connect.disabled || !readyToSend(connectStatus)) return;
+      connect.disabled=true;
+      connectStatus.textContent=tr('正在读取模型列表…');
+      try {
+        const {provider,protocol,models,selectedModel}=await api.connect();
+        const message=tr('model.connected',{provider,count:models.length});
+        const selected=selectedModel || tr('未选用');
+        const detail=[message,tr('接口协议')+' · '+protocol,tr('选用模型')+' · '+selected].join('\n');
+        toast(message,{kind:'success',category:'ai',event:'模型连接成功',title:tr('模型连接成功'),detail,
+          models,model:selectedModel,protocol,settings:true,showDetails:true});
+        if (!connected()) return;
+        paintModels(models,selectedModel);
+        paintInfo();
+        connectStatus.textContent=models.length ? message : tr('连上了，但接口没有返回模型。');
+      } catch (error) { problem(connectStatus,error.message || tr('连接失败')); }
+      finally {
+        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) connect.disabled=false;
+      }
+    };
+    test.onclick=async()=>{
+      if (test.disabled || !readyToSend(reply)) return;
+      const config=api.load();
+      if (!config.model) return problem(reply,tr('先选择一个模型。'));
+      flyPlane(test);
+      test.disabled=true;
+      reply.textContent=tr('正在发送…');
+      const {signal}=new AbortController();
+      try {
+        const text=await api.testMessage(field('set-ping').value,{signal});
+        const task=api.recordFor(signal);
+        const name=providers.providerLabel(providers.getProvider(config.providerId));
+        const message=tr('model.tested',{provider:name,model:config.model});
+        const protocol=task?.protocol || config.protocol;
+        const detail=[message,tr('接口协议')+' · '+protocol].join('\n');
+        toast(message,{kind:'success',category:'ai',event:'模型测试成功',title:tr('模型测试成功'),taskId:task?.id,detail,
+          model:config.model,protocol,showDetails:true});
+        const safe=root.TASystemMessagePanel?.clean(text) ?? text;
+        reply.textContent=safe.trim() ? tr('收到回复：')+'\n'+safe : tr('没有收到回复。');
+      } catch (error) { problem(reply,error.message || tr('没有收到回复。'),api.recordFor(signal)?.id); }
+      finally {
+        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) test.disabled=false;
+      }
+    };
+    function finish() {
+      // The workspace groups the legacy fields into cards. Keep dependent fields in their card.
+      protocol.closest('.field').after(field('model-specific'));
+      keyInput.closest('.field').after(field('model-advanced'));
+      field('set-model').closest('.field').before(field('model-filter').closest('.field'));
+      paintKeyStatus();
+      if (api.credentialStatus().opening) api.ready.then(refreshCredentialsForm);
+    }
+    async function settle() {
+      const status=api.credentialStatus();
+      if (!status.locked && !status.opening) await api.flushCredentials();
+    }
+    function detach() {
+      root.removeEventListener('quilvori-credential-status',keyEvent);
+      host.keyStatusListener=null;
+    }
+    return {save,connected,finish,settle,detach,guardedFlush,validDraft};
+  }
+  root.TAModelSettingsPanel={markup,mount};
+})(globalThis);

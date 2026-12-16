@@ -23,6 +23,7 @@ const windowsBrand = process.platform === 'win32' ? require('./windows-brand') :
 if(windowsBrand)app.setAppUserModelId(windowsBrand.appId);
 const linkRequests = new Map();
 const modelVault = require('./model-credentials').credentialVault(safeStorage);
+const modelTransport = require('./model-transport').createModelTransport();
 
 preserveLegacyProfile(app);
 // Electron scopes this lock to userData, including explicit isolated QA profiles.
@@ -54,6 +55,24 @@ function createWindow() {
     },
   });
   mainWindow = win;
+  const sender=win.webContents;
+  // Match a download to the blob created by this exact document. Neither the
+  // user's save path nor a generic DownloadItem crosses the isolation boundary.
+  const downloads=sender.session;
+  function onDownload(_event,item,source) {
+    if (source!==sender || sender.isDestroyed()) return;
+    const url=item.getURL(), frame=sender.mainFrame;
+    if (!url.startsWith('blob:') || !/\.(?:zip|quilvori-st\.json)$/i.test(item.getFilename())) return;
+    item.once('done',(_event,state)=>{
+      if (win.isDestroyed() || sender.isDestroyed() || sender.mainFrame!==frame) return;
+      if (isTrustedSender({sender,senderFrame:frame},appRoot)) frame.send('bundles:download-finished',url,state);
+    });
+  }
+  downloads.on('will-download',onDownload);
+  win.once('closed',()=>{
+    downloads.removeListener('will-download',onDownload);
+    modelTransport.close(sender);
+  });
   if(windowsBrand)win.setAppDetails(windowsBrand.windowDetails(app,shell,appRoot));
   win.on('closed', () => { if (mainWindow === win) {selectedFiles.invalidate();mainWindow = null;} });
   win.webContents.on('did-start-navigation',details=>{
@@ -197,6 +216,26 @@ for(const method of ['bind','write','restore']){
 }
 handleTrusted('model-key:seal', (_event,id,key) => modelVault.seal(id,key));
 handleTrusted('model-key:open', (_event,id,blob) => modelVault.open(id,blob));
+handleTrusted('model-transport:request',async(event,payload)=>{
+  const owner=mainWindow;
+  if (!ownsWindow(event,owner)) return {ok:false,code:'cancelled'};
+  let sent=0;
+  const result=await modelTransport.request(event.sender,payload,chunk=>{
+    if (!ownsWindow(event,owner)) throw Error('cancelled');
+    event.senderFrame.send('model-transport:event',payload.requestId,chunk);
+    sent++;
+  });
+  return {...result,sent};
+});
+handleTrusted('model-transport:cancel',(event,id)=>{
+  if (ownsWindow(event,mainWindow)) modelTransport.cancel(event.sender,id);
+});
+handleTrusted('model-transport:vertex',async(event,payload)=>{
+  const owner=mainWindow;
+  if (!ownsWindow(event,owner)) return {ok:false,code:'cancelled'};
+  const result=await modelTransport.vertexAccessToken(event.sender,payload);
+  return ownsWindow(event,owner) ? result : {ok:false,code:'cancelled'};
+});
 async function pickDirectory(event) {
   const owner = mainWindow;
   if (!ownsWindow(event, owner)) throw new Error('Untrusted application frame');
