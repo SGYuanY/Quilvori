@@ -17,6 +17,14 @@ function button(key, handler) {
     el.onclick = handler;
     return el;
 }
+function downloadOriginal({ filename, bytes }) {
+    const file = node('a');
+    file.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    file.download = filename;
+    file.click();
+    setTimeout(() => URL.revokeObjectURL(file.href), 1000);
+}
+
 function issue(error) {
     const code = error?.code === 'busy' ? 'packBusy' : error?.code;
     const line = node('div', label(code) || label('request-failed'), 'qs-pack-issue');
@@ -42,13 +50,14 @@ async function showPack(file, importer, isBusy) {
     dialog.setAttribute('aria-labelledby', title.id);
     const body = node('div', undefined, 'qs-pack-body');
     const status = node('div', label('packReading'));
+    const backups = node('div', undefined, 'qs-pack-backups');
     status.setAttribute('role', 'status');
     const footer = node('footer');
     const close = button('packClose', () => { dialog.close(); dialog.remove(); });
     const apply = button('packApply', applySelected);
     apply.hidden = true;
     footer.append(close, apply);
-    body.append(authored(file.name), status);
+    body.append(authored(file.name), status, backups);
     dialog.append(title, body, footer);
     dialog.onclose = () => dialog.remove();
     dialog.oncancel = event => { if (close.disabled) event.preventDefault(); };
@@ -73,7 +82,7 @@ async function showPack(file, importer, isBusy) {
     const targetField = node('label', label('packTarget'));
     const hint = node('small');
     const skipped = new Set();
-    const selected = new Set();
+    const selected = new Set(), states = new Map();
     let plan;
     if (pack.promptPresets?.length) {
         const modeField = node('label', label('packMode'));
@@ -97,14 +106,22 @@ async function showPack(file, importer, isBusy) {
     await preview();
 
     function count() {
-        status.textContent = label('packSelected') + ' · ' + selected.size;
-        apply.disabled = !selected.size;
+        const conflicts = importer.conflicts(plan, selected);
+        const blocked = new Set(conflicts.flatMap(item => item.keys));
+        for (const [key, { state, action }] of states) {
+            const value = blocked.has(key) ? 'conflict' : action;
+            state.dataset.state = value;
+            state.textContent = label(value);
+        }
+        status.replaceChildren(label('packSelected') + ' · ' + selected.size, ...conflicts.map(issue));
+        apply.disabled = !selected.size || conflicts.length > 0;
     }
 
     async function preview() {
         apply.hidden = true;
         controls.disabled = true;
         selected.clear();
+        states.clear();
         list.replaceChildren();
         targetField.hidden = mode.value !== 'inject';
         hint.textContent = label(targetField.hidden ? 'packSaveHint' : 'packMergeHint');
@@ -130,8 +147,8 @@ async function showPack(file, importer, isBusy) {
                 if (item.warning) detail.append(issue({ code: warning(item) }));
                 if (item.error) detail.append(issue({ code: item.error, message: item.message }));
                 else {
-                    const state = node('strong', label(item.state));
-                    state.dataset.state = item.state;
+                    const state = node('strong');
+                    states.set(item.key, { state, action: item.action ?? item.state });
                     row.append(state);
                 }
                 list.append(row);
@@ -147,12 +164,26 @@ async function showPack(file, importer, isBusy) {
 
     async function applySelected() {
         if (apply.disabled || apply.hidden || !selected.size) return;
-        if (isBusy()) { status.textContent = label('packBusy'); return; }
+        if (isBusy()) { status.textContent = label('busy-skipped') + ' · ' + selected.size; return; }
         close.disabled = controls.disabled = apply.disabled = true;
         status.textContent = label('packWriting');
         try {
-            const result = await importer.apply(plan, new Set(selected));
+            const result = await importer.apply(plan, new Set(selected), ({ applied, pending, name }) => {
+                status.replaceChildren(label('packApplied') + ' · ' + applied,
+                    issue({ name, code: 'packPending', message: String(pending) }));
+            });
             status.replaceChildren(label('packApplied') + ' · ' + result.applied, ...result.errors.map(issue));
+            for (const { backup, name } of result.errors) {
+                if (!backup) continue;
+                const save = button('packDownload', () => downloadOriginal(backup));
+                save.append(' · ', authored(backup.filename));
+                const recovery = node('div', undefined, 'qs-pack-issue');
+                recovery.append(authored(name), save);
+                backups.append(recovery);
+            }
+            if (result.errors.some(error => ['save-failed', 'busy-skipped'].includes(error.code))) {
+                status.append(button('packRetry', preview));
+            }
             const notices = new Set();
             for (const item of plan.items) {
                 if (item.error === 'quick-unavailable') notices.add(item.error);

@@ -73,6 +73,9 @@
   padding: .25em;
 }
 #quilvori-pack .qs-pack-body > * { flex-shrink: 0; }
+#quilvori-pack [data-state="conflict"] { text-decoration: underline; color: var(--SmartThemeQuoteColor); }
+#quilvori-pack .qs-pack-backups:empty { display: none; }
+#quilvori-pack .qs-pack-backups button { margin-inline-start: .5em; }
 #quilvori-pack p, #quilvori-pack small, #quilvori-pack .qs-pack-issue { font-size: .9em; }
 #quilvori-pack fieldset {
   border: 0;

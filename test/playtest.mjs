@@ -279,3 +279,29 @@ test('a stopped chat rejects as cancelled and cache validation rejects corrupt t
   assert.equal(P.validSession({...fresh(),storyChoices:[{index:0}]}),false);
   assert.equal(storage.has('tavern-atelier.library.v1'),false);
 });
+
+test('cached turns follow assistant order and the latest inspection belongs to the selected reply',()=>{
+  function send(s,text){
+    const input=P.appendUser(s,text),turn=P.buildTurn(input,fixture);
+    return P.addSwipe(P.finishTurn(input,turn,text+' A'),turn,text+' B');
+  }
+  const twice=send(send(fresh(),'quay'),'tide');
+  for(const corrupt of [
+    s=>s.turns.reverse(),
+    s=>s.messages[4].swipes[1].inspection.modelMessages[0].content='Wrong request',
+    s=>s.messages[1].role=['user'],
+    s=>s.turns.splice(1,0,{...s.turns[0],inputCount:3}),
+    s=>s.turns.unshift({...s.turns[0],inputCount:0}),
+  ]){
+    const cached=plain(twice);corrupt(cached);
+    assert.equal(P.validSession(cached),false,String(corrupt));
+  }
+  assert.equal(P.validSession(plain({...fresh(),lastInspection:twice.lastInspection})),false);
+  for(const s of [twice,P.editMessage(twice,4,'manual'),P.selectSwipe(twice,2,0),P.appendUser(twice,'later')]){
+    assert.equal(P.validSession(plain(s)),true);
+  }
+  const saved=P.markCaseSaved(plain(twice),0);
+  assert.equal(saved.turns[0].savedId,undefined);
+  assert.equal(saved.messages[4].swipes[1].turn.savedId,0);
+  assert.deepEqual(plain(P.selectSwipe(P.selectSwipe(saved,4,0),4,1)),plain(saved));
+});

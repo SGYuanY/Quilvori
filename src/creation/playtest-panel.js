@@ -299,7 +299,8 @@
         script.maxDepth!=null && script.maxDepth>=0 && depth>script.maxDepth))return false;
     const p=script.placement;
     if(role==='user')return Array.isArray(p) && p.includes(1);
-    return role==='assistant' && (p==null || Array.isArray(p) && (!p.length || p.includes(2)));
+    const legacy=script.markdownOnly===undefined && script.promptOnly===undefined;
+    return role==='assistant' && (Array.isArray(p) ? p.includes(2) || legacy && !p.length : legacy && p==null);
   }
   // The immutable message may move to a different depth as the conversation grows.
   // The display result and its HTML stay outside both session storage and buildTurn.

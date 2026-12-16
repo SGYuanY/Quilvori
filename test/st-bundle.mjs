@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { unzipSync } from 'fflate';
+import { deflateSync } from 'node:zlib';
+import pack from '../js/st-pack.js';
 
 const require = createRequire(import.meta.url);
 require('../js/png');
@@ -356,4 +358,53 @@ test('quick reply import reserves numeric strings including zero before allocati
   const single=TAFormats.qrToExport(TAFormats.qrFromImport({...source,qrList:source.qrList.slice(0,1)}));
   assert.equal(single.qrList[0].id,0);
   assert.equal(single.idIndex,5);
+});
+
+test('embedded metadata follows explicit entry IDs in both editions, never the array position',()=>{
+  const entries=[{id:0,content:'A',extensions:{private:'A'}},{id:1,content:'B',extensions:{private:'B'}}];
+  const native=rows=>({spec:'chara_card_v2',spec_version:'2.0',data:{name:'Rain',description:'',character_book:{entries:rows}}});
+  const input=rows=>TAPng.writeCardVariants(pixel,{chara:native(rows)});
+  const source=TAPng.writeCardVariants(pixel,{chara:native(entries),ccv3:{...native(entries),spec:'chara_card_v3',spec_version:'3.0'}});
+  const next=[{id:'1',content:'new B'},{uid:'0',content:'new A'}];
+  const result=bundle.mergeCardPng(source,input(next));
+  assert.ok(result.ok);
+  for (const version of Object.values(TAPng.cardVariants(result.bytes))) {
+    assert.deepEqual(version.data.character_book.entries.map(e=>e.extensions.private),['B','A']);
+  }
+  const missing=input(next.map(({content})=>({content})));
+  for (const [a,b] of [[source,missing],[missing,input(next)],[source,input([{id:0},{uid:'0'}])]]) {
+    assert.deepEqual(bundle.mergeCardPng(a,b),{ok:false,reason:'invalid-card'});
+  }
+});
+
+test('PNG data must decode to exact scanlines, including all nonempty Adam7 passes',async()=>{
+  const chunk=(type,data)=>{
+    const result=Buffer.alloc(data.length+12);
+    result.writeUInt32BE(data.length);result.write(type,4);result.set(data,8);
+    result.writeUInt32BE(crc32(result.subarray(4,-4)),result.length-4);
+    return result;
+  };
+  const image=(body,width=1,height=1,interlace=0)=>{
+    const header=Buffer.from(pixel.subarray(16,29));
+    header.writeUInt32BE(width,0);header.writeUInt32BE(height,4);header[12]=interlace;
+    return Buffer.concat([pixel.subarray(0,8),chunk('IHDR',header),chunk('IDAT',body.subarray(0,1)),
+      chunk('IDAT',body.subarray(1)),pixel.subarray(-12)]);
+  };
+  const valid=deflateSync(Buffer.from([1,0,255]));
+  const badStream=Buffer.from(valid);badStream[2]=7;
+  const interlaced=image(deflateSync(Buffer.alloc(11)),2,2,1); // 3 Adam7 rows with 2, 2 and 4 payload bytes.
+  const browser={Blob,DecompressionStream,TextEncoder,TAPng};
+  runInNewContext(await fs.readFile(new URL('../js/st-bundle.js',import.meta.url),'utf8'),browser);
+  for (const bytes of [image(valid),interlaced]) {
+    await pack.verifyImage('ok.png',bytes);
+    await browser.TAStBundle.checkImage('ok.png',bytes,true);
+  }
+  const invalid=[image(badStream),image(valid,2048),image(valid,1,2,1),image(valid,65535,65535),
+    image(deflateSync(Buffer.from([5,0,1]))),image(deflateSync(Buffer.alloc(4))),image(Buffer.concat([valid,valid]))];
+  for (const bytes of invalid) {
+    assert.throws(()=>bundle.checkImage('bad.png',bytes),{code:'invalid-file'});
+    assert.throws(()=>pack.serialize({files:[{path:'characters/Rain/bad.png',bytes}]}),{code:'invalid-file'});
+    await assert.rejects(pack.verifyImage('bad.png',bytes),{code:'invalid-file'});
+    await assert.rejects(async()=>browser.TAStBundle.checkImage('bad.png',bytes,true),{code:'invalid-file'});
+  }
 });

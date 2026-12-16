@@ -127,8 +127,9 @@
   }
   // <st-pack>
   // These checks run in the browser, the desktop main process and the
-  // companion. Walk the actual frames without expanding pixels or metadata.
-  function checkImage(path,bytes) {
+  // companion. Synchronous callers check containers and size before a decode.
+  // Browser writes also await the streaming check, Node checks IDAT inline.
+  function checkImage(path,bytes,decode=false) {
     const invalid = () => { throw error('invalid-file',path); };
     if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT!==1 || !bytes.length) invalid();
     const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -137,16 +138,70 @@
     const ascii = (p,n=4)=>String.fromCharCode(...bytes.subarray(p,p+n));
     const end = bytes.length;
 
+    function dimensions(width,height) {
+      if (!width || !height || width>65535 || height>65535 || width*height>maxBytes/4) invalid();
+    }
+
+    function checkRows(parts,compressed) {
+      const width=u32(16), height=u32(20), bits=bytes[24]*[1,0,3,1,2,0,4][bytes[25]];
+      // Every nonempty Adam7 pass has its own byte-aligned, filtered rows.
+      const passes=bytes[28] ? [[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],
+        [0,2,2,4],[1,0,2,2],[0,1,1,2]] : [[0,0,1,1]];
+      const rows=[];
+      let expected=0;
+      for (const [x,y,dx,dy] of passes) {
+        if (width<=x || height<=y) continue;
+        const stride=1+Math.ceil(Math.ceil((width-x)/dx)*bits/8);
+        expected+=stride*Math.ceil((height-y)/dy);
+        rows.push({stride,end:expected});
+      }
+      if (expected>maxBytes) invalid();
+      let position=0,filter=0,pass=0;
+      function accept(chunk) {
+        if (position+chunk.length>expected) invalid();
+        while (filter<position+chunk.length) {
+          if (chunk[filter-position]>4) invalid();
+          filter+=rows[pass].stride;
+          if (filter===rows[pass].end) pass++;
+        }
+        position+=chunk.length;
+      }
+      if (typeof process!=='undefined' && process.getBuiltinModule) {
+        const input=new Uint8Array(compressed);
+        let offset=0;
+        for (const part of parts) { input.set(part,offset); offset+=part.length; }
+        const {buffer,engine}=process.getBuiltinModule('node:zlib').inflateSync(input,{maxOutputLength:expected,info:true});
+        if (engine.bytesWritten!==compressed || buffer.length!==expected) invalid();
+        accept(buffer);
+      } else if (decode && typeof DecompressionStream==='function') {
+        return (async()=>{
+          const reader=new Blob(parts).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+          try {
+            for (;;) {
+              const {value,done}=await reader.read();
+              if (done) break;
+              accept(value);
+            }
+            if (position!==expected) invalid();
+          } catch {
+            await reader.cancel().catch(()=>{});
+            invalid();
+          } finally { reader.releaseLock(); }
+        })();
+      }
+    }
+
     function png() {
       if (u32(0)!==0x89504e47 || u32(4)!==0x0d0a1a0a) invalid();
       let color, palette=false, closed=false, compressed=0;
-      const zlib=[];
+      const zlib=[], parts=[];
       for (let p=8; p+12<=end;) {
         const length=u32(p), type=ascii(p+4), start=p+8, stop=start+length;
         if (stop+4>end || globalThis.TAPng.crc32(bytes.subarray(p+4,stop))!==u32(stop)) invalid();
         if (p===8) {
           if (type!=='IHDR' || length!==13 || !u32(start) || !u32(start+4) ||
               u32(start)>0x7fffffff || u32(start+4)>0x7fffffff) invalid();
+          dimensions(u32(start),u32(start+4));
           const depths={0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]};
           color=bytes[start+9];
           if (!depths[color]?.includes(bytes[start+8]) || bytes[start+10] || bytes[start+11] || bytes[start+12]>1) invalid();
@@ -156,11 +211,12 @@
         } else if (type==='IDAT') {
           if (closed || (color===3 && !palette)) invalid();
           for (let i=start;i<stop && zlib.length<2;i++) zlib.push(bytes[i]);
+          if (length) parts.push(bytes.subarray(start,stop));
           compressed+=length;
         } else if (type==='IEND') {
           if (length || compressed<8 || (zlib[0]&15)!==8 || zlib[0]>120 || (zlib[1]&32) ||
               (zlib[0]*256+zlib[1])%31) invalid();
-          return;
+          return checkRows(parts,compressed);
         } else {
           if (!/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type)) invalid();
           if (compressed) closed=true;
@@ -183,6 +239,7 @@
         if (length<2 || p+length>end) invalid();
         if (kind>=0xc0 && kind<=0xcf && ![0xc4,0xc8,0xcc].includes(kind)) {
           if (length<11 || !u16(p+3) || !u16(p+5) || length!==8+3*bytes[p+7]) invalid();
+          dimensions(u16(p+5),u16(p+3));
           frame=true;
         }
         if (kind===0xda) {
@@ -205,6 +262,7 @@
 
     function gif() {
       if (!['GIF87a','GIF89a'].includes(ascii(0,6)) || !u16(6,true) || !u16(8,true)) invalid();
+      dimensions(u16(6,true),u16(8,true));
       const table=flags=>(flags&128) ? 6<<(flags&7) : 0;
       let p=13+table(bytes[10]), frame=false;
       while (p<end) {
@@ -226,7 +284,13 @@
     }
 
     function webp(start,stop,nested=false) {
-      let frame=false;
+      let frame=false,canvas;
+      const u24=p=>u16(p,true)+65536*bytes[p+2];
+      function raster(width,height) {
+        dimensions(width,height);
+        if (canvas && (canvas[0]!==width || canvas[1]!==height)) invalid();
+        frame=[width,height];
+      }
       for (let p=start;p<stop;) {
         const kind=ascii(p), size=u32(p+4,true), body=p+8;
         p=body+size+(size%2);
@@ -234,23 +298,30 @@
         if (kind==='VP8 ') {
           if (size<=10 || (bytes[body]&1) || u16(body+3)!==0x9d01 || bytes[body+5]!==0x2a ||
               !(u16(body+6,true)&0x3fff) || !(u16(body+8,true)&0x3fff)) invalid();
-          frame=true;
+          raster(u16(body+6,true)&0x3fff,u16(body+8,true)&0x3fff);
         } else if (kind==='VP8L') {
           // The packed width and height are both stored minus one.
           if (size<=5 || bytes[body]!==0x2f || bytes[body+4]>>5) invalid();
-          frame=true;
-        } else if (kind==='VP8X' && size!==10) invalid();
-        else if (kind==='ANMF') {
-          if (nested || size<=16) invalid();
-          webp(body+16,body+size,true);
-          frame=true;
+          const packed=u32(body+1,true);
+          raster((packed&0x3fff)+1,((packed>>>14)&0x3fff)+1);
+        } else if (kind==='VP8X') {
+          if (nested || canvas || size!==10 || p-size-8!==start) invalid();
+          canvas=[u24(body+4)+1,u24(body+7)+1];
+          dimensions(...canvas);
+        } else if (kind==='ANMF') {
+          if (nested || !canvas || size<=16) invalid();
+          const [width,height]=webp(body+16,body+size,true);
+          if (width!==u24(body+6)+1 || height!==u24(body+9)+1 ||
+              2*u24(body)+width>canvas[0] || 2*u24(body+3)+height>canvas[1]) invalid();
+          frame=canvas;
         }
       }
       if (!frame) invalid();
+      if (nested) return frame;
     }
 
     function avif() {
-      let brand=false, dimensions=false, codec=false, media=false;
+      let brand=false, sized=false, codec=false, media=false;
       function boxes(start,stop,parent) {
         for (let p=start;p<stop;) {
           const type=ascii(p+4);
@@ -268,13 +339,14 @@
           else if ((parent==='meta' && type==='iprp') || (parent==='iprp' && type==='ipco')) boxes(body,p,type);
           else if (parent==='ipco' && type==='ispe') {
             if (p-body!==12 || !u32(body+4) || !u32(body+8)) invalid();
-            dimensions=true;
+            dimensions(u32(body+4),u32(body+8));
+            sized=true;
           } else if (parent==='ipco' && type==='av1C' && p-body>=4 && bytes[body]===0x81) codec=true;
           else if ((type==='mdat' && !parent || type==='idat' && parent==='meta') && p-body>2) media=true;
         }
       }
       boxes(0,end,'');
-      if (!brand || !dimensions || !codec || !media) invalid();
+      if (!brand || !sized || !codec || !media) invalid();
     }
 
     try {
@@ -330,8 +402,9 @@
     function indexed(rows) {
       const byId=new Map();
       if (!Array.isArray(rows)) fail('invalid-card');
-      for (const [i,row] of rows.entries()) {
-        const id=store.idKey(row?.id ?? row?.uid ?? i);
+      for (const row of rows) {
+        // Array offsets are not stable across a reorder or insertion.
+        const id=store.idKey(row?.id ?? row?.uid);
         if (!record(row) || id===undefined || byId.has(id) ||
             (row.uid!=null && !store.sameId(row.uid,id))) fail('invalid-card');
         byId.set(id,row);
@@ -467,7 +540,8 @@
       total += bytes.byteLength;
       if (total > maxBytes) throw error('size');
       const file = {path:row.path,bytes};
-      checkContent(file,{zip:true});
+      if (row.card || row.image) await checkImage(row.path,bytes,true);
+      else checkContent(file,{zip:true});
       files.push(file);
     }
     validateFiles(files,{zip:true});

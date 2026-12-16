@@ -35,7 +35,7 @@ test('global scripts match ID first, preserve foreign fields and apply selected 
   const selected = new Set([plan.items[0].key,plan.items[3].key]);
   const partial = regex(existing,input,selected).data;
   const expected = structuredClone(original);
-  Object.assign(expected.extension_settings.regex[0],input[0],{id:0});
+  Object.assign(expected.extension_settings.regex[0],input[0],{id:'0'});
   expected.extension_settings.regex.push(input[3]);
   assert.deepEqual(partial,expected);
   assert.deepEqual(plan.data.extension_settings.regex[2],{...input[1],id:'previous',plugin:'keep'});
@@ -48,7 +48,7 @@ test('uninitialized regex settings are created on demand and malformed targets f
   const scripts = [script(0,'First','/a/')];
   for (const settings of [{},{extension_settings:null},{extension_settings:{}},{extension_settings:{regex:null}}]) {
     assert.deepEqual(regex(settings,scripts,new Set()).data,settings);
-    assert.deepEqual(regex(settings,scripts).data,{extension_settings:{regex:scripts}});
+    assert.deepEqual(regex(settings,scripts).data,{extension_settings:{regex:[{...scripts[0],id:'0'}]}});
   }
   for (const settings of [null,[],{extension_settings:false},{extension_settings:{regex:{}}}]) {
     assert.throws(() => regex(settings,scripts),{code:'invalid-settings'});
@@ -234,7 +234,7 @@ test('classic browser scripts produce the same independent preset as the main pr
 test('native regex references survive local ID assignment, a rename and a unique name match',()=>{
   for (const id of [0,'original-id']) {
     const original={...script(id,'Old','/one/'),vendor:{keep:true}};
-    const settings={extension_settings:{regex:[original],regex_presets:[{scripts:[id]}]}};
+    const settings={extension_settings:{regex:[original],regex_presets:[{scripts:[id],global:[{id,opaque:true}],scoped:[{id}]}]}};
     const [imported]=TAFormats.regexFromImport(original);
     Object.assign(imported,{id:'local',scriptName:'Renamed',findRegex:'/two/'});
     const [exported]=TAFormats.regexToExport([imported]);
@@ -244,7 +244,10 @@ test('native regex references survive local ID assignment, a rename and a unique
       assert.deepEqual(states(result),['update']);
       const {regex:rows,regex_presets:[reference]}=result.data.extension_settings;
       assert.equal(rows.length,1);
+      assert.equal(rows[0].id,String(id));
       assert.equal(rows[0].id,reference.scripts[0]);
+      assert.deepEqual(reference.global,[{id:String(id),opaque:true}]);
+      assert.deepEqual(reference.scoped,[{id}]);
       assert.equal(rows[0].scriptName,candidate.scriptName);
       assert.equal(rows[0].findRegex,'/two/');
       assert.deepEqual(rows[0].vendor,{keep:true});

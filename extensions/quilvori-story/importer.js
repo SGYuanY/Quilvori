@@ -9,9 +9,12 @@ const fold = value => value.normalize('NFC').toLowerCase();
 const stem = file => file.slice(0, file.lastIndexOf('.'));
 
 function errorInfo(error) {
-    const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate'].includes(error.code)
+    const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate',
+        'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as', 'preset-changed'].includes(error.code)
         ? error.code : 'request-failed';
-    return { code, message: error.message === code ? '' : error.message };
+    const issue = { code, message: error.message === code ? '' : error.message };
+    if (error.backup) issue.backup = error.backup;
+    return issue;
 }
 
 // A case-only collision can refer to a different file on a Linux server and
@@ -22,7 +25,7 @@ function exists(names, name) {
     return matches.length === 1;
 }
 
-async function request(ctx, url, body, output = 'json') {
+async function request(ctx, url, body, output = 'json', signal) {
     if (!ctx.getRequestHeaders) fail('unavailable');
     const multipart = body instanceof FormData;
     const headers = new Headers(ctx.getRequestHeaders({ omitContentType: multipart || body === undefined }));
@@ -30,7 +33,7 @@ async function request(ctx, url, body, output = 'json') {
     if (multipart || body === undefined) headers.delete('Content-Type');
     const response = await fetch(url, {
         method: body === undefined ? 'GET' : 'POST',
-        headers, cache: 'no-store', redirect: 'error',
+        headers, cache: 'no-store', redirect: 'error', signal,
         body: multipart ? body : JSON.stringify(body),
     });
     if (!response.ok) fail('request-failed', url + ' · HTTP ' + response.status);
@@ -47,9 +50,27 @@ function emit(ctx, type, ...args) {
 
 function form(image, fields, filename) {
     const body = new FormData();
-    body.append('avatar', new Blob([pack.bytes(image)], { type: image.mime }), filename);
-    for (const [key, value] of Object.entries(fields)) body.append(key, value);
+    body.append('avatar', new Blob([image.base64 ? pack.bytes(image) : image.bytes], { type: image.mime }), filename);
+    for (const [key, value] of Object.entries(fields)) {
+        if (value == null) continue;
+        if (Array.isArray(value)) {
+            for (const item of value) body.append(key + '[]', item);
+        } else body.append(key, value);
+    }
     return body;
+}
+
+// Native edits rebuild many fields. Preserve metadata omitted by the pack,
+// including unknown nested extension fields, without merging arrays by index.
+function overlay(original, incoming) {
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    if (!record(incoming)) return incoming;
+    const result = record(original) ? { ...original } : {};
+    for (const [key, value] of Object.entries(incoming)) {
+        if (['__proto__', 'constructor', 'prototype'].includes(key)) fail('unavailable');
+        result[key] = overlay(result[key], value);
+    }
+    return result;
 }
 
 // SillyTavern re-encodes the PNG and fills in private/session fields on import.
@@ -59,14 +80,26 @@ async function sameCharacter(bytes, incoming) {
     if (!globalThis.createImageBitmap || !globalThis.OffscreenCanvas) return false;
     function data(raw) {
         const { data } = pack.cardData(raw);
-        if (data.extensions) delete data.extensions.fav;
+        // The native edit route materializes default fields even when omitted.
+        if (data.extensions) {
+            delete data.extensions.fav;
+            if (data.extensions.world === '') delete data.extensions.world;
+            if (Number(data.extensions.talkativeness) === 0.5) delete data.extensions.talkativeness;
+            if (pack.sameValue(data.extensions.depth_prompt, { prompt: '', depth: 4, role: 'system' })) delete data.extensions.depth_prompt;
+            if (!Object.keys(data.extensions).length) delete data.extensions;
+        }
+        for (const key of ['personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'creator',
+            'character_version', 'system_prompt', 'post_history_instructions']) if (data[key] === '') delete data[key];
+        for (const key of ['tags', 'alternate_greetings']) if (data[key]?.length === 0) delete data[key];
         return data;
     }
-    if (!pack.sameValue(data(bytes), data(incoming))) return false;
+    const before = data(bytes);
+    if (!pack.sameValue(before, overlay(before, data(incoming)))) return false;
     async function pixels(raw) {
         const image = await createImageBitmap(new Blob([raw], { type: 'image/png' }));
         try {
             const { width, height } = image;
+            if (!width || !height || width * height > 16777216) fail('invalid-image');
             const canvas = new OffscreenCanvas(width, height);
             const graphics = canvas.getContext('2d');
             graphics.drawImage(image, 0, 0);
@@ -75,6 +108,44 @@ async function sameCharacter(bytes, incoming) {
     }
     const a = await pixels(bytes), b = await pixels(incoming);
     return a.width === b.width && a.height === b.height && sameBytes(a.data, b.data);
+}
+
+// /characters/export and /characters/import both strip private fields. Use
+// the native edit route for an existing avatar so no intermediate write can
+// replace its current chat or favourite. Do not ask ST to import a linked
+// world over the embedded book. The link itself is kept in extensions.
+function editCharacter(character, avatar, old) {
+    const card = overlay(pack.cardData(old.bytes), pack.cardData(pack.bytes(character)));
+    const data = card.data, extensions = { ...data.extensions, fav: old.fav };
+    const depth = extensions.depth_prompt;
+    return form(character, {
+        avatar_url: avatar, chat: old.chat, fav: old.fav, create_date: old.create_date,
+        json_data: JSON.stringify(card), extensions: JSON.stringify(extensions),
+        ch_name: data.name, description: data.description, personality: data.personality,
+        scenario: data.scenario, first_mes: data.first_mes, mes_example: data.mes_example,
+        creator_notes: data.creator_notes, system_prompt: data.system_prompt,
+        post_history_instructions: data.post_history_instructions, tags: data.tags,
+        creator: data.creator, character_version: data.character_version, alternate_greetings: data.alternate_greetings,
+        talkativeness: extensions.talkativeness, depth_prompt_prompt: depth?.prompt,
+        depth_prompt_depth: depth?.depth, depth_prompt_role: depth?.role,
+    }, avatar);
+}
+
+const favorite = row => row.fav ?? row.data?.extensions?.fav ?? false;
+
+async function readCharacter(host, avatar) {
+    if (!host.getCharacters || !Array.isArray(host.characters)) fail('unavailable');
+    const list = await request(host, '/api/characters/all', {});
+    const local = host.characters.find(row => row.avatar === avatar);
+    if (!exists(list.map(row => row.avatar), avatar)) {
+        if (local) fail('stale');
+        return null;
+    }
+    const bytes = await request(host, '/api/characters/export', { avatar_url: avatar, format: 'png' }, 'bytes');
+    const current = await request(host, '/api/characters/get', { avatar_url: avatar });
+    if (current.avatar !== avatar || typeof current.chat !== 'string') fail('unavailable');
+    if (local && (local.chat !== current.chat || favorite(local) !== favorite(current))) fail('stale');
+    return { bytes, chat: current.chat, fav: favorite(current), create_date: current.create_date };
 }
 
 function presetRegistry(ctx) {
@@ -103,11 +174,13 @@ function readPreset(ctx, openai, name) {
     // ST 1.19 uses temp_openai etc. in memory and temperature etc. on disk.
     // Retain the saved preset's third-party fields alongside the native mapping.
     const mapped = openai?.getChatCompletionPreset?.(live) ?? live;
-    return { active: true, data: { ...structuredClone(saved), ...plain(mapped) } };
+    return { active: true, saved: structuredClone(saved), live: plain(live), data: { ...structuredClone(saved), ...plain(mapped) } };
 }
 
-async function registerPreset(ctx, openai, name, data, active) {
-    const { indices, presets, live, manager } = presetRegistry(ctx);
+async function registerPreset(getContext, openai, name, data, before) {
+    const ctx = getContext();
+    const { indices, presets, live, manager, current } = presetRegistry(ctx);
+    const active = before?.active && current === name && live && pack.sameValue(plain(live), before.live);
     if (indices && presets) {
         if (!Object.hasOwn(indices, name)) {
             indices[name] = presets.length;
@@ -116,12 +189,18 @@ async function registerPreset(ctx, openai, name, data, active) {
         }
         presets[indices[name]] = structuredClone(data);
     }
+    if (before?.active && !active) fail('preset-changed');
     if (active) {
-        live.prompts = data.prompts;
-        live.prompt_order = data.prompt_order;
+        live.prompts = structuredClone(data.prompts);
+        live.prompt_order = structuredClone(data.prompt_order);
         await ctx.saveSettingsDebounced?.();
-        openai?.promptManager?.render(false);
+        await openai?.promptManager?.render(false);
     }
+    const check = presetRegistry(getContext());
+    if (!check.names.includes(name) || !pack.sameValue(check.presets?.[check.indices?.[name]], data) ||
+        (check.manager?.findPreset && check.manager.findPreset(name) == null) ||
+        (active && (check.current !== name || !pack.sameValue(check.live?.prompts, data.prompts)
+            || !pack.sameValue(check.live?.prompt_order, data.prompt_order)))) fail('refresh-failed');
 }
 
 async function quickRegistry(ctx, adapters) {
@@ -187,12 +266,37 @@ async function quickRegistry(ctx, adapters) {
     };
 }
 
-async function readWorld(ctx, name) {
-    const names = ctx.getWorldInfoNames?.() ?? (await request(ctx, '/api/worldinfo/list', {})).map(item => item.file_id);
-    if (!exists(names, name)) return null;
-    const data = ctx.loadWorldInfo ? await ctx.loadWorldInfo(name) : await request(ctx, '/api/worldinfo/get', { name });
-    if (!data?.entries) fail('unavailable');
-    return structuredClone(data);
+async function readWorld(ctx, name, cache) {
+    // Legacy name-only hosts have neither a cache nor a loader. Never use a
+    // local list as fallback for an unsuccessful server request on ST.
+    if (!cache && !ctx.loadWorldInfo && ctx.getWorldInfoNames) {
+        if (exists(ctx.getWorldInfoNames(), name)) fail('unavailable');
+        return null;
+    }
+    const list = await request(ctx, '/api/worldinfo/list', {});
+    const present = exists(list.map(item => item.file_id), name);
+    const data = present ? await request(ctx, '/api/worldinfo/get', { name }) : null;
+    if (present && !data?.entries) fail('unavailable');
+    const local = cache ? cache.get(name) : present && ctx.loadWorldInfo ? await ctx.loadWorldInfo(name) : undefined;
+    if (local != null && !pack.sameValue(local, data)) fail('stale');
+    return data;
+}
+
+async function verifyImage(filename, image) {
+    let timer;
+    try {
+        const bytes = pack.bytes(image);
+        await pack.verifyImage(filename, bytes);
+        if (!globalThis.createImageBitmap) return;
+        const blob = new Blob([bytes], { type: image.mime });
+        const decode = createImageBitmap(blob, { resizeWidth: 1, resizeHeight: 1, resizeQuality: 'low' })
+            .then(bitmap => {
+                try { if (!bitmap.width || !bitmap.height) fail('invalid-image'); }
+                finally { bitmap.close(); }
+            });
+        await Promise.race([decode, new Promise((_, reject) => { timer = setTimeout(reject, 10000); })]);
+    } catch { fail('invalid-image'); }
+    finally { clearTimeout(timer); }
 }
 
 async function readSprite(ctx, image, folders) {
@@ -202,7 +306,9 @@ async function readSprite(ctx, image, folders) {
     const prefix = '/characters/' + folder + '/';
     const files = list.map(row => {
         if (!row.path?.startsWith(prefix)) fail('unavailable');
-        return row.path.slice(prefix.length).split('?')[0];
+        const filename = row.path.slice(prefix.length).split('?')[0];
+        if (!filename || /[/\\]/.test(filename) || !/^.+\.[^.]+$/.test(filename)) fail('unavailable');
+        return filename;
     });
     if (!exists(files.map(stem), stem(image.name))) return null;
     const filename = files.find(file => stem(file) === stem(image.name));
@@ -212,12 +318,84 @@ async function readSprite(ctx, image, folders) {
     return { filename, bytes: await request(ctx, url, undefined, 'bytes') };
 }
 
+const sameSprite = (a, b) => a === b || !!(a && b && a.filename === b.filename && sameBytes(a.bytes, b.bytes));
+
+async function writeSprite(host, image, old, ready) {
+    const spriteName = stem(image.name);
+    const fields = { name: image.character, spriteName, label: spriteName.split(/[-.]/)[0] || spriteName };
+    const upload = (file, filename) => request(ready(), '/api/sprites/upload', form(file, fields, filename));
+    try { await upload(image, image.name); }
+    catch (error) {
+        if (!old || error.code === 'busy') throw error;
+        // ST deletes the original before copying the new file. A failed
+        // response can also mean the write succeeded or another tab won.
+        // Only restore into an observed vacancy, then verify the exact bytes.
+        let code = 'restore-failed';
+        try {
+            const current = await readSprite(host, image, new Map());
+            if (current) {
+                code = sameSprite(current, old) ? 'request-failed' : 'sprite-changed';
+            } else {
+                await upload(old, old.filename);
+                if (sameSprite(await readSprite(host, image, new Map()), old)) code = 'sprite-restored';
+            }
+        } catch { /* The original is still available for manual recovery. */ }
+        if (code === 'sprite-changed' || code === 'restore-failed') error.backup = old;
+        error.code = code;
+        throw error;
+    }
+}
+
+// saveSettings() catches HTTP failures internally. A debounce timer, a resolved
+// save promise and even a SETTINGS_UPDATED event are not proof of persistence.
+async function persistRegex(ctx, adapters, next, progress) {
+    const settings = ctx.extensionSettings;
+    const fields = ['regex', ...('regex_presets' in next ? ['regex_presets'] : [])];
+    const previous = new Map(fields.map(key => [key, settings[key]]));
+    const save = adapters.saveSettings ?? ctx.saveSettings;
+    const event = ctx.eventTypes?.SETTINGS_UPDATED;
+    const bus = ctx.eventSource;
+    let timer, listener;
+    const controller = new AbortController();
+    try {
+        if (!ctx.getRequestHeaders || (!save && (!event || !bus?.on || !bus.removeListener))) fail('save-failed');
+        for (const key of fields) settings[key] = structuredClone(next[key]);
+        progress();
+        const persist = async () => {
+            if (save) await save.call(ctx);
+            else await new Promise(resolve => {
+                listener = resolve;
+                bus.on(event, listener);
+                ctx.saveSettingsDebounced();
+            });
+            const { settings: raw } = await request(ctx, '/api/settings/get', {}, 'json', controller.signal);
+            const stored = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.extension_settings;
+            if (!fields.every(key => pack.sameValue(stored?.[key], next[key]))) fail('save-failed');
+        };
+        await Promise.race([persist(), new Promise((_, reject) => { timer = setTimeout(reject, adapters.saveTimeout ?? 10000); })]);
+    } catch {
+        // A concurrent editor owns any changes made while saving. Roll back
+        // only our own unchanged values so a fresh preview can retry the save.
+        for (const [key, value] of previous) {
+            if (pack.sameValue(settings[key], next[key])) {
+                if (value === undefined) delete settings[key];
+                else settings[key] = value;
+            }
+        }
+        fail('save-failed');
+    } finally {
+        clearTimeout(timer);
+        controller.abort();
+        if (listener) bus.removeListener(event, listener);
+    }
+}
+
 export function createImporter(getContext, isBusy, adapters = {}) {
     const pending = new WeakMap();
     let applying = false;
     function ready() {
         const ctx = getContext();
-        if (isBusy() || ctx.isChatSaving === true || ctx.isGenerating === true ||
+        if (adapters.isGenerating?.() || isBusy() || ctx.isChatSaving === true || ctx.isGenerating === true ||
             (typeof ctx.isGenerating === 'function' && ctx.isGenerating())) fail('busy');
         return ctx;
     }
@@ -232,7 +410,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         const ctx = ready();
         const source = structuredClone(input);
         const items = [], jobs = [], folders = new Map();
-        async function add(type, names, { read, diff, write, equal = pack.sameValue, warning }) {
+        async function add(type, names, { read, diff, write, check, folder, equal = pack.sameValue, warning }) {
             const rows = names.map((name, index) => ({ type, name, key: type + '-' + (items.length + index) }));
             items.push(...rows);
             try {
@@ -243,7 +421,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     else Object.assign(row, states[index]);
                     if (warning) row.warning = warning;
                 }
-                jobs.push({ rows, before, read, write, equal });
+                jobs.push({ rows, before, read, write, equal, check, folder });
             } catch (error) {
                 const { code, message } = errorInfo(error);
                 for (const row of rows) Object.assign(row, { error: code, message });
@@ -254,82 +432,92 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         if (character) {
             const avatar = character.stem + '.png';
             await add('character', [character.name], {
-                async read(host) {
-                    if (!host.getCharacters || !Array.isArray(host.characters)) fail('unavailable');
-                    if (!exists(host.characters.map(item => item.avatar), avatar)) return null;
-                    return request(host, '/api/characters/export', { avatar_url: avatar, format: 'png' }, 'bytes');
-                },
+                folder: character.stem,
+                read: host => readCharacter(host, avatar),
                 async diff(old) {
-                    return [old == null ? 'create' : await sameCharacter(old, pack.bytes(character)) ? 'unchanged' : 'update'];
+                    await verifyImage(avatar, character);
+                    return [old == null ? 'create' : await sameCharacter(old.bytes, pack.bytes(character)) ? 'unchanged' : 'update'];
                 },
-                equal: (a, b) => a === b || !!(a && b && sameBytes(a, b)),
+                equal: (a, b) => a === b || !!(a && b && a.chat === b.chat && a.fav === b.fav
+                    && a.create_date === b.create_date && sameBytes(a.bytes, b.bytes)),
                 async write(host, old) {
-                    const fields = { file_type: 'png' };
-                    if (old) fields.preserved_name = avatar;
-                    const reply = await request(host, '/api/characters/import', form(character, fields, avatar));
-                    if (!reply.file_name) fail('request-failed', '/api/characters/import');
-                    return () => host.getCharacters();
+                    if (old) {
+                        await request(host, '/api/characters/edit', editCharacter(character, avatar, old), 'empty');
+                    } else {
+                        const body = form(character, { file_type: 'png' }, avatar);
+                        const reply = await request(host, '/api/characters/import', body);
+                        if (typeof reply.file_name !== 'string' || !reply.file_name) fail('request-failed', '/api/characters/import');
+                        if (reply.file_name !== character.stem) {
+                            return async () => {
+                                try { await host.getCharacters(); }
+                                finally { fail('saved-as', reply.file_name + '.png'); }
+                            };
+                        }
+                    }
+                    return async () => {
+                        await host.getCharacters();
+                        const ctx = getContext();
+                        const row = ctx.characters.find(item => item.avatar === avatar);
+                        const stored = await request(ctx, '/api/characters/get', { avatar_url: avatar });
+                        const description = pack.cardData(pack.bytes(character)).data.description;
+                        if (!row || stored.avatar !== avatar || stored.data?.description !== description ||
+                            (!row.shallow && row.data?.description !== description) ||
+                            (old && [row, stored].some(item => item.chat !== old.chat || favorite(item) !== old.fav))) fail('refresh-failed');
+                    };
                 },
             });
         }
         for (const image of source.expressions ?? []) {
             await add('expression', [image.character + '/' + image.name], {
+                folder: image.character,
                 read: (host, cache) => readSprite(host, image, cache),
-                diff: old => [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(image)) ? 'unchanged' : 'update'],
-                equal: (a, b) => a === b || !!(a && b && a.filename === b.filename && sameBytes(a.bytes, b.bytes)),
-                async write(host) {
-                    const spriteName = stem(image.name);
-                    const fields = { name: image.character, spriteName, label: spriteName.split(/[-.]/)[0] || spriteName };
-                    await request(host, '/api/sprites/upload', form(image, fields, image.name));
+                async diff(old) {
+                    await verifyImage(image.name, image);
+                    return [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(image)) ? 'unchanged' : 'update'];
                 },
+                equal: sameSprite,
+                write: (host, old) => writeSprite(host, image, old, ready),
             });
         }
         for (const { name, data } of source.worldBooks ?? []) {
+            const cache = adapters.worldInfoCache;
             await add('world', [name], {
-                read: host => readWorld(host, name),
+                read: host => readWorld(host, name, cache),
                 diff: old => [state(old, data)],
-                async write(host) {
+                async write(host, old) {
                     await request(host, '/api/worldinfo/edit', { name, data });
                     return async () => {
-                        adapters.worldInfoCache?.set(name, data);
+                        if (cache?.has(name) && !pack.sameValue(cache.get(name), old)) fail('refresh-failed');
+                        cache?.set(name, structuredClone(data));
                         await host.updateWorldInfoList?.();
-                        await emit(host, host.eventTypes?.WORLDINFO_UPDATED, name, data);
+                        await emit(host, host.eventTypes?.WORLDINFO_UPDATED, name, structuredClone(data));
                         await host.reloadWorldInfoEditor?.(name);
+                        const ctx = getContext();
+                        if ((ctx.getWorldInfoNames && !exists(ctx.getWorldInfoNames(), name))
+                            || !pack.sameValue(await readWorld(ctx, name, cache), data)) fail('refresh-failed');
                     };
                 },
             });
         }
         const scripts = source.regexScripts ?? [];
         if (scripts.length) {
-            const merge = (regex, selected) => pack.regex({ extension_settings: { regex } }, scripts, selected);
+            const merge = (settings, selected) => pack.regex({ extension_settings: settings }, scripts, selected);
             await add('regex', scripts.map(script => script.scriptName), {
                 read(host) {
-                    if (!host.extensionSettings || !host.saveSettingsDebounced) fail('unavailable');
-                    return structuredClone(host.extensionSettings.regex ?? []);
+                    const settings = host.extensionSettings;
+                    if (!settings || !(adapters.saveSettings || host.saveSettings || host.saveSettingsDebounced)) fail('unavailable');
+                    const snapshot = { regex: settings.regex ?? [] };
+                    if (Array.isArray(settings.regex_presets)) snapshot.regex_presets = settings.regex_presets;
+                    return structuredClone(snapshot);
                 },
                 diff: old => merge(old).items.map(item => item.state),
-                async write(host, old, indices) {
+                async write(host, old, indices, progress) {
                     const result = merge(old, new Set(indices.map(i => 'r' + i)));
-                    const original = host.extensionSettings.regex;
-                    host.extensionSettings.regex = result.data.extension_settings.regex;
-                    try {
-                        await host.saveSettingsDebounced();
-                    } catch (error) {
-                        host.extensionSettings.regex = original;
-                        throw error;
-                    }
+                    await persistRegex(host, adapters, result.data.extension_settings, progress);
                     return async () => {
                         const events = host.eventTypes ?? {};
                         if (events.REGEX_SCRIPTS_UPDATED) await emit(host, events.REGEX_SCRIPTS_UPDATED);
-                        // ST 1.19's private regex list renderer listens for an API refresh.
-                        else if (events.MAIN_API_CHANGED && host.mainApi) {
-                            // Its renderer assigns a UUID to falsy IDs. Give it
-                            // the equivalent string for the duration of rendering.
-                            const zeroes = host.extensionSettings.regex.filter(row => row?.id === 0);
-                            for (const row of zeroes) row.id = '0';
-                            try { await emit(host, events.MAIN_API_CHANGED, { apiId: host.mainApi }); }
-                            finally { for (const row of zeroes) row.id = 0; }
-                        }
+                        else if (events.MAIN_API_CHANGED && host.mainApi) await emit(host, events.MAIN_API_CHANGED, { apiId: host.mainApi });
                         else await emit(host, events.SETTINGS_UPDATED);
                     };
                 },
@@ -343,7 +531,15 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 equal: (a, b) => pack.sameValue(a?.stored, b?.stored),
                 async write(host) {
                     await request(host, '/api/quick-replies/save', set, 'empty');
-                    return async () => (await quickRegistry(host, adapters)).reserve(set);
+                    return async () => {
+                        const activate = (await quickRegistry(host, adapters)).reserve(set);
+                        return async () => {
+                            await activate();
+                            const fresh = await quickRegistry(getContext(), adapters);
+                            const check = fresh.read(set);
+                            if (!check || !pack.sameValue(check.stored, check.incoming)) fail('refresh-failed');
+                        };
+                    };
                 },
             });
         }
@@ -367,48 +563,102 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         return { error: code, message };
                     }
                 }),
+                check(old, indices) {
+                    const selection = indices.map(i => group[i]);
+                    const seen = new Map(), duplicate = new Set(), affected = new Set();
+                    for (const [index, entry] of selection.entries()) {
+                        const ids = entry.blocks.map(block => block.stIdentifier ?? block.id);
+                        for (const id of [...ids, ...(entry.disabledIdentifiers ?? [])].map(String)) {
+                            if (seen.has(id)) {
+                                duplicate.add(id);
+                                affected.add(seen.get(id)).add(indices[index]);
+                            }
+                            seen.set(id, indices[index]);
+                        }
+                    }
+                    if (duplicate.size) throw Object.assign(new Error([...duplicate].join(', ')), { code: 'duplicate', affected });
+                    merge(old, selection);
+                },
                 async write(host, old, indices) {
                     const preset = merge(old, indices.map(i => group[i]));
                     const saved = await request(host, '/api/presets/save', { apiId: 'openai', name, preset });
                     if (saved.name !== name) fail('request-failed', '/api/presets/save');
-                    return () => registerPreset(host, adapters.openai, name, preset, old?.active);
+                    return () => registerPreset(getContext, adapters.openai, name, preset, old);
                 },
             });
         }
         ready();
         const plan = { items: structuredClone(items) };
         pending.set(plan, jobs);
+        const selected = items.map(row => row.key);
+        for (const issue of conflicts(plan, selected)) {
+            for (const row of plan.items) {
+                if (issue.keys.includes(row.key)) Object.assign(row, { action: row.state, state: 'conflict' });
+            }
+        }
         return plan;
     }
 
-    async function apply(plan, selected) {
-        ready();
-        if (applying) fail('busy');
+    function selection(plan, selected) {
         const jobs = pending.get(plan);
         if (!jobs) fail('stale');
+        const keys = new Set(selected), groups = [];
+        for (const job of jobs) {
+            const indices = job.rows.flatMap((row, index) =>
+                keys.has(row.key) && !row.error && row.state !== 'unchanged' ? [index] : []);
+            if (indices.length) groups.push({ job, indices, name: indices.map(i => job.rows[i].name).join(', ') });
+        }
+        return groups;
+    }
+
+    function conflicts(plan, selected) {
+        const issues = [];
+        for (const { job, indices } of selection(plan, selected)) {
+            try { job.check?.(job.before, indices); }
+            catch (error) {
+                const rows = [...(error.affected ?? indices)].map(i => job.rows[i]);
+                issues.push({ keys: rows.map(row => row.key), name: rows.map(row => row.name).join(', '), ...errorInfo(error) });
+            }
+        }
+        return issues;
+    }
+
+    async function apply(plan, selected, onProgress) {
+        ready();
+        if (applying) fail('busy');
+        const keys = new Set(selected);
+        const groups = selection(plan, keys);
+        const result = { applied: 0, errors: conflicts(plan, keys) };
         pending.delete(plan);
-        const keys = new Set(selected), folders = new Map(), replies = [];
-        const result = { applied: 0, errors: [] };
+        if (result.errors.length) return result;
+        const replies = [];
+        let blocked;
         applying = true;
         try {
-            for (const job of jobs) {
-                const indices = job.rows.flatMap((row, index) =>
-                    keys.has(row.key) && !row.error && row.state !== 'unchanged' ? [index] : []);
-                if (!indices.length) continue;
-                const name = indices.map(i => job.rows[i].name).join(', ');
+            for (const [index, { job, indices, name }] of groups.entries()) {
                 let saved = false;
+                const type = job.rows[0].type;
                 try {
-                    const current = await job.read(ready(), folders);
+                    if (type === 'expression' && blocked === fold(job.folder)) fail('sprite-skipped');
+                    // Never share a sprite directory across writes, even for
+                    // consecutive images in the same character's folder.
+                    const current = await job.read(ready(), new Map());
                     if (!job.equal(job.before, current)) fail('stale');
-                    const refresh = await job.write(ready(), current, indices);
+                    const progress = () => onProgress?.({ applied: result.applied, pending: indices.length, name });
+                    const refresh = await job.write(ready(), current, indices, progress);
                     saved = true;
                     result.applied += indices.length;
                     const activate = await refresh?.();
-                    if (job.rows[0].type === 'quick') replies.push({ name, activate });
+                    if (type === 'quick') replies.push({ name, activate });
                 } catch (error) {
-                    const { code, message } = errorInfo(error);
-                    result.errors.push({ name, code: saved ? 'refresh-failed' : code, message });
-                    if (code === 'busy') break;
+                    if (type === 'character') blocked = fold(job.folder);
+                    const issue = errorInfo(error);
+                    if (saved && !['preset-changed', 'saved-as'].includes(issue.code)) issue.code = 'refresh-failed';
+                    if (issue.code === 'busy') {
+                        for (const skipped of groups.slice(index)) result.errors.push({ name: skipped.name, code: 'busy-skipped' });
+                        break;
+                    }
+                    result.errors.push({ name, ...issue });
                 }
             }
             for (const { name, activate } of replies) {
@@ -418,5 +668,5 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         } finally { applying = false; }
         return result;
     }
-    return { targets, preview, apply };
+    return { targets, preview, conflicts, apply };
 }

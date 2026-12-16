@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import sync from '../electron/st-sync.js';
 import path from 'node:path';
 import {inspectTarget,readTheme,installTheme,activateTheme} from '../electron/theme-install.js';
 
@@ -183,4 +184,75 @@ test('install and activation retain BOM and exact unrelated JSON tokens and reje
   await fs.writeFile(settings,bad);
   assert.equal((await installTheme(profile,{theme:incoming})).code,'invalid-settings');
   assert.deepEqual(await fs.readFile(settings),bad);
+});
+
+test('theme cleanup retries locked aliases independently and reports a persistent lock',async t=>{
+  for (const name of ['theme.tmp','settings.tmp']) for (const permanent of [false,true]) {
+    const f=await fixture(t);
+    let attempts=0;
+    const io={...fs,async unlink(file){
+      if (path.basename(file)===name && (++attempts<3 || permanent)) {
+        throw Object.assign(Error('locked'),{code:permanent?'EBUSY':'EPERM'});
+      }
+      return fs.unlink(file);
+    }};
+    const result=await installTheme(f.profile,{theme:incoming},io);
+    const theme=path.join(f.themes,'Velvet (Quilvori).json');
+    assert.equal(attempts,permanent?4:3);
+    assert.equal((await fs.stat(f.settings)).nlink,permanent && name==='settings.tmp'?2:1);
+    assert.equal((await fs.stat(theme)).nlink,permanent && name==='theme.tmp'?2:1);
+    if (permanent) {
+      assert.equal(result.code,'recovery-needed');
+      assert.equal(path.basename(result.backup),name);
+      const alias=path.join(f.profile,result.backup);
+      assert.equal((await fs.stat(alias)).ino,(await fs.stat(name==='settings.tmp'?f.settings:theme)).ino);
+    } else {
+      assert.equal(result.ok,true);
+      assert.equal((await sync.inspect(f.profile)).ok,true);
+      assert.ok((await inspectTarget(f.profile)).themes.includes(result.themeName));
+    }
+  }
+});
+
+test('a changed private alias is not unlinked on a retry',async t=>{
+  const f=await fixture(t);
+  let changed=false;
+  const io={...fs,async unlink(file){
+    if (!changed && path.basename(file)==='theme.tmp') {
+      changed=true;
+      await fs.unlink(file);
+      await fs.writeFile(file,'new owner');
+      throw Object.assign(Error('locked'),{code:'EBUSY'});
+    }
+    return fs.unlink(file);
+  }};
+  const result=await installTheme(f.profile,{theme:incoming},io);
+  assert.equal(result.code,'recovery-needed');
+  assert.equal(await fs.readFile(path.join(f.profile,result.backup),'utf8'),'new owner');
+  assert.equal((await fs.stat(f.settings)).nlink,1);
+});
+
+test('theme installs and activation cannot change settings during interrupted sync',async t=>{
+  const f=await fixture(t),api=sync.createSync(path.join(f.root,'private'));
+  const data={regex:[{id:'rx',scriptName:'Tone',findRegex:'a'}]};
+  let cut=false;
+  const io=new Proxy(fs,{get(target,name){
+    if (typeof target[name]!=='function') return target[name];
+    return async(...args)=>{
+      if (cut) throw Error('offline');
+      const result=await target[name](...args);
+      if (name==='unlink' && args[0].endsWith('0.new')) { cut=true; throw Error('offline'); }
+      return result;
+    };
+  }});
+  const interrupted=await api.apply(f.profile,data,await api.plan(f.profile,data),io);
+  assert.equal(interrupted.code,'recovery-needed');
+  const pending=await api.inspect(f.profile), prior=await fs.readFile(f.settings);
+  assert.equal((await installTheme(f.profile,{theme:incoming})).code,'recovery-needed');
+  assert.equal((await activateTheme(f.profile,'Velvet')).code,'recovery-needed');
+  assert.deepEqual(await fs.readFile(f.settings),prior);
+  assert.deepEqual(await fs.readdir(f.themes),['stock.json']);
+  assert.equal((await api.rollback(f.profile,{recover:pending.recovery.revision})).ok,true);
+  assert.deepEqual(await json(f.settings),originalSettings);
+  assert.equal((await installTheme(f.profile,{theme:incoming})).ok,true);
 });

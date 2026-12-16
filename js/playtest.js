@@ -198,7 +198,7 @@
             ...(turn.storyScene ? { storyScene: turn.storyScene } : {}) };
     }
     const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-    const message = (v) => object(v) && ['system', 'user', 'assistant'].includes(String(v.role)) && typeof v.content === 'string';
+    const message = (v) => object(v) && typeof v.role === 'string' && ['system', 'user', 'assistant'].includes(v.role) && typeof v.content === 'string';
     const textList = (v) => Array.isArray(v) && v.every(x => typeof x === 'string');
     const controlValues = (v) => integer(v.budget) && integer(v.scanDepth) && v.scanDepth <= 1000 &&
         typeof v.recursion === 'boolean' && integer(v.contextWindow) && v.contextWindow > 0;
@@ -240,16 +240,27 @@
             !Array.isArray(v.messages) || !Array.isArray(v.turns))
             return false;
         const count = v.messages.length, turns = new Map();
+        let last = -1;
         for (const turn of v.turns) {
-            if (!isTurn(turn, count) || turns.has(turn.inputCount))
+            if (!isTurn(turn, count) || turn.inputCount <= last)
+                return false;
+            last = turn.inputCount;
+            const reply = v.messages[last];
+            if (!object(reply) || reply.role !== 'assistant' || reply.greeting)
                 return false;
             turns.set(turn.inputCount, turn);
+        }
+        if (v.lastInspection !== undefined) {
+            if (last < 0 || !isInspection(v.lastInspection))
+                return false;
+            const reply = v.messages[last];
+            if (Array.isArray(reply.swipes) && !app.TAStore.sameValue(reply.swipes[reply.swipeIndex]?.inspection, v.lastInspection))
+                return false;
         }
         return v.messages.every((m, i, rows) => message(m) && (m.reasoning === undefined || typeof m.reasoning === 'string') &&
             validSwipes(m, i, rows[i - 1], turns.get(i))) &&
             Array.isArray(v.storyChoices) && v.storyChoices.every(c => object(c) && integer(c.index) && c.index < count &&
-            validId(c.bookId) && validId(c.entryId) && isMarker(c.marker)) &&
-            (v.lastInspection === undefined || isInspection(v.lastInspection));
+            validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
     }
     Object.assign(globalThis, { TAPlaytest: { greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, finishTurn,
             regenerateState, addSwipe, selectSwipe, markCaseSaved, previewExample, appendExample, editMessage, toDialogueTest, validSession } });
@@ -617,7 +628,8 @@
         script.maxDepth!=null && script.maxDepth>=0 && depth>script.maxDepth))return false;
     const p=script.placement;
     if(role==='user')return Array.isArray(p) && p.includes(1);
-    return role==='assistant' && (p==null || Array.isArray(p) && (!p.length || p.includes(2)));
+    const legacy=script.markdownOnly===undefined && script.promptOnly===undefined;
+    return role==='assistant' && (Array.isArray(p) ? p.includes(2) || legacy && !p.length : legacy && p==null);
   }
   // The immutable message may move to a different depth as the conversation grows.
   // The display result and its HTML stay outside both session storage and buildTurn.

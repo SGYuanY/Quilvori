@@ -187,7 +187,10 @@
     try { pack=JSON.parse(source.replace(/^\uFEFF/,'')); } catch { fail(); }
     return validate(pack);
   }
-  const api = {format,maxBytes,maxFiles,bytes,parse,cardData,sameValue,...merge};
+  async function verifyImage(filename,data) {
+    await bundle.checkImage(filename,data,true);
+  }
+  const api = {format,maxBytes,maxFiles,bytes,parse,cardData,verifyImage,sameValue,...merge};
   function base64(data) {
     if (data.toBase64) return data.toBase64();
     const parts = [];

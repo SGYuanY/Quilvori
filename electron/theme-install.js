@@ -1,6 +1,7 @@
 /* Install native SillyTavern themes without giving the renderer access to settings.json. */
 'use strict';
 const fs = require('node:fs/promises');
+const {setTimeout:delay} = require('node:timers/promises');
 const {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy,parse,encodeJson} = require('./st-profile');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -149,14 +150,26 @@ function nativeFileValues(theme,values) {
   return {...result,...values};
 }
 
-async function writePrivate(io,file,data,mode=0o600) {
+async function writePrivate(io,owned,file,data,mode=0o600) {
   const handle = await io.open(file,'wx',mode);
-  try { await handle.writeFile(data); await handle.sync(); return await handle.stat({bigint:true}); }
+  try {
+    const stat=await handle.stat({bigint:true});
+    owned.set(file,stat);
+    await handle.writeFile(data);
+    await handle.sync();
+    return stat;
+  }
   finally { await handle.close(); }
 }
 
 async function applyNative(target,payload,existingName,io) {
-  let createdThemes=false;
+  const owned=new Map();
+  let outcome,createdThemes=false;
+  async function checkSync() {
+    const vault=path.join(profile.directory,'.quilvori-st-sync');
+    if (await inspectPath(io,vault,'dir',null,true) &&
+        await inspectPath(io,path.join(vault,'in-progress.json'),'file',null,true)) fail('recovery-needed');
+  }
   let profile, stage, stageStat, original, published, lockKey, claimed=false, committed=false, recovery=false;
   const assertProfile = async () => {
     await inspectPath(io,profile.directory,'dir',profile.stat);
@@ -175,6 +188,8 @@ async function applyNative(target,payload,existingName,io) {
     const key = process.platform==='win32' ? profile.directory.toLowerCase() : profile.directory;
     if (busy.has(key)) fail('target-busy');
     busy.add(key); lockKey=key;
+    // A sync interrupted after publishing settings still owns the rollback point.
+    await checkSync();
     original = await settingsAt(io,profile);
     const revision = payload.revision || input.revision;
     if (revision && revision !== digest(original.bytes)) fail('profile-changed');
@@ -209,13 +224,16 @@ async function applyNative(target,payload,existingName,io) {
     stageStat = await inspectPath(io,stage,'dir');
     const themeFile = path.join(stage,'theme.tmp'), settingsFile = path.join(stage,'settings.tmp');
     const priorFile = path.join(stage,'previous-settings.json');
-    await writePrivate(io,path.join(stage,'previous-appearance.json'),JSON.stringify(appearance,null,2));
-    await writePrivate(io,settingsFile,nextBytes,Number(profile.settingsStat.mode & 0o777n));
+    await writePrivate(io,owned,path.join(stage,'previous-appearance.json'),JSON.stringify(appearance,null,2));
+    const settingsStat = await writePrivate(io,owned,settingsFile,nextBytes,Number(profile.settingsStat.mode & 0o777n));
     // Probe the publication primitive before taking the old settings name, including when
     // selecting an existing theme which does not need a newly published theme file.
     const probe = path.join(stage,'link-probe');
     await exclusiveLink(io,settingsFile,probe);
+    owned.set(probe,settingsStat);
+    await inspectPath(io,probe,'file',settingsStat);
     await io.unlink(probe);
+    owned.delete(probe);
     await assertParents();
     if (!(await readRegular(io,profile.settings,profile.settingsStat)).equals(original.bytes)) fail('profile-changed');
     if (choice.reused) {
@@ -226,7 +244,7 @@ async function applyNative(target,payload,existingName,io) {
       let themeBytes = Buffer.from(JSON.stringify(native,null,4));
       if (themeBytes.length>MAX_BYTES) themeBytes=Buffer.from(JSON.stringify(native));
       if (themeBytes.length>MAX_BYTES) fail('invalid-theme');
-      const themeStat = await writePrivate(io,themeFile,themeBytes);
+      const themeStat = await writePrivate(io,owned,themeFile,themeBytes);
       const named = path.join(profile.themes,themeName+'.json');
       await exclusiveLink(io,themeFile,named);
       published = {file:named,stat:themeStat,bytes:themeBytes};
@@ -238,14 +256,18 @@ async function applyNative(target,payload,existingName,io) {
     }
     // ST also publishes settings by renaming. Claim the actual old file, then publish only
     // into an empty name. A simultaneous ST save is never overwritten by our last step.
+    await checkSync();
     await io.rename(profile.settings,priorFile);
     claimed = true;
-    const displaced = await readRegular(io,priorFile,null);
+    const priorStat=await inspectPath(io,priorFile,'file',null,true);
+    if (!priorStat) fail('profile-changed');
+    owned.set(priorFile,priorStat);
+    const displaced = await readRegular(io,priorFile,priorStat);
     if (!displaced.equals(original.bytes)) fail('profile-changed');
     await assertParents();
     await exclusiveLink(io,settingsFile,profile.settings);
     committed=true;
-    return {...result,backup:path.join(path.basename(stage),'previous-appearance.json'),revision:digest(nextBytes)};
+    outcome={...result,backup:path.join(path.basename(stage),'previous-appearance.json'),revision:digest(nextBytes)};
   } catch (error) {
     if (stage && !committed) {
       try {
@@ -267,20 +289,37 @@ async function applyNative(target,payload,existingName,io) {
     }
     const result = recovery ? {ok:false,code:'recovery-needed'} : publicError(error);
     if (recovery && claimed) result.backup=path.join(path.basename(stage),'previous-settings.json');
-    return result;
+    outcome=result;
   } finally {
     if (stage && stageStat) {
-      try {
-        await assertProfile();
-        const disposable = ['link-probe','theme.tmp','settings.tmp'];
-        if (!recovery) disposable.push('previous-settings.json');
-        if (!committed) disposable.push('previous-appearance.json');
-        for (const file of disposable) {
-          const candidate=path.join(stage,file);
-          if (await inspectPath(io,candidate,'file')) await io.unlink(candidate);
+      // One locked alias must not strand the others. A retry may see a
+      // different object under the same name, so verify each private inode.
+      let failed;
+      for (const [candidate,expected] of owned) {
+        const name=path.basename(candidate);
+        if (name==='previous-settings.json' && recovery || name==='previous-appearance.json' && committed) continue;
+        for (let attempt=0;;attempt++) {
+          try {
+            await assertProfile();
+            if (await inspectPath(io,candidate,'file',null,true)) {
+              await inspectPath(io,candidate,'file',expected);
+              await io.unlink(candidate);
+            }
+            break;
+          } catch (error) {
+            if (attempt===3 || !['EPERM','EBUSY'].includes(error.code)) {
+              failed ||= path.join(path.basename(stage),name);
+              break;
+            }
+            await delay(15 * 2**attempt);
+          }
         }
-        if (!committed && !recovery) await io.rmdir(stage);
-      } catch (_) { /* A replaced directory or someone else's file must be left untouched. */ }
+      }
+      if (failed) outcome={ok:false,code:'recovery-needed',backup:recovery && outcome.backup || failed};
+      else if (!committed && !recovery) {
+        try { await assertProfile(); await io.rmdir(stage); }
+        catch (_) { /* Keep populated or replaced directories. */ }
+      }
     }
     if (createdThemes && !committed) {
       try {
@@ -292,6 +331,7 @@ async function applyNative(target,payload,existingName,io) {
     }
     if (lockKey) busy.delete(lockKey);
   }
+  return outcome;
 }
 const installTheme = (target,payload={},io=fs) => applyNative(target,payload,null,io);
 const activateTheme = (target,name,options={},io=fs) => typeof name === 'string'

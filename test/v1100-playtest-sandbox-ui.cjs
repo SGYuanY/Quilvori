@@ -94,6 +94,7 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
         rx(0,'/Bell/g','Chime'),rx('empty','/marker/g','Harbor',{placement:[]}),rx('user','/player/g','guest ({{Match}})',{placement:[1]}),
         rx('off','/Chime/g','forbidden-disabled',{disabled:true}),rx('prompt','/Chime/g','forbidden-prompt',{promptOnly:true}),
         rx('other','/Chime/g','forbidden-placement',{placement:[5]}),
+        rx('native-empty','/Chime/g','forbidden-empty',{placement:[],markdownOnly:true}),
         rx('aged','/GREETING/g','EARLY GREETING',{placement:[2],markdownOnly:true,minDepth:1}),
       ];
       const greeting='Bell marker player GREETING\n'+bar.greetingBlock;

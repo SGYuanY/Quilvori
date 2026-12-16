@@ -129,19 +129,20 @@ test('three states, per-file and per-script choices, opaque settings and BOM sur
   const payload={files:[world('Handwritten','replacement'),qr,world('Added','new')],regex:[
     script('0','Zero','updated'),script(3,'Foreign','abc'),script('sec_format_rx','Format','new'),script('add','New','added')]};
   const preview=await plan(payload);
-  assert.deepEqual(states(preview),['update','create','create','update','unchanged','update','create']);
+  assert.deepEqual(states(preview),['update','create','create','update','update','update','create']);
   assert.equal(JSON.stringify(preview).includes('hidden'),false);
   const result=await apply(payload,{revision:preview.revision,selected:[1,2,3,6].map(i=>preview.items[i].key)});
   assert.equal(result.count,3);
   assert.deepEqual(await fs.readFile(file(kept.path)),kept.bytes);
   const expected=structuredClone(source);
   expected.extension_settings.regex[0].findRegex='updated';
+  expected.extension_settings.regex[0].id='0';
   expected.extension_settings.regex.push(payload.regex.at(-1));
   assert.deepEqual(await json(file('settings.json')),expected);
   assert.equal((await fs.readFile(file('settings.json'),'utf8'))[0],'\uFEFF');
   const history=await fs.readFile(receipt);
   const again=await plan(payload);
-  assert.deepEqual(states(again),['update','unchanged','unchanged','unchanged','unchanged','update','unchanged']);
+  assert.deepEqual(states(again),['update','unchanged','unchanged','unchanged','update','update','unchanged']);
   const stamp=await fs.stat(file('settings.json'),{bigint:true});
   assert.equal((await apply(payload,{revision:again.revision,selected:[]})).count,0);
   assert.deepEqual(await fs.readFile(receipt),history);

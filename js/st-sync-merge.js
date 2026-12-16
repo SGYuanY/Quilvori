@@ -42,6 +42,7 @@
     if (!Array.isArray(scripts)) fail('invalid-file');
     const byId = lookup(current, row => idKey(row?.id)), byName = lookup(current, row => row?.scriptName);
     const output = current.slice(), ids = new Set(), targets = new Set(), items = [];
+    const written = new Set();
     for (const script of scripts) {
       if (!object(script) || !text(script.scriptName) || !script.scriptName.trim() || !text(script.findRegex) ||
           !Object.keys(script).every(field => Object.hasOwn(regexFields,field) && regexFields[field](script[field]))) {
@@ -54,16 +55,34 @@
       targets.add(index);
       const before = current[index], next = {...before, ...script};
       // Regex presets refer to the target's native ID even on a name match.
-      if (idKey(before?.id) !== undefined) next.id = before.id;
-      else if (id === undefined) delete next.id;
+      // ST assigns UUIDs to falsy IDs at startup. Canonicalize the selected
+      // native targets at the persistence boundary, including numeric zero.
+      const nativeId = idKey(before?.id) ?? id;
+      if (nativeId === undefined) delete next.id;
+      else next.id = nativeId;
       const key = 'r' + items.length;
       items.push({key, identifier:id ?? '', name:script.scriptName, state:state(before, next)});
       if (!included(selected,key)) continue;
+      if (nativeId !== undefined) written.add(nativeId);
       if (index === undefined) output.push(next);
       else output[index] = next;
     }
-    const data = sameValue(current,output) ? settings : {...settings, extension_settings:{...extensions,regex:output}};
-    return {data,items};
+    if (sameValue(current,output)) return {data:settings,items};
+    const updated = {...extensions,regex:output};
+    // ST applies preset.global with strict equality. Change only references to
+    // selected global scripts, never scoped or provider-specific script IDs.
+    if (Array.isArray(extensions.regex_presets)) {
+      const normalize = id => Number.isSafeInteger(id) && written.has(String(id)) ? String(id) : id;
+      updated.regex_presets = extensions.regex_presets.map(preset => {
+        if (!object(preset)) return preset;
+        const next = {...preset};
+        if (Array.isArray(preset.global)) next.global = preset.global.map(row =>
+          object(row) && normalize(row.id) !== row.id ? {...row,id:normalize(row.id)} : row);
+        if (Array.isArray(preset.scripts)) next.scripts = preset.scripts.map(normalize);
+        return next;
+      });
+    }
+    return {data:{...settings,extension_settings:updated},items};
   }
 
   // These are native file fields, independent of the workshop's display language.

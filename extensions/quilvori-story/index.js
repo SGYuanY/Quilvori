@@ -1,5 +1,6 @@
 import './rules.js';
 import { is_send_press, isChatSaving, user_avatar } from '../../../../script.js';
+import * as app from '../../../../script.js';
 import * as worldInfo from '../../../world-info.js';
 import * as openai from '../../../openai.js';
 import { hasPendingFileAttachment } from '../../../chats.js';
@@ -9,7 +10,6 @@ import { label } from './strings.js';
 import { assess, exportTurn, mountCapture, recorded } from './trace.js';
 import { createImporter } from './importer.js';
 import { mountPackPanel } from './pack-panel.js';
-
 const { getSortedEntries } = worldInfo;
 const getContext = () => globalThis.SillyTavern.getContext();
 const { eventSource: bus, eventTypes: events } = getContext();
@@ -22,7 +22,7 @@ function chatKey(ctx) {
 function speakerFor(ctx) {
     return chatKey(ctx) ? String(ctx.characters[ctx.characterId]?.name || ctx.name2 || '') : '';
 }
-const generating = () => is_send_press || document.body.hasAttribute('data-generating');
+const generating = () => (typeof isGenerating === 'function' && isGenerating()) || is_send_press || document.body.hasAttribute('data-generating');
 const hasDraft = () => Boolean(document.getElementById('send_textarea')?.value || hasPendingFileAttachment());
 const notice = (key, error = false) => {
     const toast = globalThis.toastr;
@@ -36,7 +36,8 @@ let busy = false;
 let hiddenSpeaker = false;
 
 const importBusy = () => busy || generating() || isChatSaving;
-const importer = createImporter(getContext, importBusy, { worldInfoCache: worldInfo.worldInfoCache, openai });
+const { isGenerating, saveSettings } = app;
+const importer = createImporter(getContext, importBusy, { worldInfoCache: worldInfo.worldInfoCache, openai, saveSettings, isGenerating });
 bus.on(events.APP_READY, () => mountPackPanel(importer, importBusy));
 
 // Only the per-scan candidate copies change. ST retains its normal keyword,

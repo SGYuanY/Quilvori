@@ -213,7 +213,7 @@
       ...(turn.storyScene?{storyScene:turn.storyScene}:{})};
   }
   const object=(v:unknown):v is Record<string,unknown>=>v!==null && typeof v==='object' && !Array.isArray(v);
-  const message=(v:unknown)=>object(v) && ['system','user','assistant'].includes(String(v.role)) && typeof v.content==='string';
+  const message=(v:unknown)=>object(v) && typeof v.role==='string' && ['system','user','assistant'].includes(v.role) && typeof v.content==='string';
   const textList=(v:unknown)=>Array.isArray(v) && v.every(x=>typeof x==='string');
   const controlValues=(v:Record<string,unknown>)=>integer(v.budget) && integer(v.scanDepth) && v.scanDepth<=1000 &&
     typeof v.recursion==='boolean' && integer(v.contextWindow) && v.contextWindow>0;
@@ -252,15 +252,23 @@
         ![v.cardId,v.bookId,v.personaId,v.presetId].every(id=>id===null || validId(id)) ||
         !Array.isArray(v.messages) || !Array.isArray(v.turns))return false;
     const count=v.messages.length,turns=new Map<number,Turn>();
+    let last=-1;
     for(const turn of v.turns){
-      if(!isTurn(turn,count) || turns.has(turn.inputCount))return false;
+      if(!isTurn(turn,count) || turn.inputCount<=last)return false;
+      last=turn.inputCount;
+      const reply=v.messages[last];
+      if(!object(reply) || reply.role!=='assistant' || reply.greeting)return false;
       turns.set(turn.inputCount,turn);
+    }
+    if(v.lastInspection!==undefined){
+      if(last<0 || !isInspection(v.lastInspection))return false;
+      const reply=v.messages[last];
+      if(Array.isArray(reply.swipes) && !app.TAStore.sameValue(reply.swipes[reply.swipeIndex]?.inspection,v.lastInspection))return false;
     }
     return v.messages.every((m,i,rows)=>message(m) && (m.reasoning===undefined || typeof m.reasoning==='string') &&
         validSwipes(m,i,rows[i-1],turns.get(i))) &&
       Array.isArray(v.storyChoices) && v.storyChoices.every(c=>object(c) && integer(c.index) && c.index<count &&
-        validId(c.bookId) && validId(c.entryId) && isMarker(c.marker)) &&
-      (v.lastInspection===undefined || isInspection(v.lastInspection));
+        validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
   }
   Object.assign(globalThis,{TAPlaytest:{greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,finishTurn,
     regenerateState,addSwipe,selectSwipe,markCaseSaved,previewExample,appendExample,editMessage,toDialogueTest,validSession}});
