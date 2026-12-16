@@ -168,3 +168,19 @@ test('redirected profile folders and unsafe theme names never escape the selecte
   assert.equal((await installTheme(f.profile,{theme:incoming})).code,'unsafe-path');
   assert.deepEqual(await fs.readdir(outside),[]);
 });
+
+test('install and activation retain BOM and exact unrelated JSON tokens and reject malformed UTF-8',async t=>{
+  const {profile,settings}=await fixture(t);
+  const tokens='[9007199254740993,1e400,0.123456789123456789,-0]';
+  await fs.writeFile(settings,'\uFEFF{"other":'+tokens+',"power_user":{"extra":'+tokens+'}}');
+  for (const change of [()=>installTheme(profile,{theme:incoming}),()=>activateTheme(profile,'Velvet')]) {
+    assert.equal((await change()).ok,true);
+    const output=await fs.readFile(settings,'utf8');
+    assert.equal(output[0],'\uFEFF');
+    assert.equal(output.replace(/\s/g,'').split(tokens).length,3);
+  }
+  const bad=Buffer.concat([Buffer.from('{"other":"'),Buffer.from([0xff]),Buffer.from('"}')]);
+  await fs.writeFile(settings,bad);
+  assert.equal((await installTheme(profile,{theme:incoming})).code,'invalid-settings');
+  assert.deepEqual(await fs.readFile(settings),bad);
+});

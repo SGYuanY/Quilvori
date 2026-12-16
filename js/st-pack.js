@@ -74,6 +74,11 @@
       if (card?.spec!==(key==='ccv3'?'chara_card_v3':'chara_card_v2') || card.data?.name!==stem ||
           (card.name!=null && card.name!==stem) || !text(card.data.description)) fail();
     }
+    // ST 1.19 only consumes tEXt. Store the normalized bytes on the parsed
+    // object so the preview comparison and the upload see the same editions.
+    if (root.TAPng.parseChunks(data).some(c=>c.type==='iTXt')) {
+      image.base64=base64(root.TAPng.writeCardVariants(data,{}));
+    }
   }
   function checkWorld(book) {
     fields(book,['name','data']);
@@ -88,8 +93,15 @@
   function checkReplies(set) {
     if (!object(set) || set.version!==2 || !Array.isArray(set.qrList) ||
         ['disableSend','placeBeforeInput','injectInput','onlyBorderColor'].some(k=>k in set && typeof set[k]!=='boolean') ||
-        (set.color!=null && !text(set.color)) ||
-        (set.idIndex!=null && (!Number.isSafeInteger(set.idIndex) || set.idIndex<0))) fail();
+        (set.color!=null && !text(set.color))) fail();
+    const replyId = value => {
+      const id = text(value) && /^\d+$/.test(value) ? Number(value) : value;
+      // ST 1.19 reserves two more IDs for its next addQuickReply.
+      if (!Number.isSafeInteger(id) || id<0 || id>Number.MAX_SAFE_INTEGER-2) fail();
+      return id;
+    };
+    let idIndex = set.idIndex===undefined ? 0 : replyId(set.idIndex);
+    const qrList = [];
     // Quick Reply restores classes using Object.assign. Never accept keys that
     // can change their prototypes or replace the implementation of a method.
     const ids = new Set();
@@ -104,12 +116,13 @@
       if (!text(row.label) || !text(row.message) || (row.title!=null && !text(row.title)) ||
           (row.contextList!=null && (!Array.isArray(row.contextList) || row.contextList.some(link=>
             unsafe(link) || (link.set!=null && !text(link.set)) || (link.isChained!=null && typeof link.isChained!=='boolean'))))) fail();
-      if (row.id!=null) {
-        const key=idKey(row.id);
-        if (key===undefined || ids.has(key)) fail();
-        ids.add(key);
-      }
+      const id = replyId(row.id);
+      if (ids.has(id)) fail();
+      ids.add(id);
+      idIndex = Math.max(idIndex,id);
+      qrList.push({...row,id});
     }
+    return {...set,idIndex,qrList};
   }
   function standalone(preset) {
     // A disable-only section targets existing prompts. In a new preset there
@@ -156,10 +169,11 @@
       if (scripts.has(script.scriptName)) fail('duplicate',script.scriptName);
       scripts.add(script.scriptName);
     }
-    for (const set of pack.quickReplySets ?? []) {
-      checkReplies(set);
+    if (pack.quickReplySets) pack.quickReplySets = pack.quickReplySets.map(set=>{
+      const normalized = checkReplies(set);
       unique('reply',name(set.name,'.json'));
-    }
+      return normalized;
+    });
     for (const preset of pack.promptPresets ?? []) {
       fields(preset,['id','name','blocks','stOrderCharacterId','disabledIdentifiers','data']);
       unique('preset',name(preset.name,'.json'));
@@ -174,25 +188,36 @@
     return validate(pack);
   }
   const api = {format,maxBytes,maxFiles,bytes,parse,cardData,sameValue,...merge};
-  // </st-pack>
-
   function base64(data) {
     if (data.toBase64) return data.toBase64();
     const parts = [];
     for (let i=0;i<data.length;i+=0x6000) parts.push(btoa(String.fromCharCode(...data.subarray(i,i+0x6000))));
     return parts.join('');
   }
+  // </st-pack>
+
   // Preserve authored metadata and pixels, including when a source PNG
   // already has two distinct native editions. Fill only the missing edition.
   function cardBytes(data) {
     let variants;
     try { variants=root.TAPng.cardVariants(data); } catch { fail(); }
     const {chara,ccv3}=variants;
-    if (chara && ccv3) return data;
+    if (chara && ccv3) return root.TAPng.writeCardVariants(data,{});
     if (!chara && !ccv3) fail();
     return root.TAPng.writeCardVariants(data,chara
       ? {ccv3:{...chara,spec:'chara_card_v3',spec_version:'3.0'}}
       : {chara:{...ccv3,spec:'chara_card_v2',spec_version:'2.0'}});
+  }
+  function publicBlock(block) {
+    if (!object(block) || (block.id!=null && idKey(block.id)===undefined)) fail('invalid-preset');
+    const pick=(value,keys)=>Object.fromEntries(keys.filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]));
+    const copy=pick(block,['id','stIdentifier','stOrderOmitted','name','role','kind','content','enabled']);
+    if (block.stSettings!=null) {
+      if (!object(block.stSettings)) fail('invalid-preset');
+      copy.stSettings=pick(block.stSettings,['system_prompt','forbid_overrides','injection_position',
+        'injection_depth','injection_order','injection_trigger']);
+    }
+    return copy;
   }
   function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[]}) {
     if (![files,regex,presets,worldBooks,quickReplySets].every(Array.isArray)) fail();
@@ -223,8 +248,8 @@
     pack.quickReplySets.push(...quickReplySets);
     for (const item of presets) {
       const {id,blocks,stOrderCharacterId,disabledIdentifiers}=item;
-      if (item.name!=null && !text(item.name)) fail('invalid-preset');
-      const preset={name:bundle.portableStem(item.name,'preset'),blocks};
+      if ((item.name!=null && !text(item.name)) || !Array.isArray(blocks)) fail('invalid-preset');
+      const preset={name:bundle.portableStem(item.name,'preset'),blocks:blocks.map(publicBlock)};
       if (id!=null) preset.id=id;
       if (stOrderCharacterId!=null) preset.stOrderCharacterId=stOrderCharacterId;
       if (disabledIdentifiers!=null) preset.disabledIdentifiers=disabledIdentifiers;
@@ -234,10 +259,8 @@
     return pack;
   }
   function serialize(assets) {
-    const pack=assemble(assets);
-    const source=JSON.stringify(pack);
+    const source=JSON.stringify(validate(assemble(assets)));
     size(source);
-    validate(pack);
     return source;
   }
   const create = assets=>JSON.parse(serialize(assets));

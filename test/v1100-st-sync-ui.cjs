@@ -7,6 +7,8 @@ const path=require('node:path');
 const os=require('node:os');
 const {app,BrowserWindow,dialog,session}=require('electron');
 const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
+require('../js/png');
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 const sandbox=process.env.QUILVORI_TEST_PROFILE;
 if (!sandbox || path.dirname(sandbox)!==os.tmpdir() || !path.basename(sandbox).startsWith('quilvori-ui-')) throw Error('Isolated test profile required');
 const device=path.join(sandbox,'sync-device'), external=[], csp=[];
@@ -44,7 +46,9 @@ app.whenReady().then(async()=>{
   for (const dir of ['characters','QuickReplies','OpenAI Settings']) await fs.mkdir(filename(dir));
   const preset='OpenAI Settings/Original.json',independent='OpenAI Settings/Beacon.json',card='characters/Mara.png';
   await write(preset,JSON.stringify(original));
-  await write(card,'prior bytes');
+  const otherCard=path.join(folder,'data','writer',card);
+  await fs.mkdir(path.dirname(otherCard));
+  await fs.writeFile(otherCard,'unreadable prior card');
   dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});
 
   const win=BrowserWindow.getAllWindows()[0], api=win.webContents.debugger;
@@ -110,6 +114,26 @@ app.whenReady().then(async()=>{
     return JSON.stringify(TAFormats.qrToExport(lib.quickReplySets[0]),null,2);
   });
   await write('QuickReplies/Crew.json',reply);
+  const chara=await run(()=>TAFormats.characterToCard({...TAUI.state.lib.characters[0],description:'Old description'}));
+  chara.chat='chapter-3';
+  chara.fav=chara.data.extensions.fav=true;
+  chara.data.extensions.privatePlugin={rating:0};
+  const ccv3=structuredClone(chara);
+  ccv3.spec='chara_card_v3';ccv3.spec_version='3.0';
+  ccv3.data.group_only_greetings=['Welcome aboard'];
+  ccv3.data.extensions.privatePlugin.active=false;
+  chara.data.v2Only='edition two';
+  const prior=Buffer.from(TAPng.writeCardVariants(pixel,{chara,ccv3}));
+  await write(card,prior);
+  // Send an untrusted sprite directly over the preload bridge to exercise
+  // main-process validation independently of the editor's materializer.
+  const sprite='characters/Mara/joy.png';
+  await fs.mkdir(filename('characters/Mara'));await write(sprite,pixel);
+  const bad=await run(async(path,card,sprite,bytes)=>nijanDesktop.stSyncPlan({path,user:'reader'},{files:[
+    {path:card,bytes:Uint8Array.from(bytes)},{path:sprite,bytes:Uint8Array.from(bytes.slice(0,8))},
+  ]}),folder,card,sprite,[...prior]);
+  assert.equal(bad.code,'invalid-file');assert.equal(bad.file,sprite);
+  assert.deepEqual(await fs.readFile(filename(sprite)),pixel);
   await open('characters');
   await click('[data-act=view-edit]');
   await click('#st-bundle > summary');
@@ -131,7 +155,35 @@ app.whenReady().then(async()=>{
   await click('#st-bundle [data-install]'); await idle();
   await action('browse');
   assert.equal(await run(()=>document.querySelector('[data-st-sync=user]').options.length),3);
-  await choose('user','writer'); await close();
+  await choose('user','writer');
+  const unsafe='#st-sync [data-state=update]:has([data-kind=error])';
+  assert.ok(await run(q=>{
+    const line=document.querySelector(q);
+    return line?.textContent.includes('Mara.png') && line.textContent.includes('覆盖整张角色卡') && !line.querySelector('input').checked;
+  },unsafe));
+  await action('apply','success');
+  assert.equal(await fs.readFile(otherCard,'utf8'),'unreadable prior card');
+  await click(unsafe+' input');await action('apply','success');
+  assert.equal(TAPng.cardVariants(await fs.readFile(otherCard)).chara.data.description,'A quiet guide.');
+  await action('rollback','success');
+  assert.equal(await fs.readFile(otherCard,'utf8'),'unreadable prior card');
+  // A second main-process instance with the same private store leaves a
+  // busy staging alias. Only the authenticated recovery action may remove it.
+  const failing=require('../electron/st-sync').createSync(app.getPath('userData'));
+  const target={path:folder,user:'writer'}, draft={files:[{path:'worlds/Interrupted.json',bytes:Buffer.from('{"entries":{}}')}]};
+  const busyIO={...fs,async unlink(file) {
+    if (file.endsWith('.new')) throw Object.assign(Error('locked'),{code:'EBUSY'});
+    return fs.unlink(file);
+  }};
+  const interrupted=await failing.apply(target,draft,await failing.plan(target,draft),busyIO);
+  assert.equal(interrupted.code,'recovery-needed');
+  await action('refresh','error');
+  assert.ok(await run(()=>document.querySelector('[data-st-sync=location][data-no-translate]').textContent.includes('in-progress.json') &&
+    document.querySelector('[data-st-sync=apply]').disabled && !document.querySelector('[data-st-sync=rollback]').getClientRects().length));
+  await action('recover','success');
+  await assert.rejects(fs.stat(path.join(folder,'data','writer','worlds','Interrupted.json')),{code:'ENOENT'});
+  assert.ok(await run(()=>document.querySelector('[data-st-sync=recovery]').hidden));
+  await close();
   // Verify theme profile sharing in both directions, including a same-page remount.
   const themeProfile=async()=>{
     await run(()=>{
@@ -162,10 +214,20 @@ app.whenReady().then(async()=>{
   await action('story');
   const changed='\uFEFF'+JSON.stringify({...settings,manual:true});
   await write('settings.json',changed);
-  await action('apply','error'); assert.equal(await read(card),'prior bytes');await absent(independent);
+  await action('apply','error');assert.deepEqual(await fs.readFile(filename(card)),prior);await absent(independent);
   assert.ok(await run(()=>document.querySelector('[data-st-sync=apply]').disabled));
   await action('refresh');await action('apply','success');
   assert.deepEqual([...(await fs.readFile(filename(card))).subarray(0,8)],[137,80,78,71,13,10,26,10]);
+  const editions=TAPng.cardVariants(await fs.readFile(filename(card)));
+  for (const [key,original] of Object.entries({chara,ccv3})) {
+    const result=editions[key];
+    assert.equal(result.spec,original.spec);
+    assert.equal(result.data.description,'A quiet guide.');
+    assert.equal(result.chat,'chapter-3');assert.equal(result.fav,true);assert.equal(result.data.extensions.fav,true);
+    assert.deepEqual(result.data.extensions.privatePlugin,original.data.extensions.privatePlugin);
+  }
+  assert.equal(editions.chara.data.v2Only,'edition two');
+  assert.deepEqual(editions.ccv3.data.group_only_greetings,ccv3.data.group_only_greetings);
   assert.equal(await read('settings.json'),changed,'unchecked update preserved');
   assert.ok((await json('worlds/Harbor.json')).entries['0']);
   assert.equal((await json(independent)).prompts.filter(row=>row.marker).length,9);
@@ -219,17 +281,37 @@ app.whenReady().then(async()=>{
   assert.deepEqual(injected.prompts.find(row=>row.identifier==='chatHistory'),original.prompts[1]);
   assert.equal(injected.prompts.find(row=>row.identifier==='sec_style').content,'My revised style');
   assert.equal(injected.prompts.find(row=>row.identifier==='sec_pov').content,'Preserve my text');
-  assert.deepEqual(injected.prompt_order[0].order.map(row=>[row.identifier,row.enabled]),[['sec_pov',false],['sec_style',true],['chatHistory',true]]);
+  assert.equal(injected.prompts.find(row=>row.identifier==='sec_pov').enabled,true);
+  assert.deepEqual(injected.prompt_order[0].order.map(row=>[row.identifier,row.enabled]),[['sec_pov',true],['sec_style',true],['chatHistory',true]]);
   assert.ok((await json('settings.json')).extension_settings.regex.some(row=>row.id==='sec_format_rx'));
   assert.ok((await json('QuickReplies/Output format.json')).qrList.length);
   assert.ok(Object.keys((await json('worlds/Quilvori sections.json')).entries).length);
   assert.equal(await run(()=>JSON.stringify(TAUI.state.lib)),snapshot);
   await close();
 
+  // Once this section has actually been generated here, turning it off
+  // disables its native slot but still preserves the installed prose.
+  await click('[data-sec=pov]');await click('[data-sec=pov]');
+  await run(()=>TAUI.flush());
+  await click('.section-transfer > summary');
+  await click('#st-sync-sections');await idle();await choose('preset','Original.json');
+  await action('apply','success');
+  const disabled=await json(preset);
+  assert.equal(disabled.prompts.find(row=>row.identifier==='sec_pov').content,'Preserve my text');
+  assert.equal(disabled.prompts.find(row=>row.identifier==='sec_pov').enabled,false);
+  assert.deepEqual(disabled.prompt_order[0].order.map(row=>[row.identifier,row.enabled]),[['sec_pov',false],['sec_style',true],['chatHistory',true]]);
+  await close();
+
   await open('lore');
   await run(()=>{ TAUI.openAddress(TASearch.href({kind:'entry',id:0,parentId:0,field:'content'})); });
   await click('[data-story-install-inline]');await idle();
+  const group='#st-sync [data-group=story]';
+  assert.deepEqual(await run(q=>[document.querySelectorAll(q+' input').length,
+    document.querySelector(q)?.textContent.includes('pack.js'),document.querySelector(q+' input')?.checked],group),[1,true,true]);
+  await click(group+' input');assert.ok(await run(()=>document.querySelector('[data-st-sync=apply]').disabled));
+  await click(group+' input');await fits(430);await fits(1280);
   await action('apply','success');
+  assert.ok(await run(q=>document.querySelector(q+' input').disabled,group));
   const extension='extensions/quilvori-story/';
   for (const source of require('../electron/story-files')) {
     const bytes=(await fs.readFile(path.join(__dirname,'..',source),'utf8')).replaceAll('\r\n','\n');

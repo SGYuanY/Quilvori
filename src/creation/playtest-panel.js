@@ -125,15 +125,39 @@
     }catch(error){errorToast(error);}
     finally{saving=false;redraw();}
   }
+  async function reviewExample(owner,index,options){
+    const content=el('div'),preview=el('div'),user=authored('textarea'),assistant=authored('textarea');
+    user.value=owner.messages[index-1].content;assistant.value=owner.messages[index].content;
+    user.rows=3;assistant.rows=5;user.dataset.exampleRole='user';assistant.dataset.exampleRole='assistant';
+    preview.dataset.examplePreview='';preview.setAttribute('aria-live','polite');
+    content.append(field(tr('persona.userRole'),user),field(tr('persona.assistantRole'),assistant),preview);
+    const answer=ui().ask({title:tr('收进对话示例'),body:t('exampleSplit'),content,actions:[
+      {id:'cancel',label:tr('取消')},{id:'save-example',label:tr('收进对话示例'),kind:'btn-primary'}]});
+    const confirm=content.parentElement.querySelector('[data-act=save-example]');
+    function update(){
+      confirm.disabled=true;
+      options.user=user.value;options.assistant=assistant.value;
+      const {parsed,safe}=core.previewExample(owner,index,options);
+      preview.replaceChildren();
+      for(const {role,content} of parsed)
+        preview.append(el('strong',tr('persona.'+role+'Role')),authored('pre',content,'ctx-prose'));
+      confirm.disabled=!safe;
+    }
+    user.oninput=assistant.oninput=update;update();
+    return await answer==='save-example';
+  }
   async function saveExample(index,card){
     if(job || saving || editing!==null || !root.TAStore.sameId(card.id,session.cardId))return;
     const owner=session,expected=structuredClone(card);
     saving=true;redraw();
     try{
+      const options={card:expected,persona:structuredClone(byId(library().personas,owner.personaId))};
+      if(!core.previewExample(owner,index,options).safe && !await reviewExample(owner,index,options))return;
       if(!await ui().flush() || session!==owner)throw Error('playtest.stale');
       const lib=library(),current=byId(lib.characters,owner.cardId);
-      if(!root.TAStore.sameValue(current,expected))throw Error('资料库已变化，请重新打开。');
-      const updated={...current,mes_example:core.appendExample(owner,index,current.mes_example),updatedAt:new Date().toISOString()};
+      if(!root.TAStore.sameValue(current,expected) || !root.TAStore.sameValue(byId(lib.personas,owner.personaId),options.persona))
+        throw Error('资料库已变化，请重新打开。');
+      const updated={...current,mes_example:core.appendExample(owner,index,current.mes_example,options),updatedAt:new Date().toISOString()};
       const next={...lib,characters:lib.characters.map(row=>root.TAStore.sameId(row.id,current.id)?updated:row)};
       await root.TAHistory.commitWorks(next,[['characters',expected]],{reason:'收进对话示例前',
         historyRequired:true,recordChanges:true,scopes:[['characters',current.id]]});
@@ -251,14 +275,14 @@
     function refresh(){
       buttons.replaceChildren();
       for(const set of picker.selected())for(const reply of set.replies){
-        if(!reply.message?.trim())continue;
+        if(reply.stSettings?.isHidden===true || !reply.message?.trim())continue;
         const button=action('quick-reply',reply.label || reply.title || reply.message,()=>{
           if(job || saving || editing!==null)return;
           const persona=byId(lib.personas,session.personaId),player=persona && root.TAPersonas.writing(persona);
           const message=reply.message.replace(/\{\{(char|user)\}\}/gi,(_,key)=>key.toLowerCase()==='char'?card?.name || 'Character':player?.name || 'User');
           compose.value+=(compose.value && !compose.value.endsWith('\n')?'\n':'')+message;
           compose.dispatchEvent(new Event('input',{bubbles:true}));
-          if(direct && canSend())void send();
+          if(direct && set.stSettings?.disableSend!==true && canSend())void send();
           else compose.focus();
         });
         button.dataset.noTranslate='';button.title=reply.title || reply.message;buttons.append(button);
@@ -267,13 +291,17 @@
     }
     refresh();return {bar,picker:picker.box,connection};
   }
-  function applies(script,role){
-    if(!script || script.disabled || script.promptOnly || typeof script.findRegex!=='string')return false;
+  function applies(script,role,depth){
+    if(!script || script.disabled || typeof script.findRegex!=='string' || !script.findRegex)return false;
+    // Legacy local scripts may omit both flags. A native display script can target prompts as well.
+    if(!script.markdownOnly && (script.promptOnly || script.markdownOnly===false))return false;
+    if(depth!==undefined && (script.minDepth!=null && script.minDepth>=-1 && depth<script.minDepth ||
+        script.maxDepth!=null && script.maxDepth>=0 && depth>script.maxDepth))return false;
     const p=script.placement;
     if(role==='user')return Array.isArray(p) && p.includes(1);
     return role==='assistant' && (p==null || Array.isArray(p) && (!p.length || p.includes(2)));
   }
-  // A cache entry belongs to an immutable message, never to its position in the log.
+  // The immutable message may move to a different depth as the conversation grows.
   // The display result and its HTML stay outside both session storage and buildTurn.
   const displayCache=new WeakMap();
   async function transform(runner,scripts,content,active){
@@ -282,8 +310,9 @@
     for(const script of scripts){
       if(!active())return;
       try{
-        // Match the card preview's SillyTavern replacement macro. The Worker resolves $&.
-        const replacement=String(script.replaceString ?? '').replace(/\{\{match\}\}/gi,()=>'$&');
+        // Keep both capture substitution and trimming in the disposable Worker.
+        const replacement={playtest:true,replaceString:String(script.replaceString ?? ''),
+          trimStrings:Array.isArray(script.trimStrings)?script.trimStrings:[]};
         const [trial]=await runner.run(script.findRegex,[text],replacement);
         if(!active())return;
         if(!trial.ok)throw Error(trial.error);
@@ -356,17 +385,14 @@
         const pressed=(button.dataset.playtestAction==='raw')===raw;
         button.setAttribute('aria-pressed',String(pressed));button.classList.toggle('btn-primary',pressed);
       }
-      const scripts=[...local,...picker.selected()],queue=[],current=generation;
+      const scripts=[...picker.selected(),...local],queue=[],current=generation;
       const active=()=>current===generation && history.isConnected;
-      const chains=new Map();
-      for(const row of rows){
-        const {message,box}=row;
-        if(!chains.has(message.role)){
-          const chain=raw?[]:scripts.filter(script=>applies(script,message.role));
-          const signature=JSON.stringify([root.TAI18n.prefs.lang,chain.map(s=>[s.scriptName,s.findRegex,s.replaceString])]);
-          chains.set(message.role,{chain,signature});
-        }
-        const {chain,signature}=chains.get(message.role),cached=displayCache.get(message);
+      const options=JSON.stringify(scripts.map(s=>s && [s.scriptName,s.findRegex,s.replaceString,s.disabled,s.placement,
+        s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings]));
+      for(const [index,row] of rows.entries()){
+        const {message,box}=row,depth=rows.length-1-index;
+        const chain=raw?[]:scripts.filter(script=>applies(script,message.role,depth));
+        const signature=root.TAI18n.prefs.lang+'/'+depth+'/'+options,cached=displayCache.get(message);
         const result=chain.length && cached?.signature===signature?cached.result:null;
         paintResult(row,result);
         const pending=!!chain.length && !result;box.setAttribute('aria-busy',String(pending));

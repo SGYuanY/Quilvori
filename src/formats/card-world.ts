@@ -504,7 +504,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
       ...(original ? {stOriginalData:true} : {}),
       ...(spec && !Array.isArray(spec) && spec.entries ? {
         stBookFields: {...otherFields(original, ['name','description','entries','extensions']), ...otherFields(spec, ['name','description','entries','extensions','originalData'])},
-        stBookExtensions: otherFields({...fields(original?.extensions),...fields(spec.extensions)}, ['quilvori_source']),
+        stBookExtensions: otherFields({...fields(original?.extensions),...envelope,...ownExtensions}, ['quilvori_source']),
       } : {}),
       ...(source ? { source } : {}),
     };

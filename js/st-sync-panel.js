@@ -7,10 +7,10 @@
     'unsafe-path':'路径包含链接或不安全的文件。请选择实际的本地目录。','unsafe-directory':'目标目录包含链接或已经变更',
     'invalid-settings':'themeST.invalidSettings','invalid-preset':'无法安全合并这份预设，请检查提示词块和顺序。',
     'invalid-file':'文件内容无效','invalid-name':'文件名不能用于酒馆目录','invalid-layout':'资源包的目录结构无效',
-    'size':'资源包最多支持 4096 个文件、256 MiB','duplicate':'文件名或条目标识重复，请检查所选项目。',
+    'size':'同步最多支持 4096 项、256 MiB。','duplicate':'文件名或条目标识重复，请检查所选项目。',
     'unsupported-filesystem':'当前磁盘不支持安全替换文件。','profile-changed':'酒馆文件已更改。请刷新预览后重试。',
     'rollback-conflict':'同步后文件有变动。为保留这些修改，已取消回滚。',
-    'invalid-backup':'备份无效或已更改，请检查后重新连接。','recovery-needed':'themeST.recovery',
+    'invalid-backup':'备份无效或已更改，请检查后重新连接。','recovery-needed':'上次同步尚未结束。请保留备份，核对恢复路径后再继续。',
     'target-busy':'themeST.busy','read-failed':'无法读取酒馆文件，请检查路径和权限。',
     'write-failed':'写入失败，请检查磁盘空间和权限',
   };
@@ -40,6 +40,9 @@
           ${button('browse','themeST.browse')}${button('refresh','themeST.connect')}
         </div>
         <p class="help" data-st-sync="storage" hidden>${label('themeST.rememberFailed')}</p>
+        <div class="st-sync-last" data-st-sync="recovery" hidden>
+          <span data-st-sync="location" data-no-translate></span>${button('recover','撤销中断的操作')}
+        </div>
         <div class="st-sync-options">
           ${dropdown('user','themeST.profile')}
           ${dropdown('mode','提示词同步方式')}
@@ -64,7 +67,7 @@
     node.mode.parentElement.hidden=!presets.length;
     node.story.checked=story;
     node.note.textContent=note;
-    let target=null,last=null,plan=null,busy=false;
+    let target=null,last=null,plan=null,pending=null,busy=false;
     const skipped=new Set();
     const choiceInputs=[];
     const raw=(tag,value)=>{
@@ -99,8 +102,29 @@
       node.preview.hidden=true;
       node.apply.disabled=true;
     }
-    function clearProfile() {
+    function recovery(error) {
+      pending=null;
+      node.recovery.hidden=!error;
+      if (!error) return;
       invalidate(); renderLast(null);
+      const user=error.user ?? node.user.value;
+      target=null;
+      if (error.users?.length) {
+        node.user.replaceChildren(...error.users.map(name=>new Option(name,name)));
+        node.user.value=user;
+        node.user.parentElement.hidden=false;
+      }
+      node.preset.parentElement.hidden=true;
+      node.location.textContent=[user,error.file].filter(Boolean).join(' · ');
+      node.recover.hidden=!error.recovery;
+      if (error.recovery) {
+        pending={input:{path:node.path.value.trim(),user},revision:error.recovery.revision};
+        node.recover.textContent=t(error.recovery.committed?'完成清理':'撤销中断的操作');
+      }
+      status(t(errors['recovery-needed'])+(pending?'':' '+t('无法自动恢复，请保留整个备份目录并手动核对文件。')),'error');
+    }
+    function clearProfile() {
+      invalidate(); renderLast(null); recovery(null);
       target=null;
       node.user.replaceChildren();
       node.preset.replaceChildren();
@@ -114,7 +138,14 @@
     }
     function renderPlan(items) {
       const list=document.createDocumentFragment(), occurrences=new Map();
-      for (const {key,name,path,state,identifier} of items) {
+      const kit=items.filter(item=>item.group==='story'), changed=kit.filter(item=>item.state!=='unchanged');
+      const rows=items.filter(item=>item.group!=='story');
+      if (kit.length) rows.push({
+        group:'story',key:'story',path:'extensions/quilvori-story/',name:'quilvori-story',
+        state:!changed.length?'unchanged':changed.length===kit.length && changed.every(row=>row.state==='create')?'create':'update',
+      });
+      plan.keys=new Map();
+      for (const {key,name,path,state,identifier,group,replaceCard} of rows) {
         const line=document.createElement('label'), input=document.createElement('input');
         line.className='check'; line.dataset.state=state;
         // Plan keys can change when another file is selected. Keep the user's
@@ -124,8 +155,9 @@
         occurrences.set(labelKey,index+1);
         const identity=labelKey+index;
         input.type='checkbox'; input.value=key;
+        plan.keys.set(key,group==='story'?changed.map(item=>item.key):[key]);
         input.disabled=state==='unchanged';
-        input.checked=!input.disabled && !skipped.has(identity);
+        input.checked=!input.disabled && !replaceCard && !skipped.has(identity);
         input.onchange=()=>{
           if (input.checked) skipped.delete(identity);
           else skipped.add(identity);
@@ -134,6 +166,16 @@
         const badge=document.createElement('span'), details=raw('span',name || path);
         badge.className='st-sync-state'; badge.textContent=t(states[state]);
         if (name && name!==path) details.append(raw('small',path));
+        if (group==='story') {
+          line.dataset.group=group;
+          details.append(raw('small',t('整套安装，跳过一致的文件。')));
+          for (const item of kit) details.append(raw('small',item.name+' · '+t(states[item.state])));
+        }
+        if (replaceCard) {
+          const warning=raw('small',t('无法安全合并。勾选将覆盖整张角色卡，可能丢失当前聊天指向、收藏和扩展数据。'));
+          warning.dataset.kind='error';
+          details.append(warning);
+        }
         line.append(input,details,badge);
         list.append(line);
       }
@@ -160,6 +202,7 @@
     }
     async function preview() {
       invalidate();
+      if (!node.recovery.hidden) return status(t(errors['recovery-needed']),'error');
       node.preset.parentElement.hidden=!(target && presets.length && node.mode.value==='inject');
       if (!target) return status(t('themeST.needPath'));
       if (!node.preset.parentElement.hidden && !node.preset.value) {
@@ -174,6 +217,7 @@
       status(result.items.some(item=>item.state!=='unchanged')?t('仅写入勾选项。取消勾选即可保留原内容。'):t('所有内容已一致。'));
     }
     async function inspect(user=node.user.value) {
+      recovery(null);
       const path=node.path.value.trim(), presetFile=node.preset.value;
       const same=target?.path===path && target.user===user;
       if (!same) clearProfile();
@@ -206,8 +250,19 @@
       try { await action(); }
       catch (error) {
         invalidate();
+        if (error?.code==='recovery-needed') {
+          if (target && !error.recovery) {
+            // A failed write can leave a recoverable journal. Ask the main
+            // process to authenticate it before offering any operation.
+            const current=await bridge.stSyncInspect(target).catch(()=>null);
+            if (current?.recovery) return recovery(current);
+          }
+          return recovery(error);
+        }
+        if (error?.code==='invalid-backup') renderLast(null);
         const key=errors[error?.code] || errors[writing?'write-failed':'read-failed'];
-        status(t(key)+(error?.file?' · '+error.file:''),'error');
+        const hint=error?.code==='invalid-backup'?' '+t('无法自动恢复，请保留整个备份目录并手动核对文件。'):'';
+        status(t(key)+hint+(error?.file?' · '+error.file:''),'error');
       } finally {
         for (const el of controls) el.disabled=false;
         busy=false; updateSelection();
@@ -216,7 +271,7 @@
       }
     }
     async function write(rollback) {
-      const selected=Array.from(node.items.querySelectorAll('input:checked'),el=>el.value);
+      const selected=Array.from(node.items.querySelectorAll('input:checked'),el=>plan.keys.get(el.value)).flat();
       const result=checked(rollback ? await bridge.stSyncRollback(target,{revision:last.revision})
         : await bridge.stSyncApply(target,plan.data,{revision:plan.revision,selected}));
       invalidate();
@@ -226,7 +281,11 @@
       catch (error) {
         // A failed follow-up scan cannot turn a committed write into a failure.
         invalidate();
-        message+=' '+t(errors[error?.code] || errors['read-failed']);
+        if (error?.code==='recovery-needed') {
+          recovery(error);
+          return status(message+' '+node.status.textContent,'error');
+        }
+        message+=' '+t(errors[error?.code] || errors['read-failed'])+(error?.file?' · '+error.file:'');
       }
       status(message,'success');
     }
@@ -244,6 +303,13 @@
     node.story.onchange=node.choices.onchange=()=>during(preview);
     node.apply.onclick=()=>during(()=>write(false),true);
     node.rollback.onclick=()=>during(()=>write(true),true);
+    node.recover.onclick=()=>during(async()=>{
+      if (!pending) return;
+      const {input,revision}=pending;
+      checked(await bridge.stSyncRollback(input,{recover:revision}));
+      await inspect(input.user);
+      status(t('恢复完成。'),'success');
+    },true);
     node.close.onclick=()=>{ dialog.close(); dialog.remove(); };
     dialog.oncancel=event=>{ if (busy) event.preventDefault(); };
     dialog.onclose=()=>dialog.remove();

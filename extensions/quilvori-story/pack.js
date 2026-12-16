@@ -29,7 +29,7 @@ globalThis.TAStPack = (function (globalThis, module) {
     /** @type {NativeOrder} */
     const scope = {character_id: preset.stOrderCharacterId ?? 100001, order: []};
     for (const [i, block] of (preset.blocks ?? []).entries()) {
-      const id = block.stIdentifier ?? String(block.id ?? `atelier_${i}`);
+      const id = String(block.stIdentifier ?? block.id ?? `atelier_${i}`);
       const role = block.role || 'system', enabled = block.enabled !== false;
       const native = block.stSettings || {};
       prompts.push({
@@ -65,16 +65,169 @@ globalThis.TAStPack = (function (globalThis, module) {
     }
     return name;
   }
+  // These checks run in the browser, the desktop main process and the
+  // companion. Walk the actual frames without expanding pixels or metadata.
   function checkImage(path,bytes) {
-    const ext = path.slice(path.lastIndexOf('.')+1).toLowerCase();
-    const ascii = (a,b) => String.fromCharCode(...bytes.subarray(a,b));
-    const magic = (...expected) => expected.every((byte,i)=>bytes[i]===byte);
-    const valid = ext === 'png' ? magic(137,80,78,71,13,10,26,10)
-      : ext === 'jpg' || ext === 'jpeg' ? magic(255,216,255)
-      : ext === 'gif' ? ['GIF87a','GIF89a'].includes(ascii(0,6))
-      : ext === 'webp' ? ascii(0,4)==='RIFF' && ascii(8,12)==='WEBP'
-      : ext === 'avif' && ascii(4,8)==='ftyp' && /avif|avis/.test(ascii(8,64));
-    if (!valid) throw error('invalid-file',path);
+    const invalid = () => { throw error('invalid-file',path); };
+    if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT!==1 || !bytes.length) invalid();
+    const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const u16 = (p,le=false)=>view.getUint16(p,le);
+    const u32 = (p,le=false)=>view.getUint32(p,le);
+    const ascii = (p,n=4)=>String.fromCharCode(...bytes.subarray(p,p+n));
+    const end = bytes.length;
+
+    function png() {
+      if (u32(0)!==0x89504e47 || u32(4)!==0x0d0a1a0a) invalid();
+      let color, palette=false, closed=false, compressed=0;
+      const zlib=[];
+      for (let p=8; p+12<=end;) {
+        const length=u32(p), type=ascii(p+4), start=p+8, stop=start+length;
+        if (stop+4>end || globalThis.TAPng.crc32(bytes.subarray(p+4,stop))!==u32(stop)) invalid();
+        if (p===8) {
+          if (type!=='IHDR' || length!==13 || !u32(start) || !u32(start+4) ||
+              u32(start)>0x7fffffff || u32(start+4)>0x7fffffff) invalid();
+          const depths={0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]};
+          color=bytes[start+9];
+          if (!depths[color]?.includes(bytes[start+8]) || bytes[start+10] || bytes[start+11] || bytes[start+12]>1) invalid();
+        } else if (type==='PLTE') {
+          if (palette || compressed || color===0 || color===4 || !length || length>768 || length%3) invalid();
+          palette=true;
+        } else if (type==='IDAT') {
+          if (closed || (color===3 && !palette)) invalid();
+          for (let i=start;i<stop && zlib.length<2;i++) zlib.push(bytes[i]);
+          compressed+=length;
+        } else if (type==='IEND') {
+          if (length || compressed<8 || (zlib[0]&15)!==8 || zlib[0]>120 || (zlib[1]&32) ||
+              (zlib[0]*256+zlib[1])%31) invalid();
+          return;
+        } else {
+          if (!/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type)) invalid();
+          if (compressed) closed=true;
+        }
+        p=stop+4;
+      }
+      invalid();
+    }
+
+    function jpeg() {
+      if (u16(0)!==0xffd8) invalid();
+      let frame=false, scan=false, p=2;
+      while (p<end) {
+        if (bytes[p++]!==255) invalid();
+        while (bytes[p]===255) p++;
+        const kind=bytes[p++];
+        if (kind===0xd9 && scan) return;
+        if (!kind || (kind>=0xd0 && kind<=0xd9)) invalid();
+        const length=u16(p);
+        if (length<2 || p+length>end) invalid();
+        if (kind>=0xc0 && kind<=0xcf && ![0xc4,0xc8,0xcc].includes(kind)) {
+          if (length<11 || !u16(p+3) || !u16(p+5) || length!==8+3*bytes[p+7]) invalid();
+          frame=true;
+        }
+        if (kind===0xda) {
+          if (!frame || length<8 || length!==6+2*bytes[p+2]) invalid();
+          const start=p+length;
+          p=start;
+          // Entropy-coded data can contain escaped FF and restart markers.
+          while (p<end) {
+            if (bytes[p]!==255) { p++; continue; }
+            const next=bytes[p+1];
+            if (next!==0 && !(next>=0xd0 && next<=0xd7)) break;
+            p+=2;
+          }
+          if (p===start) invalid();
+          scan=true;
+        } else p+=length;
+      }
+      invalid();
+    }
+
+    function gif() {
+      if (!['GIF87a','GIF89a'].includes(ascii(0,6)) || !u16(6,true) || !u16(8,true)) invalid();
+      const table=flags=>(flags&128) ? 6<<(flags&7) : 0;
+      let p=13+table(bytes[10]), frame=false;
+      while (p<end) {
+        const kind=bytes[p++];
+        if (kind===0x3b && frame) return;
+        if (kind===0x21) p++;
+        else if (kind===0x2c) {
+          const width=u16(p+4,true), height=u16(p+6,true);
+          if (!width || !height || u16(p,true)+width>u16(6,true) || u16(p+2,true)+height>u16(8,true)) invalid();
+          p+=9+table(bytes[p+8]);
+          if (bytes[p]<2 || bytes[p]>8 || !bytes[p+1]) invalid();
+          p++;
+          frame=true;
+        } else invalid();
+        while (bytes[p]) p+=1+bytes[p];
+        p++;
+      }
+      invalid();
+    }
+
+    function webp(start,stop,nested=false) {
+      let frame=false;
+      for (let p=start;p<stop;) {
+        const kind=ascii(p), size=u32(p+4,true), body=p+8;
+        p=body+size+(size%2);
+        if (p>stop) invalid();
+        if (kind==='VP8 ') {
+          if (size<=10 || (bytes[body]&1) || u16(body+3)!==0x9d01 || bytes[body+5]!==0x2a ||
+              !(u16(body+6,true)&0x3fff) || !(u16(body+8,true)&0x3fff)) invalid();
+          frame=true;
+        } else if (kind==='VP8L') {
+          // The packed width and height are both stored minus one.
+          if (size<=5 || bytes[body]!==0x2f || bytes[body+4]>>5) invalid();
+          frame=true;
+        } else if (kind==='VP8X' && size!==10) invalid();
+        else if (kind==='ANMF') {
+          if (nested || size<=16) invalid();
+          webp(body+16,body+size,true);
+          frame=true;
+        }
+      }
+      if (!frame) invalid();
+    }
+
+    function avif() {
+      let brand=false, dimensions=false, codec=false, media=false;
+      function boxes(start,stop,parent) {
+        for (let p=start;p<stop;) {
+          const type=ascii(p+4);
+          let size=u32(p) || stop-p, body=p+8;
+          if (size===1) {
+            if (u32(body)) invalid();
+            size=u32(body+4); body+=8;
+          }
+          if (p+size<body || p+size>stop || (!p && type!=='ftyp')) invalid();
+          p+=size;
+          if (type==='ftyp' && !parent) {
+            if (size<16 || size%4) invalid();
+            for (let q=body;q<p;q+=4) if (q!==body+4 && ['avif','avis'].includes(ascii(q))) brand=true;
+          } else if (type==='meta' && !parent) boxes(body+4,p,type);
+          else if ((parent==='meta' && type==='iprp') || (parent==='iprp' && type==='ipco')) boxes(body,p,type);
+          else if (parent==='ipco' && type==='ispe') {
+            if (p-body!==12 || !u32(body+4) || !u32(body+8)) invalid();
+            dimensions=true;
+          } else if (parent==='ipco' && type==='av1C' && p-body>=4 && bytes[body]===0x81) codec=true;
+          else if ((type==='mdat' && !parent || type==='idat' && parent==='meta') && p-body>2) media=true;
+        }
+      }
+      boxes(0,end,'');
+      if (!brand || !dimensions || !codec || !media) invalid();
+    }
+
+    try {
+      switch (path.slice(path.lastIndexOf('.')+1).toLowerCase()) {
+        case 'png': return png();
+        case 'jpg': case 'jpeg': return jpeg();
+        case 'gif': return gif();
+        case 'webp':
+          if (ascii(0)!=='RIFF' || u32(4,true)!==end-8 || ascii(8)!=='WEBP') invalid();
+          return webp(12,end);
+        case 'avif': return avif();
+        default: invalid();
+      }
+    } catch { invalid(); }
   }
   globalThis.TAStBundle = {maxFiles,maxBytes,segment,checkImage};
 /* PNG tEXt chunk read/write for SillyTavern character cards.
@@ -406,7 +559,8 @@ globalThis.TAStPack = (function (globalThis, module) {
       ids.add(id);
       targets.add(index);
       const before = current[index], next = {...before, ...script};
-      if (sameId(before?.id, id) || (id === undefined && before?.id != null)) next.id = before.id;
+      // Regex presets refer to the target's native ID even on a name match.
+      if (idKey(before?.id) !== undefined) next.id = before.id;
       else if (id === undefined) delete next.id;
       const key = 'r' + items.length;
       items.push({key, identifier:id ?? '', name:script.scriptName, state:state(before, next)});
@@ -446,7 +600,12 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (position >= 0) {
         // Earlier ST presets may represent main as a regular system prompt.
         // Preserve its content, flags and any third-party metadata.
-        if (!order && rows[position].marker !== true) rows[position] = {...rows[position],marker:true};
+        if (!order) {
+          const row = rows[position];
+          if (identifier === 'main' && (text(row.atelier_kind) || (row.marker !== true && text(row.content) && row.content.trim()))) {
+            rows[position] = {...row,marker:false,atelier_kind:row.atelier_kind || 'system'};
+          } else if (row.marker !== true) rows[position] = {...row,marker:true};
+        }
         continue;
       }
       const next = markerIds.slice(i+1).find(id => rows.some(row => sameId(row?.identifier,id)));
@@ -482,6 +641,7 @@ globalThis.TAStPack = (function (globalThis, module) {
     for (const identifier of source.disabledIdentifiers ?? []) {
       const id = idKey(identifier);
       if (id === undefined || markerIds.includes(id)) fail('invalid-preset');
+      if (blocks.has(id)) fail('duplicate');
       blocks.set(id,{disable:true});
     }
     return blocks;
@@ -511,6 +671,20 @@ globalThis.TAStPack = (function (globalThis, module) {
     return rows.map(row => ranks.has(keyOf(row)) ? ordered[index++] : row);
   }
 
+  // PromptManager reads DOM IDs as strings. A prompt may occur in multiple
+  // character orders. Rewrite every reference to a selected prompt together,
+  // but leave unchecked and unrelated injection targets byte-for-byte intact.
+  function normalizeIdentifiers(rows, selected) {
+    const seen = new Set();
+    return rows.map(row => {
+      const id = keyOf(row);
+      if (id === undefined || (selected && !selected.has(id))) return row;
+      if (seen.has(id)) fail('duplicate');
+      seen.add(id);
+      return row.identifier === id ? row : {...row,identifier:id};
+    });
+  }
+
   function preset(existing, presets, mode, selected) {
     const standalone = mode === 'standalone';
     if ((!standalone && mode !== 'inject') || !Array.isArray(presets) || !presets.length ||
@@ -523,7 +697,11 @@ globalThis.TAStPack = (function (globalThis, module) {
     const protectedMain = originalMain?.marker && !text(originalMain.atelier_kind);
     const data = {...(existing ?? defaults), prompts:prompts.slice(),
       prompt_order:scopes.map(scope => Array.isArray(scope?.order) ? {...scope,order:scope.order.slice()} : scope)};
-    const items = [], seen = new Set(), ranks = new Map();
+    const items = [], seen = new Set(), ranks = new Map(), chosen = new Set();
+    const numericRefs = new Set();
+    for (const scope of scopes) if (Array.isArray(scope?.order)) {
+      for (const row of scope.order) if (Number.isSafeInteger(row?.identifier)) numericRefs.add(keyOf(row));
+    }
     for (const source of presets) {
       const blocks = nativeBlocks(source);
       const requested = standalone ? globalScope : source.stOrderCharacterId ?? globalScope;
@@ -546,15 +724,16 @@ globalThis.TAStPack = (function (globalThis, module) {
         const main = id === 'main';
         const authoredMain = main && standalone && !protectedMain;
         if ((before?.marker && !authoredMain) || (markerIds.includes(id) && !main)) fail('invalid-preset');
-        const identifier = before?.identifier ?? prompt.identifier;
-        const next = disable ? {...before,enabled:false} : {...before,...prompt,identifier};
-        if (main && standalone) next.marker = true;
+        const identifier = id;
+        const next = disable ? {...before,identifier,enabled:false} : {...before,...prompt,identifier};
+        if (main && standalone) next.marker = false;
         const ordered = omit && !entry ? undefined : {...entry,identifier,enabled:next.enabled};
         const key = 'b' + items.length;
-        const change = !before ? 'create' : newScope ? 'update' : state([before,entry],[next,ordered]);
+        const change = !before ? 'create' : newScope || numericRefs.has(id) ? 'update' : state([before,entry],[next,ordered]);
         items.push({key,identifier:id,name:text(next.name) ? next.name : id,state:change});
         if (!standalone && !included(selected,key)) continue;
         applied = true;
+        chosen.add(id);
         if (!disable && !main) ranks.set(id,ranks.size);
         if (before) data.prompts[i] = next;
         else newPrompts.push(next);
@@ -566,14 +745,20 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (newScope && (standalone || applied)) data.prompt_order.push(scope);
       if (standalone) {
         if (!items.length && source.disabledIdentifiers?.length) return {data:existing,items:[]};
-        data.prompts = arrange(data.prompts,ranks);
+        data.prompts = arrange(normalizeIdentifiers(data.prompts),ranks);
+        for (const owner of data.prompt_order) {
+          if (Array.isArray(owner?.order)) owner.order = normalizeIdentifiers(owner.order);
+        }
         scope.order = arrange(scope.order,ranks);
         const key = 'preset';
         return {data:included(selected,key) ? data : existing,
           items:[{key,name:source.name ?? '',state:state(existing,data)}]};
       }
     }
-    return {data:items.some(item => included(selected,item.key)) ? data : existing,items};
+    if (chosen.size) for (const scope of data.prompt_order) {
+      if (Array.isArray(scope?.order)) scope.order = normalizeIdentifiers(scope.order,chosen);
+    }
+    return {data:chosen.size ? data : existing,items};
   }
 
   const api = {regex,preset,markerIds};
@@ -653,6 +838,11 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (card?.spec!==(key==='ccv3'?'chara_card_v3':'chara_card_v2') || card.data?.name!==stem ||
           (card.name!=null && card.name!==stem) || !text(card.data.description)) fail();
     }
+    // ST 1.19 only consumes tEXt. Store the normalized bytes on the parsed
+    // object so the preview comparison and the upload see the same editions.
+    if (root.TAPng.parseChunks(data).some(c=>c.type==='iTXt')) {
+      image.base64=base64(root.TAPng.writeCardVariants(data,{}));
+    }
   }
   function checkWorld(book) {
     fields(book,['name','data']);
@@ -667,8 +857,15 @@ globalThis.TAStPack = (function (globalThis, module) {
   function checkReplies(set) {
     if (!object(set) || set.version!==2 || !Array.isArray(set.qrList) ||
         ['disableSend','placeBeforeInput','injectInput','onlyBorderColor'].some(k=>k in set && typeof set[k]!=='boolean') ||
-        (set.color!=null && !text(set.color)) ||
-        (set.idIndex!=null && (!Number.isSafeInteger(set.idIndex) || set.idIndex<0))) fail();
+        (set.color!=null && !text(set.color))) fail();
+    const replyId = value => {
+      const id = text(value) && /^\d+$/.test(value) ? Number(value) : value;
+      // ST 1.19 reserves two more IDs for its next addQuickReply.
+      if (!Number.isSafeInteger(id) || id<0 || id>Number.MAX_SAFE_INTEGER-2) fail();
+      return id;
+    };
+    let idIndex = set.idIndex===undefined ? 0 : replyId(set.idIndex);
+    const qrList = [];
     // Quick Reply restores classes using Object.assign. Never accept keys that
     // can change their prototypes or replace the implementation of a method.
     const ids = new Set();
@@ -683,12 +880,13 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (!text(row.label) || !text(row.message) || (row.title!=null && !text(row.title)) ||
           (row.contextList!=null && (!Array.isArray(row.contextList) || row.contextList.some(link=>
             unsafe(link) || (link.set!=null && !text(link.set)) || (link.isChained!=null && typeof link.isChained!=='boolean'))))) fail();
-      if (row.id!=null) {
-        const key=idKey(row.id);
-        if (key===undefined || ids.has(key)) fail();
-        ids.add(key);
-      }
+      const id = replyId(row.id);
+      if (ids.has(id)) fail();
+      ids.add(id);
+      idIndex = Math.max(idIndex,id);
+      qrList.push({...row,id});
     }
+    return {...set,idIndex,qrList};
   }
   function standalone(preset) {
     // A disable-only section targets existing prompts. In a new preset there
@@ -735,10 +933,11 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (scripts.has(script.scriptName)) fail('duplicate',script.scriptName);
       scripts.add(script.scriptName);
     }
-    for (const set of pack.quickReplySets ?? []) {
-      checkReplies(set);
+    if (pack.quickReplySets) pack.quickReplySets = pack.quickReplySets.map(set=>{
+      const normalized = checkReplies(set);
       unique('reply',name(set.name,'.json'));
-    }
+      return normalized;
+    });
     for (const preset of pack.promptPresets ?? []) {
       fields(preset,['id','name','blocks','stOrderCharacterId','disabledIdentifiers','data']);
       unique('preset',name(preset.name,'.json'));
@@ -753,6 +952,12 @@ globalThis.TAStPack = (function (globalThis, module) {
     return validate(pack);
   }
   const api = {format,maxBytes,maxFiles,bytes,parse,cardData,sameValue,...merge};
+  function base64(data) {
+    if (data.toBase64) return data.toBase64();
+    const parts = [];
+    for (let i=0;i<data.length;i+=0x6000) parts.push(btoa(String.fromCharCode(...data.subarray(i,i+0x6000))));
+    return parts.join('');
+  }
   if (commonJS) module.exports=api;
   else root.TAStPack=api;
 })(globalThis);

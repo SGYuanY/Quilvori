@@ -94,6 +94,7 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
         rx(0,'/Bell/g','Chime'),rx('empty','/marker/g','Harbor',{placement:[]}),rx('user','/player/g','guest ({{Match}})',{placement:[1]}),
         rx('off','/Chime/g','forbidden-disabled',{disabled:true}),rx('prompt','/Chime/g','forbidden-prompt',{promptOnly:true}),
         rx('other','/Chime/g','forbidden-placement',{placement:[5]}),
+        rx('aged','/GREETING/g','EARLY GREETING',{placement:[2],markdownOnly:true,minDepth:1}),
       ];
       const greeting='Bell marker player GREETING\n'+bar.greetingBlock;
       const prior='<START>\n{{user}}: Old prompt\n{{char}}: Old reply';
@@ -102,11 +103,12 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
       lib.worldBooks=[{id:7,name:'Port',entries:[{id:0,comment:'Pier',keys:['quay'],content:'Use the bridge.',position:'after_char'}]}];
       lib.worldBooks.push({id:0,name:'Canal',entries:[{id:0,comment:'Banks',keys:['quay'],content:'Use the canal.'}]});
       lib.personas=[{...TAPersonas.create('default-user',()=> 'pilot'),id:0,name:'Reader'}];
-      lib.regexScripts=[rx('0','/Chime/g','duplicate'),rx('00','/Harbor/g','Dock'),rx('broken','/(/g','bad'),rx('hold','/pending/g','wait'),
+      lib.regexScripts=[rx('0','/Chime/g','duplicate'),rx('00','/marker/g','Dock $0',{placement:[2],markdownOnly:true,promptOnly:true,maxDepth:0}),rx('broken','/(/g','bad'),rx('hold','/pending/g','wait'),
         rx('seed','/GREETING/g','xy'.repeat(300)),rx('grow','/xy/g','z'.repeat(1000)),rx('after','/zzzz/g','stop')];
       lib.quickReplySets=[
         {id:0,name:'Crew',workSource:{characterId:'0'},replies:[{id:0,label:'Signal',message:'{{user}} asks {{char}} at the quay. Bell marker player'}]},
-        {id:'port',name:'Harbor',workSource:{bookId:'7'},replies:[{id:0,label:'Sail',message:'Cast off.'}]},
+        {id:'port',name:'Harbor',workSource:{bookId:'7'},stSettings:{disableSend:true},replies:[
+          {id:0,label:'Sail',message:'Cast off.'},{id:1,label:'Hidden',message:'Not shown.',stSettings:{isHidden:true}}]},
         {id:'manual',name:'Paragraphs'.repeat(12),replies:[{id:0,label:'Continue',message:'Continue.'}]},
       ];
       await TAUI.commitLibrary(TAStore.verify(lib),[],true);
@@ -141,28 +143,28 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
     await click(action('rendered'));await rendered(first,'Chime Harbor player GREETING',3);
     await openPicker('regex');
     assert.ok(await run(()=>!document.querySelector('[data-playtest-regex="0"]')),'embedded numeric ID shadows the library string ID');
-    await click('[data-playtest-regex="00"]');await rendered(first,'Chime Dock player GREETING',4);
+    await click('[data-playtest-regex="00"]');await rendered(first,'Chime Dock Harbor player GREETING',4);
     await click('[data-playtest-regex="broken"]');
     await wait(()=>!!document.querySelector('.playtest-message [data-playtest-error]')?.textContent.trim(),'invalid Worker pattern warning');
-    await click('[data-playtest-regex="broken"]');await rendered(first,'Chime Dock player GREETING',4);
+    await click('[data-playtest-regex="broken"]');await rendered(first,'Chime Dock Harbor player GREETING',4);
     for(const id of ['seed','grow','after'])await click('[data-playtest-regex="'+id+'"]');
     await wait(()=>document.querySelector('.playtest-message [data-playtest-error]')?.textContent===TAUI.t('预览已达到长度或复杂度上限。'),
       'stop oversized replacements before the next Worker');
     assert.ok(await run(()=>!trials.some(t=>t.pattern==='/zzzz/g')));
     await click(first+action('toggle-raw'));assert.equal(await text(first+'.playtest-text'),fixture.greeting);
     for(const id of ['after','grow','seed'])await click('[data-playtest-regex="'+id+'"]');
-    await rendered(first,'Chime Dock player GREETING',4);
+    await rendered(first,'Chime Dock Harbor player GREETING',4);
     const hold='[data-playtest-regex="hold"]';
     await click(hold);
     await wait(()=>document.querySelector('.playtest-message [data-playtest-error]')?.textContent.includes(
       TAUI.t('正则试跑已超时，请调整表达式或缩短样例。')),'real Worker deadline and translated warning');
-    await click(hold);await rendered(first,'Chime Dock player GREETING',4);
+    await click(hold);await rendered(first,'Chime Dock Harbor player GREETING',4);
     await run(()=>{window.held=null;window.cancelled=false;});
     await click(hold);await wait(()=>!!window.held,'pending Worker for the active session');
     await click('[data-mode=context]');
     assert.ok(await run(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve(window.cancelled && !document.querySelector('[data-playtest-panel]'))))),
       'leaving the panel terminates a pending Worker before its timeout');
-    await click('[data-mode=playtest]');await click(hold);await rendered(first,'Chime Dock player GREETING',4);
+    await click('[data-mode=playtest]');await click(hold);await rendered(first,'Chime Dock Harbor player GREETING',4);
     assert.deepEqual(await quickLabels(),['Sail','Signal']);
     assert.ok(await run(q=>[...document.querySelectorAll(q)].every(el=>el.hasAttribute('data-no-translate')),reply));
     assert.ok(await run(q=>document.querySelector(q).disabled,direct),'offline direct send is disabled');
@@ -181,7 +183,12 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
       NIJANModel.save({baseUrl:base+'/v1beta',protocol:'gemini',key:'fixture-only',model:'fixture'});
       await NIJANModel.flushCredentials();TAPlaytestPanel.paintConnection();
     },origin);
-    await available(direct);await click(direct);await click(reply);
+    await available(direct);await click(direct);
+    await input(compose,'draft');
+    await run(q=>[...document.querySelectorAll(q)].find(el=>el.textContent==='Sail').click(),reply);
+    assert.equal(await run(q=>document.querySelector(q).value,compose),'draft\nCast off.');
+    assert.equal(requests.length,0,'disableSend still fills the composer with direct sending enabled');
+    await input(compose,'');await click(reply);
     const a=await request(1);
     assert.ok(await run(q=>document.querySelector(q).disabled,direct),'direct send disabled while streaming');
     const wire=body=>body.contents.flatMap(m=>m.parts.map(p=>p.text));
@@ -191,22 +198,25 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
     stream(a,{thought:true,text:'Secret A'});stream(a,{text:'Bell marker player ALPHA'});
     await wait(()=>document.querySelector('[data-playtest-live] .playtest-text')?.textContent==='Bell marker player ALPHA','plain streaming fragment');
     stream(a,{text:'\n'+fixture.block},true);
-    await rendered(last,'Chime Dock player ALPHA',4);
+    await rendered(last,'Chime Dock Harbor player ALPHA',4);
     await wait(user=>document.querySelector('.playtest-message[data-role=user] .playtest-text')?.textContent===user.replace('player','guest (player)'),
       'user placement is independent of assistant placement',user);
+    await rendered(first,'Chime Harbor player EARLY GREETING',4);
     assert.ok(await run((greeting,alpha,pattern)=>[greeting,alpha].every(raw=>
-      trials.some(t=>t.pattern===pattern && t.samples.includes(raw))) && trials.some(t=>t.pattern==='/Bell/g'),fixture.greeting,alpha,fixture.statusRegex));
+      trials.some(t=>t.pattern==='/marker/g' && t.samples.includes(raw)) &&
+      trials.some(t=>t.pattern===pattern && t.samples.includes(raw.replace('marker','Dock marker')))) &&
+      trials.some(t=>t.pattern==='/Bell/g'),fixture.greeting,alpha,fixture.statusRegex),'global scripts run before embedded status rendering');
     assert.ok(await run(()=>!trials.some(t=>t.pattern==='/Chime/g')),'disabled, prompt-only, duplicate and wrong-placement scripts never reach a Worker');
     await click(last+action('toggle-raw'));assert.equal(await text(last+'.playtest-text'),alpha);
     assert.ok(await run(q=>!!document.querySelector(q),first+frame),'single raw view leaves the greeting rendered');
-    await click(last+action('toggle-raw'));await rendered(last,'Chime Dock player ALPHA',4);
+    await click(last+action('toggle-raw'));await rendered(last,'Chime Dock Harbor player ALPHA',4);
     // The two requests use different budgets, so the sent inspections and saved cases are distinguishable.
     await pick('book','0');await input('[data-playtest-param=budget]','0');await click(action('regenerate'));
     const b=await request(2);assert.deepEqual(b.body.contents,a.body.contents);assert.doesNotMatch(JSON.stringify(b.body),/Use the bridge/);
     stream(b,{thought:true,text:'Secret B'});stream(b,{text:beta},true);
-    await swipe(2,'skipped','Secret B');await rendered(last,'Chime Dock player BETA',4);
+    await swipe(2,'skipped','Secret B');await rendered(last,'Chime Dock Harbor player BETA',4);
     await fits(430);await fits(1280);
-    await click(action('swipe-prev'));await swipe(1,'triggered','Secret A');await rendered(last,'Chime Dock player ALPHA',4);
+    await click(action('swipe-prev'));await swipe(1,'triggered','Secret A');await rendered(last,'Chime Dock Harbor player ALPHA',4);
     assert.match(await text(action('save-case')),/Port/);
     await click(action('save-case'));
     await wait(()=>TAUI.state.lib.dialogueTests.length===1 && document.querySelector('[data-playtest-action=save-case]')?.disabled,'saved first candidate input');
@@ -217,7 +227,7 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
     await available(action('save-case'));
     await click(action('swipe-prev'));await swipe(1,'triggered','Secret A');
     assert.ok(await run(()=>document.querySelector('[data-playtest-action=save-case]').disabled),'case saved on this swipe only');
-    await open('studio');await swipe(1,'triggered','Secret A');await rendered(last,'Chime Dock player ALPHA',4);
+    await open('studio');await swipe(1,'triggered','Secret A');await rendered(last,'Chime Dock Harbor player ALPHA',4);
     assert.ok(await run(()=>document.querySelector('[data-playtest-regex="00"]').checked &&
       !document.querySelector('[data-playtest-direct]').checked),'restore selected scripts without re-arming direct send');
     // A queued change can mutate the same card in place while the action waits for a save.
@@ -259,6 +269,27 @@ suite('v1100-playtest-sandbox',async({win,open,run,wait,click,input})=>{
     await available('.revision-panel [data-restore]');await click('.revision-panel [data-restore]');await click('#modal-root [data-act=yes]');
     await wait(prior=>TAStore.byId(TAUI.state.lib.characters,0).mes_example===prior,'undo via character history',prior);
     assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.characters,'0').stMetadata),snapshot.value.stMetadata);
+    // Exercise a split example in a fresh session. Editing the copy keeps the conversation intact.
+    await open('studio');
+    await run(()=>{
+      TAPlaytestPanel.reset();
+      const lib=TAUI.state.lib,card=TAStore.byId(lib.characters,0);
+      const prompt=TAPlaytest.appendUser(TAPlaytest.createSession({personaId:0},card),'Question');
+      const session=TAPlaytest.finishTurn(prompt,TAPlaytest.buildTurn(prompt,lib),'Notes\nSystem: Morning');
+      sessionStorage.setItem('quilvori-playtest.v1',JSON.stringify({session}));
+    });
+    await click('[data-mode=playtest]');await click(last+action('save-example'));
+    const confirm='#modal-root [data-act=save-example]',editor='#modal-root [data-example-role=assistant]';
+    await wait(q=>document.querySelector(q)?.disabled,'unsafe example cannot be saved',confirm);
+    assert.deepEqual(await run(()=>Array.from(document.querySelectorAll('[data-example-preview] pre[data-no-translate]'),el=>el.textContent)),
+      ['Question','Notes','Morning']);
+    await click('#modal-root [data-act=cancel]');
+    assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.characters,0).mes_example),prior);
+    await available(last+action('save-example'));await click(last+action('save-example'));
+    await input(editor,'Notes\n“System: Morning”');await available(confirm);await click(confirm);
+    await wait(prior=>TAStore.byId(TAUI.state.lib.characters,0).mes_example===prior+'\n<START>\n{{user}}: Question\n{{char}}: Notes\n“System: Morning”',
+      'only the confirmed example copy is stored',prior);
+    assert.equal(await text(last+'.playtest-text'),'Notes\nSystem: Morning');
     assert.equal(requests.length,3);assert.deepEqual(outside,[]);assert.deepEqual(csp,[]);
     console.log('Playtest sandbox: loopback SSE, real Workers and sandbox motion, quick replies, swipe inspections and cases, card-zero history rollback. 430/1280 px, external requests: 0, CSP errors: 0.');
   }finally{

@@ -310,7 +310,7 @@
   // review, so synthesize them for export without accepting a library edit.
   function syncPackage(lib) {
     const {byId,sameId}=root.TAStore, bundle=root.TAStBundle, formats=root.TAFormats;
-    const works={}, disabledIdentifiers=[];
+    const works={}, disabledIdentifiers=[], closed=new Set();
     for(const [bucket,layout] of Object.entries({...containers,regexScripts:{id:'sec_format_rx'}})) {
       const saved=byId(lib[bucket],layout.id);
       works[bucket]=saved ? [structuredClone(saved)] : [];
@@ -324,8 +324,12 @@
         } else if(target.bucket==='promptPresets') {
           // A previously generated block may still be active in SillyTavern
           // after the local preset was removed. Keep a disable-only proposal.
-          if(group.sync?.[target.id])rowsFor(works,target,true);
-          disabledIdentifiers.push(String(saved?.stIdentifier ?? target.id));
+          if(saved)closed.add(saved);
+          const base=group.sync?.[target.id]?.base;
+          if(object(base) && (Object.hasOwn(base,'enabled') || Object.hasOwn(base,'content'))) {
+            rowsFor(works,target,true);
+            disabledIdentifiers.push(String(saved?.stIdentifier ?? target.id));
+          }
         } else if(saved && target.bucket==='worldBooks')saved.enabled=false;
         else if(saved && target.bucket==='regexScripts')saved.disabled=true;
       }
@@ -334,8 +338,10 @@
     if(preset) {
       // Disabled sections only turn off corresponding native slots. Do not
       // insert new disabled blocks or overwrite their last authored text.
-      preset.blocks=preset.blocks.filter(block=>!disabledIdentifiers.some(id=>sameId(id,block.stIdentifier ?? block.id)));
-      presets.push({...preset,disabledIdentifiers});
+      preset.blocks=preset.blocks.filter(block=>!closed.has(block));
+      if(preset.blocks.some(block=>disabledIdentifiers.some(id=>sameId(id,block.stIdentifier ?? block.id))))
+        throw Object.assign(Error('duplicate'),{code:'duplicate'});
+      if(preset.blocks.length || disabledIdentifiers.length)presets.push({...preset,disabledIdentifiers});
     }
     const add=(path,value)=>files.push({path,bytes:new TextEncoder().encode(JSON.stringify(value,null,2))});
     if(book?.entries.length)add('worlds/'+bundle.portableStem(book.name,'world')+'.json',formats.bookToWorldInfo(book));
@@ -350,7 +356,7 @@
         return;
       }
       if (download) return root.TAStPack.download(assets.presets[0]?.name || manuscript('叙翎集段落',root.TAI18n.prefs.lang),assets);
-      root.TAStSyncPanel.open({...assets,note:UI.t('优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。')});
+      root.TAStSyncPanel.open({...assets,note:UI.t('优先使用资料库中的作品，缺少的启用项按当前段落生成。仅停用有本机生成或同步记录的提示词块。资料库不会被修改。')});
     } catch(error) {
       UI.toast(root.TAStPack.message(error),{kind:'error'});
     }

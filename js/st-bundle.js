@@ -1,6 +1,7 @@
 /* A SillyTavern user-directory package. Its individual files use ST's native formats. */
 (function (root) {
   'use strict';
+  if (typeof module !== 'undefined' && module.exports) require('./png');
   const store=typeof module!=='undefined' && module.exports ? require('./store') : root.TAStore;
   const syncMerge = () => typeof module !== 'undefined' && module.exports ? require('./st-sync-merge') : root.TAStSyncMerge;
   // <st-pack>
@@ -116,7 +117,8 @@
             path === 'Regex/' + portableStem(doc.scriptName,'regex') + '.json') return;
         if (zip && path.startsWith('OpenAI Settings/') && !doc?.format && typeof doc?.temperature === 'number' &&
             Array.isArray(doc.prompts) && Array.isArray(doc.prompt_order) && syncMerge().markerIds.every(id=>
-              doc.prompts.some(row=>row?.identifier===id && row.marker===true) &&
+              doc.prompts.some(row=>row?.identifier===id && (row.marker===true ||
+                (id==='main' && row.marker===false && typeof row.atelier_kind==='string'))) &&
               doc.prompt_order.some(scope=>scope?.order?.some(row=>row?.identifier===id)))) return;
       } catch (_) { /* Report the affected file by its previewed name. */ }
       throw error('invalid-file',path);
@@ -124,18 +126,264 @@
     checkImage(path,bytes);
   }
   // <st-pack>
+  // These checks run in the browser, the desktop main process and the
+  // companion. Walk the actual frames without expanding pixels or metadata.
   function checkImage(path,bytes) {
-    const ext = path.slice(path.lastIndexOf('.')+1).toLowerCase();
-    const ascii = (a,b) => String.fromCharCode(...bytes.subarray(a,b));
-    const magic = (...expected) => expected.every((byte,i)=>bytes[i]===byte);
-    const valid = ext === 'png' ? magic(137,80,78,71,13,10,26,10)
-      : ext === 'jpg' || ext === 'jpeg' ? magic(255,216,255)
-      : ext === 'gif' ? ['GIF87a','GIF89a'].includes(ascii(0,6))
-      : ext === 'webp' ? ascii(0,4)==='RIFF' && ascii(8,12)==='WEBP'
-      : ext === 'avif' && ascii(4,8)==='ftyp' && /avif|avis/.test(ascii(8,64));
-    if (!valid) throw error('invalid-file',path);
+    const invalid = () => { throw error('invalid-file',path); };
+    if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT!==1 || !bytes.length) invalid();
+    const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const u16 = (p,le=false)=>view.getUint16(p,le);
+    const u32 = (p,le=false)=>view.getUint32(p,le);
+    const ascii = (p,n=4)=>String.fromCharCode(...bytes.subarray(p,p+n));
+    const end = bytes.length;
+
+    function png() {
+      if (u32(0)!==0x89504e47 || u32(4)!==0x0d0a1a0a) invalid();
+      let color, palette=false, closed=false, compressed=0;
+      const zlib=[];
+      for (let p=8; p+12<=end;) {
+        const length=u32(p), type=ascii(p+4), start=p+8, stop=start+length;
+        if (stop+4>end || globalThis.TAPng.crc32(bytes.subarray(p+4,stop))!==u32(stop)) invalid();
+        if (p===8) {
+          if (type!=='IHDR' || length!==13 || !u32(start) || !u32(start+4) ||
+              u32(start)>0x7fffffff || u32(start+4)>0x7fffffff) invalid();
+          const depths={0:[1,2,4,8,16],2:[8,16],3:[1,2,4,8],4:[8,16],6:[8,16]};
+          color=bytes[start+9];
+          if (!depths[color]?.includes(bytes[start+8]) || bytes[start+10] || bytes[start+11] || bytes[start+12]>1) invalid();
+        } else if (type==='PLTE') {
+          if (palette || compressed || color===0 || color===4 || !length || length>768 || length%3) invalid();
+          palette=true;
+        } else if (type==='IDAT') {
+          if (closed || (color===3 && !palette)) invalid();
+          for (let i=start;i<stop && zlib.length<2;i++) zlib.push(bytes[i]);
+          compressed+=length;
+        } else if (type==='IEND') {
+          if (length || compressed<8 || (zlib[0]&15)!==8 || zlib[0]>120 || (zlib[1]&32) ||
+              (zlib[0]*256+zlib[1])%31) invalid();
+          return;
+        } else {
+          if (!/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type)) invalid();
+          if (compressed) closed=true;
+        }
+        p=stop+4;
+      }
+      invalid();
+    }
+
+    function jpeg() {
+      if (u16(0)!==0xffd8) invalid();
+      let frame=false, scan=false, p=2;
+      while (p<end) {
+        if (bytes[p++]!==255) invalid();
+        while (bytes[p]===255) p++;
+        const kind=bytes[p++];
+        if (kind===0xd9 && scan) return;
+        if (!kind || (kind>=0xd0 && kind<=0xd9)) invalid();
+        const length=u16(p);
+        if (length<2 || p+length>end) invalid();
+        if (kind>=0xc0 && kind<=0xcf && ![0xc4,0xc8,0xcc].includes(kind)) {
+          if (length<11 || !u16(p+3) || !u16(p+5) || length!==8+3*bytes[p+7]) invalid();
+          frame=true;
+        }
+        if (kind===0xda) {
+          if (!frame || length<8 || length!==6+2*bytes[p+2]) invalid();
+          const start=p+length;
+          p=start;
+          // Entropy-coded data can contain escaped FF and restart markers.
+          while (p<end) {
+            if (bytes[p]!==255) { p++; continue; }
+            const next=bytes[p+1];
+            if (next!==0 && !(next>=0xd0 && next<=0xd7)) break;
+            p+=2;
+          }
+          if (p===start) invalid();
+          scan=true;
+        } else p+=length;
+      }
+      invalid();
+    }
+
+    function gif() {
+      if (!['GIF87a','GIF89a'].includes(ascii(0,6)) || !u16(6,true) || !u16(8,true)) invalid();
+      const table=flags=>(flags&128) ? 6<<(flags&7) : 0;
+      let p=13+table(bytes[10]), frame=false;
+      while (p<end) {
+        const kind=bytes[p++];
+        if (kind===0x3b && frame) return;
+        if (kind===0x21) p++;
+        else if (kind===0x2c) {
+          const width=u16(p+4,true), height=u16(p+6,true);
+          if (!width || !height || u16(p,true)+width>u16(6,true) || u16(p+2,true)+height>u16(8,true)) invalid();
+          p+=9+table(bytes[p+8]);
+          if (bytes[p]<2 || bytes[p]>8 || !bytes[p+1]) invalid();
+          p++;
+          frame=true;
+        } else invalid();
+        while (bytes[p]) p+=1+bytes[p];
+        p++;
+      }
+      invalid();
+    }
+
+    function webp(start,stop,nested=false) {
+      let frame=false;
+      for (let p=start;p<stop;) {
+        const kind=ascii(p), size=u32(p+4,true), body=p+8;
+        p=body+size+(size%2);
+        if (p>stop) invalid();
+        if (kind==='VP8 ') {
+          if (size<=10 || (bytes[body]&1) || u16(body+3)!==0x9d01 || bytes[body+5]!==0x2a ||
+              !(u16(body+6,true)&0x3fff) || !(u16(body+8,true)&0x3fff)) invalid();
+          frame=true;
+        } else if (kind==='VP8L') {
+          // The packed width and height are both stored minus one.
+          if (size<=5 || bytes[body]!==0x2f || bytes[body+4]>>5) invalid();
+          frame=true;
+        } else if (kind==='VP8X' && size!==10) invalid();
+        else if (kind==='ANMF') {
+          if (nested || size<=16) invalid();
+          webp(body+16,body+size,true);
+          frame=true;
+        }
+      }
+      if (!frame) invalid();
+    }
+
+    function avif() {
+      let brand=false, dimensions=false, codec=false, media=false;
+      function boxes(start,stop,parent) {
+        for (let p=start;p<stop;) {
+          const type=ascii(p+4);
+          let size=u32(p) || stop-p, body=p+8;
+          if (size===1) {
+            if (u32(body)) invalid();
+            size=u32(body+4); body+=8;
+          }
+          if (p+size<body || p+size>stop || (!p && type!=='ftyp')) invalid();
+          p+=size;
+          if (type==='ftyp' && !parent) {
+            if (size<16 || size%4) invalid();
+            for (let q=body;q<p;q+=4) if (q!==body+4 && ['avif','avis'].includes(ascii(q))) brand=true;
+          } else if (type==='meta' && !parent) boxes(body+4,p,type);
+          else if ((parent==='meta' && type==='iprp') || (parent==='iprp' && type==='ipco')) boxes(body,p,type);
+          else if (parent==='ipco' && type==='ispe') {
+            if (p-body!==12 || !u32(body+4) || !u32(body+8)) invalid();
+            dimensions=true;
+          } else if (parent==='ipco' && type==='av1C' && p-body>=4 && bytes[body]===0x81) codec=true;
+          else if ((type==='mdat' && !parent || type==='idat' && parent==='meta') && p-body>2) media=true;
+        }
+      }
+      boxes(0,end,'');
+      if (!brand || !dimensions || !codec || !media) invalid();
+    }
+
+    try {
+      switch (path.slice(path.lastIndexOf('.')+1).toLowerCase()) {
+        case 'png': return png();
+        case 'jpg': case 'jpeg': return jpeg();
+        case 'gif': return gif();
+        case 'webp':
+          if (ascii(0)!=='RIFF' || u32(4,true)!==end-8 || ascii(8)!=='WEBP') invalid();
+          return webp(12,end);
+        case 'avif': return avif();
+        default: invalid();
+      }
+    } catch { invalid(); }
   }
   // </st-pack>
+  // A package has no three-way base. Only compatible native cards with one
+  // unambiguous identity can be updated without asking to replace the file.
+  function mergeCardPng(existingBytes,incomingBytes) {
+    const png=root.TAPng;
+    const record=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+    const fail=reason=>{ throw error(reason); };
+    const runtime=['chat','fav','avatar','avatar_url','filename','file_name','create_date','date_last_chat','last_chat','source'];
+    const fields=['name','description','personality','scenario','first_mes','mes_example','creator_notes','system_prompt',
+      'post_history_instructions','alternate_greetings','tags','creator','character_version','character_book'];
+    const spec={chara:'chara_card_v2',ccv3:'chara_card_v3'};
+    let identity;
+    function read(bytes) {
+      checkImage('card.png',bytes);
+      const variants=png.cardVariants(bytes);
+      if (!Object.keys(variants).length) fail('invalid-card');
+      for (const [key,card] of Object.entries(variants)) {
+        const data=card?.data;
+        if (card?.spec!==spec[key] || !record(data) || typeof data.name!=='string' || !data.name.trim() ||
+            typeof data.description!=='string' || (data.extensions!=null && !record(data.extensions)) ||
+            (card.name!=null && card.name!==data.name)) fail('invalid-card');
+        if (identity!==undefined && data.name!==identity) fail('card-identity');
+        identity=data.name;
+      }
+      return variants;
+    }
+    // Retain target-only fields inside third-party objects, including in
+    // entries whose order changed. Never join array records by position.
+    function overlay(before,after) {
+      if (!record(after)) return after;
+      const result=record(before) ? {...before} : {};
+      for (const [key,value] of Object.entries(after)) {
+        if (['__proto__','constructor','prototype'].includes(key)) fail('invalid-card');
+        result[key]=overlay(result[key],value);
+      }
+      return result;
+    }
+    function indexed(rows) {
+      const byId=new Map();
+      if (!Array.isArray(rows)) fail('invalid-card');
+      for (const [i,row] of rows.entries()) {
+        const id=store.idKey(row?.id ?? row?.uid ?? i);
+        if (!record(row) || id===undefined || byId.has(id) ||
+            (row.uid!=null && !store.sameId(row.uid,id))) fail('invalid-card');
+        byId.set(id,row);
+      }
+      return byId;
+    }
+    function edition(before,after,cross) {
+      const next=overlay(before,after);
+      for (const field of [...runtime,'spec','spec_version']) {
+        if (Object.hasOwn(before,field)) next[field]=before[field];
+        else delete next[field];
+      }
+      if (cross) {
+        // Only shared authored fields travel to the other edition. Its own
+        // V2/V3 extras and third-party extensions remain edition-specific.
+        next.data={...before.data};
+        for (const field of fields) if (Object.hasOwn(after.data,field)) next.data[field]=after.data[field];
+        const common={};
+        for (const key of ['talkativeness','world','regex_scripts','quilvori_source','depth_prompt']) {
+          if (Object.hasOwn(after.data.extensions ?? {},key)) common[key]=after.data.extensions[key];
+        }
+        next.data.extensions=overlay(before.data.extensions,common);
+      }
+      for (const field of fields) if (Object.hasOwn(before,field) && Object.hasOwn(next.data,field)) next[field]=next.data[field];
+      if (Object.hasOwn(before,'creatorcomment') && next.data.creator_notes!=null) next.creatorcomment=next.data.creator_notes;
+      const ext=before.data.extensions ?? {};
+      if (Object.hasOwn(ext,'fav')) next.data.extensions.fav=ext.fav;
+      if (!after.data.character_book && ext.world && !after.data.extensions?.world) next.data.extensions.world=ext.world;
+      if (ext.depth_prompt?.prompt && !after.data.extensions?.depth_prompt?.prompt) next.data.extensions.depth_prompt=ext.depth_prompt;
+      if (after.data.character_book && before.data.character_book) {
+        const old=before.data.character_book, incoming=after.data.character_book;
+        const prior=indexed(old.entries), entries=indexed(incoming.entries);
+        next.data.character_book={...overlay(old,incoming),
+          entries:Array.from(entries,([id,row])=>overlay(prior.get(id),row))};
+      }
+      return next;
+    }
+    try {
+      const existing=read(existingBytes), incoming=read(incomingBytes), updates={};
+      for (const key of Object.keys(spec)) {
+        if (!existing[key] && !incoming[key]) continue;
+        const raw=existing[key] ?? existing.ccv3 ?? existing.chara;
+        const source=incoming[key] ?? incoming.ccv3 ?? incoming.chara;
+        const base=existing[key] ?? {...raw,spec:source.spec,spec_version:source.spec_version};
+        updates[key]=edition(base,source,!incoming[key]);
+      }
+      const bytes=png.writeCardVariants(existingBytes,updates,incomingBytes);
+      return {ok:true,bytes};
+    } catch (err) {
+      return {ok:false,reason:err.code==='card-identity'?'card-identity':'invalid-card'};
+    }
+  }
   function imageType(dataUrl) {
     const match = typeof dataUrl === 'string' && /^data:(image\/[a-z0-9.+-]+)(?:;[^,]*)?,/i.exec(dataUrl);
     if (!match) throw error('invalid-image');
@@ -269,8 +517,10 @@
     const details = document.createElement('details');
     details.className = 'ws-assist-details'; details.id = 'st-bundle';
     const assets = [...new Set((character.expressionAssetIds || []).map(id=>root.TAStore.byId(lib.assets,id)).filter(Boolean))];
-    const embedded = character.stMetadata?.extensions?.regex_scripts, bookId = bookOf()?.id;
-    const linked = row => store.sameId(row.workSource?.characterId,character.id) || store.sameId(row.workSource?.bookId,bookId);
+    const embedded = character.stMetadata?.extensions?.regex_scripts;
+    const linked = row => store.sameId(row.workSource?.characterId,character.id) || store.sameId(row.workSource?.bookId,bookOf()?.id);
+    const linkedRegex = row => linked(row) || (Array.isArray(embedded) &&
+      embedded.some(script=>store.sameId(script?.id,row.stId ?? row.id)));
     function group(key,label,rows,match) {
       if (!rows?.length) return '';
       const boxes = rows.map(row=>'<label class="check"><input type="checkbox" data-'+key+' value="'+esc(row.id)+'" '+
@@ -283,8 +533,7 @@
       +group('pack','表情包',lib.stickerPacks,row=>store.sameId(row.id,character.stickerPackId))
       +group('expression','角色关联表情',assets,()=>true)
       +group('qr','快捷回复',lib.quickReplySets,set=>store.sameId(set.workSource?.characterId,character.id))
-      +group('bundle-regex','关联全局正则',lib.regexScripts,row=>linked(row) ||
-        (Array.isArray(embedded) && embedded.some(script=>store.sameId(script?.id,row.id))))
+      +group('bundle-regex','关联全局正则',lib.regexScripts,linkedRegex)
       +group('bundle-preset','关联提示词预设',lib.promptPresets,linked)
       +(lib.quickReplySets?.length || assets.length || lib.stickerPacks?.length ? '<p class="help">'+esc(t('表情图的文件名对应酒馆表情标签。快捷回复集可在酒馆的快捷回复设置中启用。'))+'</p>' : '')
       +'<h4>'+esc(t('包内文件'))+'</h4><ul data-files data-no-translate></ul><p class="help" data-zip-help></p>'
@@ -355,14 +604,25 @@
       }
     }
     details.addEventListener('toggle',()=>{ if (details.open) preview(); });
-    details.addEventListener('change',preview); field('bundle-name').oninput = preview;
-    stage.querySelector('#attach-book').addEventListener('change',preview);
+    const manual = new WeakSet();
+    details.addEventListener('change',event=>{ manual.add(event.target); preview(); });
+    field('bundle-name').oninput = preview;
+    stage.querySelector('#attach-book').addEventListener('change',()=>{
+      for (const [key,rows,match] of [['bundle-regex',lib.regexScripts,linkedRegex],['bundle-preset',lib.promptPresets,linked]]) {
+        for (const box of details.querySelectorAll('[data-'+key+']')) {
+          if (manual.has(box)) continue;
+          const row=store.byId(rows,box.value);
+          box.checked=!!row && match(row);
+        }
+      }
+      preview();
+    });
     field('zip').onclick = ()=>run('zip');
     field('st-pack').onclick = ()=>run('pack');
     if (field('install')) field('install').onclick = ()=>run('install');
     queueMicrotask(preview);
   }
-  const api = {maxFiles,maxBytes,segment,checkImage,expressionFiles,portableStem,quickReplyFilename,validatePaths,validateFiles,checkContent,plan,materialize,zip,mount};
+  const api = {maxFiles,maxBytes,segment,checkImage,mergeCardPng,expressionFiles,portableStem,quickReplyFilename,validatePaths,validateFiles,checkContent,plan,materialize,zip,mount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TAStBundle = api;
 })(globalThis);

@@ -303,7 +303,13 @@ When a prompt preset contains several execution orders, choose the `character_id
 
 ### Export a character bundle
 
-In the character editor, select a companion world book and expand the SillyTavern bundle. Choose expressions and Quick Reply sets, then review the paths. The ZIP contains a character PNG with the embedded book, the separate World Info JSON, and your selected assets. Extract the ZIP into a SillyTavern user folder. On desktop, **Install into a SillyTavern user folder** writes the same layout and stops if a target filename already exists.
+In the character editor, select a companion world book and expand the SillyTavern bundle. Choose expressions and Quick Reply sets, then review the paths. The ZIP contains a character PNG with the embedded book, the separate World Info JSON, and your selected assets. Check for existing files before extracting the ZIP into a SillyTavern user folder.
+
+On desktop, **Sync to local SillyTavern** previews additions, updates and unchanged items. For a matching PNG, a safe merge keeps the installed card’s current chat, favorite flag, third-party extensions and version-specific v2/v3 fields. If the cards cannot be merged safely, the whole-card replacement stays unchecked. Selecting it may discard private fields. Leave it unchecked and change the filename to keep both cards.
+
+The companion extension installs as a unit. Files that already match are skipped. Avoid editing the profile during sync. **Undo last sync** verifies the profile, local receipt, file identities and contents before restoring anything. If sync is interrupted, reconnect to the same profile and follow the recovery prompt. Keep the entire `.quilvori-st-sync` folder until recovery is complete.
+
+Receipts from older versions and backups moved from another profile cannot be verified automatically. Preserve a copy of the whole backup folder and check the files against the installed originals before deciding what to restore.
 
 ### Read local folders
 

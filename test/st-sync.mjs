@@ -258,9 +258,9 @@ test('a failed replacement reverts prior changes, removes staging and preserves 
   const prior=await apply({files:[world('A','first')]});
   const first=await fs.readFile(receipt), old=await fs.readFile(file('worlds/A.json'));
   const payload={files:[world('A','second'),quick('New')],regex:[script(1,'RX','a')]};
-  const io={...fs,async rename(from,to){
-    if (to===file('settings.json')) throw Object.assign(new Error('unsupported'),{code:'EXDEV'});
-    return fs.rename(from,to);
+  const io={...fs,async link(from,to) {
+    if (to===file('settings.json') && from.endsWith('.new')) throw Object.assign(new Error('unsupported'),{code:'EXDEV'});
+    return fs.link(from,to);
   }};
   const result=await sync.apply(profile,payload,await plan(payload),io);
   assert.equal(result.code,'unsupported-filesystem');
@@ -298,9 +298,9 @@ test('rollback preflights all hashes, names the conflicting file and can recover
   assert.deepEqual(await sync.rollback(profile,journal),{ok:false,code:'rollback-conflict',file:'settings.json'});
   assert.equal(await fs.readFile(file('settings.json'),'utf8'),'manual edit');
   await fs.writeFile(file('settings.json'),settings);
-  const io={...fs,async rename(from,to) {
-    if (to===file('settings.json')) throw Object.assign(new Error('full'),{code:'ENOSPC'});
-    return fs.rename(from,to);
+  const io={...fs,async link(from,to) {
+    if (to===file('settings.json') && from.endsWith('.new')) throw Object.assign(new Error('full'),{code:'ENOSPC'});
+    return fs.link(from,to);
   }};
   assert.equal((await sync.rollback(profile,journal,io)).code,'write-failed');
   assert.deepEqual(await fs.readFile(receipt),snapshot);
@@ -310,21 +310,23 @@ test('rollback preflights all hashes, names the conflicting file and can recover
   assert.equal(await exists(receipt),false);
 });
 
-test('a transient staging-alias cleanup failure still unwinds an exclusive publication',async t=>{
+test('bounded retry clears transient EBUSY and EPERM without abandoning a published file',async t=>{
   const {file,plan,profile,vault}=await fixture(t);
   const payload={files:[world('A','new')]};
-  let interrupted=false;
+  let attempts=0;
   const io={...fs,async unlink(name){
-    if (!interrupted && name.endsWith('.new')) {
-      interrupted=true;
-      throw Object.assign(new Error('busy'),{code:'EBUSY'});
+    if (name.endsWith('0.new') && ++attempts<3) {
+      throw Object.assign(new Error('busy'),{code:attempts===1?'EBUSY':'EPERM'});
     }
     return fs.unlink(name);
   }};
-  assert.equal((await sync.apply(profile,payload,await plan(payload),io)).code,'write-failed');
-  assert.ok(interrupted);
+  const result=expectOK(await sync.apply(profile,payload,await plan(payload),io));
+  assert.equal(attempts,3);
+  assert.equal((await fs.stat(file('worlds/A.json'))).nlink,1);
+  assert.deepEqual(await fs.readFile(file('worlds/A.json')),payload.files[0].bytes);
+  expectOK(await sync.rollback(profile,result.last));
   assert.equal(await exists(file('worlds/A.json')),false);
-  assert.equal(await exists(vault),false);
+  assert.deepEqual(await fs.readdir(vault),[]);
 });
 
 test('corrupt backups and paths supplied via edited receipts fail closed',async t=>{
@@ -337,4 +339,386 @@ test('corrupt backups and paths supplied via edited receipts fail closed',async 
   await fs.writeFile(receipt,bytes(manifest));
   assert.equal((await sync.inspect(profile)).code,'invalid-backup');
   assert.deepEqual(await fs.readFile(file('settings.json')),settings);
+});
+
+test('the actual displaced inode is checked for updates, undo updates and undo creations',async t=>{
+  for (const operation of ['update','undo-update','undo-create','same-bytes','in-place']) {
+    const {profile,file,plan,apply}=await fixture(t);
+    const original=world('A','old'), payload={files:[world('A','next')]};
+    await fs.mkdir(file('worlds'));
+    const target=file(original.path);
+    if (operation!=='undo-create') await fs.writeFile(target,original.bytes);
+    const preview=await plan(payload);
+    const undo=operation.startsWith('undo') && (await apply(payload,preview)).last;
+    const other=operation==='same-bytes' ? original.bytes : world('A','external').bytes;
+    let external;
+    const io={...fs,async rename(from,to) {
+      if (from===target && !external) {
+        if (operation==='in-place') await fs.writeFile(target,other);
+        else {
+          await fs.writeFile(file('external.tmp'),other);
+          await fs.rename(file('external.tmp'),target);
+        }
+        external=await fs.stat(target,{bigint:true});
+      }
+      return fs.rename(from,to);
+    }};
+    const result=undo ? await sync.rollback(profile,undo,io) : await sync.apply(profile,payload,preview,io);
+    assert.equal(result.code,'profile-changed',operation);
+    assert.equal((await fs.stat(target,{bigint:true})).ino,external.ino);
+    assert.deepEqual(await fs.readFile(target),other);
+    assert.deepEqual(expectOK(await sync.inspect(profile)).last,undo || null);
+  }
+});
+
+test('two consecutive external saves retain both competing versions and a manual recovery location',async t=>{
+  const {file,profile,plan}=await fixture(t);
+  const target=file('worlds/A.json'), payload={files:[world('A','our draft')]};
+  await fs.mkdir(file('worlds'));
+  await fs.writeFile(target,'old');
+  const io={...fs,async rename(from,to) {
+    if (from!==target) return fs.rename(from,to);
+    await fs.writeFile(file('save.tmp'),'first save');
+    await fs.rename(file('save.tmp'),target);
+    await fs.rename(from,to);
+    await fs.writeFile(target,'second save');
+  }};
+  const result=await sync.apply(profile,payload,await plan(payload),io);
+  assert.equal(result.code,'profile-changed');
+  assert.match(result.file,/^\.quilvori-st-sync\/[\da-f-]+\/0\.bak$/);
+  assert.equal(await fs.readFile(file(result.file),'utf8'),'first save');
+  assert.equal(await fs.readFile(target,'utf8'),'second save');
+  const next=await sync.inspect(profile);
+  assert.equal(next.code,'recovery-needed');
+  assert.equal((await sync.rollback(profile,{recover:next.recovery.revision})).code,'recovery-needed');
+  assert.equal(await fs.readFile(file(result.file),'utf8'),'first save');
+  assert.equal(await fs.readFile(target,'utf8'),'second save');
+});
+
+// Freeze every subsequent profile operation, including attempts to compensate
+// in catch. Reopen with a fresh service and the same private userData directory.
+function interruptAfter(method,match) {
+  let stopped=false;
+  return new Proxy(fs,{get(target,key) {
+    if (typeof target[key]!=='function') return target[key];
+    return async(...args)=>{
+      if (stopped) throw new Error('simulated process interruption');
+      const result=await target[key](...args);
+      if (method===key && match(...args)) {
+        stopped=true;
+        throw new Error('simulated process interruption');
+      }
+      return result;
+    };
+  }});
+}
+
+test('interruption at each publication boundary blocks retries and requires a verified recovery',async t=>{
+  for (const step of ['first asset','missing settings','receipt']) {
+    const {root,file,profile,receipt,vault}=await fixture(t);
+    const userData=path.join(root,'private'), api=sync.createSync(userData);
+    const first={files:[world('A','first'),world('B','first')]};
+    const prior=expectOK(await api.apply(profile,first,expectOK(await api.plan(profile,first))));
+    const priorBytes=await fs.readFile(receipt);
+    const payload={files:[world('A','next'),world('B','next')],regex:[script(1,'RX','ok')]};
+    const preview=expectOK(await api.plan(profile,payload));
+    const io=step==='first asset' ? interruptAfter('unlink',name=>name.endsWith('0.new')) :
+      step==='missing settings' ? interruptAfter('rename',from=>from===file('settings.json')) :
+      interruptAfter('link',(_,to)=>to===receipt);
+    assert.equal((await api.apply(profile,payload,preview,io)).code,'recovery-needed');
+    const reopened=sync.createSync(userData);
+    const check=await reopened.inspect(profile);
+    assert.equal(check.code,'recovery-needed');
+    assert.equal(check.last,undefined);
+    assert.equal(check.recovery.committed,false);
+    assert.equal(check.recovery.count,3);
+    const marker=file(check.file), journal=await json(marker);
+    assert.equal(journal.files.length,3);
+    assert.match(journal.files[0].before.hash,/^[\da-f]{64}$/);
+    assert.match(journal.files[0].after.hash,/^[\da-f]{64}$/);
+    assert.deepEqual(await fs.readFile(file('worlds/A.json')),payload.files[0].bytes);
+    if (step==='first asset') {
+      assert.deepEqual(await fs.readFile(file('worlds/B.json')),first.files[1].bytes);
+      assert.deepEqual(await fs.readFile(receipt),priorBytes);
+    } else assert.equal(journal.files[0].state,'wrote');
+    if (step==='missing settings') assert.equal(await exists(file('settings.json')),false);
+    assert.equal((await reopened.plan(profile,payload)).code,'recovery-needed');
+    assert.equal((await reopened.apply(profile,payload,preview)).code,'recovery-needed');
+    assert.equal((await reopened.rollback(profile,prior.last)).code,'recovery-needed');
+    assert.deepEqual(await fs.readFile(path.join(vault,journal.id,'0.bak')),first.files[0].bytes);
+    const recover={recover:check.recovery.revision};
+    assert.equal((await reopened.rollback(profile,{recover:'stale'})).code,'profile-changed');
+    const markerBytes=await fs.readFile(marker);
+    journal.files[0].file='../foreign';
+    await fs.writeFile(marker,bytes(journal));
+    assert.equal((await reopened.inspect(profile)).recovery,undefined);
+    assert.equal((await reopened.rollback(profile,recover)).code,'recovery-needed');
+    await fs.writeFile(marker,markerBytes);
+    expectOK(await reopened.rollback(profile,recover));
+    assert.equal(await exists(marker),false);
+    assert.deepEqual(await fs.readFile(receipt),priorBytes);
+    for (const row of first.files) assert.deepEqual(await fs.readFile(file(row.path)),row.bytes);
+    assert.deepEqual(await json(file('settings.json')),{keep:'original'});
+    assert.deepEqual(expectOK(await reopened.inspect(profile)).last,prior.last);
+    const retry=expectOK(await reopened.apply(profile,payload,expectOK(await reopened.plan(profile,payload))));
+    expectOK(await reopened.rollback(profile,retry.last));
+    for (const row of first.files) assert.deepEqual(await fs.readFile(file(row.path)),row.bytes);
+  }
+});
+
+test('an interrupted undo preserves the original transaction and is itself reversible',async t=>{
+  const {profile,file,apply}=await fixture(t);
+  const payload={files:[world('A','new'),world('B','new')]}, result=await apply(payload);
+  const io=interruptAfter('rename',from=>from===file('worlds/A.json'));
+  assert.equal((await sync.rollback(profile,result.last,io)).code,'recovery-needed');
+  assert.equal(await exists(file('worlds/A.json')),false);
+  const check=await sync.inspect(profile);
+  assert.equal(check.code,'recovery-needed');
+  expectOK(await sync.rollback(profile,{recover:check.recovery.revision}));
+  assert.deepEqual(expectOK(await sync.inspect(profile)).last,result.last);
+  for (const row of payload.files) assert.deepEqual(await fs.readFile(file(row.path)),row.bytes);
+  expectOK(await sync.rollback(profile,result.last));
+});
+
+test('a receipt belongs to one profile and one private trust store, and cannot remove a new inode',async t=>{
+  const {root,profile,file,receipt,vault}=await fixture(t);
+  const payload={files:[world('A','same')]}, userData=path.join(root,'app');
+  const api=sync.createSync(userData);
+  const result=expectOK(await api.apply(profile,payload,expectOK(await api.plan(profile,payload))));
+  const reopened=sync.createSync(userData), current=file('worlds/A.json');
+  assert.deepEqual(expectOK(await reopened.inspect(profile)).last,result.last);
+  assert.equal((await sync.createSync(path.join(root,'other')).rollback(profile,result.last)).code,'invalid-backup');
+  const second=await fixture(t);
+  await fs.mkdir(second.file('worlds'));
+  await fs.writeFile(second.file('worlds/A.json'),payload.files[0].bytes);
+  await fs.cp(vault,second.vault,{recursive:true});
+  assert.equal((await reopened.inspect(second.profile)).code,'invalid-backup');
+  assert.equal((await reopened.rollback(second.profile,result.last)).code,'invalid-backup');
+  assert.deepEqual(await fs.readFile(second.file('worlds/A.json')),payload.files[0].bytes);
+  const trusted=await fs.readFile(receipt), original=JSON.parse(trusted);
+  assert.equal(original.profile,process.platform==='win32'?profile.toLowerCase():profile);
+  const old=await fs.stat(current,{bigint:true});
+  assert.equal(original.files[0].ino,String(old.ino));
+  assert.equal(original.files[0].dev,String(old.dev));
+  await fs.writeFile(file('other.tmp'),payload.files[0].bytes);
+  await fs.rename(file('other.tmp'),current);
+  const changed=await fs.stat(current,{bigint:true});
+  assert.notEqual(old.ino,changed.ino);
+  assert.equal((await reopened.rollback(profile,result.last)).code,'rollback-conflict');
+  original.files[0].ino=String(changed.ino);
+  await fs.writeFile(receipt,bytes(original));
+  assert.equal((await reopened.inspect(profile)).code,'invalid-backup');
+  assert.deepEqual(await fs.readFile(current),payload.files[0].bytes);
+});
+
+test('persistent staging or alias failures retain a bounded, guarded recovery path',async t=>{
+  for (const blocked of ['alias','cleanup']) {
+    const {profile,file,plan}=await fixture(t);
+    const payload={files:[world('A','next')]};
+    const target=file(payload.files[0].path);
+    let calls=0;
+    const io={...fs,async unlink(name) {
+      if (name.endsWith('0.new')) {
+        calls++;
+        throw Object.assign(new Error('busy'),{code:'EBUSY'});
+      }
+      return fs.unlink(name);
+    },async link(from,to) {
+      if (blocked==='cleanup' && to===target) throw Object.assign(new Error('full'),{code:'ENOSPC'});
+      return fs.link(from,to);
+    }};
+    assert.equal((await sync.apply(profile,payload,await plan(payload),io)).code,'recovery-needed');
+    assert.ok(calls>=4 && calls<=8);
+    const status=await sync.inspect(profile);
+    assert.equal(status.code,'recovery-needed');
+    assert.equal((await sync.plan(profile,payload)).code,'recovery-needed');
+    assert.equal(await exists(file(status.file)),true);
+    const recovery={recover:status.recovery.revision};
+    if (blocked==='alias') {
+      assert.equal((await fs.stat(target)).nlink,2);
+      await fs.link(target,file('unknown'));
+      assert.equal((await sync.rollback(profile,recovery)).code,'recovery-needed');
+      assert.equal((await fs.stat(target)).nlink,3);
+      await fs.unlink(file('unknown'));
+    } else assert.equal(await exists(target),false);
+    expectOK(await sync.rollback(profile,recovery));
+    assert.equal(await exists(target),false);
+    assert.equal(await exists(file(status.file)),false);
+    const next=expectOK(await sync.apply(profile,payload,await plan(payload)));
+    expectOK(await sync.rollback(profile,next.last));
+  }
+});
+
+test('post-commit cleanup resumes without undoing the completed publication',async t=>{
+  const {profile,file,apply,plan}=await fixture(t);
+  await apply({files:[world('A','first')]});
+  await apply({files:[world('A','second')]});
+  const payload={files:[world('A','third')]};
+  const io={...fs,async unlink(name) {
+    if (name.endsWith('0.bak')) throw Object.assign(new Error('access'),{code:'EPERM'});
+    return fs.unlink(name);
+  }};
+  assert.equal((await sync.apply(profile,payload,await plan(payload),io)).code,'recovery-needed');
+  const pending=await sync.inspect(profile);
+  assert.equal(pending.code,'recovery-needed');
+  assert.equal(pending.recovery.committed,true);
+  expectOK(await sync.rollback(profile,{recover:pending.recovery.revision}));
+  assert.deepEqual(await fs.readFile(file('worlds/A.json')),payload.files[0].bytes);
+  const completed=expectOK(await sync.inspect(profile));
+  expectOK(await sync.rollback(profile,completed.last));
+  assert.deepEqual(await fs.readFile(file('worlds/A.json')),world('A','second').bytes);
+});
+
+test('story dependencies form one selectable unit including the companion parser',async t=>{
+  const {profile,plan,apply,file}=await fixture(t);
+  const payload={story:true,files:[world('A','ok')]}, preview=await plan(payload);
+  const group=preview.items.filter(row=>row.group==='story');
+  assert.equal(group.length,storyFiles.length);
+  const partial=preview.items.filter(row=>row.name!=='pack.js').map(row=>row.key);
+  assert.equal((await sync.apply(profile,payload,{revision:preview.revision,selected:partial})).code,'invalid-layout');
+  assert.equal(await exists(file('extensions')),false);
+  assert.equal(await exists(file('worlds/A.json')),false);
+  const onlyAsset=await apply(payload,{revision:preview.revision,selected:[preview.items[0].key]});
+  assert.equal(onlyAsset.count,1);
+  assert.equal(await exists(file('extensions')),false);
+  await apply({story:true});
+  const parser=file('extensions/quilvori-story/pack.js'), original=await fs.readFile(parser);
+  await fs.unlink(parser);
+  const repair=await plan({story:true});
+  const selected=repair.items.filter(row=>row.state!=='unchanged').map(row=>row.key);
+  assert.equal(selected.length,1);
+  assert.equal((await apply({story:true},{revision:repair.revision,selected})).count,1);
+  assert.deepEqual(await fs.readFile(parser),original);
+});
+
+test('4096 expanded choices can be submitted together or selectively, 4097 fail at preview',async t=>{
+  const {profile,plan,apply}=await fixture(t);
+  const regex=Array.from({length:4096-storyFiles.length},(_,id)=>({id,scriptName:'R'+id,findRegex:'test'}));
+  const payload={regex,story:true};
+  const tooMany={...payload,regex:[...regex,{id:9001,scriptName:'extra',findRegex:'test'}]};
+  assert.equal((await sync.plan(profile,tooMany)).code,'size');
+  assert.equal((await sync.plan(profile,{presets:[{name:'P',blocks:Array.from({length:4096},(_,id)=>({id,content:'c'}))}]})).code,'size');
+  const preview=await plan(payload);
+  assert.equal(preview.items.length,4096);
+  const partial=await apply(payload,{revision:preview.revision,selected:[preview.items.at(-1).key]});
+  assert.equal(partial.count,1);
+  const again=await plan(payload);
+  const all=await apply(payload,{revision:again.revision,selected:again.items.map(row=>row.key)});
+  assert.equal(all.count,storyFiles.length+1);
+});
+
+test('an external writer reoccupying a successfully claimed name keeps both versions',async t=>{
+  const {file,plan,profile}=await fixture(t);
+  await fs.mkdir(file('worlds'));
+  const target=file('worlds/A.json'), payload={files:[world('A','next')]};
+  await fs.writeFile(target,'original');
+  const io={...fs,async link(from,to) {
+    if (to===target && from.endsWith('.new')) await fs.writeFile(target,'late external save');
+    return fs.link(from,to);
+  }};
+  const result=await sync.apply(profile,payload,await plan(payload),io);
+  assert.equal(result.code,'profile-changed');
+  assert.equal(await fs.readFile(target,'utf8'),'late external save');
+  assert.equal(await fs.readFile(file(result.file),'utf8'),'original');
+  assert.equal((await sync.inspect(profile)).code,'recovery-needed');
+});
+
+test('a persistent lock during failed preparation leaves a discoverable staging manifest',async t=>{
+  const {profile,file,plan,vault}=await fixture(t);
+  const payload={files:[world('A','new'),world('B','new')]};
+  const io={...fs,async open(name,...args) {
+    if (name.endsWith('1.new')) throw Object.assign(new Error('full'),{code:'ENOSPC'});
+    return fs.open(name,...args);
+  },async unlink(name) {
+    if (name.endsWith('0.new')) throw Object.assign(new Error('busy'),{code:'EBUSY'});
+    return fs.unlink(name);
+  }};
+  const result=await sync.apply(profile,payload,await plan(payload),io);
+  assert.equal(result.code,'recovery-needed');
+  const status=await sync.inspect(profile);
+  assert.equal(status.code,'recovery-needed');
+  assert.equal(status.recovery,undefined);
+  const marker=await json(file(status.file));
+  assert.equal(marker.phase,'staging');
+  assert.deepEqual(await fs.readFile(path.join(vault,marker.id,'0.new')),payload.files[0].bytes);
+  assert.equal(await exists(file('worlds/A.json')),false);
+  assert.equal((await sync.plan(profile,payload)).code,'recovery-needed');
+});
+
+test('a second interruption between taking back a published update and relinking the backup is resumable',async t=>{
+  const {profile,file,plan,apply}=await fixture(t);
+  const first={files:[world('A','original')]};
+  const prior=await apply(first);
+  const payload={files:[world('A','new')]}, preview=await plan(payload);
+  const io=interruptAfter('unlink',name=>name.endsWith('0.new'));
+  assert.equal((await sync.apply(profile,payload,preview,io)).code,'recovery-needed');
+  const state=await sync.inspect(profile);
+  const second=interruptAfter('rename',from=>from===file('worlds/A.json'));
+  assert.equal((await sync.rollback(profile,{recover:state.recovery.revision},second)).code,'recovery-needed');
+  assert.equal(await exists(file('worlds/A.json')),false);
+  const retry=await sync.inspect(profile);
+  expectOK(await sync.rollback(profile,{recover:retry.recovery.revision}));
+  assert.deepEqual(await fs.readFile(file('worlds/A.json')),first.files[0].bytes);
+  expectOK(await sync.rollback(profile,prior.last));
+});
+
+test('an unbound legacy backup requires manual review without being pruned on retry',async t=>{
+  const {vault,receipt,profile}=await fixture(t);
+  const original=bytes({version:1,date:new Date().toISOString(),id:'00000000-0000-0000-0000-000000000000',files:[]});
+  await fs.mkdir(vault);
+  await fs.writeFile(receipt,original);
+  assert.deepEqual(await sync.inspect(profile),{ok:false,code:'invalid-backup',file:'.quilvori-st-sync/last-transaction.json'});
+  assert.equal((await sync.plan(profile,{story:true})).code,'invalid-backup');
+  assert.deepEqual(await fs.readFile(receipt),original);
+});
+
+for (const damage of ['receipt','active backup','restored target','recreated receipt']) {
+  test('committed cleanup retains every remaining copy after damage to the '+damage,async t=>{
+    const {profile,file,apply,plan,receipt,vault}=await fixture(t);
+    const payload=version=>({files:[world('A',version)]});
+    await apply(payload('first'));
+    const second=await apply(payload('second'));
+    const prior=path.join(vault,(await json(receipt)).id,'0.bak');
+    const locked={...fs,async unlink(name) {
+      if (name===prior) throw Object.assign(new Error('busy'),{code:'EPERM'});
+      return fs.unlink(name);
+    }};
+    const undo=damage==='restored target' || damage==='recreated receipt';
+    const result=undo ? await sync.rollback(profile,second.last,locked)
+      : await sync.apply(profile,payload('third'),await plan(payload('third')),locked);
+    assert.equal(result.code,'recovery-needed');
+    const pending=await sync.inspect(profile);
+    assert.equal(pending.recovery.committed,true);
+    const marker=file(pending.file), journal=await json(marker);
+    const backup='.quilvori-st-sync/'+journal.id+'/0.bak';
+    const changed=damage==='active backup' ? backup : damage==='restored target'
+      ? 'worlds/A.json' : '.quilvori-st-sync/last-transaction.json';
+    if (damage==='restored target') await fs.unlink(file(changed));
+    else await fs.writeFile(file(changed),'external');
+    const retry=await sync.rollback(profile,{recover:pending.recovery.revision});
+    assert.equal(retry.code,'recovery-needed');
+    assert.equal(retry.file,changed);
+    assert.deepEqual(await fs.readFile(prior),world('A','first').bytes);
+    assert.deepEqual(await fs.readFile(file(backup)),damage==='active backup' ? Buffer.from('external') : world('A','second').bytes);
+    assert.deepEqual(await json(marker),journal);
+    assert.equal(await exists(path.join(vault,journal.id,'1.bak')),true);
+  });
+}
+
+test('committed cleanup can continue after an earlier verified backup was already retired',async t=>{
+  const {profile,apply,plan,receipt,vault}=await fixture(t);
+  const payload=version=>({files:[world('A',version),world('B',version)]});
+  await apply(payload('first'));
+  await apply(payload('second'));
+  const dir=path.join(vault,(await json(receipt)).id);
+  const io=interruptAfter('unlink',name=>name===path.join(dir,'0.bak'));
+  const data=payload('third');
+  assert.equal((await sync.apply(profile,data,await plan(data),io)).code,'recovery-needed');
+  assert.equal(await exists(path.join(dir,'0.bak')),false);
+  assert.equal(await exists(path.join(dir,'1.bak')),true);
+  const pending=await sync.inspect(profile);
+  assert.equal(pending.recovery.committed,true);
+  expectOK(await sync.rollback(profile,{recover:pending.recovery.revision}));
+  assert.equal(await exists(dir),false);
+  expectOK(await sync.rollback(profile,(await sync.inspect(profile)).last));
 });

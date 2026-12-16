@@ -249,6 +249,8 @@
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);
     }
+    const attached = Store.byId(books,character.embeddedBookId ?? character.source?.embeddedBookId);
+    if (attached) stage.querySelector('#attach-book').value = attached.id;
     root.TAStBundle.mount(stage,character,bookOf,makeCardPng,recoverPortrait);
     const charAux = stage.querySelector('#char-aux-dock');
     if (charAux) {
@@ -257,8 +259,6 @@
         if (panel) charAux.insertBefore(panel, drop);
       }
     }
-    const attached = Store.byId(books,character.embeddedBookId ?? character.source?.embeddedBookId);
-    if (attached) stage.querySelector('#attach-book').value = attached.id;
     stage.querySelector('#attach-book').addEventListener('change', () => {
       character.embeddedBookId = bookOf()?.id ?? ''; UI.markDirty('characters',character.id);
       if(workLinks){workLinks.remove();workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);}

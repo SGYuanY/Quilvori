@@ -58,6 +58,7 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
     assert.match(card.first_mes,/Hello![\s\S]*<tides>[\s\S]*Trust/);
     assert.equal(card.first_mes.split('<tides>').length,2);
     assert.match(card.post_history_instructions,/Remember the tide\.[\s\S]*<tides>/);
+    assert.equal(card.post_history_instructions.split('<tides>').length,2);
     assert.deepEqual(doc.regexScripts.map(s=>s.scriptName),['Tide watch','Signal']);
     assert.match(doc.regexScripts[0].findRegex,/Trust/);
     assert.equal(doc.regexScripts[1].replaceString,'chime');
@@ -126,8 +127,10 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
     lib.worldBooks=[{id:0,name:'Pier',entries:[{id:0,keys:['bell'],comment:'Bell',content:'Ring twice.',stUid:0}]}];
     lib.promptPresets=[{id:0,name:'Beacon',workSource:source,stOrderCharacterId:0,
       blocks:[{id:0,name:'Signal',role:'system',kind:'system',enabled:true,content:'Write briefly.'}]}];
+    lib.promptPresets.push({id:2,name:'Book style',workSource:{bookId:0},blocks:[{id:0,content:'Book instructions.'}]});
     lib.regexScripts=[{id:0,scriptName:'Watch',findRegex:'dawn',replaceString:'morning',placement:[2],workSource:source},
-      {id:1,scriptName:'Unrelated',findRegex:'other',placement:[2]}];
+      {id:1,scriptName:'Unrelated',findRegex:'other',placement:[2]},
+      {id:2,scriptName:'Book filter',findRegex:'hook',placement:[2],workSource:{bookId:'0'}}];
     lib.quickReplySets=[{id:0,name:'Guide',workSource:source,replies:[{id:0,label:'Call',message:'Ring twice.'}]},
       {id:1,name:'Other',replies:[{id:1,label:'Continue',message:'Sail.'}]}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
@@ -140,9 +143,22 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.equal(cardOf(card).character_book.entries[0].content,'Ring twice.');
   assert.deepEqual(card.expressions.map(row=>[row.character,row.name,row.mime]).sort(),[['Mara','calm.png','image/png'],['Mara','joy.png','image/png']]);
   assert.deepEqual(card.worldBooks.map(b=>b.name),['Pier']);
-  assert.deepEqual(card.regexScripts.map(s=>s.id),[0]);
+  assert.deepEqual(card.regexScripts.map(s=>s.id),[0,2]);
   assert.deepEqual(card.quickReplySets.map(q=>q.name),['Guide']);
-  assert.deepEqual(card.promptPresets.map(p=>[p.name,p.stOrderCharacterId]),[['Beacon',0]]);
+  assert.deepEqual(card.promptPresets.map(p=>[p.name,p.stOrderCharacterId]),[['Beacon',0],['Book style',undefined]]);
+  const attach=value=>run(async value=>{
+    const select=document.querySelector('#attach-book');
+    select.value=value;
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+    await TAUI.flush();
+    return ['regex','preset'].map(key=>document.querySelector('[data-bundle-'+key+'][value="2"]').checked);
+  },value);
+  assert.deepEqual(await attach(''),[false,false]);
+  assert.deepEqual(await attach('0'),[true,true]);
+  await click('[data-bundle-regex][value="2"]');
+  assert.deepEqual(await attach(''),[false,false]);
+  assert.deepEqual(await attach('0'),[false,true],'keep a manual opt-out when changing books');
+  await click('[data-bundle-preset][value="2"]');
   for(const key of ['pack','world-file','bundle-regex','bundle-preset','qr'])await click('#st-bundle [data-'+key+']');
   const filtered=await pack(characterPack);
   assert.deepEqual(filtered.expressions.map(row=>row.name),['calm.png']);
@@ -175,7 +191,7 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.deepEqual(sections.worldBooks.map(w=>w.name),['Quilvori sections']);
   assert.ok(Object.keys(sections.worldBooks[0].data.entries).length);
   const [preset]=sections.promptPresets;
-  assert.ok(preset.disabledIdentifiers.includes('sec_pov'));
+  assert.ok(!preset.disabledIdentifiers.includes('sec_pov'),'a never-synced POV must not disable an existing native slot');
   assert.equal(preset.blocks.find(b=>b.id==='sec_style').content,'Edited style.');
   assert.equal(preset.data.prompts.filter(row=>row.marker===true).length,9);
   api.detach();

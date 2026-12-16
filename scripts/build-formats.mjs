@@ -28,7 +28,10 @@ function compile(relative) {
   return compiled.trimEnd();
 }
 
+const outputs = new Set();
 async function publish(relative, lines) {
+  if (outputs.has(relative)) throw new Error('Duplicate generated file: '+relative);
+  outputs.add(relative);
   const destination = path.join(root, relative);
   const output = [...lines,''].join('\n').replace(/\r\n/g,'\n');
   new Script(output,{filename:relative});
@@ -198,4 +201,13 @@ await publish('js/linked-review.js', [
 ]);
 syncEntryScripts(root, {check: process.argv.includes('--check')});
 await publish('js/story-kit.js',await storyKitScript(root));
+// Compare the documented boundary with actual publish calls, including loop outputs.
+const rules = (await readFile(path.join(root,'AGENTS.md'),'utf8')).replaceAll('\r\n','\n');
+const section = rules.split(/^## 1\. /m)[1]?.split(/^## /m)[0];
+const documented = section?.match(/^```text\n([\s\S]*?)\n```$/m)?.[1].split('\n') ?? [];
+const missing = [...outputs].filter(file => !documented.includes(file));
+const extra = documented.filter((file,i) => !outputs.has(file) || documented.indexOf(file) !== i);
+if (missing.length || extra.length || !section?.includes(outputs.size+' 个生成产物')) {
+  throw new Error(`AGENTS.md must list all ${outputs.size} generated files. Missing [${missing}], extra or duplicate [${extra}].`);
+}
 console.log('Verified typed formats, backup restore, AI work outcomes, file sync, work pages, player personas, authoring previews, dialogue tests, edit conflicts and HTML script order.');

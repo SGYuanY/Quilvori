@@ -51,13 +51,44 @@ async function readRegular(io, absolute, expected, maxBytes=Infinity) {
   } finally { await handle.close(); }
 }
 
-async function profileAt(io, directory, strict) {
+// Preserve numeric literals from unknown settings even when the native number
+// would round or overflow. Keep ordinary numeric IDs comparable to string IDs.
+function preserveNumber(field,value,{source}) {
+  if (typeof value!=='number' || String(value)===source) return value;
+  if (Number.isSafeInteger(value) && ['id','identifier','character_id'].includes(field)) {
+    const [digits,exponent='0']=source.toLowerCase().split('e');
+    const fraction=digits.split('.')[1] || '';
+    const places=fraction.length-Number(exponent);
+    if (places<=0 || !/[1-9]/.test(digits.replace('.','').slice(-places))) return value;
+  }
+  return JSON.rawJSON(source);
+}
+function parse(bytes,code) {
+  try {
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    return JSON.parse(text,code==='invalid-backup' ? undefined : preserveNumber);
+  }
+  catch { fail(code); }
+}
+function encodeJson(data,original) {
+  const bom=original?.subarray(0,3).toString()==='\uFEFF' ? '\uFEFF' : '';
+  return Buffer.from(bom+JSON.stringify(data,null,4));
+}
+
+async function profileAt(io, directory, strict, allowInterrupted) {
   const stat = await inspectPath(io,directory,'dir');
   if (!stat) return null;
   try {
     const themes = path.join(directory,'themes'), settings = path.join(directory,'settings.json');
     const settingsStat = await inspectPath(io,settings,'file');
     if (!settingsStat) {
+      // Sync may have been interrupted between claiming settings.json and
+      // linking its replacement. Only the recovery service accepts this case.
+      const vault=path.join(directory,'.quilvori-st-sync');
+      if (allowInterrupted && await inspectPath(io,vault,'dir') &&
+          await inspectPath(io,path.join(vault,'in-progress.json'),'file')) {
+        return {directory,stat,settings,settingsStat,user:path.basename(directory)};
+      }
       if (await inspectPath(io,themes,'dir')) {
         for (const entry of await io.readdir(directory,{withFileTypes:true})) {
           if (!entry.isDirectory() || !/^\.quilvori-theme-[A-Za-z0-9]+$/.test(entry.name)) continue;
@@ -84,7 +115,7 @@ async function profileAt(io, directory, strict) {
   }
 }
 
-async function resolveTarget(input, io) {
+async function resolveTarget(input, io, allowInterrupted=false) {
   let location = typeof input === 'string' ? input : input?.path;
   const user = typeof input === 'object' && input ? input.user : undefined;
   if (typeof location !== 'string') fail('invalid-profile');
@@ -92,7 +123,7 @@ async function resolveTarget(input, io) {
   if (!path.isAbsolute(location) || location.includes('\0')) fail('invalid-profile');
   const base = path.resolve(location);
   if (!await inspectPath(io,base,'dir')) fail('invalid-profile');
-  const direct = await profileAt(io,base,true);
+  const direct = await profileAt(io,base,true,allowInterrupted);
   let profiles;
   if (direct) profiles = [direct];
   else {
@@ -102,7 +133,7 @@ async function resolveTarget(input, io) {
     profiles = [];
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
-      const profile = await profileAt(io,path.join(directory,entry.name),false);
+      const profile = await profileAt(io,path.join(directory,entry.name),false,allowInterrupted);
       if (profile) profiles.push(profile);
     }
     profiles.sort((a,b)=>a.user.localeCompare(b.user));
@@ -125,4 +156,4 @@ async function exclusiveLink(io,source,target) {
 }
 
 const busy = new Set();
-module.exports = {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy};
+module.exports = {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy,parse,encodeJson};

@@ -38,7 +38,7 @@ test('global scripts match ID first, preserve foreign fields and apply selected 
   Object.assign(expected.extension_settings.regex[0],input[0],{id:0});
   expected.extension_settings.regex.push(input[3]);
   assert.deepEqual(partial,expected);
-  assert.deepEqual(plan.data.extension_settings.regex[2],{...input[1],plugin:'keep'});
+  assert.deepEqual(plan.data.extension_settings.regex[2],{...input[1],id:'previous',plugin:'keep'});
   assert.deepEqual(states(regex(plan.data,input)),Array(4).fill('unchanged'));
   assert.deepEqual(regex(existing,input,new Set()).data,original);
   assert.deepEqual(existing,original);
@@ -79,12 +79,12 @@ test('injection respects the chosen zero scope, marker order, opaque fields and 
   assert.deepEqual({...other,prompts:file.prompts,prompt_order:file.prompt_order},file);
   assert.deepEqual(prompts.filter(row => row.marker),original.prompts.slice(0,3));
   assert.deepEqual(prompts.find(row => row.identifier==='foreign'),custom);
-  assert.equal(prompts.find(row => row.identifier===0).unknown,3);
-  assert.equal(prompts.find(row => row.identifier===0).content,'after');
+  assert.equal(prompts.find(row => row.identifier==='0').unknown,3);
+  assert.equal(prompts.find(row => row.identifier==='0').content,'after');
   assert.deepEqual(prompt_order[1],original.prompt_order[1]);
   assert.equal(prompt_order[0].custom,1);
-  assert.deepEqual(ids(prompt_order[0].order),['main','foreign',0,'2','3','chatHistory','late']);
-  assert.deepEqual(prompt_order[0].order[2],{identifier:0,enabled:true,unknown:1});
+  assert.deepEqual(ids(prompt_order[0].order),['main','foreign','0','2','3','chatHistory','late']);
+  assert.deepEqual(prompt_order[0].order[2],{identifier:'0',enabled:true,unknown:1});
   assert.equal(prompt_order[0].order[3].enabled,false);
   const selected = new Set(result.items.slice(1).map(row => row.key));
   const partial = preset(file,input,'inject',selected).data;
@@ -138,7 +138,7 @@ test('standalone files provide all nine enabled slots and resync without resetti
   assert.equal(typeof file.temperature,'number');
   assert.ok(file.openai_max_context > file.openai_max_tokens);
   assert.deepEqual(ids(file.prompts.filter(row => row.marker)),markers);
-  const expected = [...markers.slice(0,-1),0,'two','chatHistory'];
+  const expected = [...markers.slice(0,-1),'0','two','chatHistory'];
   assert.deepEqual(ids(file.prompts),expected);
   assert.deepEqual(file.prompt_order,[{character_id:100001,
     order:expected.map(identifier => ({identifier,enabled:identifier!=='two'}))}]);
@@ -157,7 +157,7 @@ test('standalone files provide all nine enabled slots and resync without resetti
   assert.deepEqual(updated.data.prompts.at(-1),file.prompts.at(-1));
   assert.equal(updated.data.prompts.at(-3).content,'revised');
   assert.deepEqual(updated.data.prompt_order[1],file.prompt_order[1]);
-  assert.deepEqual(ids(updated.data.prompt_order[0].order).slice(-3),['two',0,'chatHistory']);
+  assert.deepEqual(ids(updated.data.prompt_order[0].order).slice(-3),['two','0','chatHistory']);
   assert.deepEqual(preset(file,changes,'standalone',new Set()).data,file);
   assert.deepEqual(states(preset(updated.data,changes,'standalone')),['unchanged']);
 });
@@ -176,7 +176,8 @@ test('protected slots, ambiguous identifiers and malformed native files cannot b
   const standalone = preset(null,incoming,'standalone').data;
   assert.equal(standalone.prompts.filter(row => row.identifier==='main').length,1);
   assert.equal(standalone.prompts[0].content,'Main instructions');
-  assert.equal(standalone.prompts[0].marker,true);
+  assert.equal(standalone.prompts[0].marker,false);
+  assert.equal(standalone.prompts[0].atelier_kind,'system');
   assert.deepEqual(states(preset(standalone,incoming,'standalone')),['unchanged']);
 });
 
@@ -194,13 +195,14 @@ test('existing slots survive independent updates and imported main cannot replac
   assert.deepEqual(file,existing);
   delete file.prompts[0].marker;
   const legacy = preset(file,[source(block(1,'new'))],'standalone');
-  assert.deepEqual(legacy.data.prompts[0],existing.prompts[0]);
+  assert.deepEqual(legacy.data.prompts[0],{...existing.prompts[0],marker:false,atelier_kind:'system'});
   assert.equal(file.prompts[0].marker,undefined);
   const authored = preset(null,incoming,'standalone').data;
   incoming[0].blocks[0].content = 'Revised instructions';
   const updated = preset(authored,incoming,'standalone').data;
   assert.equal(updated.prompts[0].content,'Revised instructions');
-  assert.equal(updated.prompts[0].marker,true);
+  assert.equal(updated.prompts[0].marker,false);
+  assert.equal(updated.prompts[0].atelier_kind,'system');
 });
 
 test('lossless JSON numeric tokens stay scalar and survive unrelated updates and rescans', () => {
@@ -227,4 +229,52 @@ test('classic browser scripts produce the same independent preset as the main pr
   const input = [source(block(0,'Same file'))];
   const browser = ctx.TAStSyncMerge.preset(null,input,'standalone');
   assert.deepEqual(JSON.parse(JSON.stringify(browser)),preset(null,input,'standalone'));
+});
+
+test('native regex references survive local ID assignment, a rename and a unique name match',()=>{
+  for (const id of [0,'original-id']) {
+    const original={...script(id,'Old','/one/'),vendor:{keep:true}};
+    const settings={extension_settings:{regex:[original],regex_presets:[{scripts:[id]}]}};
+    const [imported]=TAFormats.regexFromImport(original);
+    Object.assign(imported,{id:'local',scriptName:'Renamed',findRegex:'/two/'});
+    const [exported]=TAFormats.regexToExport([imported]);
+    assert.equal(exported.id,id);
+    for (const candidate of [exported,script('unrelated','Old','/two/')]) {
+      const result=regex(settings,[candidate]);
+      assert.deepEqual(states(result),['update']);
+      const {regex:rows,regex_presets:[reference]}=result.data.extension_settings;
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].id,reference.scripts[0]);
+      assert.equal(rows[0].scriptName,candidate.scriptName);
+      assert.equal(rows[0].findRegex,'/two/');
+      assert.deepEqual(rows[0].vendor,{keep:true});
+    }
+  }
+});
+
+test('an enabled prompt is never silently discarded by a disable alias',()=>{
+  for (const mode of ['standalone','inject']) {
+    const input={...source({...block('style','Keep me'),stIdentifier:0}),disabledIdentifiers:['0']};
+    assert.throws(()=>preset(native(['main']),[input],mode),{code:'duplicate'});
+  }
+});
+
+test('dragging prompt identifiers as DOM strings preserves every scope and rejects ambiguous orders',()=>{
+  const input=[source({...block('local','Edited'),stIdentifier:0})];
+  for (const mode of ['standalone','inject']) {
+    const file=native(['main','chatHistory']);
+    file.prompts.push({identifier:0,content:'Before'});
+    file.prompt_order.push({character_id:0,order:[{identifier:0,enabled:false,extra:1}]});
+    const result=preset(file,input,mode).data;
+    const prompts=new Map(result.prompts.map(row=>[row.identifier,row]));
+    for (const scope of result.prompt_order) {
+      const moved=scope.order.map(row=>String(row.identifier)).reverse().map(id=>prompts.get(id));
+      assert.ok(moved.every(Boolean));
+      assert.ok(scope.order.some(row=>row.identifier==='0'));
+    }
+    assert.deepEqual(result.prompt_order[1].order,[{identifier:'0',enabled:false,extra:1}]);
+    assert.deepEqual(file.prompt_order[1].order,[{identifier:0,enabled:false,extra:1}]);
+    file.prompt_order[1].order.push({identifier:'0',enabled:true});
+    assert.throws(()=>preset(file,input,mode),{code:'duplicate'});
+  }
 });

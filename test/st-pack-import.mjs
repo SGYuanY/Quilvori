@@ -165,7 +165,13 @@ test('the companion validates a real workshop pack and previews each change befo
     assert.deepEqual(prompts.preset.extra, { keep: true });
     assert.deepEqual(registry.presets[0], prompts.preset);
     assert.deepEqual(live.prompts.filter(row => row.marker), original.prompts.filter(row => row.marker));
-    assert.equal(live.prompts.find(row => row.identifier === 0).content, 'Quiet');
+    const byIdentifier = new Map(live.prompts.map(row => [row.identifier, row]));
+    assert.equal(byIdentifier.get('0').content, 'Quiet');
+    assert.equal(byIdentifier.get('0').keep, true);
+    assert.equal(byIdentifier.has(0), false);
+    const order = live.prompt_order[0].order.map(row => row.identifier);
+    assert.ok(order.includes('0'));
+    assert.ok(order.every(id => byIdentifier.has(String(id))), 'DOM order resolves every prompt after import');
     assert.equal(live.prompts.find(row => row.identifier === 'pause').enabled, false);
     assert.equal(live.prompt_order[0].order.find(row => row.identifier === 'pause').enabled, false);
     for (const event of ['characters', 'save', 'world-list', 'world-updated', 'world-editor:Rain', 'regex-refresh', 'quick-ui', 'prompts']) {
@@ -202,7 +208,7 @@ test('updates preserve avatar filenames, live QR references and all nine indepen
     assert.deepEqual(await importer.apply(other, all(other)), { applied: 1, errors: [] });
     assert.deepEqual(old, live);
     assert.equal(registry.presets[1].temperature, 0.27);
-    assert.equal(registry.presets[1].prompts.find(p => p.identifier === 0).content, 'Quiet');
+    assert.equal(registry.presets[1].prompts.find(p => p.identifier === '0').content, 'Quiet');
 });
 
 test('busy state, stale previews, disabled Quick Reply and HTTP errors never become silent writes', async t => {
@@ -263,7 +269,7 @@ test('a blocked main slot does not block another checked preset or lose the sele
     assert.equal(plan.items[1].state, 'update');
     assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
     assert.equal(live.prompts.find(row => row.identifier === 'main').content, 'Keep');
-    assert.equal(live.prompts.find(row => row.identifier === 0).content, 'Quiet');
+    assert.equal(live.prompts.find(row => row.identifier === '0').content, 'Quiet');
 });
 
 test('Quick Reply v2 binds both directions of a cyclic context link without installing unchecked sets', async t => {

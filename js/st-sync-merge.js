@@ -53,7 +53,8 @@
       ids.add(id);
       targets.add(index);
       const before = current[index], next = {...before, ...script};
-      if (sameId(before?.id, id) || (id === undefined && before?.id != null)) next.id = before.id;
+      // Regex presets refer to the target's native ID even on a name match.
+      if (idKey(before?.id) !== undefined) next.id = before.id;
       else if (id === undefined) delete next.id;
       const key = 'r' + items.length;
       items.push({key, identifier:id ?? '', name:script.scriptName, state:state(before, next)});
@@ -93,7 +94,12 @@
       if (position >= 0) {
         // Earlier ST presets may represent main as a regular system prompt.
         // Preserve its content, flags and any third-party metadata.
-        if (!order && rows[position].marker !== true) rows[position] = {...rows[position],marker:true};
+        if (!order) {
+          const row = rows[position];
+          if (identifier === 'main' && (text(row.atelier_kind) || (row.marker !== true && text(row.content) && row.content.trim()))) {
+            rows[position] = {...row,marker:false,atelier_kind:row.atelier_kind || 'system'};
+          } else if (row.marker !== true) rows[position] = {...row,marker:true};
+        }
         continue;
       }
       const next = markerIds.slice(i+1).find(id => rows.some(row => sameId(row?.identifier,id)));
@@ -129,6 +135,7 @@
     for (const identifier of source.disabledIdentifiers ?? []) {
       const id = idKey(identifier);
       if (id === undefined || markerIds.includes(id)) fail('invalid-preset');
+      if (blocks.has(id)) fail('duplicate');
       blocks.set(id,{disable:true});
     }
     return blocks;
@@ -158,6 +165,20 @@
     return rows.map(row => ranks.has(keyOf(row)) ? ordered[index++] : row);
   }
 
+  // PromptManager reads DOM IDs as strings. A prompt may occur in multiple
+  // character orders. Rewrite every reference to a selected prompt together,
+  // but leave unchecked and unrelated injection targets byte-for-byte intact.
+  function normalizeIdentifiers(rows, selected) {
+    const seen = new Set();
+    return rows.map(row => {
+      const id = keyOf(row);
+      if (id === undefined || (selected && !selected.has(id))) return row;
+      if (seen.has(id)) fail('duplicate');
+      seen.add(id);
+      return row.identifier === id ? row : {...row,identifier:id};
+    });
+  }
+
   function preset(existing, presets, mode, selected) {
     const standalone = mode === 'standalone';
     if ((!standalone && mode !== 'inject') || !Array.isArray(presets) || !presets.length ||
@@ -170,7 +191,11 @@
     const protectedMain = originalMain?.marker && !text(originalMain.atelier_kind);
     const data = {...(existing ?? defaults), prompts:prompts.slice(),
       prompt_order:scopes.map(scope => Array.isArray(scope?.order) ? {...scope,order:scope.order.slice()} : scope)};
-    const items = [], seen = new Set(), ranks = new Map();
+    const items = [], seen = new Set(), ranks = new Map(), chosen = new Set();
+    const numericRefs = new Set();
+    for (const scope of scopes) if (Array.isArray(scope?.order)) {
+      for (const row of scope.order) if (Number.isSafeInteger(row?.identifier)) numericRefs.add(keyOf(row));
+    }
     for (const source of presets) {
       const blocks = nativeBlocks(source);
       const requested = standalone ? globalScope : source.stOrderCharacterId ?? globalScope;
@@ -193,15 +218,16 @@
         const main = id === 'main';
         const authoredMain = main && standalone && !protectedMain;
         if ((before?.marker && !authoredMain) || (markerIds.includes(id) && !main)) fail('invalid-preset');
-        const identifier = before?.identifier ?? prompt.identifier;
-        const next = disable ? {...before,enabled:false} : {...before,...prompt,identifier};
-        if (main && standalone) next.marker = true;
+        const identifier = id;
+        const next = disable ? {...before,identifier,enabled:false} : {...before,...prompt,identifier};
+        if (main && standalone) next.marker = false;
         const ordered = omit && !entry ? undefined : {...entry,identifier,enabled:next.enabled};
         const key = 'b' + items.length;
-        const change = !before ? 'create' : newScope ? 'update' : state([before,entry],[next,ordered]);
+        const change = !before ? 'create' : newScope || numericRefs.has(id) ? 'update' : state([before,entry],[next,ordered]);
         items.push({key,identifier:id,name:text(next.name) ? next.name : id,state:change});
         if (!standalone && !included(selected,key)) continue;
         applied = true;
+        chosen.add(id);
         if (!disable && !main) ranks.set(id,ranks.size);
         if (before) data.prompts[i] = next;
         else newPrompts.push(next);
@@ -213,14 +239,20 @@
       if (newScope && (standalone || applied)) data.prompt_order.push(scope);
       if (standalone) {
         if (!items.length && source.disabledIdentifiers?.length) return {data:existing,items:[]};
-        data.prompts = arrange(data.prompts,ranks);
+        data.prompts = arrange(normalizeIdentifiers(data.prompts),ranks);
+        for (const owner of data.prompt_order) {
+          if (Array.isArray(owner?.order)) owner.order = normalizeIdentifiers(owner.order);
+        }
         scope.order = arrange(scope.order,ranks);
         const key = 'preset';
         return {data:included(selected,key) ? data : existing,
           items:[{key,name:source.name ?? '',state:state(existing,data)}]};
       }
     }
-    return {data:items.some(item => included(selected,item.key)) ? data : existing,items};
+    if (chosen.size) for (const scope of data.prompt_order) {
+      if (Array.isArray(scope?.order)) scope.order = normalizeIdentifiers(scope.order,chosen);
+    }
+    return {data:chosen.size ? data : existing,items};
   }
 
   const api = {regex,preset,markerIds};

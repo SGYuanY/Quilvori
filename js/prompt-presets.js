@@ -112,7 +112,12 @@ var TAPromptPresets = (() => {
       const path = `${key}[${i}]`;
       if (row == null) continue;
       if (!record(row)) throw invalid(path);
-      if (flag(row.marker, path + '.marker')) continue;
+      if (flag(row.marker, path + '.marker')) {
+        // Older independent exports also marked authored main prompts as slots.
+        const main = row.identifier === 'main' && (typeof row.atelier_kind === 'string' ||
+          (typeof row.content === 'string' && row.content.trim() && row.content !== defaultMain));
+        if (!main) continue;
+      }
       const name = text(row.name, path + '.name') || '未命名块';
       let content = text(row.content, path + '.content');
       if (content === undefined) {
@@ -180,6 +185,8 @@ var TAPromptPresets = (() => {
     return preset;
   }
 
+  const defaultMain = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
+
   // <st-pack>
   /**
    * Older library records may omit optional block fields.
@@ -192,7 +199,7 @@ var TAPromptPresets = (() => {
     /** @type {NativeOrder} */
     const scope = {character_id: preset.stOrderCharacterId ?? 100001, order: []};
     for (const [i, block] of (preset.blocks ?? []).entries()) {
-      const id = block.stIdentifier ?? String(block.id ?? `atelier_${i}`);
+      const id = String(block.stIdentifier ?? block.id ?? `atelier_${i}`);
       const role = block.role || 'system', enabled = block.enabled !== false;
       const native = block.stSettings || {};
       prompts.push({

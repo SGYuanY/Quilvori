@@ -1,7 +1,7 @@
 /* Install native SillyTavern themes without giving the renderer access to settings.json. */
 'use strict';
 const fs = require('node:fs/promises');
-const {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy} = require('./st-profile');
+const {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy,parse,encodeJson} = require('./st-profile');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
@@ -9,7 +9,7 @@ const { MAX_BYTES, normalizeSettings, edited, isNativeSetting } = require('../js
 const { clean:cleanSource, sourceUrl } = require('../js/resource-source');
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
-const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const object = value => !!value && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value);
 const digest = data => createHash('sha256').update(data).digest('hex');
 const knownErrors = new Set([
   'invalid-profile','unsafe-path','choose-user','unknown-user','invalid-settings','invalid-theme',
@@ -19,9 +19,7 @@ const publicError = (error,fallback='write-failed') => ({ok:false,code:knownErro
 
 async function settingsAt(io, profile) {
   const bytes = await readRegular(io,profile.settings,profile.settingsStat);
-  let data;
-  try { data = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,'')); }
-  catch (_) { fail('invalid-settings'); }
+  const data = parse(bytes,'invalid-settings');
   if (!object(data) || (Object.hasOwn(data,'power_user') && !object(data.power_user))) fail('invalid-settings');
   return {bytes,data};
 }
@@ -193,7 +191,7 @@ async function applyNative(target,payload,existingName,io) {
     const result = {ok:true,user:profile.user,themeName,previousTheme,reused:choice.reused,backup:'',revision:digest(original.bytes)};
     if (choice.reused && Object.keys(change).every(key=>old[key]===change[key])) return result;
     const next = {...original.data,power_user:{...old,...change}};
-    const nextBytes = Buffer.from(JSON.stringify(next,null,4));
+    const nextBytes = encodeJson(next,original.bytes);
     const previous = {}, absent = [];
     for (const key of Object.keys(change)) {
       if (Object.hasOwn(old,key)) previous[key]=old[key]; else absent.push(key);

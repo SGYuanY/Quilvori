@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import merge from '../js/st-sync-merge.js';
 
 const ctx = vm.createContext({});
 for (const file of ['prompt-presets.js','formats.js']) {
@@ -18,7 +19,7 @@ test('empty text, native system flags and legacy system text stay distinct', () 
   ]});
   const file = presetToExport(preset);
   assert.deepEqual(plain(file.prompts.map(p => [p.identifier,p.content,p.system_prompt,p.enabled])), [
-    [0,'',true,false],['007','',true,true],['note','Preserve me.',true,true],
+    ['0','',true,false],['007','',true,true],['note','Preserve me.',true,true],
   ]);
   assert.equal(file.prompts[2].injection_depth,4);
   assert.deepEqual(plain(presetToExport(presetFromImport(file))),plain(file));
@@ -35,12 +36,13 @@ test('native order uses the selected scope, skips markers and keeps unused block
     {character_id:100001, order:[{identifier:'marker'}, {identifier:'002',enabled:true}, {identifier:'0',enabled:false}]},
   ]};
   const ordered = presetToExport(presetFromImport(source)).prompt_order[0];
-  assert.deepEqual(plain(ordered),{character_id:100001,order:[{identifier:'002',enabled:true},{identifier:0,enabled:false}]});
+  assert.deepEqual(plain(ordered),{character_id:100001,order:[{identifier:'002',enabled:true},{identifier:'0',enabled:false}]});
   const chosen = presetFromImport(source,0);
   assert.equal(chosen.blocks[1].stOrderOmitted,true);
-  assert.deepEqual(plain(presetToExport(chosen).prompt_order),[source.prompt_order[0]]);
+  const normalized=[{character_id:7,order:[{identifier:'0',enabled:false}]}];
+  assert.deepEqual(plain(presetToExport(chosen).prompt_order),normalized);
   source.prompt_order.unshift(null, {character_id:1});
-  assert.deepEqual(plain(presetToExport(presetFromImport(source,0)).prompt_order),[source.prompt_order[2]]);
+  assert.deepEqual(plain(presetToExport(presetFromImport(source,0)).prompt_order),normalized);
 });
 
 test('invalid input reports the exact field before producing a library record', () => {
@@ -70,4 +72,22 @@ test('native placement, ordering, triggers and override flags survive edits and 
     assert.deepEqual(plain(Object.fromEntries(Object.keys(settings).map(key=>[key,block[key]]))),settings);
     assert.equal(block.content,'After');assert.deepEqual(plain(presetToExport(presetFromImport(file))),plain(file));
   }
+});
+
+test('authored main slots stay editable and retain text and enabled state on standalone re-import',()=>{
+  for (const marker of [false,true]) for (const enabled of [false,true]) {
+    const input={prompts:[{identifier:'main',marker,content:'My instructions',enabled},
+      {identifier:'chatHistory',marker:true}]};
+    const initial=presetFromImport(input);
+    const exported=merge.preset(null,[initial],'standalone').data;
+    const main=exported.prompts.find(row=>row.identifier==='main');
+    assert.equal(main.marker,false);
+    assert.equal(main.atelier_kind,'system');
+    assert.equal(main.enabled,enabled);
+    const next=presetFromImport(exported);
+    assert.deepEqual(plain(next.blocks.map(block=>[block.stIdentifier,block.content,block.enabled])),
+      [['main','My instructions',enabled]]);
+  }
+  const slots=merge.preset(null,[{blocks:[]}],'standalone').data;
+  assert.equal(presetFromImport(slots).blocks.length,0);
 });

@@ -461,6 +461,12 @@
     if(!tx.objectStoreNames.contains(records))
       tx.addEventListener('complete',announceCommit,{once:true});
   }
+  function enqueueDraftWrite(operation) {
+    // An earlier local save may publish a new revision while this draft waits.
+    // Never follow it into a replacement collection, even in this window.
+    const identity=libraryIdentity;
+    return enqueue(()=>operation(head=>head?.seq===currentRevision && headIdentity(head)===identity));
+  }
   async function replacementGuard() {
     if(!activeDatabase)throw new Error('完整工作状态需要 IndexedDB');
     // Replacement can repair malformed auxiliary records. Only the commit guards are needed.
@@ -866,6 +872,6 @@
     root.TAUI.mount(views,loaded);
   }
   root.TALibraryDB={start,workingState,readCommittedLibrary,previewBaseline,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
-    reviewEdits,replacementGuard,assertCurrent,touchWork,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
+    reviewEdits,replacementGuard,assertCurrent,touchWork,enqueueDraftWrite,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

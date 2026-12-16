@@ -106,6 +106,22 @@ await test('world envelopes retain outer attribution without borrowing attributi
   assert.equal(F.worldInfoToBook([character]).source, undefined);
 });
 
+await test('wrapped standalone books merge both extension layers and sanitize only attribution',()=>{
+  const source=credit('Inner author');
+  const wrapped=freeze({
+    extensions:{outer:{zero:0},shared:'outer',quilvori_source:credit('Outer author')},
+    data:{entries:{0:{uid:0,content:'World'}},extensions:{
+      inner:{ok:false},shared:'inner',quilvori_source:{...source,localPath:'never export'},
+    }},
+  });
+  const work=F.worldInfoToBook(wrapped);
+  for (const copy of [F.bookToWorldInfo(work),F.bookToCharacterBook(work)]) {
+    assert.deepEqual(native(copy.extensions),{outer:{zero:0},inner:{ok:false},shared:'inner',quilvori_source:source});
+  }
+  const embedded=F.worldInfoToBook({extensions:{cardOnly:true},data:{character_book:wrapped.data}});
+  assert.equal(embedded.stBookExtensions.cardOnly,undefined);
+});
+
 await test('extracted books recover missing credits and categories from originalData by UID without overriding edits', () => {
   const original = credit('Companion author'), edited = credit('Current author');
   const file = { entries: {

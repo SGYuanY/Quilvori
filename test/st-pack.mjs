@@ -133,3 +133,94 @@ test('limits apply to the UTF-8 document including whitespace and the sum of all
   assert.equal(limited.TAStPack.parse(source).worldBooks[0].name,'海岸');
   assert.throws(()=>limited.TAStPack.parse(source+' '),{code:'size'});
 });
+
+test('truncated sprites cannot be serialized or accepted for a replacement by either decoder',()=>{
+  const broken=pixel.subarray(0,8);
+  assert.throws(()=>workshop.serialize({files:[{path:'characters/Mara/joy.png',bytes:broken}]}),{code:'invalid-file'});
+  reject(p=>{p.expressions[0].base64=broken.toString('base64');},'invalid-file');
+});
+
+test('preset export allows only public block and injection fields, including false and zero',()=>{
+  const stSettings={system_prompt:false,injection_depth:0,injection_position:0,injection_order:0,
+    forbid_overrides:false,injection_trigger:['normal','continue']};
+  const block={id:0,name:'Body',role:'system',kind:'custom',content:'Text',enabled:false,stOrderOmitted:false,stIdentifier:0};
+  const input={...block,workSource:{characterName:'PRIVATE'},path:'PRIVATE',
+    stSettings:{...stSettings,api_key:'PRIVATE',workSource:{bookId:'PRIVATE'}}};
+  const source=workshop.serialize({presets:[{...preset,blocks:[input],disabledIdentifiers:[]}]});
+  assert.ok(!source.includes('PRIVATE'));
+  const [result]=companion.parse(source).promptPresets;
+  assert.deepEqual(result.blocks,[{...block,stSettings}]);
+  const native=result.data.prompts.find(row=>row.identifier==='0');
+  assert.equal(native.enabled,false);
+  for (const [key,value] of Object.entries(stSettings)) assert.deepEqual(native[key],value);
+  assert.equal(input.stSettings.api_key,'PRIVATE');
+});
+
+test('both decoders normalize decimal Quick Reply IDs and reject values that poison the next allocation',()=>{
+  const set={...qr,idIndex:'0',qrList:[{...qr.qrList[0],id:'0'}]};
+  const source=JSON.stringify({format:workshop.format,quickReplySets:[set]});
+  for (const api of [workshop,companion]) {
+    const [parsed]=api.parse(source).quickReplySets;
+    assert.equal(parsed.qrList[0].id,0);
+    assert.equal(parsed.idIndex,0);
+    assert.equal(Math.max(parsed.idIndex,...parsed.qrList.map(row=>row.id))+2,2);
+  }
+  assert.equal(workshop.create({quickReplySets:[set]}).quickReplySets[0].qrList[0].id,0);
+  assert.equal(set.qrList[0].id,'0');
+  for (const id of [undefined,null,NaN,'reply-A','-1','',false,'2e1','1.5',-1,Number.MAX_SAFE_INTEGER,'9007199254740992']) {
+    reject(p=>{p.quickReplySets[0].qrList[0].id=id;});
+  }
+  reject(p=>{p.quickReplySets[0].qrList.push({...qr.qrList[0],id:'00'});});
+  reject(p=>{p.quickReplySets[0].idIndex=Number.MAX_SAFE_INTEGER;});
+});
+
+test('mixed iTXt and tEXt editions yield identical native ST bytes on export and direct receipt',()=>{
+  const v3={...card,spec:'chara_card_v3',spec_version:'3.0',
+    data:{...card.data,description:'Latest edition',group_only_greetings:['Welcome']}};
+  const metadata=Buffer.concat([Buffer.from('iTXtccv3\0\0\0\0\0'),Buffer.from(encode(v3).toString('base64'))]);
+  const number=n=>{const out=Buffer.alloc(4);out.writeUInt32BE(n);return out;};
+  const original=png(card);
+  const mixed=Buffer.concat([original.subarray(0,-12),number(metadata.length-4),metadata,number(TAPng.crc32(metadata)),original.subarray(-12)]);
+  const source=workshop.serialize({files:[{path:'characters/Mara.png',bytes:mixed}]});
+  const raw=JSON.parse(source);
+  raw.character.base64=mixed.toString('base64');
+  const expected=TAPng.writeCardVariants(mixed,{});
+  for (const api of [workshop,companion]) for (const input of [source,JSON.stringify(raw)]) {
+    const bytes=api.bytes(api.parse(input).character);
+    assert.deepEqual(bytes,expected);
+    const chunks=TAPng.checkedChunks(bytes).filter(chunk=>chunk.type==='tEXt');
+    const native=chunks.map(chunk=>Buffer.from(chunk.data).toString('latin1').split('\0'));
+    assert.deepEqual(native.map(([key])=>key),['chara','ccv3']);
+    assert.deepEqual(JSON.parse(Buffer.from(native[1][1],'base64')),v3);
+    assert.deepEqual(api.cardData(bytes),v3);
+  }
+});
+
+test('an adopted card with LF or CRLF receives each pending status block exactly once',async()=>{
+  const env=vm.createContext({structuredClone,crypto,TextEncoder,TextDecoder});
+  for (const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks','creation']) {
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
+  }
+  env.TAStBundle=bundle;
+  env.TACharacterEditor={makeCardPng:value=>png(env.TAFormats.characterToCard(value))};
+  const status=structuredClone(env.TAStatusAI.example);
+  const compiled=env.TAStatusBuilder.compileStatusBar(status.status);
+  for (const nl of ['\n','\r\n']) {
+    const lib=env.TAStore.emptyLibrary();
+    const block=text=>('Original\n\n'+text).replaceAll('\n',nl);
+    const character={name:'Keeper',description:'Description',first_mes:block(compiled.greetingBlock),
+      post_history_instructions:block(compiled.promptRule)};
+    const plan=(kind,result)=>({...env.NIJANAI.proposal(lib,'create:'+kind,result),batchId:0,result});
+    const plans=[plan('character',{character}),plan('status',status)];
+    env.NIJANAI.commit(lib,plans[0]);
+    const original=JSON.stringify([lib,plans]);
+    const {assets}=await env.TACreationBundle.transfer(lib,plans,'0',s=>s);
+    const result=workshop.create(assets);
+    const data=workshop.cardData(workshop.bytes(result.character)).data;
+    assert.equal(data.first_mes,character.first_mes);
+    assert.equal(data.post_history_instructions,character.post_history_instructions);
+    assert.equal(data.extensions.regex_scripts.length,1);
+    assert.equal(result.regexScripts.length,1);
+    assert.equal(JSON.stringify([lib,plans]),original);
+  }
+});

@@ -2,8 +2,8 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {inspectPath,resolveTarget,busy,sameFile} = require('./st-profile');
-const {profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,parse,fail,digest,fingerprint} = require('./st-sync-files');
+const {inspectPath,resolveTarget,busy,sameFile,parse,encodeJson} = require('./st-profile');
+const {profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,trustStore,interrupted,fail,digest,fingerprint} = require('./st-sync-files');
 const bundle = require('../js/st-bundle');
 const merge = require('../js/st-sync-merge');
 const settings='settings.json', folder='OpenAI Settings';
@@ -11,7 +11,8 @@ const errors=new Set(['invalid-profile','unsafe-path','unsafe-directory','invali
   'invalid-file','invalid-name','invalid-layout','size','duplicate','unsupported-filesystem','profile-changed',
   'rollback-conflict','invalid-backup','recovery-needed','target-busy']);
 
-async function access(input,io,action,run) {
+const localStore=trustStore();
+async function access(input,io,action,run,store=localStore,recover) {
   let lock;
   try {
     const location=typeof input==='string' ? input : input?.path;
@@ -19,7 +20,7 @@ async function access(input,io,action,run) {
     const raw=location.trim().replace(/^"([^"]+)"$/,'$1');
     if (!path.isAbsolute(raw) || /(?:^|[\\/])\.\.?(?:[\\/]|$)|\0/.test(raw) ||
         (process.platform==='win32' && !/^[a-z]:[\\/]/i.test(raw))) fail('invalid-profile');
-    const result=await resolveTarget(input,io);
+    const result=await resolveTarget(input,io,true);
     if (!result.ok) return result;
     const {profile,users}=result;
     validSegment(profile.user);
@@ -31,7 +32,9 @@ async function access(input,io,action,run) {
     const id=process.platform==='win32' ? profile.directory.toLowerCase() : profile.directory;
     if (busy.has(id)) fail('target-busy');
     if (action==='apply' || action==='rollback') { busy.add(id); lock=id; }
-    const ctx=profileFiles(io,profile);
+    const ctx=profileFiles(io,profile,store);
+    const recovery=await interrupted(ctx,profile,users,recover);
+    if (recovery) return recovery;
     const previous=await history(ctx);
     return await run(ctx,profile,users,previous);
   } catch (error) {
@@ -54,7 +57,7 @@ function documentOf(item,code) {
   if (!data || typeof data!=='object' || Array.isArray(data) || JSON.isRawJSON(data)) fail(code,item.file);
   return data;
 }
-function inspect(input,io=fs) {
+function inspect(input,io=fs,store) {
   return access(input,io,'inspect',async(ctx,profile,users,previous)=>{
     documentOf(await readSettings(ctx,profile),'invalid-settings');
     const presets=[];
@@ -69,7 +72,7 @@ function inspect(input,io=fs) {
       await ctx.directory(folder);
     }
     return {ok:true,user:profile.user,users,presets:presets.sort(),last:summary(previous)};
-  });
+  },store);
 }
 
 async function proposal(payload) {
@@ -97,6 +100,8 @@ async function proposal(payload) {
   for (const f of files) {
     if (kind(f?.path)!=='asset') fail('invalid-layout');
     if (!(f.bytes instanceof Uint8Array) || !f.bytes.byteLength) fail('invalid-file',f.path);
+    // Recheck the incoming bytes in the main process, including images
+    // supplied directly over IPC without the editor's export checks.
     bundle.checkContent(f);
     add(f.path,{bytes:Buffer.from(f.bytes)});
   }
@@ -121,8 +126,14 @@ async function proposal(payload) {
 
 function differences(job,before) {
   if (job.bytes) {
-    const state=before.stat ? before.hash===digest(job.bytes) ? 'unchanged' : 'update' : 'create';
-    return {items:[{key:'file',name:path.basename(job.file),state}],output:()=>job.bytes};
+    let bytes=job.bytes, replaceCard=false;
+    if (before.stat && /^characters\/[^/]+\.png$/.test(job.file) && before.hash!==digest(bytes)) {
+      const merged=bundle.mergeCardPng(before.bytes,bytes);
+      if (merged.ok) bytes=Buffer.from(merged.bytes.buffer,merged.bytes.byteOffset,merged.bytes.length);
+      else replaceCard=true;
+    }
+    const state=before.stat ? before.hash===digest(bytes) ? 'unchanged' : 'update' : 'create';
+    return {items:[{key:'file',name:path.basename(job.file),state,replaceCard}],output:()=>bytes};
   }
   if (job.mode==='inject' && !before.stat) fail('invalid-preset',job.file);
   const original=before.stat ? documentOf(before,job.regex?'invalid-settings':'invalid-preset') : null;
@@ -132,8 +143,7 @@ function differences(job,before) {
   return {items:result.items,output(selected) {
     const data=selected.size===result.items.length ? result.data : compute(selected).data;
     if (!data) fail('invalid-file',job.file);
-    const bom=before.bytes?.subarray(0,3).toString()==='\uFEFF' ? '\uFEFF' : '';
-    return Buffer.from(bom+JSON.stringify(data,null,4));
+    return encodeJson(data,before.bytes);
   }};
 }
 
@@ -159,14 +169,23 @@ async function scan(ctx,profile,previous,payload,options) {
   if (selected!==undefined && (!Array.isArray(selected) || selected.length>maxFiles)) fail('invalid-layout');
   const checked=selected && new Set(selected);
   const items=[], changes=[];
-  let size=0;
+  let size=0, storyChanged=0, storySelected=0;
   for (const [i,job] of jobs.entries()) {
     const delta=differences(job,job.before), local=new Set();
     for (const item of delta.items) {
       const id=i+'/'+item.key;
-      items.push({key:id,path:job.file,name:item.name,state:item.state,identifier:item.identifier});
-      if (item.state!=='unchanged' && (!checked || checked.has(id))) local.add(item.key);
+      if (items.length>=maxFiles) fail('size');
+      const row={key:id,path:job.file,name:item.name,state:item.state,identifier:item.identifier};
+      if (item.replaceCard) row.replaceCard=true;
+      if (job.type==='story') {
+        row.group='story';
+        if (item.state!=='unchanged') storyChanged++;
+      }
+      items.push(row);
+      // Only an explicit selection authorizes a whole-card replacement.
+      if (item.state!=='unchanged' && (checked ? checked.has(id) : !item.replaceCard)) local.add(item.key);
     }
+    if (job.type==='story') storySelected+=local.size;
     if (options && local.size) {
       const bytes=delta.output(local);
       size+=bytes.length;
@@ -175,27 +194,38 @@ async function scan(ctx,profile,previous,payload,options) {
     }
   }
   if (!options) return {ok:true,items,revision,last:summary(previous)};
+  if (storySelected && storySelected!==storyChanged) fail('invalid-layout');
   // Publish settings last, after all referenced files have been installed.
   return transact(ctx,previous,changes,watched);
 }
-function plan(input,payload,io=fs) {
-  return access(input,io,'plan',(ctx,profile,users,previous)=>scan(ctx,profile,previous,payload));
+function plan(input,payload,io=fs,store) {
+  return access(input,io,'plan',(ctx,profile,users,previous)=>scan(ctx,profile,previous,payload),store);
 }
-function apply(input,payload,options,io=fs) {
-  return access(input,io,'apply',(ctx,profile,users,previous)=>scan(ctx,profile,previous,payload,options || {}));
+function apply(input,payload,options,io=fs,store) {
+  return access(input,io,'apply',(ctx,profile,users,previous)=>scan(ctx,profile,previous,payload,options || {}),store);
 }
-function rollback(input,options,io=fs) {
+function rollback(input,options,io=fs,store) {
   return access(input,io,'rollback',async(ctx,profile,users,previous)=>{
     if (!previous || previous.info.hash!==options?.revision) fail('profile-changed');
     const changes=[];
     let remaining=limit;
     for (const [i,item] of previous.files.entries()) {
       const before=await ctx.read(item.file,remaining);
-      if (before.hash!==item.after) fail('rollback-conflict',item.file);
+      if (before.hash!==item.after || String(before.stat?.dev)!==item.dev ||
+          String(before.stat?.ino)!==item.ino) fail('rollback-conflict',item.file);
       remaining-=before.bytes.length;
       changes.push({before,bytes:previous.originals[i]?.bytes ?? null});
     }
     return transact(ctx,previous,changes,changes.map(row=>row.before),true);
-  });
+  },store,options?.recover);
 }
-module.exports={inspect,plan,apply,rollback};
+function createSync(userData) {
+  const store=trustStore(userData);
+  return {
+    inspect:(target,io)=>inspect(target,io,store),
+    plan:(target,payload,io)=>plan(target,payload,io,store),
+    apply:(target,payload,options,io)=>apply(target,payload,options,io,store),
+    rollback:(target,options,io)=>rollback(target,options,io,store),
+  };
+}
+module.exports={inspect,plan,apply,rollback,createSync};

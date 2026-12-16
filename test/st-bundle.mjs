@@ -12,7 +12,7 @@ require('../js/png');
 require('../js/formats');
 const bundle = require('../js/st-bundle');
 const {installBundle} = require('../electron/st-bundle');
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZlsAAAAASUVORK5CYII=','base64');
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 const url = 'data:image/png;base64,' + pixel.toString('base64');
 const card = {id:'c',name:'Fixture',description:'Synthetic fixture',expressionAssetIds:['attached'],stickerPackId:'chosen'};
 const book = {name:'書架',entries:[{id:'e',keys:['shelf'],comment:'Fixture shelf',content:'A shelf facing the window.'}]};
@@ -104,6 +104,7 @@ test('section export fills missing active works without applying edits or overwr
   for(const key of ['style','format','bond'])Object.assign(lib.sections[key],{on:true,templateLanguage:'en'});
   lib.sections.style.custom='A pending change';
   lib.sections.bond.custom='Fresh world entry';
+  lib.sections.pov.sync={sec_pov:{base:{enabled:true}}};
   lib.promptPresets.push({id:'preset_sections',name:'Keep this name',blocks:[
     {id:'sec_style',name:'Style',content:'Edited independently',role:'system',enabled:true},
     {id:'sec_pov',stIdentifier:0,name:'Viewpoint',content:'Do not export',enabled:true},
@@ -114,7 +115,7 @@ test('section export fills missing active works without applying edits or overwr
   assert.equal(presets[0].blocks.length,1);
   assert.equal(presets[0].blocks[0].content,'Edited independently');
   assert.ok(presets[0].disabledIdentifiers.includes('0'));
-  assert.ok(presets[0].disabledIdentifiers.includes('sec_nsfw'));
+  assert.ok(!presets[0].disabledIdentifiers.includes('sec_nsfw'));
   assert.equal(regex[0].findRegex,'/custom/g');
   assert.deepEqual(Array.from(files,file=>file.path),['worlds/Quilvori sections.json','QuickReplies/Output format.json']);
   assert.equal(decode(files[0].bytes).entries['0'].content,'Fresh world entry');
@@ -133,6 +134,25 @@ test('section export fills missing active works without applying edits or overwr
   assert.ok(disableOnly.disabledIdentifiers.includes('sec_style'));
   assert.equal(disableOnly.blocks.length,0);
   assert.equal(removed.promptPresets.length,0);
+
+  const fresh=store.emptyLibrary();
+  fresh.sections.style.on=true;
+  const foreign={identifier:'sec_pov',content:'My text',enabled:true};
+  const native={prompts:[foreign],prompt_order:[{character_id:100001,order:[{identifier:'sec_pov',enabled:true}]}]};
+  const payload=syncPackage(fresh);
+  assert.equal(payload.presets[0].disabledIdentifiers.length,0);
+  const merged=require('../js/st-sync-merge').preset(native,payload.presets,'inject').data;
+  assert.deepEqual(merged.prompts[0],foreign);
+  assert.equal(merged.prompt_order[0].order[0].enabled,true);
+  fresh.promptPresets=[{id:'preset_sections',blocks:[
+    {id:'sec_style',stIdentifier:'sec_pov',enabled:true,content:'Active'},
+    {id:'sec_pov',content:'Imported without provenance'},
+  ]}];
+  const active=syncPackage(fresh).presets[0];
+  assert.equal(active.disabledIdentifiers.length,0);
+  assert.equal(active.blocks[0].content,'Active');
+  fresh.sections.pov.sync={sec_pov:{base:{enabled:true}}};
+  assert.throws(()=>syncPackage(fresh),{code:'duplicate'});
 });
 
 test('advanced ST quick reply metadata, IDs and context links survive editing and packaging',async()=>{
@@ -250,4 +270,90 @@ test('malformed native content and staging failures leave the profile intact',as
   await assert.rejects(installBundle(root,files,io),{code:'ENOSPC'});
   assert.deepEqual((await fs.readdir(root)).sort(),['characters','worlds']);
   assert.deepEqual(await fs.readdir(path.join(root,'characters')),[]);
+});
+
+test('same-name card updates retain each native edition and its own runtime fields',async()=>{
+  const old=TAFormats.characterToCard({...card,description:'Prior'});
+  Object.assign(old,{chat:'chapter-3',fav:true,avatar:'target.png',last_chat:0});
+  Object.assign(old.data.extensions,{fav:true,plugin:{targetOnly:0},world:'My world'});
+  const v3={...old,spec:'chara_card_v3',spec_version:'3.0',chat:'v3-chat',
+    data:{...old.data,notes:'V3 only',group_only_greetings:['Special']}};
+  old.data.edition='V2 only';
+  const before=TAPng.writeCardVariants(pixel,{chara:old,ccv3:v3});
+  const incoming=await makeCard({...card,stMetadata:{extensions:{plugin:{added:false}}}});
+  const saved=before.slice(), source=incoming.slice();
+  const result=bundle.mergeCardPng(before,incoming);
+  assert.equal(result.ok,true);
+  const {chara,ccv3}=TAPng.cardVariants(result.bytes);
+  for (const edition of [chara,ccv3]) {
+    assert.equal(edition.data.description,card.description);
+    assert.equal(edition.description,card.description);
+    assert.equal(edition.data.extensions.fav,true);
+    assert.equal(edition.fav,true);
+    assert.equal(edition.avatar,'target.png');
+    assert.equal(edition.last_chat,0);
+    assert.equal(edition.data.extensions.plugin.targetOnly,0);
+    assert.equal(edition.data.extensions.world,'My world');
+  }
+  assert.equal(chara.data.extensions.plugin.added,false);
+  assert.equal(chara.chat,'chapter-3');
+  assert.equal(chara.data.edition,'V2 only');
+  assert.equal(chara.data.notes,undefined);
+  assert.equal(ccv3.chat,'v3-chat');
+  assert.equal(ccv3.data.notes,'V3 only');
+  assert.deepEqual(ccv3.data.group_only_greetings,['Special']);
+  assert.equal(ccv3.data.edition,undefined);
+  assert.deepEqual(bundle.mergeCardPng(result.bytes,incoming),result);
+  assert.deepEqual(before,saved);
+  assert.deepEqual(incoming,source);
+  for (const unsafe of [pixel,before.subarray(0,8),await makeCard({...card,name:'Somebody else'})]) {
+    const rejected=bundle.mergeCardPng(unsafe,incoming);
+    assert.equal(rejected.ok,false);
+    assert.ok(rejected.reason);
+    assert.equal(rejected.bytes,undefined);
+  }
+});
+
+test('structural checks require complete frames, dimensions and intact PNG chunks',async t=>{
+  // One-pixel raster samples encoded from a solid color with Pillow.
+  const samples={
+    jpg:'/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AK4AzIT/2Q==',
+    gif:'R0lGODdhAQABAIEAAP+AAQAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==',
+    webp:'UklGRjwAAABXRUJQVlA4IDAAAAAQAgCdASoBAAEAAUAmJaACdLoB+AH4AAPIAP7qKv/9581gOq/uNf+2hnVCX++YAAA=',
+    avif:'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKgAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAQAAAAEAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAMm1kYXQSAAoIGAAGiAhoNCAyHBTHh4ZlAgggnlAAAABIWtlc1eXXXUye0T/NXIA=',
+    png:pixel.toString('base64'),
+  };
+  for (const [ext,base64] of Object.entries(samples)) {
+    const image=Buffer.from(base64,'base64'), file='sprite.'+ext;
+    bundle.checkImage(file,image);
+    for (const length of [8,image.length-1]) assert.throws(()=>bundle.checkImage(file,image.subarray(0,length)),{code:'invalid-file'});
+    const at={jpg:image.indexOf(Buffer.from([255,192]))+5,gif:6,webp:26,avif:image.indexOf('ispe')+8,png:16}[ext];
+    image.fill(0,at,at+(ext==='avif'||ext==='png'?4:2));
+    if (ext==='png') image.writeUInt32BE(crc32(image.subarray(12,29)),29);
+    assert.throws(()=>bundle.checkImage(file,image),{code:'invalid-file'});
+  }
+  const bad=Buffer.from(pixel);
+  bad[45]^=1;
+  for (const bytes of [bad,Buffer.concat([pixel.subarray(0,33),pixel.subarray(-12)])]) {
+    assert.throws(()=>bundle.checkContent({path:expected[2],bytes}),{code:'invalid-file'});
+  }
+  const {root}=await fixture(t), files=await create();
+  await fs.mkdir(path.dirname(path.join(root,expected[2])));
+  await fs.writeFile(path.join(root,expected[2]),pixel);
+  files[2].bytes=pixel.subarray(0,8);
+  await assert.rejects(installBundle(root,files),{code:'invalid-file'});
+  assert.deepEqual(await fs.readFile(path.join(root,expected[2])),pixel);
+});
+
+test('quick reply import reserves numeric strings including zero before allocating absent or invalid IDs',()=>{
+  const source={name:'Replies',version:2,idIndex:'5',qrList:['0',2,'02',undefined,'bad'].map(id=>({id,label:'L',message:'M'}))};
+  const work=TAFormats.qrFromImport(source);
+  const output=TAFormats.qrToExport(work);
+  assert.deepEqual(work.replies.map(row=>row.stSettings.id),[0,2,6,7,8]);
+  assert.deepEqual(output.qrList.map(row=>row.id),[0,2,6,7,8]);
+  assert.equal(output.idIndex,8);
+  assert.equal(source.qrList[0].id,'0');
+  const single=TAFormats.qrToExport(TAFormats.qrFromImport({...source,qrList:source.qrList.slice(0,1)}));
+  assert.equal(single.qrList[0].id,0);
+  assert.equal(single.idIndex,5);
 });

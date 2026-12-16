@@ -1819,7 +1819,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
   function appendBlock(original,block){
     if(!original)return block;
-    if(('\n\n'+original+'\n\n').includes('\n\n'+block+'\n\n'))return original;
+    const bounded=text=>'\n\n'+text.replaceAll('\r\n','\n')+'\n\n';
+    if(bounded(original).includes(bounded(block)))return original;
     return original+'\n\n'+block;
   }
   function prepare(lib,plans,batchId,t){

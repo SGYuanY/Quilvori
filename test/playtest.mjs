@@ -156,6 +156,19 @@ test('invalid cached swipe roles, indices, text and nested snapshots are rejecte
   }
 });
 
+test('a selected swipe and its authoritative turn must agree even when both are individually valid',()=>{
+  const sent=P.appendUser(fresh(),'quay'),turn=P.buildTurn(sent,fixture);
+  const saved=P.markCaseSaved(P.addSwipe(P.finishTurn(sent,turn,'A'),turn,'B'),0);
+  assert.equal(P.validSession(plain(saved)),true);
+  for(const corrupt of [
+    (s,t)=>delete t.savedId,(s,t)=>t.savedId='other',(s,t)=>t.budget++,(s,t)=>t.expectations[0].active=false,
+    s=>s.turns.pop(),s=>s.turns.push({...s.turns[0]}),s=>delete s.turns[0].savedId,
+  ]){
+    const cached=plain(saved);corrupt(cached,cached.messages[2].swipes[1].turn);
+    assert.equal(P.validSession(cached),false,String(corrupt));
+  }
+});
+
 test('example blocks append only the adjacent player and selected answer, preserving existing text and zero card IDs',()=>{
   const sent=P.appendUser(fresh(),'One\nTwo'),turn=P.buildTurn(sent,fixture);
   const pair=freeze(P.addSwipe(P.finishTurn(sent,turn,'A','Private'),turn,'B\nMore','Hidden'));
@@ -165,6 +178,45 @@ test('example blocks append only the adjacent player and selected answer, preser
   assert.equal(P.appendExample(P.selectSwipe(pair,2,0),2,'Previous\n'),'Previous\n<START>\n{{user}}: One\nTwo\n{{char}}: A');
   assert.throws(()=>P.appendExample(pair,0),/stale/);assert.throws(()=>P.appendExample(pair,1),/stale/);
   assert.throws(()=>P.appendExample({...pair,cardId:null},2),/stale/);
+});
+
+test('example promotion checks the actual assembler, including speaker names, before changing a card',()=>{
+  const options={card,persona:fixture.personas[0]};
+  for(const [question,answer,unexpected] of [
+    ['Question','Notes\nSystem: Morning','system'],['Question','Hello\nUser: Mira','user'],
+    ['Question','Notes\n<START>\nMorning','system'],['Question','Notes\nReader：Hello','user'],
+    ['Question\nMara: Hello','Answer','assistant'],
+  ]){
+    const sent=P.appendUser(fresh(),question),pair=P.finishTurn(sent,P.buildTurn(sent,fixture),answer);
+    const preview=P.previewExample(pair,2,options);
+    assert.equal(preview.safe,false);assert.equal(preview.parsed.length,3);
+    assert.equal(preview.parsed[question.includes('\n')?1:2].role,unexpected);
+    assert.throws(()=>P.appendExample(pair,2,'',options),/exampleSplit/);
+    if(unexpected==='system')assert.throws(()=>P.appendExample(pair,2),/exampleSplit/);
+    const edited={...options,user:'Question',assistant:'Notes\r\n“System: Morning” from {{char}}'};
+    const mes_example=P.appendExample(pair,2,'',edited);
+    const reread=A.assemble({card:{...card,mes_example},persona:options.persona});
+    assert.deepEqual(plain(reread.blocks.filter(b=>b.slot==='examples').map(b=>[b.role,b.text])),
+      [['user','Question'],['assistant','Notes\n“System: Morning” from Mara']]);
+    assert.equal(pair.messages.at(-1).content,answer);
+  }
+});
+
+test('display substitutions follow SillyTavern 1.19 match and trim semantics inside the worker engine',()=>{
+  const engine=ctx.TAFormats.createRegexEngine(key=>key);
+  const trials=[
+    ['/A/g','AA','[$0]',[], '[A][A]'],
+    ['/(AB)/g','AB','{{mAtCh}}/$1',['B'],'A/A'],
+    ['/(?<tag>AB)(C)?/g','AB','B$<tag>$2$99',['B'],'BA'],
+    ['/(XY)/g','XY','text $1 + {{match}}',['X','Y'],'text  + '],
+    ['/A/g','A','$$ $& $0',[],'$$ $& A'],
+  ];
+  for(const [pattern,input,replaceString,trimStrings,expected] of trials){
+    const trial=engine.regexTrial(pattern,input,{playtest:true,replaceString,trimStrings});
+    assert.equal(trial.ok,true,trial.error);
+    assert.equal(trial.replaced,expected,replaceString);
+  }
+  assert.equal(engine.regexTrial('/A/g','A','[$0]').replaced,'[$0]','workshop trials still use native replacement strings');
 });
 
 test('case export verifies and replays the sent input, excluding the answer, draft and runtime-only expectations',()=>{

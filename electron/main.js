@@ -14,7 +14,7 @@ const cardFiles = require('./card-sync');
 const {targetAliases} = require('./sync-file');
 const syncDirectories = require('./sync-directory');
 const personaFiles = require('./persona-sync');
-const stSync = require('./st-sync');
+const {createSync} = require('./st-sync');
 const themeInstall = require('./theme-install');
 const themeCatalog = require('../js/theme-catalog');
 const { MAX_BYTES: themeLimit } = require('../js/theme-format');
@@ -30,6 +30,7 @@ const primaryInstance = app.requestSingleInstanceLock();
 let mainWindow = null;
 
 const folders = createFolderScan(path.join(app.getPath('userData'), 'folders.json'), fs.promises);
+const stSync=createSync(app.getPath('userData'));
 const restorePoints=createRestorePoints(app.getPath('userData'));
 const fileServices={characters:cardFiles.createCardSync(app.getPath('userData')),worldBooks:worldFiles.createWorldSync(app.getPath('userData'))};
 const selectedFiles=syncDirectories.createSyncDirectory(fileServices);

@@ -22,7 +22,7 @@
   type Hit = {entry:Entry;reason?:string;hits?:string[];secondary?:string[];activation?:string};
   type Size = {tokens:number;share:number};
   type Assembly = {byCategory:Record<string,Size>;totalTokens:number;contextWindow:number;overLimit:boolean;
-    blocks:{included:boolean;text:string;role:Role}[];
+    blocks:{included:boolean;text:string;role:Role;slot:string}[];
     simulation:{selected:Hit[];skipped:Hit[];verifyInST:{entry:Entry;reasons:string[]}[];budgetUsed:number;limit:number}};
   type Expectation = {id:Id;name:string;active:boolean};
   type Evidence = {id:Id;name:string;kind:'constant'|'triggered'|'skipped';reason:string;hits:string[];verify:string[]};
@@ -31,7 +31,7 @@
   type Turn = Controls & {bookId:Id|null;inputCount:number;storyScene?:Scene;expectations:Expectation[];savedId?:Id};
   type Session = Selection & {version:1;storyChoices:StoryChoice[];messages:Message[];turns:Turn[];lastInspection?:Inspection};
   const app=globalThis as typeof globalThis & {
-    TAStore:{byId<T extends {id:Id}>(rows:readonly T[],id:unknown):T|null;sameId(a:unknown,b:unknown):boolean};
+    TAStore:{byId<T extends {id:Id}>(rows:readonly T[],id:unknown):T|null;sameId(a:unknown,b:unknown):boolean;sameValue(a:unknown,b:unknown):boolean};
     TAStoryRules?:{rule(e:Entry):Rule|null;authoredEnabled(e:Entry):boolean;marker(r:Rule,c:Choice,text:string):Marker|null;
       decision(r:Rule,m:unknown[],speaker:string):{status:string}};
     TAStoryTurn:{captureScene(trace:{speaker:string;messages:{mes:string;is_user:boolean;extra?:{quilvori_story_event:Marker}}[]}):Scene};
@@ -169,12 +169,27 @@
       {...message,swipes:message.swipes.map((candidate,i)=>i===message.swipeIndex?{...candidate,turn:saved}:candidate)}:message);
     return {...session,messages,turns:[...session.turns.slice(0,-1),saved]};
   }
-  function appendExample(session:Session,index:number,previous=''):string {
+  type ExampleOptions = {card?:Card;persona?:Persona|null;user?:string;assistant?:string};
+  function previewExample(session:Session,index:number,options:ExampleOptions={}) {
     const player=session.messages[index-1],reply=session.messages[index];
     if(!validId(session.cardId) || !integer(index) || player?.role!=='user' || reply?.role!=='assistant' ||
         reply.greeting || !player.content.trim() || !reply.content.trim())throw Error('playtest.stale');
+    const user=options.user ?? player.content,assistant=options.assistant ?? reply.content;
+    const block='<START>\n{{user}}: '+user+'\n{{char}}: '+assistant;
+    // Send the same pair through the example parser and literal history. Both
+    // paths expand speaker macros, but only examples may split a message.
+    const messages:WireMessage[]=[{role:'user',content:user},{role:'assistant',content:assistant}];
+    const {blocks}=app.TAContextAssembler.assemble({...session,book:null,preset:null,persona:options.persona ?? null,
+      card:{id:session.cardId,name:options.card?.name,mes_example:block},messages});
+    const turns=(slot:string)=>blocks.filter(b=>b.slot===slot && b.included).map(b=>({role:b.role,content:b.text.replaceAll('\r\n','\n')}));
+    const parsed=turns('examples'),safe=parsed.length===2 && app.TAStore.sameValue(parsed,turns('history'));
+    return {block,parsed,safe};
+  }
+  function appendExample(session:Session,index:number,previous='',options:ExampleOptions={}):string {
+    const {block,safe}=previewExample(session,index,options);
+    if(!safe)throw Error('playtest.exampleSplit');
     const separator=previous && !previous.endsWith('\n')?'\n':'';
-    return previous+separator+'<START>\n{{user}}: '+player.content+'\n{{char}}: '+reply.content;
+    return previous+separator+block;
   }
   function editMessage(session:Session,index:number,text:string):Session {
     const original=session.messages[index];
@@ -221,7 +236,7 @@
       (t.savedId===undefined || validId(t.savedId)) && Array.isArray(t.expectations) &&
       t.expectations.every(e=>object(e) && validId(e.id) && typeof e.name==='string' && typeof e.active==='boolean');
   }
-  function validSwipes(m:Record<string,unknown>,index:number,previous:unknown) {
+  function validSwipes(m:Record<string,unknown>,index:number,previous:unknown,turn:Turn|undefined) {
     if(m.swipes===undefined)return m.swipeIndex===undefined;
     if(m.role!=='assistant' || m.greeting || !object(previous) || previous.role!=='user' ||
         !Array.isArray(m.swipes) || m.swipes.length<2 || !integer(m.swipeIndex) || m.swipeIndex>=m.swipes.length)return false;
@@ -230,19 +245,23 @@
       (s.reasoning===undefined || typeof s.reasoning==='string') &&
       (s.turn===undefined ? i===0 && s.inspection===undefined :
         isTurn(s.turn,index+1) && s.turn.inputCount===index && (i===0 && s.inspection===undefined || isInspection(s.inspection)))) &&
-      selected.content===m.content && selected.reasoning===m.reasoning;
+      selected.content===m.content && selected.reasoning===m.reasoning && app.TAStore.sameValue(selected.turn,turn);
   }
   function validSession(v:unknown):v is Session {
     if(!object(v) || v.version!==1 || !controlValues(v) || !integer(v.greetingIndex) || typeof v.manualBook!=='boolean' ||
         ![v.cardId,v.bookId,v.personaId,v.presetId].every(id=>id===null || validId(id)) ||
-        !Array.isArray(v.messages) || !v.messages.every((m,i,rows)=>message(m) &&
-          (m.reasoning===undefined || typeof m.reasoning==='string') && validSwipes(m,i,rows[i-1])))return false;
-    const count=v.messages.length;
-    return Array.isArray(v.storyChoices) && v.storyChoices.every(c=>object(c) && integer(c.index) && c.index<count &&
+        !Array.isArray(v.messages) || !Array.isArray(v.turns))return false;
+    const count=v.messages.length,turns=new Map<number,Turn>();
+    for(const turn of v.turns){
+      if(!isTurn(turn,count) || turns.has(turn.inputCount))return false;
+      turns.set(turn.inputCount,turn);
+    }
+    return v.messages.every((m,i,rows)=>message(m) && (m.reasoning===undefined || typeof m.reasoning==='string') &&
+        validSwipes(m,i,rows[i-1],turns.get(i))) &&
+      Array.isArray(v.storyChoices) && v.storyChoices.every(c=>object(c) && integer(c.index) && c.index<count &&
         validId(c.bookId) && validId(c.entryId) && isMarker(c.marker)) &&
-      Array.isArray(v.turns) && v.turns.every(t=>isTurn(t,count)) &&
       (v.lastInspection===undefined || isInspection(v.lastInspection));
   }
   Object.assign(globalThis,{TAPlaytest:{greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,finishTurn,
-    regenerateState,addSwipe,selectSwipe,markCaseSaved,appendExample,editMessage,toDialogueTest,validSession}});
+    regenerateState,addSwipe,selectSwipe,markCaseSaved,previewExample,appendExample,editMessage,toDialogueTest,validSession}});
 })();

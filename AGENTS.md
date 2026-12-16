@@ -4,7 +4,7 @@
 
 ## 1. 生成文件边界
 
-严禁手工编辑以下 24 个生成产物。必须修改对应的 `src/` 源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)。
+严禁手工编辑以下 25 个生成产物。必须修改对应的源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)，构建时会核对这份清单。
 
 ```text
 js/formats.js
@@ -31,7 +31,10 @@ js/context-assembler.js
 js/playtest.js
 js/writing-references.js
 js/linked-review.js
+extensions/quilvori-story/pack.js
 ```
+
+多数生成产物来自 `src/`。`extensions/quilvori-story/pack.js` 使用 `js/store.js`、`js/prompt-presets.js`、`js/st-bundle.js`、`js/st-pack.js` 中的 `<st-pack>` 片段，以及完整的 `js/png.js`、`js/st-sync-merge.js`。修改这些输入后还需一并生成 `js/story-kit.js`。
 
 共享剧情规则只改 `src/story/rules.ts`。剧情扩展包还读取 `extensions/quilvori-story/` 下的手写扩展文件和根目录 `LICENSE`，变更这些输入后也要重新生成。见 [scripts/build-story-kit.mjs](scripts/build-story-kit.mjs)。
 若变更各页共享的脚本或加载顺序，修改 `index.html` 的共享脚本块，用同一构建命令同步其他入口页，并一并提交。

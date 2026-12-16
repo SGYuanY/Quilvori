@@ -62,7 +62,14 @@ test('native preset order, world slots, example turns, note and post-history blo
   assert.deepEqual(text(a),['P1','P2','FIRST','PERSONA','SYSTEM','DESC','TRAIT','SCENE','AFTER','EM1','Hi','Hello\nagain','EM2','AN1','AN','AN2','History','CARD END','TAIL']);
   assert.deepEqual(Array.from(a.blocks.filter(b=>b.slot==='examples'),b=>b.role),['user','assistant']);
   assert.equal(a.blocks.find(b=>b.text==='FIRST').source.itemId,0);
-  assert.equal(a.blocks.find(b=>b.text==='P2').source.itemId,0);
+  // An unaccepted import uses the native string key. Once the editor assigns a
+  // library ID, the source link follows that ID even when it is numeric zero.
+  assert.equal(a.blocks.find(b=>b.text==='P2').source.itemId,'0');
+  const accepted=structuredClone(input);
+  accepted.preset.blocks.find(block=>block.stIdentifier===0).id=0;
+  const local=assemble(freeze(accepted));
+  assert.equal(local.blocks.find(b=>b.text==='P2').source.itemId,0);
+  assert.deepEqual(text(local),text(a));
   assert.equal(a.blocks.find(b=>b.text==='DESC').source.id,0);
   assert.equal(new Set(a.blocks.map(b=>b.id)).size,a.blocks.length);
 });

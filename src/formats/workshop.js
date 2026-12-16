@@ -36,7 +36,7 @@
 
   function regexToExport(scripts) {
     return (scripts || []).map((script) => blankRegex({
-      id: script.id,
+      id: script.stId ?? script.id,
       scriptName: script.scriptName || '',
       findRegex: script.findRegex || '',
       replaceString: script.replaceString || '',
@@ -63,6 +63,9 @@
       throw new Error('请选择包含正则脚本的 SillyTavern JSON 文件。');
     }
     return list.map((script) => blankRegex({
+      // The editor assigns a new library ID on acceptance. Keep ST's identity
+      // separately so a later rename still resolves the original regex preset.
+      ...((Number.isSafeInteger(script.id) || (typeof script.id === 'string' && script.id.trim())) ? {stId:script.id} : {}),
       scriptName: script.scriptName || script.name || '未命名脚本',
       findRegex: script.findRegex || '',
       replaceString: script.replaceString || '',
@@ -95,21 +98,26 @@
     }
   }
 
+  // ST adds two to the maximum of idIndex and all stored IDs when appending.
+  function nativeReplyId(value) {
+    const id = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    return Number.isSafeInteger(id) && id >= 0 && id <= Number.MAX_SAFE_INTEGER - 2 ? id : undefined;
+  }
+
   function qrToExport(set) {
     const list = set.replies || [], original = set.stSettings;
-    const validId = id => Number.isSafeInteger(id) && id >= 0;
-    const reserved = new Set(list.map(reply=>reply.stSettings?.id).filter(validId)), used = new Set();
-    let highest = validId(original?.idIndex) ? original.idIndex : 0;
+    const reserved = new Set(list.map(reply=>nativeReplyId(reply.stSettings?.id)).filter(id=>id!==undefined)), used = new Set();
+    let highest = nativeReplyId(original?.idIndex) ?? 0;
     for (const id of reserved) highest = Math.max(highest,id);
-    let next = highest < Number.MAX_SAFE_INTEGER ? highest + 1 : 1;
-    let allocated = false;
+    const nextId = n => n < Number.MAX_SAFE_INTEGER - 2 ? n + 1 : 1;
+    let next = nextId(highest);
     function replyId(reply) {
-      const old = reply.stSettings?.id;
-      if (validId(old) && !used.has(old)) { used.add(old); return old; }
-      while (reserved.has(next) || used.has(next)) next = next < Number.MAX_SAFE_INTEGER ? next + 1 : 1;
+      const old = nativeReplyId(reply.stSettings?.id);
+      if (old !== undefined && !used.has(old)) { used.add(old); return old; }
+      while (reserved.has(next) || used.has(next)) next = nextId(next);
       const id = next;
-      next = id < Number.MAX_SAFE_INTEGER ? id + 1 : 1;
-      used.add(id); highest = Math.max(highest,id); allocated = true;
+      next = nextId(id);
+      used.add(id); highest = Math.max(highest,id);
       return id;
     }
     const qrList = list.map(reply => {
@@ -128,8 +136,7 @@
       disableSend:false, placeBeforeInput:false, injectInput:false, color:list[0]?.color || '', onlyBorderColor:false,
     };
     const result = {...base,version:2,name:set.name || '快捷回复',qrList};
-    if (!original) result.idIndex = list.length + 1;
-    else if (allocated || !validId(original.idIndex)) result.idIndex = highest;
+    result.idIndex = original ? highest : Math.max(highest,list.length + 1);
     return result;
   }
 
@@ -138,7 +145,9 @@
     if (!Array.isArray(source) || source.some(reply => !reply || typeof reply !== 'object' || Array.isArray(reply) ||
         !['label','title','message','mes'].some(key=>typeof reply[key]==='string'))) throw new Error('快捷回复里没有 qrList');
     const native = Array.isArray(json.qrList);
-    return {
+    // Older exports may lack IDs. Use the same collision-free allocator on
+    // import and export, before local IDs are assigned by the editor.
+    const imported = {
       name: json.name || '导入的快捷回复',
       ...(native ? {stSettings:otherFields(json,['name','qrList'])} : {}),
       replies: source.map(reply => ({
@@ -149,6 +158,12 @@
         ...(native ? {stSettings:otherFields(reply,['label','title','message'])} : {}),
       })),
     };
+    if (native) {
+      const {qrList,idIndex} = qrToExport(imported);
+      imported.stSettings.idIndex = idIndex;
+      imported.replies.forEach((reply,index)=>{ reply.stSettings.id = qrList[index].id; });
+    }
+    return imported;
   }
 
   function talkativeness(value) {
@@ -957,7 +972,19 @@
       }
       let replaced = '';
       try {
-        replaced = text.replace(described.pattern, replacement || '');
+        if (replacement?.playtest === true) {
+          const template = replacement.replaceString.replace(/\{\{match\}\}/gi, '$0');
+          replaced = text.replace(described.pattern, (...args) => {
+            const named = typeof args.at(-1) === 'object' ? args.at(-1) : null;
+            const count = args.length - (named ? 3 : 2);
+            return template.replace(/\$(\d+)|\$<([^>]+)>/g, (_, number, name) => {
+              let value = number ? (Number(number) < count ? args[Number(number)] : '') : named?.[name];
+              if (!value) return '';
+              for (const trim of replacement.trimStrings) value = value.replaceAll(trim, '');
+              return value;
+            });
+          });
+        } else replaced = text.replace(described.pattern, replacement || '');
       } catch (error) {
         return Object.assign({ matches, replaced: '', unmatched: [], miss: false, error: '替换式写不通。$ 后面要接组号，例如 $1。', ok: false }, described);
       }

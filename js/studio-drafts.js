@@ -83,24 +83,30 @@
     changed();
   }
   async function write(change,guardLibrary=false){
-    const db=root.TALibraryDB.database();
+    const library=root.TALibraryDB,db=library.database(),expected=generation;
     if(!db)throw new Error('草稿存储不可用');
-    await new Promise((resolve,reject)=>{
-      const tx=db.transaction(['drafts','library'],'readwrite'),expected=generation;
+    const transact=matchesHead=>new Promise((resolve,reject)=>{
+      const tx=db.transaction(['drafts','library'],'readwrite');
       let failure;
       const control=tx.objectStore('library');
-      const head=guardLibrary?control.get('current'):null,expectedHead=guardLibrary?root.TALibraryDB.revision():null;
+      const head=guardLibrary?control.get('current'):null;
       const epoch=control.get('creationEpoch');
       epoch.onsuccess=()=>{
-        if((epoch.result??0)!==expected || (head && (head.result?.seq??0)!==expectedHead)){
+        if((epoch.result??0)!==expected || (head && !matchesHead(head.result))){
           failure=new Error('草稿已在另一窗口更新，请重新打开。');tx.abort();return;
         }
-        root.TALibraryDB.touchWork(tx);
+        library.touchWork(tx);
         writeTo(tx.objectStore('drafts'),change,error=>{failure=error;tx.abort();});
       };
       tx.oncomplete=resolve;
       tx.onabort=()=>reject(failure || tx.error || new Error('草稿存储不可用'));
     });
+    if(library.enqueueDraftWrite)await library.enqueueDraftWrite(transact);
+    else {
+      // Standalone draft stores have no local library write queue.
+      const revision=guardLibrary?library.revision():null;
+      await transact(head=>(head?.seq??0)===revision);
+    }
     committed(change);
   }
   async function keep(plan,guardLibrary=false){
