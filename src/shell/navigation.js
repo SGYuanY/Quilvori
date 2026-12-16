@@ -1,0 +1,264 @@
+  // Route captions, sidebar, search and navigation within the current document.
+
+  function routeMeta() {
+    return ROUTES.find((route) => route.id === state.route) || ROUTES[0];
+  }
+
+  function localizedCaption(key, englishTitle) {
+    const i18n = root.TAI18n;
+    const locale = i18n?.prefs.lang || 'zh';
+    const name = locale === 'en' && englishTitle ? englishTitle : (i18n?.t(key) || key);
+    const subtitle = locale === 'zh' ? (englishTitle || i18n?.t(key, undefined, 'en')) : '';
+    return { name, lang: locale === 'zh' ? 'zh-CN' : locale, subtitle: subtitle === name ? '' : subtitle };
+  }
+
+  function captionLines(caption, navigation = false) {
+    const primary = `<span${navigation ? ' data-label' : ''} lang="${caption.lang}">${esc(caption.name)}</span>`;
+    return caption.subtitle ? primary + `<small lang="en">${esc(caption.subtitle)}</small>` : primary;
+  }
+
+  function pageTitleMarkup(meta = routeMeta()) {
+    return `<span class="qc-title-pair" data-no-translate>${captionLines(localizedCaption(meta.title,meta.englishTitle))}</span>`;
+  }
+
+  let lastRail;
+  function paintRail() {
+    const host = document.getElementById('rail-cast');
+    if (!host || !state.lib) return;
+    const cards = state.lib.characters || [], size = 18;
+    const selectedPage = Math.max(0,Math.floor(cards.findIndex(row=>row.id===state.sel.character)/size));
+    if (state.railSelected !== state.sel.character) state.railPage = selectedPage;
+    state.railSelected = state.sel.character;
+    const pages = Math.max(1,Math.ceil(cards.length/size)), page = Math.min(pages-1,state.railPage || 0);
+    const visible = cards.slice(page*size,(page+1)*size);
+    const labels=visible.map(card=>[card.id,card.name,assetById(card.avatarAssetId)?.dataUrl]);
+    const lang=root.TAI18n?.prefs.lang,selected=state.sel.character;
+    if(lastRail && lastRail.host===host && lastRail.page===page && lastRail.pages===pages && lastRail.lang===lang &&
+        lastRail.selected===selected && lastRail.rows.length===labels.length &&
+        labels.every((row,i)=>row.every((value,j)=>value===lastRail.rows[i][j])))return;
+    lastRail={host,page,pages,lang,selected,rows:labels};
+    host.innerHTML = visible.map((character) => {
+      const avatar = assetById(character.avatarAssetId);
+      const face = avatar ? `<img alt="" loading="lazy" decoding="async" src="${esc(imageUrl(avatar))}">` : `<span>${esc((character.name || '名').slice(0, 1))}</span>`;
+      const on = state.sel.character === character.id ? ' on' : '';
+      return `<button type="button" class="rail-char${on}" data-char="${esc(character.id)}">${face}<b data-no-translate>${esc(character.name || '未命名')}</b></button>`;
+    }).join('') + (pages>1 ? `<div class="row"><button class="btn btn-small" data-prev aria-label="${esc(root.TAI18n.t('上一页'))}" ${page?'':'disabled'}>‹</button><small>${page+1}/${pages}</small><button class="btn btn-small" data-next aria-label="${esc(root.TAI18n.t('下一页'))}" ${page+1<pages?'':'disabled'}>›</button></div>` : '');
+    host.querySelector('[data-prev]')?.addEventListener('click',()=>{state.railPage=page-1;paintRail();});
+    host.querySelector('[data-next]')?.addEventListener('click',()=>{state.railPage=page+1;paintRail();});
+    host.querySelectorAll('[data-char]').forEach((button) => {
+      button.onclick = () => root.TASearch.open({kind:'character',id:button.dataset.char,field:'name'});
+    });
+  }
+
+  function paintChrome() {
+    document.body.classList.toggle('collection-page', state.route === 'home');
+    applyTheme();
+    const meta = routeMeta();
+    const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
+    document.getElementById('eyebrow').textContent = meta.eyebrow;
+    const title = document.getElementById('title');
+    title.innerHTML = pageTitleMarkup(meta);
+    const blurb = document.getElementById('blurb');
+    if (blurb) blurb.textContent = tr(meta.blurb || '');
+    const search = document.getElementById('search');
+    search.parentElement.hidden = false;
+    search.placeholder = tr('搜索角色卡、人设、世界书等');
+    search.ariaLabel = search.placeholder;
+    const searchNote = document.getElementById('search-note');
+    if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
+    document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
+      const route = ROUTES.find((item) => item.id === control.dataset.nav);
+      if (route) control.classList.toggle('on', route.id === state.route);
+      const caption = localizedCaption(route ? route.label : control.dataset.shellCaption);
+      const host = control.querySelector('.nav-caption');
+      if (host.lang === caption.lang) return;
+      host.lang = caption.lang;
+      host.innerHTML = captionLines(caption,true);
+      control.title = caption.name;
+      control.setAttribute('aria-label',caption.name);
+    });
+    const peopleCount = document.querySelector('[data-people-count]');
+    if (peopleCount) peopleCount.textContent = state.lib.characters.length;
+    const rail = document.getElementById('rail-cast');
+    if (rail) rail.hidden = !!state.peopleCollapsed;
+    if (!state.peopleCollapsed) paintRail();
+    const importCard = document.querySelector('[data-shell="import-card"]');
+    const importBook = document.querySelector('[data-shell="import-book"]');
+    const settingsButton = document.querySelector('[data-shell="settings"]');
+    const demoButton = document.querySelector('[data-shell="demo"]');
+    const clearButton = document.querySelector('[data-shell="clear"]');
+    const footNote = document.querySelector('.nav-foot .note');
+    if (importCard) importCard.textContent = tr('导入角色卡');
+    if (importBook) importBook.textContent = tr('导入世界书');
+    if (settingsButton) settingsButton.textContent = tr('设置');
+    root.TASystemMessagePanel?.paintBadge();
+    if (demoButton) demoButton.textContent = tr('载入示例');
+    if (clearButton) clearButton.textContent = tr('清空库');
+    if (footNote) footNote.textContent = tr('示例会替换当前库。清空只删这台浏览器里的稿。');
+    paintFolders();
+    if (root.TAI18n) root.TAI18n.apply();
+  }
+
+  function renderStage() {
+    boundWork = {library:state.lib};
+    const stage = document.getElementById('stage');
+    paintChrome();
+    paintSave();
+    const view = views[state.route] || views.home;
+    stage.innerHTML = '';
+    stage.ondragover = null;
+    stage.ondrop = null;
+    try {
+      closeSelect();
+      if (activeAddress?.route === state.route) {
+        const wasMissing = state.missingAttachment;
+        state.missingAttachment = !addressAvailable(activeAddress);
+        if (wasMissing && !state.missingAttachment) selectAddress(activeAddress);
+      }
+      if(state.missingAttachment){
+        stage.append(empty(root.TAI18n.t('workPage.missing'),'',root.TAI18n.t(routeMeta().label),()=>go(state.route)));
+      }else view(stage);
+      if(state.route==='home' && state.collectionWork){
+        stage.refreshDraftShelf=()=>stage.querySelector('[data-work-page]')?.refreshDrafts?.();
+      } else if (['home','characters','lore'].includes(state.route) && root.TAStudioDrafts) {
+        stage.refreshDraftShelf=root.TAStudioDrafts.mount(stage,{characters:'character',lore:'world'}[state.route]);
+      } else stage.refreshDraftShelf=null;
+      if (root.TAWorkspace) root.TAWorkspace.enhance(stage);
+      if (root.TAI18n) {
+        root.TAI18n.localize(document.getElementById('app'));
+        root.TAI18n.localize(document.getElementById('modal-root'));
+      }
+      root.TASearch?.focus(stage, state.route);
+      root.TAEditorCopilotPanel?.sync();
+      sweepPreviews();
+    } catch (error) {
+      console.error(error);
+      stage.innerHTML = `<div class="paper empty"><h3>这一页没有画出来</h3><p>${esc(error.message)}</p></div>`;
+    }
+  }
+
+  function pageHref(id) {
+    return id === 'home' ? 'index.html' : `${id}.html`;
+  }
+
+  function paintGlobalSearch(query, offset = 0) {
+    const host = document.getElementById('search-results');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!String(query || '').trim() || !state.lib) return;
+    const search = root.TASearch, size = 12;
+    const { items, more } = search.page(search.matches(state.lib, query), offset, size);
+    for (const hit of items) {
+      const link = document.createElement('a'), name = document.createElement('strong'), detail = document.createElement('small');
+      link.href = search.href(hit.target); link.dataset.noTranslate = '';
+      name.textContent = hit.title || root.TAUI.t('未命名');
+      detail.textContent = search.describe(hit);
+      link.append(name, detail);
+      link.onclick = event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault(); search.open(hit.target);
+      };
+      host.append(link);
+    }
+    if (!items.length) {
+      const note = document.createElement('span'); note.textContent = root.TAUI.t('没有找到匹配的内容'); host.append(note);
+    }
+    if (offset || more) {
+      const pages = document.createElement('div'); pages.className = 'search-pages';
+      for (const [step, label, available] of [[-1, '上一页', offset > 0], [1, '下一页', more]]) {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-small';
+        button.textContent = root.TAUI.t(label); button.disabled = !available;
+        button.onclick = () => { paintGlobalSearch(query, offset + size * step); host.querySelector('a')?.focus(); };
+        pages.append(button);
+      }
+      host.append(pages);
+    }
+  }
+
+  function openAddress(value, push = true) {
+    const address=setAddress(value,push);
+    if(!address)return false;
+    visitAddress(address.route,address.url);
+    return true;
+  }
+  function attachmentAt(route,url) {
+    let id;
+    try { id=decodeURIComponent(url.hash.slice(1)); } catch { return null; }
+    return TAStore.byId(state.lib[route==='assets'?'assets':'quickReplySets'],id);
+  }
+  function addressAvailable({route,url}) {
+    if(!url?.hash)return true;
+    if(route==='assets' || route==='quick')return !!attachmentAt(route,url);
+    return root.TASearch?.hasAddress?.(route,url)!==false;
+  }
+  function selectAddress({route,url}) {
+    if (!url?.hash) return;
+    if (route==='assets' || route==='quick') {
+      const item=attachmentAt(route,url);
+      if (item) { state.sel[route==='assets'?'asset':'qr']=item.id; if(route==='assets')state.assetKind='all'; }
+    } else root.TASearch?.restoreAddress(route,url);
+  }
+  function visitAddress(route,url) {
+    activeAddress={route,url};
+    selectAddress(activeAddress);
+    const work=root.TAWorkPage?.readAddress(route,url);
+    const tool=url?.searchParams.get('tool');
+    if(route==='studio' && tool==='create-kit')root.NIJANStudio.selectKit();
+    const cardTool=route==='characters' && ['lore-extractor','publish-kit'].includes(tool);
+    if(cardTool)state.cardView='edit';
+    show(route,work);
+    if(cardTool)document.querySelector('#stage [data-act="'+tool+'"]')?.click();
+    const part=url?.searchParams.get('part');
+    if(part)root.TAWorkPage?.focusPart(document.getElementById('stage'),part);
+  }
+  function followLocation() {
+    if (lastAddress === location.href && lastAddress) return;
+    const raw = (location.hash || '').slice(1), modern = raw.startsWith('/');
+    const fragment = modern ? raw.slice(1) : raw;
+    const separator = fragment.indexOf('?');
+    const route = separator < 0 ? fragment : fragment.slice(0,separator);
+    const params = separator < 0 ? null : new URLSearchParams(fragment.slice(separator+1));
+    const entry = document.body.dataset.page;
+    const address = typeof location.href === 'string' ? new URL(location.href) : null;
+    const isRoute = ROUTES.some(row => row.id === route);
+    // Standalone pages historically put an entity ID in the hash. A leading
+    // slash distinguishes navigation fragments from those saved links.
+    if (isRoute && (modern || !entry)) {
+      const target = address && new URL(pageHref(route),address);
+      if(target){target.search = params?.get('fields') || ''; target.hash = params?.get('entity') || '';}
+      lastAddress=location.href || ''; visitAddress(route,target); return;
+    }
+    lastAddress=location.href || '';
+    visitAddress(entry || (isRoute ? route : 'home'),address);
+  }
+  function go(id) {
+    const next = ROUTES.some(route=>route.id===id) ? id : 'home';
+    return openAddress(pageHref(next));
+  }
+
+  function show(id,work=null) {
+    saveShelfPosition();
+    if (state.route === 'studio' && id !== 'studio') root.NIJANStudio?.flushPersist?.();
+    if (state.route !== id) root.NIJANOrganizePanel?.hideForNavigation();
+    state.route = ROUTES.some((route) => route.id === id) ? id : 'home';
+    const tools = document.querySelector('.nav-tools');
+    if (tools?.querySelector(`[data-nav="${state.route}"]`)) tools.open = true;
+    state.missingAttachment=false;
+    state.collectionWork=state.route==='home'?work:null;
+    if(work && root.history?.state?.originShelf)state.collectionView={...root.history.state.originShelf};
+    if(state.route==='home' && !work && root.history?.state?.shelf)state.collectionView={...root.history.state.shelf};
+    state.query = '';
+    const search = document.getElementById('search');
+    if (search) search.value = '';
+    paintGlobalSearch('');
+    const slip = document.getElementById('export-slip');
+    if (slip) slip.innerHTML = '';
+    const stage = document.getElementById('stage');
+    if (stage) stage.scrollTop = 0;
+    renderStage();
+    const shelf=state.collectionView;
+    if(state.route==='home' && !work && shelf && stage){
+      if(shelf.focused)stage.querySelector('[data-collection-type="'+CSS.escape(shelf.focused.kind)+'"][data-collection-open="'+CSS.escape(String(shelf.focused.id))+'"]')?.focus({preventScroll:true});
+      stage.scrollTop=shelf.scroll || 0;
+    }
+  }

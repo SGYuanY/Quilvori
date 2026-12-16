@@ -1,0 +1,511 @@
+// Propose, inspect and apply changes to existing work and individual draft fields.
+function createStudioEdits(ctx) {
+  function openPair(kind,id) {
+    const s=data();
+    root.TAPairReviewPanel.openWork(s,lib(),kind,id);
+    if(!ctx.controller)s.status='';
+    persist();UI().go('studio');
+  }
+  // Kept locally with interrupted requests, outside the model's input.
+  function pairRevision(plan){
+    return {planId:plan.id,revision:plan.pair.revision ?? plan.id,
+      states:plan.operations.map(op=>op.applied?'applied':op.rejected?'rejected':'pending')};
+  }
+  function savePairResult(context,result,guard){
+    const s=data(),core=root.TAPairReview;
+    const fresh=core.proposal(lib(),context,result,root.TAStore.uid);
+    const scope=JSON.stringify(['pair-review',fresh.pair.cardId,fresh.pair.bookId,context.intent,fresh.pair.entryIds]);
+    if(!guard?.planId){
+      if(context.rewrite)throw Error('pair.stale');
+      rememberPlan(fresh,result,scope);return fresh;
+    }
+    const prior=s.plans.find(p=>p.task==='pair-review' && p.id===guard.planId);
+    if(!prior || !AI().same(guard,pairRevision(prior)))throw Error('pair.stale');
+    const index=context.rewrite?.index,combined=core.combine(prior,fresh,index);
+    combined.pair.revision=root.TAStore.uid('review');
+    // Keep the original proposal id and operation keys so Undo still finds them.
+    Object.assign(prior,combined);
+    if(index===undefined){
+      prior.scope=scope;delete prior.followUpNote;delete prior.rewriteNotes;
+    }else if(prior.rewriteNotes)delete prior.rewriteNotes[index];
+    persist();return prior;
+  }
+  async function requestPair(intent,previous,indices,options={}) {
+    const s=data(),p=root.TAPairReviewPanel.selection(s,lib());
+    let context;
+    try {
+      const card=root.TAStore.byId(lib().characters,p.cardId),book=root.TAStore.byId(lib().worldBooks,p.bookId);
+      const rewrite=options.rewriteIndex!==undefined,followUp=rewrite || !!options.followUpInstruction,prior=previous?.pair;
+      let range=p.entries;
+      if(prior && (!s.plans.includes(previous) || !root.TAStore.sameId(prior.cardId,card?.id) ||
+        !root.TAStore.sameId(prior.bookId,book?.id)))throw Error('pair.stale');
+      if(followUp && prior.entryIds!==null){
+        const key=root.TAStore.idKey,reviewed=new Set(prior.entryIds.map(key)),selected=range===null?null:new Set(range.map(key));
+        for(const op of previous.operations)if(op.kind==='add-entry' && op.applied)reviewed.add(key(op.value.id));
+        range=book.entries.filter(e=>reviewed.has(key(e.id)) && (!selected || selected.has(key(e.id)))).map(e=>e.id);
+      }
+      context={...root.TAPairReview.manuscripts(card,book,range,followUp),intent,instruction:previous?.request ?? p.note.trim(),language:document.documentElement.lang || 'en'};
+      if(prior?.clarifications || options.clarifications)context.clarifications=options.clarifications ?? prior.clarifications;
+      if(rewrite){
+        Object.assign(context,root.TAPairReview.rewrite(previous,options.rewriteIndex,options.followUpInstruction,context));
+      }else if(followUp){
+        Object.assign(context,root.TAPairReview.followup(previous,options.followUpInstruction));
+      }else if(previous){
+        const pair=previous.pair;
+        const currentIds=context.book.scope.mode==='full'?null:context.book.entries.map(entry=>entry.id);
+        if(JSON.stringify(currentIds?.map(String))!==JSON.stringify(pair.entryIds?.map(String)))throw Error('pair.stale');
+        if(!options.clarifications){
+          if(!indices?.length)throw Error('pair.pickAdvice');
+          root.TAPairReview.checkSources(lib(),previous,indices);
+          context.selectedAdvice=indices.map(i=>{const {title,advice,sources}=previous.result.suggestions[i];return {title,advice,sources};});
+        }
+      }
+    } catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
+    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : undefined;
+    let created;
+    await execute('pair.running',async(signal,active)=>{
+      const result=await root.NIJANModel.runTask('pair-review',context,{signal,label:'pair.title',workBatch:guard});
+      if(!active())return;
+      // runTask has validated the individual suggestions and recorded any omissions.
+      // Building the proposal still checks the live manuscripts against this request.
+      created=savePairResult(context,result,guard);status('pair.ready');
+    });
+    if(!created)return;
+    const showResult=()=>{
+      const panel=document.querySelector('[data-plan="'+CSS.escape(created.id)+'"]');
+      if(!panel)return false;
+      const target=context.rewrite ? panel.querySelector('[data-pair-index="'+context.rewrite.index+'"]') : panel;
+      if(!target)return false;
+      target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});return true;
+    };
+    if(UI().state.route==='studio' && s.mode==='pair' && showResult())return;
+    UI().toast(created.pair.cardName+' × '+created.pair.bookName,{id:'pair-review-result',kind:'success',title:UI().t('pair.ready'),
+      action:{label:UI().t('pair.openResult'),onClick:()=>{
+        if(!s.plans.includes(created))return;
+        s.mode='pair';Object.assign(p,{cardId:created.pair.cardId,bookId:created.pair.bookId,entries:AI().copy(created.pair.entryIds),manualBook:true,note:created.request});
+        persist();UI().go('studio');showResult();
+      }}});
+  }
+  async function revise() {
+    const s = data(),
+      instruction = s.instruction.trim(),
+      context = editContext(instruction),
+      scope = scopeKey();
+    if (!instruction || !context.targets.length) {
+      UI().toast(UI().t("先勾选要修改的条目或栏位，并写下要求。"));
+      return;
+    }
+    if (requestTooLarge(context)) {
+      UI().toast(UI().t('ref.limit', {count:context.reference.book?.scope.fitEntries || 0}), {kind:'warning'});
+      return;
+    }
+    await execute("正在阅读选中内容，生成修改建议…", async (signal, active) => {
+      s.history.push({ role: "user", scope, text: instruction });
+      s.history = s.history.slice(-16);
+      const result = await root.NIJANModel.runTask("edit", context, {
+        signal,
+        label: "定向改稿",
+      });
+      if (!active()) return;
+      const plan = AI().proposal(lib(), "edit", result, context);
+      rememberPlan(plan, result, scope);
+      s.history.push({
+        role: "assistant",
+        scope,
+        text: plan.operations.length ? UI().t('studio.editsReady',{count:plan.operations.length}) : UI().t('模型未提出实际修改，原稿保持原样。'),
+      });
+      s.history = s.history.slice(-16);
+      status(plan.operations.length ? 'studio.editsReady' : '模型未提出实际修改，原稿保持原样。',{count:plan.operations.length});
+    });
+  }
+
+  async function review() {
+    const context = reviewReference();
+    if (!context.card && !context.book) {
+      UI().toast(UI().t("先选一张角色卡或一本世界书。"));
+      return;
+    }
+    await execute("正在对照原文检查…", async (signal, active) => {
+      const result = await root.NIJANModel.runTask("review", context, {
+        signal,
+        label: "逻辑与人设检查",
+      });
+      if (!active()) return;
+      const report = {
+        id: root.TAStore.uid("review"),
+        cardId: context.card && context.card.id,
+        bookId: context.book && context.book.id,
+        source: JSON.stringify(context),
+        entryIds: context.book?.scope?.entryIds || null,
+        createdAt: new Date().toISOString(),
+        items: result.items,
+      };
+      data().review = report;
+      const saved = lib().settings.aiReviews || [];
+      lib().settings.aiReviews = saved.concat(report).slice(-10);
+      UI().markDirty('settings');
+      status(result.items.length ? 'studio.reviewFindings' : '检查完成，未发现有原文证据支持的冲突。',{count:result.items.length});
+    });
+  }
+  function trackSelection(operations, reverse = false) {
+    const s=data(), selection=s.selection;
+    if (!selection) return;
+    const op = operations.find(
+      (item) =>
+        item.kind === "set" &&
+        (s.kind==='world'
+          ? item.path[0]==='worldBooks' && root.TAStore.sameId(item.id,s.bookId) && root.TAStore.sameId(item.entryId,selection.id)
+          : item.path[0]==='characters' && root.TAStore.sameId(item.id,selection.id)) &&
+        item.field === selection.field,
+    );
+    if (!op) return;
+    const before = reverse ? op.after : op.before,
+      after = reverse ? op.before : op.after;
+    if (typeof before !== "string" || typeof after !== "string") {
+      data().selection = null;
+      return;
+    }
+    const prefix = before.slice(0, selection.start),
+      suffix = before.slice(selection.end);
+    if (
+      before.slice(selection.start, selection.end) !== selection.text ||
+      !after.startsWith(prefix) ||
+      !after.endsWith(suffix)
+    ) {
+      data().selection = null;
+      return;
+    }
+    const end = after.length - suffix.length;
+    data().selection =
+      end > selection.start
+        ? Object.assign({}, selection, {
+            end,
+            text: after.slice(selection.start, end),
+          })
+        : null;
+  }
+  async function apply(plan, keys, reason, propagateError=false) {
+    flushPersist();
+    try {
+      const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      // A single reply set cannot use the bundle's pending or skipped sources.
+      if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
+        throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
+      const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
+      if(['edit','pair-review'].includes(plan.task) && data().receipt?.proposalId===plan.id)
+        receipt.previous=data().receipt;
+      data().receipt=receipt;
+      const work=root.TAStudioDrafts.libraryItem(plan);
+      if(work){
+        // The preview may be dismissed before the author chooses Undo.
+        const {operations,...draft}=plan;
+        receipt.draft=draft;
+      }
+      trackSelection(receipt.operations);
+      const adds = plan.operations.filter(
+        (op) => op.applied && op.kind === "add",
+      );
+      adds.forEach((op) => {
+        if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
+        if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
+      });
+      status(UI().state.save==='error' ? '内容已应用，但本地存储保存失败，请先导出备份。' : 'studio.editsApplied',{count:receipt.operations.length});
+      persist();
+      refresh();
+      if(work){
+        UI().toast(work.name,{id:'ai-apply',kind:'success',title:UI().t('已收入作品库'),action:{label:UI().t('打开已收录作品'),onClick:()=>root.TAStudioDrafts.openWork(plan)}});
+      }else UI().toast(UI().t('修改已写入对应栏位。'), { id: 'ai-apply', kind: 'success', title: UI().t('修改已保存'), action: { label: UI().t('撤销'), onClick: () => {
+        if (data().receipt === receipt) undo();
+        else UI().toast(UI().t('请使用当前预览中的撤销按钮。'));
+      } } });
+      return data().receipt;
+    } catch (error) {
+      if(propagateError)throw error;
+      UI().toast(UI().t(error.message));
+      return null;
+    }
+  }
+
+  async function undo() {
+    flushPersist();
+    try {
+      const s = data();
+      if(!s.receipt)return;
+      if(s.receipt.bundle)await undoBundle(s);
+      else{
+        const next = AI().copy(lib()), plan = s.plans.find(item=>item.id===s.receipt.proposalId);
+        const copy = plan ? AI().copy(plan) : s.receipt.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
+        AI().undo(next,s.receipt,copy);
+        const draft=root.TAStudioDrafts.onUndo(copy);
+        await UI().commitLibrary(next,[],false,draft);
+        if (copy) {
+          if(draft)copy.draftRevision=draft.row.revision;
+          if(plan)Object.assign(plan,copy);
+          else s.plans.push(copy);
+        }
+      }
+      trackSelection(s.receipt.operations, true);
+      s.receipt = s.receipt.previous ?? null;
+      status("已撤销上一次应用。");
+      persist();
+      // The Undo toast follows the author across pages. Rebind the visible editor
+      // to the committed records before it accepts another edit.
+      if(UI().state.route==='studio')refresh();
+      else UI().renderStage();
+    } catch (error) {
+      UI().toast(UI().t(error.message));
+    }
+  }
+  function manualSave(stage) {
+    flushPersist();
+    const selected = current();
+    if (!selected) return;
+    try {
+      const value = stage.querySelector("#ai-original").value;
+      const field = data().focusField;
+      const after = [
+        "keys",
+        "secondaryKeys",
+        "tags",
+        "alternate_greetings",
+      ].includes(field)
+        ? value
+            .split(
+              field === "alternate_greetings" ? /^\s*---\s*$/m : /[,，、\n]/,
+            )
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : value;
+      const context = {
+        instruction: "手工编辑",
+        bookId: data().bookId,
+        allowClear: data().allowClear,
+        targets: [
+          {
+            target: selected.target,
+            id: selected.item.id,
+            fields: [field],
+            value: AI().copy(selected.item),
+          },
+        ],
+      };
+      const result = {
+        changes: [
+          {
+            target: selected.target,
+            id: selected.item.id,
+            fields: { [field]: after },
+          },
+        ],
+      };
+      const plan = AI().proposal(lib(), "edit", result, context);
+      if (!plan.operations.length) {
+        UI().toast(UI().t("内容没有变化。"));
+        return;
+      }
+      rememberPlan(plan, result, scopeKey());
+      apply(plan, undefined, "手工改稿前");
+    } catch (error) {
+      UI().toast(UI().t(error.message));
+    }
+  }
+  async function importFile(kind) {
+    const creating=data().mode==='create';
+    const file = await UI().pickFile(
+      kind === "character"
+        ? ".json,.png,application/json,image/png"
+        : ".json,application/json",
+    );
+    if (!file) return;
+    try {
+      const {card,book,avatarOmitted} = await root.TAFolderImport.importDocument(kind,file);
+      if (card) {
+        if(creating)data().creationReferences.cardId=card.id;
+        else {data().cardId = card.id; data().kind = "character"; data().focusField = "description";}
+        if (avatarOmitted) UI().toast(UI().t("PNG 太大，没有收进素材库，卡面文字已经导入"));
+      }
+      if (book) {
+        if(creating)data().creationReferences.bookId=book.id;
+        else {
+          data().bookId = book.id; data().entries = []; data().focus = "";
+          if (!card) data().kind = "world";
+        }
+      }
+      if(!creating)changeScope();
+      status("已导入本地库，请选择要修改的内容。");refresh();
+    } catch (error) {
+      UI().toast(UI().t(error.message));
+    }
+  }
+  function entryTitle(entry) {
+    const name = String(
+      (entry &&
+        (entry["条目名"] || entry.comment || entry.name || entry.title)) ||
+        "",
+    ).trim();
+    if (name && name !== "未命名") return name;
+    const line =
+      String((entry && (entry["正文"] || entry.content || entry.body)) || "")
+        .trim()
+        .split("\n")
+        .find((line) => line.trim()) || "";
+    return line.length > 18 ? `${line.slice(0, 18)}…` : line;
+  }
+  function choice(id, label, list, value) {
+    return `<label class="field"><span class="field-label">${label}</span><select id="${id}"><option value="">不选用</option>${list.map((item) => `<option data-no-translate value="${esc(item.id)}"${root.TAStore.sameId(item.id, value) ? " selected" : ""}>${esc(item.name || "未命名")}</option>`).join("")}</select></label>`;
+  }
+  function mountOperationEditor(article,plan,op,update,refreshTests){
+    if(op.applied || !['set','add-entry'].includes(op.kind))return;
+    const t=UI().t;
+    function action(key,attr,run){
+      const el=document.createElement('button');
+      el.type='button';el.className='btn btn-small';el.textContent=t(key);
+      el.dataset[attr]='';el.onclick=run;return el;
+    }
+    const button=action('手改内容','editOperation',()=>{
+      if(data().busy || op.applied)return;
+      const open=article.querySelector('[data-operation-editor]');
+      if(open){open.querySelector('[data-cancel-operation]').click();return;}
+      const panel=document.createElement('section');
+      panel.dataset.operationEditor='';panel.className='draft-inline-panel stack';
+      const fields=op.kind==='set'?{[op.field]:op.after}:Object.fromEntries(
+        Object.keys(AI().ENTRY_FIELDS).map(key=>[key,op.value[key]]));
+      const readers={};
+      for(const [key,value] of Object.entries(fields)){
+        const list=Array.isArray(value),group=document.createElement('div');
+        group.className='stack';
+        const title=document.createElement('strong');title.textContent=t(fieldName(key));
+        if(list)group.append(title);
+        const add=action('添加一项','addOpItem',()=>item('').focus());
+        function item(text){
+          const row=document.createElement('div'),label=document.createElement('label');
+          row.className='stack';label.className='field';
+          const area=document.createElement('textarea');
+          area.rows=['keys','secondaryKeys','tags','comment','name'].includes(key)?2:5;
+          area.value=text;area.dataset.opField=key;area.dataset.noTranslate='';
+          area.setAttribute('aria-label',title.textContent);
+          if(!list)label.append(title);
+          label.append(area);row.append(label);
+          if(list)row.append(action('移除此项','removeOpItem',()=>{row.remove();add.focus();}));
+          group.insertBefore(row,list?add:null);
+          return area;
+        }
+        if(list){add.dataset.addOpItem=key;group.append(add);value.forEach(item);}
+        else item(value);
+        readers[key]=()=>{
+          const values=Array.from(group.querySelectorAll('textarea'),node=>node.value);
+          return list?values:values[0];
+        };
+        panel.append(group);
+      }
+      const siblings=article.querySelectorAll('[data-apply-one],[data-reject-one]');
+      const close=()=>{
+        panel.remove();button.setAttribute('aria-expanded','false');
+        for(const control of siblings)control.disabled=false;
+        update();button.focus({preventScroll:true});
+      };
+      const save=action('保存到预览','saveOperation',()=>{
+        if(data().busy || !data().plans.includes(plan))return;
+        const values=Object.fromEntries(Object.entries(readers).map(([key,read])=>[key,read()]));
+        try{AI().editOperation(plan,op,op.kind==='set'?values[op.field]:values);}
+        catch{UI().toast(t('请检查必填内容和列表格式，保留选区外原文。'),{kind:'warning'});return;}
+        persist();
+        // Keep the open dialogue report mounted while recomputing its cases.
+        const fresh=document.createElement('template');
+        fresh.innerHTML=previewChange(plan,op,false);
+        const selector='.ai-diff,.pair-entry-preview';
+        article.querySelector(selector).replaceWith(fresh.content.querySelector(selector));
+        if(op.kind==='add-entry')article.querySelector('.check span').textContent=root.TAPairReviewPanel.opLabel(plan,op);
+        close();refreshTests();
+      });
+      save.classList.add('btn-primary');
+      const actions=document.createElement('div');actions.className='row';
+      actions.append(save,action('取消','cancelOperation',close));panel.append(actions);
+      for(const control of siblings)control.disabled=true;
+      article.append(panel);button.setAttribute('aria-expanded','true');update();
+      panel.querySelector('textarea,button')?.focus();
+    });
+    button.disabled=data().busy;button.setAttribute('aria-expanded','false');
+    article.querySelector('[data-reject-one]').before(button);
+  }
+  function previewChange(plan,op,busy){
+    const pair=plan.task==='pair-review',detail=pair?root.TAPairReviewPanel.operationPreview(op):{};
+    const added=op.kind==='add',id=esc(plan.id),key=esc(op.key),disabled=busy?'disabled':'';
+    const stateLabel=op.applied?'已应用':op.rejected?'已跳过':'';
+    const actions=op.applied?'':`<div class="ws-change-actions">
+      ${op.rejected?'':`<button type="button" class="btn btn-primary" data-apply-one="${id}" data-key="${key}" ${disabled}>${UI().t('采用这条')}</button>`}
+      <button type="button" class="btn" data-reject-one="${id}" data-key="${key}" ${disabled}>${UI().t(op.rejected?'再看看':'先跳过')}</button></div>`;
+    const diff=detail.body ?? `<div class="ai-diff">
+      <div><span class="help">${UI().t(added?'目标':'修改前')}</span><pre data-no-translate>${esc(added?UI().t('新建到对应模块'):display(op.before))}</pre></div>
+      <div><span class="help">${UI().t(added?'生成内容':'修改后')}</span><pre data-no-translate>${esc(display(added?op.value:op.after))}</pre></div></div>`;
+    return `<article class="ai-change${op.applied?' applied':''}${op.rejected?' rejected':''}">
+      <div class="ws-change-heading">${detail.tag || ''}<label class="check">
+      <input type="checkbox" data-operation="${key}" ${stateLabel?'disabled':'checked'}>
+      <span data-no-translate>${esc(pair?root.TAPairReviewPanel.opLabel(plan,op):op.label)}</span>${stateLabel?' · '+UI().t(stateLabel):''}
+      </label>${actions}</div>${plan.task==='create:status'?`<details><summary>${esc(UI().t('查看底层代码（一般不用看）'))}</summary>${diff}</details>`:diff}</article>`;
+  }
+  function preview(plan) {
+    const pair=plan.task==='pair-review',clarifying=pair && plan.pair.intent==='clarify',busy=data().busy;
+    const pending=plan.operations.filter(op=>!op.applied && !op.rejected).length;
+    const heading=pair?'pair.title':plan.task==='edit'?'修改预览':AI().MODULES[plan.task.slice(7)] || '整理结果';
+    const count=pending?UI().t('studio.pendingChanges',{count:pending}):UI().t(plan.operations.length?'已处理':'无实际修改');
+    const changes=plan.operations.map(op=>previewChange(plan,op,busy)).join('');
+    return `<section class="ai-plan paper" data-plan="${esc(plan.id)}">
+      <div class="ai-panel-heading"><h3>${esc(UI().t(heading))}</h3>${clarifying?'':`<span class="help">${esc(count)}</span>`}</div>
+      <p class="help ai-plan-request">${esc(new Date(plan.createdAt).toLocaleTimeString())}${plan.request?` · <span data-no-translate>${esc(plan.request)}</span>`:''}</p>
+      ${pair?'<div class="pair-report" data-pair-report></div>':''}
+      ${changes || (pair?'':`<p class="help">${UI().t('没有实际修改。')}</p>`)}
+      <div class="row"><button class="btn btn-primary" type="button" ${pair && !pending?'hidden':''} data-apply="${esc(plan.id)}" ${!pending || busy?'disabled':''}>${UI().t(root.TAStudioDrafts.isWork(plan)?'收入作品库':'采用勾选的修改')}</button>
+      <button class="btn" type="button" data-discard="${esc(plan.id)}" ${busy?'disabled':''}>${UI().t('关闭这份预览')}</button></div>
+      ${draftEditor(plan)}${pair && !clarifying?'<div class="pair-followup"></div>':''}</section>`;
+  }
+  function rewriteDraft(plan,{field,entryId}){
+    if(data().busy || !data().plans.includes(plan) || root.NIJANCreation.isLocked(plan,field ?? entryId))return;
+    const request=draftRequest(plan);
+    request.fields=[field ?? 'content'];
+    request.entries=field?[]:[entryId];
+    request.instruction='';delete request.reportStamp;
+    persist();refresh();
+    const editor=document.querySelector('[data-draft-editor="'+CSS.escape(plan.id)+'"]');
+    if(editor){
+      editor.open=true;
+      editor.querySelector('[data-draft-instruction]').focus();
+      editor.scrollIntoView({block:'nearest'});
+    }
+  }
+  async function updateDraft(plan,result,entryOrder,action){
+    const s=data();
+    if(s.busy || !s.plans.includes(plan) || plan.operations.some(op=>op.applied))return false;
+    const unlock=lockDraftForm();
+    try{
+      let next;
+      if(action)next=root.NIJANCreation.changeDraft(plan,action);
+      else if(result){
+        const peers=creationPlans(plan.batchId).filter(p=>p!==plan && p.task==='create:character');
+        const characters=[...lib().characters];
+        for(const peer of peers){
+          const card=peer.operations.find(op=>op.kind==='add')?.value;
+          if(card && !root.TAStore.byId(characters,card.id))characters.push(card);
+        }
+        next=root.NIJANCreation.editDraft({...lib(),characters},plan,result,entryOrder);
+        if(next.writingReport)next.writingReport=root.TAWritingSourceReview.afterRevision(plan,next);
+      }else next={...plan,locked:!plan.locked};
+      if(action)await root.TAStudioDrafts.keep(next,true);
+      else await protectDraft(next,true);
+      s.plans=s.plans.map(p=>p.id===plan.id?next:p);
+      if(s.writingDraftId===next.id)root.TAWritingSourceSession?.attach(s,next,true);
+      persist();refresh();return true;
+    }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
+    finally{unlock();}
+  }
+
+  return {
+    openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
+    manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
+  };
+}
+
+const {
+  openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
+  manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
+} = createStudioEdits(studioSession);

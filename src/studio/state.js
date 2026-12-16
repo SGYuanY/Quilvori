@@ -1,0 +1,579 @@
+/* The workbench selects targets, requests proposals, and applies reviewed fields. */
+// The build keeps these shared bindings private to one workbench. Each factory
+// reads the same live session across awaits, retries and delayed saves.
+const KEY = "realmweave-studio.v2";
+const castModules = new Set(['group','graph','script']);
+const AI = () => root.NIJANAI,
+  UI = () => root.TAUI,
+  lib = () => UI().state.lib;
+const studioSession = {
+  state: null,
+  controller: null,
+  openingDraft: false,
+  revision: 0,
+  taskRecordId: "",
+  persistTimer: null,
+  sessionDirty: false,
+};
+const fieldName = (key) =>
+  AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
+const esc = (value) => UI().esc(value);
+
+function createStudioState(ctx) {
+  function initial() {
+    return {
+      mode: "edit",
+      kind: "world",
+      cardId: "",
+      bookId: "",
+      entries: [],
+      cardFields: ["description"],
+      entryFields: ["content"],
+      focus: "",
+      focusField: "content",
+      targetQuery: "",
+      instruction: "",
+      brief: "",
+      modules: ["character", "world"],
+      allowClear: false,
+      selection: null,
+      plans: [],
+      history: [],
+      questions: [],
+      answers: [],
+      ideas: [],
+      receipt: null,
+      status: "先选择内容，再写下要怎么改。",
+      busy: false,
+      review: null,
+      reviewAll: false,
+      sourceLocation: null,
+      sourceReport: null,
+      creationMessage: "",
+      creationHistory: [],
+      creationBatchId: "",
+      creationReferences: {cardId:'',bookId:''},
+      creationRefOptions: {bookId:'',mode:'auto',selectedIds:[]},
+      writingSelections: [],
+      writingDraftId: null,
+      writingDraftRevision: null,
+      writingSelectionEdited: false,
+      creationCast: [],
+      draftRequests: {},
+    };
+  }
+  function data() {
+    if (!ctx.state) {
+      let saved = null;
+      try {
+        saved = JSON.parse(sessionStorage.getItem(KEY) || "null");
+      } catch (_) {}
+      ctx.state = Object.assign(
+        initial(),
+        saved && typeof saved === "object" ? saved : {},
+      );
+      ctx.state.busy = false;
+      if (root.TAStudioDrafts?.ready()) ctx.state.plans = root.TAStudioDrafts.rehydrate(ctx.state.plans);
+      if (
+        saved &&
+        !Object.prototype.hasOwnProperty.call(saved, "creationBatchId")
+      ) {
+        ctx.state.creationBatchId =
+          ctx.state.plans.findLast((plan) => plan.task.startsWith("create:"))
+            ?.batchId ?? "";
+      }
+      if (!saved || !Object.prototype.hasOwnProperty.call(saved, "cardId"))
+        ctx.state.cardId =
+          UI().state.sel.character ?? lib().characters[0]?.id ?? "";
+      if (!saved || !Object.prototype.hasOwnProperty.call(saved, "bookId"))
+        ctx.state.bookId =
+          UI().state.sel.book ?? lib().worldBooks[0]?.id ?? "";
+      ctx.state.cardId=root.TAStore.byId(lib().characters,ctx.state.cardId)?.id ?? '';
+      ctx.state.bookId=root.TAStore.byId(lib().worldBooks,ctx.state.bookId)?.id ?? '';
+      const oldInput=saved && !Object.hasOwn(saved,'creationReferences') && root.TAStore.idKey(ctx.state.creationBatchId)!==undefined
+        ? ctx.state.plans.findLast(plan=>root.TAStore.sameId(plan.batchId,ctx.state.creationBatchId) && plan.creationInput)?.creationInput : null;
+      const refs=oldInput || ctx.state.creationReferences || {};
+      ctx.state.creationReferences={cardId:root.TAStore.byId(lib().characters,refs.cardId)?.id ?? '',bookId:root.TAStore.byId(lib().worldBooks,refs.bookId)?.id ?? ''};
+      ctx.state.creationRefOptions=scopeFor(ctx.state.creationReferences.bookId,AI().copy(oldInput?.creationRefOptions) ?? ctx.state.creationRefOptions);
+      if(!Array.isArray(ctx.state.creationCast))ctx.state.creationCast=[];
+      if(!Array.isArray(ctx.state.writingSelections) || (ctx.state.writingSelections.length && !root.TAWritingSourceSession?.valid(ctx.state.writingSelections)))ctx.state.writingSelections=[];
+      if(ctx.state.writingDraftId && root.TAWritingSourceSession){
+        const previous=Array.isArray(saved?.plans)?saved.plans.find(plan=>plan.id===ctx.state.writingDraftId):undefined;
+        if(!Object.hasOwn(saved || {},'writingDraftRevision')){
+          ctx.state.writingDraftRevision=previous?.draftRevision??null;
+          if(previous)root.TAWritingSourceSession.edited(ctx.state,previous);
+          else ctx.state.writingSelectionEdited=ctx.state.writingSelections.some(row=>row.parts.length);
+        }
+        const live=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+        if(live)root.TAWritingSourceSession.reconcile(ctx.state,live,previous);
+      }
+    }
+    return ctx.state;
+  }
+  async function migrateSessionDrafts(library) {
+    try {
+      const raw=sessionStorage.getItem(KEY);
+      if(!raw)return;
+      const saved=JSON.parse(raw);
+      if(Array.isArray(saved?.plans) && await root.TAStudioDrafts.importSession(saved.plans,library) && sessionStorage.getItem(KEY)===raw){
+        sessionStorage.setItem(KEY,JSON.stringify(saved));
+      }
+    }catch(_) { /* The durable library still opens when session storage is unavailable. */ }
+  }
+  function flushPersist() {
+    if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
+    ctx.persistTimer = null;
+    if (!ctx.state || !ctx.sessionDirty) return;
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify(ctx.state));
+      ctx.sessionDirty = false;
+    } catch (_) {
+      /* Preview remains in memory if the tab quota is full. */
+    }
+  }
+  function persist() {
+    ctx.sessionDirty = true;
+    flushPersist();
+  }
+  function schedulePersist() {
+    ctx.sessionDirty = true;
+    clearTimeout(ctx.persistTimer);
+    ctx.persistTimer = setTimeout(flushPersist,200);
+  }
+  function refreshSavedDrafts(){
+    if(!ctx.state)return;
+    const previous=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+    ctx.state.plans=root.TAStudioDrafts.rehydrate(ctx.state.plans);
+    const live=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+    if(live)root.TAWritingSourceSession?.reconcile(ctx.state,live,previous);
+    persist();
+  }
+  async function currentWritingDraft(original,activate=false){
+    const s=data(),owner=s.writingDraftId,route=UI().state.route,shelf=root.TAStudioDrafts,sources=root.TAWritingSourceSession;
+    if(!sources)return original;
+    let plan=original;
+    try{
+      if(plan.draftRevision && !plan.operations.some(op=>op.applied) && !shelf.libraryItem(plan)){
+        const row=await shelf.readCurrent(plan);
+        if(s!==ctx.state || s.writingDraftId!==owner || (activate && UI().state.route!==route))return null;
+        if(!row || row.plan.id!==plan.id)throw Error('草稿已在另一窗口更新，请重新打开。');
+        if(plan.draftRevision!==row.revision){
+          plan=structuredClone(row.plan);
+          s.plans=s.plans.map(old=>old.id===plan.id?plan:old);
+        }
+      }
+      if((activate || owner===plan.id) && !sources.reconcile(s,plan,original)){
+        const choice=await root.TAWritingSourcePanel.chooseDraftSources(sources.snapshot(s.writingSelections),plan.creationInput?.writingSelections || []);
+        if(!['window-sources','saved-sources'].includes(choice))return null;
+        const row=await shelf.readCurrent(plan);
+        if(s!==ctx.state || s.writingDraftId!==owner || (activate && UI().state.route!==route) || row?.revision!==plan.draftRevision)throw Error('草稿已在另一窗口更新，请重新打开。');
+        sources.attach(s,plan,choice==='window-sources');
+      }
+      persist();return plan;
+    }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return null;}
+  }
+  async function currentCreationSources(){
+    if(ctx.openingDraft)return false;
+    const s=data();
+    if(!s.writingDraftId)return true;
+    const plan=s.plans.find(row=>row.id===s.writingDraftId);
+    if(plan)return !!await currentWritingDraft(plan);
+    // A closed or discarded preview no longer owns this visible selection.
+    s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;persist();
+    return true;
+  }
+  const hasId = (ids, id) => ids.some(value => root.TAStore.sameId(value, id));
+  function card() {
+    return root.TAStore.byId(lib().characters, data().cardId);
+  }
+  function book() {
+    return root.TAStore.byId(lib().worldBooks, data().bookId);
+  }
+  function cardContent(value) {
+    if (!value) return null;
+    return Object.assign(
+      { id: value.id },
+      Object.fromEntries(
+        Object.keys(AI().CARD_FIELDS)
+          .filter((key) => Object.prototype.hasOwnProperty.call(value, key))
+          .map((key) => [key, AI().copy(value[key])]),
+      ),
+    );
+  }
+  function bookContent(value, copyEntries = true) {
+    return value
+      ? {
+          id: value.id,
+          name: value.name,
+          description: value.description || "",
+          entries: copyEntries ? AI().copy(value.entries || []) : value.entries || [],
+        }
+      : null;
+  }
+  function reference(copyEntries = true) {
+    const s=data(), refs=s.mode==='create' ? s.creationReferences : s;
+    return {
+      card: cardContent(root.TAStore.byId(lib().characters,refs.cardId)),
+      book: bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId), copyEntries),
+    };
+  }
+  function legacyDraft() {
+    try {
+      const old = JSON.parse(
+        sessionStorage.getItem("nijan-studio-draft") || "null",
+      );
+      return old && typeof old === "object" && JSON.stringify(old).length > 2
+        ? old
+        : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function scopeFor(bookId, options) {
+    return options && (root.TAStore.sameId(bookId,options.bookId) || (bookId==='' && options.bookId==='')) &&
+      ['auto','selected','full'].includes(options.mode) && Array.isArray(options.selectedIds)
+        ? options : {bookId,mode:'auto',selectedIds:[]};
+  }
+  function creationOptions(s) {
+    s.creationRefOptions=scopeFor(s.creationReferences.bookId,s.creationRefOptions);
+    return s.creationRefOptions;
+  }
+  function modelReference(query, targets = [], task = 'discuss', context = {}) {
+    const value = reference(false), s = data();
+    const ids = targets.filter(target => target.target === 'entry').map(target => target.id);
+    if(s.mode==='create'){
+      context.reference={card:value.card,book:null};
+      context.reference.book=root.TAReferenceScope.requestBook(value.book,query,ids,creationOptions(s),task,context);
+      return context.reference;
+    }
+    value.book = AI().referenceBook(value.book,query,ids);
+    return value;
+  }
+  function reviewReference() {
+    const value = reference(),
+      s = data();
+    value.book = AI().reviewBook(
+      value.book,
+      s.entries.length && !s.reviewAll ? s.entries : null,
+    );
+    return value;
+  }
+  function editReferences(s) {
+    s.editReferences=scopeFor(s.bookId,s.editReferences);
+    return s.editReferences;
+  }
+  function linkedCard(bookId) {
+    const readers = root.TAWorkRelations.readers(lib(), bookId);
+    return root.TAStore.byId(readers, UI().state.sel.character) || readers[0];
+  }
+  function requestTooLarge(context,task='edit') {
+    const book=task==='create:status'?context.created.world:context.reference.book;
+    if (book?.scope?.mode==='reference') return book.scope.overLimit;
+    const model=root.NIJANModel;
+    return model.editEnvelopeSize(context,task) + root.TAReferenceScope.escapedLength(JSON.stringify(context)) > model.requestLimit();
+  }
+  function scopeKey() {
+    const s = data();
+    return JSON.stringify([
+      s.kind,
+      s.cardId,
+      s.bookId,
+      s.entries.slice().sort(),
+      s.cardFields.slice().sort(),
+      s.entryFields.slice().sort(),
+      s.selection,
+      ...(s.mode === 'edit' && s.editReferences?.mode && s.editReferences.mode !== 'auto' && root.TAStore.sameId(s.editReferences.bookId,s.bookId)
+        ? [s.editReferences.mode, s.editReferences.mode === 'selected' ? [...s.editReferences.selectedIds].sort() : []] : []),
+    ]);
+  }
+  function editContext(instruction) {
+    const s = data(),
+      targets = [];
+    if (s.kind === "character" && card() && s.cardFields.length)
+      targets.push({
+        target: "character",
+        id: card().id,
+        name: card().name,
+        fields: s.cardFields.slice(),
+        value: cardContent(card()),
+      });
+    if (s.kind === "world" && book() && s.entryFields.length)
+      (book().entries || [])
+        .filter((entry) => hasId(s.entries, entry.id))
+        .forEach((entry) =>
+          targets.push({
+            target: "entry",
+            id: entry.id,
+            name: entry.comment,
+            fields: s.entryFields.slice(),
+            value: AI().copy(entry),
+          }),
+        );
+    const key = scopeKey(),
+      previous = s.plans.findLast(
+        (plan) => plan.scope === key && plan.task === "edit",
+      );
+    const sources = reference(false);
+    const context = {
+      instruction,
+      targets,
+      bookId: s.bookId,
+      reference: {card:sources.card, book:null},
+      allowClear: s.allowClear,
+      selection: AI().copy(s.selection),
+      history: s.history.filter((item) => item.scope === key).slice(-8),
+      previousProposal: previous ? previous.result : null,
+    };
+    context.reference.book = root.TAReferenceScope.requestBook(sources.book, instruction,
+      targets.filter(item => item.target === 'entry').map(item => item.id),editReferences(s),'edit',context);
+    return context;
+  }
+  function current() {
+    const s = data();
+    if (s.kind === "character") {
+      const item = card();
+      return item ? { item, target: "character", fields: s.cardFields } : null;
+    }
+    const b = book(),
+      item =
+        root.TAStore.byId(b?.entries, s.focus) ||
+        b?.entries.find(entry => hasId(s.entries, entry.id));
+    return item ? { item, target: "entry", fields: s.entryFields } : null;
+  }
+  function display(value) {
+    if (value === undefined || value === null || value === "")
+      return "（留白）";
+    if (Array.isArray(value))
+      return value.length ? value.map(display).join("\n\n") : "（留白）";
+    if (typeof value === "object") {
+      const labels = {
+        entries: "条目",
+        blocks: "提示词块",
+        name: "名称",
+        content: "正文",
+        comment: "条目名",
+        replies: "快捷回复",
+        message: "回复",
+        mes: "消息",
+        label: "名称",
+        line: "台词",
+        members: "成员",
+        characterId: "角色",
+        description: "描述",
+        enabled: "启用",
+        constant: "恒定启用",
+        selective: "使用次关键词",
+        position: "注入位置",
+        depth: "深度",
+        order: "顺序",
+        outletName: "Outlet 名称",
+        talkativeness: "话多程度",
+        activation: "发言方式",
+        speaker: "说话人",
+        from: "起点",
+        to: "终点",
+        role: "消息角色",
+        floor: "楼层",
+        trigger: "触发词",
+        scriptName: "脚本名",
+        findRegex: "匹配表达式",
+        replaceString: "替换内容",
+        beats: "情节节拍",
+        notes: "作者注",
+        nodes: "人物",
+        edges: "关系",
+        scenario: "情景",
+        body: "正文",
+        summary: "情节",
+        html: "HTML",
+        note: "说明",
+      };
+      return Object.entries(value)
+        .filter(
+          ([key]) =>
+            ![
+              "id",
+              "createdAt",
+              "updatedAt",
+              "avatarAssetId",
+              "expressionAssetIds",
+              "workSource",
+              "creationSource",
+              "creationRecordKeys",
+              "creationPeerKeys",
+              "messageStamp",
+              "x",
+              "y",
+            ].includes(key),
+        )
+        .map(([key, val]) => {
+          let shown = display(val);
+          if ((key === "characterId" || key === "speaker") && val!=null && val!=="") {
+            const known =
+              root.TAStore.byId(lib().characters,val) ||
+              data()
+                .plans.flatMap((plan) => plan.operations)
+                .find(
+                  (op) =>
+                    op.kind === "add" &&
+                    op.path[0] === "characters" &&
+                    root.TAStore.sameId(op.value.id,val),
+                )?.value;
+            shown = known?.name || (val === "narrator" ? "旁白" : shown);
+          }
+          if (key === "position")
+            shown =
+              root.TAFormats.POSITIONS.find((item) => item.id === val)?.label ||
+              shown;
+          if (key === "activation" && val === "natural") shown = "自然发言";
+          return `${labels[key] || fieldName(key)}：${shown}`;
+        })
+        .join("\n");
+    }
+    return typeof value === "boolean" ? (value ? "是" : "否") : String(value);
+  }
+  function refresh() {
+    if (UI().state.route === "studio") {
+      const stage = document.getElementById("stage");
+      if (stage) {
+        render(stage);
+        if (root.TAI18n) root.TAI18n.localize(stage);
+      }
+    }
+  }
+  function statusText(s=data()) {
+    const vars=s.statusVars || {}, t=UI().t;
+    const record=ctx.controller && root.NIJANModel.recordFor?.(ctx.controller.signal);
+    const phase=record && (record.status==='running'?progressLabel(record):record.status==='received'?'正在校验':'');
+    const label=s.status==='creation.generating' && vars.kind?t(s.status,{module:t(AI().MODULES[vars.kind])}):t(s.status,vars);
+    if(phase)return label+' · '+t(phase);
+    if(s.status==='studio.creationResult' && Array.isArray(vars.issues) && Array.isArray(vars.delivered)){
+      const lines=vars.issues.map(({kind,reason})=>t(AI().MODULES[kind])+' · '+t(reason || '没有有效内容，原稿保持原样。'));
+      if(vars.delivered.length)lines.unshift(t('已生成草稿')+' · '+vars.delivered.map(kind=>t(AI().MODULES[kind])).join(' / '));
+      return lines.join('\n') || t('没有有效内容，原稿保持原样。');
+    }
+    return label;
+  }
+  function paintStatus(){
+    const label=statusText();
+    for (const node of document.querySelectorAll("#ai-status, #creation-feedback")) {
+      if(node.textContent!==label)node.textContent=label;
+    }
+    return label;
+  }
+  function status(message, vars) {
+    data().status = String(message || "模型没有返回有效答复。");
+    data().statusVars = vars;
+    delete data().failedRecordId;
+    persist();
+    return paintStatus();
+  }
+  function cancel(message) {
+    ctx.revision += 1;
+    if (ctx.controller) ctx.controller.abort();
+    ctx.controller = null;
+    data().busy = false;
+    if (message) status(message);
+  }
+  function changeScope() {
+    data().selection = null;
+    data().sourceLocation = null;
+    if (!ctx.controller) status("选择已更新，请写下修改要求。");
+    persist();
+    refresh();
+  }
+  async function execute(label, operation) {
+    flushPersist();
+    if (!root.NIJANModel.configured()) {
+      status("先在设置里连接模型，并选择一个。");
+      UI().openSettings();
+      return false;
+    }
+    if (ctx.controller) {UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'));return false;}
+    const startMode=data().mode, startScope=scopeKey();
+    const version = ++ctx.revision;
+    ctx.controller = new AbortController();
+    data().busy = true;
+    status(label);
+    refresh();
+    const signal = ctx.controller.signal;
+    try {
+      await operation(signal, () => version === ctx.revision);
+      return version === ctx.revision;
+    } catch (error) {
+      if (version === ctx.revision) {
+        if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
+        else status(error.message);
+        const record=root.NIJANModel.recordFor?.(signal);
+        if(record)data().failedRecordId=record.id;
+        UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
+          label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
+        }})});
+        if (error.code === "needs-input") {
+          if (startMode === "create")
+            rememberCreation("assistant", error.message);
+          else
+            data().history.push({
+              role: "assistant",
+              scope: startScope,
+              text: error.message,
+            });
+        }
+      }
+    } finally {
+      if (version === ctx.revision) {
+        data().busy = false;
+        ctx.controller = null;
+        persist();
+        refresh();
+      }
+    }
+  }
+  async function protectDraft(plan,guardLibrary=false) {
+    flushPersist();
+    try {
+      await root.TAStudioDrafts.keep(plan,guardLibrary);
+    } catch (error) {
+      if(guardLibrary && error.message==='草稿已在另一窗口更新，请重新打开。')throw error;
+      // Keep a usable model result in the preview even when this device is full.
+      plan.draftSaveError=error.message;
+      UI().toast(UI().t(error.message),{kind:"warning"});
+    }
+    persist();
+  }
+  function rememberPlan(plan, result, scope) {
+    plan.result = AI().copy(result);
+    plan.scope = scope;
+    data().plans = data().plans.filter(
+      (old) =>
+        !["edit","pair-review"].includes(old.task) ||
+        old.scope !== scope ||
+        old.operations.some((op) => op.applied),
+    );
+    data().plans.push(plan);
+    const completed = data().plans.filter(
+      (item) =>
+        item.operations.length && item.operations.every((op) => op.applied),
+    );
+    data().plans = data().plans.filter(
+      (item) => !completed.includes(item) || completed.slice(-8).includes(item),
+    );
+    persist();
+  }
+
+  return {
+    data, migrateSessionDrafts, flushPersist, persist, schedulePersist, refreshSavedDrafts,
+    currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
+    legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
+    linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
+    paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+  };
+}
+
+const {
+  data, migrateSessionDrafts, flushPersist, persist, schedulePersist, refreshSavedDrafts,
+  currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
+  legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
+  linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
+  paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+} = createStudioState(studioSession);

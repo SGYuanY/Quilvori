@@ -4,7 +4,7 @@
 
 ## 1. 生成文件边界
 
-严禁手工编辑以下 26 个生成产物。必须修改对应的源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)，构建时会核对这份清单。
+严禁手工编辑以下 30 个生成产物。必须修改对应的源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)，构建时会核对这份清单。
 
 ```text
 js/formats.js
@@ -32,8 +32,21 @@ js/context-assembler.js
 js/playtest.js
 js/writing-references.js
 js/linked-review.js
+js/locales-ru-ko-th.js
+js/studio.js
+js/ui.js
+js/views.js
 extensions/quilvori-story/pack.js
 ```
+
+以下四个经典脚本按构建清单中的顺序组装。各源文件必须能单独通过 `node --check`，入口 HTML 继续加载原路径。
+
+| 手写源码 | 生成产物 | 组装约定 |
+| --- | --- | --- |
+| `src/locales/ru-ko-th/*.js` | `js/locales-ru-ko-th.js` | 用 `module.exports` 导出含 `phrases`、`templates` 的静态 JSON 对象。短语与模板的键不能重复，每项列全 `ru`、`ko`、`th`。 |
+| `src/studio/*.js` | `js/studio.js` | 各工厂共享私有的 `studioSession`，由 `index.js` 安装事件和 `NIJANStudio`。 |
+| `src/shell/*.js` | `js/ui.js` | 声明片段共用一个闭包，由 `settings.js` 导出 `TAUI`。 |
+| `src/views/*.js` | `js/views.js` | 页面函数共用一个闭包，由 `backup-guide.js` 调用 `TALibraryDB.start` 注册视图。 |
 
 多数生成产物来自 `src/`。`extensions/quilvori-story/pack.js` 使用 `js/store.js`、`js/prompt-presets.js`、`js/st-bundle.js`、`js/st-pack.js` 中的 `<st-pack>` 片段，以及完整的 `js/png.js`、`js/st-sync-merge.js`。修改这些输入后还需一并生成 `js/story-kit.js`。
 
