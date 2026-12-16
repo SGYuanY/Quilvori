@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability / 私下汇报安全漏洞
+    url: https://github.com/SGYuanY/Quilvori/security/advisories/new
+    about: Privately report security issues instead of opening a public issue. / 请通过私密通道汇报安全漏洞，勿在公开 Issue 中披露。

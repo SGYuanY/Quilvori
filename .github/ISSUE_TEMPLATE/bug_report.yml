@@ -1,0 +1,81 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in Quilvori / 反馈软件缺陷或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please describe it using minimal synthetic steps and avoid pasting real API keys, private Service Account JSONs, or private character cards.  
+        感谢反馈！请尽量提供最小复现步骤，**切勿粘贴真实 API 密钥、私钥 JSON 或个人隐私角色卡/备份**。
+
+  - type: input
+    id: version
+    attributes:
+      label: Quilvori Version / 叙翎集版本
+      placeholder: "e.g. v1.11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Distribution & Platform / 运行环境
+      options:
+        - Windows x64 Desktop (.exe)
+        - macOS Apple Silicon (.dmg arm64)
+        - macOS Intel (.dmg x64)
+        - Web Edition (Browser)
+        - Running from source (npm start)
+        - SillyTavern Companion (quilvori-story)
+    validations:
+      required: true
+
+  - type: input
+    id: st_version
+    attributes:
+      label: SillyTavern Version (Optional) / 酒馆版本（如涉及同步或伴侣扩展）
+      placeholder: "e.g. SillyTavern 1.19.1"
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      options:
+        - Character / World Book Editor (角色卡与世界书)
+        - AI Studio & Pair Review (AI 创作与联合审稿)
+        - Model Providers & Credentials (模型提供方与连接)
+        - Expression Packs & Local ST Sync / Pack Import (表情包与酒馆一键同步/整合包)
+        - Playtest & Status Bar / Regex (试聊沙盒、状态栏与正则)
+        - Backup, Restore & Personas (备份还原与玩家人设)
+        - Themes, Resources & UI Layout (主题工坊、资源目录与界面排版)
+        - Other (其他)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior / 预期与实际结果
+      placeholder: Describe what you expected to happen and what actually happened. Include exact error messages from the System Message Center if available.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy & Safety Check / 隐私确认
+      options:
+        - label: I have removed real API keys, service-account keys, and private cards/backups from any logs or screenshots. / 我已确认日志与截图中不包含真实 API 密钥、私钥或私人卡包。
+          required: true

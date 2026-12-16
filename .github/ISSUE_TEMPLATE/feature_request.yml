@@ -1,0 +1,41 @@
+name: Feature Request / 功能建议
+description: Suggest a new capability or workflow improvement for Quilvori / 提出新功能或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Pain Point / 想解决的痛点或场景
+      placeholder: Describe the authoring or SillyTavern workflow friction you are experiencing. / 描述你在写卡、整理世界书、试聊或同步酒馆时遇到的痛点。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望的交互或功能方案
+      placeholder: Describe how you would like this to work. / 描述你希望软件如何工作。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Related Area / 相关模块
+      options:
+        - Character / World Book Editor (角色卡与世界书)
+        - AI Studio & Pair Review (AI 创作与联合审稿)
+        - Model Providers (模型提供方)
+        - Expression Packs & ST Sync / Companion (表情包与酒馆同步/伴侣)
+        - Playtest, Status Bar & Regex (试聊、状态栏与正则)
+        - Backup, Personas & Themes (备份、人设与主题)
+        - Other (其他)
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context (Optional) / 补充说明（可选）
+      placeholder: Examples, screenshots (with sample data), or SillyTavern compatibility notes.
