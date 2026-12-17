@@ -334,8 +334,8 @@ function createStudioRenderer(ctx) {
       s.brief = event.target.value;
       schedulePersist();
     });
-    const briefField=stage.querySelector('#ai-brief')?.closest('label');
-    if(briefField)root.TAWritingSourcePanel?.mount(briefField,s,()=>{
+    const sourceAnchor=s.mode==='edit'?stage.querySelector('[data-ref-scope-panel]'):stage.querySelector('#ai-brief')?.closest('label');
+    if(sourceAnchor)root.TAWritingSourcePanel?.mount(sourceAnchor,s,()=>{
       root.TAWritingSourceSession.edited(s,root.TAStore.byId(s.plans,s.writingDraftId));
       schedulePersist();paintReferences();
     });

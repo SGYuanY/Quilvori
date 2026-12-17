@@ -1,0 +1,355 @@
+// Scan only authored fields. Imported IDs, native settings and compiled scripts never become edit paths.
+(() => {
+  type Id = number | string;
+  type Item = {id:Id; [key:string]:unknown};
+  type Card = Item & {embeddedBookId?:Id; source?:{embeddedBookId?:Id}; statusBar?:{spec?:unknown; written?:Record<string,unknown>}};
+  type Book = Item & {entries:Item[]};
+  type SetWork = Item & {workSource?:{characterId?:Id; bookId?:Id}; replies:Item[]};
+  type Library = {characters:Card[]; worldBooks:Book[]; quickReplySets?:SetWork[]};
+  type Scope = {cardId:Id; bookId?:Id|null; includeStatusBar?:boolean; includeQuickReplies?:boolean};
+  type Literal = {id:Id; find:string; caseSensitive?:boolean; wholeWord?:boolean} &
+    ({kind:'rename'; replace:string} | {kind:'forbid'; replace?:string; note?:string});
+  type Numeric = {id:Id; kind:'numeric'; label:string; expected:string; unit?:string};
+  type Rule = Literal | Numeric;
+  type Target = 'character'|'entry'|'quickReply';
+  type Kind = 'characters'|'worldBooks'|'quickReplySets';
+  type Address = {target:Target; workId:Id; subId?:Id; field:string};
+  type Location = Omit<Address,'target'> & {target:Target|'statusBar'; index?:number};
+  type Result = {start:number; end:number; replacement?:string; ruleId:Id; kind:Rule['kind']};
+  type Match = Location & Result & {matchId:string; matched:string; beforeExcerpt:string; afterExcerpt:string; editable:boolean};
+  type Value = string|string[];
+  type Change = Address & {before:Value; after:Value; replyOwner?:string};
+  type Receipt = {changes:Change[]; count:number};
+  type Source = {address:Address; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:true|string};
+  const app = globalThis as typeof globalThis & {
+    TAStore:{
+      byId<T extends Item>(list:readonly T[]|undefined,id:unknown):T|null;
+      sameId(a:unknown,b:unknown):boolean;
+      idKey(id:unknown):string|undefined;
+      sameValue(a:unknown,b:unknown):boolean;
+    };
+    TAEntryImpact?:{
+      cardBook(card:Card):Id|undefined;
+      replyMatches(ref:SetWork['workSource'],bookId:unknown,characterId:unknown):boolean;
+    };
+  };
+  const fields = {
+    character:['name','description','personality','scenario','first_mes','mes_example','system_prompt',
+      'post_history_instructions','creator_notes','creator','character_version','alternate_greetings','tags'],
+    entry:['comment','content','keys','secondaryKeys'],
+    quickReply:['label','title','message'],
+  };
+  const lists = new Set(['alternate_greetings','tags','keys','secondaryKeys']);
+  const collections:Record<Target,Kind> = {character:'characters',entry:'worldBooks',quickReply:'quickReplySets'};
+  const id = (v:unknown):v is Id => app.TAStore.idKey(v)!==undefined;
+  const equal = (a:unknown,b:unknown) => app.TAStore.sameId(a,b);
+  const bound = (c:Card) => app.TAEntryImpact ? app.TAEntryImpact.cardBook(c) : c.embeddedBookId ?? c.source?.embeddedBookId;
+  const replyOwner = (set:SetWork) => JSON.stringify([
+    app.TAStore.idKey(set.workSource?.characterId),app.TAStore.idKey(set.workSource?.bookId),
+  ]);
+  const related = (set:SetWork,book:Id|undefined,card:Id) => {
+    const ref=set.workSource;
+    return app.TAEntryImpact?.replyMatches(ref,book,card) ??
+      (id(ref?.characterId) ? equal(ref.characterId,card) : equal(ref?.bookId,book));
+  };
+  const clone = (v:Value):Value => Array.isArray(v) ? [...v] : v;
+  // The status builder records the exact blocks it owns. A rename in the
+  // prose surrounding a block must not break its pairing with a compiled rule.
+  function managedText(target:Target,row:Item,field:string):true|string|undefined{
+    if(target==='entry' && (row.workSource as {statusBar?:boolean} | undefined)?.statusBar===true)return true;
+    if(target!=='character' || !['first_mes','system_prompt','post_history_instructions'].includes(field))return;
+    const block=(row as Card).statusBar?.written?.[field];
+    return typeof block==='string' && block.trim() ? block : undefined;
+  }
+  function protectedRanges(text:string,block:true|string|undefined):[number,number][]{
+    if(!block)return [];
+    if(block===true)return [[0,text.length]];
+    const normalized=block.replace(/\r\n?/g,'\n'), source=text.replace(/\r\n?/g,'\n');
+    const ranges:[number,number][]=[];
+    let cursor=0,offset=0;
+    // Map normalized indices back to the unmodified CRLF/UTF-16 source.
+    function original(index:number){
+      while(cursor<index){
+        if(text[offset++]==='\r' && text[offset]==='\n')offset++;
+        cursor++;
+      }
+      return offset;
+    }
+    for(let i=source.indexOf(normalized);i>=0;i=source.indexOf(normalized,i+normalized.length))
+      ranges.push([original(i),original(i+normalized.length)]);
+    return ranges;
+  }
+  const fail = (code='stale'):never => {throw Object.assign(new Error('canon.'+code),{code});};
+  const quote = (s:string) => s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
+  const decimal = /^[+-]?\d+(?:\.\d+)?$/;
+  function numberText(text:string) {
+    const [whole='',fraction='']=text.replace(/^[+-]/,'').split('.');
+    const base=whole.replace(/^0+(?=\d)/,''), tail=fraction.replace(/0+$/,'');
+    return (text.startsWith('-') && (base!=='0' || tail) ? '-' : '') + base + (tail ? '.'+tail : '');
+  }
+  const validText = (v:unknown):v is string => typeof v==='string' && !/[\ud800-\udfff]/u.test(v);
+  // Literal rules accept no regular expressions. Offsets are in the original UTF-16 string,
+  // including when an insensitive Unicode match differs in case from the search term.
+  function compile(rule:Rule) {
+    if(!id(rule?.id))fail('invalid');
+    if(rule.kind==='numeric'){
+      if(!validText(rule.label) || !rule.label.trim() || !validText(rule.expected) ||
+          !decimal.test(rule.expected.trim()) || (rule.unit!==undefined && !validText(rule.unit)))fail('invalid');
+      const expected=rule.expected.trim(), unit=rule.unit?.trim() || '';
+      const suffix=unit ? '[ \\t]*'+quote(unit)+(/[A-Za-z]$/.test(unit)?'(?![A-Za-z])':'') : '';
+      // Never consume a partial decimal, digit group, exponent or range as an isolated value.
+      const range='(?![ \\t]*(?:[-–—~～/±至到]|\\+/-)[ \\t]*[+-]?\\d)';
+      const pattern=new RegExp(quote(rule.label.trim())+'(?:[ \\t]*[:：=＝为為])?[ \\t]*([+-]?\\d+(?:\\.\\d+)?)'+
+        '(?!\\d|[.,，]\\d|[eE][+-]?\\d)'+suffix+range,'dgiu');
+      return function*(text:string):Generator<Result>{
+        for(const match of text.matchAll(pattern)){
+          const value=match[1]!;
+          if(numberText(value)===numberText(expected))continue;
+          const [start,end]=match.indices![1]!;
+          yield {start,end,ruleId:rule.id,kind:rule.kind,replacement:expected};
+        }
+      };
+    }
+    if(!['rename','forbid'].includes(rule.kind) || !validText(rule.find) || !rule.find.trim() ||
+      ((rule.kind==='rename' || rule.replace!==undefined) && !validText(rule.replace)))fail('invalid');
+    const word='[\\p{L}\\p{M}\\p{N}_]';
+    const pattern=new RegExp((rule.wholeWord?'(?<!'+word+')':'')+quote(rule.find)+
+      (rule.wholeWord?'(?!'+word+')':''),rule.caseSensitive?'gu':'giu');
+    return function*(text:string):Generator<Result>{
+      for(const match of text.matchAll(pattern)){
+        const start=match.index!, end=start+match[0].length;
+        yield {start,end,ruleId:rule.id,kind:rule.kind,...(rule.replace===undefined?{}:{replacement:rule.replace})};
+      }
+    };
+  }
+  function boundary(text:string,index:number) {
+    return index>0 && index<text.length && /[\ud800-\udbff]/.test(text[index-1]!) && /[\udc00-\udfff]/.test(text[index]!);
+  }
+  function excerpt(text:string,start:number,end:number) {
+    let left=Math.max(0,start-32), right=Math.min(text.length,end+32);
+    if(boundary(text,left))left--;
+    if(boundary(text,right))right++;
+    return {prefix:(left?'…':'')+text.slice(left,start),suffix:text.slice(end,right)+(right<text.length?'…':'')};
+  }
+  // Keep the exact preimage outside the public result. Every match in a field shares
+  // one immutable snapshot instead of multiplying a large field by its hit count.
+  const sources=new WeakMap<Match,Source>();
+  const statusHits=new WeakMap<Match,{spec:unknown;prefix:string;suffix:string}>();
+  function scan(lib:Library,scope:Scope,rules:Rule[]):Match[] {
+    const card=app.TAStore.byId(lib.characters,scope.cardId);
+    if(!card)return [];
+    const binding=bound(card);
+    const book=app.TAStore.byId(lib.worldBooks,scope.bookId===undefined?binding:scope.bookId);
+    const compiled=rules.map(compile), rows:Match[]=[];
+    let frozenSpec:unknown;
+    function rememberStatus(hit:Match,prefix:string,suffix:string){
+      frozenSpec??=structuredClone(card?.statusBar?.spec);
+      statusHits.set(hit,{spec:frozenSpec,prefix,suffix});
+    }
+    function search(location:Location,text:string,source?:Source) {
+      if(!text)return;
+      const found=compiled.flatMap(match=>Array.from(match(text)));
+      const protectedSpans=protectedRanges(text,source?.managed);
+      // Earliest occurrence, then longest, then rule order. Only non-overlapping
+      // spans are presented, so choosing all never creates an ambiguous edit.
+      found.sort((a,b)=>a.start-b.start || b.end-a.end);
+      let cursor=0,span=0;
+      for(const item of found){
+        const {start,end,replacement}=item;
+        if(start<cursor)continue;
+        cursor=end;
+        while(span<protectedSpans.length && protectedSpans[span]![1]<=start)span++;
+        const readOnly=span<protectedSpans.length && protectedSpans[span]![0]<end;
+        if(readOnly && scope.includeStatusBar===false)continue;
+        const matched=text.slice(start,end), {prefix,suffix}=excerpt(text,start,end);
+        const hit:Match=Object.freeze({...location,...item,matchId:'canon-'+rows.length,matched,
+          beforeExcerpt:prefix+matched+suffix,afterExcerpt:prefix+(replacement??matched)+suffix,
+          editable:!!source && !readOnly && replacement!==undefined && replacement!==matched});
+        if(source)sources.set(hit,source);
+        else rememberStatus(hit,prefix,suffix);
+        rows.push(hit);
+      }
+    }
+    function visit(target:Target,workId:Id,row:Item,owner?:string) {
+      for(const field of fields[target]){
+        const value=row[field];
+        if(lists.has(field) ? !Array.isArray(value) || !value.every(v=>typeof v==='string') : typeof value!=='string')continue;
+        const address={target,workId,...(target==='character'?{}:{subId:row.id}),field};
+        const source={address,original:clone(value as Value),cardId:scope.cardId,binding,bookId:book?.id,replyOwner:owner,
+          managed:managedText(target,row,field)};
+        if(Array.isArray(value))value.forEach((text,index)=>search({...address,index},text,source));
+        else search(address,value as string,source);
+      }
+    }
+    visit('character',card.id,card);
+    if(book)for(const entry of book.entries)visit('entry',book.id,entry);
+    if(scope.includeQuickReplies!==false)for(const set of lib.quickReplySets || []){
+      if(!related(set,book?.id,card.id))continue;
+      const owner=replyOwner(set);
+      for(const reply of set.replies)visit('quickReply',set.id,reply,owner);
+    }
+    if(scope.includeStatusBar!==false && card.statusBar?.spec!=null){
+      const seen=new Set<object>(), workId=card.id;
+      function read(value:unknown,field:string) {
+        if(typeof value==='string' || typeof value==='number')search({target:'statusBar',workId,field},String(value));
+        if(!value || typeof value!=='object' || seen.has(value))return;
+        seen.add(value);
+        if(Array.isArray(value))value.forEach((child,i)=>read(child,field+'['+i+']'));
+        else {
+          const pair=value as Record<string,unknown>;
+          // A meter stores its label and value separately, unlike a prose rule.
+          let meter=false;
+          if(typeof pair.label==='string' && decimal.test(String(pair.value))){
+            const joined=pair.label+' '+String(pair.value);
+            for(const rule of rules)if(rule.kind==='numeric' && pair.label.trim()===rule.label.trim()){
+              const n=String(pair.value);
+              if(numberText(n)!==numberText(rule.expected.trim()) && !rule.unit?.trim()){
+                const start=joined.length-n.length;
+                const hit:Match=Object.freeze({target:'statusBar',workId,field:field+'.value',matchId:'canon-'+rows.length,
+                  ruleId:rule.id,kind:rule.kind,start:0,end:n.length,matched:n,replacement:rule.expected.trim(),
+                  beforeExcerpt:joined,afterExcerpt:joined.slice(0,start)+rule.expected.trim(),editable:false});
+                rememberStatus(hit,joined.slice(0,start),'');
+                rows.push(hit);meter=true;
+                break;
+              }
+            }
+          }
+          for(const [key,child] of Object.entries(value))if(!meter || key!=='value')read(child,field+'.'+key);
+        }
+      }
+      read(card.statusBar.spec,'statusBar.spec');
+    }
+    return rows;
+  }
+  function context(hit:Match) {
+    const source=sources.get(hit);
+    if(!source){
+      const {prefix,suffix}=statusHits.get(hit) ?? fail();
+      return {prefix,suffix};
+    }
+    const original=source.original;
+    return excerpt(Array.isArray(original)?original[hit.index!]!:original,hit.start,hit.end);
+  }
+  function checkedValue(value:unknown,array:boolean):value is Value {
+    return array ? Array.isArray(value) && value.every(s=>typeof s==='string') : typeof value==='string';
+  }
+  // Copy only affected works and child rows. Quick reply sets participate in the
+  // same write via scopes, but the version store only accepts cards and books.
+  function plan(lib:Library,changes:Change[],count:number) {
+    const next={...lib}, targets:[Kind,Item][]=[], scopes:[Kind,Id][]=[];
+    const changed=new Map<string,Map<string,Item>>(), touched=new Set<string>();
+    for(const change of changes){
+      const {target,workId,subId,field,before,after}=change;
+      if(!Object.hasOwn(fields,target) || !fields[target].includes(field) || !id(workId) ||
+        (target==='character'?subId!==undefined:!id(subId)) ||
+        !checkedValue(before,lists.has(field)) || !checkedValue(after,lists.has(field)))fail();
+      const collection=collections[target], key=JSON.stringify([collection,String(workId)]);
+      const address=JSON.stringify([key,String(subId),field]);
+      if(touched.has(address))fail('overlap');
+      touched.add(address);
+      let rows=changed.get(key);
+      if(!rows){
+        const work=app.TAStore.byId<Item>(lib[collection],workId) ?? fail();
+        // A reply can move to another work without its text changing. An old
+        // receipt must not follow that reply to its new owner.
+        if(target==='quickReply' && change.replyOwner!==replyOwner(work as SetWork))fail();
+        const copy={...work}, nested=target==='entry'?'entries':'replies';
+        rows=new Map();
+        if(target==='character')rows.set('',copy);
+        else{
+          if(!Array.isArray(work[nested]))fail();
+          copy[nested]=(work[nested] as Item[]).map(child=>{
+            const row={...child};rows!.set(String(child.id),row);return row;
+          });
+        }
+        changed.set(key,rows);
+        if(collection!=='quickReplySets')targets.push([collection,work]);
+        scopes.push([collection,work.id]);
+        if(next[collection]===lib[collection])Object.assign(next,{[collection]:[...lib[collection]!]});
+        const output:Item[]=next[collection]!;
+        output[output.indexOf(work)]=copy;
+      }
+      const row=rows.get(subId===undefined?'':String(subId)) ?? fail();
+      if(!app.TAStore.sameValue(row[field],before))fail();
+      row[field]=clone(after);
+    }
+    return {next,targets,scopes,receipt:{changes,count}};
+  }
+  function apply(lib:Library,matches:Match[],selectedMatchIds:Iterable<Id>) {
+    const selected=new Set(Array.from(selectedMatchIds,String)), seen=new Set<string>();
+    const selectedFields=new Map<Source,Map<number,Match[]>>();
+    const checked=new Set<Source>(), children=new Map<string,Map<string,Item>>();
+    const checkedSpecs=new Set<unknown>();
+    let count=0;
+    for(const hit of matches){
+      if(seen.has(hit.matchId))fail('overlap');
+      seen.add(hit.matchId);
+      if(hit.target==='statusBar'){
+        const {spec}=statusHits.get(hit) ?? fail();
+        if(!checkedSpecs.has(spec)){
+          const live=app.TAStore.byId(lib.characters,hit.workId);
+          if(!live || !app.TAStore.sameValue(spec,live.statusBar?.spec))fail();
+          checkedSpecs.add(spec);
+        }
+        continue;
+      }
+      const source=sources.get(hit) ?? fail();
+      if(!checked.has(source)){
+        checked.add(source);
+        const {address,cardId,bookId,binding}=source;
+        const card=app.TAStore.byId(lib.characters,cardId) ?? fail();
+        const link=bound(card);
+        if((id(binding) || id(link)) && !equal(binding,link))fail();
+        let row:Item=card;
+        if(address.target!=='character'){
+          const key=JSON.stringify([address.target,String(address.workId)]);
+          let index=children.get(key);
+          if(!index){
+            let rows:Item[];
+            if(address.target==='quickReply'){
+              const set=app.TAStore.byId(lib.quickReplySets,address.workId) ?? fail();
+              if(!related(set,bookId,cardId) || replyOwner(set)!==source.replyOwner)fail();
+              rows=set.replies;
+            }else rows=(app.TAStore.byId(lib.worldBooks,address.workId) ?? fail()).entries;
+            index=new Map(rows.map(item=>[String(item.id),item]));children.set(key,index);
+          }
+          row=index.get(String(address.subId)) ?? fail();
+        }
+        if(managedText(address.target,row,address.field)!==source.managed ||
+           !app.TAStore.sameValue(row[address.field],source.original))fail();
+      }
+      if(!selected.has(hit.matchId) || !hit.editable)continue;
+      const byIndex=selectedFields.get(source) ?? new Map<number,Match[]>();
+      const index=hit.index ?? -1, list=byIndex.get(index) || [];
+      list.push(hit);byIndex.set(index,list);selectedFields.set(source,byIndex);count++;
+    }
+    for(const key of selected)if(!seen.has(key))fail();
+    const changes:Change[]=[];
+    for(const [source,byIndex] of selectedFields){
+      const before=source.original;
+      let after=clone(before);
+      for(const [index,hits] of byIndex){
+        const text=Array.isArray(before)?before[index]!:before;
+        const chunks:string[]=[];
+        let cursor=text.length;
+        for(const hit of hits.sort((a,b)=>b.start-a.start)){
+          if(hit.end>cursor)fail('overlap');
+          if(hit.start<0 || hit.end<=hit.start || text.slice(hit.start,hit.end)!==hit.matched ||
+              boundary(text,hit.start) || boundary(text,hit.end) || hit.replacement===undefined)fail();
+          chunks.push(text.slice(hit.end,cursor),hit.replacement!);cursor=hit.start;
+        }
+        const value=text.slice(0,cursor)+chunks.reverse().join('');
+        if(Array.isArray(after))after[index]=value;
+        else after=value;
+      }
+      changes.push({...source.address,before:clone(before),after,...(source.replyOwner?{replyOwner:source.replyOwner}:{})});
+    }
+    return plan(lib,changes,count);
+  }
+  function undo(lib:Library,receipt:Receipt) {
+    if(!Array.isArray(receipt?.changes) || !receipt.changes.length)fail();
+    return plan(lib,receipt.changes.map(change=>({...change,before:change.after,after:change.before})),receipt.count);
+  }
+  function validate(rule:Rule){compile(rule);}
+  Object.assign(globalThis,{TACanonLint:{scan,apply,undo,context,validate}});
+})();

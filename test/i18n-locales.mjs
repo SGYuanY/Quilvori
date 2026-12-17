@@ -27,6 +27,8 @@ const localeSources = [
   "st-sync-phrases",
   "integrity-phrases",
   "pair-review",
+  "linked-review",
+  "writing-references",
   "personas",
   "context-assembler",
   "playtest",
@@ -386,6 +388,41 @@ test("live builder, inferred status debugger and presets have complete six-langu
       assert.equal(snapshot.warnings.length,0);
       assert.equal(context.TAStatusLive.renderStatusBlock(spec,snapshot.values),compiled.greetingBlock);
     }
+  }
+});
+
+test("archives, canon lint, ensemble outline and A/B playtest register complete six-language text",()=>{
+  const langs=['zh','en','ja','ru','ko','th'];
+  const placeholder=/(?<!\{)\{([a-zA-Z_]\w*)\}(?!\})/g;
+  for(const [module,required] of [
+    ['creation/writing-source',['新建档案','编辑档案','锁定为高优先级硬锚点']],
+    ['collection/canon-lint',['跨作品铁律巡检','应用所选替换','撤销本次批量修改']],
+    ['context/lore-outline',['按群像大纲']],
+    ['creation/ab-playtest',['A/B 试聊对比','对比上下文与世界书命中','同句运行 A/B 回复']],
+  ]){
+    const source=fs.readFileSync(new URL('../src/'+module+'-phrases.js',import.meta.url),'utf8');
+    const seen=new Set(),labels=new Set();
+    vm.runInNewContext(source,{TAI18n:{add(phrases={},templates={}){
+      for(const [kind,table] of Object.entries({phrases,templates})){
+        for(const [key,row] of Object.entries(table)){
+          const where=module+' / '+key;
+          assert.ok(!seen.has(key),'duplicate registration '+where);
+          seen.add(key);
+          assert.deepEqual(Object.keys(row).sort(),langs.slice().sort(),where);
+          labels.add(row.zh);
+          const vars=Object.fromEntries(Array.from(row.zh.matchAll(placeholder),m=>[m[1],'$& ✦ '+m[1]]));
+          if(kind==='phrases')assert.equal(row.zh,key,where);
+          for(const lang of langs){
+            const message=where+' / '+lang;
+            assert.ok(row[lang]?.trim(),message);
+            assert.deepEqual(tokens(row[lang]),tokens(row.zh),message);
+            assert.equal(catalog[kind][key]?.[lang],row[lang],'generated bundle '+message);
+            assert.equal(I.t(key,vars,lang),row[lang].replace(placeholder,(_,id)=>vars[id]),message);
+          }
+        }
+      }
+    }}});
+    for(const label of required)assert.ok(labels.has(label),module+' / '+label);
   }
 });
 

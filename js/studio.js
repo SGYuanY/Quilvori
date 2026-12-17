@@ -1142,6 +1142,16 @@ function createStudioEdits(ctx) {
       UI().toast(UI().t('ref.limit', {count:context.reference.book?.scope.fitEntries || 0}), {kind:'warning'});
       return;
     }
+    if(s.writingSelections.some(row=>row.parts.length)){
+      context.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
+      // Keep exactly the entries shown in the scope preview. Added passages
+      // and the anchor instruction must both fit in the actual wire budget.
+      const model=root.NIJANModel,limit=model.requestLimit(),json=JSON.stringify(context);
+      if(json.length>limit || model.editEnvelopeSize(context,'edit')+root.TAReferenceScope.escapedLength(json)>limit){
+        UI().toast(UI().t('writing.tooMuch'),{kind:'warning'});
+        return;
+      }
+    }
     await execute("正在阅读选中内容，生成修改建议…", async (signal, active) => {
       s.history.push({ role: "user", scope, text: instruction });
       s.history = s.history.slice(-16);
@@ -2403,8 +2413,8 @@ function createStudioRenderer(ctx) {
       s.brief = event.target.value;
       schedulePersist();
     });
-    const briefField=stage.querySelector('#ai-brief')?.closest('label');
-    if(briefField)root.TAWritingSourcePanel?.mount(briefField,s,()=>{
+    const sourceAnchor=s.mode==='edit'?stage.querySelector('[data-ref-scope-panel]'):stage.querySelector('#ai-brief')?.closest('label');
+    if(sourceAnchor)root.TAWritingSourcePanel?.mount(sourceAnchor,s,()=>{
       root.TAWritingSourceSession.edited(s,root.TAStore.byId(s.plans,s.writingDraftId));
       schedulePersist();paintReferences();
     });

@@ -234,3 +234,115 @@ test('backup merge keeps a writing reference edition indivisible, including coll
   }
   assert.deepEqual(plain(merger.apply(merger.plan(current,{characters:[]}),new Map()).writingReferences),plain(current.writingReferences));
 });
+
+test('Markdown keeps the TXT passage structure and name without changing TXT or JSON parse results',()=>{
+  const source='# 女主\r\n## 外貌\r\n瞳色：银灰\r\n发型：短发\r\n\r\n  右手戴着银戒。\r\n第二行。';
+  const md=parse('C:\\references\\海港.MD',source),txt=parse('海港.txt',source);
+  assert.deepEqual(plain(md),{...plain(txt),name:'海港.MD'});
+  assert.deepEqual(Object.keys(md),['name','format','encoding','parts']);
+  assert.deepEqual(Object.keys(parse('a.json',{name:'A'})),Object.keys(md));
+  assert.equal(md.format,'txt');assert.ok(core.valid(plain(md)));
+  assert.deepEqual(recommended(md,'采用《海港.MD》全文。'),plain(md.parts.map(p=>p.text)));
+  assert.deepEqual(recommended(parse('elsewhere.txt','Private.'),'Use the entire "Harbor Notes.md".'),[]);
+  assert.equal(core.valid({...txt,name:'fake.json'}),false);
+  assert.throws(()=>parse('notes.md.exe',source),fails('writing.fileType'));
+  assert.throws(()=>parse('empty.md',' \n'),fails('writing.empty'));
+});
+
+function writingApp(){
+  const env=vm.createContext({structuredClone,TextDecoder,TextEncoder});
+  for(const module of ['writing-references','store','ai-tasks'])
+    vm.runInContext(readFileSync(new URL('../js/'+module+'.js',import.meta.url),'utf8'),env);
+  return env;
+}
+
+test('a local reference retains its title, category and editable body through save, rename and reparse',()=>{
+  const {TAStore:store,TAWritingSourceSession:session}=writingApp();
+  const body='# 夜港\r\n## 许澄\r\n眼睛：青灰色\r\n发型：卷发\r\n\r\n  Keep whitespace.  ';
+  const doc=core.fromText('  许澄  ',body,' APPEARANCE ');
+  assert.equal(doc.name,'许澄');assert.equal(doc.category,'appearance');
+  assert.deepEqual(plain(doc.parts),plain(parse('notes.txt',body).parts));
+  assert.equal(core.editorSource(doc).body,body);
+  const created=session.updateDocuments([],[{doc,category:doc.category}]);
+  const first=created.next[0];
+  assert.ok(first.id && first.edition);assert.equal(created.scopes,undefined);
+  const lib=store.emptyLibrary();lib.writingReferences=created.next;
+  assert.deepEqual(plain(store.verify(plain(lib)).writingReferences),plain(created.next));
+  const prior={...plain(first),id:0,metadata:{local:true}},original=structuredClone(prior);
+  const renamed=core.fromText('灯塔',body.replaceAll('\r\n','\n'),'world',prior);
+  assert.equal(renamed.body,body);assert.deepEqual(plain(renamed.parts),plain(first.parts));
+  const edit=core.fromText('灯塔','# 潮汐\n停航：六点','world',prior);
+  const result=session.updateDocuments([prior],[{prior:{...prior,id:'0'},doc:edit,category:edit.category}]);
+  assert.deepEqual(prior,original);assert.equal(result.changed.length,1);
+  assert.deepEqual(plain(result.scopes),[['writingReferences',0]]);
+  const next=result.next[0];
+  assert.equal(next.id,0);assert.notEqual(next.edition,first.edition);
+  assert.equal(next.name,'灯塔');assert.equal(next.category,'world');assert.ok(next.metadata.local);
+  assert.deepEqual(plain(next.parts),plain(parse('new.md',edit.body).parts));
+  assert.equal(store.verify({...lib,writingReferences:[next]}).writingReferences[0].id,0);
+  for(const key of ['appearance','personality','style','world','other'])assert.equal(core.fromText('A','B',key).category,key);
+  for(const key of ['','unknown',undefined,null,17])assert.ok(!Object.hasOwn(core.fromText('A','B',key),'category'));
+  for(const title of ['','  ','bad/title','bad\\title','A'.repeat(256)])assert.throws(()=>core.fromText(title,'B'),fails('writing.titleRequired'));
+  assert.throws(()=>core.fromText('Title',' '),fails('writing.empty'));
+  assert.throws(()=>core.fromText('Title','好'.repeat(700000)),fails('writing.limit'));
+});
+
+test('editing preserves JSON and legacy passages, detects inconsistent backups and refuses stale updates',()=>{
+  const {TAWritingSourceSession:session}=writingApp();
+  const raw='{"cast":[{"name":"Ada","height":98765432101234567890,"unused":""}]}';
+  const imported=core.parse('cast.json',Buffer.from(raw),'auto',true);
+  const changed=core.fromText('Cast',raw.replace('Ada','Alice'),'personality',imported);
+  assert.equal(changed.format,'json');assert.equal(changed.parts[0].text,'Alice');
+  assert.equal(changed.parts[1].text,'98765432101234567890');assert.equal(core.editorSource(changed).legacy,false);
+  assert.throws(()=>core.fromText('Cast','{','world',imported),fails('writing.json'));
+  const legacy=parse('cast.json',raw),view=core.editorSource(legacy);
+  assert.equal(view.legacy,true);assert.match(view.body,/98765432101234567890/);
+  const renamed=core.fromText('Cast',view.body,'appearance',legacy);
+  assert.equal(renamed.format,'json');assert.deepEqual(plain(renamed.parts),plain(legacy.parts));assert.ok(core.valid(renamed));
+  const prior={...plain(imported),id:'0',edition:'same'};
+  const altered=structuredClone(prior);altered.parts[0].text='Newer';
+  assert.match(core.editorSource(altered).body,/Newer/);assert.doesNotMatch(core.editorSource(altered).body,/Ada/);
+  for(const rows of [[],[altered],[{...prior,edition:'later'}],[{...prior,category:'style'}]]){
+    const before=structuredClone(rows);
+    assert.throws(()=>session.updateDocuments(rows,[{doc:changed},{doc:changed,prior}]),/writing.stale/);
+    assert.deepEqual(rows,before);
+  }
+});
+
+test('anchors survive snapshots and reselection, are strictly opt-in, and only chosen excerpts reach edit and create prompts',()=>{
+  const {TAWritingSourceSession:session,NIJANAI:ai}=writingApp();
+  const doc={id:0,edition:'one',...core.fromText('夜港','# 夜港\n眼睛：银灰\n发型：SECRET','appearance')};
+  const keys=[doc.parts[0].key],legacy={id:0,edition:'one',name:'夜港',use:'facts',note:'',parts:plain([doc.parts[0]])};
+  const original=session.select(doc,keys);
+  assert.deepEqual(plain(original),legacy);
+  const ordinary={file:'夜港',use:'facts',note:'',excerpts:[{location:legacy.parts[0].label,text:'眼睛：银灰'}]};
+  for(const row of [original,{...original,anchor:false}]){
+    assert.deepEqual(plain(session.snapshot([row])),[legacy]);
+    assert.deepEqual(plain(session.request([row])),[ordinary]);
+    assert.doesNotMatch(ai.prompt('edit',{writingReferences:session.request([row])}),/硬锚点/);
+  }
+  for(const anchor of ['true',1,null,{}]){
+    assert.equal(session.valid([{...original,anchor}]),false);
+    assert.throws(()=>session.snapshot([{...original,anchor}]),/writing.invalidSelection/);
+  }
+  const row=session.select(doc,keys,{...original,anchor:true});
+  const snapshot=session.snapshot([{...row,body:doc.body,category:doc.category}]);
+  assert.deepEqual(plain(snapshot),[{...legacy,anchor:true}]);
+  assert.deepEqual(plain(session.request([{...row,parts:[]}])),[]);
+  assert.deepEqual(plain(session.request(snapshot)),[{...ordinary,priority:'anchor'}]);
+  const requested=session.request(snapshot);
+  assert.doesNotMatch(JSON.stringify(requested),/SECRET|category|body|edition/);
+  for(const task of ['edit','create:character','create:world']){
+    const prompt=ai.prompt(task,{writingReferences:requested});
+    assert.match(prompt,/priority.*anchor.*高优先级硬锚点.*不可偏移/);
+    assert.doesNotMatch(prompt,/SECRET/);
+  }
+  const state={writingDraftId:'0',writingDraftRevision:1,writingSelections:snapshot};
+  const plan={id:0,draftRevision:1,creationInput:{writingSelections:[legacy]}};
+  session.edited(state,plan);assert.equal(state.writingSelectionEdited,true);
+  assert.equal(session.reconcile(state,{...plan,draftRevision:2},{...plan,id:'0'}),true);
+  assert.equal(state.writingSelections[0].anchor,true);
+  assert.equal(session.select({...doc,category:'style'},keys).use,'style');
+  assert.equal(session.select({...doc,category:'style'},keys,row).use,'facts');
+  assert.equal(session.valid([legacy,{...legacy,id:'0'}]),false);
+});

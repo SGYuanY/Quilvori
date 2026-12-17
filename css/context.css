@@ -243,3 +243,104 @@
 @media (prefers-reduced-motion:reduce) {
   .playtest-inspector .pt-status :is(summary,button,input,select,progress) { transition:none; animation:none; transform:none; }
 }
+
+/* The panel joins the existing editor grid so toggling it never remounts a text field. */
+#stage [data-ab-toggle][aria-expanded="true"] {
+  box-shadow:inset 0 0 0 1px var(--brass);
+  background:color-mix(in srgb,var(--brass) 16%,var(--paper-2));
+  color:var(--ink);
+}
+#stage [data-canon-link] { display:inline-flex; align-items:center; text-decoration:none; }
+#stage :is([data-canon-link],[data-ab-toggle],.ab-panel .btn) {
+  height:auto; max-width:100%; white-space:normal; overflow-wrap:anywhere; line-height:1.4;
+}
+#stage .ab-panel[hidden], #stage .ab-panel [hidden] { display:none; }
+#stage .ab-split > *, #stage .ab-panel * { min-width:0; }
+#stage .ab-panel {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:.65rem;
+  align-self:start; position:sticky; top:.5rem; max-height:calc(100dvh - 8rem); overflow:auto;
+  padding:.95rem; border-radius:var(--radius,12px); color:var(--ink); overflow-wrap:anywhere;
+  font-size:calc(13px * var(--ui-scale,1)); line-height:1.55; font-variant-numeric:tabular-nums;
+  scrollbar-gutter:stable;
+}
+/* The global absolute frame would scroll over the diff as the reader moves
+   through the inspector. The panel's own border stays on its outer edge. */
+body.room-theme #stage[data-route] .ab-split > .paper.ab-panel::after { display:none; }
+body.room-theme #stage[data-route="characters"] #char-body > .work.ab-split,
+#stage[data-route="lore"] .board-layout.ab-split {
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:14px; align-items:start;
+}
+body.room-theme #stage[data-route="characters"] #char-body > .ab-split #char-preview {
+  order:0; position:relative; top:auto; grid-column:1; grid-row:2;
+}
+#stage .ab-split .ab-panel { grid-column:2; grid-row:1 / span 2; }
+#stage .ab-split :is(.ws-form-heading,.ws-editor-heading,.row,.ws-address) {
+  min-width:0; max-width:100%; overflow-wrap:anywhere; flex-wrap:wrap;
+}
+#stage .ab-split :is(.ws-form-heading,.ws-editor-heading) .btn {
+  max-width:100%; white-space:normal; height:auto; overflow-wrap:anywhere;
+}
+@container workspace (min-width:1090px) {
+  #stage[data-route="lore"] .board-layout.ab-split {
+    --ab-directory:clamp(230px,var(--directory-width,290px),28%);
+    grid-template-columns:var(--ab-directory) minmax(0,1fr) minmax(0,37%);
+  }
+  #stage .board-layout.ab-split .ab-panel { grid-column:3; grid-row:1; }
+  #stage .board-layout.ab-split > .ws-resize { left:var(--ab-directory); }
+}
+@container workspace (width < 1090px) {
+  #stage[data-route="lore"] .board-layout.ab-split .board { position:relative; top:auto; max-height:clamp(350px,54dvh,450px); }
+  #stage .board-layout.ab-split > .ws-resize { display:none; }
+}
+@container workspace (max-width:760px) {
+  body.room-theme #stage[data-route="characters"] #char-body > .work.ab-split,
+  #stage[data-route="lore"] .board-layout.ab-split { grid-template-columns:minmax(0,1fr); }
+  #stage .ab-split > .ab-panel { grid-column:1; grid-row:auto; position:relative; top:auto; max-height:none; scrollbar-gutter:auto; }
+  body.room-theme #stage[data-route="characters"] #char-body > .ab-split #char-preview { grid-row:3; }
+}
+#stage .ab-panel :is(h3,p,pre,ul) { margin:0; }
+.ab-panel :is(header,.ab-connection,.ab-actions,.ab-controls) {
+  display:flex; flex-wrap:wrap; gap:.4rem; align-items:center;
+}
+.ab-panel h3 { flex:1 1 auto; font-size:1.15em; }
+.ab-panel .ab-connection small { flex:1; color:var(--ink-soft); }
+.ab-panel .ab-controls { align-items:end; gap:.65rem; }
+.ab-panel .ab-controls .field { flex:1 1 6rem; }
+.ab-panel .field-label { font-size:1em; line-height:1.4; letter-spacing:normal; }
+.ab-panel .check { flex:0 1 auto; padding-block:.4rem; }
+.ab-panel .field :is(input,textarea) { width:100%; max-width:100%; padding:.45rem .55rem; }
+.ab-panel .ab-actions .btn { flex:1 1 9rem; padding:.45rem; }
+.ab-panel [data-ab-notice] { white-space:pre-wrap; color:var(--ink); }
+.ab-panel [data-ab-notice]:empty, .ab-summary:empty, .ab-status:empty { display:none; }
+.ab-panel :is(.ab-pair,.ab-names) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; }
+.ab-panel :is(.ab-pair,.ab-names) > div { display:grid; align-content:start; gap:.25rem; }
+.ab-panel :is(.ab-names,.ab-total) {
+  display:grid; padding:.55rem .65rem; background:var(--paper-2);
+  border-radius:.55rem; border-inline-start:3px solid var(--brass);
+}
+.ab-panel .ab-names span { display:block; color:var(--ink-soft); }
+.ab-panel .ab-pair pre {
+  padding:.5rem; background:var(--paper-2); border-radius:.45rem; min-height:2.5rem;
+  font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; max-height:32dvh; overflow:auto;
+}
+.ab-panel mark { color:inherit; background:color-mix(in srgb,var(--danger) 23%,transparent); }
+.ab-panel mark[data-ab-change="b"] { background:color-mix(in srgb,#42b995 28%,transparent); }
+.ab-summary,.ab-status { display:grid; gap:.35rem; }
+.ab-panel .ab-list { padding:.4rem 0; border-bottom:1px solid var(--line); }
+.ab-list summary { cursor:pointer; color:var(--ink); }
+.ab-list[open] summary { margin-bottom:.3rem; }
+.ab-list ul { padding-inline-start:1.2rem; max-height:14rem; overflow:auto; }
+.ab-list li small,.ab-panel .ab-values small { display:block; color:var(--ink-soft); }
+.ab-panel .ab-status { margin-top:.8rem; }
+.ab-panel .ab-values {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.35rem; align-items:baseline;
+  padding:.35rem .5rem; border-radius:.4rem; white-space:pre-wrap;
+}
+.ab-panel [data-ab-changed] { background:color-mix(in srgb,var(--brass) 16%,var(--paper)); }
+.ab-panel .ab-warning { color:var(--danger); }
+#stage :is([data-ab-toggle],[data-canon-link],.ab-panel :is(button,summary,input,textarea)):focus-visible {
+  outline:2px solid var(--brass); outline-offset:2px;
+}
+@media (prefers-reduced-motion:reduce) {
+  #stage :is([data-ab-toggle],[data-canon-link],.ab-panel *) { transition:none; animation:none; transform:none; }
+}

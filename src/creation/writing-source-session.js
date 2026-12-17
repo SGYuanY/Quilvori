@@ -3,6 +3,7 @@
   'use strict';
   const core=()=>root.TAWritingReferences;
   const id=value=>typeof value==='string' && value.trim().length>0 || Number.isSafeInteger(value);
+  const same=(a,b)=>root.TAStore?.sameId?.(a,b) ?? (id(a) && id(b) && String(a)===String(b));
   const filename=value=>typeof value==='string' && value.trim() && !/[\\/]/.test(value);
   const text=value=>typeof value==='string' && value.trim().length>0;
   function valid(list){
@@ -11,6 +12,7 @@
     return list.every(row=>{
       if(!row || !id(row.id) || ids.has(String(row.id)) || !text(row.edition) || !filename(row.name) ||
          !['facts','style'].includes(row.use) || typeof row.note!=='string' || !Array.isArray(row.parts) ||
+         (row.anchor!==undefined && typeof row.anchor!=='boolean') ||
          row.parts.length>core().limits.parts)return false;
       ids.add(String(row.id));
       const seen=new Set();
@@ -23,21 +25,42 @@
   }
   function snapshot(list=[]){
     if(!valid(list))throw Error('writing.invalidSelection');
-    return list.filter(row=>row.parts.length).map(({id,edition,name,use,note,parts})=>({id,edition,name,use,note,
+    return list.filter(row=>row.parts.length).map(({id,edition,name,use,note,anchor,parts})=>({id,edition,name,use,note,
+      ...(anchor===true?{anchor:true}:{}),
       parts:parts.map(({key,label,text,subject})=>({key,label,text,...(subject?{subject}:{})}))}));
   }
   function request(list){
     return snapshot(list).map(row=>({file:row.name,use:row.use,note:row.note,
+      ...(row.anchor===true?{priority:'anchor'}:{}),
       excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))}));
   }
   function select(doc,keys,prior,brief){
     const roles=core().roleHints(doc,keys,brief || '');
-    return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || 'facts',note:prior?.note || '',
+    return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
+      ...(prior?.anchor===true?{anchor:true}:{}),
       parts:core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p)};
+  }
+  // File imports and in-app edits use the same optimistic update. An imported
+  // backup might reuse an edition token, so compare the entire previous row.
+  function updateDocuments(documents,changes){
+    const store=root.TAStore,next=documents.slice(),changed=[];
+    for(const {prior,doc,category} of changes){
+      const live=prior && store.byId(next,prior.id);
+      if(prior && (!live || !store.sameValue(live,{...prior,id:live.id})))throw Error('writing.stale');
+      const row={...live,...doc,id:live?.id ?? store.uid('source'),edition:store.uid('edition')};
+      const normalized=core().categoryOf(category);
+      if(normalized)row.category=normalized;else delete row.category;
+      if(!core().valid(row))throw Error('writing.invalidSelection');
+      if(live)next[next.indexOf(live)]=row;
+      else next.push(row);
+      changed.push(row);
+    }
+    const scopes=changes.every(p=>p.prior)?changed.map(row=>['writingReferences',row.id]):undefined;
+    return {next,changed,scopes};
   }
   function frozen(plan){return plan.creationInput?.writingSelections || [];}
   function edited(state,plan){
-    if(plan && state.writingDraftId===plan.id && state.writingDraftRevision===(plan.draftRevision??null)){
+    if(plan && same(state.writingDraftId,plan.id) && state.writingDraftRevision===(plan.draftRevision??null)){
       state.writingSelectionEdited=!root.TAStore.sameValue(snapshot(state.writingSelections),frozen(plan));
     }
   }
@@ -49,14 +72,14 @@
   }
   // Return false only when adopting a newer revision would discard an author's pending choices.
   function reconcile(state,plan,previous){
-    if(state.writingDraftId!==plan.id){attach(state,plan);return true;}
+    if(!same(state.writingDraftId,plan.id)){attach(state,plan);return true;}
     if(state.writingDraftRevision===(plan.draftRevision??null))return true;
     if(state.writingSelectionEdited && !root.TAStore.sameValue(snapshot(state.writingSelections),frozen(plan))){
-      if(previous?.id!==plan.id || previous.draftRevision!==state.writingDraftRevision ||
+      if(!same(previous?.id,plan.id) || previous.draftRevision!==state.writingDraftRevision ||
           !root.TAStore.sameValue(frozen(previous),frozen(plan)))return false;
       attach(state,plan,true);return true;
     }
     attach(state,plan);return true;
   }
-  root.TAWritingSourceSession={valid,snapshot,request,select,edited,attach,reconcile};
+  root.TAWritingSourceSession={valid,snapshot,request,select,updateDocuments,edited,attach,reconcile};
 })(globalThis);

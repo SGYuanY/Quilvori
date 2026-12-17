@@ -1,7 +1,25 @@
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['新建档案','New reference','資料を作成','Создать материал','새 자료 만들기','สร้างเอกสาร'],
+    ['编辑档案','Edit reference','資料を編集','Изменить материал','자료 편집','แก้ไขเอกสาร'],
+    ['保存档案','Save reference','資料を保存','Сохранить материал','자료 저장','บันทึกเอกสาร'],
+    ['档案标题','Reference title','資料名','Название материала','자료 제목','ชื่อเอกสาร'],
+    ['档案分类','Reference category','資料の分類','Категория материала','자료 분류','หมวดหมู่เอกสาร'],
+    ['按档案分类筛选','Filter by category','分類で絞り込む','Фильтр по категории','분류별 필터','กรองตามหมวดหมู่'],
+    ['外貌档案','Appearance','外見の設定','Внешность','외모 설정','รูปลักษณ์'],
+    ['性格底稿','Personality','性格の設定','Характер','성격 설정','บุคลิก'],
+    ['文风规范','Style guide','文体の指針','Стиль письма','문체 지침','แนวทางการเขียน'],
+    ['世界观铁律','World rules','世界の法則','Законы мира','세계관의 규칙','กฎของโลก'],
+    ['硬锚点','Locked','固定','Закреплено','고정됨','ล็อกแล้ว'],
+    ['锁定为高优先级硬锚点','Lock selected passages as high-priority constraints','選んだ箇所を最優先の制約として固定','Закрепить выбранные отрывки как приоритетные требования','선택한 부분을 최우선 제약 조건으로 고정','ล็อกข้อความที่เลือกเป็นข้อกำหนดสำคัญ'],
+    ['JSON 正文','JSON content','JSON 本文','Содержимое JSON','JSON 본문','เนื้อหา JSON'],
+    ['旧档案仅保存了片段。修改正文后将按纯文本重新分段。','This older reference only saved passages. Editing the body will split it into plain-text passages.','以前の資料には抜粋のみ保存されています。本文を編集するとプレーンテキストとして分割し直します。','В старом материале сохранены только отрывки. При изменении текста он будет заново разбит на фрагменты как обычный текст.','이전 자료에는 발췌문만 저장되어 있습니다. 본문을 수정하면 일반 텍스트로 다시 나뉩니다.','เอกสารเก่าบันทึกไว้เฉพาะข้อความบางส่วน เมื่อแก้ไขเนื้อหา ระบบจะแบ่งข้อความใหม่เป็นข้อความธรรมดา'],
+  ];
   const rows={
+    titleRequired:['请填写不含斜杠的档案标题，最长 255 个字符。','Enter a title of up to 255 characters without slashes.','スラッシュを含まない 255 文字以内の資料名を入力してください。','Укажите название длиной до 255 символов без косых черт.','슬래시 없이 255자 이내로 자료 제목을 입력하세요.','ตั้งชื่อไม่เกิน 255 ตัวอักษรโดยไม่ใช้เครื่องหมายทับ'],
+    outsideFilter:['其他分类中另有 {count} 个已选片段，会一起发送。','{count} selected passages from other categories will also be sent.','他の分類で選択した {count} 件も送信されます。','Также будут отправлены выбранные отрывки из других категорий ({count}).','다른 분류에서 선택한 {count}개도 함께 전송됩니다.','ระบบจะส่งข้อความที่เลือกไว้อีก {count} ส่วนจากหมวดหมู่อื่นด้วย'],
     editDraftSources:['为这份草稿选择资料','Choose references for this draft','この草稿の資料を選ぶ','Выбрать материалы для черновика','이 초안의 자료 선택','เลือกเอกสารสำหรับฉบับร่างนี้'],
     editingFor:['正在为「{name}」选择资料。','Selecting references for “{name}”.','「{name}」の資料を選択中。','Выбор материалов для «{name}».','“{name}” 초안에 사용할 자료를 선택합니다.','กำลังเลือกเอกสารสำหรับ “{name}”'],
     reviseFrom:['参照片段「{source}」，检查草稿中的「{draft}」。{note}','Use the source “{source}” to revise “{draft}” in the draft. {note}','資料の「{source}」に照らして草稿の「{draft}」を確認。{note}','Сверь фразу «{draft}» с цитатой «{source}». {note}','참고 원문 “{source}”에 맞춰 초안의 “{draft}”를 점검하세요. {note}','เทียบ “{draft}” ในฉบับร่างกับต้นฉบับ “{source}” {note}'],
@@ -11,7 +29,7 @@
     reviewReady:['已核对草稿，可查看下方原文对照。','Check complete. The passages are shown with the draft.','照合しました。草稿の下で原文を確認できます。','Сверка завершена. Цитаты показаны под черновиком.','대조했습니다. 초안 아래에서 원문을 확인하세요.','ตรวจเสร็จแล้ว ดูข้อความเทียบกันใต้ฉบับร่าง'],
     title:['写卡参考资料','Writing references','執筆用の参考資料','Материалы для написания','창작 참고 자료','เอกสารอ้างอิงสำหรับเขียน'],
     selected:['写卡参考资料 · 已选 {count} 段','Writing references · {count} selected','執筆資料 · {count} 件選択','Материалы · выбрано {count}','참고 자료 · {count}개 선택','เอกสารอ้างอิง · เลือก {count} ส่วน'],
-    help:['可拖入 TXT 或 JSON。勾选的片段将随本轮要求发给模型。','Drop TXT or JSON files here. Checked passages accompany your request to the model.','TXT または JSON を追加。選んだ箇所を今回の依頼に添付します。','Перетащите TXT или JSON. Отмеченные отрывки попадут в запрос к модели.','TXT 또는 JSON을 놓으세요. 선택한 부분을 모델에 보냅니다.','วางไฟล์ TXT หรือ JSON ข้อความที่เลือกจะส่งพร้อมคำขอให้โมเดล'],
+    help:['可拖入 TXT、MD 或 JSON。只发送已勾选的片段，锁定后要求模型优先遵守。','Drop TXT, MD or JSON files here. Only checked passages are sent. Lock them to give them priority.','TXT・MD・JSON を追加できます。選択した箇所だけを送信し、固定した箇所を優先します。','Перетащите TXT, MD или JSON. Отправляются только отмеченные отрывки. Закреплённые имеют приоритет.','TXT, MD 또는 JSON 파일을 놓으세요. 선택한 부분만 전송하며 고정한 부분을 우선합니다.','วางไฟล์ TXT, MD หรือ JSON ส่งเฉพาะข้อความที่เลือกและให้ความสำคัญกับส่วนที่ล็อกไว้'],
     import:['导入参考文件','Import references','参考資料を読み込む','Добавить файлы','참고 파일 가져오기','นำเข้าไฟล์อ้างอิง'],
     recommend:['按要求选取','Select for my brief','依頼に合わせて選ぶ','Подобрать по заданию','요구에 맞춰 선택','เลือกตามโจทย์'],
     keep:['保存到参考资料','Save references','参考資料に保存','Сохранить материалы','참고 자료 저장','บันทึกเอกสารอ้างอิง'],
@@ -36,7 +54,7 @@
     clearFile:['取消选用这份文件','Clear this selection','この資料の選択を解除','Снять выбор файла','이 파일 선택 해제','ยกเลิกเลือกไฟล์นี้'],
     find:['查找字段或原文','Find a field or passage','項目や原文を検索','Найти поле или текст','필드 또는 원문 검색','ค้นหาช่องหรือข้อความ'],
     noParts:['没有匹配的片段','No matching passages','一致する箇所なし','Нет подходящих отрывков','일치하는 부분 없음','ไม่พบส่วนที่ตรงกัน'],
-    fileType:['请选择 TXT 或 JSON 文件。','Choose a TXT or JSON file.','TXT または JSON を選んでください。','Выберите TXT или JSON.','TXT 또는 JSON 파일을 선택하세요.','เลือกไฟล์ TXT หรือ JSON'],
+    fileType:['请选择 TXT、MD 或 JSON 文件。','Choose a TXT, MD or JSON file.','TXT、MD または JSON を選んでください。','Выберите файл TXT, MD или JSON.','TXT, MD 또는 JSON 파일을 선택하세요.','เลือกไฟล์ TXT, MD หรือ JSON'],
     encoding:['无法用所选编码读取文字。请切换编码后查看预览。','This encoding could not read the file. Change it and check the preview.','文字コードを切り替えて確認してください。','Смените кодировку и проверьте текст.','인코딩을 변경한 뒤 미리보기를 확인하세요.','ลองเปลี่ยนการเข้ารหัสและตรวจตัวอย่าง'],
     json:['JSON 结构不完整或有歧义。请检查文件。','Check the JSON structure for invalid or ambiguous fields.','JSON の構造を確認してください。','Проверьте структуру JSON.','JSON 구조를 확인하세요.','ตรวจสอบโครงสร้าง JSON'],
     empty:['这份文件没有可选取的文字。','This file has no selectable text.','選べる本文がありません。','В файле нет текста для выбора.','선택할 텍스트가 없습니다.','ไฟล์ไม่มีข้อความให้เลือก'],
@@ -63,5 +81,7 @@
     reviewNotSaved:['核对结果仅保存在本窗，请重试保存。','The check is available in this window. Retry saving it.','照合結果はこのウィンドウ内にあります。保存を再試行してください。','Результат сверки доступен в этом окне. Повторите сохранение.','대조 결과는 이 창에 있습니다. 다시 저장하세요.','ผลตรวจอยู่ในหน้าต่างนี้ โปรดลองบันทึกอีกครั้ง'],
     saveReview:['重试保存核对结果','Retry saving the check','照合結果の保存を再試行','Повторить сохранение сверки','대조 결과 다시 저장','ลองบันทึกผลตรวจอีกครั้ง'],
   };
-  root.TAI18n.add({},Object.fromEntries(Object.entries(rows).map(([key,values])=>['writing.'+key,Object.fromEntries(languages.map((l,i)=>[l,values[i]]))])));
+  const translated=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  root.TAI18n.add(Object.fromEntries(phrases.map(values=>[values[0],translated(values)])),
+    Object.fromEntries(Object.entries(rows).map(([key,values])=>['writing.'+key,translated(values)])));
 })(globalThis);

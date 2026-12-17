@@ -5,7 +5,10 @@
   type Format = 'txt' | 'json';
   type Segment = string | number;
   type Part = {key:string; label:string; text:string};
-  type Document = {name:string; format:Format; encoding:Encoding; parts:Part[]};
+  const categories = ['appearance','personality','style','world','other'] as const;
+  type Category = typeof categories[number];
+  // A null body marks an older, retitled edition whose original file was never stored.
+  type Document = {name:string; format:Format; encoding:Encoding; parts:Part[]; category?:Category; body?:string|null};
   const limits = Object.freeze({bytes:2 * 1024 * 1024, parts:4096});
   const maxAddress = 4096, maxDepth = 64, maxDecoded = 8 * limits.bytes;
   const encodings:readonly Encoding[] = ['utf-8','utf-16le','utf-16be','gb18030'];
@@ -174,9 +177,16 @@
     }
     return list;
   }
+  function categoryOf(value:unknown):Category|undefined {
+    const key=typeof value==='string'?value.trim().toLowerCase():'';
+    return categories.find(category=>category===key);
+  }
   function valid(value:unknown):value is Document {
-    if(!object(value) || typeof value.name!=='string' || value.name.length>255 || /[\\/\x00-\x1f]/.test(value.name) ||
-      (value.format!=='txt' && value.format!=='json') || !value.name.toLowerCase().endsWith('.'+value.format) ||
+    if(!object(value) || typeof value.name!=='string' || !value.name.trim() || value.name.length>255 || /[\\/\x00-\x1f]/.test(value.name) ||
+      (value.format!=='txt' && value.format!=='json') ||
+      (value.body===undefined && !(value.format==='txt'?/\.(?:md|txt)$/i:/\.json$/i).test(value.name)) ||
+      (value.body!=null && (typeof value.body!=='string' || value.body.length>limits.bytes || !value.body.trim())) ||
+      (value.category!==undefined && categoryOf(value.category)!==value.category) ||
       !encodings.includes(value.encoding as Encoding) || !Array.isArray(value.parts) || !value.parts.length || value.parts.length>limits.parts)return false;
     const seen=new Set<string>();let size=0;
     for(const p of value.parts){
@@ -187,17 +197,50 @@
     }
     return true;
   }
-  function parse(filename:string,input:Uint8Array|ArrayBuffer,encoding='auto'):Document {
+  function parse(filename:string,input:Uint8Array|ArrayBuffer,encoding='auto',keepBody=false):Document {
     const name=typeof filename==='string'?filename.split(/[\\/]/).at(-1)?.trim() || '':'';
     const extension=name.toLowerCase().split('.').at(-1);
-    if(!name.includes('.') || (extension!=='txt' && extension!=='json') || name.length>255 || /[\x00-\x1f]/.test(name))fail('fileType');
+    if(!name.includes('.') || (extension!=='txt' && extension!=='md' && extension!=='json') || name.length>255 || /[\x00-\x1f]/.test(name))fail('fileType');
     if(input.byteLength>limits.bytes)fail('limit');
     const bytes=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
     const used=encodingOf(bytes,encoding),source=decode(bytes,used);
     if(!source.trim())fail('empty');
-    const parts=extension==='txt'?textParts(source):jsonParts(source);
+    const format=extension==='md'?'txt':extension;
+    const parts=format==='txt'?textParts(source):jsonParts(source);
     if(!parts.length)fail('empty');
-    const doc:Document={name,format:extension,encoding:used,parts};
+    const doc:Document={name,format,encoding:used,parts,...(keepBody?{body:source}:{})};
+    if(!valid(doc))fail('limit');
+    return doc;
+  }
+  function editorSource(doc:Document):{body:string; legacy:boolean} {
+    // A backup can edit the authoritative parts without updating the optional
+    // source. Never display stale text or restore it over those edited parts.
+    if(doc.body!=null){
+      try{
+        const parsed=doc.format==='json'?jsonParts(doc.body):textParts(doc.body);
+        if(parsed.length===doc.parts.length && parsed.every((p,i)=>p.key===doc.parts[i]!.key && p.text===doc.parts[i]!.text))
+          return {body:doc.body,legacy:false};
+      }catch{ /* Use the saved passages below. */ }
+    }
+    // Legacy JSON can lack scalar types and empty fields. Only show the saved
+    // path and quotation, without any of the picker's added cast annotations.
+    const body=select(doc,doc.parts.map(p=>p.key)).map(p=>p.label==='¶1'?p.text:'# '+p.label+'\n'+p.text).join('\n\n');
+    return {body,legacy:true};
+  }
+  function fromText(title:string,body:string,category?:string,prior?:Document):Document {
+    const name=typeof title==='string'?title.trim():'';
+    if(!name || name.length>255 || /[\\/\x00-\x1f]/.test(name))fail('titleRequired');
+    if(typeof body!=='string' || !body.trim())fail('empty');
+    const normalized=categoryOf(category);
+    // Textareas normalize CRLF. Renaming alone must not re-encode the file,
+    // flatten its hierarchy or change its paragraph addresses.
+    const lines=(value:string)=>value.replace(/\r\n?/g,'\n');
+    const original=prior && editorSource(prior);
+    const format=prior && !original?.legacy?prior.format:'txt';
+    const source=prior && original && lines(original.body)===lines(body)
+      ?{format:prior.format,encoding:prior.encoding,parts:prior.parts,body:original.legacy?null:original.body}
+      :parse('reference.'+format,new TextEncoder().encode(body),'utf-8',true);
+    const doc={...source,name,...(normalized?{category:normalized}:{})};
     if(!valid(doc))fail('limit');
     return doc;
   }
@@ -294,7 +337,7 @@
     for(const statement of statements(brief)){
       if(!statement.trim())continue;
       const files:string[]=[];
-      const content=statement.replace(/《([^》]+)》|[“"]([^"”]+\.(?:txt|json))[”"]|([^\s《》“”",，]+\.(?:txt|json))\b/g,(_m,a,b,c)=>{
+      const content=statement.replace(/《([^》]+)》|[“"]([^"”]+\.(?:txt|md|json))[”"]|([^\s《》“”",，]+\.(?:txt|md|json))\b/g,(_m,a,b,c)=>{
         if(a || b){files.push(a || b);return ' ';}
         const prefix=(c as string).match(/^(?:请)?(?:参考|使用|选用|采用|导入|排除|忽略|不用|不要)/)?.[0] || '';
         files.push((c as string).slice(prefix.length));return prefix+' ';
@@ -454,7 +497,7 @@
     const {paths,ownersAt,knownNames}=documentSubjects(doc);
     const query=clauses(brief,knownNames),allowed=query.filter(q=>!q.exclude),denied=query.filter(q=>q.exclude);
     if(!allowed.length)return [];
-    const filename=normalize(doc.name),stem=filename.replace(/\.(?:txt|json)$/,'');
+    const filename=normalize(doc.name),stem=filename.replace(/\.(?:txt|md|json)$/,'');
     return doc.parts.flatMap((p,index)=>{
       const addressParts=doc.format==='txt'?paths[index]!.slice(0,-1):paths[index]!;
       const leaf=addressParts.at(-1),parents=addressParts.slice(0,-1);
@@ -482,5 +525,5 @@
       return allowed.some(matches) && !denied.some(matches)?[p.key]:[];
     });
   }
-  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,select,recommend,roleHints,reselect,matchesSelection}});
+  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchesSelection}});
 })();

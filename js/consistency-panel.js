@@ -14,6 +14,22 @@
   function render(stage){
     const {state}=ui(),{lib,sel}=state;
     const label=key=>esc(t(key));
+    // The shell encodes a standalone page's query in the fields parameter
+    // of #/check. Consume it only on navigation, never on an editor repaint.
+    if(stage.dataset.route!=='check' || state.checkAddress!==location.href){
+      state.checkAddress=location.href;
+      const params=location.hash.startsWith('#/check')
+        ? new URLSearchParams(new URLSearchParams(location.hash.split('?')[1]).get('fields') || '')
+        : new URLSearchParams(location.search);
+      if(params.get('tab')==='canon'){
+        state.checkTab='canon';
+        const target=root.TAStore.byId(lib.characters,params.get('cardId'));
+        if(target){
+          sel.checkChar=target.id;
+          sel.checkBook=root.TAEntryImpact.cardBook(target) ?? '';
+        }
+      }
+    }
     stage.innerHTML=`<div class="toolbar consistency-toolbar">
       <div class="consistency-fields">
         <label for="check-char"><span>${label("角色")}</span><select id="check-char" data-no-translate></select></label>
@@ -28,6 +44,7 @@
     <div class="check-tabs" role="tablist" aria-label="${label("人设一致性检查")}">
       <button type="button" role="tab" id="check-local-tab" aria-controls="findings">${label("本地结果")}</button>
       <button type="button" role="tab" id="check-ai-tab" aria-controls="check-ai-panel">${label("AI 检查报告")}</button>
+      <button type="button" role="tab" id="check-canon-tab" aria-controls="check-canon-panel">${label("跨作品铁律巡检")}</button>
     </div>
     <section id="findings" role="tabpanel" aria-labelledby="check-local-tab" class="check-panel">
       <div class="paper check-summary"><div><p id="check-local-scope" data-no-translate></p><p id="check-local-status" role="status" aria-atomic="true" tabindex="-1" data-no-translate></p></div><time id="check-local-time"></time></div>
@@ -36,7 +53,8 @@
     </section>
     <section id="check-ai-panel" role="tabpanel" aria-labelledby="check-ai-tab" class="check-panel" hidden>
       <p class="model-progress" id="check-progress" role="status"></p><div id="model-check"></div>
-    </section>`;
+    </section>
+    <section id="check-canon-panel" role="tabpanel" aria-labelledby="check-canon-tab" class="check-panel" hidden></section>`;
     const at=id=>stage.querySelector("#"+id), cards=at("check-char"), books=at("check-book");
     const name=work=>work.name || t('未命名');
     if(!lib.characters.length)cards.add(new Option(t('还没有角色卡'),''));
@@ -48,6 +66,8 @@
     cards.value=card?.id ?? '';books.value=book?.id ?? '';cards.disabled=!card;
     if(card)sel.checkChar=card.id;
     const local=at("findings"),ai=at("check-ai-panel"),localTab=at("check-local-tab"),aiTab=at("check-ai-tab");
+    const canon=at("check-canon-panel"),canonTab=at("check-canon-tab");
+    const tabs=[['local',localTab,local],['ai',aiTab,ai],['canon',canonTab,canon]];
     const status=at("check-local-status"),scope=at("check-local-scope"),time=at("check-local-time"),items=at("check-local-items");
     const run=at("run-check"),exportButton=at("export-check"),aiButton=at("semantic-check"),model=at("model-check");
     const lesson=at("check-lesson");
@@ -62,19 +82,29 @@
     }
     function showTab(next,focus=false){
       const openingAI=next==='ai' && ai.hidden;
-      state.checkTab=next;local.hidden=next!=='local';ai.hidden=!local.hidden;
-      for(const [tab,panel] of [[localTab,local],[aiTab,ai]]){
+      state.checkTab=next;
+      for(const [key,tab,panel] of tabs){
+        panel.hidden=next!==key;
         tab.setAttribute('aria-selected',String(!panel.hidden));tab.tabIndex=panel.hidden?-1:0;
         if(focus && !panel.hidden)tab.focus();
       }
+      if(next==='canon' && !canon.childElementCount){
+        if(sel.checkBook===undefined && selection().card){
+          books.value=root.TAEntryImpact.cardBook(selection().card) ?? '';
+          sel.checkBook=selection().book?.id ?? '';
+          if(localReport){paintLocal();syncAI();}
+        }
+        root.TACanonLintPanel.mount(canon,selection);
+      }
       if(openingAI)paintAI();
     }
-    localTab.onclick=()=>showTab('local');aiTab.onclick=()=>showTab('ai');
+    for(const [key,tab] of tabs)tab.onclick=()=>showTab(key);
     localTab.parentElement.onkeydown=event=>{
       if(!['Home','End','ArrowLeft','ArrowRight'].includes(event.key))return;
       event.preventDefault();
-      const next=event.key==='Home'?'local':event.key==='End'?'ai':event.target===localTab?'ai':'local';
-      showTab(next,true);
+      const i=tabs.findIndex(([,tab])=>tab===event.target), step=event.key==='ArrowRight'?1:-1;
+      const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+step+tabs.length)%tabs.length;
+      showTab(tabs[next][0],true);
     };
     function updateExport(){
       state.lastFindings=localReport ? {...localReport,aiReview:aiReport} : null;
@@ -119,7 +149,8 @@
       try{
         const {card,book}=selection(),records=state.lib.settings.aiReviews ?? [];
         if(!Array.isArray(records))throw Error('Invalid review archive');
-        const report=records.findLast(row=>row && (row.cardId ?? null)===(card?.id ?? null) && (row.bookId ?? null)===(book?.id ?? null));
+        const same=(a,b)=>a==null && b==null || root.TAStore.sameId(a,b);
+        const report=records.findLast(row=>row && same(row.cardId,card?.id) && same(row.bookId,book?.id));
         if(!report){
           model.innerHTML=`<p class="help">${label("当前选择还没有 AI 检查报告。")}</p>`;
         }else{
@@ -145,7 +176,7 @@
     const syncAI=root.TATaskActivity.bindReview(at("check-progress"),{
       button:aiButton,progress:at("check-progress"),source,selection,after:()=>{if(!ai.hidden)paintAI();},
     });
-    showTab(state.checkTab==='ai'?'ai':'local');
+    showTab(tabs.some(([key])=>key===state.checkTab)?state.checkTab:'local');
     run.onclick=()=>{
       const focused=document.activeElement;
       showTab('local');clearTimeout(timer);
@@ -159,8 +190,11 @@
         }
       },0);
     };
-    cards.onchange=books.onchange=()=>{
+    cards.onchange=books.onchange=event=>{
+      if(!canon.hidden && event.target===cards && selection().card)books.value=root.TAEntryImpact.cardBook(selection().card) ?? '';
       const {card,book}=selection();sel.checkChar=card?.id;sel.checkBook=book?.id ?? '';
+      canon.replaceChildren();
+      if(!canon.hidden)root.TACanonLintPanel.mount(canon,selection);
       aiReport=null;aiError=false;model.replaceChildren();
       paintLocal();syncAI();
     };

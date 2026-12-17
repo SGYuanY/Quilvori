@@ -1,4 +1,4 @@
-/* Generated from src/collection/linked-review*. */
+/* Generated from src/collection/linked-review* and canon-lint*. */
 "use strict";
 // The full field stays on the device. The model sees only the passages selected
 // by the author, and can replace one exact quotation inside each passage.
@@ -655,4 +655,703 @@
     toolbar.append(button(t('open'),'linkedOpen',()=>open(book.id,entry.id,stack)));
   }
   root.TALinkedReviewPanel={mount,clear};
+})(globalThis);
+"use strict";
+// Scan only authored fields. Imported IDs, native settings and compiled scripts never become edit paths.
+(() => {
+    const app = globalThis;
+    const fields = {
+        character: ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'system_prompt',
+            'post_history_instructions', 'creator_notes', 'creator', 'character_version', 'alternate_greetings', 'tags'],
+        entry: ['comment', 'content', 'keys', 'secondaryKeys'],
+        quickReply: ['label', 'title', 'message'],
+    };
+    const lists = new Set(['alternate_greetings', 'tags', 'keys', 'secondaryKeys']);
+    const collections = { character: 'characters', entry: 'worldBooks', quickReply: 'quickReplySets' };
+    const id = (v) => app.TAStore.idKey(v) !== undefined;
+    const equal = (a, b) => app.TAStore.sameId(a, b);
+    const bound = (c) => app.TAEntryImpact ? app.TAEntryImpact.cardBook(c) : c.embeddedBookId ?? c.source?.embeddedBookId;
+    const replyOwner = (set) => JSON.stringify([
+        app.TAStore.idKey(set.workSource?.characterId), app.TAStore.idKey(set.workSource?.bookId),
+    ]);
+    const related = (set, book, card) => {
+        const ref = set.workSource;
+        return app.TAEntryImpact?.replyMatches(ref, book, card) ??
+            (id(ref?.characterId) ? equal(ref.characterId, card) : equal(ref?.bookId, book));
+    };
+    const clone = (v) => Array.isArray(v) ? [...v] : v;
+    // The status builder records the exact blocks it owns. A rename in the
+    // prose surrounding a block must not break its pairing with a compiled rule.
+    function managedText(target, row, field) {
+        if (target === 'entry' && row.workSource?.statusBar === true)
+            return true;
+        if (target !== 'character' || !['first_mes', 'system_prompt', 'post_history_instructions'].includes(field))
+            return;
+        const block = row.statusBar?.written?.[field];
+        return typeof block === 'string' && block.trim() ? block : undefined;
+    }
+    function protectedRanges(text, block) {
+        if (!block)
+            return [];
+        if (block === true)
+            return [[0, text.length]];
+        const normalized = block.replace(/\r\n?/g, '\n'), source = text.replace(/\r\n?/g, '\n');
+        const ranges = [];
+        let cursor = 0, offset = 0;
+        // Map normalized indices back to the unmodified CRLF/UTF-16 source.
+        function original(index) {
+            while (cursor < index) {
+                if (text[offset++] === '\r' && text[offset] === '\n')
+                    offset++;
+                cursor++;
+            }
+            return offset;
+        }
+        for (let i = source.indexOf(normalized); i >= 0; i = source.indexOf(normalized, i + normalized.length))
+            ranges.push([original(i), original(i + normalized.length)]);
+        return ranges;
+    }
+    const fail = (code = 'stale') => { throw Object.assign(new Error('canon.' + code), { code }); };
+    const quote = (s) => s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
+    const decimal = /^[+-]?\d+(?:\.\d+)?$/;
+    function numberText(text) {
+        const [whole = '', fraction = ''] = text.replace(/^[+-]/, '').split('.');
+        const base = whole.replace(/^0+(?=\d)/, ''), tail = fraction.replace(/0+$/, '');
+        return (text.startsWith('-') && (base !== '0' || tail) ? '-' : '') + base + (tail ? '.' + tail : '');
+    }
+    const validText = (v) => typeof v === 'string' && !/[\ud800-\udfff]/u.test(v);
+    // Literal rules accept no regular expressions. Offsets are in the original UTF-16 string,
+    // including when an insensitive Unicode match differs in case from the search term.
+    function compile(rule) {
+        if (!id(rule?.id))
+            fail('invalid');
+        if (rule.kind === 'numeric') {
+            if (!validText(rule.label) || !rule.label.trim() || !validText(rule.expected) ||
+                !decimal.test(rule.expected.trim()) || (rule.unit !== undefined && !validText(rule.unit)))
+                fail('invalid');
+            const expected = rule.expected.trim(), unit = rule.unit?.trim() || '';
+            const suffix = unit ? '[ \\t]*' + quote(unit) + (/[A-Za-z]$/.test(unit) ? '(?![A-Za-z])' : '') : '';
+            // Never consume a partial decimal, digit group, exponent or range as an isolated value.
+            const range = '(?![ \\t]*(?:[-–—~～/±至到]|\\+/-)[ \\t]*[+-]?\\d)';
+            const pattern = new RegExp(quote(rule.label.trim()) + '(?:[ \\t]*[:：=＝为為])?[ \\t]*([+-]?\\d+(?:\\.\\d+)?)' +
+                '(?!\\d|[.,，]\\d|[eE][+-]?\\d)' + suffix + range, 'dgiu');
+            return function* (text) {
+                for (const match of text.matchAll(pattern)) {
+                    const value = match[1];
+                    if (numberText(value) === numberText(expected))
+                        continue;
+                    const [start, end] = match.indices[1];
+                    yield { start, end, ruleId: rule.id, kind: rule.kind, replacement: expected };
+                }
+            };
+        }
+        if (!['rename', 'forbid'].includes(rule.kind) || !validText(rule.find) || !rule.find.trim() ||
+            ((rule.kind === 'rename' || rule.replace !== undefined) && !validText(rule.replace)))
+            fail('invalid');
+        const word = '[\\p{L}\\p{M}\\p{N}_]';
+        const pattern = new RegExp((rule.wholeWord ? '(?<!' + word + ')' : '') + quote(rule.find) +
+            (rule.wholeWord ? '(?!' + word + ')' : ''), rule.caseSensitive ? 'gu' : 'giu');
+        return function* (text) {
+            for (const match of text.matchAll(pattern)) {
+                const start = match.index, end = start + match[0].length;
+                yield { start, end, ruleId: rule.id, kind: rule.kind, ...(rule.replace === undefined ? {} : { replacement: rule.replace }) };
+            }
+        };
+    }
+    function boundary(text, index) {
+        return index > 0 && index < text.length && /[\ud800-\udbff]/.test(text[index - 1]) && /[\udc00-\udfff]/.test(text[index]);
+    }
+    function excerpt(text, start, end) {
+        let left = Math.max(0, start - 32), right = Math.min(text.length, end + 32);
+        if (boundary(text, left))
+            left--;
+        if (boundary(text, right))
+            right++;
+        return { prefix: (left ? '…' : '') + text.slice(left, start), suffix: text.slice(end, right) + (right < text.length ? '…' : '') };
+    }
+    // Keep the exact preimage outside the public result. Every match in a field shares
+    // one immutable snapshot instead of multiplying a large field by its hit count.
+    const sources = new WeakMap();
+    const statusHits = new WeakMap();
+    function scan(lib, scope, rules) {
+        const card = app.TAStore.byId(lib.characters, scope.cardId);
+        if (!card)
+            return [];
+        const binding = bound(card);
+        const book = app.TAStore.byId(lib.worldBooks, scope.bookId === undefined ? binding : scope.bookId);
+        const compiled = rules.map(compile), rows = [];
+        let frozenSpec;
+        function rememberStatus(hit, prefix, suffix) {
+            frozenSpec ??= structuredClone(card?.statusBar?.spec);
+            statusHits.set(hit, { spec: frozenSpec, prefix, suffix });
+        }
+        function search(location, text, source) {
+            if (!text)
+                return;
+            const found = compiled.flatMap(match => Array.from(match(text)));
+            const protectedSpans = protectedRanges(text, source?.managed);
+            // Earliest occurrence, then longest, then rule order. Only non-overlapping
+            // spans are presented, so choosing all never creates an ambiguous edit.
+            found.sort((a, b) => a.start - b.start || b.end - a.end);
+            let cursor = 0, span = 0;
+            for (const item of found) {
+                const { start, end, replacement } = item;
+                if (start < cursor)
+                    continue;
+                cursor = end;
+                while (span < protectedSpans.length && protectedSpans[span][1] <= start)
+                    span++;
+                const readOnly = span < protectedSpans.length && protectedSpans[span][0] < end;
+                if (readOnly && scope.includeStatusBar === false)
+                    continue;
+                const matched = text.slice(start, end), { prefix, suffix } = excerpt(text, start, end);
+                const hit = Object.freeze({ ...location, ...item, matchId: 'canon-' + rows.length, matched,
+                    beforeExcerpt: prefix + matched + suffix, afterExcerpt: prefix + (replacement ?? matched) + suffix,
+                    editable: !!source && !readOnly && replacement !== undefined && replacement !== matched });
+                if (source)
+                    sources.set(hit, source);
+                else
+                    rememberStatus(hit, prefix, suffix);
+                rows.push(hit);
+            }
+        }
+        function visit(target, workId, row, owner) {
+            for (const field of fields[target]) {
+                const value = row[field];
+                if (lists.has(field) ? !Array.isArray(value) || !value.every(v => typeof v === 'string') : typeof value !== 'string')
+                    continue;
+                const address = { target, workId, ...(target === 'character' ? {} : { subId: row.id }), field };
+                const source = { address, original: clone(value), cardId: scope.cardId, binding, bookId: book?.id, replyOwner: owner,
+                    managed: managedText(target, row, field) };
+                if (Array.isArray(value))
+                    value.forEach((text, index) => search({ ...address, index }, text, source));
+                else
+                    search(address, value, source);
+            }
+        }
+        visit('character', card.id, card);
+        if (book)
+            for (const entry of book.entries)
+                visit('entry', book.id, entry);
+        if (scope.includeQuickReplies !== false)
+            for (const set of lib.quickReplySets || []) {
+                if (!related(set, book?.id, card.id))
+                    continue;
+                const owner = replyOwner(set);
+                for (const reply of set.replies)
+                    visit('quickReply', set.id, reply, owner);
+            }
+        if (scope.includeStatusBar !== false && card.statusBar?.spec != null) {
+            const seen = new Set(), workId = card.id;
+            function read(value, field) {
+                if (typeof value === 'string' || typeof value === 'number')
+                    search({ target: 'statusBar', workId, field }, String(value));
+                if (!value || typeof value !== 'object' || seen.has(value))
+                    return;
+                seen.add(value);
+                if (Array.isArray(value))
+                    value.forEach((child, i) => read(child, field + '[' + i + ']'));
+                else {
+                    const pair = value;
+                    // A meter stores its label and value separately, unlike a prose rule.
+                    let meter = false;
+                    if (typeof pair.label === 'string' && decimal.test(String(pair.value))) {
+                        const joined = pair.label + ' ' + String(pair.value);
+                        for (const rule of rules)
+                            if (rule.kind === 'numeric' && pair.label.trim() === rule.label.trim()) {
+                                const n = String(pair.value);
+                                if (numberText(n) !== numberText(rule.expected.trim()) && !rule.unit?.trim()) {
+                                    const start = joined.length - n.length;
+                                    const hit = Object.freeze({ target: 'statusBar', workId, field: field + '.value', matchId: 'canon-' + rows.length,
+                                        ruleId: rule.id, kind: rule.kind, start: 0, end: n.length, matched: n, replacement: rule.expected.trim(),
+                                        beforeExcerpt: joined, afterExcerpt: joined.slice(0, start) + rule.expected.trim(), editable: false });
+                                    rememberStatus(hit, joined.slice(0, start), '');
+                                    rows.push(hit);
+                                    meter = true;
+                                    break;
+                                }
+                            }
+                    }
+                    for (const [key, child] of Object.entries(value))
+                        if (!meter || key !== 'value')
+                            read(child, field + '.' + key);
+                }
+            }
+            read(card.statusBar.spec, 'statusBar.spec');
+        }
+        return rows;
+    }
+    function context(hit) {
+        const source = sources.get(hit);
+        if (!source) {
+            const { prefix, suffix } = statusHits.get(hit) ?? fail();
+            return { prefix, suffix };
+        }
+        const original = source.original;
+        return excerpt(Array.isArray(original) ? original[hit.index] : original, hit.start, hit.end);
+    }
+    function checkedValue(value, array) {
+        return array ? Array.isArray(value) && value.every(s => typeof s === 'string') : typeof value === 'string';
+    }
+    // Copy only affected works and child rows. Quick reply sets participate in the
+    // same write via scopes, but the version store only accepts cards and books.
+    function plan(lib, changes, count) {
+        const next = { ...lib }, targets = [], scopes = [];
+        const changed = new Map(), touched = new Set();
+        for (const change of changes) {
+            const { target, workId, subId, field, before, after } = change;
+            if (!Object.hasOwn(fields, target) || !fields[target].includes(field) || !id(workId) ||
+                (target === 'character' ? subId !== undefined : !id(subId)) ||
+                !checkedValue(before, lists.has(field)) || !checkedValue(after, lists.has(field)))
+                fail();
+            const collection = collections[target], key = JSON.stringify([collection, String(workId)]);
+            const address = JSON.stringify([key, String(subId), field]);
+            if (touched.has(address))
+                fail('overlap');
+            touched.add(address);
+            let rows = changed.get(key);
+            if (!rows) {
+                const work = app.TAStore.byId(lib[collection], workId) ?? fail();
+                // A reply can move to another work without its text changing. An old
+                // receipt must not follow that reply to its new owner.
+                if (target === 'quickReply' && change.replyOwner !== replyOwner(work))
+                    fail();
+                const copy = { ...work }, nested = target === 'entry' ? 'entries' : 'replies';
+                rows = new Map();
+                if (target === 'character')
+                    rows.set('', copy);
+                else {
+                    if (!Array.isArray(work[nested]))
+                        fail();
+                    copy[nested] = work[nested].map(child => {
+                        const row = { ...child };
+                        rows.set(String(child.id), row);
+                        return row;
+                    });
+                }
+                changed.set(key, rows);
+                if (collection !== 'quickReplySets')
+                    targets.push([collection, work]);
+                scopes.push([collection, work.id]);
+                if (next[collection] === lib[collection])
+                    Object.assign(next, { [collection]: [...lib[collection]] });
+                const output = next[collection];
+                output[output.indexOf(work)] = copy;
+            }
+            const row = rows.get(subId === undefined ? '' : String(subId)) ?? fail();
+            if (!app.TAStore.sameValue(row[field], before))
+                fail();
+            row[field] = clone(after);
+        }
+        return { next, targets, scopes, receipt: { changes, count } };
+    }
+    function apply(lib, matches, selectedMatchIds) {
+        const selected = new Set(Array.from(selectedMatchIds, String)), seen = new Set();
+        const selectedFields = new Map();
+        const checked = new Set(), children = new Map();
+        const checkedSpecs = new Set();
+        let count = 0;
+        for (const hit of matches) {
+            if (seen.has(hit.matchId))
+                fail('overlap');
+            seen.add(hit.matchId);
+            if (hit.target === 'statusBar') {
+                const { spec } = statusHits.get(hit) ?? fail();
+                if (!checkedSpecs.has(spec)) {
+                    const live = app.TAStore.byId(lib.characters, hit.workId);
+                    if (!live || !app.TAStore.sameValue(spec, live.statusBar?.spec))
+                        fail();
+                    checkedSpecs.add(spec);
+                }
+                continue;
+            }
+            const source = sources.get(hit) ?? fail();
+            if (!checked.has(source)) {
+                checked.add(source);
+                const { address, cardId, bookId, binding } = source;
+                const card = app.TAStore.byId(lib.characters, cardId) ?? fail();
+                const link = bound(card);
+                if ((id(binding) || id(link)) && !equal(binding, link))
+                    fail();
+                let row = card;
+                if (address.target !== 'character') {
+                    const key = JSON.stringify([address.target, String(address.workId)]);
+                    let index = children.get(key);
+                    if (!index) {
+                        let rows;
+                        if (address.target === 'quickReply') {
+                            const set = app.TAStore.byId(lib.quickReplySets, address.workId) ?? fail();
+                            if (!related(set, bookId, cardId) || replyOwner(set) !== source.replyOwner)
+                                fail();
+                            rows = set.replies;
+                        }
+                        else
+                            rows = (app.TAStore.byId(lib.worldBooks, address.workId) ?? fail()).entries;
+                        index = new Map(rows.map(item => [String(item.id), item]));
+                        children.set(key, index);
+                    }
+                    row = index.get(String(address.subId)) ?? fail();
+                }
+                if (managedText(address.target, row, address.field) !== source.managed ||
+                    !app.TAStore.sameValue(row[address.field], source.original))
+                    fail();
+            }
+            if (!selected.has(hit.matchId) || !hit.editable)
+                continue;
+            const byIndex = selectedFields.get(source) ?? new Map();
+            const index = hit.index ?? -1, list = byIndex.get(index) || [];
+            list.push(hit);
+            byIndex.set(index, list);
+            selectedFields.set(source, byIndex);
+            count++;
+        }
+        for (const key of selected)
+            if (!seen.has(key))
+                fail();
+        const changes = [];
+        for (const [source, byIndex] of selectedFields) {
+            const before = source.original;
+            let after = clone(before);
+            for (const [index, hits] of byIndex) {
+                const text = Array.isArray(before) ? before[index] : before;
+                const chunks = [];
+                let cursor = text.length;
+                for (const hit of hits.sort((a, b) => b.start - a.start)) {
+                    if (hit.end > cursor)
+                        fail('overlap');
+                    if (hit.start < 0 || hit.end <= hit.start || text.slice(hit.start, hit.end) !== hit.matched ||
+                        boundary(text, hit.start) || boundary(text, hit.end) || hit.replacement === undefined)
+                        fail();
+                    chunks.push(text.slice(hit.end, cursor), hit.replacement);
+                    cursor = hit.start;
+                }
+                const value = text.slice(0, cursor) + chunks.reverse().join('');
+                if (Array.isArray(after))
+                    after[index] = value;
+                else
+                    after = value;
+            }
+            changes.push({ ...source.address, before: clone(before), after, ...(source.replyOwner ? { replyOwner: source.replyOwner } : {}) });
+        }
+        return plan(lib, changes, count);
+    }
+    function undo(lib, receipt) {
+        if (!Array.isArray(receipt?.changes) || !receipt.changes.length)
+            fail();
+        return plan(lib, receipt.changes.map(change => ({ ...change, before: change.after, after: change.before })), receipt.count);
+    }
+    function validate(rule) { compile(rule); }
+    Object.assign(globalThis, { TACanonLint: { scan, apply, undo, context, validate } });
+})();
+(function(root){
+  if(!root.TAI18n?.add)return;
+  const locales=['zh','en','ja','ru','ko','th'];
+  const row=values=>Object.fromEntries(locales.map((lang,i)=>[lang,values[i]]));
+  const phrases=[
+    ['跨作品铁律巡检','Cross-work canon check','作品横断の設定チェック','Проверка канона в работах','작품 간 설정 검사','ตรวจความสอดคล้องข้ามงาน'],
+    ['设定铁律','Canon rules','設定ルール','Правила канона','설정 규칙','กฎของเรื่อง'],
+    ['只在本机检查。添加规则后，逐项核对替换前后的原文。','Checks run locally. Add rules and review each change before applying it.','端末内で照合します。ルールを追加し、置換前後の原文を一件ずつ確認してください。','Проверка выполняется на устройстве. Добавьте правила и проверьте каждую замену.','기기에서 검사합니다. 규칙을 추가하고 적용하기 전에 각 변경 내용을 확인하세요.','ตรวจบนอุปกรณ์นี้ เพิ่มกฎแล้วตรวจข้อความก่อนและหลังแทนที่ทีละรายการ'],
+    ['快速填入','Quick fill','入力候補','Быстрое заполнение','빠른 입력','เติมข้อมูลด่วน'],
+    ['从卡名或外貌档案选择','Choose a card name or appearance profile','カード名または外見資料から選択','Выберите имя или описание внешности','카드 이름 또는 외모 자료 선택','เลือกชื่อการ์ดหรือข้อมูลรูปลักษณ์'],
+    ['用当前卡名作新称呼','Replace with the current card name','現在のカード名に置換','Заменить именем с карточки','현재 카드 이름으로 바꾸기','ใช้ชื่อการ์ดปัจจุบันแทน'],
+    ['检查规则','Rule type','ルールの種類','Тип правила','규칙 유형','ชนิดกฎ'],
+    ['残留旧名','Old name','旧名の残り','Старое имя','이전 이름','ชื่อเดิมที่ยังเหลือ'],
+    ['违禁或冲突词','Forbidden or conflicting text','禁止語・矛盾する記述','Недопустимый текст','금지어나 모순된 표현','ข้อความต้องห้ามหรือขัดแย้ง'],
+    ['数值一致','Numeric consistency','数値の整合性','Согласованность чисел','수치 일관성','ความสอดคล้องของตัวเลข'],
+    ['查找原文','Text to find','検索する原文','Искомый текст','찾을 원문','ข้อความที่ต้องการค้นหา'],
+    ['替换为（留空仅告警）','Replacement (blank for warnings only)','置換先（空欄なら警告のみ）','Замена (пусто — только предупреждение)','바꿀 내용 (비우면 경고만 표시)','ข้อความแทนที่ (เว้นว่างเพื่อแจ้งเตือนเท่านั้น)'],
+    ['冲突说明（可选）','Conflict note (optional)','矛盾の説明（任意）','Причина конфликта (необязательно)','충돌 설명 (선택 사항)','คำอธิบายข้อขัดแย้ง (ไม่บังคับ)'],
+    ['数值标签','Number label','数値のラベル','Метка числа','수치 레이블','ป้ายกำกับตัวเลข'],
+    ['正确数值','Expected value','正しい値','Верное значение','기대값','ค่าที่ถูกต้อง'],
+    ['单位（可选）','Unit (optional)','単位（任意）','Единица (необязательно)','단위 (선택 사항)','หน่วย (ไม่บังคับ)'],
+    ['添加规则','Add rule','ルールを追加','Добавить правило','규칙 추가','เพิ่มกฎ'],
+    ['删除规则','Remove rule','ルールを削除','Удалить правило','규칙 삭제','ลบกฎ'],
+    ['区分字母大小写','Match case','大文字と小文字を区別','Учитывать регистр','대소문자 구분','แยกตัวพิมพ์เล็กและใหญ่'],
+    ['完整词匹配','Whole words only','単語単位で一致','Только целые слова','단어 단위로 일치','ตรงทั้งคำเท่านั้น'],
+    ['包含关联快捷回复','Include linked quick replies','関連するクイック返信を含める','Включить связанные быстрые ответы','연결된 빠른 답장 포함','รวมคำตอบด่วนที่เชื่อมโยง'],
+    ['检查状态栏（只读）','Check status bar (read-only)','ステータスバーも確認（読み取り専用）','Проверить панель состояния (только чтение)','상태 표시줄 검사 (읽기 전용)','ตรวจแถบสถานะ (อ่านอย่างเดียว)'],
+    ['运行铁律巡检','Check canon','設定をチェック','Проверить канон','설정 검사 실행','ตรวจตามกฎของเรื่อง'],
+    ['撤销本次批量修改','Undo this batch','今回の一括変更を取り消す','Отменить эту серию правок','이번 일괄 변경 실행 취소','เลิกทำการแก้ไขชุดนี้'],
+    ['全选可替换项','Select all replacements','置換できる箇所をすべて選択','Выбрать все замены','바꿀 수 있는 항목 모두 선택','เลือกทุกรายการที่แทนที่ได้'],
+    ['应用所选替换','Apply selected replacements','選択した箇所を置換','Применить выбранные замены','선택한 항목 바꾸기','แทนที่รายการที่เลือก'],
+    ['状态栏','Status bar','ステータスバー','Панель состояния','상태 표시줄','แถบสถานะ'],
+    ['回复按钮文字','Button label','返信ボタン名','Текст кнопки','답장 버튼 문구','ข้อความบนปุ่มตอบ'],
+    ['回复提示标题','Reply tooltip','返信のヒント','Подсказка ответа','답장 도움말','คำแนะนำของคำตอบ'],
+    ['回复消息','Reply message','返信内容','Текст ответа','답장 내용','ข้อความตอบกลับ'],
+    ['仅告警','Warning only','警告のみ','Только предупреждение','경고만 표시','แจ้งเตือนเท่านั้น'],
+    ['撤销铁律替换前','Before undoing canon changes','設定の置換を取り消す前','До отмены замен канона','설정 변경 취소 전','ก่อนเลิกทำการแทนที่ตามกฎ'],
+    ['铁律批量替换前','Before canon replacements','設定の一括置換前','До массовой замены по канону','설정 일괄 변경 전','ก่อนแทนที่ชุดข้อมูลตามกฎ'],
+    ['已撤销本次批量修改。','Batch edits undone.','今回の一括変更を取り消しました。','Серия правок отменена.','이번 일괄 변경을 취소했습니다.','เลิกทำการแก้ไขชุดนี้แล้ว'],
+    ['撤销记录仅在当前页面有效，刷新后将失效。','Undo is available only until you reload this page.','このページを再読み込みすると変更を取り消せなくなります。','Отмена доступна только до перезагрузки страницы.','페이지를 새로 고치기 전까지만 실행을 취소할 수 있습니다.','เลิกทำได้จนกว่าจะโหลดหน้านี้ใหม่เท่านั้น'],
+  ];
+  const templates={
+    'canon.invalid':['请填入查找内容和新称呼，或填写标签和正确的数字。','Enter the text and a new name, or a label and a valid number.','検索語と新しい呼び名、またはラベルと正しい数値を入力してください。','Укажите искомый текст и новое имя либо метку и корректное число.','찾을 내용과 새 이름 또는 레이블과 올바른 숫자를 입력하세요.','กรอกข้อความและชื่อใหม่ หรือป้ายกำกับและตัวเลขที่ถูกต้อง'],
+    'canon.stale':['原文或关联已变化。未写入任何替换，请重新巡检。','The text or a link changed. No replacements were saved. Run the check again.','原文または関連付けが変わったため、置換は保存されていません。再度チェックしてください。','Текст или связь изменились. Замены не сохранены. Повторите проверку.','원문이나 연결이 바뀌어 저장하지 않았습니다. 다시 검사하세요.','ข้อความหรือการเชื่อมโยงเปลี่ยนไป จึงไม่ได้บันทึกการแทนที่ โปรดตรวจใหม่'],
+    'canon.overlap':['替换范围重叠，请重新巡检。','Replacements overlap. Run the check again.','置換範囲が重なっています。再度チェックしてください。','Области замены пересекаются. Повторите проверку.','바꿀 범위가 겹칩니다. 다시 검사하세요.','ช่วงแทนที่ซ้อนกัน โปรดตรวจใหม่'],
+    'canon.chosen':['已选 {chosen} / {total} 处','{chosen} of {total} selected','{total} 件中 {chosen} 件を選択','Выбрано {chosen} из {total}','{total}개 중 {chosen}개 선택','เลือกแล้ว {chosen} จาก {total} จุด'],
+    'canon.summary':['发现 {total} 处，其中 {editable} 处可替换。','Found {total} matches. {editable} can be replaced.','{total} 件が一致しました。うち {editable} 件を置換できます。','Найдено совпадений — {total}. Доступно замен — {editable}.','{total}개를 찾았습니다. 그중 {editable}개를 바꿀 수 있습니다.','พบ {total} จุด แทนที่ได้ {editable} จุด'],
+    'canon.applied':['已批量替换 {count} 处。','Replaced {count} occurrences.','{count} 件を一括置換しました。','Выполнено замен — {count}.','{count}곳을 일괄 변경했습니다.','แทนที่แล้ว {count} จุด'],
+  };
+  root.TAI18n.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),
+    Object.fromEntries(Object.entries(templates).map(([key,values])=>[key,row(values)])));
+})(globalThis);
+/* Local rules and a session-scoped undo for one committed set of edits. */
+(function(root){
+  'use strict';
+  const ui=()=>root.TAUI, store=()=>root.TAStore, core=()=>root.TACanonLint;
+  const t=(key,vars)=>ui().t(key,vars), esc=value=>ui().esc(value), label=key=>esc(t(key));
+  const identity=()=>root.TALibraryDB.identity();
+  const undoKey='quilvori.canon-lint.undo.v1';
+  const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
+  let saved, draft;
+
+  function remember(value){
+    saved=value;
+    try{
+      if(value)root.sessionStorage.setItem(undoKey,JSON.stringify(value));
+      else root.sessionStorage.removeItem(undoKey);
+      return true;
+    }catch{
+      try{root.sessionStorage.removeItem(undoKey);}catch{ /* Session storage is unavailable. */ }
+      return false;
+    }
+  }
+  function lastUndo(){
+    if(saved===undefined){
+      try{saved=JSON.parse(root.sessionStorage.getItem(undoKey) || 'null');}
+      catch{saved=null;}
+    }
+    if(saved && (saved.library!==identity() || !Array.isArray(saved.receipt?.changes)))remember(null);
+    return saved;
+  }
+  function sourceKey({card,book}){return JSON.stringify([identity(),store().idKey(card?.id),store().idKey(book?.id)]);}
+  function appearances(select){
+    const options=[];
+    for(const doc of ui().state.lib.writingReferences || []){
+      if(doc.category!=='appearance')continue;
+      const group=document.createElement('optgroup');group.label=doc.name;
+      for(const part of doc.parts){
+        for(const raw of part.text.split(/\r\n?|\n/)){
+          const line=raw.replace(/^\s*(?:[-*•]\s+)?/,'').trim();
+          if(!line)continue;
+          const label=part.label?.split(' → ').at(-1)?.trim();
+          const labeled=doc.format==='json' && label && /^[+-]?\d/.test(line)?label+' '+line:line;
+          const number=/^([^\d:：=＝，,。.!！?？\r\n]{1,60}?)[ \t]*[:：=＝]?[ \t]*([+-]?\d+(?:\.\d+)?)[ \t]*([\p{L}%°]*)(?:[，,。.!！?？;；](?!\d)|$)/u.exec(labeled);
+          const named=/^[^:：]{1,60}[:：]\s*(.+)$/.exec(line);
+          if(number && number[1].trim()){
+            options.push({kind:'numeric',label:number[1].trim(),expected:number[2],unit:number[3]});
+          }else options.push({kind:'rename',replace:named?.[1] || line});
+          group.append(new Option(line,String(options.length-1)));
+        }
+      }
+      if(group.childElementCount)select.append(group);
+    }
+    return options;
+  }
+  function describe(rule){
+    if(rule.kind==='numeric')return rule.label+' = '+rule.expected+(rule.unit?' '+rule.unit:'');
+    const value=rule.replace===undefined?'':' → '+rule.replace;
+    return rule.find+value+(rule.note?' · '+rule.note:'')+
+      (rule.wholeWord?' · '+t('完整词匹配'):'')+(rule.caseSensitive?' · '+t('区分字母大小写'):'');
+  }
+  function mount(host,selection){
+    const key=sourceKey(selection()), {card}=selection();
+    if(draft?.key!==key)draft={key,rules:[],notice:''};
+    const state=draft, previous=lastUndo();
+    host.dataset.noTranslate='';
+    host.innerHTML=`<section class="paper canon-form">
+      <div class="canon-heading"><div><h3>${label('设定铁律')}</h3><p class="help">${label('只在本机检查。添加规则后，逐项核对替换前后的原文。')}</p></div>
+        <label class="canon-field"><span>${label('快速填入')}</span><select id="canon-prefill" data-no-translate>
+          <option value="">${label('从卡名或外貌档案选择')}</option><option value="card">${label('用当前卡名作新称呼')}</option>
+        </select></label></div>
+      <form id="canon-rule">
+        <div class="canon-fields">
+          <label class="canon-field"><span>${label('检查规则')}</span><select id="canon-kind">${Object.entries(kinds).map(([value,key])=>`<option value="${value}">${label(key)}</option>`).join('')}</select></label>
+          <label class="canon-field" data-literal><span>${label('查找原文')}</span><input id="canon-find" type="text" data-no-translate></label>
+          <label class="canon-field" data-literal><span id="canon-replace-label">${label('替换为')}</span><input id="canon-replace" type="text" data-no-translate></label>
+          <label class="canon-field" data-forbid hidden><span>${label('冲突说明（可选）')}</span><input id="canon-note" type="text" data-no-translate></label>
+          <label class="canon-field" data-number hidden><span>${label('数值标签')}</span><input id="canon-label" type="text" data-no-translate></label>
+          <label class="canon-field" data-number hidden><span>${label('正确数值')}</span><input id="canon-expected" type="text" inputmode="decimal" data-no-translate></label>
+          <label class="canon-field" data-number hidden><span>${label('单位（可选）')}</span><input id="canon-unit" type="text" data-no-translate></label>
+          <button type="submit" class="btn" id="canon-add">${label('添加规则')}</button>
+        </div>
+        <div class="canon-toggles" data-literal>
+          <label class="check"><input type="checkbox" id="canon-case">${label('区分字母大小写')}</label>
+          <label class="check"><input type="checkbox" id="canon-whole">${label('完整词匹配')}</label>
+        </div>
+      </form>
+      <div id="canon-rules"></div>
+      <div class="canon-toggles">
+        <label class="check"><input type="checkbox" id="canon-quick" checked>${label('包含关联快捷回复')}</label>
+        <label class="check"><input type="checkbox" id="canon-bar" checked>${label('检查状态栏（只读）')}</label>
+        <button type="button" class="btn btn-primary" id="canon-scan">${label('运行铁律巡检')}</button>
+        <button type="button" class="btn" id="canon-undo" hidden>${label('撤销本次批量修改')}</button>
+      </div>
+      <p id="canon-status" role="status" tabindex="-1"></p>
+    </section>
+    <div id="canon-review" class="canon-toggles" hidden>
+      <label class="check"><input type="checkbox" id="canon-select-all">${label('全选可替换项')}</label>
+      <output id="canon-count"></output>
+      <button type="button" class="btn btn-primary" id="canon-apply">${label('应用所选替换')}</button>
+    </div>
+    <div id="canon-results"></div>`;
+    const at=id=>host.querySelector('#canon-'+id);
+    const kind=at('kind'), status=at('status'), results=at('results'), scan=at('scan');
+    const toggle=at('select-all'), apply=at('apply'), undo=at('undo'), prefill=at('prefill');
+    const options=appearances(prefill);
+    const chosen=new Set();
+    let matches=[], editable=[], busy=false;
+    const current=()=>host.isConnected && key===sourceKey(selection()) && draft===state;
+    function reset(){
+      matches=[];editable=[];chosen.clear();results.replaceChildren();at('review').hidden=true;
+      status.textContent='';
+    }
+    function updateKind(){
+      host.querySelectorAll('[data-literal]').forEach(item=>{item.hidden=kind.value==='numeric';});
+      host.querySelectorAll('[data-number]').forEach(item=>{item.hidden=kind.value!=='numeric';});
+      host.querySelector('[data-forbid]').hidden=kind.value!=='forbid';
+      at('replace-label').textContent=t(kind.value==='forbid'?'替换为（留空仅告警）':'替换为');
+    }
+    function paintRules(){
+      const list=at('rules');list.replaceChildren();
+      for(const rule of state.rules){
+        const row=document.createElement('div');row.className='canon-rule';
+        const type=document.createElement('strong'), text=document.createElement('span');
+        type.textContent=t(kinds[rule.kind]);text.textContent=describe(rule);text.dataset.noTranslate='';
+        const remove=document.createElement('button');remove.type='button';remove.className='btn btn-small';
+        remove.textContent=t('删除规则');remove.dataset.canonRemove=rule.id;
+        remove.onclick=()=>{
+          state.rules.splice(state.rules.indexOf(rule),1);reset();paintRules();
+          kind.focus();
+        };
+        row.append(type,text,remove);list.append(row);
+      }
+      scan.disabled=!card || !state.rules.length;
+    }
+    kind.onchange=updateKind;
+    prefill.onchange=()=>{
+      if(!prefill.value)return;
+      const item=prefill.value==='card'?{kind:'rename',replace:card?.name || ''}:options[Number(prefill.value)];
+      kind.value=item.kind;updateKind();
+      for(const field of ['label','expected','unit','find','replace','note'])at(field).value=item[field] || '';
+      at(item.kind==='numeric'?'label':'find').focus();prefill.value='';
+    };
+    at('rule').onsubmit=event=>{
+      event.preventDefault();
+      const rule={id:store().uid('rule'),kind:kind.value};
+      if(rule.kind==='numeric'){
+        for(const field of ['label','expected','unit'])rule[field]=at(field).value.trim();
+      }else{
+        rule.find=at('find').value;rule.caseSensitive=at('case').checked;rule.wholeWord=at('whole').checked;
+        if(rule.kind==='rename' || at('replace').value)rule.replace=at('replace').value;
+        if(rule.kind==='forbid')rule.note=at('note').value.trim();
+      }
+      try{
+        if(rule.kind==='rename' && !rule.replace.trim())throw Error('canon.invalid');
+        core().validate(rule);
+      }catch{
+        status.textContent=t('canon.invalid');return;
+      }
+      state.rules.push(rule);reset();paintRules();
+      for(const field of ['label','expected','unit','find','replace','note'])at(field).value='';
+      at(rule.kind==='numeric'?'label':'find').focus();
+    };
+    function paintCount(){
+      toggle.checked=chosen.size>0 && chosen.size===editable.length;
+      toggle.indeterminate=chosen.size>0 && !toggle.checked;
+      toggle.disabled=!editable.length;
+      at('count').textContent=t('canon.chosen',{chosen:chosen.size,total:editable.length});
+      apply.disabled=!chosen.size;
+    }
+    function resultTitle(hit){
+      const lib=ui().state.lib, byId=store().byId;
+      const card=byId(lib.characters,hit.workId);
+      if(hit.target==='statusBar')return [t('状态栏'),card?.name,hit.field].join(' · ');
+      let type,work,sub,field;
+      if(hit.target==='quickReply'){
+        type=t('快捷回复');work=byId(lib.quickReplySets,hit.workId);
+        sub=byId(work?.replies,hit.subId)?.label;
+        field=t({label:'回复按钮文字',title:'回复提示标题',message:'回复消息'}[hit.field]);
+      }else{
+        const meta=root.TASearch.types[hit.target];
+        type=t(meta.label);field=t(meta.fields[hit.field]);
+        if(hit.target==='entry'){
+          work=byId(lib.worldBooks,hit.workId);sub=byId(work?.entries,hit.subId)?.comment;
+        }else work=card;
+      }
+      return [type,work?.name,sub,field+(hit.index==null?'':' ['+(hit.index+1)+']')].filter(Boolean).join(' · ');
+    }
+    function paintResults(){
+      let offset=0;
+      const more=document.createElement('button');
+      more.type='button';more.className='btn';more.textContent=t('显示更多');
+      function append(){
+        more.remove();
+        const list=document.createDocumentFragment();
+        for(const hit of matches.slice(offset,offset+50)){
+          const row=document.createElement('article');row.className='paper canon-hit';
+          row.dataset.canonTarget=hit.target;row.dataset.canonField=hit.field;row.dataset.noTranslate='';
+          const {prefix,suffix}=core().context(hit), title=resultTitle(hit);
+          const rule=state.rules.find(rule=>store().sameId(rule.id,hit.ruleId));
+          row.innerHTML=`<header><label class="check"><input type="checkbox" data-canon-match="${esc(hit.matchId)}"${hit.editable?'':' disabled'}><strong>${esc(title)}</strong></label>
+            <small>${label(kinds[hit.kind])}${hit.editable?'':' · '+label('仅告警')}</small></header>
+            ${rule?.note?`<p>${esc(rule.note)}</p>`:''}
+            <div class="canon-diff"><p>${esc(prefix)}<mark>${esc(hit.matched)}</mark>${esc(suffix)}</p>
+              ${hit.replacement!=null?`<p>${esc(prefix)}<ins>${esc(hit.replacement)}</ins>${esc(suffix)}</p>`:''}</div>`;
+          const box=row.querySelector('input');box.checked=chosen.has(hit.matchId);
+          box.onchange=()=>{if(!hit.editable)return;if(box.checked)chosen.add(hit.matchId);else chosen.delete(hit.matchId);paintCount();};
+          list.append(row);
+        }
+        offset+=50;
+        results.append(list);if(offset<matches.length)results.append(more);
+      }
+      more.onclick=append;append();
+      at('review').hidden=!matches.length;paintCount();
+    }
+    toggle.onchange=()=>{
+      chosen.clear();if(toggle.checked)for(const hit of editable)chosen.add(hit.matchId);
+      for(const box of results.querySelectorAll('[data-canon-match]'))box.checked=chosen.has(box.dataset.canonMatch);
+      paintCount();
+    };
+    at('quick').onchange=at('bar').onchange=reset;
+    scan.onclick=()=>{
+      reset();
+      if(!current())return;
+      const {card,book}=selection();
+      if(!card)return;
+      try{
+        matches=core().scan(ui().state.lib,{cardId:card.id,bookId:book?.id ?? null,
+          includeQuickReplies:at('quick').checked,includeStatusBar:at('bar').checked},state.rules);
+        editable=matches.filter(hit=>hit.editable);
+        status.textContent=t('canon.summary',{total:matches.length,editable:editable.length});
+        paintResults();
+      }catch(error){status.textContent=t(error.message);}
+    };
+    async function save(revert){
+      if(busy || !current())return;
+      busy=true;host.inert=true;
+      try{
+        if(!await ui().flush())throw Error('canon.stale');
+        await root.TALibraryDB.assertCurrent();
+        if(!current() || host.hidden || (revert && (previous!==lastUndo() || previous.key!==key)))throw Error('canon.stale');
+        const lib=ui().state.lib;
+        const change=revert?core().undo(lib,previous.receipt):core().apply(lib,matches,chosen);
+        if(!change.scopes.length)return;
+        await root.TAHistory.commitWorks(change.next,change.targets,{
+          reason:t(revert?'撤销铁律替换前':'铁律批量替换前'),recordChanges:true,scopes:change.scopes,
+        });
+        const kept=remember(revert?null:{key,library:identity(),receipt:change.receipt});
+        state.notice=t(revert?'已撤销本次批量修改。':'canon.applied',{count:change.receipt.count});
+        if(!kept && !revert)state.notice+=' '+t('撤销记录仅在当前页面有效，刷新后将失效。');
+        if(current())ui().renderStage();
+      }catch(error){
+        status.textContent=t(error.message);
+      }finally{busy=false;host.inert=false;}
+    }
+    apply.onclick=()=>save(false);
+    undo.hidden=previous?.key!==key;undo.onclick=()=>save(true);
+    paintRules();
+    status.textContent=card?state.notice:t('还没有角色卡可检查');state.notice='';
+  }
+  root.TACanonLintPanel={mount};
 })(globalThis);

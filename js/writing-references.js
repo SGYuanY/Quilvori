@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 // Each checkbox addresses one piece of one edition of the author's file.
 (() => {
+    const categories = ['appearance', 'personality', 'style', 'world', 'other'];
     const limits = Object.freeze({ bytes: 2 * 1024 * 1024, parts: 4096 });
     const maxAddress = 4096, maxDepth = 64, maxDecoded = 8 * limits.bytes;
     const encodings = ['utf-8', 'utf-16le', 'utf-16be', 'gb18030'];
@@ -221,9 +222,16 @@
         }
         return list;
     }
+    function categoryOf(value) {
+        const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+        return categories.find(category => category === key);
+    }
     function valid(value) {
-        if (!object(value) || typeof value.name !== 'string' || value.name.length > 255 || /[\\/\x00-\x1f]/.test(value.name) ||
-            (value.format !== 'txt' && value.format !== 'json') || !value.name.toLowerCase().endsWith('.' + value.format) ||
+        if (!object(value) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 255 || /[\\/\x00-\x1f]/.test(value.name) ||
+            (value.format !== 'txt' && value.format !== 'json') ||
+            (value.body === undefined && !(value.format === 'txt' ? /\.(?:md|txt)$/i : /\.json$/i).test(value.name)) ||
+            (value.body != null && (typeof value.body !== 'string' || value.body.length > limits.bytes || !value.body.trim())) ||
+            (value.category !== undefined && categoryOf(value.category) !== value.category) ||
             !encodings.includes(value.encoding) || !Array.isArray(value.parts) || !value.parts.length || value.parts.length > limits.parts)
             return false;
         const seen = new Set();
@@ -239,10 +247,10 @@
         }
         return true;
     }
-    function parse(filename, input, encoding = 'auto') {
+    function parse(filename, input, encoding = 'auto', keepBody = false) {
         const name = typeof filename === 'string' ? filename.split(/[\\/]/).at(-1)?.trim() || '' : '';
         const extension = name.toLowerCase().split('.').at(-1);
-        if (!name.includes('.') || (extension !== 'txt' && extension !== 'json') || name.length > 255 || /[\x00-\x1f]/.test(name))
+        if (!name.includes('.') || (extension !== 'txt' && extension !== 'md' && extension !== 'json') || name.length > 255 || /[\x00-\x1f]/.test(name))
             fail('fileType');
         if (input.byteLength > limits.bytes)
             fail('limit');
@@ -250,10 +258,47 @@
         const used = encodingOf(bytes, encoding), source = decode(bytes, used);
         if (!source.trim())
             fail('empty');
-        const parts = extension === 'txt' ? textParts(source) : jsonParts(source);
+        const format = extension === 'md' ? 'txt' : extension;
+        const parts = format === 'txt' ? textParts(source) : jsonParts(source);
         if (!parts.length)
             fail('empty');
-        const doc = { name, format: extension, encoding: used, parts };
+        const doc = { name, format, encoding: used, parts, ...(keepBody ? { body: source } : {}) };
+        if (!valid(doc))
+            fail('limit');
+        return doc;
+    }
+    function editorSource(doc) {
+        // A backup can edit the authoritative parts without updating the optional
+        // source. Never display stale text or restore it over those edited parts.
+        if (doc.body != null) {
+            try {
+                const parsed = doc.format === 'json' ? jsonParts(doc.body) : textParts(doc.body);
+                if (parsed.length === doc.parts.length && parsed.every((p, i) => p.key === doc.parts[i].key && p.text === doc.parts[i].text))
+                    return { body: doc.body, legacy: false };
+            }
+            catch { /* Use the saved passages below. */ }
+        }
+        // Legacy JSON can lack scalar types and empty fields. Only show the saved
+        // path and quotation, without any of the picker's added cast annotations.
+        const body = select(doc, doc.parts.map(p => p.key)).map(p => p.label === '¶1' ? p.text : '# ' + p.label + '\n' + p.text).join('\n\n');
+        return { body, legacy: true };
+    }
+    function fromText(title, body, category, prior) {
+        const name = typeof title === 'string' ? title.trim() : '';
+        if (!name || name.length > 255 || /[\\/\x00-\x1f]/.test(name))
+            fail('titleRequired');
+        if (typeof body !== 'string' || !body.trim())
+            fail('empty');
+        const normalized = categoryOf(category);
+        // Textareas normalize CRLF. Renaming alone must not re-encode the file,
+        // flatten its hierarchy or change its paragraph addresses.
+        const lines = (value) => value.replace(/\r\n?/g, '\n');
+        const original = prior && editorSource(prior);
+        const format = prior && !original?.legacy ? prior.format : 'txt';
+        const source = prior && original && lines(original.body) === lines(body)
+            ? { format: prior.format, encoding: prior.encoding, parts: prior.parts, body: original.legacy ? null : original.body }
+            : parse('reference.' + format, new TextEncoder().encode(body), 'utf-8', true);
+        const doc = { ...source, name, ...(normalized ? { category: normalized } : {}) };
         if (!valid(doc))
             fail('limit');
         return doc;
@@ -359,7 +404,7 @@
             if (!statement.trim())
                 continue;
             const files = [];
-            const content = statement.replace(/《([^》]+)》|[“"]([^"”]+\.(?:txt|json))[”"]|([^\s《》“”",，]+\.(?:txt|json))\b/g, (_m, a, b, c) => {
+            const content = statement.replace(/《([^》]+)》|[“"]([^"”]+\.(?:txt|md|json))[”"]|([^\s《》“”",，]+\.(?:txt|md|json))\b/g, (_m, a, b, c) => {
                 if (a || b) {
                     files.push(a || b);
                     return ' ';
@@ -566,7 +611,7 @@
         const query = clauses(brief, knownNames), allowed = query.filter(q => !q.exclude), denied = query.filter(q => q.exclude);
         if (!allowed.length)
             return [];
-        const filename = normalize(doc.name), stem = filename.replace(/\.(?:txt|json)$/, '');
+        const filename = normalize(doc.name), stem = filename.replace(/\.(?:txt|md|json)$/, '');
         return doc.parts.flatMap((p, index) => {
             const addressParts = doc.format === 'txt' ? paths[index].slice(0, -1) : paths[index];
             const leaf = addressParts.at(-1), parents = addressParts.slice(0, -1);
@@ -603,13 +648,14 @@
             return allowed.some(matches) && !denied.some(matches) ? [p.key] : [];
         });
     }
-    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, select, recommend, roleHints, reselect, matchesSelection } });
+    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchesSelection } });
 })();
 /* A draft carries only the selected text. Its sources may later be revised or removed. */
 (function(root){
   'use strict';
   const core=()=>root.TAWritingReferences;
   const id=value=>typeof value==='string' && value.trim().length>0 || Number.isSafeInteger(value);
+  const same=(a,b)=>root.TAStore?.sameId?.(a,b) ?? (id(a) && id(b) && String(a)===String(b));
   const filename=value=>typeof value==='string' && value.trim() && !/[\\/]/.test(value);
   const text=value=>typeof value==='string' && value.trim().length>0;
   function valid(list){
@@ -618,6 +664,7 @@
     return list.every(row=>{
       if(!row || !id(row.id) || ids.has(String(row.id)) || !text(row.edition) || !filename(row.name) ||
          !['facts','style'].includes(row.use) || typeof row.note!=='string' || !Array.isArray(row.parts) ||
+         (row.anchor!==undefined && typeof row.anchor!=='boolean') ||
          row.parts.length>core().limits.parts)return false;
       ids.add(String(row.id));
       const seen=new Set();
@@ -630,21 +677,42 @@
   }
   function snapshot(list=[]){
     if(!valid(list))throw Error('writing.invalidSelection');
-    return list.filter(row=>row.parts.length).map(({id,edition,name,use,note,parts})=>({id,edition,name,use,note,
+    return list.filter(row=>row.parts.length).map(({id,edition,name,use,note,anchor,parts})=>({id,edition,name,use,note,
+      ...(anchor===true?{anchor:true}:{}),
       parts:parts.map(({key,label,text,subject})=>({key,label,text,...(subject?{subject}:{})}))}));
   }
   function request(list){
     return snapshot(list).map(row=>({file:row.name,use:row.use,note:row.note,
+      ...(row.anchor===true?{priority:'anchor'}:{}),
       excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))}));
   }
   function select(doc,keys,prior,brief){
     const roles=core().roleHints(doc,keys,brief || '');
-    return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || 'facts',note:prior?.note || '',
+    return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
+      ...(prior?.anchor===true?{anchor:true}:{}),
       parts:core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p)};
+  }
+  // File imports and in-app edits use the same optimistic update. An imported
+  // backup might reuse an edition token, so compare the entire previous row.
+  function updateDocuments(documents,changes){
+    const store=root.TAStore,next=documents.slice(),changed=[];
+    for(const {prior,doc,category} of changes){
+      const live=prior && store.byId(next,prior.id);
+      if(prior && (!live || !store.sameValue(live,{...prior,id:live.id})))throw Error('writing.stale');
+      const row={...live,...doc,id:live?.id ?? store.uid('source'),edition:store.uid('edition')};
+      const normalized=core().categoryOf(category);
+      if(normalized)row.category=normalized;else delete row.category;
+      if(!core().valid(row))throw Error('writing.invalidSelection');
+      if(live)next[next.indexOf(live)]=row;
+      else next.push(row);
+      changed.push(row);
+    }
+    const scopes=changes.every(p=>p.prior)?changed.map(row=>['writingReferences',row.id]):undefined;
+    return {next,changed,scopes};
   }
   function frozen(plan){return plan.creationInput?.writingSelections || [];}
   function edited(state,plan){
-    if(plan && state.writingDraftId===plan.id && state.writingDraftRevision===(plan.draftRevision??null)){
+    if(plan && same(state.writingDraftId,plan.id) && state.writingDraftRevision===(plan.draftRevision??null)){
       state.writingSelectionEdited=!root.TAStore.sameValue(snapshot(state.writingSelections),frozen(plan));
     }
   }
@@ -656,21 +724,39 @@
   }
   // Return false only when adopting a newer revision would discard an author's pending choices.
   function reconcile(state,plan,previous){
-    if(state.writingDraftId!==plan.id){attach(state,plan);return true;}
+    if(!same(state.writingDraftId,plan.id)){attach(state,plan);return true;}
     if(state.writingDraftRevision===(plan.draftRevision??null))return true;
     if(state.writingSelectionEdited && !root.TAStore.sameValue(snapshot(state.writingSelections),frozen(plan))){
-      if(previous?.id!==plan.id || previous.draftRevision!==state.writingDraftRevision ||
+      if(!same(previous?.id,plan.id) || previous.draftRevision!==state.writingDraftRevision ||
           !root.TAStore.sameValue(frozen(previous),frozen(plan)))return false;
       attach(state,plan,true);return true;
     }
     attach(state,plan);return true;
   }
-  root.TAWritingSourceSession={valid,snapshot,request,select,edited,attach,reconcile};
+  root.TAWritingSourceSession={valid,snapshot,request,select,updateDocuments,edited,attach,reconcile};
 })(globalThis);
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['新建档案','New reference','資料を作成','Создать материал','새 자료 만들기','สร้างเอกสาร'],
+    ['编辑档案','Edit reference','資料を編集','Изменить материал','자료 편집','แก้ไขเอกสาร'],
+    ['保存档案','Save reference','資料を保存','Сохранить материал','자료 저장','บันทึกเอกสาร'],
+    ['档案标题','Reference title','資料名','Название материала','자료 제목','ชื่อเอกสาร'],
+    ['档案分类','Reference category','資料の分類','Категория материала','자료 분류','หมวดหมู่เอกสาร'],
+    ['按档案分类筛选','Filter by category','分類で絞り込む','Фильтр по категории','분류별 필터','กรองตามหมวดหมู่'],
+    ['外貌档案','Appearance','外見の設定','Внешность','외모 설정','รูปลักษณ์'],
+    ['性格底稿','Personality','性格の設定','Характер','성격 설정','บุคลิก'],
+    ['文风规范','Style guide','文体の指針','Стиль письма','문체 지침','แนวทางการเขียน'],
+    ['世界观铁律','World rules','世界の法則','Законы мира','세계관의 규칙','กฎของโลก'],
+    ['硬锚点','Locked','固定','Закреплено','고정됨','ล็อกแล้ว'],
+    ['锁定为高优先级硬锚点','Lock selected passages as high-priority constraints','選んだ箇所を最優先の制約として固定','Закрепить выбранные отрывки как приоритетные требования','선택한 부분을 최우선 제약 조건으로 고정','ล็อกข้อความที่เลือกเป็นข้อกำหนดสำคัญ'],
+    ['JSON 正文','JSON content','JSON 本文','Содержимое JSON','JSON 본문','เนื้อหา JSON'],
+    ['旧档案仅保存了片段。修改正文后将按纯文本重新分段。','This older reference only saved passages. Editing the body will split it into plain-text passages.','以前の資料には抜粋のみ保存されています。本文を編集するとプレーンテキストとして分割し直します。','В старом материале сохранены только отрывки. При изменении текста он будет заново разбит на фрагменты как обычный текст.','이전 자료에는 발췌문만 저장되어 있습니다. 본문을 수정하면 일반 텍스트로 다시 나뉩니다.','เอกสารเก่าบันทึกไว้เฉพาะข้อความบางส่วน เมื่อแก้ไขเนื้อหา ระบบจะแบ่งข้อความใหม่เป็นข้อความธรรมดา'],
+  ];
   const rows={
+    titleRequired:['请填写不含斜杠的档案标题，最长 255 个字符。','Enter a title of up to 255 characters without slashes.','スラッシュを含まない 255 文字以内の資料名を入力してください。','Укажите название длиной до 255 символов без косых черт.','슬래시 없이 255자 이내로 자료 제목을 입력하세요.','ตั้งชื่อไม่เกิน 255 ตัวอักษรโดยไม่ใช้เครื่องหมายทับ'],
+    outsideFilter:['其他分类中另有 {count} 个已选片段，会一起发送。','{count} selected passages from other categories will also be sent.','他の分類で選択した {count} 件も送信されます。','Также будут отправлены выбранные отрывки из других категорий ({count}).','다른 분류에서 선택한 {count}개도 함께 전송됩니다.','ระบบจะส่งข้อความที่เลือกไว้อีก {count} ส่วนจากหมวดหมู่อื่นด้วย'],
     editDraftSources:['为这份草稿选择资料','Choose references for this draft','この草稿の資料を選ぶ','Выбрать материалы для черновика','이 초안의 자료 선택','เลือกเอกสารสำหรับฉบับร่างนี้'],
     editingFor:['正在为「{name}」选择资料。','Selecting references for “{name}”.','「{name}」の資料を選択中。','Выбор материалов для «{name}».','“{name}” 초안에 사용할 자료를 선택합니다.','กำลังเลือกเอกสารสำหรับ “{name}”'],
     reviseFrom:['参照片段「{source}」，检查草稿中的「{draft}」。{note}','Use the source “{source}” to revise “{draft}” in the draft. {note}','資料の「{source}」に照らして草稿の「{draft}」を確認。{note}','Сверь фразу «{draft}» с цитатой «{source}». {note}','참고 원문 “{source}”에 맞춰 초안의 “{draft}”를 점검하세요. {note}','เทียบ “{draft}” ในฉบับร่างกับต้นฉบับ “{source}” {note}'],
@@ -680,7 +766,7 @@
     reviewReady:['已核对草稿，可查看下方原文对照。','Check complete. The passages are shown with the draft.','照合しました。草稿の下で原文を確認できます。','Сверка завершена. Цитаты показаны под черновиком.','대조했습니다. 초안 아래에서 원문을 확인하세요.','ตรวจเสร็จแล้ว ดูข้อความเทียบกันใต้ฉบับร่าง'],
     title:['写卡参考资料','Writing references','執筆用の参考資料','Материалы для написания','창작 참고 자료','เอกสารอ้างอิงสำหรับเขียน'],
     selected:['写卡参考资料 · 已选 {count} 段','Writing references · {count} selected','執筆資料 · {count} 件選択','Материалы · выбрано {count}','참고 자료 · {count}개 선택','เอกสารอ้างอิง · เลือก {count} ส่วน'],
-    help:['可拖入 TXT 或 JSON。勾选的片段将随本轮要求发给模型。','Drop TXT or JSON files here. Checked passages accompany your request to the model.','TXT または JSON を追加。選んだ箇所を今回の依頼に添付します。','Перетащите TXT или JSON. Отмеченные отрывки попадут в запрос к модели.','TXT 또는 JSON을 놓으세요. 선택한 부분을 모델에 보냅니다.','วางไฟล์ TXT หรือ JSON ข้อความที่เลือกจะส่งพร้อมคำขอให้โมเดล'],
+    help:['可拖入 TXT、MD 或 JSON。只发送已勾选的片段，锁定后要求模型优先遵守。','Drop TXT, MD or JSON files here. Only checked passages are sent. Lock them to give them priority.','TXT・MD・JSON を追加できます。選択した箇所だけを送信し、固定した箇所を優先します。','Перетащите TXT, MD или JSON. Отправляются только отмеченные отрывки. Закреплённые имеют приоритет.','TXT, MD 또는 JSON 파일을 놓으세요. 선택한 부분만 전송하며 고정한 부분을 우선합니다.','วางไฟล์ TXT, MD หรือ JSON ส่งเฉพาะข้อความที่เลือกและให้ความสำคัญกับส่วนที่ล็อกไว้'],
     import:['导入参考文件','Import references','参考資料を読み込む','Добавить файлы','참고 파일 가져오기','นำเข้าไฟล์อ้างอิง'],
     recommend:['按要求选取','Select for my brief','依頼に合わせて選ぶ','Подобрать по заданию','요구에 맞춰 선택','เลือกตามโจทย์'],
     keep:['保存到参考资料','Save references','参考資料に保存','Сохранить материалы','참고 자료 저장','บันทึกเอกสารอ้างอิง'],
@@ -705,7 +791,7 @@
     clearFile:['取消选用这份文件','Clear this selection','この資料の選択を解除','Снять выбор файла','이 파일 선택 해제','ยกเลิกเลือกไฟล์นี้'],
     find:['查找字段或原文','Find a field or passage','項目や原文を検索','Найти поле или текст','필드 또는 원문 검색','ค้นหาช่องหรือข้อความ'],
     noParts:['没有匹配的片段','No matching passages','一致する箇所なし','Нет подходящих отрывков','일치하는 부분 없음','ไม่พบส่วนที่ตรงกัน'],
-    fileType:['请选择 TXT 或 JSON 文件。','Choose a TXT or JSON file.','TXT または JSON を選んでください。','Выберите TXT или JSON.','TXT 또는 JSON 파일을 선택하세요.','เลือกไฟล์ TXT หรือ JSON'],
+    fileType:['请选择 TXT、MD 或 JSON 文件。','Choose a TXT, MD or JSON file.','TXT、MD または JSON を選んでください。','Выберите файл TXT, MD или JSON.','TXT, MD 또는 JSON 파일을 선택하세요.','เลือกไฟล์ TXT, MD หรือ JSON'],
     encoding:['无法用所选编码读取文字。请切换编码后查看预览。','This encoding could not read the file. Change it and check the preview.','文字コードを切り替えて確認してください。','Смените кодировку и проверьте текст.','인코딩을 변경한 뒤 미리보기를 확인하세요.','ลองเปลี่ยนการเข้ารหัสและตรวจตัวอย่าง'],
     json:['JSON 结构不完整或有歧义。请检查文件。','Check the JSON structure for invalid or ambiguous fields.','JSON の構造を確認してください。','Проверьте структуру JSON.','JSON 구조를 확인하세요.','ตรวจสอบโครงสร้าง JSON'],
     empty:['这份文件没有可选取的文字。','This file has no selectable text.','選べる本文がありません。','В файле нет текста для выбора.','선택할 텍스트가 없습니다.','ไฟล์ไม่มีข้อความให้เลือก'],
@@ -732,7 +818,9 @@
     reviewNotSaved:['核对结果仅保存在本窗，请重试保存。','The check is available in this window. Retry saving it.','照合結果はこのウィンドウ内にあります。保存を再試行してください。','Результат сверки доступен в этом окне. Повторите сохранение.','대조 결과는 이 창에 있습니다. 다시 저장하세요.','ผลตรวจอยู่ในหน้าต่างนี้ โปรดลองบันทึกอีกครั้ง'],
     saveReview:['重试保存核对结果','Retry saving the check','照合結果の保存を再試行','Повторить сохранение сверки','대조 결과 다시 저장','ลองบันทึกผลตรวจอีกครั้ง'],
   };
-  root.TAI18n.add({},Object.fromEntries(Object.entries(rows).map(([key,values])=>['writing.'+key,Object.fromEntries(languages.map((l,i)=>[l,values[i]]))])));
+  const translated=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  root.TAI18n.add(Object.fromEntries(phrases.map(values=>[values[0],translated(values)])),
+    Object.fromEntries(Object.entries(rows).map(([key,values])=>['writing.'+key,translated(values)])));
 })(globalThis);
 /* Evidence addresses refer to the exact excerpts and draft fields in this request. */
 (function(root){
@@ -846,6 +934,14 @@
   const transient=new WeakMap(), pageSize=28;
   const ui=()=>root.TAUI, tr=(key,vars)=>ui().t(key,vars), core=()=>root.TAWritingReferences;
   const same=(a,b)=>root.TAStore.sameId(a,b);
+  const categories={appearance:'外貌档案',personality:'性格底稿',style:'文风规范',world:'世界观铁律',other:'其他'};
+  function categoryPicker(value,all=false){
+    const select=el('select');
+    select.add(new Option(tr(all?'全部':'未分类'),''));
+    for(const [key,label] of Object.entries(categories))select.add(new Option(tr(label),key));
+    select.value=core().categoryOf(value) || '';
+    return select;
+  }
   function el(tag,content,cls){
     const node=document.createElement(tag);
     if(content!=null)node.textContent=content;
@@ -862,19 +958,18 @@
   }
   function mount(anchor,s,persist){
     const panel=el('details',null,'writing-references');panel.dataset.writingReferences='';
-    if(s.writingDraftId)panel.dataset.writingFor=s.writingDraftId;
+    if(s.writingDraftId!=null)panel.dataset.writingFor=s.writingDraftId;
     const heading=el('summary'),body=el('div',null,'writing-reference-body');
     panel.append(heading,body);panel.open=!!s.writingPanelOpen;
     anchor.after(panel);
-    if(!transient.has(s))transient.set(s,{pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:''});
-    const local=transient.get(s);
     const activeLibrary=()=>root.TALibraryDB?.identity?.() ?? null;
     const identity=activeLibrary();
-    if(local.identity!==identity){local.pending=[];local.expanded.clear();local.identity=identity;}
+    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
+    const local=transient.get(s);
     const docs=()=>ui().state.lib.writingReferences || [];
-    const brief=()=>[s.brief,s.creationMessage].filter(Boolean).join('\n');
-    const selected=id=>s.writingSelections.find(row=>same(row.id,id));
-    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:'facts',note:'',parts:[]});
+    const brief=()=>s.mode==='edit'?s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
+    const selected=id=>root.TAStore.byId(s.writingSelections,id);
+    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:doc.category==='style'?'style':'facts',note:'',parts:[]});
     const changed=(doc,row)=>!!row?.parts.length &&
       (doc.edition!==row.edition || doc.name!==row.name || !core().matchesSelection(doc,row.parts));
     function replace(row){
@@ -895,10 +990,10 @@
       local.reading=true;
       try{
         for(const file of files){
-          const pending={name:file.name,encoding:'auto',file:null,doc:null,error:'',prior:prior && {id:prior.id,edition:prior.edition}};
+          const pending={name:file.name,encoding:'auto',file:null,doc:null,error:'',prior:prior && structuredClone(prior),category:prior?prior.category:local.filter};
           if(file.size>core().limits.bytes)pending.error='writing.limit';
           else {
-            try{pending.file=await file.arrayBuffer();pending.doc=core().parse(file.name,pending.file);}
+            try{pending.file=await file.arrayBuffer();pending.doc=core().parse(file.name,pending.file,'auto',true);}
             catch(error){pending.error=error.code || error.message;}
           }
           live();local.pending.push(pending);
@@ -907,29 +1002,53 @@
       }catch(error){feedback(error);}
       finally{local.reading=false;local.repaint?.();}
     }
-    async function save(){
-      if(local.saving || local.reading || !local.pending.length || local.pending.some(p=>!p.doc))return;
+    async function save(form){
+      if(local.saving || local.reading || (!form && (!local.pending.length || local.pending.some(p=>!p.doc))))return;
       local.saving=true;local.repaint?.();
       try{
-        live();const lib=ui().state.lib,list=[...(lib.writingReferences || [])],changed=[];
-        for(const p of local.pending){
-          const row={...p.doc,id:p.prior?.id ?? root.TAStore.uid('source'),edition:root.TAStore.uid('edition')};
-          if(p.prior){
-            const index=list.findIndex(x=>same(x.id,row.id));
-            if(index<0 || list[index].edition!==p.prior.edition)throw Error('writing.stale');
-            list[index]=row;
-          }else list.push(row);
-          changed.push(row);
+        live();const lib=ui().state.lib;
+        const changes=form?[{...form,doc:core().fromText(form.title,form.body,form.category,form.prior)}]:local.pending;
+        const {next,changed,scopes}=root.TAWritingSourceSession.updateDocuments(lib.writingReferences || [],changes);
+        await ui().commitLibrary({...lib,writingReferences:next},[],false,null,{scopes});
+        if(form)local.form=null;else local.pending=[];
+        for(const row of changed){
+          const key=String(row.id);
+          if(local.filter && (row.category || 'other')!==local.filter)local.filter='';
+          local.expanded.add(key);local.query.delete(key);local.pages.delete(key);
         }
-        const scopes=local.pending.every(p=>p.prior)?changed.map(row=>['writingReferences',row.id]):undefined;
-        await ui().commitLibrary({...lib,writingReferences:list},[],false,null,{scopes});
-        local.pending=[];for(const row of changed)local.expanded.add(String(row.id));
         local.message=tr('writing.saved',{count:changed.length});
       }catch(error){feedback(error);}
       finally{local.saving=false;local.repaint?.();}
     }
+    function startForm(doc){
+      if(local.form || local.saving)return;
+      const source=doc && core().editorSource(doc);
+      local.form={title:doc?.name || '',category:doc?doc.category:local.filter,
+        body:source?.body || '',legacy:source?.legacy,prior:doc && structuredClone(doc)};
+      local.message='';redraw();
+      body.querySelector('[data-writing-title]')?.focus();
+    }
+    function editor(form){
+      const box=el('section',null,'writing-file-preview stack'),title=el('input'),text=el('textarea'),category=categoryPicker(form.category);
+      title.dataset.writingTitle='';title.dataset.noTranslate='';title.maxLength=255;title.value=form.title;
+      category.dataset.writingCategory='';
+      text.dataset.writingBody='';text.dataset.noTranslate='';text.rows=7;text.value=form.body;
+      const sync=()=>{form.title=title.value;form.body=text.value;form.category=category.value;};
+      title.oninput=text.oninput=category.onchange=sync;
+      const saveForm=btn('保存档案',()=>{sync();save(form);},true),cancel=btn('取消',()=>{
+        local.form=null;local.message='';redraw();body.querySelector('[data-writing-new]')?.focus();
+      });
+      saveForm.dataset.writingSaveForm='';
+      for(const control of [title,text,category,saveForm,cancel])control.disabled=!!local.saving;
+      saveForm.disabled ||= !!local.reading;
+      const actions=el('div',null,'row');actions.append(saveForm,cancel);
+      box.append(el('strong',tr(form.prior?'编辑档案':'新建档案')),field('档案标题',title),field('档案分类',category));
+      if(form.legacy)box.append(el('p',tr('旧档案仅保存了片段。修改正文后将按纯文本重新分段。'),'help'));
+      box.append(field(!form.legacy && form.prior?.format==='json'?'JSON 正文':'正文',text),actions);
+      return box;
+    }
     function picker(prior=null){
-      const input=el('input');input.type='file';input.accept='.txt,.json';input.multiple=!prior;input.hidden=true;
+      const input=el('input');input.type='file';input.accept='.txt,.md,.json';input.multiple=!prior;input.hidden=true;
       if(prior)input.dataset.writingUpdate=String(prior.id);else input.dataset.writingFiles='';
       input.onchange=()=>{const files=Array.from(input.files || []);input.value='';if(files.length)add(files,prior);};
       return input;
@@ -942,10 +1061,12 @@
       encoding.value=p.encoding;encoding.disabled=!p.file || !!local.saving;
       encoding.onchange=()=>{
         p.encoding=encoding.value;p.doc=null;p.error='';
-        try{p.doc=core().parse(p.name,p.file,p.encoding);}catch(e){p.error=e.code || e.message;}
+        try{p.doc=core().parse(p.name,p.file,p.encoding,true);}catch(e){p.error=e.code || e.message;}
         redraw();
       };
-      article.append(field('writing.decode',encoding));
+      const category=categoryPicker(p.category);category.dataset.writingImportCategory='';category.disabled=!!local.saving;
+      category.onchange=()=>{p.category=category.value;};
+      article.append(field('writing.decode',encoding),field('档案分类',category));
       if(p.doc){
         article.append(el('small',tr('writing.previewCount',{count:p.doc.parts.length})));
         const sample=p.doc.parts.slice(0,3).map(part=>part.label+'\n'+part.text.slice(0,260)).join('\n\n');
@@ -954,6 +1075,7 @@
       const remove=btn('取消',()=>{local.pending=local.pending.filter(row=>row!==p);redraw();});
       remove.disabled=!!local.saving;article.append(remove);return article;
     }
+    const visible=doc=>!local.filter || (doc?.category || 'other')===local.filter;
     function recommend(){
       const conditions=brief();
       if(!conditions.trim()){local.message=tr('writing.needBrief');redraw();return;}
@@ -961,19 +1083,20 @@
         const rows=[],current=docs();
         for(const doc of current){
           const prior=selected(doc.id);
-          if(changed(doc,prior))continue;
+          if(!visible(doc) || changed(doc,prior))continue;
           rows.push(root.TAWritingSourceSession.select(doc,core().recommend(doc,conditions),prior,conditions));
         }
         for(const old of s.writingSelections){
+          if(!visible(root.TAStore.byId(current,old.id))){rows.push(old);continue;}
           if(!old.parts.length || rows.some(row=>same(row.id,old.id)))continue;
           // A draft can keep an older edition even after the reusable file is gone.
-          const doc={...old,format:old.name.toLowerCase().endsWith('.json')?'json':'txt',encoding:'utf-8'};
+          const doc={...old,format:old.parts[0].key.startsWith('json:')?'json':'txt',encoding:'utf-8',body:null};
           const keys=new Set(core().recommend(doc,conditions));
           rows.push({...old,parts:old.parts.filter(part=>keys.has(part.key))});
         }
-        s.writingSelections=rows.filter(row=>row.parts.length || row.note || row.use!=='facts');
+        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || row.note || row.use!=='facts');
         for(const row of rows)if(row.parts.length)local.expanded.add(String(row.id));
-        const count=rows.reduce((n,row)=>n+row.parts.length,0);
+        const count=rows.reduce((n,row)=>n+(visible(root.TAStore.byId(current,row.id))?row.parts.length:0),0);
         local.message=count?tr('writing.picked',{count}):tr('writing.noMatches');
         persist();redraw();
       }catch(error){feedback(error);}
@@ -986,6 +1109,8 @@
         const row=selected(doc.id),n=row?.parts.length || 0;
         const name=frozen || !changed(doc,row)?doc.name:row.name;
         summary.replaceChildren(authored('strong',name),el('small',tr('writing.count',{count:n})));
+        if(!frozen)summary.append(el('small',tr(categories[doc.category || 'other'])));
+        if(row?.anchor && n)summary.append(el('small',tr('硬锚点')));
       };
       group.append(summary,inside);paintTitle();
       const get=()=>selected(doc.id) || defaults(doc);
@@ -994,12 +1119,21 @@
         const prior=get(),old=!!frozen || changed(doc,prior);
         const controls=el('div',null,'grid-2'),use=el('select'),note=el('input');
         use.add(new Option(tr('writing.facts'),'facts'));use.add(new Option(tr('writing.style'),'style'));use.value=prior.use;
-        use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;
+        use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;note.dataset.noTranslate='';
         use.onchange=()=>replace({...get(),use:use.value});note.oninput=()=>replace({...get(),note:note.value});
         controls.append(field('writing.use',use),field('writing.note',note));inside.append(controls);
+        const lock=el('label',null,'check'),anchor=el('input');
+        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=prior.anchor===true;
+        anchor.onchange=()=>{
+          const row={...get()};
+          if(anchor.checked)row.anchor=true;else delete row.anchor;
+          replace(row);paintTitle();
+        };
+        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));inside.append(lock);
         const actions=el('div',null,'row');
         if(!frozen){
-          const input=picker(doc);actions.append(input,btn('writing.update',()=>input.click()),btn('删除',async()=>{
+          const edit=btn('编辑档案',()=>startForm(doc));edit.dataset.writingEdit=key;edit.disabled=!!local.form || !!local.saving;
+          const input=picker(doc);actions.append(edit,input,btn('writing.update',()=>input.click()),btn('删除',async()=>{
             const edition=doc.edition;
             if(await ui().ask({title:tr('writing.title'),body:tr('writing.delete',{name:doc.name}),actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]})!=='yes')return;
             try{
@@ -1069,18 +1203,26 @@
       const bar=el('div',null,'row'),input=picker(),pick=btn('writing.import',()=>input.click()),auto=btn('writing.recommend',recommend,true);
       pick.disabled=!!local.reading || !!local.saving;auto.dataset.writingRecommend='';
       auto.disabled=(!docs().length && !s.writingSelections.some(row=>row.parts.length)) || !!s.busy;
-      bar.append(input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'));
-      const owner=s.plans.find(plan=>plan.id===s.writingDraftId);
+      const create=btn('新建档案',()=>startForm());create.dataset.writingNew='';create.disabled=!!local.form || !!local.saving;
+      const filter=categoryPicker(local.filter,true);filter.dataset.writingFilter='';
+      filter.onchange=()=>{local.filter=filter.value;local.message='';redraw();body.querySelector('[data-writing-filter]')?.focus();};
+      bar.append(create,input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'),field('按档案分类筛选',filter));
+      if(local.filter){
+        const hidden=s.writingSelections.reduce((n,row)=>n+(visible(root.TAStore.byId(docs(),row.id))?0:row.parts.length),0);
+        if(hidden)body.append(el('p',tr('writing.outsideFilter',{count:hidden}),'help'));
+      }
+      const owner=s.mode==='create'?root.TAStore.byId(s.plans,s.writingDraftId):null;
       const name=owner?.operations.find(op=>op.kind==='add')?.value.name;
       if(name)body.append(authored('small',tr('writing.editingFor',{name})));
+      if(local.form)body.append(editor(local.form));
       if(local.pending.length){
         for(const p of local.pending)body.append(pendingRow(p));
-        const saveFiles=btn('writing.keep',save,true);saveFiles.dataset.writingSave='';saveFiles.disabled=local.saving || local.reading || local.pending.some(p=>!p.doc);
+        const saveFiles=btn('writing.keep',()=>save(),true);saveFiles.dataset.writingSave='';saveFiles.disabled=local.saving || local.reading || local.pending.some(p=>!p.doc);
         body.append(saveFiles);
       }
       if(local.message){const status=el('p',local.message,'help');status.setAttribute('role','status');body.append(status);}
-      for(const doc of docs())body.append(documentsRow(doc,false));
-      for(const row of s.writingSelections)if(row.parts.length && !docs().some(doc=>same(doc.id,row.id)))body.append(documentsRow(row,true));
+      for(const doc of docs())if(visible(doc))body.append(documentsRow(doc,false));
+      for(const row of s.writingSelections)if(row.parts.length && visible() && !root.TAStore.byId(docs(),row.id))body.append(documentsRow(row,true));
     }
     panel.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};
     panel.ondrop=e=>{if(e.dataTransfer?.files.length){e.preventDefault();e.stopPropagation();panel.open=true;add(Array.from(e.dataTransfer.files));}};
@@ -1097,6 +1239,7 @@
       if(!selection.length)details.append(el('p',tr('writing.noSources')));
       for(const source of selection){
         details.append(authored('strong',source.name),el('small',tr('writing.'+source.use)));
+        if(source.anchor)details.append(el('small',tr('硬锚点')));
         if(source.note)details.append(authored('p',source.note));
         for(const part of source.parts)details.append(authored('small',part.label),authored('blockquote',part.text));
       }

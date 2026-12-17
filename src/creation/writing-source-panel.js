@@ -3,6 +3,14 @@
   const transient=new WeakMap(), pageSize=28;
   const ui=()=>root.TAUI, tr=(key,vars)=>ui().t(key,vars), core=()=>root.TAWritingReferences;
   const same=(a,b)=>root.TAStore.sameId(a,b);
+  const categories={appearance:'外貌档案',personality:'性格底稿',style:'文风规范',world:'世界观铁律',other:'其他'};
+  function categoryPicker(value,all=false){
+    const select=el('select');
+    select.add(new Option(tr(all?'全部':'未分类'),''));
+    for(const [key,label] of Object.entries(categories))select.add(new Option(tr(label),key));
+    select.value=core().categoryOf(value) || '';
+    return select;
+  }
   function el(tag,content,cls){
     const node=document.createElement(tag);
     if(content!=null)node.textContent=content;
@@ -19,19 +27,18 @@
   }
   function mount(anchor,s,persist){
     const panel=el('details',null,'writing-references');panel.dataset.writingReferences='';
-    if(s.writingDraftId)panel.dataset.writingFor=s.writingDraftId;
+    if(s.writingDraftId!=null)panel.dataset.writingFor=s.writingDraftId;
     const heading=el('summary'),body=el('div',null,'writing-reference-body');
     panel.append(heading,body);panel.open=!!s.writingPanelOpen;
     anchor.after(panel);
-    if(!transient.has(s))transient.set(s,{pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:''});
-    const local=transient.get(s);
     const activeLibrary=()=>root.TALibraryDB?.identity?.() ?? null;
     const identity=activeLibrary();
-    if(local.identity!==identity){local.pending=[];local.expanded.clear();local.identity=identity;}
+    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
+    const local=transient.get(s);
     const docs=()=>ui().state.lib.writingReferences || [];
-    const brief=()=>[s.brief,s.creationMessage].filter(Boolean).join('\n');
-    const selected=id=>s.writingSelections.find(row=>same(row.id,id));
-    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:'facts',note:'',parts:[]});
+    const brief=()=>s.mode==='edit'?s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
+    const selected=id=>root.TAStore.byId(s.writingSelections,id);
+    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:doc.category==='style'?'style':'facts',note:'',parts:[]});
     const changed=(doc,row)=>!!row?.parts.length &&
       (doc.edition!==row.edition || doc.name!==row.name || !core().matchesSelection(doc,row.parts));
     function replace(row){
@@ -52,10 +59,10 @@
       local.reading=true;
       try{
         for(const file of files){
-          const pending={name:file.name,encoding:'auto',file:null,doc:null,error:'',prior:prior && {id:prior.id,edition:prior.edition}};
+          const pending={name:file.name,encoding:'auto',file:null,doc:null,error:'',prior:prior && structuredClone(prior),category:prior?prior.category:local.filter};
           if(file.size>core().limits.bytes)pending.error='writing.limit';
           else {
-            try{pending.file=await file.arrayBuffer();pending.doc=core().parse(file.name,pending.file);}
+            try{pending.file=await file.arrayBuffer();pending.doc=core().parse(file.name,pending.file,'auto',true);}
             catch(error){pending.error=error.code || error.message;}
           }
           live();local.pending.push(pending);
@@ -64,29 +71,53 @@
       }catch(error){feedback(error);}
       finally{local.reading=false;local.repaint?.();}
     }
-    async function save(){
-      if(local.saving || local.reading || !local.pending.length || local.pending.some(p=>!p.doc))return;
+    async function save(form){
+      if(local.saving || local.reading || (!form && (!local.pending.length || local.pending.some(p=>!p.doc))))return;
       local.saving=true;local.repaint?.();
       try{
-        live();const lib=ui().state.lib,list=[...(lib.writingReferences || [])],changed=[];
-        for(const p of local.pending){
-          const row={...p.doc,id:p.prior?.id ?? root.TAStore.uid('source'),edition:root.TAStore.uid('edition')};
-          if(p.prior){
-            const index=list.findIndex(x=>same(x.id,row.id));
-            if(index<0 || list[index].edition!==p.prior.edition)throw Error('writing.stale');
-            list[index]=row;
-          }else list.push(row);
-          changed.push(row);
+        live();const lib=ui().state.lib;
+        const changes=form?[{...form,doc:core().fromText(form.title,form.body,form.category,form.prior)}]:local.pending;
+        const {next,changed,scopes}=root.TAWritingSourceSession.updateDocuments(lib.writingReferences || [],changes);
+        await ui().commitLibrary({...lib,writingReferences:next},[],false,null,{scopes});
+        if(form)local.form=null;else local.pending=[];
+        for(const row of changed){
+          const key=String(row.id);
+          if(local.filter && (row.category || 'other')!==local.filter)local.filter='';
+          local.expanded.add(key);local.query.delete(key);local.pages.delete(key);
         }
-        const scopes=local.pending.every(p=>p.prior)?changed.map(row=>['writingReferences',row.id]):undefined;
-        await ui().commitLibrary({...lib,writingReferences:list},[],false,null,{scopes});
-        local.pending=[];for(const row of changed)local.expanded.add(String(row.id));
         local.message=tr('writing.saved',{count:changed.length});
       }catch(error){feedback(error);}
       finally{local.saving=false;local.repaint?.();}
     }
+    function startForm(doc){
+      if(local.form || local.saving)return;
+      const source=doc && core().editorSource(doc);
+      local.form={title:doc?.name || '',category:doc?doc.category:local.filter,
+        body:source?.body || '',legacy:source?.legacy,prior:doc && structuredClone(doc)};
+      local.message='';redraw();
+      body.querySelector('[data-writing-title]')?.focus();
+    }
+    function editor(form){
+      const box=el('section',null,'writing-file-preview stack'),title=el('input'),text=el('textarea'),category=categoryPicker(form.category);
+      title.dataset.writingTitle='';title.dataset.noTranslate='';title.maxLength=255;title.value=form.title;
+      category.dataset.writingCategory='';
+      text.dataset.writingBody='';text.dataset.noTranslate='';text.rows=7;text.value=form.body;
+      const sync=()=>{form.title=title.value;form.body=text.value;form.category=category.value;};
+      title.oninput=text.oninput=category.onchange=sync;
+      const saveForm=btn('保存档案',()=>{sync();save(form);},true),cancel=btn('取消',()=>{
+        local.form=null;local.message='';redraw();body.querySelector('[data-writing-new]')?.focus();
+      });
+      saveForm.dataset.writingSaveForm='';
+      for(const control of [title,text,category,saveForm,cancel])control.disabled=!!local.saving;
+      saveForm.disabled ||= !!local.reading;
+      const actions=el('div',null,'row');actions.append(saveForm,cancel);
+      box.append(el('strong',tr(form.prior?'编辑档案':'新建档案')),field('档案标题',title),field('档案分类',category));
+      if(form.legacy)box.append(el('p',tr('旧档案仅保存了片段。修改正文后将按纯文本重新分段。'),'help'));
+      box.append(field(!form.legacy && form.prior?.format==='json'?'JSON 正文':'正文',text),actions);
+      return box;
+    }
     function picker(prior=null){
-      const input=el('input');input.type='file';input.accept='.txt,.json';input.multiple=!prior;input.hidden=true;
+      const input=el('input');input.type='file';input.accept='.txt,.md,.json';input.multiple=!prior;input.hidden=true;
       if(prior)input.dataset.writingUpdate=String(prior.id);else input.dataset.writingFiles='';
       input.onchange=()=>{const files=Array.from(input.files || []);input.value='';if(files.length)add(files,prior);};
       return input;
@@ -99,10 +130,12 @@
       encoding.value=p.encoding;encoding.disabled=!p.file || !!local.saving;
       encoding.onchange=()=>{
         p.encoding=encoding.value;p.doc=null;p.error='';
-        try{p.doc=core().parse(p.name,p.file,p.encoding);}catch(e){p.error=e.code || e.message;}
+        try{p.doc=core().parse(p.name,p.file,p.encoding,true);}catch(e){p.error=e.code || e.message;}
         redraw();
       };
-      article.append(field('writing.decode',encoding));
+      const category=categoryPicker(p.category);category.dataset.writingImportCategory='';category.disabled=!!local.saving;
+      category.onchange=()=>{p.category=category.value;};
+      article.append(field('writing.decode',encoding),field('档案分类',category));
       if(p.doc){
         article.append(el('small',tr('writing.previewCount',{count:p.doc.parts.length})));
         const sample=p.doc.parts.slice(0,3).map(part=>part.label+'\n'+part.text.slice(0,260)).join('\n\n');
@@ -111,6 +144,7 @@
       const remove=btn('取消',()=>{local.pending=local.pending.filter(row=>row!==p);redraw();});
       remove.disabled=!!local.saving;article.append(remove);return article;
     }
+    const visible=doc=>!local.filter || (doc?.category || 'other')===local.filter;
     function recommend(){
       const conditions=brief();
       if(!conditions.trim()){local.message=tr('writing.needBrief');redraw();return;}
@@ -118,19 +152,20 @@
         const rows=[],current=docs();
         for(const doc of current){
           const prior=selected(doc.id);
-          if(changed(doc,prior))continue;
+          if(!visible(doc) || changed(doc,prior))continue;
           rows.push(root.TAWritingSourceSession.select(doc,core().recommend(doc,conditions),prior,conditions));
         }
         for(const old of s.writingSelections){
+          if(!visible(root.TAStore.byId(current,old.id))){rows.push(old);continue;}
           if(!old.parts.length || rows.some(row=>same(row.id,old.id)))continue;
           // A draft can keep an older edition even after the reusable file is gone.
-          const doc={...old,format:old.name.toLowerCase().endsWith('.json')?'json':'txt',encoding:'utf-8'};
+          const doc={...old,format:old.parts[0].key.startsWith('json:')?'json':'txt',encoding:'utf-8',body:null};
           const keys=new Set(core().recommend(doc,conditions));
           rows.push({...old,parts:old.parts.filter(part=>keys.has(part.key))});
         }
-        s.writingSelections=rows.filter(row=>row.parts.length || row.note || row.use!=='facts');
+        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || row.note || row.use!=='facts');
         for(const row of rows)if(row.parts.length)local.expanded.add(String(row.id));
-        const count=rows.reduce((n,row)=>n+row.parts.length,0);
+        const count=rows.reduce((n,row)=>n+(visible(root.TAStore.byId(current,row.id))?row.parts.length:0),0);
         local.message=count?tr('writing.picked',{count}):tr('writing.noMatches');
         persist();redraw();
       }catch(error){feedback(error);}
@@ -143,6 +178,8 @@
         const row=selected(doc.id),n=row?.parts.length || 0;
         const name=frozen || !changed(doc,row)?doc.name:row.name;
         summary.replaceChildren(authored('strong',name),el('small',tr('writing.count',{count:n})));
+        if(!frozen)summary.append(el('small',tr(categories[doc.category || 'other'])));
+        if(row?.anchor && n)summary.append(el('small',tr('硬锚点')));
       };
       group.append(summary,inside);paintTitle();
       const get=()=>selected(doc.id) || defaults(doc);
@@ -151,12 +188,21 @@
         const prior=get(),old=!!frozen || changed(doc,prior);
         const controls=el('div',null,'grid-2'),use=el('select'),note=el('input');
         use.add(new Option(tr('writing.facts'),'facts'));use.add(new Option(tr('writing.style'),'style'));use.value=prior.use;
-        use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;
+        use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;note.dataset.noTranslate='';
         use.onchange=()=>replace({...get(),use:use.value});note.oninput=()=>replace({...get(),note:note.value});
         controls.append(field('writing.use',use),field('writing.note',note));inside.append(controls);
+        const lock=el('label',null,'check'),anchor=el('input');
+        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=prior.anchor===true;
+        anchor.onchange=()=>{
+          const row={...get()};
+          if(anchor.checked)row.anchor=true;else delete row.anchor;
+          replace(row);paintTitle();
+        };
+        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));inside.append(lock);
         const actions=el('div',null,'row');
         if(!frozen){
-          const input=picker(doc);actions.append(input,btn('writing.update',()=>input.click()),btn('删除',async()=>{
+          const edit=btn('编辑档案',()=>startForm(doc));edit.dataset.writingEdit=key;edit.disabled=!!local.form || !!local.saving;
+          const input=picker(doc);actions.append(edit,input,btn('writing.update',()=>input.click()),btn('删除',async()=>{
             const edition=doc.edition;
             if(await ui().ask({title:tr('writing.title'),body:tr('writing.delete',{name:doc.name}),actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]})!=='yes')return;
             try{
@@ -226,18 +272,26 @@
       const bar=el('div',null,'row'),input=picker(),pick=btn('writing.import',()=>input.click()),auto=btn('writing.recommend',recommend,true);
       pick.disabled=!!local.reading || !!local.saving;auto.dataset.writingRecommend='';
       auto.disabled=(!docs().length && !s.writingSelections.some(row=>row.parts.length)) || !!s.busy;
-      bar.append(input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'));
-      const owner=s.plans.find(plan=>plan.id===s.writingDraftId);
+      const create=btn('新建档案',()=>startForm());create.dataset.writingNew='';create.disabled=!!local.form || !!local.saving;
+      const filter=categoryPicker(local.filter,true);filter.dataset.writingFilter='';
+      filter.onchange=()=>{local.filter=filter.value;local.message='';redraw();body.querySelector('[data-writing-filter]')?.focus();};
+      bar.append(create,input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'),field('按档案分类筛选',filter));
+      if(local.filter){
+        const hidden=s.writingSelections.reduce((n,row)=>n+(visible(root.TAStore.byId(docs(),row.id))?0:row.parts.length),0);
+        if(hidden)body.append(el('p',tr('writing.outsideFilter',{count:hidden}),'help'));
+      }
+      const owner=s.mode==='create'?root.TAStore.byId(s.plans,s.writingDraftId):null;
       const name=owner?.operations.find(op=>op.kind==='add')?.value.name;
       if(name)body.append(authored('small',tr('writing.editingFor',{name})));
+      if(local.form)body.append(editor(local.form));
       if(local.pending.length){
         for(const p of local.pending)body.append(pendingRow(p));
-        const saveFiles=btn('writing.keep',save,true);saveFiles.dataset.writingSave='';saveFiles.disabled=local.saving || local.reading || local.pending.some(p=>!p.doc);
+        const saveFiles=btn('writing.keep',()=>save(),true);saveFiles.dataset.writingSave='';saveFiles.disabled=local.saving || local.reading || local.pending.some(p=>!p.doc);
         body.append(saveFiles);
       }
       if(local.message){const status=el('p',local.message,'help');status.setAttribute('role','status');body.append(status);}
-      for(const doc of docs())body.append(documentsRow(doc,false));
-      for(const row of s.writingSelections)if(row.parts.length && !docs().some(doc=>same(doc.id,row.id)))body.append(documentsRow(row,true));
+      for(const doc of docs())if(visible(doc))body.append(documentsRow(doc,false));
+      for(const row of s.writingSelections)if(row.parts.length && visible() && !root.TAStore.byId(docs(),row.id))body.append(documentsRow(row,true));
     }
     panel.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};
     panel.ondrop=e=>{if(e.dataTransfer?.files.length){e.preventDefault();e.stopPropagation();panel.open=true;add(Array.from(e.dataTransfer.files));}};
@@ -254,6 +308,7 @@
       if(!selection.length)details.append(el('p',tr('writing.noSources')));
       for(const source of selection){
         details.append(authored('strong',source.name),el('small',tr('writing.'+source.use)));
+        if(source.anchor)details.append(el('small',tr('硬锚点')));
         if(source.note)details.append(authored('p',source.note));
         for(const part of source.parts)details.append(authored('small',part.label),authored('blockquote',part.text));
       }

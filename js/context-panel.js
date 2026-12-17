@@ -127,29 +127,27 @@
     const rows=board.querySelector('.ctx-directory-rows'), pager=board.querySelector('.ctx-directory-pager');
     const previous=pager.querySelector('[data-prev]'), next=pager.querySelector('[data-next]');
     const counts=board.querySelector('.ws-list-header small'), empty=board.querySelector('.ws-filter-empty');
-    const byCategory = ui().state.loreGroupBy === 'category';
-    const definitions = byCategory ? [...Object.entries(root.NIJANOrganize.CATEGORIES).map(([id,label])=>({id,label})), {id:'',label:'未分类'}] : root.TAFormats.POSITIONS;
+    const outline=root.TALoreOutlinePanel.createDirectory(stage,book);
     let page=0, active=new Set();
-    function row(item) {
+    function row(item,controls) {
       const chosen=root.TAStore.sameId(item.id,ui().state.sel.entry), enabled=item.enabled!==false;
       const label=esc(title(item));
-      return `<article class="entry${chosen?' on':''}${enabled?'':' off'}${active.has(String(item.id))?' hit':''}" data-id="${esc(item.id)}" data-no-translate tabindex="0" aria-label="${label}">
-        <b>${label}</b><button type="button" class="btn btn-small" data-toggle="${esc(item.id)}">${esc(tr(enabled?'启用':'停用'))}</button>
+      return `<article class="entry${chosen?' on':''}${enabled?'':' off'}${active.has(String(item.id))?' hit':''}" data-id="${esc(item.id)}" data-no-translate draggable="true" tabindex="0" aria-label="${label}">
+        ${controls.select}<b>${label}</b><button type="button" class="btn btn-small" data-toggle="${esc(item.id)}">${esc(tr(enabled?'启用':'停用'))}</button>
         <span class="ws-entry-snippet">${esc(String(item.content || '').replace(/\s+/g,' ').slice(0,90))}</span>
-        <small class="ctx-entry-size" data-entry-size="${esc(item.id)}">${esc(sizeText(C.entrySize(item)))}</small>
+        <small class="ctx-entry-size" data-entry-size="${esc(item.id)}">${esc(sizeText(C.entrySize(item)))}</small>${controls.move}
         <button type="button" class="ws-entry-peek" data-peek-entry="${esc(item.id)}" data-book="${esc(book.id)}" aria-label="${esc(tr('原文预览'))}">${icon('eye')}</button></article>`;
     }
     function draw(index,reveal) {
-      const result=C.directoryPage(book.entries,definitions,{byCategory,query:search.value,outer:ui().state.query,page:index,reveal});
+      const result=outline.draw(index,reveal,row);
       page=result.page;
       counts.textContent=(result.count===book.entries.length ? result.count : result.count+' / '+book.entries.length)+' '+tr('条');
-      rows.innerHTML=result.groups.map(group=>`<section class="column"><h3><span>${esc(tr(group.label))}</span><small>${group.count}</small></h3>${group.entries.map(row).join('')}</section>`).join('');
       rows.hidden=!result.count; empty.hidden=!!result.count; pager.hidden=result.pages<=1;
       previous.disabled=!page; next.disabled=page+1>=result.pages;
       pager.querySelector('output').textContent=(result.count ? result.start+1 : 0)+'–'+result.end+' / '+result.count;
-      const selected=reveal!=null && rows.querySelector('.entry.on');
+      const selected=reveal!=null && rows.querySelector('.entry[data-id="'+CSS.escape(String(reveal))+'"]');
       if (selected) requestAnimationFrame(()=>{
-        if (!selected.isConnected || !selected.classList.contains('on')) return;
+        if (!selected.isConnected || (!selected.classList.contains('on') && document.activeElement!==selected)) return;
         const box=rows.getBoundingClientRect(), item=selected.getBoundingClientRect();
         if (item.top<box.top || item.height>rows.clientHeight) rows.scrollTop+=item.top-box.top;
         else if (item.bottom>box.bottom) rows.scrollTop+=item.bottom-box.bottom;
@@ -162,8 +160,9 @@
     }
     function edit(item) {
       if (!item) return;
-      if (search.value.trim() || ui().state.query.trim()) { draw(page); return; }
+      if (search.value.trim() || ui().state.query.trim() || outline.needsRegroup(item)) { draw(page); return; }
       const article=rows.querySelector('[data-id="'+CSS.escape(item.id)+'"]');
+      outline.edit(item,article);
       if (!article) return;
       article.querySelector('b').textContent=title(item); article.setAttribute('aria-label',title(item));
       article.classList.toggle('off',item.enabled===false);
@@ -173,7 +172,7 @@
     }
     rows.onclick=event=>{
       const target=event.target.closest('.entry');
-      if (!target || event.target.closest('[data-peek-entry]')) return;
+      if (!target || event.target.closest('[data-peek-entry],[data-outline-select],.outline-move')) return;
       const entry=root.TAStore.byId(book.entries,target.dataset.id);
       if(!entry)return;
       if (event.target.closest('[data-toggle]')) {toggle(entry.id); return;}
@@ -191,7 +190,7 @@
     next.onclick=()=>turnPage(1,next,previous);
     search.oninput=()=>{ui().state.loreFilter=search.value; draw(0); rows.scrollTop=0;};
     draw(0,ui().state.sel.entry);
-    return {reveal,edit,setHits(ids) {
+    return {reveal,edit,outline,setHits(ids) {
       active=new Set(Array.from(ids,String));
       rows.querySelectorAll('.entry').forEach(item=>item.classList.toggle('hit',active.has(item.dataset.id)));
     }};

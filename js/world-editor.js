@@ -64,7 +64,10 @@
       <div class="qv-book-medallion" aria-hidden="true" data-no-translate><span>WORLD</span><b data-medallion-title>${UI.esc((book.name || '书').slice(0, 6))}</b><small>${book.entries.length}</small></div>
       <div class="qc-book-selectors">
         <label><span>当前世界书</span><select id="book-select" data-no-translate>${lib.worldBooks.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,book.id) ? ' selected' : ''}>${UI.esc(root.TAWorkPage.itemLabel(item,duplicateBooks))}</option>`).join('')}</select></label>
-        <label><span>目录分组</span><select id="lore-group-by"><option value="position"${UI.state.loreGroupBy !== 'category' ? ' selected' : ''}>按注入位置</option><option value="category"${UI.state.loreGroupBy === 'category' ? ' selected' : ''}>按内容分类</option></select></label>
+        <label><span>目录分组</span><select id="lore-group-by">
+          ${[['position','按注入位置'],['category','按内容分类'],['ensemble','按群像大纲']].map(([mode,label])=>
+            `<option value="${mode}"${UI.state.loreGroupBy === mode ? ' selected' : ''}>${UI.esc(UI.t(label))}</option>`).join('')}
+        </select></label>
       </div>
       <div class="qc-book-actions">
         <button type="button" class="btn btn-primary" id="new-entry">${root.TAWorkspace.icon('plus')}新建条目</button>
@@ -179,6 +182,7 @@
       if (Store.sameId(id,UI.state.sel.entry)) paintEditor();
       refreshContext();
     });
+    root.TALoreOutlinePanel.mount(stage,book,directory);
     function paintEditor() {
       typing=undefined;
       const current = Store.byId(book.entries,UI.state.sel.entry);
@@ -324,6 +328,14 @@
     mountSticker(stage, book);
     mountJson(stage, 'book', book);
     paintEditor();
+    root.TAAbPlaytestPanel.mountEditorSplit(stage,{
+      toolbar:bookActions,
+      getBook:()=>Store.byId(UI.state.lib.worldBooks,book.id),
+      getCard:()=>{
+        const readers=root.TAWorkRelations.readers(UI.state.lib,book.id);
+        return Store.byId(readers,UI.state.sel.character) ?? readers[0] ?? null;
+      },
+    });
     function addBook() {
       const created = { id: Store.uid('book'), name: '新世界书', description: '', entries: [] };
       lib.worldBooks.unshift(created);

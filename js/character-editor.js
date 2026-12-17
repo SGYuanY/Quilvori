@@ -446,6 +446,17 @@
     root.TAContextPanel.mountCharacter(body,character);
     const charCtx = body.querySelector(':scope > .ctx-panel');
     if (charCtx && charAux) charAux.insertBefore(charCtx, charAux.querySelector('.dropwell'));
+    const studio=toolbar.querySelector('.qv-bar-studio');
+    const canon=document.createElement('a');
+    canon.dataset.canonLink='';canon.className='btn';canon.textContent=UI.t('跨作品铁律巡检');
+    canon.href='check.html?tab=canon&cardId='+encodeURIComponent(character.id);
+    canon.onclick=event=>{
+      if(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+      event.preventDefault();UI.openAddress(canon.href);
+    };
+    studio.append(canon);
+    root.TAAbPlaytestPanel.mountEditorSplit(stage,{toolbar:studio,
+      getCard:()=>Store.byId(UI.state.lib.characters,character.id),getBook:bookOf});
   }
 
   root.TACharacterEditor = {render:characters,create:blankCharacter,exportPng:exportCharacterPng,makeCardPng};
