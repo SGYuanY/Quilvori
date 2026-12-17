@@ -601,7 +601,7 @@ function createQuilvoriPairReview() {
         return { pair, operations, result: { ...(single ? previous.result : fresh.result), suggestions }, lockedAdvice,
             pickedAdvice: single ? previous.pickedAdvice : previous.pickedAdvice && pickedAdvice };
     }
-    const role = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。';
+    const role = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。';
     const clarifyPrompt = role + '根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 ' +
         '{"understanding":"对作者目标的复述","scopeNote":"实际读到的范围","assumptions":["前提"],"questions":[{"question":"待作者决定的问题","hint":"为什么问（可省略）","options":["快捷选项"]}]}。' +
         '最多四个问题，无需提问时返回空数组。严禁返回建议、改稿、操作或任何其他字段。';

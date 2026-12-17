@@ -1140,6 +1140,54 @@ const workshopRule=(actor,image='joy.png')=>TAFormats.regexToExport([{
   replaceString:'<img class="quilvori-sticker" src="/characters/'+actor+'/'+image+'" alt="joy">',
 }])[0];
 
+test('A04 ordinary embedded scripts merge by native ID in both PNG editions, with authorization and undo intact',async t=>{
+  const {file,profile,root}=await fixture(t);
+  const service=sync.createSync(path.join(root,'private'));
+  const name='Rain',target='characters/Rain.png',png=file(target);
+  const local=script('local-only','Status','/private/'),sticker=workshopRule(name);
+  const old=edition=>({...script(0,'Status','/old/'),extensions:{vendor:{edition,flag:true}},notes:[0,false]});
+  const chara=TAFormats.characterToCard({name,description:'Earlier',stMetadata:{extensions:{regex_scripts:[local,old('v2')]}}});
+  const ccv3={...structuredClone(chara),spec:'chara_card_v3',spec_version:'3.0'};
+  ccv3.data.extensions.regex_scripts=[sticker,old('v3')];
+  const before=Buffer.from(TAPng.writeCardVariants(pixel,{chara,ccv3}));
+  await fs.writeFile(png,before);
+  const update={...script('0','Status','/new/'),extensions:{vendor:{flag:false}}};
+  const payload={files:[{path:target,bytes:cardPng({name,description:'Updated',stMetadata:{extensions:{regex_scripts:[update]}}})}]};
+  const preview=expectOK(await service.plan(profile,payload));
+  assert.deepEqual(preview.items.map(row=>[row.state,!!row.replaceCard]),[['update',false]]);
+  const applied=expectOK(await service.apply(profile,payload,preview));
+  assert.equal(applied.count,1);
+  const actual=TAPng.cardVariants(await fs.readFile(png));
+  for(const [key,edition,other] of [['chara','v2',local],['ccv3','v3',sticker]]){
+    assert.deepEqual(actual[key].data.extensions.regex_scripts,[other,
+      {...update,notes:[0,false],extensions:{vendor:{edition,flag:false}}}]);
+  }
+  assert.deepEqual(states(await service.plan(profile,payload)),['unchanged']);
+  expectOK(await service.rollback(profile,applied.last));
+  assert.deepEqual(await fs.readFile(png),before);
+  await fs.writeFile(file('settings.json'),bytes({extension_settings:{character_allowed_regex:['Rain.png']}}));
+  assert.equal((await service.plan(profile,payload)).code,'active-scripts');
+  assert.deepEqual(await fs.readFile(png),before);
+});
+
+test('A04 ambiguous or explicitly cleared script lists require selecting whole-card replacement',async t=>{
+  const {file,plan,apply,profile}=await fixture(t);
+  const target='characters/Rain.png',encode=regex_scripts=>cardPng({name:'Rain',description:'Guide',stMetadata:{extensions:{regex_scripts}}});
+  const saved=script(0,'Old','/old/'),edited=script('0','Updated','/new/'),anonymous=script(undefined,'Other','/extra/');
+  for(const [prior,next] of [[[saved],[anonymous]],[[anonymous],[edited]],[[saved],[saved,edited]],[[saved,edited],[edited]],[[saved],[]]]){
+    const before=Buffer.from(encode(prior)),incoming=Buffer.from(encode(next)),payload={files:[{path:target,bytes:incoming}]};
+    await fs.writeFile(file(target),before);
+    const preview=await plan(payload);
+    assert.equal(preview.items[0].replaceCard,true);
+    assert.equal((await apply(payload,preview)).count,0);
+    assert.deepEqual(await fs.readFile(file(target)),before);
+    const accepted=await apply(payload,{revision:preview.revision,selected:[preview.items[0].key]});
+    assert.deepEqual(await fs.readFile(file(target)),incoming);
+    expectOK(await sync.rollback(profile,accepted.last));
+    assert.deepEqual(await fs.readFile(file(target)),before);
+  }
+});
+
 test('S01 legacy rules migrate only after explicit conflict consent and verified card and image dependencies',async t=>{
   const {file,plan,profile,apply,vault}=await fixture(t);
   const previous={...workshopRule('Bob','joy-1.png'),scriptName:'Legacy Bob',vendor:{keep:true}};

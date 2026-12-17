@@ -69,6 +69,7 @@
   }
   const kinds: Kind[] = ['characters','worldBooks','personas'];
   const store=()=>(globalThis as unknown as {TAStore:{
+    verify(data:Partial<Library>):Library;
     sameId(a:unknown,b:unknown):boolean;
     independentAvatarKey(rows:Row[],profile:unknown,id:Id):string;
     readdressPersona(row:Row,avatarKey:string):void;
@@ -246,7 +247,9 @@
       }
       restored.expressionAssetIds=resolved;
     }
-    return restored;
+    // Keep the historical record verbatim. Older cards omitted lists that the
+    // editor needs as soon as it renders, before the next read from storage.
+    return kind==='characters' ? store().verify({characters:[restored]}).characters[0]! : restored;
   }
   function review(live: Library, file: Library, state: {versions: Version[]} | null,
                   kind: Kind, id: Id, context: Context = {}): Review {

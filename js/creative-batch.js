@@ -61,10 +61,22 @@
     return {delivered,issues};
   }
   function plan(virtual,kind,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys}){
+    const pending=previous?.operations.some(op=>!op.applied && !op.rejected);
+    const unchanged=()=>Object.assign(Error('没有实际变化，保留当前样稿。'),{code:'invalid-result'});
+    // An empty preset field is not permission to erase a pending manual edit.
+    // Filter the incoming patch before merging, so inherited fields cannot turn
+    // an entirely blank reply into an apparently successful revision.
+    if(pending && kind==='sections'){
+      const fields=Object.entries(result.sections).filter(([,value])=>typeof value!=='string' || value.trim());
+      if(!fields.length)throw unchanged();
+      result={...result,sections:Object.fromEntries(fields)};
+    }
     const merged=root.NIJANCreation.mergeResult(previous && root.NIJANCreation.draftResult(previous),result);
     root.NIJANCreation.withdraw(virtual,previous);
     try{
       const proposal=root.NIJANAI.proposal(virtual,'create:'+kind,merged,context);
+      if(pending && !proposal.operations.some(op=>kind!=='sections' || !op.path.length || Object.hasOwn(result.sections,op.field)))
+        throw unchanged();
       proposal.result=merged;
       root.NIJANCreation.preserveIds(proposal,previous);
       proposal.batchId=batchId;

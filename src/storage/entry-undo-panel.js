@@ -44,7 +44,9 @@
       let next;
       try{next=root.TAEntryUndo.undo(book.entries,step);}
       catch(error){
-        if(error.message!=='lore.undoConflict')throw error;
+        // A conflicting outline step must stay on top. Single-entry force
+        // and skip actions cannot safely resolve a partial batch or move.
+        if(error.message!=='lore.undoConflict' || step.kind==='outline')throw error;
         const reviewed=structuredClone(entryFor(book,step));
         const choice=await conflictDialog(book,step);
         if(choice!=='skip' && choice!=='restore-fields')return;

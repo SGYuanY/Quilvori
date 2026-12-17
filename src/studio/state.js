@@ -9,11 +9,13 @@ const AI = () => root.NIJANAI,
 const studioSession = {
   state: null,
   controller: null,
+  committedDraft: null,
   openingDraft: false,
   revision: 0,
   taskRecordId: "",
   persistTimer: null,
   sessionDirty: false,
+  storageWarning: false,
 };
 const fieldName = (key) =>
   AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
@@ -123,20 +125,59 @@ function createStudioState(ctx) {
       if(!raw)return;
       const saved=JSON.parse(raw);
       if(Array.isArray(saved?.plans) && await root.TAStudioDrafts.importSession(saved.plans,library) && sessionStorage.getItem(KEY)===raw){
-        sessionStorage.setItem(KEY,JSON.stringify(saved));
+        saveSession(saved);
       }
     }catch(_) { /* The durable library still opens when session storage is unavailable. */ }
+  }
+  // Keep the complete redacted replies in the live task and preview. Bound the
+  // optional reload copies, newest first, without touching the author's fields.
+  function sessionCopy(s,budget){
+    function limited(row){
+      if(!row?.rawReply)return row;
+      if(row.rawReply.length<=budget){budget-=row.rawReply.length;return row;}
+      const {rawReply,...rest}=row;return rest;
+    }
+    const plans=s.plans.slice(),creationFailures=s.creationFailures?.slice();
+    for(let i=plans.length-1;i>=0;i--){
+      const plan=plans[i];
+      if(plan.task==='pair-review' && plan.result?.rawReply)plans[i]={...plan,result:limited(plan.result)};
+    }
+    for(let i=(creationFailures?.length ?? 0)-1;i>=0;i--)creationFailures[i]=limited(creationFailures[i]);
+    return {...s,plans,creationFailures};
+  }
+  function saveSession(s){
+    const save=value=>sessionStorage.setItem(KEY,JSON.stringify(value));
+    try{save(sessionCopy(s,512*1024));return true;}
+    catch{
+      try{
+        const core=sessionCopy(s,0),shelf=root.TAStudioDrafts;
+        // Rehydrate only exact, durably saved copies from IndexedDB.
+        if(shelf?.ready())core.plans=core.plans.filter(plan=>!shelf.isWork(plan) || !plan.draftRevision ||
+          plan.draftSaveError || plan.writingReportUnsaved || plan.operations.some(op=>op.applied) ||
+          shelf.findSaved(plan.batchId,plan.task.slice(7))?.draftRevision!==plan.draftRevision);
+        try{save(core);return true;}
+        catch{
+          // An oversized selection must not bring back yesterday's anchors.
+          // Keep the owner's revision and mark the cleared selection as edited.
+          save({...core,writingSelections:[],writingSelectionEdited:true,status:'上次未能保存全部更改，请重新勾选写作档案。'});
+        }
+      }catch{
+        try{sessionStorage.removeItem(KEY);}catch{ /* Storage may be blocked entirely. */ }
+      }
+      if(!ctx.storageWarning){
+        ctx.storageWarning=true;
+        UI().toast(UI().t('工作台无法保存全部更改。刷新前请先复制输入和草稿，刷新后请重新勾选写作档案。'),
+          {id:'studio-storage',kind:'warning',category:'storage'});
+      }
+      return false;
+    }
   }
   function flushPersist() {
     if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
     ctx.persistTimer = null;
     if (!ctx.state || !ctx.sessionDirty) return;
-    try {
-      sessionStorage.setItem(KEY, JSON.stringify(ctx.state));
-      ctx.sessionDirty = false;
-    } catch (_) {
-      /* Preview remains in memory if the tab quota is full. */
-    }
+    ctx.sessionDirty=!saveSession(ctx.state);
+    if(!ctx.sessionDirty)ctx.storageWarning=false;
   }
   function persist() {
     ctx.sessionDirty = true;
@@ -479,13 +520,38 @@ function createStudioState(ctx) {
     persist();
     return paintStatus();
   }
+  function showStoppedDelivery({row,expected}){
+    const s=data(),saved=row.plan;
+    const old=s.plans.find(plan=>plan.task===saved.task && root.TAStore.sameId(plan.batchId,saved.batchId));
+    // The transaction won the race with Stop. Only replace its own predecessor,
+    // never an unrelated preview or a newer revision from another window.
+    if((old?.draftRevision ?? null)===expected && !old?.operations.some(op=>op.applied)){
+      const next=structuredClone(saved);
+      s.plans=s.plans.filter(plan=>plan!==old).concat(next);
+      if(root.TAStore.sameId(s.writingDraftId,old?.id))root.TAWritingSourceSession?.attach(s,next,true);
+    }
+    status('已停止后续请求。已完成的草稿已保存到本机。');
+  }
+  function draftGuard(active=sessionGuard()){
+    const s=data(),revision=ctx.revision,signal=ctx.controller?.signal;
+    return {signal,active,onCommit(change){
+      if(!signal || ctx.state!==s)return;
+      if(active())ctx.committedDraft=change;
+      else if(signal.aborted && ctx.revision===revision+1 && !ctx.controller){
+        showStoppedDelivery(change);refresh();
+      }
+    }};
+  }
   function cancel(message) {
+    const delivery=ctx.committedDraft;
+    ctx.committedDraft=null;
     ctx.revision += 1;
     if (ctx.controller) ctx.controller.abort();
     ctx.controller = null;
     data().busy = false;
     data().allowClear = false;
-    if (message) status(message);
+    if(message && delivery)showStoppedDelivery(delivery);
+    else if(message)status(message);
   }
   function changeScope() {
     data().allowClear = false;
@@ -505,6 +571,7 @@ function createStudioState(ctx) {
     if (ctx.controller) {UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'));return false;}
     const s=data(), startMode=s.mode, startScope=scopeKey();
     const active=sessionGuard(s,++ctx.revision);
+    ctx.committedDraft=null;
     ctx.controller = new AbortController();
     s.busy = true;
     s.allowClear = false;
@@ -538,6 +605,7 @@ function createStudioState(ctx) {
       if (active()) {
         data().busy = false;
         ctx.controller = null;
+        ctx.committedDraft=null;
         persist();
         refresh();
       }
@@ -547,7 +615,7 @@ function createStudioState(ctx) {
     const active=sessionGuard();
     flushPersist();
     try {
-      await root.TAStudioDrafts.keep(plan,guardLibrary);
+      await root.TAStudioDrafts.keep(plan,guardLibrary,draftGuard(active));
     } catch (error) {
       if(!active())return false;
       if(guardLibrary && error.message==='草稿已在另一窗口更新，请重新打开。')throw error;
@@ -583,7 +651,7 @@ function createStudioState(ctx) {
     currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
     legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
     linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
-    paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+    paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,
   };
 }
 
@@ -592,5 +660,5 @@ const {
   currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
   legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
   linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
-  paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+  paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,
 } = createStudioState(studioSession);

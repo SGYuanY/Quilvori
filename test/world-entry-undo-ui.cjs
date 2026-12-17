@@ -73,4 +73,63 @@ suite('world-entry-undo',async({open,run,wait,click,input,file})=>{
   await click('#modal-root [data-act=skip]');await wait(()=>TAUI.state.loreUndo.get(0).length===0,'skip preserves the newer copy');
   assert.equal((await disk()).find(row=>row.id===copy).content,'A newer copy');
   console.log('World-book undo preserved synced entries, rebased independent fields, reviewed overlapping edits, survived a rejected save and retained confirmed values after reopening.');
+
+  // An outline commit has a history snapshot and must also be the next editor undo.
+  await open('index');
+  await run(async()=>{
+    const lib=TAStore.emptyLibrary();
+    lib.worldBooks=[{id:0,name:'Harbor',entries:[0,'1',2].map((id,i)=>({
+      ...TAWorldEditor.createEntry(),id,stUid:i,comment:'【船长】船员 '+i,content:'Original '+i,
+      enabled:true,order:100,category:'character',stExtensions:{vendor:{zero:0}},
+    }))}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    TAUI.state.sel.book=0;TAUI.state.sel.entry=0;TAUI.state.loreGroupBy='ensemble';TAUI.go('lore');
+  });
+  await wait(()=>!!document.querySelector('#lore-editor [data-field=content]') &&
+    !!document.querySelector('[data-outline-select="0"]'),'outline editor for zero');
+  const original=await disk();
+  await input(field,'Handwritten');await run(()=>TAUI.flush());
+  const handwritten=await disk();assert.equal(handwritten[0].content,'Handwritten');
+  await click('[data-outline-all]');
+  await run(()=>{document.querySelector('#outline-enabled').value='false';});
+  await input('#outline-order-base','0');await input('#outline-order-step','7');
+  await run(()=>{
+    const save=TAStore.save;
+    TAStore.save=(...args)=>{TAStore.save=save;throw Error('Failed outline fixture');};
+  });
+  await click('#outline-apply');
+  await wait(()=>document.querySelector('#toasts').textContent.includes('Failed outline fixture'),'outline commit rejected');
+  assert.equal(await steps(),1);assert.deepEqual(await disk(),handwritten);
+  await click('#outline-apply');
+  await wait(()=>TAUI.state.lib.worldBooks[0].entries.every(entry=>!entry.enabled),'batch disabled');await idle();
+  assert.deepEqual((await disk()).map(e=>e.order),[0,7,14]);
+  await click('[data-qc-more]');await click('#lore-undo');await idle();
+  assert.deepEqual(await disk(),handwritten,'first undo restores all outline fields together, keeping handwritten content');
+  assert.equal(await steps(),1);
+  await click('#lore-undo');await idle();assert.deepEqual(await disk(),original);assert.equal(await steps(),0);
+  await click('[data-outline-down="0"]');
+  await wait(()=>TAUI.state.lib.worldBooks[0].entries[1].id===0,'button move');await idle();
+  assert.equal(await steps(),1);await click('#lore-undo');await idle();assert.deepEqual(await disk(),original);
+  await run(()=>{
+    const at=id=>document.querySelector('.ctx-directory-rows .entry[data-id="'+id+'"]'),dataTransfer=new DataTransfer();
+    for(const [id,type] of [[0,'dragstart'],[2,'dragover'],[2,'drop'],[0,'dragend']])
+      at(id).dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
+  });
+  await wait(()=>TAUI.state.lib.worldBooks[0].entries[2].id===0,'outline drag');await idle();
+  assert.equal(await steps(),1);await click('#lore-undo');await idle();
+  assert.deepEqual(await disk(),original);assert.equal(await steps(),0);
+  // A later conflicting update to the last selected entry cannot partially
+  // restore the first one or expose the previous typing step.
+  await select(0);await input(field,'Keep this draft');await run(()=>TAUI.flush());
+  await click('[data-outline-all]');await input('#outline-order-base','4');await click('#outline-apply');
+  await wait(()=>TAUI.state.lib.worldBooks[0].entries[2].order===6,'second batch');await idle();
+  await reviseEntry(2,{order:888});
+  const conflict=await disk();
+  await run(async()=>{await document.querySelector('#lore-undo').onclick();});
+  assert.equal(await steps(),2);assert.deepEqual(await disk(),conflict);
+  assert.ok(await run(()=>document.querySelector('#toasts').textContent.includes(TAUI.t('lore.undoConflict'))));
+  await reviseEntry(2,{order:6});await click('#lore-undo');await idle();
+  assert.deepEqual((await disk()).map(e=>e.order),[100,100,100]);assert.equal((await disk())[0].content,'Keep this draft');
+  await click('#lore-undo');await idle();assert.deepEqual(await disk(),original);
+  console.log('A rejected outline edit preserved the stack. Batch, typed text, move and drag each undo as one committed step.');
 });

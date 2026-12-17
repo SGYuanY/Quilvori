@@ -26,8 +26,8 @@
     };
   }
 
-  // A card update is a two-way overlay. Other arrays replace their targets,
-  // but native book entries have stable identities independent of their order.
+  // A card update is a two-way overlay. Native book entries and embedded
+  // scripts have stable identities. Other arrays replace their targets.
   function overlay(before,after) {
     if (!object(after)) return after;
     const result=object(before) ? {...before} : {};
@@ -83,8 +83,8 @@
         for (const key of ['prompt','depth','role']) delete additions[key];
         data.extensions.depth_prompt=overlay(ext.depth_prompt,additions);
       }
-      if (Array.isArray(incoming?.regex_scripts) && incoming.regex_scripts.some(script=>idKey(script?.id)?.startsWith('quilvori-sticker-'))) {
-        data.extensions.regex_scripts=mergeStickerScripts(ext.regex_scripts,incoming.regex_scripts);
+      if (incoming && Object.hasOwn(incoming,'regex_scripts')) {
+        data.extensions.regex_scripts=mergeStickerScripts(ext.regex_scripts,incoming.regex_scripts,{cardUpdate:true});
       }
     }
     return next;
@@ -116,11 +116,17 @@
     const expected=markup.length===1 ? markup[0] : markup.map((html,i)=>'{{if::$'+(i+1)+'::'+html+'}}').join('');
     if (expected===script.replaceString) return {paths,tags};
   }
-  function mergeStickerScripts(current=[],incoming) {
+  function mergeStickerScripts(current=[],incoming,{cardUpdate=false}={}) {
     if (!Array.isArray(current) || !Array.isArray(incoming)) fail('invalid-card');
     const byId=lookup(current,script=>idKey(script?.id)), seen=new Set(), result=current.slice();
+    // A full card update can clear a list or edit any of its members. Require
+    // replacement consent for deletion or ambiguous IDs on either side.
+    // Appending a verified sticker to a legacy export keeps its old semantics.
+    if (cardUpdate && current.length && (!incoming.length ||
+        current.some(row=>byId(idKey(row?.id))===undefined))) fail('invalid-card');
     for (const script of incoming) {
       const id=idKey(script?.id);
+      if (cardUpdate && id===undefined) fail('invalid-card');
       if (id!==undefined && seen.has(id)) fail('duplicate');
       seen.add(id);
       const index=byId(id);

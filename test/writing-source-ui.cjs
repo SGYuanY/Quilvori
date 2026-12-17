@@ -274,4 +274,30 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
   }
   console.log('Reopening a card and book created together preserves their separate source selections through later revisions.');
   console.log('Reference file import, scoped suggestions, actual model requests, cited draft review, source revisions, draft restart and portable backups passed.');
+  // A translated category may also be a file name. Localize exactly once, before inserting the name.
+  const names=['外貌档案','Appearance','“外貌档案” & {{user}} <港口>'];
+  await run(async names=>{
+    const lib=TAStore.emptyLibrary();
+    lib.writingReferences=names.map((name,id)=>({id,edition:'doc'+id,...TAWritingReferences.fromText(name,'样本记述。','appearance')}));
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);NIJANStudio.selectKit();
+  },names);
+  for(const lang of ['en','ja','ru','ko','th','zh']){
+    await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+    await openReferences();
+    for(const [id,name] of names.entries()){
+      const q='[data-writing-document="'+id+'"]';
+      await run(q=>{document.querySelector(q).open=true;},q);
+      await wait(q=>!!document.querySelector(q+' [data-writing-edit]'),'reference actions',q);
+      const dialog=await run((q,name)=>{
+        const row=document.querySelector(q);
+        [...row.querySelectorAll('button')].find(button=>button.textContent===TAUI.t('删除')).click();
+        const body=document.querySelector('#modal-root .modal > p');
+        return {actual:body.textContent,expected:TAUI.t('writing.delete',{name}),protected:body.hasAttribute('data-no-translate')};
+      },q,name);
+      assert.equal(dialog.actual,dialog.expected,lang+' '+name);
+      assert.ok(dialog.expected.includes(name) && dialog.protected);
+      await click('#modal-root [data-act=no]');
+    }
+  }
+  assert.deepEqual(await run(async()=>(await TALibraryDB.workingState(true)).library.writingReferences.map(row=>row.name)),names);
 });

@@ -95,6 +95,23 @@ test('a live status kit retains its schema, written text and exact undo for new 
   }
 });
 
+test('undoing a status kit checks surviving card references, including legacy aliases of script zero',()=>{
+  for(const alreadySaved of [false,true]){
+    const lib=store.emptyLibrary(),[card,,status,regex]=kit(lib);
+    const live=env.NIJANCreation.editDraft(lib,status,{status:builder.createLivePreset('romance')});
+    if(alreadySaved)ai.commit(lib,card);
+    const {next,receipt}=bundle.prepare(lib,alreadySaved?[card,live,regex]:[card,live],'same',s=>s);
+    assert.equal(next.characters[0].statusBar.scriptId,0);
+    const copy=structuredClone(next.characters[0]);copy.id='duplicate';copy.statusBar.scriptId='0';
+    next.characters.push(copy);
+    const before=plain(next);
+    assert.throws(()=>ai.undo(next,receipt),{code:'work-in-use'});
+    assert.deepEqual(plain(next),before,'no part of a referenced kit may be removed');
+    next.characters.pop();ai.undo(next,receipt);
+    assert.deepEqual(plain(next),plain(lib));
+  }
+});
+
 test('a fenced illustration in a creation draft does not suppress a real live greeting or prompt',()=>{
   const lib=store.emptyLibrary(),plans=kit(lib);
   const spec=builder.createLivePreset('rpg');

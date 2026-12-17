@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const os=require('node:os');
 const fs=require('node:fs');
+const {waitForWorkbench}=require('./desktop-readiness.cjs');
 
 const profile=process.env.QUILVORI_TEST_PROFILE;
 if (!profile || path.dirname(profile)!==os.tmpdir() || !path.basename(profile).startsWith('quilvori-ui-')) throw Error('Use an isolated UI test profile.');
@@ -15,6 +16,7 @@ async function exercise() {
   const win=new BrowserWindow({show:false,webPreferences:{session:partition,contextIsolation:true,nodeIntegration:false}});
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
   await win.loadFile(path.join(project,'index.html'));
+  await waitForWorkbench(run,'index');
   for (const file of ['theme-st-phrases','theme-st-panel']) {
     await win.webContents.executeJavaScript(fs.readFileSync(path.join(project,'js',file+'.js'),'utf8'));
   }

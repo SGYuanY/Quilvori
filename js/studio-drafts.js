@@ -64,13 +64,16 @@
     return {id,expected,row:{id,revision,time:Date.now(),plan:copy}};
   }
   // Also used inside the transaction that moves a generated work into or out of the library.
-  function writeTo(store,change,abort){
-    if(Array.isArray(change)){for(const row of change)writeTo(store,row,abort);return;}
+  function writeTo(store,change,abort,canWrite=()=>true){
+    if(Array.isArray(change)){for(const row of change)writeTo(store,row,abort,canWrite);return;}
     const get=store.get(change.id);
     get.onsuccess=()=>{
       if(revisionOf(get.result)!==change.expected){
         abort(new Error('草稿已在另一窗口更新，请重新打开。'));
-      }else if(change.row)store.put(change.row);
+        return;
+      }
+      if(!canWrite())return;
+      if(change.row)store.put(change.row);
       else store.delete(change.id);
     };
   }
@@ -82,24 +85,45 @@
     }
     changed();
   }
-  async function write(change,guardLibrary=false){
+  async function write(change,guardLibrary=false,{signal,active,onCommit}={}){
     const library=root.TALibraryDB,db=library.database(),expected=generation;
     if(!db)throw new Error('草稿存储不可用');
+    const current=()=>!signal?.aborted && (!active || active());
+    const stopped=()=>signal?.reason || Object.assign(Error('已停止请求，原稿保持原样。'),{name:'AbortError'});
     const transact=matchesHead=>new Promise((resolve,reject)=>{
+      // A stopped model task may still be waiting behind the library save queue.
+      if(!current())throw stopped();
       const tx=db.transaction(['drafts','library'],'readwrite');
       let failure;
+      function abort(error){
+        if(failure)return;
+        failure=error;
+        // An IDB transaction may already have committed before "complete" fires.
+        // Let its terminal event decide whether the draft was delivered.
+        try{tx.abort();}catch(caught){if(caught.name!=='InvalidStateError')throw caught;}
+      }
+      const stop=()=>abort(stopped());
+      const canWrite=()=>{
+        if(!current())stop();
+        return !failure;
+      };
       const control=tx.objectStore('library');
       const head=guardLibrary?control.get('current'):null;
       const epoch=control.get('creationEpoch');
       epoch.onsuccess=()=>{
-        if((epoch.result??0)!==expected || (head && !matchesHead(head.result))){
-          failure=new Error('草稿已在另一窗口更新，请重新打开。');tx.abort();return;
+        if(!canWrite())return;
+        if((epoch.result??0)!==expected || generation!==expected || (head && !matchesHead(head.result))){
+          abort(new Error('草稿已在另一窗口更新，请重新打开。'));return;
         }
         library.touchWork(tx);
-        writeTo(tx.objectStore('drafts'),change,error=>{failure=error;tx.abort();});
+        writeTo(tx.objectStore('drafts'),change,abort,canWrite);
       };
-      tx.oncomplete=resolve;
-      tx.onabort=()=>reject(failure || tx.error || new Error('草稿存储不可用'));
+      signal?.addEventListener('abort',stop,{once:true});
+      tx.oncomplete=()=>{signal?.removeEventListener('abort',stop);resolve();};
+      tx.onabort=()=>{signal?.removeEventListener('abort',stop);reject(failure || tx.error || new Error('草稿存储不可用'));};
+    }).then(()=>{
+      committed(change);
+      onCommit?.(change);
     });
     if(library.enqueueDraftWrite)await library.enqueueDraftWrite(transact);
     else {
@@ -107,12 +131,11 @@
       const revision=guardLibrary?library.revision():null;
       await transact(head=>(head?.seq??0)===revision);
     }
-    committed(change);
   }
-  async function keep(plan,guardLibrary=false){
+  async function keep(plan,guardLibrary=false,guard){
     if(!isWork(plan) || !itemOperation(plan) || itemOperation(plan).applied)return;
     const change=updateFor(plan);
-    await write(change,guardLibrary);
+    await write(change,guardLibrary,guard);
     plan.draftRevision=change.row.revision;
     delete plan.draftSaveError;
   }

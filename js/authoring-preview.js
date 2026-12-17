@@ -2430,7 +2430,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         return { summary: plan.result.summary.slice(0, 600), operations, kept: plan.kept };
     }
     function prompt(task) {
-        const common = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。' +
+        const common = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。' +
             '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
         if (task === 'copilot:clarify')
             return common + ' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
@@ -2447,6 +2447,27 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['已停止后续请求。已完成的草稿已保存到本机。',
+      'Further requests stopped. Completed drafts were saved on this device.',
+      '以降のリクエストを停止しました。完成した下書きはこの端末に保存されました。',
+      'Дальнейшие запросы остановлены. Готовые черновики сохранены на этом устройстве.',
+      '후속 요청을 중지했습니다. 완성된 초안은 이 기기에 저장되었습니다.',
+      'หยุดคำขอถัดไปแล้ว บันทึกร่างที่เสร็จแล้วไว้ในอุปกรณ์นี้แล้ว'],
+    ['来自较早审稿任务的独立预览','Separate preview from an earlier review',
+      '以前の講評から復元した別のプレビュー','Отдельный предпросмотр более раннего разбора',
+      '이전 검토의 별도 미리보기','ตัวอย่างแยกจากการตรวจทานก่อนหน้า'],
+    ['工作台无法保存全部更改。刷新前请先复制输入和草稿，刷新后请重新勾选写作档案。',
+      'The workbench could not save all changes. Copy your input and drafts before reloading, then select your writing sources again.',
+      'ワークベンチの変更をすべて保存できませんでした。再読み込み前に入力内容と下書きをコピーし、再読み込み後に執筆資料を選び直してください。',
+      'Не удалось сохранить все изменения в мастерской. Перед перезагрузкой скопируйте введённый текст и черновики, затем заново выберите материалы для работы.',
+      '작업대의 변경 사항을 모두 저장하지 못했습니다. 새로고침 전에 입력 내용과 초안을 복사하고 새로고침 후에 글쓰기 자료를 다시 선택하세요.',
+      'โต๊ะทำงานบันทึกการเปลี่ยนแปลงได้ไม่ครบ โปรดคัดลอกข้อความที่ป้อนและฉบับร่างก่อนโหลดหน้าใหม่ แล้วเลือกเอกสารอ้างอิงสำหรับงานเขียนอีกครั้ง'],
+    ['上次未能保存全部更改，请重新勾选写作档案。',
+      'Some changes could not be saved last time. Please select your writing sources again.',
+      '前回の変更をすべて保存できませんでした。執筆資料を選び直してください。',
+      'В прошлый раз удалось сохранить не все изменения. Выберите материалы для работы заново.',
+      '지난번 변경 사항을 모두 저장하지 못했습니다. 글쓰기 자료를 다시 선택하세요.',
+      'ครั้งก่อนบันทึกการเปลี่ยนแปลงได้ไม่ครบ โปรดเลือกเอกสารอ้างอิงสำหรับงานเขียนอีกครั้ง'],
     ['回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。',
       'The reply was cut off at the model’s per-response output limit, including reasoning tokens. A context window overflow occurs when the input and reserved output together exceed the window size.',
       '思考トークンを含む1回の出力上限に達したため、応答が途中で切れました。コンテキスト上限の超過は、入力と出力の予約枠の合計がウィンドウのサイズを超えた場合に起こります。',
@@ -2949,6 +2970,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ['同时写入关联世界书常驻规则条目','Also save the rules as an always-on entry in the linked world book','連携中のワールドブックにも常時有効なルール項目を書き込む','Также записать правила как постоянную запись в связанной книге мира','연결된 세계서에도 상시 적용 규칙 항목으로 저장','บันทึกกฎเป็นรายการที่ใช้งานเสมอในเวิลด์บุ๊กที่เชื่อมโยงด้วย'],
     ['此角色卡未关联世界书。','This card has no linked world book.','このカードにはワールドブックが紐付けられていません。','К этой карточке не привязана книга мира.','이 카드에 연결된 세계서가 없어요.','การ์ดนี้ยังไม่ได้เชื่อมโยงกับเวิลด์บุ๊ก'],
     ['重复应用会更新同一条状态栏规则。','Applying again updates the same status entry.','再度適用すると同じステータス項目が更新されます。','Повторное применение обновит ту же запись статуса.','다시 적용하면 같은 상태창 규칙 항목이 갱신돼요.','เมื่อใช้อีกครั้ง ระบบจะอัปเดตรายการสถานะเดิม'],
+    ['角色卡的状态栏仍在使用此脚本，无法删除。','A character card’s status bar still uses this script. You can’t delete it yet.','キャラクターカードのステータス欄がこのスクリプトを使用中のため、削除できません。','Панель статуса карточки персонажа всё ещё использует этот скрипт. Удалить его нельзя.','캐릭터 카드의 상태창에서 이 스크립트를 사용하고 있어 삭제할 수 없어요.','ยังลบสคริปต์นี้ไม่ได้ เพราะแถบสถานะของการ์ดตัวละครยังใช้งานอยู่'],
+    ['找不到原来的常驻规则。要新建条目并保留现有条目吗？','The original rule entry is missing. Create a new entry and keep all existing entries?','元の常時有効なルールが見つかりません。既存の項目を残して新しい項目を作成しますか？','Исходная запись с правилами не найдена. Создать новую запись и сохранить все существующие?','기존 상시 적용 규칙을 찾을 수 없어요. 기존 항목을 모두 유지하고 새 항목을 만들까요?','ไม่พบรายการกฎเดิมที่ใช้งานเสมอ ต้องการสร้างรายการใหม่โดยเก็บรายการที่มีอยู่ทั้งหมดไว้ไหม'],
+    ['常驻规则正文已手改，本次应用已暂停。取消勾选常驻规则即可保留正文并应用其他修改。','The rule text was edited by hand. Nothing was applied. Uncheck the world book entry to keep that text and apply your other changes.','ルール本文が手動で編集されたため、適用を中断しました。常時有効な項目のチェックを外すと、本文を残して他の変更を適用できます。','Текст правил изменён вручную. Изменения не применены. Снимите флажок записи в книге мира, чтобы сохранить текст и применить остальные изменения.','규칙 본문이 직접 수정되어 적용을 중단했어요. 상시 적용 규칙의 체크를 해제하면 본문은 그대로 두고 다른 변경 사항을 적용할 수 있어요.','มีการแก้ไขข้อความกฎด้วยตนเอง จึงยังไม่ใช้การเปลี่ยนแปลง ยกเลิกการเลือกรายการกฎในเวิลด์บุ๊กเพื่อเก็บข้อความนี้ไว้และใช้การแก้ไขอื่น'],
+    ['当前条目正文','Current entry text','現在の項目本文','Текущий текст записи','현재 항목 본문','ข้อความปัจจุบันของรายการ'],
+    ['工坊生成的正文','Text from the workshop','工房で生成した本文','Текст из мастерской','공방에서 생성한 본문','ข้อความที่เวิร์กช็อปสร้าง'],
+    ['卡上的状态栏已更改。工坊保留了你的草稿，应用前请核对。','The status bar on the card changed. Your draft is still here. Review it before applying.','カードのステータス欄が変更されました。工房の下書きは残っています。適用前に確認してください。','Панель статуса на карточке изменилась. Черновик сохранён в мастерской. Проверьте его перед применением.','카드의 상태창이 변경됐어요. 공방에 초안이 남아 있으니 적용하기 전에 확인하세요.','แถบสถานะบนการ์ดเปลี่ยนไป เวิร์กช็อปยังเก็บฉบับร่างของคุณไว้ โปรดตรวจสอบก่อนนำไปใช้'],
     ['载入该卡状态栏配置','Load this card’s status bar','このカードのステータス設定を読み込む','Загрузить настройки панели этой карточки','이 카드의 상태창 설정 불러오기','โหลดการตั้งค่าแผงสถานะของการ์ดนี้'],
     ['已载入该卡状态栏配置。','Loaded this card’s status bar.','このカードのステータス設定を読み込みました。','Настройки панели этой карточки загружены.','이 카드의 상태창 설정을 불러왔어요.','โหลดการตั้งค่าแผงสถานะของการ์ดนี้แล้ว'],
     ['撤销本次状态栏应用','Undo this status bar update','今回のステータス設定の適用を元に戻す','Отменить это обновление панели статуса','이번 상태창 적용 취소','เลิกทำการอัปเดตแผงสถานะครั้งนี้'],
@@ -3263,6 +3290,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
 
   const bookFor=(lib,card)=>root.TAStore.byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);
+  const identity=()=>root.TALibraryDB?.identity?.();
+  function checkLibrary(lib,owner){
+    if(owner!==identity() || (root.TAUI.state && root.TAUI.state.lib!==lib))
+      throw new Error('资料库已变化，请重新打开。');
+  }
   const attachedTo=(card,id)=>{
     const rows=card?.stMetadata?.extensions?.regex_scripts;
     return Array.isArray(rows) && rows.find(row=>root.TAStore.sameId(row?.id,id));
@@ -3272,20 +3304,54 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if(!spec)return null;
     const bar=card.statusBar,book=bookFor(lib,card);
     const destination=bar.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
-    return {spec,preset:null,destination,boundCardId:card.id,embedId:bar.scriptId,written:bar.written,
+    return {spec,preset:null,destination,boundCardId:card.id,embedId:bar.scriptId,written:structuredClone(bar.written),
+      identity:identity(),baseBar:structuredClone(bar),
       rule:!!bar.written?.[destination],greeting:!!bar.written?.first_mes,
       script:!!root.TAStore.byId(lib.regexScripts,bar.scriptId),embed:!!attachedTo(card,bar.scriptId),
       world:!!book && bar.writeWorldEntry===true && root.TAStore.sameId(book.id,bar.bookId)};
   }
   const append=(original,addition,previous)=>root.TAStatusLive.updateWrittenText(original,addition,previous);
-  function ownedEntry(card,book,bar){
+  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry){
     const store=root.TAStore;
     const owns=entry=>entry?.workSource?.statusBar===true && store.sameId(entry.workSource.characterId,card.id) &&
       store.sameId(entry.workSource.bookId,book.id);
-    const linked=store.sameId(bar.bookId,book.id) && store.byId(book.entries,bar.worldEntryId);
-    return owns(linked) ? linked : book.entries.find(owns);
+    const bound=store.sameId(prior.bookId,book.id) && store.idKey(prior.worldEntryId)!==undefined;
+    if(bound){
+      // Carry the last written fields across partial (card-only) applications.
+      // Legacy bars can only be compared against their previous compilation.
+      bar.worldEntryId=prior.worldEntryId;
+      bar.worldEntrySnapshot=structuredClone(prior.worldEntrySnapshot ?? previous);
+    }
+    if(!bar.writeWorldEntry)return;
+    const original=bound && store.byId(book.entries,bar.worldEntryId);
+    if(!owns(original)){
+      // The source marker is copied by older versions. It cannot identify an
+      // original after deletion, even when there is exactly one surviving copy.
+      if(!createWorldEntry && (bound || book.entries.some(owns)))
+        throw Object.assign(new Error('找不到原来的常驻规则。要新建条目并保留现有条目吗？'),{code:'status-entry-missing'});
+      bar.worldEntryId=store.uid('entry');
+      bar.worldEntrySnapshot=structuredClone(incoming);
+      return [...book.entries,{...incoming,id:bar.worldEntryId,workSource:{statusBar:true,characterId:card.id,bookId:book.id}}];
+    }
+    const snapshot=bar.worldEntrySnapshot,changes={};
+    for(const [key,value] of Object.entries(incoming)){
+      if(store.sameValue(original[key],value))continue;
+      if(!store.sameValue(original[key],snapshot?.[key])){
+        if(key==='content')throw Object.assign(new Error('常驻规则正文已手改，本次应用已暂停。取消勾选常驻规则即可保留正文并应用其他修改。'),
+          {code:'status-entry-edited',current:original.content,incoming:value});
+        continue;
+      }
+      changes[key]=value;
+    }
+    if(!Object.keys(changes).length)return;
+    bar.worldEntrySnapshot={...snapshot,...structuredClone(changes)};
+    return book.entries.map(row=>row===original ? {...row,...changes} : row);
   }
   const scriptConflict='脚本或其引用已变化，请在正则列表中检查。';
+  function checkScriptOwner(lib,id,cardId){
+    const store=root.TAStore;
+    if(lib.characters.some(c=>!store.sameId(c.id,cardId) && store.sameId(c.statusBar?.scriptId,id)))throw new Error(scriptConflict);
+  }
   function matches(existing,candidate){
     return candidate && Object.keys(candidate).every(key=>root.TAStore.sameValue(existing[key],candidate[key]));
   }
@@ -3308,7 +3374,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     throw new Error(scriptConflict);
   }
-  async function save(lib,card,draft,compiled){
+  async function save(lib,card,draft,compiled,{createWorldEntry=false}={}){
+    const owner=Object.hasOwn(draft,'identity') ? draft.identity : identity();
+    checkLibrary(lib,owner);
     const store=root.TAStore, embed=!!card && draft.embed, saveScript=!card || draft.script;
     const spec=checked({...draft.spec,title:draft.spec.title.trim() ? draft.spec.title : t('当前状态'),
       tagName:builder.normalizeTagName(draft.spec.tagName)});
@@ -3322,11 +3390,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const script={...compiled.regexScript,id:previous?.id ?? attached?.id ?? id};
     // An ID alone (or a matching title) is not proof of ownership, especially
     // after a partial restore or a manual edit in the regex workshop.
-    const expected=old && builder.compileStatusBar(old,t).regexScript;
+    const earlier=old && builder.compileStatusBar(old,t), expected=earlier?.regexScript;
     const unknown=[previous,attached].filter(existing=>existing && !matches(existing,expected) && !matches(existing,compiled.regexScript));
     if(unknown.length){
       if(!old || !root.TAHistory.list)throw new Error(scriptConflict);
       await verifyEarlierScripts(lib,card,previous,unknown);
+      checkLibrary(lib,owner);
     }
     const next={...lib}, targets=[], draftWorks=[];
     const managed=!!card && (!!old || embed || draft.world || spec.fields.some(dynamic));
@@ -3354,14 +3423,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         else if(store.idKey(known)!==undefined)bar.scriptId=known;
         if(book){
           bar.bookId=book.id;
-          const original=ownedEntry(card,book,prior);
-          if(original)bar.worldEntryId=original.id;
-          if(draft.world){
-            const entry={...original,...compiled.worldEntry,id:original?.id ?? store.uid('entry'),
-              workSource:{...original?.workSource,statusBar:true,characterId:card.id,bookId:book.id}};
-            const entries=original ? book.entries.map(row=>row===original ? entry : row) : [...book.entries,entry];
+          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry);
+          if(entries){
             next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
-            targets.push(['worldBooks',book]);bar.worldEntryId=entry.id;
+            targets.push(['worldBooks',book]);
           }
         }else if(draft.world)throw new Error('此角色卡未关联世界书。');
         changed.statusBar=bar;
@@ -3369,14 +3434,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       next.characters=lib.characters.map(row=>row===card ? changed : row);
       targets.push(['characters',card]);
     }
-    if(previous){
+    if(saveScript && (!previous || !matches(previous,script)))checkScriptOwner(lib,script.id,card?.id);
+    if(previous && !matches(previous,script)){
       next.regexScripts=lib.regexScripts.map(row=>row===previous ? {...row,...script} : row);
       targets.push(['regexScripts',previous]);
-    }else if(saveScript){
+    }else if(saveScript && !previous){
       next.regexScripts=[script,...lib.regexScripts];
       if(managed)draftWorks.push(['regexScripts',script]);
     }
     const receipt=structuredClone({
+      identity:owner,
       works:managed ? targets.map(([kind,before])=>({kind,before,after:store.byId(next[kind],before.id)})) : [],
       cardId:managed ? card.id : undefined,script:saveScript ? store.byId(next.regexScripts,script.id) : null,created:saveScript && !previous,
     });
@@ -3385,11 +3452,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return {receipt,written,embedId:managed && (saveScript || embed) ? script.id : known};
   }
   async function undo(lib,receipt){
+    checkLibrary(lib,receipt.identity);
     const store=root.TAStore, targets=[];
     let next={...lib}, trash;
     for(const {kind,before,after} of receipt.works){
       const current=store.byId(lib[kind],before.id);
       if(!store.sameValue(current,after))throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
+      if(kind==='regexScripts')checkScriptOwner(lib,current.id,receipt.cardId);
       if(kind==='worldBooks'){
         const retained=new Set(before.entries.map(row=>store.idKey(row.id)));
         const added=current.entries.filter(row=>!retained.has(store.idKey(row.id))).map(e=>e.id);
@@ -3406,12 +3475,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     if(receipt.created){
       const ops=root.TALibraryActions, script=receipt.script;
-      if(!store.sameValue(store.byId(lib.regexScripts,script.id),script) ||
-        next.characters.some(c=>!store.sameId(c.id,receipt.cardId) && store.sameId(c.statusBar?.scriptId,script.id)))throw new Error(scriptConflict);
-      const plan=ops.plan(next,'regexScripts',script.id);
+      if(!store.sameValue(store.byId(lib.regexScripts,script.id),script))throw new Error(scriptConflict);
+      // Restoring this card may reinstate a private, embedded-only script with
+      // the same ID. Every other card must still pass the library's link check.
+      const peers={...next,characters:next.characters.filter(c=>!store.sameId(c.id,receipt.cardId))};
+      const plan=ops.plan(peers,'regexScripts',script.id);
       if(plan.refs.length)throw new Error(scriptConflict);
-      const result=ops.remove(next,plan);
-      next=result.library;trash={add:result.trash};
+      const result=ops.remove(peers,plan);
+      next.regexScripts=result.library.regexScripts;trash={add:result.trash};
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }
@@ -3423,7 +3494,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const t = (key,vars) => root.TAUI.t(key,vars);
   const text = key => root.TAUI.esc(t(key));
   const sources = {promptRule:'输出格式提示词',greetingBlock:'初始状态块',findRegex:'正则查找式',replaceString:'正则替换式'};
-  let draft;
+  const identity=()=>root.TALibraryDB?.identity?.();
+  let activeDraft,activeJob;
+  function clear(){
+    activeDraft=undefined;
+    activeJob?.abort();activeJob=null;
+  }
+  function blank(receipt=null){
+    return {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
+      rule:false,greeting:false,script:false,embed:false,world:false,kind:'text',receipt,notice:'',identity:identity()};
+  }
   function address(cardId) {
     return 'regex.html?tool=status-builder'+(cardId == null || cardId === '' ? '' : '&card='+encodeURIComponent(cardId));
   }
@@ -3438,7 +3518,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   function openSpec(spec,cardId,scriptId) {
     const status=root.TAStatusAI.validate({status:spec}).status,compiled=builder.compileStatusBar(status,t);
-    draft={spec:status,preset:null,kind:'text',destination:'post_history_instructions',
+    activeDraft={spec:status,preset:null,kind:'text',destination:'post_history_instructions',
+      identity:identity(),baseBar:structuredClone(root.TAStore.byId(root.TAUI.state.lib.characters,cardId)?.statusBar),
       rule:true,greeting:true,script:true,embed:true,world:false,dirty:true,embedId:scriptId,boundCardId:cardId,receipt:null,notice:'',
       written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
     root.TAUI.openAddress(address(cardId));
@@ -3476,12 +3557,21 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
 
   function mount(host,{cardId=null}={}) {
     const ui = root.TAUI, store = root.TAStore, esc = ui.esc;
-    draft ??= {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
-      rule:false,greeting:false,script:false,embed:false,world:false,kind:'text',receipt:null,notice:''};
-    if(!draft.dirty && !store.sameId(cardId,draft.boundCardId)){
-      const saved=editor.load(ui.state.lib,store.byId(ui.state.lib.characters,cardId));
-      if(saved)Object.assign(draft,saved,{notice:'已载入该卡状态栏配置。'});
+    if(activeDraft && activeDraft.identity!==identity())clear();
+    activeDraft ??= blank();
+    const selected=store.byId(ui.state.lib.characters,cardId);
+    if(!activeDraft.dirty && (!store.sameId(cardId,activeDraft.boundCardId) || !store.sameValue(activeDraft.baseBar,selected?.statusBar))){
+      const saved=editor.load(ui.state.lib,selected);
+      if(saved)activeDraft={...blank(activeDraft.receipt),...saved,notice:'已载入该卡状态栏配置。'};
+      else{
+        // A first configuration added elsewhere also conflicts with edits to
+        // an initially blank card. Remember which card had no bar on load.
+        activeDraft={...blank(activeDraft.receipt),boundCardId:selected?.id,baseBar:structuredClone(selected?.statusBar)};
+      }
     }
+    // Callbacks from an old mount must never write through to a new draft.
+    const draft=activeDraft,current=()=>draft===activeDraft && draft.identity===identity();
+    const changed=card=>store.sameId(card?.id,draft.boundCardId) && !store.sameValue(card.statusBar,draft.baseBar);
     const labels = {post_history_instructions:'历史后指令',system_prompt:'系统提示词'};
     host.innerHTML = `<section class="status-builder" data-status-builder>
       <header class="sb-heading"><h2>${text('状态栏工坊')}</h2><div class="row"><button class="btn btn-small" type="button" data-sb-tour-open aria-expanded="false" aria-controls="sb-tour">${text('手把手带我做一遍')}</button><a class="btn btn-small" href="regex.html" data-sb-back>${text('返回正则脚本')}</a></div></header>
@@ -3573,16 +3663,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       return {name,description,personality,scenario};
     };
     async function design(automatic){
-      if(request || pending || !model.configured())return;
+      if(!current() || !panel.isConnected || request || pending || !model.configured())return;
       const brief=get('brief').value.trim(), card=cardInput();
       if(automatic ? !card : !brief)return;
       const input={brief:automatic ? [t('根据所选角色卡自动配一套'),brief].filter(Boolean).join('\n') : brief,
         card,currentDraft:structuredClone(draft.spec)};
-      const target=cardPick.value, job=new AbortController();request=job;
+      const target=cardPick.value, job=new AbortController();activeJob=request=job;
       aiMessage='正在等待模型…';paintDesign();refreshActions();
       try{
         const result=await model.runTask('status:design',input,{signal:job.signal,label:t('AI 一句话做状态栏成品')});
-        if(!panel.isConnected || job.signal.aborted)return;
+        if(!current() || !panel.isConnected || job.signal.aborted)return;
         if(cardPick.value!==target || !store.sameValue(input.card,cardInput()) || !store.sameValue(input.currentDraft,draft.spec))
           throw new Error('原稿在预览后发生了变化，请重新生成建议。');
         draft.spec=result.status;draft.preset=null;draft.dirty=true;syncPreset();
@@ -3591,7 +3681,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         aiMessage='状态栏已生成，可继续微调或应用到角色卡。';
         if(get('brief').value.trim()===brief)get('brief').value='';
       }catch(error){aiMessage=job.signal.aborted?'已停止，原稿已保留。':error.message;}
-      finally{request=null;if(panel.isConnected){paintDesign();refreshActions();}}
+      finally{
+        if(activeJob===job)activeJob=null;
+        request=null;if(current() && panel.isConnected){paintDesign();refreshActions();}
+      }
     }
     get('design').onclick=()=>design(false);get('auto').onclick=()=>design(true);
     get('stop').onclick=()=>request?.abort();get('brief').oninput=paintDesign;
@@ -3635,7 +3728,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       get('receipt').hidden=managed ? !store.sameId(card?.id,receipt.cardId) : get('open').hidden;
       get('undo').textContent=t(managed ? '撤销本次状态栏应用' : '撤销脚本保存');
       get('undo').disabled=pending || !!request;
-      get('notice').textContent = draft.notice ? t(draft.notice) : '';
+      get('notice').textContent = changed(card) ? t('卡上的状态栏已更改。工坊保留了你的草稿，应用前请核对。') : draft.notice ? t(draft.notice) : '';
     }
     function renderFields() {
       const fields = draft.spec.fields;
@@ -3742,6 +3835,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       ui.setAddress(address(value));refreshActions();paintDesign();
     }
     get('load').onclick=()=>{
+      if(!current())return;
       const lib=ui.state.lib, saved=editor.load(lib,store.byId(lib.characters,cardPick.value));
       if(!saved || pending || request)return;
       Object.assign(draft,saved,{dirty:false,notice:'已载入该卡状态栏配置。'});
@@ -3750,54 +3844,79 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       get('embed').checked=draft.embed;get('world').checked=draft.world;syncPreset();
     };
     cardPick.onchange=()=>chooseCard(cardPick.value);get('ai-card').onchange=()=>chooseCard(get('ai-card').value);
-    get('destination').onchange = event => { draft.destination = event.target.value; };
+    get('destination').onchange = event => { draft.destination = event.target.value;draft.dirty=true; };
     for (const node of panel.querySelectorAll('[data-sb-choice]')) node.onchange = () => {
-      draft[node.dataset.sbChoice] = node.checked; refreshActions();
+      draft[node.dataset.sbChoice] = node.checked; draft.dirty=true;refreshActions();
     };
-    get('embed').onchange = () => { draft.embed = get('embed').checked; refreshActions(); };
-    get('world').onchange = () => { draft.world=get('world').checked; refreshActions(); };
+    get('embed').onchange = () => { draft.embed = get('embed').checked; draft.dirty=true;refreshActions(); };
+    get('world').onchange = () => { draft.world=get('world').checked; draft.dirty=true;refreshActions(); };
     async function save(toCard) {
       const lib=ui.state.lib, card=toCard ? store.byId(lib.characters,cardPick.value) : null;
-      if(pending || request || (toCard ? !card || get('apply').disabled : get('save').disabled))return;
-      const owner=draft, snapshot=structuredClone({...draft,receipt:null}), target=cardPick.value;
+      if(!current() || !panel.isConnected || pending || request || (toCard ? !card || get('apply').disabled : get('save').disabled))return;
+      const snapshot=structuredClone({...draft,receipt:null}), target=cardPick.value, revision=ui.editingRevision?.();
+      const unchanged=()=>current() && cardPick.value===target && store.sameValue(snapshot,{...draft,receipt:null});
+      async function confirm(message,label){
+        if(!unchanged() || !panel.isConnected)return false;
+        const answer=await ui.ask({title:t('应用到角色卡'),body:t(message),actions:[
+          {id:'no',label:t('取消')},{id:'yes',label:t(label),kind:'btn-primary'},
+        ]});
+        if(answer!=='yes' || !unchanged() || !panel.isConnected)return false;
+        if(ui.state.lib!==lib || revision!==ui.editingRevision?.())throw new Error('资料库已变化，请重新打开。');
+        return true;
+      }
       pending=true;refreshActions();
       try{
-        const {receipt,written,embedId}=await editor.save(lib,card,snapshot,compiled);
-        if(draft!==owner || cardPick.value!==target || !store.sameValue(snapshot,{...draft,receipt:null}))return;
+        if(changed(card) && !await confirm('卡上的状态栏已更改。工坊保留了你的草稿，应用前请核对。','应用到角色卡'))return;
+        let saved;
+        try{saved=await editor.save(lib,card,snapshot,compiled);}
+        catch(error){
+          if(error.code!=='status-entry-missing')throw error;
+          if(!await confirm(error.message,'新建条目'))return;
+          saved=await editor.save(lib,card,snapshot,compiled,{createWorldEntry:true});
+        }
+        if(!unchanged())return;
+        const {receipt,written,embedId}=saved;
         draft.receipt=receipt;
         draft.notice=card ? (draft.embed ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         if(card){
+          draft.baseBar=structuredClone(store.byId(ui.state.lib.characters,card.id)?.statusBar);
           Object.assign(draft,{written,boundCardId:card.id,embedId,dirty:false,rule:false,greeting:false,script:false,embed:false,world:false});
           for(const node of panel.querySelectorAll('[data-sb-choice],[data-sb-embed],[data-sb-world]'))node.checked=false;
         }
         ui.toast(t(draft.notice),{kind:'success'});
-      }catch(error){ui.toast(t(error.message),{kind:'error'});}
-      finally{pending=false;if(panel.isConnected)refreshActions();}
+      }catch(error){
+        if(!current())return;
+        if(error.code==='status-entry-edited' && panel.isConnected){
+          const content=root.TAIntegrityPanel.difference(error.current,error.incoming,['当前条目正文','工坊生成的正文']);
+          void ui.ask({title:t('世界书常驻规则条目'),body:t(error.message),content,actions:[{id:'no',label:t('关闭')}]});
+        }else ui.toast(t(error.message),{kind:'error'});
+      }finally{pending=false;if(current() && panel.isConnected)refreshActions();}
     }
     get('save').onclick=()=>save(false);
     get('apply').onclick=()=>save(true);
     get('open').onclick=()=>{
+      if(!current())return;
       const script=store.byId(ui.state.lib.regexScripts,draft.receipt?.script?.id);
       if(script)root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
     };
     get('undo').onclick=async()=>{
-      if(pending || request || !draft.receipt || get('receipt').hidden)return;
+      if(!current() || !panel.isConnected || pending || request || !draft.receipt || get('receipt').hidden)return;
       const receipt=draft.receipt;
       pending=true;refreshActions();
       try{
         await editor.undo(ui.state.lib,receipt);
-        if(draft.receipt!==receipt)return;
+        if(!current() || draft.receipt!==receipt)return;
         if(receipt.works.length){
-          draft.notice='已撤销上一次应用。';draft.boundCardId=draft.embedId=draft.written=null;draft.dirty=true;
+          draft.notice='已撤销上一次应用。';draft.boundCardId=draft.embedId=draft.written=draft.baseBar=null;draft.dirty=true;
         }else draft.notice='已将新脚本移入回收站';
         draft.receipt=null;
         ui.toast(t(draft.notice),{kind:'success'});
-      }catch(error){ui.toast(t(error.message),{kind:'error'});}
-      finally{pending=false;if(panel.isConnected)refreshActions();}
+      }catch(error){if(current())ui.toast(t(error.message),{kind:'error'});}
+      finally{pending=false;if(current() && panel.isConnected)refreshActions();}
     };
     syncPreset(); refreshActions();paintDesign();
   }
-  root.TAStatusBuilderPanel = {address,mount,openSpec};
+  root.TAStatusBuilderPanel = {address,mount,openSpec,clear};
 })(globalThis);
 (function(root) {
   'use strict';

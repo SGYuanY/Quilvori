@@ -204,7 +204,8 @@
           const edit=btn('编辑档案',()=>startForm(doc));edit.dataset.writingEdit=key;edit.disabled=!!local.form || !!local.saving;
           const input=picker(doc);actions.append(edit,input,btn('writing.update',()=>input.click()),btn('删除',async()=>{
             const edition=doc.edition;
-            if(await ui().ask({title:tr('writing.title'),body:tr('writing.delete',{name:doc.name}),actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]})!=='yes')return;
+            const body=authored('p',tr('writing.delete',{name:doc.name}));
+            if(await ui().ask({title:tr('writing.title'),body,actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]})!=='yes')return;
             try{
               live();const lib=ui().state.lib,existing=lib.writingReferences.find(row=>same(row.id,doc.id));
               if(!existing || existing.edition!==edition)throw Error('writing.stale');

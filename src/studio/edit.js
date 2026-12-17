@@ -12,22 +12,39 @@ function createStudioEdits(ctx) {
     return {planId:plan.id,revision:plan.pair.revision ?? plan.id,
       states:plan.operations.map(op=>op.applied?'applied':op.rejected?'rejected':'pending')};
   }
-  function savePairResult(context,result,guard){
+  function initialPairRevision(context){
+    const {sameId,idKey}=root.TAStore;
+    const ids=context.book.scope.mode==='full'?null:context.book.entries.map(row=>idKey(row.id));
+    // An empty list is a guard too. A later first preview must survive an
+    // interrupted request made when the scope was still empty.
+    const initial=data().plans.filter(({task,pair})=>task==='pair-review' && !Object.hasOwn(pair,'recoveredFrom') &&
+      sameId(pair.cardId,context.card.id) && sameId(pair.bookId,context.book.id) &&
+      pair.intent===context.intent && AI().same(pair.entryIds?.map(idKey) ?? null,ids)).map(pairRevision);
+    return {initial};
+  }
+  function savePairResult(context,result,guard,sourceId){
     const s=data(),core=root.TAPairReview;
     const fresh=core.proposal(lib(),context,result,root.TAStore.uid);
     const scope=JSON.stringify(['pair-review',fresh.pair.cardId,fresh.pair.bookId,context.intent,fresh.pair.entryIds]);
-    if(root.TAStore.idKey(guard?.planId)===undefined){
-      if(context.rewrite)throw Error('pair.stale');
+    if(!context.rewrite && !context.previousProposal){
+      // Pre-guard recovery records cannot prove ownership of an existing preview.
+      if(!AI().same(guard ?? {initial:[]},initialPairRevision(context))){
+        fresh.pair.recoveredFrom=sourceId ?? null;
+        rememberPlan(fresh,result,'recovery:'+fresh.id);return fresh;
+      }
       rememberPlan(fresh,result,scope);return fresh;
     }
+    if(root.TAStore.idKey(guard?.planId)===undefined)throw Error('pair.stale');
     const prior=root.TAStore.byId(s.plans,guard.planId);
     if(prior?.task!=='pair-review' || !AI().same(guard,pairRevision(prior)))throw Error('pair.stale');
     const index=context.rewrite?.index,combined=core.combine(prior,fresh,index);
     combined.pair.revision=root.TAStore.uid('review');
+    if(Object.hasOwn(prior.pair,'recoveredFrom'))combined.pair.recoveredFrom=prior.pair.recoveredFrom;
     // Keep the original proposal id and operation keys so Undo still finds them.
     Object.assign(prior,combined);
     if(index===undefined){
-      prior.scope=scope;delete prior.followUpNote;delete prior.rewriteNotes;
+      if(!Object.hasOwn(prior.pair,'recoveredFrom'))prior.scope=scope;
+      delete prior.followUpNote;delete prior.rewriteNotes;
     }else if(prior.rewriteNotes)delete prior.rewriteNotes[index];
     persist();return prior;
   }
@@ -62,14 +79,14 @@ function createStudioEdits(ctx) {
         }
       }
     } catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
-    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : undefined;
+    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : initialPairRevision(context);
     let created;
     await execute('pair.running',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('pair-review',context,{signal,label:'pair.title',workBatch:guard});
       if(!active())return;
       // runTask has validated the individual suggestions and recorded any omissions.
       // Building the proposal still checks the live manuscripts against this request.
-      created=savePairResult(context,result,guard);status('pair.ready');
+      created=savePairResult(context,result,guard,root.NIJANModel.recordFor?.(signal)?.id);status('pair.ready');
     });
     if(!created)return;
     const showResult=()=>{
@@ -482,6 +499,7 @@ function createStudioEdits(ctx) {
     const changes=plan.operations.map(op=>previewChange(plan,op,busy)).join('');
     return `<section class="ai-plan paper" data-plan="${esc(plan.id)}">
       <div class="ai-panel-heading"><h3>${esc(UI().t(heading))}</h3>${clarifying?'':`<span class="help">${esc(count)}</span>`}</div>
+      ${pair && Object.hasOwn(plan.pair,'recoveredFrom')?`<p class="help" data-pair-recovered="${esc(plan.pair.recoveredFrom ?? '')}">${esc(UI().t('来自较早审稿任务的独立预览'))}</p>`:''}
       <p class="help ai-plan-request">${esc(new Date(plan.createdAt).toLocaleTimeString())}${plan.request?` · <span data-no-translate>${esc(plan.request)}</span>`:''}</p>
       ${pair?'<div class="pair-report" data-pair-report></div>':''}
       ${changes || (pair?'':`<p class="help">${UI().t('没有实际修改。')}</p>`)}

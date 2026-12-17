@@ -29,6 +29,7 @@
         yield ['关联世界书','worldBooks',work.embeddedBookId];
         yield ['来源世界书','worldBooks',work.source?.embeddedBookId];
         yield ['表情包','stickerPacks',work.stickerPackId];
+        yield ['正则','regexScripts',work.statusBar?.scriptId];
         break;
       case 'worldBooks':
         yield ['世界书封面','assets',work.coverAssetId];
@@ -115,6 +116,9 @@
     }
     if(collection==='personas')for(const item of lib.settings?.personaDefaults || [])if(eqId(item.id,target))
       add('defaultPersona',['settings','personaDefaults',match('profile',item.profile)],['persona.default',item.profile]);
+    if(collection==='regexScripts')
+      for(const card of lib.characters || [])if(eqId(card.statusBar?.scriptId,target))
+        add('statusScript',['characters',id(card.id),'statusBar'],['角色卡',card.name || card.id],['scriptId']);
     if(collection==='characters')
       for(const set of lib.quickReplySets || []) if(root.TAEntryImpact.replyMatches(set.workSource,undefined,target))
         add('replyCard',['quickReplySets',id(set.id),'workSource'],['快捷回复',set.name || set.id],['characterId','characterName']);
@@ -186,6 +190,7 @@
   function remove(lib,original,mode='keep',replacementId) {
     const {collection,work,refs}=original,current=plan(lib,collection,original.id,false);
     if(!same(current.work,work) || !same(current.refs,refs)) stale();
+    if(refs.some(ref=>ref.type==='statusScript'))throw new Error('角色卡的状态栏仍在使用此脚本，无法删除。');
     const replacement=mode==='replace'?at(lib,['characters',id(replacementId)]):null;
     if(!['keep','unlink','replace'].includes(mode) || (mode==='replace' && (!replacement || collection!=='characters' || eqId(replacement.id,work.id)))) stale();
     const next=copy(lib),ops=[],links=new Map(),lookup=linkLookup(lib);

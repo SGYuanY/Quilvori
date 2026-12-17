@@ -182,6 +182,34 @@ async function test(){
   assert.equal(new Set(localized.map(row=>row[1])).size,6);
   for(const [lang,shown,expected] of localized)assert.equal(shown,expected,lang);
   assert.equal(await evaluate(()=>TAUI.state.lib.worldBooks[0].entries.find(e=>e.id===0).content),'before LONGER after');
+  for(const [id,alias] of [[0,'0'],['0',0]]){
+    await evaluate(async id=>{
+      const lib=TAStore.emptyLibrary();
+      lib.worldBooks=[{id,name:'Port',entries:[{...TAWorldEditor.createEntry(),id,stUid:0,comment:'Dock',keys:['boat'],
+        content:'The dock is at the harbor.',category:'other'}]}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+      TAUI.state.sel.book=id;TAUI.state.sel.entry=id;TAUI.go('lore');TAUI.renderStage();
+    },id);
+    await click('#lore-ai-organize');
+    const row={id:alias,category:'location',activation:'keep',reason:'A place',evidence:'at the harbor.'};
+    await click('[data-organize-generate]');const duplicate=await received();
+    assert.equal(duplicate.context.book.entries[0].id,id);
+    reply(duplicate,{entries:[row,{...row,id}]});
+    await check(()=>!NIJANOrganizePanel.running(),'duplicate review');
+    assert.ok(await evaluate(()=>document.querySelector('[data-organize-apply]').disabled && !document.querySelector('[data-organize-choice]')));
+    await click('[data-organize-generate]');reply(await received(),{entries:[row]});
+    await check(()=>!NIJANOrganizePanel.running(),'mixed ID review');
+    assert.equal(await evaluate(()=>document.querySelectorAll('[data-organize-choice]:checked').length),1);
+    await click('[data-organize-choice]');assert.ok(await evaluate(()=>document.querySelector('[data-organize-apply]').disabled));
+    await click('[data-organize-choice]');await click('[data-organize-apply]');
+    await check(()=>!!document.querySelector('[data-organize-undo]:enabled'),'organize applied');
+    assert.deepEqual(await evaluate(async()=>{
+      const [book]=(await TALibraryDB.workingState(true)).library.worldBooks;
+      return [book.id,book.entries[0].id,book.entries[0].category,book.entries[0].content];
+    }),[id,id,'location','The dock is at the harbor.']);
+    await click('[data-organize-undo]');await check(()=>TAUI.state.lib.worldBooks[0].entries[0].category==='other','organize undo');
+    await click('[data-organize-close]');
+  }
   console.log('AI creation, discussion, edits, organizing, reviews and page requests survive navigation; cancellation, errors, field links and browser history verified.');
 }
 app.whenReady().then(test).then(()=>finish(0),e=>{console.error(e);finish(1);});

@@ -175,6 +175,11 @@
   }
 
   const bookFor=(lib,card)=>root.TAStore.byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);
+  const identity=()=>root.TALibraryDB?.identity?.();
+  function checkLibrary(lib,owner){
+    if(owner!==identity() || (root.TAUI.state && root.TAUI.state.lib!==lib))
+      throw new Error('资料库已变化，请重新打开。');
+  }
   const attachedTo=(card,id)=>{
     const rows=card?.stMetadata?.extensions?.regex_scripts;
     return Array.isArray(rows) && rows.find(row=>root.TAStore.sameId(row?.id,id));
@@ -184,20 +189,54 @@
     if(!spec)return null;
     const bar=card.statusBar,book=bookFor(lib,card);
     const destination=bar.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
-    return {spec,preset:null,destination,boundCardId:card.id,embedId:bar.scriptId,written:bar.written,
+    return {spec,preset:null,destination,boundCardId:card.id,embedId:bar.scriptId,written:structuredClone(bar.written),
+      identity:identity(),baseBar:structuredClone(bar),
       rule:!!bar.written?.[destination],greeting:!!bar.written?.first_mes,
       script:!!root.TAStore.byId(lib.regexScripts,bar.scriptId),embed:!!attachedTo(card,bar.scriptId),
       world:!!book && bar.writeWorldEntry===true && root.TAStore.sameId(book.id,bar.bookId)};
   }
   const append=(original,addition,previous)=>root.TAStatusLive.updateWrittenText(original,addition,previous);
-  function ownedEntry(card,book,bar){
+  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry){
     const store=root.TAStore;
     const owns=entry=>entry?.workSource?.statusBar===true && store.sameId(entry.workSource.characterId,card.id) &&
       store.sameId(entry.workSource.bookId,book.id);
-    const linked=store.sameId(bar.bookId,book.id) && store.byId(book.entries,bar.worldEntryId);
-    return owns(linked) ? linked : book.entries.find(owns);
+    const bound=store.sameId(prior.bookId,book.id) && store.idKey(prior.worldEntryId)!==undefined;
+    if(bound){
+      // Carry the last written fields across partial (card-only) applications.
+      // Legacy bars can only be compared against their previous compilation.
+      bar.worldEntryId=prior.worldEntryId;
+      bar.worldEntrySnapshot=structuredClone(prior.worldEntrySnapshot ?? previous);
+    }
+    if(!bar.writeWorldEntry)return;
+    const original=bound && store.byId(book.entries,bar.worldEntryId);
+    if(!owns(original)){
+      // The source marker is copied by older versions. It cannot identify an
+      // original after deletion, even when there is exactly one surviving copy.
+      if(!createWorldEntry && (bound || book.entries.some(owns)))
+        throw Object.assign(new Error('找不到原来的常驻规则。要新建条目并保留现有条目吗？'),{code:'status-entry-missing'});
+      bar.worldEntryId=store.uid('entry');
+      bar.worldEntrySnapshot=structuredClone(incoming);
+      return [...book.entries,{...incoming,id:bar.worldEntryId,workSource:{statusBar:true,characterId:card.id,bookId:book.id}}];
+    }
+    const snapshot=bar.worldEntrySnapshot,changes={};
+    for(const [key,value] of Object.entries(incoming)){
+      if(store.sameValue(original[key],value))continue;
+      if(!store.sameValue(original[key],snapshot?.[key])){
+        if(key==='content')throw Object.assign(new Error('常驻规则正文已手改，本次应用已暂停。取消勾选常驻规则即可保留正文并应用其他修改。'),
+          {code:'status-entry-edited',current:original.content,incoming:value});
+        continue;
+      }
+      changes[key]=value;
+    }
+    if(!Object.keys(changes).length)return;
+    bar.worldEntrySnapshot={...snapshot,...structuredClone(changes)};
+    return book.entries.map(row=>row===original ? {...row,...changes} : row);
   }
   const scriptConflict='脚本或其引用已变化，请在正则列表中检查。';
+  function checkScriptOwner(lib,id,cardId){
+    const store=root.TAStore;
+    if(lib.characters.some(c=>!store.sameId(c.id,cardId) && store.sameId(c.statusBar?.scriptId,id)))throw new Error(scriptConflict);
+  }
   function matches(existing,candidate){
     return candidate && Object.keys(candidate).every(key=>root.TAStore.sameValue(existing[key],candidate[key]));
   }
@@ -220,7 +259,9 @@
     }
     throw new Error(scriptConflict);
   }
-  async function save(lib,card,draft,compiled){
+  async function save(lib,card,draft,compiled,{createWorldEntry=false}={}){
+    const owner=Object.hasOwn(draft,'identity') ? draft.identity : identity();
+    checkLibrary(lib,owner);
     const store=root.TAStore, embed=!!card && draft.embed, saveScript=!card || draft.script;
     const spec=checked({...draft.spec,title:draft.spec.title.trim() ? draft.spec.title : t('当前状态'),
       tagName:builder.normalizeTagName(draft.spec.tagName)});
@@ -234,11 +275,12 @@
     const script={...compiled.regexScript,id:previous?.id ?? attached?.id ?? id};
     // An ID alone (or a matching title) is not proof of ownership, especially
     // after a partial restore or a manual edit in the regex workshop.
-    const expected=old && builder.compileStatusBar(old,t).regexScript;
+    const earlier=old && builder.compileStatusBar(old,t), expected=earlier?.regexScript;
     const unknown=[previous,attached].filter(existing=>existing && !matches(existing,expected) && !matches(existing,compiled.regexScript));
     if(unknown.length){
       if(!old || !root.TAHistory.list)throw new Error(scriptConflict);
       await verifyEarlierScripts(lib,card,previous,unknown);
+      checkLibrary(lib,owner);
     }
     const next={...lib}, targets=[], draftWorks=[];
     const managed=!!card && (!!old || embed || draft.world || spec.fields.some(dynamic));
@@ -266,14 +308,10 @@
         else if(store.idKey(known)!==undefined)bar.scriptId=known;
         if(book){
           bar.bookId=book.id;
-          const original=ownedEntry(card,book,prior);
-          if(original)bar.worldEntryId=original.id;
-          if(draft.world){
-            const entry={...original,...compiled.worldEntry,id:original?.id ?? store.uid('entry'),
-              workSource:{...original?.workSource,statusBar:true,characterId:card.id,bookId:book.id}};
-            const entries=original ? book.entries.map(row=>row===original ? entry : row) : [...book.entries,entry];
+          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry);
+          if(entries){
             next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
-            targets.push(['worldBooks',book]);bar.worldEntryId=entry.id;
+            targets.push(['worldBooks',book]);
           }
         }else if(draft.world)throw new Error('此角色卡未关联世界书。');
         changed.statusBar=bar;
@@ -281,14 +319,16 @@
       next.characters=lib.characters.map(row=>row===card ? changed : row);
       targets.push(['characters',card]);
     }
-    if(previous){
+    if(saveScript && (!previous || !matches(previous,script)))checkScriptOwner(lib,script.id,card?.id);
+    if(previous && !matches(previous,script)){
       next.regexScripts=lib.regexScripts.map(row=>row===previous ? {...row,...script} : row);
       targets.push(['regexScripts',previous]);
-    }else if(saveScript){
+    }else if(saveScript && !previous){
       next.regexScripts=[script,...lib.regexScripts];
       if(managed)draftWorks.push(['regexScripts',script]);
     }
     const receipt=structuredClone({
+      identity:owner,
       works:managed ? targets.map(([kind,before])=>({kind,before,after:store.byId(next[kind],before.id)})) : [],
       cardId:managed ? card.id : undefined,script:saveScript ? store.byId(next.regexScripts,script.id) : null,created:saveScript && !previous,
     });
@@ -297,11 +337,13 @@
     return {receipt,written,embedId:managed && (saveScript || embed) ? script.id : known};
   }
   async function undo(lib,receipt){
+    checkLibrary(lib,receipt.identity);
     const store=root.TAStore, targets=[];
     let next={...lib}, trash;
     for(const {kind,before,after} of receipt.works){
       const current=store.byId(lib[kind],before.id);
       if(!store.sameValue(current,after))throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
+      if(kind==='regexScripts')checkScriptOwner(lib,current.id,receipt.cardId);
       if(kind==='worldBooks'){
         const retained=new Set(before.entries.map(row=>store.idKey(row.id)));
         const added=current.entries.filter(row=>!retained.has(store.idKey(row.id))).map(e=>e.id);
@@ -318,12 +360,14 @@
     }
     if(receipt.created){
       const ops=root.TALibraryActions, script=receipt.script;
-      if(!store.sameValue(store.byId(lib.regexScripts,script.id),script) ||
-        next.characters.some(c=>!store.sameId(c.id,receipt.cardId) && store.sameId(c.statusBar?.scriptId,script.id)))throw new Error(scriptConflict);
-      const plan=ops.plan(next,'regexScripts',script.id);
+      if(!store.sameValue(store.byId(lib.regexScripts,script.id),script))throw new Error(scriptConflict);
+      // Restoring this card may reinstate a private, embedded-only script with
+      // the same ID. Every other card must still pass the library's link check.
+      const peers={...next,characters:next.characters.filter(c=>!store.sameId(c.id,receipt.cardId))};
+      const plan=ops.plan(peers,'regexScripts',script.id);
       if(plan.refs.length)throw new Error(scriptConflict);
-      const result=ops.remove(next,plan);
-      next=result.library;trash={add:result.trash};
+      const result=ops.remove(peers,plan);
+      next.regexScripts=result.library.regexScripts;trash={add:result.trash};
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }

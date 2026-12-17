@@ -1252,9 +1252,6 @@
     }
     function combine(current, backup, path) {
       if(path==='personas.nativeExtras')return structuredClone(backup);
-      // The rules, field list and write receipts describe one compiled bar.
-      // An omitted optional key must not inherit a link to an older edition.
-      if(path==='characters.statusBar' && backup?.version===1)return structuredClone(backup);
       // Removing an assertion is itself an edit. Combining memberships here could
       // silently reinstate an old assertion, or attach it to another manuscript.
       if(path==='dialogueTests.expectations' || (path==='dialogueTests' && isRecord(current) && !sameDialogueOwner(current,backup)))
@@ -1282,6 +1279,12 @@
           if(chatRows && key==='messages') return [key,chatRows];
           if(divergent && key==='bookmarks') return [key,structuredClone(backup.bookmarks || [])];
           if (!own(backup,key)) return [key, structuredClone(original[key])];
+          // A compiled bar and all of its optional write receipts are one
+          // choice, including when the backup omitted a local binding.
+          if (path==='characters' && key==='statusBar' && backup[key]?.version===1) {
+            review?.statusBars?.add(idKey(backup.id));
+            return [key,structuredClone(backup[key])];
+          }
           const child = own(original,key) ? original[key] : undefined;
           const segment = key.includes('.') ? JSON.stringify([key]) : key;
           return [key, combine(child,backup[key],path ? path + '.' + segment : segment)];

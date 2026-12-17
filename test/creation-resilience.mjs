@@ -334,6 +334,30 @@ test('a rejected revision restores the virtual draft before its peers run and le
   }
 });
 
+test('an empty or unchanged section rerun leaves pending text in the virtual library for later modules',async()=>{
+  const {env}=fixture(),{TACreativeBatch:batch,NIJANCreation:creation,TAStore:store}=env;
+  const lib=store.emptyLibrary();
+  Object.assign(lib.sections.style,{on:true,text:'已入库',custom:'已入库'});
+  const prior=batch.plan(structuredClone(lib),'sections',{sections:{style:'手改文风'}},brief,{batchId:0});
+  const untouched=plain(prior);
+  for(const style of ['', '   \n ', '已入库']){
+    const {virtual}=creation.stageDrafts(lib,[prior],['sections','memory']);
+    const summary=await batch.run({modules:['sections','memory'],active:()=>true,contextFor:()=>brief,
+      request:async kind=>kind==='sections'?{sections:{style}}:{memory:{html:'<section><h2>档案</h2><p>记忆</p></section>'}},
+      deliver:async(kind,result,context)=>{
+        if(kind==='memory')assert.equal(virtual.sections.style.custom,'手改文风');
+        return batch.plan(virtual,kind,result,context,{previous:kind==='sections'?prior:undefined,batchId:'0'});
+      }});
+    assert.deepEqual(plain(summary.delivered),['memory']);
+    assert.deepEqual(plain(summary.issues.map(issue=>issue.kind)),['sections']);
+    assert.deepEqual(plain(prior),untouched);assert.equal(lib.sections.style.custom,'已入库');
+  }
+  const {virtual}=creation.stageDrafts(lib,[prior],['sections']);
+  const partial=batch.plan(virtual,'sections',{sections:{style:' ',pov:'第一人称'}},brief,{previous:prior,batchId:'0'});
+  assert.deepEqual(plain(partial.result.sections),{style:'手改文风',pov:'第一人称'});
+  assert.equal(virtual.sections.style.custom,'手改文风');assert.equal(virtual.sections.pov.custom,'第一人称');
+});
+
 test('retries and skipped peers cannot mislabel local memory or move another batch into a transfer',()=>{
   const {env}=fixture(),bundle=env.TACreationBundle;
   const plan=(kind,batchId,flags={})=>({task:'create:'+kind,batchId,operations:[{kind:'add',...flags}]});

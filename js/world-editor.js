@@ -265,6 +265,12 @@
           delete copy.workSource.stickerPackId;
           delete copy.workSource.stickerPaused;
         }
+        if (copy.workSource?.statusBar===true) {
+          delete copy.workSource.statusBar;
+          delete copy.workSource.characterId;
+          delete copy.workSource.bookId;
+          if (!Object.keys(copy.workSource).length) delete copy.workSource;
+        }
         copy.comment = `${current.comment || '条目'} 的副本`;
         book.entries.unshift(copy);
         undo.added(loreUndo,copy);

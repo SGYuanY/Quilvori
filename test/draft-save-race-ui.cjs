@@ -5,7 +5,7 @@ const {BrowserWindow}=require('electron');
 const {waitForWorkbench}=require('./desktop-readiness.cjs');
 const suite=require('./desktop-fixture.cjs');
 
-suite('draft-save-race',async({open,run,win})=>{
+suite('draft-save-race',async({open,run,win,wait,click,input})=>{
   await open('index');
   for(const timing of ['overlap','serial']){
     const result=await run(async timing=>{
@@ -64,4 +64,8 @@ suite('draft-save-race',async({open,run,win})=>{
       revision:newer.revision,body:'Saved in the second window.'});
   } finally {other.destroy();}
   console.log('Protected drafts survived overlapping and serial local saves. A separate window’s newer draft was preserved.');
+  for(const exercise of require('./studio-draft-safety.cjs')){
+    await exercise({open,run,win,wait,click,input});
+    console.log('Passed',exercise.name);
+  }
 });

@@ -371,6 +371,116 @@ suite('v1120-live-status',async({win,open,run,click,input,wait,download})=>{
     await click('#ai-undo');await wait(()=>TAUI.state.lib.characters.length===3 && TAStudioDrafts.pending().length===2,'undo the five drafts');
     assert.deepEqual(await snapshot(),baseline);
     console.log('Inline meter/enum/text changes, complete live kit adoption and exact undo passed.');
+
+    // A02. Edit the actual card duplicate with the workshop's default switches.
+    await run(()=>{TAUI.state.sel.character=0;TAUI.state.cardView='edit';TAUI.go('characters');});
+    await click('[data-act=dup]');
+    const duplicateId=await run(async()=>{
+      await TAUI.flush();
+      const id=TAUI.state.sel.character;TAUI.openAddress(TAStatusBuilderPanel.address(id));return id;
+    });
+    assert.deepEqual(await run(()=>['choice=script','embed','world'].map(k=>document.querySelector('[data-sb-'+k+']').checked)),
+      [false,true,false]);
+    await input('[data-sb-title]','Private watch');await input(control(0,'label'),'Private location');await saveBar();
+    const published=await run(async()=>(await TALibraryDB.readCommittedLibrary()).library);
+    const duplicate=published.characters.find(row=>row.id===duplicateId);
+    assert.notEqual(duplicate.statusBar.scriptId,script.id);
+    assert.equal(duplicate.statusBar.worldEntryId,undefined);
+    assert.equal(duplicate.stMetadata.extensions.regex_scripts[0].id,duplicate.statusBar.scriptId);
+    assert.equal(duplicate.stMetadata.extensions.regex_scripts[0].scriptName,'Private watch');
+    assert.deepEqual(published.characters.find(row=>row.id===0),baseline.characters[0]);
+    assert.deepEqual(published.regexScripts,baseline.regexScripts);
+    assert.deepEqual(published.worldBooks,baseline.worldBooks);
+    console.log('A02: the duplicate owns a private status script. The original card, global script and book are unchanged.');
+
+    // A03. A body conflict is visible and atomic. The duplicate entry belongs to its author.
+    const selectRule=()=>run(id=>TAUI.openAddress(TASearch.href({kind:'entry',id,parentId:0,field:'content'})),managed.id);
+    const workshop=()=>run(()=>TAUI.openAddress(TAStatusBuilderPanel.address(0)));
+    await selectRule();
+    await input('#lore-editor [data-field=content]','Handwritten rule.');await click('#lore-editor [data-field=enabled]');
+    await run(()=>TAUI.flush());await workshop();await click('[data-sb-load]');
+    const handwritten=await snapshot();
+    await input('[data-sb-title]','New skin');await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root .integrity-diff pre[data-no-translate]'),'rule conflict diff');
+    assert.ok((await text('#modal-root .integrity-diff')).includes('Handwritten rule.'));
+    assert.deepEqual(await snapshot(),handwritten);
+    await click('#modal-root [data-act=no]');await selectRule();await click('#dup-entry');
+    await input('#lore-editor [data-field=content]','Private copy.');await run(()=>TAUI.flush());
+    const copy=(await snapshot()).worldBooks[0].entries.find(row=>row.content==='Private copy.');
+    assert.equal(copy.workSource?.statusBar,undefined);
+    await selectRule();await click('#del-entry');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=yes]:enabled'),'delete original rule');
+    await click('#modal-root [data-act=yes]');
+    await wait(id=>!TAStore.byId(TAUI.state.lib.worldBooks[0].entries,id),'original removed',managed.id);
+    await workshop();await click('[data-sb-load]');await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=yes]'),'create a replacement entry explicitly');
+    await click('#modal-root [data-act=yes]');
+    await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===3 && TAUI.state.save==='saved','new managed rule saved');
+    const restored=(await snapshot()).worldBooks[0].entries;
+    assert.deepEqual(restored.find(row=>row.id===copy.id),copy);
+    assert.equal(restored.filter(row=>row.workSource?.statusBar).length,1);
+    console.log('A03: manual edits blocked the transaction. A confirmed new rule left the author’s copy intact.');
+
+    // D01. Keep the document alive across the clear, a late response and same-ID replacements.
+    const isolated=await run(async()=>{
+      const {runTask,configured}=NIJANModel,before=TALibraryDB.identity();
+      let finish,signal,sent;
+      NIJANModel.configured=()=>true;
+      NIJANModel.runTask=(_kind,input,options)=>new Promise(resolve=>{
+        signal=options.signal;finish=()=>resolve({status:{...input.currentDraft,title:'Late old result'}});
+      });
+      const design=()=>{
+        const brief=document.querySelector('[data-sb-brief]');
+        brief.value='Design a bar';brief.oninput();
+        return document.querySelector('[data-sb-design]').onclick();
+      };
+      try{
+        const pending=design();
+        await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+        finish();await pending;
+        TAUI.openAddress(TAStatusBuilderPanel.address());
+        NIJANModel.runTask=async(_kind,input)=>{sent=input;return {status:input.currentDraft};};
+        await design();
+        return {replaced:before!==TALibraryDB.identity(),aborted:signal.aborted,card:sent.card,title:sent.currentDraft.title,
+          expected:TAStatusBuilder.createPreset('romance',TAUI.t).title,undo:!document.querySelector('[data-sb-receipt]').hidden};
+      }finally{Object.assign(NIJANModel,{runTask,configured});}
+    });
+    assert.deepEqual(isolated,{replaced:true,aborted:true,card:null,title:isolated.expected,expected:isolated.expected,undo:false});
+    await run(async card=>{
+      const next=TAStore.emptyLibrary();
+      card.statusBar.spec.title='Another library';next.characters=[card];
+      await TAUI.commitLibrary(TAStore.verify(next),[],false,null,{resetWorldEditors:true});
+      TAUI.openAddress(TAStatusBuilderPanel.address(0));
+    },card);
+    assert.equal(await value('[data-sb-title]'),'Another library');
+    const revise=title=>run(async title=>{
+      const next=structuredClone(TAUI.state.lib);next.characters[0].statusBar.spec.title=title;
+      await TAUI.commitLibrary(next);TAUI.renderStage();
+    },title);
+    await revise('Restored in this library');
+    assert.equal(await value('[data-sb-title]'),'Restored in this library');
+    await input('[data-sb-title]','Unsaved local draft');await revise('Changed again');
+    assert.equal(await value('[data-sb-title]'),'Unsaved local draft');
+    assert.ok((await text('[data-sb-notice]')).includes('draft'));
+    await click('[data-sb-load]');assert.equal(await value('[data-sb-title]'),'Changed again');
+    await run(async()=>{
+      const next=TAStore.emptyLibrary();
+      next.characters=[{...TACharacterEditor.create(),id:0,name:'Blank'}];
+      await TAUI.commitLibrary(TAStore.verify(next),[],true);TAUI.renderStage();
+    });
+    await input('[data-sb-title]','Draft for an empty card');
+    await run(async bar=>{
+      const next=structuredClone(TAUI.state.lib);
+      next.characters[0].statusBar=bar;
+      await TAUI.commitLibrary(next);TAUI.renderStage();
+    },card.statusBar);
+    assert.equal(await value('[data-sb-title]'),'Draft for an empty card');
+    assert.ok((await text('[data-sb-notice]')).includes('draft'));
+    await click('[data-sb-choice=rule]');await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=no]'),'confirm overwrite of the first saved configuration');
+    await click('#modal-root [data-act=no]');
+    assert.deepEqual((await snapshot()).characters[0].statusBar,card.statusBar);
+    console.log('D01: clear cancelled design and removed the old draft and undo. Remount refreshed clean drafts and preserved edits.');
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     console.log('Downloaded and decoded live ST pack. No external requests or console errors. Reduced motion:',
       await run(()=>matchMedia('(prefers-reduced-motion:reduce)').matches));

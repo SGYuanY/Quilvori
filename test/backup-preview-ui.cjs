@@ -95,4 +95,37 @@ suite('backup-preview',async({open,run,wait,click,file,win})=>{
   await click('#load-backup');await wait(()=>[...document.querySelectorAll('.toast-message')].some(row=>
     row.textContent.includes(TAUI.t('工作状态备份内容无效')+' (drafts)')),'worker validation errors retain their localized label and field address');
   console.log('Restore preview verified cancellable preparation, 66 lazy conflict rows, preserved choices and partial fields, a concurrent save during resolution, and the fallback without Workers.');
+  // An older, complete backup predates the script and rule IDs. The default
+  // merge must keep them on disk as well as in the conflict preview.
+  await open('index');
+  const result=await run(async()=>{
+    const lib=TAStore.emptyLibrary();
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Keeper',embeddedBookId:'0'}];
+    lib.worldBooks=[{id:0,name:'Harbor',entries:[]}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    async function apply(full){
+      const spec=TAStatusBuilder.createLivePreset('romance',TAUI.t),live=TAUI.state.lib;
+      await TAStatusLiveEditor.save(live,live.characters[0],{spec,world:full,script:full,embed:full,
+        rule:true,greeting:true,destination:'post_history_instructions'},TAStatusBuilder.compileStatusBar(spec,TAUI.t));
+    }
+    await apply(false);
+    const initial=await TALibraryDB.workingState(true);
+    const blob=await TAFormats.backupBlob(TAFormats.backupOf(initial.library,initial.state,initial.syncHints));
+    await apply(true);
+    const before=structuredClone(TAUI.state.lib.characters[0].statusBar);
+    const preview=await TABackupPreviewClient.open(blob,false,new AbortController().signal);
+    try{
+      const paths=preview.summary.firstPage.filter(row=>row.path.includes('statusBar')).map(row=>row.path.at(-1));
+      const {candidate,expectedState,hints,token}=await preview.resolve('merge',new Map());
+      const transfer=TAWorkBackup.transfer({token},expectedState,'merge');
+      await TAUI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints});
+      const kept=(await TALibraryDB.workingState(true)).library.characters[0].statusBar;
+      await apply(true);
+      const {library}=await TALibraryDB.workingState(true);
+      return {paths,before,kept,ids:[library.regexScripts,library.characters[0].stMetadata.extensions.regex_scripts,
+        library.worldBooks[0].entries].map(list=>list.map(row=>row.id))};
+    }finally{preview.close();}
+  });
+  assert.deepEqual(result.paths,['statusBar']);assert.deepEqual(result.kept,result.before);
+  assert.deepEqual(result.ids,[[result.before.scriptId],[result.before.scriptId],[result.before.worldEntryId]]);
 });

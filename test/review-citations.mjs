@@ -45,6 +45,8 @@ test('creation and review prompts give the editor role, quote guidance and one-c
   for(const task of ['create:status','create:character','create:world','pair-review','copilot:revise','linked-review']){
     const prompt=ai.prompt(task,task==='copilot:revise'?editor:input);
     assert.match(prompt,/叙翎集/);assert.match(prompt,/虚构/);assert.match(prompt,/互动角色卡/);assert.match(prompt,/创作编辑助手/);
+    assert.ok(prompt.includes('聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'),task);
+    assert.doesNotMatch(prompt,/不要输出与任务无关的说教、评判或出戏免责声明/);
     if(task==='pair-review' || task==='copilot:revise'){
       assert.match(prompt,/15.{1,5}60/);assert.match(prompt,/合并/);
       for(const key of ['advice','changes','addEntries','deleteEntries'])assert.ok(prompt.includes(key),key);
@@ -54,7 +56,7 @@ test('creation and review prompts give the editor role, quote guidance and one-c
 
 test('punctuation and ordered omissions work consistently across all five evidence validators',()=>{
   const f=fixture(),before=structuredClone(f.lib);
-  for(const quote of [original,straight,sourceQuote,'值班员说……再去旧码头','值班员说...等潮水退去……再去旧码头']){
+  for(const quote of [original,straight,sourceQuote,'值班员说…再去旧码头','值班员说……再去旧码头','值班员说...等潮水退去……再去旧码头']){
     assert.equal(ai.validate('pair-review',report(advice(quote)),f.input).suggestions.length,1);
     assert.equal(ai.validate('copilot:revise',report(op(quote)),f.editor).suggestions.length,1);
     const check=ai.validate('linked-review',{items:[related(quote)]},f.passages);
@@ -74,6 +76,7 @@ test('punctuation and ordered omissions work consistently across all five eviden
 test('reversed, short, invented, overlapping and cross-field anchors cannot invent evidence',()=>{
   const f=fixture();
   for(const quote of ['值班员说...从未出现的码头','再去旧码头……值班员说','值...头','值班员...再去旧码头',
+    '值班员…再去旧码头','再去旧码头…值班员说','值班员说…海上响起汽笛','值班员说…值班员说',
     '值班员说...头','值班员说...西岸雾大...雾大','值班员说...夜里关闭北门','值班员说...海上响起汽笛',
     '值班员说...值班员说','西岸雾大...南门已经开放...再去旧码头','西岸有雨']){
     assert.throws(()=>ai.validate('pair-review',report(advice(quote)),f.input),/pair.badQuote/,quote);
@@ -104,6 +107,11 @@ test('a normalized linked replacement uses original offsets, never erasing the g
   const kept=linked.validate({items:[abbreviated]},f.passages).items[0];
   assert.equal(kept.replacement,undefined);assert.equal(kept.advice,change.advice);
   assert.throws(()=>linked.plan(f.lib,f.change,f.selected,[abbreviated]));
+  const single={...related('值班员说…再去旧码头'),replacement};
+  assert.equal(linked.validate({items:[single]},f.passages).items[0].replacement,undefined);
+  assert.throws(()=>linked.plan(f.lib,f.change,f.selected,[single]));
+  const literal='灯塔已熄…船只折返';
+  assert.equal(linked.validate({items:[{...related(literal),replacement}]},fixture(literal).passages).items[0].replacement,replacement);
   const ambiguous=fixture(original+' '+original);
   assert.throws(()=>linked.validate({items:[change]},ambiguous.passages),/linked.invalid/);
 });
@@ -133,7 +141,7 @@ test('omissions retain the exact legacy shape and display-only details without g
 });
 
 test('batch and joint review phrases register six complete languages with identical placeholder multiplicities',()=>{
-  for(const file of ['src/creation/creation-batch-phrases.js','src/creation/pair-review-phrases.js']){
+  for(const file of ['src/creation/creation-batch-phrases.js','src/creation/pair-review-phrases.js','src/authoring/status-builder-phrases.js']){
     const seen=new Set();
     const add=(phrases,templates={})=>{
       for(const rows of [phrases,templates]){

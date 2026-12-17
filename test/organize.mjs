@@ -74,6 +74,26 @@ test('world metadata suggestions leave text and all unrelated injection settings
  for(const field of ['id','content','secondaryKeys','constant','selective','enabled','position','depth','order','extensions'])assert.deepEqual(native(entry[field]),native(snapshot[field]));
  A.undo(lib,receipt,plan);assert.deepEqual(native(entry),native(snapshot));assert.equal(Object.hasOwn(entry,'category'),false);
 });
+test('organizing accepts numeric/string zero in both directions but rejects equivalent duplicates and stale text',()=>{
+ for(const [id,alias] of [[0,'0'],['0',0]]){
+   const {lib,card,book,entry,wc,rows,cc,moves}=setup();
+   card.id=book.id=entry.id=id;cc.card.id=wc.book.id=alias;
+   wc.book.entries=[O.entryInput(entry)];rows.entries[0].id=alias;
+   const normalized=A.validate('organize:world',rows,wc);
+   assert.equal(normalized.entries[0].id,id);
+   assert.equal(rows.entries[0].id,alias,'the model response is not modified');
+   assert.throws(()=>A.validate('organize:world',{entries:[rows.entries[0],{...rows.entries[0],id}]},wc),/重复/);
+   const plan=A.proposal(lib,'organize:world',rows,wc);
+   assert.ok(plan.operations.length && plan.operations.every(op=>op.id===id && op.entryId===id));
+   const snapshot=native(entry),receipt=A.commit(lib,plan);
+   assert.equal(entry.category,'location');A.undo(lib,receipt,plan);assert.deepEqual(native(entry),snapshot);
+   const cp=A.proposal(lib,'organize:character',moves,cc);
+   assert.ok(cp.operations.length && cp.operations.every(op=>op.id===id));
+   const stale=A.proposal(lib,'organize:world',rows,wc);
+   entry.content+='新写的句子';assert.throws(()=>A.commit(lib,stale),/原稿/);
+   assert.equal(entry.comment,snapshot.comment);
+ }
+});
 test('always-on entries may have no keywords and are never automatically converted',()=>{
  const {lib,entry,wc,rows}=setup();entry.constant=true;wc.book.entries=[O.entryInput(entry)];rows.entries[0].keys=[];
  A.commit(lib,A.proposal(lib,'organize:world',rows,wc));assert.equal(entry.constant,true);assert.equal(entry.keys.length,0);

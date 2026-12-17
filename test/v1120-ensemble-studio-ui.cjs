@@ -287,6 +287,16 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
     for(const field of ['keys','secondaryKeys'])entry[field]=entry[field].map(replace);
     for(const field of ['label','message','title'])reply[field]=replace(reply[field]);
     assert.deepEqual(await works(),expected,'exact write set, including unrelated works and read-only status data');
+    const storedUndo=()=>run(()=>sessionStorage.getItem('quilvori.canon-lint.undo.v1'));
+    const pending=await storedUndo();assert.ok(pending.includes('旧称'));
+    await assert.rejects(run(async()=>{
+      const erase=TAStore.erase;
+      try{
+        TAStore.erase=async()=>{throw Error('Rejected clear');};
+        await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+      }finally{TAStore.erase=erase;}
+    }),/Rejected clear/);
+    assert.equal(await storedUndo(),pending,'failed clear keeps the same undo available across reload');
     for(const kind of ['characters','worldBooks']){
       const versions=await history(kind);assert.equal(versions.length,1,kind);
       assert.deepEqual(versions[0].value,before[kind][0]);
@@ -510,9 +520,30 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
     console.log('A/B '+page+': local trigger diff, token change, exact same input, concurrent streaming, status, responsive layout and refresh passed.');
   }
 
+  async function clearCanon(){
+    await open('check');
+    await run(async()=>{
+      const lib=TAStore.emptyLibrary();
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'守夜人',description:'旧称是船长。'}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+      TAUI.state.sel.character=0;TAUI.renderStage();
+    });
+    await click('#check-canon-tab');await select('#canon-kind','rename');
+    await input('#canon-find','旧称');await input('#canon-replace','海潮');await click('#canon-add');await click('#canon-scan');
+    await click('#canon-select-all');await available('#canon-apply');await click('#canon-apply');
+    await wait(()=>sessionStorage.getItem('quilvori.canon-lint.undo.v1')?.includes('海潮是船长。'),'persisted canon undo');
+    await saved();
+    assert.deepEqual(await run(async()=>{
+      TAUI.go('home');
+      await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+      return [(await TALibraryDB.workingState(true)).library.characters.length,
+        sessionStorage.getItem('quilvori.canon-lint.undo.v1')];
+    }),[0,null],'no old text remains, even before reopening the check tab');
+  }
+
   try{
     await seed();await references();await canon();await outline();
-    await compare('characters');await compare('lore');
+    await compare('characters');await compare('lore');await clearCanon();
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     console.log('Ensemble studio: no external requests or console errors. Reduced motion:',
       await run(()=>matchMedia('(prefers-reduced-motion:reduce)').matches));

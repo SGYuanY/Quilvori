@@ -212,6 +212,19 @@
       delete copy.creationRecordKeys;
       delete copy.creationPeerKeys;
       copy.id = Store.uid('ch');
+      // A duplicate keeps its rendered status bar, not control of the source
+      // card's global script or its managed entry in the shared world book.
+      const bar = copy.statusBar;
+      if (bar?.version === 1) {
+        const scripts = copy.stMetadata?.extensions?.regex_scripts;
+        const embedded = Array.isArray(scripts) ? scripts.filter(row=>Store.sameId(row?.id,bar.scriptId)) : [];
+        delete bar.scriptId;
+        for (const script of embedded) script.id = Store.uid('rx');
+        if (embedded.length === 1) bar.scriptId = embedded[0].id;
+        delete bar.worldEntryId;
+        delete bar.worldEntrySnapshot;
+        bar.writeWorldEntry = false;
+      }
       copy.name = `${source.name} 的副本`;
       copy.createdAt = stamp();
       copy.updatedAt = stamp();

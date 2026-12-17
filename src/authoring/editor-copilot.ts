@@ -217,7 +217,7 @@
     return {summary:plan.result.summary.slice(0,600),operations,kept:plan.kept};
   }
   function prompt(task:string) {
-    const common='你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。'+
+    const common='你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'+
       '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
     if(task==='copilot:clarify')return common+' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
     return common+' 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。'+

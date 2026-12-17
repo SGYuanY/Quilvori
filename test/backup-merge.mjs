@@ -359,3 +359,37 @@ console.log('Live status backups keep typed links to the right book, rule entry 
     [[a.stId,'Display'],[b.stId,'Edited copy']]);
 }
 console.log('Independent workshop copies retain their own native IDs and keep handwritten ST IDs intact.');
+
+// A01. An older v2 backup has the same spec, but predates creation of both scripts and the book entry.
+{
+  for(const name of ['library-actions','entry-impact','authoring-preview'])
+    vm.runInContext(fs.readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name});
+  const {TAFormats:formats,TAStatusBuilder:builder,TAStatusLiveEditor:editor,TABackupReview:review}=ctx;
+  const state=ctx.TAUI.state={lib:store.verify({characters:[{id:0,name:'Keeper',embeddedBookId:'0'}],
+    worldBooks:[{id:0,name:'Harbor',entries:[]}]})};
+  ctx.TAUI.t=key=>key;
+  ctx.TAHistory={commitWorks:async next=>{state.lib=next;}};
+  const spec=builder.createLivePreset('romance');
+  const apply=full=>editor.save(state.lib,state.lib.characters[0],{spec,rule:true,greeting:true,
+    script:full,embed:full,world:full,destination:'post_history_instructions'},builder.compileStatusBar(spec));
+  await apply(false);
+  const earlier=formats.readBackup(plain(formats.backupOf(state.lib,emptyState()))).library;
+  await apply(true);
+  const bindings=plain(state.lib.characters[0].statusBar);
+  assert.ok(bindings.scriptId && bindings.worldEntryId);
+  const preview=review.plan(state.lib,earlier);
+  const conflicts=preview.conflicts.filter(row=>row.path.includes('statusBar'));
+  const kept=review.apply(preview,new Map());
+  assert.deepEqual(plain(kept.characters[0].statusBar),bindings);
+  assert.deepEqual(Array.from(conflicts,row=>row.path.at(-1)),['statusBar']);
+  const backup=review.apply(preview,new Map([[conflicts[0].key,'backup']]));
+  assert.deepEqual(plain(backup.characters[0].statusBar),plain(earlier.characters[0].statusBar));
+  const split=review.apply(preview,new Map([[conflicts[0].key,'copy']]));
+  assert.deepEqual(plain(split.characters.map(card=>card.statusBar)),[bindings,plain(earlier.characters[0].statusBar)]);
+  state.lib=store.verify(plain(kept));
+  await apply(true);
+  assert.deepEqual(Array.from(state.lib.regexScripts,row=>row.id),[bindings.scriptId]);
+  assert.deepEqual(Array.from(state.lib.characters[0].stMetadata.extensions.regex_scripts,row=>row.id),[bindings.scriptId]);
+  assert.deepEqual(Array.from(state.lib.worldBooks[0].entries,row=>row.id),[bindings.worldEntryId]);
+}
+console.log('A01 keeping a local status bar preserves every write receipt and reuses its scripts and rule on reapply.');

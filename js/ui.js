@@ -157,13 +157,15 @@
     return new Promise((resolve) => {
       const host = document.getElementById('modal-root');
       const opener = document.activeElement;
+      const authored = body?.matches?.('p[data-no-translate]');
       host.classList.add('show');
       host.innerHTML = `<div class="modal paper" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title">
         <h3 id="confirm-dialog-title">${esc(title)}</h3>
-        <p>${esc(body)}</p>
+        <p>${authored ? '' : esc(body)}</p>
         ${swipe ? `<div class="swipe" data-swipe="${esc(swipe)}"><i class="swipe-knob"></i><span>${esc(swipe)}</span></div>` : ''}
         <div class="row">${actions.map((action) => `<button type="button" class="btn ${action.kind || ''}" data-act="${esc(action.id)}">${esc(action.label)}</button>`).join('')}</div>
       </div>`;
+      if (authored) host.querySelector('.modal > p').replaceWith(body);
       if (content?.childElementCount) {
         host.querySelector('.modal').classList.add('integrity-dialog');
         host.querySelector('.modal > p').after(content);
@@ -466,6 +468,7 @@
         state.replyReference=null;state.loreUndo?.clear();
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
+        root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
       }
       state.lib = candidate; state.save = 'saved';
       if(replacement && !clearVersions && transfer?.mode!=='replace'){

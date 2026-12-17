@@ -224,7 +224,9 @@
             }
             restored.expressionAssetIds = resolved;
         }
-        return restored;
+        // Keep the historical record verbatim. Older cards omitted lists that the
+        // editor needs as soon as it renders, before the next read from storage.
+        return kind === 'characters' ? store().verify({ characters: [restored] }).characters[0] : restored;
     }
     function review(live, file, state, kind, id, context = {}) {
         if (!kinds.includes(kind))

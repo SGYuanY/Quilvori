@@ -55,7 +55,7 @@
   }
   function plan(local,incoming,writingEditions=new Map()) {
     const current=store().verify(structuredClone(local)), rawIncoming=clone(incoming), divergent=new Set();
-    const info={divergedChats:divergent,writingEditions},proposed=store().merge(current,rawIncoming,info),conflicts=[];
+    const info={divergedChats:divergent,writingEditions,statusBars:new Set()},proposed=store().merge(current,rawIncoming,info),conflicts=[];
     const {source,aliases}=info.personas;
     // An ID collision does not make a handwritten work the destination of another device's request.
     for(const kind of ['characters','worldBooks']){
@@ -74,6 +74,10 @@
     function walk(a,b,path,names,owner) {
       if(equal(a,b))return;
       if(owner?.collection==='writingReferences' && path.length===owner.path.length){
+        add(path,names,owner,a,b);return;
+      }
+      if(owner?.collection==='characters' && path.length===owner.path.length+1 && path.at(-1)==='statusBar' &&
+          info.statusBars.has(store().idKey(owner.id))){
         add(path,names,owner,a,b);return;
       }
       // Extensions define the contents and identity rules of native descriptor fields.

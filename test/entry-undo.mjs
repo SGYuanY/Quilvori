@@ -67,3 +67,40 @@ test('forty flag changes retain the flags and identities, independent of the siz
   for(let i=0;i<42;i++){undo.edited(stack,big,[{key:'enabled',before:big.enabled,after:!big.enabled}]);big.enabled=!big.enabled;}
   assert.equal(stack.length,40);assert.ok(JSON.stringify(stack).length<10_000);
 });
+
+test('outline edits revert as one committed step before earlier typing and preserve other fields',()=>{
+  const stack=[],before=[{...a,content:'Handwritten',enabled:true},b,c];
+  undo.edited(stack,a,[{key:'content',before:a.content,after:before[0].content}]);
+  const after=before.map((entry,i)=>i===2 ? entry : {...entry,enabled:false,order:i*5});
+  const publish=undo.prepareOutline(stack,before,after);
+  assert.equal(stack.length,1,'no step before the transaction commits');
+  publish();assert.equal(stack.length,2);
+  assert.doesNotMatch(JSON.stringify(stack.at(-1)),/Handwritten/);
+  const newer={...after[1],content:'Newer text',vendor:{extra:0}};
+  const live=[c,{...after[0],id:'0',stUid:'0'},newer],original=structuredClone(live);
+  for(const conflict of [{id:9},{stUid:9},{stUid:undefined},{order:888},{enabled:true}]){
+    const changed=[...live.slice(0,2),{...newer,...conflict}];
+    assert.throws(()=>undo.undo(changed,stack.at(-1),true),clash);
+    assert.deepEqual(changed[1],original[1],'a later conflict left the first entry unchanged');
+  }
+  const prior=undo.undo(live,stack.pop());
+  assert.deepEqual(prior,[c,{...before[0],id:'0',stUid:'0'},{...b,content:'Newer text',vendor:{extra:0}}]);
+  assert.equal(undo.undo(prior,stack.pop())[1].content,'Alpha');
+  assert.deepEqual(live,original);
+});
+
+test('outline moves require both the landing neighbours and the original gap, including native UIDs',()=>{
+  const d={id:3,stUid:33},e={id:4},extra={id:5};
+  const before=[a,b,c,d,e],after=[a,c,d,b,e],stack=[];
+  undo.prepareOutline(stack,before,after,b.id)();
+  const updated={...b,content:'Edited in place'},first={...a,id:'0',stUid:'0'};
+  assert.deepEqual(undo.undo([extra,first,c,d,updated,e],stack[0]),[extra,first,updated,c,d,e]);
+  for(const changed of [[a,c,b,d,e],[a,extra,c,d,b,e],[a,c,d,b,extra,e],[a,c,d,{...b,stUid:0},e],
+    [a,{...c,stUid:22},d,b,e],[a,c,{...d,stUid:23},b,e],[a,c,d,b,{...e,stUid:4}],[a,c,d,e]]){
+    assert.throws(()=>undo.undo(changed,stack[0],true),clash);
+  }
+  for(const [from,to] of [[[a,b,c],[b,c,a]],[[b,c,a],[a,b,c]],[[a,b],[b,a]]]){
+    undo.prepareOutline(stack,from,to,'0')();
+    assert.deepEqual(undo.undo(to,stack.pop()),from);
+  }
+});

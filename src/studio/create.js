@@ -152,7 +152,7 @@ function createStudioBatches(ctx) {
     if(!active())return;
     const next=root.NIJANCreation.appendWorld(lib(),plan,result,{recordId:record.workOrigin || record.id,sourceKey});
     next.creationInput=AI().copy(inputs);
-    await root.TAStudioDrafts.keep(next,true);
+    await root.TAStudioDrafts.keep(next,true,draftGuard(active));
     if(!active())return;
     s.plans=s.plans.map(old=>old===plan?next:old);
     if(root.TAStore.sameId(s.writingDraftId,plan.id))root.TAWritingSourceSession?.attach(s,next,true);
@@ -290,6 +290,7 @@ function createStudioBatches(ctx) {
           try{
             plan=root.TACreativeBatch.plan(virtual,module,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys});
           }catch(error){
+            if(previous)created[module]=previousDrafts[module];
             error.recordId=recordId ?? root.NIJANModel.recordFor(signal)?.id;
             throw error;
           }

@@ -1378,9 +1378,11 @@
            root.TAStore.byId(lib.worldBooks,book.id)!==book)throw Error('outline.stale');
         const {nextBook,changedCount}=make();
         if(!changedCount){ui().toast(t('所选条目无需修改。'));return;}
+        const recordUndo=root.TAEntryUndo.prepareOutline(state.loreUndo.get(book.id),book.entries,nextBook.entries,focusId);
         const next={...lib,worldBooks:lib.worldBooks.map(row=>row===book?nextBook:row)};
         await root.TAHistory.commitWorks(next,[['worldBooks',book]],{reason:t(focusId==null?'批量修改条目前':'移动条目前'),
           scopes:[['worldBooks',book.id]],recordChanges:true});
+        recordUndo();
         if(!bar.isConnected)return;
         ui().renderStage();
         if(focusId!=null){

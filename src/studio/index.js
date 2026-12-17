@@ -293,7 +293,7 @@ function installStudio(ctx) {
         plan=deliverRecoveredModule(record,result);
         s.mode='create';
       } else if(task==='pair-review') {
-        plan=savePairResult(context,result,recovery.batch);
+        plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id);
         s.mode='pair';
         Object.assign(root.TAPairReviewPanel.selection(s,lib()),{cardId:plan.pair.cardId,bookId:plan.pair.bookId,
           entries:AI().copy(plan.pair.entryIds),manualBook:true,note:plan.request});
@@ -350,7 +350,7 @@ function installStudio(ctx) {
     const recordId=record?.workOrigin || record?.id;
     const peerKeys=generation ? root.TAWorkOutcomes.peerRecordKeys(generation,root.NIJANModel.history()) : [];
     const plan=root.TACreativeBatch.plan(structuredClone(lib()),kind,result,{brief:inputs.brief},{batchId,inputs,sourceKey,recordId,peerKeys});
-    await root.TAStudioDrafts.keep(plan,true);
+    await root.TAStudioDrafts.keep(plan,true,draftGuard(active));
     if(!active())throw Error('资料库已变化，请重新打开。');
     if(origin)data().plans=data().plans.filter(old=>!(old.task===plan.task && old.draftSaveError && old.operations.some(op=>
       Array.isArray(op.value?.creationRecordKeys) && op.value.creationRecordKeys.includes(origin))));
@@ -385,7 +385,7 @@ function installStudio(ctx) {
       }
       cancel();root.TAPlaytestPanel?.reset();
       if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
-      ctx.persistTimer=null;ctx.sessionDirty=false;ctx.state=null;
+      ctx.persistTimer=null;ctx.sessionDirty=false;ctx.storageWarning=false;ctx.state=null;
       root.TACreativeRecovery?.clear();
       try{sessionStorage.removeItem(KEY);}catch(_){}
     }, running:()=>!!ctx.controller || !!root.TAPlaytestPanel?.running(),

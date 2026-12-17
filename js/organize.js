@@ -52,14 +52,14 @@
     return fields;
   }
   function validate(task, result, context) {
-    if (task === 'organize:character') { movesWithRanges(result, context); return; }
+    if (task === 'organize:character') { movesWithRanges(result, context); return result; }
     need(task === 'organize:world' && context.book?.id!=null && Array.isArray(context.book.entries), '请先选择要整理的世界书。');
     need(Array.isArray(result.entries) && Object.keys(result).every((key) => key === 'entries'), '整理结果需要条目建议清单。');
     const ids = new Set();
-    result.entries.forEach((row) => {
+    const entries = result.entries.map((row) => {
       need(obj(row) && Object.keys(row).every((key) => ['id', 'category', 'comment', 'keys', 'activation', 'evidence', 'reason'].includes(key)), '条目建议包含不允许修改的内容。');
-      const entry = context.book.entries.find((item) => item.id === row.id);
-      need(entry && !ids.has(row.id), '条目建议越过了选中范围，或重复引用条目。'); ids.add(row.id);
+      const entry = root.TAStore.byId(context.book.entries,row.id), key = root.TAStore.idKey(row.id);
+      need(entry && !ids.has(key), '条目建议越过了选中范围，或重复引用条目。'); ids.add(key);
       need(own(CATEGORIES, row.category) && text(row.reason) && text(row.evidence) && String(entry.content || '').includes(row.evidence), '条目建议缺少有效分类、理由或原文依据。');
       need(['keep', 'constant', 'keywords'].includes(row.activation), '条目的触发方式无效。');
       need(context.options?.changeActivation === true || row.activation === 'keep', '未允许调整常驻方式，原设置已保留。');
@@ -73,27 +73,32 @@
         need(row.keys.every((key) => text(key) && key === key.trim() && key.length <= 64 && source.includes(key.toLowerCase())), '建议关键词必须取自本条原文或原条目名。');
       }
       if (row.activation === 'keywords') need((entry.keys || []).length || row.keys?.length, '改为关键词触发时，至少需要一个主关键词。');
+      return {...row,id:entry.id};
     });
+    return {entries};
   }
   function proposal(library, task, result, context) {
-    validate(task, result, context);
+    result = validate(task, result, context);
     const operations = [], guards = [];
     const set = (path, id, entryId, field, before, after, label, group) => {
       if (same(before, after)) return;
       operations.push({ key: root.TAStore.uid('op'), kind: 'set', path, id, entryId, field, before: before === undefined ? undefined : copy(before), after: copy(after), label, group });
     };
     if (task === 'organize:character') {
-      const card = library.characters.find((item) => item.id === context.card.id), group = `character/${context.card.id}`;
+      const card = root.TAStore.byId(library.characters,context.card.id), group = `character/${context.card.id}`;
       need(card && ['name', ...FIELDS].every((field) => same(card[field] ?? '', context.card[field] ?? '')), '整理期间角色卡已变化，请重新生成建议。');
       guards.push({ path: ['characters'], id: card.id, group, fields: ['name', ...FIELDS], value: copy(card) });
       for (const [field, value] of Object.entries(cardFields(result, context))) set(['characters'], card.id, null, field, card[field], value, root.NIJANAI.CARD_FIELDS[field], group);
     } else {
-      const book = library.worldBooks.find((item) => item.id === context.book.id);
+      const book = root.TAStore.byId(library.worldBooks,context.book.id);
       need(book, '世界书已不存在，请重新选择。');
       result.entries.forEach((row) => {
-        const entry = book.entries.find((item) => item.id === row.id), original = context.book.entries.find((item) => item.id === row.id), group = `entry/${row.id}`;
-        need(entry && same(entryInput(entry), original), '整理期间条目已变化，请重新生成建议。');
-        guards.push({ path: ['worldBooks'], id: book.id, entryId: entry.id, group, fields: [...new Set([...Object.keys(original), 'category'])], value: copy(original) });
+        const entry = root.TAStore.byId(book.entries,row.id), original = root.TAStore.byId(context.book.entries,row.id), group = `entry/${row.id}`;
+        // Match identity through byId while retaining exact checks on the manuscript and its settings.
+        need(entry && same(entryInput(entry), {...original,id:entry.id}), '整理期间条目已变化，请重新生成建议。');
+        const fields = new Set([...Object.keys(original), 'category']);
+        fields.delete('id'); // The commit looks up the original entryId through byId again.
+        guards.push({ path: ['worldBooks'], id: book.id, entryId: entry.id, group, fields: [...fields], value: copy(original) });
         const values = { category: row.category };
         if (own(row, 'comment')) values.comment = row.comment;
         if (own(row, 'keys')) values.keys = [...new Set([...(entry.keys || []), ...row.keys])];

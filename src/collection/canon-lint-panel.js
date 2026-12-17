@@ -6,7 +6,13 @@
   const identity=()=>root.TALibraryDB.identity();
   const undoKey='quilvori.canon-lint.undo.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
-  let saved, draft;
+  let saved, draft, generation=0;
+
+  function clear(){
+    generation++;
+    draft=undefined;
+    remember(null);
+  }
 
   function remember(value){
     saved=value;
@@ -232,6 +238,7 @@
     };
     async function save(revert){
       if(busy || !current())return;
+      const epoch=generation,library=identity();
       busy=true;host.inert=true;
       try{
         if(!await ui().flush())throw Error('canon.stale');
@@ -243,7 +250,8 @@
         await root.TAHistory.commitWorks(change.next,change.targets,{
           reason:t(revert?'撤销铁律替换前':'铁律批量替换前'),recordChanges:true,scopes:change.scopes,
         });
-        const kept=remember(revert?null:{key,library:identity(),receipt:change.receipt});
+        if(epoch!==generation || library!==identity())return;
+        const kept=remember(revert?null:{key,library,receipt:change.receipt});
         state.notice=t(revert?'已撤销本次批量修改。':'canon.applied',{count:change.receipt.count});
         if(!kept && !revert)state.notice+=' '+t('撤销记录仅在当前页面有效，刷新后将失效。');
         if(current())ui().renderStage();
@@ -256,5 +264,5 @@
     paintRules();
     status.textContent=card?state.notice:t('还没有角色卡可检查');state.notice='';
   }
-  root.TACanonLintPanel={mount};
+  root.TACanonLintPanel={mount,clear};
 })(globalThis);

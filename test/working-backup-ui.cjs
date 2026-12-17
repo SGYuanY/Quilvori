@@ -294,6 +294,19 @@ async function main(){
   await dest.wait(()=>!!document.querySelector('[data-restore]:not(:disabled)'),'imported revision comparison');
   await dest.click('[data-restore]');await dest.click('#modal-root [data-act=yes]');
   await dest.wait(()=>TAUI.state.lib.characters.find(c=>c.id==='card').description==='source first','rollback from imported history');
+  // A14. Exercise the same editor instance that used to fail before navigation or a disk reload could repair it.
+  await dest.wait(()=>!!document.querySelector('#char-form #char-tags .chip-input') && !!document.querySelector('#add-greet'),
+    'editable form after rolling back a snapshot without lists');
+  await dest.run(async()=>{
+    const input=document.querySelector('#char-tags .chip-input');
+    input.value='Archive';input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    document.querySelector('#add-greet').click();
+    const greeting=document.querySelector('#greetings [data-greet="0"]');
+    greeting.value='Welcome back';greeting.dispatchEvent(new Event('input',{bubbles:true}));
+    if(!await TAUI.flush())throw Error('Failed to save restored card');
+  });
+  const edited=(await dest.dump()).library.characters.find(c=>c.id==='card');
+  assert.deepEqual([edited.description,edited.tags,edited.alternate_greetings],['source first',['Archive'],['Welcome back']]);
   await dest.open('studio.html');
   await dest.run(()=>{document.querySelector('[data-mode=create]').click();document.querySelector('.ai-task-log').open=true;});
   await dest.wait(()=>!!document.querySelector('[data-recover-record="shared-record"]'),'opened imported model output');

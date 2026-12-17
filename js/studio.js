@@ -12,11 +12,13 @@ const AI = () => root.NIJANAI,
 const studioSession = {
   state: null,
   controller: null,
+  committedDraft: null,
   openingDraft: false,
   revision: 0,
   taskRecordId: "",
   persistTimer: null,
   sessionDirty: false,
+  storageWarning: false,
 };
 const fieldName = (key) =>
   AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
@@ -126,20 +128,59 @@ function createStudioState(ctx) {
       if(!raw)return;
       const saved=JSON.parse(raw);
       if(Array.isArray(saved?.plans) && await root.TAStudioDrafts.importSession(saved.plans,library) && sessionStorage.getItem(KEY)===raw){
-        sessionStorage.setItem(KEY,JSON.stringify(saved));
+        saveSession(saved);
       }
     }catch(_) { /* The durable library still opens when session storage is unavailable. */ }
+  }
+  // Keep the complete redacted replies in the live task and preview. Bound the
+  // optional reload copies, newest first, without touching the author's fields.
+  function sessionCopy(s,budget){
+    function limited(row){
+      if(!row?.rawReply)return row;
+      if(row.rawReply.length<=budget){budget-=row.rawReply.length;return row;}
+      const {rawReply,...rest}=row;return rest;
+    }
+    const plans=s.plans.slice(),creationFailures=s.creationFailures?.slice();
+    for(let i=plans.length-1;i>=0;i--){
+      const plan=plans[i];
+      if(plan.task==='pair-review' && plan.result?.rawReply)plans[i]={...plan,result:limited(plan.result)};
+    }
+    for(let i=(creationFailures?.length ?? 0)-1;i>=0;i--)creationFailures[i]=limited(creationFailures[i]);
+    return {...s,plans,creationFailures};
+  }
+  function saveSession(s){
+    const save=value=>sessionStorage.setItem(KEY,JSON.stringify(value));
+    try{save(sessionCopy(s,512*1024));return true;}
+    catch{
+      try{
+        const core=sessionCopy(s,0),shelf=root.TAStudioDrafts;
+        // Rehydrate only exact, durably saved copies from IndexedDB.
+        if(shelf?.ready())core.plans=core.plans.filter(plan=>!shelf.isWork(plan) || !plan.draftRevision ||
+          plan.draftSaveError || plan.writingReportUnsaved || plan.operations.some(op=>op.applied) ||
+          shelf.findSaved(plan.batchId,plan.task.slice(7))?.draftRevision!==plan.draftRevision);
+        try{save(core);return true;}
+        catch{
+          // An oversized selection must not bring back yesterday's anchors.
+          // Keep the owner's revision and mark the cleared selection as edited.
+          save({...core,writingSelections:[],writingSelectionEdited:true,status:'上次未能保存全部更改，请重新勾选写作档案。'});
+        }
+      }catch{
+        try{sessionStorage.removeItem(KEY);}catch{ /* Storage may be blocked entirely. */ }
+      }
+      if(!ctx.storageWarning){
+        ctx.storageWarning=true;
+        UI().toast(UI().t('工作台无法保存全部更改。刷新前请先复制输入和草稿，刷新后请重新勾选写作档案。'),
+          {id:'studio-storage',kind:'warning',category:'storage'});
+      }
+      return false;
+    }
   }
   function flushPersist() {
     if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
     ctx.persistTimer = null;
     if (!ctx.state || !ctx.sessionDirty) return;
-    try {
-      sessionStorage.setItem(KEY, JSON.stringify(ctx.state));
-      ctx.sessionDirty = false;
-    } catch (_) {
-      /* Preview remains in memory if the tab quota is full. */
-    }
+    ctx.sessionDirty=!saveSession(ctx.state);
+    if(!ctx.sessionDirty)ctx.storageWarning=false;
   }
   function persist() {
     ctx.sessionDirty = true;
@@ -482,13 +523,38 @@ function createStudioState(ctx) {
     persist();
     return paintStatus();
   }
+  function showStoppedDelivery({row,expected}){
+    const s=data(),saved=row.plan;
+    const old=s.plans.find(plan=>plan.task===saved.task && root.TAStore.sameId(plan.batchId,saved.batchId));
+    // The transaction won the race with Stop. Only replace its own predecessor,
+    // never an unrelated preview or a newer revision from another window.
+    if((old?.draftRevision ?? null)===expected && !old?.operations.some(op=>op.applied)){
+      const next=structuredClone(saved);
+      s.plans=s.plans.filter(plan=>plan!==old).concat(next);
+      if(root.TAStore.sameId(s.writingDraftId,old?.id))root.TAWritingSourceSession?.attach(s,next,true);
+    }
+    status('已停止后续请求。已完成的草稿已保存到本机。');
+  }
+  function draftGuard(active=sessionGuard()){
+    const s=data(),revision=ctx.revision,signal=ctx.controller?.signal;
+    return {signal,active,onCommit(change){
+      if(!signal || ctx.state!==s)return;
+      if(active())ctx.committedDraft=change;
+      else if(signal.aborted && ctx.revision===revision+1 && !ctx.controller){
+        showStoppedDelivery(change);refresh();
+      }
+    }};
+  }
   function cancel(message) {
+    const delivery=ctx.committedDraft;
+    ctx.committedDraft=null;
     ctx.revision += 1;
     if (ctx.controller) ctx.controller.abort();
     ctx.controller = null;
     data().busy = false;
     data().allowClear = false;
-    if (message) status(message);
+    if(message && delivery)showStoppedDelivery(delivery);
+    else if(message)status(message);
   }
   function changeScope() {
     data().allowClear = false;
@@ -508,6 +574,7 @@ function createStudioState(ctx) {
     if (ctx.controller) {UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'));return false;}
     const s=data(), startMode=s.mode, startScope=scopeKey();
     const active=sessionGuard(s,++ctx.revision);
+    ctx.committedDraft=null;
     ctx.controller = new AbortController();
     s.busy = true;
     s.allowClear = false;
@@ -541,6 +608,7 @@ function createStudioState(ctx) {
       if (active()) {
         data().busy = false;
         ctx.controller = null;
+        ctx.committedDraft=null;
         persist();
         refresh();
       }
@@ -550,7 +618,7 @@ function createStudioState(ctx) {
     const active=sessionGuard();
     flushPersist();
     try {
-      await root.TAStudioDrafts.keep(plan,guardLibrary);
+      await root.TAStudioDrafts.keep(plan,guardLibrary,draftGuard(active));
     } catch (error) {
       if(!active())return false;
       if(guardLibrary && error.message==='草稿已在另一窗口更新，请重新打开。')throw error;
@@ -586,7 +654,7 @@ function createStudioState(ctx) {
     currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
     legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
     linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
-    paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+    paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,
   };
 }
 
@@ -595,7 +663,7 @@ const {
   currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
   legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
   linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
-  paintStatus, status, cancel, changeScope, execute, protectDraft, rememberPlan,
+  paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,
 } = createStudioState(studioSession);
 
 // Build creation requests, extend a world and adopt or undo a batch.
@@ -752,7 +820,7 @@ function createStudioBatches(ctx) {
     if(!active())return;
     const next=root.NIJANCreation.appendWorld(lib(),plan,result,{recordId:record.workOrigin || record.id,sourceKey});
     next.creationInput=AI().copy(inputs);
-    await root.TAStudioDrafts.keep(next,true);
+    await root.TAStudioDrafts.keep(next,true,draftGuard(active));
     if(!active())return;
     s.plans=s.plans.map(old=>old===plan?next:old);
     if(root.TAStore.sameId(s.writingDraftId,plan.id))root.TAWritingSourceSession?.attach(s,next,true);
@@ -890,6 +958,7 @@ function createStudioBatches(ctx) {
           try{
             plan=root.TACreativeBatch.plan(virtual,module,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys});
           }catch(error){
+            if(previous)created[module]=previousDrafts[module];
             error.recordId=recordId ?? root.NIJANModel.recordFor(signal)?.id;
             throw error;
           }
@@ -1108,22 +1177,39 @@ function createStudioEdits(ctx) {
     return {planId:plan.id,revision:plan.pair.revision ?? plan.id,
       states:plan.operations.map(op=>op.applied?'applied':op.rejected?'rejected':'pending')};
   }
-  function savePairResult(context,result,guard){
+  function initialPairRevision(context){
+    const {sameId,idKey}=root.TAStore;
+    const ids=context.book.scope.mode==='full'?null:context.book.entries.map(row=>idKey(row.id));
+    // An empty list is a guard too. A later first preview must survive an
+    // interrupted request made when the scope was still empty.
+    const initial=data().plans.filter(({task,pair})=>task==='pair-review' && !Object.hasOwn(pair,'recoveredFrom') &&
+      sameId(pair.cardId,context.card.id) && sameId(pair.bookId,context.book.id) &&
+      pair.intent===context.intent && AI().same(pair.entryIds?.map(idKey) ?? null,ids)).map(pairRevision);
+    return {initial};
+  }
+  function savePairResult(context,result,guard,sourceId){
     const s=data(),core=root.TAPairReview;
     const fresh=core.proposal(lib(),context,result,root.TAStore.uid);
     const scope=JSON.stringify(['pair-review',fresh.pair.cardId,fresh.pair.bookId,context.intent,fresh.pair.entryIds]);
-    if(root.TAStore.idKey(guard?.planId)===undefined){
-      if(context.rewrite)throw Error('pair.stale');
+    if(!context.rewrite && !context.previousProposal){
+      // Pre-guard recovery records cannot prove ownership of an existing preview.
+      if(!AI().same(guard ?? {initial:[]},initialPairRevision(context))){
+        fresh.pair.recoveredFrom=sourceId ?? null;
+        rememberPlan(fresh,result,'recovery:'+fresh.id);return fresh;
+      }
       rememberPlan(fresh,result,scope);return fresh;
     }
+    if(root.TAStore.idKey(guard?.planId)===undefined)throw Error('pair.stale');
     const prior=root.TAStore.byId(s.plans,guard.planId);
     if(prior?.task!=='pair-review' || !AI().same(guard,pairRevision(prior)))throw Error('pair.stale');
     const index=context.rewrite?.index,combined=core.combine(prior,fresh,index);
     combined.pair.revision=root.TAStore.uid('review');
+    if(Object.hasOwn(prior.pair,'recoveredFrom'))combined.pair.recoveredFrom=prior.pair.recoveredFrom;
     // Keep the original proposal id and operation keys so Undo still finds them.
     Object.assign(prior,combined);
     if(index===undefined){
-      prior.scope=scope;delete prior.followUpNote;delete prior.rewriteNotes;
+      if(!Object.hasOwn(prior.pair,'recoveredFrom'))prior.scope=scope;
+      delete prior.followUpNote;delete prior.rewriteNotes;
     }else if(prior.rewriteNotes)delete prior.rewriteNotes[index];
     persist();return prior;
   }
@@ -1158,14 +1244,14 @@ function createStudioEdits(ctx) {
         }
       }
     } catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
-    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : undefined;
+    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : initialPairRevision(context);
     let created;
     await execute('pair.running',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('pair-review',context,{signal,label:'pair.title',workBatch:guard});
       if(!active())return;
       // runTask has validated the individual suggestions and recorded any omissions.
       // Building the proposal still checks the live manuscripts against this request.
-      created=savePairResult(context,result,guard);status('pair.ready');
+      created=savePairResult(context,result,guard,root.NIJANModel.recordFor?.(signal)?.id);status('pair.ready');
     });
     if(!created)return;
     const showResult=()=>{
@@ -1578,6 +1664,7 @@ function createStudioEdits(ctx) {
     const changes=plan.operations.map(op=>previewChange(plan,op,busy)).join('');
     return `<section class="ai-plan paper" data-plan="${esc(plan.id)}">
       <div class="ai-panel-heading"><h3>${esc(UI().t(heading))}</h3>${clarifying?'':`<span class="help">${esc(count)}</span>`}</div>
+      ${pair && Object.hasOwn(plan.pair,'recoveredFrom')?`<p class="help" data-pair-recovered="${esc(plan.pair.recoveredFrom ?? '')}">${esc(UI().t('来自较早审稿任务的独立预览'))}</p>`:''}
       <p class="help ai-plan-request">${esc(new Date(plan.createdAt).toLocaleTimeString())}${plan.request?` · <span data-no-translate>${esc(plan.request)}</span>`:''}</p>
       ${pair?'<div class="pair-report" data-pair-report></div>':''}
       ${changes || (pair?'':`<p class="help">${UI().t('没有实际修改。')}</p>`)}
@@ -3071,7 +3158,7 @@ function installStudio(ctx) {
         plan=deliverRecoveredModule(record,result);
         s.mode='create';
       } else if(task==='pair-review') {
-        plan=savePairResult(context,result,recovery.batch);
+        plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id);
         s.mode='pair';
         Object.assign(root.TAPairReviewPanel.selection(s,lib()),{cardId:plan.pair.cardId,bookId:plan.pair.bookId,
           entries:AI().copy(plan.pair.entryIds),manualBook:true,note:plan.request});
@@ -3128,7 +3215,7 @@ function installStudio(ctx) {
     const recordId=record?.workOrigin || record?.id;
     const peerKeys=generation ? root.TAWorkOutcomes.peerRecordKeys(generation,root.NIJANModel.history()) : [];
     const plan=root.TACreativeBatch.plan(structuredClone(lib()),kind,result,{brief:inputs.brief},{batchId,inputs,sourceKey,recordId,peerKeys});
-    await root.TAStudioDrafts.keep(plan,true);
+    await root.TAStudioDrafts.keep(plan,true,draftGuard(active));
     if(!active())throw Error('资料库已变化，请重新打开。');
     if(origin)data().plans=data().plans.filter(old=>!(old.task===plan.task && old.draftSaveError && old.operations.some(op=>
       Array.isArray(op.value?.creationRecordKeys) && op.value.creationRecordKeys.includes(origin))));
@@ -3163,7 +3250,7 @@ function installStudio(ctx) {
       }
       cancel();root.TAPlaytestPanel?.reset();
       if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
-      ctx.persistTimer=null;ctx.sessionDirty=false;ctx.state=null;
+      ctx.persistTimer=null;ctx.sessionDirty=false;ctx.storageWarning=false;ctx.state=null;
       root.TACreativeRecovery?.clear();
       try{sessionStorage.removeItem(KEY);}catch(_){}
     }, running:()=>!!ctx.controller || !!root.TAPlaytestPanel?.running(),

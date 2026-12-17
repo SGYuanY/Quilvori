@@ -325,6 +325,92 @@ test('one application owns only its new entry and script and can roll both back 
   assert.ok(commits[1].options.trash.add);
 });
 
+test('A02 shared global status scripts reject rewrites, deletion and undo across numeric/string IDs',async()=>{
+  const {ctx,editor,state,save}=workshopFixture(),ops=ctx.TALibraryActions;
+  state.lib.regexScripts=[];
+  state.lib.characters[0].stMetadata.extensions.regex_scripts=[];
+  await save();
+  const script=state.lib.regexScripts[0],card=state.lib.characters[0];
+  script.id=0;card.statusBar.scriptId='0';card.stMetadata.extensions.regex_scripts[0].id=0;
+  const peer={id:'peer',name:'Another card',statusBar:{version:1,scriptId:'0'}};
+  state.lib.characters.push(peer);
+  const before=plain(state.lib),revised={...spec,title:'My revision'};
+  await assert.rejects(save(revised),/脚本/);
+  assert.deepEqual(plain(state.lib),before);
+  const plan=ops.plan(state.lib,'regexScripts','0');
+  assert.equal(plan.refs.length,2);
+  assert.throws(()=>ops.remove(state.lib,plan),/脚本/);
+  state.lib.characters.pop();
+  const {receipt}=await save(revised);
+  state.lib.characters.push(peer);
+  const shared=plain(state.lib);
+  await assert.rejects(editor.undo(state.lib,receipt),/脚本/);
+  assert.deepEqual(plain(state.lib),shared);
+});
+
+test('A02 undo of a newly published private script returns the card to its embedded-only state',async()=>{
+  const {editor,state,save}=workshopFixture();
+  await save(spec,{script:false});
+  const before=plain(state.lib);
+  const {receipt}=await save();
+  assert.equal(state.lib.regexScripts.length,before.regexScripts.length+1);
+  await editor.undo(state.lib,receipt);
+  assert.deepEqual(plain(state.lib),before);
+});
+
+test('A03 hand-edited rule text blocks the entire application, other edits survive a rule update',async()=>{
+  const {state,commits,save}=workshopFixture();
+  await save();
+  const entry=state.lib.worldBooks[0].entries[1],original=entry.content;
+  const manual={enabled:false,order:888,depth:5,keys:['night'],stExtensions:{vendor:false}};
+  Object.assign(entry,manual,{content:'Handwritten rule.'});
+  const before=plain(state.lib),revised={...structuredClone(spec),title:'A new skin'};
+  await assert.rejects(save(revised),{code:'status-entry-edited',current:entry.content,incoming:original});
+  assert.equal(commits.length,1);
+  assert.deepEqual(plain(state.lib),before);
+  entry.content=original;
+  revised.fields[0].rule='Only after sunset.';
+  await save(revised);
+  const updated=state.lib.worldBooks[0].entries[1];
+  assert.equal(updated.id,entry.id);
+  assert.ok(updated.content.includes(revised.fields[0].rule));
+  for(const [key,value] of Object.entries(manual))assert.deepEqual(plain(updated[key]),value,key);
+  const book=state.lib.worldBooks[0];
+  await save({...revised,theme:'minimal'});
+  assert.equal(state.lib.worldBooks[0],book,'no world-book write for a skin-only change');
+});
+
+test('A03 a missing entry cannot fall back to a copy with the same legacy source marker',async()=>{
+  const {editor,state,save}=workshopFixture();
+  await save();
+  const book=state.lib.worldBooks[0],copy=book.entries[1];
+  copy.id='duplicate';copy.content='Written on the duplicate.';
+  const before=plain(state.lib);
+  await assert.rejects(save(),{code:'status-entry-missing'});
+  assert.deepEqual(plain(state.lib),before);
+  await save(spec,{world:false});
+  await assert.rejects(save(),{code:'status-entry-missing'});
+  const lib=state.lib,card=lib.characters[0];
+  await editor.save(lib,card,{...editor.load(lib,card),world:true},builder.compileStatusBar(spec),{createWorldEntry:true});
+  const [updated]=state.lib.worldBooks;
+  assert.deepEqual(plain(updated.entries[1]),plain(copy));
+  assert.equal(updated.entries.length,3);
+  assert.equal(state.lib.characters[0].statusBar.worldEntryId,updated.entries[2].id);
+});
+
+test('D01 the same card and payload under a new library identity cannot accept an old undo or draft',async()=>{
+  const {ctx,state,commits,save,editor}=workshopFixture();
+  let identity='first';
+  ctx.TALibraryDB={identity:()=>identity};
+  const {receipt}=await save(),saved=editor.load(state.lib,state.lib.characters[0]);
+  const before=plain(state.lib);
+  identity='second';state.lib=structuredClone(state.lib);
+  await assert.rejects(editor.undo(state.lib,receipt),/资料库/);
+  await assert.rejects(editor.save(state.lib,state.lib.characters[0],saved,builder.compileStatusBar(spec)),/资料库/);
+  assert.equal(commits.length,1);
+  assert.deepEqual(plain(state.lib),before);
+});
+
 test('workshop appends outside unclosed fences and only rewrites the owned paragraph on reapply',async()=>{
   const {state,save}=workshopFixture();
   const opening='Keep these notes.\r\n  ~~~~xml\r\n\r\n'+block()+'\n\nNot a complete example.';

@@ -163,6 +163,15 @@ test('a repeated replacement reuses its unchanged linked works and media without
   assert.equal(revised.changed,true);assert.notEqual(revised.work.embeddedBookId,localBook.id);
   assert.equal(revised.candidate.worldBooks.find(b=>b.id===localBook.id).description,'Revised after restore');
 });
+test('A14 legacy card rollback normalizes the editable copy without rewriting the snapshot or its extensions',()=>{
+  const {local}=fixture(),saved={id:0,name:'First edition',description:'Original text',vendor:{unknown:[false,0]}};
+  const before=structuredClone(saved);
+  const next=R.restoreSnapshot(local,'characters',saved,local.characters[0]);
+  assert.deepEqual(plain(next),{...before,tags:[],alternate_greetings:[],expressionAssetIds:[]});
+  next.tags.push('Edited');next.vendor.unknown.push('Edited');
+  assert.deepEqual(saved,before);
+  assert.throws(()=>R.restoreSnapshot(local,'characters',{...saved,tags:[false]},local.characters[0]),/tags/);
+});
 test('local snapshot rollback reviews each missing link and applies only the confirmed choices',()=>{
   const {local}=fixture(), current=local.characters[0];
   Object.assign(current,{avatarAssetId:0,expressionAssetIds:['shared','0','absent'],source:{embeddedBookId:'0'},stickerPackId:0});
