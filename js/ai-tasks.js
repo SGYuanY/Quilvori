@@ -1368,13 +1368,14 @@
   }
   function reviewBook(book, entryIds) {
     if (!book || !entryIds) return copy(book);
-    const selected = new Set(entryIds);
+    const selected = new Set(entryIds.map(root.TAStore.idKey));
+    const entries = (book.entries || []).filter(entry=>selected.has(root.TAStore.idKey(entry.id)));
     return Object.assign({}, copy(book), {
-      entries: (book.entries || []).filter((entry) => selected.has(entry.id)),
+      entries: copy(entries),
       scope: {
         mode: "selected_entries",
         totalEntries: (book.entries || []).length,
-        entryIds: [...selected],
+        entryIds: entries.map(entry=>entry.id),
       },
     });
   }

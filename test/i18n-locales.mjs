@@ -275,6 +275,18 @@ test("model provider groups, adapter diagnostics, sync and export receipts resol
     }
   }
 });
+test("N06: receipt interpolation leaves author text and double-braced SillyTavern macros intact",()=>{
+  const avatar='Alice{set}.png', set='Harbor';
+  const env=startup().context.TAI18n;
+  env.add({}, {example:{zh:'{{set}} {set} {avatar} {missing} {set} {constructor}'}});
+  for (const lang of ['zh','en','ja','ru','ko','th']) {
+    const expected=catalog.templates['stSync.quickReplySet'][lang].replace('{set}',set).replace('{avatar}',avatar);
+    assert.equal(env.t('stSync.quickReplySet',{avatar,set},lang),expected);
+    assert.equal(env.t('stSync.quickReplySet',{set,avatar},lang),expected);
+    assert.equal(env.t('example',{avatar:'$&{set}',set:'$1'},lang),'{{set}} $1 $&{set} {missing} $1 {constructor}');
+  }
+});
+
 test("Gemini connection controls, thinking summaries and terminal errors resolve in all six languages", () => {
   const keys = ['快捷填充服务商','Gemini 官方','Gemini（官方原生）','本地 Ollama 可填写任意占位密钥，例如 ollama。',
     '模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',

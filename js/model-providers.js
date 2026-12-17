@@ -277,12 +277,17 @@ var TAModelProviders;
         return { projectId: str(project_id), email: str(client_email) };
     }
     TAModelProviders.serviceAccount = serviceAccount;
-    function vertexBase(config) {
+    function vertexEndpoint(config) {
         const mode = config.vertexAuthMode, region = config.vertexRegion;
         if (mode === 'proxy') {
             const url = endpoint(config.vertexProxyUrl);
-            const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:v1\/)?publishers\/google(?:\/models)?$/, '');
-            return url.origin + path + (/\/v1(?:beta1)?$/.test(path) ? '' : '/v1') + '/publishers/google';
+            // A proxy may end at the API version, project location, publisher or models collection.
+            // Peel resource components from the right, leaving the gateway's own prefix intact.
+            const path = url.pathname.replace(/\/+$/, '').replace(/\/publishers\/google(?:\/models)?$/, '');
+            const location = path.match(/\/projects\/[^/]+\/locations\/[^/]+$/)?.[0] || '';
+            const prefix = path.slice(0, path.length - location.length);
+            const versioned = /\/v1(?:beta1)?$/.test(prefix) ? prefix : prefix + '/v1';
+            return { base: url.origin + versioned, location };
         }
         if (!['express', 'full'].includes(mode) || !TAModelProviders.vertexRegions.includes(region))
             throw fail('invalid-vertex');
@@ -292,8 +297,8 @@ var TAModelProviders;
         if (project && !projectIdPattern.test(project))
             throw fail('invalid-vertex');
         const host = region === 'global' || (mode === 'express' && project) ? '' : region + '-';
-        return 'https://' + host + 'aiplatform.googleapis.com/v1' +
-            (project ? '/projects/' + encodeURIComponent(project) + '/locations/' + region : '') + '/publishers/google';
+        return { base: 'https://' + host + 'aiplatform.googleapis.com/v1',
+            location: project ? '/projects/' + encodeURIComponent(project) + '/locations/' + region : '' };
     }
     function requireProvider(config) {
         const item = TAModelProviders.getProvider(config.providerId);
@@ -303,8 +308,10 @@ var TAModelProviders;
     }
     function providerRoot(config) {
         const provider = requireProvider(config);
-        if (provider.id === 'vertexai')
-            return vertexBase(config);
+        if (provider.id === 'vertexai') {
+            const { base, location } = vertexEndpoint(config);
+            return base + location + '/publishers/google';
+        }
         if (provider.id === 'cloudflare') {
             if (!/^[A-Za-z0-9_-]{1,128}$/.test(config.cloudflareAccountId))
                 throw fail('invalid-account');
@@ -396,6 +403,8 @@ var TAModelProviders;
     function requestUrl(config, protocol, action = 'generate', cursor = '') {
         const root = providerRoot(config), id = config.providerId, encoded = encodeURIComponent(cursor);
         if (id === 'azure') {
+            if (config.azureApiVersion === 'v1')
+                return root + '/v1/' + (action === 'models' ? 'models' : protocol === 'responses' ? 'responses' : 'chat/completions');
             const api = '?api-version=' + encodeURIComponent(config.azureApiVersion);
             if (action === 'models')
                 return root + '/models' + api;
@@ -578,8 +587,15 @@ var TAModelProviders;
         const id = geminiModelId(config.model), input = geminiInput(messages);
         if (!id)
             throw fail('no-model');
+        if (config.providerId === 'vertexai') {
+            if (!input.contents.length && !input.systemInstruction)
+                return null;
+            // Vertex's optional model field accepts a project resource, never a gateway URL.
+            const { location } = vertexEndpoint(config);
+            return { ...input, ...(location && { model: location.slice(1) + '/publishers/google/models/' + id }) };
+        }
         if (input.contents.length) {
-            const model = config.providerId === 'vertexai' ? providerRoot(config).split('/v1/').at(-1) + '/models/' + id : 'models/' + id;
+            const model = 'models/' + id;
             return input.systemInstruction ? { generateContentRequest: { model, ...input } } : { contents: input.contents };
         }
         if (input.systemInstruction)
@@ -625,15 +641,25 @@ var TAModelProviders;
                 ...(effort !== 'auto' ? { reasoning: { effort } } : {}) };
         }
         const body = { model: config.model, messages: openAIInput(messages, false), stream: true };
-        if (config.providerId === 'azure')
-            delete body.model; // Deployment is part of the Chat URL.
+        if (config.providerId === 'azure') {
+            if (config.azureApiVersion === 'v1')
+                body.model = config.azureDeployment;
+            else
+                delete body.model; // Date-versioned Chat URLs already specify the deployment.
+        }
         if (limit)
             body[protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens'] = limit;
         if (json)
             body.response_format = { type: 'json_object' };
         if (creative)
             body.temperature = config.temperature;
-        if (protocol !== 'cohere' && effort !== 'auto')
+        if (protocol === 'cohere') {
+            if (effort === 'none')
+                body.thinking = { type: 'disabled' };
+            else if (effort !== 'auto')
+                throw new Error(tr(TAModelProviders.unsupportedEffort));
+        }
+        else if (effort !== 'auto')
             body.reasoning_effort = effort;
         return body;
     }
@@ -972,12 +998,21 @@ var TAModelProviders;
         if (reason !== 'COMPLETE' && reason !== 'STOP_SEQUENCE')
             throw incomplete(truncated);
     }
-    function receiveCohere(value, record) {
-        const delta = obj(value.delta), content = obj(obj(delta.message).content);
-        if (value.type === 'content-delta' || value.type === 'content-start') {
-            append(record, str(content.thinking), true);
-            append(record, str(content.text));
+    function cohereContent(content, record) {
+        for (const item of Array.isArray(content) ? content : [content]) {
+            const block = obj(item);
+            if (block.type === 'thinking')
+                append(record, str(block.thinking) || piece(item), true);
+            else {
+                append(record, str(block.thinking), true);
+                append(record, piece(item));
+            }
         }
+    }
+    function receiveCohere(value, record) {
+        const delta = obj(value.delta);
+        if (value.type === 'content-delta' || value.type === 'content-start')
+            cohereContent(obj(delta.message).content, record);
         if (value.type !== 'message-end')
             return false;
         cohereStop({ ...value, ...delta }, record);
@@ -1006,7 +1041,7 @@ var TAModelProviders;
             const message = obj(data.message);
             if (!Array.isArray(message.content) && typeof message.content !== 'string')
                 throw fail('protocol-error');
-            append(record, piece(message.content));
+            cohereContent(message.content, record);
             cohereStop(data, record);
         }
         else {
@@ -1113,8 +1148,10 @@ var TAModelProviders;
             return { text: record.output, reasoning: record.reasoning };
         }
         const responses = responseStream(record);
-        let finished = false, choiceFinished = false;
+        let finished = false, choiceFinished = false, chatStopped = false, trailerExpired = false;
         function receive(raw, type) {
+            if (type === 'error' && (!raw || raw === '[DONE]'))
+                throw new Error(tr(notFinished));
             if (!raw)
                 return;
             if (raw === '[DONE]') {
@@ -1122,10 +1159,24 @@ var TAModelProviders;
                     finished = true;
                 return;
             }
-            const data = parseJson(raw);
-            if (type && isObject(data) && !data.type)
+            let data;
+            try {
+                data = parseJson(raw);
+            }
+            catch (error) {
+                // Only the optional accounting frame may be cut short by our own deadline.
+                // Natural EOF, provider errors and partial content still fail closed.
+                if (trailerExpired && (!type || type === 'message' || type === 'usage') &&
+                    /"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) &&
+                    !/"(?:error|finish_reason|delta|message|type)"\s*:|"choices"\s*:\s*\[\s*\{/.test(raw))
+                    return;
+                throw error;
+            }
+            if (type && isObject(data) && (!data.type || type === 'error'))
                 data.type = type;
             const value = frame(data);
+            if (chatStopped && obj(value.usage).error)
+                frame(obj(value.usage));
             if (protocol === 'gemini')
                 choiceFinished = receiveGemini(value, record) || choiceFinished;
             else if (protocol === 'cohere')
@@ -1149,6 +1200,8 @@ var TAModelProviders;
             }
             else if (protocol === 'chat') {
                 choiceFinished = chatStream(value, record) || choiceFinished;
+                if (obj(list(value.choices)[0]).finish_reason === 'stop' && record.output.trim())
+                    chatStopped = true;
                 if (ndjson && value.done === true)
                     finished = true;
             }
@@ -1202,7 +1255,10 @@ var TAModelProviders;
                     line('');
             }
             if (!eof && choiceFinished && !finished)
-                activity.waitForTrailer?.(endRead);
+                activity.waitForTrailer?.(() => {
+                    trailerExpired = chatStopped;
+                    endRead();
+                });
             return finished;
         }, interrupted);
         if (!finished && !choiceFinished)
@@ -1219,6 +1275,9 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['Cohere 支持跟随模型或关闭推理。','For Cohere, use the model default or turn reasoning off.','Cohere ではモデルの既定設定を使うか、推論をオフにできます。','Для Cohere можно оставить настройки модели по умолчанию или отключить рассуждения.','Cohere에서는 모델 기본값을 사용하거나 추론을 끌 수 있습니다.','สำหรับ Cohere ให้ใช้ค่าเริ่มต้นของโมเดลหรือปิดการให้เหตุผล'],
+    ['模型目录缓存空间有限。重新打开后，请连接以查看完整列表。','Model cache space is limited. Reconnect after reopening to see the full list.','モデル一覧のキャッシュ容量が限られています。次回は再接続すると一覧をすべて表示できます。','Место для кеша моделей ограничено. После перезапуска подключитесь снова, чтобы увидеть весь список.','모델 목록의 캐시 공간이 부족합니다. 다시 열면 연결하여 전체 목록을 확인하세요.','พื้นที่แคชรายการโมเดลมีจำกัด เมื่อเปิดใหม่ ให้เชื่อมต่ออีกครั้งเพื่อดูรายการทั้งหมด'],
+    ['存储空间不足，模型配置未保存。请释放空间后重试。','There is not enough storage to save the model settings. Free up space and try again.','空き容量不足のため、モデル設定を保存できませんでした。空き容量を確保してから再試行してください。','Не хватает места для сохранения настроек модели. Освободите место и повторите попытку.','저장 공간이 부족해 모델 설정을 저장하지 못했습니다. 공간을 확보한 후 다시 시도하세요.','พื้นที่จัดเก็บไม่พอ จึงบันทึกการตั้งค่าโมเดลไม่ได้ โปรดเพิ่มพื้นที่ว่างแล้วลองอีกครั้ง'],
     ['切换提供方会保留此配置的密钥和请求头。要单独保存另一套凭据，请新建配置。','Switching providers keeps this profile’s key and headers. Create a new profile to use separate credentials.','提供元を切り替えても、この設定のキーとヘッダーは残ります。別の認証情報を使うときは設定を新規作成してください。','При смене поставщика ключ и заголовки сохраняются в этом профиле. Для других учётных данных создайте новый профиль.','제공업체를 바꿔도 이 프로필의 키와 헤더가 유지됩니다. 다른 인증 정보를 따로 저장하려면 새 프로필을 만드세요.','เมื่อเปลี่ยนผู้ให้บริการ โปรไฟล์นี้จะยังเก็บคีย์และส่วนหัวเดิมไว้ หากต้องการใช้ข้อมูลยืนยันตัวตนแยกกัน ให้สร้างโปรไฟล์ใหม่'],
     ['撤销本次输入','Discard this input','今回の入力を取り消す','Отменить ввод','이번 입력 취소','ยกเลิกข้อมูลที่เพิ่งป้อน'],
     ['Ollama 密钥可留空，无需填写占位词 ollama。','Leave the Ollama key blank. The placeholder “ollama” is optional.','Ollama のキー欄は空で構いません。仮の「ollama」は不要です。','Поле ключа Ollama можно оставить пустым. Вводить «ollama» не нужно.','Ollama 키는 비워 두세요. 임시 값인 “ollama”를 입력할 필요가 없습니다.','เว้นช่องคีย์ Ollama ว่างได้ ไม่ต้องใส่คำว่า “ollama” แทนคีย์'],
@@ -1392,11 +1451,29 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     const keyRebuild=host.querySelector('#model-key-rebuild'),review=host.querySelector('#model-key-rebuild-review');
     const confirmRebuild=host.querySelector('#model-key-rebuild-confirm'),cancelRebuild=host.querySelector('#model-key-rebuild-cancel');
     const modelGeneration=api.credentialStatus().generation;
+    const connect=field('set-connect'), test=field('set-test');
+    let requestVersion=0, testController, connectController;
+    function resetRequests() {
+      requestVersion++;
+      testController?.abort();
+      connectController?.abort();
+      testController=connectController=null;
+      const status=api.credentialStatus();
+      test.disabled=connect.disabled=status.locked || status.opening;
+      reply.textContent='';
+      connectStatus.textContent=tr('点连接后，从接口列出的模型里选一个。不用手填名称。');
+    }
+    function currentRequest(version) {
+      return connected() && requestVersion===version && api.credentialStatus().generation===modelGeneration &&
+        api.profiles().some(row=>row.active && row.id===profileId);
+    }
     let reviewedToken=null;
     function paintKeyStatus(){
       const status=api.credentialStatus();
       keyNote.textContent=tr(status.issue || (status.opening?'正在解锁保存的密钥…':status.pending?'正在保护模型密钥…':
         root.nijanDesktop?'模型密钥由操作系统保护。':'模型密钥使用此浏览器的本地加密密钥保护。'));
+      if (status.catalogWarning && !status.issue && !status.opening && !status.pending)
+        keyNote.textContent+=' '+tr(status.catalogWarning);
       keyRetry.hidden=!status.issue;
       keyRetry.disabled=status.opening;
       keyRebuild.hidden=!status.recoverable;
@@ -1417,6 +1494,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     function keyEvent(){
       if(!keyNote.isConnected){root.removeEventListener('quilvori-credential-status',keyEvent);return;}
       const status=api.credentialStatus();
+      if (status.generation!==modelGeneration) resetRequests();
       if(!status.opening && status.generation!==modelGeneration){queueMicrotask(refreshCredentialsForm);return;}
       paintKeyStatus();
     }
@@ -1455,7 +1533,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       try { flushSettings(); reopen(); }
       catch (error) { restoreSetting(error); }
     }
-    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
+    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} resetRequests(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
     choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
     host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
     function saveModel(patch) {
@@ -1478,8 +1556,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       const reasoningHelp = {
         gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
         anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
+        cohere:'Cohere 支持跟随模型或关闭推理。',
       };
-      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[host.querySelector('#set-protocol').value] ||
+      const reasoning=field('set-reasoning');
+      for (const option of reasoning.options)
+        option.disabled=protocol.value==='cohere' && !['auto','none'].includes(option.value);
+      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[protocol.value] ||
         '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
     };
     function paintModels(names, selected) {
@@ -1504,7 +1586,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     }
     const selectedModelId = config => config.protocol === 'gemini' ? providers.geminiModelId(config.model) : config.model;
     const selected = selectedModelId(model);
-    paintModels([...new Set([...api.rememberedModels(),selected].filter(Boolean))],selected);
+    paintModels([...new Set([...api.rememberedModels({current:true}),selected].filter(Boolean))],selected);
     paintInfo();
 
     function paintProvider() {
@@ -1552,7 +1634,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       headers.append(row);
       const [keyInput,valueInput,remove]=row.children;
       keyInput.value=name; valueInput.value=value;
-      keyInput.oninput=valueInput.oninput=scheduleSettings;
+      keyInput.oninput=valueInput.oninput=scheduleTarget;
       remove.onclick=guardSetting(()=>{row.remove();flushSettings();field('model-header-add').focus();});
       return keyInput;
     }
@@ -1592,6 +1674,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     }
     // Never put a decrypted account back into the DOM. A bad replacement leaves the saved account intact.
     function replaceAccount(text) {
+      resetRequests();
       accountInput.value='';
       accountError='';
       try {
@@ -1644,8 +1727,8 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow'].includes(key))) {
-          paintModels(api.rememberedModels(),selectedModelId(saved));
-          connectStatus.textContent=tr('点连接后，从接口列出的模型里选一个。不用手填名称。');
+          resetRequests();
+          paintModels(api.rememberedModels({current:true}),selectedModelId(saved));
         }
         paintProvider();
         paintKeyStatus();
@@ -1655,6 +1738,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       return !!customHeaders && !(provider.value==='vertexai' && mode.value==='full' && accountError);
     }
     const guardedFlush=guardSetting(flushSettings);
+    // Invalidate immediately, even before the debounced settings write.
+    function scheduleTarget() { resetRequests(); scheduleSettings(); }
+    function normalizeEffort() {
+      const reasoning=field('set-reasoning');
+      if (protocol.value==='cohere' && !['auto','none'].includes(reasoning.value)) reasoning.value='auto';
+    }
     function chooseProvider(id) {
       const item=providers.getProvider(id);
       if (!item) return;
@@ -1662,6 +1751,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       provider.value=item.id;
       base.value=item.baseUrl;
       protocol.value=item.protocol;
+      normalizeEffort();
       paintProvider();
       guardedFlush();
     }
@@ -1670,8 +1760,9 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     for (const id of Object.keys(values)) {
       if (id==='set-provider') continue;
       if (field(id).tagName==='SELECT') field(id).onchange=guardedFlush;
-      else field(id).oninput=scheduleSettings;
+      else field(id).oninput=id==='set-temp' ? scheduleSettings : scheduleTarget;
     }
+    protocol.onchange=()=>{normalizeEffort();guardedFlush();};
     allowEmpty.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
     windowInput.oninput=scheduleSettings;
@@ -1680,7 +1771,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       windowInput.value = '';
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=''; scheduleSettings(); };
+    modelId.oninput = () => { windowInput.value=''; scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();
@@ -1706,25 +1797,29 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       } catch (error) { restoreSetting(error); }
       return false;
     }
-    const connect=field('set-connect'), test=field('set-test');
     connect.onclick=async()=>{
       if (connect.disabled || !readyToSend(connectStatus)) return;
+      const version=requestVersion;
+      connectController=new AbortController();
       connect.disabled=true;
       connectStatus.textContent=tr('正在读取模型列表…');
       try {
-        const {provider,protocol,models,selectedModel}=await api.connect();
+        const {provider,protocol,models,selectedModel}=await api.connect({signal:connectController.signal});
+        if (!currentRequest(version)) return;
         const message=tr('model.connected',{provider,count:models.length});
         const selected=selectedModel || tr('未选用');
         const detail=[message,tr('接口协议')+' · '+protocol,tr('选用模型')+' · '+selected].join('\n');
         toast(message,{kind:'success',category:'ai',event:'模型连接成功',title:tr('模型连接成功'),detail,
           models,model:selectedModel,protocol,settings:true,showDetails:true});
-        if (!connected()) return;
         paintModels(models,selectedModel);
         paintInfo();
         connectStatus.textContent=models.length ? message : tr('连上了，但接口没有返回模型。');
-      } catch (error) { problem(connectStatus,error.message || tr('连接失败')); }
+      } catch (error) { if (currentRequest(version)) problem(connectStatus,error.message || tr('连接失败')); }
       finally {
-        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) connect.disabled=false;
+        if (currentRequest(version)) {
+          connectController=null;
+          if (!api.credentialStatus().locked && !api.credentialStatus().opening) connect.disabled=false;
+        }
       }
     };
     test.onclick=async()=>{
@@ -1734,9 +1829,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       flyPlane(test);
       test.disabled=true;
       reply.textContent=tr('正在发送…');
-      const {signal}=new AbortController();
+      const version=requestVersion;
+      testController=new AbortController();
+      const {signal}=testController;
       try {
         const text=await api.testMessage(field('set-ping').value,{signal});
+        if (!currentRequest(version)) return;
         const task=api.recordFor(signal);
         const name=providers.providerLabel(providers.getProvider(config.providerId));
         const message=tr('model.tested',{provider:name,model:config.model});
@@ -1746,9 +1844,14 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
           model:config.model,protocol,showDetails:true});
         const safe=root.TASystemMessagePanel?.clean(text) ?? text;
         reply.textContent=safe.trim() ? tr('收到回复：')+'\n'+safe : tr('没有收到回复。');
-      } catch (error) { problem(reply,error.message || tr('没有收到回复。'),api.recordFor(signal)?.id); }
+      } catch (error) {
+        if (currentRequest(version)) problem(reply,error.message || tr('没有收到回复。'),api.recordFor(signal)?.id);
+      }
       finally {
-        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) test.disabled=false;
+        if (currentRequest(version)) {
+          testController=null;
+          if (!api.credentialStatus().locked && !api.credentialStatus().opening) test.disabled=false;
+        }
       }
     };
     function finish() {
@@ -1764,6 +1867,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       if (!status.locked && !status.opening) await api.flushCredentials();
     }
     function detach() {
+      resetRequests();
       root.removeEventListener('quilvori-credential-status',keyEvent);
       host.keyStatusListener=null;
     }

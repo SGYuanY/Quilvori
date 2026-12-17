@@ -63,23 +63,31 @@
     return root.TAPng.embedChara(new Uint8Array(await blob.arrayBuffer()),text);
   }
 
+  function cardExport(character) {
+    return root.TASystemMessagePanel?.beginExport({kind:'character',id:character.id,name:character.name});
+  }
+
   async function exportCharacterPng(character, book) {
-    UI.downloadBlob(`${UI.safeName(character.name)}.png`, new Blob([await makeCardPng(character,book)], { type: 'image/png' }));
+    const transaction = cardExport(character), filename = UI.safeName(character.name)+'.png';
+    UI.downloadBlob(filename, new Blob([await makeCardPng(character,book)], { type: 'image/png' }), {transaction});
+    return {filename,transaction};
   }
 
   async function exportCharacterJson(character,book,includeExpressions) {
+    const transaction = cardExport(character);
     const filename = UI.safeName(character.name)+'.json';
     const pack = Store.byId(UI.state.lib.stickerPacks,character.stickerPackId);
     try {
       const card = F.characterToCard(character,book);
-      UI.downloadJson(filename,card);
+      UI.downloadJson(filename,card,{transaction});
     } catch (error) {
-      UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error'});
+      UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error',transaction});
       return;
     }
     const requested = UI.t('export.cardRequested',{format:'JSON'}), message = requested+' '+UI.t(cardImportTip);
-    UI.toast(requested,{kind:'info'}); UI.showExport(filename,message);
-    if (pack && includeExpressions) await exportStickerFiles(pack,character.name,{filename,message});
+    UI.showExport(filename,message,transaction);
+    UI.toast(requested,{kind:'info',transaction});
+    if (pack && includeExpressions) await exportStickerFiles(pack,character.name,{filename,message,transaction});
   }
 
   function portraitRecovery(toolbar,character,bookOf) {
@@ -264,11 +272,11 @@
       if(workLinks){workLinks.remove();workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);}
     });
     stage.querySelector('[data-act="json"]').onclick = () => exportCharacterJson(character,bookOf(),true);
-    stage.querySelector('[data-act="png"]').onclick = () => exportCharacterPng(character, bookOf()).then(() => {
+    stage.querySelector('[data-act="png"]').onclick = () => exportCharacterPng(character, bookOf()).then(({filename,transaction}) => {
       const message = UI.t('export.cardRequested', {format:'PNG'});
-      UI.toast(message, {kind:'info'});
       if(toolbar.isConnected) toolbar.querySelector('.card-portrait-recovery')?.remove();
-      UI.showExport(`${UI.safeName(character.name)}.png`, message+' '+UI.t(cardImportTip));
+      UI.showExport(filename, message+' '+UI.t(cardImportTip),transaction);
+      UI.toast(message, {kind:'info',transaction});
     }).catch(error => {
       if(!recoverPortrait(error)) UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error'});
     });

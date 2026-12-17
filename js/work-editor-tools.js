@@ -538,9 +538,11 @@
 
 
   async function exportStickerFiles(pack, characterName, cardReceipt) {
+    const transaction = cardReceipt?.transaction ?? root.TASystemMessagePanel?.beginExport();
+    const filename = cardReceipt?.filename || pack.name;
     const report = (message, kind) => {
-      UI.toast(message, {kind});
-      UI.showExport(cardReceipt?.filename || pack.name, [cardReceipt?.message, message].filter(Boolean).join(' '));
+      UI.showExport(filename, [cardReceipt?.message, message].filter(Boolean).join(' '),transaction);
+      UI.toast(message, {kind,transaction,showDetails:true});
     };
     const stickers = pack.stickers || [];
     if (!stickers.length) {

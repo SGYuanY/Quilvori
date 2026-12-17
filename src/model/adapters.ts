@@ -168,20 +168,25 @@ namespace TAModelProviders {
         (token_uri!==undefined && token_uri!=='https://oauth2.googleapis.com/token')) throw fail('invalid-service-account');
     return {projectId:str(project_id),email:str(client_email)};
   }
-  function vertexBase(config:Config) {
+  function vertexEndpoint(config:Config) {
     const mode=config.vertexAuthMode, region=config.vertexRegion;
     if (mode==='proxy') {
       const url=endpoint(config.vertexProxyUrl);
-      const path=url.pathname.replace(/\/+$/,'').replace(/\/(?:v1\/)?publishers\/google(?:\/models)?$/,'');
-      return url.origin+path+(/\/v1(?:beta1)?$/.test(path) ? '' : '/v1')+'/publishers/google';
+      // A proxy may end at the API version, project location, publisher or models collection.
+      // Peel resource components from the right, leaving the gateway's own prefix intact.
+      const path=url.pathname.replace(/\/+$/,'').replace(/\/publishers\/google(?:\/models)?$/,'');
+      const location=path.match(/\/projects\/[^/]+\/locations\/[^/]+$/)?.[0] || '';
+      const prefix=path.slice(0,path.length-location.length);
+      const versioned=/\/v1(?:beta1)?$/.test(prefix) ? prefix : prefix+'/v1';
+      return {base:url.origin+versioned,location};
     }
     if (!['express','full'].includes(mode) || !vertexRegions.includes(region)) throw fail('invalid-vertex');
     if (mode==='full' && (!app.nijanDesktop?.vertexAccessToken || !app.nijanDesktop.modelRequest)) throw fail('desktop-required');
     const project=mode==='full' ? serviceAccount(config.vertexServiceAccount).projectId : config.vertexProjectId;
     if (project && !projectIdPattern.test(project)) throw fail('invalid-vertex');
     const host=region==='global' || (mode==='express' && project) ? '' : region+'-';
-    return 'https://'+host+'aiplatform.googleapis.com/v1'+
-      (project ? '/projects/'+encodeURIComponent(project)+'/locations/'+region : '')+'/publishers/google';
+    return {base:'https://'+host+'aiplatform.googleapis.com/v1',
+      location:project ? '/projects/'+encodeURIComponent(project)+'/locations/'+region : ''};
   }
   function requireProvider(config:Config) {
     const item=getProvider(config.providerId);
@@ -190,7 +195,10 @@ namespace TAModelProviders {
   }
   export function providerRoot(config:Config) {
     const provider=requireProvider(config);
-    if (provider.id==='vertexai') return vertexBase(config);
+    if (provider.id==='vertexai') {
+      const {base,location}=vertexEndpoint(config);
+      return base+location+'/publishers/google';
+    }
     if (provider.id==='cloudflare') {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(config.cloudflareAccountId)) throw fail('invalid-account');
       return provider.baseUrl+'/'+encodeURIComponent(config.cloudflareAccountId)+'/ai/v1';
@@ -254,6 +262,8 @@ namespace TAModelProviders {
   export function requestUrl(config:Config, protocol:WireProtocol, action:'generate'|'count'|'models'='generate', cursor='') {
     const root=providerRoot(config), id=config.providerId, encoded=encodeURIComponent(cursor);
     if (id==='azure') {
+      if (config.azureApiVersion==='v1')
+        return root+'/v1/'+(action==='models' ? 'models' : protocol==='responses' ? 'responses' : 'chat/completions');
       const api='?api-version='+encodeURIComponent(config.azureApiVersion);
       if (action==='models') return root+'/models'+api;
       return root+(protocol==='responses' ? '/responses' : '/deployments/'+encodeURIComponent(config.azureDeployment)+'/chat/completions')+api;
@@ -403,8 +413,14 @@ namespace TAModelProviders {
     if (config.protocol==='anthropic') return {model:config.model,...anthropicInput(messages)};
     const id=geminiModelId(config.model), input=geminiInput(messages);
     if (!id) throw fail('no-model');
+    if (config.providerId==='vertexai') {
+      if (!input.contents.length && !input.systemInstruction) return null;
+      // Vertex's optional model field accepts a project resource, never a gateway URL.
+      const {location}=vertexEndpoint(config);
+      return {...input,...(location && {model:location.slice(1)+'/publishers/google/models/'+id})};
+    }
     if (input.contents.length) {
-      const model=config.providerId==='vertexai' ? providerRoot(config).split('/v1/').at(-1)+'/models/'+id : 'models/'+id;
+      const model='models/'+id;
       return input.systemInstruction ? {generateContentRequest:{model,...input}} : {contents:input.contents};
     }
     if (input.systemInstruction) return {contents:[{role:'user',parts:input.systemInstruction.parts}]};
@@ -445,11 +461,17 @@ namespace TAModelProviders {
         ...(effort!=='auto' ? {reasoning:{effort}} : {})};
     }
     const body:Dict={model:config.model,messages:openAIInput(messages,false),stream:true};
-    if (config.providerId==='azure') delete body.model; // Deployment is part of the Chat URL.
+    if (config.providerId==='azure') {
+      if (config.azureApiVersion==='v1') body.model=config.azureDeployment;
+      else delete body.model; // Date-versioned Chat URLs already specify the deployment.
+    }
     if (limit) body[protocol==='cohere'?'max_tokens':'max_completion_tokens']=limit;
     if (json) body.response_format={type:'json_object'};
     if (creative) body.temperature=config.temperature;
-    if (protocol!=='cohere' && effort!=='auto') body.reasoning_effort=effort;
+    if (protocol==='cohere') {
+      if (effort==='none') body.thinking={type:'disabled'};
+      else if (effort!=='auto') throw new Error(tr(unsupportedEffort));
+    } else if (effort!=='auto') body.reasoning_effort=effort;
     return body;
   }
 
@@ -723,12 +745,20 @@ namespace TAModelProviders {
     if (['TOXIC','SAFETY','CONTENT_FILTER'].includes(reason)) throw blocked();
     if (reason!=='COMPLETE' && reason!=='STOP_SEQUENCE') throw incomplete(truncated);
   }
-  function receiveCohere(value:Dict, record:StreamRecord) {
-    const delta=obj(value.delta), content=obj(obj(delta.message).content);
-    if (value.type==='content-delta' || value.type==='content-start') {
-      append(record,str(content.thinking),true);
-      append(record,str(content.text));
+  function cohereContent(content:unknown, record:StreamRecord) {
+    for (const item of Array.isArray(content) ? content : [content]) {
+      const block=obj(item);
+      if (block.type==='thinking') append(record,str(block.thinking) || piece(item),true);
+      else {
+        append(record,str(block.thinking),true);
+        append(record,piece(item));
+      }
     }
+  }
+  function receiveCohere(value:Dict, record:StreamRecord) {
+    const delta=obj(value.delta);
+    if (value.type==='content-delta' || value.type==='content-start')
+      cohereContent(obj(delta.message).content,record);
     if (value.type!=='message-end') return false;
     cohereStop({...value,...delta},record);
     return true;
@@ -749,7 +779,7 @@ namespace TAModelProviders {
     } else if (protocol==='cohere') {
       const message=obj(data.message);
       if (!Array.isArray(message.content) && typeof message.content!=='string') throw fail('protocol-error');
-      append(record,piece(message.content));
+      cohereContent(message.content,record);
       cohereStop(data,record);
     } else {
       if (protocol==='chat' && !Array.isArray(data.choices)) throw fail('protocol-error');
@@ -836,16 +866,27 @@ namespace TAModelProviders {
       return {text:record.output,reasoning:record.reasoning};
     }
     const responses=responseStream(record);
-    let finished=false, choiceFinished=false;
+    let finished=false, choiceFinished=false, chatStopped=false, trailerExpired=false;
     function receive(raw:string, type:string) {
+      if (type==='error' && (!raw || raw==='[DONE]')) throw new Error(tr(notFinished));
       if (!raw) return;
       if (raw==='[DONE]') {
         if (protocol==='chat' || (protocol==='gemini' && choiceFinished)) finished=true;
         return;
       }
-      const data=parseJson(raw);
-      if (type && isObject(data) && !data.type) data.type=type;
+      let data:unknown;
+      try { data=parseJson(raw); }
+      catch (error) {
+        // Only the optional accounting frame may be cut short by our own deadline.
+        // Natural EOF, provider errors and partial content still fail closed.
+        if (trailerExpired && (!type || type==='message' || type==='usage') &&
+            /"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) &&
+            !/"(?:error|finish_reason|delta|message|type)"\s*:|"choices"\s*:\s*\[\s*\{/.test(raw)) return;
+        throw error;
+      }
+      if (type && isObject(data) && (!data.type || type==='error')) data.type=type;
       const value=frame(data);
+      if (chatStopped && obj(value.usage).error) frame(obj(value.usage));
       if (protocol==='gemini') choiceFinished=receiveGemini(value,record) || choiceFinished;
       else if (protocol==='cohere') finished=receiveCohere(value,record);
       else if (protocol==='anthropic') {
@@ -860,6 +901,7 @@ namespace TAModelProviders {
         if (value.type==='message_stop') finished=true;
       } else if (protocol==='chat') {
         choiceFinished=chatStream(value,record) || choiceFinished;
+        if (obj(list(value.choices)[0]).finish_reason==='stop' && record.output.trim()) chatStopped=true;
         if (ndjson && value.done===true) finished=true;
       } else finished=responses(value);
     }
@@ -892,7 +934,10 @@ namespace TAModelProviders {
       buffer=buffer.slice(start);
       scanned=buffer.length;
       if (eof && !finished) { if (buffer) line(buffer); if (!finished) line(''); }
-      if (!eof && choiceFinished && !finished) activity.waitForTrailer?.(endRead);
+      if (!eof && choiceFinished && !finished) activity.waitForTrailer?.(()=>{
+        trailerExpired=chatStopped;
+        endRead();
+      });
       return finished;
     },interrupted);
     if (!finished && !choiceFinished) throw incomplete(interrupted);

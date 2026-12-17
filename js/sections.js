@@ -348,17 +348,21 @@
     if(lib.sections.format.on && set?.replies.length)add('QuickReplies/'+bundle.quickReplyFilename(set.name),formats.qrToExport(set));
     return {mode:'inject',files,presets,regex:formats.regexToExport(works.regexScripts)};
   }
-  function transferSections(download) {
+  async function transferSections(download) {
+    const transaction=download ? root.TASystemMessagePanel?.beginExport(null) : undefined;
     try {
       const assets=syncPackage(UI.state.lib);
       if(!assets.files.length && !assets.presets.length && !assets.regex.length) {
         UI.toast(UI.t('请先启用需要同步的段落。'));
         return;
       }
-      if (download) return root.TAStPack.download(assets.presets[0]?.name || manuscript('叙翎集段落',root.TAI18n.prefs.lang),assets);
+      if (download) {
+        const name=assets.presets[0]?.name || manuscript('叙翎集段落',root.TAI18n.prefs.lang);
+        return await root.TAStPack.download(name,assets,{transaction});
+      }
       root.TAStSyncPanel.open({...assets,note:UI.t('优先使用资料库中的作品，缺少的启用项按当前段落生成。仅停用有本机生成或同步记录的提示词块。资料库不会被修改。')});
     } catch(error) {
-      UI.toast(root.TAStPack.message(error),{kind:'error'});
+      UI.toast(root.TAStPack.message(error),{kind:error.code==='download-cancelled'?'warning':'error',transaction});
     }
   }
   function render(stage) {

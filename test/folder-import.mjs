@@ -215,4 +215,25 @@ await test('malformed books cannot partially enter the library; explicit empty b
  assert.equal(result.report.cards,1);assert.equal(result.report.books,2);assert.equal(result.report.failed.length,2);
  assert.equal(result.library.worldBooks.reduce((n,b)=>n+b.entries.length,0),1);
 });
+await test('rescans preserve a manually assigned zero avatar, including a pending thumbnail retry',async()=>{
+  for(const id of [0,'0'])for(const avatar of [0,'0'])for(const pending of [false,true]){
+    const value=card('Aster'), png=portrait([1,2,3],value), paths={cards:'/cards'};
+    const files=pending?{'/cards/a.png':png}:{'/cards/a.json':json(value)};
+    const {library}=await I.importAll(S.emptyLibrary(),paths,adapter(files),{avatarBudget:0});
+    const original=library.characters[0];
+    assert.equal(!!original.folderAvatarPending,pending);
+    original.id=id;original.avatarAssetId=avatar;
+    Object.values(library.settings.folderImports)[0].id=id===0?'0':0;
+    const own={id:avatar===0?'0':0,kind:'avatar',name:'Hand-picked',dataUrl:'data:image/png;base64,'+Buffer.from(pixel).toString('base64')};
+    library.assets.push(own);
+    const again=await I.importAll(library,paths,adapter({...files,'/cards/a.png':png}));
+    const kept=S.byId(again.library.characters,id);
+    assert.equal(kept.avatarAssetId,avatar);
+    assert.deepEqual(S.byId(again.library.assets,avatar),own);
+    assert.equal(kept.folderAvatarPending,undefined);
+    assert.equal(again.report.cards,pending?0:1);
+    assert.equal(again.library.assets.length,pending?1:2);
+    assert.equal(again.report.failed.length,0);
+  }
+});
 console.log(`${total} folder import checks passed`);

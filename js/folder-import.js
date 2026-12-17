@@ -117,16 +117,18 @@
     return {dataUrl:'data:image/png;base64,' + btoa(binary), mime:'image/png', bytes:bytes.length};
   }
   function cardScanner(library, sources, options, report, adoptBook) {
-    const variants = new Map(), origins = new Map(), byId = new Map(), assets = new Map(library.assets.map(asset => [asset.id, asset]));
+    const keyOf=root.TAStore.idKey;
+    const variants = new Map(), origins = new Map(), byId = new Map(), assets = new Map(library.assets.map(asset => [keyOf(asset.id), asset]));
+    const hasAvatar=card=>assets.has(keyOf(card.avatarAssetId));
     const originalArt = new Map(), jsonCards = new Set();
     let remaining = options.avatarBudget ?? 750000;
     for (const [path, source] of Object.entries(sources)) {
-      if (source?.kind === 'cards' && /\.json$/i.test(path)) jsonCards.add(source.id);
+      if (source?.kind === 'cards' && /\.json$/i.test(path)) jsonCards.add(keyOf(source.id));
     }
     function index(card, key) {
       if (!variants.has(key)) variants.set(key, []);
       variants.get(key).push(card);
-      byId.set(card.id, card);
+      byId.set(keyOf(card.id), card);
     }
     function rememberOrigin(card, hash) {
       if (!origins.has(hash)) origins.set(hash, new Set());
@@ -139,7 +141,7 @@
     }
 
     return async function scan(file, bytes, hash, previous) {
-      const priorCard = byId.get(previous?.id), png = /\.png$/i.test(file.name);
+      const priorCard = byId.get(keyOf(previous?.id)), png = /\.png$/i.test(file.name);
       const sameFile = priorCard && previous.hash === hash;
       if (sameFile && (!png || (previous.portraitHash && previous.portraitHash === priorCard.folderPortraitHash && !priorCard.folderAvatarPending))) {
         report.unchanged++;
@@ -150,7 +152,7 @@
       const thumb = () => thumbnail ||= Promise.resolve().then(() => options.makeAvatar?.(bytes)).catch(() => null);
       async function matchesPortrait(card) {
         if (card.folderPortraitHash) return card.folderPortraitHash === portraitHash;
-        const asset = assets.get(card.avatarAssetId);
+        const asset = assets.get(keyOf(card.avatarAssetId));
         if (!asset?.dataUrl) return false;
         if (asset.dataUrl.startsWith('data:image/png;base64,')) {
           if (!originalArt.has(asset.id)) {
@@ -172,7 +174,7 @@
         const id = root.TAStore.uid('asset');
         const asset = {...avatar, id, name:card.name + ' · 头像', kind:'avatar', createdAt:new Date().toISOString(),
           ...(avatar===small ? {folderPortraitPreview:true} : {})};
-        assets.set(id, asset);
+        assets.set(keyOf(id), asset);
         library.assets.push(asset);
         card.avatarAssetId = id;
         delete card.folderAvatarPending;
@@ -183,7 +185,7 @@
         priorCard.folderPortraitHash = portraitHash;
         previous.portraitHash = portraitHash;
         if (priorCard.folderAvatarPending) {
-          if (priorCard.avatarAssetId) delete priorCard.folderAvatarPending;
+          if (hasAvatar(priorCard)) delete priorCard.folderAvatarPending;
           else await attachPortrait(priorCard);
         }
         report.unchanged++;
@@ -207,7 +209,7 @@
         for (const candidate of candidates) {
           if (await matchesPortrait(candidate)) { card = candidate; break; }
         }
-        card ||= candidates.find(c => jsonCards.has(c.id) && !c.folderPortraitHash && !c.avatarAssetId);
+        card ||= candidates.find(c => jsonCards.has(keyOf(c.id)) && !c.folderPortraitHash && !hasAvatar(c));
       } else card = candidates.includes(priorCard) ? priorCard : candidates[0];
       if (!card) {
         const stamp = new Date().toISOString();
@@ -215,14 +217,15 @@
         library.characters.push(card);
         index(card, textKey);
         report.cards++;
-        report.firstCardId ||= card.id;
+        if (keyOf(report.firstCardId)===undefined) report.firstCardId=card.id;
       } else report.unchanged++;
       if (png) {
-        if (!card.avatarAssetId && (!card.folderPortraitHash || card.folderAvatarPending)) await attachPortrait(card);
+        if (!hasAvatar(card) && (!card.folderPortraitHash || card.folderAvatarPending)) await attachPortrait(card);
+        else if (hasAvatar(card)) delete card.folderAvatarPending;
         card.folderPortraitHash = portraitHash;
-      } else jsonCards.add(card.id);
+      } else jsonCards.add(keyOf(card.id));
       rememberOrigin(card, textHash);
-      if (priorCard && priorCard.id !== card.id) report.updatedCardId ||= card.id;
+      if (priorCard && !root.TAStore.sameId(priorCard.id,card.id) && keyOf(report.updatedCardId)===undefined) report.updatedCardId=card.id;
       return {hash, textHash, id:card.id, kind:'cards', ...(png ? {portraitHash} : {})};
     };
   }
@@ -243,7 +246,8 @@
       const key=bookSignature(book),editions=seenBooks.get(key);
       const existing=standalone ? editions?.byUid.get(nativeIds(book)) : editions?.embedded;
       if (existing) return existing;
-      next.worldBooks.push(book); indexBook(book,key); report.books++; report.firstBookId ||= book.id;
+      next.worldBooks.push(book); indexBook(book,key); report.books++;
+      if(root.TAStore.idKey(report.firstBookId)===undefined)report.firstBookId=book.id;
       return book;
     };
     const scanCard = cardScanner(next, sources, options, report, adoptBook);
@@ -256,7 +260,7 @@
       caseVariants.set(folded,caseVariants.has(folded) ? null : key);
       if(source.identityVersion===2)continue;
       legacy.set(key,source);
-      const keyId=JSON.stringify([source.kind,source.id]);
+      const keyId=JSON.stringify([source.kind,root.TAStore.idKey(source.id)]);
       if(!legacyHashes.has(keyId))legacyHashes.set(keyId,new Set());
       legacyHashes.get(keyId).add(source.hash);
     }
@@ -278,10 +282,10 @@
           const former=formerPath && sources[formerPath];
           let previous=sources[key] || old || (former?.hash===hash && former.kind===kind ? former : undefined);
           const collection = kind==='cards' ? next.characters : kind==='chats' ? next.chats : next.worldBooks;
-          let prior=previous?.hash===hash && collection.find(item=>item.id===previous.id);
+          let prior=previous?.hash===hash && root.TAStore.byId(collection,previous.id);
           let book;
           const readBook=()=>book ||= makeBook(decode(bytes),file.name.replace(/\.json$/i, ''));
-          if(prior && previous.identityVersion!==2 && (collision || legacyHashes.get(JSON.stringify([kind,prior.id]))?.size>1)){
+          if(prior && previous.identityVersion!==2 && (collision || legacyHashes.get(JSON.stringify([kind,root.TAStore.idKey(prior.id)]))?.size>1)){
             const candidate=kind==='worlds' ? readBook() : kind==='cards' ? parseCard(file,bytes).card : null;
             const identity=work=>kind==='worlds' ? [attribution(work),!!work.stOriginalData,nativeIds(work)] : attribution(work);
             const differentOwner=kind==='chats' && (prior.stOwner || '')!==(file.owner || '');

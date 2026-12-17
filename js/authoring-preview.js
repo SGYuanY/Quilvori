@@ -41,7 +41,8 @@
             // secret inside an unrelated model path, version number or translated word.
             if (key.length < 8) {
                 const literal = key.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
-                text = text.replace(new RegExp('(?<![\\w./-])' + literal + '(?![\\w./-])', 'g'), '•••');
+                const word = '[\\p{L}\\p{N}\\p{M}_./-]';
+                text = text.replace(new RegExp('(?<!' + word + ')' + literal + '(?!' + word + ')', 'gu'), '•••');
             }
             else
                 text = text.split(key).join('•••');
@@ -63,27 +64,32 @@
     function create(storage, credentials = () => [], changed = () => { }) {
         let rows = [];
         const clean = (value, limit, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
+        // Validate each identifier before joining the list. Multiple legitimate
+        // model paths on adjacent lines can otherwise resemble one PEM payload.
+        const cleanModels = (models, keys = credentials()) => models
+            .filter((id) => typeof id === 'string')
+            .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true));
         function normalize(raw, extraKeys = []) {
             const keys = [...credentials(), ...extraKeys];
             const text = (value, limit, keepTail = false) => redact(value, keys, limit, keepTail);
             const work = raw.work;
+            const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
             const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
             const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
             return {
                 id: text(raw.id, 120) || app.crypto?.randomUUID() || 'msg-' + Date.now() + '-' + (++sequence),
                 createdAt: text(raw.createdAt, 48) || new Date().toISOString(), category, severity,
                 event: text(raw.event, 120) || '界面提示', title: text(raw.title, 180), summary: text(raw.summary, 420),
-                detail: redact(raw.detail, keys, 2800, false, Array.isArray(raw.models)), route: text(raw.route, 80),
+                detail: redact(raw.detail, keys, 2800, false, catalog), route: text(raw.route, 80),
                 ...(object(work) && (work.kind === 'character' || work.kind === 'book') &&
                     (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
                     ? { work: { kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240) } } : {}),
                 taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
-                model: Array.isArray(raw.models) ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
+                model: catalog ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
                 protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
                 reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
                 usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
-                ...(Array.isArray(raw.models) ? { models: raw.models.filter((id) => typeof id === 'string')
-                        .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true)) } :
+                ...(Array.isArray(raw.models) ? { models: cleanModels(raw.models, keys) } :
                     raw.catalogOmitted === true ? { catalogOmitted: true } : {}),
                 ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
                     ? { syncRevision: raw.syncRevision, syncChanges: text(raw.syncChanges, 2800) } : {}),
@@ -92,11 +98,20 @@
         // Stream updates should not serialize thousands of unchanged model IDs each time.
         // Only the persisted history has a catalog budget, newest first. The current page
         // always retains the full arrays, including if the browser rejects a storage write.
+        const catalogBudget = 768 * 1024;
         const snapshots = new WeakMap();
+        function utf8Bytes(text) {
+            let bytes = 0;
+            for (const character of text) {
+                const code = character.codePointAt(0);
+                bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+            }
+            return bytes;
+        }
         function persist() {
             if (!storage)
                 return;
-            let remaining = 768 * 1024;
+            let remaining = catalogBudget;
             const serialized = rows.map(row => {
                 if (!row.models?.length)
                     return JSON.stringify(row);
@@ -104,12 +119,13 @@
                 if (!cached || cached.read !== row.read) {
                     const compact = JSON.stringify({ ...row, models: undefined, catalogOmitted: true });
                     const full = JSON.stringify(row);
-                    cached = { read: row.read, full: full.length <= 768 * 1024 ? full : '', compact };
+                    const bytes = utf8Bytes(full);
+                    cached = { read: row.read, full: bytes <= catalogBudget ? full : '', bytes, compact };
                     snapshots.set(row, cached);
                 }
-                if (!cached.full || cached.full.length > remaining)
+                if (cached.bytes > remaining)
                     return cached.compact;
-                remaining -= cached.full.length;
+                remaining -= cached.bytes;
                 return cached.full;
             });
             try {
@@ -192,7 +208,7 @@
                 unread: rows.filter(row => !row.read).length, hasError: rows.some(row => !row.read && row.severity === 'error'),
                 running: rows.find(row => row.category === 'ai' && row.status === 'running')?.id };
         }
-        return { put, task, mark, clear, list, counts, clean };
+        return { put, task, mark, clear, list, counts, clean, cleanModels };
     }
     app.TASystemMessages = { create, redact, key: KEY, limit: LIMIT };
 })();
@@ -3360,6 +3376,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ["角色卡导出","Character card export","キャラクターカードのエクスポート","Экспорт карточки персонажа","캐릭터 카드 내보내기","ส่งออกการ์ดตัวละคร"],
     ["世界书导出","World book export","ワールドブックのエクスポート","Экспорт книги мира","월드북 내보내기","ส่งออกหนังสือโลก"],
     ["文件导出","File export","ファイルのエクスポート","Экспорт файла","파일 내보내기","ส่งออกไฟล์"],
+    ["已请求下载酒馆资源包，请在浏览器中确认保存结果。","SillyTavern package download requested. Check your browser to confirm the file was saved.","SillyTavern パッケージのダウンロードをリクエストしました。保存結果はブラウザーで確認してください。","Запрошена загрузка пакета SillyTavern. Проверьте в браузере, сохранился ли файл.","SillyTavern 패키지 다운로드를 요청했습니다. 브라우저에서 파일이 저장되었는지 확인하세요.","ส่งคำขอดาวน์โหลดแพ็กเกจ SillyTavern แล้ว โปรดตรวจสอบในเบราว์เซอร์ว่าบันทึกไฟล์แล้วหรือไม่"],
     ["资料导入","Library import","資料のインポート","Импорт материалов","자료 가져오기","นำเข้าข้อมูล"],
     ["查看详情","View details","詳細を表示","Подробнее","상세 보기","ดูรายละเอียด"],
     ["复制详情","Copy details","詳細をコピー","Скопировать подробности","상세 내용 복사","คัดลอกรายละเอียด"],
@@ -3441,6 +3458,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const item = work && root.TAStore.byId(state.lib?.[work.kind === 'character' ? 'characters' : 'worldBooks'], work.id);
     return {route, ...(item && {work:{kind:work.kind, id:item.id, name:item.name}})};
   }
+  // Capture before the first await. An explicit null means this download
+  // belongs to a tool or a batch, even if a work was open previously.
+  function beginExport(work = origin().work) {
+    const id = root.crypto?.randomUUID?.() || root.TAStore.uid('export');
+    const source = work ? Object.freeze({kind:work.kind, id:work.id, name:work.name}) : null;
+    return Object.freeze({id, route:ui()?.state?.route, work:source});
+  }
   function record(fields) { return store().put({...origin(), ...fields}); }
   function previousSync(revision) {
     const row=revision && store().list('storage').find(item=>item.syncRevision===revision);
@@ -3451,29 +3475,35 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if (related) return store().put({...related, detail:options.detail || message,
       ...(options.event && {event:options.event,summary:message})});
     // The download event, optional export slip and this toast describe a single transfer.
-    const previous = options.exportFile && lastExport(options.exportFile);
-    if (previous) pendingExport = null;
+    const transaction = options.transaction;
+    const previous = transaction ? store().list().find(row => row.id === transaction.id)
+      : options.exportFile && lastExport(options.exportFile);
+    if (previous && !transaction) pendingExport = null;
+    // A card toast reports just the latest step. Keep the combined slip.
+    if (transaction && previous && !options.exportFile) return store().put({...previous,severity:kind});
     const alert = kind === 'error' || kind === 'warning';
-    return record({...previous,category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
+    return store().put({...(previous || transaction || origin()),
+      category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
       event:options.event || (kind === 'error' ? '界面报错' : kind === 'warning' ? '界面警告' : '界面提示'),
       title:options.exportFile || (options.models || options.syncChanges ? '' : title), summary:message, detail:options.detail || message,
       models:options.models, model:options.model, protocol:options.protocol, syncRevision:options.syncRevision, syncChanges:options.syncChanges,
-      ...(options.work && {work:options.work}), settings:options.settings});
+      ...(!transaction && options.work && {work:options.work}), settings:options.settings});
   }
   function lastExport(filename) {
     return pendingExport?.file === store().clean(filename,240) && pendingExport.route === ui()?.state?.route &&
       Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
   }
-  function exported(filename, summary, receipt = false) {
+  function exported(filename, summary, receipt = false, transaction) {
     if (!filename) return;
-    const source = origin(), file = store().clean(filename, 240);
-    const previous = receipt && !pendingExport?.receipt && lastExport(filename);
+    const source = transaction || origin(), file = store().clean(filename, 240);
+    const previous = transaction ? store().list().find(row => row.id === transaction.id)
+      : receipt && !pendingExport?.receipt && lastExport(filename);
     const event = source.work?.kind === 'character' ? '角色卡导出' : source.work?.kind === 'book' ? '世界书导出' : '文件导出';
     const row = store().put({...source, ...previous, category:'storage', severity:'info', event,
       title:file, summary:summary || file, detail:[file, summary].filter(Boolean).join('\n')});
-    pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
+    if (!transaction) pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
   }
-  document.addEventListener('tavern-export', e => exported(e.detail?.filename));
+  document.addEventListener('tavern-export', e => exported(e.detail?.filename, '', false, e.detail?.transaction));
   root.addEventListener('nijan-task', e => {
     const task = e.detail;
     if (!task?.id) return;
@@ -3535,10 +3565,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       ['结果与报错', [row.output, row.error, row.detail !== row.error ? row.detail : ''].filter(Boolean).join('\n')]];
   }
   function copy(row) {
-    const text = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
-      row.taskId ? taskMeta(row) : '', ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])]
-      .filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, row.models ? Number.MAX_SAFE_INTEGER : 20000, !!row.models));
+    const metadata = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
+      row.taskId ? taskMeta(row) : ''].filter(Boolean).join('\n');
+    if (row.models || row.catalogOmitted) {
+      const ids = row.models ? store().cleanModels(row.models).join('\n') : blocks(row)[1][1];
+      return ui().copyText([store().clean(metadata), store().clean(row.detail || row.summary, 2800, true),
+        tr('本次读取的模型 ID'), ids].filter(Boolean).join('\n'));
+    }
+    const text = [metadata, ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])].filter(Boolean).join('\n');
+    return ui().copyText(store().clean(text, 20000));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -3684,7 +3719,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
-  root.TASystemMessagePanel = {open, toast, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
+  root.TASystemMessagePanel = {open, toast, beginExport, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
 })(globalThis);
 (function(root){
   const languages=['zh','en','ja','ru','ko','th'];

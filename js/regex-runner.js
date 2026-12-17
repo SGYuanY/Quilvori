@@ -1,11 +1,11 @@
 /* Disposable Workers keep a single slow match isolated, including on file: pages. */
 (function (root) {
   'use strict';
-  function workerMain(makeEngine, messages) {
+  function workerMain(makeEngine, messages, stickerBranches) {
     const engine = makeEngine((key, vars) => {
       const label = Object.hasOwn(messages, key) ? messages[key] : key;
       return vars ? label.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(vars,name) ? String(vars[name]) : match) : label;
-    });
+    },stickerBranches);
     self.onmessage = ({data}) => {
       const results = data.samples.map(sample => {
         const result = engine.regexTrial(data.pattern,sample,data.replacement,data.includeRanges);
@@ -24,7 +24,8 @@
       // Only shipped functions and interface strings enter the script. Authored text
       // travels separately through postMessage. Blob Workers also work offline.
       const source = '(' + workerMain.toString() + ')(' +
-        root.TAFormats.createRegexEngine.toString() + ',' + JSON.stringify(messages) + ');';
+        root.TAFormats.createRegexEngine.toString() + ',' + JSON.stringify(messages) + ',' +
+        (root.TAPlaytest?.stickerBranches?.toString() || 'null') + ');';
       const next = URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
       if (sourceUrl) URL.revokeObjectURL(sourceUrl);
       sourceUrl = next;

@@ -293,18 +293,18 @@
     return source;
   }
   const create = assets=>JSON.parse(serialize(assets));
-  function download(name,assets,options) {
+  async function download(name,assets,{transaction=root.TASystemMessagePanel?.beginExport(null)}={}) {
     const file=bundle.portableStem(name,'Quilvori')+'.quilvori-st.json';
     const ui=root.TAUI;
-    const saved=ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}),options);
-    const finished=()=>{
-      ui.showExport(file,ui.t('在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'));
-      return file;
-    };
-    return saved?.then ? saved.then(finished) : finished();
+    const desktop=!!root.nijanDesktop?.waitForBundleDownload;
+    await ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}),{waitForSave:true,transaction});
+    ui.showExport(file,ui.t(desktop?'在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'
+      :'已请求下载酒馆资源包，请在浏览器中确认保存结果。'),transaction);
+    return file;
   }
   function message(error) {
     const messages={'invalid-name':'文件名不能用于酒馆目录','invalid-image':'无法读取表情图片',
+      'download-cancelled':'已取消下载酒馆资源包。','download-unconfirmed':'未能确认酒馆资源包下载完成，请检查下载记录。',
       'invalid-preset':'提示词预设字段格式无效','duplicate':'文件名或条目标识重复，请检查所选项目。',
       'size':'资源包最多支持 4096 个文件、256 MiB'};
     return root.TAUI.t(messages[error?.code] || '文件内容无效')+(error?.file?' · '+error.file:'');

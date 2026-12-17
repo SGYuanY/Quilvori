@@ -273,6 +273,81 @@ test('switching profiles sharing one endpoint and key keeps a late model list ou
   assert.deepEqual(Array.from(api.rememberedModels()),[]);
 });
 
+test('M06 quota retries preserve encrypted profiles, live catalogs, tests and reconnects',async()=>{
+  const disk=store(),provider=codec(),write=disk.setItem,formats=vm.createContext({});
+  vm.runInContext(source('formats'),formats);
+  let quota=16000,rejected=0,calls=0;
+  disk.setItem=(key,value)=>{
+    if (value.length*2>quota) {rejected++;throw new DOMException('quota','QuotaExceededError');}
+    write(key,value);
+  };
+  const key='private-quota-fixture', data=Array.from({length:10001},(_,i)=>({id:'writer-'+i,context_length:64000}));
+  const api=model(disk,provider,{TAJsonRecovery:formats.TAJsonRecovery,TextDecoder,fetch:async(_url,init)=>{
+    calls++;
+    assert.equal(init.headers.Authorization,'Bearer '+key);
+    return Response.json(init.method==='GET' ? {data} : {choices:[{message:{content:'Ready'},finish_reason:'stop'}]});
+  }});
+  await api.ready;
+  for (let i=0;i<3;i++) {
+    if (i) api.newProfile('Catalog '+i);
+    api.save({providerId:'ollama',model:'writer-10000',key});
+    const before=rejected;
+    assert.equal((await api.connect()).models.length,data.length);
+    assert.ok(rejected>before,'first catalog write hit quota');
+    assert.equal(api.configured(),true);
+    assert.equal(api.credentialStatus().issue,'');
+    assert.equal(api.credentialStatus().pending,false);
+    assert.match(api.credentialStatus().catalogWarning,/目录/);
+    assert.equal(api.rememberedModels({current:true}).length,10001);
+    assert.equal(await api.testMessage('Test'),'Ready');
+    assert.equal((await api.connect()).models.length,data.length);
+    assert.equal(calls,(i+1)*3);
+  }
+  const stored=disk.getItem('nijan-model');
+  assert.ok(!stored.includes(key));
+  for (const row of JSON.parse(stored).profiles) {
+    assert.ok(row.sealedKey);
+    assert.deepEqual(row.models.map(item=>item.id),['writer-10000']);
+  }
+  const reopened=model(disk,provider);await reopened.ready;
+  assert.equal(reopened.profiles().length,3);assert.equal(reopened.load().key,key);
+  assert.equal(reopened.capabilities().context,64000);
+  assert.equal(reopened.configured(),true);
+  quota=0;api.save({temperature:.5});
+  await assert.rejects(api.flushCredentials(),/存储空间不足/);
+  assert.equal(disk.getItem('nijan-model'),stored);
+  quota=16000;await api.retryCredentials();
+  assert.equal(api.credentialStatus().issue,'');assert.equal(api.configured(),true);
+  // Even the selected metadata can be disposable when the remaining space is tiny.
+  const critical=JSON.parse(disk.getItem('nijan-model'));
+  for (const row of critical.profiles) row.models=[];
+  quota=JSON.stringify(critical).length*2;
+  assert.equal((await api.connect()).models.length,10001);
+  assert.ok(JSON.parse(disk.getItem('nijan-model')).profiles.every(row=>!row.models.length));
+  assert.equal(api.capabilities().context,64000);
+  assert.equal(await api.testMessage('Test'),'Ready');
+});
+test('M06 aggregate UTF-16 catalog budget favors the active catalog and keeps each selected model',async()=>{
+  const disk=store(), provider=codec(), data=Array.from({length:10000},(_,i)=>({
+    id:('writer-'+i).padEnd(70,'x'),context_length:48000,max_output_tokens:8192,
+  }));
+  const api=model(disk,provider,{fetch:async()=>Response.json({data})});
+  await api.ready;
+  for (let i=0;i<2;i++) {
+    if (i)api.newProfile('Second');
+    api.save({providerId:'ollama',model:data[i].id});
+    await api.connect();
+  }
+  const {profiles}=JSON.parse(disk.getItem('nijan-model'));
+  assert.ok(profiles.reduce((bytes,row)=>bytes+JSON.stringify(row.models).length*2,0)<=4*1024*1024);
+  assert.deepEqual(profiles[0].models.map(row=>row.id),[data[0].id]);
+  assert.equal(profiles[1].models.length,10000);
+  api.selectProfile('default');
+  assert.equal(api.rememberedModels({current:true}).length,10000);
+  assert.equal(api.capabilities().context,48000);
+  await api.flushCredentials();
+});
+
 const vertexAccount=JSON.stringify({
   type:'service_account',project_id:'sample-project',client_email:'sample@example.invalid',private_key_id:'fixture-01',
   private_key:'-----BEGIN PRIVATE KEY-----\nfixture-private-signing-material\n-----END PRIVATE KEY-----\n',

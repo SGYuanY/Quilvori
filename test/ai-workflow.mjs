@@ -823,4 +823,15 @@ test("large-book references preserve complete relevant entries and state the omi
   ]);
   assert.equal(review.scope.mode, "selected_entries");
 });
+test('selected review rows resolve mixed IDs and report only the entries actually sent',()=>{
+  for (const id of [0,'0']) {
+    const book={id:0,entries:[{id,content:'selected'},{id:1,content:'unselected'}]};
+    const requested=id===0?'0':0, result=A.reviewBook(book,[requested,'missing',id]);
+    assert.deepEqual(native(result.entries),[book.entries[0]]);
+    assert.deepEqual(native(result.scope.entryIds),[id]);
+    result.entries[0].content='mutated copy';
+    assert.equal(book.entries[0].content,'selected');
+    assert.deepEqual(native(A.reviewBook(book,['missing']).scope.entryIds),[]);
+  }
+});
 console.log(`${count} AI workflow checks passed`);

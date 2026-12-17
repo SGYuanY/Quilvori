@@ -180,7 +180,7 @@
       if (button.hasAttribute('data-resume-studio')) {
         const kind = button.dataset.resumeKind;
         const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeStudio);
-        if (item) root.TAWorkspace.editWithAI({ kind, id: item.id });
+        if (item) root.NIJANStudio.openPlaytest({kind,id:item.id});
         return;
       }
       if (button.hasAttribute('data-collection-create')) {
@@ -203,12 +203,17 @@
     pack.dataset.stPack = type;
     pack.textContent = UI.t('下载酒馆单文件包');
     pack.disabled = !current;
-    pack.onclick = () => {
+    pack.onclick = async () => {
+      if (pack.disabled) return;
+      pack.disabled=true;
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
       try {
         const assets = type==='preset' ? {presets:[current]} : type==='regex'
           ? {regex:F.regexToExport([current])} : {quickReplySets:[F.qrToExport(current)]};
-        root.TAStPack.download(type==='regex' ? current.scriptName : current.name,assets);
-      } catch (error) { UI.toast(root.TAStPack.message(error),{kind:'error'}); }
+        await root.TAStPack.download(type==='regex' ? current.scriptName : current.name,assets,{transaction});
+      } catch (error) {
+        UI.toast(root.TAStPack.message(error),{kind:error.code==='download-cancelled'?'warning':'error',transaction});
+      } finally { pack.disabled=false; }
     };
     bar.insertBefore(pack,anchor);
     if (!root.nijanDesktop?.stSyncInspect) return;

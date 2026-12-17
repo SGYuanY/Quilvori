@@ -131,11 +131,29 @@
     const keyRebuild=host.querySelector('#model-key-rebuild'),review=host.querySelector('#model-key-rebuild-review');
     const confirmRebuild=host.querySelector('#model-key-rebuild-confirm'),cancelRebuild=host.querySelector('#model-key-rebuild-cancel');
     const modelGeneration=api.credentialStatus().generation;
+    const connect=field('set-connect'), test=field('set-test');
+    let requestVersion=0, testController, connectController;
+    function resetRequests() {
+      requestVersion++;
+      testController?.abort();
+      connectController?.abort();
+      testController=connectController=null;
+      const status=api.credentialStatus();
+      test.disabled=connect.disabled=status.locked || status.opening;
+      reply.textContent='';
+      connectStatus.textContent=tr('点连接后，从接口列出的模型里选一个。不用手填名称。');
+    }
+    function currentRequest(version) {
+      return connected() && requestVersion===version && api.credentialStatus().generation===modelGeneration &&
+        api.profiles().some(row=>row.active && row.id===profileId);
+    }
     let reviewedToken=null;
     function paintKeyStatus(){
       const status=api.credentialStatus();
       keyNote.textContent=tr(status.issue || (status.opening?'正在解锁保存的密钥…':status.pending?'正在保护模型密钥…':
         root.nijanDesktop?'模型密钥由操作系统保护。':'模型密钥使用此浏览器的本地加密密钥保护。'));
+      if (status.catalogWarning && !status.issue && !status.opening && !status.pending)
+        keyNote.textContent+=' '+tr(status.catalogWarning);
       keyRetry.hidden=!status.issue;
       keyRetry.disabled=status.opening;
       keyRebuild.hidden=!status.recoverable;
@@ -156,6 +174,7 @@
     function keyEvent(){
       if(!keyNote.isConnected){root.removeEventListener('quilvori-credential-status',keyEvent);return;}
       const status=api.credentialStatus();
+      if (status.generation!==modelGeneration) resetRequests();
       if(!status.opening && status.generation!==modelGeneration){queueMicrotask(refreshCredentialsForm);return;}
       paintKeyStatus();
     }
@@ -194,7 +213,7 @@
       try { flushSettings(); reopen(); }
       catch (error) { restoreSetting(error); }
     }
-    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
+    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} resetRequests(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
     choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
     host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
     function saveModel(patch) {
@@ -217,8 +236,12 @@
       const reasoningHelp = {
         gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
         anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',
+        cohere:'Cohere 支持跟随模型或关闭推理。',
       };
-      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[host.querySelector('#set-protocol').value] ||
+      const reasoning=field('set-reasoning');
+      for (const option of reasoning.options)
+        option.disabled=protocol.value==='cohere' && !['auto','none'].includes(option.value);
+      host.querySelector('#model-reasoning-help').textContent = tr(reasoningHelp[protocol.value] ||
         '较高强度通常需要更长时间。可用档位取决于模型和接口，默认不额外发送推理参数。');
     };
     function paintModels(names, selected) {
@@ -243,7 +266,7 @@
     }
     const selectedModelId = config => config.protocol === 'gemini' ? providers.geminiModelId(config.model) : config.model;
     const selected = selectedModelId(model);
-    paintModels([...new Set([...api.rememberedModels(),selected].filter(Boolean))],selected);
+    paintModels([...new Set([...api.rememberedModels({current:true}),selected].filter(Boolean))],selected);
     paintInfo();
 
     function paintProvider() {
@@ -291,7 +314,7 @@
       headers.append(row);
       const [keyInput,valueInput,remove]=row.children;
       keyInput.value=name; valueInput.value=value;
-      keyInput.oninput=valueInput.oninput=scheduleSettings;
+      keyInput.oninput=valueInput.oninput=scheduleTarget;
       remove.onclick=guardSetting(()=>{row.remove();flushSettings();field('model-header-add').focus();});
       return keyInput;
     }
@@ -331,6 +354,7 @@
     }
     // Never put a decrypted account back into the DOM. A bad replacement leaves the saved account intact.
     function replaceAccount(text) {
+      resetRequests();
       accountInput.value='';
       accountError='';
       try {
@@ -383,8 +407,8 @@
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow'].includes(key))) {
-          paintModels(api.rememberedModels(),selectedModelId(saved));
-          connectStatus.textContent=tr('点连接后，从接口列出的模型里选一个。不用手填名称。');
+          resetRequests();
+          paintModels(api.rememberedModels({current:true}),selectedModelId(saved));
         }
         paintProvider();
         paintKeyStatus();
@@ -394,6 +418,12 @@
       return !!customHeaders && !(provider.value==='vertexai' && mode.value==='full' && accountError);
     }
     const guardedFlush=guardSetting(flushSettings);
+    // Invalidate immediately, even before the debounced settings write.
+    function scheduleTarget() { resetRequests(); scheduleSettings(); }
+    function normalizeEffort() {
+      const reasoning=field('set-reasoning');
+      if (protocol.value==='cohere' && !['auto','none'].includes(reasoning.value)) reasoning.value='auto';
+    }
     function chooseProvider(id) {
       const item=providers.getProvider(id);
       if (!item) return;
@@ -401,6 +431,7 @@
       provider.value=item.id;
       base.value=item.baseUrl;
       protocol.value=item.protocol;
+      normalizeEffort();
       paintProvider();
       guardedFlush();
     }
@@ -409,8 +440,9 @@
     for (const id of Object.keys(values)) {
       if (id==='set-provider') continue;
       if (field(id).tagName==='SELECT') field(id).onchange=guardedFlush;
-      else field(id).oninput=scheduleSettings;
+      else field(id).oninput=id==='set-temp' ? scheduleSettings : scheduleTarget;
     }
+    protocol.onchange=()=>{normalizeEffort();guardedFlush();};
     allowEmpty.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
     windowInput.oninput=scheduleSettings;
@@ -419,7 +451,7 @@
       windowInput.value = '';
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=''; scheduleSettings(); };
+    modelId.oninput = () => { windowInput.value=''; scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();
@@ -445,25 +477,29 @@
       } catch (error) { restoreSetting(error); }
       return false;
     }
-    const connect=field('set-connect'), test=field('set-test');
     connect.onclick=async()=>{
       if (connect.disabled || !readyToSend(connectStatus)) return;
+      const version=requestVersion;
+      connectController=new AbortController();
       connect.disabled=true;
       connectStatus.textContent=tr('正在读取模型列表…');
       try {
-        const {provider,protocol,models,selectedModel}=await api.connect();
+        const {provider,protocol,models,selectedModel}=await api.connect({signal:connectController.signal});
+        if (!currentRequest(version)) return;
         const message=tr('model.connected',{provider,count:models.length});
         const selected=selectedModel || tr('未选用');
         const detail=[message,tr('接口协议')+' · '+protocol,tr('选用模型')+' · '+selected].join('\n');
         toast(message,{kind:'success',category:'ai',event:'模型连接成功',title:tr('模型连接成功'),detail,
           models,model:selectedModel,protocol,settings:true,showDetails:true});
-        if (!connected()) return;
         paintModels(models,selectedModel);
         paintInfo();
         connectStatus.textContent=models.length ? message : tr('连上了，但接口没有返回模型。');
-      } catch (error) { problem(connectStatus,error.message || tr('连接失败')); }
+      } catch (error) { if (currentRequest(version)) problem(connectStatus,error.message || tr('连接失败')); }
       finally {
-        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) connect.disabled=false;
+        if (currentRequest(version)) {
+          connectController=null;
+          if (!api.credentialStatus().locked && !api.credentialStatus().opening) connect.disabled=false;
+        }
       }
     };
     test.onclick=async()=>{
@@ -473,9 +509,12 @@
       flyPlane(test);
       test.disabled=true;
       reply.textContent=tr('正在发送…');
-      const {signal}=new AbortController();
+      const version=requestVersion;
+      testController=new AbortController();
+      const {signal}=testController;
       try {
         const text=await api.testMessage(field('set-ping').value,{signal});
+        if (!currentRequest(version)) return;
         const task=api.recordFor(signal);
         const name=providers.providerLabel(providers.getProvider(config.providerId));
         const message=tr('model.tested',{provider:name,model:config.model});
@@ -485,9 +524,14 @@
           model:config.model,protocol,showDetails:true});
         const safe=root.TASystemMessagePanel?.clean(text) ?? text;
         reply.textContent=safe.trim() ? tr('收到回复：')+'\n'+safe : tr('没有收到回复。');
-      } catch (error) { problem(reply,error.message || tr('没有收到回复。'),api.recordFor(signal)?.id); }
+      } catch (error) {
+        if (currentRequest(version)) problem(reply,error.message || tr('没有收到回复。'),api.recordFor(signal)?.id);
+      }
       finally {
-        if (connected() && !api.credentialStatus().locked && !api.credentialStatus().opening) test.disabled=false;
+        if (currentRequest(version)) {
+          testController=null;
+          if (!api.credentialStatus().locked && !api.credentialStatus().opening) test.disabled=false;
+        }
       }
     };
     function finish() {
@@ -503,6 +547,7 @@
       if (!status.locked && !status.opening) await api.flushCredentials();
     }
     function detach() {
+      resetRequests();
       root.removeEventListener('quilvori-credential-status',keyEvent);
       host.keyStatusListener=null;
     }

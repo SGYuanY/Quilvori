@@ -16,7 +16,7 @@ const device=path.join(sandbox,'model-settings');
 app.setPath('userData',device);
 app.setPath('sessionData',device);
 if (process.platform==='win32') app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-const network=[],requests=[],browserRequests=[];
+const network=[],requests=[],browserRequests=[],cohereRequests=[];
 const ids=Array.from({length:1200},(_,i)=>'ollama/team/alpha-'+i);
 ids.push('设置/<model>','zeta-local');
 const server=http.createServer(async(req,res)=>{
@@ -27,6 +27,14 @@ const server=http.createServer(async(req,res)=>{
   if (req.url==='/v1/models') {
     res.writeHead(200,{'Content-Type':'application/json'});
     res.end(JSON.stringify({data:ids.map(id=>({id,context_length:48000}))}));
+  } else if (req.url==='/large/v1/models') {
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({data:Array.from({length:10001},(_,i)=>({id:'writer-'+i,context_length:64000}))}));
+  } else if (req.url==='/v2/chat') {
+    cohereRequests.push(JSON.parse(Buffer.concat(parts).toString('utf8')));
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({message:{content:[{type:'thinking',thinking:'Private note'},{type:'text',text:'Public reply'}]},
+      finish_reason:'COMPLETE'}));
   } else if (req.url==='/v1/chat/completions') {
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     res.write('data: {"choices":[{"delta":{"content":"Local "}}]}\n\n');
@@ -250,6 +258,64 @@ app.whenReady().then(async()=>{
   assert.deepEqual(requests,[{method:'GET',path:'/v1/models',key:false,route:ids[0]},
     {method:'POST',path:'/v1/chat/completions',key:false,route:ids[0]}]);
   await click('[data-header-remove]');
+
+  // M08 uses the real IPC catalog, then rebuilds and filters the bounded select.
+  await edit('#set-base',origin+'/large/v1');
+  assert.match(await connect(),/10001/);
+  await edit('#model-filter','writer-10000');await edit('#set-model','writer-10000','change');
+  assert.deepEqual(await run(()=>[
+    document.querySelector('#set-model').value,NIJANModel.load().model,NIJANModel.capabilities().context,
+    document.querySelector('#set-model').options.length,
+  ]),['writer-10000','writer-10000',64000,301]);
+  await edit('#model-filter','writer-10000');
+  assert.deepEqual(await run(()=>Array.from(document.querySelector('#set-model').options,o=>o.value)),['','writer-10000']);
+  await edit('#model-filter','writer-9999');await edit('#set-model','writer-9999','change');
+  await edit('#model-filter','writer-10000');
+  assert.equal(await run(()=>document.querySelector('#set-model').options[1].value),'writer-10000');
+
+  // M04 and M07 exercise the panel all the way to the HTTP request body and rendered reply.
+  await edit('#set-reasoning','high','change');
+  await choose('cohere');
+  assert.deepEqual(await run(()=>[document.querySelector('#set-reasoning').value,
+    ...Array.from(document.querySelectorAll('#set-reasoning option:not(:disabled)'),o=>o.value)]),['auto','auto','none']);
+  await edit('#set-base',origin+'/v2');await edit('#set-key','qa-cohere');
+  await edit('#model-id','command-a-reasoning-08-2025');
+  await edit('#set-reasoning','none','change');
+  await run(()=>document.querySelector('#set-test').onclick());
+  assert.equal(cohereRequests.length,1);
+  assert.deepEqual(cohereRequests[0].thinking,{type:'disabled'});
+  assert.equal(cohereRequests[0].model,'command-a-reasoning-08-2025');
+  const cohere=await run(()=>[document.querySelector('#set-reply').textContent,NIJANModel.history().at(-1).reasoning]);
+  assert.match(cohere[0],/Public reply/);assert.doesNotMatch(cohere[0],/Private note/);assert.equal(cohere[1],'Private note');
+  await edit('#set-key','');await choose('ollama');
+  assert.ok(await run(()=>!document.querySelector('#set-reasoning option[value=high]').disabled));
+
+  // M09 a stale success or rejection must not affect a newer in-flight test.
+  // Deliberately use a transport that ignores abort to exercise the generation guard too.
+  const races=await run(async origin=>{
+    const original=NIJANModel.testMessage, pending=[];
+    const button=document.querySelector('#set-test'), reply=document.querySelector('#set-reply');
+    NIJANModel.testMessage=(_text,{signal})=>new Promise((resolve,reject)=>pending.push({signal,resolve,reject}));
+    try {
+      const observations=[];
+      for(const [id,value,event] of [['set-provider','lmstudio','change'],['set-base',origin+'/v1','input'],['model-id','next-writer','input']]){
+        const old=button.onclick(), stale=pending.at(-1);
+        const field=document.getElementById(id);
+        field.value=value;field.dispatchEvent(new Event(event,{bubbles:true}));
+        const reset=stale.signal.aborted && !button.disabled && !reply.textContent;
+        const next=button.onclick(), active=pending.at(-1), waiting=reply.textContent;
+        if (id==='set-base') stale.reject(new Error('stale error'));else stale.resolve('stale reply');
+        await old;
+        const isolated=button.disabled && reply.textContent===waiting && !active.signal.aborted;
+        active.resolve('fresh reply');await next;
+        observations.push([reset,isolated,!button.disabled && reply.textContent.includes('fresh reply')]);
+      }
+      return observations;
+    } finally { NIJANModel.testMessage=original; }
+  },origin);
+  assert.deepEqual(races,Array.from({length:3},()=>[true,true,true]));
+  assert.ok(!(await rows()).some(row=>/stale reply|stale error/.test(row.detail)));
+  console.log('M04/M07 Cohere wire and reply, M08 live model 10001, M09 provider/address/model cancellation passed.');
   await run(()=>document.querySelector('#set-close').onclick());
   assert.ok(await run(async()=>{
     await NIJANModel.flushCredentials();

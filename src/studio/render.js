@@ -24,6 +24,7 @@ function createStudioRenderer(ctx) {
     stage.querySelectorAll("[data-mode]").forEach(
       (button) =>
         (button.onclick = () => {
+          s.allowClear = false;
           s.mode = button.dataset.mode;
           if(s.mode==='pair' && !ctx.controller)s.status='';
           persist();
@@ -58,6 +59,9 @@ function createStudioRenderer(ctx) {
     if (!Object.prototype.hasOwnProperty.call(allFields, s.focusField))
       s.focusField = s.kind === "character" ? "description" : "content";
     const original = currentItem && currentItem.item[s.focusField];
+    const originalText=Array.isArray(original)?original.join(s.focusField==='alternate_greetings'?'\n\n---\n\n':'，'):String(original ?? '');
+    const editKey=currentItem && manualKey(s,currentItem);
+    const manualText=editKey && s.manualEdits[editKey]!==undefined?s.manualEdits[editKey]:originalText;
     const failedRecord=s.status && s.failedRecordId && root.NIJANModel.history().find(row=>row.id===s.failedRecordId);
     const refs=s.mode==='create'?s.creationReferences:s;
     const referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
@@ -91,7 +95,7 @@ function createStudioRenderer(ctx) {
           )
           .join(
             "",
-          )}</select></label><label class="field ai-original-field"><span class="field-label">原文（可以手工编辑）</span><textarea id="ai-original" rows="12" ${currentItem ? "" : "disabled"}>${esc(Array.isArray(original) ? original.join(s.focusField === "alternate_greetings" ? "\n\n---\n\n" : "，") : original || "")}</textarea></label>${s.focusField === "alternate_greetings" ? '<p class="help">每条备用开场用单独一行 --- 分隔，正文中的换行会保留。</p>' : ""}<div class="row"><button type="button" class="btn btn-small" id="ai-save-manual" ${currentItem ? "" : "disabled"}>保存手工修改</button><button type="button" class="btn btn-small" id="ai-use-selection" ${currentItem && typeof original === "string" ? "" : "disabled"}>只改选中文字</button></div>${s.selection ? `<p class="help">已限定选区：${esc(s.selection.text)} <button type="button" class="btn btn-small" id="ai-clear-selection">解除选区</button></p>` : ""}${
+          )}</select></label><label class="field ai-original-field"><span class="field-label">原文（可以手工编辑）</span><textarea id="ai-original" data-no-translate rows="12" ${currentItem ? "" : "disabled"}>${esc(manualText)}</textarea></label>${s.focusField === "alternate_greetings" ? '<p class="help">每条备用开场用单独一行 --- 分隔，正文中的换行会保留。</p>' : ""}<div class="row"><button type="button" class="btn btn-small" id="ai-save-manual" ${currentItem ? "" : "disabled"}>保存手工修改</button><button type="button" class="btn btn-small" id="ai-use-selection" ${currentItem && typeof original === "string" ? "" : "disabled"}>只改选中文字</button></div>${s.selection ? `<p class="help">已限定选区：${esc(s.selection.text)} <button type="button" class="btn btn-small" id="ai-clear-selection">解除选区</button></p>` : ""}${
           s.kind === "world"
             ? `<fieldset class="ai-field-scope"><legend>允许 AI 修改的栏位</legend>${Object.entries(
                 AI().ENTRY_FIELDS,
@@ -103,7 +107,7 @@ function createStudioRenderer(ctx) {
                 .join("")}</fieldset>`
             : '<p class="help">左侧勾选的栏位允许修改；可选栏位可以留白。</p>'
         }</section>
-        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise" ${s.busy ? "disabled" : ""}>${esc(UI().t("请 AI 改一版"))}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
+        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.busy ? "disabled" : ""} ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise" ${s.busy ? "disabled" : ""}>${esc(UI().t("请 AI 改一版"))}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
           .filter((item) => item.scope === scopeKey())
           .slice(-6)
           .map(
@@ -135,7 +139,7 @@ function createStudioRenderer(ctx) {
       }
       ${pairMode ? '<section class="paper stack ai-pair-panel" data-pair-panel></section>' : ""}
       ${s.mode === "review" ? `<section class="paper ai-review"><div class="ai-panel-heading"><h3>逻辑与人设检查</h3><button class="btn btn-primary" id="ai-review" type="button" ${s.busy ? "disabled" : ""}>对照原文检查</button></div><p class="help">检查所选角色卡和世界书，展示原文证据、位置和原因。可选空栏不算错误。</p>${book() && s.entries.length ? `<label class="check"><input type="checkbox" id="ai-review-all" ${s.reviewAll ? "checked" : ""}>检查整本世界书（${book().entries.length} 条）</label><p class="help">${s.reviewAll ? "本次检查整本书。" : `本次只检查已选的 ${s.entries.length} 条，报告不会代表整本书。`}</p>` : '<p class="help">大书可以先在“修改已有”勾选条目，再回这里分批检查。</p>'}${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}${findings()}</section>` : ""}
-      <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || shownPlans.some(plan=>plan.id===s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${batchPreviews(shownPlans,s) || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
+      <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || root.TAStore.byId(shownPlans,s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${batchPreviews(shownPlans,s) || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
     const paintReferences=mountReferencePanel(stage,s);
@@ -161,7 +165,7 @@ function createStudioRenderer(ctx) {
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
-        const plan=shownPlans.find(p=>p.id===el.closest('[data-plan]').dataset.plan);
+        const plan=root.TAStore.byId(shownPlans,el.closest('[data-plan]').dataset.plan);
         root.TAPairReviewPanel.report(el,plan,requestPair,schedulePersist,s.busy);
         const footer=el.closest('[data-plan]').querySelector('.pair-followup');
         if(footer)root.TAPairReviewPanel.followup(footer,plan,requestPair,schedulePersist,s.busy);
@@ -169,7 +173,7 @@ function createStudioRenderer(ctx) {
       bind('[data-pair-stop]','click',()=>{cancel('已停止请求，原稿保持原样。');refresh();});
     }
     for(const parent of stage.querySelectorAll('[data-plan]')){
-      const plan=shownPlans.find(item=>item.id===parent.dataset.plan);
+      const plan=root.TAStore.byId(shownPlans,parent.dataset.plan);
       if(!plan || (plan.task!=='pair-review' && plan.task!=='edit'))continue;
       const refreshTests=root.TADialogueTestPanel.mountProposal(parent,plan);
       const boxes=[...parent.querySelectorAll('[data-operation]:not(:disabled)')],accept=parent.querySelector('[data-apply]');
@@ -189,6 +193,7 @@ function createStudioRenderer(ctx) {
     bind("#studio-profile", "change", event => {
       try {
         syncCreationInputs();
+        s.allowClear=false;
         root.NIJANModel.selectProfile(event.target.value);
         refresh();
       } catch (error) {
@@ -236,6 +241,7 @@ function createStudioRenderer(ctx) {
       (button) =>
         (button.onclick = () => {
           s.focus = s.kind==='world' ? root.TAStore.byId(book()?.entries,button.dataset.focus)?.id ?? '' : button.dataset.focus;
+          s.allowClear=false;
           if (s.kind === "character") s.focusField = button.dataset.focus;
           persist();
           refresh();
@@ -261,10 +267,21 @@ function createStudioRenderer(ctx) {
       });
     });
     bind("#ai-field-pick", "change", (event) => {
+      s.allowClear=false;
       s.focusField = event.target.value;
       persist();
       refresh();
     });
+    if(editKey && s.mode==='edit'){
+      // Assign the value directly too: HTML parsing strips a leading newline.
+      const area=stage.querySelector('#ai-original');
+      area.value=manualText;
+      bind('#ai-original','input',()=>{
+        if(area.value===originalText)delete s.manualEdits[editKey];
+        else s.manualEdits[editKey]=area.value;
+        schedulePersist();
+      });
+    }
     bind("#ai-instruction", "input", (event) => {
       s.instruction = event.target.value;
       schedulePersist();
@@ -292,6 +309,7 @@ function createStudioRenderer(ctx) {
         return;
       }
       const focusField = s.focusField;
+      s.allowClear=false;
       s.selection = {
         id: selected.item.id,
         field: focusField,
@@ -307,6 +325,7 @@ function createStudioRenderer(ctx) {
       refresh();
     });
     bind("#ai-clear-selection", "click", () => {
+      s.allowClear=false;
       s.selection = null;
       persist();
       refresh();
@@ -317,11 +336,11 @@ function createStudioRenderer(ctx) {
     });
     const briefField=stage.querySelector('#ai-brief')?.closest('label');
     if(briefField)root.TAWritingSourcePanel?.mount(briefField,s,()=>{
-      root.TAWritingSourceSession.edited(s,s.plans.find(row=>row.id===s.writingDraftId));
+      root.TAWritingSourceSession.edited(s,root.TAStore.byId(s.plans,s.writingDraftId));
       schedulePersist();paintReferences();
     });
     for(const preview of stage.querySelectorAll('[data-plan]')){
-      const plan=shownPlans.find(row=>row.id===preview.dataset.plan);
+      const plan=root.TAStore.byId(shownPlans,preview.dataset.plan);
       const paint=root.TAStudioDrafts.mountPreview(preview,plan);
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
         root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint,
@@ -430,13 +449,13 @@ function createStudioRenderer(ctx) {
       catch(error){UI().toast(UI().t('export.cardFailed',{reason:UI().t(error.message)}),{kind:'error'});}
     });
     bind('[data-bundle-workshop]','click',()=>root.TAStatusBuilderPanel.openSpec(bundle.status,bundle.cardId,bundle.scriptId));
-    stage.querySelectorAll("[data-open-delivery]").forEach(btn => { btn.onclick=()=>root.TAStudioDrafts.openWork(s.plans.find(plan=>plan.id===btn.dataset.openDelivery)); });
+    stage.querySelectorAll("[data-open-delivery]").forEach(btn => { btn.onclick=()=>root.TAStudioDrafts.openWork(root.TAStore.byId(s.plans,btn.dataset.openDelivery)); });
     stage.querySelectorAll("[data-apply]").forEach(
       (button) =>
         (button.onclick = () => {
           const node = button.closest("[data-plan]");
           apply(
-            s.plans.find((plan) => plan.id === button.dataset.apply),
+            root.TAStore.byId(s.plans,button.dataset.apply),
             [...node.querySelectorAll("[data-operation]:checked")].map(
               (box) => box.dataset.operation,
             ),
@@ -444,7 +463,7 @@ function createStudioRenderer(ctx) {
         }),
     );
     stage.querySelectorAll('[data-apply-one]').forEach((button) => {
-      button.onclick = () => apply(s.plans.find((plan) => plan.id === button.dataset.applyOne), [button.dataset.key]);
+      button.onclick = () => apply(root.TAStore.byId(s.plans,button.dataset.applyOne), [button.dataset.key]);
     });
     async function chooseSuggestion(plan,op,rejected){
       if(s!==ctx.state || s.busy || !s.plans.includes(plan) || !op || op.applied || !!op.rejected===rejected)return;
@@ -453,7 +472,7 @@ function createStudioRenderer(ctx) {
         try{
           await root.TAStudioDrafts.setRejected(plan,op,rejected);
           if(s!==ctx.state || !s.plans.includes(plan))return;
-          if(s.writingDraftId===plan.id && s.writingDraftRevision===prior)s.writingDraftRevision=plan.draftRevision;
+          if(root.TAStore.sameId(s.writingDraftId,plan.id) && s.writingDraftRevision===prior)s.writingDraftRevision=plan.draftRevision;
         }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
         finally{unlock();}
       }else op.rejected=rejected;
@@ -463,7 +482,7 @@ function createStudioRenderer(ctx) {
     }
     stage.querySelectorAll('[data-reject-one]').forEach(button=>{
       button.onclick=()=>{
-        const plan=s.plans.find(item=>item.id===button.dataset.rejectOne);
+        const plan=root.TAStore.byId(s.plans,button.dataset.rejectOne);
         const op=plan?.operations.find(item=>item.key===button.dataset.key);
         return chooseSuggestion(plan,op,!op?.rejected);
       };
@@ -471,10 +490,10 @@ function createStudioRenderer(ctx) {
     stage.querySelectorAll("[data-discard]").forEach(
       (button) =>
         (button.onclick = async () => {
-          const dropping=s.plans.find(row=>row.id===button.dataset.discard);
+          const dropping=root.TAStore.byId(s.plans,button.dataset.discard);
           try { await root.TAStudioDrafts.discard(dropping); } catch(error){ UI().toast(UI().t(error.message),{kind:"error"});return; }
           s.plans = s.plans.filter(
-            (plan) => plan.id !== button.dataset.discard,
+            (plan) => !root.TAStore.sameId(plan.id,button.dataset.discard),
           );
           persist();
           refresh();
@@ -485,7 +504,7 @@ function createStudioRenderer(ctx) {
       .forEach((select) => UI().enhanceSelect(select));
     paintRecord();
     stage.querySelectorAll("[data-draft-editor]").forEach((editor) => {
-      const plan = s.plans.find((row) => row.id === editor.dataset.draftEditor),
+      const plan = root.TAStore.byId(s.plans,editor.dataset.draftEditor),
         request = draftRequest(plan);
       // Closed and archived previews incur no projection cost while typing.
       editor.ontoggle=()=>paintRefinement(editor,plan);

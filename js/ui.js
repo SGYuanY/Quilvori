@@ -777,20 +777,20 @@
 
   // Downloads, file and folder reads, clipboard and form controls.
 
-  function downloadBlob(filename, blob, {waitForSave=false}={}) {
+  function downloadBlob(filename, blob, {waitForSave=false,transaction}={}) {
+    if(waitForSave)document.getElementById('export-slip')?.replaceChildren();
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
     const completion = waitForSave && root.nijanDesktop?.waitForBundleDownload?.(url);
-    const exported = () => document.dispatchEvent(new CustomEvent('tavern-export', {detail:{filename,blob}}));
-    if (!completion) exported();
+    const exported = () => document.dispatchEvent(new CustomEvent('tavern-export', {detail:{filename,blob,transaction}}));
     link.href = url;
     link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    if (!completion) return;
-    return completion.then(state=>{
+    if (!completion) { exported(); return; }
+    return Promise.resolve(completion).catch(()=>'unconfirmed').then(state=>{
       if (state==='completed') { exported(); return; }
       const cancelled=state==='cancelled';
       throw Object.assign(new Error(cancelled?'已取消下载酒馆资源包。':'未能确认酒馆资源包下载完成，请检查下载记录。'),
@@ -798,12 +798,12 @@
     });
   }
 
-  function downloadText(filename, text, mime) {
-    downloadBlob(filename, new Blob([text], { type: mime || 'application/json;charset=utf-8' }));
+  function downloadText(filename, text, mime, options = {}) {
+    return downloadBlob(filename, new Blob([text], { type: mime || 'application/json;charset=utf-8' }),options);
   }
 
-  function downloadJson(filename, data) {
-    downloadText(filename, JSON.stringify(data, null, 2));
+  function downloadJson(filename, data, options = {}) {
+    return downloadText(filename, JSON.stringify(data, null, 2),undefined,options);
   }
 
   function estimateLength(text) {
@@ -838,11 +838,12 @@
     node.appendChild(list);
   }
 
-  function showExport(file, summary) {
-    root.TASystemMessagePanel?.exported(file, summary, true);
+  function showExport(file, summary, transaction = undefined) {
+    if(!transaction)summary=root.TAUI.t(summary);
+    root.TASystemMessagePanel?.exported(file, summary, true, transaction);
     const host = document.getElementById('export-slip');
     if (!host) return;
-    host.innerHTML = `<div class="export-slip" role="status"><b data-no-translate>${esc(file)}</b><span>${esc(summary)}</span><button type="button" class="btn btn-small" data-close>${esc(root.TAUI.t('知道了'))}</button></div>`;
+    host.innerHTML = `<div class="export-slip" role="status"><b data-no-translate>${esc(file)}</b><span data-no-translate>${esc(summary)}</span><button type="button" class="btn btn-small" data-close>${esc(root.TAUI.t('知道了'))}</button></div>`;
     host.querySelector('[data-close]').onclick = () => { host.innerHTML = ''; };
   }
 
@@ -998,11 +999,12 @@
       try { await commit(); }
       catch (error) {
         if (error.name !== 'QuotaExceededError' && error.code !== 22 && error.code !== 'quota') throw error;
-        const oldAssets = new Set(state.lib.assets.map((item) => item.id));
-        const importedAvatars = new Set(result.library.assets.filter((item) => !oldAssets.has(item.id)).map((item) => item.id));
-        result.library.assets = result.library.assets.filter((item) => !importedAvatars.has(item.id));
+        const key = TAStore.idKey;
+        const oldAssets = new Set(state.lib.assets.map((item) => key(item.id)));
+        const importedAvatars = new Set(result.library.assets.map(item=>key(item.id)).filter(id=>!oldAssets.has(id)));
+        result.library.assets = result.library.assets.filter((item) => !importedAvatars.has(key(item.id)));
         result.library.characters.forEach((card) => {
-          if (importedAvatars.has(card.avatarAssetId)) {
+          if (importedAvatars.has(key(card.avatarAssetId))) {
             card.avatarAssetId = null;
             card.folderAvatarPending = true;
             result.report.avatarsOmitted++;
@@ -1012,12 +1014,13 @@
       }
       const report = result.report;
       const tChat = () => root.TAI18n?.t('聊天') || '聊天';
-      if (report.firstCardId) { state.sel.character ||= report.firstCardId; state.sel.checkChar ||= report.firstCardId; }
-      if (report.firstBookId) state.sel.book ||= report.firstBookId;
+      for (const [key,id] of [['character',report.firstCardId],['checkChar',report.firstCardId],['book',report.firstBookId]]) {
+        if (TAStore.idKey(state.sel[key])===undefined && TAStore.idKey(id)!==undefined) state.sel[key]=id;
+      }
       const message = (root.TAI18n ? root.TAI18n.t('folder.readResult', report) : `已导入 ${report.cards} 张角色卡、${report.books} 本世界书；${report.unchanged} 个文件已读过。`);
       toast(message + (sourcePaths.chats ? ' · '+report.chats+' '+tChat() : ''), {
         id:'folder-import', category:'storage', event:'资料导入', kind:report.failed.length ? 'warning' : 'success', duration:10000,
-        action:report.updatedCardId && {label:root.TAUI.t('查看新版角色卡'), onClick:()=>
+        action:TAStore.idKey(report.updatedCardId)!==undefined && {label:root.TAUI.t('查看新版角色卡'), onClick:()=>
           root.TASearch.open({kind:'character',id:report.updatedCardId,field:'name',selectOnly:true})},
       });
       renderStage();

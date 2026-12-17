@@ -122,11 +122,10 @@ function createStudioBatches(ctx) {
   }
   // Append requests carry a compact index, never a second copy of a large
   // working manuscript. The draft identity and revision stay on this device.
-  async function extendWorld(plan,count,instruction,snapshot,inputs,sources,archived){
+  async function extendWorld(plan,count,instruction,snapshot,inputs,sources){
     if(plan?.task!=='create:world' || !Number.isInteger(count) || count<3 || count>15)return false;
     const draft=plan.operations.find(op=>op.kind==='add').value;
     const actor=creationPlans(plan.batchId).find(p=>p.task==='create:character');
-    snapshot.creationHistory=archived ? [] : data().creationHistory;
     const context=root.NIJANCreation.context(snapshot,{
       instruction,created:actor?root.NIJANCreation.draftResult(actor):{},reference:{card:sources.card,book:null},
     });
@@ -142,30 +141,37 @@ function createStudioBatches(ctx) {
       const record=root.NIJANModel.recordFor(signal);
       const next=await deliverAppend(plan.id,creationInput,result,record);
       if(active())status('studio.appended',{count:next.operations[0].value.entries.length-draft.entries.length});
-    });
+    },plan.batchId);
   }
   async function deliverAppend(id,creationInput,result,record){
-    const s=data(),plan=s.plans.find(row=>row.task==='create:world' && row.id===id);
+    const s=data(),active=sessionGuard(s),plan=root.TAStore.byId(s.plans,id);
     const {appendRevision,...inputs}=creationInput;
-    if(!plan || root.NIJANCreation.fixed(plan) || !root.TAStore.sameId(plan.batchId,record.workBatch) ||
+    if(plan?.task!=='create:world' || root.NIJANCreation.fixed(plan) || !root.TAStore.sameId(plan.batchId,record.workBatch) ||
         (plan.draftRevision ?? null)!==appendRevision)throw Error('样稿已变化，请重新提出修改要求。');
     const sourceKey=record.sourceKey || await root.TACreationRecords.sourceKey(record.output);
+    if(!active())return;
     const next=root.NIJANCreation.appendWorld(lib(),plan,result,{recordId:record.workOrigin || record.id,sourceKey});
     next.creationInput=AI().copy(inputs);
     await root.TAStudioDrafts.keep(next,true);
+    if(!active())return;
     s.plans=s.plans.map(old=>old===plan?next:old);
-    if(s.writingDraftId===plan.id)root.TAWritingSourceSession?.attach(s,next,true);
+    if(root.TAStore.sameId(s.writingDraftId,plan.id))root.TAWritingSourceSession?.attach(s,next,true);
     persist();return next;
   }
+  function creationGuard(s) {
+    const active=sessionGuard(s), mode=s.mode, route=UI().state.route, batch=root.TAStore.idKey(s.creationBatchId);
+    return ()=>active() && !ctx.controller && !ctx.openingDraft && s.mode===mode && UI().state.route===route &&
+      root.TAStore.idKey(s.creationBatchId)===batch;
+  }
   async function generateCreation(instruction,onlyPlan=null,appendCount=0) {
-    if(ctx.controller) return false;
+    if(ctx.controller || ctx.openingDraft) return false;
     const s = data();
     syncCreationInputs();
     if(onlyPlan && (!s.plans.includes(onlyPlan) || root.NIJANCreation.fixed(onlyPlan)))return false;
     const batchId=root.TAStore.idKey(onlyPlan?.batchId) ?? root.TAStore.idKey(s.creationBatchId) ?? root.TAStore.uid('batch');
     const archived=onlyPlan && (!root.TAStore.sameId(batchId,s.creationBatchId) || s.mode!=='create') ? onlyPlan.creationInput || {} : null;
     const brief=(archived ? archived.brief : s.brief) || onlyPlan?.creationInput?.brief || onlyPlan?.request || '';
-    const selected=archived ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : s.modules;
+    const selected=archived ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...s.modules];
     if(onlyPlan && !brief.trim() && !instruction)instruction=UI().t(appendCount?'继续追加新条目':'只重跑这一栏');
     if (!onlyPlan && !brief.trim()) {
       UI().toast(UI().t("先写下创作要求。"));
@@ -175,41 +181,49 @@ function createStudioBatches(ctx) {
       status('请选择至少一种创作内容。');
       return false;
     }
+    // A draft read can outlive this tab. Resolve the creation selections now,
+    // including a deliberately empty choice and the numeric ID zero.
+    const current=creationGuard(s), refs=archived || s.creationReferences;
+    const sources={card:cardContent(root.TAStore.byId(lib().characters,refs.cardId)),
+      book:bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId))};
+    const snapshot = {brief,modules:[...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
+        ideas:AI().copy(archived ? archived.ideas || [] : s.ideas),creationHistory:AI().copy(archived ? [] : s.creationHistory)},
+      inputs = {brief,modules:onlyPlan ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...selected],
+        questions:AI().copy(archived ? archived.questions || [] : s.questions),answers:snapshot.answers,ideas:snapshot.ideas,
+        cardId:sources.card?.id ?? '',bookId:sources.book?.id ?? '',castIds:[...(archived ? archived.castIds || [] : s.creationCast)]};
+    inputs.creationRefOptions=AI().copy(scopeFor(inputs.bookId,archived?archived.creationRefOptions:creationOptions(s)));
+    const ownDraft=onlyPlan && !root.TAStore.sameId(onlyPlan.id,s.writingDraftId);
+    const revision=s.writingDraftRevision;
+    let writing=AI().copy(ownDraft ? onlyPlan.creationInput?.writingSelections : s.writingSelections);
     if(!archived && !await currentCreationSources())return false;
+    if(!current() || (onlyPlan && !s.plans.includes(onlyPlan)))return false;
+    // An explicit resolution of a newer saved revision supersedes the old excerpts.
+    if(!ownDraft && s.writingDraftRevision!==revision)writing=s.writingSelections;
     const existing=creationPlans(batchId);
     const modules=root.NIJANCreation.modulesToRun(selected,existing,onlyPlan?.task.slice(7));
     if(!modules.length){
       const message='所选模块均已锁定或采用。请解锁一栏，或另起一稿。';
       status(message);UI().toast(UI().t(message));return false;
     }
-    const sources=archived ? {card:cardContent(root.TAStore.byId(lib().characters,archived.cardId)),
-      book:bookContent(root.TAStore.byId(lib().worldBooks,archived.bookId))} : reference();
-    // Freeze only the inputs for this request. The session can hold many previous full drafts.
-    const snapshot = {brief,modules:onlyPlan ? [...modules] : [...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
-        ideas:AI().copy(archived ? archived.ideas || [] : s.ideas)},
-      inputs = {brief,modules:onlyPlan ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...selected],
-        questions:AI().copy(archived ? archived.questions || [] : s.questions),answers:snapshot.answers,ideas:snapshot.ideas,
-        cardId:sources.card?.id ?? '',bookId:sources.book?.id ?? '',castIds:[...(archived ? archived.castIds || [] : s.creationCast)]};
-    inputs.creationRefOptions=AI().copy(scopeFor(inputs.bookId,archived?archived.creationRefOptions:creationOptions(s)));
-    const writing=onlyPlan && onlyPlan.id!==s.writingDraftId ? onlyPlan.creationInput?.writingSelections : s.writingSelections;
+    if(onlyPlan)snapshot.modules=[...modules];
     if(writing?.some(row=>row.parts.length)){
       inputs.writingSelections=root.TAWritingSourceSession.snapshot(writing);
       snapshot.writingSelections=inputs.writingSelections;
     }
     if(appendCount){
       if(!existing.includes(onlyPlan)){UI().toast(UI().t('样稿已变化，请重新提出修改要求。'));return false;}
-      return extendWorld(onlyPlan,appendCount,instruction,snapshot,inputs,sources,archived);
+      return extendWorld(onlyPlan,appendCount,instruction,snapshot,inputs,sources);
     }
     const workRun = root.TAStore.uid('generation');
     if(!onlyPlan)s.creationBatchId=batchId;
     if (instruction && !onlyPlan) {
       rememberCreation("user", instruction);
+      snapshot.creationHistory=AI().copy(s.creationHistory);
       s.creationMessage = "";
     }
     return execute("正在准备创作…", async (signal, active) => {
       const {virtual,created,previousDrafts}=root.NIJANCreation.stageDrafts(lib(),existing,modules);
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
-      snapshot.creationHistory=AI().copy(archived ? [] : s.creationHistory);
       const contextFor=module=>creationContext(module,{snapshot,inputs,reference:sources,instruction,virtual,created,previousDrafts,plans:creationPlans(batchId)});
       let failedId;
       const {delivered,issues}=await root.TACreativeBatch.run({
@@ -234,11 +248,11 @@ function createStudioBatches(ctx) {
           if(module==='character' && previous?.writingReport){
             plan.writingReport=root.TAWritingSourceReview.afterRevision(previous,plan);
           }
-          await protectDraft(plan,!!previous);
+          if(!await protectDraft(plan,!!previous) || !active())return;
           created[module]=plan.result[module];
-          if(previous)s.plans=s.plans.filter(row=>row.id!==previous.id);
+          if(previous)s.plans=s.plans.filter(row=>!root.TAStore.sameId(row.id,previous.id));
           rememberPlan(plan,plan.result,'create:'+batchId+':'+module);
-          if(root.TAStore.sameId(s.creationBatchId,batchId) && (previous?.id===s.writingDraftId || !onlyPlan && modules.filter(root.TACreativeBatch.isWork).length===1 && root.TACreativeBatch.isWork(module))){
+          if(root.TAStore.sameId(s.creationBatchId,batchId) && (root.TAStore.sameId(previous?.id,s.writingDraftId) || !onlyPlan && modules.filter(root.TACreativeBatch.isWork).length===1 && root.TACreativeBatch.isWork(module))){
             root.TAWritingSourceSession?.attach(s,plan,true);
           }
           if(plan.draftSaveError && recordId){
@@ -253,9 +267,9 @@ function createStudioBatches(ctx) {
       if(!active())return;
       const message=status('studio.creationResult',{delivered,issues});
       if(issues.length && failedId)s.failedRecordId=failedId;
-      if(!archived)rememberCreation('assistant',message);
+      if(!archived && root.TAStore.sameId(s.creationBatchId,batchId))rememberCreation('assistant',message);
       if(issues.length)UI().toast(message,{kind:delivered.length?'warning':'error'});
-    });
+    },batchId);
   }
   function contextIdeas(s = data()) {
     return root.NIJANCreation.selectedIdeas(s.ideas);
@@ -282,14 +296,15 @@ function createStudioBatches(ctx) {
     }
     if (adjust) {
       const started = await generateCreation(instruction);
-      if (!started && note && !s.creationMessage) {
+      if (s===ctx.state && !started && note && !s.creationMessage) {
         s.creationMessage = note;
         persist();
         refresh();
       }
       return;
     }
-    if(!await currentCreationSources())return;
+    const current=creationGuard(s);
+    if(!await currentCreationSources() || !current())return;
     const context = root.NIJANCreation.context(s, {
       instruction: note,
       previousDrafts: creationDrafts(),
@@ -305,7 +320,7 @@ function createStudioBatches(ctx) {
       s.creationHistory.at(-1).kind = "discussion";
       status("讨论已有答复。可以继续聊，也可以按最近讨论改稿。");
     });
-    if (!completed && s.creationHistory.includes(submitted)) {
+    if (s===ctx.state && !completed && s.creationHistory.includes(submitted)) {
       s.creationHistory = s.creationHistory.filter(item => item !== submitted);
       if (!s.creationMessage && !ctx.controller) s.creationMessage = note;
       persist();
@@ -319,7 +334,8 @@ function createStudioBatches(ctx) {
       UI().toast(UI().t("先写下创作要求。"));
       return;
     }
-    if(!await currentCreationSources())return;
+    const current=creationGuard(s);
+    if(!await currentCreationSources() || !current())return;
     const dialogue = root.NIJANCreativeDialogue;
     const inputs = root.NIJANCreation.context(s);
     const context = {
@@ -376,14 +392,25 @@ function createStudioBatches(ctx) {
     const sync=button.hasAttribute('data-bundle-sync');
     const batchId=button.dataset.bundleSync ?? button.dataset.stPack;
     button.disabled=true;
+    let transaction;
     try{
       const plans=bundle.packPlans(s.plans,s.receipt?.bundle);
+      if(!sync){
+        let work=null;
+        for(const [task,kind] of [['create:character','character'],['create:world','book']]){
+          const plan=plans.find(row=>row.task===task && root.TAStore.sameId(row.batchId,batchId));
+          const op=plan?.operations.find(row=>row.kind==='add' && (row.applied || !row.rejected));
+          const value=op?.applied?root.TAStore.byId(lib()[op.path[0]],op.value.id):op?.value;
+          if(value){work={kind,id:value.id,name:value.name};break;}
+        }
+        transaction=root.TASystemMessagePanel?.beginExport(work);
+      }
       const {name,assets}=await bundle.transfer(lib(),plans,batchId,UI().t);
       if(sync)root.TAStSyncPanel.open(assets);
-      else root.TAStPack.download(name,assets);
+      else await root.TAStPack.download(name,assets,{transaction});
     }catch(error){
       const message=error.code && error.code!=='card.localPortrait'?root.TAStPack.message(error):UI().t(error.message);
-      UI().toast(message,{kind:'error'});
+      UI().toast(message,{kind:error.code==='download-cancelled'?'warning':'error',transaction});
     }
     finally{button.disabled=false;}
   }

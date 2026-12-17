@@ -44,8 +44,16 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   async function pack(selector='[data-st-pack]',sample){
     await wait(q=>!!document.querySelector(q),'export control '+selector,selector);
     await fits(selector,sample);
+    const previous=await run(()=>JSON.parse(sessionStorage.getItem(TASystemMessages.key)||'[]').map(row=>row.id));
     const before=await snapshot(),{filename,bytes}=await download(selector);
     assert.match(filename,/\.quilvori-st\.json$/);
+    const feedback=await run((name,prior)=>{
+      const request='已请求下载酒馆资源包，请在浏览器中确认保存结果。';
+      const rows=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).filter(row=>row.title===name && !prior.includes(row.id));
+      return {receipt:rows.map(row=>[row.severity,row.summary.includes(TAUI.t(request))]),
+        slip:document.querySelector('#export-slip .export-slip span')?.textContent===TAUI.t(request)};
+    },filename,previous);
+    assert.deepEqual(feedback,{receipt:[['info',true]],slip:true},'N01: Web downloads report only a request');
     const doc=JSON.parse(bytes.toString('utf8'));
     assert.equal(doc.format,'quilvori.st-pack.v1');
     if(doc.character)assert.equal(filename,doc.character.stem+'.quilvori-st.json');
@@ -258,6 +266,48 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.ok(!preset.disabledIdentifiers.includes('sec_pov'),'a never-synced POV must not disable an existing native slot');
   assert.equal(preset.blocks.find(b=>b.id==='sec_style').content,'Edited style.');
   assert.equal(preset.data.prompts.filter(row=>row.marker===true).length,9);
+  // N01: hold the desktop response open and deliver an unconfirmed result.
+  const pending=await run(()=>{
+    document.querySelector('#export-slip').replaceChildren();
+    window.nijanDesktop={waitForBundleDownload:url=>new Promise(resolve=>{
+      window.finishDownload=resolve;window.requestedURL=url;
+    })};
+    document.addEventListener('click',function prevent(event){
+      if(!event.target.closest('a[download]'))return;
+      event.preventDefault();document.removeEventListener('click',prevent,true);
+    },true);
+    const before=sessionStorage.getItem(TASystemMessages.key);
+    document.querySelector('.section-transfer [data-st-pack]').click();
+    return {waiting:window.requestedURL?.startsWith('blob:'),unchanged:before===sessionStorage.getItem(TASystemMessages.key),
+      empty:!document.querySelector('#export-slip').textContent};
+  });
+  assert.deepEqual(pending,{waiting:true,unchanged:true,empty:true});
+  const rejected=await run(async()=>{
+    const before=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).map(row=>row.id);
+    window.finishDownload('unconfirmed');
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const added=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).filter(row=>!before.includes(row.id));
+    return {rows:added.map(row=>[row.severity,row.summary.includes(TAUI.t('未能确认酒馆资源包下载完成，请检查下载记录。'))]),
+      empty:!document.querySelector('#export-slip').textContent};
+  });
+  assert.deepEqual(rejected,{rows:[['error',true]],empty:true});
+  // N05: capture the final text supplied to copyText without touching the clipboard.
+  const details=await run(()=>{
+    const paths=Array.from({length:10},(_,i)=>'service/'+i+'/'+'localmodel'.repeat(5));
+    const row=TASystemMessagePanel.toast('Connected','Model','success',{category:'ai',event:'模型连接成功',
+      models:[...paths,'api-key: private-fixture'],model:paths[0],detail:'Selected · '+paths[0]});
+    const original=TAUI.copyText;
+    let copied='';
+    try {
+      TAUI.copyText=text=>{copied=text;};
+      TASystemMessagePanel.open(row.id);
+      const expanded=document.querySelector('[data-message-card][data-expanded=true]');
+      expanded.querySelector('[data-copy-message]').click();
+      return {list:copied.includes(paths.join('\n')),detail:copied.includes(row.detail),safe:!copied.includes('private-fixture'),
+        untranslated:expanded.querySelector('[data-message-models]').hasAttribute('data-no-translate')};
+    } finally { TAUI.copyText=original; document.querySelector('[data-messages-close]').click(); }
+  });
+  assert.deepEqual(details,{list:true,detail:true,safe:true,untranslated:true});
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(csp,[]);
   console.log('Single-file ST packs: pending, mixed and adopted AI kits, checked card resources, prompts, regex, quick replies and sections. 430/1280 px, external requests: 0, CSP errors: 0.');

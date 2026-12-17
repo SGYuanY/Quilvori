@@ -51,7 +51,7 @@ function createStudioReview(ctx) {
     if(s!==ctx.state || !active())return;
     const oldRevision=plan.draftRevision;
     plan.draftRevision=next.draftRevision;plan.writingReport=report;delete plan.writingReportUnsaved;delete plan.draftSaveError;
-    if(s.writingDraftId===plan.id && s.writingDraftRevision===oldRevision)root.TAWritingSourceSession.attach(s,plan,true);
+    if(root.TAStore.sameId(s.writingDraftId,plan.id) && s.writingDraftRevision===oldRevision)root.TAWritingSourceSession.attach(s,plan,true);
     status('writing.reviewReady');
   }
   async function retryDraftReport(plan){
@@ -68,7 +68,7 @@ function createStudioReview(ctx) {
     const value=()=>plan.operations.find(op=>op.kind==='add' && op.path[0]==='characters')?.value;
     if(!value())return;
     const frozen=plan.creationInput?.writingSelections || [];
-    const selected=root.TAWritingSourceSession.snapshot(data().writingDraftId===plan.id?data().writingSelections:frozen);
+    const selected=root.TAWritingSourceSession.snapshot(root.TAStore.sameId(data().writingDraftId,plan.id)?data().writingSelections:frozen);
     if(!selected.length){UI().toast(UI().t('writing.selectToCheck'));return;}
     const input=root.TAWritingSourceReview.context(value(),selected);
     await execute('writing.review',async(signal,active)=>{
@@ -95,7 +95,7 @@ function createStudioReview(ctx) {
       try{
         if(plan.draftRevision && (await root.TAStudioDrafts.readCurrent(plan))?.revision!==plan.draftRevision)throw Error('writing.reviewOutdated');
       }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
-      if(s!==ctx.state || s.writingDraftId!==plan.id)return;
+      if(s!==ctx.state || !root.TAStore.sameId(s.writingDraftId,plan.id))return;
       s.writingSelections=sources.snapshot(selected);sources.edited(s,plan);
     }
     const request=draftRequest(plan);request.fields=[item.field];request.reportStamp=report.stamp;
@@ -108,7 +108,7 @@ function createStudioReview(ctx) {
     const request = draftRequest(plan),
       source = plan.operations.find((op) => op.kind === "add"),
       character = plan.task === "create:character";
-    const sourceSelection=data().writingDraftId===plan.id ? data().writingSelections : plan.creationInput?.writingSelections;
+    const sourceSelection=root.TAStore.sameId(data().writingDraftId,plan.id) ? data().writingSelections : plan.creationInput?.writingSelections;
     const writingSelections=sourceSelection?.length ? root.TAWritingSourceSession.snapshot(sourceSelection) : [];
     const original = AI().copy(source.value),
       targets = character
@@ -130,14 +130,14 @@ function createStudioReview(ctx) {
               fields: request.fields.slice(),
               value: AI().copy(entry),
             }));
-    const s=data(), defaults=s.creationReferences;
+    const s=data(), sameBatch=root.TAStore.sameId(s.creationBatchId,plan.batchId);
+    const defaults=sameBatch?s.creationReferences:{cardId:'',bookId:''};
     const { cardId = defaults.cardId, bookId = defaults.bookId } = plan.creationInput || {};
     const refCard = character ? original : root.TAStore.byId(lib().characters, cardId);
     const sourceBook = bookContent(root.TAStore.byId(lib().worldBooks,bookId),false);
     // A different batch or book must not silently replace a draft's saved
     // source (including an explicit empty choice). Within it the panel is live.
-    const current=s.mode==='create' && root.TAStore.sameId(s.creationBatchId,plan.batchId) &&
-      root.TAStore.sameId(defaults.bookId,bookId);
+    const current=s.mode==='create' && sameBatch && root.TAStore.idKey(defaults.bookId)===root.TAStore.idKey(bookId);
     const options=scopeFor(bookId,current ? creationOptions(s) : plan.creationInput?.creationRefOptions);
     const creationInput={...(plan.creationInput || {modules:root.NIJANCreation.modulesForDraft(plan,s.plans)}),
       cardId,bookId,creationRefOptions:AI().copy(options),writingSelections};
@@ -149,7 +149,7 @@ function createStudioReview(ctx) {
       bookId: character ? undefined : original.id,
       allowClear: false,
       reference: {card:cardContent(refCard),book:null},
-      history: AI().copy(data().creationHistory),
+      history: sameBatch ? AI().copy(s.creationHistory) : [],
     };
     const {requestBook}=root.TAReferenceScope;
     if(character){
@@ -209,7 +209,7 @@ function createStudioReview(ctx) {
       if (!data().plans.includes(plan) || !AI().same(source.value, original))
         throw new Error("样稿已变化，请重新提出修改要求。");
       await applyRefinement(plan,result,context,creationInput,active);
-    });
+    },plan.batchId);
   }
   async function applyRefinement(plan,result,context,creationInput,active){
       const virtual = AI().copy(lib()),
@@ -238,15 +238,16 @@ function createStudioReview(ctx) {
       if(creationInput)refined.plan.creationInput=AI().copy(creationInput);
       if(refined.plan.writingReport)refined.plan.writingReport=root.TAWritingSourceReview.afterRevision(plan,refined.plan);
       delete refined.plan.writingReportUnsaved;
-      await protectDraft(refined.plan,true);
-      if (!active()) return;
+      if (!await protectDraft(refined.plan,true) || !active()) return;
       data().plans = data().plans.map((row) =>
-        row.id === plan.id ? refined.plan : row,
+        root.TAStore.sameId(row.id,plan.id) ? refined.plan : row,
       );
-      if(data().writingDraftId===plan.id)root.TAWritingSourceSession?.attach(data(),refined.plan,true);
-      rememberCreation('user',UI().t('studio.draftInstruction',{module:UI().t(AI().MODULES[plan.task.slice(7)]),instruction:context.instruction}));
+      if(root.TAStore.sameId(data().writingDraftId,plan.id))root.TAWritingSourceSession?.attach(data(),refined.plan,true);
       const feedback=refined.count ? 'studio.draftFieldsReady' : '没有实际变化，保留当前样稿。';
-      rememberCreation('assistant',UI().t(feedback,{count:refined.count}));
+      if(root.TAStore.sameId(data().creationBatchId,plan.batchId)){
+        rememberCreation('user',UI().t('studio.draftInstruction',{module:UI().t(AI().MODULES[plan.task.slice(7)]),instruction:context.instruction}));
+        rememberCreation('assistant',UI().t(feedback,{count:refined.count}));
+      }
       status(feedback,{count:refined.count});
       return refined.plan;
   }
@@ -311,12 +312,9 @@ function createStudioReview(ctx) {
   }
   function findings() {
     const s = data();
-    const report =
-      (s.review && (s.review.cardId ?? "")===s.cardId && (s.review.bookId ?? "")===s.bookId ? s.review : null) ||
-      (lib().settings.aiReviews || []).findLast(
-        (item) =>
-        (item.cardId ?? "") === s.cardId && (item.bookId ?? "") === s.bookId,
-      );
+    const key=root.TAStore.idKey;
+    const matches=item=>item && key(item.cardId)===key(s.cardId) && key(item.bookId)===key(s.bookId);
+    const report=matches(s.review) ? s.review : (lib().settings.aiReviews || []).findLast(matches);
     if (!report) return '<p class="help">检查只生成报告，原文保持原样。</p>';
     s.review = report;
     const changed = report.source !== JSON.stringify(reviewReference());
@@ -326,10 +324,8 @@ function createStudioReview(ctx) {
     const s = data();
     const target =
       source.target === "character"
-        ? lib().characters.find((card) => card.id === source.id)
-        : lib()
-            .worldBooks.find((book) => book.id === source.bookId)
-            ?.entries.find((entry) => entry.id === source.id);
+        ? root.TAStore.byId(lib().characters, source.id)
+        : root.TAStore.byId(root.TAStore.byId(lib().worldBooks,source.bookId)?.entries,source.id);
     const dictionary =
       source.target === "character" ? AI().CARD_FIELDS : AI().ENTRY_FIELDS;
     if (
@@ -340,6 +336,7 @@ function createStudioReview(ctx) {
       return;
     }
     s.selection = null;
+    s.allowClear = false;
     s.mode = "edit";
     s.targetQuery = "";
     s.focusField = source.field;
@@ -370,6 +367,7 @@ function createStudioReview(ctx) {
     s.entries = report.entryIds || [];
     s.reviewAll = !report.entryIds;
     s.review = report;
+    s.allowClear = false;
     s.mode = "review";
     s.sourceLocation = null;
     status("已返回检查报告。");

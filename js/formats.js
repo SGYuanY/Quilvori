@@ -1336,7 +1336,7 @@ async function backupBlob(packet) {
     });
   }
 
-  function createRegexEngine(t) {
+  function createRegexEngine(t, resolveSticker = null) {
     const FLAG_TEXT = {
       g: '全局',
       i: '忽略大小写',
@@ -1602,6 +1602,14 @@ async function backupBlob(packet) {
       return { ok: true, empty: false, error: '', flags: split.flags, flagText, groups: walked.groups, reading: steps.join(' '), steps, pattern };
     }
 
+    // Only the workshop's complete sequence of fixed image choices uses ST
+    // capture numbering. Free-form replacements keep native JavaScript rules.
+    function workshopReplacement(replaceString, trimStrings = []) {
+      if (typeof replaceString !== 'string' || !replaceString.startsWith('{{if::$1::') ||
+          !/^(?:\{\{if::\$\d+::<img class="quilvori-sticker" src="\/characters\/[^"<>/]+\/[^"<>/]+" alt="[^"<>]*">\}\})+$/.test(replaceString))
+        return replaceString;
+      return {playtest:true,sticker:true,replaceString,trimStrings};
+    }
     function regexTrial(input, sample, replacement, includeRanges = false) {
       const described = describeRegex(input);
       const text = String(sample ?? '');
@@ -1635,17 +1643,24 @@ async function backupBlob(packet) {
       }
       let replaced = '';
       try {
+        replacement = workshopReplacement(replacement);
         if (replacement?.playtest === true) {
           const template = replacement.replaceString.replace(/\{\{match\}\}/gi, '$0');
           replaced = text.replace(described.pattern, (...args) => {
             const named = typeof args.at(-1) === 'object' ? args.at(-1) : null;
             const count = args.length - (named ? 3 : 2);
-            return template.replace(/\$(\d+)|\$<([^>]+)>/g, (_, number, name) => {
+            const expanded = template.replace(/\$(\d+)|\$<([^>]+)>/g, (_, number, name) => {
               let value = number ? (Number(number) < count ? args[Number(number)] : '') : named?.[name];
               if (!value) return '';
               for (const trim of replacement.trimStrings) value = value.replaceAll(trim, '');
               return value;
             });
+            if (!replacement.sticker) return expanded;
+            const branches = resolveSticker ?? globalThis.TAPlaytest?.stickerBranches;
+            if (branches) return branches(expanded);
+            // Standalone formats-only consumers can also read the fixed template.
+            return expanded.replace(/\{\{if::(\[?)::(<img class="quilvori-sticker" src="\/characters\/[^"<>/]+\/[^"<>/]+" alt="[^"<>]*">)\}\}/g,
+              (_,chosen,image)=>chosen?image:'');
           });
         } else replaced = text.replace(described.pattern, replacement || '');
       } catch (error) {
@@ -1662,9 +1677,9 @@ async function backupBlob(packet) {
       if (!moreMatches && cursor < text.length) unmatched.push(text.slice(cursor));
       return Object.assign({ matches, replaced, moreMatches, ...(includeRanges ? {ranges} : {}), unmatched: unmatched.filter((part) => part.length), miss: matches.length === 0 }, described);
     }
-    return {splitRegexInput,describeRegex,regexTrial};
+    return {splitRegexInput,describeRegex,regexTrial,workshopReplacement};
   }
-  const {splitRegexInput,describeRegex,regexTrial} = createRegexEngine(t);
+  const {splitRegexInput,describeRegex,regexTrial,workshopReplacement} = createRegexEngine(t);
 
   function t(key, vars) {
     return root.TAI18n ? root.TAI18n.t(key, vars) : key;
@@ -1830,6 +1845,7 @@ async function backupBlob(packet) {
     createRegexEngine, splitRegexInput,
     describeRegex,
     regexTrial,
+    workshopReplacement,
     explainCard,
     explainBook,
     qrToExport,

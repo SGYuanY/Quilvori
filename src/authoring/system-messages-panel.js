@@ -35,6 +35,13 @@
     const item = work && root.TAStore.byId(state.lib?.[work.kind === 'character' ? 'characters' : 'worldBooks'], work.id);
     return {route, ...(item && {work:{kind:work.kind, id:item.id, name:item.name}})};
   }
+  // Capture before the first await. An explicit null means this download
+  // belongs to a tool or a batch, even if a work was open previously.
+  function beginExport(work = origin().work) {
+    const id = root.crypto?.randomUUID?.() || root.TAStore.uid('export');
+    const source = work ? Object.freeze({kind:work.kind, id:work.id, name:work.name}) : null;
+    return Object.freeze({id, route:ui()?.state?.route, work:source});
+  }
   function record(fields) { return store().put({...origin(), ...fields}); }
   function previousSync(revision) {
     const row=revision && store().list('storage').find(item=>item.syncRevision===revision);
@@ -45,29 +52,35 @@
     if (related) return store().put({...related, detail:options.detail || message,
       ...(options.event && {event:options.event,summary:message})});
     // The download event, optional export slip and this toast describe a single transfer.
-    const previous = options.exportFile && lastExport(options.exportFile);
-    if (previous) pendingExport = null;
+    const transaction = options.transaction;
+    const previous = transaction ? store().list().find(row => row.id === transaction.id)
+      : options.exportFile && lastExport(options.exportFile);
+    if (previous && !transaction) pendingExport = null;
+    // A card toast reports just the latest step. Keep the combined slip.
+    if (transaction && previous && !options.exportFile) return store().put({...previous,severity:kind});
     const alert = kind === 'error' || kind === 'warning';
-    return record({...previous,category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
+    return store().put({...(previous || transaction || origin()),
+      category:options.category || (alert ? 'alerts' : 'system'), severity:kind,
       event:options.event || (kind === 'error' ? '界面报错' : kind === 'warning' ? '界面警告' : '界面提示'),
       title:options.exportFile || (options.models || options.syncChanges ? '' : title), summary:message, detail:options.detail || message,
       models:options.models, model:options.model, protocol:options.protocol, syncRevision:options.syncRevision, syncChanges:options.syncChanges,
-      ...(options.work && {work:options.work}), settings:options.settings});
+      ...(!transaction && options.work && {work:options.work}), settings:options.settings});
   }
   function lastExport(filename) {
     return pendingExport?.file === store().clean(filename,240) && pendingExport.route === ui()?.state?.route &&
       Date.now() - pendingExport.time < 5000 && store().list('storage').find(row => row.id === pendingExport.id);
   }
-  function exported(filename, summary, receipt = false) {
+  function exported(filename, summary, receipt = false, transaction) {
     if (!filename) return;
-    const source = origin(), file = store().clean(filename, 240);
-    const previous = receipt && !pendingExport?.receipt && lastExport(filename);
+    const source = transaction || origin(), file = store().clean(filename, 240);
+    const previous = transaction ? store().list().find(row => row.id === transaction.id)
+      : receipt && !pendingExport?.receipt && lastExport(filename);
     const event = source.work?.kind === 'character' ? '角色卡导出' : source.work?.kind === 'book' ? '世界书导出' : '文件导出';
     const row = store().put({...source, ...previous, category:'storage', severity:'info', event,
       title:file, summary:summary || file, detail:[file, summary].filter(Boolean).join('\n')});
-    pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
+    if (!transaction) pendingExport = {id:row.id, file, route:source.route, time:Date.now(), receipt};
   }
-  document.addEventListener('tavern-export', e => exported(e.detail?.filename));
+  document.addEventListener('tavern-export', e => exported(e.detail?.filename, '', false, e.detail?.transaction));
   root.addEventListener('nijan-task', e => {
     const task = e.detail;
     if (!task?.id) return;
@@ -129,10 +142,15 @@
       ['结果与报错', [row.output, row.error, row.detail !== row.error ? row.detail : ''].filter(Boolean).join('\n')]];
   }
   function copy(row) {
-    const text = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
-      row.taskId ? taskMeta(row) : '', ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])]
-      .filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, row.models ? Number.MAX_SAFE_INTEGER : 20000, !!row.models));
+    const metadata = [row.createdAt, tr(row.event), tr(severities[row.severity]), titleOf(row), sourceOf(row),
+      row.taskId ? taskMeta(row) : ''].filter(Boolean).join('\n');
+    if (row.models || row.catalogOmitted) {
+      const ids = row.models ? store().cleanModels(row.models).join('\n') : blocks(row)[1][1];
+      return ui().copyText([store().clean(metadata), store().clean(row.detail || row.summary, 2800, true),
+        tr('本次读取的模型 ID'), ids].filter(Boolean).join('\n'));
+    }
+    const text = [metadata, ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])].filter(Boolean).join('\n');
+    return ui().copyText(store().clean(text, 20000));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -278,5 +296,5 @@
     if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
-  root.TASystemMessagePanel = {open, toast, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
+  root.TASystemMessagePanel = {open, toast, beginExport, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};
 })(globalThis);

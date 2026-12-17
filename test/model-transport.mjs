@@ -475,6 +475,44 @@ await test('a split usage trailer keeps its reader while data is still arriving'
     });
   }finally{model.save(original);}
 });
+await test('M05 only the Chat accounting deadline can discard an unfinished usage frame after stop',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  const stopped=chatData({content:'Complete answer.'},'stop'), partial='data: {"choices":[],"usage":';
+  try {
+    await withClock(async({advance,settle})=>{
+      for(const [tail,code] of [[partial,null],[partial+'{"total_tokens":',null],
+        ['data: {"choices":[{"delta":{"content":','protocol-error'],
+        ['event: error\ndata: {"usage":','protocol-error'],
+        ['event: error\ndata: {"type":"usage","choices":[]}\n\n','request-failed'],
+        ['data: {"choices":[],"usage":{"error":{"message":"failed"}}}','request-failed'],
+        ['data: {"choices":[],"usage":{},"error":','protocol-error'],
+        ['data: {"error":{"message":"failed"}}','request-failed'],
+        ['event: error\ndata: {"message":"failed"}\n\n','request-failed'],
+        [chatData({},'length'),'incomplete-output']]) {
+        const wire=heldResponse();ctx.fetch=async()=>wire.response;
+        const job=model.testMessage('Slow usage');
+        const checked=code ? assert.rejects(job,{code}) : job;
+        await settle();
+        wire.send(stopped+tail);await advance(2350);
+        if(code) { await checked; assert.equal(last().status,'error'); }
+        else {
+          assert.equal(await checked,'Complete answer.');
+          assert.equal(last().status,'received_raw');assert.equal(last().usage,undefined);
+        }
+        assert.ok(wire.cancelled);
+      }
+      const wire=heldResponse();ctx.fetch=async()=>wire.response;
+      const job=model.testMessage('Natural EOF');
+      wire.send(stopped+partial);wire.close();
+      await assert.rejects(job,{code:'protocol-error'});
+      const unfinished=heldResponse();ctx.fetch=async()=>unfinished.response;
+      const rejected=assert.rejects(model.testMessage('No stop'),{code:'idle-timeout'});
+      unfinished.send(chatData({content:'Incomplete'})+partial);
+      await advance(2350);assert.equal(last().status,'running');
+      await advance(last().idleMs);await rejected;
+    });
+  } finally { model.save(original); }
+});
 await test('long reasoning exceeds the old three-minute deadline and completes at the protocol boundary',async()=>{
   model.save({protocol:'responses'});
   await withClock(async({advance,settle})=>{
@@ -1606,6 +1644,30 @@ await test('Azure maps Chat to a deployment and Responses to the API version plu
   }
 });
 
+await test('M03 Azure v1 uses the selected deployment in Chat and Responses bodies, date versions keep deployment paths',async()=>{
+  const base='https://resource.openai.azure.invalid/gateway/openai';
+  providerPreset('azure',{baseUrl:base+'/v1/',azureDeployment:'writer.eu_1',azureApiVersion:'v1',model:'writer'});
+  const calls=[];
+  ctx.fetch=async(url,{method,body,headers})=>{
+    assert.equal(headers['api-key'],'fixture-provider-secret');
+    calls.push(url);
+    if(method==='GET')return json({data:[{id:'writer'}]});
+    const sent=JSON.parse(body);
+    if(url.includes('/deployments/'))assert.equal(sent.model,undefined);
+    else assert.equal(sent.model,'writer.eu_1');
+    return json(sent.input ? {status:'completed',output_text:'OK'} : fixtureChat('OK'));
+  };
+  await model.listModels();
+  for(const protocol of ['chat','responses']){
+    model.save({protocol});
+    assert.equal(await model.testMessage('Hello'),'OK');
+  }
+  model.save({protocol:'chat',azureApiVersion:'2024-10-21'});
+  assert.equal(await model.testMessage('Hello'),'OK');
+  assert.deepEqual(calls,['/v1/models','/v1/chat/completions','/v1/responses',
+    '/deployments/writer.eu_1/chat/completions?api-version=2024-10-21'].map(s=>base+s));
+});
+
 await test('Workers AI uses the account-scoped catalog, name IDs and OpenAI endpoint with Bearer auth',async()=>{
   const root='https://api.cloudflare.com/client/v4/accounts/test-account/ai';
   providerPreset('cloudflare',{cloudflareAccountId:'test-account',model:'@cf/fixture'});
@@ -1654,6 +1716,66 @@ await test('Cohere v2 catalog, JSON, typed SSE and truncated message-end are han
   }
   ctx.fetch=async()=>json({message:{content:[{type:'text',text:'Partial'}]},finish_reason:'MAX_TOKENS'});
   await assert.rejects(model.testMessage('incomplete'),{code:'incomplete-output'});
+});
+
+await test('M04 and M07 Cohere sends the explicit off switch and separates identical JSON and SSE thought blocks',async()=>{
+  providerPreset('cohere',{model:'command-a-reasoning-08-2025',reasoningEffort:'none'});
+  const blocks=[{type:'thinking',thinking:'First '},{type:'thinking',text:'thought.'},{type:'text',text:'Public answer'}];
+  for(const sse of [false,true]){
+    ctx.fetch=async(_url,{body})=>{
+      const data=JSON.parse(body);
+      assert.deepEqual(data.thinking,{type:'disabled'});
+      assert.equal(data.reasoning_effort,undefined);
+      if (!sse) return json({message:{role:'assistant',content:blocks},finish_reason:'COMPLETE'});
+      return stream([...blocks.map(content=>({type:'content-delta',delta:{message:{content}}})),
+        {type:'message-end',delta:{finish_reason:'COMPLETE'}}]);
+    };
+    assert.equal(await model.testMessage('Test'),'Public answer');
+    assert.equal(last().reasoning,'First thought.');
+    assert.equal(last().reasoningEffort,'none');
+  }
+  model.save({reasoningEffort:'high'});
+  ctx.fetch=()=>assert.fail('unsupported Cohere effort must not be sent silently');
+  await assert.rejects(model.testMessage('Test'),/推理强度/);
+});
+
+await test('M01 and M02 Vertex composes proxy paths once and counts top-level user and system input',async()=>{
+  const prefix='https://relay.invalid/prefix', location='/projects/sample-p/locations/global';
+  const publisher='/publishers/google', resource=location.slice(1)+publisher+'/models/gemini-writer';
+  const system={role:'system',content:'Instructions'}, user={role:'user',content:'Hello'};
+  const instructions={parts:[{text:'Instructions'}]},contents=[{role:'user',parts:[{text:'Hello'}]}];
+  for (const version of ['/v1','/v1beta1','']) {
+    for (const suffix of ['',publisher,location,location+publisher,location+publisher+'/models']) {
+      providerPreset('vertexai',{vertexAuthMode:'proxy',vertexProxyKey:'fixture-relay',
+        vertexProxyUrl:prefix+version+suffix+'/',model:resource});
+      const scoped=suffix.startsWith(location);
+      const base=prefix+(version||'/v1')+(scoped?location:'')+publisher+'/models/gemini-writer';
+      let sent;
+      ctx.fetch=async(url,{body})=>{
+        sent=JSON.parse(body);
+        if (url.endsWith(':countTokens')) {
+          assert.equal(url,base+':countTokens');
+          return json({totalTokens:13});
+        }
+        assert.equal(url,base+':streamGenerateContent?alt=sse');
+        return json(geminiReply('Answer'));
+      };
+      assert.equal(await model.testMessage('Hello'),'Answer');
+      for (const [messages,expected] of [
+        [[system,user],{contents,systemInstruction:instructions}],
+        [[user],{contents}], [[system],{contents:[],systemInstruction:instructions}],
+      ]) {
+        assert.equal((await model.countTokens(messages)).tokens,13);
+        assert.deepEqual(sent,{...expected,...(scoped && {model:resource})});
+      }
+    }
+  }
+  for (const vertexProjectId of ['','sample-p']) {
+    const config=providerPreset('vertexai',{model:'gemini-writer',vertexProjectId});
+    assert.deepEqual(plainValue(ctx.TAModelProviders.countBody([system,user],config)),
+      {contents,systemInstruction:instructions,...(vertexProjectId && {model:resource})});
+    assert.equal(ctx.TAModelProviders.countBody([],config),null);
+  }
 });
 
 const vertexFixture=JSON.stringify({
@@ -1789,6 +1911,28 @@ await test('server and gateway timeouts retain HTTP status and legacy errors wit
       error.message.includes('HTTP '+status) && /gateway busy.*超时/.test(error.message));
     assert.equal(last().httpStatus,status);
   }
+});
+
+await test('M08 selection beyond row 10000 stays in the full live index and bounded metadata cache',async()=>{
+  providerPreset('ollama',{key:'',model:'writer-0'});
+  const ids=Array.from({length:10001},(_,i)=>'writer-'+i);
+  ctx.fetch=async()=>json({data:ids.map(id=>({id,context_length:64000,max_output_tokens:4096}))});
+  await model.connect();
+  for(const id of ['writer-10000','writer-9999','writer-10000']){
+    model.save({model:id});
+    assert.deepEqual(Array.from(model.rememberedModels({current:true})),ids);
+    assert.equal(model.rememberedModels().length,10000);
+    assert.ok(model.rememberedModels().includes(id));
+    assert.equal(model.capabilities().context,64000);
+    assert.equal(model.capabilities().maxTokens,4096);
+    const disk=JSON.parse(storage.get('nijan-model'));
+    const rows=disk.profiles.find(row=>row.id===disk.active).models;
+    assert.equal(rows.length,10000);
+    assert.equal(rows.find(row=>row.id===id).context,64000);
+  }
+  model.save({providerId:'lmstudio'});
+  assert.equal(model.capabilities().context,0);
+  assert.deepEqual(Array.from(model.rememberedModels({current:true})),[]);
 });
 
 await test('catalog summaries retain every unique ID; old, aborted and failed reads never replace the latest catalog',async()=>{

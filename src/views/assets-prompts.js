@@ -67,9 +67,10 @@
     }
     stage.querySelector('#export-preset').onclick = () => {
       const filename = `${UI.safeName(current.name)}.json`;
-      UI.downloadJson(filename, F.presetToExport(current));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename, F.presetToExport(current),{transaction});
       UI.toast('已导出。请把块抄进酒馆预设，不要整份覆盖。');
-      UI.showExport(filename, '提示词块。对照抄进酒馆预设，不要整份覆盖模型参数。');
+      UI.showExport(filename, UI.t('提示词块。对照抄进酒馆预设，不要整份覆盖模型参数。'),transaction);
     };
     const host = document.createElement('div');
     host.className = 'work';

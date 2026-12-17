@@ -834,8 +834,8 @@
       } catch (err) { status.textContent = message(err); }
       for (const button of details.querySelectorAll('button')) button.disabled = !valid;
     }
-    function exported(action,filename,records,settings) {
-      const event=action==='zip'?'酒馆 ZIP 已导出':'酒馆单文件包已导出';
+    function exported(action,filename,records,settings,transaction,desktop) {
+      const event=!desktop?'已请求下载酒馆资源包，请在浏览器中确认保存结果。':action==='zip'?'酒馆 ZIP 已导出':'酒馆单文件包已导出';
       const count=key=>records.filter(row=>row[key]).length;
       const summary=t('bundle.receipt',{cards:count('card'),worlds:count('world'),expressions:count('image'),
         replies:count('quickReply'),regex:count('script')+(records[0].scopedScripts?.length ?? 0),presets:count('preset')});
@@ -852,13 +852,15 @@
       }
       for (const set of bindings?.sets ?? [])
         detail.push(t('stSync.quickReplySet',{avatar:records[0].card.name+'.png',set}));
-      status.textContent=t('已导出')+' '+filename;
-      ui.toast(t(event)+' · '+filename,{kind:'success',category:'storage',event,exportFile:filename,
+      status.textContent=t(desktop?'已导出':event)+' '+filename;
+      ui.toast(t(event)+' · '+filename,{kind:desktop?'success':'info',category:'storage',event,exportFile:filename,transaction,
         detail:detail.join('\n'),showDetails:true});
     }
     async function run(action) {
       if (busy) return;
       busy = true;
+      const transaction=action==='install'?undefined:root.TASystemMessagePanel?.beginExport({kind:'character',id:character.id,name:character.name});
+      const desktop=!!root.nijanDesktop?.waitForBundleDownload;
       const inputs = [...details.querySelectorAll('input,button,select')];
       try {
         // Capture the reviewed selection before awaiting image conversion or the picker.
@@ -876,17 +878,17 @@
           status.textContent = '';
           const assets={files,regex,presets,...settings};
           if (action==='install') await root.TAStSyncPanel.open({...assets,mode:'standalone'});
-          else exported(action,await root.TAStPack.download(records[0].card.name,assets,{waitForSave:true}),records,settings);
+          else exported(action,await root.TAStPack.download(records[0].card.name,assets,{transaction}),records,settings,transaction,desktop);
         } else {
           const files = await materialize(records,makeCardPng);
-          await ui.downloadBlob(filename,zip(files),{waitForSave:true});
-          exported(action,filename,records,settings);
+          await ui.downloadBlob(filename,zip(files),{waitForSave:true,transaction});
+          exported(action,filename,records,settings,transaction,desktop);
         }
       } catch (err) {
         status.textContent=message(err);
         if (err.code==='download-cancelled' || err.code==='download-unconfirmed') {
           ui.toast(status.textContent,{kind:err.code==='download-cancelled'?'warning':'error',
-            category:'storage',event:err.message,showDetails:true});
+            category:'storage',event:err.message,showDetails:true,transaction});
         } else recoverPortrait?.(err);
       }
       finally {

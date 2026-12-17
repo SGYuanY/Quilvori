@@ -729,9 +729,11 @@
   let prefs = load();
 
   function fill(text, vars) {
-    let out = text;
-    if (vars) Object.keys(vars).forEach((key) => { out = out.split(`{${key}}`).join(String(vars[key] ?? '')); });
-    return out;
+    if (!vars) return text;
+    // Only tokens in the template are placeholders. Author text, replacement
+    // metacharacters and SillyTavern's double-braced macros stay literal.
+    return text.replace(/(?<!\{)\{([A-Za-z_]\w*)\}(?!\})/g,
+      (token, key) => Object.hasOwn(vars, key) ? String(vars[key] ?? '') : token);
   }
 
   function t(key, vars, locale = prefs.lang) {

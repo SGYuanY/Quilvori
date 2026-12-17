@@ -182,7 +182,7 @@
       if (button.hasAttribute('data-resume-studio')) {
         const kind = button.dataset.resumeKind;
         const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeStudio);
-        if (item) root.TAWorkspace.editWithAI({ kind, id: item.id });
+        if (item) root.NIJANStudio.openPlaytest({kind,id:item.id});
         return;
       }
       if (button.hasAttribute('data-collection-create')) {
@@ -205,12 +205,17 @@
     pack.dataset.stPack = type;
     pack.textContent = UI.t('下载酒馆单文件包');
     pack.disabled = !current;
-    pack.onclick = () => {
+    pack.onclick = async () => {
+      if (pack.disabled) return;
+      pack.disabled=true;
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
       try {
         const assets = type==='preset' ? {presets:[current]} : type==='regex'
           ? {regex:F.regexToExport([current])} : {quickReplySets:[F.qrToExport(current)]};
-        root.TAStPack.download(type==='regex' ? current.scriptName : current.name,assets);
-      } catch (error) { UI.toast(root.TAStPack.message(error),{kind:'error'}); }
+        await root.TAStPack.download(type==='regex' ? current.scriptName : current.name,assets,{transaction});
+      } catch (error) {
+        UI.toast(root.TAStPack.message(error),{kind:error.code==='download-cancelled'?'warning':'error',transaction});
+      } finally { pack.disabled=false; }
     };
     bar.insertBefore(pack,anchor);
     if (!root.nijanDesktop?.stSyncInspect) return;
@@ -306,9 +311,10 @@
     }
     stage.querySelector('#export-preset').onclick = () => {
       const filename = `${UI.safeName(current.name)}.json`;
-      UI.downloadJson(filename, F.presetToExport(current));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename, F.presetToExport(current),{transaction});
       UI.toast('已导出。请把块抄进酒馆预设，不要整份覆盖。');
-      UI.showExport(filename, '提示词块。对照抄进酒馆预设，不要整份覆盖模型参数。');
+      UI.showExport(filename, UI.t('提示词块。对照抄进酒馆预设，不要整份覆盖模型参数。'),transaction);
     };
     const host = document.createElement('div');
     host.className = 'work';
@@ -684,13 +690,15 @@
     };
     if (script) stage.querySelector('#export-current-rx').onclick = () => {
       const filename=UI.safeName(script.scriptName)+'.json';
-      UI.downloadJson(filename,F.regexToExport([script])[0]);
-      UI.showExport(filename,importHelp);
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename,F.regexToExport([script])[0],{transaction});
+      UI.showExport(filename,importHelp,transaction);
     };
     stage.querySelector('#export-rx').onclick = () => {
-      UI.downloadJson('regex-scripts.json', F.regexToExport(lib.regexScripts));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson('regex-scripts.json', F.regexToExport(lib.regexScripts),{transaction});
       UI.toast('已导出正则数组');
-      UI.showExport('regex-scripts.json',importHelp);
+      UI.showExport('regex-scripts.json',importHelp,transaction);
     };
     stage.querySelector('#import-rx').onclick = async () => {
       try {
@@ -840,7 +848,8 @@
         stop.hidden = false;
         out.textContent = UI.t('正在试跑正则…');
         try {
-          const [trial] = await runner.run(script.findRegex,[sample],script.replaceString,{includeRanges:true});
+          const replacement = F.workshopReplacement(script.replaceString,script.trimStrings);
+          const [trial] = await runner.run(script.findRegex,[sample],replacement,{includeRanges:true});
           if (generation === current && body.isConnected) paintRegex(trial,sample);
         } catch (error) {
           if (generation === current && body.isConnected) out.textContent = UI.t(error.message);
@@ -913,9 +922,10 @@
     if (!set) { stage.querySelector('#qr-body').appendChild(UI.empty('还没有快捷回复', '做一组可以复制进输入框的短句。', '', null)); return; }
     stage.querySelector('#export-qr').onclick = () => {
       const filename = `${UI.safeName(set.name)}.json`;
-      UI.downloadJson(filename, F.qrToExport(set));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename, F.qrToExport(set),{transaction});
       UI.toast(UI.t('已导出快捷回复集'),{kind:'success'});
-      UI.showExport(filename, UI.t(root.TACreationAssist.guide('quick').destination));
+      UI.showExport(filename, UI.t(root.TACreationAssist.guide('quick').destination),transaction);
     };
     stage.querySelector('#del-qr').onclick = () => deleteWork('quickReplySets',set);
     const body = stage.querySelector('#qr-body');

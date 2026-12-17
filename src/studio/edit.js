@@ -2,6 +2,7 @@
 function createStudioEdits(ctx) {
   function openPair(kind,id) {
     const s=data();
+    s.allowClear=false;
     root.TAPairReviewPanel.openWork(s,lib(),kind,id);
     if(!ctx.controller)s.status='';
     persist();UI().go('studio');
@@ -15,12 +16,12 @@ function createStudioEdits(ctx) {
     const s=data(),core=root.TAPairReview;
     const fresh=core.proposal(lib(),context,result,root.TAStore.uid);
     const scope=JSON.stringify(['pair-review',fresh.pair.cardId,fresh.pair.bookId,context.intent,fresh.pair.entryIds]);
-    if(!guard?.planId){
+    if(root.TAStore.idKey(guard?.planId)===undefined){
       if(context.rewrite)throw Error('pair.stale');
       rememberPlan(fresh,result,scope);return fresh;
     }
-    const prior=s.plans.find(p=>p.task==='pair-review' && p.id===guard.planId);
-    if(!prior || !AI().same(guard,pairRevision(prior)))throw Error('pair.stale');
+    const prior=root.TAStore.byId(s.plans,guard.planId);
+    if(prior?.task!=='pair-review' || !AI().same(guard,pairRevision(prior)))throw Error('pair.stale');
     const index=context.rewrite?.index,combined=core.combine(prior,fresh,index);
     combined.pair.revision=root.TAStore.uid('review');
     // Keep the original proposal id and operation keys so Undo still finds them.
@@ -82,7 +83,7 @@ function createStudioEdits(ctx) {
     UI().toast(created.pair.cardName+' × '+created.pair.bookName,{id:'pair-review-result',kind:'success',title:UI().t('pair.ready'),
       action:{label:UI().t('pair.openResult'),onClick:()=>{
         if(!s.plans.includes(created))return;
-        s.mode='pair';Object.assign(p,{cardId:created.pair.cardId,bookId:created.pair.bookId,entries:AI().copy(created.pair.entryIds),manualBook:true,note:created.request});
+        s.allowClear=false;s.mode='pair';Object.assign(p,{cardId:created.pair.cardId,bookId:created.pair.bookId,entries:AI().copy(created.pair.entryIds),manualBook:true,note:created.request});
         persist();UI().go('studio');showResult();
       }}});
   }
@@ -121,6 +122,10 @@ function createStudioEdits(ctx) {
 
   async function review() {
     const context = reviewReference();
+    if (data().entries.length && !data().reviewAll && !context.book?.entries.length) {
+      UI().toast(UI().t("目标已不存在，请重新选择。"),{kind:'warning'});
+      return;
+    }
     if (!context.card && !context.book) {
       UI().toast(UI().t("先选一张角色卡或一本世界书。"));
       return;
@@ -192,7 +197,7 @@ function createStudioEdits(ctx) {
       if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
         throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
       const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
-      if(['edit','pair-review'].includes(plan.task) && data().receipt?.proposalId===plan.id)
+      if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(data().receipt?.proposalId,plan.id))
         receipt.previous=data().receipt;
       data().receipt=receipt;
       const work=root.TAStudioDrafts.libraryItem(plan);
@@ -233,7 +238,7 @@ function createStudioEdits(ctx) {
       if(!s.receipt)return;
       if(s.receipt.bundle)await undoBundle(s);
       else{
-        const next = AI().copy(lib()), plan = s.plans.find(item=>item.id===s.receipt.proposalId);
+        const next = AI().copy(lib()), plan = root.TAStore.byId(s.plans,s.receipt.proposalId);
         const copy = plan ? AI().copy(plan) : s.receipt.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
         AI().undo(next,s.receipt,copy);
         const draft=root.TAStudioDrafts.onUndo(copy);
@@ -256,13 +261,17 @@ function createStudioEdits(ctx) {
       UI().toast(UI().t(error.message));
     }
   }
-  function manualSave(stage) {
+  function manualKey(s,selected) {
+    const key=root.TAStore.idKey;
+    return JSON.stringify([selected.target,selected.target==='entry'?key(s.bookId):null,key(selected.item.id),s.focusField]);
+  }
+  async function manualSave(stage) {
     flushPersist();
-    const selected = current();
+    const s=data(),selected = current();
     if (!selected) return;
     try {
       const value = stage.querySelector("#ai-original").value;
-      const field = data().focusField;
+      const field = s.focusField,key=manualKey(s,selected);
       const after = [
         "keys",
         "secondaryKeys",
@@ -298,13 +307,19 @@ function createStudioEdits(ctx) {
           },
         ],
       };
+      s.allowClear=false;
+      stage.querySelector('#ai-allow-clear').checked=false;
       const plan = AI().proposal(lib(), "edit", result, context);
       if (!plan.operations.length) {
+        delete s.manualEdits[key];persist();
         UI().toast(UI().t("内容没有变化。"));
         return;
       }
       rememberPlan(plan, result, scopeKey());
-      apply(plan, undefined, "手工改稿前");
+      const saved=await apply(plan, undefined, "手工改稿前");
+      if(saved && ctx.state===s && s.manualEdits[key]===value){
+        delete s.manualEdits[key];persist();
+      }
     } catch (error) {
       UI().toast(UI().t(error.message));
     }
@@ -474,7 +489,7 @@ function createStudioEdits(ctx) {
     }
   }
   async function updateDraft(plan,result,entryOrder,action){
-    const s=data();
+    const s=data(),active=sessionGuard(s);
     if(s.busy || !s.plans.includes(plan) || plan.operations.some(op=>op.applied))return false;
     const unlock=lockDraftForm();
     try{
@@ -491,9 +506,10 @@ function createStudioEdits(ctx) {
         if(next.writingReport)next.writingReport=root.TAWritingSourceReview.afterRevision(plan,next);
       }else next={...plan,locked:!plan.locked};
       if(action)await root.TAStudioDrafts.keep(next,true);
-      else await protectDraft(next,true);
-      s.plans=s.plans.map(p=>p.id===plan.id?next:p);
-      if(s.writingDraftId===next.id)root.TAWritingSourceSession?.attach(s,next,true);
+      else if(!await protectDraft(next,true))return false;
+      if(!active())return false;
+      s.plans=s.plans.map(p=>root.TAStore.sameId(p.id,plan.id)?next:p);
+      if(root.TAStore.sameId(s.writingDraftId,next.id))root.TAWritingSourceSession?.attach(s,next,true);
       persist();refresh();return true;
     }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
     finally{unlock();}
@@ -501,11 +517,11 @@ function createStudioEdits(ctx) {
 
   return {
     openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
-    manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
+    manualKey, manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
   };
 }
 
 const {
   openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
-  manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
+  manualKey, manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
 } = createStudioEdits(studioSession);

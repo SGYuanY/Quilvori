@@ -157,13 +157,15 @@
     };
     if (script) stage.querySelector('#export-current-rx').onclick = () => {
       const filename=UI.safeName(script.scriptName)+'.json';
-      UI.downloadJson(filename,F.regexToExport([script])[0]);
-      UI.showExport(filename,importHelp);
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename,F.regexToExport([script])[0],{transaction});
+      UI.showExport(filename,importHelp,transaction);
     };
     stage.querySelector('#export-rx').onclick = () => {
-      UI.downloadJson('regex-scripts.json', F.regexToExport(lib.regexScripts));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson('regex-scripts.json', F.regexToExport(lib.regexScripts),{transaction});
       UI.toast('已导出正则数组');
-      UI.showExport('regex-scripts.json',importHelp);
+      UI.showExport('regex-scripts.json',importHelp,transaction);
     };
     stage.querySelector('#import-rx').onclick = async () => {
       try {
@@ -313,7 +315,8 @@
         stop.hidden = false;
         out.textContent = UI.t('正在试跑正则…');
         try {
-          const [trial] = await runner.run(script.findRegex,[sample],script.replaceString,{includeRanges:true});
+          const replacement = F.workshopReplacement(script.replaceString,script.trimStrings);
+          const [trial] = await runner.run(script.findRegex,[sample],replacement,{includeRanges:true});
           if (generation === current && body.isConnected) paintRegex(trial,sample);
         } catch (error) {
           if (generation === current && body.isConnected) out.textContent = UI.t(error.message);
@@ -386,9 +389,10 @@
     if (!set) { stage.querySelector('#qr-body').appendChild(UI.empty('还没有快捷回复', '做一组可以复制进输入框的短句。', '', null)); return; }
     stage.querySelector('#export-qr').onclick = () => {
       const filename = `${UI.safeName(set.name)}.json`;
-      UI.downloadJson(filename, F.qrToExport(set));
+      const transaction=root.TASystemMessagePanel?.beginExport(null);
+      UI.downloadJson(filename, F.qrToExport(set),{transaction});
       UI.toast(UI.t('已导出快捷回复集'),{kind:'success'});
-      UI.showExport(filename, UI.t(root.TACreationAssist.guide('quick').destination));
+      UI.showExport(filename, UI.t(root.TACreationAssist.guide('quick').destination),transaction);
     };
     stage.querySelector('#del-qr').onclick = () => deleteWork('quickReplySets',set);
     const body = stage.querySelector('#qr-body');

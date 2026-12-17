@@ -43,6 +43,11 @@
   }
   const codec = root.TAModelKeyCodec;
   const credentialError = '密钥存储不可用。请解锁系统凭据或检查浏览器存储后重试。';
+  const storageFull = '存储空间不足，模型配置未保存。请释放空间后重试。';
+  const limitedCatalog = '模型目录缓存空间有限。重新打开后，请连接以查看完整列表。';
+  const quotaExceeded = error => error?.name==='QuotaExceededError' || error?.code===22;
+  const saveIssue = error => quotaExceeded(error) ? storageFull :
+    error.message===credentialConflict ? credentialConflict : credentialError;
   const credentialConflict = '另一窗口已修改模型配置。请重新打开工作台再编辑。';
   const revisionMismatch = '本机保存的模型连接与版本记录不一致。可以恢复已保存的连接。';
   const damagedConfig = '模型连接配置已损坏。你可以保留本机原配置并重新建立连接。';
@@ -144,7 +149,7 @@
     return {raw,reg:{profiles,active:active || profiles[0]}};
   }
   let secured=defaultRegistry(),persisted,transient,damage=null,generation=0;
-  let unlocking = false, credentialDirty = false, credentialIssue = '', saveQueue = Promise.resolve();
+  let unlocking = false, credentialDirty = false, credentialIssue = '', catalogWarning = '', saveQueue = Promise.resolve();
   let envelopes = new Map();
   function registry() {
     if (codec) return secured;
@@ -155,6 +160,45 @@
     }catch(_){}
     // A consumer loaded without the codec cannot safely update a protected or damaged registry.
     return {...defaultRegistry(),locked:true};
+  }
+  // The complete, deduplicated index belongs to this profile instance only. Never
+  // copy it into a credential transaction or reuse it after changing the endpoint.
+  const catalogs=new WeakMap();
+  const modelId=config=>config.protocol==='gemini' ? geminiModelId(config.model) : config.model;
+  function cacheSelection(row) {
+    const selected=catalogs.get(row)?.get(modelId(row.config));
+    if (!selected || row.models.includes(selected)) return;
+    if (row.models.length>=10000) row.models.pop();
+    row.models.push(selected);
+  }
+  // Budget serialized UTF-16 bytes across all profiles. Reserve the selected
+  // models first, then favor the active catalog. Quota is shared with unrelated
+  // data, so progressively retry with only selections and finally no catalog.
+  function* registryWrites(profiles,active) {
+    let budget=4*1024*1024;
+    const order=[profiles.find(row=>row.id===active),...profiles.filter(row=>row.id!==active)];
+    const chosen=new Map();
+    for (const row of order) {
+      const id=modelId(row.config), selected=row.models.find(item=>item.id===id);
+      if (!selected) continue;
+      const size=JSON.stringify([selected]).length*2;
+      if (size<=budget) { budget-=size; chosen.set(row,[selected]); }
+    }
+    const full=new Set();
+    for (const row of order) {
+      if (!row.models.length) continue;
+      const size=(JSON.stringify(row.models).length-JSON.stringify(chosen.get(row)||[]).length)*2;
+      if (size<=budget) { budget-=size; full.add(row); }
+    }
+    const snapshot=()=>profiles.map(row=>full.has(row) ? row : {...row,models:chosen.get(row)||[]});
+    if (full.size) {
+      const rows=snapshot();
+      yield {rows,warning:rows.some((row,i)=>row.models.length<profiles[i].models.length) ? limitedCatalog : ''};
+      if (![...full].some(row=>row.models.length>(chosen.get(row)?.length || 0))) chosen.clear();
+      full.clear();
+    }
+    if (chosen.size) { yield {rows:snapshot(),warning:limitedCatalog}; chosen.clear(); }
+    yield {rows:snapshot(),warning:profiles.some(row=>row.models.length) ? limitedCatalog : ''};
   }
   async function encodeRegistry(reg, expected, {cancel, newSlot=false, priorKeys=envelopes}={}) {
     const saved = [], next = new Map();
@@ -173,11 +217,11 @@
       saved.push({id:row.id,name:row.name,config,models:row.models || [],...protectedFields});
     }
     const index=expected.index+(newSlot ? 1 : 0);
-    const revision=root.crypto.randomUUID();
     const {config:settings}=splitConfig(reg.active.config);
-    const data = JSON.stringify({...settings,format:2,storageRevision:revision,active:reg.active.id,profiles:saved});
-    const publish = async () => {
+    const publish = async ({rows,warning}) => {
       if (cancel?.()) return;
+      const revision=root.crypto.randomUUID();
+      const data=JSON.stringify({...settings,format:2,storageRevision:revision,active:reg.active.id,profiles:rows});
       const validateLegacy=()=>{
         assertCurrent(expected);
         if(newSlot){
@@ -207,9 +251,19 @@
       }
       persisted = {index,raw:data,revision};
       envelopes = next;
+      catalogWarning=warning;
     };
-    if (root.navigator?.locks) await root.navigator.locks.request('quilvori-model-settings',publish);
-    else await publish();
+    for (const candidate of registryWrites(saved,reg.active.id)) {
+      try {
+        if (root.navigator?.locks) await root.navigator.locks.request('quilvori-model-settings',()=>publish(candidate));
+        else await publish(candidate);
+        return;
+      } catch (error) {
+        // Retry the entire publication with a fresh revision and the same
+        // expected head. The codec has already rolled back the first attempt.
+        if (!quotaExceeded(error) || !candidate.rows.some(row=>row.models.length)) throw error;
+      }
+    }
   }
   async function openConnections(source) {
     const {raw,reg}=readConnections(source.raw),opened=new Map();
@@ -256,7 +310,7 @@
       await encodeRegistry(reg,source,{newSlot:split,priorKeys:opened});
     }else{
       await assertStoredSource(source);
-      persisted=source;envelopes=opened;
+      persisted=source;envelopes=opened;catalogWarning='';
     }
     return reg;
   }
@@ -278,7 +332,8 @@
       credentialIssue = '';
     } catch (error) {
       if(error.message===damagedConfig && source)damage={source,token:generation,kind:'rebuild'};
-      credentialIssue = [damagedConfig,revisionMismatch,credentialConflict,unknownFormat].includes(error.message) ? error.message : credentialError;
+      credentialIssue = quotaExceeded(error) ? storageFull :
+        [damagedConfig,revisionMismatch,credentialConflict,unknownFormat].includes(error.message) ? error.message : credentialError;
       // A partly unlocked registry would expose a mix of old and unreadable profiles.
       secured = {...defaultRegistry(),locked:true};envelopes=new Map();
     } finally { unlocking=false;root.dispatchEvent?.(new Event('quilvori-credential-status')); }
@@ -298,7 +353,7 @@
           await encodeRegistry(snapshot,persisted,{cancel:() => revision !== writeRevision});
           if (revision === writeRevision) { credentialDirty = false; credentialIssue = ''; }
         } catch (error) {
-          credentialIssue = error.message === credentialConflict ? credentialConflict : credentialError;
+          credentialIssue=saveIssue(error);
           if (credentialIssue===credentialConflict) reg.locked=true;
         }
         root.dispatchEvent?.(new Event('quilvori-credential-status'));
@@ -315,7 +370,16 @@
       return {id:row.id,name:row.name,config,models:row.models};
     });
     const {config:settings}=splitConfig(reg.active.config);
-    localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles}));
+    for (const {rows,warning} of registryWrites(profiles,reg.active.id)) {
+      try {
+        localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles:rows}));
+        catalogWarning=warning;
+        break;
+      } catch (error) {
+        if (!quotaExceeded(error)) throw error;
+        if (!rows.some(row=>row.models.length)) throw new Error(tr(storageFull));
+      }
+    }
     transient=reg;
     if (typeof Event === 'function') root.dispatchEvent?.(new Event('quilvori-credential-status'));
   }
@@ -323,7 +387,7 @@
     if (unlocking) await ready;
     let pending;
     do { pending=saveQueue; await pending; } while(pending!==saveQueue);
-    if (credentialIssue) throw new Error(credentialIssue);
+    if (credentialIssue) throw new Error(tr(credentialIssue));
   }
   let ready=initializeCredentials();
   root.addEventListener?.('storage',event=>{
@@ -352,7 +416,7 @@
         await encodeRegistry(reg,source,{newSlot:true,priorKeys:opened});
         secured=reg;damage=null;credentialIssue='';credentialDirty=false;generation++;
       }catch(error){
-        credentialIssue=error.message===credentialConflict?credentialConflict:credentialError;
+        credentialIssue=saveIssue(error);
         if(credentialIssue===credentialConflict)damage=null;
         throw new Error(credentialIssue);
       }finally{
@@ -376,8 +440,9 @@
     if ((selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) && !Object.hasOwn(next,'contextWindow'))
       updated.contextWindow=0;
     if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
-    if (!sameCatalog(prev,updated)) { reg.active.models=[]; catalogRevision++; }
+    if (!sameCatalog(prev,updated)) { catalogs.delete(reg.active); reg.active.models=[]; catalogRevision++; }
     reg.active.config=updated;
+    cacheSelection(reg.active);
     persist(reg);
     return configOf(updated);
   }
@@ -403,8 +468,8 @@
   }
   function capabilities() {
     const row = registry().active;
-    const id = row.config.protocol === 'gemini' ? geminiModelId(row.config.model) : row.config.model;
-    const report = (row.models || []).find(m=>m.id===id) || metadata(id);
+    const id=modelId(row.config);
+    const report = catalogs.get(row)?.get(id) || row.models.find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
   }
   function requestLimit(contextTokens = capabilities().context) {
@@ -1111,7 +1176,7 @@
     if (signal?.aborted) cancel();
     else signal?.addEventListener('abort',cancel,{once:true});
     try {
-      const rows=[], names=new Set(), seenTokens=new Set();
+      const rows=new Map(), seenTokens=new Set();
       let cursor='';
       for (let page=0;page<5;page++) {
         const url=providers.requestUrl(config,config.protocol,'models',cursor);
@@ -1121,23 +1186,29 @@
         controller.signal.throwIfAborted();
         const secrets=providers.secrets(config,false);
         for (const row of result.rows) {
-          if (names.has(row.id)) continue;
+          if (rows.has(row.id)) continue;
           // A broken gateway must not turn echoed authentication into a saved model ID.
           if ([row.id,row.displayName].some(text=>privateMaterial.test(text) || removeSecrets(text,secrets)!==text))
             throw providers.fail('protocol-error');
-          if (rows.length<10000) rows.push(row);
-          names.add(row.id);
+          rows.set(row.id,row);
         }
         cursor=result.cursor;
         if (!cursor || seenTokens.has(cursor)) break;
         seenTokens.add(cursor);
       }
       const current=registry();
-      if (epoch!==generation || revision!==catalogRevision || current.active.id!==active.id || !sameCatalog(current.active.config,config))
-        throw new Error(tr('配置已变化，请重新连接'));
-      current.active.models=rows;
+      function checkTarget() {
+        controller.signal.throwIfAborted();
+        if (epoch!==generation || revision!==catalogRevision || current.active.id!==active.id || !sameCatalog(current.active.config,config))
+          throw new Error(tr('配置已变化，请重新连接'));
+      }
+      checkTarget();
+      catalogs.set(current.active,rows);
+      current.active.models=Array.from(rows.values()).slice(0,10000);
+      cacheSelection(current.active);
       persist(current);
-      return [...names];
+      if (codec) { await flushCredentials(); checkTarget(); }
+      return [...rows.keys()];
     } catch (error) {
       if (controller.signal.aborted) throw providers.fail(signal?.aborted?'cancelled':'timeout');
       throw providers.diagnose(error,config);
@@ -1240,7 +1311,7 @@
   }
   root.NIJANModel = {
     get ready() { return ready; },
-    credentialStatus: () => ({pending:credentialDirty,opening:unlocking,issue:credentialIssue,locked:!!secured?.locked,
+    credentialStatus: () => ({pending:credentialDirty,opening:unlocking,issue:credentialIssue,catalogWarning,locked:!!secured?.locked,
       generation,recoverable:!!damage && !unlocking,recoveryToken:damage?.token ?? null,
       recoveryKind:damage?.kind ?? null,recoveryCount:damage?.count ?? 0}),
     flushCredentials, retryCredentials, rebuildCredentials,
@@ -1263,7 +1334,10 @@
     chat,
     semanticFindings,
     profiles, selectProfile, newProfile, capabilities,
-    rememberedModels: () => (registry().active.models || []).map(row=>row.id),
+    rememberedModels: ({current=false}={}) => {
+      const row=registry().active;
+      return current && catalogs.has(row) ? [...catalogs.get(row).keys()] : row.models.map(item=>item.id);
+    },
     history: () => root.TACreationRecords?.history(records) || records.slice(),
     clearHistory: () => {records.length=0;root.TACreationRecords?.reset(root.TALibraryDB?.clearEpoch());},
     lastReasoning: () =>

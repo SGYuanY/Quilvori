@@ -18,6 +18,11 @@ const studioSession = {
 const fieldName = (key) =>
   AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
 const esc = (value) => UI().esc(value);
+// A library reset discards the session. A stop or a new task invalidates any
+// outstanding asynchronous work even when the session object is unchanged.
+function sessionGuard(s=data(),revision=studioSession.revision) {
+  return () => studioSession.state===s && studioSession.revision===revision;
+}
 
 function createStudioState(ctx) {
   function initial() {
@@ -36,6 +41,7 @@ function createStudioState(ctx) {
       brief: "",
       modules: ["character", "world"],
       allowClear: false,
+      manualEdits: {},
       selection: null,
       plans: [],
       history: [],
@@ -73,6 +79,7 @@ function createStudioState(ctx) {
         saved && typeof saved === "object" ? saved : {},
       );
       ctx.state.busy = false;
+      ctx.state.allowClear = false;
       if (root.TAStudioDrafts?.ready()) ctx.state.plans = root.TAStudioDrafts.rehydrate(ctx.state.plans);
       if (
         saved &&
@@ -97,14 +104,14 @@ function createStudioState(ctx) {
       ctx.state.creationRefOptions=scopeFor(ctx.state.creationReferences.bookId,AI().copy(oldInput?.creationRefOptions) ?? ctx.state.creationRefOptions);
       if(!Array.isArray(ctx.state.creationCast))ctx.state.creationCast=[];
       if(!Array.isArray(ctx.state.writingSelections) || (ctx.state.writingSelections.length && !root.TAWritingSourceSession?.valid(ctx.state.writingSelections)))ctx.state.writingSelections=[];
-      if(ctx.state.writingDraftId && root.TAWritingSourceSession){
-        const previous=Array.isArray(saved?.plans)?saved.plans.find(plan=>plan.id===ctx.state.writingDraftId):undefined;
+      if(root.TAStore.idKey(ctx.state.writingDraftId)!==undefined && root.TAWritingSourceSession){
+        const previous=Array.isArray(saved?.plans)?root.TAStore.byId(saved.plans,ctx.state.writingDraftId):undefined;
         if(!Object.hasOwn(saved || {},'writingDraftRevision')){
           ctx.state.writingDraftRevision=previous?.draftRevision??null;
           if(previous)root.TAWritingSourceSession.edited(ctx.state,previous);
           else ctx.state.writingSelectionEdited=ctx.state.writingSelections.some(row=>row.parts.length);
         }
-        const live=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+        const live=root.TAStore.byId(ctx.state.plans,ctx.state.writingDraftId);
         if(live)root.TAWritingSourceSession.reconcile(ctx.state,live,previous);
       }
     }
@@ -142,31 +149,35 @@ function createStudioState(ctx) {
   }
   function refreshSavedDrafts(){
     if(!ctx.state)return;
-    const previous=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+    const previous=root.TAStore.byId(ctx.state.plans,ctx.state.writingDraftId);
     ctx.state.plans=root.TAStudioDrafts.rehydrate(ctx.state.plans);
-    const live=ctx.state.plans.find(plan=>plan.id===ctx.state.writingDraftId);
+    const live=root.TAStore.byId(ctx.state.plans,ctx.state.writingDraftId);
     if(live)root.TAWritingSourceSession?.reconcile(ctx.state,live,previous);
     persist();
   }
   async function currentWritingDraft(original,activate=false){
     const s=data(),owner=s.writingDraftId,route=UI().state.route,shelf=root.TAStudioDrafts,sources=root.TAWritingSourceSession;
     if(!sources)return original;
+    const active=sessionGuard(s),mode=s.mode;
+    const current=()=>active() && mode===s.mode && route===UI().state.route &&
+      root.TAStore.idKey(s.writingDraftId)===root.TAStore.idKey(owner);
     let plan=original;
     try{
       if(plan.draftRevision && !plan.operations.some(op=>op.applied) && !shelf.libraryItem(plan)){
         const row=await shelf.readCurrent(plan);
-        if(s!==ctx.state || s.writingDraftId!==owner || (activate && UI().state.route!==route))return null;
-        if(!row || row.plan.id!==plan.id)throw Error('草稿已在另一窗口更新，请重新打开。');
+        if(!current())return null;
+        if(!row || !root.TAStore.sameId(row.plan.id,plan.id))throw Error('草稿已在另一窗口更新，请重新打开。');
         if(plan.draftRevision!==row.revision){
           plan=structuredClone(row.plan);
-          s.plans=s.plans.map(old=>old.id===plan.id?plan:old);
+          s.plans=s.plans.map(old=>root.TAStore.sameId(old.id,plan.id)?plan:old);
         }
       }
-      if((activate || owner===plan.id) && !sources.reconcile(s,plan,original)){
+      if((activate || root.TAStore.sameId(owner,plan.id)) && !sources.reconcile(s,plan,original)){
         const choice=await root.TAWritingSourcePanel.chooseDraftSources(sources.snapshot(s.writingSelections),plan.creationInput?.writingSelections || []);
-        if(!['window-sources','saved-sources'].includes(choice))return null;
+        if(!current() || !['window-sources','saved-sources'].includes(choice))return null;
         const row=await shelf.readCurrent(plan);
-        if(s!==ctx.state || s.writingDraftId!==owner || (activate && UI().state.route!==route) || row?.revision!==plan.draftRevision)throw Error('草稿已在另一窗口更新，请重新打开。');
+        if(!current())return null;
+        if(row?.revision!==plan.draftRevision)throw Error('草稿已在另一窗口更新，请重新打开。');
         sources.attach(s,plan,choice==='window-sources');
       }
       persist();return plan;
@@ -175,8 +186,8 @@ function createStudioState(ctx) {
   async function currentCreationSources(){
     if(ctx.openingDraft)return false;
     const s=data();
-    if(!s.writingDraftId)return true;
-    const plan=s.plans.find(row=>row.id===s.writingDraftId);
+    if(root.TAStore.idKey(s.writingDraftId)===undefined)return true;
+    const plan=root.TAStore.byId(s.plans,s.writingDraftId);
     if(plan)return !!await currentWritingDraft(plan);
     // A closed or discarded preview no longer owns this visible selection.
     s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;persist();
@@ -473,16 +484,18 @@ function createStudioState(ctx) {
     if (ctx.controller) ctx.controller.abort();
     ctx.controller = null;
     data().busy = false;
+    data().allowClear = false;
     if (message) status(message);
   }
   function changeScope() {
+    data().allowClear = false;
     data().selection = null;
     data().sourceLocation = null;
     if (!ctx.controller) status("选择已更新，请写下修改要求。");
     persist();
     refresh();
   }
-  async function execute(label, operation) {
+  async function execute(label, operation, historyBatch=data().creationBatchId) {
     flushPersist();
     if (!root.NIJANModel.configured()) {
       status("先在设置里连接模型，并选择一个。");
@@ -490,18 +503,19 @@ function createStudioState(ctx) {
       return false;
     }
     if (ctx.controller) {UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'));return false;}
-    const startMode=data().mode, startScope=scopeKey();
-    const version = ++ctx.revision;
+    const s=data(), startMode=s.mode, startScope=scopeKey();
+    const active=sessionGuard(s,++ctx.revision);
     ctx.controller = new AbortController();
-    data().busy = true;
+    s.busy = true;
+    s.allowClear = false;
     status(label);
     refresh();
     const signal = ctx.controller.signal;
     try {
-      await operation(signal, () => version === ctx.revision);
-      return version === ctx.revision;
+      await operation(signal, active);
+      return active();
     } catch (error) {
-      if (version === ctx.revision) {
+      if (active()) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
@@ -510,9 +524,9 @@ function createStudioState(ctx) {
           label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
         }})});
         if (error.code === "needs-input") {
-          if (startMode === "create")
-            rememberCreation("assistant", error.message);
-          else
+          if (startMode === "create") {
+            if(root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(historyBatch))rememberCreation("assistant", error.message);
+          } else
             data().history.push({
               role: "assistant",
               scope: startScope,
@@ -521,7 +535,7 @@ function createStudioState(ctx) {
         }
       }
     } finally {
-      if (version === ctx.revision) {
+      if (active()) {
         data().busy = false;
         ctx.controller = null;
         persist();
@@ -530,16 +544,19 @@ function createStudioState(ctx) {
     }
   }
   async function protectDraft(plan,guardLibrary=false) {
+    const active=sessionGuard();
     flushPersist();
     try {
       await root.TAStudioDrafts.keep(plan,guardLibrary);
     } catch (error) {
+      if(!active())return false;
       if(guardLibrary && error.message==='草稿已在另一窗口更新，请重新打开。')throw error;
       // Keep a usable model result in the preview even when this device is full.
       plan.draftSaveError=error.message;
       UI().toast(UI().t(error.message),{kind:"warning"});
     }
-    persist();
+    if(!active())return false;
+    persist();return true;
   }
   function rememberPlan(plan, result, scope) {
     plan.result = AI().copy(result);

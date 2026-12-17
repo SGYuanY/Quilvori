@@ -50,7 +50,8 @@
       // secret inside an unrelated model path, version number or translated word.
       if (key.length < 8) {
         const literal = key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
-        text = text.replace(new RegExp('(?<![\\w./-])'+literal+'(?![\\w./-])','g'),'•••');
+        const word = '[\\p{L}\\p{N}\\p{M}_./-]';
+        text = text.replace(new RegExp('(?<!'+word+')'+literal+'(?!'+word+')','gu'),'•••');
       } else text = text.split(key).join('•••');
     }
     if (text.length <= limit) return text;
@@ -66,27 +67,32 @@
   function create(storage?: Storage, credentials: () => string[] = () => [], changed: () => void = () => {}) {
     let rows: Message[] = [];
     const clean = (value: unknown, limit?: number, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
+    // Validate each identifier before joining the list. Multiple legitimate
+    // model paths on adjacent lines can otherwise resemble one PEM payload.
+    const cleanModels = (models: unknown[], keys = credentials()) => models
+      .filter((id): id is string => typeof id === 'string')
+      .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true));
     function normalize(raw: Input, extraKeys: string[] = []): Message {
       const keys = [...credentials(), ...extraKeys];
       const text = (value: unknown, limit: number, keepTail = false) => redact(value, keys, limit, keepTail);
       const work = raw.work;
+      const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
       const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
       const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
       return {
         id: text(raw.id, 120) || app.crypto?.randomUUID() || 'msg-' + Date.now() + '-' + (++sequence),
         createdAt: text(raw.createdAt, 48) || new Date().toISOString(), category, severity,
         event: text(raw.event, 120) || '界面提示', title: text(raw.title, 180), summary: text(raw.summary, 420),
-        detail: redact(raw.detail, keys, 2800, false, Array.isArray(raw.models)), route: text(raw.route, 80),
+        detail: redact(raw.detail, keys, 2800, false, catalog), route: text(raw.route, 80),
         ...(object(work) && (work.kind === 'character' || work.kind === 'book') &&
           (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
           ? {work: {kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240)}} : {}),
         taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
-        model: Array.isArray(raw.models) ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
+        model: catalog ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
         protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
         reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
         usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
-        ...(Array.isArray(raw.models) ? {models:raw.models.filter((id):id is string => typeof id === 'string')
-          .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true))} :
+        ...(Array.isArray(raw.models) ? {models:cleanModels(raw.models, keys)} :
           raw.catalogOmitted === true ? {catalogOmitted:true} : {}),
         ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
           ? {syncRevision:raw.syncRevision, syncChanges:text(raw.syncChanges,2800)} : {}),
@@ -95,21 +101,31 @@
     // Stream updates should not serialize thousands of unchanged model IDs each time.
     // Only the persisted history has a catalog budget, newest first. The current page
     // always retains the full arrays, including if the browser rejects a storage write.
-    const snapshots = new WeakMap<Message, {read:boolean; full:string; compact:string}>();
+    const catalogBudget = 768 * 1024;
+    const snapshots = new WeakMap<Message, {read:boolean; full:string; bytes:number; compact:string}>();
+    function utf8Bytes(text: string) {
+      let bytes = 0;
+      for (const character of text) {
+        const code = character.codePointAt(0)!;
+        bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      }
+      return bytes;
+    }
     function persist() {
       if (!storage) return;
-      let remaining=768 * 1024;
+      let remaining=catalogBudget;
       const serialized=rows.map(row=>{
         if (!row.models?.length) return JSON.stringify(row);
         let cached=snapshots.get(row);
         if (!cached || cached.read!==row.read) {
           const compact=JSON.stringify({...row,models:undefined,catalogOmitted:true});
           const full=JSON.stringify(row);
-          cached={read:row.read,full:full.length<=768*1024 ? full : '',compact};
+          const bytes=utf8Bytes(full);
+          cached={read:row.read,full:bytes<=catalogBudget ? full : '',bytes,compact};
           snapshots.set(row,cached);
         }
-        if (!cached.full || cached.full.length>remaining) return cached.compact;
-        remaining-=cached.full.length;
+        if (cached.bytes>remaining) return cached.compact;
+        remaining-=cached.bytes;
         return cached.full;
       });
       try { storage.setItem(KEY,'['+serialized.join(',')+']'); }
@@ -175,7 +191,7 @@
         unread: rows.filter(row => !row.read).length, hasError: rows.some(row => !row.read && row.severity === 'error'),
         running: rows.find(row => row.category === 'ai' && row.status === 'running')?.id};
     }
-    return {put, task, mark, clear, list, counts, clean};
+    return {put, task, mark, clear, list, counts, clean, cleanModels};
   }
   app.TASystemMessages = {create, redact, key: KEY, limit: LIMIT};
 })();

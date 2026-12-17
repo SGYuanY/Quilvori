@@ -180,6 +180,95 @@ test('catalog budget and storage pressure retain full in-memory lists and the mo
   assert.equal(JSON.parse(values.get(M.key))[0].summary,'current');
 });
 
+test('N03: catalog persistence counts the exact UTF-8 bytes of serialized rows, including astral characters',()=>{
+  const budget=768*1024;
+  for (const glyph of ['x','云','🌧']) {
+    const {history,values}=store(), fixture={id:'catalog',createdAt:'2026-12-17T00:00:00.000Z'};
+    const base=history.put({...fixture,models:['']});
+    const overhead=Buffer.byteLength(JSON.stringify(base)), width=Buffer.byteLength(glyph);
+    for (const delta of [-1,0,1]) {
+      const size=budget+delta-overhead;
+      const name=glyph.repeat(Math.floor(size/width))+'x'.repeat(size%width);
+      const live=history.put({...fixture,models:[name]});
+      assert.equal(Buffer.byteLength(JSON.stringify(live)),budget+delta);
+      const [disk]=JSON.parse(values.get(M.key));
+      if (delta>0) {
+        assert.equal(disk.catalogOmitted,true);assert.equal(disk.models,undefined);
+        // "true" is one byte shorter than "false" in the serialized read field.
+        history.mark(live.id);
+        assert.equal(JSON.parse(values.get(M.key))[0].models[0],name);
+      } else assert.equal(disk.models[0],name);
+    }
+  }
+});
+
+test('N04: compacted connection receipts preserve the selected model and detail across refresh and quota fallback',()=>{
+  const model='team/'+'precise-model-name-'.repeat(8)+'z', detail='选用模型 · '+model;
+  const models=Array.from({length:6000},(_,i)=>'local/'+i+'-'+'x'.repeat(70));
+  models[0]=model;
+  for (const quota of [Infinity,8000]) {
+    let saved='';
+    const storage={getItem:()=>saved,setItem:(_key,value)=>{if(value.length>quota) throw Error('quota');saved=value;}};
+    const history=M.create(storage);
+    history.put({model,models,detail});history.put({models});
+    const row=M.create(storage).list()[1];
+    assert.equal(row.catalogOmitted,true);assert.equal(row.models,undefined);
+    assert.equal(row.model,model);assert.equal(row.detail,detail);
+  }
+});
+
+test('N05: cleaning a catalog for copy validates each ID again without treating consecutive paths as a PEM block',()=>{
+  const models=Array.from({length:10},(_,i)=>'service/'+i+'/'+'localmodel'.repeat(5));
+  const multiline=models.join('\n');
+  const keys=[], history=M.create(undefined,()=>keys);
+  const row=history.put({models:[...models,'internal-fixture-value','api-key: placeholder']});
+  keys.push('internal-fixture-value');
+  const copied=history.cleanModels(row.models);
+  assert.equal(copied.slice(0,10).join('\n'),multiline);
+  assert.deepEqual(plain(copied.slice(10)),['•••','•••']);
+  assert.equal(history.clean(multiline),'•••','plain multiline payloads are still masked');
+});
+
+test('N08: short local placeholders respect Unicode letters, numbers and combining marks but not secret fields',()=>{
+  const keys=['1','a'], history=M.create(undefined,()=>keys);
+  const models=['团队/模型1版','模型a版','catalog/team-1/alpha-a','a\u0301','١a','1𠮷'];
+  const summary='同步了1张图片。';
+  const row=history.put({summary,models,model:models[0]});
+  assert.equal(row.summary,summary);assert.equal(row.model,models[0]);
+  assert.deepEqual(plain(row.models),models);
+  assert.equal(history.clean('1 a'),'••• •••');
+  for (const raw of ['api-key: 1','authorization=a','{"access_token":"a"}','Bearer 1'])
+    assert.equal(history.clean(raw),'•••');
+});
+
+test('N02/N07: same-name transfers stay independent when slips and expression results finish out of order',()=>{
+  const {values,storage}=store(), events={};
+  const state={route:'characters',sel:{character:'0'},lib:{characters:[{id:0,name:'Aster'},{id:1,name:'River'}]}};
+  const env=vm.createContext({TASystemMessages:M,TAStore:ctx.TAStore,TAUI:{state},sessionStorage:storage,
+    addEventListener(){},document:{addEventListener:(name,fn)=>{events[name]=fn;},createElement(){},querySelector:()=>null}});
+  vm.runInContext(read('src/authoring/system-messages-panel.js'),env);
+  const panel=env.TASystemMessagePanel, first=panel.beginExport(), filename='Aster.json';
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first.work));
+  state.lib.characters[0].name='Renamed';state.sel.character=1;
+  const second=panel.beginExport(), tool=panel.beginExport(null);
+  state.route='home';
+  for (const transaction of [first,second,tool]) {
+    events['tavern-export']({detail:{filename,transaction}});
+    panel.exported(filename,'JSON requested',true,transaction);
+  }
+  panel.toast('saved','Done','success',{category:'storage',event:'酒馆单文件包已导出',transaction:second,exportFile:filename});
+  panel.exported(filename,'JSON requested. Expressions cancelled.',true,first);
+  panel.toast('Expressions cancelled.','Notice','info',{transaction:first});
+  const rows=JSON.parse(values.get(M.key));
+  assert.deepEqual(rows.map(row=>row.id),[tool.id,second.id,first.id]);
+  assert.equal(rows[0].work,undefined);
+  assert.deepEqual(rows[1].work,{kind:'character',id:1,name:'River'});
+  assert.equal(rows[1].event,'酒馆单文件包已导出');
+  assert.deepEqual(rows[2].work,{kind:'character',id:0,name:'Aster'});
+  assert.equal(rows[2].route,'characters');assert.equal(rows[2].event,'角色卡导出');
+  assert.equal(rows[2].detail,filename+'\nJSON requested. Expressions cancelled.');
+});
+
 test('a task response and a pack export each merge with their toast, and rollback resolves the exact sync revision',()=>{
   const {values,storage}=store(), listeners={};
   const listen=(name,fn)=>{listeners[name]=fn;};

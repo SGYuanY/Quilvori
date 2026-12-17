@@ -17,6 +17,26 @@ function environment(){
 }
 const plain=value=>JSON.parse(JSON.stringify(value));
 
+test('the standalone workshop selects exactly one sticker at groups 99, 100, 101 and 150',()=>{
+  const {env}=environment();
+  for(const file of ['prompt-presets','png','st-bundle','st-sync-merge','work-editor-tools'])
+    vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env,{filename:file});
+  const dataUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const {regexTrial,workshopReplacement}=env.TAFormats;
+  for(const count of [99,100,101,150]) {
+    const images=Array.from({length:count},(_,i)=>({name:'face'+(i+1)+'.png',dataUrl}));
+    const rule=env.TAWorkEditorTools.stickerRule('Aster',images);
+    const expected='<img class="quilvori-sticker" src="/characters/Aster/face'+count+'.png" alt="face'+count+'">';
+    for(const replacement of [rule.replaceString,workshopReplacement(rule.replaceString,rule.trimStrings)]) {
+      const trial=regexTrial(rule.findRegex,rule.tags.at(-1),replacement,true);
+      assert.equal(trial.ok,true,trial.error);assert.equal(trial.replaced,expected);
+      assert.equal(trial.matches[0].groups[count-1].value,'[');
+    }
+  }
+  const pattern='(a)'.repeat(100), input='a'.repeat(100), template='$100|$&|$$|$1|{{if::$1::text}}';
+  assert.equal(regexTrial(pattern,input,workshopReplacement(template)).replaced,input.replace(RegExp(pattern),template));
+});
+
 test('literal templates preserve regex punctuation, dollars, path separators and unchanged lines',()=>{
   const {env,assist}=environment();
   const find=String.raw`[x] / C:\ a+(v){2}.?^$|*`;
