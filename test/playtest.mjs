@@ -396,3 +396,149 @@ test('workshop multi-image rules support two-digit capture numbers without accid
   assert.equal(P.stickerBranches(trial.replaced),'<img class="quilvori-sticker" src="/characters/Mara/face13.png" alt="face13"> + <img class="quilvori-sticker" src="/characters/Mara/face1.png" alt="face1">');
   assert.equal(P.stickerBranches('{{if::[::{{getvar::secret}}}}'), '{{if::[::{{getvar::secret}}}}');
 });
+
+function displaySticker(script,text){
+  const trial=ctx.TAFormats.createRegexEngine(k=>k).regexTrial(script.findRegex,text,{...script,playtest:true});
+  assert.equal(trial.ok,true,trial.error);
+  return P.stickerBranches(trial.replaced);
+}
+
+test('workshop labels round-trip as one exact image, even with brackets and Unicode /i equivalents',()=>{
+  for(const names of [['joy.png','joy]2.png','joy[2.png','joy_2.png'],['σ-1.png','ς-2.png','Σ-3.png']]){
+    const stickers=names.map(name=>({name,dataUrl:dot}));
+    const rule=workshop().stickerRule('Mara',stickers);
+    const rows=P.expressionRows({stickerPacks:[{id:0,stickers}]},{...card,stickerPackId:'0'});
+    const match=P.expressionMatcher(rows);
+    for(const [i,tag] of rule.tags.entries()){
+      assert.match(tag,/^\[表情:[^\[\]]+\]$/u);
+      assert.equal(match(tag)?.file,names[i]);
+      assert.equal(displaySticker(rule,tag),'<img class="quilvori-sticker" src="/characters/Mara/'+
+        encodeURIComponent(names[i])+'" alt="'+tag.slice(4,-1)+'">');
+    }
+  }
+});
+
+test('exact workshop tags take precedence over filename aliases for matching PNG and GIF stems',()=>{
+  const stickers=[{name:'joy-2.png',dataUrl:dot},{name:'joy-2.gif',dataUrl:animation}];
+  const rule=workshop().stickerRule('Mara',stickers);
+  const rows=P.expressionRows({stickerPacks:[{id:'0',stickers}]},{...card,stickerPackId:0});
+  assert.deepEqual(plain(rule.tags),['[表情:joy]','[表情:joy-2]']);
+  const match=P.expressionMatcher(rows);
+  for(const [i,token] of rule.tags.entries()){
+    assert.equal(rows[i].tag,token.slice(4,-1));
+    assert.equal(match(token),rows[i]);
+    assert.equal(match(rows[i].file),rows[i]);
+    assert.ok(P.stickerDocument(displaySticker(rule,token),rows).includes(stickers[i].dataUrl));
+  }
+});
+
+test('the same workshop tag is scoped to the exported character in either order, even after updating only Bob',()=>{
+  const cards=[{id:0,name:'Alice',stickerPackId:'0'},{id:'1',name:'Bob',stickerPackId:1}];
+  const shared={id:0,name:'Atlas',entries:[]};
+  const library={...ctx.TAStore.emptyLibrary(),characters:cards,worldBooks:[shared]};
+  function assign(i,file){
+    const owner=cards[i],source={characterId:String(i),bookId:'0',stickerPackId:i};
+    const stickers=[{name:file,dataUrl:dot}],id='quilvori-sticker-'+i;
+    const {tags,...rule}=workshop().stickerRule(owner.name,stickers);
+    shared.entries[i]={id:i,content:tags[0],constant:true,enabled:true,workSource:source};
+    library.stickerPacks[i]={id:i,mode:'both',stickers};
+    library.regexScripts[i]={...rule,id,stId:id,scriptName:'Display',workSource:{...source,entryIds:[String(i)]}};
+  }
+  function exported(i){
+    const owner=cards[i],records=ctx.TAStBundle.plan(library,owner,shared,{name:owner.name,packs:[0,'1'],
+      expressions:[],quickReplies:[],regexScripts:library.regexScripts.map(s=>s.id)});
+    assert.equal(records.some(row=>row.script),false);
+    const wire=ctx.TAFormats.characterToCard(records[0].card,records[0].book);
+    assert.equal(wire.data.extensions.regex_scripts.length,1);
+    return wire;
+  }
+  for(const order of [[0,1],[1,0]]){
+    assign(0,'joy.png');assign(1,'joy-1.png');
+    const installed=[];
+    for(const i of order)installed[i]=exported(i);
+    const render=i=>displaySticker(installed[i].data.extensions.regex_scripts[0],'[表情:joy]');
+    assert.match(render(0),/\/characters\/Alice\/joy\.png/);
+    assert.match(render(1),/\/characters\/Bob\/joy-1\.png/);
+    assign(1,'joy-2.png');
+    installed[1]=ctx.TAStSyncMerge.mergeCard(installed[1],exported(1));
+    assert.equal(installed[1].data.extensions.regex_scripts.length,1);
+    assert.match(render(1),/\/characters\/Bob\/joy-2\.png/);
+    assert.match(render(0),/\/characters\/Alice\/joy\.png/);
+  }
+});
+
+test('playtest skips only confirmed generated instructions in sprite mode and for other characters in a shared book',()=>{
+  const source={characterId:'0',bookId:0,stickerPackId:'0'};
+  const sample={...fixture,characters:[{...card,stickerPackId:0},{id:1,name:'Else',stickerPackId:0}],
+    worldBooks:[{id:'0',name:'Port',entries:[
+      {id:0,constant:true,enabled:true,content:'[表情:joy]',workSource:source},
+      {id:1,constant:true,enabled:true,content:'Handwritten copy',workSource:{...source}},
+      {id:2,constant:true,enabled:true,content:'Other owner',workSource:{...source,characterId:'1'}},
+      {id:3,constant:true,enabled:true,content:'Unrelated prose'},
+    ]}],regexScripts:[{id:'rule',workSource:{...source,entryIds:['0']}}]};
+  const build=(mode,index=0)=>{
+    const library=freeze({...sample,stickerPacks:[{id:0,mode,stickers:[{name:'joy.png',dataUrl:dot}]}]});
+    const input=P.appendUser(P.createSession(selection,library.characters[index]),'Hello');
+    return P.buildTurn(input,library).modelMessages.map(row=>row.content).join('\n');
+  };
+  for(const mode of ['both','sprites','chat','both']){
+    const text=build(mode);
+    assert.equal(text.includes('[表情:joy]'),mode!=='sprites');
+    assert.match(text,/Handwritten copy/);assert.match(text,/Unrelated prose/);
+    assert.doesNotMatch(text,/Other owner/);
+  }
+  assert.match(build('both',1),/Other owner/);
+  assert.doesNotMatch(build('both',1),/表情:joy/);
+  assert.equal(sample.worldBooks[0].entries[0].enabled,true);
+});
+
+test('renaming a character rewrites only temporary verified workshop paths, and stale image names require regeneration',()=>{
+  const stickers=[{name:'joy.png',dataUrl:dot},{name:'idle.gif',dataUrl:animation}],old=workshop().stickerRule('Aster',stickers);
+  const script=freeze({...old,id:'quilvori-sticker-test',workSource:{characterId:'0',stickerPackId:'0',bookId:0,entryIds:['0']}});
+  const sample=freeze({stickerPacks:[{id:0,mode:'both',stickers}]}),renamed={...card,name:'River',stickerPackId:0};
+  const rows=P.expressionRows(sample,renamed,book),copy=P.stickerScript(sample,renamed,book,script);
+  assert.notEqual(copy,script);assert.match(copy.replaceString,/\/characters\/River\/joy\.png/);
+  assert.match(script.replaceString,/\/characters\/Aster\/joy\.png/);
+  assert.ok(P.stickerDocument(displaySticker(copy,old.tags[0]),rows).includes(dot));
+  assert.equal(P.stickerScript(sample,{...renamed,id:1},book,script),undefined);
+  assert.equal(P.stickerScript(sample,renamed,{...book,id:1},script),undefined);
+  const stale={stickerPacks:[{id:0,mode:'both',stickers:[{name:'love.png',dataUrl:dot}]}]};
+  assert.throws(()=>P.stickerScript(stale,renamed,book,script),/stale-sticker-script/);
+  const manual='<img src="/characters/Aster/joy.png">';
+  const untouched=P.stickerScript(sample,renamed,book,{...script,replaceString:manual});
+  assert.equal(untouched.replaceString,manual);
+  assert.doesNotMatch(P.stickerDocument(manual,rows),/ src=/);
+});
+
+test('inline code and fenced examples keep the authored token and literal image path across repeated renders',()=>{
+  const stickers=[{name:'joy.png',dataUrl:dot},{name:'idle.gif',dataUrl:animation}];
+  const rows=P.expressionRows({stickerPacks:[{id:0,stickers}]},{...card,stickerPackId:'0'});
+  const rule=workshop().stickerRule('Mara',stickers),sample='<img src="'+rows[0].src+'" alt="joy">';
+  const input='`[表情:joy]` `'+sample+'`\n```html\n[表情:joy]\n'+sample+'\n```\n[表情:idle]';
+  const parts=ctx.TAStatusPreview.markdownParts(input);
+  assert.equal(parts.join(''),input);
+  const shown=parts.map((part,i)=>i%2?part:displaySticker(rule,part)).join('');
+  const doc=P.stickerDocument(shown,rows);
+  assert.equal(P.stickerDocument(shown,rows),doc);
+  assert.ok(doc.includes('<code>[表情:joy]</code>'));
+  assert.ok(doc.includes('<pre><code>[表情:joy]\n&lt;img src=&quot;'+rows[0].src+'&quot;'));
+  assert.equal(doc.split(rows[0].src).length,3);
+  assert.equal(doc.split('<img ').length,2);
+  assert.ok(doc.includes(animation));assert.ok(!doc.includes('data:image/png;base64,'));
+  assert.equal(P.expressionMatcher(rows)('[表情:idle] `[表情:joy]`'),rows[1]);
+  const direct='`'+sample+'` '+sample;
+  assert.ok(P.stickerDocument(direct,rows).includes(rows[0].src));
+  assert.equal(P.stickerDocument(direct,rows).split(dot).length,2);
+});
+
+test('tilde fences and exact-length inline backticks protect only code, leaving ordinary tildes alone',()=>{
+  const {markdownParts,srcdoc}=ctx.TAStatusPreview;
+  const inline='``a ` tag [表情:joy] ` more``',fence='~~~~md\n[表情:joy]\n~~~\n~~~~';
+  const text='Before '+inline+' and ~~~ [表情:joy] ~~~\n'+fence+'\nAfter';
+  assert.deepEqual(plain(markdownParts(text)),['Before ',inline,' and ~~~ [表情:joy] ~~~\n',fence,'\nAfter']);
+  assert.ok(srcdoc(text).includes('<code>a ` tag [表情:joy] ` more</code> and ~~~ [表情:joy] ~~~'));
+  assert.ok(srcdoc(text).includes('<pre><code>[表情:joy]\n~~~\n</code></pre>'));
+  assert.deepEqual(plain(markdownParts('~~~ [表情:joy] ~~~')),['~~~ [表情:joy] ~~~']);
+  const rows=P.expressionRows(art,artCard);
+  assert.equal(P.expressionMatcher(rows)('[表情:joy.soft]\n~~~\n[表情:joy]\n~~~'),rows[2]);
+});

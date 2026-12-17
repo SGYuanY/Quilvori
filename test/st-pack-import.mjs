@@ -33,10 +33,10 @@ const native = () => ({
 });
 
 // Mirror the public Context and the additional module exports used by ST 1.19.1.
-function host(t) {
+function host(t, expectedAvatar = 'Rain.png') {
     const writes = [], events = [], worlds = new Map(), sprites = new Map();
     const cache = new Map(), cards = new Map(), listeners = new EventEmitter();
-    const state = { current: 'Current', group: false, copyFailures: 0, worldNames: [], settings: {} };
+    const state = { expectedAvatar, current: 'Current', group: false, copyFailures: 0, worldNames: [], settings: {} };
     const saved = [native(), native()];
     const live = { ...native(), preset_settings_openai: 'Current', temp_openai: 0.47 };
     const registry = { presets: saved, preset_names: { Current: 0, Other: 1 }, settings: live };
@@ -139,12 +139,13 @@ function host(t) {
             assert.equal(url, '/characters/' + encodeURIComponent(folder) + '/' + encodeURIComponent(file));
             const images = state.folders?.get(folder) ?? sprites;
             assert.ok(images.has(file));
+            state.onSpriteRead?.();
             return new Response(images.get(file));
         }
         if (url === '/api/characters/all') return Response.json([...cards.values()].map(item => item.meta));
         if (url === '/api/characters/get') return Response.json(cards.get(data.avatar_url).meta);
         if (url === '/api/characters/export') {
-            assert.deepEqual(data, { avatar_url: 'Rain.png', format: 'png' });
+            assert.deepEqual(data, { avatar_url: state.expectedAvatar, format: 'png' });
             return new Response(cards.get(data.avatar_url).bytes);
         }
         writes.push({ url, data });
@@ -159,7 +160,8 @@ function host(t) {
         if (url === '/api/characters/edit') {
             const avatar = data.get('avatar_url');
             assert.ok(cards.has(avatar));
-            const bytes = new Uint8Array(await data.get('avatar').arrayBuffer());
+            if (!data.has('avatar')) assert.equal(avatar, state.saveAs + '.png', 'metadata-only suffix edit');
+            const bytes = data.has('avatar') ? new Uint8Array(await data.get('avatar').arrayBuffer()) : cards.get(avatar).bytes;
             const meta = metadata(bytes, {
                 avatar, chat: data.get('chat'), fav: data.get('fav') === 'true', create_date: data.get('create_date'),
             });
@@ -193,7 +195,10 @@ function host(t) {
         assert.fail('Unexpected request: ' + url);
     });
     return { importer, ctx, registry, live, writes, events, worlds, cache, api, QuickReply, sprites, cards, state, adapters, listeners,
-        setCard(bytes, fields) { cards.set('Rain.png', { bytes, meta: metadata(bytes, fields) }); ctx.getCharacters(); },
+        setCard(bytes, fields) {
+            cards.set(state.expectedAvatar, { bytes, meta: metadata(bytes, { avatar: state.expectedAvatar, ...fields }) });
+            ctx.getCharacters();
+        },
         setBusy(value) { busy = value; }, reject(url) { reject = url; } };
 }
 
@@ -971,4 +976,358 @@ test('status names localize boolean settings and preserve authored Quick Reply n
     assert.equal(progress.length, 1);
     assert.ok(progress[0].name.includes(messages.th.filterAvailable));
     assert.doesNotMatch(progress[0].name, /\b(true|false)\b/);
+});
+
+const cardPng = (data, header = {}) => TAPng.embedChara(pixel, JSON.stringify({
+    spec: 'chara_card_v2', spec_version: '2.0', data: { name: 'Rain', description: 'Weather', ...data }, ...header,
+}));
+const cardFile = (data, header) => ({ path: 'characters/' + (data.name ?? 'Rain') + '.png', bytes: cardPng(data, header) });
+function sticker(person, file = 'joy.png', tag = 'joy') {
+    const rule = { ...script('quilvori-sticker-' + person + '-' + tag, person + ' ' + tag, '/(\\[)(?:表情|sticker):' + tag + '\\]/gi'),
+        markdownOnly: true, promptOnly: false, substituteRegex: 0, runOnEdit: true,
+        replaceString: '<img class="quilvori-sticker" src="/characters/' + encodeURIComponent(person) + '/' + file + '" alt="' + tag + '">' };
+    assert.ok(companion.stickerParts(rule));
+    return rule;
+}
+
+// D01. ST has already allocated Rain1.png to another character named Rain.
+function collision(fixture) {
+    fixture.setCard(cardPng({ description: 'Original role', extensions: { vendor: { keep: 0 } } }),
+        { chat: 'Chapter 5', fav: true, create_date: '2020' });
+    return parse({
+        files: [cardFile({ name: 'Rain1', description: 'New role', extensions: { world: 'Harbor' } }),
+            { path: 'characters/Rain1/mist.png', bytes: pixel }],
+        worldBooks: [{ ...world, name: 'Harbor' }], quickReplySets: [quick], quickReplyBindings,
+        regex: [sticker('Rain1', 'mist.png', 'mist')],
+        expressionConfig: { folderOverride: 'Rain1', customLabels: ['mist'], filterAvailable: true, fallbackExpression: 'mist' },
+    });
+}
+
+for (const scenario of ['default', 'all keys', 'unchecked card', 'revoked', 'stale', 'failed edit', 'failed refresh', 'confirmed']) {
+    test('D01 protects the occupied avatar, its chat and dependent resources — ' + scenario, async t => {
+        const fixture = host(t, 'Rain1.png');
+        const { importer, cards, writes, ctx, state, events, worlds, sprites } = fixture;
+        const doc = collision(fixture);
+        const plan = await importer.preview(doc);
+        const [card, ...dependents] = plan.items;
+        assert.deepEqual([card.name, card.oldName, card.avatar, card.replaceCard], ['Rain1', 'Rain', 'Rain1.png', true]);
+        assert.ok(dependents.length >= 10 && dependents.every(row => row.requiresReplacement));
+        const keys = all(plan);
+        assert.deepEqual([...importer.blockedItems(plan, keys).keys()].sort(), dependents.map(row => row.key).sort());
+        if (scenario === 'default') keys.clear();
+        else if (scenario === 'all keys') {
+            card.replaceCard = false;
+            for (const row of dependents) row.requiresReplacement = false;
+        } else if (scenario === 'unchecked card') keys.delete(card.key);
+        else {
+            importer.confirmReplacement(plan, true);
+            assert.equal(importer.blockedItems(plan, keys).size, 0);
+            if (scenario === 'revoked') importer.confirmReplacement(plan, false);
+            if (scenario === 'stale') fixture.setCard(cardPng({ description: 'Other editor' }),
+                { chat: 'Chapter 5', fav: true, create_date: '2020' });
+            if (scenario === 'failed edit') fixture.reject('/api/characters/edit');
+            if (scenario === 'failed refresh') state.skipRefresh = true;
+        }
+        const before = structuredClone(cards.get('Rain1.png').meta);
+        const result = await importer.apply(plan, keys);
+        const saved = cards.get('Rain1.png').meta;
+        if (scenario === 'confirmed') {
+            assert.deepEqual(result.errors, []);
+            assert.equal(result.applied, keys.size);
+            assert.equal(writes[0].url, '/api/characters/edit');
+            assert.equal(writes[0].data.get('avatar_url'), 'Rain1.png');
+            assert.deepEqual([saved.name, saved.data.description, saved.chat, saved.fav, saved.create_date],
+                ['Rain1', 'New role', 'Chapter 5', true, '2020']);
+            assert.deepEqual(saved.data.extensions.vendor, { keep: 0 });
+            assert.deepEqual(state.settings.character_allowed_regex, ['Rain1.png']);
+            assert.equal(worlds.size, 1);
+        } else {
+            assert.equal(result.applied, scenario === 'failed refresh' ? 1 : 0);
+            if (scenario !== 'failed refresh') assert.deepEqual(saved, before);
+            if (scenario === 'stale') assert.equal(result.errors[0].code, 'stale');
+            if (scenario === 'default') assert.deepEqual(result.errors, []);
+            else assert.ok(result.errors.length);
+            assert.equal(writes.length, scenario.startsWith('failed') ? 1 : 0);
+            assert.equal(sprites.size + worlds.size, 0);
+            assert.deepEqual(state.settings, {});
+            assert.equal(events.includes('save'), false);
+            assert.equal(ctx.extensionSettings.expressions, undefined);
+        }
+    });
+}
+
+test('D01 refuses contradictory names within the old card and during the pre-write check', async t => {
+    const { importer, setCard, cards, writes } = host(t);
+    setCard(cardPng({}, { name: 'Different header' }));
+    const doc = parse({ files });
+    const invalid = await importer.preview(doc);
+    assert.equal(invalid.items[0].error, 'invalid-card');
+    assert.equal((await importer.apply(invalid, all(invalid))).applied, 0);
+    setCard(png('Prior'));
+    const review = await importer.preview(doc);
+    cards.get('Rain.png').meta.data.name = 'Else';
+    assert.equal((await importer.apply(review, all(review))).errors[0].code, 'stale');
+    assert.deepEqual(writes, []);
+});
+
+test('D02 merges native entries by stable identity across reorder, updates and removal', async t => {
+    const { importer, setCard, writes, cards } = host(t);
+    setCard(cardPng({ character_book: { vendor: 9, entries: [
+        { id: 0, content: 'Original', extensions: { vendor: { author: 'local', edit: 1 }, realmweave_category: 'existing' } },
+        { uid: '1', content: 'Second', extra: { keep: 0 } }, { id: 2, content: 'Remove' },
+    ] } }));
+    const entries = [{ id: 1, content: 'Next' }, { uid: '0', content: 'Edited', extensions: { vendor: { edit: 2 } } }];
+    const doc = parse({ files: [cardFile({ character_book: { entries } })] });
+    const plan = await importer.preview(doc);
+    assert.equal(plan.items[0].state, 'update');
+    doc.character.base64 = '';
+    assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
+    const submitted = JSON.parse(writes[0].data.get('json_data')).data.character_book;
+    assert.deepEqual(submitted, { vendor: 9, entries: [
+        { uid: '1', id: 1, content: 'Next', extra: { keep: 0 } },
+        { id: 0, uid: '0', content: 'Edited', extensions: { vendor: { author: 'local', edit: 2 }, realmweave_category: 'existing' } },
+    ] });
+    assert.deepEqual(cards.get('Rain.png').meta.data.character_book, submitted);
+});
+
+for (const bad of [[{ id: '0' }, { uid: 0 }], [{}], [{ id: 0, uid: 1 }]]) {
+    test('D02 rejects ambiguous identities on either side — ' + JSON.stringify(bad), async t => {
+        const { importer, setCard, writes } = host(t);
+        const good = [{ id: 0, content: 'Text' }];
+        for (const [before, after] of [[bad, good], [good, bad]]) {
+            setCard(cardPng({ character_book: { entries: before } }));
+            const review = await importer.preview(parse({ files: [cardFile({ character_book: { entries: after } }), files[1]] }));
+            assert.equal(review.items[0].error, 'invalid-card');
+            assert.equal((await importer.apply(review, all(review))).applied, 0);
+        }
+        assert.deepEqual(writes, []);
+    });
+}
+
+for (const [field, existing, blank] of [
+    ['scenario', 'Original plot', ''], ['first_mes', 'Welcome', ''], ['tags', ['native'], []],
+    ['alternate_greetings', ['Hello'], []],
+]) {
+    test('D03 distinguishes a single explicit empty ' + field + ' from an omitted value', async t => {
+        const { importer, setCard, writes, cards } = host(t);
+        setCard(cardPng({ [field]: existing }));
+        assert.deepEqual(await applyAll(importer, parse({ files: [files[0]] })), { applied: 0, errors: [] });
+        const plan = await importer.preview(parse({ files: [cardFile({ [field]: blank })] }));
+        assert.equal(plan.items[0].state, 'update');
+        assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
+        assert.deepEqual(JSON.parse(writes[0].data.get('json_data')).data[field], blank);
+        assert.deepEqual(cards.get('Rain.png').meta.data[field], blank);
+    });
+}
+
+test('D03 preserves native links and depth on a description edit while accepting supplied replacements', async t => {
+    const { importer, setCard, writes, cards } = host(t);
+    const original = { world: 'LinkedWorld', depth_prompt: { prompt: 'My prompt', depth: 12, role: 'user' }, vendor: { keep: true } };
+    const nativeFile = (description, extra = {}) => ({
+        ...files[0], bytes: TAPng.embedChara(pixel, JSON.stringify(TAFormats.characterToCard({
+            name: 'Rain', description, stMetadata: { extensions: extra },
+        }))),
+    });
+    setCard(nativeFile('Author', original).bytes);
+    assert.deepEqual(await applyAll(importer, parse({ files: [nativeFile('Author')] })), { applied: 0, errors: [] });
+    assert.deepEqual(await applyAll(importer, parse({ files: [nativeFile('Changed')] })), { applied: 1, errors: [] });
+    const form = writes[0].data;
+    assert.deepEqual(JSON.parse(form.get('extensions')), { ...JSON.parse(form.get('json_data')).data.extensions, fav: false });
+    for (const [key, value] of Object.entries(original)) assert.deepEqual(cards.get('Rain.png').meta.data.extensions[key], value);
+    assert.equal(form.get('depth_prompt_prompt'), 'My prompt');
+    assert.equal(form.get('depth_prompt_depth'), '12');
+    assert.equal(form.get('depth_prompt_role'), 'user');
+    assert.equal(form.get('world'), null, 'never ask ST to replace the embedded book from a local file');
+    setCard(nativeFile('Changed', original).bytes);
+    const next = { world: 'Other', depth_prompt: { prompt: 'New', depth: 2, role: 'assistant' } };
+    assert.deepEqual(await applyAll(importer, parse({ files: [nativeFile('Changed', next)] })), { applied: 1, errors: [] });
+    for (const [key, value] of Object.entries(next)) assert.deepEqual(cards.get('Rain.png').meta.data.extensions[key], value);
+});
+
+for (const variant of ['one selected', 'first upload fails', 'one unchanged', 'skip folder', 'skip both', 'missing after upload',
+    'stale unchanged folder', 'unchanged sprite replaced', 'other folder only']) {
+    test('S06 folder and fallback require a verified sprite in the reviewed folder — ' + variant, async t => {
+        const { importer, ctx, sprites, state, writes, setCard } = host(t);
+        const images = ['mist-1.png', 'mist-2.png'].map(name => ({ path: 'characters/Rain/' + name, bytes: pixel }));
+        if (variant === 'other folder only') {
+            images[1].path = 'characters/Else/mist-2.png';
+            state.folders = new Map([['Else', new Map()]]);
+        }
+        if (variant === 'one unchanged' || variant === 'unchanged sprite replaced') sprites.set('mist-1.png', pixel);
+        if (variant === 'missing after upload') t.mock.method(sprites, 'set', () => sprites);
+        if (variant === 'first upload fails') state.copyFailures = 1;
+        setCard(png('Weather'));
+        const settings = ctx.extensionSettings;
+        settings.expressions = { custom: [], fallback_expression: 'neutral' };
+        settings.expressionOverrides = [{ name: 'Rain', path: variant === 'stale unchanged folder' ? 'Rain' : 'Previous' }];
+        const doc = parse({ files: [files[0], ...images],
+            expressionConfig: { folderOverride: 'Rain', fallbackExpression: 'mist', customLabels: ['mist'] } });
+        const review = await importer.preview(doc);
+        const [first, second] = review.items.filter(row => row.type === 'expression');
+        const folder = review.items.find(row => row.type === 'folderOverride');
+        const fallback = review.items.find(row => row.type === 'fallbackExpression');
+        const keys = new Set(review.items.filter(row => row.state !== 'unchanged').map(row => row.key));
+        if (variant !== 'first upload fails' && variant !== 'other folder only') keys.delete(second.key);
+        if (variant === 'skip both' || variant === 'other folder only') keys.delete(first.key);
+        if (variant === 'skip folder') keys.delete(folder.key);
+        const blocked = importer.blockedItems(review, keys);
+        assert.equal(blocked.has(folder.key), ['skip both', 'other folder only'].includes(variant));
+        assert.equal(blocked.has(fallback.key), ['skip both', 'skip folder', 'other folder only'].includes(variant));
+        if (variant === 'stale unchanged folder') settings.expressionOverrides[0].path = 'Other editor';
+        if (variant === 'unchanged sprite replaced') sprites.set('mist-1.png', Buffer.from('newer'));
+        const result = await importer.apply(review, keys);
+        if (['one selected', 'one unchanged', 'first upload fails'].includes(variant)) {
+            assert.deepEqual(result.errors.map(error => error.code), variant === 'first upload fails' ? ['request-failed'] : []);
+            assert.equal(state.settings.expressionOverrides[0].path, 'Rain');
+            assert.equal(state.settings.expressions.fallback_expression, 'mist');
+            assert.deepEqual(state.settings.expressions.custom, ['mist']);
+        } else {
+            const code = variant === 'stale unchanged folder' ? 'stale' : 'fallback-skipped';
+            assert.ok(result.errors.some(item => item.code === code), JSON.stringify(result.errors));
+            assert.equal(settings.expressions.fallback_expression, 'neutral');
+            assert.equal(settings.expressionOverrides[0].path, variant === 'stale unchanged folder' ? 'Other editor' : 'Previous');
+        }
+        const uploads = writes.filter(item => item.url === '/api/sprites/upload').map(item => item.data.get('spriteName'));
+        assert.deepEqual(uploads, [first, second].filter(row => keys.has(row.key)).map(row => row.name.split('/')[1].split('.')[0]));
+    });
+}
+
+function stickerDoc(name, file, embedded, others = []) {
+    const rule = sticker(name, file);
+    const scripts = embedded ? [...others, rule] : others;
+    return parse({ files: [cardFile({ name, extensions: scripts.length ? { regex_scripts: scripts } : {} }),
+        { path: 'characters/' + name + '/' + file, bytes: pixel }], regex: embedded ? [] : [rule] });
+}
+
+for (const names of [['Alice', 'Bob'], ['Bob', 'Alice']]) {
+    test('S01 isolates matching sticker tags and one-card updates in either order — ' + names.join(' then '), async t => {
+        const { importer, cards, state, ctx } = host(t);
+        const globals = structuredClone(ctx.extensionSettings.regex);
+        state.folders = new Map(names.map(name => [name, new Map()]));
+        async function install(name, file, embedded) {
+            state.saveAs = name;
+            state.expectedAvatar = name + '.png';
+            const doc = stickerDoc(name, file, embedded), original = structuredClone(doc);
+            const review = await importer.preview(doc);
+            const regex = review.items.filter(row => row.type === 'regex');
+            assert.equal(regex.length, 1);
+            assert.deepEqual([regex[0].identifier, regex[0].scoped, regex[0].manual], [name + '.png', true, false]);
+            const result = await importer.apply(review, all(review));
+            assert.deepEqual(result.errors, []);
+            assert.ok(result.applied >= 2);
+            assert.deepEqual(doc, original, 'conversion is private');
+            assert.deepEqual(ctx.extensionSettings.regex, globals, 'no new global rules');
+            assert.deepEqual(await applyAll(importer, doc), { applied: 0, errors: [] });
+        }
+        await install(names[0], 'joy.png', true);
+        await install(names[1], 'joy.png', false);
+        const scripts = name => cards.get(name + '.png').meta.data.extensions.regex_scripts;
+        const first = structuredClone(scripts(names[0]));
+        await install(names[1], 'joy-2.png', false);
+        assert.deepEqual(scripts(names[0]), first);
+        assert.deepEqual(state.settings.character_allowed_regex, names.map(name => name + '.png'));
+        for (const [index, name] of names.entries()) {
+            const [rule] = scripts(name);
+            assert.equal(scripts(name).length, 1);
+            assert.equal('[表情:joy]'.replace(new RegExp(rule.findRegex.slice(1, -3), 'gi'), rule.replaceString),
+                '<img class="quilvori-sticker" src="/characters/' + name + '/' + (index ? 'joy-2.png' : 'joy.png') + '" alt="joy">');
+        }
+    });
+}
+
+test('S01 shows migration names and disables only matching global workshop rules, retaining native metadata', async t => {
+    const { importer, ctx, state } = host(t);
+    const old = { ...sticker('Rain', 'joy-1.png'), vendor: 7 };
+    const conflict = sticker('Other'), different = sticker('Other', 'mist.png', 'mist');
+    const ordinary = { ...old, id: 'author', scriptName: 'Author' };
+    ctx.extensionSettings.regex = [old, conflict, different, ordinary];
+    const doc = stickerDoc('Rain', 'joy.png', false);
+    const review = await importer.preview(doc);
+    const row = review.items.find(item => item.scoped);
+    assert.deepEqual(row.migrations, [old.scriptName]);
+    assert.deepEqual(row.conflicts, [conflict.scriptName]);
+    assert.equal(row.state, 'update');
+    const keys = all(review);
+    keys.delete(row.key);
+    assert.deepEqual(await importer.apply(review, keys), { applied: 2, errors: [] });
+    assert.deepEqual(ctx.extensionSettings.regex, [old, conflict, different, ordinary]);
+    assert.equal(ctx.extensionSettings.character_allowed_regex, undefined);
+    const confirmed = await importer.preview(doc);
+    assert.deepEqual(await importer.apply(confirmed, [row.key]), { applied: 1, errors: [] });
+    assert.deepEqual(state.settings.character_allowed_regex, ['Rain.png']);
+    assert.deepEqual(state.settings.regex, [{ ...old, disabled: true }, { ...conflict, disabled: true }, different, ordinary]);
+    assert.deepEqual(await applyAll(importer, doc), { applied: 0, errors: [] });
+});
+
+for (const reason of ['other embedded', 'preserved local', 'injected after write', 'live card changed',
+    'permission changed', 'global changed']) {
+    test('S01 does not grant card-wide access to unknown scripts or overwrite concurrent settings — ' + reason, async t => {
+        const { importer, setCard, state, ctx, cards, events } = host(t);
+        const foreign = script('foreign', 'Other script', '/other/g');
+        if (reason === 'preserved local') setCard(cardPng({ extensions: { regex_scripts: [foreign] } }));
+        const manual = reason === 'other embedded' || reason === 'preserved local';
+        const doc = stickerDoc('Rain', 'joy.png', true, reason === 'other embedded' ? [foreign] : []);
+        const plan = await importer.preview(doc);
+        const row = plan.items.find(item => item.scoped);
+        assert.equal(row.manual, manual);
+        if (manual) { assert.equal(row.state, 'unchanged'); assert.ok(!row.conditional); }
+        if (reason === 'injected after write') state.onUpload = () => cards.get('Rain.png').meta.data.extensions.regex_scripts.push(foreign);
+        if (reason === 'live card changed') state.onSpriteRead = () => ctx.characters[0].data.extensions.regex_scripts.push(foreign);
+        if (reason === 'permission changed') state.onUpload = () => { ctx.extensionSettings.character_allowed_regex = ['Other.png']; };
+        if (reason === 'global changed') state.onUpload = () => { ctx.extensionSettings.regex[0].vendor = 9; };
+        const result = await importer.apply(plan, all(plan));
+        if (manual) {
+            assert.deepEqual(result.errors, []);
+            assert.ok(cards.get('Rain.png').meta.data.extensions.regex_scripts.some(rule => rule.id === foreign.id));
+        } else assert.equal(result.errors.at(-1).code, reason === 'injected after write' ? 'scope-skipped' : 'stale');
+        assert.equal(events.includes('save'), false);
+        assert.deepEqual(ctx.extensionSettings.character_allowed_regex, reason === 'permission changed' ? ['Other.png'] : undefined);
+    });
+}
+
+test('S01 requires every referenced image even when one image satisfies the folder requirement', async t => {
+    const { importer, ctx, state } = host(t);
+    const doc = parse({ files: [...files, { path: 'characters/Rain/mist.png', bytes: pixel }],
+        regex: [sticker('Rain', 'joy-1.png'), sticker('Rain', 'mist.png', 'mist')], expressionConfig: { folderOverride: 'Rain' } });
+    const plan = await importer.preview(doc);
+    const keys = new Set(plan.items.filter(row => row.name !== 'Rain/mist.png').map(row => row.key));
+    const scope = plan.items.find(row => row.scoped);
+    assert.deepEqual([...importer.blockedItems(plan, keys)], [[scope.key, 'scope-skipped']]);
+    const result = await importer.apply(plan, keys);
+    assert.deepEqual(result.errors, [{ name: scope.name, code: 'scope-skipped' }]);
+    assert.equal(ctx.extensionSettings.character_allowed_regex, undefined);
+    assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Rain', path: 'Rain' }]);
+});
+
+test('S01 verifies a separate native sprite folder and the avatar independently, then rescans unchanged', async t => {
+    const { importer, state, cards } = host(t);
+    const folder = 'Quilvori Harbor 海', file = 'mist-1.png';
+    const doc = parse({ files: [files[0], { path: 'characters/' + folder + '/' + file, bytes: pixel }],
+        regex: [sticker(folder, file, 'mist')], expressionConfig: { folderOverride: folder, customLabels: ['mist'], fallbackExpression: 'mist' } });
+    const plan = await importer.preview(doc);
+    assert.equal(plan.items.filter(row => row.type === 'regex' && row.scoped).length, 1);
+    assert.equal(importer.blockedItems(plan, all(plan)).size, 0);
+    assert.deepEqual(await importer.apply(plan, all(plan)), { applied: plan.items.length, errors: [] });
+    assert.deepEqual(state.settings.character_allowed_regex, ['Rain.png']);
+    assert.deepEqual(state.settings.expressionOverrides, [{ name: 'Rain', path: folder }]);
+    assert.equal(state.settings.expressions.fallback_expression, 'mist');
+    const [rule] = cards.get('Rain.png').meta.data.extensions.regex_scripts;
+    assert.deepEqual(companion.stickerParts(rule).paths, ['/characters/' + encodeURIComponent(folder) + '/' + file]);
+    assert.ok((await importer.preview(doc)).items.every(row => row.state === 'unchanged'));
+});
+
+test('S01 uses only verified image paths for a newly assigned native suffix', async t => {
+    const { importer, state, cards, writes } = host(t, 'Rain 1.png');
+    state.saveAs = 'Rain 1';
+    state.folders = new Map([['Rain 1', new Map()]]);
+    const doc = stickerDoc('Rain', 'joy.png', true);
+    const result = await applyAll(importer, doc);
+    assert.deepEqual(result, { applied: 3, errors: [] });
+    assert.deepEqual(writes.map(row => row.url), ['/api/characters/import', '/api/characters/edit', '/api/sprites/upload']);
+    assert.equal(writes[1].data.has('avatar'), false);
+    assert.equal(writes[1].data.get('avatar_url'), 'Rain 1.png');
+    assert.equal(writes[2].data.get('name'), 'Rain 1');
+    const [rule] = cards.get('Rain 1.png').meta.data.extensions.regex_scripts;
+    assert.deepEqual(companion.stickerParts(rule).paths, ['/characters/Rain%201/joy.png']);
+    assert.deepEqual(state.settings.character_allowed_regex, ['Rain 1.png']);
 });

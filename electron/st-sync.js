@@ -115,19 +115,31 @@ async function proposal(payload) {
     // Recheck the incoming bytes in the main process, including images
     // supplied directly over IPC without the editor's export checks.
     const doc=bundle.checkContent(f);
-    if (configure) {
-      const [dir,filename,image]=f.path.split('/');
-      if (dir==='characters' && image) sprites.push({character:filename,name:image});
-      else if (dir==='characters') patch.avatar=filename;
-      // The native set name is not necessarily its sanitized filename.
-      else if (dir==='QuickReplies') {
-        if (patch.quickReplyBindings) checkReplies(doc);
-        replies.push(doc.name);
-      }
+    const [dir,filename,image]=f.path.split('/');
+    if (dir==='characters' && image) sprites.push({character:filename,name:image});
+    else if (dir==='characters' && configure) patch.avatar=filename;
+    // The native set name is not necessarily its sanitized filename.
+    else if (dir==='QuickReplies' && configure) {
+      if (patch.quickReplyBindings) checkReplies(doc);
+      replies.push(doc.name);
     }
     add(f.path,{bytes:Buffer.from(f.bytes)});
   }
   if (configure) merge.checkSettingsTargets(patch,sprites,replies);
+  // Derive the authorization request here, never from a renderer flag. A
+  // legacy v1 rule can move into the PNG only after all assets were checked.
+  const card=jobs.find(job=>/^characters\/[^/]+\.png$/.test(job.file));
+  let globals=regex, scope;
+  if (card && sprites.length) {
+    if (regex.length) merge.regex({},regex,new Set());
+    const result=merge.scopeStickers(card.bytes,regex,sprites);
+    if (result.scope) {
+      card.bytes=Buffer.from(result.bytes);
+      scope=card.scope=result.scope;
+      globals=result.regex;
+      patch.avatar=path.basename(card.file);
+    }
+  }
   if (install) {
     // The renderer can request the kit, never supply code or select source files.
     for (const [file,source] of story) {
@@ -142,8 +154,8 @@ async function proposal(payload) {
     const file=bundle.portableStem(preset?.name,'preset')+'.json';
     add(folder+'/'+file,{presets:[preset],mode});
   }
-  if (regex.length) patch.regex=regex;
-  if (configure || regex.length) add(settings,{patch});
+  if (globals.length) patch.regex=globals;
+  if (configure || globals.length || scope) add(settings,{patch,scope});
   if (jobs.length>maxFiles) fail('size');
   return {jobs,request:digest(json)};
 }
@@ -151,16 +163,21 @@ async function proposal(payload) {
 function differences(job,before,original,selected) {
   if (job.bytes) {
     let bytes=job.bytes, replaceCard=false;
-    if (before.stat && /^characters\/[^/]+\.png$/.test(job.file) && before.hash!==digest(bytes)) {
+    if (before.stat && /^characters\/[^/]+\.png$/i.test(job.file) && before.hash!==digest(bytes)) {
       const merged=bundle.mergeCardPng(before.bytes,bytes);
       if (merged.ok) bytes=Buffer.from(merged.bytes.buffer,merged.bytes.byteOffset,merged.bytes.length);
       else replaceCard=true;
+    }
+    if (job.scope) {
+      // A merge can retain other scripts from either edition of the target.
+      // Native authorization would enable every script on that card.
+      for (const card of Object.values(globalThis.TAPng.cardVariants(bytes))) merge.checkStickerScope(job.scope,card);
     }
     const state=before.stat ? before.hash===digest(bytes) ? 'unchanged' : 'update' : 'create';
     return {items:[{key:'file',name:path.basename(job.file),state,replaceCard}],output:()=>bytes};
   }
   if (job.mode==='inject' && !before.stat) fail('invalid-preset',job.file);
-  const {items,data}=job.patch ? merge.settings(original,job.patch,selected)
+  const {items,data}=job.patch ? merge.settings(original,job.patch,selected,job.scope)
     : merge.preset(before.stat ? documentOf(before,'invalid-preset') : null,job.presets,job.mode,selected);
   return {items,output() {
     if (!data) fail('invalid-file',job.file);
@@ -171,8 +188,8 @@ function differences(job,before,original,selected) {
 // Each group is satisfied by one selected or already identical resource.
 // Keys travel with the preview so the dialog can explain the exact choices
 // enforced in the main process, including multiple variants of one emotion.
-function dependencies(patch,files,items,prefix) {
-  const avatar=files.get('characters/'+patch.avatar);
+function dependencies(patch,files,items,prefix,scope) {
+  const avatar=[...files].find(([file])=>/^characters\/[^/]+\.png$/.test(file))?.[1];
   const sprites=[], labels=new Map(), custom=new Map(), bindings=[];
   const imageKeys=new Map();
   for (const [file,id] of files) {
@@ -198,14 +215,21 @@ function dependencies(patch,files,items,prefix) {
       const label=key(item.name);
       if (labels.has(label)) needs.push(labels.get(label));
       if (item.kind==='customLabel') custom.set(label,prefix+item.key);
-      else if (custom.has(label)) needs.push([custom.get(label)]);
+      else {
+        if (custom.has(label)) needs.push([custom.get(label)]);
+        if (patch.expressionConfig.folderOverride!==undefined) needs.push([prefix+'folderOverride']);
+      }
     } else if (item.kind==='folderOverride') needs.push([avatar],sprites);
     else if (item.kind==='filterAvailable' && sprites.length) needs.push(sprites);
     else if (item.kind==='quickReplySet') {
       needs.push([avatar],[files.get('QuickReplies/'+bundle.quickReplyFilename(item.name))]);
       bindings.push(prefix+item.key);
     } else if (item.kind==='enableExtension') needs.push(bindings);
-    else if (item.kind==='regex' && item.identifier.startsWith('quilvori-sticker-')) {
+    else if (item.scoped) {
+      needs.push([avatar]);
+      const paths=new Set(scope.scripts.flatMap(script=>merge.stickerParts(script).paths));
+      for (const url of paths) needs.push([imageKeys.get(url)]);
+    } else if (item.kind==='regex' && item.identifier.startsWith('quilvori-sticker-')) {
       const script=patch.regex[Number(item.key.slice(1))];
       for (const [,url] of script.replaceString?.matchAll(/src="(\/characters\/[^/"]+\/[^/"]+)"/g) ?? []) {
         if (imageKeys.has(url)) needs.push([imageKeys.get(url)]);
@@ -222,9 +246,23 @@ async function scan(ctx,profile,previous,payload,options) {
   const current=await readSettings(ctx,profile);
   let remaining=limit-current.bytes.length;
   const watched=[current];
+  const patch=jobs.find(job=>job.patch)?.patch;
   for (const job of jobs) {
-    job.before=job.file===settings ? current : await ctx.read(job.file,remaining);
+    job.before=job.file===settings ? current : await ctx.read(job.file,remaining,true);
     if (job.file!==settings) {
+      // Bind to the exact ST avatar and sprite folder seen on disk. Keep
+      // original package paths solely for matching reviewed dependencies.
+      if (job.before.file!==job.file) {
+        job.requested=job.file;
+        job.file=job.before.file;
+        const [dir,name,image]=job.file.split('/');
+        if (dir==='characters' && patch) {
+          if (!image && patch.avatar) patch.avatar=name;
+          if (image && patch.expressionConfig?.folderOverride!==undefined) {
+            patch.expressionConfig={...patch.expressionConfig,folderOverride:name};
+          }
+        }
+      }
       remaining-=job.before.bytes?.length ?? 0;
       watched.push(job.before);
     }
@@ -232,7 +270,7 @@ async function scan(ctx,profile,previous,payload,options) {
   // Bind the selected profile, directory identities, submitted data and every
   // disk snapshot, including files the user subsequently unchecks.
   const revision=digest(JSON.stringify([profile.directory,ctx.identities(),previous?.info.hash,request,
-    watched.map(fingerprint),jobs.map(job=>[job.file,job.bytes && digest(job.bytes)])]));
+    watched.map(fingerprint),jobs.map(job=>[job.requested ?? job.file,job.bytes && digest(job.bytes)])]));
   if (options && revision!==options.revision) fail('profile-changed');
   const original=documentOf(current,'invalid-settings');
   const selected=options?.selected;
@@ -249,7 +287,7 @@ async function scan(ctx,profile,previous,payload,options) {
   for (const [i,job] of jobs.entries()) {
     const checked=selected && (choices.get(String(i)) ?? new Set());
     const delta=differences(job,job.before,original,checked);
-    if (job.patch) dependencies(job.patch,files,delta.items,i+'/');
+    if (job.patch) dependencies(job.patch,files,delta.items,i+'/',job.scope);
     let write=false;
     for (const item of delta.items) {
       const id=i+'/'+item.key;
@@ -258,14 +296,22 @@ async function scan(ctx,profile,previous,payload,options) {
       if (item.kind) row.kind=item.kind;
       if (item.requires) row.requires=item.requires;
       if (item.replaceCard) row.replaceCard=true;
-      if (job.type==='asset') files.set(job.file,id);
+      if (item.scoped) {
+        const {scoped,manual,migrations,conflicts}=item;
+        Object.assign(row,{scoped,manual,migrations,conflicts});
+      }
+      if (item.quickDisabled || (job.file.startsWith('QuickReplies/') &&
+          Array.isArray(original.extension_settings?.disabledExtensions) &&
+          original.extension_settings.disabledExtensions.includes('quick-reply'))) row.quickDisabled=true;
+      if (job.type==='asset') files.set(job.requested ?? job.file,id);
       if (job.type==='story') {
         row.group='story';
         if (item.state!=='unchanged') storyChanged++;
       }
       items.push(row);
-      // Only an explicit selection authorizes a whole-card replacement.
-      const chosen=item.state!=='unchanged' && (checked ? checked.has(item.key) : !item.replaceCard);
+      // Whole-card replacement and disabling a different character's
+      // legacy global rule require an explicit choice in this preview.
+      const chosen=item.state!=='unchanged' && (checked ? checked.has(item.key) : !item.replaceCard && !item.conflicts?.length);
       const ready=!item.requires || item.requires.every(group=>group.some(key=>available.has(key)));
       if (options && chosen && !ready) fail('invalid-layout',job.file);
       if (ready && (chosen || item.state==='unchanged')) available.add(id);
@@ -296,8 +342,8 @@ function rollback(input,options,io=fs,store) {
     const changes=[];
     let remaining=limit;
     for (const [i,item] of previous.files.entries()) {
-      const before=await ctx.read(item.file,remaining);
-      if (before.hash!==item.after || String(before.stat?.dev)!==item.dev ||
+      const before=await ctx.read(item.file,remaining,true);
+      if (before.file!==item.file || before.hash!==item.after || String(before.stat?.dev)!==item.dev ||
           String(before.stat?.ino)!==item.ino) fail('rollback-conflict',item.file);
       remaining-=before.bytes.length;
       changes.push({before,bytes:previous.originals[i]?.bytes ?? null});

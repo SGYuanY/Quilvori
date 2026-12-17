@@ -375,3 +375,66 @@ test('invalid native trees, ambiguous targets and untrusted settings fields cann
   }
   assert.equal(Object.hasOwn(Object.prototype,'field'),false);
 });
+
+test('D02 native card overlay follows authored order, preserves nested metadata and rejects ambiguous IDs',()=>{
+  const card=entries=>({data:{name:'Rain',character_book:{entries}}});
+  const source=card([
+    {id:0,content:'Before',extensions:{realmweave_category:'existing',vendor:{author:'local',flag:1}}},
+    {uid:'1',content:'Other',extensions:{vendor:{author:'other'}}},
+    {id:2,content:'Removed'},
+  ]);
+  const incoming=card([{id:1,content:''},{uid:'0',content:'Edited',extensions:{vendor:{flag:0}}}]);
+  const originals=structuredClone([source,incoming]);
+  const result=nativeMerge.mergeCard(source,incoming);
+  assert.deepEqual(result.data.character_book.entries,[
+    {uid:'1',id:1,content:'',extensions:{vendor:{author:'other'}}},
+    {id:0,uid:'0',content:'Edited',extensions:{realmweave_category:'existing',vendor:{author:'local',flag:0}}},
+  ]);
+  assert.deepEqual(nativeMerge.mergeCard(source,card([])).data.character_book.entries,[]);
+  assert.deepEqual([source,incoming],originals);
+  for (const invalid of [[{id:0},{uid:'0'}],[{id:0,uid:1}],[{uid:''}],[{}],[null]]) {
+    assert.throws(()=>nativeMerge.mergeCard(source,card(invalid)),{code:'invalid-card'});
+    assert.throws(()=>nativeMerge.mergeCard(card(invalid),incoming),{code:'invalid-card'});
+  }
+});
+
+test('S07 globally disabled Quick Reply keeps its switch and reports saved bindings separately',()=>{
+  const patch={avatar:'rain.png',quickReplyBindings:{enableExtension:true,sets:['Crew']}};
+  for (const isEnabled of [true,false]) {
+    const original={extension_settings:{disabledExtensions:['other','quick-reply'],
+      quickReplyV2:{isEnabled,config:{setList:[]},unknown:0}}};
+    const before=structuredClone(original);
+    const {data,items}=nativeMerge.settings(original,patch);
+    assert.deepEqual(items.map(row=>[row.kind,row.quickDisabled,row.state]),[['quickReplySet',true,'create']]);
+    assert.deepEqual(data.extension_settings,{...before.extension_settings,
+      quickReplyV2:{...before.extension_settings.quickReplyV2,
+        characterConfigs:{'rain.png':{setList:[{set:'Crew',isVisible:true}]}}}});
+    assert.deepEqual(nativeMerge.settings(original,patch,new Set(['enableExtension'])).data,before);
+    const again=nativeMerge.settings(data,patch);
+    assert.deepEqual(again.items.map(row=>[row.state,row.quickDisabled]),[['unchanged',true]]);
+    assert.deepEqual(original,before);
+  }
+});
+
+test('S09 a selected NFD family becomes a single NFC label even if both spellings were already registered',()=>{
+  const decomposed='e\u0301', other='u\u0308';
+  for (const labels of [[decomposed],[decomposed,'é'],['é',decomposed],[decomposed,decomposed]]) {
+    const original={extension_settings:{expressions:{custom:['old',...labels,other,'Other'],fallback_expression:decomposed}}};
+    const config={customLabels:[decomposed,'é',other],fallbackExpression:decomposed};
+    const selected=new Set(['e0','fallbackExpression']);
+    const {items,data}=nativeMerge.expressions(original,config,selected);
+    assert.deepEqual(items.map(row=>[row.name,row.state]),[['é','update'],['ü','update'],['é','update']]);
+    assert.deepEqual(data.extension_settings.expressions,{custom:['old','é',other,'Other'],fallback_expression:'é'});
+    assert.deepEqual(nativeMerge.expressions(original,config,new Set()).data,original);
+    assert.deepEqual(states(nativeMerge.expressions(data,config,selected)),['unchanged','update','unchanged']);
+    assert.deepEqual(original.extension_settings.expressions.custom,['old',...labels,other,'Other']);
+  }
+});
+
+test('D03 exporter defaults preserve native depth fields and merge unknown nested options',()=>{
+  const card=depth_prompt=>({data:{extensions:{depth_prompt}}});
+  const old=card({prompt:'Keep',depth:12,role:'user',vendor:{a:0,b:1}});
+  const incoming=card({prompt:'',depth:4,role:'system',vendor:{b:2,c:false}});
+  assert.deepEqual(nativeMerge.mergeCard(old,incoming),card({prompt:'Keep',depth:12,role:'user',vendor:{a:0,b:2,c:false}}));
+  assert.deepEqual(old.data.extensions.depth_prompt.vendor,{a:0,b:1});
+});

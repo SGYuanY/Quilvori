@@ -35,6 +35,11 @@
       hasStoryGate(extensions: Slot): boolean;
       closeStoryGate(row: Obj, embedded: boolean): Obj;
     };
+    TAStore: {
+      byId(rows: Obj[],id:unknown): Obj | null;
+      sameId(a:unknown,b:unknown): boolean;
+      idKey(id:unknown): string | undefined;
+    };
     TAWorldSync: { same(a: unknown, b: unknown): boolean };
     TAResourceSource?: {clean(value: unknown): Obj | null};
     TAPng: PngApi;
@@ -412,6 +417,39 @@
     if (!plan.book && !result.name) result.name = String(plan.library.name || '')+' · World Book';
     return {...result,id:plan.book?.id ?? 'book_sync_'+String(plan.library.id),entries};
   }
+  // A disk edit can split an embedded book shared by multiple characters.
+  // Rebind the selected character's existing display script in place. Never
+  // claim an unrelated rule by matching a title or an entry number alone.
+  function splitStickerBook(library:{stickerPacks:Obj[];regexScripts:Obj[]},card:Obj,original:Book,book:Book) {
+    const {byId,sameId,idKey}=root.TAStore;
+    const owners=new Map<string,Obj[]>();
+    function moved(row:Obj){
+      const source=row.workSource;
+      if(!object(source) || !sameId(source.characterId,card.id) || !sameId(source.bookId,original.id) ||
+          !(sameId(source.stickerPackId,card.stickerPackId) || sameId(source.stickerPackId,original.stickerPackId)))return;
+      const pack=byId(library.stickerPacks,source.stickerPackId);
+      if(pack)return {...source,characterId:card.id!,bookId:book.id!,stickerPackId:pack.id!};
+    }
+    const entries=book.entries.map(entry=>{
+      const workSource=moved(entry);
+      if(!workSource)return entry;
+      const key=idKey(workSource.stickerPackId)!;
+      if(!owners.has(key))owners.set(key,[]);
+      owners.get(key)!.push(entry);
+      return {...entry,workSource};
+    });
+    const regexScripts=library.regexScripts.map(script=>{
+      const workSource=moved(script);
+      if(!workSource)return script;
+      const linked=owners.get(idKey(workSource.stickerPackId)!),ids=obj(script.workSource).entryIds;
+      if(!linked || ids!=null && !Array.isArray(ids))return script;
+      const entry=Array.isArray(ids) && ids.length ? (ids.length===1 && byId(linked,ids[0])) :
+        (linked.length===1 && linked[0]);
+      if(!entry)return script;
+      return {...script,workSource:{...workSource,entryIds:[entry.id!]}};
+    });
+    return {book:{...book,entries},regexScripts};
+  }
   function updateCredit(work: Obj,attribution: Slot): void {
     const provenance = without(obj(work.source),['author','postUrl','license','catalogId']);
     const source = {...provenance,...obj(attribution)};
@@ -558,5 +596,5 @@
   }
   const portraitBytes = (input: Uint8Array | ArrayBuffer): Uint8Array => root.TAPng.portraitBytes(bytesOf(input));
   const portraitFingerprint = (input: Uint8Array | ArrayBuffer): Promise<string> => root.TAPng.portraitFingerprint(bytesOf(input));
-  Object.assign(globalThis,{TACardSync:{review,resolve,decode,encode,select,validate,same,portraitBytes,portraitFingerprint}});
+  Object.assign(globalThis,{TACardSync:{review,resolve,decode,encode,select,validate,same,portraitBytes,portraitFingerprint,splitStickerBook}});
 })();

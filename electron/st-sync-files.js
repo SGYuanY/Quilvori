@@ -3,7 +3,7 @@
 const path = require('node:path');
 const {constants} = require('node:fs');
 const {createHash, randomUUID} = require('node:crypto');
-const {inspectPath, readRegular, exclusiveLink, parse, sameFile} = require('./st-profile');
+const {diskPath, inspectPath, readRegular, exclusiveLink, parse, sameFile} = require('./st-profile');
 const {segment} = require('../js/st-bundle');
 const privateIO = require('node:fs/promises');
 const {setTimeout:delay} = require('node:timers/promises');
@@ -33,11 +33,11 @@ function kind(file) {
   const parts=file.split('/').map(validSegment);
   if (file==='settings.json') return 'settings';
   if (story.has(file)) return 'story';
-  if (parts.length===2 && parts[1].endsWith('.json')) {
+  if (parts.length===2 && /\.json$/i.test(parts[1])) {
     if (parts[0]==='OpenAI Settings') return 'preset';
     if (parts[0]==='worlds' || parts[0]==='QuickReplies') return 'asset';
   }
-  if (parts[0]==='characters' && (parts.length===2 && parts[1].endsWith('.png') ||
+  if (parts[0]==='characters' && (parts.length===2 && /\.png$/i.test(parts[1]) ||
       parts.length===3 && /\.(png|jpe?g|gif|webp|avif)$/i.test(parts[2]))) return 'asset';
   fail('invalid-layout');
 }
@@ -63,9 +63,26 @@ function profileFiles(io,profile,store) {
     }
     return true;
   }
-  async function read(file,cap=limit) {
+  async function read(file,cap=limit,discover=false) {
+    const dir=parent(file), present=await directory(dir);
+    const stat=present && await inspectPath(io,absolute(file),'file',null,true);
+    // Resolve only paths actually matched by the filesystem. A Windows
+    // directory can be case-sensitive, so never guess by folding a listing.
+    if (process.platform==='win32' && present && /^(characters|worlds|QuickReplies|OpenAI Settings)\//.test(file)) {
+      const parts=file.split('/');
+      if (stat || parts.length===3) {
+        const actual=await diskPath(io,absolute(stat ? file : dir));
+        if (stat) parts[parts.length-1]=validSegment(path.basename(actual));
+        if (parts.length===3) parts[1]=validSegment(path.basename(stat ? path.dirname(actual) : actual));
+        const resolved=parts.join('/');
+        if (resolved!==file) {
+          if (!discover) fail('profile-changed',file);
+          if (kind(resolved)!==kind(file)) fail('unsafe-path',file);
+          file=resolved;
+        }
+      }
+    }
     const full=absolute(file);
-    const stat=await directory(parent(file)) && await inspectPath(io,full,'file',null,true);
     if (!stat) return {file,stat:null,bytes:null,hash:null};
     if (stat.nlink!==1n) fail('unsafe-path',file);
     const bytes=await readRegular(io,full,stat,cap);

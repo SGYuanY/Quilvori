@@ -29,12 +29,12 @@ test('handwritten modules stay small and parse independently of the generated wr
 });
 
 // Snapshots from 7bbbda0 after TAI18n.add merged the original per-language
-// overrides. Keep key order as well as values for reverse phrase lookup.
+// overrides, plus four v1.11.1 sticker-entry choices. Keep key order and values for reverse lookup.
 const baseline = {
   phrases: {
-    count:972,
-    keys:'0a8979e4411d84fa9f38480a58d6ef7491f70cbcf118e9a2b4fa11d6789e6277',
-    values:'b04fd734bc2866041b3e72f8639b2dc74036032934e839f28c56da4569c9880e',
+    count:976,
+    keys:'1779e41e56cbebb429fc8be5c917ff0f8b1d2c2d93b16acb11e38c51a598e6ae',
+    values:'4156ba7301554f6b2011d17a5118100102ed41f262d0eb1e33f3b90902bc3bb7',
   },
   templates: {
     count:124,

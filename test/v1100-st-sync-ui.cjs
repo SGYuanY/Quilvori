@@ -403,6 +403,86 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await fs.readFile(filename('settings.json')),beforeOptions);
   await absent('characters/Mara/quay-2.png');
   assert.deepEqual(await fs.readFile(filename(sprite)),pixel);
+  await close();
+
+  // Run one real workshop export through the sandboxed bridge. The reviewed
+  // PNG and both legacy global scripts come from the same native generator.
+  const avatarName=process.platform==='win32' ? 'rain.png' : 'Rain.png';
+  const stem=avatarName.slice(0,-4);
+  const sample=await run(async dataUrl=>{
+    const stickers=[{name:'smile-1.png',label:'é',dataUrl},{name:'smile-2.png',label:'e\u0301',dataUrl}];
+    const script=actor=>({id:0,stId:'quilvori-sticker-'+actor,scriptName:'Stickers '+actor,
+      ...TAWorkEditorTools.stickerRule(actor,stickers),workSource:{characterId:'0',stickerPackId:0,bookId:0,entryIds:['0']}});
+    const character={id:0,name:'Rain',description:'New draft',stickerPackId:'0'};
+    const world={id:'0',name:'Clouds',entries:[{id:0,content:'[表情:é]',constant:true,workSource:{
+      characterId:0,bookId:'0',stickerPackId:'0'}}]};
+    const library={regexScripts:[script('Rain')],stickerPacks:[{id:0,mode:'both',stickers}],
+      quickReplySets:[{id:0,name:'Wake',replies:[{id:0,label:'Wake',message:'Dawn'}]}]};
+    const records=TAStBundle.plan(library,character,world,
+      {name:'Rain',packs:['0'],expressions:[],quickReplies:['0'],regexScripts:['0']});
+    const patch=TAStBundle.settingsFor(records,{syncExpressions:true,bindQuickReplies:true,fallbackExpression:'e\u0301'});
+    const makeCard=(card,book)=>TAPng.embedChara(Uint8Array.from(atob(dataUrl.split(',')[1]),c=>c.charCodeAt(0)),
+      JSON.stringify(TAFormats.characterToCard(card,book)));
+    const files=await TAStBundle.materialize(records,makeCard,patch);
+    window.syncWorkshopPayload={files,...patch};
+    return {old:[...makeCard({...character,description:'Old draft'})],
+      regex:TAFormats.regexToExport([{...script('Rain'),scriptName:'Legacy Rain'},script('Alice')])};
+  },'data:image/png;base64,'+pixel.toString('base64'));
+  await write('characters/'+avatarName,Buffer.from(sample.old));
+  const disabledProfile=JSON.stringify({extension_settings:{regex:sample.regex,disabledExtensions:['quick-reply'],
+    quickReplyV2:{isEnabled:false,config:{setList:[]}},expressionOverrides:[{name:stem,path:'Previous'}],
+    expressions:{custom:['e\u0301'],fallback_expression:'e\u0301'}}});
+  await write('settings.json',disabledProfile);
+  await run(()=>TAStSyncPanel.open(window.syncWorkshopPayload));
+  assert.match(await idle(),/快捷回复插件已整体停用/);
+  const reviewed=await settingsRows(), scope=reviewed.find(row=>row.kind==='regex');
+  assert.ok(scope && !scope.checked && scope.text.includes(avatarName) && scope.text.includes('角色专属贴纸正则') &&
+    scope.text.includes('Legacy Rain') && scope.text.includes('Stickers Alice') && scope.text.includes('停用并保留'));
+  assert.ok(!reviewed.some(row=>row.kind==='enableExtension'));
+  assert.ok(reviewed.some(row=>row.kind==='quickReplySet' && row.checked && row.text.includes(avatarName) && row.text.includes('整体停用')));
+  assert.deepEqual(reviewed.filter(row=>row.kind==='customLabel').map(row=>[row.state,row.text.includes('é')]),[['update',true]]);
+  const selectSetting=kind=>click('#st-sync [data-setting-kind="'+kind+'"] input');
+  await selectSetting('folderOverride');
+  assert.ok(await run(()=>!!document.querySelector('#st-sync [data-setting-kind=fallbackExpression] input:disabled:not(:checked)')));
+  await selectSetting('folderOverride');
+  await selectSetting('regex');
+  const toggleVariant=()=>run(()=>{
+    const variant=[...document.querySelectorAll('#st-sync [data-state]')].find(row=>row.textContent.includes('é-2.png'));
+    variant.querySelector('input').click();
+    return ['regex','folderOverride','fallbackExpression'].map(kind=>{
+      const input=document.querySelector('#st-sync [data-setting-kind="'+kind+'"] input');
+      return [input.disabled,input.checked];
+    });
+  });
+  assert.deepEqual(await toggleVariant(),[[true,false],[false,true],[false,true]]);
+  assert.deepEqual(await toggleVariant(),[[false,false],[false,true],[false,true]]);
+  await selectSetting('regex');
+  await fits(430);await fits(1280);
+  const completed=await action('apply','success');
+  assert.match(completed,/已保存回复集 1 个，已写入角色绑定 1 项/);
+  assert.match(completed,/快捷回复插件已整体停用/);
+  const finalSettings=(await json('settings.json')).extension_settings;
+  assert.deepEqual(finalSettings.disabledExtensions,['quick-reply']);
+  assert.equal(finalSettings.quickReplyV2.isEnabled,false);
+  assert.deepEqual(finalSettings.quickReplyV2.characterConfigs[avatarName].setList,[{set:'Wake',isVisible:true}]);
+  assert.deepEqual(finalSettings.expressionOverrides,[{name:stem,path:'Rain'}]);
+  assert.deepEqual(finalSettings.expressions,{custom:['é'],fallback_expression:'é'});
+  assert.deepEqual(finalSettings.character_allowed_regex,[avatarName]);
+  assert.deepEqual(finalSettings.regex,sample.regex.map(row=>({...row,disabled:true})));
+  assert.deepEqual((await fs.readdir(filename('characters/Rain'))).sort(),['é-1.png','é-2.png']);
+  const realAvatar=async()=>(await fs.readdir(filename('characters'))).find(name=>name.toLowerCase()==='rain.png');
+  assert.equal(await realAvatar(),avatarName);
+  assert.equal(TAPng.cardVariants(await fs.readFile(filename('characters/'+avatarName))).chara.data.extensions.regex_scripts[0].id,
+    'quilvori-sticker-Rain');
+  assert.ok((await settingsRows()).every(row=>row.state==='unchanged' && !row.checked));
+  assert.ok(await run(()=>JSON.parse(sessionStorage.getItem(TASystemMessages.key)).some(row=>
+    row.event==='酒馆同步成功' && row.detail.includes('已保存回复集 1 个') && row.detail.includes('快捷回复插件已整体停用') &&
+    row.detail.includes('Legacy Rain') && row.detail.includes('Stickers Alice') && !row.detail.includes('启用酒馆快捷回复扩展'))));
+  await action('rollback','success');
+  assert.equal(await realAvatar(),avatarName);
+  assert.deepEqual(await fs.readFile(filename('characters/'+avatarName)),Buffer.from(sample.old));
+  assert.equal(await read('settings.json'),disabledProfile);
+  await absent('QuickReplies/Wake.json');
   await close();api.detach();
   console.log('Verified expression and Quick Reply preview, partial file reuse, native settings and exact rollback.');
   assert.deepEqual(external,[]);assert.deepEqual(csp,[]);

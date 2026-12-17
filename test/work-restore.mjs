@@ -273,3 +273,46 @@ test('a companion book and a selected snapshot offer only their own dialogue cas
   assert.equal(result.candidate.dialogueTests[0].bookId,result.importSnapshots[0].value.embeddedBookId);
   assert.equal(result.candidate.dialogueTests[0].dialogue,'Historic companion case');
 });
+
+test('copied cards and their selected historical books remap only the complete matching sticker owner',()=>{
+  const {local,incoming,state}=fixture();
+  const other={characterId:'reader',stickerPackId:'0',bookId:'0'};
+  const source={characterId:'0',stickerPackId:'0',bookId:'0',vendor:{untouched:true}};
+  incoming.worldBooks[0].entries[0].workSource=source;
+  incoming.worldBooks[0].entries.push({id:'peer',workSource:other,content:'Other reader'},
+    {id:'wrong',workSource:{...source,bookId:'unrelated'}},{id:'manual',content:'Own draft'});
+  incoming.worldBooks[1].entries[0].workSource={...source,bookId:'historic'};
+  const before=plain(incoming),plan=R.review(local,incoming,state,'characters','0');
+  const result=R.materialize(local,plan,choices(plan,[0]),uid());
+  for(const card of [result.work,result.importSnapshots[0].value]){
+    const book=S.byId(result.candidate.worldBooks,card.embeddedBookId);
+    assert.deepEqual(plain(book.entries[0].workSource),{...source,characterId:card.id,bookId:book.id,stickerPackId:card.stickerPackId});
+    assert.equal(book.entries[0].id,0);
+  }
+  const linked=S.byId(result.candidate.worldBooks,result.work.embeddedBookId);
+  assert.deepEqual(plain(linked.entries[1].workSource),other);
+  assert.equal(linked.entries[2].workSource.bookId,'unrelated');
+  assert.equal(linked.entries[3].workSource,undefined);
+  const skipped=R.materialize(local,plan,choices(plan,[],[key('stickerPacks',0)]),uid());
+  assert.equal(skipped.work.stickerPackId,null);
+  assert.equal(skipped.candidate.stickerPacks.length,local.stickerPacks.length);
+  const detached=S.byId(skipped.candidate.worldBooks,skipped.work.embeddedBookId);
+  assert.ok(!S.sameId(detached.entries[0].workSource?.characterId,skipped.work.id));
+  assert.deepEqual(plain(incoming),before);
+});
+
+test('standalone book copies and selected book snapshots retarget their own generated entries together',()=>{
+  const {local,incoming}=fixture(),original=incoming.worldBooks[0];
+  original.stickerPackId='0';
+  original.entries[0].workSource={characterId:'0',bookId:'0',stickerPackId:'0',future:7};
+  const earlier=structuredClone(original);earlier.entries[0].content='Old instruction';
+  const state={versions:[{kind:'worldBooks',id:0,time:1,label:'Earlier',reason:'Snapshot',value:earlier}]};
+  const plan=R.review(local,incoming,state,'worldBooks',0),result=R.materialize(local,plan,choices(plan,[0]),uid());
+  assert.notEqual(String(result.work.stickerPackId),'0');
+  for(const book of [result.work,result.importSnapshots[0].value]){
+    assert.deepEqual(plain(book.entries[0].workSource),{
+      characterId:'0',bookId:result.work.id,stickerPackId:result.work.stickerPackId,future:7});
+  }
+  assert.equal(result.importSnapshots[0].value.entries[0].content,'Old instruction');
+  assert.equal(earlier.entries[0].workSource.bookId,'0');
+});

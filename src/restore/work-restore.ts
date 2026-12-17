@@ -19,6 +19,7 @@
     content?: string;
     keys?: string[];
     secondaryKeys?: string[];
+    workSource?: Fields;
   }
   interface ReplySource {bookId?: Id; entryIds?: Id[]; scope?: string}
   interface ReplySet {id?: Id; name?: string; workSource?: ReplySource}
@@ -68,6 +69,7 @@
   }
   const kinds: Kind[] = ['characters','worldBooks','personas'];
   const store=()=>(globalThis as unknown as {TAStore:{
+    sameId(a:unknown,b:unknown):boolean;
     independentAvatarKey(rows:Row[],profile:unknown,id:Id):string;
     readdressPersona(row:Row,avatarKey:string):void;
   }}).TAStore;
@@ -359,6 +361,27 @@
       return candidate[bucket].reduce((highest,row) => isId(row.backupCopyOf) && String(row.backupCopyOf) === String(id)
         ? Math.max(highest,Number.isSafeInteger(row.backupCopyIndex) ? Number(row.backupCopyIndex) : 1) : highest,0)+1;
     }
+    // Pack IDs are resolved before materializing books. Include the selected
+    // historical card links, but never adopt another reader's rule in a shared book.
+    const cards=plan.kind==='characters' ? [plan.work,...plan.versions.flatMap((v,index)=>
+      choices.snapshots.has(index)?[v.value]:[])] : [];
+    function restoreStickerLinks(original: Row, work: Row) {
+      const {sameId}=store();
+      for(const entry of work.entries || []){
+        const source=entry.workSource;
+        if(!source || !sameId(source.bookId,original.id) || !isId(source.characterId))continue;
+        const packId=remapped('stickerPacks',source.stickerPackId);
+        if(packId===undefined)continue;
+        const fromBook=sameId(original.stickerPackId,source.stickerPackId);
+        if(plan.kind==='characters'){
+          if(!sameId(source.characterId,plan.work.id) || !cards.some(card=>
+              sameId(TAEntryImpact.cardBook(card),original.id) && (fromBook || sameId(card.stickerPackId,source.stickerPackId))))continue;
+          source.characterId=id;
+        }else if(plan.kind!=='worldBooks' || !fromBook)continue;
+        source.bookId=work.id;
+        source.stickerPackId=packId;
+      }
+    }
     function workRow(original: Row, kind: Kind, id: Id, identity: Fields, existing?: Row | null): Row {
       const work = copy(original);
       work.id = id;
@@ -418,6 +441,7 @@
         // A book imported without its graph must not take ownership of this device's graph.
         delete work.graphSource;
         for (const entry of work.entries || []) delete entry.graphSource;
+        restoreStickerLinks(original,work);
       }
       link('stickerPackId','stickerPacks');
       return work;
@@ -442,7 +466,7 @@
       const identity = {backupCopyOf:row.id,[owner]:id};
       // Another restored card owns its own companion. Reusing only an unchanged copy
       // made for this destination also keeps its imported historical links repeatable.
-      const previous = replacing && live.worldBooks.find(book => book[owner] === id && book.backupCopyOf === row.id &&
+      const previous = replacing && live.worldBooks.find(book => store().sameId(book[owner],id) && store().sameId(book.backupCopyOf,row.id) &&
         equal(book,workRow(row,bucket,book.id,{...identity,backupCopyIndex:book.backupCopyIndex})));
       if (previous) {refs.set(key,previous.id); continue;}
       const bookId = fresh(bucket);

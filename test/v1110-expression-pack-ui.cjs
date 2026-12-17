@@ -325,6 +325,157 @@ suite('v1110-expression-pack',async({win,open,run,wait,click,input})=>{
       'named emotion after regeneration');
     await click(action('swipe-prev'));
     await wait(()=>document.querySelector('[data-playtest-portrait]')?.alt==='细雨+伞','swiping restores the prior expression');
+
+    // D04. An actual editor duplicate, edited and reopened before and after regeneration.
+    await openPack('lore');
+    await run(async()=>{
+      const lib=TAUI.state.lib,book=TAStore.byId(lib.worldBooks,0);
+      const rule=TAStore.byId(book.entries,lib.regexScripts[0].workSource.entryIds[0]);
+      TAStore.byId(book.entries,0).id='manual';
+      rule.id=0;rule.workSource.vendor={kept:true};rule.stExtensions={vendor:{unknown:3}};
+      lib.regexScripts[0].workSource.entryIds=['0'];
+      TAUI.markDirty('worldBooks',book.id);TAUI.markDirty('regexScripts',lib.regexScripts[0].id);
+      await TAUI.flush();TAUI.state.sel.entry=0;TAUI.renderStage();
+    });
+    await click('#dup-entry');
+    await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===3 &&
+      document.querySelector('#lore-editor [data-field=content]')?.value.includes('[表情:joy]'),'duplicated sticker entry');
+    const draft='Handwritten note for a new scene.\n[表情:keep]';
+    await input('#lore-editor [data-field=content]',draft);await flush();await openPack('characters');
+    const readRules=()=>run(()=>{
+      const {worldBooks:[book],regexScripts:[script]}=TAUI.state.lib;
+      const [copy]=book.entries,original=TAStore.byId(book.entries,'0');
+      return {copy:copy.content,owner:copy.workSource.stickerPackId ?? null,vendor:copy.workSource.vendor,
+        ext:copy.stExtensions.vendor,original:original.content,bound:script.workSource.entryIds,script:script.id};
+    });
+    const saved=await readRules();
+    assert.equal(saved.copy,draft);assert.equal(saved.owner,null);
+    assert.deepEqual(saved.vendor,{kept:true});assert.deepEqual(saved.ext,{unknown:3});
+    await input(row(0,'name'),'love.png');await click('#pack-generate');await ready();await openPack('characters');
+    const regenerated=await readRules();
+    assert.equal(regenerated.copy,draft);assert.match(regenerated.original,/\[表情:love\]/);
+    assert.deepEqual(regenerated.bound,[0]);assert.equal(regenerated.script,before.id);
+    // Old backups may have the same automatic source on both rows. Prefer
+    // the recorded entry ID, then require a real choice when the link is stale.
+    await run(()=>{
+      const lib=TAUI.state.lib;
+      lib.worldBooks[0].entries[0].workSource.stickerPackId='0';
+      lib.regexScripts[0].workSource.entryIds=['0'];
+    });
+    await input(row(0,'name'),'peace.png');await click('#pack-generate');await ready();
+    assert.match((await readRules()).original,/\[表情:peace\]/);assert.equal((await readRules()).copy,draft);
+    await run(()=>{TAUI.state.lib.regexScripts[0].workSource.entryIds=['manual'];});
+    await input(row(0,'name'),'smile.png');await click('#pack-generate');
+    const chooseEntry='#modal-root [data-sticker-entry]';
+    await wait(q=>!!document.querySelector(q),'ambiguous sticker target requires a choice',chooseEntry);
+    assert.equal(await run(q=>document.querySelector(q).value,chooseEntry),'');
+    await click('#modal-root [data-act=cancel]');await ready();
+    assert.equal((await readRules()).copy,draft);assert.match((await readRules()).original,/\[表情:peace\]/);
+    await click('#pack-generate');await select(chooseEntry,'0');
+    assert.ok(await run(()=>document.querySelector('#modal-root pre[data-no-translate]').textContent.includes('[表情:peace]')));
+    await click(confirm);await ready();await openPack('characters');
+    const chosen=await readRules();
+    assert.equal(chosen.copy,draft);assert.deepEqual(chosen.bound,[0]);assert.match(chosen.original,/\[表情:smile\]/);
+
+    // S04. The same pack is used in a second book, with one rule already paused by its author.
+    await run(async()=>{
+      const lib=TAUI.state.lib,second=TAStore.byId(lib.worldBooks,7);
+      for(const id of [1,2]){
+        lib.characters.push({...TACharacterEditor.create(),id,name:'Reader '+id,embeddedBookId:'7',stickerPackId:'0'});
+        second.entries.push({...TAWorldEditor.createEntry(),id,enabled:id===1,constant:true,content:'Other rule '+id,
+          workSource:{characterId:String(id),bookId:'7',stickerPackId:0}});
+      }
+      TAUI.markDirty();await TAUI.flush();
+    });
+    const states=()=>run(()=>TAUI.state.lib.worldBooks.flatMap(book=>book.entries
+      .filter(entry=>entry.workSource?.stickerPackId!=null).map(e=>[e.enabled,e.workSource.stickerPaused ?? null])));
+    await select('#pack-mode','sprites');await ready();await openPack('characters');
+    assert.deepEqual(await states(),[[true,null],[false,true],[false,true],[false,null]]);
+    assert.equal((await readRules()).copy,draft);
+    assert.ok(await run(async()=>[0,7].every(id=>TAUI.state.lib.worldBooks.some(book=>book.id===id)) &&
+      (await TAHistory.list('worldBooks','0')).some(version=>version.reason==='表情模式')));
+    await select('#pack-mode','both');await ready();await openPack('characters');
+    assert.deepEqual(await states(),[[true,null],[true,null],[true,null],[false,null]]);
+
+    // S03, S08, S10, S11, S13. Restore a zero-ID linked book, then update its rule twice.
+    const gif='data:image/gif;base64,R0lGODdhAQABAIEAAP+AAQAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==';
+    const copied=await run(async(png,gif)=>{
+      TAPlaytestPanel.reset();
+      const source={bookId:'0',characterId:'0',stickerPackId:'0'};
+      const file=TAStore.verify({
+        characters:[{...TACharacterEditor.create(),id:0,name:'Aster',stickerPackId:'0',embeddedBookId:'0',first_mes:
+          '`[表情:joy]`\n```html\n<img src="/characters/Sailor/joy-2.png" alt="joy">\n[表情:joy]\n```\n[表情:joy-2]'}],
+        worldBooks:[{id:0,name:'Port',entries:[{...TAWorldEditor.createEntry(),id:0,constant:true,content:'[表情:old]',workSource:source}]}],
+        stickerPacks:[{id:0,name:'Expressions',mode:'both',fallbackExpression:'e\u0301',stickers:[
+          {name:'joy-2.png',dataUrl:png},{name:'joy-2.gif',dataUrl:gif},{name:'joy]2.png',dataUrl:png},
+          {name:'σ-1.png',dataUrl:png},{name:'ς-2.png',dataUrl:png},{name:'rain-1.png',label:'é',dataUrl:png},
+          {name:'rain-2.png',label:'e\u0301',dataUrl:png}]}],
+      });
+      const live=TAStore.emptyLibrary(),plan=TAWorkRestore.review(live,file,null,'characters','0'),snapshots=new Set();
+      const dependencies=new Set(TAWorkRestore.dependencies(plan,snapshots).map(d=>d.key));
+      const result=TAWorkRestore.materialize(live,plan,{mode:'copy',snapshots,dependencies},TAStore.uid);
+      await TAUI.commitLibrary(result.candidate);
+      TAUI.state.sel.character=result.work.id;TAUI.renderStage();
+      return result.work.id;
+    },original.joy,gif);
+    await selectPack();
+    assert.deepEqual(await run(()=>{
+      const select=document.querySelector('#pack-fallback');
+      return [select.value,[...select.options].filter(o=>o.value.normalize('NFC')==='é').length,
+        TAUI.state.lib.stickerPacks[0].fallbackExpression];
+    }),['é',1,'e\u0301'],'show one normalized fallback without rewriting the unedited pack');
+    await select('#pack-fallback','joy');await select('#pack-fallback','é');await flush();
+    assert.equal(await run(()=>TAUI.state.lib.stickerPacks[0].fallbackExpression),'é');
+    for(let i=0;i<2;i++){await click('#pack-generate');await ready();}
+    const split=await run(async()=>{
+      const lib=TAUI.state.lib,card=lib.characters[0],book=lib.worldBooks[0],script=lib.regexScripts[0];
+      lib.characters.push({...card,id:'shared',name:'Reader',stickerPackId:null});
+      TAUI.markDirty();await TAUI.flush();
+      const raw=TAFormats.characterToCard(card,book);
+      raw.data.character_book.name='New port';
+      const file=new File([JSON.stringify(raw)],'Aster.json',{type:'application/json'});
+      const view=await TACardSyncSession.prepare(await TACardSyncSession.inspect(card.id,file));
+      await TACardSyncSession.apply(view,Object.fromEntries(view.rows.map(row=>[row.key,
+        row.field==='character_book.name'?'disk':'local'])));
+      TAUI.renderStage();
+      const next=TAUI.state.lib;
+      return [book.id!==next.characters[0].embeddedBookId,TAStore.sameId(next.characters[1].embeddedBookId,book.id),
+        next.worldBooks[0].name,next.worldBooks[0].entries.length,next.regexScripts.length,next.regexScripts[0].id===script.id,
+        TAStore.sameId(next.regexScripts[0].workSource.bookId,next.worldBooks[0].id)];
+    });
+    assert.deepEqual(split,[true,true,'New port',1,1,true,true]);
+    await selectPack();
+    await input(row(2,'name'),'calm.png');
+    for(let i=0;i<2;i++){await click('#pack-generate');await ready();}
+    assert.ok(await run(async()=>{
+      const lib=TAUI.state.lib,card=lib.characters[0],book=lib.worldBooks[0],script=lib.regexScripts[0];
+      if(book.entries.length!==1 || lib.regexScripts.length!==1 || script.workSource.entryIds[0]!==0 ||
+          !book.entries[0].content.includes('[表情:joy-2]') || !book.entries[0].content.includes('[表情:calm]'))return false;
+      card.name='Sailor';TAUI.markDirty('characters',card.id);return TAUI.flush();
+    }));
+    await open('studio');await click('[data-mode=playtest]');await select('[data-playtest-pick=card]',copied);
+    await wait((q,image)=>document.querySelector(q)?.srcdoc.includes(image),'renamed character and same-stem GIF',frame,gif);
+    const visible=()=>run((q,p)=>{
+      const button=document.querySelector('[data-playtest-expression][aria-pressed=true]');
+      return {html:document.querySelector(q).srcdoc,photo:document.querySelector(p).src,
+        file:button.title,tag:button.dataset.playtestExpression,script:TAUI.state.lib.regexScripts[0].replaceString};
+    },frame,portrait);
+    const shown=await visible();
+    assert.equal(shown.photo,gif);assert.equal(shown.file,'joy-2.gif');assert.equal(shown.tag,'joy-2');
+    assert.match(shown.script,/\/characters\/Aster\//);assert.doesNotMatch(shown.script,/Sailor/);
+    assert.ok(shown.html.includes('<code>[表情:joy]</code>'));
+    assert.ok(shown.html.includes('<pre><code>&lt;img src=&quot;/characters/Sailor/joy-2.png&quot;'));
+    assert.ok(!shown.html.includes('data:image/png;base64,'));
+    await click(action('raw'));await click(action('rendered'));
+    await wait(q=>!!document.querySelector(q),'repainted greeting',frame);
+    assert.deepEqual(await visible(),shown);
+    assert.ok(await run(()=>{
+      TAUI.state.lib.stickerPacks[0].stickers[1].name='laughter.gif';
+      TAPlaytestPanel.mount(document.querySelector('[data-playtest-panel]'));
+      const checkbox=document.querySelector('[data-playtest-regex]');
+      return checkbox.disabled && !checkbox.checked && document.querySelector('.playtest-modes [role=alert]')?.textContent===
+        TAUI.t('添加、改名或删除后，请重新生成贴纸规则。');
+    }));
     assert.deepEqual(blocked,[]);
     console.log('Verified linked expression packs, crops, atomic sticker rule updates, streaming sprites and isolated previews.');
   }finally{if(api.isAttached())api.detach();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

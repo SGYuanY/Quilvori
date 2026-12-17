@@ -6,6 +6,14 @@ const fail = code => { throw Object.assign(new Error(code), {code}); };
 const samePath = (first, second) => path.relative(first, second) === '';
 const sameFile = (first, second) => first.dev === second.dev && first.ino === second.ino;
 
+// On Windows realpath returns the spelling stored in each directory entry.
+// Validate the resolved path before using any of its components as names.
+async function diskPath(io,absolute) {
+  const actual=await io.realpath(absolute);
+  if (!samePath(absolute,actual)) fail('unsafe-path');
+  return actual;
+}
+
 async function inspectPath(io, absolute, type, expected, strict=false) {
   let stat;
   try { stat = await io.lstat(absolute, { bigint:true }); }
@@ -16,7 +24,8 @@ async function inspectPath(io, absolute, type, expected, strict=false) {
     }
     throw error;
   }
-  if (stat.isSymbolicLink() || !samePath(absolute, await io.realpath(absolute))) fail('unsafe-path');
+  if (stat.isSymbolicLink()) fail('unsafe-path');
+  await diskPath(io,absolute);
   if (type === 'dir' ? !stat.isDirectory() : !stat.isFile()) {
     if (expected) fail('profile-changed');
     if (strict) fail('unsafe-path');
@@ -156,4 +165,4 @@ async function exclusiveLink(io,source,target) {
 }
 
 const busy = new Set();
-module.exports = {sameFile,inspectPath,readRegular,resolveTarget,exclusiveLink,busy,parse,encodeJson};
+module.exports = {sameFile,diskPath,inspectPath,readRegular,resolveTarget,exclusiveLink,busy,parse,encodeJson};

@@ -22,7 +22,9 @@ test('all six companion locales cover pack review, conflicts and partial imports
     'character','expression','world','regex','quick','preset','create','update','unchanged','size','packInvalid','stale',
     'unavailable','quick-unavailable','quick-disabled','invalid-preset','duplicate','request-failed','refresh-failed',
     'save-failed','busy-skipped','saved-as','sprite-skipped','invalid-image','sprite-restored','sprite-changed',
-    'restore-failed','preset-changed','packPending','packRetry','packDownload','conflict'];
+    'restore-failed','preset-changed','packPending','packRetry','packDownload','conflict',
+    'packReplace','packExisting','packIncoming','packScoped','packManual','packMigrate','packConflict',
+    'invalid-card','replacement-required','folder-skipped','fallback-skipped','scope-skipped'];
   const keys = Object.keys(messages.en).sort();
   const placeholders = text => text.match(/\{[^{}]+\}/g)?.sort() ?? [];
   for (const key of required) assert.ok(keys.includes(key),key);
@@ -81,7 +83,7 @@ test('the real companion dialog reviews selections, handles only pack drops and 
     }, 'isolated pack dialog');
     tab = await client(page.webSocketDebuggerUrl);
     await until(() => tab.evaluate(() => !!document.getElementById('extensions_settings')), 'extension settings');
-    assert.equal(await tab.evaluate(exercisePanel, pack), true);
+    assert.equal(await tab.evaluate(exercisePanel, pack, characterFixtures(require('../js/st-pack'))), true);
     assert.deepEqual(tab.exceptions, []);
   } finally {
     if (tab) {
@@ -98,7 +100,28 @@ test('the real companion dialog reviews selections, handles only pack drops and 
   }
 });
 
-async function exercisePanel(content) {
+function characterFixtures(pack) {
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const card = (name, data = {}) => ({ path: 'characters/' + name + '.png', bytes: TAPng.embedChara(pixel,
+    JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data: { name, description: 'Role', ...data } })) });
+  const rule = {
+    id: 'quilvori-sticker-rain', scriptName: 'Rain stickers', findRegex: '/(\\[)(?:表情|sticker):mist\\]/gi',
+    replaceString: '<img class="quilvori-sticker" src="/characters/Rain1/mist-2.png" alt="mist">',
+    trimStrings: [], placement: [2], runOnEdit: true, markdownOnly: true, promptOnly: false, substituteRegex: 0,
+  };
+  const assets = (extra = {}) => pack.serialize({ regex: [rule],
+    files: [card('Rain1', extra), ...[1, 2].map(n => ({ path: 'characters/Rain1/mist-' + n + '.png', bytes: pixel }))],
+    expressionConfig: { folderOverride: 'Rain1', customLabels: ['mist'], fallbackExpression: 'mist', filterAvailable: true },
+  });
+  return {
+    old: pack.create({ files: [card('Rain', { extensions: { vendor: { keep: true } } })] }).character,
+    incoming: assets(),
+    manual: assets({ extensions: { regex_scripts: [{ id: 'author', scriptName: 'Unknown script' }] } }),
+    globals: [{ ...rule, scriptName: 'Old Rain' }, { ...rule, id: 'quilvori-sticker-other', scriptName: 'Other <em>rule</em>' }],
+  };
+}
+
+async function exercisePanel(content, fixtures) {
   const { createImporter } = await import('/importer.js');
   const { mountPackPanel } = await import('/pack-panel.js');
   const { label } = await import('/strings.js');
@@ -112,6 +135,7 @@ async function exercisePanel(content) {
     }
     throw Error('Panel did not settle: ' + document.body.innerText);
   };
+  const apply = importer.apply;
   let finish;
   importer.apply = async (_plan, selected, report) => {
     check(selected.size === 1, 'expected one selected preset');
@@ -171,5 +195,90 @@ async function exercisePanel(content) {
   check(drop([filename]), 'single pack drop missed');
   await wait(() => submit() && !submit().hidden);
   check(status().includes('voice-id'), 'dropped pack not reviewed');
+  const close = () => document.querySelector('dialog footer button').click();
+  close();
+  importer.apply = apply;
+  const avatar = 'Rain1.png', previous = TAStPack.bytes(fixtures.old);
+  let current = { ...TAStPack.cardData(previous), avatar, name: 'Rain', chat: 'Chapter 5', fav: true, create_date: 'stamp' };
+  Object.assign(ctx, {
+    characters: [current], getRequestHeaders: () => ({}), extensionSettings: { regex: [] }, saveSettings() {},
+    getCharacters() { ctx.characters = [current]; },
+  });
+  let writes = 0;
+  const original = window.fetch;
+  window.fetch = async (url, options) => {
+    if (url === '/api/characters/all') return Response.json(ctx.characters);
+    if (url === '/api/characters/get') return Response.json(current);
+    if (url === '/api/characters/export') return new Response(previous);
+    if (url === '/api/sprites/get?name=Rain1') return Response.json([]);
+    writes++;
+    check(url === '/api/characters/edit', 'unexpected dependent write');
+    const form = options.body;
+    check(form.get('avatar_url') === avatar && form.get('chat') === current.chat && form.get('fav') === 'true', 'lost private fields');
+    const { data } = JSON.parse(form.get('json_data'));
+    current = { ...current, name: data.name, data };
+    return new Response('OK');
+  };
+  const review = async text => {
+    content = text;
+    check(drop([filename]), 'missing character drop');
+    await wait(() => submit() && !submit().hidden);
+  };
+  const rows = () => [...document.querySelectorAll('.qs-pack-row')];
+  const row = kind => rows().find(item => item.dataset.kind === kind);
+  const input = kind => row(kind).querySelector('input');
+  const names = kind => [...row(kind).querySelectorAll('bdi[data-no-translate]')].map(n => n.textContent);
+  await review(fixtures.incoming);
+  check(submit().disabled && rows().every(item => !item.querySelector('input').checked), 'D01 default replacement');
+  check(names('character').join('|') === 'Rain1.png|Rain|Rain1', 'D01 missing file or character names');
+  check(row('character').textContent.includes(label('packReplace')) && input('expression').disabled, 'D01 missing warning');
+  input('character').click();
+  check(!submit().disabled && !input('expression').disabled && !input('expression').checked, 'D01 selection consent');
+  input('expression').click();
+  input('character').click();
+  check(submit().disabled && !input('expression').checked && input('expression').disabled, 'D01 revocation');
+  close();
+  await review(fixtures.incoming);
+  check(submit().disabled && !input('character').checked && writes === 0, 'D01 retained consent');
+  input('character').click();
+  submit().click();
+  await wait(() => submit().hidden);
+  check(writes === 1 && row('character').querySelector('[data-state=packApplied]') &&
+    current.name === 'Rain1' && current.data.extensions.vendor.keep, 'D01 confirmed in-place edit');
+  close();
+
+  ctx.characters = [];
+  await review(fixtures.incoming);
+  check(rows().every(item => item.querySelector('input').checked), 'S01 default scoped activation');
+  const images = rows().filter(item => item.dataset.kind === 'expression').map(item => item.querySelector('input'));
+  images[1].click();
+  check(input('folderOverride').checked && input('fallbackExpression').checked, 'S06 valid partial selection');
+  check(input('regex').disabled && !input('regex').checked && row('regex').textContent.includes(label('scope-skipped')),
+    'S01 every referenced sticker is required');
+  images[0].click();
+  for (const [type, message] of [['folderOverride', 'folder-skipped'], ['fallbackExpression', 'fallback-skipped']]) {
+    check(input(type).disabled && !input(type).checked && row(type).textContent.includes(label(message)), 'S06 ' + type);
+  }
+  images[1].click();
+  check(input('folderOverride').checked && input('fallbackExpression').checked && input('regex').checked, 'S06 restore selection');
+  input('folderOverride').click();
+  check(input('fallbackExpression').disabled && !input('fallbackExpression').checked, 'S06 skipped folder');
+  close();
+
+  ctx.extensionSettings.regex = fixtures.globals;
+  await review(fixtures.incoming);
+  const detail = row('regex');
+  check(!input('regex').checked && !input('regex').disabled && detail.textContent.includes(label('packScoped')) &&
+    detail.textContent.includes(label('packMigrate')) && detail.textContent.includes(label('packConflict')), 'S01 migration review');
+  check(fixtures.globals.every(rule => names('regex').includes(rule.scriptName)) && !detail.querySelector('em'), 'S01 authored names');
+  input('regex').click();
+  check(input('regex').checked, 'S01 explicit conflict consent');
+  close();
+  ctx.extensionSettings.regex = [];
+  await review(fixtures.manual);
+  check(row('regex').textContent.includes(label('packManual')) && input('regex').disabled && !input('regex').checked,
+    'S01 leave other scripts to native manual authorization');
+  close();
+  window.fetch = original;
   return true;
 }

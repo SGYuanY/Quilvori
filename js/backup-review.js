@@ -178,6 +178,15 @@
     function addCopy(collection,rows,originalId,duplicate) {
       let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
       duplicate.id=newId;duplicate.backupCopyOf=originalId;
+      const source=duplicate.workSource;
+      if(collection==='regexScripts' && store().idKey(source?.stickerPackId)!==undefined &&
+          store().idKey(source.characterId)!==undefined && store().idKey(source.bookId)!==undefined &&
+          Array.isArray(source.entryIds) && source.entryIds.length &&
+          String(duplicate.stId ?? originalId).startsWith('quilvori-sticker-')){
+        // ST addresses the script by its native ID, including after subsequent renames.
+        do {duplicate.stId='quilvori-sticker-'+store().uid();}
+        while(rows.some(row=>store().sameId(row.stId ?? row.id,duplicate.stId)));
+      }
       if(collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
       duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(originalId)
         ?Math.max(max,Number.isSafeInteger(row.backupCopyIndex)?row.backupCopyIndex:1):max,0);

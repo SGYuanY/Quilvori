@@ -237,19 +237,20 @@
     return box;
   }
   // Only explicit choices override the links of the current card and book.
-  function checklist(kind,rows,linked,change){
+  function checklist(kind,rows,linked,change,allowed=()=>true){
     const box=details(tr(kind==='regex'?'试聊启用资料库正则':'试聊快捷回复集')),list=el('div',null,'playtest-options');
     box.className='assembler-fold';box.hidden=!rows.length;
     if(kind==='regex')box.dataset.playtestRegexPicker='';
     else box.dataset.playtestQuickPicker='';
-    const count=el('small',null,'help'),selected=()=>rows.filter(row=>byId(filters[kind],row.id)?.checked ?? linked(row));
+    const count=el('small',null,'help'),selected=()=>rows.filter(row=>allowed(row) && (byId(filters[kind],row.id)?.checked ?? linked(row)));
     const refresh=()=>{count.textContent=' · '+selected().length+' / '+rows.length;};
     box.firstChild.append(count);box.append(list);
     for(const row of rows){
       const label=el('label',null,'check'),check=el('input');check.type='checkbox';
       if(kind==='regex')check.dataset.playtestRegex=row.id;
       else check.dataset.playtestQuickSet=row.id;
-      check.checked=byId(filters[kind],row.id)?.checked ?? linked(row);
+      check.disabled=!allowed(row);
+      check.checked=!check.disabled && (byId(filters[kind],row.id)?.checked ?? linked(row));
       check.onchange=()=>{
         filters[kind]=filters[kind].filter(item=>!root.TAStore.sameId(item.id,row.id));
         filters[kind].push({id:row.id,checked:check.checked});
@@ -304,16 +305,17 @@
     function paint(row){
       if(!row || row===selected)return;
       selected=row;
-      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.label;
+      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.tag ?? row.label;
       for(const [index,button] of [...buttons.children].entries()){
         button.setAttribute('aria-pressed',String(rows[index]===row));
       }
     }
     const counts=new Map();
-    for(const row of rows)counts.set(row.label,(counts.get(row.label) || 0)+1);
+    for(const row of rows)counts.set(row.tag ?? row.label,(counts.get(row.tag ?? row.label) || 0)+1);
     for(const row of rows){
-      const button=action('expression',counts.get(row.label)>1?row.file:row.label,()=>paint(row));
-      button.dataset.noTranslate='';button.dataset.playtestExpression=row.label;button.title=row.file;
+      const tag=row.tag ?? row.label;
+      const button=action('expression',counts.get(tag)>1?row.file:tag,()=>paint(row));
+      button.dataset.noTranslate='';button.dataset.playtestExpression=tag;button.title=row.file;
       buttons.append(button);
     }
     const info=el('div'),head=el('div',null,'row');
@@ -348,13 +350,15 @@
         // Keep both capture substitution and trimming in the disposable Worker.
         const replacement={playtest:true,replaceString:String(script.replaceString ?? ''),
           trimStrings:Array.isArray(script.trimStrings)?script.trimStrings:[]};
-        const [trial]=await runner.run(script.findRegex,[text],replacement);
+        const sticker=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-');
+        const parts=sticker?root.TAStatusPreview.markdownParts(text):[text];
+        const trials=await runner.run(script.findRegex,parts.filter((_,i)=>!(i%2)),replacement);
         if(!active())return;
-        if(!trial.ok)throw Error(trial.error);
-        if(!trial.matches.length)continue;
+        const failed=trials.find(trial=>!trial.ok);
+        if(failed)throw Error(failed.error);
+        if(!trials.some(trial=>trial.matches.length))continue;
         hits++;
-        text=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-')
-          ? core.stickerBranches(trial.replaced) : trial.replaced;
+        text=sticker?parts.map((part,i)=>i%2?part:core.stickerBranches(trials[i/2].replaced)).join(''):trials[0].replaced;
         if(text.length>root.TAStatusPreview.inputLimit){
           text=text.slice(0,root.TAStatusPreview.inputLimit);
           errors.push(tr('预览已达到长度或复杂度上限。'));
@@ -401,19 +405,30 @@
   }
   function displayTools(history,rows,lib,card,book,expressions){
     const embedded=card?.stMetadata?.extensions?.regex_scripts;
-    const local=Array.isArray(embedded)?embedded:[];
+    const managed=lib.regexScripts.filter(script=>script.workSource?.stickerPackId!=null);
+    // When the current card has its own exported copy, prefer the live workshop link.
+    const local=(Array.isArray(embedded)?embedded:[]).filter(item=>!root.TAStSyncMerge.stickerParts(item) ||
+      !managed.some(script=>root.TAStore.sameId(script.workSource.characterId,card?.id) &&
+        root.TAStore.sameId(item.id,script.stId ?? script.id)));
     const available=lib.regexScripts.filter(script=>(applies(script,'assistant') || applies(script,'user')) &&
       !local.some(item=>root.TAStore.sameId(item?.id,script.id)));
-    const linked=script=>{
-      const source=script.workSource,pack=byId(lib.stickerPacks,source?.stickerPackId);
-      return pack && ['chat','both'].includes(pack.mode) && root.TAStore.sameId(source.characterId,card?.id) &&
-        (source.bookId==null || root.TAStore.sameId(source.bookId,book?.id)) &&
-        (root.TAStore.sameId(pack.id,card?.stickerPackId) || root.TAStore.sameId(pack.id,book?.stickerPackId));
-    };
-    const picker=checklist('regex',available,linked,render);
+    const prepared=new Map();
+    let stale=false;
+    for(const script of managed){
+      try{
+        const copy=core.stickerScript(lib,card,book,script);
+        if(copy)prepared.set(script,copy);
+      }catch{stale=true;}
+    }
+    const picker=checklist('regex',available,row=>prepared.has(row),render,
+      row=>row.workSource?.stickerPackId==null || prepared.has(row));
     const modes=el('div',null,'playtest-modes'),runners=[];
     for(const id of ['rendered','raw']){
       const button=action(id,tr(id==='raw'?'原始文本':'渲染效果'),()=>{raw=id==='raw';render();});modes.append(button);
+    }
+    if(stale){
+      const warning=el('small',tr('添加、改名或删除后，请重新生成贴纸规则。'),'help');
+      warning.setAttribute('role','alert');modes.append(warning);
     }
     let generation=0;
     function cancel(){
@@ -423,11 +438,11 @@
     }
     function render(){
       cancel();
-      for(const button of modes.children){
+      for(const button of modes.querySelectorAll('button')){
         const pressed=(button.dataset.playtestAction==='raw')===raw;
         button.setAttribute('aria-pressed',String(pressed));button.classList.toggle('btn-primary',pressed);
       }
-      const scripts=[...picker.selected(),...local],queue=[],current=generation;
+      const scripts=[...picker.selected().map(row=>prepared.get(row) ?? row),...local],queue=[],current=generation;
       const active=()=>current===generation && history.isConnected;
       const options=JSON.stringify(scripts.map(s=>s && [s.scriptName,s.findRegex,s.replaceString,s.disabled,s.placement,
         s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings,s.stId ?? s.id,s.workSource?.stickerPackId]));

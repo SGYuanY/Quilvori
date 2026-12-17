@@ -12,7 +12,29 @@ function authored(text) {
     return el;
 }
 function describe(item) {
-    const detail = node('span', label(item.type) + ' · ');
+    const detail = node('span', label(item.scoped ? 'packScoped' : item.type) + ' · ');
+    if (item.replaceCard) {
+        detail.append(authored(item.avatar));
+        const warning = node('div', item.outcome ? '' : label('packReplace'), 'qs-pack-note');
+        for (const [key, name] of [['packExisting', item.oldName], ['packIncoming', item.name]]) {
+            const line = node('div', label(key) + ' · ');
+            line.append(authored(name));
+            warning.append(line);
+        }
+        detail.append(warning);
+        return detail;
+    }
+    if (item.scoped) {
+        detail.append(authored(item.identifier), ' · ', authored(item.name));
+        if (item.manual) detail.append(node('div', label('packManual'), 'qs-pack-note'));
+        for (const [key, names] of [['packMigrate', item.migrations], ['packConflict', item.conflicts]]) {
+            if (!names.length) continue;
+            const warning = node('div', label(key), 'qs-pack-note');
+            for (const name of names) warning.append(' · ', authored(name));
+            detail.append(warning);
+        }
+        return detail;
+    }
     if (item.type === 'folderOverride' || item.type === 'quickReplySet') {
         detail.append(authored(item.identifier), ' → ');
     }
@@ -92,7 +114,7 @@ async function showPack(file, importer, isBusy) {
     const targetField = node('label', label('packTarget'));
     const hint = node('small');
     const skipped = new Set();
-    const selected = new Set(), states = new Map();
+    const wanted = new Set(), selected = new Set(), states = new Map();
     let plan;
     if (pack.promptPresets?.length) {
         const modeField = node('label', label('packMode'));
@@ -116,6 +138,18 @@ async function showPack(file, importer, isBusy) {
     await preview();
 
     function count() {
+        // Preserve explicit exclusions while dependencies are unavailable.
+        // Only effective selections reach the importer or the total.
+        const unavailable = importer.blockedItems(plan, wanted);
+        selected.clear();
+        for (const [key, { check, locked, notice }] of states) {
+            const reason = locked ? undefined : unavailable.get(key);
+            check.disabled = locked || !!reason;
+            check.checked = !check.disabled && wanted.has(key);
+            if (check.checked) selected.add(key);
+            notice.hidden = !reason;
+            notice.textContent = reason ? label(reason) : '';
+        }
         const conflicts = importer.conflicts(plan, selected);
         const blocked = new Set(conflicts.flatMap(item => item.keys));
         for (const [key, { state, action }] of states) {
@@ -130,6 +164,7 @@ async function showPack(file, importer, isBusy) {
     async function preview() {
         apply.hidden = true;
         controls.disabled = true;
+        wanted.clear();
         selected.clear();
         states.clear();
         list.replaceChildren();
@@ -145,11 +180,12 @@ async function showPack(file, importer, isBusy) {
                 const check = node('input');
                 check.type = 'checkbox';
                 check.disabled = !!item.error || (item.state === 'unchanged' && !item.conditional);
-                check.checked = !check.disabled && !skipped.has(item.key);
-                if (check.checked) selected.add(item.key);
+                if (!check.disabled && !skipped.has(item.key) && !item.replaceCard && !item.requiresReplacement &&
+                    !item.conflicts?.length && !item.manual) wanted.add(item.key);
                 check.onchange = () => {
-                    if (check.checked) { skipped.delete(item.key); selected.add(item.key); }
-                    else { skipped.add(item.key); selected.delete(item.key); }
+                    if (item.replaceCard) importer.confirmReplacement(plan, check.checked);
+                    if (check.checked) { skipped.delete(item.key); wanted.add(item.key); }
+                    else { skipped.add(item.key); wanted.delete(item.key); }
                     count();
                 };
                 const detail = describe(item);
@@ -158,7 +194,10 @@ async function showPack(file, importer, isBusy) {
                 if (item.error) detail.append(issue({ code: item.error, message: item.message }));
                 else {
                     const state = node('strong');
-                    states.set(item.key, { state, detail, action: item.conditional ? 'packSuffix' : item.action ?? item.state });
+                    const notice = node('div', undefined, 'qs-pack-note');
+                    detail.append(notice);
+                    states.set(item.key, { state, detail, check, locked: check.disabled, notice,
+                        action: item.conditional ? 'packSuffix' : item.action ?? item.state });
                     row.append(state);
                 }
                 list.append(row);

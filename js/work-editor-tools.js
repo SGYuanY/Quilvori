@@ -113,17 +113,13 @@
   function stickerRule(folder,stickers){
     const directory=encodeURIComponent(root.TAStBundle.segment(folder));
     if(!stickers?.length)throw Error('请先添加图片。');
-    const names=new Set(),patterns=[],replacements=[],tags=[];
-    for(const [index,row] of inspectStickers(stickers).entries()){
-      if(row.error)throw Error(row.error);
-      const {label,file}=row,stem=file.slice(0,file.lastIndexOf('.'));
-      let tag=stickers[index].label || label;
-      // The base label chooses its first variant. Named variants and files with
-      // the same stem but a different format still get an unambiguous chat token.
-      if(names.has(folded(tag)))tag=stem;
-      if(names.has(folded(tag)))tag=file;
-      while(names.has(folded(tag)))tag+='_'+(index+1);
-      names.add(folded(tag));tags.push('[表情:'+tag+']');
+    const rows=inspectStickers(stickers),patterns=[],replacements=[],tags=[];
+    const invalid=rows.find(row=>row.error);
+    if(invalid)throw Error(invalid.error);
+    const labels=root.TAStBundle.stickerTags(rows.map(({file,label},i)=>({file,label:stickers[i].label || label})));
+    for(const [index,{file}] of rows.entries()){
+      const tag=labels[index];
+      tags.push('[表情:'+tag+']');
       const image='<img class="quilvori-sticker" src="/characters/'+directory+'/'+encodeURIComponent(file)+'" alt="'+escAlt(tag)+'">';
       patterns.push('(\\[)(?:表情|sticker):'+escPattern(tag)+'\\]');
       replacements.push(stickers.length===1?image:'{{if::$'+(index+1)+'::'+image+'}}');
@@ -131,6 +127,22 @@
     return {tags,findRegex:'/'+patterns.join('|')+'/gi',replaceString:replacements.join(''),
       placement:[2],markdownOnly:true,promptOnly:false,trimStrings:[],substituteRegex:0,disabled:false,
       runOnEdit:true,minDepth:null,maxDepth:null};
+  }
+
+  async function chooseStickerEntry(candidates){
+    const content=document.createElement('div');
+    content.className='stack';
+    const select=document.createElement('select'),preview=document.createElement('pre');
+    select.dataset.stickerEntry='';
+    select.setAttribute('aria-label',UI.t('选择要更新的贴纸条目'));
+    select.innerHTML=stickerOptions([['','新建贴纸条目']])+stickerOptions(candidates.map(entry=>
+      [entry.id,(entry.comment || UI.t('未命名'))+' · #'+entry.id]),null,true);
+    preview.dataset.noTranslate='';
+    select.onchange=()=>{preview.textContent=Store.byId(candidates,select.value)?.content ?? '';};
+    content.append(select,preview);
+    if(!await stickerPrompt('选择要更新的贴纸条目',UI.t('无法确认原来的贴纸条目。请选择要覆盖的条目，或新建一条并保留现有内容。'),
+        content,'更新贴纸规则'))return false;
+    return Store.byId(candidates,select.value);
   }
 
   async function linkStickers(pack,character,book){
@@ -141,14 +153,31 @@
     const {tags,...rule}=stickerRule(folder,pack.stickers);
     const matches=row=>Store.sameId(row.workSource?.stickerPackId,pack.id) &&
       Store.sameId(row.workSource?.characterId,character.id) && Store.sameId(row.workSource?.bookId,book.id);
-    const entry=book.entries.find(matches),script=lib.regexScripts.find(matches);
+    const candidates=book.entries.filter(matches),scripts=lib.regexScripts.filter(matches);
+    // Share exact entry ownership with mode changes and export. A stale link
+    // never authorizes taking over a different, possibly handwritten copy.
+    const owned=root.TAStBundle.stickerEntries(lib,book);
+    let entry=candidates.find(row=>owned.has(row));
+    if(!entry && candidates.length){
+      const signature=()=>[pack,character.name,book,lib.regexScripts.filter(matches)];
+      const before=structuredClone(signature());
+      entry=await chooseStickerEntry(candidates);
+      if(entry===false)return false;
+      if(UI.state.lib!==lib || Store.byId(lib.stickerPacks,pack.id)!==pack ||
+          Store.byId(lib.characters,character.id)!==character || Store.byId(lib.worldBooks,book.id)!==book ||
+          (entry && Store.byId(book.entries,entry.id)!==entry) ||
+          scripts.some(script=>Store.byId(lib.regexScripts,script.id)!==script) ||
+          !Store.sameValue(before,signature()))throw Error(changed);
+    }
+    const script=scripts.find(row=>Array.isArray(row.workSource.entryIds) &&
+      row.workSource.entryIds.some(id=>Store.sameId(id,entry?.id))) ?? scripts[0];
     const source={stickerPackId:pack.id,characterId:character.id,bookId:book.id};
     const nextEntry={...(entry || root.TAWorldEditor.createEntry()),comment:UI.t('贴纸规则')+' · '+pack.name,
-      content:UI.t('sticker.instructions',{tags:tags.join(' ')}),constant:true,enabled:true,selective:false,
+      content:UI.t('sticker.instructions',{tags:tags.join(' ')}),constant:true,enabled:entry?.enabled ?? true,selective:false,
       workSource:{...entry?.workSource,...source}};
     const id=script?.id ?? 'quilvori-sticker-'+Store.uid();
     const nextScript={...script,id,stId:script?.stId ?? id,scriptName:UI.t('贴纸显示')+' · '+folder+' · '+pack.name,
-      ...rule,workSource:{...script?.workSource,...source,entryIds:[nextEntry.id]}};
+      ...rule,disabled:script?.disabled ?? false,workSource:{...script?.workSource,...source,entryIds:[nextEntry.id]}};
     const replace=(rows,previous,next)=>previous?rows.map(row=>row===previous?next:row):[...rows,next];
     if(Store.sameValue(nextEntry,entry) && Store.sameValue(nextScript,script))return;
     const nextBook={...book,entries:replace(book.entries,entry,nextEntry)};
@@ -427,15 +456,50 @@
         if(edited)notify();
       }
       const labels=new Set(entries.flatMap(row=>row.label?[row.label]:[]));
-      if(pack.fallbackExpression)labels.add(pack.fallbackExpression);
-      fallback.innerHTML=unchanged+stickerOptions(Array.from(labels,label=>[label,label]),pack.fallbackExpression,true);
+      const selected=pack.fallbackExpression && folded(pack.fallbackExpression);
+      if(selected)labels.add(selected);
+      fallback.innerHTML=unchanged+stickerOptions(Array.from(labels,label=>[label,label]),selected,true);
     }
     function showMode(){
       query('[data-sprite-settings]').hidden=pack.mode==='chat';
       query('[data-chat-settings]').hidden=!['both','chat'].includes(pack.mode);
       validate();
     }
-    query('#pack-mode').onchange=event=>{pack.mode=event.target.value;showMode();notify();};
+    query('#pack-mode').onchange=async event=>{
+      const mode=event.target.value,targets=[];
+      const worldBooks=lib.worldBooks.map(book=>{
+        const owned=root.TAStBundle.stickerEntries(lib,book);
+        let edited=false;
+        const entries=book.entries.map(entry=>{
+          const source=entry.workSource;
+          if(!owned.has(entry) || !Store.sameId(source.stickerPackId,pack.id))return entry;
+          if(mode==='sprites'){
+            if(entry.enabled===false)return entry;
+            edited=true;
+            return {...entry,enabled:false,workSource:{...source,stickerPaused:true}};
+          }
+          if(source.stickerPaused!==true)return entry;
+          const workSource={...source};
+          delete workSource.stickerPaused;
+          edited=true;
+          return {...entry,enabled:true,workSource};
+        });
+        if(!edited)return book;
+        targets.push(['worldBooks',book]);
+        return {...book,entries};
+      });
+      if(!targets.length){pack.mode=mode;showMode();notify();return;}
+      // The mode and all affected books must be saved together or remain unchanged.
+      try{
+        if(UI.state.lib!==lib || Store.byId(lib.stickerPacks,pack.id)!==pack)throw Error(changed);
+        const stickerPacks=packs.map(row=>row===pack?{...pack,mode}:row);
+        await root.TAHistory.commitWorks({...lib,stickerPacks,worldBooks},targets,{reason:'表情模式',recordChanges:true});
+        refresh();
+      }catch(error){
+        event.target.value=pack.mode ?? 'sprites';
+        UI.toast(t(error.message),{kind:'error'});
+      }
+    };
     fallback.onchange=()=>{
       if(fallback.value)pack.fallbackExpression=fallback.value;else delete pack.fallbackExpression;
       notify();
@@ -466,7 +530,7 @@
       if(invalid)throw Error('请先修正标记有误的图片。');
       const card=world?Store.byId(lib.characters,target.value):owner;
       const book=world?owner:Store.byId(lib.worldBooks,target.value);
-      await linkStickers(pack,card,book);
+      if(await linkStickers(pack,card,book)===false)return;
       refresh();UI.toast(t('已更新世界书条目与显示正则。'),{kind:'success'});
     });
     showMode();

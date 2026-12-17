@@ -234,6 +234,7 @@
       UI.mountFolds(editor, 'lore');
       UI.bindFields(editor, current, (key,after,before,control) => {
         if (key==='content') macroPreview.refresh();
+        if (key==='enabled' && current.workSource?.stickerPackId!=null) delete current.workSource.stickerPaused;
         const group=control.tagName==='TEXTAREA' || ['text','number'].includes(control.type);
         typing=undo.edited(loreUndo,current,[{key,before,after}],group?typing:undefined);
         if (key === 'comment') {
@@ -255,6 +256,11 @@
         copy.stUid = F.nextEntryUid(book.entries);
         if (root.TAStoryRules.rule(copy)) copy.stExtensions.quilvori_story.id = Store.uid('story');
         delete copy.graphSource;
+        // A duplicate is author-owned. Leave its unrelated provenance and extensions intact.
+        if (copy.workSource?.stickerPackId!=null) {
+          delete copy.workSource.stickerPackId;
+          delete copy.workSource.stickerPaused;
+        }
         copy.comment = `${current.comment || '条目'} 的副本`;
         book.entries.unshift(copy);
         undo.added(loreUndo,copy);

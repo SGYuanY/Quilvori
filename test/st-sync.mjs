@@ -1033,3 +1033,221 @@ test('without an explicit binding, earlier Quick Reply files remain byte-identic
     assert.deepEqual(await fs.readFile(file('QuickReplies/Crew.json')),prior);
   }
 });
+
+test('S05 exact on-disk avatar spelling survives unchanged cards, updates, failed publication and reopened undo',async t=>{
+  for (const identical of [true,false]) {
+    const {profile,root,file,receipt}=await fixture(t);
+    const reopen=()=>sync.createSync(path.join(root,'private'));
+    const original={extension_settings:{expressionOverrides:[{name:'rain',path:'Harbor',extra:true}],
+      quickReplyV2:{isEnabled:true,config:{setList:[]},
+        characterConfigs:{'rain.png':{setList:[{set:'Existing',isVisible:true}]}}}}};
+    const incoming=avatar('Rain'), old=identical ? incoming.bytes : cardPng({name:'Rain',description:'Earlier draft'});
+    await fs.writeFile(file('characters/rain.png'),old);
+    await fs.mkdir(file('characters/rain'));
+    await fs.writeFile(file('settings.json'),bytes(original));
+    // Do not fold two distinct files on case-sensitive filesystems.
+    const same=await exists(file('characters/Rain.png')), stem=same ? 'rain' : 'Rain';
+    const target=stem+'.png';
+    const names=async()=>(await fs.readdir(file('characters'))).filter(name=>/\.png$/i.test(name)).sort();
+    const payload={files:[incoming,sprite('Rain','mist-1.png'),quick('Crew')],
+      expressionConfig:{customLabels:['mist'],folderOverride:'Rain'},
+      quickReplyBindings:{sets:['Crew'],enableExtension:true}};
+    const service=reopen(), preview=expectOK(await service.plan(profile,payload));
+    assert.equal(preview.items[0].path,'characters/'+target);
+    assert.equal(preview.items[0].state,same ? identical ? 'unchanged' : 'update' : 'create');
+    assert.equal(preview.items.find(item=>item.kind==='quickReplySet').identifier,target);
+    assert.equal(preview.items.find(item=>item.kind==='folderOverride').identifier,stem);
+    assert.equal(preview.items.find(item=>item.kind==='folderOverride').name,stem);
+    if (!identical) {
+      const io={...fs,async link(from,to){
+        if (from.endsWith('.new') && to===file('settings.json')) throw Object.assign(Error('unavailable'),{code:'EXDEV'});
+        return fs.link(from,to);
+      }};
+      assert.equal((await service.apply(profile,payload,preview,io)).code,'unsupported-filesystem');
+      assert.deepEqual(await names(),['rain.png']);
+      assert.deepEqual(await fs.readFile(file('characters/rain.png')),Buffer.from(old));
+      assert.deepEqual(await fs.readFile(file('settings.json')),bytes(original));
+    }
+    const applied=expectOK(await service.apply(profile,payload,await service.plan(profile,payload)));
+    assert.deepEqual(await names(),same ? ['rain.png'] : ['Rain.png','rain.png']);
+    const settings=(await json(file('settings.json'))).extension_settings;
+    assert.equal(settings.expressionOverrides.find(row=>row.name===stem).path,stem);
+    assert.deepEqual(settings.quickReplyV2.characterConfigs[target].setList.map(row=>row.set),
+      same ? ['Existing','Crew'] : ['Crew']);
+    if (same) {
+      assert.deepEqual(Object.keys(settings.quickReplyV2.characterConfigs),['rain.png']);
+      assert.deepEqual(settings.expressionOverrides,[{name:'rain',path:'rain',extra:true}]);
+    }
+    if (!identical) assert.ok((await json(receipt)).files.some(row=>row.file==='characters/'+target));
+    assert.ok(expectOK(await reopen().plan(profile,payload)).items.every(item=>item.state==='unchanged'));
+    expectOK(await reopen().rollback(profile,applied.last));
+    assert.deepEqual(await names(),['rain.png']);
+    assert.deepEqual(await fs.readFile(file('characters/rain.png')),Buffer.from(old));
+    assert.deepEqual(await fs.readFile(file('settings.json')),bytes(original));
+    assert.equal((await json(file('settings.json'))).extension_settings.quickReplyV2
+      .characterConfigs[(await names())[0]].setList[0].set,'Existing');
+  }
+});
+
+test('S06 one unchanged variant satisfies the folder, and skipping the folder also blocks a new fallback',async t=>{
+  const {file,profile,plan,apply,vault}=await fixture(t);
+  const files=[avatar('Rain'),sprite('Rain','mist-1.png'),sprite('Rain','mist-2.png')];
+  const payload={files,expressionConfig:{folderOverride:'Rain',fallbackExpression:'mist',customLabels:['mist']}};
+  await fs.writeFile(file(files[0].path),files[0].bytes);
+  await fs.mkdir(file('characters/Rain'));
+  await fs.writeFile(file(files[1].path),pixel);
+  await fs.writeFile(file('settings.json'),bytes({extension_settings:{expressionOverrides:[{name:'Rain',path:'Previous'}]}}));
+  const {revision,items}=await plan(payload);
+  const id=kind=>items.find(item=>item.kind===kind).key;
+  const fallback=items.find(item=>item.kind==='fallbackExpression');
+  assert.ok(fallback.requires.some(group=>group.length===1 && group[0]===id('folderOverride')));
+  const selected=[id('customLabel'),fallback.key];
+  assert.equal((await sync.apply(profile,payload,{revision,selected})).code,'invalid-layout');
+  assert.equal(await exists(vault),false);
+  await apply(payload,{revision,selected:[...selected,id('folderOverride')]});
+  assert.deepEqual((await json(file('settings.json'))).extension_settings,
+    {expressionOverrides:[{name:'Rain',path:'Rain'}],expressions:{custom:['mist'],fallback_expression:'mist'}});
+  assert.equal(await exists(file(files[2].path)),false);
+});
+
+test('S07 disabled Quick Reply saves its set and selected character binding without claiming activation on rescan',async t=>{
+  const {file,profile,plan,apply}=await fixture(t);
+  const original={extension_settings:{disabledExtensions:['quick-reply'],quickReplyV2:{isEnabled:false,config:{setList:[]}}}};
+  await fs.writeFile(file('settings.json'),bytes(original));
+  const payload={files:[avatar('Rain'),quick('Crew')],quickReplyBindings:{sets:['Crew'],enableExtension:true}};
+  const check=preview=>{
+    assert.equal(preview.items.some(item=>item.kind==='enableExtension'),false);
+    assert.deepEqual(preview.items.filter(row=>row.quickDisabled).map(row=>row.name),['Crew.json','Crew']);
+  };
+  const preview=await plan(payload);
+  check(preview);
+  const result=await apply(payload,preview);
+  assert.deepEqual(await fs.readFile(file('QuickReplies/Crew.json')),quick('Crew').bytes);
+  const ext=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(ext.disabledExtensions,['quick-reply']);
+  assert.equal(ext.quickReplyV2.isEnabled,false);
+  assert.deepEqual(ext.quickReplyV2.characterConfigs['Rain.png'].setList,[{set:'Crew',isVisible:true}]);
+  const again=await plan(payload);
+  check(again);
+  assert.ok(again.items.every(item=>item.state==='unchanged'));
+  expectOK(await sync.rollback(profile,result.last));
+  assert.deepEqual(await json(file('settings.json')),original);
+});
+
+const workshopRule=(actor,image='joy.png')=>TAFormats.regexToExport([{
+  id:'quilvori-sticker-'+actor,scriptName:'Stickers '+actor,
+  findRegex:'/(\\[)(?:表情|sticker):joy\\]/gi',placement:[2],markdownOnly:true,runOnEdit:true,
+  replaceString:'<img class="quilvori-sticker" src="/characters/'+actor+'/'+image+'" alt="joy">',
+}])[0];
+
+test('S01 legacy rules migrate only after explicit conflict consent and verified card and image dependencies',async t=>{
+  const {file,plan,profile,apply,vault}=await fixture(t);
+  const previous={...workshopRule('Bob','joy-1.png'),scriptName:'Legacy Bob',vendor:{keep:true}};
+  const conflict=workshopRule('Alice');
+  const manual={...workshopRule('Manual'),replaceString:'Author text'};
+  const original={extension_settings:{regex:[previous,conflict,manual],regex_presets:[{scripts:[previous.id]}]}};
+  await fs.writeFile(file('settings.json'),bytes(original));
+  const payload={files:[avatar('Bob'),sprite('Bob','joy-2.png')],regex:[workshopRule('Bob','joy-2.png')]};
+  assert.equal((await sync.plan(profile,{...payload,scope:{manual:false}})).code,'invalid-file');
+  const preview=await plan(payload), [card,image,scope]=preview.items;
+  assert.equal(scope.scoped,true);
+  assert.equal(scope.identifier,'Bob.png');
+  assert.equal(scope.name,'Stickers Bob');
+  assert.deepEqual(scope.migrations,['Legacy Bob']);
+  assert.deepEqual(scope.conflicts,['Stickers Alice']);
+  assert.deepEqual(scope.requires,[[card.key],[image.key]]);
+  assert.equal(JSON.stringify(preview).includes('Author text'),false);
+  for (const missing of [card,image]) {
+    const selected=preview.items.filter(item=>item!==missing).map(item=>item.key);
+    assert.equal((await sync.apply(profile,payload,{revision:preview.revision,selected})).code,'invalid-layout');
+    assert.equal(await exists(vault),false);
+  }
+  // Applying defaults never authorizes an unrelated global rule change.
+  await apply(payload,preview);
+  assert.deepEqual(await json(file('settings.json')),original);
+  const reviewed=await plan(payload);
+  assert.deepEqual(states(reviewed),['unchanged','unchanged','update']);
+  await apply(payload,{revision:reviewed.revision,selected:[reviewed.items[2].key]});
+  const ext=(await json(file('settings.json'))).extension_settings;
+  assert.deepEqual(ext.character_allowed_regex,['Bob.png']);
+  assert.deepEqual(ext.regex,[{...previous,disabled:true},{...conflict,disabled:true},manual]);
+  assert.deepEqual(ext.regex_presets,original.extension_settings.regex_presets);
+  assert.deepEqual(pack.cardData(await fs.readFile(file('characters/Bob.png'))).data.extensions.regex_scripts,payload.regex);
+  assert.ok((await plan(payload)).items.every(row=>row.state==='unchanged'));
+});
+
+test('S01 both import orders stay scoped and updating one avatar leaves the other script untouched',async t=>{
+  for (const order of [['Alice','Bob'],['Bob','Alice']]) {
+    const {file,apply}=await fixture(t);
+    const update=async(actor,image)=>{
+      const rule=workshopRule(actor,image);
+      const card={name:actor,description:'Guide',stMetadata:{extensions:{regex_scripts:[rule]}}};
+      const payload={files:[{path:'characters/'+actor+'.png',bytes:cardPng(card)},sprite(actor,image)]};
+      await apply(payload);
+    };
+    for (const actor of order) await update(actor,'joy.png');
+    await update('Bob','joy-2.png');
+    const ext=(await json(file('settings.json'))).extension_settings;
+    assert.equal(ext.regex,undefined);
+    assert.deepEqual(ext.character_allowed_regex,order.map(name=>name+'.png'));
+    for (const actor of order) {
+      const card=pack.cardData(await fs.readFile(file('characters/'+actor+'.png')));
+      const rules=card.data.extensions.regex_scripts;
+      assert.equal(rules.length,1);
+      const [rule]=rules, pattern=new RegExp(rule.findRegex.slice(1,-3),'gi');
+      const rendered='[表情:joy]'.replace(pattern,rule.replaceString);
+      assert.equal(rendered,workshopRule(actor,actor==='Bob' ? 'joy-2.png' : 'joy.png').replaceString);
+    }
+  }
+});
+
+test('S01 an unrelated script retained in either merged PNG edition prevents automatic authorization',async t=>{
+  for (const edition of ['chara','ccv3']) {
+    const {file,apply,plan}=await fixture(t);
+    const chara=TAFormats.characterToCard({name:'Bob',description:'Old'});
+    const variants={chara,ccv3:{...structuredClone(chara),spec:'chara_card_v3',spec_version:'3.0'}};
+    const handwritten=script('unrelated','Private script','/x/');
+    variants[edition].data.extensions.regex_scripts=[handwritten];
+    await fs.writeFile(file('characters/Bob.png'),TAPng.writeCardVariants(pixel,variants));
+    const payload={files:[avatar('Bob'),sprite('Bob','joy.png')],regex:[workshopRule('Bob')]};
+    const preview=await plan(payload), scope=preview.items.find(item=>item.scoped);
+    assert.equal(scope.manual,true);
+    assert.equal(scope.state,'unchanged');
+    await apply(payload,preview);
+    assert.deepEqual(await json(file('settings.json')),{keep:'original'});
+    const after=TAPng.cardVariants(await fs.readFile(file('characters/Bob.png')));
+    assert.deepEqual(after[edition].data.extensions.regex_scripts,[handwritten,...payload.regex]);
+  }
+});
+
+test('S01 each reviewed script must match a distinct embedded script in every edition',()=>{
+  const reviewed=workshopRule('Rain'), manual=script('manual','Handwritten','/x/');
+  const card=scripts=>({data:{extensions:{regex_scripts:scripts}}});
+  for (const [scripts,actual] of [
+    [[reviewed,reviewed],[reviewed,manual]],
+    [[reviewed,workshopRule('Mara')],[reviewed,reviewed]],
+    [[reviewed],[{...reviewed,scriptName:{private:'not a name'}}]],
+  ]) {
+    const scope={scripts,manual:false};
+    merge.checkStickerScope(scope,card(actual));
+    assert.equal(scope.manual,true);
+  }
+});
+
+test('S05 case-only external renames invalidate the preview and protect the current filename on undo',async t=>{
+  const {profile,file,plan,apply}=await fixture(t);
+  const original='characters/rain.png', renamed='characters/RAIN.png';
+  await fs.writeFile(file(original),cardPng({name:'Rain',description:'Earlier draft'}));
+  const payload={files:[{...avatar('Rain'),path:original}]};
+  const preview=await plan(payload);
+  await fs.rename(file(original),file(renamed));
+  assert.equal((await sync.apply(profile,payload,preview)).code,'profile-changed');
+  assert.deepEqual(await fs.readdir(file('characters')),['RAIN.png']);
+  await fs.rename(file(renamed),file(original));
+  const applied=await apply(payload);
+  await fs.rename(file(original),file(renamed));
+  assert.equal((await sync.rollback(profile,applied.last)).code,'rollback-conflict');
+  assert.deepEqual(await fs.readdir(file('characters')),['RAIN.png']);
+  await fs.rename(file(renamed),file(original));
+  expectOK(await sync.rollback(profile,applied.last));
+});

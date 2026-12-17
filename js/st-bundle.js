@@ -388,58 +388,24 @@
       }
       return variants;
     }
-    // Retain target-only fields inside third-party objects, including in
-    // entries whose order changed. Never join array records by position.
-    function overlay(before,after) {
-      if (!record(after)) return after;
-      const result=record(before) ? {...before} : {};
-      for (const [key,value] of Object.entries(after)) {
-        if (['__proto__','constructor','prototype'].includes(key)) fail('invalid-card');
-        result[key]=overlay(result[key],value);
-      }
-      return result;
-    }
-    function indexed(rows) {
-      const byId=new Map();
-      if (!Array.isArray(rows)) fail('invalid-card');
-      for (const row of rows) {
-        // Array offsets are not stable across a reorder or insertion.
-        const id=store.idKey(row?.id ?? row?.uid);
-        if (!record(row) || id===undefined || byId.has(id) ||
-            (row.uid!=null && !store.sameId(row.uid,id))) fail('invalid-card');
-        byId.set(id,row);
-      }
-      return byId;
-    }
     function edition(before,after,cross) {
-      const next=overlay(before,after);
+      if (cross) {
+        // Only shared authored fields travel to the other edition. Its own
+        // V2/V3 extras and third-party extensions remain edition-specific.
+        const data={};
+        for (const field of fields) if (Object.hasOwn(after.data,field)) data[field]=after.data[field];
+        for (const key of ['talkativeness','world','regex_scripts','quilvori_source','depth_prompt']) {
+          if (Object.hasOwn(after.data.extensions ?? {},key)) (data.extensions ??= {})[key]=after.data.extensions[key];
+        }
+        after={data};
+      }
+      const next=syncMerge().mergeCard(before,after);
       for (const field of [...runtime,'spec','spec_version']) {
         if (Object.hasOwn(before,field)) next[field]=before[field];
         else delete next[field];
       }
-      if (cross) {
-        // Only shared authored fields travel to the other edition. Its own
-        // V2/V3 extras and third-party extensions remain edition-specific.
-        next.data={...before.data};
-        for (const field of fields) if (Object.hasOwn(after.data,field)) next.data[field]=after.data[field];
-        const common={};
-        for (const key of ['talkativeness','world','regex_scripts','quilvori_source','depth_prompt']) {
-          if (Object.hasOwn(after.data.extensions ?? {},key)) common[key]=after.data.extensions[key];
-        }
-        next.data.extensions=overlay(before.data.extensions,common);
-      }
       for (const field of fields) if (Object.hasOwn(before,field) && Object.hasOwn(next.data,field)) next[field]=next.data[field];
       if (Object.hasOwn(before,'creatorcomment') && next.data.creator_notes!=null) next.creatorcomment=next.data.creator_notes;
-      const ext=before.data.extensions ?? {};
-      if (Object.hasOwn(ext,'fav')) next.data.extensions.fav=ext.fav;
-      if (!after.data.character_book && ext.world && !after.data.extensions?.world) next.data.extensions.world=ext.world;
-      if (ext.depth_prompt?.prompt && !after.data.extensions?.depth_prompt?.prompt) next.data.extensions.depth_prompt=ext.depth_prompt;
-      if (after.data.character_book && before.data.character_book) {
-        const old=before.data.character_book, incoming=after.data.character_book;
-        const prior=indexed(old.entries), entries=indexed(incoming.entries);
-        next.data.character_book={...overlay(old,incoming),
-          entries:Array.from(entries,([id,row])=>overlay(prior.get(id),row))};
-      }
       return next;
     }
     try {
@@ -468,18 +434,105 @@
     const original = String(image.name || '').replace(/\.(png|jpe?g|gif|webp|avif|svg|bmp|apng)$/i,'');
     if (image.label == null || image.label==='') return portableStem(original,'expression')+'.'+ext;
     // ST identifies variants by the suffix after the first "-" or ".".
-    const label=segment(image.label), variant=original.match(/^.+?([-.].*)$/u)?.[1] ?? '';
+    const label=segment(typeof image.label==='string'?image.label.normalize('NFC'):image.label), variant=original.match(/^.+?([-.].*)$/u)?.[1] ?? '';
     const filename=segment(label+variant+'.'+ext);
     if (/[-.]/.test(label) || syncMerge().expressionLabel(filename)!==label.toLowerCase()) throw error('invalid-name',label);
     return filename;
   }
+  // Allocate the workshop's exact tags before registering any file aliases.
+  // A closing bracket would let a shorter alternative consume a prefix.
+  function stickerTags(rows) {
+    const used=new Set(), folded=new Set(), {stickerKey}=syncMerge();
+    const taken=tag=>used.has(stickerKey(tag)) || folded.has(tag.toLowerCase());
+    return rows.map(({file,label},index)=>{
+      const clean=value=>value.normalize('NFC').replace(/[\[\]]/g,'_');
+      let tag=clean(label);
+      if (taken(tag)) tag=clean(file.slice(0,file.lastIndexOf('.')));
+      if (taken(tag)) tag=clean(file);
+      if (taken(tag)) {
+        const base=tag.slice(0,234).replace(/[\ud800-\udbff]$/,'');
+        let suffix=index+1;
+        do { tag=base+'_'+suffix++; } while (taken(tag));
+      }
+      used.add(stickerKey(tag));
+      folded.add(tag.toLowerCase());
+      return tag;
+    });
+  }
+  function stickerForFolder(script,pack,stem) {
+    const files=new Map(pack.stickers.map(image=>{
+      const name=expressionFilename(image);
+      return [name.normalize('NFC'),encodeURIComponent(name)];
+    }));
+    const directory=encodeURIComponent(segment(stem));
+    const invalid=()=>{ throw error('stale-sticker-script',script.scriptName); };
+    // Rewrite only complete, generated image tags. Never recover a path by
+    // basename or resolve another author's arbitrary HTML against this pack.
+    const replaceString=script.replaceString.replace(
+      /<img class="quilvori-sticker" src="\/characters\/([^"/<>]+)\/([^"/<>]+)" alt="[^"<>]*">/g,
+      (html,folder,file)=>{
+        let name;
+        try {
+          if (encodeURIComponent(segment(decodeURIComponent(folder)))!==folder) invalid();
+          name=segment(decodeURIComponent(file));
+        } catch { invalid(); }
+        const target=files.get(name.normalize('NFC'));
+        if (encodeURIComponent(name)!==file || !target) invalid();
+        return html.replace('/characters/'+folder+'/'+file,()=>'/characters/'+directory+'/'+target);
+      });
+    return {...script,replaceString};
+  }
   function imageRecord(stem, image, native=true) {
     return {path:'characters/'+stem+'/'+expressionFilename(image),image,mime:imageType(image.dataUrl),native};
+  }
+  // A copied entry may have inherited the workshop marker in older libraries.
+  // Only an exact link, or an unambiguous legacy owner, can identify the rule.
+  function stickerEntries(library,book) {
+    const groups=new Map(), identified=new Set();
+    function owner({workSource:source}) {
+      if (!source || !store.sameId(source.bookId,book?.id)) return;
+      const ids=[source.characterId,source.stickerPackId].map(store.idKey);
+      if (!ids.includes(undefined)) return JSON.stringify(ids);
+    }
+    for (const entry of book?.entries ?? []) {
+      const key=owner(entry);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key,{entries:[],sources:[]});
+      groups.get(key).entries.push(entry);
+    }
+    for (const script of library.regexScripts ?? []) groups.get(owner(script))?.sources.push(script.workSource);
+    for (const {entries,sources} of groups.values()) {
+      if (sources.length>1) continue;
+      const ids=sources[0]?.entryIds;
+      if (ids!=null && (!Array.isArray(ids) || ids.length>1)) continue;
+      const matches=ids?.length ? entries.filter(entry=>store.sameId(entry.id,ids[0])) : entries;
+      if (matches.length===1) identified.add(matches[0]);
+    }
+    return identified;
+  }
+  // Keep all native entry identities and authored text. Only suppress a
+  // generated instruction on the transient card or playtest copy.
+  function stickerBook(library,character,book,selected) {
+    if (!book?.entries?.length) return book;
+    const generated=stickerEntries(library,book);
+    if (!generated.size) return book;
+    const packs=selected ?? [character?.stickerPackId,book.stickerPackId];
+    let changed=false;
+    const entries=book.entries.map(entry=>{
+      if (entry.enabled===false || !generated.has(entry)) return entry;
+      const source=entry.workSource, pack=store.byId(library.stickerPacks ?? [],source.stickerPackId);
+      if (store.sameId(source.characterId,character?.id) && ['both','chat'].includes(pack?.mode) &&
+          packs.some(id=>store.sameId(id,pack.id))) return entry;
+      changed=true;
+      return {...entry,enabled:false};
+    });
+    return changed ? {...book,entries} : book;
   }
   function plan(library, character, book, selection) {
     const stem = segment(selection.name);
     segment(stem + '.png');
     const exportCard = {...character, name:stem};
+    book=stickerBook(library,character,book,selection.packs);
     const exportBook = book && selection.worldFile ? {...book, name:portableStem(book.name,'world')} : book;
     const records = [{path:'characters/' + stem + '.png', card:exportCard, book:exportBook}];
     if (exportBook && selection.worldFile) {
@@ -510,14 +563,22 @@
       if (packId!=null) {
         const pack=store.byId(library.stickerPacks,packId);
         if (!packs.has(store.idKey(packId)) || !pack?.stickers?.length || !['chat','both'].includes(pack.mode)) continue;
-        const files=new Set(pack.stickers.map(image=>encodeURIComponent(expressionFilename(image))));
-        // Rewrite only generated sprite URLs on the export copy. A renamed
-        // or removed image needs a new rule from the workshop.
-        const replaceString=script.replaceString.replace(/src="\/characters\/[^/"]+\/([^/"]+)"/g,(_,file)=>{
-          if (!files.has(file)) throw error('stale-sticker-script',script.scriptName);
-          return 'src="/characters/'+encodeURIComponent(stem)+'/'+file+'"';
-        });
-        script={...script,replaceString};
+        const source=script.workSource;
+        if (source.characterId!=null && !store.sameId(source.characterId,character.id)) continue;
+        if (source.bookId!=null && !store.sameId(source.bookId,book?.id)) continue;
+        script=stickerForFolder(script,pack,stem);
+        // A workshop link has a specific rule entry and character. Older,
+        // unbound v1 scripts are reviewed at the receiving end instead.
+        if (Array.isArray(source.entryIds) && source.entryIds.length && store.sameId(source.characterId,character.id)) {
+          // Changing a display option must not turn a character rule into a global one.
+          // Only the original, verified template is eligible for automatic activation.
+          const native=root.TAFormats.regexToExport([script])[0];
+          const meta=exportCard.stMetadata ?? {}, ext=meta.extensions ?? {};
+          const regex_scripts=syncMerge().mergeStickerScripts(ext.regex_scripts,[native]);
+          exportCard.stMetadata={...meta,extensions:{...ext,regex_scripts}};
+          (records[0].scopedScripts ??= []).push(native.scriptName);
+          continue;
+        }
       }
       records.push({path:'Regex/' + portableStem(script.scriptName,'regex') + '.json', script});
     }
@@ -550,6 +611,7 @@
     if (syncExpressions && names.length) {
       const merge=syncMerge(), folderOverride=records[0].card.name;
       const config={customLabels:merge.deriveCustomExpressions(names),folderOverride};
+      if (typeof fallbackExpression==='string') fallbackExpression=fallbackExpression.normalize('NFC').toLowerCase();
       if (fallbackExpression && names.some(name=>merge.expressionLabel(name)===fallbackExpression)) {
         config.fallbackExpression=fallbackExpression;
       }
@@ -686,8 +748,8 @@
         +'<select data-filter-available><option value="">'+esc(t('沿用酒馆设置'))+'</option>'
         +'<option value="true">'+esc(t('启用过滤'))+'</option><option value="false">'+esc(t('停用过滤'))+'</option></select></label></div></div>' : '')
       +group('qr','快捷回复',lib.quickReplySets,set=>store.sameId(set.workSource?.characterId,character.id))
-      +(hasReplies ? '<label class="check"><input data-bind-quick-replies type="checkbox"><span>'+esc(t('导入后自动为该角色启用已选快捷回复集'))+'</span></label>' : '')
-      +group('bundle-regex','关联全局正则',lib.regexScripts,linkedRegex)
+      +(hasReplies ? '<label class="check"><input data-bind-quick-replies type="checkbox"><span>'+esc(t('为角色绑定所选快捷回复集，保留酒馆的插件停用设置'))+'</span></label>' : '')
+      +group('bundle-regex','关联正则脚本',lib.regexScripts,linkedRegex)
       +group('bundle-preset','关联提示词预设',lib.promptPresets,linked)
       +(hasReplies || hasImages ? '<p class="help">'+esc(t('勾选的设置会随单文件包或本机同步生效。ZIP 只包含资源文件。'))+'</p>' : '')
       +'<h4>'+esc(t('包内文件'))+'</h4><ul data-files data-no-translate></ul><p class="help" data-zip-help></p>'
@@ -713,7 +775,10 @@
         const script=store.byId(lib.regexScripts,box.value), packId=script?.workSource?.stickerPackId;
         if (packId==null) continue;
         const pack=store.byId(lib.stickerPacks,packId);
-        box.disabled=!pack?.stickers?.length || !['chat','both'].includes(pack.mode) || !packs.some(id=>store.sameId(id,packId));
+        const source=script.workSource;
+        box.disabled=!pack?.stickers?.length || !['chat','both'].includes(pack.mode) || !packs.some(id=>store.sameId(id,packId)) ||
+          (source.characterId!=null && !store.sameId(source.characterId,character.id)) ||
+          (source.bookId!=null && !store.sameId(source.bookId,bookOf()?.id));
         box.checked=!box.disabled && (manual.get(box) ?? linkedRegex(script));
       }
       return plan(lib,character,bookOf(),{name:field('bundle-name').value,worldFile:field('world-file').checked,
@@ -733,11 +798,14 @@
       const packs=selected('pack',lib.stickerPacks).map(id=>store.byId(lib.stickerPacks,id))
         .filter(pack=>pack?.mode!=='chat' && pack?.stickers?.length);
       // A conflicting combination of packs has no implicit global preference.
-      const common=key=>packs.every(pack=>pack[key]===packs[0][key]) ? packs[0]?.[key] : undefined;
-      const desired=manual.get(fallback) ?? common('fallbackExpression')?.toLowerCase();
+      const common=read=>{
+        const value=packs.length ? read(packs[0]) : undefined;
+        return packs.every(pack=>read(pack)===value) ? value : undefined;
+      };
+      const desired=manual.get(fallback) ?? common(pack=>pack.fallbackExpression?.normalize('NFC').toLowerCase());
       fallback.replaceChildren(new Option(t('沿用酒馆设置'),''),...Array.from(labels,value=>new Option(value,value)));
       fallback.value=labels.has(desired) ? desired : '';
-      filter.value=manual.get(filter) ?? String(common('filterAvailable') ?? '');
+      filter.value=manual.get(filter) ?? String(common(pack=>pack.filterAvailable) ?? '');
       field('custom-labels').textContent=customLabels.join(' · ') || t('无');
       const folder=records[0].card.name;
       field('expression-folder').textContent=invalid.length
@@ -760,6 +828,7 @@
           : '解压到酒馆用户目录，再刷新酒馆。也可以在相应的酒馆工具中分别导入。');
         for (const row of records) {
           const item = document.createElement('li'); item.textContent = row.path; list.append(item);
+          if (row.scopedScripts) item.textContent+=' · '+t('角色专属贴纸正则')+' · '+row.scopedScripts.join(' · ');
         }
         valid = true;
       } catch (err) { status.textContent = message(err); }
@@ -769,9 +838,10 @@
       const event=action==='zip'?'酒馆 ZIP 已导出':'酒馆单文件包已导出';
       const count=key=>records.filter(row=>row[key]).length;
       const summary=t('bundle.receipt',{cards:count('card'),worlds:count('world'),expressions:count('image'),
-        replies:count('quickReply'),regex:count('script'),presets:count('preset')});
+        replies:count('quickReply'),regex:count('script')+(records[0].scopedScripts?.length ?? 0),presets:count('preset')});
       const expression=settings.expressionConfig, bindings=settings.quickReplyBindings;
       const detail=[filename,summary];
+      for (const script of records[0].scopedScripts ?? []) detail.push(t('角色专属贴纸正则')+' · '+script);
       if (expression) {
         const folder=expression.folderOverride;
         detail.push(t('stSync.folderOverride',{avatar:records[0].card.name,folder}));
@@ -848,6 +918,7 @@
     queueMicrotask(preview);
   }
   const api = {maxFiles,maxBytes,segment,checkImage,mergeCardPng,expressionFiles,expressionFilename,portableStem,quickReplyFilename,
+    stickerForFolder,stickerTags,stickerEntries,stickerBook,
     validatePaths,validateFiles,checkContent,plan,expressionPreview,settingsFor,materialize,zip,mount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TAStBundle = api;

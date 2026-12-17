@@ -6,9 +6,9 @@
   type Swipe = Reply & {turn?:Turn; inspection?:Inspection};
   type Message = Reply & {role:Role; greeting?:boolean; swipes?:Swipe[]; swipeIndex?:number};
   type WireMessage = {role:Role; content:string};
-  type Card = LibraryCard & {id:Id};
+  type Card = LibraryCard & {id:Id;stickerPackId?:Id;expressionAssetIds?:Id[]};
   type Entry = LibraryEntry & {id:Id};
-  type Book = Omit<LibraryBook,'entries'> & {id:Id; entries:Entry[]};
+  type Book = Omit<LibraryBook,'entries'> & {id:Id;stickerPackId?:Id;entries:Entry[]};
   type Persona = {id:Id; name?:string; description?:string; position?:number; depth?:number; role?:number};
   type Preset = Parameters<typeof TAPromptPresets.presetToExport>[0] & {id:Id};
   type Library = {characters:Card[];worldBooks:Book[];personas:Persona[];promptPresets:Preset[]};
@@ -17,14 +17,18 @@
     assets?: (ImageSource & {id:Id})[];
     stickerPacks?: {id:Id;mode?:string;stickers?:ImageSource[];fallbackExpression?:string}[];
   };
-  type Expression = {file:string;label:string;stem:string;src:string;dataUrl:string;fallback:boolean};
+  type Expression = {file:string;label:string;tag?:string;stem:string;src:string;dataUrl:string;fallback:boolean};
+  type StickerScript = {workSource?:{stickerPackId?:Id;characterId?:Id;bookId?:Id};replaceString:string};
   const images=globalThis as typeof globalThis & {
     atob(value:string):string;
     TAStBundle:{maxBytes:number;expressionFilename(row:ImageSource):string;portableStem(name:string,fallback:string):string;
+      stickerTags(rows:{file:string;label:string}[]):string[];
+      stickerForFolder(script:StickerScript,pack:{stickers?:ImageSource[]},stem:string):StickerScript;
+      stickerBook(lib:Library,card:Card|null,book:Book|null):Book|null;
       checkImage(path:string,bytes:Uint8Array):unknown};
-    TAStSyncMerge:{expressionLabel(file:string):string};
-    TAStatusPreview:{inputLimit:number;srcdoc(text:string,options:{motion?:string}):string};
-    TAStore:{uid():string};
+    TAStSyncMerge:{expressionLabel(file:string):string;stickerKey(tag:string):string};
+    TAStatusPreview:{markdownParts(input:string):string[];
+      srcdoc(text:string,options:{motion?:string;imageSource(src:string):string|undefined}):string};
   };
   const verified=new WeakMap<ImageSource,{source:string;valid:boolean}>();
   // Never let a library URL reach a browser element before validating both the
@@ -49,7 +53,7 @@
     return valid;
   }
   const folded=(value:string)=>value.normalize('NFC').toLowerCase();
-  function expressionRows(lib:ExpressionLibrary,card:(Card & {stickerPackId?:Id;expressionAssetIds?:Id[]})|null,
+  function expressionRows(lib:ExpressionLibrary,card:Card|null,
       book?:{stickerPackId?:Id}|null):Expression[] {
     if(!card)return [];
     const folder=images.TAStBundle.portableStem(card.name ?? '','character');
@@ -64,11 +68,17 @@
           fallback:!!fallback && folded(fallback)===folded(label)};
         verified.set(row,{source:row.dataUrl,valid:true});
         rows.push(row);
+        return row;
       }catch{ /* Ignore unusable file names, preserving other valid expressions. */ }
     }
     for(const id of [card.stickerPackId,book?.stickerPackId]){
       const pack=app.TAStore.byId(lib.stickerPacks ?? [],id);
-      for(const image of pack?.stickers ?? [])append(image,pack?.mode==='chat'?undefined:pack?.fallbackExpression);
+      const start=rows.length,labels=[];
+      for(const image of pack?.stickers ?? []){
+        const row=append(image,pack?.mode==='chat'?undefined:pack?.fallbackExpression);
+        if(row)labels.push({file:row.file,label:image.label || row.label});
+      }
+      images.TAStBundle.stickerTags(labels).forEach((tag,i)=>{rows[start+i]!.tag=tag;});
     }
     for(const id of card.expressionAssetIds ?? [])append(app.TAStore.byId(lib.assets ?? [],id));
     return rows;
@@ -76,20 +86,34 @@
   function expressionMatcher(rows:Expression[]){
     // Leave free prose alone. Besides explicit sticker tokens, authors commonly
     // mark emotions with [joy], :joy:, <emotion>joy</emotion> or a standalone tag.
-    const labels=new Map<string,Expression>();
-    for(const row of rows)for(const key of [row.label,row.stem,row.file]){
-      if(!labels.has(folded(key)))labels.set(folded(key),row);
-    }
+    const labels=new Map<string,Expression>(),{stickerKey}=images.TAStSyncMerge;
+    const register=(key:string,row:Expression)=>{
+      if(!labels.has(stickerKey(key)))labels.set(stickerKey(key),row);
+    };
+    // A named variant can also be a previous image's filename stem.
+    for(const row of rows)if(row.tag)register(row.tag,row);
+    for(const row of rows)for(const key of [row.label,row.stem,row.file])register(key,row);
     return (text:string)=>{
       if(!rows.length || !text)return;
+      if(/`|~{3,}/.test(text))text=images.TAStatusPreview.markdownParts(text).filter((_,i)=>!(i%2)).join('\n');
       const tags=/\[(?:(?:表情|情绪|情感|sticker|emotion|expression|mood)\s*[:：]\s*)?((?:\[[^[\]\r\n]{0,255}\]|[^[\]\r\n]){1,255})\]|<(?:emotion|expression|mood|情绪|表情)>([^<>\r\n]{1,255})<\/(?:emotion|expression|mood|情绪|表情)>|<(?:emotion|expression|mood|情绪|表情)[:：]([^<>\r\n]{1,255})>|:([^:\s]{1,255}):/giu;
       let matched:Expression|undefined;
       for(const token of text.matchAll(tags)){
         const key=(token[1] ?? token[2] ?? token[3] ?? token[4])!.trim();
-        matched=labels.get(folded(key)) ?? matched;
+        matched=labels.get(stickerKey(key)) ?? matched;
       }
-      return matched ?? (text.length<=260 ? labels.get(folded(text.trim())) : undefined);
+      return matched ?? (text.length<=260 ? labels.get(stickerKey(text.trim())) : undefined);
     };
+  }
+  function stickerScript(lib:ExpressionLibrary,card:Card|null,book:Book|null,script:StickerScript){
+    const source=script.workSource,{byId,sameId}=app.TAStore;
+    const pack=byId(lib.stickerPacks ?? [],source?.stickerPackId);
+    if(!card || !source || !pack || !['chat','both'].includes(pack.mode ?? '') ||
+        !sameId(source.characterId,card.id) || source.bookId!=null && !sameId(source.bookId,book?.id) ||
+        !(sameId(pack.id,card.stickerPackId) || sameId(pack.id,book?.stickerPackId)))return;
+    if(!pack.stickers?.length)throw Error('stale-sticker-script');
+    const stem=images.TAStBundle.portableStem(card.name ?? '','character');
+    return images.TAStBundle.stickerForFolder(script,pack,stem);
   }
   // The regex Worker already expanded each numbered capture. Only resolve the
   // workshop's two literal condition values, never arbitrary SillyTavern macros.
@@ -106,28 +130,13 @@
       if(!available.has(row.src))available.set(row.src,row.dataUrl);
       else if(available.get(row.src)!==row.dataUrl)available.set(row.src,null);
     }
-    const source=text.slice(0,preview.inputLimit),substitutions=new Map<string,string>();
-    const nonce='data:image/png;base64,'+images.TAStore.uid();
-    // Pass only inert placeholders through the status sanitizer. Inlining a large
-    // PNG first would cut off the rest of the reply at the sanitizer's input limit.
-    const location=/(\s)src\s*=\s*(?:"(\/characters\/[^"<>]+)"|'(\/characters\/[^'<>]+)'|(\/characters\/[^\s"'<>]+))/gi;
-    const pending=source.replace(/<img\s[^<>]*>/gi,tag=>tag.replace(location,
-      (all,space:string,a:string,b:string,c:string)=>{
-        const data=available.get(a ?? b ?? c);
-        if(!data)return all;
-        const marker=nonce+substitutions.size;
-        substitutions.set(marker,data);
-        return space+'src="'+marker+'"';
-      }));
-    const doc=preview.srcdoc(pending,{motion});
     let remaining=32*1024*1024;
-    return doc.replace(/<img\b[^<>]*>/g,tag=>tag.replace(/ src="([^"]*)"/g,(attr,url:string)=>{
-      const image=substitutions.get(url);
-      if(!image)return safeExpression({dataUrl:url})?attr:'';
-      if(image.length>remaining)return '';
+    return preview.srcdoc(text,{motion,imageSource(src){
+      const image=available.get(src) ?? (safeExpression({dataUrl:src})?src:undefined);
+      if(!image || image.length>remaining)return;
       remaining-=image.length;
-      return ' src="'+image+'"';
-    }));
+      return image;
+    }});
   }
 
   type Choice = 'reveal'|'alternative';
@@ -200,7 +209,8 @@
     return item;
   }
   function buildTurn(session:Session,library:Library) {
-    const card=resolve(library.characters,session.cardId),book=resolve(library.worldBooks,session.bookId);
+    const card=resolve(library.characters,session.cardId);
+    const book=images.TAStBundle.stickerBook(library,card,resolve(library.worldBooks,session.bookId));
     const persona=resolve(library.personas,session.personaId),preset=resolve(library.promptPresets,session.presetId);
     const messages=session.messages.map(({role,content})=>({role,content}));
     const speaker=card?.name ?? '';
@@ -388,7 +398,7 @@
       Array.isArray(v.storyChoices) && v.storyChoices.every(c=>object(c) && integer(c.index) && c.index<count &&
         validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
   }
-  Object.assign(globalThis,{TAPlaytest:{safeExpression,expressionRows,expressionMatcher,stickerBranches,stickerDocument,
+  Object.assign(globalThis,{TAPlaytest:{safeExpression,expressionRows,expressionMatcher,stickerScript,stickerBranches,stickerDocument,
     greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,finishTurn,
     regenerateState,addSwipe,selectSwipe,markCaseSaved,previewExample,appendExample,editMessage,toDialogueTest,validSession}});
 })();

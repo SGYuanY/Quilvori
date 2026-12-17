@@ -279,3 +279,43 @@ for (const bad of [{mode:'other'},{filterAvailable:'false'},{tagPrefix:3},{fallb
 }
 assert.deepEqual(plain(store.verify(oldPack).stickerPacks),oldPack.stickerPacks);
 console.log('Sticker modes, false values, labels and opaque fields survive restore with consistent copy IDs.');
+
+// Independent script copies need a stable native identity, even with identical display names.
+{
+  Object.assign(ctx,{TextEncoder,TextDecoder,TAUI:{}});
+  for(const script of ['prompt-presets','st-sync-merge','st-bundle','work-editor-tools'])
+    vm.runInContext(fs.readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx);
+  const make=(name,file)=>{
+    const id='quilvori-sticker-original',workSource={characterId:'0',bookId:0,stickerPackId:'0'};
+    const stickers=[{name:file,dataUrl:'data:image/png;base64,AA=='}];
+    const {tags,...rule}=ctx.TAWorkEditorTools.stickerRule(name,stickers);
+    return store.verify({characters:[{id:0,name,embeddedBookId:'0',stickerPackId:0}],
+      worldBooks:[{id:0,name,entries:[{id:0,content:tags[0],workSource}]}],
+      stickerPacks:[{id:0,name,mode:'both',stickers}],
+      regexScripts:[{...rule,id,stId:id,scriptName:'Display',workSource:{...workSource,entryIds:['0']}},
+        {id:'manual',stId:'handwritten',scriptName:'Manual',findRegex:name,workSource:{characterId:0,bookId:0}}]});
+  };
+  const original=make('Rain','joy.png'),other=make('Snow','surprise.png');
+  const preview=ctx.TABackupReview.plan(original,ctx.TAFormats.backupLibrary(plain(ctx.TAFormats.backupOf(other))));
+  const split=ctx.TABackupReview.apply(preview,new Map(preview.conflicts.map(c=>[c.key,'copy'])));
+  const [a,b]=split.regexScripts.filter(row=>row.workSource?.stickerPackId!=null);
+  assert.equal(a.stId,original.regexScripts[0].stId);assert.notEqual(a.stId,b.stId);
+  assert.match(b.stId,/^quilvori-sticker-/);
+  assert.equal(b.workSource.characterId,split.characters[1].id);
+  assert.equal(b.workSource.bookId,split.worldBooks[1].id);
+  assert.equal(b.workSource.stickerPackId,split.stickerPacks[1].id);
+  assert.deepEqual(Array.from(split.regexScripts.filter(row=>row.scriptName==='Manual'),row=>row.stId),['handwritten','handwritten']);
+  const native=ctx.TAFormats.regexToExport([a,b]),sync=ctx.TAStSyncMerge;
+  assert.ok(native.every(script=>sync.stickerParts(script)));
+  const first=sync.regex({},[native[0]]),second=sync.regex(first.data,[native[1]]);
+  assert.equal(second.items[0].state,'create');
+  const reloaded=store.verify(ctx.TAFormats.backupLibrary(plain(ctx.TAFormats.backupOf(split))));
+  const revised=store.byId(reloaded.regexScripts,b.id);
+  assert.equal(revised.stId,b.stId);
+  revised.scriptName='Edited copy';
+  const final=sync.regex(second.data,ctx.TAFormats.regexToExport([revised]));
+  assert.equal(final.items[0].state,'update');
+  assert.deepEqual(Array.from(final.data.extension_settings.regex,row=>[row.id,row.scriptName]),
+    [[a.stId,'Display'],[b.stId,'Edited copy']]);
+}
+console.log('Independent workshop copies retain their own native IDs and keep handwritten ST IDs intact.');

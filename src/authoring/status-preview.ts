@@ -125,7 +125,8 @@
     }
     return rules.join(frames?'':'\n');
   }
-  function attributes(source: string, tag: string, svg: boolean) {
+  type ImageSource = (src:string) => string | undefined;
+  function attributes(source: string, tag: string, svg: boolean, imageSource?: ImageSource) {
     const result: string[]=[], seen=new Set<string>();
     const re=/([^\s"'<>\x2f=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gy;
     let at=0;
@@ -135,11 +136,19 @@
       if (!m) break;
       at=re.lastIndex;
       const key=m[1]!.toLowerCase(); if (seen.has(key)) continue; seen.add(key);
-      let value=decode(m[2] ?? m[3] ?? m[4] ?? ''), name=key;
+      const raw=m[2] ?? m[3] ?? m[4] ?? '';
+      let value=decode(raw), name=key;
       if (key==='style') { value=declarations(value); if (!value) continue; }
       else if (key==='aria-hidden' && value==='true') { /* decorative ornament */ }
       else if (['id','class','title','lang','dir','aria-label'].includes(key)) { /* inert text */ }
-      else if (tag==='img' && key==='src' && raster(value)) { /* verified inline image */ }
+      else if (tag==='img' && key==='src') {
+        // Resolve exact local paths only on parsed image elements. In particular,
+        // escaped markup in Markdown code never passes through this callback.
+        if (imageSource) {
+          value=imageSource(raw) ?? '';
+          if (!raster(value) && !/^data:image\/avif;base64,[a-z\d+/]+={0,2}$/i.test(value)) continue;
+        } else if (!raster(value)) continue;
+      }
       else if (tag==='img' && key==='alt') { /* inert text */ }
       else if (tag==='details' && key==='open') { result.push(' open'); continue; }
       else if (['width','height','value','max','min','low','high','optimum','start','colspan','rowspan','span'].includes(key)
@@ -165,7 +174,7 @@
       return quote?'<blockquote>'+inlineMarkdown(quote[1]!)+'</blockquote>':inlineMarkdown(line);
     }).join('\n');
   }
-  function sanitize(input: string) {
+  function serialize(input: string, imageSource?: ImageSource, onCode?: (start:number,end:number)=>void) {
     const source=input.slice(0,limit).replace(/\u0000/g,'\ufffd').replace(/\r\n?/g,'\n');
     const tokens: string[]=[], chunks: string[]=[], stack: string[]=[];
     // Placeholders keep Markdown out of serialized tags, attributes, style and code.
@@ -174,27 +183,38 @@
       const safe=esc(decode(text));
       if (stack.includes('pre') || stack.includes('code')) token(safe); else chunks.push(safe);
     }
-    const events=/<!--|<!|<\?|<\/?[a-z]|`+/gi, head=/<(\/?)([a-z][\w:-]*)(?=[\s/>])/iy;
+    const events=/<!--|<!|<\?|<\/?[a-z]|`+|~{3,}/gi, head=/<(\/?)([a-z][\w:-]*)(?=[\s/>])/iy;
     let pos=0;
     while (pos<source.length) {
       events.lastIndex=pos; const event=events.exec(source);
       if (!event) { literal(source.slice(pos)); break; }
       const at=event.index; literal(source.slice(pos,at)); pos=events.lastIndex;
-      if (event[0][0]==='`') {
+      if (event[0][0]==='`' || event[0][0]==='~') {
         const mark=event[0];
         const indent=at===0 || /(?:^|\n) {0,3}$/.test(source.slice(Math.max(0,at-4),at));
-        if (mark.length>=3 && indent && !stack.includes('pre') && !stack.includes('code')) {
+        const inCode=stack.includes('pre') || stack.includes('code');
+        if (mark.length>=3 && indent && !inCode) {
           const lineEnd=source.indexOf('\n',pos);
-          if (lineEnd<0) break;
-          const fence=/^ {0,3}(`{3,})[ \t]*$/gm; fence.lastIndex=lineEnd+1;
+          if (lineEnd<0) { literal(mark);continue; }
+          const fence=mark[0]==='~'?/^ {0,3}(~{3,})[ \t]*$/gm:/^ {0,3}(`{3,})[ \t]*$/gm;
+          fence.lastIndex=lineEnd+1;
           let end: RegExpExecArray | null;
           do { end=fence.exec(source); } while (end && end[1]!.length<mark.length);
           token('<pre><code>'+esc(source.slice(lineEnd+1,end?.index ?? source.length))+'</code></pre>');
           pos=end?fence.lastIndex:source.length;
+          onCode?.(at,pos);
         } else {
-          const end=mark.length<=32 && !stack.includes('pre') && !stack.includes('code') ? source.indexOf(mark,pos) : -1;
-          if (end<0) literal(mark);
-          else { token('<code>'+esc(source.slice(pos,end))+'</code>');pos=end+mark.length; }
+          const closing=/`+/g;
+          closing.lastIndex=pos;
+          let end: RegExpExecArray | null=null;
+          if (mark[0]==='`' && mark.length<=32 && !inCode) {
+            do { end=closing.exec(source); } while (end && end[0]!==mark);
+          }
+          if (!end) literal(mark);
+          else {
+            token('<code>'+esc(source.slice(pos,end.index))+'</code>');
+            pos=closing.lastIndex;onCode?.(at,pos);
+          }
         }
         continue;
       }
@@ -229,7 +249,7 @@
       const svg=stack.includes('svg') || tag==='svg';
       if (svg ? tag!=='svg' && !geometry.has(tag) : !html.has(tag)) continue;
       if (stack.length>=96) break;
-      token('<'+tag+attributes(source.slice(head.lastIndex,end),tag,svg)+'>');
+      token('<'+tag+attributes(source.slice(head.lastIndex,end),tag,svg,imageSource)+'>');
       if (!voids.has(tag)) {
         if (svg && source[end-1]==='/') token('</'+tag+'>'); else stack.push(tag);
       }
@@ -237,8 +257,22 @@
     while (stack.length) token('</'+stack.pop()+'>');
     return markdown(chunks.join('')).replace(/\u0000(\d+)\u0000/g,(_,i: string)=>tokens[Number(i)]!);
   }
+  function sanitize(input: string) { return serialize(input); }
+  // Alternating prose and literal code spans, including their Markdown delimiters.
+  // The display Worker must use the very same fence boundaries as the preview.
+  function markdownParts(input:string) {
+    if(!/`|~{3,}/.test(input))return [input];
+    const source=input.slice(0,limit).replace(/\u0000/g,'\ufffd').replace(/\r\n?/g,'\n');
+    const parts:string[]=[];
+    let offset=0;
+    serialize(source,undefined,(start,end)=>{
+      parts.push(source.slice(offset,start),source.slice(start,end));offset=end;
+    });
+    parts.push(source.slice(offset));
+    return parts;
+  }
   const policy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; script-src 'none'; connect-src 'none'";
-  function srcdoc(input: string, preview: {background?: string; motion?: string} = {}) {
+  function srcdoc(input: string, preview: {background?: string; motion?: string; imageSource?: ImageSource} = {}) {
     const palette=preview.background==='dark' ? ':root{color-scheme:dark}body{background:#201d28;color:#f1eaf3}'
       : preview.background==='light' ? ':root{color-scheme:light}body{background:#f5efe6;color:#312c30}' : '';
     const motion=preview.motion==='off' ? '.qv-status{animation:none!important}'
@@ -247,7 +281,7 @@
       '<meta name="color-scheme" content="light dark"><style>:root{color-scheme:light dark}body{margin:1rem;font:1rem/1.55 system-ui,sans-serif;'+
       'color:CanvasText;background:Canvas;overflow-wrap:anywhere}img{max-width:100%}pre{white-space:pre-wrap}table{border-collapse:collapse}'+
       'th,td{padding:.2em .45em}summary{cursor:pointer}blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid GrayText}'+palette+motion+'</style>'+
-      '</head><body>'+sanitize(input)+'</body></html>';
+      '</head><body>'+serialize(input,preview.imageSource)+'</body></html>';
   }
-  Object.assign(globalThis,{TAStatusPreview:{sanitize,srcdoc,inputLimit:limit}});
+  Object.assign(globalThis,{TAStatusPreview:{sanitize,srcdoc,markdownParts,inputLimit:limit}});
 })();

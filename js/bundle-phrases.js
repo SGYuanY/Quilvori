@@ -1,7 +1,20 @@
 /* SillyTavern package export. Filenames and titles stay in their original language. */
 (function (root) {
   'use strict';
+  // The matching ru, ko and th entries live in themes-expressions.js.
+  root.TAI18n.add({
+    '选择要更新的贴纸条目': {en:'Choose a sticker entry to update',ja:'更新するスタンプの項目を選択'},
+    '无法确认原来的贴纸条目。请选择要覆盖的条目，或新建一条并保留现有内容。': {en:'The original sticker entry could not be identified. Choose one to overwrite, or create a new entry to keep all existing content.',ja:'元のスタンプの項目を特定できませんでした。上書きする項目を選ぶか、既存の内容を残して新しい項目を作成してください。'},
+    '新建贴纸条目': {en:'Create a new sticker entry',ja:'スタンプの項目を新規作成'},
+    '更新贴纸规则': {en:'Update sticker rules',ja:'スタンプのルールを更新'},
+  });
   const rows = {
+    '为角色绑定所选快捷回复集，保留酒馆的插件停用设置': [
+      'Bind the selected Quick Reply sets to this character. If the extension is disabled globally, leave it disabled.',
+      '選択したクイック返信セットをキャラクターに関連付ける。拡張機能全体の無効設定は維持する',
+      'Привязать выбранные наборы быстрых ответов к персонажу, сохранив глобальный запрет на запуск расширения',
+      '선택한 빠른 답장 세트를 캐릭터에 연결하고 전역 확장 기능 비활성화 설정 유지',
+      'ผูกชุดตอบกลับด่วนที่เลือกกับตัวละครและคงการตั้งค่าปิดส่วนขยายทั้งระบบไว้'],
     '已取消下载酒馆资源包。':['SillyTavern package download cancelled.','SillyTavern パッケージのダウンロードをキャンセルしました。','Загрузка пакета SillyTavern отменена.','SillyTavern 패키지 다운로드를 취소했습니다.','ยกเลิกการดาวน์โหลดแพ็กเกจ SillyTavern แล้ว'],
     '未能确认酒馆资源包下载完成，请检查下载记录。':['Could not confirm the SillyTavern download. Check your downloads.','SillyTavern パッケージの保存を確認できません。ダウンロード履歴をご確認ください。','Не удалось подтвердить загрузку пакета SillyTavern. Проверьте историю загрузок.','SillyTavern 패키지 다운로드를 확인하지 못했습니다. 다운로드 기록을 확인하세요.','ยืนยันการดาวน์โหลดแพ็กเกจ SillyTavern ไม่ได้ โปรดตรวจสอบประวัติการดาวน์โหลด'],
     '酒馆单文件包已导出':["SillyTavern pack exported","SillyTavern 用単一ファイルを書き出しました","Файл пакета SillyTavern экспортирован","SillyTavern 단일 파일 팩 내보내기 완료","ส่งออกแพ็กเกจ SillyTavern แบบไฟล์เดียวแล้ว"],

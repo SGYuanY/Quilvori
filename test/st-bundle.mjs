@@ -408,3 +408,93 @@ test('PNG data must decode to exact scanlines, including all nonempty Adam7 pass
     await assert.rejects(async()=>browser.TAStBundle.checkImage('bad.png',bytes,true),{code:'invalid-file'});
   }
 });
+
+test('S01 workshop regex scripts travel on the reviewed character only, independently of export order',async()=>{
+  const both=[{id:0,name:'Alice',description:'A'},{id:'1',name:'Bob',description:'B'}];
+  const script=({id,name})=>({id,stId:'quilvori-sticker-'+id,scriptName:'Stickers '+name,
+    workSource:{characterId:String(id),bookId:'0',stickerPackId:0,entryIds:[id]},
+    findRegex:'/(\\[)(?:表情|sticker):joy\\]/gi',placement:[2],markdownOnly:true,runOnEdit:true,
+    replaceString:'<img class="quilvori-sticker" src="/characters/Previous/joy.png" alt="joy">'});
+  const data={stickerPacks:[{id:'0',mode:'both',stickers:[{name:'joy.png',dataUrl:url}]}],
+    regexScripts:[...both.map(script),{id:'custom',scriptName:'Written by hand',findRegex:'/a/',replaceString:'b'}]};
+  const original=structuredClone(data);
+  for (const order of [both,[...both].reverse()]) {
+    for (const character of order) {
+      const records=bundle.plan(data,character,{id:0,entries:[]},{name:character.name,packs:[0],expressions:[],
+        quickReplies:[],regexScripts:['0',1,'custom']});
+      assert.deepEqual(records.filter(row=>row.script).map(row=>row.script.id),['custom']);
+      const files=await bundle.materialize(records,makeCard);
+      const {chara}=TAPng.cardVariants(files[0].bytes);
+      const scripts=chara.data.extensions.regex_scripts;
+      assert.equal(scripts.length,1);
+      assert.equal(scripts[0].id,'quilvori-sticker-'+character.id);
+      assert.equal(scripts[0].replaceString,'<img class="quilvori-sticker" src="/characters/'+character.name+'/joy.png" alt="joy">');
+      assert.equal(Object.hasOwn(scripts[0],'workSource'),false);
+      assert.deepEqual(records[0].scopedScripts,[scripts[0].scriptName]);
+    }
+  }
+  assert.deepEqual(data,original);
+});
+
+test('S04 sprite-only export suppresses only verified workshop instructions and leaves author copies intact',async()=>{
+  const source={characterId:'0',stickerPackId:0,bookId:'0'};
+  const rule={id:0,comment:'Sticker',constant:true,content:'[表情:joy]',enabled:true,workSource:source};
+  const copy={...rule,id:'draft',content:'Handwritten draft'};
+  const other={...rule,id:1,workSource:{...source,characterId:'1',stickerPackId:'other'}};
+  const world={id:0,name:'Shared',entries:[copy,rule,other,{id:2,content:'Manual',enabled:true}]};
+  const linked={id:0,name:'Alice',description:'A',stickerPackId:'0'};
+  const data={regexScripts:[{id:0,workSource:{...source,entryIds:['0']}}],
+    stickerPacks:[{id:'0',mode:'both',stickers:[{name:'joy.png',dataUrl:url}]},{id:'other',mode:'chat'}]};
+  const before=structuredClone(world);
+  assert.deepEqual([...bundle.stickerEntries(data,world)],[rule,other]);
+  for (const mode of ['both','sprites','chat','both']) {
+    data.stickerPacks[0].mode=mode;
+    const records=bundle.plan(data,linked,world,{name:'Alice',worldFile:true,packs:[0],expressions:[],quickReplies:[]});
+    const files=await bundle.materialize(records,makeCard);
+    const embedded=TAPng.cardVariants(files[0].bytes).chara.data.character_book.entries;
+    const separate=Object.values(decode(files[1].bytes).entries);
+    const expected=[true,mode!=='sprites',false,true];
+    assert.deepEqual(embedded.map(row=>row.enabled),expected);
+    assert.deepEqual(separate.map(row=>!row.disable),expected);
+    assert.deepEqual(embedded.map(row=>row.content),world.entries.map(row=>row.content));
+    assert.deepEqual(world,before);
+    assert.equal(bundle.stickerBook(data,{id:1,stickerPackId:'other'},world).entries[2].enabled,true);
+  }
+  // A copied legacy marker without an exact link cannot identify either row.
+  for (const scripts of [[],[{workSource:{...source,entryIds:['missing']}}]]) {
+    assert.deepEqual([...bundle.stickerEntries({...data,regexScripts:scripts},world)],[other]);
+  }
+  rule.enabled=false;
+  assert.equal(bundle.stickerBook(data,linked,world).entries[1].enabled,false);
+});
+
+test('S09 explicit NFC and NFD labels generate one family with two native variants and one matching fallback',async()=>{
+  const library={stickerPacks:[{id:0,mode:'both',stickers:[
+    {name:'smile-1.png',label:'é',dataUrl:url},{name:'smile-2.png',label:'e\u0301',dataUrl:url},
+  ]}]};
+  const records=bundle.plan(library,card,null,{name:'Rain',packs:['0'],expressions:[],quickReplies:[]});
+  const patch=bundle.settingsFor(records,{syncExpressions:true,fallbackExpression:'e\u0301'});
+  const files=await bundle.materialize(records,makeCard,patch);
+  const parsed=pack.parse(pack.serialize({files,...patch}));
+  assert.deepEqual(parsed.expressionConfig,{customLabels:['é'],folderOverride:'Rain',fallbackExpression:'é'});
+  const visible=parsed.expressions.filter(row=>row.name.toLowerCase().split(/[-.]/)[0]===parsed.expressionConfig.fallbackExpression);
+  assert.deepEqual(visible.map(row=>row.name),['é-1.png','é-2.png']);
+  assert.equal(library.stickerPacks[0].stickers[1].label,'e\u0301');
+});
+
+test('S01 a workshop rule with an edited display option stays on the card without granting permission',async()=>{
+  const data={stickerPacks:[{id:0,mode:'both',stickers:[{name:'joy.png',dataUrl:url}]}],
+    regexScripts:[{id:'quilvori-sticker-local',scriptName:'Edited',runOnEdit:false,placement:[2],markdownOnly:true,
+      workSource:{characterId:'0',bookId:0,stickerPackId:0,entryIds:[0]},findRegex:'/(\\[)(?:表情|sticker):joy\\]/gi',
+      replaceString:'<img class="quilvori-sticker" src="/characters/Rain/joy.png" alt="joy">'}]};
+  const rows=bundle.plan(data,{id:0,name:'Rain'}, {id:'0',name:'Harbor',entries:[{id:0,content:'Rule'}]},
+    {name:'Rain',packs:['0'],expressions:[],quickReplies:[],regexScripts:[data.regexScripts[0].id]});
+  assert.equal(rows.some(row=>row.script),false);
+  const [file]=await bundle.materialize(rows,makeCard);
+  const rule=pack.cardData(file.bytes).data.extensions.regex_scripts[0];
+  assert.equal(rule.runOnEdit,false);
+  const old={data:{extensions:{regex_scripts:[{id:'author',vendor:7}]}}};
+  const next=pack.mergeCard(old,pack.cardData(file.bytes));
+  assert.deepEqual(next.data.extensions.regex_scripts,[...old.data.extensions.regex_scripts,rule]);
+  assert.equal(pack.scopeStickers(file.bytes,[],[{character:'Rain',name:'joy.png'}]).scope,undefined);
+});

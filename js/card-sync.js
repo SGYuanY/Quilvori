@@ -465,6 +465,46 @@
             result.name = String(plan.library.name || '') + ' · World Book';
         return { ...result, id: plan.book?.id ?? 'book_sync_' + String(plan.library.id), entries };
     }
+    // A disk edit can split an embedded book shared by multiple characters.
+    // Rebind the selected character's existing display script in place. Never
+    // claim an unrelated rule by matching a title or an entry number alone.
+    function splitStickerBook(library, card, original, book) {
+        const { byId, sameId, idKey } = root.TAStore;
+        const owners = new Map();
+        function moved(row) {
+            const source = row.workSource;
+            if (!object(source) || !sameId(source.characterId, card.id) || !sameId(source.bookId, original.id) ||
+                !(sameId(source.stickerPackId, card.stickerPackId) || sameId(source.stickerPackId, original.stickerPackId)))
+                return;
+            const pack = byId(library.stickerPacks, source.stickerPackId);
+            if (pack)
+                return { ...source, characterId: card.id, bookId: book.id, stickerPackId: pack.id };
+        }
+        const entries = book.entries.map(entry => {
+            const workSource = moved(entry);
+            if (!workSource)
+                return entry;
+            const key = idKey(workSource.stickerPackId);
+            if (!owners.has(key))
+                owners.set(key, []);
+            owners.get(key).push(entry);
+            return { ...entry, workSource };
+        });
+        const regexScripts = library.regexScripts.map(script => {
+            const workSource = moved(script);
+            if (!workSource)
+                return script;
+            const linked = owners.get(idKey(workSource.stickerPackId)), ids = obj(script.workSource).entryIds;
+            if (!linked || ids != null && !Array.isArray(ids))
+                return script;
+            const entry = Array.isArray(ids) && ids.length ? (ids.length === 1 && byId(linked, ids[0])) :
+                (linked.length === 1 && linked[0]);
+            if (!entry)
+                return script;
+            return { ...script, workSource: { ...workSource, entryIds: [entry.id] } };
+        });
+        return { book: { ...book, entries }, regexScripts };
+    }
     function updateCredit(work, attribution) {
         const provenance = without(obj(work.source), ['author', 'postUrl', 'license', 'catalogId']);
         const source = { ...provenance, ...obj(attribution) };
@@ -650,7 +690,7 @@
     }
     const portraitBytes = (input) => root.TAPng.portraitBytes(bytesOf(input));
     const portraitFingerprint = (input) => root.TAPng.portraitFingerprint(bytesOf(input));
-    Object.assign(globalThis, { TACardSync: { review, resolve, decode, encode, select, validate, same, portraitBytes, portraitFingerprint } });
+    Object.assign(globalThis, { TACardSync: { review, resolve, decode, encode, select, validate, same, portraitBytes, portraitFingerprint, splitStickerBook } });
 })();
 (function(root) {
   'use strict';
@@ -826,7 +866,9 @@
         candidate.worldBooks=lib.worldBooks.map(item=>item.id===existing.id?job.book:item);
       }else{
         if(existing)throw fault('sync.staleWork');
-        candidate.worldBooks=[job.book,...lib.worldBooks];
+        const split=snapshot.book && core().splitStickerBook(lib,job.card,snapshot.book,job.book);
+        candidate.worldBooks=[split?.book ?? job.book,...lib.worldBooks];
+        if(split)candidate.regexScripts=split.regexScripts;
       }
     }
     if(asset) {
@@ -915,11 +957,11 @@
     if(view.decoded.needsVariant)job.fileChanges.push({side:'file',path:'PNG · chara / ccv3',after:view.variant});
     if(result.book && !same(snapshot.book,result.book)) {
       const existing=snapshot.book;
-      job.replaceBook=!!existing && record?.ownedBookId===existing.id && exclusive(snapshot.card.id,existing.id) &&
+      job.replaceBook=!!existing && root.TAStore.sameId(record?.ownedBookId,existing.id) && exclusive(snapshot.card.id,existing.id) &&
         !await db().worldBinding(existing.id);
       const id=job.replaceBook?existing.id:unique('worldBooks','book');
       job.book={...result.book,id};job.card.embeddedBookId=id;job.ownedBookId=id;
-    }else if(!result.book || job.ownedBookId!==snapshot.book?.id)job.ownedBookId=null;
+    }else if(!result.book || !root.TAStore.sameId(job.ownedBookId,snapshot.book?.id))job.ownedBookId=null;
     if(art && artSide==='disk'){
       job.assetId=unique('assets','asset');job.card.avatarAssetId=job.assetId;
       delete job.card.folderAvatarPending;

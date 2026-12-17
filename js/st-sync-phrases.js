@@ -2,6 +2,33 @@
 (function (root) {
   'use strict';
   const phrases={
+    '快捷回复插件已整体停用。请在酒馆中手动启用。':[
+      'Quick Reply is disabled globally. Enable it manually in SillyTavern.',
+      'クイック返信拡張機能は全体で無効です。SillyTavern で手動で有効にしてください。',
+      'Расширение Quick Reply отключено для всех персонажей. Включите его вручную в SillyTavern.',
+      '빠른 답장 확장 기능이 전체적으로 꺼져 있어요. SillyTavern에서 직접 켜 주세요.',
+      'ส่วนขยาย Quick Reply ถูกปิดไว้ทั้งระบบ โปรดเปิดด้วยตนเองใน SillyTavern'],
+    '卡内还有其他正则，请在酒馆中核对并手动授权。':[
+      'This card contains other regex scripts. Review and authorize them manually in SillyTavern.',
+      'カード内にほかの正規表現スクリプトがあります。SillyTavern で確認し、手動で許可してください。',
+      'На карточке есть и другие скрипты регулярных выражений. Проверьте их и дайте разрешение вручную в SillyTavern.',
+      '카드에 다른 정규식 스크립트도 있어요. SillyTavern에서 검토하고 직접 허용해 주세요.',
+      'การ์ดนี้มีสคริปต์ Regex อื่นด้วย โปรดตรวจสอบและอนุญาตด้วยตนเองใน SillyTavern'],
+    '勾选后将停用并保留以下旧全局规则。':[
+      'Selecting this item disables the following legacy global rules and keeps them on file.',
+      '選択すると以下の旧グローバルルールが無効になります。ルール自体は残ります。',
+      'При выборе этого пункта следующие старые глобальные правила будут отключены, но сохранятся.',
+      '선택하면 다음 기존 전역 규칙을 삭제하지 않고 꺼 둡니다.',
+      'เมื่อเลือก ระบบจะปิดกฎส่วนกลางเดิมต่อไปนี้และเก็บกฎไว้'],
+    '其他全局规则也使用这些标签。勾选后将停用并保留以下规则。':[
+      'Other global rules use the same tags. Selecting this item disables the following rules and keeps them on file.',
+      'ほかのグローバルルールも同じタグを使用しています。選択すると以下のルールが無効になり、ルール自体は残ります。',
+      'Другие глобальные правила используют те же метки. При выборе этого пункта следующие правила будут отключены, но сохранятся.',
+      '다른 전역 규칙도 같은 태그를 사용해요. 선택하면 다음 규칙을 삭제하지 않고 꺼 둡니다.',
+      'กฎส่วนกลางอื่นใช้แท็กเดียวกัน เมื่อเลือก ระบบจะปิดกฎต่อไปนี้และเก็บกฎไว้'],
+    '停用并保留旧全局规则':['Disable and retain legacy global rule','旧グローバルルールを残して無効化','Отключить и сохранить старое глобальное правило','기존 전역 규칙을 보관한 채 끄기','ปิดและเก็บกฎส่วนกลางเดิมไว้'],
+    '角色专属贴纸正则':['Character sticker regex','キャラクター専用スタンプ正規表現','Регулярное выражение для стикеров персонажа','캐릭터 전용 스티커 정규식','Regex สติกเกอร์เฉพาะตัวละคร'],
+    '关联正则脚本':['Linked regex scripts','関連する正規表現スクリプト','Связанные скрипты регулярных выражений','연결된 정규식 스크립트','สคริปต์ Regex ที่เชื่อมโยง'],
     '酒馆同步恢复成功':['SillyTavern sync recovery complete','SillyTavern 同期の復旧が完了しました','Восстановление синхронизации с SillyTavern завершено','SillyTavern 동기화 복구 완료','กู้คืนการซิงค์กับ SillyTavern สำเร็จ'],
     '酒馆同步恢复失败':['SillyTavern sync recovery failed','SillyTavern 同期を復旧できませんでした','Не удалось восстановить синхронизацию с SillyTavern','SillyTavern 동기화 복구 실패','กู้คืนการซิงค์กับ SillyTavern ไม่สำเร็จ'],
     '酒馆同步成功':["SillyTavern sync complete","SillyTavern との同期が完了しました","Синхронизация с SillyTavern выполнена","SillyTavern 동기화 완료","ซิงค์กับ SillyTavern สำเร็จ"],
@@ -91,6 +118,12 @@
   phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。关闭的提示词块将停用。资料库不会被修改。']=
     phrases['优先使用资料库中的作品，缺少的启用项按当前段落生成。仅停用有本机生成或同步记录的提示词块。资料库不会被修改。'];
   const templates={
+    'stSync.quickSaved':['已保存回复集 {sets} 个，已写入角色绑定 {bindings} 项。',
+      'Quick Reply sets saved ({sets}) · Character bindings written ({bindings})',
+      'クイック返信セットを {sets} 件保存し、キャラクターの関連付けを {bindings} 件書き込みました。',
+      'Сохранено наборов быстрых ответов — {sets}. Записано привязок к персонажу — {bindings}.',
+      '빠른 답장 세트 {sets}개를 저장하고 캐릭터 연결 {bindings}개를 기록했어요.',
+      'บันทึกชุดตอบกลับด่วน {sets} ชุด และบันทึกการผูกกับตัวละคร {bindings} รายการ'],
     'stSync.affected':['涉及 {count} 个文件。','Files affected ({count})','対象ファイルは {count} 件です。','Затронуто файлов — {count}.','관련 파일 {count}개.','ไฟล์ที่เกี่ยวข้อง {count} รายการ'],
     'stSync.receiptCounts':["文件新增 {filesAdded}、更新 {filesUpdated}，设置项新增 {settingsAdded}、更新 {settingsUpdated}。","Files added {filesAdded}, updated {filesUpdated}. Settings added {settingsAdded}, updated {settingsUpdated}.","ファイルは {filesAdded} 件追加、{filesUpdated} 件更新。設定は {settingsAdded} 件追加、{settingsUpdated} 件更新。","Добавлено файлов — {filesAdded}, обновлено — {filesUpdated}. Добавлено настроек — {settingsAdded}, обновлено — {settingsUpdated}.","파일 추가 {filesAdded}개, 업데이트 {filesUpdated}개. 설정 추가 {settingsAdded}개, 업데이트 {settingsUpdated}개.","เพิ่มไฟล์ {filesAdded} รายการ อัปเดต {filesUpdated} รายการ เพิ่มการตั้งค่า {settingsAdded} รายการ อัปเดต {settingsUpdated} รายการ"],
     'stSync.receiptTarget':["酒馆用户 · {user}","SillyTavern user · {user}","SillyTavern ユーザー · {user}","Пользователь SillyTavern · {user}","SillyTavern 사용자 · {user}","ผู้ใช้ SillyTavern · {user}"],

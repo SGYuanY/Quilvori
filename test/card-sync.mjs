@@ -339,3 +339,39 @@ test('public author credits merge explicitly, survive either reader, and never e
   const picked = decode(sync.encode(competing,sync.select(competing,'chara'),null,'chara'));
   assert.equal(picked.variants.ccv3.data.extensions.quilvori_source.author.name,'Second editor');
 });
+
+test('a shared embedded book split moves only this card’s sticker rule and script, retaining their identities',async()=>{
+  const env=vm.createContext({structuredClone,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,atob,btoa,URL,crypto:globalThis.crypto});
+  for(const name of ['store','entry-impact','library-actions','formats','png','world-sync','card-sync'])
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
+  const disk=embeddedCard(),{card,book}=library(disk),source={characterId:'0',bookId:'0',stickerPackId:'0',vendor:4};
+  const second={...source,characterId:'reader'};
+  card.stickerPackId='0';
+  book.entries[0].workSource=source;
+  book.entries[1].workSource=second;
+  const owned={id:0,stId:'quilvori-sticker-original',scriptName:'Display',workSource:{...source,entryIds:['0']}};
+  const other={id:'other',scriptName:'Display',workSource:{...second,entryIds:[1]}};
+  const stale={id:'stale',scriptName:'Display',workSource:{...source,entryIds:[1]}};
+  const state={lib:env.TAStore.verify({characters:[card,{...card,id:'reader',name:'Reader'}],worldBooks:[book],
+    stickerPacks:[{id:0,name:'Pack',mode:'both',stickers:[]}],regexScripts:[owned,other,stale]})};
+  const before=copy(state.lib),commit=async next=>{state.lib=next;};
+  env.TAUI={state,t:key=>key,flush:async()=>true,commitLibrary:commit,downloadBlob(){}};
+  env.TALibraryDB={database:()=>true,workBinding:async()=>null,worldBinding:async()=>null};
+  env.TAHistory={commitWorks:commit};
+  disk.data.character_book.name='New port';
+  const bytes=new TextEncoder().encode(JSON.stringify(disk));
+  const file={name:'Harbor.json',size:bytes.length,arrayBuffer:async()=>bytes.buffer};
+  const session=env.TACardSyncSession,view=await session.prepare(await session.inspect('0',file));
+  await session.apply(view,Object.fromEntries(view.rows.map(row=>[row.key,row.field==='character_book.name'?'disk':'local'])));
+  const linked=env.TAStore.byId(state.lib.worldBooks,state.lib.characters[0].embeddedBookId);
+  assert.notEqual(String(linked.id),'0');
+  assert.equal(linked.name,'New port');assert.equal(linked.entries.length,2);
+  assert.deepEqual(copy(linked.entries[0].workSource),{characterId:0,bookId:linked.id,stickerPackId:0,vendor:4});
+  assert.deepEqual(copy(linked.entries[1].workSource),second);
+  assert.deepEqual(copy(env.TAStore.byId(state.lib.worldBooks,'0')),before.worldBooks[0]);
+  assert.equal(state.lib.characters[1].embeddedBookId,0);
+  assert.equal(state.lib.regexScripts.length,3);
+  assert.deepEqual(copy(state.lib.regexScripts[0]),{...before.regexScripts[0],
+    workSource:{...linked.entries[0].workSource,entryIds:[0]}});
+  assert.deepEqual(copy(state.lib.regexScripts.slice(1)),before.regexScripts.slice(1));
+});

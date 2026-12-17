@@ -15,13 +15,24 @@
     'write-failed':'写入失败，请检查磁盘空间和权限',
   };
   const states={create:'新增',update:'更新',unchanged:'一致跳过'};
+  const quickOff='快捷回复插件已整体停用。请在酒馆中手动启用。';
+  const manualScope='卡内还有其他正则，请在酒馆中核对并手动授权。';
+  const migrate='勾选后将停用并保留以下旧全局规则。';
+  const conflict='其他全局规则也使用这些标签。勾选后将停用并保留以下规则。';
+  function notices(items,t) {
+    const notes=[];
+    if (items.some(item=>item.quickDisabled)) notes.push(t(quickOff));
+    if (items.some(item=>item.scoped && item.manual)) notes.push(t(manualScope));
+    return notes;
+  }
 
   // Count native files once. A settings.json edit or a prompt block inserted into an
   // existing preset updates a file even when every selected setting is new.
   function receipt(items, selected, settingName, t) {
     const chosen=new Set(selected), files=new Map(), settings=[], details=[];
     let expressions=0,replies=0;
-    for (const {key,path,name,state,kind,identifier} of items) {
+    for (const item of items) {
+      const {key,path,name,state,kind,identifier}=item;
       if (!chosen.has(key) || state==='unchanged') continue;
       const setting=path==='settings.json' || /\/b\d+$/.test(key);
       files.set(path,setting?'update':state);
@@ -30,14 +41,15 @@
         if (['customLabel','folderOverride','fallbackExpression','filterAvailable'].includes(kind)) expressions++;
         if (kind==='quickReplySet') replies++;
       }
-      const label=settingName(kind,name,identifier);
+      const label=settingName(kind,name,identifier,item);
       details.push([t(states[state]),path,label && label!==path && label!==path.split('/').at(-1) ? label : ''].filter(Boolean).join(' · '));
+      if (item.scoped) details.push(...[...item.migrations,...item.conflicts].map(name=>t('停用并保留旧全局规则')+' · '+name));
     }
     const filesAdded=[...files.values()].filter(state=>state==='create').length;
     const settingsAdded=settings.filter(state=>state==='create').length;
     return [t('stSync.receiptCounts',{filesAdded,filesUpdated:files.size-filesAdded,
       settingsAdded,settingsUpdated:settings.length-settingsAdded}),
-      t('stSync.bindings',{expressions,replies}),...details].join('\n');
+      t('stSync.bindings',{expressions,replies}),...notices(items,t),...details].join('\n');
   }
 
   function open(options) {
@@ -167,7 +179,8 @@
       node.apply.disabled=busy || !plan || !count;
       node.summary.textContent=t('stSync.selected',{count,total:node.items.childElementCount});
     }
-    function settingName(kind,name,identifier) {
+    function settingName(kind,name,identifier,item) {
+      if (item.scoped) return [t('角色专属贴纸正则'),identifier,name].join(' · ');
       switch (kind) {
         case 'customLabel': return t('stSync.customLabel',{label:name});
         case 'folderOverride': return t('stSync.folderOverride',{avatar:identifier,folder:name});
@@ -187,8 +200,10 @@
         state:!changed.length?'unchanged':changed.length===kit.length && changed.every(row=>row.state==='create')?'create':'update',
       });
       plan.keys=new Map();
-      const controls=[];
-      for (const {key,name,path,state,identifier,group,replaceCard,kind,requires} of rows) {
+      const controls=[], confirmed=new Set();
+      for (const item of rows) {
+        const {key,name,path,state,identifier,group,replaceCard,kind,requires,conflicts}=item;
+        const consent=!!conflicts?.length;
         const line=document.createElement('label'), input=document.createElement('input');
         line.className='check'; line.dataset.state=state;
         if (kind) line.dataset.settingKind=kind;
@@ -201,18 +216,33 @@
         input.type='checkbox'; input.value=key;
         plan.keys.set(key,group==='story'?changed.map(item=>item.key):[key]);
         input.disabled=state==='unchanged';
-        input.checked=!input.disabled && !replaceCard && !skipped.has(identity);
+        input.checked=!input.disabled && !replaceCard && !consent && !skipped.has(identity);
         input.onchange=()=>{
+          if (consent) {
+            if (input.checked) confirmed.add(key);
+            else confirmed.delete(key);
+          }
           if (input.checked) skipped.delete(identity);
           else skipped.add(identity);
           updateSelection();
         };
-        const badge=document.createElement('span'), details=raw('span',settingName(kind,name,identifier) || path);
+        const badge=document.createElement('span'), details=raw('span',settingName(kind,name,identifier,item) || path);
         badge.className='st-sync-state'; badge.textContent=t(states[state]);
         if (name && name!==path) details.append(raw('small',path));
         const hint=requires && state!=='unchanged' && raw('small','');
         if (hint) details.append(hint);
-        controls.push({key,input,requires,hint,identity,state});
+        controls.push({key,input,requires,hint,identity,state,consent});
+        if (item.quickDisabled && kind==='quickReplySet') details.append(raw('small',t(quickOff)));
+        if (item.scoped) {
+          line.dataset.scoped='';
+          if (item.manual) details.append(raw('small',t(manualScope)));
+          if (item.migrations.length) details.append(raw('small',t(migrate)+' '+item.migrations.join(' · ')));
+          if (consent) {
+            const warning=raw('small',t(conflict)+' '+conflicts.join(' · '));
+            warning.dataset.kind='error';
+            details.append(warning);
+          }
+        }
         if (group==='story') {
           line.dataset.group=group;
           details.append(raw('small',t('整套安装，跳过一致的文件。')));
@@ -228,12 +258,13 @@
       }
       plan.refreshDependencies=()=>{
         const available=new Set();
-        for (const {key,input,requires,hint,identity,state} of controls) {
+        for (const {key,input,requires,hint,identity,state,consent} of controls) {
           const ready=!requires || requires.every(group=>group.some(id=>available.has(id)));
           if (hint) {
             hint.textContent=ready?'':t('请先勾选此设置所需的资源。');
             input.disabled=!ready;
-            input.checked=ready && !skipped.has(identity);
+            if (!ready) confirmed.delete(key);
+            input.checked=ready && (!consent || confirmed.has(key)) && !skipped.has(identity);
           }
           if (ready && (input.checked || state==='unchanged')) available.add(key);
         }
@@ -276,7 +307,8 @@
       plan={data,revision:result.revision,items:result.items};
       renderLast(result.last);
       renderPlan(result.items);
-      status(result.items.some(item=>item.state!=='unchanged')?t('仅写入勾选项。取消勾选即可保留原内容。'):t('所有内容已一致。'));
+      const summary=result.items.some(item=>item.state!=='unchanged')?t('仅写入勾选项。取消勾选即可保留原内容。'):t('所有内容已一致。');
+      status([summary,...notices(result.items,t)].join(' '));
     }
     async function inspect(user=node.user.value) {
       recovery(null);
@@ -360,8 +392,16 @@
         notify(operation,message);
         throw error;
       }
-      invalidate();
       let message=recovering ? t('恢复完成。') : t(rollback?'stSync.rolledBack':'stSync.synced',{count:result.count});
+      if (!rollback) {
+        const chosen=new Set(selected);
+        const changed=plan.items.filter(item=>chosen.has(item.key) && item.state!=='unchanged');
+        const sets=changed.filter(item=>item.path.startsWith('QuickReplies/')).length;
+        const bindings=changed.filter(item=>item.kind==='quickReplySet').length;
+        if (sets || bindings) message+=' '+t('stSync.quickSaved',{sets,bindings});
+        message=[message,...notices(plan.items,t)].join(' ');
+      }
+      invalidate();
       if (result.cleanup) message+=' '+t('清理未完成，请检查列出的路径')+' · .quilvori-st-sync/';
       notify(operation,message,result);
       try { await inspect(operation.target.user); }

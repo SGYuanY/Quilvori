@@ -45,13 +45,19 @@
                     fallback: !!fallback && folded(fallback) === folded(label) };
                 verified.set(row, { source: row.dataUrl, valid: true });
                 rows.push(row);
+                return row;
             }
             catch { /* Ignore unusable file names, preserving other valid expressions. */ }
         }
         for (const id of [card.stickerPackId, book?.stickerPackId]) {
             const pack = app.TAStore.byId(lib.stickerPacks ?? [], id);
-            for (const image of pack?.stickers ?? [])
-                append(image, pack?.mode === 'chat' ? undefined : pack?.fallbackExpression);
+            const start = rows.length, labels = [];
+            for (const image of pack?.stickers ?? []) {
+                const row = append(image, pack?.mode === 'chat' ? undefined : pack?.fallbackExpression);
+                if (row)
+                    labels.push({ file: row.file, label: image.label || row.label });
+            }
+            images.TAStBundle.stickerTags(labels).forEach((tag, i) => { rows[start + i].tag = tag; });
         }
         for (const id of card.expressionAssetIds ?? [])
             append(app.TAStore.byId(lib.assets ?? [], id));
@@ -60,23 +66,43 @@
     function expressionMatcher(rows) {
         // Leave free prose alone. Besides explicit sticker tokens, authors commonly
         // mark emotions with [joy], :joy:, <emotion>joy</emotion> or a standalone tag.
-        const labels = new Map();
+        const labels = new Map(), { stickerKey } = images.TAStSyncMerge;
+        const register = (key, row) => {
+            if (!labels.has(stickerKey(key)))
+                labels.set(stickerKey(key), row);
+        };
+        // A named variant can also be a previous image's filename stem.
         for (const row of rows)
-            for (const key of [row.label, row.stem, row.file]) {
-                if (!labels.has(folded(key)))
-                    labels.set(folded(key), row);
-            }
+            if (row.tag)
+                register(row.tag, row);
+        for (const row of rows)
+            for (const key of [row.label, row.stem, row.file])
+                register(key, row);
         return (text) => {
             if (!rows.length || !text)
                 return;
+            if (/`|~{3,}/.test(text))
+                text = images.TAStatusPreview.markdownParts(text).filter((_, i) => !(i % 2)).join('\n');
             const tags = /\[(?:(?:表情|情绪|情感|sticker|emotion|expression|mood)\s*[:：]\s*)?((?:\[[^[\]\r\n]{0,255}\]|[^[\]\r\n]){1,255})\]|<(?:emotion|expression|mood|情绪|表情)>([^<>\r\n]{1,255})<\/(?:emotion|expression|mood|情绪|表情)>|<(?:emotion|expression|mood|情绪|表情)[:：]([^<>\r\n]{1,255})>|:([^:\s]{1,255}):/giu;
             let matched;
             for (const token of text.matchAll(tags)) {
                 const key = (token[1] ?? token[2] ?? token[3] ?? token[4]).trim();
-                matched = labels.get(folded(key)) ?? matched;
+                matched = labels.get(stickerKey(key)) ?? matched;
             }
-            return matched ?? (text.length <= 260 ? labels.get(folded(text.trim())) : undefined);
+            return matched ?? (text.length <= 260 ? labels.get(stickerKey(text.trim())) : undefined);
         };
+    }
+    function stickerScript(lib, card, book, script) {
+        const source = script.workSource, { byId, sameId } = app.TAStore;
+        const pack = byId(lib.stickerPacks ?? [], source?.stickerPackId);
+        if (!card || !source || !pack || !['chat', 'both'].includes(pack.mode ?? '') ||
+            !sameId(source.characterId, card.id) || source.bookId != null && !sameId(source.bookId, book?.id) ||
+            !(sameId(pack.id, card.stickerPackId) || sameId(pack.id, book?.stickerPackId)))
+            return;
+        if (!pack.stickers?.length)
+            throw Error('stale-sticker-script');
+        const stem = images.TAStBundle.portableStem(card.name ?? '', 'character');
+        return images.TAStBundle.stickerForFolder(script, pack, stem);
     }
     // The regex Worker already expanded each numbered capture. Only resolve the
     // workshop's two literal condition values, never arbitrary SillyTavern macros.
@@ -95,30 +121,14 @@
             else if (available.get(row.src) !== row.dataUrl)
                 available.set(row.src, null);
         }
-        const source = text.slice(0, preview.inputLimit), substitutions = new Map();
-        const nonce = 'data:image/png;base64,' + images.TAStore.uid();
-        // Pass only inert placeholders through the status sanitizer. Inlining a large
-        // PNG first would cut off the rest of the reply at the sanitizer's input limit.
-        const location = /(\s)src\s*=\s*(?:"(\/characters\/[^"<>]+)"|'(\/characters\/[^'<>]+)'|(\/characters\/[^\s"'<>]+))/gi;
-        const pending = source.replace(/<img\s[^<>]*>/gi, tag => tag.replace(location, (all, space, a, b, c) => {
-            const data = available.get(a ?? b ?? c);
-            if (!data)
-                return all;
-            const marker = nonce + substitutions.size;
-            substitutions.set(marker, data);
-            return space + 'src="' + marker + '"';
-        }));
-        const doc = preview.srcdoc(pending, { motion });
         let remaining = 32 * 1024 * 1024;
-        return doc.replace(/<img\b[^<>]*>/g, tag => tag.replace(/ src="([^"]*)"/g, (attr, url) => {
-            const image = substitutions.get(url);
-            if (!image)
-                return safeExpression({ dataUrl: url }) ? attr : '';
-            if (image.length > remaining)
-                return '';
-            remaining -= image.length;
-            return ' src="' + image + '"';
-        }));
+        return preview.srcdoc(text, { motion, imageSource(src) {
+                const image = available.get(src) ?? (safeExpression({ dataUrl: src }) ? src : undefined);
+                if (!image || image.length > remaining)
+                    return;
+                remaining -= image.length;
+                return image;
+            } });
     }
     const app = globalThis;
     const validId = (value) => typeof value === 'string' && !!value.trim() || typeof value === 'number' && Number.isSafeInteger(value);
@@ -173,7 +183,8 @@
         return item;
     }
     function buildTurn(session, library) {
-        const card = resolve(library.characters, session.cardId), book = resolve(library.worldBooks, session.bookId);
+        const card = resolve(library.characters, session.cardId);
+        const book = images.TAStBundle.stickerBook(library, card, resolve(library.worldBooks, session.bookId));
         const persona = resolve(library.personas, session.personaId), preset = resolve(library.promptPresets, session.presetId);
         const messages = session.messages.map(({ role, content }) => ({ role, content }));
         const speaker = card?.name ?? '';
@@ -380,7 +391,7 @@
             Array.isArray(v.storyChoices) && v.storyChoices.every(c => object(c) && integer(c.index) && c.index < count &&
             validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
     }
-    Object.assign(globalThis, { TAPlaytest: { safeExpression, expressionRows, expressionMatcher, stickerBranches, stickerDocument,
+    Object.assign(globalThis, { TAPlaytest: { safeExpression, expressionRows, expressionMatcher, stickerScript, stickerBranches, stickerDocument,
             greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, finishTurn,
             regenerateState, addSwipe, selectSwipe, markCaseSaved, previewExample, appendExample, editMessage, toDialogueTest, validSession } });
 })();
@@ -688,19 +699,20 @@
     return box;
   }
   // Only explicit choices override the links of the current card and book.
-  function checklist(kind,rows,linked,change){
+  function checklist(kind,rows,linked,change,allowed=()=>true){
     const box=details(tr(kind==='regex'?'试聊启用资料库正则':'试聊快捷回复集')),list=el('div',null,'playtest-options');
     box.className='assembler-fold';box.hidden=!rows.length;
     if(kind==='regex')box.dataset.playtestRegexPicker='';
     else box.dataset.playtestQuickPicker='';
-    const count=el('small',null,'help'),selected=()=>rows.filter(row=>byId(filters[kind],row.id)?.checked ?? linked(row));
+    const count=el('small',null,'help'),selected=()=>rows.filter(row=>allowed(row) && (byId(filters[kind],row.id)?.checked ?? linked(row)));
     const refresh=()=>{count.textContent=' · '+selected().length+' / '+rows.length;};
     box.firstChild.append(count);box.append(list);
     for(const row of rows){
       const label=el('label',null,'check'),check=el('input');check.type='checkbox';
       if(kind==='regex')check.dataset.playtestRegex=row.id;
       else check.dataset.playtestQuickSet=row.id;
-      check.checked=byId(filters[kind],row.id)?.checked ?? linked(row);
+      check.disabled=!allowed(row);
+      check.checked=!check.disabled && (byId(filters[kind],row.id)?.checked ?? linked(row));
       check.onchange=()=>{
         filters[kind]=filters[kind].filter(item=>!root.TAStore.sameId(item.id,row.id));
         filters[kind].push({id:row.id,checked:check.checked});
@@ -755,16 +767,17 @@
     function paint(row){
       if(!row || row===selected)return;
       selected=row;
-      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.label;
+      portrait.src=row.dataUrl;portrait.alt=caption.textContent=row.tag ?? row.label;
       for(const [index,button] of [...buttons.children].entries()){
         button.setAttribute('aria-pressed',String(rows[index]===row));
       }
     }
     const counts=new Map();
-    for(const row of rows)counts.set(row.label,(counts.get(row.label) || 0)+1);
+    for(const row of rows)counts.set(row.tag ?? row.label,(counts.get(row.tag ?? row.label) || 0)+1);
     for(const row of rows){
-      const button=action('expression',counts.get(row.label)>1?row.file:row.label,()=>paint(row));
-      button.dataset.noTranslate='';button.dataset.playtestExpression=row.label;button.title=row.file;
+      const tag=row.tag ?? row.label;
+      const button=action('expression',counts.get(tag)>1?row.file:tag,()=>paint(row));
+      button.dataset.noTranslate='';button.dataset.playtestExpression=tag;button.title=row.file;
       buttons.append(button);
     }
     const info=el('div'),head=el('div',null,'row');
@@ -799,13 +812,15 @@
         // Keep both capture substitution and trimming in the disposable Worker.
         const replacement={playtest:true,replaceString:String(script.replaceString ?? ''),
           trimStrings:Array.isArray(script.trimStrings)?script.trimStrings:[]};
-        const [trial]=await runner.run(script.findRegex,[text],replacement);
+        const sticker=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-');
+        const parts=sticker?root.TAStatusPreview.markdownParts(text):[text];
+        const trials=await runner.run(script.findRegex,parts.filter((_,i)=>!(i%2)),replacement);
         if(!active())return;
-        if(!trial.ok)throw Error(trial.error);
-        if(!trial.matches.length)continue;
+        const failed=trials.find(trial=>!trial.ok);
+        if(failed)throw Error(failed.error);
+        if(!trials.some(trial=>trial.matches.length))continue;
         hits++;
-        text=script.workSource?.stickerPackId!=null || String(script.stId ?? script.id).startsWith('quilvori-sticker-')
-          ? core.stickerBranches(trial.replaced) : trial.replaced;
+        text=sticker?parts.map((part,i)=>i%2?part:core.stickerBranches(trials[i/2].replaced)).join(''):trials[0].replaced;
         if(text.length>root.TAStatusPreview.inputLimit){
           text=text.slice(0,root.TAStatusPreview.inputLimit);
           errors.push(tr('预览已达到长度或复杂度上限。'));
@@ -852,19 +867,30 @@
   }
   function displayTools(history,rows,lib,card,book,expressions){
     const embedded=card?.stMetadata?.extensions?.regex_scripts;
-    const local=Array.isArray(embedded)?embedded:[];
+    const managed=lib.regexScripts.filter(script=>script.workSource?.stickerPackId!=null);
+    // When the current card has its own exported copy, prefer the live workshop link.
+    const local=(Array.isArray(embedded)?embedded:[]).filter(item=>!root.TAStSyncMerge.stickerParts(item) ||
+      !managed.some(script=>root.TAStore.sameId(script.workSource.characterId,card?.id) &&
+        root.TAStore.sameId(item.id,script.stId ?? script.id)));
     const available=lib.regexScripts.filter(script=>(applies(script,'assistant') || applies(script,'user')) &&
       !local.some(item=>root.TAStore.sameId(item?.id,script.id)));
-    const linked=script=>{
-      const source=script.workSource,pack=byId(lib.stickerPacks,source?.stickerPackId);
-      return pack && ['chat','both'].includes(pack.mode) && root.TAStore.sameId(source.characterId,card?.id) &&
-        (source.bookId==null || root.TAStore.sameId(source.bookId,book?.id)) &&
-        (root.TAStore.sameId(pack.id,card?.stickerPackId) || root.TAStore.sameId(pack.id,book?.stickerPackId));
-    };
-    const picker=checklist('regex',available,linked,render);
+    const prepared=new Map();
+    let stale=false;
+    for(const script of managed){
+      try{
+        const copy=core.stickerScript(lib,card,book,script);
+        if(copy)prepared.set(script,copy);
+      }catch{stale=true;}
+    }
+    const picker=checklist('regex',available,row=>prepared.has(row),render,
+      row=>row.workSource?.stickerPackId==null || prepared.has(row));
     const modes=el('div',null,'playtest-modes'),runners=[];
     for(const id of ['rendered','raw']){
       const button=action(id,tr(id==='raw'?'原始文本':'渲染效果'),()=>{raw=id==='raw';render();});modes.append(button);
+    }
+    if(stale){
+      const warning=el('small',tr('添加、改名或删除后，请重新生成贴纸规则。'),'help');
+      warning.setAttribute('role','alert');modes.append(warning);
     }
     let generation=0;
     function cancel(){
@@ -874,11 +900,11 @@
     }
     function render(){
       cancel();
-      for(const button of modes.children){
+      for(const button of modes.querySelectorAll('button')){
         const pressed=(button.dataset.playtestAction==='raw')===raw;
         button.setAttribute('aria-pressed',String(pressed));button.classList.toggle('btn-primary',pressed);
       }
-      const scripts=[...picker.selected(),...local],queue=[],current=generation;
+      const scripts=[...picker.selected().map(row=>prepared.get(row) ?? row),...local],queue=[],current=generation;
       const active=()=>current===generation && history.isConnected;
       const options=JSON.stringify(scripts.map(s=>s && [s.scriptName,s.findRegex,s.replaceString,s.disabled,s.placement,
         s.markdownOnly,s.promptOnly,s.minDepth,s.maxDepth,s.trimStrings,s.stId ?? s.id,s.workSource?.stickerPackId]));

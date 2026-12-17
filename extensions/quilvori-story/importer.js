@@ -15,7 +15,7 @@ const itemName = row => ['enableExtension', 'filterAvailable'].includes(row.type
 function errorInfo(error) {
     const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate',
         'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as',
-        'folder-skipped', 'binding-skipped', 'preset-changed'].includes(error.code)
+        'folder-skipped', 'binding-skipped', 'preset-changed', 'invalid-card', 'replacement-required'].includes(error.code)
         ? error.code : 'request-failed';
     const issue = { code, message: error.message === code ? '' : error.message };
     if (error.backup) issue.backup = error.backup;
@@ -55,7 +55,7 @@ function emit(ctx, type, ...args) {
 
 function form(image, fields, filename) {
     const body = new FormData();
-    body.append('avatar', new Blob([image.base64 ? pack.bytes(image) : image.bytes], { type: image.mime }), filename);
+    if (image) body.append('avatar', new Blob([image.base64 ? pack.bytes(image) : image.bytes], { type: image.mime }), filename);
     for (const [key, value] of Object.entries(fields)) {
         if (value == null) continue;
         if (Array.isArray(value)) {
@@ -65,41 +65,27 @@ function form(image, fields, filename) {
     return body;
 }
 
-// Native edits rebuild many fields. Preserve metadata omitted by the pack,
-// including unknown nested extension fields, without merging arrays by index.
-function overlay(original, incoming) {
-    const record = value => value && typeof value === 'object' && !Array.isArray(value);
-    if (!record(incoming)) return incoming;
-    const result = record(original) ? { ...original } : {};
-    for (const [key, value] of Object.entries(incoming)) {
-        if (['__proto__', 'constructor', 'prototype'].includes(key)) fail('unavailable');
-        result[key] = overlay(result[key], value);
-    }
-    return result;
+// Normalize ST's materialized defaults on both sides *after* merging. A
+// supplied empty field still differs from its previous nonempty value.
+function authoredData(card) {
+    const data = { ...card.data }, ext = { ...data.extensions };
+    delete ext.fav;
+    if (ext.world === '') delete ext.world;
+    if (Number(ext.talkativeness) === 0.5) delete ext.talkativeness;
+    if (pack.sameValue(ext.depth_prompt, { prompt: '', depth: 4, role: 'system' })) delete ext.depth_prompt;
+    data.extensions = ext;
+    for (const key of ['personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'creator',
+        'character_version', 'system_prompt', 'post_history_instructions']) if (data[key] === '' || data[key] == null) delete data[key];
+    if (data.character_version != null) data.character_version = String(data.character_version);
+    for (const key of ['tags', 'alternate_greetings']) if (data[key]?.length === 0) delete data[key];
+    return data;
 }
 
-// SillyTavern re-encodes the PNG and fills in private/session fields on import.
-// Compare the authored card data and actual pixels before offering an update.
-async function sameCharacter(bytes, incoming) {
-    if (sameBytes(bytes, incoming)) return true;
+// SillyTavern may re-encode a PNG. Avoid a canvas decode if the portrait
+// chunks are identical, even if it stripped private metadata on export.
+async function samePortrait(bytes, incoming) {
+    if (sameBytes(bytes, incoming) || sameBytes(pack.portraitBytes(bytes), pack.portraitBytes(incoming))) return true;
     if (!globalThis.createImageBitmap || !globalThis.OffscreenCanvas) return false;
-    function data(raw) {
-        const { data } = pack.cardData(raw);
-        // The native edit route materializes default fields even when omitted.
-        if (data.extensions) {
-            delete data.extensions.fav;
-            if (data.extensions.world === '') delete data.extensions.world;
-            if (Number(data.extensions.talkativeness) === 0.5) delete data.extensions.talkativeness;
-            if (pack.sameValue(data.extensions.depth_prompt, { prompt: '', depth: 4, role: 'system' })) delete data.extensions.depth_prompt;
-            if (!Object.keys(data.extensions).length) delete data.extensions;
-        }
-        for (const key of ['personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'creator',
-            'character_version', 'system_prompt', 'post_history_instructions']) if (data[key] === '') delete data[key];
-        for (const key of ['tags', 'alternate_greetings']) if (data[key]?.length === 0) delete data[key];
-        return data;
-    }
-    const before = data(bytes);
-    if (!pack.sameValue(before, overlay(before, data(incoming)))) return false;
     async function pixels(raw) {
         const image = await createImageBitmap(new Blob([raw], { type: 'image/png' }));
         try {
@@ -119,8 +105,7 @@ async function sameCharacter(bytes, incoming) {
 // the native edit route for an existing avatar so no intermediate write can
 // replace its current chat or favourite. Do not ask ST to import a linked
 // world over the embedded book. The link itself is kept in extensions.
-function editCharacter(character, avatar, old) {
-    const card = overlay(pack.cardData(old.bytes), pack.cardData(pack.bytes(character)));
+function editCharacter(character, avatar, old, card) {
     const data = card.data, extensions = { ...data.extensions, fav: old.fav };
     const depth = extensions.depth_prompt;
     return form(character, {
@@ -150,8 +135,28 @@ async function readCharacter(host, avatar, occupied) {
     const bytes = await request(host, '/api/characters/export', { avatar_url: avatar, format: 'png' }, 'bytes');
     const current = await request(host, '/api/characters/get', { avatar_url: avatar });
     if (current.avatar !== avatar || typeof current.chat !== 'string') fail('unavailable');
+    const card = pack.cardData(bytes);
+    const name = card?.data?.name;
+    const names = new Set([name, card?.name, current.name, current.data?.name, local?.name, local?.data?.name]
+        .filter(value => typeof value === 'string'));
+    if (typeof name !== 'string' || !name.trim() || (card.name != null && card.name !== name)) {
+        fail('invalid-card', [avatar, ...names].join(' · '));
+    }
+    if (names.size !== 1 || current.name !== name || current.data?.name !== name) fail('stale', [avatar, ...names].join(' · '));
     if (local && (local.chat !== current.chat || favorite(local) !== favorite(current))) fail('stale');
-    return { bytes, chat: current.chat, fav: favorite(current), create_date: current.create_date };
+    return { bytes, card, data: current.data, chat: current.chat, fav: favorite(current), create_date: current.create_date };
+}
+
+async function verifiedCard(ctx, avatar, candidate, old, error = 'refresh-failed') {
+    const stored = await request(ctx, '/api/characters/get', { avatar_url: avatar });
+    const row = ctx.characters.find(item => item.avatar === avatar);
+    const scripts = row?.data?.extensions?.regex_scripts;
+    if (!row || stored.avatar !== avatar || stored.name !== candidate.data.name || row.name !== stored.name ||
+        !pack.sameValue(authoredData(stored), authoredData(candidate)) ||
+        ((!row.shallow || scripts !== undefined) && !pack.sameValue(scripts, candidate.data.extensions?.regex_scripts)) ||
+        (!row.shallow && row.data?.description !== candidate.data.description) ||
+        (old && [row, stored].some(item => item.chat !== old.chat || favorite(item) !== old.fav))) fail(error);
+    return stored;
 }
 
 function presetRegistry(ctx) {
@@ -327,10 +332,10 @@ async function readWorld(ctx, name, cache) {
     return data;
 }
 
-async function verifyImage(filename, image) {
+async function verifyImage(filename, image, prepared) {
     let timer;
     try {
-        const bytes = pack.bytes(image);
+        const bytes = prepared ?? pack.bytes(image);
         await pack.verifyImage(filename, bytes);
         if (!globalThis.createImageBitmap) return;
         const blob = new Blob([bytes], { type: image.mime });
@@ -393,14 +398,15 @@ async function writeSprite(host, image, old, ready) {
 
 // QuickReplySettings.from() replaces nested records with classes and links to
 // live sets. Snapshot just these settings through their native JSON contract.
-function settingsSnapshot(ctx, adapters, patch) {
+function settingsSnapshot(ctx, adapters, patch, scope) {
     const settings = ctx.extensionSettings;
     if (!settings || !(adapters.saveSettings || ctx.saveSettings || ctx.saveSettingsDebounced)) fail('unavailable');
     const snapshot = {};
-    if (patch.regex) {
+    if (patch.regex || scope) {
         snapshot.regex = settings.regex ?? [];
         if (Array.isArray(settings.regex_presets)) snapshot.regex_presets = settings.regex_presets;
     }
+    if (scope) snapshot.character_allowed_regex = settings.character_allowed_regex ?? [];
     if (patch.expressionConfig) {
         snapshot.expressions = settings.expressions;
         if (patch.expressionConfig.folderOverride) snapshot.expressionOverrides = settings.expressionOverrides;
@@ -531,22 +537,43 @@ function spriteFolder(target, folder) {
 }
 
 function stickerScript(script) {
-    return typeof script.id === 'string' && script.id.startsWith('quilvori-sticker-')
+    return typeof script?.id === 'string' && script.id.startsWith('quilvori-sticker-')
         && script.markdownOnly && !script.promptOnly && script.substituteRegex === 0 && pack.sameValue(script.placement, [2])
         && script.findRegex.startsWith('/(\\[)(?:表情|sticker):') && script.findRegex.endsWith('\\]/gi');
 }
 
 function remapStickers(scripts, target) {
     // Match only complete workshop image tags referencing reviewed files.
-    const folder = encodeURIComponent(target.original);
-    const replacement = encodeURIComponent(stem(target.avatar));
-    const files = new Set(target.images.filter(({ image }) => image.character === target.original)
-        .map(({ image }) => encodeURIComponent(image.name)));
-    const tag = /<img class="quilvori-sticker" src="\/characters\/([^"/]+)\/([^"/]+)" alt="[^"<>]*">/g;
+    const files = new Map();
+    for (const { image } of target.images) {
+        const folder = spriteFolder(target, image.character);
+        const path = name => '/characters/' + encodeURIComponent(name) + '/' + encodeURIComponent(image.name);
+        if (folder !== image.character) files.set(path(image.character), path(folder));
+    }
+    const tag = /<img class="quilvori-sticker" src="(\/characters\/[^"/]+\/[^"/]+)" alt="[^"<>]*">/g;
     return scripts.map(script => !stickerScript(script) ? script : { ...script,
-        replaceString: script.replaceString.replace(tag, (match, dir, file) => dir === folder && files.has(file)
-            ? match.replace('/characters/' + folder + '/', () => '/characters/' + replacement + '/') : match),
+        replaceString: script.replaceString.replace(tag, (match, path) => files.has(path)
+            ? match.replace(path, () => files.get(path)) : match),
     });
+}
+
+// A suffix is known only after creation. Re-read the newly allocated card
+// before a metadata-only edit and change only paths in the verified rules.
+async function followStickerSuffix(ready, target, avatar, saved) {
+    const scripts = remapStickers(target.scope.scripts, { ...target, avatar });
+    if (pack.sameValue(scripts, target.scope.scripts)) return;
+    const current = await readCharacter(ready(), avatar, new Set());
+    if (!current || current.chat !== saved.chat || current.fav !== favorite(saved) || current.create_date !== saved.create_date ||
+        !pack.sameValue(current.data, saved.data) || !pack.sameValue(authoredData(current.card), authoredData(saved))) fail('stale');
+    const updated = pack.mergeCard(current.card, { data: { extensions: { regex_scripts: scripts } } });
+    const scope = { ...target.scope, scripts };
+    pack.checkStickerScope(scope, updated);
+    if (scope.manual !== target.scope.manual) fail('stale');
+    await request(ready(), '/api/characters/edit', editCharacter(null, avatar, current, updated), 'empty');
+    await ready().getCharacters();
+    await verifiedCard(ready(), avatar, updated, current);
+    target.candidate = updated;
+    target.scope = scope;
 }
 
 function settingsPatch(source, target) {
@@ -558,7 +585,7 @@ function settingsPatch(source, target) {
         if (folder) patch.expressionConfig.folderOverride = spriteFolder(target, folder);
     }
     if (source.quickReplyBindings) patch.quickReplyBindings = source.quickReplyBindings;
-    if (target.avatar && (patch.expressionConfig || patch.quickReplyBindings)) patch.avatar = target.avatar;
+    if (target.avatar && (patch.expressionConfig || patch.quickReplyBindings || target.scope)) patch.avatar = target.avatar;
     if (target.avatar && patch.regex && stem(target.avatar) !== target.original) {
         patch.regex = remapStickers(patch.regex, target);
     }
@@ -567,17 +594,21 @@ function settingsPatch(source, target) {
 
 function reviewSettings(ctx, adapters, source, target, items) {
     const patch = settingsPatch(source, target);
-    const rows = pack.settings({}, patch).items.map(({ key, kind, name, identifier }) =>
+    const { scope } = target;
+    const rows = pack.settings({}, patch, undefined, scope).items.map(({ key, kind, name, identifier }) =>
         ({ key: kind + '-' + key, type: kind, name, identifier, setting: key }));
     if (!rows.length) return;
     items.push(...rows);
     try {
-        const before = settingsSnapshot(ctx, adapters, patch);
-        const review = pack.settings({ extension_settings: before }, patch);
+        const before = settingsSnapshot(ctx, adapters, patch, scope);
+        const review = pack.settings({ extension_settings: before }, patch, undefined, scope);
         for (const [i, row] of rows.entries()) {
-            row.state = review.items[i].state;
+            const { state, scoped, manual, migrations, conflicts } = review.items[i];
+            row.state = state;
+            if (scoped) Object.assign(row, { scoped, manual, migrations, conflicts });
             if (target.character?.state === 'create' && row.state === 'unchanged' &&
-                (['folderOverride', 'quickReplySet'].includes(row.type) || (row.type === 'regex' && stickerScript(patch.regex[i])))) {
+                (['folderOverride', 'quickReplySet'].includes(row.type) ||
+                    (row.type === 'regex' && (scoped ? !manual : stickerScript(patch.regex[i]))))) {
                 row.conditional = true;
             }
         }
@@ -588,108 +619,126 @@ function reviewSettings(ctx, adapters, source, target, items) {
     }
 }
 
-const available = row => row && !row.error && (row.state === 'unchanged' || row.outcome === 'packApplied');
-
-// A sprite can back a label, a fallback, the folder mapping and one or more
-// generated sticker tags. Check its bytes once after uploads, including when
-// the user declined the mapping but kept individual display rules.
-function spriteChecks(ctx, target) {
-    const cache = new Map(), verified = new Map(), files = new Map(), labels = new Map();
-    for (const entry of target.images) {
-        const { character, name } = entry.image;
-        files.set('/characters/' + encodeURIComponent(character) + '/' + encodeURIComponent(name), entry);
+// Each group requires one available member. Use the same groups to guide
+// checkbox selection and to verify the actual files after ST saves them.
+function dependencies(target, settings, items, source) {
+    const needs = target.needs = new Map();
+    const { character, images, replies, scope } = target;
+    const { rows = [] } = settings ?? {};
+    const paths = new Map(), labels = new Map();
+    const folder = rows.find(row => row.type === 'folderOverride');
+    const custom = new Map(rows.filter(row => row.type === 'customLabel').map(row => [fold(row.name), row]));
+    const bindings = rows.filter(row => row.type === 'quickReplySet');
+    for (const { row, image } of images) {
+        paths.set('/characters/' + encodeURIComponent(image.character) + '/' + encodeURIComponent(image.name), row);
         try {
-            const label = fold(pack.expressionLabel(name));
+            const label = fold(pack.expressionLabel(image.name));
             if (!labels.has(label)) labels.set(label, []);
-            labels.get(label).push(entry);
-        } catch { /* A legacy image may not be registrable as a custom label. */ }
+            labels.get(label).push({ row, image });
+        } catch { /* Legacy filenames can be valid sprites without a registrable label. */ }
     }
-    async function present(entry) {
-        if (!entry || !available(entry.row)) return false;
-        if (!verified.has(entry)) {
-            const { image } = entry;
-            const character = spriteFolder(target, image.character);
-            const stored = await readSprite(ctx, { ...image, character }, cache);
-            verified.set(entry, stored?.filename === image.name && sameBytes(stored.bytes, pack.bytes(image)));
-        }
-        return verified.get(entry);
-    }
-    async function folder(name) {
-        const images = target.images.filter(({ image }) => spriteFolder(target, image.character) === name);
-        for (const image of images) if (!await present(image)) return false;
-        return images.length > 0;
-    }
-    async function any(images) {
-        for (const image of images) if (await present(image)) return true;
-        return false;
-    }
-    async function display(script) {
-        for (const [, url] of script.replaceString.matchAll(/<img class="quilvori-sticker" src="(\/characters\/[^/"]+\/[^/"]+)"/g)) {
-            if (!await present(files.get(url))) return false;
-        }
-        return true;
-    }
-    return { labels, folder, any, display };
-}
-
-async function verifyAvatar(ctx, target) {
-    if (!available(target.character)) return false;
-    const avatar = target.avatar;
-    const row = ctx.characters.find(item => item.avatar === avatar);
-    const stored = await request(ctx, '/api/characters/get', { avatar_url: avatar });
-    return row && stored.avatar === avatar && stored.name === target.original && stored.data?.description === target.description
-        && (row.shallow || row.data?.description === target.description);
-}
-
-// Revalidate even unchanged dependencies. An unchecked update, a failed
-// upload or a stale preview must never result in a new dangling reference.
-async function eligibleSettings(ctx, adapters, job, chosen, result) {
-    const { target, rows } = job;
-    const selected = new Set(chosen);
-    const skip = (row, code) => {
-        selected.delete(row);
-        row.outcome = 'packSkipped';
-        result.errors.push({ name: itemName(row), code });
-    };
-    const sprites = spriteChecks(ctx, target);
-    if (target.images.length) {
-        const custom = new Map(rows.filter(row => row.type === 'customLabel').map(row => [fold(row.name), row]));
-        for (const row of chosen) {
-            if (row.type === 'regex') {
-                const script = job.source.regexScripts[Number(row.setting.slice(1))];
-                if (stickerScript(script) && !await sprites.display(script)) skip(row, 'resource-skipped');
-            } else if (row.type === 'fallbackExpression' || row.type === 'customLabel') {
-                const key = fold(row.name), images = sprites.labels.get(key);
-                const label = custom.get(key);
-                if ((images && !await sprites.any(images)) || (label && !available(label) && !selected.has(label))) {
-                    skip(row, 'resource-skipped');
+    for (const row of rows) {
+        const groups = [];
+        if (row.scoped) {
+            groups.push([character]);
+            for (const script of scope.scripts) {
+                for (const path of pack.stickerParts(script).paths) groups.push([paths.get(path)]);
+            }
+        } else if (row.type === 'regex' && images.length) {
+            const script = source.regexScripts[Number(row.setting.slice(1))];
+            if (stickerScript(script)) {
+                for (const [, url] of script.replaceString.matchAll(/<img class="quilvori-sticker" src="(\/characters\/[^/"]+\/[^/"]+)"/g)) {
+                    groups.push([paths.get(url)]);
                 }
-            } else if (row.type === 'filterAvailable' && !await sprites.any(target.images)) skip(row, 'resource-skipped');
-        }
+            }
+        } else if (row.type === 'folderOverride') {
+            groups.push([character], images.filter(({ image }) => image.character === row.name).map(item => item.row));
+        } else if (row.type === 'fallbackExpression' || row.type === 'customLabel') {
+            const key = fold(row.name), matches = labels.get(key);
+            if (matches) groups.push(matches.filter(({ image }) => row.type !== 'fallbackExpression' ||
+                !folder || image.character === folder.name).map(item => item.row));
+            if (row.type === 'fallbackExpression') {
+                if (custom.has(key)) groups.push([custom.get(key)]);
+                if (folder) groups.push([folder]);
+            }
+        } else if (row.type === 'filterAvailable' && images.length) groups.push(images.map(item => item.row));
+        else if (row.type === 'quickReplySet') groups.push([character], [replies.get(row.name)?.row]);
+        else if (row.type === 'enableExtension') groups.push(bindings);
+        if (groups.length) needs.set(row, groups);
     }
-    const folder = chosen.find(row => row.type === 'folderOverride');
-    const enable = chosen.find(row => row.type === 'enableExtension');
-    const bindings = rows.filter(row => row.type === 'quickReplySet' &&
-        (selected.has(row) || (enable && row.state === 'unchanged' && row.identifier === target.avatar)));
-    if (!folder && !enable && !bindings.length) return selected;
-    const verified = await verifyAvatar(ctx, target);
-    if (folder) {
-        folder.name = spriteFolder(target, folder.name);
-        if (!verified || !await sprites.folder(folder.name)) skip(folder, 'folder-skipped');
-    }
-    let bound = false;
-    for (const row of bindings) {
-        const entry = target.replies.get(row.name);
-        if (verified && available(entry?.row) && (ctx.quickReplyApi ?? globalThis.quickReplyApi)?.getSetByName) {
-            const current = (await quickRegistry(ctx, adapters)).read(entry.set);
-            if (current && pack.sameValue(current.stored, current.incoming)) {
-                bound = true;
-                continue;
+
+    // A filename collision or unreadable card must not redirect any of its
+    // resources. Independent presets, books and ordinary scripts stay usable.
+    if (character?.replaceCard || character?.error) {
+        const books = [target.original, ...[target.candidate, target.incoming, target.saved?.card].flatMap(card =>
+            [card?.data?.extensions?.world, card?.data?.character_book?.name])];
+        for (const row of items) {
+            if (row.type === 'expression' || (row.type === 'world' && books.includes(row.name)) ||
+                (row.type === 'quick' && source.quickReplyBindings?.sets.includes(row.name)) ||
+                (row.setting && (row.type !== 'regex' || row.setting === 'scope' || stickerScript(source.regexScripts?.[Number(row.setting.slice(1))])))) {
+                row.requiresReplacement = true;
+                needs.set(row, [[character], ...(needs.get(row) ?? [])]);
             }
         }
-        if (selected.has(row)) skip(row, 'binding-skipped');
     }
-    if (enable && !bound) skip(enable, 'binding-skipped');
+}
+
+function dependencyIssue(row, target) {
+    if (row.type === 'folderOverride') return 'folder-skipped';
+    if (row.type === 'quickReplySet' || row.type === 'enableExtension') return 'binding-skipped';
+    if (row.type === 'fallbackExpression' && target.needs.get(row)?.some(([dep]) => dep?.type === 'folderOverride')) {
+        return 'fallback-skipped';
+    }
+    if (row.scoped) return 'scope-skipped';
+    return 'resource-skipped';
+}
+
+// Verify each shared dependency once, stopping at the first usable variant.
+// In particular an upload response alone is not evidence of a saved sprite.
+async function eligibleSettings(ctx, adapters, job, chosen, result) {
+    const { target } = job;
+    const selected = new Set(chosen), cache = new Map(), checked = new Map();
+    const sprites = new Map(target.images.map(item => [item.row, item.image]));
+    const renamed = target.avatar && stem(target.avatar) !== target.original;
+    async function verify(row) {
+        if (!row || row.error) return false;
+        const unchanged = row.state === 'unchanged' && !(renamed && row.conditional);
+        if (row.setting) {
+            if (!unchanged && !selected.has(row)) return false;
+            for (const group of target.needs.get(row) ?? []) {
+                let found = false;
+                for (const member of group) if (await usable(member)) { found = true; break; }
+                if (!found) return false;
+            }
+            return true;
+        }
+        if (!unchanged && !['packApplied', 'unchanged'].includes(row.outcome)) return false;
+        if (row.type === 'character') {
+            await verifiedCard(ctx, target.avatar, target.candidate, target.saved);
+            return true;
+        }
+        if (row.type === 'quick') {
+            if (!(ctx.quickReplyApi ?? globalThis.quickReplyApi)?.getSetByName) return false;
+            const current = (await quickRegistry(ctx, adapters)).read(target.replies.get(row.name).set);
+            return current && pack.sameValue(current.stored, current.incoming);
+        }
+        const image = sprites.get(row);
+        const character = spriteFolder(target, image.character);
+        const stored = await readSprite(ctx, { ...image, character }, cache);
+        return stored?.filename === image.name && sameBytes(stored.bytes, pack.bytes(image));
+    }
+    function usable(row) {
+        if (!checked.has(row)) checked.set(row, verify(row).catch(() => false));
+        return checked.get(row);
+    }
+    // Bindings are reported before their shared enable switch.
+    for (const row of [...chosen].sort((a, b) => Number(a.type === 'enableExtension') - Number(b.type === 'enableExtension'))) {
+        if (!await usable(row)) {
+            selected.delete(row);
+            row.outcome = 'packSkipped';
+            result.errors.push({ name: itemName(row), code: dependencyIssue(row, target) });
+        } else if (row.type === 'folderOverride') row.name = spriteFolder(target, row.name);
+    }
     return selected;
 }
 
@@ -699,19 +748,27 @@ async function applySettings({ job, indices }, ready, adapters, result, onProgre
     try {
         const selected = await eligibleSettings(ready(), adapters, job, chosen, result);
         if (!selected.size) return;
+        // The image and reply checks may have awaited multiple requests.
+        // Recheck card-wide consent against both the server and the live card.
+        if ([...selected].some(row => row.scoped && !row.manual)) {
+            await verifiedCard(ready(), target.avatar, target.candidate, target.saved, 'stale');
+        }
         const ctx = ready();
         const patch = settingsPatch(source, target);
-        const current = settingsSnapshot(ctx, adapters, patch);
+        const current = settingsSnapshot(ctx, adapters, patch, target.scope);
         const keys = new Set([...Object.keys(before), ...Object.keys(current)]);
         for (const key of keys) if (!sameSetting(key, current[key], before[key])) fail('stale');
         const selection = new Set([...selected].map(row => row.setting));
-        const { data, items } = pack.settings({ extension_settings: current }, patch, selection);
+        const { data, items } = pack.settings({ extension_settings: current }, patch, selection, target.scope);
         const next = data.extension_settings;
         const fields = Object.keys(next).filter(key => next[key] !== current[key]);
         const changes = new Map(items.map(item => [item.key, item]));
         for (const row of selected) {
             const item = changes.get(row.setting);
-            if (item.identifier !== row.identifier && item.state === 'update') fail('stale');
+            if (row.scoped) {
+                if (item.manual !== row.manual || !pack.sameValue(item.conflicts, row.conflicts) ||
+                    !pack.sameValue(item.migrations, row.migrations)) fail('stale');
+            } else if (item.identifier !== row.identifier && item.state === 'update') fail('stale');
             row.identifier = item.identifier;
             if (item.state === 'unchanged') row.outcome = 'unchanged';
         }
@@ -789,28 +846,47 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         }
 
         const character = source.character;
-        const extended = !!(source.expressionConfig || source.quickReplyBindings || source.regexScripts?.some(stickerScript));
         const resources = { original: character?.stem, images: [], replies: new Map() };
+        const upload = character && { mime: character.mime, bytes: pack.bytes(character) };
+        if (upload && source.expressions?.length) {
+            const prepared = pack.scopeStickers(upload.bytes, source.regexScripts, source.expressions);
+            source.regexScripts = prepared.regex;
+            resources.scope = prepared.scope;
+            upload.bytes = prepared.bytes;
+        }
+        const extended = !!(source.expressionConfig || source.quickReplyBindings || resources.scope || source.regexScripts?.some(stickerScript));
         if (character) {
             const avatar = character.stem + '.png';
             const occupied = new Set();
             resources.avatar = avatar;
+            resources.incoming = pack.cardData(upload.bytes);
             resources.character = await add('character', [character.name], {
                 folder: character.stem,
                 read: host => readCharacter(host, avatar, occupied),
                 async diff(old) {
-                    await verifyImage(avatar, character);
-                    resources.description = pack.cardData(pack.bytes(character)).data.description;
-                    return [old == null ? 'create' : await sameCharacter(old.bytes, pack.bytes(character)) ? 'unchanged' : 'update'];
+                    await verifyImage(avatar, character, upload.bytes);
+                    const incoming = resources.incoming;
+                    resources.saved = old;
+                    if (incoming?.data?.name !== character.stem || character.name !== character.stem ||
+                        (incoming.name != null && incoming.name !== character.stem)) fail('invalid-card');
+                    const candidate = old ? pack.mergeCard(old.card, incoming) : incoming;
+                    pack.checkStickerScope(resources.scope, candidate);
+                    resources.candidate = candidate;
+                    if (!old) return ['create'];
+                    const oldName = old.card.data.name;
+                    if (oldName !== incoming.data.name) return [{ state: 'update', replaceCard: true, oldName, avatar }];
+                    const same = pack.sameValue(authoredData(old.card), authoredData(candidate)) &&
+                        await samePortrait(old.bytes, upload.bytes);
+                    return [same ? 'unchanged' : 'update'];
                 },
                 equal: (a, b) => a === b || !!(a && b && a.chat === b.chat && a.fav === b.fav
-                    && a.create_date === b.create_date && sameBytes(a.bytes, b.bytes)),
+                    && a.create_date === b.create_date && pack.sameValue(a.data, b.data) && sameBytes(a.bytes, b.bytes)),
                 async write(host, old) {
                     let actual = avatar;
                     if (old) {
-                        await request(host, '/api/characters/edit', editCharacter(character, avatar, old), 'empty');
+                        await request(host, '/api/characters/edit', editCharacter(upload, avatar, old, resources.candidate), 'empty');
                     } else {
-                        const body = form(character, { file_type: 'png' }, avatar);
+                        const body = form(upload, { file_type: 'png' }, avatar);
                         const reply = await request(host, '/api/characters/import', body);
                         if (typeof reply.file_name !== 'string' || !reply.file_name) fail('request-failed', '/api/characters/import');
                         if (reply.file_name !== character.stem) {
@@ -831,14 +907,10 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         await host.getCharacters();
                         const ctx = getContext();
                         if (actual !== avatar) pack.settings({}, { avatar: actual });
-                        const row = ctx.characters.find(item => item.avatar === actual);
-                        const stored = await request(ctx, '/api/characters/get', { avatar_url: actual });
-                        const description = resources.description;
-                        if (!row || stored.avatar !== actual || stored.data?.description !== description ||
-                            (actual !== avatar && (row.name !== character.name || stored.name !== character.name)) ||
-                            (!row.shallow && row.data?.description !== description) ||
-                            (old && [row, stored].some(item => item.chat !== old.chat || favorite(item) !== old.fav))) fail('refresh-failed');
+                        const stored = await verifiedCard(ctx, actual, resources.candidate, old);
+                        if (actual !== avatar && resources.scope) await followStickerSuffix(ready, resources, actual, stored);
                         resources.avatar = actual;
+                        resources.saved = stored;
                         if (actual !== avatar) resources.character.name = actual;
                     };
                 },
@@ -960,6 +1032,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         // Keep the v1.10 preview order. Save settings only after every
         // selected asset, including cyclic Quick Reply links, has settled.
         if (settings) jobs.push(settings);
+        dependencies(resources, settings, items, source);
         ready();
         const plan = { items: structuredClone(items) };
         pending.set(plan, { jobs, resources });
@@ -996,6 +1069,34 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         return issues;
     }
 
+    // Consent belongs to this exact preview. Neither selecting every row
+    // programmatically nor mutating the public copy can authorize a replacement.
+    function confirmReplacement(plan, confirmed) {
+        const target = pending.get(plan)?.resources;
+        if (!target?.character?.replaceCard) fail('stale');
+        target.confirmed = confirmed === true;
+    }
+
+    function blockedItems(plan, selected) {
+        const target = pending.get(plan)?.resources;
+        if (!target) fail('stale');
+        const keys = new Set(selected), blocked = new Map(), checked = new Set();
+        function usable(row) {
+            return row && !row.error && (row.state === 'unchanged' || keys.has(row.key)) &&
+                (!row.replaceCard || target.confirmed) && !blockedRow(row);
+        }
+        function blockedRow(row) {
+            if (!checked.has(row)) {
+                checked.add(row);
+                if (row.requiresReplacement && !usable(target.character)) blocked.set(row.key, 'replacement-required');
+                else if (target.needs.get(row)?.some(group => !group.some(usable))) blocked.set(row.key, dependencyIssue(row, target));
+            }
+            return blocked.has(row.key);
+        }
+        for (const row of target.needs.keys()) blockedRow(row);
+        return blocked;
+    }
+
     async function apply(plan, selected, onProgress, onResults) {
         ready();
         if (applying) fail('busy');
@@ -1004,6 +1105,10 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         const { resources } = pending.get(plan);
         const settings = groups.at(-1)?.job.source ? groups.pop() : null;
         const result = { applied: 0, errors: conflicts(plan, keys) };
+        const card = resources.character;
+        if (card?.replaceCard && keys.has(card.key) && !resources.confirmed) {
+            result.errors.push({ name: card.avatar, code: 'replacement-required' });
+        }
         pending.delete(plan);
         if (result.errors.length) return result;
         const replies = [];
@@ -1015,6 +1120,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 const type = job.rows[0].type;
                 try {
                     if (type === 'expression' && blocked === fold(job.folder)) fail('sprite-skipped');
+                    if (job.rows[0].requiresReplacement && card.outcome !== 'packApplied') fail('replacement-required');
                     // Never share a sprite directory across writes, even for
                     // consecutive images in the same character's folder.
                     const current = await job.read(ready(), new Map());
@@ -1062,5 +1168,5 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         } finally { applying = false; }
         return result;
     }
-    return { targets, preview, conflicts, apply };
+    return { targets, preview, conflicts, confirmReplacement, blockedItems, apply };
 }

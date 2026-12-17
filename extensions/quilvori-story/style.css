@@ -76,7 +76,7 @@
 #quilvori-pack [data-state="conflict"] { text-decoration: underline; color: var(--SmartThemeQuoteColor); }
 #quilvori-pack .qs-pack-backups:empty { display: none; }
 #quilvori-pack .qs-pack-backups button { margin-inline-start: .5em; }
-#quilvori-pack p, #quilvori-pack small, #quilvori-pack .qs-pack-issue { font-size: .9em; }
+#quilvori-pack p, #quilvori-pack small, #quilvori-pack .qs-pack-issue, #quilvori-pack .qs-pack-note { font-size: .9em; }
 #quilvori-pack fieldset {
   border: 0;
   margin: 0;
@@ -108,7 +108,7 @@
   color: var(--SmartThemeQuoteColor);
   font-weight: normal;
 }
-#quilvori-pack .qs-pack-issue {
+#quilvori-pack .qs-pack-issue, #quilvori-pack .qs-pack-note {
   border-inline-start: .2em solid var(--SmartThemeQuoteColor);
   margin-block: .25em;
   padding-inline-start: .5em;

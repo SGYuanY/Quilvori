@@ -604,6 +604,182 @@ globalThis.TAStPack = (function (globalThis, module) {
     };
   }
 
+  // A card update is a two-way overlay. Other arrays replace their targets,
+  // but native book entries have stable identities independent of their order.
+  function overlay(before,after) {
+    if (!object(after)) return after;
+    const result=object(before) ? {...before} : {};
+    for (const [key,value] of Object.entries(after)) {
+      if (['__proto__','constructor','prototype'].includes(key)) fail('invalid-card');
+      result[key]=overlay(result[key],value);
+    }
+    return result;
+  }
+  function indexedEntries(book) {
+    if (!object(book) || !Array.isArray(book.entries)) fail('invalid-card');
+    const entries=new Map();
+    for (const row of book.entries) {
+      const key=idKey(row?.id ?? row?.uid);
+      if (!object(row) || key===undefined || entries.has(key) ||
+          (row.uid!=null && !sameId(row.uid,key))) fail('invalid-card');
+      entries.set(key,row);
+    }
+    return entries;
+  }
+  function mergeCard(before,after) {
+    if (!object(after?.data) || (after.data.extensions!=null && !object(after.data.extensions))) fail('invalid-card');
+    const next=overlay(before,after), data=next.data, old=before?.data ?? {};
+    const ext=old.extensions ?? {}, incoming=after.data.extensions;
+    if (after.data.character_book!=null) {
+      const entries=indexedEntries(after.data.character_book);
+      const prior=old.character_book==null ? new Map() : indexedEntries(old.character_book);
+      data.character_book.entries=Array.from(entries,([id,row])=>overlay(prior.get(id),row));
+    }
+    // Empty wire defaults are emitted for a card without a linked book or
+    // depth note. Empty ordinary authored fields, including arrays, are edits.
+    if (object(data.extensions)) {
+      if (Object.hasOwn(ext,'fav')) data.extensions.fav=ext.fav;
+      if (!after.data.character_book && ext.world && !incoming?.world) data.extensions.world=ext.world;
+      if (object(ext.depth_prompt) && !incoming?.depth_prompt?.prompt) {
+        // Ignore only the empty native defaults. Both sides can still carry
+        // fields belonging to another extension inside the same object.
+        const additions=object(incoming?.depth_prompt) ? {...incoming.depth_prompt} : {};
+        for (const key of ['prompt','depth','role']) delete additions[key];
+        data.extensions.depth_prompt=overlay(ext.depth_prompt,additions);
+      }
+      if (Array.isArray(incoming?.regex_scripts) && incoming.regex_scripts.some(script=>idKey(script?.id)?.startsWith('quilvori-sticker-'))) {
+        data.extensions.regex_scripts=mergeStickerScripts(ext.regex_scripts,incoming.regex_scripts);
+      }
+    }
+    return next;
+  }
+
+  // An ID prefix alone cannot authorize scripts on a card. Recognize only
+  // the workshop's literal alternatives and numbered, display-only images.
+  function stickerParts(script) {
+    if (!text(script?.id) || !script.id.startsWith('quilvori-sticker-') || !text(script.replaceString) ||
+        !text(script.scriptName) || !script.scriptName.trim() ||
+        script.markdownOnly!==true || script.promptOnly!==false || script.substituteRegex!==0 ||
+        script.runOnEdit!==true || !sameValue(script.placement,[2]) || !sameValue(script.trimStrings,[])) return;
+    const image=/<img class="quilvori-sticker" src="(\/characters\/([^"/<>]+)\/([^"/<>]+))" alt="([^"<>]*)">/g;
+    const paths=[], patterns=[], markup=[], tags=[];
+    for (const [html,url,folder,file,alt] of script.replaceString.matchAll(image)) {
+      try {
+        if ([folder,file].some(part=>encodeURIComponent(assets().segment(decodeURIComponent(part)))!==part)) return;
+      } catch { return; }
+      if (!alt || /[${}\r\n]/.test(alt)) return;
+      const tag=alt.replace(/&#36;/g,'$').replace(/&#39;/g,"'").replace(/&#123;/g,'{').replace(/&#125;/g,'}')
+        .replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+      const literal=tag.replace(/[.*+?^${}()|[\]\\/]/g,'\\$&');
+      paths.push(url);
+      tags.push(tag);
+      patterns.push('(\\[)(?:表情|sticker):'+literal+'\\]');
+      markup.push(html);
+    }
+    if (!paths.length || script.findRegex!=='/'+patterns.join('|')+'/gi') return;
+    const expected=markup.length===1 ? markup[0] : markup.map((html,i)=>'{{if::$'+(i+1)+'::'+html+'}}').join('');
+    if (expected===script.replaceString) return {paths,tags};
+  }
+  function mergeStickerScripts(current=[],incoming) {
+    if (!Array.isArray(current) || !Array.isArray(incoming)) fail('invalid-card');
+    const byId=lookup(current,script=>idKey(script?.id)), seen=new Set(), result=current.slice();
+    for (const script of incoming) {
+      const id=idKey(script?.id);
+      if (id!==undefined && seen.has(id)) fail('duplicate');
+      seen.add(id);
+      const index=byId(id);
+      if (index===undefined) {
+        if (id!==undefined || !current.some(row=>sameValue(row,script))) result.push(script);
+      } else {
+        if (stickerParts(script) && !stickerParts(current[index])) fail('invalid-card');
+        result[index]=overlay(current[index],script);
+      }
+    }
+    return result;
+  }
+  // Legacy v1 packs carry the rule beside the card. Move only rules whose
+  // complete image set belongs to the reviewed pack into both PNG editions.
+  function scopeStickers(bytes,scripts=[],images=[]) {
+    const paths=new Set(images.map(({character,name})=>'/characters/'+encodeURIComponent(character)+'/'+encodeURIComponent(name)));
+    const verified=script=>stickerParts(script)?.paths.every(url=>paths.has(url));
+    const regex=[], embedded=[];
+    for (const script of scripts) (verified(script)?embedded:regex).push(script);
+    if (!paths.size) return {bytes,regex};
+    const variants=root.TAPng.cardVariants(bytes);
+    if (embedded.length) {
+      if (!Object.keys(variants).length) fail('invalid-card');
+      for (const card of Object.values(variants)) {
+        const ext=card.data.extensions ??= {};
+        ext.regex_scripts=mergeStickerScripts(ext.regex_scripts,embedded);
+      }
+      bytes=root.TAPng.writeCardVariants(bytes,variants);
+    }
+    const list=(variants.ccv3 ?? variants.chara)?.data?.extensions?.regex_scripts;
+    if (!Array.isArray(list)) return {bytes,regex};
+    const rules=list.filter(verified);
+    if (!rules.length) return {bytes,regex};
+    const scope={scripts:rules,manual:list.length!==rules.length};
+    for (const card of Object.values(variants)) checkStickerScope(scope,card);
+    return {bytes,regex,scope};
+  }
+  // Native consent applies to the entire card. Leave that choice to ST
+  // whenever a merged card contains another, unreviewed embedded script.
+  function checkStickerScope(scope,card) {
+    if (!scope) return;
+    const list=card?.data?.extensions?.regex_scripts;
+    const expected=new Map(scope.scripts.map(row=>[idKey(row.id),row]));
+    if (!Array.isArray(list) || list.length!==scope.scripts.length || list.length!==expected.size) {
+      scope.manual=true;
+      return;
+    }
+    for (const row of list) {
+      const id=idKey(row?.id), script=expected.get(id);
+      if (!script || !stickerParts(row) || row.findRegex!==script.findRegex || row.replaceString!==script.replaceString) {
+        scope.manual=true;
+        return;
+      }
+      expected.delete(id);
+    }
+  }
+  function stickerSettings(original,avatar,scope,selected) {
+    avatarStem(avatar);
+    const ext=extensionsOf(original,selected);
+    const allowed=section(ext,'character_allowed_regex',[]), current=section(ext,'regex',[]);
+    if (!allowed.every(text)) fail('invalid-settings');
+    const ids=new Set(scope.scripts.map(script=>idKey(script.id)));
+    const labels=new Set(scope.scripts.flatMap(script=>stickerParts(script).tags.map(stickerKey)));
+    const conflicts=[], migrations=[];
+    const regex=current.map(script=>{
+      if (script?.disabled) return script;
+      const parts=stickerParts(script);
+      if (!parts) return script;
+      if (ids.has(idKey(script.id))) migrations.push(script.scriptName);
+      else if (parts.tags.some(tag=>labels.has(stickerKey(tag)))) conflicts.push(script.scriptName);
+      else return script;
+      // Retain native IDs, preset links and unknown settings for reversal.
+      return {...script,disabled:true};
+    });
+    const enable=!scope.manual && !allowed.includes(avatar) && scope.scripts.some(row=>!row.disabled);
+    const migrate=migrations.length || conflicts.length;
+    const item={key:'scope',kind:'regex',scoped:true,identifier:avatar,manual:scope.manual,migrations,conflicts,
+      name:scope.scripts.map(row=>row.scriptName).join(' · '),state:migrate?'update':enable?'create':'unchanged'};
+    let data=original;
+    if ((enable || migrate) && included(selected,item.key) && (!conflicts.length || selected!==undefined)) {
+      const next={...ext};
+      if (migrate) next.regex=regex;
+      if (enable) next.character_allowed_regex=[...allowed,avatar];
+      data={...original,extension_settings:next};
+    }
+    return {items:[item],data};
+  }
+  // ECMAScript Canonicalize for the workshop's /i (without /u) rule.
+  function stickerKey(tag) {
+    return tag.normalize('NFC').replace(/[\s\S]/g,char=>{
+      const upper=char.toUpperCase();
+      return upper.length!==1 || (char.charCodeAt(0)>=128 && upper.charCodeAt(0)<128) ? char : upper;
+    });
+  }
+
   const depth = value => value === null || Number.isFinite(value) ||
     (text(value) && value.trim() && Number.isFinite(Number(value)));
   const regexFields = {
@@ -627,7 +803,7 @@ globalThis.TAStPack = (function (globalThis, module) {
         fail('invalid-file');
       }
       const id = idKey(script.id);
-      const index = byId(id) ?? byName(script.scriptName);
+      const index = byId(id) ?? (id?.startsWith('quilvori-sticker-') ? undefined : byName(script.scriptName));
       if ((id !== undefined && ids.has(id)) || (index !== undefined && targets.has(index))) fail('duplicate');
       ids.add(id);
       targets.add(index);
@@ -697,12 +873,12 @@ globalThis.TAStPack = (function (globalThis, module) {
     return value;
   }
   function avatarStem(avatar) {
-    if (!safeName(avatar).endsWith('.png')) fail('invalid-name');
+    if (!/\.png$/i.test(safeName(avatar))) fail('invalid-name');
     return safeName(avatar.slice(0,-4));
   }
   function expressionLabel(filename) {
     if (!/\.(png|jpe?g|webp|avif|gif)$/i.test(safeName(filename))) fail('invalid-name');
-    const stem = safeName(filename.slice(0,filename.lastIndexOf('.'))).toLowerCase();
+    const stem = safeName(filename.slice(0,filename.lastIndexOf('.'))).normalize('NFC').toLowerCase();
     return safeName(stem.match(/^(.+?)(?:[-.].*?)?$/u)?.[1] ?? stem);
   }
   function names(values, convert, defaults=[]) {
@@ -760,14 +936,27 @@ globalThis.TAStPack = (function (globalThis, module) {
     const existing = section(ext,'expressions',{}), next = {};
     if (own(config,'avatar')) avatarStem(config.avatar);
     if (own(config,'customLabels')) {
-      const labels = names(config.customLabels,value=>safeName(value),ST_DEFAULT_EXPRESSIONS);
+      const labels = names(config.customLabels,value=>safeName(value).normalize('NFC'),ST_DEFAULT_EXPRESSIONS);
       const current = section(existing,'custom',[]);
       if (!current.every(text)) fail('invalid-settings');
-      const seen = new Set(current.map(fold));
+      const positions=new Map(), removed=new Set();
+      current.forEach((value,index)=>{
+        const key=fold(value);
+        if (!positions.has(key)) positions.set(key,[]);
+        positions.get(key).push(index);
+      });
       for (const [index,label] of labels.entries()) {
-        const before = seen.has(fold(label)) ? label : undefined;
-        if (add('e'+index,'customLabel',label,label,before,label)) (next.custom ??= current.slice()).push(label);
+        const matches=positions.get(fold(label)), before=matches?.map(i=>current[i]);
+        // ST groups by literal spelling. Repair a selected decomposed family
+        // in its original position, leaving all other user labels untouched.
+        const after=before?.every(value=>value===value.normalize('NFC')) ? before : [label];
+        if (add('e'+index,'customLabel',label,label,before,after)) {
+          const list=next.custom ??= current.slice();
+          list[matches?.[0] ?? list.length]=label;
+          for (const duplicate of matches?.slice(1) ?? []) removed.add(duplicate);
+        }
       }
+      if (removed.size) next.custom=next.custom.filter((_,index)=>!removed.has(index));
     }
     if (own(config,'folderOverride')) {
       const name = avatarStem(config.avatar), path = safeName(config.folderOverride);
@@ -783,7 +972,7 @@ globalThis.TAStPack = (function (globalThis, module) {
       }
     }
     if (own(config,'fallbackExpression')) {
-      const fallback = safeName(config.fallbackExpression), before = existing.fallback_expression;
+      const fallback = safeName(config.fallbackExpression).normalize('NFC'), before = existing.fallback_expression;
       if (before!=null && !text(before)) fail('invalid-settings');
       if (add('fallbackExpression','fallbackExpression','fallback_expression',fallback,before,fallback)) next.fallback_expression=fallback;
     }
@@ -804,6 +993,7 @@ globalThis.TAStPack = (function (globalThis, module) {
     const sets = names(bindings.sets,value=>safeName(value,'.json'));
     if (!sets.length || (own(bindings,'enableExtension') && !flag(bindings.enableExtension))) fail('invalid-file');
     const ext = extensionsOf(original,selected), {add,updates,result} = changeList(original,ext,selected);
+    const inactive = section(ext,'disabledExtensions',[]).includes('quick-reply');
     const quick = section(ext,'quickReplyV2',{}), configs = section(quick,'characterConfigs',{});
     const character = section(configs,avatar,{}), list = section(character,'setList',[]);
     if (own(quick,'isEnabled') && !flag(quick.isEnabled)) fail('invalid-settings');
@@ -811,7 +1001,7 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (!text(record(row).set) || (own(row,'isVisible') && !flag(row.isVisible))) fail('invalid-settings');
     }
     const next = {};
-    if (bindings.enableExtension && add('enableExtension','enableExtension','isEnabled','true',quick.isEnabled,true)) {
+    if (!inactive && bindings.enableExtension && add('enableExtension','enableExtension','isEnabled','true',quick.isEnabled,true)) {
       next.isEnabled = true;
     }
     const find = lookup(list,row=>row.set);
@@ -831,7 +1021,7 @@ globalThis.TAStPack = (function (globalThis, module) {
         const set = legacy?.selectedPreset ?? legacy?.name ?? 'Default';
         if (!text(set)) fail('invalid-settings');
         next.config = {setList:[{set,isVisible:true}]};
-        if (!own(ext,'quickReplyV2') && !own(next,'isEnabled') && flag(legacy?.quickReplyEnabled)) {
+        if (!inactive && !own(ext,'quickReplyV2') && !own(next,'isEnabled') && flag(legacy?.quickReplyEnabled)) {
           next.isEnabled = legacy.quickReplyEnabled;
         }
       } else {
@@ -839,12 +1029,14 @@ globalThis.TAStPack = (function (globalThis, module) {
       }
       updates.quickReplyV2 = {...quick,...next};
     }
-    return result();
+    const merged=result();
+    if (inactive) for (const item of merged.items) item.quickDisabled=true;
+    return merged;
   }
 
   // The caller supplies the verified avatar at the point of application.
   // It is never an author-controlled field of a portable settings object.
-  function settings(original, patch, selected) {
+  function settings(original, patch, selected, scope) {
     fields(patch,['avatar','regex','expressionConfig','quickReplyBindings']);
     extensionsOf(original,selected);
     const target = own(patch,'avatar') ? {avatar:patch.avatar} : {};
@@ -859,6 +1051,7 @@ globalThis.TAStPack = (function (globalThis, module) {
       const result = regex(data,patch.regex,selected);
       append({data:result.data,items:result.items.map(item=>({...item,kind:'regex'}))});
     }
+    if (scope) append(stickerSettings(data,target.avatar,scope,selected));
     if (own(patch,'expressionConfig')) {
       fields(patch.expressionConfig,expressionFields);
       append(expressions(data,{...patch.expressionConfig,...target},selected));
@@ -1071,7 +1264,8 @@ globalThis.TAStPack = (function (globalThis, module) {
     return {data:chosen.size ? data : existing,items};
   }
 
-  const api = {regex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
+  const api = {portraitBytes:bytes=>root.TAPng.portraitBytes(bytes),mergeCard,mergeStickerScripts,stickerParts,scopeStickers,checkStickerScope,stickerKey,
+    regex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
     expressions,quickReplyBindings,settings,checkSettingsTargets};
   if (commonJS) module.exports = api;
   else root.TAStSyncMerge = api;

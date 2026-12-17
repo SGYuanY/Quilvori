@@ -68,7 +68,9 @@
         candidate.worldBooks=lib.worldBooks.map(item=>item.id===existing.id?job.book:item);
       }else{
         if(existing)throw fault('sync.staleWork');
-        candidate.worldBooks=[job.book,...lib.worldBooks];
+        const split=snapshot.book && core().splitStickerBook(lib,job.card,snapshot.book,job.book);
+        candidate.worldBooks=[split?.book ?? job.book,...lib.worldBooks];
+        if(split)candidate.regexScripts=split.regexScripts;
       }
     }
     if(asset) {
@@ -157,11 +159,11 @@
     if(view.decoded.needsVariant)job.fileChanges.push({side:'file',path:'PNG · chara / ccv3',after:view.variant});
     if(result.book && !same(snapshot.book,result.book)) {
       const existing=snapshot.book;
-      job.replaceBook=!!existing && record?.ownedBookId===existing.id && exclusive(snapshot.card.id,existing.id) &&
+      job.replaceBook=!!existing && root.TAStore.sameId(record?.ownedBookId,existing.id) && exclusive(snapshot.card.id,existing.id) &&
         !await db().worldBinding(existing.id);
       const id=job.replaceBook?existing.id:unique('worldBooks','book');
       job.book={...result.book,id};job.card.embeddedBookId=id;job.ownedBookId=id;
-    }else if(!result.book || job.ownedBookId!==snapshot.book?.id)job.ownedBookId=null;
+    }else if(!result.book || !root.TAStore.sameId(job.ownedBookId,snapshot.book?.id))job.ownedBookId=null;
     if(art && artSide==='disk'){
       job.assetId=unique('assets','asset');job.card.avatarAssetId=job.assetId;
       delete job.card.folderAvatarPending;
