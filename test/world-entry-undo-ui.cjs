@@ -132,4 +132,67 @@ suite('world-entry-undo',async({open,run,wait,click,input,file})=>{
   assert.deepEqual((await disk()).map(e=>e.order),[100,100,100]);assert.equal((await disk())[0].content,'Keep this draft');
   await click('#lore-undo');await idle();assert.deepEqual(await disk(),original);
   console.log('A rejected outline edit preserved the stack. Batch, typed text, move and drag each undo as one committed step.');
+
+  await open('index');
+  await run(async()=>{
+    const lib=TAStore.emptyLibrary();
+    lib.characters=[{...TACharacterEditor.create(),id:'0',name:'Navigator',embeddedBookId:0}];
+    lib.stickerPacks=[{id:0,name:'Tides',mode:'chat',stickers:[]}];
+    lib.worldBooks=[{id:0,name:'Tides',stickerPackId:'0',entries:[0,'1'].map(id=>({
+      ...TAWorldEditor.createEntry(),id,comment:'【海港】'+id,content:id===0?'甲':'乙',constant:true,
+      ...(id===0?{workSource:{characterId:0,bookId:'0',stickerPackId:0,extra:false}}:{}),
+    }))}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    TAUI.state.sel.book=0;TAUI.state.sel.entry=0;TAUI.state.loreGroupBy='ensemble';TAUI.go('lore');
+  });
+  await wait(()=>!!document.querySelector('[data-outline-down="0"]'),'unassigned identities in the editor');
+  const unassigned=await disk();
+  await click('[data-outline-down="0"]');await wait(()=>TAUI.state.lib.worldBooks[0].entries[1].id===0,'first move assigns UIDs');await idle();
+  assert.deepEqual((await disk()).map(row=>[row.id,row.stUid]),[['1',1],[0,0]]);
+  assert.deepEqual(await run(()=>TAContext.simulate(TAUI.state.lib.worldBooks[0],'',{budget:4}).selected.map(hit=>hit.entry.id)),[0]);
+  await click('#lore-undo');await idle();assert.deepEqual(await disk(),unassigned);
+  // Reserve the prior standalone, mirror, linked-card and pending file IDs.
+  await run(()=>{
+    const {worldBinding,workBinding}=TALibraryDB;
+    globalThis.restoreOutlineBindings=()=>Object.assign(TALibraryDB,{worldBinding,workBinding});
+    TALibraryDB.worldBinding=async id=>id===0?{base:{entries:{0:{}},originalData:{entries:[{id:2}]}},
+      pending:{book:{id:0,entries:[{stUid:'1'}]}}}:null;
+    TALibraryDB.workBinding=async(kind,id)=>kind==='characters' && id==='0'?{
+      base:{data:{character_book:{entries:[{id:3}]}}},pending:{book:{id:'0',entries:[{stUid:4}]}}}:null;
+  });
+  try{
+    await click('[data-outline-down="0"]');
+    await wait(()=>TAUI.state.lib.worldBooks[0].entries[1].id===0,'move with reserved IDs');await idle();
+    assert.deepEqual((await disk()).map(row=>row.stUid),[6,5]);
+    await click('[data-outline-up="0"]');
+    await wait(()=>TAUI.state.lib.worldBooks[0].entries[0].id===0,'repeat move');await idle();
+    assert.deepEqual((await disk()).map(row=>row.stUid),[5,6]);
+    await click('#lore-undo');await idle();assert.deepEqual((await disk()).map(row=>row.stUid),[6,5]);
+    await click('#lore-undo');await idle();assert.deepEqual(await disk(),unassigned);
+  }finally{await run(()=>{globalThis.restoreOutlineBindings();delete globalThis.restoreOutlineBindings;});}
+  const mode=value=>run(async value=>{
+    const target=document.querySelector('#pack-mode');target.value=value;
+    await target.onchange({target});await TAUI.flush();
+  },value);
+  await mode('sprites');
+  const paused=await disk();
+  assert.equal(paused[0].enabled,false);assert.equal(paused[0].workSource.stickerPaused,true);
+  for(const control of ['[data-toggle="0"]','#lore-editor [data-field=enabled]']){
+    await click(control);await run(()=>TAUI.flush());await idle();
+    const enabled=(await disk())[0];assert.equal(enabled.enabled,true);
+    assert.ok(!Object.hasOwn(enabled.workSource,'stickerPaused'),control);
+    await click('#lore-undo');await idle();assert.deepEqual(await disk(),paused);
+  }
+  const batch=async value=>{
+    await click('[data-outline-select="0"]');
+    await run(value=>{document.querySelector('#outline-enabled').value=String(value);},value);
+    await click('#outline-apply');await wait(value=>TAUI.state.lib.worldBooks[0].entries[0].enabled===value,'batch enabled '+value,value);await idle();
+  };
+  await batch(true);await click('#lore-undo');await idle();assert.deepEqual(await disk(),paused);
+  await batch(true);await batch(false);await mode('chat');await open('lore');
+  const authored=(await disk())[0];
+  assert.equal(authored.enabled,false);assert.equal(authored.workSource.extra,false);
+  assert.ok(!Object.hasOwn(authored.workSource,'stickerPaused'));
+  assert.equal(await run(()=>TAUI.state.lib.stickerPacks[0].mode),'chat');
+  console.log('B04/B05: assigned UIDs, budget and move undo preserved. Manual toggles and batch undo protected the sprite pause across a chat-mode reload.');
 });

@@ -134,8 +134,8 @@ var TAModelProviders;
         return fail(Object.hasOwn(messages, code) ? code : 'network');
     }
     const accessTokens = new WeakMap();
-    // Errors can echo any request header. For authored text and catalog IDs, a
-    // route, language or other ordinary metadata value is also legitimate content.
+    // Include every configured header at output and logging boundaries. A catalog
+    // can legitimately use route metadata as an ID, so classify credentials apart.
     function secrets(config, includeMetadata = true) {
         const sensitive = (header) => /auth|token|session|secret|pass|key|signature|credential/i.test(header.name) ||
             /^(?:Bearer\s|Basic\s|sk-|AIza|eyJ[\w-]+\.[\w-]+\.)/i.test(header.value);
@@ -158,7 +158,7 @@ var TAModelProviders;
         }
         // A gateway may echo an entire header list, not only the current profile's key.
         if (app.TASystemMessages?.redact)
-            text = app.TASystemMessages.redact(text, [], Number.MAX_SAFE_INTEGER);
+            text = app.TASystemMessages.redact(text, secrets(config), Number.MAX_SAFE_INTEGER);
         return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[redacted]')
             .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
             .replace(/(["']?(?:private_key|x-goog-api-key|x-api-key|api-key|access_token|authorization)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}]+)/gi, '$1[redacted]')
@@ -911,32 +911,33 @@ var TAModelProviders;
         }
         return value;
     }
+    // Capture the terminal metadata before inspecting a message or a refusal.
+    // Length checks still run after the payload so a usable prefix survives.
+    function captureStop(data, protocol, record) {
+        const reason = protocol === 'responses' ? str(obj(obj(data.response).incomplete_details).reason) || str(obj(data.incomplete_details).reason)
+            : protocol === 'chat' ? str(obj(list(data.choices)[0]).finish_reason) : '';
+        if (reason)
+            record.stopReason = reason;
+    }
     function checkCompletion(data, protocol, record, unfinished = false) {
+        if (record.stopReason === 'content_filter')
+            throw blocked();
         if (protocol === 'responses') {
-            const reason = str(obj(data.incomplete_details).reason);
-            if (reason)
-                record.stopReason = reason;
-            if (reason === 'content_filter')
-                throw blocked();
             if (unfinished || (data.status && data.status !== 'completed') ||
                 list(data.output).some(item => ['incomplete', 'failed'].includes(str(obj(item).status))))
                 throw incomplete(notFinished);
         }
         else {
             const finish = obj(list(data.choices)[0]).finish_reason;
-            if (str(finish))
-                record.stopReason = str(finish);
-            if (finish === 'content_filter')
-                throw blocked();
             if (finish && finish !== 'stop')
                 throw incomplete(truncated);
         }
     }
     function chatPart(message) {
         const content = message.content;
-        const refusal = message.refusal || list(content).map(obj).find(part => part.type === 'refusal')?.refusal;
-        if (refusal)
-            throw new Error(piece(refusal));
+        const refusal = list(content).map(obj).find(part => part.type === 'refusal');
+        if (message.refusal || refusal)
+            throw blocked(piece(message.refusal || refusal?.refusal) || noOutput);
         const hidden = list(content).filter(part => /^(reasoning|thinking)/.test(str(obj(part).type)));
         const visible = hidden.length ? list(content).filter(part => !hidden.includes(part)) : content;
         return { text: piece(visible), reasoning: piece(message.reasoning_content) || piece(message.reasoning) ||
@@ -947,7 +948,7 @@ var TAModelProviders;
         const messages = output.filter(item => item.type === 'message' && (!item.role || item.role === 'assistant'));
         const refusal = messages.flatMap(item => list(item.content)).map(obj).find(part => part.type === 'refusal');
         if (refusal)
-            throw new Error(str(refusal.refusal) || tr(noOutput));
+            throw blocked(str(refusal.refusal) || noOutput);
         return {
             text: piece(data.output_text) || messages.map(item => piece(list(item.content).filter(part => obj(part).type === 'output_text' || obj(part).type === 'text'))).join('\n'),
             reasoning: output.filter(item => item.type === 'reasoning').map(item => piece(item.summary) || piece(item.content)).filter(Boolean).join('\n'),
@@ -1038,6 +1039,7 @@ var TAModelProviders;
             return;
         }
         const data = frame(payload);
+        captureStop(data, protocol, record);
         record.usage = data.usage;
         if (protocol === 'anthropic') {
             if (!Array.isArray(data.content))
@@ -1056,7 +1058,7 @@ var TAModelProviders;
         else {
             if (protocol === 'chat' && !Array.isArray(data.choices))
                 throw fail('protocol-error');
-            if (protocol === 'responses' && !data.output_text && !data.output && !data.status)
+            if (protocol === 'responses' && !data.output_text && !data.output && !data.status && !record.stopReason)
                 throw fail('protocol-error');
             const parts = protocol === 'responses' ? responseParts(data) : chatPart(obj(obj(list(data.choices)[0]).message));
             record.output = parts.text;
@@ -1081,7 +1083,7 @@ var TAModelProviders;
         return (value) => {
             const type = str(value.type), item = obj(value.item);
             if (type === 'response.refusal.delta' || type === 'response.refusal.done')
-                throw new Error(str(value.delta) || str(value.refusal) || tr(noOutput));
+                throw blocked(str(value.delta) || str(value.refusal) || noOutput);
             if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta')
                 append(record, str(value.delta), true);
             if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
@@ -1094,7 +1096,7 @@ var TAModelProviders;
                 const parts = item.content ? list(item.content) : [value.part];
                 parts.map(obj).forEach((part, index) => {
                     if (part.type === 'refusal')
-                        throw new Error(str(part.refusal) || tr(noOutput));
+                        throw blocked(str(part.refusal) || noOutput);
                     if (part.type === 'output_text' || part.type === 'text')
                         update(value.output_index, value.item ? index : value.content_index, part.text);
                 });
@@ -1157,6 +1159,7 @@ var TAModelProviders;
         }
         const responses = responseStream(record);
         let finished = false, choiceFinished = false, chatStopped = false, trailerExpired = false;
+        let refusal;
         function receive(raw, type) {
             if (type === 'error' && (!raw || raw === '[DONE]'))
                 throw new Error(tr(notFinished));
@@ -1183,6 +1186,12 @@ var TAModelProviders;
             if (type && isObject(data) && (!data.type || type === 'error'))
                 data.type = type;
             const value = frame(data);
+            captureStop(value, protocol, record);
+            if (refusal) {
+                if (record.stopReason)
+                    throw refusal;
+                return;
+            }
             if (chatStopped && obj(value.usage).error)
                 frame(obj(value.usage));
             if (protocol === 'gemini')
@@ -1206,15 +1215,26 @@ var TAModelProviders;
                 if (value.type === 'message_stop')
                     finished = true;
             }
-            else if (protocol === 'chat') {
-                choiceFinished = chatStream(value, record) || choiceFinished;
-                if (obj(list(value.choices)[0]).finish_reason === 'stop' && record.output.trim())
-                    chatStopped = true;
-                if (ndjson && value.done === true)
-                    finished = true;
+            else {
+                try {
+                    if (protocol === 'chat') {
+                        choiceFinished = chatStream(value, record) || choiceFinished;
+                        if (obj(list(value.choices)[0]).finish_reason === 'stop' && record.output.trim())
+                            chatStopped = true;
+                        if (ndjson && value.done === true)
+                            finished = true;
+                    }
+                    else
+                        finished = responses(value);
+                }
+                catch (error) {
+                    // A separate refusal delta may precede the reason. Only wait for
+                    // metadata within the normal trailer timeout, never accept more text.
+                    if (record.stopReason || obj(error).code !== 'safety-blocked')
+                        throw error;
+                    refusal = error;
+                }
             }
-            else
-                finished = responses(value);
         }
         let buffer = '', skipLF = false, scanned = 0, eventName = '';
         const eventData = [];
@@ -1262,13 +1282,15 @@ var TAModelProviders;
                 if (!finished)
                     line('');
             }
-            if (!eof && choiceFinished && !finished)
+            if (!eof && (choiceFinished || refusal) && !finished)
                 activity.waitForTrailer?.(() => {
                     trailerExpired = chatStopped;
                     endRead();
                 });
             return finished;
-        }, interrupted);
+        }, interrupted).catch(error => { throw !activity.signal.aborted && refusal || error; });
+        if (refusal)
+            throw refusal;
         if (!finished && !choiceFinished)
             throw incomplete(interrupted);
         return { text: record.output, reasoning: record.reasoning };

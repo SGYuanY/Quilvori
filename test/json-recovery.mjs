@@ -202,3 +202,176 @@ test('a resumed edit still obeys the original target fields and typed IDs',async
     else await assert.rejects(resumed);
   }
 });
+
+test('C09 keeps deliberate short overlap by code point and repairs only unambiguous short JSON seams',async()=>{
+  const {env,model,responses,last}=setup();
+  for(const repeated of ['🐾','咚咚','🐾🐾','🌊🐾🌊🐾','重复两次']){
+    const first='{"memory":{"html":"<p>起航'+repeated,tail=repeated+'</p>"}}';
+    responses.push(chat(first,'length'),chat(tail));
+    await assert.rejects(model.runTask('create:memory',brief),{code:'incomplete-output'});
+    const {result,record}=await model.continueOutput(last());
+    assert.equal(result.memory.html,'<section class="mem-section"><h2>HTML 记忆</h2><p>起航'+repeated+repeated+'</p></section>');
+    assert.equal(record.output,first+tail);
+  }
+  const {join}=env.TAJsonRecovery;
+  assert.equal(join('{"v":"a",','","w":1}'),'{"v":"a","w":1}');
+  assert.equal(join(fence+'json\n{"v":"a"','"}'),'{"v":"a"}');
+  assert.equal(join(fence+'json\n{"v":"a",',',"w":1}'),'{"v":"a","w":1}');
+  assert.equal(join(fence+'json\n{"v":"','"}'),'{"v":""}');
+  assert.equal(join('{"v":"🐾','🐾'),'{"v":"🐾🐾');
+  assert.equal(join('{"v":"开船🚢去远方','开船🚢去远方！"}'),'{"v":"开船🚢去远方！"}');
+});
+
+test('C07 partial idle timeout and declined draft delivery leave the original prefix usable',async()=>{
+  const {model,responses,last,calls}=setup();
+  const first='{"memory":{"html":"<p>原稿';
+  const fragment='data: '+JSON.stringify({choices:[{delta:{content:'新片段'}}]})+'\n\n';
+  const stalled=new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(fragment));}}),
+    {headers:{'content-type':'text/event-stream'}});
+  responses.push(chat(first,'length'),stalled,chat('未交付</p>"}}'),chat('交付</p>"}}'));
+  await assert.rejects(model.runTask('create:memory',brief),{code:'incomplete-output'});
+  const original=last();
+  await assert.rejects(model.continueOutput(original,{timeoutMs:35}),{code:'idle-timeout'});
+  assert.equal(last().output,'新片段');
+  assert.equal(original.recovery.nextId,undefined);
+  assert.equal(original.recovery.round,0);
+  const pending=await model.continueOutput(original,{deferDelivery:true});
+  assert.equal(original.recovery.nextId,undefined);
+  await pending.finishContinuation(false);
+  assert.equal(original.recovery.nextId,undefined);
+  const delivered=await model.continueOutput(original);
+  assert.equal(delivered.record.output,first+'交付</p>"}}');
+  assert.equal(original.recovery.delivered,true,'a session-only preview leaves a receipt without an archive link');
+  assert.equal(original.recovery.nextId,undefined);
+  for(const call of calls.slice(1))assert.equal(call.messages[2].content,first);
+  await assert.rejects(model.continueOutput(original));
+  assert.equal(calls.length,4);
+});
+
+test('C07 a live-only follow-up can be used once but its link cannot be persisted without the child',async()=>{
+  const {model,responses,last,calls}=setup();
+  responses.push(chat(prefix,'length'),chat(' over','length'),chat(' the bay."}}'));
+  await assert.rejects(model.runTask('create:character',brief),{code:'incomplete-output'});
+  const original=last();
+  await assert.rejects(model.continueOutput(original),{code:'incomplete-output'});
+  const next=last();
+  assert.ok(next.archiveWarning);
+  assert.equal(original.recovery.nextId,next.id,'resolve the active session only');
+  assert.equal(structuredClone(original.recovery).nextId,undefined,'IndexedDB must not store a dangling link');
+  await assert.rejects(model.continueOutput(original));
+  assert.equal((await model.continueOutput(next)).result.character.description,'First light over the bay.');
+  assert.equal(next.recovery.delivered,true);
+  assert.equal(next.recovery.nextId,undefined);
+  assert.equal(calls.length,3);
+});
+
+test('C16 authored titles and long identifiers survive status generation, continuation and compilation',async()=>{
+  const {env,model,responses,last}=setup();
+  for(const value of ['Bearer of Light','A'.repeat(104)]){
+    const spec=structuredClone(env.TAStatusAI.example);
+    spec.status.fields[0].value=value;
+    const raw=JSON.stringify(spec);
+    for(const task of ['create:status','status:design']){
+      responses.push(chat(raw));
+      const {status}=await model.runTask(task,brief);
+      assert.equal(status.fields[0].value,value);
+      assert.equal(last().output,raw);
+      assert.ok(env.TAStatusBuilder.compileStatusBar(status).greetingBlock.includes(value));
+      assert.ok(!env.TASystemMessages.redact(raw).includes(value),'the diagnostic log still uses strict masking');
+    }
+    const split=raw.indexOf(value)+value.length;
+    responses.push(chat(raw.slice(0,split),'length'),chat(raw.slice(split)));
+    await assert.rejects(model.runTask('create:status',{brief:value}),{code:'incomplete-output'});
+    const source=last();
+    assert.equal(source.recovery.context.brief,value);
+    assert.equal(source.output,raw.slice(0,split));
+    assert.equal((await model.continueOutput(source)).result.status.fields[0].value,value);
+  }
+  const sensitive='synthetic-header-token';
+  model.save({customHeaders:{'X-Token':sensitive}});
+  const spec=structuredClone(env.TAStatusAI.example);
+  spec.status.fields[0].value=[secret,sensitive].join(' ');
+  responses.push(chat(JSON.stringify(spec)));
+  const result=await model.runTask('status:design',brief);
+  assert.equal(result.status.fields[0].value,'[redacted] [redacted]');
+  assert.equal(last().status,'validated');
+  assert.doesNotMatch(JSON.stringify(last()),/local-credential|synthetic-header-token/);
+});
+
+test('D03 route echoes never become works, portable records, raw reviews or resumable prefixes',async()=>{
+  const {env,model,responses,last}=setup();
+  const route='regional-writer',token='synthetic-header-token';
+  const config={customHeaders:{'X-Route':route,'X-Token':token}};
+  const original=env.fetch;
+  const seen=[];
+  env.CustomEvent=class {constructor(type,{detail}){this.type=type;this.detail=detail;}};
+  env.dispatchEvent=event=>{if(event.type==='nijan-task')seen.push(JSON.stringify(event.detail));};
+  const card={id:0,name:'Pilot',description:'Old pier'};
+  const context={...env.TAPairReview.manuscripts(card,{id:0,name:'Harbor',entries:[]},null),intent:'advice'};
+  const review={summary:'Check',suggestions:[{title:'Role',advice:'Check the pier',
+    sources:[{target:'character',id:'0',field:'description',quote:'pier'}]}],notes:route};
+  const payload=JSON.stringify({character:{name:'June',description:[secret,token,route].join(' ')}});
+  for(const [task,input,answer] of [
+    ['create:character',brief,chat(payload)],
+    ['create:character',brief,chat(payload.replace(route,'\\u0072egional-writer'))],
+    ['create:character',brief,chat(prefix+route,'length')],
+    ['pair-review',context,chat(JSON.stringify(review))],
+    ['create:memory',brief,chat('{"memory":{"html":"<p>'+route+'</p>"}}')],
+  ]){
+    model.save(config);
+    env.fetch=async(...args)=>{
+      // The response belongs to the profile used on the wire, even when
+      // the user has switched to another connection before the first byte.
+      model.save({key:'different-key',customHeaders:{'X-Route':'different-route'}});
+      return original(...args);
+    };
+    responses.push(answer);
+    await assert.rejects(model.runTask(task,input),error=>error.code==='header-echo' && error.message.includes('自定义请求头'));
+    assert.equal(last().output,'');
+    assert.equal(last().result,undefined);
+    assert.equal(last().recovery,undefined);
+    assert.doesNotMatch(JSON.stringify([last(),env.TACreationRecords.portable(last())]),/regional-writer|synthetic-header-token|local-credential/);
+  }
+  assert.doesNotMatch(seen.join(''),/regional-writer|synthetic-header-token|local-credential/);
+  env.fetch=original;
+  model.save({...config,key:secret});
+  responses.push(chat(prefix+'regional-','length'),chat('writer."}}'));
+  await assert.rejects(model.runTask('create:character',brief),{code:'incomplete-output'});
+  const originalPrefix=last();
+  await assert.rejects(model.continueOutput(originalPrefix),{code:'header-echo'});
+  assert.equal(originalPrefix.recovery.nextId,undefined);
+  assert.equal(last().output,'');
+  responses.push(chat(prefix,'length'));
+  await assert.rejects(model.runTask('create:character',{brief:route},{creationInput:{brief:route}}),{code:'incomplete-output'});
+  assert.equal(last().recovery,undefined);
+  assert.match(last().snapshotOmitted,/核对连接设置/);
+  assert.doesNotMatch(JSON.stringify(env.TACreationRecords.portable(last())),/regional-writer/);
+});
+
+test('D03 short ASCII headers next to unspaced prose are guarded without eating words',async()=>{
+  const {env,model,responses,last}=setup();
+  model.save({customHeaders:{'X-Route':'East7','X-Token':'K5t3'}});
+  const text=description=>chat(JSON.stringify({character:{name:'Mara',description}}));
+  responses.push(text('从East7出发'),text('駅にK5t3がある'),text('East7th and K5t3rd'));
+  await assert.rejects(model.runTask('create:character',brief),{code:'header-echo'});
+  assert.doesNotMatch(JSON.stringify(env.TACreationRecords.portable(last())),/East7/);
+  const safe=await model.runTask('create:character',brief);
+  assert.equal(safe.character.description,'駅に[redacted]がある');
+  assert.doesNotMatch(JSON.stringify(env.TACreationRecords.portable(last())),/K5t3/);
+  assert.equal((await model.runTask('create:character',brief)).character.description,'East7th and K5t3rd');
+});
+
+test('D03 protocol field names and local work-kind enums do not count as header echoes',async()=>{
+  const {env,model,responses,last}=setup();
+  const headers={'X-Route':'character','X-Region':'description','X-Token':'tiny'};
+  model.save({customHeaders:headers});
+  const valid=JSON.stringify({character:{name:'Harper',description:'At sea'}});
+  responses.push(chat(valid),chat(valid.replace('At sea','description')));
+  const result=await model.runTask('create:character',{brief:'tiny.'});
+  assert.equal(result.character.description,'At sea');
+  assert.equal(last().output,valid);
+  assert.deepEqual(plain(last().workKinds),['character']);
+  assert.doesNotMatch(JSON.stringify(env.TACreationRecords.portable(last())),/tiny/);
+  await assert.rejects(model.runTask('create:character',brief),{code:'header-echo'});
+  assert.equal(last().output,'');
+});

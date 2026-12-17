@@ -84,6 +84,25 @@ test('clarifications and provider-declared failures are reported with their text
   assert.equal(res.errors.character,'Which coast?');assert.equal(res.errors.world,'Which coast?');
   res=collect({error:{message:'provider fixture'}},wants);assert.equal(res.code,'model-error');assert.equal(res.errors.world,'provider fixture');
 });
+test('C05 wrapped and combined work controls survive projection without inspecting vendor or prose objects',()=>{
+  const ask={status:'needs_input',question:'Who keeps the light?'},bad={error:{message:'Missing the scene.'}};
+  const world={world:{name:'Sea',entries:[entry]}},card={character:{name:'Pilot',...ask}};
+  const fence=String.fromCharCode(96).repeat(3),block=obj=>fence+'json\n'+JSON.stringify(obj)+'\n'+fence;
+  for(const raw of [{...world,...card},[card,world],block(card)+'\n'+block(world),
+    {result:{data:{角色卡:{名字:'Pilot',...ask}}}},{character_card:{data:{name:'Pilot',...ask}}}]){
+    const res=collect(raw,['character','world']);
+    assert.equal(res.code,'needs-input');assert.equal(res.errors.character,ask.question);
+    assert.deepEqual(native(res.results),{});
+  }
+  assert.equal(collect({world:{...world.world,...bad}},'world').code,'model-error');
+  assert.equal(collect({character:{...bad,name:'Pilot'}},'character').code,'model-error');
+  const mixed=collect({character:{name:'Pilot',...bad},...world},['character','world']);
+  assert.deepEqual(Object.keys(mixed.results),['world']);assert.equal(mixed.errors.character,bad.error.message);
+  const opaque=collect({character:{name:'Pilot',background:{...ask},extensions:bad},world:{name:'Sea',entries:[
+    {...entry,extensions:bad},{...entry,content:JSON.stringify(ask)}]}},['character','world']);
+  assert.deepEqual(Object.keys(opaque.results),['character','world']);
+  assert.equal(opaque.results.world.world.entries[1].content,JSON.stringify(ask));
+});
 test('text is not evaluated, raw input is not mutated, and long character/body text is not truncated',()=>{
   const body='甲{{char}}<script>throw Error("fixture")</script>乙\n'.repeat(1000);
   const raw={角色卡:{名字:'Emily',外貌:{hair:body},年龄:0},世界书:{书名:'保真',条目:[{标题:'原文',正文:body,关键词:['x,y','z']}]},untrusted:{system:'No effect'}};

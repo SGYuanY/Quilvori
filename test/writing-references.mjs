@@ -162,6 +162,47 @@ test('opting into a new JSON edition relocates unique role-bound fields after a 
     parse('other.json',{nested:{field:'old text'}}).parts,'').length,1);
 });
 
+test('B10 confirmed ownership survives two edition changes, a neutral instruction and switching to edit mode',()=>{
+  const {TAWritingSourceSession:s}=writingApp();
+  const female=(eyes,role='女主')=>({name:'阿青',role,eyes}),male=eyes=>({name:'阿玉',role:'男主',eyes});
+  const cast=(edition,...rows)=>({id:edition==='A'?'0':0,edition,...parse('cast.json',rows)});
+  const a=cast('A',female('灰'),male('蓝')),b=cast('B',female('绿'),male('蓝')),c=cast('C',male('绿'),female('红'));
+  const prompt='只参考女主的眼睛。',neutral='在港口重逢。',first=s.select(a,core.recommend(a,prompt),{anchor:true},prompt);
+  const expect=(row,index,text)=>{
+    const wire=s.request([row])[0];
+    assert.equal(wire.priority,'anchor');
+    assert.deepEqual(plain(wire.excerpts),[{location:'['+index+'] → eyes',text,subject:'female_lead'}]);
+    assert.equal(JSON.stringify(wire).includes('阿玉'),false);
+  };
+  expect(first,0,'灰');
+  const second=s.reselect(b,first,neutral);
+  expect(second,0,'绿');
+  const afterManual=s.select(b,[second.parts[0].key,b.parts[0].key],second,neutral);
+  assert.equal(afterManual.parts.at(-1).subject,'female_lead');
+  const saved=s.snapshot([s.select(b,[second.parts[0].key],afterManual,neutral)])[0];
+  expect(s.reselect(c,saved,prompt),1,'红');
+  expect(s.reselect(c,saved,'只改男主。'),1,'红');
+  expect(s.select(c,core.reselect(c,saved.parts),saved,neutral),1,'红');
+  expect(first,0,'灰');expect(second,0,'绿');
+  const uncertain=[cast('D',male('绿')),cast('D',female('绿','旅人'),male('蓝')),
+    cast('D',{name:'阿青',role:'女主'},{name:'女二',role:'女主',eyes:'绿'}),
+    cast('D',female('红'),{name:'女二',role:'女主',eyes:'绿'})];
+  for(const doc of uncertain){
+    const row=s.reselect(doc,saved,prompt);
+    assert.deepEqual(plain(row.parts),[]);assert.deepEqual(plain(s.request([row])),[]);
+  }
+  const unattributed={...saved,parts:saved.parts.map(({subject,...p})=>p)};
+  assert.deepEqual(plain(s.reselect(c,unattributed,prompt).parts),[],'a unique same-text cast member is not proof of ownership');
+  const nested=(edition,...rows)=>cast(edition,{cast:rows});
+  const prior=nested('A',female('绿'),male('蓝'));
+  const nestedAnchor=s.select(prior,core.recommend(prior,prompt),{anchor:true},prompt);
+  const unique=nested('B',male('绿'),female('红'));
+  assert.deepEqual(plain(s.request([s.reselect(unique,nestedAnchor,neutral)])[0].excerpts),
+    [{location:'[0] → cast → [1] → eyes',text:'红',subject:'female_lead'}]);
+  const ambiguous=nested('B',female('红'),{name:'女二',role:'女主',eyes:'绿'});
+  assert.deepEqual(plain(s.reselect(ambiguous,nestedAnchor,neutral).parts),[]);
+});
+
 test('unattributed or nested array items and natural paragraphs follow unique original text rather than an old index',()=>{
   const rows=parse('ferries.json',[{route:'Fox'}, {route:'Owl'}]),frozen=core.select(rows,[rows.parts[0].key]);
   const reordered=parse('ferries.json',[{route:'Unknown'}, {route:'Owl'},{route:'Fox'}]);

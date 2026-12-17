@@ -300,4 +300,59 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
     }
   }
   assert.deepEqual(await run(async()=>(await TALibraryDB.workingState(true)).library.writingReferences.map(row=>row.name)),names);
+
+  // B10. Switch twice, changing the instruction and editor mode in between.
+  // The old heroine's eye colour becomes the hero's, but not the source.
+  const cast=(eyes,other,role='女主')=>JSON.stringify([{name:'阿青',role,eyes},{name:'阿玉',role:'男主',eyes:other}]);
+  await run(async body=>{
+    const lib=TAStore.emptyLibrary();
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'海遥',description:'守着渡口。'}];
+    lib.writingReferences=[{id:0,edition:'A',...TAWritingReferences.parse('cast.json',new TextEncoder().encode(body),'auto',true)}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    NIJANStudio.selectKit();TAUI.renderStage();
+  },cast('灰','蓝'));
+  await connect();await openReferences();
+  const doc='[data-writing-document="0"]',lead='只参考女主的眼睛。';
+  const openCast=async()=>{
+    await openReferences();await run(q=>{document.querySelector(q).open=true;},doc);
+    await wait(q=>!!document.querySelector(q+' [data-writing-update]'),'cast controls mounted',doc);
+  };
+  const badges=()=>run(q=>Array.from(document.querySelectorAll(q+' [data-writing-part]:checked'),box=>{
+    const row=box.closest('label'),badge=row.querySelector('small');
+    return [row.querySelector('span span').textContent,badge.hidden?'':badge.textContent];
+  }),doc);
+  const adopt=async body=>{
+    await openCast();
+    await chooseFile(doc+' [data-writing-update]',[['cast.json',body]]);
+    await wait(q=>[...document.querySelectorAll(q+' button')].some(b=>b.textContent===TAUI.t('writing.adoptVersion')),'new cast edition',doc);
+    await run(q=>[...document.querySelectorAll(q+' button')].find(b=>b.textContent===TAUI.t('writing.adoptVersion')).click(),doc);
+  };
+  const roleLabel=await run(()=>TAUI.t('writing.female_lead'));
+  const wire=(input,text)=>assert.deepEqual(input.writingReferences,[{file:'cast.json',use:'facts',note:'',priority:'anchor',
+    excerpts:[{location:'[0] → eyes',text,subject:'female_lead'}]}]);
+  await input('#ai-brief',lead);await click('[data-writing-recommend]');await openCast();await click(doc+' [data-writing-anchor]');
+  assert.deepEqual(await badges(),[['灰',roleLabel]]);
+  await input('#ai-brief','在港口重逢。');await adopt(cast('绿','蓝'));
+  assert.deepEqual(await badges(),[['绿',roleLabel]]);
+  wire(await respond('#ai-questions',{questions:['谁先到达？']}),'绿');
+  await click('[data-mode=edit]');await click('[data-kind=character]');await pickWork('#ai-card-pick','0');
+  if(!await run(()=>document.querySelector('[data-target=description]').checked))await click('[data-target=description]');
+  await input('#ai-instruction',lead);await adopt(cast('红','绿'));
+  assert.deepEqual(await badges(),[['红',roleLabel]]);
+  wire(await respond('#ai-revise',{changes:[]}),'红');
+  await openCast();
+  await input('#ai-instruction','只写港口重逢。');
+  await click(doc+' [data-writing-part]');
+  assert.deepEqual(await badges(),[['阿青',''],['红',roleLabel]]);
+  await input('#ai-instruction',lead);await run(q=>document.querySelectorAll(q+' [data-writing-part]')[1].click(),doc);
+  assert.deepEqual(await badges(),[['阿青',roleLabel],['女主',roleLabel],['红',roleLabel]],'refresh every affected badge');
+  const revised=await respond('#ai-revise',{changes:[]});
+  assert.deepEqual(revised.writingReferences[0].excerpts.map(p=>[p.text,p.subject]),
+    [['阿青','female_lead'],['女主','female_lead'],['红','female_lead']]);
+  await adopt(cast('白','红','旅人'));
+  assert.deepEqual(await badges(),[],'no automatic match to the other role');
+  assert.equal(await run(()=>document.querySelector('[data-writing-references] [role=status]').textContent),
+    await run(()=>TAUI.t('writing.unmatched',{count:0,missing:3})));
+  assert.equal((await respond('#ai-revise',{changes:[]})).writingReferences,undefined);
+  console.log('B10: locked role survived consecutive editions in creation and editing. All badges matched the wire and unresolved identities were unchecked.');
 });

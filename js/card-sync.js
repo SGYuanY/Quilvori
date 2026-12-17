@@ -471,6 +471,11 @@
     function splitStickerBook(library, card, original, book) {
         const { byId, sameId, idKey } = root.TAStore;
         const owners = new Map();
+        const bar = obj(card.statusBar);
+        const managed = bar.version === 1 && sameId(bar.bookId, original.id);
+        const nextCard = { ...card, ...(managed ? { statusBar: { ...bar, bookId: book.id } } : {}) };
+        if (object(card.source) && sameId(card.source.embeddedBookId, original.id))
+            nextCard.source = { ...card.source, embeddedBookId: book.id };
         function moved(row) {
             const source = row.workSource;
             if (!object(source) || !sameId(source.characterId, card.id) || !sameId(source.bookId, original.id) ||
@@ -480,7 +485,15 @@
             if (pack)
                 return { ...source, characterId: card.id, bookId: book.id, stickerPackId: pack.id };
         }
-        const entries = book.entries.map(entry => {
+        const entries = book.entries.filter(entry => {
+            const source = obj(entry.workSource);
+            return source.statusBar !== true || sameId(source.characterId, card.id);
+        }).map(entry => {
+            const source = obj(entry.workSource);
+            if (source.statusBar === true && sameId(source.bookId, original.id) && managed && sameId(entry.id, bar.worldEntryId)) {
+                obj(nextCard.statusBar).worldEntryId = entry.id;
+                return { ...entry, workSource: { ...source, bookId: book.id, characterId: card.id } };
+            }
             const workSource = moved(entry);
             if (!workSource)
                 return entry;
@@ -503,7 +516,7 @@
                 return script;
             return { ...script, workSource: { ...workSource, entryIds: [entry.id] } };
         });
-        return { book: { ...book, entries }, regexScripts };
+        return { card: nextCard, book: { ...book, entries }, regexScripts };
     }
     function updateCredit(work, attribution) {
         const provenance = without(obj(work.source), ['author', 'postUrl', 'license', 'catalogId']);
@@ -868,7 +881,10 @@
         if(existing)throw fault('sync.staleWork');
         const split=snapshot.book && core().splitStickerBook(lib,job.card,snapshot.book,job.book);
         candidate.worldBooks=[split?.book ?? job.book,...lib.worldBooks];
-        if(split)candidate.regexScripts=split.regexScripts;
+        if(split){
+          candidate.characters=lib.characters.map(item=>root.TAStore.sameId(item.id,card.id)?split.card:item);
+          candidate.regexScripts=split.regexScripts;
+        }
       }
     }
     if(asset) {

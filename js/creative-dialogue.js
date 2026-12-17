@@ -98,7 +98,9 @@
       if (typeof decoded === "string" && decoded === value.trim()) return listText(decoded, task, labeled);
       return suggestions(task, decoded, labeled, depth + 1);
     }
-    if (!record(value) || draftObject(value)) return [];
+    if (!record(value)) return [];
+    root.NIJANAI.checkControl(value);
+    if (draftObject(value)) return [];
     const field = lists[task].find(key => Object.hasOwn(value, key));
     if (field) return suggestions(task, value[field], true, depth + 1);
     if (task === "ideas" && typeof value.title === "string") {
@@ -117,7 +119,11 @@
       if (parsed && !/^\s*(?:\{\s*\}|null|\[\s*\])\s*$/i.test(parsed)) return parsed;
     }
     if (Array.isArray(value) && value.length && value.every(part => record(part) && ["text", "output_text"].includes(part.type)))
-      return value.map(part => replyText(part.text, depth + 1)).join("\n");
+      return value.map(part => {
+        root.NIJANAI.checkControl(part);
+        return replyText(part.text, depth + 1);
+      }).join("\n");
+    root.NIJANAI.checkControl(value);
     if (record(value) && !containsDraft(value)) {
       const key = ["reply", "message", "content", "text", "result", "data"].find(k => Object.hasOwn(value, k));
       if (key) return replyText(value[key], depth + 1);
@@ -126,17 +132,14 @@
   }
   function normalize(task, value) {
     if (typeof value === "string") value = decode(task, value);
-    if (record(value) && (value.error || value.status === "error")) {
-      const message = typeof value.error === "string" ? value.error : "模型未完成任务。";
-      throw Object.assign(new Error(message), { code: "invalid-result" });
+    // A top-level discussion question is a supported reply in its own right.
+    // Never substitute the accompanying placeholder reply for the question.
+    if (task==="discuss" && record(value) && (value.unsure || value.status==="needs_input" || value.status==="needs-input")) {
+      const question = suggestions("questions", value.question ?? value.questions)[0];
+      if (question && !containsDraft(value)) return { reply: question };
     }
+    root.NIJANAI.checkControl(value);
     if (task === "discuss" ? containsDraft(value) : draftObject(value)) throw invalid(task);
-    if (record(value) && (value.unsure || value.status === "needs_input")) {
-      const question = suggestions("questions", value)[0];
-      if (!question) throw invalid(task);
-      if (task === "discuss") return { reply: question };
-      throw Object.assign(new Error(question), { code: "needs-input" });
-    }
     if (task === "discuss") return { reply: replyText(value) };
     const items = [...new Set(suggestions(task, value))].slice(0, 12);
     // A correctly shaped empty list is a valid provider result. The studio can offer a local starting point.

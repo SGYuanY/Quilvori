@@ -182,3 +182,20 @@ test('scoped shared readers reflect bindings read back from disk even when a sib
   assert.deepEqual(plain(actual.checked),{characters:1});
   assert.deepEqual(plain(actual.sharedReaders),[{bookId:0,id:0},{bookId:0,id:'new'}]);
 });
+
+test('A05 readback verifies card-to-entry, entry-to-card and private or global script links even when bytes match',()=>{
+  const source=fixture(),card=source.characters[0],book=source.worldBooks[0];
+  card.statusBar={version:1,bookId:'0',worldEntryId:'0',writeWorldEntry:true,scriptId:'0'};
+  card.stMetadata={extensions:{regex_scripts:[{id:0}]}};
+  book.entries[0].workSource={statusBar:true,bookId:'0',characterId:'0'};
+  const issues=()=>plain(verify.compare(source,source).attention.map(x=>x.field));
+  assert.deepEqual(issues(),[]);
+  card.stMetadata.extensions.regex_scripts.length=0;
+  assert.deepEqual(issues(),['statusBar.scriptId']);
+  source.regexScripts.push({id:0});assert.deepEqual(issues(),[]);
+  book.entries[0].workSource.characterId=7;
+  assert.deepEqual(issues(),['entries[0].workSource.characterId','statusBar.worldEntryId']);
+  book.entries[0].workSource.characterId=0;card.statusBar.bookId=2;
+  assert.deepEqual(issues(),['entries[0].workSource.characterId','statusBar.bookId','statusBar.worldEntryId']);
+  assert.equal(verify.compare(source,source,{scope:[{kind:'assets',id:'0'}]}).attention.length,0);
+});

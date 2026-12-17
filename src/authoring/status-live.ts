@@ -3,12 +3,12 @@
   type Values = Record<string,string|number>;
   type Stages = Record<string,StatusStage|null>;
   type WarningCode = 'missing_block'|'unclosed_block'|'multiple_blocks'|'missing_field'|'invalid_number'|
-    'out_of_range'|'invalid_enum'|'step_exceeded'|'no_change';
+    'out_of_range'|'invalid_enum'|'step_exceeded'|'no_change'|'render_mismatch'|'ceiling_mismatch';
   type Warning = {code:WarningCode; level:'warning'|'error'|'info'; label?:string; key?:string};
   type Change = {label:string;key:string;from:string|number;to:string|number;delta?:number;
     stageFrom?:string|null;stageTo?:string|null};
   type Message = {role:string;content:string;greeting?:boolean};
-  type Block = {tag:string;start:number;end:number;body:string};
+  type Block = {tag:string;start:number;end:number;body:string;raw:string};
   type Span = [start:number,source:string];
   const {TAStatusBuilder:b,TAStatusPreview:preview}=globalThis as typeof globalThis & {
     TAStatusBuilder:StatusProtocol;
@@ -130,6 +130,8 @@
   // Apply and adoption share the same paragraph boundaries. A copy quoted
   // inside Markdown is an example, never evidence that this bar was installed.
   function updateWrittenText(original:string|undefined,addition:string,previous?:string){
+    const conflict=()=>Object.assign(new Error('原状态栏段落已更改或无法唯一定位，已保留原文。'),{code:'status-text-edited'});
+    if(previous && (!original || typeof previous!=='string' || !previous.includes('</')))throw conflict();
     if(!original)return addition;
     const normalize=(value:string)=>value.replace(/\r\n?/g,'\n');
     const prior=typeof previous==='string' && previous.includes('</') ? normalize(previous) : '';
@@ -138,10 +140,14 @@
     for(const [offset,source] of proseSpans(prefix,mark=>{fence=mark;})){
       const pad=offset===0?'\n\n':'';
       const bounded=pad+normalize(source);
-      if(bounded.includes(needle))return original;
+      if(addition && bounded.includes(needle)){
+        if(!prior)return original;
+        if(prior!==normalize(addition))throw conflict();
+      }
       if(!prior)continue;
-      const pos=bounded.lastIndexOf('\n\n'+prior+'\n\n');
+      const target='\n\n'+prior+'\n\n',pos=bounded.indexOf(target);
       if(pos<0)continue;
+      if(replacement || bounded.indexOf(target,pos+1)>=0)throw conflict();
       // Translate normalized indices back to original code units before splicing.
       let start=0;
       for(let i=0;i<pos+2-pad.length;i++)if(source[start++]==='\r' && source[start]==='\n')start++;
@@ -150,7 +156,16 @@
       const value=source.slice(start,end).includes('\r\n')?normalize(addition).replaceAll('\n','\r\n'):addition;
       replacement={start:offset+start,end:offset+end,value};
     }
-    if(replacement)return original.slice(0,replacement.start)+replacement.value+original.slice(replacement.end);
+    if(replacement){
+      let before=original.slice(0,replacement.start),after=original.slice(replacement.end);
+      if(!addition){
+        // Remove only the separator that belonged to the managed paragraph.
+        if(before)before=before.replace(/(?:\r\n?|\n){2}$/,'');
+        else after=after.replace(/^(?:\r\n?|\n){2}/,'');
+      }
+      return before+replacement.value+after;
+    }
+    if(prior)throw conflict();
     return prefix+(fence?fence+'\n\n':'')+addition;
   }
 
@@ -170,13 +185,17 @@
           if(open)broken=offset+open.start;
           open={tag,start:match.index,bodyStart:tags.lastIndex};
         }else if(open?.tag===tag){
-          blocks.push({tag,start:offset+open.start,end:offset+tags.lastIndex,body:source.slice(open.bodyStart,match.index)});
+          blocks.push({tag,start:offset+open.start,end:offset+tags.lastIndex,body:source.slice(open.bodyStart,match.index),
+            raw:source.slice(open.start,tags.lastIndex)});
           open=undefined;
         }else if(target)broken=offset+match.index;
       }
       if(open)broken=offset+open.start;
     }
     return {blocks,broken,fence};
+  }
+  function blockRanges(text:string,tagName:string){
+    return scan(text,b.normalizeTagName(tagName)).blocks.map(({start,end})=>({start,end}));
   }
 
   // Decode the wire alphabet exactly once, including escaped ampersands.
@@ -207,6 +226,9 @@
     }
     return fields.length?fields:null;
   }
+  // A legacy block may supply readings without ever having had an installed
+  // rendering script. Do not turn its shorthand into a new protocol failure.
+  const inferred=new WeakSet<StatusBarSpec>();
   function inferSpecFromText(text:string,fallbackTag?:string):StatusBarSpec|null{
     const {blocks}=scan(text);
     let fallback:StatusBarSpec|null=null;
@@ -214,6 +236,7 @@
       const block=blocks[i]!,fields=inferFields(block.body);
       if(!fields)continue;
       const spec:StatusBarSpec={tagName:block.tag,title:block.tag,theme:'minimal',fields};
+      inferred.add(spec);
       if(block.tag===(fallbackTag?.toLowerCase() || 'status'))return spec;
       fallback??=spec;
     }
@@ -231,10 +254,11 @@
   function parseStatusBlock(text:string,spec:StatusBarSpec) {
     return readBlock(scan(text,b.normalizeTagName(spec.tagName)),spec);
   }
-  function readBlock({blocks,broken}:ReturnType<typeof scan>,spec:StatusBarSpec) {
+  function readBlock({blocks,broken}:ReturnType<typeof scan>,spec:StatusBarSpec,
+                     pattern=new RegExp('^'+b.renderPattern(spec)+'$'),consumed?:Map<number,string>) {
     const block=blocks.at(-1);
     const warnings:Warning[]=[],values:Values=Object.create(null),stages:Stages=Object.create(null);
-    const result={values,stages,warnings,found:!!block,count:blocks.length};
+    const result={values,stages,warnings,found:!!block,count:blocks.length,renderable:!!block && pattern.test(block.raw)};
     if(broken>=0)warnings.push({code:'unclosed_block',level:'error'});
     if(blocks.length>1)warnings.push({code:'multiple_blocks',level:'warning'});
     if(!block){
@@ -245,16 +269,17 @@
     // A complete block follows the order of the schema. If a row was dropped
     // or reordered, prefer longer literal keys over their shorter prefixes.
     const pending=spec.fields.slice(0,b.maxFields).map((field,i)=>({field,key:keys[i]!,name:b.labelOf(field)}));
-    const rows=block.body.split(/\r\n?|\n/).map(raw=>decode(raw.trimStart())).filter(Boolean);
-    if(rows.length!==pending.length || !pending.every((item,i)=>rowValue(rows[i]!,item)))
+    const rows=block.body.split(/\r\n?|\n/).map((raw,index)=>({row:decode(raw.trimStart()),index})).filter(item=>item.row);
+    if(rows.length!==pending.length || !pending.every((item,i)=>rowValue(rows[i]!.row,item)))
       pending.sort((a,b)=>b.name.length-a.name.length);
-    for(const row of rows){
+    for(const {row,index} of rows){
       if(!pending.length)break;
       for(const [i,item] of pending.entries()){
         const payload=rowValue(row,item);
         if(!payload)continue;
         pending.splice(i,1);
         const {field,key}=item,{label}=field,{range,value}=payload;
+        consumed?.set(index,key);
         values[key]=value;stages[key]=null;
         if(field.type==='meter'){
           const {min,max}=b.meterValues(field),match=reading.exec(value.trim());
@@ -264,6 +289,7 @@
           }else{
             const n=Number(match[1]);
             values[key]=n;stages[key]=resolveStage(field,n);
+            if(ceiling!==max)warnings.push({code:'ceiling_mismatch',level:'warning',key,label});
             if(n<min || n>max || n>ceiling)warnings.push({code:'out_of_range',level:'error',key,label});
           }
         }else if(field.type==='enum' && !field.options?.includes(value)){
@@ -273,15 +299,17 @@
       }
     }
     for(const {field,key} of pending)warnings.push({code:'missing_field',level:'warning',key,label:field.label});
+    if(!result.renderable && !inferred.has(spec) && !warnings.some(w=>w.code==='missing_field' || w.code==='invalid_number'))
+      warnings.push({code:'render_mismatch',level:'warning'});
     return result;
   }
 
   function analyzeTimeline(messages:readonly Message[],spec:StatusBarSpec) {
     type Snapshot=ReturnType<typeof parseStatusBlock> & {index:number;turn:number;changes:Change[]};
-    const snapshots:Snapshot[]=[],keys=fieldKeys(spec);
+    const snapshots:Snapshot[]=[],keys=fieldKeys(spec),pattern=new RegExp('^'+b.renderPattern(spec)+'$');
     for(const [index,message] of messages.entries()){
       if(message.role!=='assistant')continue;
-      const parsed=parseStatusBlock(message.content,spec),previous=snapshots.at(-1),changes:Change[]=[];
+      const parsed=readBlock(scan(message.content,b.normalizeTagName(spec.tagName)),spec,pattern),previous=snapshots.at(-1),changes:Change[]=[];
       let comparable=!!previous && keys.length>0;
       if(previous)for(const [i,key] of keys.entries()){
         const field=spec.fields[i]!,label=field.label,from=previous.values[key],to=parsed.values[key];
@@ -319,18 +347,33 @@
     const prefix=text?text+'\n\n':'';
     const scanned=scan(prefix,b.normalizeTagName(spec.tagName)),{blocks,broken,fence}=scanned,last=blocks.at(-1);
     if(last && broken<last.start){
-      if(fieldKeys(spec).some(key=>!Object.hasOwn(values,key))){
-        const parsed=readBlock(scanned,spec);
-        for(const {key,level} of parsed.warnings)if(key!==undefined && level==='error')delete parsed.values[key];
-        values={...parsed.values,...values};
+      const consumed=new Map<number,string>(),parsed=readBlock(scanned,spec,undefined,consumed);
+      for(const {key,level} of parsed.warnings)if(key!==undefined && level==='error')delete parsed.values[key];
+      const rendered=renderStatusBlock(spec,{...parsed.values,...values});
+      const parts=last.body.split(/(\r\n?|\n)/);
+      if(parts.some((row,i)=>i%2===0 && (row || i!==0 && i!==parts.length-1) && !consumed.has(i/2))){
+        // Retain unknown, repeated and blank lines byte for byte. Replace
+        // only the recognized rows and insert any genuinely missing fields.
+        const keys=fieldKeys(spec),lines=rendered.split('\n'),missing=new Set(keys);
+        for(const [index,key] of consumed){
+          missing.delete(key);
+          if(Object.hasOwn(values,key))parts[index*2]=lines[keys.indexOf(key)+1]!;
+        }
+        const newline=parts[1] || '\n';
+        let body=parts.join('');
+        for(const key of missing){
+          if(!/[\r\n]$/.test(body))body+=newline;
+          body+=lines[keys.indexOf(key)+1]+newline;
+        }
+        return text.slice(0,last.start+last.tag.length+2)+body+text.slice(last.end-last.tag.length-3);
       }
-      return text.slice(0,last.start)+renderStatusBlock(spec,values)+text.slice(last.end);
+      return text.slice(0,last.start)+rendered+text.slice(last.end);
     }
     // Never guess where an unterminated block ends. Close a dangling Markdown
     // fence before appending, without deleting any of the original text.
     return prefix+(fence?fence+'\n\n':'')+renderStatusBlock(spec,values);
   }
   const compiler:StatusRuleCompiler={compileRules,compileWorldEntry};
-  Object.assign(globalThis,{TAStatusLive:{...compiler,resolveStage,fieldKeys,updateWrittenText,inferSpecFromText,parseStatusBlock,
+  Object.assign(globalThis,{TAStatusLive:{...compiler,resolveStage,fieldKeys,blockRanges,updateWrittenText,inferSpecFromText,parseStatusBlock,
     analyzeTimeline,renderStatusBlock,applyStatusOverride}});
 })();

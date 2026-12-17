@@ -267,6 +267,105 @@ suite('v1120-creation-stability',async({win,open,run,wait,click,input,download})
     assert.equal(await run(()=>TAUI.state.lib.memoryHtml),adopted.html);
     assert.equal(calls.length,14);assert.equal(received,14);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
     console.log('Batch 3: 14 loopback requests, 6 preserved peers, 2 retries, 2 continuations, 8 adopted, 7 portable. Local-only memory, isolated late continuation and long omitted review verified. Six languages, 430/1440px. External requests: 0. Console errors: 0.');
+
+    const session=()=>run(()=>{NIJANStudio.flushPersist();return JSON.parse(sessionStorage.getItem('realmweave-studio.v2'));});
+    async function freshBatch(kinds,anchor=false){
+      await run(async(kinds,anchor)=>{
+        const lib=TAStore.emptyLibrary();
+        if(anchor)lib.writingReferences=[{id:0,edition:'v1',...TAWritingReferences.fromText('港口','信任上限：45。\n\n渠道：仅在桥下会合。','world')}];
+        await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+        NIJANStudio.selectKit();TAUI.renderStage();
+        for(const box of document.querySelectorAll('[data-module]'))if(box.checked!==kinds.includes(box.dataset.module))box.click();
+      },kinds,anchor);
+      await input('#ai-brief',anchor?'按硬锚点中的信任上限创作。':'创作海港故事。');
+      if(!anchor)return;
+      for(const selector of ['[data-writing-references]','[data-writing-document="0"]']){
+        await wait(q=>!!document.querySelector(q),'writing source '+selector,selector);
+        if(!await run(q=>document.querySelector(q).open,selector))await click(selector+' > summary');
+      }
+      await wait(()=>document.querySelectorAll('[data-writing-part]').length===2,'two reference passages');
+      await click('[data-writing-part]');await click('[data-writing-anchor]');
+      await reload();
+    }
+    async function rerun(kind){
+      await click('[data-create-module='+kind+'] [data-rerun-module]');
+      await input('[data-rerun-instruction]','按当前要求重做这一栏。');
+      await click('[data-start-module-rerun]');
+    }
+    async function checkAnchor(messages,plan){
+      const selection=plan.creationInput.writingSelections;
+      assert.deepEqual(selection.map(r=>[r.id,r.anchor,r.parts.map(p=>p.text)]),[[0,true,['信任上限：45。']]]);
+      assert.deepEqual(JSON.parse(messages[1].content).writingReferences,await run(rows=>TAWritingSourceSession.request(rows),selection));
+      assert.match(messages[0].content,/priority 为 anchor/);
+      assert.doesNotMatch(JSON.stringify(messages),/仅在桥下会合|companionDrafts|draftRevision/);
+    }
+    // B09. Never archive an anchor that the status request failed to send.
+    await freshBatch(['status'],true);await click('#ai-create');
+    const single=await answer({status:status('23')});
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-create-module=status]'),'anchored single module');
+    await checkAnchor(single,(await session()).plans[0]);
+    assert.match(await run(()=>NIJANModel.history().at(-1).scope),/港口/);
+    await rerun('status');
+    const revision=await answer({status:status('24')});
+    await wait(()=>!NIJANStudio.running(),'status-only rerun settled');
+    const revised=(await session()).plans[0];
+    assert.equal(revised.result.status.fields[0].value,24);await checkAnchor(revision,revised);
+
+    // C04. The old request can still be continued, but its result cannot be
+    // bundled with a replacement character. The original batch remains usable.
+    await freshBatch(['character','status'],true);await click('#ai-create');
+    await answer({character:{name:'海遥',description:'使用潮汐魔力。'}});
+    const originalStatus=JSON.stringify({status:{...status('25'),title:'海遥的潮汐魔力'}}),split=originalStatus.lastIndexOf('25')+1;
+    const pendingStatus=await answer(originalStatus.slice(0,split),'length');
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-batch-issue=status]'),'incomplete status recorded');
+    const receipt=await run(()=>NIJANModel.history().at(-1).recovery);
+    const original=(await session()).plans[0],peer=receipt.creationInput.companionDrafts.character;
+    assert.equal(peer.id,original.id);assert.equal(peer.revision,original.draftRevision);
+    assert.equal(peer.workId,original.operations[0].value.id);await checkAnchor(pendingStatus,receipt);
+    await rerun('character');
+    await answer({character:{name:'白鹿',description:'不用魔力。'}});
+    await wait(()=>!NIJANStudio.running() && TAStudioDrafts.pending()[0]?.plan.result.character.name==='白鹿','replaced companion saved');
+    await reload();
+    await click('[data-batch-issue=status] [data-continue-output]');
+    const resumed=await answer(originalStatus.slice(split));
+    assert.deepEqual(resumed.slice(0,2),pendingStatus);
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-create-module=status]'),'late continuation detached');
+    const detached=await session(),older=detached.plans.find(p=>p.task==='create:status');
+    assert.ok(older.separateContinuation);assert.notEqual(older.batchId,detached.creationBatchId);
+    assert.equal(older.result.status.title,'海遥的潮汐魔力');await checkAnchor(resumed,older);
+    assert.ok(await run(()=>!document.querySelector('[data-adopt-bundle]') &&
+      !document.querySelector('[data-batch-issue=status] [data-continue-output]') && !!document.querySelector('[data-retry-module=status]:enabled')));
+    await reload();await click('[data-retry-module=status]');
+    const corrected=await answer({status:{...status('26'),title:'白鹿的信任'}});
+    assert.equal(JSON.parse(corrected[1].content).created.character.name,'白鹿');
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-adopt-bundle]') && !document.querySelector('[data-batch-issue]'),'retry belongs to the revised batch');
+    const latest=await session(),newStatus=latest.plans.find(p=>p.task==='create:status' && p.batchId===latest.creationBatchId);
+    assert.equal(newStatus.result.status.title,'白鹿的信任');await checkAnchor(corrected,newStatus);
+    assert.equal(latest.plans.filter(p=>p.task==='create:status').length,2);
+
+    // C06. Observe real session state while the final request is still pending.
+    await freshBatch(['sections','prompt','memory']);await click('#ai-create');
+    const rejected='{"sections":{"unknown":"第一步未能采用的原稿"}}';
+    await answer(rejected);await answer({name:'海雾',prompts:[{title:'雾',message:'海面起雾。'}]});
+    await poll(()=>calls.length>received,'memory request held open');
+    const running=await session();
+    assert.equal(running.busy,true);
+    assert.deepEqual(running.creationFailures.map(f=>[f.kind,f.rawReply]),[['sections',rejected]]);
+    assert.deepEqual(running.plans.map(p=>p.task),['create:prompt']);
+    await click('#ai-stop');received++;
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-retry-module=sections]:enabled'),'stopped with previous issue retained');
+    await reload();
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-retry-module]')].map(b=>b.dataset.retryModule)),['sections']);
+    await click('[data-view-module-output=sections]');
+    await wait((q,text)=>document.querySelector(q)?.textContent.includes(text),'earlier rejected reply survived stop and reload',full,rejected);
+    await click('[data-messages-close]');await click('[data-retry-module=sections]');
+    await answer({sections:{style:'克制'}});
+    await wait(()=>!NIJANStudio.running() && !document.querySelector('[data-batch-issue]') && !!document.querySelector('[data-create-module=sections]'),'single retry cleared just its own issue');
+    await reload();
+    const retriedPlans=await previewIds();
+    assert.deepEqual(Object.keys(retriedPlans).sort(),['prompt','sections']);assert.equal(retriedPlans.prompt,running.plans[0].id);
+    assert.equal(received,25);assert.equal(calls.length,25);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    console.log('B09, C04 and C06: 11 further loopback requests. Anchor scope, detached continuation, stop, reload and retry verified. External requests: 0. Console errors: 0.');
   }finally{
     if(api.isAttached())api.detach();
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));

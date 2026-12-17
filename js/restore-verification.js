@@ -173,6 +173,47 @@
                 return;
             attention.push({ reason, target: target(kind, row), field, ...(isId(id) ? { relatedId: id } : {}) });
         }
+        // A byte-for-byte match can still contain a binding to a different card
+        // or to an identically numbered entry in another book. Check both ends.
+        const { sameId } = app.TAStore, scripts = index(saved.regexScripts);
+        const owners = new Map();
+        for (const book of saved.worldBooks) {
+            for (const [i, entry] of book.entries.entries()) {
+                const src = entry.workSource;
+                if (!fields(src) || src.statusBar !== true)
+                    continue;
+                const card = isId(src.characterId) ? cards.get(String(src.characterId)) : undefined;
+                const bar = card?.statusBar;
+                const linked = fields(bar) && bar.version === 1 && sameId(src.bookId, book.id) &&
+                    sameId(bar.bookId, book.id) && sameId(bar.worldEntryId, entry.id);
+                absent('worldBooks', book, 'entries[' + i + '].workSource.characterId', src.characterId, 'characters', linked, 'reference');
+                if (!owners.has(String(book.id)))
+                    owners.set(String(book.id), new Map());
+                owners.get(String(book.id)).set(String(entry.id), src);
+            }
+        }
+        for (const card of saved.characters) {
+            const bar = card.statusBar;
+            if (!fields(bar) || bar.version !== 1)
+                continue;
+            const { bookId, worldEntryId, scriptId } = bar;
+            if (isId(bookId))
+                absent('characters', card, 'statusBar.bookId', bookId, 'worldBooks', books.has(String(bookId)) && sameId(TAEntryImpact.cardBook(card), bookId), 'reference');
+            if (isId(worldEntryId) || bar.writeWorldEntry === true) {
+                const src = isId(bookId) && isId(worldEntryId) ? owners.get(String(bookId))?.get(String(worldEntryId)) : undefined;
+                if (!src || !sameId(src.characterId, card.id) || !sameId(src.bookId, bookId)) {
+                    if (includes('characters', card.id) || (isId(bookId) && includes('worldBooks', bookId)))
+                        attention.push({ reason: 'reference', target: target('characters', card), field: 'statusBar.worldEntryId',
+                            ...(isId(worldEntryId) ? { relatedId: worldEntryId } : {}) });
+                }
+            }
+            if (isId(scriptId)) {
+                const ext = fields(card.stMetadata) ? card.stMetadata.extensions : null;
+                const rows = fields(ext) && Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
+                const count = rows.filter(row => sameId(row?.id, scriptId)).length;
+                absent('characters', card, 'statusBar.scriptId', scriptId, 'regexScripts', count === 1 || (!count && scripts.has(String(scriptId))), 'reference');
+            }
+        }
         for (const group of saved.groups) {
             group.members.forEach((member, i) => {
                 const id = member.characterId;
@@ -1244,7 +1285,8 @@
         candidate=root.TABackupReview.apply(plan,choices,latest?live:plan.current,maps);
         if(latest && discardsRecentEdit(backupContent(original.library),backupContent(live),backupContent(candidate)))throw changed();
       }
-      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps).state);
+      const isolate=maps.has('characters') ? root.TAWorkBackup.isolateStatusCopies(candidate,live,maps) : undefined;
+      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate).state);
       const hints=root.TAFileHints.forRestore(syncHints,candidate,maps,answer==='merge'?live:undefined);
       return {candidate,expectedState,hints,token:original.token};
     }

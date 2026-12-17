@@ -6,6 +6,7 @@
     const kinds = ['characters', 'worldBooks', 'personas'];
     const store = () => globalThis.TAStore;
     const copy = globalThis.structuredClone;
+    const backup = () => globalThis.TAWorkBackup;
     const isId = (value) => typeof value === 'string' ? !!value.trim() : Number.isSafeInteger(value);
     const find = (rows, id) => isId(id) ? rows.find(row => String(row.id) === String(id)) : undefined;
     const keyFor = (bucket, id) => JSON.stringify([bucket, String(id)]);
@@ -224,6 +225,10 @@
             }
             restored.expressionAssetIds = resolved;
         }
+        if (kind === 'characters' && restored.statusBar && missing.some(link => link.field === 'embeddedBookId')) {
+            const book = find(live.worldBooks, TAEntryImpact.cardBook(restored));
+            backup().remapStatus(restored, kind, (bucket, id) => bucket === 'worldBooks' ? book?.id : id, (_, id) => book?.entries?.find(entry => store().sameId(entry.id, id)), id => id);
+        }
         // Keep the historical record verbatim. Older cards omitted lists that the
         // editor needs as soon as it renders, before the next read from storage.
         return kind === 'characters' ? store().verify({ characters: [restored] }).characters[0] : restored;
@@ -368,6 +373,32 @@
         // Pack IDs are resolved before materializing books. Include the selected
         // historical card links, but never adopt another reader's rule in a shared book.
         const cards = plan.kind === 'characters' ? [plan.work, ...plan.versions.flatMap((v, index) => choices.snapshots.has(index) ? [v.value] : [])] : [];
+        // A single-work import never includes the global script library. Assign
+        // one private ID per original script across all selected card editions.
+        const privateScripts = new Map();
+        let occupied;
+        function privateScript(source) {
+            const key = String(source), known = privateScripts.get(key);
+            if (known !== undefined)
+                return known;
+            if (!occupied) {
+                occupied = new Set([...(live.regexScripts || []), ...(plan.file.regexScripts || [])].map(script => String(script.id)));
+                for (const card of [...live.characters, ...cards]) {
+                    const scripts = card.stMetadata?.extensions?.regex_scripts;
+                    if (Array.isArray(scripts))
+                        for (const script of scripts)
+                            if (isId(script?.id))
+                                occupied.add(String(script.id));
+                }
+            }
+            let next;
+            do {
+                next = uid('rx');
+            } while (occupied.has(String(next)));
+            occupied.add(String(next));
+            privateScripts.set(key, next);
+            return next;
+        }
         function restoreStickerLinks(original, work) {
             const { sameId } = store();
             for (const entry of work.entries || []) {
@@ -467,11 +498,26 @@
                 restoreStickerLinks(original, work);
             }
             link('stickerPackId', 'stickerPacks');
+            if (work.statusBar || work.entries?.some(entry => entry.workSource?.statusBar === true)) {
+                backup().remapStatus(work, kind, (bucket, source) => {
+                    if (bucket === 'regexScripts')
+                        return;
+                    if (bucket === 'characters') {
+                        if (plan.kind === 'characters')
+                            return remapped('characters', source);
+                        if (kind === 'worldBooks' && plan.kind === 'worldBooks' && replacing)
+                            return find(live.characters, source)?.id;
+                        return;
+                    }
+                    return remapped(bucket, source);
+                }, (bookId, entryId) => find(candidate.worldBooks, bookId)?.entries?.find(entry => store().sameId(entry.id, entryId)), privateScript);
+            }
             return work;
         }
         const selected = dependencies(plan, choices.snapshots, choices.dependencies)
             .filter((dep) => !!dep.row && choices.dependencies.has(dep.key));
         const id = replacing && current ? current.id : fresh(plan.kind);
+        refs.set(keyFor(plan.kind, plan.work.id), id);
         for (const { key, bucket, row } of selected) {
             if (bucket !== 'assets' && bucket !== 'stickerPacks')
                 continue;
@@ -521,8 +567,6 @@
             candidate[plan.kind][candidate[plan.kind].findIndex(row => row.id === id)] = work;
         else
             candidate[plan.kind].push(work);
-        if (plan.kind === 'worldBooks')
-            refs.set(keyFor('worldBooks', plan.work.id), id);
         const cases = restoreCases(live.dialogueTests || [], selected.filter(dep => dep.bucket === 'dialogueTests').map(dep => dep.row), refs, () => fresh('dialogueTests'));
         if (cases.length)
             candidate.dialogueTests = [...(live.dialogueTests || []), ...cases];

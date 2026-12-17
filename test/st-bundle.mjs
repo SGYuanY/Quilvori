@@ -468,6 +468,28 @@ test('S04 sprite-only export suppresses only verified workshop instructions and 
   assert.equal(bundle.stickerBook(data,linked,world).entries[1].enabled,false);
 });
 
+test('A07 card PNG, standalone card JSON and its bundled world disable only the other reader’s status rule',async()=>{
+  const shared={id:0,name:'Shared',entries:[
+    {id:'first',constant:true,content:'Score UP',workSource:{statusBar:true,characterId:'0',bookId:'0'}},
+    {id:'second',constant:true,content:'Score DOWN',workSource:{statusBar:true,characterId:1,bookId:0}},
+    {id:'story',constant:true,content:'Shared story',workSource:{characterId:1,bookId:'0'}},
+  ]};
+  const before=structuredClone(shared);
+  for(const id of [0,'1']){
+    const reader={id,name:'Reader'},expected=[id===0,id!==0,true];
+    const files=await bundle.materialize(bundle.plan({},reader,shared,
+      {name:'Reader',worldFile:true,packs:[],expressions:[],quickReplies:[]}),makeCard);
+    const embedded=TAPng.cardVariants(files[0].bytes).chara.data.character_book.entries;
+    const direct=TAFormats.characterToCard(reader,shared).data.character_book.entries;
+    const world=Object.values(decode(files[1].bytes).entries);
+    assert.deepEqual(embedded.map(e=>e.enabled),expected);
+    assert.deepEqual(direct.map(e=>e.enabled),expected);
+    assert.deepEqual(world.map(e=>!e.disable),expected);
+    assert.doesNotMatch(JSON.stringify([embedded,direct,world]),/workSource|statusBar/);
+    assert.deepEqual(shared,before);
+  }
+});
+
 test('S09 explicit NFC and NFD labels generate one family with two native variants and one matching fallback',async()=>{
   const library={stickerPacks:[{id:0,mode:'both',stickers:[
     {name:'smile-1.png',label:'é',dataUrl:url},{name:'smile-2.png',label:'e\u0301',dataUrl:url},

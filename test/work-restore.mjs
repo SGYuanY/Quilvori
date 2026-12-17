@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone, Date});
-for(const name of ['store','entry-impact','work-restore']){
+for(const name of ['store','entry-impact','work-backup','work-restore']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
 }
 const {TAStore:S, TAWorkRestore:R}=env;
@@ -324,4 +324,92 @@ test('standalone book copies and selected book snapshots retarget their own gene
   }
   assert.equal(result.importSnapshots[0].value.entries[0].content,'Old instruction');
   assert.equal(earlier.entries[0].workSource.bookId,'0');
+});
+
+test('A05 one restored card and its selected history share only their own book, rule and private script',()=>{
+  for(const [owner,alias] of [[0,'0'],['0',0]]){
+    const local=S.verify({regexScripts:[{id:alias,scriptName:'Do not claim',findRegex:'local'}]});
+    const incoming=S.verify({characters:[{id:owner,name:'Reader',embeddedBookId:alias,
+      statusBar:{version:1,scriptId:alias,bookId:alias,worldEntryId:alias,writeWorldEntry:true,worldEntrySnapshot:{content:'Rule'}},
+      stMetadata:{extensions:{regex_scripts:[{id:owner,scriptName:'Status',vendor:[false]},{id:'other'}]}}}],
+      worldBooks:[{id:owner,name:'Atlas',entries:[
+        {id:owner,content:'Rule',workSource:{statusBar:true,bookId:alias,characterId:alias}},
+        {id:1,content:'Other',workSource:{statusBar:true,bookId:alias,characterId:'peer'}}]}]});
+    const earlier={...structuredClone(incoming.characters[0]),name:'Earlier'};
+    const state={versions:[{kind:'characters',id:owner,time:1,label:'V1',reason:'Snapshot',value:earlier}]};
+    const original=plain({incoming,state,local});
+    const plan=R.review(local,incoming,state,'characters',alias);
+    for(const include of [true,false]){
+      const selected=choices(plan,[0],include?[]:[key('worldBooks',owner)]);
+      const {candidate,work,importSnapshots:[version]}=R.materialize(local,plan,selected,uid());
+      const restored=R.restoreSnapshot(candidate,'characters',version.value,work);
+      for(const card of [work,version.value,restored]){
+        const bar=card.statusBar;
+        assert.equal(bar.scriptId,work.statusBar.scriptId);
+        assert.ok(bar.scriptId && !S.sameId(bar.scriptId,owner));
+        assert.equal(S.byId(candidate.regexScripts,bar.scriptId),null);
+        assert.deepEqual(plain(card.stMetadata.extensions.regex_scripts),[{id:bar.scriptId,scriptName:'Status',vendor:[false]},{id:'other'}]);
+        if(include){
+          const target=S.byId(candidate.worldBooks,card.embeddedBookId);
+          assert.equal(bar.bookId,target.id);assert.equal(bar.worldEntryId,owner);
+          assert.deepEqual(plain(target.entries[0].workSource),{statusBar:true,characterId:card.id,bookId:target.id});
+          assert.equal(target.entries[1].enabled,false);assert.equal(target.entries[1].workSource,undefined);
+        }else{
+          assert.equal(bar.writeWorldEntry,false);
+          for(const field of ['worldEntryId','worldEntrySnapshot','bookId'])assert.equal(Object.hasOwn(bar,field),false);
+        }
+      }
+    }
+    assert.deepEqual(plain({incoming,state,local}),original);
+  }
+});
+
+test('A05 full-library copy remaps the three snapshot namespaces before either history is restored',()=>{
+  for(const [oldId,incomingId] of [[0,'0'],['0',0]]){
+    const make=(id,name)=>S.verify({characters:[{id,name,embeddedBookId:id,
+      statusBar:{version:1,bookId:id,worldEntryId:id,writeWorldEntry:true,scriptId:id},
+      stMetadata:{extensions:{regex_scripts:[{id,scriptName:name}]}}}],
+      worldBooks:[{id,name,entries:[{id,content:name,workSource:{statusBar:true,bookId:id,characterId:id}}]}],
+      regexScripts:[{id,scriptName:name,findRegex:name}]});
+    const local=make(oldId,'Local'),incoming=make(incomingId,'Imported');
+    const state={versions:[],drafts:[],records:[],limits:[]},data=structuredClone(state);
+    for(const kind of ['characters','worldBooks'])data.versions.push({kind,id:incomingId,time:5,reason:'Backup',label:'V1',
+      value:{...structuredClone(incoming[kind][0]),name:'V1'}});
+    const original=plain(data);
+    const maps=new Map(),context=vm.createContext({structuredClone,Date});
+    for(const name of ['store','entry-impact','backup-review','work-backup'])
+      vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),context);
+    const preview=context.TABackupReview.plan(local,incoming);
+    const result=context.TABackupReview.apply(preview,new Map(preview.conflicts.map(item=>[item.key,'copy'])),preview.current,maps);
+    const isolate=context.TAWorkBackup.isolateStatusCopies(result,preview.current,maps);
+    const merged=context.TAWorkBackup.merge(state,data,result,maps,isolate).state;
+    for(const row of merged.versions){
+      const active=S.byId(result[row.kind],row.id);
+      assert.equal(active.name,'Imported');
+      const restored=R.restoreSnapshot(result,row.kind,row.value,active);
+      assert.equal(restored.name,'V1');
+      if(row.kind==='characters'){
+        assert.deepEqual(plain(restored.statusBar),plain(active.statusBar));
+        assert.equal(restored.stMetadata.extensions.regex_scripts[0].id,active.statusBar.scriptId);
+        assert.equal(S.byId(result.regexScripts,restored.statusBar.scriptId).scriptName,'Imported');
+      }else{
+        assert.deepEqual(plain(restored.entries[0].workSource),plain(active.entries[0].workSource));
+        assert.equal(S.byId(result.characters,restored.entries[0].workSource.characterId).name,'Imported');
+      }
+    }
+    assert.equal(merged.versions.length,2);
+    const partial=new Map(),onlyCard=context.TABackupReview.apply(preview,
+      new Map(preview.conflicts.filter(c=>c.owner?.collection==='characters').map(c=>[c.key,'copy'])),preview.current,partial);
+    const detach=context.TAWorkBackup.isolateStatusCopies(onlyCard,preview.current,partial);
+    const imported=context.TAWorkBackup.merge(state,data,onlyCard,partial,detach).state;
+    const history=imported.versions.find(row=>row.kind==='characters').value;
+    const duplicate=S.byId(onlyCard.characters,history.id);
+    for(const card of [duplicate,history]){
+      assert.equal(card.statusBar.scriptId,duplicate.statusBar.scriptId);
+      assert.ok(!S.sameId(card.statusBar.scriptId,oldId));
+      assert.equal(card.statusBar.scriptId,card.stMetadata.extensions.regex_scripts[0].id);
+      assert.equal(card.statusBar.writeWorldEntry,false);assert.equal(card.statusBar.worldEntryId,undefined);
+    }
+    assert.deepEqual(plain(data),original);
+  }
 });

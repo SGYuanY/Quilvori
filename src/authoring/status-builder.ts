@@ -22,6 +22,7 @@ interface StatusProtocol {
   line(value:unknown,limit:number):string;
   formatBlock(spec:StatusBarSpec,t?:StatusTranslate):string;
   formatPrompt(block:string,rules:string,t:StatusTranslate):string;
+  renderPattern(spec:StatusBarSpec,t?:StatusTranslate):string;
 }
 interface StatusRuleCompiler {
   compileRules(spec:StatusBarSpec,t:StatusTranslate):string;
@@ -207,9 +208,31 @@ interface StatusRuleCompiler {
     return '<style>'+rules.join('\n')+'</style>';
   }
 
+  // The debugger must test the exact wire grammar used by the exported regex.
+  function renderPattern(spec: StatusBarSpec, t: StatusTranslate = identity) {
+    const tag = normalizeTagName(spec.tagName);
+    const pattern = ['<'+tag+'>'];
+    for (const field of spec.fields.slice(0,maxFields)) {
+      const key=wireText(labelOf(field,t));
+      if(field.type==='meter'){
+        const {min,max}=meterValues(field);
+        const prefix=key+' ['+min+'..';
+        // The range in the fixed key supplies a real capture for a bare reading.
+        const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
+        const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
+        const endKey = '\\]: ';
+        pattern.push(regexLiteral(prefix)+'(?:'+regexLiteral(String(max))+endKey+'('+numeric+')\\/('+upper+')|('+
+          regexLiteral(String(max))+')'+endKey+'('+numeric+'))');
+      }else{
+        // A capture may only become a text node. Do not capture angle brackets or line boundaries.
+        pattern.push(regexLiteral(key+': ')+'([^<>\\r\\n]*)');
+      }
+    }
+    pattern.push('<\\/'+tag+'>');
+    return pattern.join('\\r?\\n');
+  }
   function compileStatusBar(spec: StatusBarSpec, t: StatusTranslate = identity) {
     const title = line(spec.title,limits.title).trim() || t('当前状态');
-    const tag = normalizeTagName(spec.tagName);
     const theme = Object.hasOwn(themes,spec.theme) ? spec.theme : 'starlight';
     const classes = ['qv-status','qv-status-'+theme];
     if (spec.layout === 'double') classes.push('qv-status-double');
@@ -218,7 +241,6 @@ interface StatusRuleCompiler {
       ? ' style="--accent:'+spec.accentColor+'"' : '';
     const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs,spec.ornament)
       ? '<span class="qv-ornament" aria-hidden="true">'+glyphs[spec.ornament]+'</span>' : '';
-    const pattern = ['<'+tag+'>'];
     const html = [templateLiteral(stylesheet(theme,spec)+'<section class="'+classes.join(' ')+'"'+accent+'><h3>'+ornament+'<code>')+
       replacementLiteral(title)+'</code></h3>'];
     let groups = 0;
@@ -226,18 +248,11 @@ interface StatusRuleCompiler {
     for (const field of spec.fields.slice(0,maxFields)) {
       const type = Object.hasOwn(kinds,field.type) ? field.type : 'text';
       const label = labelOf(field,t);
-      const key = wireText(label), literal = replacementLiteral(label);
+      const literal = replacementLiteral(label);
       const caption = '<strong class="qv-label"><code>'+literal+'</code></strong>';
       if (type === 'meter') {
-        const {min,max} = meterValues(field);
-        const prefix = key+' ['+min+'..';
-        // The range in the fixed key also supplies a real capture for a bare reading.
+        const {min} = meterValues(field);
         // Only one branch contributes each half of the readout in the replacement.
-        const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
-        const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
-        const endKey = '\\]: ';
-        pattern.push(regexLiteral(prefix)+'(?:'+regexLiteral(String(max))+endKey+'('+numeric+')\\/('+upper+')|('+
-          regexLiteral(String(max))+')'+endKey+'('+numeric+'))');
         const numerator = group(), denominator = group(), fallbackMax = group(), bare = group();
         const reading = numerator+bare, ceiling = denominator+fallbackMax;
         let bar = min < 0 ? '<progress aria-label="'+literal+'">'+reading+'/'+ceiling+'</progress>'
@@ -248,23 +263,21 @@ interface StatusRuleCompiler {
           ceiling+' - '+min+')),100%)"><meter min="'+min+'" max="'+ceiling+'" value="'+reading+'" aria-label="'+literal+'">'+bar+'</meter></span>';
         html.push('<div class="qv-row">'+caption+'<span class="qv-track">'+bar+'</span><span>'+reading+'/'+ceiling+'</span></div>');
       } else {
-        // A capture may only become a text node. Angle brackets and line boundaries are never captured.
-        pattern.push(regexLiteral(key+': ')+'([^<>\\r\\n]*)');
         const content = '<code>'+group()+'</code>';
         if (type === 'fold') html.push('<details><summary><code>'+literal+'</code></summary>'+content+'</details>');
         else if (type === 'note') html.push('<p class="qv-note">'+caption+' '+content+'</p>');
         else html.push('<div class="qv-row">'+caption+(type === 'badge' || type === 'enum' ? '<span class="qv-badge">'+content+'</span>' : content)+'</div>');
       }
     }
-    pattern.push('<\\/'+tag+'>'); html.push('</section>');
-    const source = pattern.join('\\r?\\n'), greetingBlock = formatBlock(spec,t), replaceString = html.join('');
+    html.push('</section>');
+    const source = renderPattern(spec,t), greetingBlock = formatBlock(spec,t), replaceString = html.join('');
     const regexScript = {scriptName:title,findRegex:'/'+source+'/g',replaceString,trimStrings:[] as string[],placement:[2],
       disabled:false,markdownOnly:true,promptOnly:false,runOnEdit:false,substituteRegex:0,minDepth:null,maxDepth:null};
     const rules=app.TAStatusLive.compileRules(spec,t),worldEntry=app.TAStatusLive.compileWorldEntry(spec,t);
     const promptRule=formatPrompt(greetingBlock,rules,t);
     return {promptRule,regexScript,greetingBlock,sampleRendered:greetingBlock.replace(new RegExp(source,'g'),replaceString),rules,worldEntry};
   }
-  const protocol:StatusProtocol={limits,maxFields,normalizeTagName,labelOf,meterValues,wireText,line,formatBlock,formatPrompt};
+  const protocol:StatusProtocol={limits,maxFields,normalizeTagName,labelOf,meterValues,wireText,line,formatBlock,formatPrompt,renderPattern};
   Object.assign(globalThis,{TAStatusBuilder:{...protocol,kinds,themes,motions,layouts,ornaments,presetNames,livePresetNames,
     createPreset,createLivePreset,compileStatusBar}});
 })();

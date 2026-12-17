@@ -292,10 +292,19 @@ function createStudioReview(ctx) {
       ${card?action('open','打开角色卡')+action('png','一键导出成品 PNG'):''}${result.status?action('workshop','去状态栏工坊继续调'):''}
       ${counts.has(resultId)?'':transfer(resultId)}</div>` : '';
     return bar+plans.map(plan=>{
+      if(plan.readOnlyContinuation){
+        const kind=plan.task.slice(7),id=esc(plan.id),t=UI().t;
+        return '<section class="ai-plan paper" data-plan="'+id+'" data-create-module="'+esc(kind)+'">'+
+          '<h3>'+esc(t(AI().MODULES[kind]))+' · '+esc(t('根据较早草稿续写的独立预览'))+'</h3>'+
+          '<p class="help">'+esc(t('同批角色卡或世界书已变化，请按新稿重跑此模块。'))+'</p>'+
+          '<pre data-no-translate>'+esc(JSON.stringify(plan.result[kind],null,2))+'</pre>'+
+          '<button type="button" class="btn" data-discard="'+id+'" '+(s.busy?'disabled':'')+'>'+esc(t('关闭这份预览'))+'</button></section>';
+      }
       const id=root.TAStore.idKey(plan.batchId),offer=counts.get(id)>=2 && !first.has(id);
       first.add(id);
       const actions=(offer?`<button type="button" class="btn btn-primary" data-adopt-bundle="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t('整套采纳并自动绑定'))}</button>`:'')+transfer(id);
       return (actions?'<div class="row">'+actions+'</div>':'')+
+        (plan.separateContinuation?'<p class="banner">'+esc(UI().t('根据较早草稿续写的独立预览'))+'</p>':'')+
         root.TAStudioDrafts.delivery(plan)+preview(plan);
     }).join('');
   }
@@ -312,20 +321,21 @@ function createStudioReview(ctx) {
   }
   function findings() {
     const s = data();
-    const key=root.TAStore.idKey;
-    const matches=item=>item && key(item.cardId)===key(s.cardId) && key(item.bookId)===key(s.bookId);
+    const matches=item=>root.NIJANReview.matches(item,s.cardId,s.bookId);
     const report=matches(s.review) ? s.review : (lib().settings.aiReviews || []).findLast(matches);
     if (!report) return '<p class="help">检查只生成报告，原文保持原样。</p>';
     s.review = report;
-    const changed = report.source !== JSON.stringify(reviewReference());
+    const changed = root.NIJANReview.changed(report,reviewReference());
     return `${changed ? '<p class="banner">报告基于之前的稿件或检查范围，请重新检查。</p>' : ""}<div id="ai-review-report">${root.NIJANReview.html(report, lib())}</div>`;
   }
   function openSource(source, report) {
     const s = data();
+    if (source.readOnly || !["character","entry"].includes(source.target)) return;
+    const liveBook = root.TAStore.byId(lib().worldBooks,source.bookId);
     const target =
       source.target === "character"
         ? root.TAStore.byId(lib().characters, source.id)
-        : root.TAStore.byId(root.TAStore.byId(lib().worldBooks,source.bookId)?.entries,source.id);
+        : root.TAStore.byId(liveBook?.entries,source.id);
     const dictionary =
       source.target === "character" ? AI().CARD_FIELDS : AI().ENTRY_FIELDS;
     if (
@@ -342,16 +352,16 @@ function createStudioReview(ctx) {
     s.focusField = source.field;
     if (source.target === "character") {
       s.kind = "character";
-      s.cardId = source.id;
+      s.cardId = target.id;
       s.cardFields = [source.field];
     } else {
       s.kind = "world";
-      s.bookId = source.bookId;
-      s.entries = [source.id];
-      s.focus = source.id;
+      s.bookId = liveBook.id;
+      s.entries = [target.id];
+      s.focus = target.id;
       s.entryFields = [source.field];
     }
-    s.sourceLocation = Object.assign({}, source, { pending: true });
+    s.sourceLocation = {...source,id:target.id,bookId:liveBook?.id ?? source.bookId,pending:true};
     s.sourceReport = report ? AI().copy(report) : null;
     status('studio.sourceLocated',{location:source.label});
     persist();

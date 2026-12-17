@@ -332,6 +332,24 @@ suite('system-messages', async ({win,open,run,wait,click,input,key,download}) =>
       assert.deepEqual(visible,{reasoning,output,fits:true});
       await dismiss();
     }
+    // D03: opening an unclipped, session-only manuscript must recheck all
+    // active headers before rendering and again before writing to clipboard.
+    const route='regional-writer',extra='synthetic-token-private',marker='temporary receipt marker';
+    const beforeCopy=await run(async(route,extra,marker)=>{
+      NIJANModel.save({customHeaders:{'X-Route':route,'X-Token':extra}});
+      await NIJANModel.flushCredentials();
+      TASystemMessagePanel.open({taskId:'header-probe',output:[marker,route,extra,NIJANModel.load().key].join(' ')});
+      return copiedMessages.length;
+    },route,extra,marker);
+    const temporaryText=await run(s=>document.querySelector(s+' [data-message-text="结果与报错"]').textContent,expanded);
+    assert.ok(temporaryText.includes(marker));
+    assert.doesNotMatch(temporaryText,/regional-writer|synthetic-token-private|sk-fixture-private-current/);
+    await click(expanded+' [data-copy-message]');
+    await wait(n=>copiedMessages.length>n,'copied temporary manuscript',beforeCopy);
+    const copied=await run(()=>copiedMessages.at(-1));
+    assert.ok(copied.includes(marker));
+    assert.doesNotMatch(copied,/regional-writer|synthetic-token-private|sk-fixture-private-current/);
+    await dismiss();
     assert.equal(requests.length,3);
     safe(JSON.stringify(await rows())); assert.deepEqual(external,[]); assert.deepEqual(csp,[]);
     assert.deepEqual(await run(() => messageViolations),[]);

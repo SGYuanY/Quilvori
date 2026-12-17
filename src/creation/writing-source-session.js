@@ -34,11 +34,22 @@
       ...(row.anchor===true?{priority:'anchor'}:{}),
       excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))}));
   }
-  function select(doc,keys,prior,brief){
+  function select(doc,keys,prior,brief,matched){
     const roles=core().roleHints(doc,keys,brief || '');
+    // Ownership was confirmed when the passage was chosen. A later instruction
+    // may omit the role, but must not detach or reassign that passage.
+    if(same(doc.id,prior?.id) && prior?.parts?.some(p=>p.subject)){
+      const confirmed=matched ?? (doc.edition===prior.edition && core().matchesSelection(doc,prior.parts)
+        ? new Map(prior.parts.map(p=>[p.key,p])) : core().matchingParts(doc,prior.parts));
+      for(const [key,part] of confirmed)if(part.subject)roles.set(key,part.subject);
+    }
     return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
       ...(prior?.anchor===true?{anchor:true}:{}),
       parts:core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p)};
+  }
+  function reselect(doc,prior,brief){
+    const matched=core().matchingParts(doc,prior.parts);
+    return select(doc,[...matched.keys()],prior,brief,matched);
   }
   // File imports and in-app edits use the same optimistic update. An imported
   // backup might reuse an edition token, so compare the entire previous row.
@@ -81,5 +92,5 @@
     }
     attach(state,plan);return true;
   }
-  root.TAWritingSourceSession={valid,snapshot,request,select,updateDocuments,edited,attach,reconcile};
+  root.TAWritingSourceSession={valid,snapshot,request,select,reselect,updateDocuments,edited,attach,reconcile};
 })(globalThis);

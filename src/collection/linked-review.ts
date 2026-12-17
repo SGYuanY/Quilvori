@@ -15,7 +15,8 @@
   const app=globalThis as typeof globalThis & {
     TAStore:{byId<T extends Row>(items:T[]|undefined,id:Id):T|undefined;sameId(a:unknown,b:unknown):boolean;sameValue(a:unknown,b:unknown):boolean;uid(prefix:string):string};
     TAEntryImpact:{cardBook(card:Row):Id|undefined};
-    NIJANAI:{matchQuote(source:string,quote:string,unique?:boolean):{text:string; omitted:boolean}|null};
+    NIJANAI:{matchQuote(source:string,quote:string,unique?:boolean):{text:string; omitted:boolean}|null;
+      wellFormed(value:string):boolean;wholeRange(source:string,start:number,end:number):boolean};
   };
   const fields=['description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes'];
   const text=(s:unknown):s is string=>typeof s==='string' && !!s.trim();
@@ -54,6 +55,7 @@
   const IntlWords=Intl as typeof Intl & {Segmenter?:new (locale:undefined,options:{granularity:'word'})=>{
     segment(value:string):Iterable<{segment:string;isWordLike:boolean}>}};
   const splitter=IntlWords.Segmenter?new IntlWords.Segmenter(undefined,{granularity:'word'}):null;
+  const graphemes=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
   const stop=new Set('the a an of that this and is are was were will to at on in its for from with as by or 这个 那个 一个 他们 现在 时候 可以 已经 只有'.split(' '));
   function words(value:string){
     const tokens=splitter?Array.from(splitter.segment(value),row=>row.isWordLike?row.segment:''):value.match(/[\p{L}\p{N}]+/gu)||[];
@@ -82,13 +84,16 @@
         const values=typeof original==='string'?[original]:original;
         for(const [element,value] of values.entries()){
           // A shown passage is always a contiguous slice of one original string. Bound
-          // very long lines without splitting a surrogate pair or dropping the tail.
+          // very long lines without splitting a grapheme or dropping the tail.
           for(const part of value.matchAll(/[^\r\n]+?(?:[。！？!?]+|\.+(?=\s|$)|(?=[\r\n]|$))/gu)){
             const rawText=part[0].trim();if(!rawText)continue;
             const base=part.index!+part[0].indexOf(rawText);
+            const segments=rawText.length>1200?graphemes?.segment(rawText):null;
             for(let at=0;at<rawText.length;){
               let end=Math.min(rawText.length,at+1200);
-              if(end<rawText.length && /[\uD800-\uDBFF]/.test(rawText[end-1]!))end--;
+              const cluster=segments?.containing(end);
+              if(cluster)end=cluster.index>at?cluster.index:cluster.index+cluster.segment.length;
+              else if(end<rawText.length && /[\uD800-\uDBFF]/.test(rawText[end-1]!))end--;
               const excerpt=rawText.slice(at,end);
               if(text(excerpt))rows.push({cardId:card.id,name:String(card.name??''),field,index:typeof original==='string'?null:element,
                 original,start:base+at,text:excerpt,match:pattern?.exec(excerpt)?.[0]??''});
@@ -117,7 +122,8 @@
         omitted++;continue;
       }
       const passage=input.passages[item.passage-1],entry=input.change[item.source],replacement=item.replacement;
-      if(!passage || passage.number!==item.passage || !entry || (replacement!==undefined && !text(replacement))){
+      if(!passage || passage.number!==item.passage || !entry ||
+          (replacement!==undefined && (!text(replacement) || !app.NIJANAI.wellFormed(replacement)))){
         omitted++;continue;
       }
       const evidence=matchQuote(entry,item.entryQuote),passageMatch=matchQuote(passage.text,item.quote);
@@ -158,6 +164,8 @@
       const at=p.text.indexOf(item.quote);
       requireValue(at>=0 && at===p.text.lastIndexOf(item.quote),'invalid');
       const start=p.start+at;
+      const original=typeof p.original==='string'?p.original:p.original[p.index!];
+      requireValue(original && app.NIJANAI.wholeRange(original,start,start+item.quote.length),'invalid');
       group.fragments.push({start,end:start+item.quote.length,value:item.replacement,index:p.index});
       groups.set(key,group);
     }

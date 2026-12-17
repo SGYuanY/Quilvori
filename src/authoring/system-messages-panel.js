@@ -11,10 +11,12 @@
   const shell = () => document.querySelector('[data-shell="messages"]');
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
-  function keys() {
+  function keys(catalog=false) {
     const config = root.NIJANModel?.load?.();
     if (!config) return [];
-    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,false);
+    // Catalog IDs may intentionally equal a routing header. Task text, old
+    // replies, copies and diagnostic details must check every header value.
+    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,!catalog);
     return [config.key, config.vertexProxyKey, config.vertexServiceAccount,
       ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }

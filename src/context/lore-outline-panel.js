@@ -10,6 +10,30 @@
   const summary=group=>t('outline.summary',{count:group.count,enabled:group.enabledCount,tokens:group.totalTokens});
   const option=({id,label:key})=>`<option value="${esc(id)}">${label(key)}</option>`;
   const bool=(yes,no)=>[{id:'true',label:yes},{id:'false',label:no}];
+  async function reservedUids(lib,book){
+    const db=root.TALibraryDB;
+    if(!db || !book.entries.some(row=>row.stUid==null))return [];
+    // A deleted row can still exist in a sync baseline. Reusing that number
+    // would turn a new entry into an edit of the old one on the next sync.
+    const readers=(lib.characters || []).filter(card=>
+      root.TAStore.sameId(card.embeddedBookId ?? card.source?.embeddedBookId,book.id));
+    const [world,...cards]=await Promise.all([db.worldBinding?.(book.id),
+      ...readers.map(card=>db.workBinding?.('characters',card.id))]);
+    const reserved=new Set(Object.keys(world?.base?.entries ?? {}));
+    function embedded(entries){
+      if(Array.isArray(entries))entries.forEach((row,i)=>reserved.add(row.id ?? row.uid ?? i));
+    }
+    function pending(entryBook){
+      for(const row of entryBook?.entries || [])if(row.stUid!=null)reserved.add(row.stUid);
+    }
+    embedded(world?.base?.originalData?.entries);
+    pending(world?.pending?.book);
+    for(const record of cards){
+      embedded((record?.base?.data ?? record?.base)?.character_book?.entries);
+      if(root.TAStore.sameId(record?.pending?.book?.id,book.id))pending(record.pending.book);
+    }
+    return reserved;
+  }
   const select=(name,key,choices)=>`<label><span>${label(key)}</span>
     <select id="outline-${name}"><option value="keep">${label('保持原样')}</option>${choices.map(option).join('')}</select></label>`;
   const number=(name,key,min)=>`<label><span>${label(key)}</span><input id="outline-${name}" type="number" step="1"
@@ -102,10 +126,12 @@
       if(busy)return;
       busy=true;
       try{
-        const {state}=ui(), lib=state.lib;
-        if(!bar.isConnected || !root.TAStore.sameId(state.sel.book,book.id) ||
+        const {state}=ui(), lib=state.lib,revision=ui().editingRevision?.();
+        const reserved=focusId==null?[]:await reservedUids(lib,book);
+        if(!bar.isConnected || ui().state.lib!==lib || revision!==ui().editingRevision?.() ||
+           !root.TAStore.sameId(state.sel.book,book.id) ||
            root.TAStore.byId(lib.worldBooks,book.id)!==book)throw Error('outline.stale');
-        const {nextBook,changedCount}=make();
+        const {nextBook,changedCount}=make(reserved);
         if(!changedCount){ui().toast(t('所选条目无需修改。'));return;}
         const recordUndo=root.TAEntryUndo.prepareOutline(state.loreUndo.get(book.id),book.entries,nextBook.entries,focusId);
         const next={...lib,worldBooks:lib.worldBooks.map(row=>row===book?nextBook:row)};
@@ -126,10 +152,7 @@
     }
     function move(entry,target){
       if(!entry || !target || entry===target || groupByEntry.get(entry)?.group!==groupByEntry.get(target)?.group)return;
-      save(()=>({
-        nextBook:{...book,entries:engine().reorderEntry(book.entries,entry.id,book.entries.indexOf(target))},
-        changedCount:1,
-      }),entry.id);
+      save(reserved=>engine().reorderBook(book,entry.id,book.entries.indexOf(target),reserved),entry.id);
     }
     function mount(){
       bar=document.createElement('section');bar.className='outline-controls';bar.dataset.noTranslate='';

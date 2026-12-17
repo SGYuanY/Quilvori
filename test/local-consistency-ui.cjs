@@ -102,5 +102,45 @@ suite('local-consistency',async({open,run,wait,click,key,win,download})=>{
   await run(async()=>{await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);TAUI.renderStage();});
   assert.ok(await run(()=>document.querySelector('#run-check').disabled && document.querySelector('#export-check').disabled &&
     !!document.querySelector('[data-check-import]') && !TAUI.state.lastFindings));
+  // C14. Restore a report against the opposite representation of all three
+  // zero IDs. Follow both actual buttons, including the return to the studio.
+  for(const [oldId,liveId,withSource] of [[0,'0',true],['0',0,false]]){
+    await run(async(oldId,liveId,withSource)=>{
+      TAI18n.save({lang:'zh'});
+      const lib=TAStore.emptyLibrary();
+      lib.characters=[{...TACharacterEditor.create(),id:liveId,name:'领航员',description:'瞭望。\n看见蓝光。'}];
+      lib.worldBooks=[{id:liveId,name:'航海手记',entries:[{...TAWorldEditor.createEntry(),
+        id:liveId,comment:'灯塔',content:'雾起时。\n灯塔改用绿光。'}]}];
+      const checked=TAStore.verify(lib);
+      const card=NIJANStudio.cardContent(checked.characters[0]),book=NIJANStudio.bookContent(checked.worldBooks[0]);
+      card.id=book.id=book.entries[0].id=oldId;
+      const report={id:'old',cardId:oldId,bookId:oldId,entryIds:[oldId],createdAt:'2026-01-01T00:00:00Z',
+        items:[{severity:'warn',kind:'logic',title:'光色',entry:'灯塔',place:'card.description',detail:'灯火颜色需要核对。',
+          evidence:['看见蓝光。','灯塔改用绿光。']}]};
+      if(withSource)report.source=JSON.stringify({card,book:NIJANAI.reviewBook(book,[oldId])});
+      checked.settings.aiReviews=[report];
+      await TAUI.commitLibrary(checked,[],true);
+      Object.assign(TAUI.state.sel,{checkChar:liveId,checkBook:liveId});
+      if(TAUI.state.route!=='check')await TAUI.go('check');else TAUI.renderStage();
+    },oldId,liveId,withSource);
+    await click('#check-ai-tab');
+    await wait(()=>!!document.querySelector('#model-check [data-review-source]'),'mixed-ID report in consistency view');
+    if(withSource)assert.equal(await run(()=>!!document.querySelector('#model-check .banner')),false,'only ID types changed');
+    for(const [target,quote] of [['character','看见蓝光。'],['entry','灯塔改用绿光。']]){
+      const address=await run(target=>{
+        const link=[...document.querySelectorAll('[data-review-source]')].find(el=>
+          !el.disabled && JSON.parse(el.dataset.reviewSource).target===target);
+        if(!link)return null;
+        const meta=JSON.parse(link.dataset.reviewSource);
+        link.click();return [meta.id,meta.line];
+      },target);
+      assert.deepEqual(address,[liveId,2]);
+      await wait(()=>!!document.querySelector('#ai-original'),'source opened in edit mode');
+      assert.equal(await run(()=>{const a=document.querySelector('#ai-original');return a.value.slice(a.selectionStart,a.selectionEnd);}),quote);
+      await click('#ai-return-review');
+      await wait(()=>!!document.querySelector('#ai-review-report [data-review-source]:enabled'),'return to saved review');
+    }
+  }
+  console.log('C14: legacy reports with and without snapshots located both restored zero-ID passages in the editor.');
   console.log('Local report visibility, current scope, zero findings, error/retry, standalone export, malformed AI archives and six responsive toolbar layouts passed.');
 });

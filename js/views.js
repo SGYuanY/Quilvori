@@ -546,7 +546,11 @@
       if (!card || !current || button.disabled) return;
       button.disabled=true;
       try {
-        const changed={...root.TARegexWorkshop.embedInCard(card,current),updatedAt:new Date().toISOString()};
+        // Match this library script on later edits, but write native extension
+        // fields into the card, never the editor's storage or ownership keys.
+        const {stExtras,stId,workSource,backupCopyOf,backupCopyIndex,...local}=current;
+        const native=stExtras ? {...F.regexToFile([current])[0],id:current.id} : local;
+        const changed={...root.TARegexWorkshop.embedInCard(card,native),updatedAt:new Date().toISOString()};
         const next={...lib,characters:lib.characters.map(row=>Store.sameId(row.id,card.id) ? changed : row)};
         await root.TAHistory.commitWorks(next,[['characters',card]],{reason:'写入角色卡内置正则',historyRequired:true,
           recordChanges:true,scopes:[['characters',card.id]]});
@@ -691,12 +695,12 @@
     if (script) stage.querySelector('#export-current-rx').onclick = () => {
       const filename=UI.safeName(script.scriptName)+'.json';
       const transaction=root.TASystemMessagePanel?.beginExport(null);
-      UI.downloadJson(filename,F.regexToExport([script])[0],{transaction});
+      UI.downloadJson(filename,F.regexToFile([script])[0],{transaction});
       UI.showExport(filename,importHelp,transaction);
     };
     stage.querySelector('#export-rx').onclick = () => {
       const transaction=root.TASystemMessagePanel?.beginExport(null);
-      UI.downloadJson('regex-scripts.json', F.regexToExport(lib.regexScripts),{transaction});
+      UI.downloadJson('regex-scripts.json', F.regexToFile(lib.regexScripts),{transaction});
       UI.toast('已导出正则数组');
       UI.showExport('regex-scripts.json',importHelp,transaction);
     };

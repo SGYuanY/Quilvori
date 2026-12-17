@@ -217,9 +217,10 @@
         if(old){
           inside.append(el('p',tr(frozen?'writing.archived':'writing.changed'),'help'));
           if(!frozen)actions.append(btn('writing.adoptVersion',()=>{
-            const current=get(),keys=core().reselect(doc,current.parts,brief());
-            const row=root.TAWritingSourceSession.select(doc,keys,current,brief());
-            local.message=tr('writing.updated',{count:row.parts.length});replace(row);redraw();
+            const current=get(),row=root.TAWritingSourceSession.reselect(doc,current,brief());
+            const missing=current.parts.length-row.parts.length;
+            local.message=missing?tr('writing.unmatched',{count:row.parts.length,missing}):tr('writing.updated',{count:row.parts.length});
+            replace(row);redraw();
           }));
         }
         if(prior.parts.length)actions.append(btn('writing.clearFile',()=>{
@@ -235,23 +236,28 @@
           const matches=query?parts.filter(p=>(p.label+' '+p.text).toLocaleLowerCase().includes(query)):parts;
           const last=Math.max(0,Math.ceil(matches.length/pageSize)-1),page=Math.min(local.pages.get(key)||0,last);
           local.pages.set(key,page);rows.replaceChildren();nav.replaceChildren();
-          const picked=new Map(get().parts.map(p=>[p.key,p]));
+          const picked=new Map(get().parts.map(p=>[p.key,p])),badges=new Map();
+          function paintBadges(selection){
+            for(const [id,badge] of badges){
+              const role=selection.get(id)?.subject;
+              badge.hidden=!role;badge.textContent=role?tr('writing.'+role):'';
+            }
+          }
           for(const part of matches.slice(page*pageSize,(page+1)*pageSize)){
             const label=el('label',null,'writing-part'),box=el('input'),copy=el('span');box.type='checkbox';box.checked=picked.has(part.key);
             box.dataset.writingPart=part.key;
             copy.append(authored('strong',part.label),authored('span',part.text));label.append(box,copy);rows.append(label);
-            const badge=el('small');copy.append(badge);
-            const role=picked.get(part.key)?.subject;
-            badge.hidden=!role;if(role)badge.textContent=tr('writing.'+role);
+            const badge=el('small');copy.append(badge);badges.set(part.key,badge);
             box.onchange=()=>{
               const current=get(),keys=new Set(current.parts.map(p=>p.key));
               if(box.checked)keys.add(part.key);else keys.delete(part.key);
               replace(old?{...current,parts:current.parts.filter(p=>keys.has(p.key))}:root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
-              const updated=get().parts.find(p=>p.key===part.key);
-              badge.hidden=!updated?.subject;badge.textContent=updated?.subject?tr('writing.'+updated.subject):'';
-              paintTitle();if(old || !current.parts.length || !keys.size)drawFields();
+              paintTitle();
+              if(old || !current.parts.length || !keys.size)drawFields();
+              else paintBadges(new Map(get().parts.map(p=>[p.key,p])));
             };
           }
+          paintBadges(picked);
           if(!matches.length)rows.append(el('p',tr('writing.noParts'),'help'));
           if(last){
             const prev=btn('上一页',()=>{local.pages.set(key,page-1);drawRows();});

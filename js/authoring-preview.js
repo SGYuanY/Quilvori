@@ -20,9 +20,70 @@
             return '•••';
         return text.replace(/\b(?:x[-_](?:goog[-_])?)?api[-_]key(?:[ \t]*[:=]|[ \t]+)[^\r\n]*/gi, '•••');
     }
+    // Exact request values belong at both boundaries. Heuristics for logs (for
+    // example a long base64-looking word) must never rewrite authored text.
+    function maskValues(value, keys, content = false, modelId = false) {
+        if (!value || !keys.length)
+            return value;
+        const replacement = content ? '[redacted]' : '•••';
+        const ordered = keys.filter(Boolean).sort((a, b) => b.length - a.length);
+        function mask(text) {
+            for (const key of ordered) {
+                if (!text.includes(key))
+                    continue;
+                const ai = app.NIJANAI;
+                const protocol = content && [ai?.MODULES, ai?.CARD_FIELDS, ai?.ENTRY_FIELDS].some(fields => fields && Object.hasOwn(fields, key));
+                if (key.length >= 8 && !protocol)
+                    text = text.split(key).join(replacement);
+                else {
+                    // Short local placeholders must not change unrelated words, JSON
+                    // property names or numeric/boolean fields in a structured result.
+                    const literal = key.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+                    // Spaces need not surround an ASCII header in Chinese or Japanese.
+                    // Keep Latin words intact and reserve path punctuation for model IDs.
+                    const scalar = /^(?:true|false|null|-?\d+(?:\.\d+)?)$/.test(key);
+                    const ascii = !modelId && !scalar && key.length > 1 && /^[\x20-\x7e]+$/.test(key);
+                    const word = '[' + (ascii ? '\\p{Script=Latin}' : '\\p{L}') + '\\p{N}\\p{M}_' + (modelId ? './' : '') + '-]';
+                    const syntax = content && scalar ? '|\\s*[,}\\]]' : '';
+                    const pattern = key.length >= 8 ? literal : '(?<!' + word + ')' + literal + '(?!' + word + syntax + ')';
+                    text = text.replace(new RegExp(pattern, 'gu'), (match, offset) => {
+                        // Header text that coincides with a protocol property is not
+                        // present in the authored value. Unknown property names stay guarded.
+                        if (protocol && text[offset - 1] === '"' && /^"\s*:/.test(text.slice(offset + match.length)))
+                            return match;
+                        return replacement;
+                    });
+                }
+            }
+            return text;
+        }
+        const text = mask(value);
+        // A key with quotes or backslashes, or an escaped JSON code point, can
+        // survive a literal search. Never reserialize or partly edit the document.
+        let probe = text;
+        for (let depth = 0; depth < 4 && probe.includes('\\'); depth++) {
+            const decoded = probe.replace(/\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/g, escape => JSON.parse('"' + escape + '"'));
+            if (decoded === probe)
+                break;
+            if (mask(decoded) !== decoded)
+                return replacement;
+            probe = decoded;
+        }
+        return text;
+    }
+    function authored(text, keys) {
+        const masked = maskValues(text, keys, true);
+        // Clearly labelled credential fields and PEMs are unsafe even when the
+        // gateway echoed a value other than the currently selected credential.
+        if (scrubHeaders(masked) !== masked ||
+            /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:api[_ -]?key|authorization|access_token|private_key)\s*[:=]/i.test(masked))
+            return '[redacted]';
+        return masked;
+    }
     function redact(value, keys = [], limit = 6000, keepTail = false, modelId = false) {
         let text = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value) || '';
         // Scrub the complete input before clipping, including a data URI split over several lines.
+        text = maskValues(text, keys, false, modelId);
         text = text.replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/gi, '•••')
             .replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
             .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••');
@@ -34,19 +95,6 @@
         // A long repository path is a valid model ID, even when it resembles base64.
         if (!modelId)
             text = text.replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
-        for (const key of keys) {
-            if (!key || !text.includes(key))
-                continue;
-            // A one-letter local placeholder or a small header value is not a substring
-            // secret inside an unrelated model path, version number or translated word.
-            if (key.length < 8) {
-                const literal = key.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
-                const word = '[\\p{L}\\p{N}\\p{M}_./-]';
-                text = text.replace(new RegExp('(?<!' + word + ')' + literal + '(?!' + word + ')', 'gu'), '•••');
-            }
-            else
-                text = text.split(key).join('•••');
-        }
         if (text.length <= limit)
             return text;
         if (!keepTail)
@@ -63,17 +111,17 @@
     }
     function create(storage, credentials = () => [], changed = () => { }) {
         let rows = [];
-        const clean = (value, limit, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
+        const clean = (value, limit, modelIds = false) => redact(value, credentials(modelIds), limit, false, modelIds);
         // Validate each identifier before joining the list. Multiple legitimate
         // model paths on adjacent lines can otherwise resemble one PEM payload.
-        const cleanModels = (models, keys = credentials()) => models
+        const cleanModels = (models, keys = credentials(true)) => models
             .filter((id) => typeof id === 'string')
             .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true));
         function normalize(raw, extraKeys = []) {
-            const keys = [...credentials(), ...extraKeys];
+            const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
+            const keys = [...credentials(catalog), ...extraKeys];
             const text = (value, limit, keepTail = false) => redact(value, keys, limit, keepTail);
             const work = raw.work;
-            const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
             const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
             const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
             return {
@@ -210,7 +258,7 @@
         }
         return { put, task, mark, clear, list, counts, clean, cleanModels };
     }
-    app.TASystemMessages = { create, redact, key: KEY, limit: LIMIT };
+    app.TASystemMessages = { create, redact, maskValues, authored, key: KEY, limit: LIMIT };
 })();
 "use strict";
 // Local simulation only. Each expansion owns its clock, PRNG and two variable scopes.
@@ -1070,9 +1118,32 @@
             rules.push('@media (prefers-reduced-motion: reduce){.qv-status-motion-' + spec.motion + '{animation:none}}');
         return '<style>' + rules.join('\n') + '</style>';
     }
+    // The debugger must test the exact wire grammar used by the exported regex.
+    function renderPattern(spec, t = identity) {
+        const tag = normalizeTagName(spec.tagName);
+        const pattern = ['<' + tag + '>'];
+        for (const field of spec.fields.slice(0, maxFields)) {
+            const key = wireText(labelOf(field, t));
+            if (field.type === 'meter') {
+                const { min, max } = meterValues(field);
+                const prefix = key + ' [' + min + '..';
+                // The range in the fixed key supplies a real capture for a bare reading.
+                const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
+                const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
+                const endKey = '\\]: ';
+                pattern.push(regexLiteral(prefix) + '(?:' + regexLiteral(String(max)) + endKey + '(' + numeric + ')\\/(' + upper + ')|(' +
+                    regexLiteral(String(max)) + ')' + endKey + '(' + numeric + '))');
+            }
+            else {
+                // A capture may only become a text node. Do not capture angle brackets or line boundaries.
+                pattern.push(regexLiteral(key + ': ') + '([^<>\\r\\n]*)');
+            }
+        }
+        pattern.push('<\\/' + tag + '>');
+        return pattern.join('\\r?\\n');
+    }
     function compileStatusBar(spec, t = identity) {
         const title = line(spec.title, limits.title).trim() || t('当前状态');
-        const tag = normalizeTagName(spec.tagName);
         const theme = Object.hasOwn(themes, spec.theme) ? spec.theme : 'starlight';
         const classes = ['qv-status', 'qv-status-' + theme];
         if (spec.layout === 'double')
@@ -1083,7 +1154,6 @@
             ? ' style="--accent:' + spec.accentColor + '"' : '';
         const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs, spec.ornament)
             ? '<span class="qv-ornament" aria-hidden="true">' + glyphs[spec.ornament] + '</span>' : '';
-        const pattern = ['<' + tag + '>'];
         const html = [templateLiteral(stylesheet(theme, spec) + '<section class="' + classes.join(' ') + '"' + accent + '><h3>' + ornament + '<code>') +
                 replacementLiteral(title) + '</code></h3>'];
         let groups = 0;
@@ -1091,18 +1161,11 @@
         for (const field of spec.fields.slice(0, maxFields)) {
             const type = Object.hasOwn(kinds, field.type) ? field.type : 'text';
             const label = labelOf(field, t);
-            const key = wireText(label), literal = replacementLiteral(label);
+            const literal = replacementLiteral(label);
             const caption = '<strong class="qv-label"><code>' + literal + '</code></strong>';
             if (type === 'meter') {
-                const { min, max } = meterValues(field);
-                const prefix = key + ' [' + min + '..';
-                // The range in the fixed key also supplies a real capture for a bare reading.
+                const { min } = meterValues(field);
                 // Only one branch contributes each half of the readout in the replacement.
-                const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
-                const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
-                const endKey = '\\]: ';
-                pattern.push(regexLiteral(prefix) + '(?:' + regexLiteral(String(max)) + endKey + '(' + numeric + ')\\/(' + upper + ')|(' +
-                    regexLiteral(String(max)) + ')' + endKey + '(' + numeric + '))');
                 const numerator = group(), denominator = group(), fallbackMax = group(), bare = group();
                 const reading = numerator + bare, ceiling = denominator + fallbackMax;
                 let bar = min < 0 ? '<progress aria-label="' + literal + '">' + reading + '/' + ceiling + '</progress>'
@@ -1115,8 +1178,6 @@
                 html.push('<div class="qv-row">' + caption + '<span class="qv-track">' + bar + '</span><span>' + reading + '/' + ceiling + '</span></div>');
             }
             else {
-                // A capture may only become a text node. Angle brackets and line boundaries are never captured.
-                pattern.push(regexLiteral(key + ': ') + '([^<>\\r\\n]*)');
                 const content = '<code>' + group() + '</code>';
                 if (type === 'fold')
                     html.push('<details><summary><code>' + literal + '</code></summary>' + content + '</details>');
@@ -1126,16 +1187,15 @@
                     html.push('<div class="qv-row">' + caption + (type === 'badge' || type === 'enum' ? '<span class="qv-badge">' + content + '</span>' : content) + '</div>');
             }
         }
-        pattern.push('<\\/' + tag + '>');
         html.push('</section>');
-        const source = pattern.join('\\r?\\n'), greetingBlock = formatBlock(spec, t), replaceString = html.join('');
+        const source = renderPattern(spec, t), greetingBlock = formatBlock(spec, t), replaceString = html.join('');
         const regexScript = { scriptName: title, findRegex: '/' + source + '/g', replaceString, trimStrings: [], placement: [2],
             disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null };
         const rules = app.TAStatusLive.compileRules(spec, t), worldEntry = app.TAStatusLive.compileWorldEntry(spec, t);
         const promptRule = formatPrompt(greetingBlock, rules, t);
         return { promptRule, regexScript, greetingBlock, sampleRendered: greetingBlock.replace(new RegExp(source, 'g'), replaceString), rules, worldEntry };
     }
-    const protocol = { limits, maxFields, normalizeTagName, labelOf, meterValues, wireText, line, formatBlock, formatPrompt };
+    const protocol = { limits, maxFields, normalizeTagName, labelOf, meterValues, wireText, line, formatBlock, formatPrompt, renderPattern };
     Object.assign(globalThis, { TAStatusBuilder: { ...protocol, kinds, themes, motions, layouts, ornaments, presetNames, livePresetNames,
             createPreset, createLivePreset, compileStatusBar } });
 })();
@@ -1284,6 +1344,9 @@
     // Apply and adoption share the same paragraph boundaries. A copy quoted
     // inside Markdown is an example, never evidence that this bar was installed.
     function updateWrittenText(original, addition, previous) {
+        const conflict = () => Object.assign(new Error('原状态栏段落已更改或无法唯一定位，已保留原文。'), { code: 'status-text-edited' });
+        if (previous && (!original || typeof previous !== 'string' || !previous.includes('</')))
+            throw conflict();
         if (!original)
             return addition;
         const normalize = (value) => value.replace(/\r\n?/g, '\n');
@@ -1293,13 +1356,19 @@
         for (const [offset, source] of proseSpans(prefix, mark => { fence = mark; })) {
             const pad = offset === 0 ? '\n\n' : '';
             const bounded = pad + normalize(source);
-            if (bounded.includes(needle))
-                return original;
+            if (addition && bounded.includes(needle)) {
+                if (!prior)
+                    return original;
+                if (prior !== normalize(addition))
+                    throw conflict();
+            }
             if (!prior)
                 continue;
-            const pos = bounded.lastIndexOf('\n\n' + prior + '\n\n');
+            const target = '\n\n' + prior + '\n\n', pos = bounded.indexOf(target);
             if (pos < 0)
                 continue;
+            if (replacement || bounded.indexOf(target, pos + 1) >= 0)
+                throw conflict();
             // Translate normalized indices back to original code units before splicing.
             let start = 0;
             for (let i = 0; i < pos + 2 - pad.length; i++)
@@ -1312,8 +1381,19 @@
             const value = source.slice(start, end).includes('\r\n') ? normalize(addition).replaceAll('\n', '\r\n') : addition;
             replacement = { start: offset + start, end: offset + end, value };
         }
-        if (replacement)
-            return original.slice(0, replacement.start) + replacement.value + original.slice(replacement.end);
+        if (replacement) {
+            let before = original.slice(0, replacement.start), after = original.slice(replacement.end);
+            if (!addition) {
+                // Remove only the separator that belonged to the managed paragraph.
+                if (before)
+                    before = before.replace(/(?:\r\n?|\n){2}$/, '');
+                else
+                    after = after.replace(/^(?:\r\n?|\n){2}/, '');
+            }
+            return before + replacement.value + after;
+        }
+        if (prior)
+            throw conflict();
         return prefix + (fence ? fence + '\n\n' : '') + addition;
     }
     // A new opening tag supersedes a broken one. Do not pair tags across
@@ -1339,7 +1419,8 @@
                     open = { tag, start: match.index, bodyStart: tags.lastIndex };
                 }
                 else if (open?.tag === tag) {
-                    blocks.push({ tag, start: offset + open.start, end: offset + tags.lastIndex, body: source.slice(open.bodyStart, match.index) });
+                    blocks.push({ tag, start: offset + open.start, end: offset + tags.lastIndex, body: source.slice(open.bodyStart, match.index),
+                        raw: source.slice(open.start, tags.lastIndex) });
                     open = undefined;
                 }
                 else if (target)
@@ -1349,6 +1430,9 @@
                 broken = offset + open.start;
         }
         return { blocks, broken, fence };
+    }
+    function blockRanges(text, tagName) {
+        return scan(text, b.normalizeTagName(tagName)).blocks.map(({ start, end }) => ({ start, end }));
     }
     // Decode the wire alphabet exactly once, including escaped ampersands.
     const plain = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#123': '{', '#125': '}', '#96': '`' };
@@ -1383,6 +1467,9 @@
         }
         return fields.length ? fields : null;
     }
+    // A legacy block may supply readings without ever having had an installed
+    // rendering script. Do not turn its shorthand into a new protocol failure.
+    const inferred = new WeakSet();
     function inferSpecFromText(text, fallbackTag) {
         const { blocks } = scan(text);
         let fallback = null;
@@ -1391,6 +1478,7 @@
             if (!fields)
                 continue;
             const spec = { tagName: block.tag, title: block.tag, theme: 'minimal', fields };
+            inferred.add(spec);
             if (block.tag === (fallbackTag?.toLowerCase() || 'status'))
                 return spec;
             fallback ??= spec;
@@ -1411,10 +1499,10 @@
     function parseStatusBlock(text, spec) {
         return readBlock(scan(text, b.normalizeTagName(spec.tagName)), spec);
     }
-    function readBlock({ blocks, broken }, spec) {
+    function readBlock({ blocks, broken }, spec, pattern = new RegExp('^' + b.renderPattern(spec) + '$'), consumed) {
         const block = blocks.at(-1);
         const warnings = [], values = Object.create(null), stages = Object.create(null);
-        const result = { values, stages, warnings, found: !!block, count: blocks.length };
+        const result = { values, stages, warnings, found: !!block, count: blocks.length, renderable: !!block && pattern.test(block.raw) };
         if (broken >= 0)
             warnings.push({ code: 'unclosed_block', level: 'error' });
         if (blocks.length > 1)
@@ -1428,10 +1516,10 @@
         // A complete block follows the order of the schema. If a row was dropped
         // or reordered, prefer longer literal keys over their shorter prefixes.
         const pending = spec.fields.slice(0, b.maxFields).map((field, i) => ({ field, key: keys[i], name: b.labelOf(field) }));
-        const rows = block.body.split(/\r\n?|\n/).map(raw => decode(raw.trimStart())).filter(Boolean);
-        if (rows.length !== pending.length || !pending.every((item, i) => rowValue(rows[i], item)))
+        const rows = block.body.split(/\r\n?|\n/).map((raw, index) => ({ row: decode(raw.trimStart()), index })).filter(item => item.row);
+        if (rows.length !== pending.length || !pending.every((item, i) => rowValue(rows[i].row, item)))
             pending.sort((a, b) => b.name.length - a.name.length);
-        for (const row of rows) {
+        for (const { row, index } of rows) {
             if (!pending.length)
                 break;
             for (const [i, item] of pending.entries()) {
@@ -1440,6 +1528,7 @@
                     continue;
                 pending.splice(i, 1);
                 const { field, key } = item, { label } = field, { range, value } = payload;
+                consumed?.set(index, key);
                 values[key] = value;
                 stages[key] = null;
                 if (field.type === 'meter') {
@@ -1452,6 +1541,8 @@
                         const n = Number(match[1]);
                         values[key] = n;
                         stages[key] = resolveStage(field, n);
+                        if (ceiling !== max)
+                            warnings.push({ code: 'ceiling_mismatch', level: 'warning', key, label });
                         if (n < min || n > max || n > ceiling)
                             warnings.push({ code: 'out_of_range', level: 'error', key, label });
                     }
@@ -1464,14 +1555,16 @@
         }
         for (const { field, key } of pending)
             warnings.push({ code: 'missing_field', level: 'warning', key, label: field.label });
+        if (!result.renderable && !inferred.has(spec) && !warnings.some(w => w.code === 'missing_field' || w.code === 'invalid_number'))
+            warnings.push({ code: 'render_mismatch', level: 'warning' });
         return result;
     }
     function analyzeTimeline(messages, spec) {
-        const snapshots = [], keys = fieldKeys(spec);
+        const snapshots = [], keys = fieldKeys(spec), pattern = new RegExp('^' + b.renderPattern(spec) + '$');
         for (const [index, message] of messages.entries()) {
             if (message.role !== 'assistant')
                 continue;
-            const parsed = parseStatusBlock(message.content, spec), previous = snapshots.at(-1), changes = [];
+            const parsed = readBlock(scan(message.content, b.normalizeTagName(spec.tagName)), spec, pattern), previous = snapshots.at(-1), changes = [];
             let comparable = !!previous && keys.length > 0;
             if (previous)
                 for (const [i, key] of keys.entries()) {
@@ -1515,21 +1608,38 @@
         const prefix = text ? text + '\n\n' : '';
         const scanned = scan(prefix, b.normalizeTagName(spec.tagName)), { blocks, broken, fence } = scanned, last = blocks.at(-1);
         if (last && broken < last.start) {
-            if (fieldKeys(spec).some(key => !Object.hasOwn(values, key))) {
-                const parsed = readBlock(scanned, spec);
-                for (const { key, level } of parsed.warnings)
-                    if (key !== undefined && level === 'error')
-                        delete parsed.values[key];
-                values = { ...parsed.values, ...values };
+            const consumed = new Map(), parsed = readBlock(scanned, spec, undefined, consumed);
+            for (const { key, level } of parsed.warnings)
+                if (key !== undefined && level === 'error')
+                    delete parsed.values[key];
+            const rendered = renderStatusBlock(spec, { ...parsed.values, ...values });
+            const parts = last.body.split(/(\r\n?|\n)/);
+            if (parts.some((row, i) => i % 2 === 0 && (row || i !== 0 && i !== parts.length - 1) && !consumed.has(i / 2))) {
+                // Retain unknown, repeated and blank lines byte for byte. Replace
+                // only the recognized rows and insert any genuinely missing fields.
+                const keys = fieldKeys(spec), lines = rendered.split('\n'), missing = new Set(keys);
+                for (const [index, key] of consumed) {
+                    missing.delete(key);
+                    if (Object.hasOwn(values, key))
+                        parts[index * 2] = lines[keys.indexOf(key) + 1];
+                }
+                const newline = parts[1] || '\n';
+                let body = parts.join('');
+                for (const key of missing) {
+                    if (!/[\r\n]$/.test(body))
+                        body += newline;
+                    body += lines[keys.indexOf(key) + 1] + newline;
+                }
+                return text.slice(0, last.start + last.tag.length + 2) + body + text.slice(last.end - last.tag.length - 3);
             }
-            return text.slice(0, last.start) + renderStatusBlock(spec, values) + text.slice(last.end);
+            return text.slice(0, last.start) + rendered + text.slice(last.end);
         }
         // Never guess where an unterminated block ends. Close a dangling Markdown
         // fence before appending, without deleting any of the original text.
         return prefix + (fence ? fence + '\n\n' : '') + renderStatusBlock(spec, values);
     }
     const compiler = { compileRules, compileWorldEntry };
-    Object.assign(globalThis, { TAStatusLive: { ...compiler, resolveStage, fieldKeys, updateWrittenText, inferSpecFromText, parseStatusBlock,
+    Object.assign(globalThis, { TAStatusLive: { ...compiler, resolveStage, fieldKeys, blockRanges, updateWrittenText, inferSpecFromText, parseStatusBlock,
             analyzeTimeline, renderStatusBlock, applyStatusOverride } });
 })();
 "use strict";
@@ -2447,6 +2557,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['根据较早草稿续写的独立预览','Separate preview continued from an earlier draft','以前の下書きから続きを書いた別のプレビュー',
+      'Отдельный предпросмотр продолжения прежнего черновика','이전 초안에서 이어 쓴 별도 미리보기','ตัวอย่างแยกของเนื้อหาที่เขียนต่อจากร่างก่อนหน้า'],
+    ['同批角色卡或世界书已变化，请按新稿重跑此模块。','The character card or world book in this batch changed. Retry this module with the updated draft.',
+      '同じ組のキャラクターカードまたはワールドブックが変更されました。新しい下書きでこのモジュールを再実行してください。',
+      'Карточка персонажа или книга мира в этом наборе изменилась. Запустите модуль снова с обновлённым черновиком.',
+      '같은 묶음의 캐릭터 카드나 세계관 책이 변경되었습니다. 새 초안으로 이 모듈을 다시 실행하세요.',
+      'การ์ดตัวละครหรือหนังสือโลกในชุดนี้เปลี่ยนไป โปรดเรียกใช้โมดูลนี้อีกครั้งด้วยร่างล่าสุด'],
+    ['书名（只读）','Book title (read-only)','書名（読み取り専用）','Название книги (только чтение)','책 제목 (읽기 전용)','ชื่อหนังสือ (อ่านอย่างเดียว)'],
+    ['世界书简介（只读）','World book description (read-only)','ワールドブックの概要（読み取り専用）',
+      'Описание книги мира (только чтение)','세계관 책 소개 (읽기 전용)','คำอธิบายหนังสือโลก (อ่านอย่างเดียว)'],
     ['已停止后续请求。已完成的草稿已保存到本机。',
       'Further requests stopped. Completed drafts were saved on this device.',
       '以降のリクエストを停止しました。完成した下書きはこの端末に保存されました。',
@@ -2519,11 +2639,40 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const modules=['character','world','status','regex','quick'];
   const eligible=op=>!op.applied && !op.rejected;
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
-  const appendBlock=(original,block)=>root.TAStatusLive.updateWrittenText(original,block);
-  function prepare(lib,plans,batchId,t){
-    return assemble(lib,plans,batchId,t,false);
+  function prepare(lib,plans,batchId,t,choice='migrate'){
+    return assemble(lib,plans,batchId,t,false,choice);
   }
-  function assemble(lib,plans,batchId,t,forExport){
+  async function prepareForAdoption(lib,plans,batchId,t){
+    let proposal,card,blocked=false;
+    try{
+      proposal=prepare(lib,plans,batchId,t);
+      card=proposal.migration?.card;
+    }catch(error){
+      if(!error.statusCard)throw error;
+      card=error.statusCard;blocked=true;
+    }
+    if(!card)return proposal;
+    const ui=root.TAUI,store=root.TAStore,revision=ui.editingRevision?.(),owner=root.TALibraryDB?.identity?.();
+    const selected=()=>plans.filter(p=>store.sameId(p.batchId,batchId));
+    const before=structuredClone({card,plans:selected()});
+    const actions=[{id:'cancel',label:t('取消')},{id:'keep',label:t('保留原状态栏')}];
+    if(!blocked)actions.push({id:'migrate',label:t('迁移状态栏'),kind:'btn-primary'});
+    let body=t(blocked?'已有状态栏的原文或脚本已变化，无法安全迁移。':
+      '此卡已有状态栏。迁移会更新已核实的段落、内置脚本和常驻规则，停用原独立脚本。保留则只将新脚本存为停用状态。');
+    const readers=proposal?.migration?.readers;
+    if(readers?.length){
+      const paragraph=document.createElement('p');paragraph.dataset.noTranslate='';
+      paragraph.textContent=[body,t('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),
+        ...readers.map(row=>(row.name || '')+' (#'+row.id+')')].join('\n');
+      body=paragraph;
+    }
+    const choice=await ui.ask({title:t('迁移状态栏'),body,actions});
+    if(choice!=='keep' && (choice!=='migrate' || blocked))return null;
+    if(lib!==ui.state.lib || owner!==root.TALibraryDB?.identity?.() || revision!==ui.editingRevision?.() ||
+        !store.sameValue(before,{card,plans:selected()}))throw Error('资料库已变化，请重新打开。');
+    return prepare(lib,plans,batchId,t,choice);
+  }
+  function assemble(lib,plans,batchId,t,forExport,choice='migrate'){
     const ai=root.NIJANAI,store=root.TAStore;
     const batch=plans.filter(p=>store.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
     const members=batch.filter(pending);
@@ -2555,7 +2704,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const character=source('character'),world=source('world'),status=source('status'),regex=source('regex'),quick=source('quick');
     // A later delivery in this batch must not replay links between two adopted works.
     const linkCardTo=other=>character && other && (character.add || other.add);
-    let spec,compiled;
+    let spec,compiled,migration;
     if(status?.add || linkCardTo(status)){
       spec=root.TAStatusAI.validate(status.plan.result).status;
       compiled=root.TAStatusBuilder.compileStatusBar(spec,t);
@@ -2568,18 +2717,43 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       // An empty string is a deliberate unlink in the character editor.
       if(linkCardTo(world) && card.embeddedBookId==null && card.source?.embeddedBookId==null)
         changes.embeddedBookId=world.value.id;
-      if(linkCardTo(status)){
-        changes.post_history_instructions=appendBlock(card.post_history_instructions,compiled.promptRule);
-        changes.first_mes=appendBlock(card.first_mes,compiled.greetingBlock);
-        // The prompt already contains all update rules. Keep the reviewed
-        // book untouched and include the editor metadata in the same receipt.
-        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
-        changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
-          ...(store.idKey(bookId)!==undefined ? {bookId} : {}),destination:'post_history_instructions',writeWorldEntry:false,
-          written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
-      }
       let embedded=card;
-      for(const script of [status,regex])if(linkCardTo(script))embedded=root.TARegexWorkshop.embedInCard(embedded,script.value,{matchName:false});
+      if(linkCardTo(status) && card.statusBar?.version===1 && choice==='keep'){
+        // Keep the selected card and its only active protocol exactly as they
+        // were. The separate draft script must not become a second active one.
+        if(status.add)status.add.value.disabled=true;
+        spec=undefined;
+      }else if(linkCardTo(status)){
+        const editor=root.TAStatusLiveEditor,prior=card.statusBar?.version===1?card.statusBar:null;
+        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
+        const destination='post_history_instructions';
+        try{
+          const text=editor.writtenChanges(card,compiled,{destination,rule:true,greeting:true},prior?.written);
+          Object.assign(changes,text.changes);
+          const bar=changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
+            ...(store.idKey(bookId)!==undefined?{bookId}:{}),destination,writeWorldEntry:false,written:text.written};
+          if(prior){
+            const moved=editor.migrate(lib,card,status.value,compiled,bar,t);
+            embedded=moved.embedded;
+            migration={card,readers:moved.updated?editor.otherReaders(lib,card):[]};
+            if(moved.retire){
+              targets.push(['regexScripts',moved.retire]);
+              bind({collection:'regexScripts',value:moved.retire},{disabled:true});
+            }
+            if(moved.updated){
+              const {book,entry,updated}=moved;
+              targets.push(['worldBooks',book]);
+              for(const [field,after] of Object.entries(updated))if(!ai.same(entry[field],after))
+                operations.push({key:store.uid('op'),kind:'set',path:['worldBooks'],id:book.id,entryId:entry.id,
+                  field,before:entry[field],after});
+            }
+          }else embedded=root.TARegexWorkshop.embedInCard(card,status.value,{matchName:false});
+        }catch(error){
+          if(!prior || !['status-migration','status-text-edited'].includes(error.code))throw error;
+          throw Object.assign(new Error(error.message),{statusCard:card});
+        }
+      }
+      if(linkCardTo(regex))embedded=root.TARegexWorkshop.embedInCard(embedded,regex.value,{matchName:false});
       if(embedded!==card)changes.stMetadata=embedded.stMetadata;
       bind(character,changes);
     }
@@ -2616,7 +2790,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }));
     receipt.bundle={batchId,plans:structuredClone(members),cardId:character?.add || targets.length ? character.value.id : undefined,
       status:spec,scriptId:spec ? status.value.id : undefined,previous};
-    return {next,targets,draftWorks,receipt,members};
+    return {next,targets,draftWorks,receipt,members,migration};
   }
 
   const nativeTasks=new Set([...modules,'prompt','sections'].map(kind=>'create:'+kind));
@@ -2668,7 +2842,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const {character,world,status,regex,quick,prompt}=works;
     const files=[],presets=prompt?[prompt]:[],scripts=formats.regexToExport([status,regex].filter(Boolean));
     const add=(path,value)=>files.push({path,bytes:new TextEncoder().encode(JSON.stringify(value,null,2))});
-    const book=world && {...world,name:bundle.portableStem(world.name,'world')};
+    const book=world && {...formats.statusBook(character,world),name:bundle.portableStem(world.name,'world')};
     if(book)add('worlds/'+book.name+'.json',formats.bookToWorldInfo(book));
     if(quick)add('QuickReplies/'+bundle.quickReplyFilename(quick.name),formats.qrToExport(quick));
     // Generate only the sections authored in this batch. Do not transfer other
@@ -2692,7 +2866,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,prepare,packPlans,transfer,destinations};
+  root.TACreationBundle={modules,pending,prepare,prepareForAdoption,packPlans,transfer,destinations};
 })(globalThis);
 (function(root) {
   'use strict';
@@ -2906,6 +3080,19 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages = ['zh','en','ja','ru','ko','th'];
   const phrases = [
+    ['若不写入世界书，本卡试玩和导出会跳过已被替换的旧规则，原书不变。','If you leave the world book unchanged, playtests and exports for this card will skip the superseded rule.','ワールドブックに書き込まない場合、元の本は変更せず、このカードの試遊と書き出しで置き換え済みの旧ルールを除外します。','Если не записывать изменения в книгу мира, при тестировании и экспорте этой карточки прежнее правило будет пропущено. Сама книга не изменится.','세계관 책에 쓰지 않으면 원본은 그대로 두고 이 카드의 테스트와 내보내기에서 교체된 규칙을 제외해요.','หากไม่บันทึกลงเวิลด์บุ๊ก การทดลองเล่นและส่งออกการ์ดนี้จะข้ามกฎเดิมที่ถูกแทนที่ โดยไม่เปลี่ยนแปลงต้นฉบับ'],
+    ['迁移状态栏','Migrate status bar','ステータス欄を移行','Перенести панель статуса','상태창 이전','ย้ายแถบสถานะ'],
+    ['保留原状态栏','Keep existing status bar','既存のステータス欄を保持','Оставить прежнюю панель','기존 상태창 유지','เก็บแถบสถานะเดิม'],
+    ['保留原位置','Keep original field','元の欄を使う','Оставить в прежнем поле','기존 위치 유지','เก็บไว้ในช่องเดิม'],
+    ['原状态栏段落已更改或无法唯一定位，已保留原文。','The original status paragraph was edited or could not be uniquely identified. Your text is unchanged.','元のステータス段落が編集されたか、特定できません。原文を保持しました。','Исходный абзац панели изменён или не найден однозначно. Текст сохранён без изменений.','원래 상태창 단락이 수정되었거나 정확히 찾을 수 없어서 원문을 유지했어요.','ย่อหน้าสถานะเดิมถูกแก้ไขหรือระบุตำแหน่งแน่ชัดไม่ได้ จึงเก็บข้อความเดิมไว้'],
+    ['已有状态栏的原文或脚本已变化，无法安全迁移。','The existing status text or script has changed. Migration stopped to protect your edits.','既存のステータス欄の原文かスクリプトに変更があるため、移行を中止しました。','Текст или скрипт текущей панели изменился. Перенос остановлен, чтобы сохранить ваши правки.','기존 상태창의 원문이나 스크립트가 바뀌어 편집 내용을 보호하기 위해 이전을 중단했어요.','ข้อความหรือสคริปต์ของแถบสถานะเดิมเปลี่ยนไป ระบบหยุดการย้ายเพื่อรักษาการแก้ไขของคุณ'],
+    ['此卡已有状态栏。迁移会更新已核实的段落、内置脚本和常驻规则，停用原独立脚本。保留则只将新脚本存为停用状态。','This card already has a status bar. Migration updates verified paragraphs, the embedded script and its constant rule, then disables the old standalone script. Keeping the existing bar saves the new script as disabled.','このカードにはステータス欄があります。移行すると確認済みの段落、内蔵スクリプト、常時ルールを更新し、元の単独スクリプトを無効にします。既存の欄を保持すると新しいスクリプトを無効な状態で保存します。','В карточке уже есть панель статуса. Перенос обновит проверенные абзацы, встроенный скрипт и постоянное правило, а старый отдельный скрипт отключит. Если оставить прежнюю панель, новый скрипт сохранится отключённым.','이미 상태창이 있어요. 이전하면 확인된 단락, 내장 스크립트, 상시 규칙을 갱신하고 기존 독립 스크립트를 꺼요. 기존 상태창을 유지하면 새 스크립트를 꺼 둔 상태로 저장해요.','การ์ดนี้มีแถบสถานะแล้ว การย้ายจะปรับย่อหน้าที่ตรวจสอบแล้ว สคริปต์ฝัง และกฎถาวร พร้อมปิดสคริปต์เดิมที่แยกไว้ ถ้าเก็บแถบเดิมจะบันทึกสคริปต์ใหม่โดยปิดไว้'],
+    ['另一栏已有状态栏提示词。迁移会移除原段落，并更新已核实的开场与显示脚本。','Another field contains the status prompt. Migration removes the old paragraph and updates the verified greeting and display scripts.','別の欄にステータス用の指示があります。移行すると元の段落を削除し、確認済みの冒頭文と表示スクリプトを更新します。','Промпт панели уже есть в другом поле. Перенос удалит старый абзац и обновит проверенные приветствие и скрипты отображения.','다른 필드에 상태창 프롬프트가 있어요. 이전하면 기존 단락을 지우고 확인된 첫 인사와 표시 스크립트를 갱신해요.','อีกช่องมีพรอมต์สถานะอยู่แล้ว การย้ายจะลบย่อหน้าเดิมและปรับคำทักทายกับสคริปต์แสดงผลที่ตรวจสอบแล้ว'],
+    ['布局与显示正则不匹配，请检查多余行、字段顺序、半角冒号与固定范围。','The display regex did not match. Check for extra lines, field order, ASCII colons and the fixed range.','表示用の正規表現と一致しません。余分な行、項目の順序、半角コロン、固定範囲を確認してください。','Формат не совпадает с регулярным выражением для вывода. Проверьте лишние строки, порядок полей, двоеточия ASCII и заданный диапазон.','표시 정규식과 일치하지 않아요. 불필요한 줄, 필드 순서, 반각 콜론, 고정 범위를 확인하세요.','รูปแบบไม่ตรงกับนิพจน์ปรกติสำหรับแสดงผล โปรดตรวจบรรทัดเกิน ลำดับช่อง เครื่องหมายทวิภาค ASCII และช่วงที่กำหนด'],
+    ['数值上限与状态栏规格不一致。','The upper limit differs from the status bar setting.','上限値がステータス欄の設定と異なります。','Верхняя граница отличается от настройки панели статуса.','상한이 상태창 설정과 달라요.','ค่าสูงสุดไม่ตรงกับค่าที่ตั้งในแถบสถานะ'],
+    ['此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。','Other characters share this book. Write to this card’s prompt only, or link a separate book first.','この本はほかのキャラクターも使っています。このカードのプロンプトだけに書き込むか、先に専用のワールドブックを関連付けてください。','Этой книгой пользуются и другие персонажи. Запишите правила только в промпт этой карточки или сначала привяжите отдельную книгу.','다른 캐릭터도 이 세계관 책을 사용해요. 이 카드의 프롬프트에만 쓰거나 별도의 세계관 책을 먼저 연결하세요.','ตัวละครอื่นใช้หนังสือเล่มนี้ร่วมกัน แนะนำให้เขียนเฉพาะในพรอมต์ของการ์ดนี้ หรือเชื่อมหนังสือโลกแยกก่อน'],
+    ['只写本卡提示词','Write to this card’s prompt only','このカードのプロンプトだけに書き込む','Только в промпт этой карточки','이 카드의 프롬프트에만 쓰기','เขียนเฉพาะในพรอมต์ของการ์ดนี้'],
+    ['写入共享世界书','Write to the shared world book','共有ワールドブックに書き込む','Записать в общую книгу мира','공유 세계관 책에 쓰기','เขียนลงหนังสือโลกที่ใช้ร่วมกัน'],
     ['状态栏工坊','Status-Bar Builder','ステータス欄工房','Конструктор панели статуса','상태창 공방','เวิร์กช็อปแผงสถานะ'],
     ['搭建状态栏','Build a status bar','ステータス欄を作る','Создать панель статуса','상태창 만들기','สร้างแผงสถานะ'],
     ['返回正则脚本','Back to regex scripts','正規表現一覧に戻る','К списку регулярных выражений','정규식 목록으로','กลับไปยังสคริปต์นิพจน์ปรกติ'],
@@ -3311,7 +3498,37 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       world:!!book && bar.writeWorldEntry===true && root.TAStore.sameId(book.id,bar.bookId)};
   }
   const append=(original,addition,previous)=>root.TAStatusLive.updateWrittenText(original,addition,previous);
-  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry){
+  const alternate=field=>field==='system_prompt'?'post_history_instructions':'system_prompt';
+  function writtenChanges(card,compiled,{destination,rule,greeting},last){
+    const changes={},written={};
+    for(const key of ['first_mes','post_history_instructions','system_prompt']){
+      if(typeof last?.[key]==='string')written[key]=last[key];
+    }
+    if(rule){
+      const old=alternate(destination);
+      if(written[old]){
+        changes[old]=append(card[old],'',written[old]);
+        delete written[old];
+      }
+      changes[destination]=append(card[destination],compiled.promptRule,written[destination]);
+      written[destination]=compiled.promptRule;
+    }
+    if(greeting){
+      changes.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
+      written.first_mes=compiled.greetingBlock;
+    }
+    // Older or incomplete receipts may omit a second live paragraph. Never
+    // claim it by tag or title alone, even if the new schema uses the same tag.
+    if(last || card.statusBar?.version===1){
+      const tags=new Set([card.statusBar?.spec?.tagName,compiled.greetingBlock.slice(1,compiled.greetingBlock.indexOf('>'))]
+        .filter(tag=>typeof tag==='string').map(builder.normalizeTagName));
+      const count=field=>Array.from(tags).reduce((n,tag)=>n+root.TAStatusLive.blockRanges(changes[field] ?? card[field] ?? '',tag).length,0);
+      if((rule && count('system_prompt')+count('post_history_instructions')!==1) || (greeting && count('first_mes')!==1))
+        throw Object.assign(new Error('原状态栏段落已更改或无法唯一定位，已保留原文。'),{code:'status-text-edited'});
+    }
+    return {changes,written};
+  }
+  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry,moving=false){
     const store=root.TAStore;
     const owns=entry=>entry?.workSource?.statusBar===true && store.sameId(entry.workSource.characterId,card.id) &&
       store.sameId(entry.workSource.bookId,book.id);
@@ -3322,8 +3539,17 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       bar.worldEntryId=prior.worldEntryId;
       bar.worldEntrySnapshot=structuredClone(prior.worldEntrySnapshot ?? previous);
     }
-    if(!bar.writeWorldEntry)return;
     const original=bound && store.byId(book.entries,bar.worldEntryId);
+    if(!bar.writeWorldEntry){
+      // When the author moves the prompt but leaves the book unchecked,
+      // retire only the verified old rule in this card's temporary view.
+      if(moving && original && original.content!==incoming.content){
+        if(!owns(original) || original.content!==bar.worldEntrySnapshot?.content)
+          throw Object.assign(new Error('已有状态栏的原文或脚本已变化，无法安全迁移。'),{code:'status-text-edited'});
+        bar.skipWorldEntry=true;
+      }else if(!moving && bound && prior.skipWorldEntry===true)bar.skipWorldEntry=true;
+      return;
+    }
     if(!owns(original)){
       // The source marker is copied by older versions. It cannot identify an
       // original after deletion, even when there is exactly one surviving copy.
@@ -3374,17 +3600,61 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     throw new Error(scriptConflict);
   }
-  async function save(lib,card,draft,compiled,{createWorldEntry=false}={}){
+  function otherReaders(lib,card){
+    const book=bookFor(lib,card),store=root.TAStore;
+    return book?lib.characters.filter(row=>!store.sameId(row.id,card.id) &&
+      store.sameId(row.embeddedBookId ?? row.source?.embeddedBookId,book.id)):[];
+  }
+  // Bundle adoption is a proposal. Only return reversible edits to confirmed
+  // owners, leaving the live works untouched until the whole proposal commits.
+  function migrate(lib,card,script,compiled,bar,translate){
+    const store=root.TAStore,old=savedSpec(card),prior=card.statusBar;
+    const conflict=()=>Object.assign(new Error('已有状态栏的原文或脚本已变化，无法安全迁移。'),{code:'status-migration'});
+    if(!old)throw conflict();
+    const earlier=builder.compileStatusBar(old,translate),rows=card.stMetadata?.extensions?.regex_scripts ?? [];
+    if(!Array.isArray(rows))throw conflict();
+    const attached=rows.filter(row=>store.sameId(row?.id,prior.scriptId)),global=store.byId(lib.regexScripts,prior.scriptId);
+    if(attached.length>1 || rows.some(row=>store.sameId(row?.id,script.id) && row!==attached[0]) ||
+       attached.some(row=>!matches(row,earlier.regexScript)))throw conflict();
+    let retire;
+    if(global && !store.sameId(global.id,script.id) && !global.disabled){
+      if(!matches(global,earlier.regexScript) ||
+          lib.characters.some(peer=>!store.sameId(peer.id,card.id) && store.sameId(peer.statusBar?.scriptId,global.id)))throw conflict();
+      retire=global;
+    }
+    const embedded=attached.length?{...card,stMetadata:{...card.stMetadata,extensions:{...card.stMetadata.extensions,
+      regex_scripts:rows.map(row=>row===attached[0]?{...row,...script}:row)}}}:
+      root.TARegexWorkshop.embedInCard(card,script,{matchName:false});
+    const book=bookFor(lib,card);
+    let entry,updated;
+    if(store.idKey(prior.worldEntryId)!==undefined){
+      if(!book || !store.sameId(prior.bookId,book.id))throw conflict();
+      entry=store.byId(book.entries,prior.worldEntryId);
+      if(!entry || entry.workSource?.statusBar!==true || !store.sameId(entry.workSource.characterId,card.id) ||
+          !store.sameId(entry.workSource.bookId,book.id) || entry.content!==(prior.worldEntrySnapshot ?? earlier.worldEntry).content)throw conflict();
+      bar.writeWorldEntry=true;
+      const entries=updateEntry(card,book,bar,prior,earlier.worldEntry,compiled.worldEntry,false);
+      bar.writeWorldEntry=prior.writeWorldEntry===true;
+      if(entries)updated=store.byId(entries,entry.id);
+    }
+    return {embedded,retire,book,entry,updated};
+  }
+  async function save(lib,card,draft,compiled,{createWorldEntry=false,allowSharedBook=false}={}){
     const owner=Object.hasOwn(draft,'identity') ? draft.identity : identity();
     checkLibrary(lib,owner);
-    const store=root.TAStore, embed=!!card && draft.embed, saveScript=!card || draft.script;
+    const store=root.TAStore;
     const spec=checked({...draft.spec,title:draft.spec.title.trim() ? draft.spec.title : t('当前状态'),
       tagName:builder.normalizeTagName(draft.spec.tagName)});
     if(!spec)throw new Error('请先修正状态栏中的无效字段。');
     const old=savedSpec(card), prior=old ? card.statusBar : {};
     const bound=card && store.sameId(draft.boundCardId,card.id);
+    const last=prior.written ?? (bound ? draft.written : null);
+    const destination=draft.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
+    const moving=!!(draft.rule && last?.[alternate(destination)]);
     const known=prior.scriptId ?? (bound ? draft.embedId : null);
     const id=store.idKey(known)!==undefined ? known : store.uid('rx');
+    const embed=!!card && (draft.embed || moving && !!attachedTo(card,id));
+    const saveScript=!card || draft.script || moving && !!store.byId(lib.regexScripts,id);
     const previous=saveScript && store.byId(lib.regexScripts,id);
     const attached=embed && attachedTo(card,id);
     const script={...compiled.regexScript,id:previous?.id ?? attached?.id ?? id};
@@ -3398,23 +3668,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       checkLibrary(lib,owner);
     }
     const next={...lib}, targets=[], draftWorks=[];
-    const managed=!!card && (!!old || embed || draft.world || spec.fields.some(dynamic));
-    const written={};
+    const managed=!!card && (!!old || moving || embed || draft.world || spec.fields.some(dynamic));
+    let written={};
     if(card){
       const changed={...(embed ? root.TARegexWorkshop.embedInCard(card,script,{matchName:false}) : card),updatedAt:new Date().toISOString()};
-      const destination=draft.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
-      const last=prior.written ?? (bound ? draft.written : null);
-      for(const key of ['first_mes','post_history_instructions','system_prompt']){
-        if(typeof last?.[key]==='string')written[key]=last[key];
-      }
-      if(draft.rule){
-        changed[destination]=append(card[destination],compiled.promptRule,written[destination]);
-        written[destination]=compiled.promptRule;
-      }
-      if(draft.greeting){
-        changed.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
-        written.first_mes=compiled.greetingBlock;
-      }
+      const text=writtenChanges(card,compiled,{destination,rule:draft.rule,greeting:draft.greeting || moving && last?.first_mes},last);
+      Object.assign(changed,text.changes);written=text.written;
       // Static, append-only edits intentionally retain the old card shape.
       if(managed){
         const book=bookFor(lib,card);
@@ -3423,8 +3682,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         else if(store.idKey(known)!==undefined)bar.scriptId=known;
         if(book){
           bar.bookId=book.id;
-          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry);
+          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry,moving);
           if(entries){
+            if(!allowSharedBook && otherReaders(lib,card).length)throw Object.assign(
+              new Error('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),{code:'status-shared-book'});
             next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
             targets.push(['worldBooks',book]);
           }
@@ -3486,7 +3747,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }
-  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,load,save,undo};
+  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,migrate,load,save,undo};
 })(globalThis);
 (function(root) {
   'use strict';
@@ -3867,12 +4128,39 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       pending=true;refreshActions();
       try{
         if(changed(card) && !await confirm('卡上的状态栏已更改。工坊保留了你的草稿，应用前请核对。','应用到角色卡'))return;
-        let saved;
-        try{saved=await editor.save(lib,card,snapshot,compiled);}
+        let saved,apply=snapshot;
+        const previous=snapshot.destination==='system_prompt'?'post_history_instructions':'system_prompt';
+        const last=card?.statusBar?.written ?? (store.sameId(card?.id,snapshot.boundCardId)?snapshot.written:null);
+        if(card && snapshot.rule && last?.[previous]){
+          let body=t('另一栏已有状态栏提示词。迁移会移除原段落，并更新已核实的开场与显示脚本。');
+          if(store.idKey(card.statusBar?.worldEntryId)!==undefined)
+            body+=' '+t('若不写入世界书，本卡试玩和导出会跳过已被替换的旧规则，原书不变。');
+          const answer=await ui.ask({title:t('迁移状态栏'),body,actions:[
+            {id:'cancel',label:t('取消')},{id:'keep',label:t('保留原位置')},{id:'migrate',label:t('迁移状态栏'),kind:'btn-primary'},
+          ]});
+          if(!['migrate','keep'].includes(answer) || !unchanged() || !panel.isConnected)return;
+          if(ui.state.lib!==lib || revision!==ui.editingRevision?.())throw new Error('资料库已变化，请重新打开。');
+          if(answer==='keep')apply={...apply,destination:previous};
+        }
+        try{saved=await editor.save(lib,card,apply,compiled);}
         catch(error){
-          if(error.code!=='status-entry-missing')throw error;
-          if(!await confirm(error.message,'新建条目'))return;
-          saved=await editor.save(lib,card,snapshot,compiled,{createWorldEntry:true});
+          const missing=error.code==='status-entry-missing';
+          if(!missing && error.code!=='status-shared-book')throw error;
+          const readers=editor.otherReaders(lib,card);
+          if(readers.length){
+            if(!unchanged() || !panel.isConnected)return;
+            const body=document.createElement('p');body.dataset.noTranslate='';
+            body.textContent=[...(missing?[t(error.message)]:[]),t('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),
+              ...readers.map(row=>(row.name || '')+' (#'+row.id+')')].join('\n');
+            const answer=await ui.ask({title:t('世界书常驻规则条目'),body,actions:[
+              {id:'card',label:t('只写本卡提示词'),kind:'btn-primary'},
+              {id:'yes',label:t(missing?'新建条目':'写入共享世界书')},{id:'no',label:t('取消')},
+            ]});
+            if(!['yes','card'].includes(answer) || !unchanged() || !panel.isConnected)return;
+            if(ui.state.lib!==lib || revision!==ui.editingRevision?.())throw new Error('资料库已变化，请重新打开。');
+            if(answer==='card')apply={...apply,world:false,rule:true};
+          }else if(!await confirm(error.message,'新建条目'))return;
+          saved=await editor.save(lib,card,apply,compiled,{createWorldEntry:missing,allowSharedBook:!!readers.length});
         }
         if(!unchanged())return;
         const {receipt,written,embedId}=saved;
@@ -3880,13 +4168,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         draft.notice=card ? (draft.embed ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         if(card){
           draft.baseBar=structuredClone(store.byId(ui.state.lib.characters,card.id)?.statusBar);
+          get('destination').value=draft.destination=apply.destination;
           Object.assign(draft,{written,boundCardId:card.id,embedId,dirty:false,rule:false,greeting:false,script:false,embed:false,world:false});
           for(const node of panel.querySelectorAll('[data-sb-choice],[data-sb-embed],[data-sb-world]'))node.checked=false;
         }
         ui.toast(t(draft.notice),{kind:'success'});
       }catch(error){
         if(!current())return;
-        if(error.code==='status-entry-edited' && panel.isConnected){
+        if(error.code==='status-text-edited' && panel.isConnected){
+          void ui.ask({title:t('迁移状态栏'),body:t(error.message),actions:[{id:'keep',label:t('保留原状态栏')}]});
+        }else if(error.code==='status-entry-edited' && panel.isConnected){
           const content=root.TAIntegrityPanel.difference(error.current,error.incoming,['当前条目正文','工坊生成的正文']);
           void ui.ask({title:t('世界书常驻规则条目'),body:t(error.message),content,actions:[{id:'no',label:t('关闭')}]});
         }else ui.toast(t(error.message),{kind:'error'});
@@ -4440,6 +4731,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const languages = ['zh','en','ja','ru','ko','th'];
   const row = values => Object.fromEntries(languages.map((lang, i) => [lang, values[i]]));
   const phrases = [
+    ["回复包含自定义请求头的值，已隔离本次回复。请核对连接设置后重试。","The reply contained a custom header value and was withheld. Check the connection settings and try again.","カスタムヘッダーの値が含まれていたため、今回の応答を隔離しました。接続設定を確認してからやり直してください。","Ответ изолирован, так как в нём обнаружено значение пользовательского заголовка. Проверьте настройки подключения и повторите попытку.","응답에 사용자 지정 헤더 값이 포함되어 이번 응답을 격리했습니다. 연결 설정을 확인한 후 다시 시도하세요.","ระบบแยกคำตอบนี้ออกเนื่องจากมีค่าของส่วนหัวที่กำหนดเอง โปรดตรวจสอบการตั้งค่าการเชื่อมต่อแล้วลองอีกครั้ง"],
+    ["输入中包含连接信息，已省略相关快照。请核对连接设置。","Connection data was found in the input. The affected snapshots were omitted. Check the connection settings.","入力に接続情報が含まれていたため、該当するスナップショットを省略しました。接続設定を確認してください。","Во входных данных обнаружены сведения о подключении. Соответствующие снимки пропущены. Проверьте настройки подключения.","입력에 연결 정보가 포함되어 관련 스냅샷을 생략했습니다. 연결 설정을 확인하세요.","ข้อมูลที่ป้อนมีข้อมูลการเชื่อมต่อ จึงข้ามสแนปช็อตที่เกี่ยวข้อง โปรดตรวจสอบการตั้งค่าการเชื่อมต่อ"],
+    ["续写记录已变化或正由其他窗口使用。请刷新后重试。","The continuation changed or is in use in another window. Refresh and try again.","続きの記録が変更されたか、別のウィンドウで使用中です。再読み込みしてからやり直してください。","Запись продолжения изменилась или используется в другом окне. Обновите страницу и повторите попытку.","이어쓰기 기록이 변경되었거나 다른 창에서 사용 중입니다. 새로 고침한 후 다시 시도하세요.","บันทึกการเขียนต่อมีการเปลี่ยนแปลงหรือกำลังใช้งานในหน้าต่างอื่น โปรดรีเฟรชแล้วลองอีกครั้ง"],
     ["系统消息中心","System messages","システムメッセージ","Системные сообщения","시스템 메시지","ศูนย์ข้อความระบบ"],
     ["全部消息","All messages","すべて","Все сообщения","모든 메시지","ข้อความทั้งหมด"],
     ["错误与警告","Errors and warnings","エラーと警告","Ошибки и предупреждения","오류 및 경고","ข้อผิดพลาดและคำเตือน"],
@@ -4527,10 +4821,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const shell = () => document.querySelector('[data-shell="messages"]');
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
-  function keys() {
+  function keys(catalog=false) {
     const config = root.NIJANModel?.load?.();
     if (!config) return [];
-    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,false);
+    // Catalog IDs may intentionally equal a routing header. Task text, old
+    // replies, copies and diagnostic details must check every header value.
+    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,!catalog);
     return [config.key, config.vertexProxyKey, config.vertexServiceAccount,
       ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }

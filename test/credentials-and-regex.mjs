@@ -516,6 +516,26 @@ test('single, zero-length and capped global previews correspond to the replaceme
   assert.equal(many.matches.length,8);assert.equal(many.moreMatches,true);assert.equal(many.replaced,'XXXXXXXXXX');
 });
 
+test('A10 standalone regex JSON preserves opaque data without extending the native sync or pack schema',()=>{
+  const ctx=vm.createContext({});vm.runInContext(source('formats'),ctx);
+  const {regexFromImport,regexToFile,regexToExport}=ctx.TAFormats;
+  for(const id of [0,'0']){
+    const extras={extensions:{vendor:{flag:false,nested:[0,'0','',[false,{k:0}]]}},data:{opaque:0},custom:'',hidden:false};
+    const incoming={id,...structuredClone(extras),scriptName:'Example',findRegex:'x',replaceString:'y',workSource:{bookId:0}};
+    const [local]=regexFromImport(incoming);
+    incoming.extensions.vendor.nested.length=0;
+    Object.assign(local,{id:'new-local',scriptName:'Edited',findRegex:'/y/g',workSource:{characterId:0}});
+    local.stExtras.findRegex='stale';
+    const [wire]=regexToExport([local]),[file]=regexToFile([local]);
+    assert.equal(file.id,id);assert.equal(file.scriptName,'Edited');assert.equal(file.findRegex,'/y/g');
+    assert.deepEqual(JSON.parse(JSON.stringify(file)),{...extras,...JSON.parse(JSON.stringify(wire))});
+    assert.ok(!Object.hasOwn(wire,'extensions') && !Object.hasOwn(wire,'data'));
+    assert.doesNotMatch(JSON.stringify([wire,file]),/workSource|stExtras|new-local/);
+    file.extensions.vendor.flag=true;
+    assert.equal(regexToFile([local])[0].extensions.vendor.flag,false);
+  }
+});
+
 test('both cancellation and a deadline terminate the Worker; an old reply cannot settle a subsequent run',async()=>{
   const workers=[],alarms=new Map();
   class PendingWorker {

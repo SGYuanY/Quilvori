@@ -68,14 +68,14 @@
     return tr(labels[job.phase] || '');
   }
   function bindReview(host,{button,progress,output,source,selection=source,after}) {
-    const key=()=>{const {card,book}=selection();return JSON.stringify(['review',card?.id ?? '',book?.id ?? '']);};
+    const key=()=>{const {card,book}=selection(),id=root.TAStore.idKey;return JSON.stringify(['review',id(card?.id),id(book?.id)]);};
     const stop=stopButton(button);
     stop.onclick=()=>cancel(state(key()));
     const paint=job=>{
       const {card,book}=selection(),pending=job.phase==='running';stop.hidden=!pending;button.disabled=pending || (!card && !book);
       progress.textContent=phaseText(job,{running:'正在对照原文检查…',ready:'检查写完了'});
       if (after){after();return;}
-      const report=(ui().state.lib.settings.aiReviews || []).findLast(row=>(row.cardId ?? null)===(card?.id ?? null) && (row.bookId ?? null)===(book?.id ?? null));
+      const report=(ui().state.lib.settings.aiReviews || []).findLast(row=>root.NIJANReview.matches(row,card?.id,book?.id));
       if (report)root.NIJANReview.mount(output,report,ui().state.lib);
       else output.replaceChildren();
     };
@@ -103,7 +103,7 @@
   function savedItem(kind,target){
     const lib=ui().state.lib;
     const rows={quick:lib.quickReplySets,script:lib.scripts,regex:lib.regexScripts,timeline:lib.timeline[target.part]}[kind];
-    return rows?.find(row=>row.id===target.id);
+    return root.TAStore.byId(rows,target.id);
   }
   function openSaved(kind,target){
     if(!savedItem(kind,target)){ui().toast(tr('搜索目标已不存在'));return;}

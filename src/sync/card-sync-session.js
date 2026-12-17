@@ -70,7 +70,10 @@
         if(existing)throw fault('sync.staleWork');
         const split=snapshot.book && core().splitStickerBook(lib,job.card,snapshot.book,job.book);
         candidate.worldBooks=[split?.book ?? job.book,...lib.worldBooks];
-        if(split)candidate.regexScripts=split.regexScripts;
+        if(split){
+          candidate.characters=lib.characters.map(item=>root.TAStore.sameId(item.id,card.id)?split.card:item);
+          candidate.regexScripts=split.regexScripts;
+        }
       }
     }
     if(asset) {

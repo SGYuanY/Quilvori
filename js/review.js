@@ -16,6 +16,25 @@
   const tr=(value)=>root.TAI18n?root.TAI18n.t(value):value;
   const fields = () => root.NIJANAI.CARD_FIELDS;
   const entryFields = () => root.NIJANAI.ENTRY_FIELDS;
+  function matches(report,cardId,bookId) {
+    const key=root.TAStore.idKey;
+    return !!report && key(report.cardId)===key(cardId) && key(report.bookId)===key(bookId);
+  }
+  function changed(report, current) {
+    if (!report.source) return true;
+    const key=value=>root.TAStore.idKey(value) ?? value;
+    const row=item=>item && {...item,id:key(item.id)};
+    // Compare the same manuscript and selection, allowing only the ID type
+    // to differ after restore. Extension data stays completely opaque.
+    function canonical(input) {
+      const card=row(input.card),book=row(input.book);
+      if (book?.entries) book.entries=book.entries.map(row);
+      if (book?.scope?.entryIds) book.scope={...book.scope,entryIds:book.scope.entryIds.map(key)};
+      return JSON.stringify({...input,card,book});
+    }
+    try { return canonical(JSON.parse(report.source)) !== canonical(current); }
+    catch { return true; }
+  }
   function context(report, library) {
     try {
       const source = JSON.parse(report.source || "null");
@@ -24,11 +43,8 @@
       /* Older logs can still resolve against the current library. */
     }
     return {
-      card:
-        (library.characters || []).find((card) => card.id === report.cardId) ||
-        null,
-      book: root.NIJANAI.reviewBook(
-        (library.worldBooks || []).find((book) => book.id === report.bookId) || null, report.entryIds),
+      card: root.TAStore.byId(library.characters, report.cardId),
+      book: root.NIJANAI.reviewBook(root.TAStore.byId(library.worldBooks, report.bookId), report.entryIds),
     };
   }
   function candidates(report, library) {
@@ -37,8 +53,8 @@
   function key(source) {
     return JSON.stringify([
       source.target,
-      source.bookId,
-      source.id,
+      root.TAStore.idKey(source.bookId),
+      root.TAStore.idKey(source.id),
       source.field,
       source.arrayIndex,
     ]);
@@ -47,20 +63,22 @@
     const body = source.value,
       offset = quote ? body.indexOf(quote) : -1;
     const line = offset < 0 ? null : body.slice(0, offset).split("\n").length;
-    const live =
-      source.target === "character"
-        ? (library.characters || []).find((card) => card.id === source.id)
-        : (library.worldBooks || [])
-            .find((book) => book.id === source.bookId)
-            ?.entries.find((entry) => entry.id === source.id);
+    const book = root.TAStore.byId(library.worldBooks,source.bookId);
+    if (source.readOnly) return {
+      target:"book",id:book?.id ?? source.id,bookId:book?.id ?? source.bookId,field:source.field,
+      label:(source.bookName || tr("世界书"))+" · "+tr(source.field==="name"?"书名（只读）":"世界书简介（只读）"),
+      readOnly:true,exists:!!book,line,arrayIndex:null,quote:quote || "",
+    };
+    const live = source.target === "character" ? root.TAStore.byId(library.characters,source.id)
+      : root.TAStore.byId(book?.entries,source.id);
     const label =
       source.target === "character"
         ? `角色卡《${source.name}》 → ${fields()[source.field]}`
         : `世界书《${source.bookName}》 → 条目《${source.name}》 → ${entryFields()[source.field]}`;
     return {
       target: source.target,
-      id: source.id,
-      bookId: source.bookId,
+      id: live?.id ?? source.id,
+      bookId: book?.id ?? source.bookId,
       field: source.field,
       quote: quote || "",
       label:
@@ -157,7 +175,7 @@
             (source) =>
               !firstSource ||
               source.target !== firstSource.target ||
-              source.id !== firstSource.id,
+              !root.TAStore.sameId(source.id,firstSource.id),
           ),
       ) || evidence[1];
     const snippet = (row) => {
@@ -189,6 +207,7 @@
     };
   }
   function sourceLink(source) {
+    if (source.readOnly) return '<div class="review-address"><span data-no-translate>'+escape(source.label)+'</span></div>';
     const payload = escape(JSON.stringify(source));
     return `<div class="review-address"><span>${escape(source.label)}</span><button type="button" class="btn btn-small" data-review-source="${payload}" aria-label="定位原文：${escape(source.label)}" ${source.exists ? "" : "disabled"}>${escape(tr(source.exists ? "定位原文" : "原条目已不存在"))}</button></div>`;
   }
@@ -236,6 +255,8 @@
     bind(host, report);
   }
   root.NIJANReview = {
+    matches,
+    changed,
     context,
     resolve,
     readable,

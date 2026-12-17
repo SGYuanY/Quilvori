@@ -149,14 +149,13 @@
       try{
         const {card,book}=selection(),records=state.lib.settings.aiReviews ?? [];
         if(!Array.isArray(records))throw Error('Invalid review archive');
-        const same=(a,b)=>a==null && b==null || root.TAStore.sameId(a,b);
-        const report=records.findLast(row=>row && same(row.cardId,card?.id) && same(row.bookId,book?.id));
+        const report=records.findLast(row=>root.NIJANReview.matches(row,card?.id,book?.id));
         if(!report){
           model.innerHTML=`<p class="help">${label("当前选择还没有 AI 检查报告。")}</p>`;
         }else{
           if(!Array.isArray(report.items))throw Error('Invalid review items');
           const ctx=source();
-          const stale=report.source!==JSON.stringify({card:ctx.card,book:root.NIJANAI.reviewBook(ctx.book,report.entryIds)});
+          const stale=root.NIJANReview.changed(report,{card:ctx.card,book:root.NIJANAI.reviewBook(ctx.book,report.entryIds)});
           const subtitle=[card&&name(card),book&&name(book)].filter(Boolean).join(' · ');
           const date=new Date(report.createdAt);
           model.innerHTML=`<section class="paper ai-review"><h3 data-no-translate>${esc(subtitle)}</h3>

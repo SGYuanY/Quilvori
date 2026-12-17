@@ -2,7 +2,9 @@
 // native UIDs or changes injection order, which is a separate, explicit patch.
 (() => {
   type Id=string|number;
+  type StickerSource={stickerPackId?:Id;characterId?:Id;bookId?:Id;stickerPaused?:boolean};
   type Entry={id:Id; comment?:string; keys?:string[]; enabled?:boolean; constant?:boolean;
+    stUid?:Id;stSettings?:Record<string,unknown>;stExtensions?:Record<string,unknown>;workSource?:StickerSource;
     category?:string; position?:string; depth?:number; order?:number; content?:string};
   type Book={id:Id; entries:Entry[]};
   type Mode='position'|'category'|'ensemble';
@@ -14,7 +16,7 @@
   const app=globalThis as typeof globalThis & {
     TAStore:{sameId(a:unknown,b:unknown):boolean; idKey(id:unknown):string|undefined};
     TAContext:{matchesEntry(entry:Entry,query?:string):boolean; entrySize(entry:Entry):{tokens:number}};
-    TAFormats?:{POSITIONS:Definition[]};
+    TAFormats?:{POSITIONS:Definition[];entryNumbers(entries:readonly {stUid?:Id}[]):number[]};
   };
   const otherId='ensemble:other';
   const fail=(code='stale'):never=>{throw Object.assign(new Error('outline.'+code),{code});};
@@ -97,13 +99,46 @@
     }
     return {page,pages,start,end,count,groups:visible};
   }
+  // The bare directory operation preserves entry references. The book-level
+  // transaction below assigns implicit UIDs before moving either neighbour.
   function reorderEntry<T extends Entry>(entries:readonly T[],entryId:Id,targetIndex:number):T[] {
     const copy=entries.slice(), from=copy.findIndex(entry=>app.TAStore.sameId(entry.id,entryId));
     if(from<0)return copy;
     if(!Number.isSafeInteger(targetIndex))fail('invalid');
     const to=Math.min(copy.length-1,Math.max(0,targetIndex));
-    if(from!==to)copy.splice(to,0,copy.splice(from,1)[0]!);
-    return copy;
+    if(from===to)return copy;
+    copy.splice(to,0,copy.splice(from,1)[0]!);
+    return copy.map((entry,index)=>{
+      // Absent hints already export as the current index. Only override the
+      // explicit native values that would otherwise shadow those defaults.
+      const settings=entry.stSettings,extensions=entry.stExtensions;
+      const standalone=settings && Object.hasOwn(settings,'displayIndex') && settings.displayIndex!==index;
+      const embedded=extensions && Object.hasOwn(extensions,'display_index') && extensions.display_index!==index;
+      if(!standalone && !embedded)return entry;
+      return {...entry,...(standalone && {stSettings:{...settings,displayIndex:index}}),
+        ...(embedded && {stExtensions:{...extensions,display_index:index}})};
+    });
+  }
+  function reorderBook<T extends Book>(book:T,entryId:Id,targetIndex:number,reserved:Iterable<Id>=[]){
+    const from=book.entries.findIndex(row=>app.TAStore.sameId(row.id,entryId));
+    if(from<0 || !Number.isSafeInteger(targetIndex) || targetIndex<0 || targetIndex>=book.entries.length)fail();
+    if(from===targetIndex)return {nextBook:book,changedCount:0};
+    const numbers=app.TAFormats!.entryNumbers([...book.entries,...Array.from(reserved,stUid=>({stUid}))]);
+    const assigned=book.entries.map((row,i)=>row.stUid==null?{...row,stUid:numbers[i]!}:row);
+    return {nextBook:{...book,entries:reorderEntry(assigned,entryId,targetIndex)},changedCount:1};
+  }
+  // A manual choice supersedes the sprite-mode auto-pause, even if the
+  // selected entry was already off. Keep unrelated provenance untouched.
+  function manualEnabled(entry:Entry,enabled:boolean,bookId:Id,direct=false):Partial<Entry>{
+    const source=entry.workSource,edits:Partial<Entry>=entry.enabled===enabled?{}:{enabled};
+    // Orphaned metadata on an enabled legacy row is not proof of a pause.
+    // A direct toggle can clear it, as can re-enabling a paused legacy row.
+    if(source?.stickerPaused===true && app.TAStore.idKey(source.stickerPackId)!==undefined &&
+        (direct || (entry.enabled===false && enabled) || app.TAStore.sameId(source.bookId,bookId))){
+      edits.workSource={...source};
+      delete edits.workSource.stickerPaused;
+    }
+    return edits;
   }
   function applyBatch<T extends Book>(book:T,entryIds:Iterable<Id>,patch:Patch) {
     const selected=new Set(Array.from(entryIds,key=>app.TAStore.idKey(key) ?? fail()));
@@ -119,8 +154,8 @@
     let changedCount=0, rank=0, base=patch.orderBase;
     const entries=book.entries.map(entry=>{
       if(!selected.delete(String(entry.id)))return entry;
-      const edits:Partial<Entry>={};
-      for(const key of ['enabled','constant','category','position','depth'] as const){
+      const edits:Partial<Entry>=patch.enabled===undefined?{}:manualEnabled(entry,patch.enabled,book.id);
+      for(const key of ['constant','category','position','depth'] as const){
         if(patch[key]!==undefined && patch[key]!==entry[key])Object.assign(edits,{[key]:patch[key]});
       }
       if(base!==undefined || patch.orderStep!==undefined){
@@ -136,5 +171,5 @@
     if(selected.size)fail();
     return {nextBook:{...book,entries},changedCount};
   }
-  Object.assign(globalThis,{TALoreOutline:{buildGroups,reorderEntry,applyBatch,page,otherId}});
+  Object.assign(globalThis,{TALoreOutline:{buildGroups,reorderEntry,reorderBook,manualEnabled,applyBatch,page,otherId}});
 })();

@@ -52,11 +52,21 @@
     }));
   }
 
+  // The standalone JSON editor accepts extension fields. Native sync and
+  // single-file packs deliberately use the narrower regexToExport schema.
+  const localRegexFields=['workSource','stId','stExtras','backupCopyOf','backupCopyIndex'];
+  const nativeRegexFields=['id','name',...Object.keys(blankRegex()),...localRegexFields];
+  function regexToFile(scripts) {
+    return regexToExport(scripts).map((native,index)=>({
+      ...otherFields(scripts[index].stExtras,nativeRegexFields),...native,
+    }));
+  }
+
   function regexFromImport(json) {
     let list = json;
     if (json && typeof json === 'object' && !Array.isArray(json)) {
-      if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
-      else if (typeof json.findRegex === 'string') list = [json];
+      if (typeof json.findRegex === 'string') list = [json];
+      else if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
     }
     if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' ||
         Array.isArray(script) || typeof script.findRegex !== 'string')) {
@@ -65,6 +75,7 @@
     return list.map((script) => blankRegex({
       // The editor assigns a new library ID on acceptance. Keep ST's identity
       // separately so a later rename still resolves the original regex preset.
+      stExtras:otherFields(script,nativeRegexFields),
       ...((Number.isSafeInteger(script.id) || (typeof script.id === 'string' && script.id.trim())) ? {stId:script.id} : {}),
       scriptName: script.scriptName || script.name || '未命名脚本',
       findRegex: script.findRegex || '',
@@ -1171,12 +1182,33 @@
     return { steps, issues };
   }
 
+  // The author keeps the complete book. A card-specific view suppresses
+  // another reader's generated status protocol before activation or export.
+  function statusBook(character,book) {
+    if(!character || !book?.entries?.length)return book;
+    const bar=character.statusBar,same=root.TAStore?.sameId || ((a,b)=>a!=null && a!=='' && String(a)===String(b));
+    let entries;
+    for(const [index,entry] of book.entries.entries()){
+      const source=entry.workSource;
+      if(source?.statusBar!==true || source.characterId==null || source.characterId==='' || entry.enabled===false)continue;
+      if(same(source.characterId,character.id)){
+        if(bar?.version!==1 || bar.skipWorldEntry!==true || bar.writeWorldEntry || !same(source.bookId,book.id) ||
+            !same(bar.bookId,book.id) || !same(bar.worldEntryId,entry.id) || bar.worldEntrySnapshot?.content!==entry.content)continue;
+      }
+      entries??=book.entries.slice();
+      entries[index]={...entry,enabled:false};
+    }
+    return entries?{...book,entries}:book;
+  }
   root.TAFormats = {
     ...cardWorld,
+    statusBook,
+    characterToCard:(character,book)=>cardWorld.characterToCard(character,statusBook(character,book)),
     entryNumbers,
     PLACEMENTS,
     ACTIVATION,
     regexToExport,
+    regexToFile,
     regexFromImport,
     regexFromString,
     createRegexEngine, splitRegexInput,

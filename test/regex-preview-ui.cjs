@@ -119,6 +119,45 @@ async function exercise(){
   await wait(()=>document.querySelector('#lab-out').textContent.includes('leaf leaf'),'fresh Worker after timeout');
   await w.loadFile(file);await wait(()=>!!document.querySelector('#run-rx'),'reload');
   assert.equal(await run(async()=>{await NIJANModel.ready;return NIJANModel.load().key;}),'fixture-legacy-regex-ui');
+  const native={...exported,id:0,scriptName:'Vendor example',vendorFlag:0,
+    extensions:{vendor:{empty:'',flag:false,nested:[0,'0',[false,{value:''}]]}},workSource:{characterId:0}};
+  await run(raw=>{TAUI.pickFile=async()=>new File([JSON.stringify(raw)],'vendor.json',{type:'application/json'});},native);
+  await click('#import-rx');
+  await wait(()=>document.querySelector('[data-field=scriptName]')?.value==='Vendor example','A10: imported vendor script');
+  await fill('[data-field=scriptName]','Edited after import');
+  await run(()=>TAUI.flush());
+  const localId=await run(()=>TAUI.state.sel.regex);
+  assert.notEqual(String(localId),'0');
+  await w.loadFile(file);await wait(()=>!!document.querySelector('#run-rx'),'reload vendor extensions');
+  await run(id=>{TAUI.state.sel.regex=id;TAUI.renderStage();},localId);
+  for(const selector of ['#export-current-rx','#export-rx']){
+    const dest=path.join(profile,selector.slice(1)+'.json');
+    const saved=new Promise((resolve,reject)=>w.webContents.session.once('will-download',(_,item)=>{
+      item.setSavePath(dest);item.once('done',(_e,status)=>status==='completed'?resolve():reject(Error(status)));
+    }));
+    await click(selector);await saved;
+    const data=JSON.parse(await fs.readFile(dest,'utf8'));
+    const script=selector==='#export-rx'?data.find(row=>row.id===0):data;
+    assert.deepEqual([script.id,script.scriptName,script.vendorFlag,script.extensions],
+      [0,'Edited after import',0,native.extensions],'A10: persisted third-party data in '+selector);
+    assert.equal(Object.hasOwn(script,'workSource'),false);
+  }
+  const strict=await run(id=>TAFormats.regexToExport([TAStore.byId(TAUI.state.lib.regexScripts,id)])[0],localId);
+  assert.ok(!['workSource','vendorFlag','extensions'].some(key=>Object.hasOwn(strict,key)),'A10: global sync stays allowlisted');
+  await run(async id=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Reader'}];
+    TAStore.byId(lib.regexScripts,id).workSource={characterId:0};
+    await TAUI.commitLibrary(lib);TAUI.state.sel.regex=id;TAUI.renderStage();
+    const target=document.querySelector('[data-regex-card]');
+    target.value='0';target.dispatchEvent(new Event('change',{bubbles:true}));
+  },localId);
+  await click('[data-regex-embed-go]');
+  await wait(()=>TAUI.state.lib.characters[0].stMetadata?.extensions?.regex_scripts?.length===1,'A10: embed the imported script');
+  const embedded=await run(()=>TAFormats.characterToCard(TAUI.state.lib.characters[0]).data.extensions.regex_scripts[0]);
+  assert.equal(embedded.id,localId);
+  assert.deepEqual(embedded.extensions,native.extensions);
+  assert.ok(!['workSource','stId','stExtras'].some(key=>Object.hasOwn(embedded,key)),'card contains no local import envelope');
   console.log('Offline before/after examples, explained save states, native single-script export/import, AI sample checks and exact destinations passed. Worker cancel, timeout, rerun and encrypted key migration/reload passed.');
   w.destroy();
 }

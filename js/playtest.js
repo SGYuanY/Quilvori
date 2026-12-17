@@ -497,6 +497,7 @@
   const problems={
     missing_block:'缺少状态块',unclosed_block:'状态块标签未闭合',multiple_blocks:'发现多个状态块，已取最后一个。',
     missing_field:'缺少字段',invalid_number:'数值格式无效',out_of_range:'数值超出范围',
+    render_mismatch:'布局与显示正则不匹配，请检查多余行、字段顺序、半角冒号与固定范围。',ceiling_mismatch:'数值上限与状态栏规格不一致。',
     invalid_enum:'不在允许的选项中',step_exceeded:'超出单轮最大变化幅度',no_change:'本轮所有变量均无变化。',
   };
   const levels={warning:'警告',error:'错误',info:'提示'};
@@ -1494,8 +1495,20 @@
         const verify = new Map(simulation.verifyInST.map(row => [row.entry, row.reasons]));
         const evidence = ({ entry, hits, secondary, reason }) => ({ id: entry.id, name: entry.comment || String(entry.id),
             reason: reason || '', keywords: [...(hits || []), ...(secondary || [])], verify: verify.get(entry) ?? [] });
-        return { modelMessages: app.TAContextAssembler.toModelMessages(assembled), totalTokens, overLimit, contextWindow: assembled.contextWindow,
+        // Read only the assistant's dialogue block after macro and outlet expansion.
+        // Examples and depth injections may also have the assistant role.
+        const opening = assembled.blocks.find(block => block.included && block.category === 'dialogue' && block.role === 'assistant');
+        return { cardId: work.cardId, bookId: work.bookId, statusInput: statusInput(card, opening?.text ?? '', true),
+            modelMessages: app.TAContextAssembler.toModelMessages(assembled), totalTokens, overLimit, contextWindow: assembled.contextWindow,
             budgetUsed: simulation.budgetUsed, limit: simulation.limit, selected: simulation.selected.map(evidence), skipped: simulation.skipped.map(evidence) };
+    }
+    // A is frozen. Recheck the current side only, without concatenating role
+    // labels into the text or treating unrelated metadata as a prompt change.
+    function currentInput(sent, lib, selection, userMessage) {
+        const work = works(lib, selection.cardId ?? null, selection.bookId);
+        const now = assemble(work, lib, selection, userMessage);
+        const same = app.TAStore.sameValue;
+        return same(sent.modelMessages, now.modelMessages) && same(sent.statusInput, now.statusInput);
     }
     // Two linear passes keep a readable changed span even for long, almost identical prompts.
     // Do not split a supplementary Unicode character at either highlight boundary.
@@ -1530,23 +1543,35 @@
         return { a, b, tokenDelta: b.totalTokens - a.totalTokens, lore: { added, removed, kept, skippedA: a.skipped, skippedB: b.skipped },
             context: textDiff(context(a.modelMessages), context(b.modelMessages)) };
     }
-    function specOf(card, reply) {
+    function statusInput(card, greeting, sent = false) {
         const saved = card?.statusBar;
+        let spec = null;
         if (saved?.spec && (saved.version === undefined || saved.version === 1)) {
             try {
-                return app.TAStatusAI.validateManual(saved.spec);
+                spec = app.TAStatusAI.validateManual(saved.spec);
             }
             catch { /* Incompatible metadata remains untouched. */ }
         }
-        return app.TAStatusLive.inferSpecFromText(card?.first_mes || '') ?? app.TAStatusLive.inferSpecFromText(reply);
+        return { greeting, spec: spec ?? app.TAStatusLive.inferSpecFromText(greeting),
+            checkLayout: sent || !!greeting || saved?.scriptId != null };
     }
-    function compareReplies(baselineCard, liveCard, replyA, replyB) {
-        const ownA = specOf(baselineCard, replyA), ownB = specOf(liveCard, replyB);
+    function latest(input, reply, spec) {
+        const messages = [];
+        if (input.greeting)
+            messages.push({ role: 'assistant', content: input.greeting });
+        messages.push({ role: 'assistant', content: reply });
+        const result = app.TAStatusLive.analyzeTimeline(messages, spec).at(-1);
+        // A detached value comparison with no opening or installed script still
+        // exposes renderable, but does not diagnose a nonexistent renderer.
+        return input.checkLayout ? result : { ...result, warnings: result.warnings.filter(w => w.code !== 'render_mismatch') };
+    }
+    function compareTurns(left, right, replyA, replyB) {
+        const live = app.TAStatusLive, text = textDiff(replyA, replyB);
+        const ownA = left.spec ?? live.inferSpecFromText(replyA), ownB = right.spec ?? live.inferSpecFromText(replyB);
         const specA = ownA ?? ownB, specB = ownB ?? ownA;
-        const text = textDiff(replyA, replyB), live = app.TAStatusLive;
         if (!specA || !specB)
             return { text, status: null };
-        const a = live.parseStatusBlock(replyA, specA), b = live.parseStatusBlock(replyB, specB);
+        const a = latest(left, replyA, specA), b = latest(right, replyB, specB);
         const keys = new Set([...live.fieldKeys(specA), ...live.fieldKeys(specB)]);
         const fields = Array.from(keys, key => {
             const valueA = a.values[key], valueB = b.values[key];
@@ -1560,7 +1585,11 @@
         };
         return { text, status: { a, b, fields, warnings: { added: difference(b.warnings, a.warnings), removed: difference(a.warnings, b.warnings) } } };
     }
-    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies } });
+    function compareReplies(baselineCard, liveCard, replyA, replyB) {
+        const input = (card) => statusInput(card, app.TAPlaytest.greetingsOf(card)[0]?.text ?? '');
+        return compareTurns(input(baselineCard), input(liveCard), replyA, replyB);
+    }
+    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies, compareTurns, currentInput } });
 })();
 (function(root){
   'use strict';
@@ -1736,6 +1765,8 @@
   const warnings={
     missing_block:'缺少状态块',unclosed_block:'状态块标签未闭合',multiple_blocks:'发现多个状态块，已取最后一个。',
     missing_field:'缺少字段',invalid_number:'数值格式无效',out_of_range:'数值超出范围',invalid_enum:'不在允许的选项中',
+    step_exceeded:'超出单轮最大变化幅度',no_change:'本轮所有变量均无变化。',
+    render_mismatch:'布局与显示正则不匹配，请检查多余行、字段顺序、半角冒号与固定范围。',ceiling_mismatch:'数值上限与状态栏规格不一致。',
   };
   function paintStatus(host,status){
     host.replaceChildren();
@@ -1766,7 +1797,7 @@
       for(const issue of rows){
         const text=(issue.key?issue.key+' · ':'')+t(warnings[issue.code] || '警告');
         const changed=diff.includes(issue);
-        const line=element('small',(changed?(key==='a'?'− ':'+ '):'')+text,'ab-warning');
+        const line=element('small',(changed?(key==='a'?'− ':'+ '):'')+text,issue.level==='info'?'help':'ab-warning');
         line.dataset.abWarning=issue.code;line.dataset.noTranslate='';col.append(line);
       }
     });
@@ -1792,7 +1823,7 @@
     toggle.setAttribute('aria-controls',panel.id);toggle.setAttribute('aria-expanded','false');
     toolbar.insertBefore(toggle,toolbar.querySelector(':scope > .qc-more-trigger'));
     grid.append(panel);
-    let baseline=null,busy=false;
+    let baseline=null,busy=false,compared=null;
     const header=element('header'),title=element('h3',t('A/B 试聊对比'));
     const refresh=button('abRefresh','刷新 A 基线',capture),hide=button('abClose','收起',close);
     refresh.title=t('将当前稿设为新的 A 基线。');
@@ -1861,7 +1892,7 @@
     function capture(){
       try{
         const {cardId,bookId}=selection();
-        baseline=core().captureBaseline(ui().state.lib,cardId,bookId);
+        baseline=core().captureBaseline(ui().state.lib,cardId,bookId);compared=null;
         responses.hidden=true;summary.replaceChildren();paintNames();
         notice.textContent=t('已拍下 A 基线。修改左侧稿件后即可对比。');
       }catch(error){notice.textContent=t(error.message);}
@@ -1882,7 +1913,7 @@
       }
     }
     function close(){
-      runner.stop();busy=false;baseline=null;
+      runner.stop();busy=false;baseline=null;compared=null;
       grid.classList.remove('ab-split');panel.hidden=true;toggle.setAttribute('aria-expanded','false');
       toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
     }
@@ -1892,39 +1923,59 @@
       if(forModel && !prompt.value.trim()){
         notice.textContent=t('请先填写玩家消息。');prompt.focus();return;
       }
-      responses.hidden=true;summary.replaceChildren();notice.textContent='';
+      responses.hidden=true;summary.replaceChildren();notice.textContent='';compared=null;
       try{
         const result=core().compareAssembly(baseline,ui().state.lib,selection(),prompt.value);
+        compared=result.b;
         paintNames();paintComparison(summary,result);return result;
       }catch(error){notice.textContent=t(error.message);}
     }
     async function send(){
       const result=compare(true);
       if(!result)return;
-      // The editor can change while the provider streams. Parse against send-time status fields.
-      const a=baseline.card,b=getCard(),live=b && structuredClone({first_mes:b.first_mes,statusBar:b.statusBar});
       setBusy(true);status.replaceChildren();responses.hidden=false;
       for(const key of sides)outputs[key].textContent='';
       notice.textContent=t('playtest.running');
       const reply=await runner.run(result,(key,text)=>{outputs[key].textContent=text;},attached);
-      if(!attached() || reply.state==='cancelled')return;
+      if(!attached() || reply.state==='cancelled' || compared!==result.b || !recheck())return;
       setBusy(false);
       if(reply.state==='unavailable'){responses.hidden=true;notice.textContent=t('playtest.noModel');return;}
       if(reply.state==='failed'){notice.textContent=reply.errors.join('\n');return;}
-      const diff=core().compareReplies(a,live,reply.a,reply.b);
+      const diff=core().compareTurns(result.a.statusInput,result.b.statusInput,reply.a,reply.b);
       for(const key of sides)highlight(outputs[key],diff.text,key);
       paintStatus(status,diff.status);
       notice.textContent=t('playtest.ready');
     }
+    function stale(){
+      compared=null;
+      if(busy)cancel();
+      paintNames();
+      if(summary.childElementCount || !responses.hidden)notice.textContent=t('请重新对比以查看最新改稿。');
+    }
+    function recheck(){
+      if(!compared)return false;
+      try{
+        if(core().currentInput(compared,ui().state.lib,selection(),prompt.value))return true;
+      }catch{ /* Missing or replaced works also invalidate a running comparison. */ }
+      stale();return false;
+    }
+    function edited({type,detail}){
+      if(!compared || !attached())return;
+      const book=type==='quilvori-world-edited',before=book?compared.bookId:compared.cardId;
+      const after=book?getBook()?.id:getCard()?.id;
+      if(detail!=null && ![before,after].some(id=>root.TAStore.sameId(id,detail)))return;
+      recheck();
+    }
+    root.addEventListener('quilvori-world-edited',edited,listen);
+    root.addEventListener('quilvori-card-edited',edited,listen);
     function invalidate(event){
       if(!attached())return;
       const input=event.target;
       if(panel.contains(input)){
-        if(![prompt,budget,depth,recursion].includes(input))return;
+        if([prompt,budget,depth,recursion].includes(input))stale();
+        return;
       }else if(!input.matches('[data-field],[data-book-field],[data-greet],#attach-book,[data-toggle],.chip,.chip-input,[data-drop-greet],#add-greet'))return;
-      if(busy)cancel();
-      paintNames();
-      if(summary.childElementCount || !responses.hidden)notice.textContent=t('请重新对比以查看最新改稿。');
+      if(!compared || recheck())paintNames();
     }
     stage.addEventListener('input',invalidate,listen);
     stage.addEventListener('change',invalidate,listen);

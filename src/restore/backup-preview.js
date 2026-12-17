@@ -97,7 +97,8 @@
         candidate=root.TABackupReview.apply(plan,choices,latest?live:plan.current,maps);
         if(latest && discardsRecentEdit(backupContent(original.library),backupContent(live),backupContent(candidate)))throw changed();
       }
-      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps).state);
+      const isolate=maps.has('characters') ? root.TAWorkBackup.isolateStatusCopies(candidate,live,maps) : undefined;
+      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate).state);
       const hints=root.TAFileHints.forRestore(syncHints,candidate,maps,answer==='merge'?live:undefined);
       return {candidate,expectedState,hints,token:original.token};
     }

@@ -731,6 +731,8 @@ function createStudioBatches(ctx) {
       if(character)settings.character=AI().copy(character);
       const context={brief:snapshot.brief,instruction,ideas:contextIdeas(snapshot),answers:snapshot.answers,
         created:settings,currentDraft:previousDrafts.status ?? null};
+      if(snapshot.writingSelections?.some(row=>row.parts.length))
+        context.writingReferences=root.TAWritingSourceSession.request(snapshot.writingSelections);
       if(world)settings.world=AI().copy(world);
       else if(reference.book){settings.world=null;settings.world=project(context);}
       return context;
@@ -833,40 +835,65 @@ function createStudioBatches(ctx) {
   }
   // Keep unresolved failures separate from the transient task status. Looking
   // at a reply or rerunning one module must not drop the other retry actions.
-  function rememberCreationIssues(s,batchId,delivered,issues,instruction){
-    const settled=new Set([...delivered,...issues.map(issue=>issue.kind)]);
-    const retained=(s.creationFailures || []).filter(row=>!root.TAStore.sameId(row.batchId,batchId) || !settled.has(row.kind));
-    const records=root.NIJANModel.history();
-    for(const issue of issues){
+  function settleCreation(s,batchId,kind,issue,instruction){
+    const retained=(s.creationFailures || []).filter(row=>!root.TAStore.sameId(row.batchId,batchId) || row.kind!==kind);
+    if(issue){
       const row={...issue,batchId,instruction};
-      const source=records.find(record=>record.id===row.recordId);
+      const source=root.TAStore.byId(root.NIJANModel.history(),row.recordId);
       // Durable work and continuation records already have a local copy.
       // Only keep a sanitized fallback for a failed, session-only reply.
       if(source?.output && !source.recovery && !root.TACreationRecords.isWork(source))
         row.rawReply=root.TASystemMessagePanel?.clean(source.output);
       retained.push(row);
-    }
+    }else if(retained.length===(s.creationFailures?.length ?? 0))return;
     s.creationFailures=retained.slice(-24);
+    persist();
   }
-  function resolveCreationIssue(record){
+  function resolveCreationIssue(record,plan){
     const s=data(),origin=record.recovery?.origin ?? record.id;
-    s.creationFailures=s.creationFailures?.filter(row=>row.kind!==record.task.slice(7) || row.recordId!==origin);
+    s.creationFailures=s.creationFailures?.filter(row=>!root.TAStore.sameId(row.batchId,plan.batchId) ||
+      row.kind!==record.task.slice(7) || !root.TAStore.sameId(row.recordId,origin));
   }
-  function deliverRecoveredModule(record,result){
-    const {task,recovery}=record,kind=task.slice(7),s=data(),{context}=recovery;
+  async function deliverRecoveredModule(record,result){
+    const {task,recovery}=record,kind=task.slice(7),s=data(),active=sessionGuard(s),{context}=recovery;
     let batchId=root.TAStore.idKey(recovery.batch) ?? root.TAStore.uid('batch');
+    // A second window can revise or delete a durable peer without changing
+    // this window's library head. Refresh just the drafts used by this reply.
+    const batch=root.TACreativeBatch;
+    const stamps=recovery.creationInput?.companionDrafts ?? batch.companionDrafts(creationPlans(batchId),context);
+    for(const [peer,stamp] of Object.entries(stamps)){
+      if(stamp.revision==null || !batch.isWork(peer))continue;
+      const plan=creationPlans(batchId).find(p=>p.task==='create:'+peer);
+      if(!plan?.draftRevision || plan.draftSaveError)continue;
+      const current=await root.TAStudioDrafts.readCurrent(plan);
+      if(!active())return;
+      if(current?.revision!==plan.draftRevision)refreshSavedDrafts();
+    }
+    const changed=batch.companionsChanged(creationPlans(batchId),recovery);
     let previous=creationPlans(batchId).find(p=>p.task===task),inputs=recovery.creationInput;
+    if(kind==='status' && inputs?.writingSelections && !root.TAStore.sameValue(
+      root.TAWritingSourceSession.request(inputs.writingSelections),context.writingReferences)){
+      inputs={...inputs};delete inputs.writingSelections;
+    }
     const failure=s.creationFailures?.find(row=>root.TAStore.sameId(row.batchId,batchId) && row.kind===kind);
     // A late continuation must never replace a newer delivery or a manually
     // edited/locked draft. Give it a separate preview and adoption receipt.
-    if((failure && failure.recordId!==recovery.origin) || (previous && (!failure || root.NIJANCreation.fixed(previous) ||
+    if(changed || (failure && !root.TAStore.sameId(failure.recordId,recovery.origin)) || (previous && (!failure || root.NIJANCreation.fixed(previous) ||
        !AI().same(root.NIJANCreation.draftResult(previous)[kind],context.currentDraft)))){
       previous=null;
       batchId=root.TAStore.uid('batch');
       inputs={...inputs,modules:[kind]};
     }
     const {virtual}=root.NIJANCreation.stageDrafts(lib(),creationPlans(batchId),[kind]);
-    const plan=root.TACreativeBatch.plan(virtual,kind,result,context,{previous,batchId,inputs});
+    const plan=root.TACreativeBatch.plan(virtual,kind,result,context,{previous,batchId,inputs,separate:changed});
+    if(changed){
+      plan.separateContinuation=true;
+      const reason='同批角色卡或世界书已变化，请按新稿重跑此模块。';
+      if(failure && root.TAStore.sameId(failure.recordId,recovery.origin))failure.reason=reason;
+      else if(!failure && root.TAStore.sameId(s.creationBatchId,recovery.batch) &&
+          !creationPlans(recovery.batch).some(p=>p.task===task))
+        settleCreation(s,recovery.batch,kind,{kind,reason,recordId:recovery.origin},context.instruction || '');
+    }
     if(previous)s.plans=s.plans.filter(p=>p!==previous);
     rememberPlan(plan,plan.result,'create:'+batchId+':'+kind);
     return plan;
@@ -902,7 +929,7 @@ function createStudioBatches(ctx) {
         questions:AI().copy(archived ? archived.questions || [] : s.questions),answers:snapshot.answers,ideas:snapshot.ideas,
         cardId:sources.card?.id ?? '',bookId:sources.book?.id ?? '',castIds:[...(archived ? archived.castIds || [] : s.creationCast)]};
     inputs.creationRefOptions=AI().copy(scopeFor(inputs.bookId,archived?archived.creationRefOptions:creationOptions(s)));
-    const ownDraft=onlyPlan && !root.TAStore.sameId(onlyPlan.id,s.writingDraftId);
+    const ownDraft=onlyPlan && (archived || onlyPlan.task!=='create:status') && !root.TAStore.sameId(onlyPlan.id,s.writingDraftId);
     const revision=s.writingDraftRevision;
     let writing=AI().copy(ownDraft ? onlyPlan.creationInput?.writingSelections : s.writingSelections);
     if(!archived && !await currentCreationSources())return false;
@@ -932,19 +959,25 @@ function createStudioBatches(ctx) {
       s.creationMessage = "";
     }
     return execute("正在准备创作…", async (signal, active) => {
+      const viewBatch=root.TAStore.idKey(s.creationBatchId);
+      const current=()=>active() && ctx.controller?.signal===signal && !signal.aborted &&
+        root.TAStore.idKey(s.creationBatchId)===viewBatch;
       const {virtual,created,previousDrafts}=root.NIJANCreation.stageDrafts(lib(),existing,modules);
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
       const contextFor=module=>creationContext(module,{snapshot,inputs,reference:sources,instruction,virtual,created,previousDrafts,plans:creationPlans(batchId)});
       let failedId;
       const {delivered,issues}=await root.TACreativeBatch.run({
-        modules,contextFor,active,
+        modules,contextFor,active:current,
+        settle:(kind,issue)=>settleCreation(s,batchId,kind,issue,instruction),
         async request(module,context,offered){
           status('creation.generating',{kind:module});
+          const creationInput=root.TACreativeBatch.isWork(module)?inputs:
+            {...inputs,companionDrafts:root.TACreativeBatch.companionDrafts(creationPlans(batchId),context)};
           try{
             return await root.NIJANModel.runTask('create:'+module,context,{
               signal,label:'创作'+AI().MODULES[module],workKinds:offered,workBatch:batchId,
               workRun,workSelection:modules.filter(root.TACreativeBatch.isWork),
-              writingSelections:inputs.writingSelections,creationInput:inputs,
+              writingSelections:inputs.writingSelections,creationInput,
               collectWorks:root.TACreativeBatch.isWork(module),
             });
           } finally {
@@ -965,7 +998,7 @@ function createStudioBatches(ctx) {
           if(module==='character' && previous?.writingReport){
             plan.writingReport=root.TAWritingSourceReview.afterRevision(previous,plan);
           }
-          if(!await protectDraft(plan,!!previous) || !active())return;
+          if(!await protectDraft(plan,!!previous) || !current())return;
           created[module]=plan.result[module];
           if(previous)s.plans=s.plans.filter(row=>!root.TAStore.sameId(row.id,previous.id));
           rememberPlan(plan,plan.result,'create:'+batchId+':'+module);
@@ -980,12 +1013,8 @@ function createStudioBatches(ctx) {
             }
           }
         },
-      }).catch(error=>{
-        if(active() && error.issues?.length)rememberCreationIssues(s,batchId,[],error.issues,instruction);
-        throw error;
       });
-      if(!active())return;
-      rememberCreationIssues(s,batchId,delivered,issues,instruction);
+      if(!current())return;
       const message=status('studio.creationResult',{delivered,issues});
       if(issues.length && failedId)s.failedRecordId=failedId;
       if(!archived && root.TAStore.sameId(s.creationBatchId,batchId))rememberCreation('assistant',message);
@@ -1094,7 +1123,9 @@ function createStudioBatches(ctx) {
     if(s.busy)return;
     const unlock=lockDraftForm();
     try{
-      const {next,targets,draftWorks,receipt,members}=bundle.prepare(lib(),s.plans,batchId,UI().t);
+      const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t);
+      if(!proposal || s!==data())return;
+      const {next,targets,draftWorks,receipt,members}=proposal;
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
         recordChanges:true,draft:changes.length?changes:null});
@@ -2018,10 +2049,19 @@ function createStudioReview(ctx) {
       ${card?action('open','打开角色卡')+action('png','一键导出成品 PNG'):''}${result.status?action('workshop','去状态栏工坊继续调'):''}
       ${counts.has(resultId)?'':transfer(resultId)}</div>` : '';
     return bar+plans.map(plan=>{
+      if(plan.readOnlyContinuation){
+        const kind=plan.task.slice(7),id=esc(plan.id),t=UI().t;
+        return '<section class="ai-plan paper" data-plan="'+id+'" data-create-module="'+esc(kind)+'">'+
+          '<h3>'+esc(t(AI().MODULES[kind]))+' · '+esc(t('根据较早草稿续写的独立预览'))+'</h3>'+
+          '<p class="help">'+esc(t('同批角色卡或世界书已变化，请按新稿重跑此模块。'))+'</p>'+
+          '<pre data-no-translate>'+esc(JSON.stringify(plan.result[kind],null,2))+'</pre>'+
+          '<button type="button" class="btn" data-discard="'+id+'" '+(s.busy?'disabled':'')+'>'+esc(t('关闭这份预览'))+'</button></section>';
+      }
       const id=root.TAStore.idKey(plan.batchId),offer=counts.get(id)>=2 && !first.has(id);
       first.add(id);
       const actions=(offer?`<button type="button" class="btn btn-primary" data-adopt-bundle="${esc(id)}" ${s.busy?'disabled':''}>${esc(UI().t('整套采纳并自动绑定'))}</button>`:'')+transfer(id);
       return (actions?'<div class="row">'+actions+'</div>':'')+
+        (plan.separateContinuation?'<p class="banner">'+esc(UI().t('根据较早草稿续写的独立预览'))+'</p>':'')+
         root.TAStudioDrafts.delivery(plan)+preview(plan);
     }).join('');
   }
@@ -2038,20 +2078,21 @@ function createStudioReview(ctx) {
   }
   function findings() {
     const s = data();
-    const key=root.TAStore.idKey;
-    const matches=item=>item && key(item.cardId)===key(s.cardId) && key(item.bookId)===key(s.bookId);
+    const matches=item=>root.NIJANReview.matches(item,s.cardId,s.bookId);
     const report=matches(s.review) ? s.review : (lib().settings.aiReviews || []).findLast(matches);
     if (!report) return '<p class="help">检查只生成报告，原文保持原样。</p>';
     s.review = report;
-    const changed = report.source !== JSON.stringify(reviewReference());
+    const changed = root.NIJANReview.changed(report,reviewReference());
     return `${changed ? '<p class="banner">报告基于之前的稿件或检查范围，请重新检查。</p>' : ""}<div id="ai-review-report">${root.NIJANReview.html(report, lib())}</div>`;
   }
   function openSource(source, report) {
     const s = data();
+    if (source.readOnly || !["character","entry"].includes(source.target)) return;
+    const liveBook = root.TAStore.byId(lib().worldBooks,source.bookId);
     const target =
       source.target === "character"
         ? root.TAStore.byId(lib().characters, source.id)
-        : root.TAStore.byId(root.TAStore.byId(lib().worldBooks,source.bookId)?.entries,source.id);
+        : root.TAStore.byId(liveBook?.entries,source.id);
     const dictionary =
       source.target === "character" ? AI().CARD_FIELDS : AI().ENTRY_FIELDS;
     if (
@@ -2068,16 +2109,16 @@ function createStudioReview(ctx) {
     s.focusField = source.field;
     if (source.target === "character") {
       s.kind = "character";
-      s.cardId = source.id;
+      s.cardId = target.id;
       s.cardFields = [source.field];
     } else {
       s.kind = "world";
-      s.bookId = source.bookId;
-      s.entries = [source.id];
-      s.focus = source.id;
+      s.bookId = liveBook.id;
+      s.entries = [target.id];
+      s.focus = target.id;
       s.entryFields = [source.field];
     }
-    s.sourceLocation = Object.assign({}, source, { pending: true });
+    s.sourceLocation = {...source,id:target.id,bookId:liveBook?.id ?? source.bookId,pending:true};
     s.sourceReport = report ? AI().copy(report) : null;
     status('studio.sourceLocated',{location:source.label});
     persist();
@@ -2628,6 +2669,7 @@ function createStudioRenderer(ctx) {
     });
     for(const preview of stage.querySelectorAll('[data-plan]')){
       const plan=root.TAStore.byId(shownPlans,preview.dataset.plan);
+      if(plan?.readOnlyContinuation)continue;
       const paint=root.TAStudioDrafts.mountPreview(preview,plan);
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
         root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint,
@@ -3126,6 +3168,7 @@ function installStudio(ctx) {
     if(ctx.controller || recovering)throw Error('已有任务正在运行，可先打开其他栏目。');
     if(!root.NIJANModel.history().includes(record))throw Error('本次输出已无法继续补全。');
     recovering=true;
+    let finishContinuation;
     try {
       const s=data(),{task,recovery}=record,{context,creationInput}=recovery;
       const salvage=mode==='salvage';
@@ -3136,7 +3179,8 @@ function installStudio(ctx) {
         result=part.result;
       } else {
         const completed=await execute('继续补全剩余输出',async(signal)=>{
-          const response=await root.NIJANModel.continueOutput(record,{signal});
+          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true});
+          finishContinuation=response.finishContinuation;
           result=response.result;
           source=response.record;
         });
@@ -3155,7 +3199,8 @@ function installStudio(ctx) {
         const original=root.NIJANModel.history().find(row=>row.id===recovery.origin);
         plan=await recoverWork(kind,result,hash,source,creationInput,original);
       } else if(task.startsWith('create:')) {
-        plan=deliverRecoveredModule(record,result);
+        plan=await deliverRecoveredModule(record,result);
+        if(!active() || !plan)return;
         s.mode='create';
       } else if(task==='pair-review') {
         plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id);
@@ -3176,8 +3221,14 @@ function installStudio(ctx) {
         rememberPlan(plan,result,'recovery:'+record.id);
       }
       if(!active() || !plan)return;
-      if(task.startsWith('create:'))resolveCreationIssue(record);
+      if(task.startsWith('create:'))resolveCreationIssue(record,plan);
       s.allowClear=false;
+      if(finishContinuation){
+        persist();
+        await finishContinuation(true);
+        finishContinuation=null;
+        if(!active())return;
+      }
       if(salvage){
         recovery.salvaged=true;
         await root.TACreationRecords.save(record);
@@ -3192,7 +3243,10 @@ function installStudio(ctx) {
         if(preview){preview.tabIndex=-1;preview.focus({preventScroll:true});preview.scrollIntoView({block:'nearest'});}
       }
       UI().toast(feedback,{kind:'success'});
-    } finally {recovering=false;}
+    } finally {
+      try { await finishContinuation?.(false); }
+      finally { recovering=false; }
+    }
   }
 
   async function recoverWork(kind,result,sourceKey,record,creationInput,generation=record) {

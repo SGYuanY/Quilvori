@@ -261,6 +261,7 @@ function installStudio(ctx) {
     if(ctx.controller || recovering)throw Error('已有任务正在运行，可先打开其他栏目。');
     if(!root.NIJANModel.history().includes(record))throw Error('本次输出已无法继续补全。');
     recovering=true;
+    let finishContinuation;
     try {
       const s=data(),{task,recovery}=record,{context,creationInput}=recovery;
       const salvage=mode==='salvage';
@@ -271,7 +272,8 @@ function installStudio(ctx) {
         result=part.result;
       } else {
         const completed=await execute('继续补全剩余输出',async(signal)=>{
-          const response=await root.NIJANModel.continueOutput(record,{signal});
+          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true});
+          finishContinuation=response.finishContinuation;
           result=response.result;
           source=response.record;
         });
@@ -290,7 +292,8 @@ function installStudio(ctx) {
         const original=root.NIJANModel.history().find(row=>row.id===recovery.origin);
         plan=await recoverWork(kind,result,hash,source,creationInput,original);
       } else if(task.startsWith('create:')) {
-        plan=deliverRecoveredModule(record,result);
+        plan=await deliverRecoveredModule(record,result);
+        if(!active() || !plan)return;
         s.mode='create';
       } else if(task==='pair-review') {
         plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id);
@@ -311,8 +314,14 @@ function installStudio(ctx) {
         rememberPlan(plan,result,'recovery:'+record.id);
       }
       if(!active() || !plan)return;
-      if(task.startsWith('create:'))resolveCreationIssue(record);
+      if(task.startsWith('create:'))resolveCreationIssue(record,plan);
       s.allowClear=false;
+      if(finishContinuation){
+        persist();
+        await finishContinuation(true);
+        finishContinuation=null;
+        if(!active())return;
+      }
       if(salvage){
         recovery.salvaged=true;
         await root.TACreationRecords.save(record);
@@ -327,7 +336,10 @@ function installStudio(ctx) {
         if(preview){preview.tabIndex=-1;preview.focus({preventScroll:true});preview.scrollIntoView({block:'nearest'});}
       }
       UI().toast(feedback,{kind:'success'});
-    } finally {recovering=false;}
+    } finally {
+      try { await finishContinuation?.(false); }
+      finally { recovering=false; }
+    }
   }
 
   async function recoverWork(kind,result,sourceKey,record,creationInput,generation=record) {

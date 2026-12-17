@@ -318,6 +318,125 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     assert.deepEqual(batch.quickSource.entryIds,[0,'last']);
     reply(companion,{quick:{name:'Departure',replies:[{label:'Leave',message:'Sail away!'}]}});
     await idle();assert.equal(await run(()=>NIJANModel.history().at(-1).status),'validated');
+
+    // C07: cancel an auxiliary continuation after the first SSE delta. A
+    // restarted renderer must still have the same usable prefix, with no link.
+    await click('#ai-create-new');await modules('memory');
+    await input('#ai-brief','Write the log at sunrise.');await click('#ai-create');
+    const memory='{"memory":{"html":"<p>原稿';
+    reply(await next(),memory,'length');
+    const resume='[data-batch-issue=memory] [data-continue-output]';
+    await wait(s=>!!document.querySelector(s+':enabled'),'incomplete memory',resume);
+    const anchorId=await run(()=>NIJANModel.history().at(-1).id);
+    await click(resume);
+    const stopped=await next();
+    stopped.res.setHeader('Content-Type','text/event-stream');
+    stopped.res.write('data: '+JSON.stringify({choices:[{delta:{content:'新片段'}}]})+'\n\n');
+    await wait(()=>NIJANModel.history().at(-1).output==='新片段','visible partial continuation');
+    await click('#ai-stop');
+    await wait(async id=>{
+      if(NIJANModel.history().at(-1).status!=='cancelled')return false;
+      const read=TALibraryDB.database().transaction('creationRecords').objectStore('creationRecords').get(id);
+      const row=await new Promise((ok,fail)=>{read.onsuccess=()=>ok(read.result);read.onerror=()=>fail(read.error);});
+      return row && !row.continuationClaim && !row.recovery.nextId && !row.recovery.delivered;
+    },'cancelled continuation released',anchorId);
+    await archived(anchorId);
+    await wait((s,text)=>!!document.querySelector(s+':enabled') &&
+      document.querySelector('[data-task-output]')?.textContent===text,'original prefix after cancellation',details+more,memory);
+
+    // C07: abort the actual IndexedDB handoff after the parent's put has
+    // been queued. Neither the link nor the claim may survive this failure.
+    assert.deepEqual(await run(async id=>{
+      const db=TALibraryDB.database(),parent=NIJANModel.history().find(row=>row.id===id);
+      const child={...structuredClone(parent),id:crypto.randomUUID(),output:parent.output+'·未落库'};
+      child.recovery.round++;
+      const finish=await TACreationRecords.reserve(parent);
+      const put=IDBObjectStore.prototype.put;
+      let aborted=false,rejected=false;
+      try{
+        IDBObjectStore.prototype.put=function(row,...args){
+          const result=put.call(this,row,...args);
+          if(this.name==='creationRecords' && row?.id===child.id){aborted=true;this.transaction.abort();}
+          return result;
+        };
+        try{await finish(child);}catch{rejected=true;}
+      }finally{IDBObjectStore.prototype.put=put;}
+      const all=db.transaction('creationRecords').objectStore('creationRecords').getAll();
+      const rows=await new Promise((ok,fail)=>{all.onsuccess=()=>ok(all.result);all.onerror=()=>fail(all.error);});
+      const prefix=rows.find(row=>row.id===id);
+      return [aborted,rejected,!!prefix.continuationClaim,!!prefix.recovery.nextId,!!parent.recovery.nextId,
+        !!child.recovery,rows.some(row=>row.id===child.id),prefix.output];
+    },anchorId),[true,true,false,false,false,false,false,memory]);
+
+    // C08: the peer runs the production app against the very same IndexedDB.
+    // Its mocked transport counts any attempt that escaped the reservation.
+    const {BrowserWindow}=require('electron');
+    const peerWindow=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,
+      contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    peerWindow.webContents.on('console-message',({level,message})=>{if(level==='error')violations.push(message);});
+    const other=(fn,...args)=>peerWindow.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    async function blocked(id){
+      const result=await other(async id=>{
+        const row=NIJANModel.history().find(row=>row.id===id);
+        if(!row || row.recovery.nextId || row.recovery.delivered)return 'missing stale snapshot';
+        try{await NIJANModel.continueOutput(row);return 'unexpected success';}
+        catch(error){return [error.code,window.sent,error.message];}
+      },id);
+      assert.deepEqual(result,['continuation-conflict',0,'续写记录已变化或正由其他窗口使用。请刷新后重试。']);
+    }
+    try{
+      await peerWindow.loadFile(require('node:path').join(__dirname,'..','studio.html'));
+      await waitForWorkbench(other,'studio');
+      await other(async()=>{
+        await NIJANModel.ready;
+        window.sent=0;
+        window.fetch=async()=>{window.sent++;throw Error('unexpected duplicate continuation');};
+      });
+      // Even when the prefix and round match, a stale revision cannot spend a request.
+      assert.ok(await run(async id=>{
+        const record=NIJANModel.history().find(row=>row.id===id),before=record.archiveRevision;
+        await TACreationRecords.save(record);
+        return record.archiveRevision!==before && NIJANModel.history().includes(record);
+      },anchorId),'saving a revision keeps the current recovery controls attached');
+      await blocked(anchorId);
+      await other(()=>TACreationRecords.load(TALibraryDB.database()));
+      const startCount=requests.length;
+      await click(details+more);
+      const firstResume=await next();
+      assert.equal(firstResume.body.messages[2].content,memory);
+      await blocked(anchorId);
+      reply(firstResume,'·第一轮','length');
+      await wait(id=>!NIJANStudio.running() && !!NIJANModel.history().find(row=>row.id===id)?.recovery.nextId,
+        'atomic handoff',anchorId);
+      const nextId=await run(id=>NIJANModel.history().find(row=>row.id===id).recovery.nextId,anchorId);
+      await blocked(anchorId);
+      await other(async id=>{
+        const stale=NIJANModel.history().find(row=>row.id===id);
+        stale.recovery.salvaged=true;
+        await TACreationRecords.save(stale);
+        await TACreationRecords.load(TALibraryDB.database());
+      },anchorId);
+      assert.deepEqual(await other((id,next)=>{
+        const row=NIJANModel.history().find(row=>row.id===id),successor=NIJANModel.history().find(row=>row.id===next);
+        return [row.recovery.nextId,!!row.recovery.salvaged,successor.recovery.round,successor.output];
+      },anchorId,nextId),[nextId,false,1,memory+'·第一轮']);
+      await archived(nextId);
+      await wait(s=>!!document.querySelector(s+':enabled'),'second round after reload',details+more);
+      await click(details+more);
+      const secondResume=await next();
+      assert.equal(secondResume.body.messages[2].content,memory+'·第一轮');
+      await blocked(nextId);
+      reply(secondResume,'·第二轮</p>"}}');
+      await wait(id=>!NIJANStudio.running() && NIJANModel.history().find(row=>row.id===id)?.recovery.delivered &&
+        !!document.querySelector('[data-create-module=memory]'),'session-only delivery receipt',nextId);
+      await blocked(nextId);
+      await other(()=>TACreationRecords.load(TALibraryDB.database()));
+      assert.deepEqual(await other(id=>{
+        const row=NIJANModel.history().find(row=>row.id===id);
+        return [row.recovery.delivered,!!row.recovery.nextId,window.sent];
+      },nextId),[true,false,0]);
+      assert.equal(requests.length-startCount,2,'only the owner issued the two continuation requests');
+    }finally{peerWindow.destroy();}
     assert.equal(requests.length,received);assert.deepEqual(unexpected,[]);assert.deepEqual(external,[]);assert.deepEqual(violations,[]);
     console.log('Creation recovery: 52 full references, quick and edit, JSON fallback and repair, continued and offline drafts. 430/1280px. External requests: 0. CSP errors: 0.');
   } finally {

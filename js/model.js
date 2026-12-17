@@ -719,19 +719,47 @@
     return build(messages.map((turn,i)=>i===2?{...turn,content:tail}:turn));
   }
 
+  const headerEcho='回复包含自定义请求头的值，已隔离本次回复。请核对连接设置后重试。';
+  function omitSnapshot(record){
+    record.archiveWarning=record.snapshotOmitted='输入中包含连接信息，已省略相关快照。请核对连接设置。';
+  }
+  // Keep the request's own profile in this call. In particular, a profile
+  // switch must not remove protection, and Vertex can acquire a token mid-call.
+  function outputProtection(config) {
+    const messages=root.TASystemMessages;
+    const credentials=providers.secrets(config,false);
+    const ordinary=providers.secrets(config).filter(value=>!credentials.includes(value));
+    function authored(text,diagnostic=false) {
+      if(typeof text!=='string')return text;
+      const keys=providers.secrets(config,!diagnostic);
+      return messages?.authored ? messages.authored(text,keys) : removeSecrets(text,keys);
+    }
+    function echoed(text) {
+      if(!ordinary.length || typeof text!=='string')return false;
+      return (messages?.maskValues ? messages.maskValues(text,ordinary,true) : removeSecrets(text,ordinary))!==text;
+    }
+    function strict(text) {
+      if(typeof text!=='string')return text;
+      const keys=providers.secrets(config);
+      return messages?.redact ? messages.redact(text,keys,Number.MAX_SAFE_INTEGER) : safeText(text,keys);
+    }
+    return {authored,echoed,strict};
+  }
   async function complete(messages, options) {
+    const {text,record}=await requestResult(messages,options);
+    return {text,record};
+  }
+  async function requestResult(messages, options) {
     const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
     const config = load(),
       opts = options || {};
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
-    const privateText=isCopilot(opts.task) || isStatusTask(opts.task);
+    const filter=outputProtection(config);
     const redact = value => {
       if (typeof value!=='string') return value;
-      const secrets=providers.secrets(config,false);
-      if (privateText) return root.TASystemMessages.redact(value,secrets,Number.MAX_SAFE_INTEGER);
-      return redactImages(removeSecrets(value,secrets),images);
+      return redactImages(filter.authored(value),images);
     };
     const safeMetadata = value=>{
       if (Array.isArray(value)) return value.map(safeMetadata);
@@ -742,6 +770,14 @@
       }
       return redact(value);
     };
+    // Module identifiers are local control data. A route named "character"
+    // must not change which work is validated, while its text stays guarded.
+    const workRecord={};
+    for(const [key,item] of Object.entries(opts.workRecord || {})){
+      const kinds=['workKinds','workSelection'].includes(key) && Array.isArray(item) &&
+        item.every(kind=>kind==='character' || kind==='world');
+      workRecord[key]=kinds ? [...item] : safeMetadata(item);
+    }
     const info = capabilities(), outputLimit = tokenLimit(info.maxTokens);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
@@ -751,7 +787,7 @@
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
       epoch:root.TACreationRecords?.epoch(),
       route,
-      ...safeMetadata(opts.workRecord || {}),
+      ...workRecord,
       task: opts.task || "test",
       label: redact(opts.label || "接口测试"),
       status: "running",
@@ -772,14 +808,21 @@
     // An upstream can echo a token in text, thoughts or usage. Only publish
     // sanitized snapshots, keeping the raw decoder state local to this call.
     let streamRecord;
-    const publishProgress=()=>{
-      if (!streamRecord) return;
+    function publishProgress(final=false,join=false){
+      if (!streamRecord) return {};
       record.phase=streamRecord.phase;
-      record.reasoning=redact(streamRecord.reasoning);
-      record.output=redact(streamRecord.output);
+      let {text,reasoning}=final ? separateThoughts({text:streamRecord.output,reasoning:streamRecord.reasoning}) :
+        {text:streamRecord.output,reasoning:streamRecord.reasoning};
+      if(join && opts.continuation && text.trim())text=root.TAJsonRecovery.join(opts.continuation.output,text);
+      const echo=filter.echoed(text) && record.task!=='test';
+      record.reasoning=filter.strict(redactImages(reasoning,images));
+      record.output=echo ? '' : redact(text);
       for (const key of ['usage','stopReason','transportNote'])
         if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
-    };
+      // A connection test can return a model ID equal to a route. Only its
+      // short-lived return value has that exemption, never the saved record.
+      return {text:record.task==='test' ? redactImages(filter.authored(text,true),images) : record.output,echo};
+    }
     const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
     try {
       const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
@@ -830,38 +873,30 @@
         }
         streamRecord={...record};
         await streamResult(response,protocol,streamRecord,activity);
-        publishProgress();
-        result={text:record.output,reasoning:record.reasoning};
+        result=publishProgress(true,true);
         break;
       }
-      result = separateThoughts(result);
-      if (opts.continuation && result.text.trim())
-        result.text=root.TAJsonRecovery.join(opts.continuation.output,result.text);
-      record.output = result.text;
-      record.reasoning = result.reasoning;
-      if (!result.text.trim()) throw Object.assign(new Error(tr(result.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
+      if(result.echo)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
+      if (!result.text.trim()) throw Object.assign(new Error(tr(record.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
       record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
       notify(record);
-      return { text: result.text, record };
+      return {text:result.text,record,filter};
     } catch (error) {
       const timeout = activity.timeoutCode;
-      publishProgress();
+      const partial=publishProgress(true,error.code==='incomplete-output' || error.code==='header-echo');
+      if(partial.echo && !activity.signal.aborted && error.code!=='safety-blocked')
+        error=Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
       record.status = activity.signal.aborted && !timeout ? 'cancelled' : 'error';
       if (timeout === 'first-byte-timeout') record.error = tr('等待接口首个数据包超时。可在模型设置延长空闲等待。');
       else if (timeout === 'idle-timeout') record.error = tr('接收中途超时。接口已停止传输，已收到的内容可在任务记录中查看。');
       else if (record.status === 'cancelled') record.error = tr('已停止，原稿已保留。');
       else record.error = tr(error.message);
       if (timeout && record.httpStatus >= 400) record.error = 'HTTP ' + record.httpStatus + ' · ' + record.error;
-      record.error = cleanError(redact(record.error),config);
+      record.error = cleanError(redactImages(record.error,images),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
-      const partial=separateThoughts({text:record.output,reasoning:record.reasoning});
-      record.reasoning=partial.reasoning;
-      record.output=partial.text;
-      if (opts.continuation && record.output.trim() && record.errorCode==='incomplete-output')
-        record.output=root.TAJsonRecovery.join(opts.continuation.output,record.output);
-      retainRequest(record,messages,opts,providers.secrets(config,false));
+      retainRequest(record,messages,opts,filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
       if (record.errorCode==='incomplete-output' && /^(?:length|max_(?:output_)?tokens)$/i.test(record.stopReason || '')) {
@@ -870,7 +905,7 @@
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
         record.error=limit+' '+action;
       }
-      await root.TACreationRecords?.save(record);
+      if(!opts.continuation)await root.TACreationRecords?.save(record);
       notify(record);
       const wrapped = new Error(record.error);
       wrapped.code = record.errorCode;
@@ -904,21 +939,20 @@
     return text.replace(/\bBearer\s+[^\s"',;<>}\]]+/gi,'Bearer [redacted]')
       .replace(/(["']?(?:private_key|x-goog-api-key|x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi,'$1[redacted]');
   }
-  function retainRequest(record, messages, options, secrets) {
+  function retainRequest(record, messages, options, filter) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:')) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
     if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
         messages.some(message=>typeof message.content!=='string')) return;
-    const clean = text=>safeText(text,secrets);
-    const snapshot = value=>JSON.parse(JSON.stringify(value,(name,item)=>
-      /^(?:private_key|x-goog-api-key|api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : clean(item)));
-    for (const name of ['output','reasoning','workBrief','label','error','scope','model']) record[name]=clean(record[name]);
     try {
       const context = JSON.parse(messages[1].content);
       if (!object(context)) return;
-      const request = snapshot({instruction:messages[0].content,context,creationInput:options.creationInput,
+      const data={instruction:messages[0].content,context,creationInput:options.creationInput,
         draftId:options.draftId,origin:options.continuation?.recovery.origin || record.id,
-        batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1});
+        batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1};
+      if(filter.echoed(JSON.stringify(data))){omitSnapshot(record);return;}
+      const request=JSON.parse(JSON.stringify(data,(name,item)=>
+        /^(?:private_key|x-goog-api-key|api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : filter.authored(item)));
       // Invalid business results and ambiguous/malformed documents cannot be fixed by appending text.
       const prefix = root.TAJsonRecovery.inspect(record.task,record.output);
       if (!prefix.closed || prefix.openFence || record.errorCode==='incomplete-output') record.recovery=request;
@@ -927,27 +961,45 @@
   const resuming = new WeakSet();
   async function continueOutput(source, options={}) {
     const request=source?.recovery;
-    if (!request || source.status!=='error' || request.nextId || request.round>=2 || resuming.has(source))
+    if (!request || source.status!=='error' || request.nextId || request.delivered ||
+        ![0,1].includes(request.round) || resuming.has(source))
       throw Error(tr('本次输出已无法继续补全。'));
     resuming.add(source);
     const signal=options.signal || new AbortController().signal;
+    const previous=recordsBySignal.get(signal);
+    let settle,finished=false;
+    async function finishContinuation(delivered){
+      if(finished)return;
+      finished=true;
+      const next=recordsBySignal.get(signal);
+      const retry=next?.status==='error' && next.recovery?.origin===request.origin &&
+        next.recovery?.round===request.round+1 && ['incomplete-output','invalid-output'].includes(next.errorCode);
+      const handoff=next && next!==previous && next!==source && next.output.trim() &&
+        !signal.aborted && (delivered || retry);
+      try{
+        if(settle)await settle(handoff ? next : undefined);
+        else if(handoff)request.nextId=next.id;
+        if(handoff)notify(source);
+      }finally{resuming.delete(source);}
+    }
     try {
+      signal.throwIfAborted();
+      settle=await root.TACreationRecords?.reserve(source);
+      signal.throwIfAborted();
       const result=await runTask(source.task,request.context,{
-        signal,continuation:source, json:false, label:source.label, workBatch:source.workBatch ?? request.batch,
+        signal,continuation:source,timeoutMs:options.timeoutMs,json:false,label:source.label,workBatch:source.workBatch ?? request.batch,
         workKinds:source.workKinds, creationInput:request.creationInput,draftId:request.draftId,
         writingSelections:request.creationInput?.writingSelections,
       });
-      return {result,record:recordsBySignal.get(signal)};
-    } finally {
-      const next=recordsBySignal.get(signal);
-      // Only the latest fragment may extend a chain. A connection failure without
-      // a reply leaves the original anchor available for a later manual attempt.
-      if (next && next!==source && next.output.trim()) {
-        request.nextId=next.id;
-        await root.TACreationRecords?.save(source);
-        notify(source);
-      }
-      resuming.delete(source);
+      signal.throwIfAborted();
+      const response={result,record:recordsBySignal.get(signal)};
+      // The workbench acknowledges only after it has actually kept a preview.
+      if(options.deferDelivery)return {...response,finishContinuation};
+      await finishContinuation(true);
+      return response;
+    } catch(error) {
+      await finishContinuation(false);
+      throw error;
     }
   }
   function separateThoughts({text,reasoning}) {
@@ -966,9 +1018,9 @@
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
   }
-  function recordIgnored(record, keys, secrets) {
+  function recordIgnored(record, keys, filter) {
     if(!keys?.length)return;
-    record.ignored=keys.map(key=>safeText(key,secrets));
+    record.ignored=keys.map(filter.strict);
     record.scope+='\n'+tr('已忽略的附带字段')+' · '+record.ignored.join(' / ');
   }
   function taskLabel(task,label){
@@ -991,6 +1043,7 @@
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
+    for(const source of input.writingReferences || [])add('writing.title',source.file+' · '+tr('writing.'+source.use)+' · '+source.excerpts.map(p=>p.location).join(' / '));
     if(isStatusTask(task)){
       const card=input.card || input.created?.character, book=input.created?.world;
       if(card)add('参考角色卡',card.name);
@@ -1024,7 +1077,6 @@
       for(const part of input.passages)add('角色卡',part.character+' / '+tr(ai.CARD_FIELDS[part.field] || part.field));
       return lines.join('\n');
     }
-    for(const source of input.writingReferences || [])add('writing.title',source.file+' · '+tr('writing.'+source.use)+' · '+source.excerpts.map(p=>p.location).join(' / '));
     if(task==='source-review')return lines.join('\n');
     if(task==='persona-revise') {
       add('persona.titlePage',input.persona.name);
@@ -1109,8 +1161,7 @@
     ];
     if (resume) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
-    const secrets=providers.secrets(load(),false);
-    const response = await complete(messages,
+    const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
         ...(['vision:card','extract:lore'].includes(task) || isStatusTask(task) ? {label:taskLabel(task,options?.label)} : {}),
@@ -1128,12 +1179,13 @@
         scopeSummary:describeScope(task,options?.label,input,images),
       }),
     );
+    const {filter}=response;
     try {
       let result;
       if (response.record.workKinds && root.NIJANCreationOutput) {
         const kind=task.slice(7);
         const report=root.NIJANCreationOutput.collect(resume ? parseJson(response.text) : response.text,response.record.workKinds,input);
-        recordIgnored(response.record,report.ignored,secrets);
+        recordIgnored(response.record,report.ignored,filter);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
         const terminal=report.code==='needs-input' || report.code==='model-error';
@@ -1149,17 +1201,21 @@
           recoverable=Object.keys(extras.results).length>0;
         }
         response.record.status=!recoverable ? 'error' : problems.size ? 'partial' : 'validated';
-        response.record.error=[...problems].map(key=>report.errors[key]).filter(Boolean).join(' · ');
+        response.record.error=filter.strict([...problems].map(key=>report.errors[key]).filter(Boolean).join(' · '));
         response.record.result=report.results[kind];
         if(recoverable && writingSelections){
-          response.record.writingSelections=writingSelections;
-          if(inputLimit>350000)response.record.writingLimit=inputLimit;
+          const snapshot=JSON.stringify(writingSelections);
+          if(filter.authored(snapshot)!==snapshot)omitSnapshot(response.record);
+          else {
+            response.record.writingSelections=writingSelections;
+            if(inputLimit>350000)response.record.writingLimit=inputLimit;
+          }
         }
         if(!recoverable && report.code==='invalid-output'){
           response.record.errorCode=report.code;
-          retainRequest(response.record,messages,options || {},secrets);
+          retainRequest(response.record,messages,options || {},filter);
         }
-        await root.TACreationRecords?.save(response.record);
+        if(!resume)await root.TACreationRecords?.save(response.record);
         notify(response.record);
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
@@ -1169,7 +1225,7 @@
           (task.startsWith('create:') || task==='status:design' || task==='regex:revise')) {
         const normalized=root.NIJANCreationOutput.normalizeModule(task,parsed,input);
         parsed=normalized.result;
-        recordIgnored(response.record,normalized.ignored,secrets);
+        recordIgnored(response.record,normalized.ignored,filter);
       }
       result = root.NIJANAI.validate(task,parsed,input);
       if (task==='regex:revise') {
@@ -1183,21 +1239,24 @@
       }
       if(task==='pair-review' && result.omitted?.length){
         result.recordId=response.record.id;
-        if(root.TASystemMessages?.redact)result.rawReply=root.TASystemMessages.redact(response.record.output,secrets,Number.MAX_SAFE_INTEGER);
+        result.rawReply=filter.strict(response.record.output);
       }
       const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
-      if (task === "review" && !blocks.length) response.record.reviewSource = serialized;
+      if (task === "review" && !blocks.length) {
+        if(filter.authored(serialized)!==serialized)omitSnapshot(response.record);
+        else response.record.reviewSource=serialized;
+      }
       notify(response.record);
       return result;
     } catch (error) {
       response.record.status =
         error.code === "needs-input" ? "needs_input" : "error";
-      response.record.error = error.message;
+      response.record.error = error.message=filter.strict(error.message);
       response.record.errorCode = error.code || 'invalid-output';
-      retainRequest(response.record,messages,options || {},secrets);
-      await root.TACreationRecords?.save(response.record);
+      retainRequest(response.record,messages,options || {},filter);
+      if(!resume)await root.TACreationRecords?.save(response.record);
       notify(response.record);
       error.code ||= response.record.errorCode;
       error.recordId = response.record.id;
@@ -1299,7 +1358,7 @@
     }
   }
   async function askJson(task, user, signal) {
-    const response = await complete(
+    const response = await requestResult(
       [
         { role: "system", content: systemPrompt(task) },
         {
@@ -1319,7 +1378,7 @@
       return result;
     } catch(error) {
       response.record.status=error.code==='needs-input'?'needs_input':'error';
-      response.record.error=error.message;
+      response.record.error=error.message=response.filter.strict(error.message);
       throw error;
     } finally {
       notify(response.record);

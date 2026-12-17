@@ -248,10 +248,26 @@
     const cascadeHost = node('section'), label = node('label',undefined,'field');
     const pick = document.createElement('select'), list = node('div',undefined,'ctx-edges');
     label.append(node('span',tr('从条目查看引用'),'field-label'),pick);
+    // Drawing the first 48 nodes still scans every pair of enabled entries.
+    // Keep the expensive path off the input frame, including remounts after
+    // an outline transaction. A new editor never inherits a computed map.
+    const onDemand = book.entries.length >= 500;
+    const stale = node('p',tr('大型世界书的依赖图待更新。'),'help');
+    const recalculate = button(tr('重新计算依赖图'),()=>{
+      if (!linkBody.isConnected || !sectionNodes.links.details.open ||
+          !root.TAStore.sameId(ui().state.sel.book,book.id) ||
+          root.TAStore.byId(ui().state.lib.worldBooks,book.id)!==book) return;
+      renderLinks();
+    });
+    recalculate.dataset.cascadeRecalculate = '';
+    stale.append(' ',recalculate);
+    if (onDemand) linkBody.append(stale);
     linkBody.append(cascadeHost);
     const refreshCascade = root.TALoreCascadePanel.mount(cascadeHost,openEntry,settings.cascade ??= {});
-    paint.links = () => {
+    function renderLinks() {
       refreshCascade(book);
+      cascadeHost.hidden=false;
+      stale.hidden=true;
       const sources = book.entries.filter(entry=>entry.enabled !== false);
       if (!sources.length) { label.remove(); list.remove(); return; }
       if (!linkBody.contains(label)) linkBody.append(label,list);
@@ -269,7 +285,15 @@
         },'这条正文没有引用同书的出口或触发词。');
       };
       pick.onchange = graph; graph();
-    };
+    }
+    function invalidateLinks(){
+      if (!onDemand) return;
+      stale.hidden=false;
+      cascadeHost.hidden=true;
+      label.remove();list.remove();
+    }
+    invalidateLinks();
+    paint.links = () => { if (!onDemand) renderLinks(); };
     const edition = mountEdition(sectionNodes.edition.body,book);
     paint.edition = edition.open;
     function metrics() {
@@ -284,6 +308,7 @@
     function refresh() {
       edition.invalidate();
       trigger.invalidate();
+      invalidateLinks();
       if (frame) return;
       frame = requestAnimationFrame(()=>{
         frame = 0;

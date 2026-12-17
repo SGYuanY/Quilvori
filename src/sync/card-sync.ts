@@ -423,6 +423,11 @@
   function splitStickerBook(library:{stickerPacks:Obj[];regexScripts:Obj[]},card:Obj,original:Book,book:Book) {
     const {byId,sameId,idKey}=root.TAStore;
     const owners=new Map<string,Obj[]>();
+    const bar=obj(card.statusBar);
+    const managed=bar.version===1 && sameId(bar.bookId,original.id);
+    const nextCard:Obj={...card,...(managed?{statusBar:{...bar,bookId:book.id!}}:{})};
+    if(object(card.source) && sameId(card.source.embeddedBookId,original.id))
+      nextCard.source={...card.source,embeddedBookId:book.id!};
     function moved(row:Obj){
       const source=row.workSource;
       if(!object(source) || !sameId(source.characterId,card.id) || !sameId(source.bookId,original.id) ||
@@ -430,7 +435,15 @@
       const pack=byId(library.stickerPacks,source.stickerPackId);
       if(pack)return {...source,characterId:card.id!,bookId:book.id!,stickerPackId:pack.id!};
     }
-    const entries=book.entries.map(entry=>{
+    const entries=book.entries.filter(entry=>{
+      const source=obj(entry.workSource);
+      return source.statusBar!==true || sameId(source.characterId,card.id);
+    }).map(entry=>{
+      const source=obj(entry.workSource);
+      if(source.statusBar===true && sameId(source.bookId,original.id) && managed && sameId(entry.id,bar.worldEntryId)){
+        obj(nextCard.statusBar).worldEntryId=entry.id!;
+        return {...entry,workSource:{...source,bookId:book.id!,characterId:card.id!}};
+      }
       const workSource=moved(entry);
       if(!workSource)return entry;
       const key=idKey(workSource.stickerPackId)!;
@@ -448,7 +461,7 @@
       if(!entry)return script;
       return {...script,workSource:{...workSource,entryIds:[entry.id!]}};
     });
-    return {book:{...book,entries},regexScripts};
+    return {card:nextCard,book:{...book,entries},regexScripts};
   }
   function updateCredit(work: Obj,attribution: Slot): void {
     const provenance = without(obj(work.source),['author','postUrl','license','catalogId']);

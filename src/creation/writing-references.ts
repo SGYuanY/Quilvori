@@ -437,8 +437,9 @@
       return f!==m && subject===(f?'female_lead':'male_lead');
     });
   }
-  function reselect(doc:Document,previous:readonly FormerPart[],_brief=''):string[]{
-    if(!valid(doc) || !Array.isArray(previous) || previous.length>limits.parts)return [];
+  function matchingParts(doc:Document,previous:readonly FormerPart[]):Map<string,FormerPart>{
+    const kept=new Map<string,FormerPart>(),ambiguous=new Set<string>();
+    if(!valid(doc) || !Array.isArray(previous) || previous.length>limits.parts)return kept;
     const {paths,ownersAt,namedOwners}=documentSubjects(doc);
     type Candidates={count:number; first:number; sameText:Map<string,number>};
     const families=new Map<string,Candidates>();
@@ -447,6 +448,17 @@
     const family=(path:readonly (Segment|null)[])=>JSON.stringify(doc.format==='txt'?path.slice(0,-1):
       path.map(element=>typeof element==='number'?null:element));
     const hasRoles=previous.some(p=>p?.subject);
+    // Count people independently of the fields they still have. A second
+    // heroine with no eye colour is still a second possible owner.
+    const cast=new Map<string,string|null>();
+    if(hasRoles)for(const [address,actors] of namedOwners){
+      const path=JSON.parse(address) as Segment[];
+      if(typeof path.at(-1)!=='number')continue;
+      for(const role of ['@female','@male'])if(actors.has(role)){
+        const key=family(path)+role;
+        cast.set(key,cast.has(key)?null:address);
+      }
+    }
     function addCandidate(id:string,i:number,text:string){
       let group=families.get(id);
       if(!group){group={count:0,first:i,sameText:new Map()};families.set(id,group);}
@@ -460,7 +472,6 @@
         if(f!==m)addCandidate(id+(f?'@female':'@male'),i,text);
       }
     }
-    const kept=new Set<string>(),ambiguous=new Set<string>();
     for(const old of previous){
       if(!old || typeof old.key!=='string' || typeof old.text!=='string')continue;
       const path=partsOf(old.key,doc.format);
@@ -469,6 +480,15 @@
       const role=old.subject==='female_lead'?'@female':old.subject==='male_lead'?'@male':'';
       const group=families.get(family(path)+role);
       if(!group)continue;
+      // An ordinal is not an identity. Multiple cast members with the same
+      // role can trade values too, so an exact text hit cannot resolve a tie.
+      let ordinal=-1,owner=-1;
+      if(doc.format==='json')for(let i=path.length-1;i>=0;i--){
+        if(typeof path[i]!=='number')continue;
+        if(ordinal<0)ordinal=i;
+        if(role && cast.has(family(path.slice(0,i+1))+role)){owner=i;break;}
+      }
+      if(role && ordinal>=0 && owner<0 && group.count>1)continue;
       const exact=group.sameText.get(old.text);
       let match:number|undefined;
       if(exact!==undefined && exact>=0)match=exact;
@@ -476,20 +496,24 @@
         const candidate=paths[group.first]!;
         if(doc.format==='txt'){
           if(path.at(-2)!==null && path.at(-1)===1 && candidate.at(-1)===1)match=group.first;
-        }else{
-          const array=candidate.findIndex(v=>typeof v==='number');
-          if(array<0)match=group.first;
-          else if(role && typeof path.at(-1)==='string' && !candidate.slice(array+1).some(v=>typeof v==='number') &&
-            namedOwners.get(JSON.stringify(candidate.slice(0,array+1)))?.has(role))match=group.first;
-        }
+        }else if(ordinal<0 || owner===ordinal && typeof path.at(-1)==='string')match=group.first;
       }
       if(match!==undefined){
+        if(owner>=0 && cast.get(family(path.slice(0,owner+1))+role)!==JSON.stringify(paths[match]!.slice(0,owner+1)))continue;
         const key=doc.parts[match]!.key;
+        // An unlabelled legacy excerpt cannot acquire a new cast owner from
+        // a single same-text hit. Plain arrays without identities still match.
+        if(!role && ordinal>=0 && ownersAt(match).size)continue;
         if(kept.has(key))ambiguous.add(key);
-        kept.add(key);
+        kept.set(key,old);
       }
     }
-    return doc.parts.filter(p=>kept.has(p.key) && !ambiguous.has(p.key)).map(p=>p.key);
+    for(const key of ambiguous)kept.delete(key);
+    return kept;
+  }
+  function reselect(doc:Document,previous:readonly FormerPart[],_brief=''):string[]{
+    const matches=matchingParts(doc,previous);
+    return matches.size?doc.parts.filter(p=>matches.has(p.key)).map(p=>p.key):[];
   }
   function recommend(doc:Document,brief:string):string[]{
     if(!valid(doc) || typeof brief!=='string' || !brief.trim())return [];
@@ -525,5 +549,5 @@
       return allowed.some(matches) && !denied.some(matches)?[p.key]:[];
     });
   }
-  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchesSelection}});
+  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchingParts,matchesSelection}});
 })();

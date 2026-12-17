@@ -65,15 +65,7 @@
     return first;
   }
   const envelopes=['result','output','data','结果'];
-  function checkControl(value){
-    if(value?.unsure || value?.status==='needs_input' || value?.status==='needs-input'){
-      throw Object.assign(new Error(text(value.question)?value.question:tr('模型需要你补充信息。')),{code:'needs-input'});
-    }
-    if(value?.error || value?.status==='error'){
-      const message=typeof value.error==='string'?value.error:value.error?.message;
-      throw Object.assign(new Error(text(message)?message:tr('模型未完成任务。')),{code:'model-error'});
-    }
-  }
+  const checkControl=value=>root.NIJANAI.checkControl(value);
   const annotations=new Set(['note','notes','comment','description','summary','explanation','reason','说明','备注']);
   function withoutNotes(value,kind,ignored){
     const draft={...value};
@@ -183,6 +175,7 @@
       module={};
       for(const [key,item] of Object.entries(draft)){
         if(!sectionKeys.includes(key)){ignored.add(key);continue;}
+        checkControl(item);
         module[key]=object(item)?read(item,['text','custom','content']):item;
       }
     }else if(kind==='memory')module=memorySpec(draft);
@@ -201,8 +194,10 @@
   }
   function card(input) {
     if (!object(input)) fail('模型没有返回有效的角色卡。');
+    checkControl(input);
     const wrapper=matches(input,cardEnvelopes).find(key=>object(input[key]) && (own(input,'spec') || matches(input[key],names).length));
     const wrapped=!!wrapper, data=wrapper?input[wrapper]:input;
+    if(wrapped)checkControl(data);
     const result={};
     for(const [field,aliases] of Object.entries(cardFields)){
       let value=read(data,aliases);
@@ -260,7 +255,9 @@
   }
   function world(value,fallback) {
     if(!Array.isArray(value) && !object(value))fail('新世界书需要书名和有效条目。');
+    checkControl(value);
     const src=object(value.data)&&matches(value.data,entrySets).length?value.data:value;
+    if(src!==value)checkControl(src);
     const singleEntry=!Array.isArray(src) && !matches(src,entrySets).length && matches(src,entryFields.comment).length && matches(src,entryFields.content).length;
     let name=singleEntry?undefined:read(src,worldNames);
     if(name===undefined && src!==value)name=read(value,worldNames);
@@ -286,7 +283,7 @@
         const values=fenced.map(match=>JSON.parse(match[1]));
         // Keep the legacy two-document card + book delivery, never two alternatives.
         const documents=values.map(value=>collect(value,['character','world']));
-        if(documents.every(doc=>doc.present.length===1 && !doc.code) &&
+        if(documents.every(doc=>doc.present.length===1 && (!doc.code || ['needs-input','model-error'].includes(doc.code))) &&
           documents[0].present[0]!==documents[1].present[0])return values;
       } catch(_){}
     }
@@ -318,6 +315,7 @@
       if(!object(value))return;
       const cards=matches(value,wrappers.character), books=matches(value,wrappers.world);
       if(cards.length || books.length){
+        checkControl(value);
         for(const key of cards)addCard(value[key]);
         for(const key of books)mark('world',value[key]);
         // Some services append a companion to a bare ST-compatible character instead of wrapping both.
@@ -333,6 +331,7 @@
       const envelope=matches(value,envelopes);
       if(envelope.length===1){
         const wrapped=value[envelope[0]];
+        checkControl(value);
         checkControl(wrapped);
         locate(wrapped,allowList);
       }
@@ -349,6 +348,7 @@
     if(!text(context.worldTitle) && found.character.length===1){
       try{const companion=card(found.character[0]);if(text(companion.name))fallbackName=companion.name+' · '+tr('世界书');}catch(_){}
     }
+    let moduleError=false;
     for (const kind of ['character','world']){
       if(!requested.has(kind))continue;
       try {
@@ -357,9 +357,18 @@
         if(list.length!==1)fail(kind==='character'?'回复包含多张角色卡，请指定一张。':'回复包含多本世界书，请指定一本。');
         const draft=kind==='character'?card(list[0]):world(list[0],fallbackName);
         results[kind]=root.NIJANAI.validate('create:'+kind,{[kind]:draft},context);
-      }catch(error){errors[kind]=validationMessage(error);}
+      }catch(error){
+        if(error.code==='needs-input'){
+          // A clarification suspends the whole request, including a companion
+          // that happened to be parsed before the question.
+          for(const item of requested)if(own(found,item)){delete results[item];errors[item]=error.message;}
+          return report(error.code);
+        }
+        if(error.code==='model-error')moduleError=true;
+        errors[kind]=validationMessage(error);
+      }
     }
-    return report();
+    return report(moduleError && !Object.keys(results).length?'model-error':undefined);
   }
   function salvage(record){
     const {task,output,recovery}=record;

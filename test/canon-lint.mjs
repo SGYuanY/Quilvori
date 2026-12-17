@@ -36,6 +36,83 @@ const height={id:'height',kind:'numeric',label:'Height',expected:'168',unit:'cm'
 const select=rows=>rows.map(row=>row.matchId);
 const json=value=>JSON.parse(JSON.stringify(value));
 
+test('B02 a drifted value keeps the live protocol read-only and a later takeover rejects the whole undo',()=>{
+  const {context,lib,core,scope}=fixture();
+  vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),context);
+  const spec={title:'夜航',tagName:'tide-log',theme:'minimal',fields:[{type:'text',label:'阿青',value:'静'}]};
+  const {greetingBlock,regexScript}=context.TAStatusBuilder.compileStatusBar(spec);
+  const drift=greetingBlock.replace('静','醒').replaceAll('\n','\r\n'),card=lib.characters[0];
+  const rule={...rename,find:'阿青',replace:'阿玉'};
+  card.statusBar={version:1,scriptId:0,bookId:'0',spec,written:{first_mes:greetingBlock}};
+  card.first_mes='🌙 阿青在船上。\r\n\r\n'+drift+'\r\n阿青。';
+  card.alternate_greetings=['阿青\n'+drift];
+  card.system_prompt='阿青\n'+drift+'\n'+drift;
+  for(const includeStatusBar of [true,false]){
+    const rows=core.scan(lib,{...scope,includeStatusBar},[rule]);
+    assert.deepEqual(json(rows.filter(r=>r.editable).map(r=>r.field)),['first_mes','first_mes','system_prompt','alternate_greetings']);
+    const {next,receipt}=core.apply(lib,rows,select(rows)),updated=next.characters[0];
+    assert.equal(updated.first_mes,'🌙 阿玉在船上。\r\n\r\n'+drift+'\r\n阿玉。');
+    assert.equal(updated.system_prompt,'阿玉\n'+drift+'\n'+drift);
+    assert.equal(updated.alternate_greetings[0],'阿玉\n'+drift);
+    assert.ok(new RegExp(regexScript.findRegex.slice(1,-2),'g').test(updated.first_mes));
+    assert.equal(context.TAStatusLive.parseStatusBlock(updated.first_mes,spec).values.阿青,'醒');
+    const rebound=structuredClone(next);rebound.characters[0].statusBar.scriptId='0';
+    assert.equal(core.undo(rebound,json(receipt)).next.characters[0].first_mes,card.first_mes);
+    rebound.characters[0].statusBar.scriptId='00';
+    assert.throws(()=>core.undo(rebound,json(receipt)),/canon.stale/);
+  }
+  delete card.statusBar;
+  card.first_mes=greetingBlock;card.description='阿青';
+  const matches=core.scan(lib,scope,[rule]);
+  const {next,receipt}=core.apply(lib,matches,select(matches));
+  next.characters[0].statusBar={version:1,spec:{...spec,fields:[{type:'text',label:'阿玉',value:'静'}]},
+    written:{first_mes:next.characters[0].first_mes}};
+  const snapshot=json(next);
+  assert.throws(()=>core.undo(next,json(receipt)),/canon.stale/);
+  assert.deepEqual(json(next),snapshot);assert.equal(next.characters[0].description,'阿玉');
+  const inherited=structuredClone(lib);inherited.characters[0].statusBar=next.characters[0].statusBar;
+  assert.throws(()=>core.apply(inherited,matches,select(matches)),/canon.stale/);
+});
+
+test('B03 a bulk rename preserves sticker rendering, outlet injection and the speaker of a linked branch',()=>{
+  const {context,core}=fixture();
+  Object.assign(context,{TextEncoder,TextDecoder,URL,TAUI:{t:key=>key}});
+  for(const name of ['prompt-presets','story-rules','story-turn','formats','png','st-bundle','st-sync-merge',
+    'work-editor-tools','context-tools','context-assembler','playtest']){
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),context,{filename:name});
+  }
+  const card={id:0,name:'阿青',description:'阿青说：{{OUTLET:: 阿青 }}。',embeddedBookId:'0'};
+  const source={characterId:'0',bookId:'0',stickerPackId:0};
+  const script=context.TAWorkEditorTools.stickerRule('阿青',[{name:'happy.png',label:'阿青',dataUrl:'data:image/png;base64,AA=='}]);
+  const book={id:0,name:'城',entries:[
+    {id:0,content:'只说预约号。',constant:true,position:'outlet',outletName:'阿青'},
+    {id:1,content:'阿青',stExtensions:{quilvori_story:{version:1,id:'scene',speaker:' 阿青 ',reveal:'出发'}}},
+    {id:2,content:'使用 '+script.tags[0],constant:true,workSource:source},
+  ]};
+  const lib={characters:[card],worldBooks:[book],regexScripts:[{...script,id:0,workSource:{...source,entryIds:['2']}}],
+    stickerPacks:[{id:'0',mode:'chat'}]};
+  const scope={cardId:'0',includeStatusBar:false},rule={...rename,find:'阿青',replace:'阿玉'};
+  const rows=core.scan(lib,scope,[rule]);
+  assert.deepEqual(json(rows.filter(r=>!r.editable).map(r=>r.protection)),['speaker','outlet','sticker']);
+  const {next,receipt}=core.apply(lib,rows,select(rows));
+  const kept=next.characters[0],world=next.worldBooks[0],play=context.TAPlaytest;
+  assert.equal(kept.description,'阿玉说：{{OUTLET:: 阿青 }}。');assert.equal(kept.name,'阿青');
+  assert.equal(world.entries[1].content,'阿玉');
+  assert.ok(play.branches(world,kept.name)[0].enabled);
+  assert.ok(new RegExp(script.findRegex.slice(1,-3),'gi').test(world.entries[2].content));
+  const turn=play.buildTurn(play.appendUser(play.createSession({bookId:'0'},kept),'问好'),next);
+  assert.match(JSON.stringify(turn.modelMessages),/只说预约号/);
+  assert.deepEqual(json(core.undo(next,json(receipt)).next),json(lib));
+  const unlinked=structuredClone(lib);delete unlinked.worldBooks[0].entries[1].stExtensions;
+  const earlier=core.scan(unlinked,scope,[rule]);
+  assert.ok(earlier.find(row=>row.field==='name').editable);
+  assert.throws(()=>core.apply(lib,earlier,select(earlier)),/canon.stale/);
+  const local=structuredClone(lib);delete local.worldBooks[0].entries[2].workSource;
+  const scan=core.scan(local,scope,[rule]),plan=core.apply(local,scan,select(scan));
+  plan.next.worldBooks[0].entries[2].workSource={...source};
+  assert.throws(()=>core.undo(plan.next,json(plan.receipt)),/canon.stale/);
+});
+
 test('all card text, greetings, book fields and explicitly linked replies participate, while status and native scripts remain read-only',()=>{
   for(const zero of [0,'0']){
     const {lib,core,scope}=fixture(zero), before=structuredClone(lib);

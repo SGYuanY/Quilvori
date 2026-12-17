@@ -533,9 +533,10 @@
             return f !== m && subject === (f ? 'female_lead' : 'male_lead');
         });
     }
-    function reselect(doc, previous, _brief = '') {
+    function matchingParts(doc, previous) {
+        const kept = new Map(), ambiguous = new Set();
         if (!valid(doc) || !Array.isArray(previous) || previous.length > limits.parts)
-            return [];
+            return kept;
         const { paths, ownersAt, namedOwners } = documentSubjects(doc);
         const families = new Map();
         // Match the field names and enclosing array structure, but never use an old
@@ -543,6 +544,20 @@
         const family = (path) => JSON.stringify(doc.format === 'txt' ? path.slice(0, -1) :
             path.map(element => typeof element === 'number' ? null : element));
         const hasRoles = previous.some(p => p?.subject);
+        // Count people independently of the fields they still have. A second
+        // heroine with no eye colour is still a second possible owner.
+        const cast = new Map();
+        if (hasRoles)
+            for (const [address, actors] of namedOwners) {
+                const path = JSON.parse(address);
+                if (typeof path.at(-1) !== 'number')
+                    continue;
+                for (const role of ['@female', '@male'])
+                    if (actors.has(role)) {
+                        const key = family(path) + role;
+                        cast.set(key, cast.has(key) ? null : address);
+                    }
+            }
         function addCandidate(id, i, text) {
             let group = families.get(id);
             if (!group) {
@@ -561,7 +576,6 @@
                     addCandidate(id + (f ? '@female' : '@male'), i, text);
             }
         }
-        const kept = new Set(), ambiguous = new Set();
         for (const old of previous) {
             if (!old || typeof old.key !== 'string' || typeof old.text !== 'string')
                 continue;
@@ -574,6 +588,22 @@
             const group = families.get(family(path) + role);
             if (!group)
                 continue;
+            // An ordinal is not an identity. Multiple cast members with the same
+            // role can trade values too, so an exact text hit cannot resolve a tie.
+            let ordinal = -1, owner = -1;
+            if (doc.format === 'json')
+                for (let i = path.length - 1; i >= 0; i--) {
+                    if (typeof path[i] !== 'number')
+                        continue;
+                    if (ordinal < 0)
+                        ordinal = i;
+                    if (role && cast.has(family(path.slice(0, i + 1)) + role)) {
+                        owner = i;
+                        break;
+                    }
+                }
+            if (role && ordinal >= 0 && owner < 0 && group.count > 1)
+                continue;
             const exact = group.sameText.get(old.text);
             let match;
             if (exact !== undefined && exact >= 0)
@@ -584,23 +614,29 @@
                     if (path.at(-2) !== null && path.at(-1) === 1 && candidate.at(-1) === 1)
                         match = group.first;
                 }
-                else {
-                    const array = candidate.findIndex(v => typeof v === 'number');
-                    if (array < 0)
-                        match = group.first;
-                    else if (role && typeof path.at(-1) === 'string' && !candidate.slice(array + 1).some(v => typeof v === 'number') &&
-                        namedOwners.get(JSON.stringify(candidate.slice(0, array + 1)))?.has(role))
-                        match = group.first;
-                }
+                else if (ordinal < 0 || owner === ordinal && typeof path.at(-1) === 'string')
+                    match = group.first;
             }
             if (match !== undefined) {
+                if (owner >= 0 && cast.get(family(path.slice(0, owner + 1)) + role) !== JSON.stringify(paths[match].slice(0, owner + 1)))
+                    continue;
                 const key = doc.parts[match].key;
+                // An unlabelled legacy excerpt cannot acquire a new cast owner from
+                // a single same-text hit. Plain arrays without identities still match.
+                if (!role && ordinal >= 0 && ownersAt(match).size)
+                    continue;
                 if (kept.has(key))
                     ambiguous.add(key);
-                kept.add(key);
+                kept.set(key, old);
             }
         }
-        return doc.parts.filter(p => kept.has(p.key) && !ambiguous.has(p.key)).map(p => p.key);
+        for (const key of ambiguous)
+            kept.delete(key);
+        return kept;
+    }
+    function reselect(doc, previous, _brief = '') {
+        const matches = matchingParts(doc, previous);
+        return matches.size ? doc.parts.filter(p => matches.has(p.key)).map(p => p.key) : [];
     }
     function recommend(doc, brief) {
         if (!valid(doc) || typeof brief !== 'string' || !brief.trim())
@@ -648,7 +684,7 @@
             return allowed.some(matches) && !denied.some(matches) ? [p.key] : [];
         });
     }
-    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchesSelection } });
+    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchingParts, matchesSelection } });
 })();
 /* A draft carries only the selected text. Its sources may later be revised or removed. */
 (function(root){
@@ -686,11 +722,22 @@
       ...(row.anchor===true?{priority:'anchor'}:{}),
       excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))}));
   }
-  function select(doc,keys,prior,brief){
+  function select(doc,keys,prior,brief,matched){
     const roles=core().roleHints(doc,keys,brief || '');
+    // Ownership was confirmed when the passage was chosen. A later instruction
+    // may omit the role, but must not detach or reassign that passage.
+    if(same(doc.id,prior?.id) && prior?.parts?.some(p=>p.subject)){
+      const confirmed=matched ?? (doc.edition===prior.edition && core().matchesSelection(doc,prior.parts)
+        ? new Map(prior.parts.map(p=>[p.key,p])) : core().matchingParts(doc,prior.parts));
+      for(const [key,part] of confirmed)if(part.subject)roles.set(key,part.subject);
+    }
     return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
       ...(prior?.anchor===true?{anchor:true}:{}),
       parts:core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p)};
+  }
+  function reselect(doc,prior,brief){
+    const matched=core().matchingParts(doc,prior.parts);
+    return select(doc,[...matched.keys()],prior,brief,matched);
   }
   // File imports and in-app edits use the same optimistic update. An imported
   // backup might reuse an edition token, so compare the entire previous row.
@@ -733,7 +780,7 @@
     }
     attach(state,plan);return true;
   }
-  root.TAWritingSourceSession={valid,snapshot,request,select,updateDocuments,edited,attach,reconcile};
+  root.TAWritingSourceSession={valid,snapshot,request,select,reselect,updateDocuments,edited,attach,reconcile};
 })(globalThis);
 (function(root){
   if(!root.TAI18n)return;
@@ -788,6 +835,12 @@
     changed:['文件已有新版，本稿仍使用原先选中的片段。','A newer file is available. This draft still uses its original passages.','資料に新版があります。草稿には以前選んだ原文を使用中です。','Есть новая версия. Черновик использует прежние отрывки.','새 파일이 있습니다. 현재 초안은 기존 부분을 사용합니다.','มีไฟล์รุ่นใหม่ ฉบับร่างยังใช้ข้อความที่เคยเลือก'],
     adoptVersion:['改用新版对应片段','Use matching passages from new file','新版の対応箇所を使う','Выбрать соответствующие места новой версии','새 버전의 해당 부분 사용','ใช้ส่วนที่ตรงกันจากไฟล์ใหม่'],
     updated:['已切换新版，保留 {count} 个对应片段。请核对选择。','Updated the selection to {count} matching passages. Review the text.','新版の {count} 箇所に更新しました。内容を確認してください。','В новой версии найдено отрывков: {count}. Проверьте выбор.','새 버전의 {count}개로 변경했습니다. 선택을 확인하세요.','เลือกส่วนที่ตรงกัน {count} ส่วนจากรุ่นใหม่ โปรดตรวจสอบ'],
+    unmatched:['新版保留了 {count} 个片段。另有 {missing} 个片段无法确认对应关系，已取消勾选，请手动核对。',
+      'Kept {count} passages in the new edition. Left {missing} uncertain matches unchecked. Please review them.',
+      '新版で {count} 件を保持しました。対応を確認できない {missing} 件は選択を解除しました。手動で確認してください。',
+      'В новой версии сохранено отрывков: {count}. Для {missing} отрывков соответствие не подтверждено, поэтому выбор снят. Проверьте их вручную.',
+      '새 버전에서 {count}개를 유지했습니다. 일치 여부가 불분명한 {missing}개는 선택을 해제했습니다. 직접 확인해 주세요.',
+      'เก็บข้อความที่ตรงกันในฉบับใหม่ไว้ {count} ส่วน ยกเลิกการเลือกอีก {missing} ส่วนที่ยืนยันไม่ได้ โปรดตรวจสอบด้วยตนเอง'],
     clearFile:['取消选用这份文件','Clear this selection','この資料の選択を解除','Снять выбор файла','이 파일 선택 해제','ยกเลิกเลือกไฟล์นี้'],
     find:['查找字段或原文','Find a field or passage','項目や原文を検索','Найти поле или текст','필드 또는 원문 검색','ค้นหาช่องหรือข้อความ'],
     noParts:['没有匹配的片段','No matching passages','一致する箇所なし','Нет подходящих отрывков','일치하는 부분 없음','ไม่พบส่วนที่ตรงกัน'],
@@ -1158,9 +1211,10 @@
         if(old){
           inside.append(el('p',tr(frozen?'writing.archived':'writing.changed'),'help'));
           if(!frozen)actions.append(btn('writing.adoptVersion',()=>{
-            const current=get(),keys=core().reselect(doc,current.parts,brief());
-            const row=root.TAWritingSourceSession.select(doc,keys,current,brief());
-            local.message=tr('writing.updated',{count:row.parts.length});replace(row);redraw();
+            const current=get(),row=root.TAWritingSourceSession.reselect(doc,current,brief());
+            const missing=current.parts.length-row.parts.length;
+            local.message=missing?tr('writing.unmatched',{count:row.parts.length,missing}):tr('writing.updated',{count:row.parts.length});
+            replace(row);redraw();
           }));
         }
         if(prior.parts.length)actions.append(btn('writing.clearFile',()=>{
@@ -1176,23 +1230,28 @@
           const matches=query?parts.filter(p=>(p.label+' '+p.text).toLocaleLowerCase().includes(query)):parts;
           const last=Math.max(0,Math.ceil(matches.length/pageSize)-1),page=Math.min(local.pages.get(key)||0,last);
           local.pages.set(key,page);rows.replaceChildren();nav.replaceChildren();
-          const picked=new Map(get().parts.map(p=>[p.key,p]));
+          const picked=new Map(get().parts.map(p=>[p.key,p])),badges=new Map();
+          function paintBadges(selection){
+            for(const [id,badge] of badges){
+              const role=selection.get(id)?.subject;
+              badge.hidden=!role;badge.textContent=role?tr('writing.'+role):'';
+            }
+          }
           for(const part of matches.slice(page*pageSize,(page+1)*pageSize)){
             const label=el('label',null,'writing-part'),box=el('input'),copy=el('span');box.type='checkbox';box.checked=picked.has(part.key);
             box.dataset.writingPart=part.key;
             copy.append(authored('strong',part.label),authored('span',part.text));label.append(box,copy);rows.append(label);
-            const badge=el('small');copy.append(badge);
-            const role=picked.get(part.key)?.subject;
-            badge.hidden=!role;if(role)badge.textContent=tr('writing.'+role);
+            const badge=el('small');copy.append(badge);badges.set(part.key,badge);
             box.onchange=()=>{
               const current=get(),keys=new Set(current.parts.map(p=>p.key));
               if(box.checked)keys.add(part.key);else keys.delete(part.key);
               replace(old?{...current,parts:current.parts.filter(p=>keys.has(p.key))}:root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
-              const updated=get().parts.find(p=>p.key===part.key);
-              badge.hidden=!updated?.subject;badge.textContent=updated?.subject?tr('writing.'+updated.subject):'';
-              paintTitle();if(old || !current.parts.length || !keys.size)drawFields();
+              paintTitle();
+              if(old || !current.parts.length || !keys.size)drawFields();
+              else paintBadges(new Map(get().parts.map(p=>[p.key,p])));
             };
           }
+          paintBadges(picked);
           if(!matches.length)rows.append(el('p',tr('writing.noParts'),'help'));
           if(last){
             const prev=btn('上一页',()=>{local.pages.set(key,page-1);drawRows();});

@@ -70,6 +70,17 @@ test("plain conversation, nested message envelopes and text parts remain readabl
   assert.deepEqual(actual("discuss", { status: "needs_input", question: { text: "Where should it happen?" } }), { reply: "Where should it happen?" });
   assert.throws(() => actual("discuss", { reply: "", changes: [] }), shapeError);
 });
+test("C05 dialogue checks only wrappers and parts it is about to display",()=>{
+  for(const [task,raw] of [
+    ["ideas",{data:{status:"error",ideas:["Placeholder"]}}],
+    ["ideas",{ideas:[{title:"Placeholder",error:"Could not answer"}]}],
+    ["questions",{result:{items:[{question:"Where to?",status:"error"}]}}],
+    ["discuss",{message:{content:[{type:"output_text",text:"Placeholder",error:"Blocked"}]}}],
+  ])assert.throws(()=>actual(task,raw),{code:"model-error"});
+  assert.throws(()=>actual("discuss",{data:{status:"needs_input",question:"Where to?",reply:"Placeholder"}}),
+    {code:"needs-input",message:"Where to?"});
+  assert.deepEqual(actual("ideas",{data:{ideas:["Use a key."],extensions:{error:"vendor"}}}),{ideas:["Use a key."]});
+});
 
 test("only malformed or completed empty optional results use local prompts, with no extra request", () => {
   const context = { brief: "A keeper guards a rain gate", modules: ["world"] };

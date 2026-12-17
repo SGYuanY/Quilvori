@@ -230,6 +230,49 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
     assert.deepEqual(restored,{...baseline,meta:{...baseline.meta,updatedAt:restored.meta.updatedAt}});
     assert.equal(await run(()=>document.querySelector('[data-create-module=character]').dataset.locked),'true');
     assert.ok(await run(()=>document.querySelector('[data-draft-status]').srcdoc.includes('Night log') && !document.querySelector('[data-bundle-png]')));
+    // A08. Adopt the character alone, then install a different workshop bar
+    // before accepting its remaining companions. No action may silently stack them.
+    await click(draft('character')+'[data-apply-one]');
+    await wait(()=>TAUI.state.lib.characters.some(c=>c.name==='Aster') && TAStudioDrafts.pending().length===1,'standalone character adoption');
+    await run(()=>TAUI.openAddress(TAStatusBuilderPanel.address(TAUI.state.lib.characters.find(c=>c.name==='Aster').id)));
+    await wait(()=>!!document.querySelector('[data-sb-live-preset=romance]'),'workshop on adopted character');
+    await click('[data-sb-live-preset=romance]');await input('[data-sb-tag]','legacy');
+    for(const q of ['[data-sb-choice=rule]','[data-sb-choice=greeting]','[data-sb-choice=script]','[data-sb-embed]'])
+      if(!await run(q=>document.querySelector(q).checked,q))await click(q);
+    await click('[data-sb-apply]');
+    await wait(()=>TAUI.state.lib.characters.find(c=>c.name==='Aster')?.statusBar?.spec.tagName==='legacy' &&
+      !document.querySelector('[data-status-builder]').inert && TAUI.state.save==='saved','first installation on its own');
+    const installed=JSON.parse(await library()),prior=installed.characters.find(c=>c.name==='Aster');
+    assert.match(prior.first_mes,/<legacy>/);assert.match(prior.post_history_instructions,/<legacy>/);
+    assert.equal(prior.stMetadata.extensions.regex_scripts.length,1);
+    await run(()=>TAUI.go('studio'));
+    const ask=async action=>{
+      await click('[data-adopt-bundle]');
+      await wait(()=>!!document.querySelector('#modal-root [data-act=migrate]'),'explicit status migration choice');
+      await click('#modal-root [data-act='+action+']');
+      await wait(()=>!document.querySelector('#modal-root.show'),'choice closed');
+    };
+    await ask('cancel');
+    assert.deepEqual(JSON.parse(await library()),installed,'cancel leaves the entire library intact');
+    await ask('migrate');
+    await wait(()=>!!document.querySelector('[data-bundle-png]') && TAUI.state.save==='saved','adopt with migration');
+    const migrated=await run(async id=>{
+      const lib=(await TALibraryDB.workingState(true)).library,card=TAStore.byId(lib.characters,id);
+      const chat=TAPlaytest.createSession({cardId:id,bookId:card.embeddedBookId},card);
+      const {modelMessages}=TAPlaytest.buildTurn(TAPlaytest.appendUser(chat,'Call the crew.'),lib);
+      return {card,wire:modelMessages.map(m=>m.content).join('\n')};
+    },prior.id);
+    assert.equal(migrated.card.statusBar.spec.tagName,'tides');
+    assert.deepEqual(migrated.card.stMetadata.extensions.regex_scripts.map(s=>s.scriptName),['Night log','Signal']);
+    assert.match(migrated.wire,/Trust at sea/);assert.doesNotMatch(migrated.wire,/<legacy>/);
+    for(const [field,text] of [['first_mes','Hello!'],['post_history_instructions','Remember the tide.']]){
+      assert.ok(migrated.card[field].includes(text));assert.equal(migrated.card[field].split('<tides>').length-1,1);
+    }
+    await click('#ai-undo');
+    await wait(()=>!document.querySelector('[data-bundle-png]') && TAStudioDrafts.pending().length===1,'undo only the migration and its companions');
+    assert.deepEqual(await run(async id=>TAStore.byId((await TALibraryDB.workingState(true)).library.characters,id),prior.id),prior);
+    assert.deepEqual(JSON.parse(await library()).regexScripts,installed.regexScripts);
+    console.log('A08: workshop installation, cancel, confirmed migration, actual playtest messages and durable undo passed.');
     assert.equal(requests.length,received);assert.deepEqual(outside,[]);assert.deepEqual(csp,[]);
     console.log('v1.8 kit: '+received+' loopback requests, live sandbox keyframes, Worker trials, four tour steps, guide shortcuts, snapshots, PNG readback and complete undo. 430px, light/dark, external requests: 0, CSP errors: 0.');
   }finally{

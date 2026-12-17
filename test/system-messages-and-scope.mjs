@@ -295,6 +295,35 @@ test('a task response and a pack export each merge with their toast, and rollbac
   assert.equal(panel.previousSync('e'.repeat(64)),'changes only');
 });
 
+test('D03 keeps ordinary catalog IDs separate from task text, including profile changes and escaped echoes',()=>{
+  const {values,storage}=store(),listeners={};
+  const listen=(name,fn)=>{listeners[name]=fn;};
+  const route='regional-writer',token='synthetic-token-private';
+  let current={route,token};
+  const env=vm.createContext({TASystemMessages:M,TAUI:{state:{route:'home'}},sessionStorage:storage,
+    NIJANModel:{load:()=>current},TAModelProviders:{secrets:(config,all)=>all ? [config.route,config.token] : [config.token]},
+    addEventListener:listen,document:{addEventListener:listen,createElement(){},querySelector:()=>null}});
+  vm.runInContext(read('src/authoring/system-messages-panel.js'),env);
+  const panel=env.TASystemMessagePanel;
+  const catalog=panel.record({category:'ai',models:[route,token],model:route});
+  assert.deepEqual(plain(catalog.models),[route,'•••']);
+  assert.equal(catalog.model,route);
+  assert.doesNotMatch(panel.clean(route+' '+token),/regional-writer|synthetic-token-private/);
+  assert.equal(M.redact('{"name":"\\u0072egional-writer"}',[route]),'•••');
+  assert.equal(M.redact('从East7发出，密钥K5t3。',['East7','K5t3']),'从•••发出，密钥•••。');
+  assert.equal(M.redact('Header K5t3. Next.',['K5t3']),'Header •••. Next.');
+  assert.equal(M.authored('{"name":"Harper","number":1}', ['name','1','a']),'{"name":"Harper","number":1}');
+  assert.equal(M.authored('{"apiKey":"a second unconfigured credential"}',[]),'[redacted]');
+  assert.equal(M.authored('{"field":"abc\\"def-private"}',['abc"def-private']),'[redacted]');
+  listeners['nijan-task']({detail:{id:'live',status:'running',output:'Beginning'}});
+  current={route:'changed-route',token:'changed-token'};
+  const raw=[route,token,current.route,current.token].join(' ');
+  listeners['nijan-task']({detail:{id:'live',status:'validated',output:raw,reasoning:raw,usage:{name:raw}}});
+  const row=JSON.parse(values.get(M.key)).find(row=>row.taskId==='live');
+  assert.doesNotMatch(JSON.stringify(row),/regional-writer|synthetic-token-private|changed-route|changed-token/);
+  assert.match(row.output,/•••/);
+});
+
 test('SillyTavern receipts count distinct files, selected settings and bindings without unchecked rows',()=>{
   const env=vm.createContext({});
   vm.runInContext(read('js/st-sync-panel.js'),env);

@@ -375,3 +375,45 @@ test('a shared embedded book split moves only this card’s sticker rule and scr
     workSource:{...linked.entries[0].workSource,entryIds:[0]}});
   assert.deepEqual(copy(state.lib.regexScripts.slice(1)),before.regexScripts.slice(1));
 });
+
+test('A06 saving a sibling edit from disk splits the card’s status rule and reapplying it never appends a duplicate',async()=>{
+  const env=vm.createContext({structuredClone,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,atob,btoa,URL,crypto:globalThis.crypto});
+  for(const name of ['store','entry-impact','library-actions','formats','png','world-sync','card-sync','authoring-preview'])
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
+  const disk=embeddedCard(),spec=env.TAStatusBuilder.createLivePreset('romance');
+  const compiled=env.TAStatusBuilder.compileStatusBar(spec),rule=compiled.worldEntry;
+  disk.data.character_book.entries[0].content=rule.content;
+  disk.data.character_book.entries.push({id:8,comment:'Other reader',constant:true,keys:[],content:'Other status'});
+  const {card,book}=library(disk),peer={id:'peer',name:'Reader',embeddedBookId:'0'};
+  card.source={embeddedBookId:'0',vendor:false};
+  card.statusBar={version:1,bookId:'0',worldEntryId:'0',worldEntrySnapshot:rule,writeWorldEntry:true,spec,written:{}};
+  peer.statusBar={...card.statusBar,worldEntryId:2};
+  book.entries[0].workSource={statusBar:true,bookId:'0',characterId:'0',vendor:false};
+  book.entries[2].workSource={statusBar:true,bookId:0,characterId:peer.id};
+  const state={lib:env.TAStore.verify({characters:[card,peer],worldBooks:[book]})};
+  const before=copy(state.lib),commit=async next=>{state.lib=next;};
+  env.TAUI={state,t:key=>key,flush:async()=>true,commitLibrary:commit,downloadBlob(){}};
+  env.TALibraryDB={database:()=>true,workBinding:async()=>null,worldBinding:async()=>null};
+  env.TAHistory={commitWorks:commit};
+  disk.data.character_book.entries[1].content='Sibling edited on disk.';
+  const bytes=new TextEncoder().encode(JSON.stringify(disk));
+  const file={name:'Harbor.json',size:bytes.length,arrayBuffer:async()=>bytes.buffer};
+  const session=env.TACardSyncSession,view=await session.prepare(await session.inspect('0',file));
+  await session.apply(view,Object.fromEntries(view.rows.map(row=>[row.key,'disk'])));
+  const [updated]=state.lib.characters,linked=env.TAStore.byId(state.lib.worldBooks,updated.embeddedBookId);
+  assert.notEqual(String(linked.id),'0');
+  assert.equal(updated.statusBar.bookId,linked.id);
+  assert.equal(updated.source.embeddedBookId,linked.id);
+  assert.equal(updated.statusBar.worldEntryId,0);
+  assert.equal(linked.entries.length,2);
+  assert.equal(linked.entries[1].content,'Sibling edited on disk.');
+  assert.deepEqual(copy(linked.entries[0].workSource),{statusBar:true,bookId:linked.id,characterId:0,vendor:false});
+  assert.deepEqual(copy(env.TAStore.byId(state.lib.worldBooks,'0')),before.worldBooks[0]);
+  assert.deepEqual(copy(state.lib.characters[1]),before.characters[1]);
+  const editor=env.TAStatusLiveEditor,draft=editor.load(state.lib,updated);
+  assert.ok(draft.world);
+  await editor.save(state.lib,updated,draft,compiled);
+  const saved=env.TAStore.byId(state.lib.worldBooks,linked.id);
+  assert.equal(saved.entries.filter(entry=>entry.workSource?.statusBar).length,1);
+  assert.equal(saved.entries.length,2);
+});

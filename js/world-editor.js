@@ -168,6 +168,11 @@
     stage.querySelector('#organize-book').onclick = organizeBook;
     stage.querySelector('[data-qc-compact="organize-world"]').onclick = organizeBook;
     stage.querySelector('#del-book').onclick = () => root.TAIntegrityPanel.remove('worldBooks',book,'书里的条目会一起删除。');
+    function enableEntry(item,enabled,before){
+      const previous={...item,enabled:before};
+      Object.assign(item,root.TALoreOutline.manualEnabled(previous,enabled,book.id,true));
+      return undo.edited(loreUndo,item,undo.enabledChanges(previous,item));
+    }
     const directory = root.TAContextPanel.mountDirectory(stage,book,id=>{
       UI.state.sel.entry = id; UI.state.openFold.lore = 'content';
       UI.setAddress(root.TASearch.href({kind:'entry',id,parentId:book.id,field:'content'}));
@@ -175,9 +180,7 @@
     },id=>{
       const item = Store.byId(book.entries,id);
       if (!item) return;
-      const before=item.enabled;
-      item.enabled = before === false;
-      undo.edited(loreUndo,item,[{key:'enabled',before,after:item.enabled}]);
+      enableEntry(item,item.enabled===false,item.enabled);
       UI.markDirty('worldBooks',book.id); directory.edit(item);
       if (Store.sameId(id,UI.state.sel.entry)) paintEditor();
       refreshContext();
@@ -238,9 +241,8 @@
       UI.mountFolds(editor, 'lore');
       UI.bindFields(editor, current, (key,after,before,control) => {
         if (key==='content') macroPreview.refresh();
-        if (key==='enabled' && current.workSource?.stickerPackId!=null) delete current.workSource.stickerPaused;
         const group=control.tagName==='TEXTAREA' || ['text','number'].includes(control.type);
-        typing=undo.edited(loreUndo,current,[{key,before,after}],group?typing:undefined);
+        typing=key==='enabled'?enableEntry(current,after,before):undo.edited(loreUndo,current,[{key,before,after}],group?typing:undefined);
         if (key === 'comment') {
           const title = stage.querySelector(`.entry[data-id="${CSS.escape(current.id)}"] b`);
           if (title) title.textContent = current.comment || '未命名';

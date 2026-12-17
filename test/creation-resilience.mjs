@@ -23,7 +23,7 @@ function fixture(protocol='chat'){
       return response instanceof Response ? response : Response.json(response);
     }});
   for(const name of ['formats','store','context-tools','library-actions','entry-impact','authoring-preview','organize','pair-review',
-    'work-outcomes','ai-tasks','creation-output','creation-records','creation','creative-batch','model-providers','model']){
+    'work-outcomes','ai-tasks','creative-dialogue','creation-output','creation-records','creation','creative-batch','model-providers','model']){
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
   }
   env.TARegexRunner={createRunner:()=>({run:async(pattern,samples,replacement)=>
@@ -176,6 +176,69 @@ async function batch(f,modules){
   assert.deepEqual(plain(summary.delivered),delivered);
   return plain(summary);
 }
+
+test('C05 nested clarification suspends billing before any placeholder can reach a draft or subsequent context',async()=>{
+  const ask={status:'needs_input',question:'请补充姓名？'};
+  for(const [kind,payload] of [
+    ['character',{character:{...ask,name:'示例'}}],
+    ['character',{result:{spec:'chara_card_v3',data:{...ask,name:'示例'}}}],
+    ['world',{world:{data:{...ask,name:'示例',entries:[{comment:'A',content:'B'}]}}}],
+    ['sections',{sections:{style:{...ask,text:'示例'}}}],
+  ]){
+    const f=fixture();f.queue.push(chat(JSON.stringify(payload)),chat('{"note":"不应发送"}'));
+    await assert.rejects(batch(f,[kind,'backup']),{code:'needs-input',message:ask.question});
+    assert.equal(f.calls.length,1);assert.equal(f.last().status,'needs_input');assert.equal(f.last().result,undefined);
+  }
+  const f=fixture();f.queue.push(chat(JSON.stringify({character:{name:'示例'},world:ask})));
+  await assert.rejects(batch(f,['character','world','backup']),{code:'needs-input'});
+  assert.equal(f.calls.length,1);assert.equal(f.last().result,undefined);
+});
+
+test('C05 nested module errors stay independent and dialogue envelopes never validate error text as an answer',async()=>{
+  const f=fixture();
+  f.queue.push(chat('{"character":{"name":"海遥"},"world":{"error":"未完成","name":"示例","entries":[{"comment":"A","content":"B"}]}}'),
+    chat('{"sections":{"style":{"error":"未完成","text":"示例"}}}'),chat('{"note":"完成"}'));
+  const result=await batch(f,['character','world','sections','backup']);
+  assert.deepEqual(result.delivered,['character','backup']);
+  assert.deepEqual(result.issues.map(({kind,reason})=>[kind,reason]),[['world','未完成'],['sections','未完成']]);
+  assert.equal(f.calls.length,3);assert.equal(f.model.history()[0].status,'partial');
+  assert.equal(f.model.history()[1].errorCode,'model-error');
+  for(const [task,body] of [['ideas',{ideas:['占位']}],['questions',{questions:['Which port?']}],['discuss',{reply:'占位'}]]){
+    for(const [status,code] of [['error','model-error'],['needs_input','needs-input']]){
+      await assert.rejects(f.send(task,{data:{status,question:'Which port?',...body}},{...brief,instruction:'继续'}),{code});
+      assert.equal(f.last().status,status);assert.equal(f.last().result,undefined);
+    }
+  }
+  const okay=await f.send('create:character',{character:{name:'海遥',description:{error:'作者原句',status:'needs_input'},
+    extensions:{vendor:{status:'error'}}}});
+  assert.match(okay.character.description,/作者原句/);
+  assert.equal((await f.send('create:sections',{sections:{style:{text:'error: a line',meta:{error:'vendor'}}}})).sections.style,'error: a line');
+  assert.equal((await f.send('discuss',{reply:'保留原句',extensions:{vendor:{status:'error'}}},{instruction:'继续'})).reply,'保留原句');
+});
+
+test('C06 module settlement is immediate, ordered and silent for a cancelled or superseded delivery',async()=>{
+  const {env}=fixture(),events=[];
+  let current=true;
+  const run=env.TACreativeBatch.run;
+  const summary=await run({modules:['sections','prompt','memory'],contextFor:()=>brief,active:()=>current,
+    settle:(kind,row)=>events.push([kind,row?.reason ?? 'delivered']),
+    async request(kind){
+      if(kind==='sections')throw Object.assign(Error('review original'),{code:'invalid-result',recordId:0});
+      assert.deepEqual(events[0],['sections','review original']);
+      if(kind==='memory'){
+        assert.deepEqual(events[1],['prompt','delivered']);
+        current=false;throw new DOMException('Stopped','AbortError');
+      }
+      return {};
+    },deliver:async()=>{}});
+  assert.equal(summary.issues[0].recordId,0);
+  assert.deepEqual(plain(summary.delivered),['prompt']);
+  assert.deepEqual(events,[['sections','review original'],['prompt','delivered']]);
+  current=true;
+  const late=await run({modules:['sections'],active:()=>current,contextFor:()=>brief,
+    request:async()=>({}),deliver:async()=>{current=false;},settle:()=>assert.fail('cancelled in the save queue')});
+  assert.deepEqual(plain(late.delivered),[]);
+});
 
 test('failed first, middle and last modules retain their own records without discarding later drafts',async()=>{
   const f=fixture(),modules=['status','sections','regex','memory','quick','backup'];

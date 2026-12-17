@@ -17,6 +17,7 @@
     preset?: Preset | null; messages?: readonly Message[]; dialogue?: string; contextWindow?: number; budget?: number;
     scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number; tokenProfile?: string};
   const app = globalThis as typeof globalThis & {
+    TAFormats:{statusBook(card:Input['card'],book:Input['book']):Input['book']};
     TAContext: {estimate(text: string, profile?: string): Size; simulate(book: NonNullable<Input['book']>, text: string,
       options: Pick<Input,'budget'|'scanDepth'|'recursion'|'storyScene'|'tokenProfile'> & {messageTexts?: string[]}): Simulation & {groups: Map<string, Hit[]>}};
     TAPersonas: {writing(persona: Persona): Pick<Persona,'name'|'description'|'title'>};
@@ -54,7 +55,8 @@
   }
 
   function assemble(input: Input = {}) {
-    const {card,book,preset,persona} = input;
+    const {card,preset,persona} = input;
+    const book=app.TAFormats.statusBook(card,input.book);
     const profile = persona && app.TAPersonas.writing(persona);
     const character = card?.name || 'Character', player = profile?.name || 'User';
     const names = (text: string) => text.replace(/\{\{(char|user)\}\}/gi, (_,key: string) => key.toLowerCase()==='char' ? character : player);

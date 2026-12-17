@@ -1976,4 +1976,31 @@ await test('catalog summaries retain every unique ID; old, aborted and failed re
   });
   assert.deepEqual(Array.from(model.rememberedModels()),['latest']);
 });
+
+await test('C10: Chat and Responses capture the arrived stop reason before classifying a refusal',async()=>{
+  const chat={choices:[{message:{refusal:'Cannot complete'},finish_reason:'content_filter'}]};
+  const responses={status:'incomplete',incomplete_details:{reason:'content_filter'},
+    output:[{type:'message',content:[{type:'refusal',refusal:'Cannot complete'}]}]};
+  for(const [protocol,snapshot,refusal,terminal] of [
+    ['chat',chat,{choices:[{delta:{refusal:'Cannot complete'}}]},{choices:[{finish_reason:'content_filter'}]}],
+    ['responses',responses,{type:'response.refusal.delta',delta:'Cannot complete'},
+      {type:'response.incomplete',response:{status:'incomplete',incomplete_details:{reason:'content_filter'}}}],
+  ]){
+    model.save({protocol});
+    const together=protocol==='chat'?chat:{type:'response.incomplete',response:responses};
+    for(const response of [json(snapshot),stream([together]),stream([refusal,terminal]),stream([terminal])]){
+      ctx.fetch=async()=>response;
+      await assert.rejects(model.runTask('create:memory',{brief:'test'}),{code:'safety-blocked'});
+      assert.equal(last().stopReason,'content_filter');
+      assert.equal(last().errorCode,'safety-blocked');
+      assert.equal(last().recovery,undefined);
+    }
+    ctx.fetch=async()=>stream([refusal]);
+    await assert.rejects(model.runTask('create:memory',{brief:'test'}),{code:'safety-blocked'});
+    assert.equal(last().stopReason,undefined,'a missing terminal frame cannot supply a reason');
+    ctx.fetch=async()=>{throw new TypeError('Failed to fetch');};
+    await assert.rejects(model.runTask('create:memory',{brief:'test'}),e=>e.code!=='safety-blocked');
+    assert.equal(last().stopReason,undefined);
+  }
+});
 console.log(`${count} model transport checks passed`);

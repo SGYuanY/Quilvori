@@ -26,6 +26,36 @@ function fixture(){
 const json=v=>JSON.parse(JSON.stringify(v));
 const finding=(passage,quote,replacement)=>({passage,source:'current',entryQuote:'at midnight',quote,advice:'Update the crossing.',replacement});
 
+test('C11 rejects malformed, partial and ambiguous graphemes without discarding a safe sibling edit',()=>{
+  const {core,ai,lib,book}=fixture(),card=lib.characters[0];
+  const phrase='听见潮声🏖️绝美',line='前    文：'+phrase+' e\u0301 👩🏽‍✈️。';
+  card.description=line+'独立正文。';
+  book.entries[0].content='at midnight '+phrase;
+  const change=core.source(book,book.entries[0],null);
+  const selected=core.passages(lib,change,[0]).filter(row=>row.field==='description');
+  const input=core.request(change,selected,'zh'),good=finding(2,'独立正文','有效建议');
+  for(const bad of [
+    ...['听见潮声\ud83c','\udfd6️绝美','听见潮声🏖','️绝美','前 文:听见潮声🏖','e','\u0301','👩🏽','✈️'].map(q=>finding(1,q,'改写')),
+    ...['\ud800后文','前文\udfff'].map(v=>finding(1,phrase,v)),
+    {...finding(1,phrase,'改写'),entryQuote:'听见潮声\ud83c'},
+  ]){
+    const accepted=ai.validate('linked-review',{items:[bad,good]},input);
+    assert.equal(accepted.omitted,1,JSON.stringify(bad));assert.deepEqual(Array.from(accepted.items,p=>p.passage),[2]);
+    assert.throws(()=>core.plan(lib,change,selected,[bad]),/linked.invalid/);
+  }
+  const valid=finding(1,'前 文:'+phrase,'看见天空🌙'),accepted=core.validate({items:[valid,good]},input);
+  const proposal=core.plan(lib,change,selected,accepted.items),receipt=ai.commit(lib,proposal);
+  assert.equal(card.description,'看见天空🌙 e\u0301 👩🏽‍✈️。有效建议。');assert.ok(card.description.isWellFormed());
+  ai.undo(lib,receipt,proposal);assert.equal(card.description,line+'独立正文。');
+  assert.equal(ai.matchQuote('A：🏖️ A:🏖️','A:🏖️',true),null);
+  const clipped={...selected[0],text:line.slice(0,line.indexOf('️'))};
+  assert.throws(()=>core.plan(lib,change,[clipped],[finding(1,'听见潮声🏖','剪切')]),/linked.invalid/);
+  card.description='x'.repeat(1198)+'🏖️'+'y'.repeat(500);
+  const chunks=core.passages(lib,change,[0]).filter(row=>row.field==='description');
+  assert.equal(chunks[0].text.length,1198);assert.ok(chunks[1].text.startsWith('🏖️'));
+  assert.equal(chunks.map(p=>p.text).join(''),card.description);
+});
+
 test('local scanning keeps exact offsets, searches old terms, and sends only individually chosen passages',()=>{
   const {core,lib,book,change}=fixture();
   const rows=core.passages(lib,change,[0,'other']);

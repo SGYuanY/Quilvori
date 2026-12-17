@@ -4,11 +4,40 @@
   const modules=['character','world','status','regex','quick'];
   const eligible=op=>!op.applied && !op.rejected;
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
-  const appendBlock=(original,block)=>root.TAStatusLive.updateWrittenText(original,block);
-  function prepare(lib,plans,batchId,t){
-    return assemble(lib,plans,batchId,t,false);
+  function prepare(lib,plans,batchId,t,choice='migrate'){
+    return assemble(lib,plans,batchId,t,false,choice);
   }
-  function assemble(lib,plans,batchId,t,forExport){
+  async function prepareForAdoption(lib,plans,batchId,t){
+    let proposal,card,blocked=false;
+    try{
+      proposal=prepare(lib,plans,batchId,t);
+      card=proposal.migration?.card;
+    }catch(error){
+      if(!error.statusCard)throw error;
+      card=error.statusCard;blocked=true;
+    }
+    if(!card)return proposal;
+    const ui=root.TAUI,store=root.TAStore,revision=ui.editingRevision?.(),owner=root.TALibraryDB?.identity?.();
+    const selected=()=>plans.filter(p=>store.sameId(p.batchId,batchId));
+    const before=structuredClone({card,plans:selected()});
+    const actions=[{id:'cancel',label:t('取消')},{id:'keep',label:t('保留原状态栏')}];
+    if(!blocked)actions.push({id:'migrate',label:t('迁移状态栏'),kind:'btn-primary'});
+    let body=t(blocked?'已有状态栏的原文或脚本已变化，无法安全迁移。':
+      '此卡已有状态栏。迁移会更新已核实的段落、内置脚本和常驻规则，停用原独立脚本。保留则只将新脚本存为停用状态。');
+    const readers=proposal?.migration?.readers;
+    if(readers?.length){
+      const paragraph=document.createElement('p');paragraph.dataset.noTranslate='';
+      paragraph.textContent=[body,t('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),
+        ...readers.map(row=>(row.name || '')+' (#'+row.id+')')].join('\n');
+      body=paragraph;
+    }
+    const choice=await ui.ask({title:t('迁移状态栏'),body,actions});
+    if(choice!=='keep' && (choice!=='migrate' || blocked))return null;
+    if(lib!==ui.state.lib || owner!==root.TALibraryDB?.identity?.() || revision!==ui.editingRevision?.() ||
+        !store.sameValue(before,{card,plans:selected()}))throw Error('资料库已变化，请重新打开。');
+    return prepare(lib,plans,batchId,t,choice);
+  }
+  function assemble(lib,plans,batchId,t,forExport,choice='migrate'){
     const ai=root.NIJANAI,store=root.TAStore;
     const batch=plans.filter(p=>store.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
     const members=batch.filter(pending);
@@ -40,7 +69,7 @@
     const character=source('character'),world=source('world'),status=source('status'),regex=source('regex'),quick=source('quick');
     // A later delivery in this batch must not replay links between two adopted works.
     const linkCardTo=other=>character && other && (character.add || other.add);
-    let spec,compiled;
+    let spec,compiled,migration;
     if(status?.add || linkCardTo(status)){
       spec=root.TAStatusAI.validate(status.plan.result).status;
       compiled=root.TAStatusBuilder.compileStatusBar(spec,t);
@@ -53,18 +82,43 @@
       // An empty string is a deliberate unlink in the character editor.
       if(linkCardTo(world) && card.embeddedBookId==null && card.source?.embeddedBookId==null)
         changes.embeddedBookId=world.value.id;
-      if(linkCardTo(status)){
-        changes.post_history_instructions=appendBlock(card.post_history_instructions,compiled.promptRule);
-        changes.first_mes=appendBlock(card.first_mes,compiled.greetingBlock);
-        // The prompt already contains all update rules. Keep the reviewed
-        // book untouched and include the editor metadata in the same receipt.
-        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
-        changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
-          ...(store.idKey(bookId)!==undefined ? {bookId} : {}),destination:'post_history_instructions',writeWorldEntry:false,
-          written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
-      }
       let embedded=card;
-      for(const script of [status,regex])if(linkCardTo(script))embedded=root.TARegexWorkshop.embedInCard(embedded,script.value,{matchName:false});
+      if(linkCardTo(status) && card.statusBar?.version===1 && choice==='keep'){
+        // Keep the selected card and its only active protocol exactly as they
+        // were. The separate draft script must not become a second active one.
+        if(status.add)status.add.value.disabled=true;
+        spec=undefined;
+      }else if(linkCardTo(status)){
+        const editor=root.TAStatusLiveEditor,prior=card.statusBar?.version===1?card.statusBar:null;
+        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
+        const destination='post_history_instructions';
+        try{
+          const text=editor.writtenChanges(card,compiled,{destination,rule:true,greeting:true},prior?.written);
+          Object.assign(changes,text.changes);
+          const bar=changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
+            ...(store.idKey(bookId)!==undefined?{bookId}:{}),destination,writeWorldEntry:false,written:text.written};
+          if(prior){
+            const moved=editor.migrate(lib,card,status.value,compiled,bar,t);
+            embedded=moved.embedded;
+            migration={card,readers:moved.updated?editor.otherReaders(lib,card):[]};
+            if(moved.retire){
+              targets.push(['regexScripts',moved.retire]);
+              bind({collection:'regexScripts',value:moved.retire},{disabled:true});
+            }
+            if(moved.updated){
+              const {book,entry,updated}=moved;
+              targets.push(['worldBooks',book]);
+              for(const [field,after] of Object.entries(updated))if(!ai.same(entry[field],after))
+                operations.push({key:store.uid('op'),kind:'set',path:['worldBooks'],id:book.id,entryId:entry.id,
+                  field,before:entry[field],after});
+            }
+          }else embedded=root.TARegexWorkshop.embedInCard(card,status.value,{matchName:false});
+        }catch(error){
+          if(!prior || !['status-migration','status-text-edited'].includes(error.code))throw error;
+          throw Object.assign(new Error(error.message),{statusCard:card});
+        }
+      }
+      if(linkCardTo(regex))embedded=root.TARegexWorkshop.embedInCard(embedded,regex.value,{matchName:false});
       if(embedded!==card)changes.stMetadata=embedded.stMetadata;
       bind(character,changes);
     }
@@ -101,7 +155,7 @@
     }));
     receipt.bundle={batchId,plans:structuredClone(members),cardId:character?.add || targets.length ? character.value.id : undefined,
       status:spec,scriptId:spec ? status.value.id : undefined,previous};
-    return {next,targets,draftWorks,receipt,members};
+    return {next,targets,draftWorks,receipt,members,migration};
   }
 
   const nativeTasks=new Set([...modules,'prompt','sections'].map(kind=>'create:'+kind));
@@ -153,7 +207,7 @@
     const {character,world,status,regex,quick,prompt}=works;
     const files=[],presets=prompt?[prompt]:[],scripts=formats.regexToExport([status,regex].filter(Boolean));
     const add=(path,value)=>files.push({path,bytes:new TextEncoder().encode(JSON.stringify(value,null,2))});
-    const book=world && {...world,name:bundle.portableStem(world.name,'world')};
+    const book=world && {...formats.statusBook(character,world),name:bundle.portableStem(world.name,'world')};
     if(book)add('worlds/'+book.name+'.json',formats.bookToWorldInfo(book));
     if(quick)add('QuickReplies/'+bundle.quickReplyFilename(quick.name),formats.qrToExport(quick));
     // Generate only the sections authored in this batch. Do not transfer other
@@ -177,5 +231,5 @@
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,prepare,packPlans,transfer,destinations};
+  root.TACreationBundle={modules,pending,prepare,prepareForAdoption,packPlans,transfer,destinations};
 })(globalThis);

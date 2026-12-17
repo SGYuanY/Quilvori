@@ -514,6 +514,7 @@
   // generated instruction on the transient card or playtest copy.
   function stickerBook(library,character,book,selected) {
     if (!book?.entries?.length) return book;
+    book=root.TAFormats.statusBook(character,book);
     const generated=stickerEntries(library,book);
     if (!generated.size) return book;
     const packs=selected ?? [character?.stickerPackId,book.stickerPackId];

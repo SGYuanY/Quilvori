@@ -137,7 +137,7 @@
       control.dataset[mode+'Output']=record.id;
       actions.append(control);
     }
-    if(!request.nextId){
+    if(!request.nextId && !request.delivered){
       action('继续补全剩余输出','continue',request.round>=2);
       const note=element('p',request.round>=2 ? t('已达到两轮续写上限。') :
         ui().t('recovery.resume',{round:request.round+1}));
@@ -160,7 +160,7 @@
     const rows=describe(record,records,session);
     const extras=kinds.filter(kind=>!root.TAWorkOutcomes.interrupted(record) && !rows.some(row=>row.kind===kind) && (record.workRun || !hasPastedWork(kind,record.sourceKey)) && record.output?.trim() &&
       !['running','received'].includes(record.status) && inspect(record,kind).result);
-    const signature=JSON.stringify([record.id,busy,record.recovery?.nextId,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
+    const signature=JSON.stringify([record.id,busy,record.recovery?.nextId,record.recovery?.delivered,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
       [kind,status,source.id,name,detail,workId,draftId])]);
     if(host.dataset.recoveryFor===signature)return;
     host.dataset.recoveryFor=signature;

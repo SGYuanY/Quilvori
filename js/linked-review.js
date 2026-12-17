@@ -45,6 +45,7 @@
     // name or keyword even in browsers without dictionary segmentation.
     const IntlWords = Intl;
     const splitter = IntlWords.Segmenter ? new IntlWords.Segmenter(undefined, { granularity: 'word' }) : null;
+    const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
     const stop = new Set('the a an of that this and is are was were will to at on in its for from with as by or 这个 那个 一个 他们 现在 时候 可以 已经 只有'.split(' '));
     function words(value) {
         const tokens = splitter ? Array.from(splitter.segment(value), row => row.isWordLike ? row.segment : '') : value.match(/[\p{L}\p{N}]+/gu) || [];
@@ -75,15 +76,19 @@
                 const values = typeof original === 'string' ? [original] : original;
                 for (const [element, value] of values.entries()) {
                     // A shown passage is always a contiguous slice of one original string. Bound
-                    // very long lines without splitting a surrogate pair or dropping the tail.
+                    // very long lines without splitting a grapheme or dropping the tail.
                     for (const part of value.matchAll(/[^\r\n]+?(?:[。！？!?]+|\.+(?=\s|$)|(?=[\r\n]|$))/gu)) {
                         const rawText = part[0].trim();
                         if (!rawText)
                             continue;
                         const base = part.index + part[0].indexOf(rawText);
+                        const segments = rawText.length > 1200 ? graphemes?.segment(rawText) : null;
                         for (let at = 0; at < rawText.length;) {
                             let end = Math.min(rawText.length, at + 1200);
-                            if (end < rawText.length && /[\uD800-\uDBFF]/.test(rawText[end - 1]))
+                            const cluster = segments?.containing(end);
+                            if (cluster)
+                                end = cluster.index > at ? cluster.index : cluster.index + cluster.segment.length;
+                            else if (end < rawText.length && /[\uD800-\uDBFF]/.test(rawText[end - 1]))
                                 end--;
                             const excerpt = rawText.slice(at, end);
                             if (text(excerpt))
@@ -115,7 +120,8 @@
                 continue;
             }
             const passage = input.passages[item.passage - 1], entry = input.change[item.source], replacement = item.replacement;
-            if (!passage || passage.number !== item.passage || !entry || (replacement !== undefined && !text(replacement))) {
+            if (!passage || passage.number !== item.passage || !entry ||
+                (replacement !== undefined && (!text(replacement) || !app.NIJANAI.wellFormed(replacement)))) {
                 omitted++;
                 continue;
             }
@@ -164,6 +170,8 @@
             const at = p.text.indexOf(item.quote);
             requireValue(at >= 0 && at === p.text.lastIndexOf(item.quote), 'invalid');
             const start = p.start + at;
+            const original = typeof p.original === 'string' ? p.original : p.original[p.index];
+            requireValue(original && app.NIJANAI.wholeRange(original, start, start + item.quote.length), 'invalid');
             group.fragments.push({ start, end: start + item.quote.length, value: item.replacement, index: p.index });
             groups.set(key, group);
         }
@@ -695,21 +703,45 @@
             (id(ref?.characterId) ? equal(ref.characterId, card) : equal(ref?.bookId, book));
     };
     const clone = (v) => Array.isArray(v) ? [...v] : v;
-    // The status builder records the exact blocks it owns. A rename in the
-    // prose surrounding a block must not break its pairing with a compiled rule.
-    function managedText(target, row, field) {
-        if (target === 'entry' && row.workSource?.statusBar === true)
-            return true;
-        if (target !== 'character' || !['first_mes', 'system_prompt', 'post_history_instructions'].includes(field))
+    // Ownership can change without a single text edit, even after a reload.
+    // Store normalized IDs, never references to the mutable installation.
+    function managedText(lib, target, row, field, bookId) {
+        const key = app.TAStore.idKey;
+        if (target === 'entry') {
+            const src = row.workSource;
+            if (!src)
+                return;
+            if (src.statusBar === true)
+                return { kind: 'status', owner: JSON.stringify(['rule', key(src.characterId), key(src.bookId)]) };
+            if (field === 'content' && id(src.stickerPackId) && id(src.characterId) && equal(src.bookId, bookId))
+                return { kind: 'sticker', owner: JSON.stringify(['sticker', key(src.characterId), key(src.bookId), key(src.stickerPackId)]) };
             return;
-        const block = row.statusBar?.written?.[field];
-        return typeof block === 'string' && block.trim() ? block : undefined;
+        }
+        if (target !== 'character')
+            return;
+        const card = row;
+        if (field === 'name' && typeof row.name === 'string' && row.name.trim()) {
+            const name = row.name.trim().normalize('NFC');
+            for (const book of lib.worldBooks) {
+                if (!equal(book.id, bound(card)) && !equal(book.id, bookId))
+                    continue;
+                for (const entry of book.entries) {
+                    const story = entry.stExtensions?.quilvori_story;
+                    if (typeof story?.speaker === 'string' && story.speaker.trim().normalize('NFC') === name)
+                        return { kind: 'speaker', owner: JSON.stringify(['speaker', key(book.id), key(entry.id), name]) };
+                }
+            }
+        }
+        const bar = card.statusBar;
+        if (!bar || !['first_mes', 'system_prompt', 'post_history_instructions', 'alternate_greetings'].includes(field))
+            return;
+        const block = bar.written?.[field];
+        const written = typeof block === 'string' && block.trim() ? block : undefined;
+        const tag = bar.spec?.tagName || (written && /<([a-z][a-z0-9_-]{1,23})>/i.exec(written)?.[1]) || 'status';
+        return { kind: 'status', written, tag, owner: JSON.stringify(['bar', bar.version, tag, key(bar.scriptId),
+                key(bar.bookId), key(bar.worldEntryId), bar.destination, written]) };
     }
-    function protectedRanges(text, block) {
-        if (!block)
-            return [];
-        if (block === true)
-            return [[0, text.length]];
+    function exactRanges(text, block) {
         const normalized = block.replace(/\r\n?/g, '\n'), source = text.replace(/\r\n?/g, '\n');
         const ranges = [];
         let cursor = 0, offset = 0;
@@ -725,6 +757,38 @@
         for (let i = source.indexOf(normalized); i >= 0; i = source.indexOf(normalized, i + normalized.length))
             ranges.push([original(i), original(i + normalized.length)]);
         return ranges;
+    }
+    function protectedRanges(text, managed) {
+        if (managed && !managed.tag)
+            return [{ start: 0, end: text.length, kind: managed.kind }];
+        const ranges = [];
+        if (managed?.written)
+            for (const [start, end] of exactRanges(text, managed.written))
+                ranges.push({ start, end, kind: 'status' });
+        if (managed?.tag) {
+            // A changed reading no longer matches the receipt. Use the debugger's
+            // Markdown-aware protocol boundaries, including CRLF and repeated blocks.
+            const blocks = app.TAStatusLive?.blockRanges(text, managed.tag);
+            if (blocks)
+                for (const range of blocks)
+                    ranges.push({ ...range, kind: 'status' });
+            else if (/^[a-z][a-z0-9_-]{1,23}$/i.test(managed.tag)) {
+                // Standalone consumers may load only the canon bundle.
+                const tags = new RegExp('<(/?)' + managed.tag + '>', 'gi');
+                let start = -1;
+                for (const tag of text.matchAll(tags)) {
+                    if (!tag[1])
+                        start = tag.index;
+                    else if (start >= 0) {
+                        ranges.push({ start, end: tag.index + tag[0].length, kind: 'status' });
+                        start = -1;
+                    }
+                }
+            }
+        }
+        for (const hit of text.matchAll(/\{\{outlet::[^{}]+\}\}/gi))
+            ranges.push({ start: hit.index, end: hit.index + hit[0].length, kind: 'outlet' });
+        return ranges.sort((a, b) => a.start - b.start || b.end - a.end);
     }
     const fail = (code = 'stale') => { throw Object.assign(new Error('canon.' + code), { code }); };
     const quote = (s) => s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
@@ -804,7 +868,9 @@
             if (!text)
                 return;
             const found = compiled.flatMap(match => Array.from(match(text)));
-            const protectedSpans = protectedRanges(text, source?.managed);
+            if (!found.length)
+                return;
+            const protectedSpans = source ? protectedRanges(text, source.managed) : [];
             // Earliest occurrence, then longest, then rule order. Only non-overlapping
             // spans are presented, so choosing all never creates an ambiguous edit.
             found.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -814,15 +880,15 @@
                 if (start < cursor)
                     continue;
                 cursor = end;
-                while (span < protectedSpans.length && protectedSpans[span][1] <= start)
+                while (span < protectedSpans.length && protectedSpans[span].end <= start)
                     span++;
-                const readOnly = span < protectedSpans.length && protectedSpans[span][0] < end;
-                if (readOnly && scope.includeStatusBar === false)
+                const protection = span < protectedSpans.length && protectedSpans[span].start < end ? protectedSpans[span].kind : undefined;
+                if (protection === 'status' && scope.includeStatusBar === false)
                     continue;
                 const matched = text.slice(start, end), { prefix, suffix } = excerpt(text, start, end);
                 const hit = Object.freeze({ ...location, ...item, matchId: 'canon-' + rows.length, matched,
                     beforeExcerpt: prefix + matched + suffix, afterExcerpt: prefix + (replacement ?? matched) + suffix,
-                    editable: !!source && !readOnly && replacement !== undefined && replacement !== matched });
+                    ...(protection && { protection }), editable: !!source && !protection && replacement !== undefined && replacement !== matched });
                 if (source)
                     sources.set(hit, source);
                 else
@@ -837,7 +903,7 @@
                     continue;
                 const address = { target, workId, ...(target === 'character' ? {} : { subId: row.id }), field };
                 const source = { address, original: clone(value), cardId: scope.cardId, binding, bookId: book?.id, replyOwner: owner,
-                    managed: managedText(target, row, field) };
+                    managed: managedText(lib, target, row, field, book?.id) };
                 if (Array.isArray(value))
                     value.forEach((text, index) => search({ ...address, index }, text, source));
                 else
@@ -954,6 +1020,9 @@
                 output[output.indexOf(work)] = copy;
             }
             const row = rows.get(subId === undefined ? '' : String(subId)) ?? fail();
+            const managed = managedText(lib, target, row, field, target === 'entry' ? workId : change.selectedBookId);
+            if (managed?.owner !== change.owner)
+                fail();
             if (!app.TAStore.sameValue(row[field], before))
                 fail();
             row[field] = clone(after);
@@ -1007,7 +1076,7 @@
                     }
                     row = index.get(String(address.subId)) ?? fail();
                 }
-                if (managedText(address.target, row, address.field) !== source.managed ||
+                if (managedText(lib, address.target, row, address.field, bookId)?.owner !== source.managed?.owner ||
                     !app.TAStore.sameValue(row[address.field], source.original))
                     fail();
             }
@@ -1046,7 +1115,9 @@
                 else
                     after = value;
             }
-            changes.push({ ...source.address, before: clone(before), after, ...(source.replyOwner ? { replyOwner: source.replyOwner } : {}) });
+            changes.push({ ...source.address, before: clone(before), after, ...(source.replyOwner ? { replyOwner: source.replyOwner } : {}),
+                ...(source.managed ? { owner: source.managed.owner } : {}),
+                ...(source.address.target === 'character' && source.address.field === 'name' ? { selectedBookId: source.bookId } : {}) });
         }
         return plan(lib, changes, count);
     }
@@ -1063,6 +1134,11 @@
   const locales=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(locales.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['剧情分支使用了此角色名，请先核对说话人。','A story branch uses this name. Check its speaker before renaming the character.',
+      'この名前は物語の分岐で使われています。改名前に話者を確認してください。','Это имя используется в сюжетной ветке. Перед переименованием проверьте говорящего.',
+      '이 이름을 사용하는 이야기 분기가 있습니다. 이름을 바꾸기 전에 화자를 확인하세요.','เนื้อเรื่องบางสาขาใช้ชื่อนี้ โปรดตรวจสอบผู้พูดก่อนเปลี่ยนชื่อตัวละคร'],
+    ['贴纸指令只读','Sticker instructions are read-only','スタンプの指示は読み取り専用です','Инструкции для стикеров доступны только для чтения','스티커 지침은 읽기 전용입니다','คำสั่งสติกเกอร์เป็นแบบอ่านอย่างเดียว'],
+    ['出口宏只读','Outlet macros are read-only','出口マクロは読み取り専用です','Макросы outlet доступны только для чтения','출력 매크로는 읽기 전용입니다','แมโครเอาต์เล็ตเป็นแบบอ่านอย่างเดียว'],
     ['跨作品铁律巡检','Cross-work canon check','作品横断の設定チェック','Проверка канона в работах','작품 간 설정 검사','ตรวจความสอดคล้องข้ามงาน'],
     ['设定铁律','Canon rules','設定ルール','Правила канона','설정 규칙','กฎของเรื่อง'],
     ['只在本机检查。添加规则后，逐项核对替换前后的原文。','Checks run locally. Add rules and review each change before applying it.','端末内で照合します。ルールを追加し、置換前後の原文を一件ずつ確認してください。','Проверка выполняется на устройстве. Добавьте правила и проверьте каждую замену.','기기에서 검사합니다. 규칙을 추가하고 적용하기 전에 각 변경 내용을 확인하세요.','ตรวจบนอุปกรณ์นี้ เพิ่มกฎแล้วตรวจข้อความก่อนและหลังแทนที่ทีละรายการ'],
@@ -1118,6 +1194,7 @@
   const identity=()=>root.TALibraryDB.identity();
   const undoKey='quilvori.canon-lint.undo.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
+  const protectedLabels={speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
   let saved, draft, generation=0;
 
   function clear(){
@@ -1315,7 +1392,7 @@
           const {prefix,suffix}=core().context(hit), title=resultTitle(hit);
           const rule=state.rules.find(rule=>store().sameId(rule.id,hit.ruleId));
           row.innerHTML=`<header><label class="check"><input type="checkbox" data-canon-match="${esc(hit.matchId)}"${hit.editable?'':' disabled'}><strong>${esc(title)}</strong></label>
-            <small>${label(kinds[hit.kind])}${hit.editable?'':' · '+label('仅告警')}</small></header>
+            <small>${label(kinds[hit.kind])}${hit.editable?'':' · '+label(protectedLabels[hit.protection] || '仅告警')}</small></header>
             ${rule?.note?`<p>${esc(rule.note)}</p>`:''}
             <div class="canon-diff"><p>${esc(prefix)}<mark>${esc(hit.matched)}</mark>${esc(suffix)}</p>
               ${hit.replacement!=null?`<p>${esc(prefix)}<ins>${esc(hit.replacement)}</ins>${esc(suffix)}</p>`:''}</div>`;

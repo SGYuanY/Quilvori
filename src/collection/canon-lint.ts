@@ -2,7 +2,9 @@
 (() => {
   type Id = number | string;
   type Item = {id:Id; [key:string]:unknown};
-  type Card = Item & {embeddedBookId?:Id; source?:{embeddedBookId?:Id}; statusBar?:{spec?:unknown; written?:Record<string,unknown>}};
+  type Card = Item & {embeddedBookId?:Id; source?:{embeddedBookId?:Id}; statusBar?:{
+    version?:unknown; spec?:{tagName?:string}; written?:Record<string,unknown>; scriptId?:Id;
+    destination?:string;bookId?:Id;worldEntryId?:Id}};
   type Book = Item & {entries:Item[]};
   type SetWork = Item & {workSource?:{characterId?:Id; bookId?:Id}; replies:Item[]};
   type Library = {characters:Card[]; worldBooks:Book[]; quickReplySets?:SetWork[]};
@@ -16,12 +18,15 @@
   type Address = {target:Target; workId:Id; subId?:Id; field:string};
   type Location = Omit<Address,'target'> & {target:Target|'statusBar'; index?:number};
   type Result = {start:number; end:number; replacement?:string; ruleId:Id; kind:Rule['kind']};
-  type Match = Location & Result & {matchId:string; matched:string; beforeExcerpt:string; afterExcerpt:string; editable:boolean};
+  type Protection='status'|'sticker'|'speaker'|'outlet';
+  type Match = Location & Result & {matchId:string; matched:string; beforeExcerpt:string; afterExcerpt:string; editable:boolean; protection?:Protection};
   type Value = string|string[];
-  type Change = Address & {before:Value; after:Value; replyOwner?:string};
+  type Managed = {owner:string;kind:'status'|'sticker'|'speaker';written?:string;tag?:string};
+  type Change = Address & {before:Value; after:Value; replyOwner?:string; owner?:string; selectedBookId?:Id};
   type Receipt = {changes:Change[]; count:number};
-  type Source = {address:Address; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:true|string};
+  type Source = {address:Address; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:Managed};
   const app = globalThis as typeof globalThis & {
+    TAStatusLive?:{blockRanges(text:string,tagName:string):{start:number;end:number}[]};
     TAStore:{
       byId<T extends Item>(list:readonly T[]|undefined,id:unknown):T|null;
       sameId(a:unknown,b:unknown):boolean;
@@ -53,17 +58,40 @@
       (id(ref?.characterId) ? equal(ref.characterId,card) : equal(ref?.bookId,book));
   };
   const clone = (v:Value):Value => Array.isArray(v) ? [...v] : v;
-  // The status builder records the exact blocks it owns. A rename in the
-  // prose surrounding a block must not break its pairing with a compiled rule.
-  function managedText(target:Target,row:Item,field:string):true|string|undefined{
-    if(target==='entry' && (row.workSource as {statusBar?:boolean} | undefined)?.statusBar===true)return true;
-    if(target!=='character' || !['first_mes','system_prompt','post_history_instructions'].includes(field))return;
-    const block=(row as Card).statusBar?.written?.[field];
-    return typeof block==='string' && block.trim() ? block : undefined;
+  // Ownership can change without a single text edit, even after a reload.
+  // Store normalized IDs, never references to the mutable installation.
+  function managedText(lib:Library,target:Target,row:Item,field:string,bookId?:Id):Managed|undefined{
+    const key=app.TAStore.idKey;
+    if(target==='entry'){
+      const src=row.workSource as {statusBar?:boolean;characterId?:Id;bookId?:Id;stickerPackId?:Id}|undefined;
+      if(!src)return;
+      if(src.statusBar===true)return {kind:'status',owner:JSON.stringify(['rule',key(src.characterId),key(src.bookId)])};
+      if(field==='content' && id(src.stickerPackId) && id(src.characterId) && equal(src.bookId,bookId))
+        return {kind:'sticker',owner:JSON.stringify(['sticker',key(src.characterId),key(src.bookId),key(src.stickerPackId)])};
+      return;
+    }
+    if(target!=='character')return;
+    const card=row as Card;
+    if(field==='name' && typeof row.name==='string' && row.name.trim()){
+      const name=row.name.trim().normalize('NFC');
+      for(const book of lib.worldBooks){
+        if(!equal(book.id,bound(card)) && !equal(book.id,bookId))continue;
+        for(const entry of book.entries){
+          const story=(entry.stExtensions as {quilvori_story?:{speaker?:unknown}}|undefined)?.quilvori_story;
+          if(typeof story?.speaker==='string' && story.speaker.trim().normalize('NFC')===name)
+            return {kind:'speaker',owner:JSON.stringify(['speaker',key(book.id),key(entry.id),name])};
+        }
+      }
+    }
+    const bar=card.statusBar;
+    if(!bar || !['first_mes','system_prompt','post_history_instructions','alternate_greetings'].includes(field))return;
+    const block=bar.written?.[field];
+    const written=typeof block==='string' && block.trim() ? block : undefined;
+    const tag=bar.spec?.tagName || (written && /<([a-z][a-z0-9_-]{1,23})>/i.exec(written)?.[1]) || 'status';
+    return {kind:'status',written,tag,owner:JSON.stringify(['bar',bar.version,tag,key(bar.scriptId),
+      key(bar.bookId),key(bar.worldEntryId),bar.destination,written])};
   }
-  function protectedRanges(text:string,block:true|string|undefined):[number,number][]{
-    if(!block)return [];
-    if(block===true)return [[0,text.length]];
+  function exactRanges(text:string,block:string):[number,number][]{
     const normalized=block.replace(/\r\n?/g,'\n'), source=text.replace(/\r\n?/g,'\n');
     const ranges:[number,number][]=[];
     let cursor=0,offset=0;
@@ -78,6 +106,31 @@
     for(let i=source.indexOf(normalized);i>=0;i=source.indexOf(normalized,i+normalized.length))
       ranges.push([original(i),original(i+normalized.length)]);
     return ranges;
+  }
+  type Span={start:number;end:number;kind:Protection};
+  function protectedRanges(text:string,managed?:Managed):Span[]{
+    if(managed && !managed.tag)return [{start:0,end:text.length,kind:managed.kind}];
+    const ranges:Span[]=[];
+    if(managed?.written)for(const [start,end] of exactRanges(text,managed.written))
+      ranges.push({start,end,kind:'status'});
+    if(managed?.tag){
+      // A changed reading no longer matches the receipt. Use the debugger's
+      // Markdown-aware protocol boundaries, including CRLF and repeated blocks.
+      const blocks=app.TAStatusLive?.blockRanges(text,managed.tag);
+      if(blocks)for(const range of blocks)ranges.push({...range,kind:'status'});
+      else if(/^[a-z][a-z0-9_-]{1,23}$/i.test(managed.tag)){
+        // Standalone consumers may load only the canon bundle.
+        const tags=new RegExp('<(/?)'+managed.tag+'>','gi');
+        let start=-1;
+        for(const tag of text.matchAll(tags)){
+          if(!tag[1])start=tag.index!;
+          else if(start>=0){ranges.push({start,end:tag.index!+tag[0].length,kind:'status'});start=-1;}
+        }
+      }
+    }
+    for(const hit of text.matchAll(/\{\{outlet::[^{}]+\}\}/gi))
+      ranges.push({start:hit.index!,end:hit.index!+hit[0].length,kind:'outlet'});
+    return ranges.sort((a,b)=>a.start-b.start || b.end-a.end);
   }
   const fail = (code='stale'):never => {throw Object.assign(new Error('canon.'+code),{code});};
   const quote = (s:string) => s.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');
@@ -149,7 +202,8 @@
     function search(location:Location,text:string,source?:Source) {
       if(!text)return;
       const found=compiled.flatMap(match=>Array.from(match(text)));
-      const protectedSpans=protectedRanges(text,source?.managed);
+      if(!found.length)return;
+      const protectedSpans=source?protectedRanges(text,source.managed):[];
       // Earliest occurrence, then longest, then rule order. Only non-overlapping
       // spans are presented, so choosing all never creates an ambiguous edit.
       found.sort((a,b)=>a.start-b.start || b.end-a.end);
@@ -158,13 +212,13 @@
         const {start,end,replacement}=item;
         if(start<cursor)continue;
         cursor=end;
-        while(span<protectedSpans.length && protectedSpans[span]![1]<=start)span++;
-        const readOnly=span<protectedSpans.length && protectedSpans[span]![0]<end;
-        if(readOnly && scope.includeStatusBar===false)continue;
+        while(span<protectedSpans.length && protectedSpans[span]!.end<=start)span++;
+        const protection=span<protectedSpans.length && protectedSpans[span]!.start<end?protectedSpans[span]!.kind:undefined;
+        if(protection==='status' && scope.includeStatusBar===false)continue;
         const matched=text.slice(start,end), {prefix,suffix}=excerpt(text,start,end);
         const hit:Match=Object.freeze({...location,...item,matchId:'canon-'+rows.length,matched,
           beforeExcerpt:prefix+matched+suffix,afterExcerpt:prefix+(replacement??matched)+suffix,
-          editable:!!source && !readOnly && replacement!==undefined && replacement!==matched});
+          ...(protection && {protection}),editable:!!source && !protection && replacement!==undefined && replacement!==matched});
         if(source)sources.set(hit,source);
         else rememberStatus(hit,prefix,suffix);
         rows.push(hit);
@@ -176,7 +230,7 @@
         if(lists.has(field) ? !Array.isArray(value) || !value.every(v=>typeof v==='string') : typeof value!=='string')continue;
         const address={target,workId,...(target==='character'?{}:{subId:row.id}),field};
         const source={address,original:clone(value as Value),cardId:scope.cardId,binding,bookId:book?.id,replyOwner:owner,
-          managed:managedText(target,row,field)};
+          managed:managedText(lib,target,row,field,book?.id)};
         if(Array.isArray(value))value.forEach((text,index)=>search({...address,index},text,source));
         else search(address,value as string,source);
       }
@@ -270,6 +324,8 @@
         output[output.indexOf(work)]=copy;
       }
       const row=rows.get(subId===undefined?'':String(subId)) ?? fail();
+      const managed=managedText(lib,target,row,field,target==='entry'?workId:change.selectedBookId);
+      if(managed?.owner!==change.owner)fail();
       if(!app.TAStore.sameValue(row[field],before))fail();
       row[field]=clone(after);
     }
@@ -315,7 +371,7 @@
           }
           row=index.get(String(address.subId)) ?? fail();
         }
-        if(managedText(address.target,row,address.field)!==source.managed ||
+        if(managedText(lib,address.target,row,address.field,bookId)?.owner!==source.managed?.owner ||
            !app.TAStore.sameValue(row[address.field],source.original))fail();
       }
       if(!selected.has(hit.matchId) || !hit.editable)continue;
@@ -342,7 +398,9 @@
         if(Array.isArray(after))after[index]=value;
         else after=value;
       }
-      changes.push({...source.address,before:clone(before),after,...(source.replyOwner?{replyOwner:source.replyOwner}:{})});
+      changes.push({...source.address,before:clone(before),after,...(source.replyOwner?{replyOwner:source.replyOwner}:{}),
+        ...(source.managed?{owner:source.managed.owner}:{}),
+        ...(source.address.target==='character' && source.address.field==='name'?{selectedBookId:source.bookId}:{})});
     }
     return plan(lib,changes,count);
   }

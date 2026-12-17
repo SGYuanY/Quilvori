@@ -8,7 +8,7 @@
   interface Hint extends Key {name: string; hash?: string; mayKeepExisting?: boolean;}
   interface Target {kind: string; id?: Id; name?: string; bookId?: Id;}
   interface Finding {reason: string; target: Target; field?: string; relatedId?: Id; sourceBook?:{id:Id;name:string} | null;}
-  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];
+  interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];regexScripts:Item[];
     groups: Item[]; chats: Item[]; graph:{nodes:Item[];edges:Item[]}; timeline:{notes:Item[];beats:Item[]}; themes:Item[];settings:Fields;}
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
@@ -25,7 +25,7 @@
     boundWorks?: Key[];
   }
   const app=globalThis as typeof globalThis & {
-    TAStore:{collections:readonly string[]};
+    TAStore:{collections:readonly string[];sameId:(a:unknown,b:unknown)=>boolean};
     TAWorkBackup:{missingVersions:(existing:Snapshot[],incoming:Snapshot[])=>Snapshot[]};
     TAJournal:{linkedChat(library: Library, id:Id, indexed:Map<string,Item>):Item|null};
     TAPortraitImage:{readable(data:string,fallback?:(image:Blob)=>Promise<boolean>,signal?:AbortSignal):Promise<boolean>};
@@ -164,6 +164,44 @@
     function absent(kind:string,row:Item,field:string,id:unknown,relatedKind:string,exists:boolean,reason:string){
       if(exists || (!includes(kind,row.id) && !(isId(id) && includes(relatedKind,id))))return;
       attention.push({reason,target:target(kind,row),field,...(isId(id)?{relatedId:id}:{})});
+    }
+    // A byte-for-byte match can still contain a binding to a different card
+    // or to an identically numbered entry in another book. Check both ends.
+    const {sameId}=app.TAStore,scripts=index(saved.regexScripts);
+    const owners=new Map<string,Map<string,Fields>>();
+    for(const book of saved.worldBooks){
+      for(const [i,entry] of (book.entries as Item[]).entries()){
+        const src=entry.workSource;
+        if(!fields(src) || src.statusBar!==true)continue;
+        const card=isId(src.characterId)?cards.get(String(src.characterId)):undefined;
+        const bar=card?.statusBar;
+        const linked=fields(bar) && bar.version===1 && sameId(src.bookId,book.id) &&
+          sameId(bar.bookId,book.id) && sameId(bar.worldEntryId,entry.id);
+        absent('worldBooks',book,'entries['+i+'].workSource.characterId',src.characterId,'characters',linked,'reference');
+        if(!owners.has(String(book.id)))owners.set(String(book.id),new Map());
+        owners.get(String(book.id))!.set(String(entry.id),src);
+      }
+    }
+    for(const card of saved.characters){
+      const bar=card.statusBar;
+      if(!fields(bar) || bar.version!==1)continue;
+      const {bookId,worldEntryId,scriptId}=bar;
+      if(isId(bookId))absent('characters',card,'statusBar.bookId',bookId,'worldBooks',
+        books.has(String(bookId)) && sameId(TAEntryImpact.cardBook(card),bookId),'reference');
+      if(isId(worldEntryId) || bar.writeWorldEntry===true){
+        const src=isId(bookId) && isId(worldEntryId)?owners.get(String(bookId))?.get(String(worldEntryId)):undefined;
+        if(!src || !sameId(src.characterId,card.id) || !sameId(src.bookId,bookId)){
+          if(includes('characters',card.id) || (isId(bookId) && includes('worldBooks',bookId)))
+            attention.push({reason:'reference',target:target('characters',card),field:'statusBar.worldEntryId',
+              ...(isId(worldEntryId)?{relatedId:worldEntryId}:{})});
+        }
+      }
+      if(isId(scriptId)){
+        const ext=fields(card.stMetadata)?card.stMetadata.extensions:null;
+        const rows=fields(ext) && Array.isArray(ext.regex_scripts)?ext.regex_scripts:[];
+        const count=rows.filter(row=>sameId(row?.id,scriptId)).length;
+        absent('characters',card,'statusBar.scriptId',scriptId,'regexScripts',count===1 || (!count && scripts.has(String(scriptId))),'reference');
+      }
     }
     for(const group of saved.groups){
       (group.members as Fields[]).forEach((member,i)=>{

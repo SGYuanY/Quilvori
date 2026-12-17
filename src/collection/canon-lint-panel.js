@@ -6,6 +6,7 @@
   const identity=()=>root.TALibraryDB.identity();
   const undoKey='quilvori.canon-lint.undo.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
+  const protectedLabels={speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
   let saved, draft, generation=0;
 
   function clear(){
@@ -203,7 +204,7 @@
           const {prefix,suffix}=core().context(hit), title=resultTitle(hit);
           const rule=state.rules.find(rule=>store().sameId(rule.id,hit.ruleId));
           row.innerHTML=`<header><label class="check"><input type="checkbox" data-canon-match="${esc(hit.matchId)}"${hit.editable?'':' disabled'}><strong>${esc(title)}</strong></label>
-            <small>${label(kinds[hit.kind])}${hit.editable?'':' · '+label('仅告警')}</small></header>
+            <small>${label(kinds[hit.kind])}${hit.editable?'':' · '+label(protectedLabels[hit.protection] || '仅告警')}</small></header>
             ${rule?.note?`<p>${esc(rule.note)}</p>`:''}
             <div class="canon-diff"><p>${esc(prefix)}<mark>${esc(hit.matched)}</mark>${esc(suffix)}</p>
               ${hit.replacement!=null?`<p>${esc(prefix)}<ins>${esc(hit.replacement)}</ins>${esc(suffix)}</p>`:''}</div>`;

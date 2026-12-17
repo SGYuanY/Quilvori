@@ -50,7 +50,8 @@
         return turns;
     }
     function assemble(input = {}) {
-        const { card, book, preset, persona } = input;
+        const { card, preset, persona } = input;
+        const book = app.TAFormats.statusBook(card, input.book);
         const profile = persona && app.TAPersonas.writing(persona);
         const character = card?.name || 'Character', player = profile?.name || 'User';
         const names = (text) => text.replace(/\{\{(char|user)\}\}/gi, (_, key) => key.toLowerCase() === 'char' ? character : player);
@@ -1184,6 +1185,8 @@
         }
         return { page, pages, start, end, count, groups: visible };
     }
+    // The bare directory operation preserves entry references. The book-level
+    // transaction below assigns implicit UIDs before moving either neighbour.
     function reorderEntry(entries, entryId, targetIndex) {
         const copy = entries.slice(), from = copy.findIndex(entry => app.TAStore.sameId(entry.id, entryId));
         if (from < 0)
@@ -1191,9 +1194,43 @@
         if (!Number.isSafeInteger(targetIndex))
             fail('invalid');
         const to = Math.min(copy.length - 1, Math.max(0, targetIndex));
-        if (from !== to)
-            copy.splice(to, 0, copy.splice(from, 1)[0]);
-        return copy;
+        if (from === to)
+            return copy;
+        copy.splice(to, 0, copy.splice(from, 1)[0]);
+        return copy.map((entry, index) => {
+            // Absent hints already export as the current index. Only override the
+            // explicit native values that would otherwise shadow those defaults.
+            const settings = entry.stSettings, extensions = entry.stExtensions;
+            const standalone = settings && Object.hasOwn(settings, 'displayIndex') && settings.displayIndex !== index;
+            const embedded = extensions && Object.hasOwn(extensions, 'display_index') && extensions.display_index !== index;
+            if (!standalone && !embedded)
+                return entry;
+            return { ...entry, ...(standalone && { stSettings: { ...settings, displayIndex: index } }),
+                ...(embedded && { stExtensions: { ...extensions, display_index: index } }) };
+        });
+    }
+    function reorderBook(book, entryId, targetIndex, reserved = []) {
+        const from = book.entries.findIndex(row => app.TAStore.sameId(row.id, entryId));
+        if (from < 0 || !Number.isSafeInteger(targetIndex) || targetIndex < 0 || targetIndex >= book.entries.length)
+            fail();
+        if (from === targetIndex)
+            return { nextBook: book, changedCount: 0 };
+        const numbers = app.TAFormats.entryNumbers([...book.entries, ...Array.from(reserved, stUid => ({ stUid }))]);
+        const assigned = book.entries.map((row, i) => row.stUid == null ? { ...row, stUid: numbers[i] } : row);
+        return { nextBook: { ...book, entries: reorderEntry(assigned, entryId, targetIndex) }, changedCount: 1 };
+    }
+    // A manual choice supersedes the sprite-mode auto-pause, even if the
+    // selected entry was already off. Keep unrelated provenance untouched.
+    function manualEnabled(entry, enabled, bookId, direct = false) {
+        const source = entry.workSource, edits = entry.enabled === enabled ? {} : { enabled };
+        // Orphaned metadata on an enabled legacy row is not proof of a pause.
+        // A direct toggle can clear it, as can re-enabling a paused legacy row.
+        if (source?.stickerPaused === true && app.TAStore.idKey(source.stickerPackId) !== undefined &&
+            (direct || (entry.enabled === false && enabled) || app.TAStore.sameId(source.bookId, bookId))) {
+            edits.workSource = { ...source };
+            delete edits.workSource.stickerPaused;
+        }
+        return edits;
     }
     function applyBatch(book, entryIds, patch) {
         const selected = new Set(Array.from(entryIds, key => app.TAStore.idKey(key) ?? fail()));
@@ -1211,8 +1248,8 @@
         const entries = book.entries.map(entry => {
             if (!selected.delete(String(entry.id)))
                 return entry;
-            const edits = {};
-            for (const key of ['enabled', 'constant', 'category', 'position', 'depth']) {
+            const edits = patch.enabled === undefined ? {} : manualEnabled(entry, patch.enabled, book.id);
+            for (const key of ['constant', 'category', 'position', 'depth']) {
                 if (patch[key] !== undefined && patch[key] !== entry[key])
                     Object.assign(edits, { [key]: patch[key] });
             }
@@ -1233,13 +1270,16 @@
             fail();
         return { nextBook: { ...book, entries }, changedCount };
     }
-    Object.assign(globalThis, { TALoreOutline: { buildGroups, reorderEntry, applyBatch, page, otherId } });
+    Object.assign(globalThis, { TALoreOutline: { buildGroups, reorderEntry, reorderBook, manualEnabled, applyBatch, page, otherId } });
 })();
 (function(root){
   if(!root.TAI18n?.add)return;
   const locales=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(locales.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['大型世界书的依赖图待更新。','The dependency map for this large world book needs an update.','この大きなワールドブックの依存関係図は更新が必要です。',
+      'Карту зависимостей этой большой книги мира нужно обновить.','이 대용량 세계관 책의 의존 관계도를 갱신해야 합니다.','ต้องอัปเดตแผนผังความสัมพันธ์ของหนังสือโลกเล่มใหญ่นี้'],
+    ['重新计算依赖图','Recalculate dependency map','依存関係図を再計算','Пересчитать карту зависимостей','의존 관계도 다시 계산','คำนวณแผนผังความสัมพันธ์ใหม่'],
     ['按群像大纲','By ensemble','群像の見出し別','По группам персонажей','인물별 개요','ตามกลุ่มตัวละคร'],
     ['条目批量管理','Manage entries','項目を一括管理','Пакетная правка записей','항목 일괄 관리','จัดการหลายรายการ'],
     ['清除所选条目','Clear selection','選択解除','Снять выделение','선택 해제','ล้างการเลือก'],
@@ -1281,6 +1321,30 @@
   const summary=group=>t('outline.summary',{count:group.count,enabled:group.enabledCount,tokens:group.totalTokens});
   const option=({id,label:key})=>`<option value="${esc(id)}">${label(key)}</option>`;
   const bool=(yes,no)=>[{id:'true',label:yes},{id:'false',label:no}];
+  async function reservedUids(lib,book){
+    const db=root.TALibraryDB;
+    if(!db || !book.entries.some(row=>row.stUid==null))return [];
+    // A deleted row can still exist in a sync baseline. Reusing that number
+    // would turn a new entry into an edit of the old one on the next sync.
+    const readers=(lib.characters || []).filter(card=>
+      root.TAStore.sameId(card.embeddedBookId ?? card.source?.embeddedBookId,book.id));
+    const [world,...cards]=await Promise.all([db.worldBinding?.(book.id),
+      ...readers.map(card=>db.workBinding?.('characters',card.id))]);
+    const reserved=new Set(Object.keys(world?.base?.entries ?? {}));
+    function embedded(entries){
+      if(Array.isArray(entries))entries.forEach((row,i)=>reserved.add(row.id ?? row.uid ?? i));
+    }
+    function pending(entryBook){
+      for(const row of entryBook?.entries || [])if(row.stUid!=null)reserved.add(row.stUid);
+    }
+    embedded(world?.base?.originalData?.entries);
+    pending(world?.pending?.book);
+    for(const record of cards){
+      embedded((record?.base?.data ?? record?.base)?.character_book?.entries);
+      if(root.TAStore.sameId(record?.pending?.book?.id,book.id))pending(record.pending.book);
+    }
+    return reserved;
+  }
   const select=(name,key,choices)=>`<label><span>${label(key)}</span>
     <select id="outline-${name}"><option value="keep">${label('保持原样')}</option>${choices.map(option).join('')}</select></label>`;
   const number=(name,key,min)=>`<label><span>${label(key)}</span><input id="outline-${name}" type="number" step="1"
@@ -1373,10 +1437,12 @@
       if(busy)return;
       busy=true;
       try{
-        const {state}=ui(), lib=state.lib;
-        if(!bar.isConnected || !root.TAStore.sameId(state.sel.book,book.id) ||
+        const {state}=ui(), lib=state.lib,revision=ui().editingRevision?.();
+        const reserved=focusId==null?[]:await reservedUids(lib,book);
+        if(!bar.isConnected || ui().state.lib!==lib || revision!==ui().editingRevision?.() ||
+           !root.TAStore.sameId(state.sel.book,book.id) ||
            root.TAStore.byId(lib.worldBooks,book.id)!==book)throw Error('outline.stale');
-        const {nextBook,changedCount}=make();
+        const {nextBook,changedCount}=make(reserved);
         if(!changedCount){ui().toast(t('所选条目无需修改。'));return;}
         const recordUndo=root.TAEntryUndo.prepareOutline(state.loreUndo.get(book.id),book.entries,nextBook.entries,focusId);
         const next={...lib,worldBooks:lib.worldBooks.map(row=>row===book?nextBook:row)};
@@ -1397,10 +1463,7 @@
     }
     function move(entry,target){
       if(!entry || !target || entry===target || groupByEntry.get(entry)?.group!==groupByEntry.get(target)?.group)return;
-      save(()=>({
-        nextBook:{...book,entries:engine().reorderEntry(book.entries,entry.id,book.entries.indexOf(target))},
-        changedCount:1,
-      }),entry.id);
+      save(reserved=>engine().reorderBook(book,entry.id,book.entries.indexOf(target),reserved),entry.id);
     }
     function mount(){
       bar=document.createElement('section');bar.className='outline-controls';bar.dataset.noTranslate='';

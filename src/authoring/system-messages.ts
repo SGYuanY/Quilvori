@@ -15,7 +15,8 @@
   type Task = Input & {startedAt?: string; label?: string; errorCode?: string; httpStatus?: number};
   const LIMIT = 120, KEY = 'quilvori.system-messages.v1';
   const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-  const app = globalThis as unknown as {crypto?: {randomUUID(): string}; TASystemMessages: unknown};
+  const app = globalThis as unknown as {crypto?: {randomUUID(): string}; TASystemMessages: unknown;
+    NIJANAI?:{MODULES:object; CARD_FIELDS:object; ENTRY_FIELDS:object}};
   let sequence = 0;
 
   // Header echoes can arrive as name/value objects in either order, nested
@@ -31,9 +32,64 @@
         /(?:private_key|(?:x[-_](?:goog[-_])?)?api[-_]?key|access_token|authorization)(?:["']\s*[:=]|\s*[:=]\s*[\[{])/i.test(flat)) return '•••';
     return text.replace(/\b(?:x[-_](?:goog[-_])?)?api[-_]key(?:[ \t]*[:=]|[ \t]+)[^\r\n]*/gi,'•••');
   }
+  // Exact request values belong at both boundaries. Heuristics for logs (for
+  // example a long base64-looking word) must never rewrite authored text.
+  function maskValues(value:string, keys:string[], content=false, modelId=false):string {
+    if (!value || !keys.length) return value;
+    const replacement=content ? '[redacted]' : '•••';
+    const ordered=keys.filter(Boolean).sort((a,b)=>b.length-a.length);
+    function mask(text:string) {
+      for (const key of ordered) {
+        if (!text.includes(key)) continue;
+        const ai=app.NIJANAI;
+        const protocol=content && [ai?.MODULES,ai?.CARD_FIELDS,ai?.ENTRY_FIELDS].some(fields=>fields && Object.hasOwn(fields,key));
+        if (key.length>=8 && !protocol) text=text.split(key).join(replacement);
+        else {
+          // Short local placeholders must not change unrelated words, JSON
+          // property names or numeric/boolean fields in a structured result.
+          const literal=key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
+          // Spaces need not surround an ASCII header in Chinese or Japanese.
+          // Keep Latin words intact and reserve path punctuation for model IDs.
+          const scalar=/^(?:true|false|null|-?\d+(?:\.\d+)?)$/.test(key);
+          const ascii=!modelId && !scalar && key.length>1 && /^[\x20-\x7e]+$/.test(key);
+          const word='['+(ascii?'\\p{Script=Latin}':'\\p{L}')+'\\p{N}\\p{M}_'+(modelId?'./':'')+'-]';
+          const syntax=content && scalar ? '|\\s*[,}\\]]' : '';
+          const pattern=key.length>=8 ? literal : '(?<!'+word+')'+literal+'(?!'+word+syntax+')';
+          text=text.replace(new RegExp(pattern,'gu'),(match,offset:number)=>{
+            // Header text that coincides with a protocol property is not
+            // present in the authored value. Unknown property names stay guarded.
+            if(protocol && text[offset-1]==='"' && /^"\s*:/.test(text.slice(offset+match.length)))return match;
+            return replacement;
+          });
+        }
+      }
+      return text;
+    }
+    const text=mask(value);
+    // A key with quotes or backslashes, or an escaped JSON code point, can
+    // survive a literal search. Never reserialize or partly edit the document.
+    let probe=text;
+    for(let depth=0;depth<4 && probe.includes('\\');depth++){
+      const decoded=probe.replace(/\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/g,escape=>JSON.parse('"'+escape+'"'));
+      if (decoded===probe) break;
+      if (mask(decoded)!==decoded) return replacement;
+      probe=decoded;
+    }
+    return text;
+  }
+  function authored(text:string, keys:string[]):string {
+    const masked=maskValues(text,keys,true);
+    // Clearly labelled credential fields and PEMs are unsafe even when the
+    // gateway echoed a value other than the currently selected credential.
+    if (scrubHeaders(masked)!==masked ||
+        /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:api[_ -]?key|authorization|access_token|private_key)\s*[:=]/i.test(masked))
+      return '[redacted]';
+    return masked;
+  }
   function redact(value: unknown, keys: string[] = [], limit = 6000, keepTail = false, modelId = false): string {
     let text = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value) || '';
     // Scrub the complete input before clipping, including a data URI split over several lines.
+    text = maskValues(text,keys,false,modelId);
     text = text.replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/gi, '•••')
       .replace(/data:image\/[\w.+-]+(?:;[\w=.+-]+)*;base64\s*,(?:[A-Za-z0-9+/_=-]|[\r\n])*/gi, '•••')
       .replace(/\bBearer\b(?:[ \t]+[^\s"',;<>)\]}]+)?/gi, '•••');
@@ -44,16 +100,6 @@
       .replace(/^(?:[A-Za-z0-9+/]{60,76}\r?\n){2,}[A-Za-z0-9+/=]*/gm, '•••');
     // A long repository path is a valid model ID, even when it resembles base64.
     if (!modelId) text = text.replace(/[A-Za-z0-9+/_-]{100,}={0,2}/g, '•••');
-    for (const key of keys) {
-      if (!key || !text.includes(key)) continue;
-      // A one-letter local placeholder or a small header value is not a substring
-      // secret inside an unrelated model path, version number or translated word.
-      if (key.length < 8) {
-        const literal = key.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
-        const word = '[\\p{L}\\p{N}\\p{M}_./-]';
-        text = text.replace(new RegExp('(?<!'+word+')'+literal+'(?!'+word+')','gu'),'•••');
-      } else text = text.split(key).join('•••');
-    }
     if (text.length <= limit) return text;
     if (!keepTail) return text.slice(0, limit - 1) + '…';
     const head = Math.floor((limit - 1) / 2);
@@ -64,19 +110,19 @@
     if (filter === 'alerts') return row.severity === 'error' || row.severity === 'warning';
     return row.category === filter;
   }
-  function create(storage?: Storage, credentials: () => string[] = () => [], changed: () => void = () => {}) {
+  function create(storage?: Storage, credentials: (catalog?:boolean) => string[] = () => [], changed: () => void = () => {}) {
     let rows: Message[] = [];
-    const clean = (value: unknown, limit?: number, modelIds = false) => redact(value, credentials(), limit, false, modelIds);
+    const clean = (value: unknown, limit?: number, modelIds = false) => redact(value, credentials(modelIds), limit, false, modelIds);
     // Validate each identifier before joining the list. Multiple legitimate
     // model paths on adjacent lines can otherwise resemble one PEM payload.
-    const cleanModels = (models: unknown[], keys = credentials()) => models
+    const cleanModels = (models: unknown[], keys = credentials(true)) => models
       .filter((id): id is string => typeof id === 'string')
       .map(id => redact(id, keys, Number.MAX_SAFE_INTEGER, false, true));
     function normalize(raw: Input, extraKeys: string[] = []): Message {
-      const keys = [...credentials(), ...extraKeys];
+      const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
+      const keys = [...credentials(catalog), ...extraKeys];
       const text = (value: unknown, limit: number, keepTail = false) => redact(value, keys, limit, keepTail);
       const work = raw.work;
-      const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
       const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
       const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
       return {
@@ -193,5 +239,5 @@
     }
     return {put, task, mark, clear, list, counts, clean, cleanModels};
   }
-  app.TASystemMessages = {create, redact, key: KEY, limit: LIMIT};
+  app.TASystemMessages = {create, redact, maskValues, authored, key: KEY, limit: LIMIT};
 })();

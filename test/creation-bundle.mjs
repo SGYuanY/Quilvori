@@ -129,6 +129,64 @@ test('a fenced illustration in a creation draft does not suppress a real live gr
   ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
 });
 
+test('A08 adopting the remainder of a kit replaces only verified workshop outputs and undoes the migration as one operation',async()=>{
+  const lib=store.emptyLibrary(),[character,world,status,,quick]=kit(lib),t=key=>key;
+  const plans=[character,world,env.NIJANCreation.editDraft(lib,status,{status:builder.createLivePreset('rpg')}),quick];
+  ai.commit(lib,character);ai.commit(lib,world);
+  const card=lib.characters[0];card.embeddedBookId=0;card.system_prompt='Handwritten direction.';
+  const state={lib},prior=builder.createLivePreset('romance');
+  const compiled=builder.compileStatusBar(prior);
+  env.TAUI={state,t};
+  env.TAHistory={commitWorks:async next=>{state.lib=next;}};
+  try{
+    await env.TAStatusLiveEditor.save(lib,card,{spec:prior,rule:true,greeting:true,script:true,embed:true,world:true,
+      destination:'system_prompt'},compiled);
+    const installed=state.lib,old=installed.characters[0],previous=old.statusBar.scriptId;
+    old.stMetadata.extensions.regex_scripts[1].future={flag:false};
+    const before=plain(installed),drafts=plain(plans);
+    let choice='cancel',offered;
+    env.TAUI.ask=async ({actions})=>{offered=actions.map(action=>action.id);return choice;};
+    const propose=()=>bundle.prepareForAdoption(state.lib,plans,'same',t);
+    assert.equal(await propose(),null);
+    assert.deepEqual(plain(offered),['cancel','keep','migrate']);
+    choice='migrate';
+    const {next,receipt}=await propose(),updated=next.characters[0],bar=updated.statusBar;
+    const incoming=builder.compileStatusBar(plans[2].result.status);
+    assert.equal(updated.system_prompt,'Handwritten direction.');
+    assert.equal(updated.first_mes,'Hello\n\n'+incoming.greetingBlock);
+    assert.equal(updated.post_history_instructions,'Keep watch.\n\n'+incoming.promptRule);
+    assert.equal(bar.scriptId,0);assert.equal(bar.worldEntryId,old.statusBar.worldEntryId);
+    assert.equal(store.byId(next.worldBooks[0].entries,bar.worldEntryId).content,incoming.worldEntry.content);
+    assert.equal(store.byId(next.regexScripts,previous).disabled,true);
+    assert.equal(store.byId(next.regexScripts,'0').disabled,false);
+    assert.deepEqual(plain(updated.stMetadata.extensions.regex_scripts.map(s=>s.id)),['old',0]);
+    assert.deepEqual(plain(updated.stMetadata.extensions.regex_scripts[1].future),{flag:false});
+    assert.deepEqual(plain(installed),before);assert.deepEqual(plain(plans),drafts);
+    ai.undo(next,receipt);assert.deepEqual(plain(next),before);
+    for(const edit of [
+      lib=>{lib.characters[0].first_mes+=' (hand edit)';},
+      lib=>{lib.characters[0].stMetadata.extensions.regex_scripts[1].findRegex='/manual/';},
+      lib=>{lib.regexScripts[0].replaceString='Manual script';},
+      lib=>{lib.worldBooks[0].entries.at(-1).content='Manual rule';},
+    ]){
+      state.lib=structuredClone(before);edit(state.lib);
+      const hand=plain(state.lib);
+      choice='migrate';assert.equal(await propose(),null);
+      assert.deepEqual(plain(offered),['cancel','keep']);
+      choice='keep';
+      const kept=await propose();
+      assert.deepEqual(plain(kept.next.characters),hand.characters);
+      assert.deepEqual(plain(kept.next.worldBooks),hand.worldBooks);
+      assert.equal(store.byId(kept.next.regexScripts,0).disabled,true);
+      ai.undo(kept.next,kept.receipt);assert.deepEqual(plain(kept.next),hand);
+    }
+    state.lib=structuredClone(before);
+    env.TAUI.ask=async()=>{state.lib.characters[0].first_mes='Late edit';return 'migrate';};
+    await assert.rejects(propose(),/资料库/);
+    assert.equal(state.lib.characters[0].first_mes,'Late edit');
+  }finally{delete env.TAUI;delete env.TAHistory;}
+});
+
 test('one kit receipt binds zero IDs, preserves opaque data and undoes only that batch',()=>{
   const lib=store.emptyLibrary(),plans=kit(lib),unrelated=plan(lib,'regex',{regex:{scriptName:'Other',findRegex:'x',replaceString:'y'}});
   unrelated.batchId='other';plans.push(unrelated);

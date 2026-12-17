@@ -520,6 +520,58 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
     console.log('A/B '+page+': local trigger diff, token change, exact same input, concurrent streaming, status, responsive layout and refresh passed.');
   }
 
+  async function storyWhileStreaming(){
+    await open('lore');await setupModel();
+    await run(async()=>{
+      const lib=TAStore.emptyLibrary(),spec={title:'航程',theme:'minimal',tagName:'status',
+        fields:[{type:'meter',label:'信任',min:0,max:100,value:10,stepLimit:2}]};
+      const greeting='出海。\n'+TAStatusBuilder.compileStatusBar(spec).greetingBlock;
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'海遥',embeddedBookId:'0',
+        first_mes:'',alternate_greetings:[greeting],statusBar:{version:1,spec}}];
+      lib.worldBooks=[{id:0,name:'港口',entries:[{...TAWorldEditor.createEntry(),id:0,
+        stUid:0,comment:'船期',content:'停航。',constant:true,enabled:true}]},{id:1,name:'别卷',entries:[]}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+      Object.assign(TAUI.state.sel,{character:0,book:0,entry:0});TAUI.renderStage();
+    });
+    await click('[data-ab-toggle]');await input('[data-ab-input]','现在可以出发吗？');
+    async function startPair(){
+      const start=requests.length;
+      await click('[data-ab-run]');const pair=await receive(start,2);
+      for(const item of pair){
+        assert.match(item.body.messages.find(m=>m.role==='assistant').content,/信任 .*10\/100/);
+        stream(item,'等风来。');
+      }
+      await wait(()=>['a','b'].every(k=>document.querySelector('[data-ab-reply='+k+']')?.textContent.includes('等风来。')),'both replies started');
+      return pair;
+    }
+    const old=await startPair(),hasRule=item=>JSON.stringify(item.body.messages).includes('停航。');
+    assert.ok(old.every(hasRule));
+    await run(()=>{TAUI.state.lib.worldBooks[1].name='无关改动';TAUI.markDirty('worldBooks',1);});
+    await click('[data-story-edit]');await input('[data-story-reveal]','出示车票');await input('[data-story-alternative]','保留票据');
+    assert.ok(old.every(item=>!item.res.destroyed),'editing an unrelated book or an unsaved story draft must leave both streams running');
+    await click('[data-story-save]');
+    await wait(()=>!!TAUI.state.lib.worldBooks[0].entries[0].stExtensions?.quilvori_story,'story rule saved');
+    assert.ok(await run(async()=>{await TAUI.flush();return !!(await TALibraryDB.workingState(true)).library.worldBooks[0].entries[0].stExtensions.quilvori_story;}));
+    await poll(()=>old.every(item=>item.res.destroyed),'B07: a committed story condition cancels both live HTTP streams');
+    await available('[data-ab-run]');
+    assert.equal(await text('[data-ab-notice]'),await run(()=>TAUI.t('请重新对比以查看最新改稿。')));
+    const fresh=await startPair(),a=fresh.find(hasRule),b=fresh.find(item=>!hasRule(item));
+    assert.ok(a && b,'only the saved current side obeys the new story condition');
+    const end=n=>'\n<status>\n信任 [0..100]: '+n+'/100\n</status>';
+    stream(b,end(30),true);stream(a,end(10),true);
+    await wait(()=>!!document.querySelector('[data-ab-warnings=b]'),'A/B status analysis');
+    assert.deepEqual(await run(()=>['a','b'].map(k=>Array.from(
+      document.querySelectorAll('[data-ab-warnings='+k+'] [data-ab-warning]'),el=>el.dataset.abWarning))),
+      [['no_change'],['step_exceeded']],'B08: compare the latest reply on each side against its sent alternative greeting');
+    const pending=await startPair();
+    await click('[data-story-edit]');await click('[data-story-remove]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=remove]'),'confirm story removal');
+    await click('#modal-root [data-act=remove]');
+    await poll(()=>pending.every(item=>item.res.destroyed),'B07: removing the condition also cancels the pair');
+    await saved();
+    console.log('B07/B08: a persisted story gate invalidated both live streams, and step/unchanged warnings used the actual fallback greeting.');
+  }
+
   async function clearCanon(){
     await open('check');
     await run(async()=>{
@@ -543,7 +595,7 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
 
   try{
     await seed();await references();await canon();await outline();
-    await compare('characters');await compare('lore');await clearCanon();
+    await compare('characters');await compare('lore');await storyWhileStreaming();await clearCanon();
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     console.log('Ensemble studio: no external requests or console errors. Reduced motion:',
       await run(()=>matchMedia('(prefers-reduced-motion:reduce)').matches));

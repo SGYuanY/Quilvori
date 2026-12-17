@@ -164,8 +164,47 @@ suite('lore-cascade', async ({open, run, wait, click, input, key, win}) => {
   assert.equal((await graphIds()).length,48);
   await click(chip('island'));
   assert.deepEqual(await graphIds(),['239']);
+  // B06. Count full traversals. Wall-clock thresholds would depend on the
+  // machine, and the 48-node drawing limit alone does not bound the scan.
+  await run(()=>{
+    const analyze=TALoreCascade.analyze;
+    window.largeScans=[];
+    TALoreCascade.analyze=(book,...rest)=>{
+      const started=performance.now();
+      const result=analyze(book,...rest);
+      if(book.id==='manual-map')largeScans.push({nodes:result.summary.enabled,edges:result.summary.edges,
+        ms:Math.round(performance.now()-started)});
+      return result;
+    };
+    window.restoreAnalyze=()=>{TALoreCascade.analyze=analyze;};
+  });
+  const frames=()=>run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(largeScans.length)))));
+  const huge=Array.from({length:5000},(_,id)=>({id,comment:'【船队】手记'+id,content:'潮起潮落。',
+    keys:['港口编号'+String(id).padStart(4,'0')],enabled:true}));
+  await openBook('manual-map',huge);
+  assert.equal(await frames(),0,'B06: expanding a 5,000-entry book defers the full scan');
+  const recalculate=panel+' [data-cascade-recalculate]';
+  await click(recalculate);
+  await wait(()=>document.querySelectorAll('.cascade-node').length===48,'manual graph calculation');
+  const stats=await run(()=>largeScans);
+  assert.deepEqual(stats.map(s=>[s.nodes,s.edges]),[[5000,0]]);
+  for(const text of ['潮起。','潮落。']){
+    await input('#lore-editor [data-field=content]',text);
+    assert.equal(await frames(),1,'B06: separate edit frames must not traverse the graph');
+  }
+  assert.ok(await run(q=>document.querySelector(q)?.checkVisibility() && !document.querySelector(q).disabled,recalculate));
+  await click('[data-outline-select="1"]');await choose('#outline-enabled','false');await click('#outline-apply');
+  await wait(()=>TAUI.state.lib.worldBooks[0].entries[1].enabled===false &&
+    document.querySelector('[data-context=links]')?.open,'outline commit with expanded dependencies');
+  assert.equal(await frames(),1,'B06: restoring an open map after batch save cannot rerun the graph');
+  await click(panel+' > summary');await input('#lore-editor [data-field=content]','风平。');
+  assert.equal(await frames(),1,'a collapsed graph stays idle');
+  await run(()=>TAUI.flush());
   await openBook('string-zero',[{id:'00',keys:['wire'],content:'message'},{id:'0',comment:'String zero',keys:['start'],content:'wire'}],0);
   await wait(()=>!!document.querySelector('[data-cascade-node="0"]'),'string zero node');
+  assert.equal(await frames(),1,'changing books never computes the stale book');
+  await run(()=>restoreAnalyze());
+  console.log('B06: 5,000 entries, one requested scan ('+stats[0].ms+' ms), no edit, remount, collapse or book-switch scans.');
   await pointerSelect('0');
   assert.ok(await run(()=>document.querySelector('.cascade-detail-metrics').textContent.includes(TAUI.t('预算为 0，跳过占比计算。'))));
   await click('[data-cascade-jump]');

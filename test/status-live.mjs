@@ -459,3 +459,149 @@ test('long unclosed input has bounded scans and code crossing the preview limit 
   assert.equal(parsed.values.Trust,3);assert.deepEqual(codes(parsed),[]);
   assert.equal(live.applyStatusOverride(text,spec,{Trust:4}),head+block({Trust:4})+tail);
 });
+
+test('A08 destination migration moves only the receipted paragraph, rejects drift and restores the exact old edition',async()=>{
+  const {ctx,state,editor,save,commits}=workshopFixture();
+  await save();
+  const card=state.lib.characters[0],receipt=card.statusBar.written;
+  card.system_prompt='Other instructions.';
+  card.post_history_instructions='Before.\r\n\r\n'+receipt.post_history_instructions.replaceAll('\n','\r\n')+'\r\n\r\nAfter.';
+  const before=plain(state.lib),revision=builder.createLivePreset('rpg');
+  const switched=await save(revision,{destination:'system_prompt'});
+  const moved=state.lib.characters[0],compiled=builder.compileStatusBar(revision);
+  assert.equal(moved.post_history_instructions,'Before.\r\n\r\nAfter.');
+  assert.equal(moved.system_prompt,'Other instructions.\n\n'+compiled.promptRule);
+  assert.equal(moved.first_mes,'Narrative.\n\n'+compiled.greetingBlock);
+  assert.deepEqual(plain(moved.statusBar.written),{system_prompt:compiled.promptRule,first_mes:compiled.greetingBlock});
+  for(const script of ['context-tools','context-assembler'])
+    vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx);
+  const assembled=ctx.TAContextAssembler.assemble({card:moved,book:state.lib.worldBooks[0],greetingIndex:0,budget:4096});
+  const messages=ctx.TAContextAssembler.toModelMessages(assembled).map(row=>row.content).join('\n');
+  assert.ok(messages.includes(compiled.promptRule) && !messages.includes('Keep a promise.'));
+  assert.equal(state.lib.regexScripts.length,2);
+  assert.equal(moved.stMetadata.extensions.regex_scripts[1].id,card.statusBar.scriptId);
+  await editor.undo(state.lib,switched.receipt);
+  assert.deepEqual(plain(state.lib),before);
+  for(const drift of [
+    text=>text.replace('Keep a promise.','Handwritten.'),
+    text=>text+'\n\n'+receipt.post_history_instructions,
+    text=>text+'\n\n'+receipt.first_mes,
+  ]){
+    state.lib=structuredClone(before);
+    state.lib.characters[0].post_history_instructions=drift(card.post_history_instructions);
+    const preserved=plain(state.lib);
+    await assert.rejects(save(revision,{destination:'system_prompt'}),{code:'status-text-edited'});
+    assert.deepEqual(plain(state.lib),preserved);assert.equal(commits.length,3);
+  }
+});
+
+test('A08 moving only the prompt leaves a shared book intact and retires its verified old rule for this card',async()=>{
+  for(const initial of [spec,builder.createPreset('romance')]){
+    const {ctx,state,editor,save}=workshopFixture();
+    await save(initial);
+    state.lib.characters.push({id:'reader',name:'Peer',embeddedBookId:0});
+    const before=plain(state.lib),revision=builder.createLivePreset('rpg');
+    const old=builder.compileStatusBar(initial),current=builder.compileStatusBar(revision);
+    const flags={destination:'system_prompt',world:false,greeting:false,embed:false,script:false};
+    const changed=await save(revision,flags);
+    const {characters:[card],worldBooks:[book]}=state.lib;
+    assert.deepEqual(plain(book),before.worldBooks[0]);
+    assert.equal(book.entries[1].enabled,true);
+    for(const script of ['context-tools','context-assembler'])
+      vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx);
+    const assembled=ctx.TAContextAssembler.assemble({card,book,greetingIndex:0,budget:4096});
+    const wire=ctx.TAContextAssembler.toModelMessages(assembled).map(row=>row.content).join('\n');
+    assert.ok(wire.includes(current.promptRule));
+    assert.ok(!wire.includes(old.worldEntry.content),'no old protocol in the world context');
+    assert.equal(ctx.TAFormats.characterToCard(card,book).data.character_book.entries[1].enabled,false);
+    const manual=structuredClone(book);
+    manual.entries[1].content='Edited after migration.';
+    assert.equal(ctx.TAFormats.statusBook(card,manual).entries[1].enabled,true,'never suppress a subsequent hand edit');
+    await editor.undo(state.lib,changed.receipt);
+    assert.deepEqual(plain(state.lib),before);
+    state.lib.worldBooks[0].entries[1].content='Edited before migration.';
+    const protectedData=plain(state.lib);
+    await assert.rejects(save(revision,flags),{code:'status-text-edited'});
+    assert.deepEqual(plain(state.lib),protectedData);
+  }
+});
+
+test('A09 tolerant readings report actual regex compatibility and preserve unconsumed lines during overrides',()=>{
+  const status=specOf({type:'meter',label:'HP',value:30,min:0,max:100},mood());
+  const {greetingBlock:good,regexScript:script}=builder.compileStatusBar(status);
+  const engine=env.TAFormats.createRegexEngine(key=>key),meterRow='HP [0..100]: 30/100';
+  const extra=good.replace('Mood: Calm','Mood: Calm\n  Weather: Rain  \nMood: Also written.');
+  for(const [text,expected] of [[good,[]],[good.replace('30/100','30'),[]],[extra,['render_mismatch']],
+    [good.replace(meterRow+'\nMood: Calm','Mood: Calm\n'+meterRow),['render_mismatch']],
+    [good.replace('Mood:','Mood：'),['render_mismatch']],[good.replace(meterRow,'HP: 30'),['render_mismatch']],
+    [good.replace('30/100','30/200'),['ceiling_mismatch']]]){
+    const parsed=live.parseStatusBlock(text,status);
+    const native=engine.regexTrial(script.findRegex,text,script.replaceString);
+    assert.equal(parsed.renderable,native.matches.length===1,text);
+    assert.equal(parsed.values.HP,30);assert.equal(parsed.values.Mood,'Calm');
+    assert.deepEqual(codes(parsed),expected,text);
+  }
+  for(const original of [extra,extra.replaceAll('\n','\r\n'),extra.replace('Mood: Calm','\n\nMood: Calm')]){
+    const after=live.applyStatusOverride(original,status,{HP:35});
+    assert.equal(after,original.replace('30/100','35/100'));
+    assert.equal(live.parseStatusBlock(after,status).values.HP,35);
+  }
+});
+
+test('A06 JSON round trip retains the local rule only for a unique native UID, including an unnumbered row',async()=>{
+  const {ctx,editor,state,save}=workshopFixture();
+  await save();
+  const rule=state.lib.worldBooks[0].entries[1],owner=plain(rule.workSource);
+  const initial=state.lib.worldBooks[0].entries[0];
+  initial.stUid='1';
+  const controls={'#json-back':{},'#json-box':{}};
+  const host={querySelector:key=>controls[key]},stage={querySelector:()=>host};
+  Object.assign(ctx.TAUI,{renderStage(){},esc:value=>value,toast:message=>assert.fail(message)});
+  ctx.TAI18n={prefs:{jsonMode:true}};
+  vm.runInContext(readFileSync(new URL('../js/work-editor-tools.js',import.meta.url),'utf8'),ctx);
+  async function roundTrip(edit){
+    const book=state.lib.worldBooks[0],native=ctx.TAFormats.bookToWorldInfo(book);
+    ctx.TAWorkEditorTools.mountJson(stage,'book',book);
+    assert.equal(native.entries['0'].content,rule.content);
+    edit(native);controls['#json-box'].value=JSON.stringify(native);
+    await controls['#json-back'].onclick();
+  }
+  for(const edit of [()=>{},native=>{native.entries[1].content='Only the sibling changed.';}]){
+    await roundTrip(edit);
+    const {lib}=state,card=lib.characters[0],entry=ctx.TAStore.byId(lib.worldBooks[0].entries,rule.id);
+    assert.deepEqual(plain(entry.workSource),owner);
+    await editor.save(lib,card,editor.load(lib,card),builder.compileStatusBar(spec));
+    assert.equal(state.lib.worldBooks[0].entries.length,2);
+    assert.equal(state.lib.characters[0].statusBar.worldEntryId,rule.id);
+  }
+  await roundTrip(native=>{native.entries[1].uid='0';native.entries[1].workSource=owner;});
+  assert.equal(state.lib.worldBooks[0].entries.some(entry=>entry.workSource?.statusBar),false);
+});
+
+test('A07 a shared-book write requires confirmation and each model turn receives only its own generated rules',async()=>{
+  const {ctx,editor,state,save,commits}=workshopFixture();
+  const lib=state.lib,card=lib.characters[0];
+  lib.characters.push({id:'peer',name:'Reader',source:{embeddedBookId:0}});
+  const original=plain(lib);
+  assert.deepEqual(Array.from(editor.otherReaders(lib,card),row=>row.name),['Reader']);
+  await assert.rejects(save(),{code:'status-shared-book'});
+  assert.deepEqual(plain(state.lib),original);assert.equal(commits.length,0);
+  await editor.save(lib,card,{spec,world:true},builder.compileStatusBar(spec),{allowSharedBook:true});
+  const library=state.lib,book=library.worldBooks[0];
+  book.entries[0].constant=true;book.entries[1].content='Score UP';
+  book.entries.push({...book.entries[1],id:2,workSource:{statusBar:true,bookId:'0',characterId:'peer'},content:'Score DOWN'});
+  const before=plain(library);
+  for(const script of ['prompt-presets','story-rules','story-turn','png','st-bundle','context-tools','context-assembler','playtest'])
+    vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),ctx);
+  for(const reader of library.characters){
+    const session=ctx.TAPlaytest.createSession({cardId:reader.id,bookId:'0',budget:4096},reader);
+    const expected=reader.id===0?'Score UP':'Score DOWN',other=reader.id===0?'Score DOWN':'Score UP';
+    const turn=ctx.TAPlaytest.buildTurn(session,library);
+    const assembled=ctx.TAContextAssembler.assemble({card:reader,book,budget:4096});
+    for(const messages of [turn.modelMessages,ctx.TAContextAssembler.toModelMessages(assembled)]){
+      const sent=messages.map(message=>message.content).join('\n');
+      assert.ok(sent.includes(expected) && sent.includes('Keep me.') && !sent.includes(other),sent);
+    }
+  }
+  assert.deepEqual(plain(library),before);
+});

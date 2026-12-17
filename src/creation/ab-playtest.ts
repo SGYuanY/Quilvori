@@ -2,7 +2,7 @@
 (() => {
   type Id = WorkId;
   type Card = LibraryCard & {id:Id; embeddedBookId?:Id|null; source?:{embeddedBookId?:Id|null};
-    statusBar?:{version?:number; spec?:unknown}};
+    statusBar?:{version?:number; spec?:unknown; scriptId?:Id}};
   type Book = LibraryBook & {id:Id; entries:LibraryEntry[]};
   type Library = {characters:Card[]; worldBooks:Book[]; personas?:{id:Id}[]; promptPresets?:{id:Id}[]};
   type Selection = {cardId?:Id|null; bookId?:Id|null; personaId?:Id|null; presetId?:Id|null; greetingIndex?:number;
@@ -10,11 +10,13 @@
   type Message = {role:'user'|'assistant'|'system'; content:string};
   type Hit = {entry:LibraryEntry; hits?:string[]; secondary?:string[]; reason?:string};
   type Assembly = {totalTokens:number; contextWindow:number; overLimit:boolean;
+    blocks:{category:string;role:string;included:boolean;text:string}[];
     simulation:{selected:Hit[]; skipped:Hit[]; verifyInST:{entry:LibraryEntry; reasons:string[]}[]; budgetUsed:number; limit:number}};
   type Warning = {code:string; level:string; key?:string; label?:string};
   type Status = {values:Record<string,string|number>; stages:Record<string,StatusStage|null>; warnings:Warning[]; found:boolean};
   const app=globalThis as typeof globalThis & {
-    TAStore:{byId<T extends {id:Id}>(rows:readonly T[]|undefined,id:unknown):T|null; sameId(a:unknown,b:unknown):boolean};
+    TAStore:{byId<T extends {id:Id}>(rows:readonly T[]|undefined,id:unknown):T|null; sameId(a:unknown,b:unknown):boolean;
+      sameValue(a:unknown,b:unknown):boolean};
     TAStBundle?:{stickerBook(lib:Library,card:Card|null,book:Book|null):Book|null};
     TAStoryTurn?:{captureScene(trace:{speaker:string;messages:{mes:string;is_user:boolean}[]}):unknown};
     TAContextAssembler:{assemble(input:Selection & {card:Card|null;book:Book|null;messages:Message[];storyScene?:unknown;
@@ -22,7 +24,7 @@
     TAPlaytest:{greetingsOf(card:Card|null):{index:number;text:string}[]};
     TAStatusAI:{validateManual(raw:unknown):StatusBarSpec};
     TAStatusLive:{inferSpecFromText(text:string):StatusBarSpec|null; fieldKeys(spec:StatusBarSpec):string[];
-      parseStatusBlock(text:string,spec:StatusBarSpec):Status};
+      analyzeTimeline(messages:Message[],spec:StatusBarSpec):Status[]};
   };
 
   function resolve<T extends {id:Id}>(rows:T[]|undefined,id?:Id|null) {
@@ -71,8 +73,20 @@
     const verify=new Map(simulation.verifyInST.map(row=>[row.entry,row.reasons]));
     const evidence=({entry,hits,secondary,reason}:Hit)=>({id:entry.id,name:entry.comment || String(entry.id),
       reason:reason || '',keywords:[...(hits || []),...(secondary || [])],verify:verify.get(entry) ?? []});
-    return {modelMessages:app.TAContextAssembler.toModelMessages(assembled),totalTokens,overLimit,contextWindow:assembled.contextWindow,
+    // Read only the assistant's dialogue block after macro and outlet expansion.
+    // Examples and depth injections may also have the assistant role.
+    const opening=assembled.blocks.find(block=>block.included && block.category==='dialogue' && block.role==='assistant');
+    return {cardId:work.cardId,bookId:work.bookId,statusInput:statusInput(card,opening?.text ?? '',true),
+      modelMessages:app.TAContextAssembler.toModelMessages(assembled),totalTokens,overLimit,contextWindow:assembled.contextWindow,
       budgetUsed:simulation.budgetUsed,limit:simulation.limit,selected:simulation.selected.map(evidence),skipped:simulation.skipped.map(evidence)};
+  }
+  // A is frozen. Recheck the current side only, without concatenating role
+  // labels into the text or treating unrelated metadata as a prompt change.
+  function currentInput(sent:ReturnType<typeof assemble>,lib:Library,selection:Selection,userMessage:string){
+    const work=works(lib,selection.cardId ?? null,selection.bookId);
+    const now=assemble(work,lib,selection,userMessage);
+    const same=app.TAStore.sameValue;
+    return same(sent.modelMessages,now.modelMessages) && same(sent.statusInput,now.statusInput);
   }
 
   // Two linear passes keep a readable changed span even for long, almost identical prompts.
@@ -101,19 +115,31 @@
       context:textDiff(context(a.modelMessages),context(b.modelMessages))};
   }
 
-  function specOf(card:Card|null,reply:string){
+  function statusInput(card:Card|null,greeting:string,sent=false){
     const saved=card?.statusBar;
+    let spec:StatusBarSpec|null=null;
     if(saved?.spec && (saved.version===undefined || saved.version===1)){
-      try{return app.TAStatusAI.validateManual(saved.spec);}catch{/* Incompatible metadata remains untouched. */}
+      try{spec=app.TAStatusAI.validateManual(saved.spec);}catch{/* Incompatible metadata remains untouched. */}
     }
-    return app.TAStatusLive.inferSpecFromText(card?.first_mes || '') ?? app.TAStatusLive.inferSpecFromText(reply);
+    return {greeting,spec:spec ?? app.TAStatusLive.inferSpecFromText(greeting),
+      checkLayout:sent || !!greeting || saved?.scriptId!=null};
   }
-  function compareReplies(baselineCard:Card|null,liveCard:Card|null,replyA:string,replyB:string){
-    const ownA=specOf(baselineCard,replyA),ownB=specOf(liveCard,replyB);
+  type StatusInput=ReturnType<typeof statusInput>;
+  function latest(input:StatusInput,reply:string,spec:StatusBarSpec){
+    const messages:Message[]=[];
+    if(input.greeting)messages.push({role:'assistant',content:input.greeting});
+    messages.push({role:'assistant',content:reply});
+    const result=app.TAStatusLive.analyzeTimeline(messages,spec).at(-1)!;
+    // A detached value comparison with no opening or installed script still
+    // exposes renderable, but does not diagnose a nonexistent renderer.
+    return input.checkLayout ? result : {...result,warnings:result.warnings.filter(w=>w.code!=='render_mismatch')};
+  }
+  function compareTurns(left:StatusInput,right:StatusInput,replyA:string,replyB:string){
+    const live=app.TAStatusLive,text=textDiff(replyA,replyB);
+    const ownA=left.spec ?? live.inferSpecFromText(replyA),ownB=right.spec ?? live.inferSpecFromText(replyB);
     const specA=ownA ?? ownB,specB=ownB ?? ownA;
-    const text=textDiff(replyA,replyB),live=app.TAStatusLive;
     if(!specA || !specB)return {text,status:null};
-    const a=live.parseStatusBlock(replyA,specA),b=live.parseStatusBlock(replyB,specB);
+    const a=latest(left,replyA,specA),b=latest(right,replyB,specB);
     const keys=new Set([...live.fieldKeys(specA),...live.fieldKeys(specB)]);
     const fields=Array.from(keys,key=>{
       const valueA=a.values[key],valueB=b.values[key];
@@ -127,5 +153,9 @@
     };
     return {text,status:{a,b,fields,warnings:{added:difference(b.warnings,a.warnings),removed:difference(a.warnings,b.warnings)}}};
   }
-  Object.assign(globalThis,{TAAbPlaytest:{captureBaseline,compareAssembly,compareReplies}});
+  function compareReplies(baselineCard:Card|null,liveCard:Card|null,replyA:string,replyB:string){
+    const input=(card:Card|null)=>statusInput(card,app.TAPlaytest.greetingsOf(card)[0]?.text ?? '');
+    return compareTurns(input(baselineCard),input(liveCard),replyA,replyB);
+  }
+  Object.assign(globalThis,{TAAbPlaytest:{captureBaseline,compareAssembly,compareReplies,compareTurns,currentInput}});
 })();

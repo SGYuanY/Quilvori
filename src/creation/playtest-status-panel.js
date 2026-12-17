@@ -8,6 +8,7 @@
   const problems={
     missing_block:'缺少状态块',unclosed_block:'状态块标签未闭合',multiple_blocks:'发现多个状态块，已取最后一个。',
     missing_field:'缺少字段',invalid_number:'数值格式无效',out_of_range:'数值超出范围',
+    render_mismatch:'布局与显示正则不匹配，请检查多余行、字段顺序、半角冒号与固定范围。',ceiling_mismatch:'数值上限与状态栏规格不一致。',
     invalid_enum:'不在允许的选项中',step_exceeded:'超出单轮最大变化幅度',no_change:'本轮所有变量均无变化。',
   };
   const levels={warning:'警告',error:'错误',info:'提示'};

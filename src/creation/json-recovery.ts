@@ -181,44 +181,52 @@
     return {payload, discarded, closed, openFence};
   }
 
-  // Longest exact suffix/prefix match in linear time. Single punctuation marks
-  // (especially adjacent closing braces) are commonly real, repeated syntax.
+  // Longest exact suffix/prefix match in linear time, counted in code points.
+  // The UTF-16 bound only limits how much of each fragment we have to inspect.
   function join(prefix: string, tail: string) {
     const n = Math.min(prefix.length,tail.length);
     if (!n) return prefix + tail;
-    const pattern = tail.slice(0,n), failure = new Uint32Array(n);
+    const pattern = Array.from(tail.slice(0,n)), failure = new Uint32Array(pattern.length);
     let matched = 0;
-    for (let i = 1; i < n; i++) {
+    for (let i = 1; i < pattern.length; i++) {
       while (matched && pattern[matched] !== pattern[i]) matched = failure[matched-1]!;
       if (pattern[matched] === pattern[i]) matched++;
       failure[i] = matched;
     }
     matched = 0;
-    for (let i = prefix.length - n; i < prefix.length; i++) {
-      while (matched && pattern[matched] !== prefix[i]) matched = failure[matched-1]!;
-      if (pattern[matched] === prefix[i]) matched++;
+    for (const ch of prefix.slice(-n)) {
+      while (matched && pattern[matched] !== ch) matched = failure[matched-1]!;
+      if (pattern[matched] === ch) matched++;
     }
-    const overlap = matched >= 2 && /[^\s}\]]/.test(pattern.slice(0,matched)) ? matched : 0;
-    const joined = prefix + tail.slice(overlap);
-    if (matched === 1 && /[",:]/.test(tail[0]!)) {
-      // A repeated quote may also delimit an intentionally empty value.
-      // Drop one punctuation mark only if the ordinary join is invalid.
-      try { parse(joined); }
-      catch {
-        const alternate = prefix + tail.slice(1);
-        try { parse(alternate); return alternate; } catch { /* Need more text. */ }
+    let joined = prefix + tail;
+    const fenced=/\x60{3}|~{3}/.test(prefix) && !prefix.trimStart().startsWith('{');
+    function completed(value:string) {
+      // An omitted final fence is safe to unwrap only if everything after the
+      // single opener parses, including when a punctuation seam is repaired.
+      if (fenced && [...value.matchAll(/\x60{3}|~{3}/g)].length === 1) {
+        const body=envelope(value,false,true);
+        decode(body);
+        return body;
+      }
+      parse(value);
+      return value;
+    }
+    const echo = pattern.slice(0,matched).join('');
+    if (/[^\s}\]]/.test(echo) && (matched >= 2 || /[",:]/.test(echo))) {
+      const alternate = prefix + tail.slice(echo.length);
+      // Short repetitions can be authored text, including two adjacent emoji
+      // or the pair of quotes around an empty value. Only repair an unambiguous
+      // seam. Longer repeated anchors retain the provider-echo behavior.
+      if (matched >= 5) joined = alternate;
+      else {
+        try { return completed(joined); }
+        catch {
+          try { return completed(alternate); } catch { return joined; }
+        }
       }
     }
-    // A provider may omit the closing Markdown fence on continuation. Unwrap
-    // only a single known opener; the whole remaining body must still parse.
-    if (/\x60{3}|~{3}/.test(prefix) && !prefix.trimStart().startsWith('{')) {
-      try {
-        if ([...joined.matchAll(/\x60{3}|~{3}/g)].length===1) {
-          const body = envelope(joined,false,true);
-          decode(body);
-          return body;
-        }
-      } catch { /* Keep the full fragment for the next attempt. */ }
+    if (fenced) {
+      try { return completed(joined); } catch { /* Keep the fragment for the next attempt. */ }
     }
     return joined;
   }

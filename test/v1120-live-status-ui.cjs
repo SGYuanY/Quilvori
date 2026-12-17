@@ -186,7 +186,42 @@ suite('v1120-live-status',async({win,open,run,click,input,wait,download})=>{
     assert.deepEqual(await snapshot(),original);
     console.log('Workshop: live presets, custom fields and exact reload, constant world entry, script history, failed save and atomic undo passed.');
 
-// The previous script may lag behind a deliberately book-only edit.
+    await click('[data-sb-load]');await select('[data-sb-destination]','system_prompt');
+    await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=migrate]'),'choose status destination migration');
+    await click('#modal-root [data-act=migrate]');
+    await wait(()=>TAUI.state.lib.characters[0].statusBar.destination==='system_prompt' &&
+      !document.querySelector('[data-status-builder]').inert && TAUI.state.save==='saved','status destination moved');
+    const moved=(await snapshot()).characters[0];
+    assert.equal(moved.post_history_instructions,instruction);
+    assert.equal(moved.system_prompt,prompt);
+    assert.deepEqual(moved.statusBar.written,{first_mes:greeting,system_prompt:prompt});
+    await click('[data-sb-undo]');
+    await wait(()=>!document.querySelector('[data-status-builder]').inert && document.querySelector('[data-sb-receipt]').hidden,'undo status move');
+    assert.deepEqual(await snapshot(),original);
+    console.log('A08: migrated the workshop prompt and restored the previous destination with a single undo.');
+
+    await click('[data-sb-load]');await select('[data-sb-destination]','system_prompt');
+    await input(row(1)+'[data-sb-rule]','New rules for this card only.');
+    await click('[data-sb-world]');await click('[data-sb-apply]');
+    await wait(()=>document.querySelector('#modal-root')?.textContent.includes('skip the superseded rule'),'explain the card-only migration');
+    await click('#modal-root [data-act=migrate]');
+    await wait(()=>TAUI.state.lib.characters[0].statusBar.skipWorldEntry===true &&
+      !document.querySelector('[data-status-builder]').inert && TAUI.state.save==='saved','preserve original rule in the book');
+    const cardOnly=await snapshot();
+    assert.deepEqual(cardOnly.worldBooks,original.worldBooks);
+    const activeRules=await run(lib=>{
+      const card=lib.characters[0],book=lib.worldBooks[0];
+      const assembled=TAContextAssembler.assemble({card,book,greetingIndex:0,budget:4096});
+      return TAContextAssembler.toModelMessages(assembled).map(row=>row.content).join('\n');
+    },cardOnly);
+    assert.ok(activeRules.includes('New rules for this card only.') && !activeRules.includes(rule));
+    await click('[data-sb-undo]');
+    await wait(()=>!document.querySelector('[data-status-builder]').inert && document.querySelector('[data-sb-receipt]').hidden,'undo card-only move');
+    assert.deepEqual(await snapshot(),original);
+    console.log('A08: moving only the card prompt skipped the superseded rule without changing the source book.');
+
+    // The previous script may lag behind a deliberately book-only edit.
     // Reload to require a durable historical match, then resave the first edition.
     await click('[data-sb-load]');
     for(const q of ['[data-sb-choice=rule]','[data-sb-choice=greeting]','[data-sb-choice=script]','[data-sb-embed]'])await click(q);
@@ -392,6 +427,21 @@ suite('v1120-live-status',async({win,open,run,click,input,wait,download})=>{
     assert.deepEqual(published.regexScripts,baseline.regexScripts);
     assert.deepEqual(published.worldBooks,baseline.worldBooks);
     console.log('A02: the duplicate owns a private status script. The original card, global script and book are unchanged.');
+
+    // A07. A shared book must list its other readers before a new rule is saved.
+    await click('[data-sb-world]');await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=card]'),'shared-book scope');
+    assert.match(await text('#modal-root p[data-no-translate]'),/Mara \(#0\)/);
+    assert.ok(await run(()=>document.activeElement===document.querySelector('#modal-root [data-act=card]')));
+    await click('#modal-root [data-act=no]');
+    assert.deepEqual((await snapshot()).worldBooks,baseline.worldBooks);
+    await click('[data-sb-apply]');
+    await wait(()=>!!document.querySelector('#modal-root [data-act=card]'),'choose card-only rules');
+    await click('#modal-root [data-act=card]');
+    await wait(id=>TAUI.state.save==='saved' && !document.querySelector('[data-sb-world]').checked &&
+      !!TAStore.byId(TAUI.state.lib.characters,id).statusBar.written.post_history_instructions,'rule saved to the card only',duplicateId);
+    assert.deepEqual((await snapshot()).worldBooks,baseline.worldBooks);
+    console.log('A07: shared readers are visible. Cancelling and writing to the card only both leave the shared book intact.');
 
     // A03. A body conflict is visible and atomic. The duplicate entry belongs to its author.
     const selectRule=()=>run(id=>TAUI.openAddress(TASearch.href({kind:'entry',id,parentId:0,field:'content'})),managed.id);

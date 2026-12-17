@@ -149,7 +149,79 @@
     unique(state.limits,row=>entity(row.kind,root.TAStore.idKey(row.id)),'limits');unique(state.records,r=>r.id,'records');
     return state;
   }
-  function remapWork(row,kind,ref) {
+  // Only operate on a detached work or snapshot. Work IDs live in separate
+  // namespaces, and an entry ID is meaningful only inside its resolved book.
+  function remapStatus(row,kind,ref,entryById,privateId) {
+    const {sameId}=root.TAStore;
+    if(kind==='worldBooks'){
+      for(const entry of row.entries || []){
+        const source=entry.workSource;
+        if(source?.statusBar!==true)continue;
+        const owner=id(source.characterId) && ref('characters',source.characterId);
+        if(id(owner)){
+          source.characterId=owner;source.bookId=row.id;
+        }else{
+          // A single-work copy omits other readers. Preserve the rule as
+          // disabled text without claiming it for the newly restored card.
+          entry.enabled=false;delete entry.workSource;
+        }
+      }
+      return;
+    }
+    const bar=row.statusBar;
+    if(kind!=='characters' || bar?.version!==1)return;
+    if(id(bar.bookId) || id(bar.worldEntryId) || bar.writeWorldEntry){
+      const bookId=id(bar.bookId)?ref('worldBooks',bar.bookId):row.embeddedBookId ?? row.source?.embeddedBookId;
+      const entry=id(bookId) && id(bar.worldEntryId) ? entryById(bookId,bar.worldEntryId) : null;
+      if(id(bookId))bar.bookId=bookId;else delete bar.bookId;
+      if(entry?.workSource?.statusBar===true && sameId(entry.workSource.characterId,row.id) && sameId(entry.workSource.bookId,bookId)){
+        bar.worldEntryId=entry.id;
+      }else if(privateId){
+        delete bar.worldEntryId;delete bar.worldEntrySnapshot;bar.writeWorldEntry=false;
+      }else if(entry)bar.worldEntryId=entry.id;
+    }
+    if(!id(bar.scriptId))return;
+    const scripts=row.stMetadata?.extensions?.regex_scripts,from=bar.scriptId;
+    const embedded=Array.isArray(scripts)?scripts.filter(script=>sameId(script?.id,from)):[];
+    let to=ref('regexScripts',from);
+    if(!id(to) && privateId && embedded.length===1)to=privateId(from);
+    if(!id(to) || embedded.length>1 || (Array.isArray(scripts) && scripts.some(s=>!sameId(s?.id,from) && sameId(s?.id,to)))){
+      delete bar.scriptId;
+      return;
+    }
+    bar.scriptId=to;
+    if(embedded.length)embedded[0].id=to;
+  }
+  // Splitting just the card must not grant the copy control over a retained
+  // local script or rule. Reuse the private assignment for its history.
+  function isolateStatusCopies(library,local,maps) {
+    if(!maps.get('characters')?.size)return;
+    const {idKey,byId,sameId,uid}=root.TAStore;
+    const targets=new Set([...maps.get('characters').values()].map(idKey));
+    const retained=new Set(local.regexScripts.map(row=>idKey(row.id)));
+    const globalIds=new Set(library.regexScripts.map(row=>idKey(row.id))),used=new Set(globalIds);
+    const privateIds=new Map();
+    function isolate(card){
+      if(!targets.has(idKey(card.id)) || card.statusBar?.version!==1)return;
+      const rows=card.stMetadata?.extensions?.regex_scripts;
+      if(Array.isArray(rows))for(const row of rows)used.add(idKey(row?.id));
+      remapStatus(card,'characters',(kind,value)=>{
+        if(kind==='regexScripts')return !retained.has(idKey(value)) && globalIds.has(idKey(value))?value:undefined;
+        return sameId(value,card.embeddedBookId ?? card.source?.embeddedBookId)?value:undefined;
+      },(book,entry)=>byId(byId(library.worldBooks,book)?.entries || [],entry),from=>{
+        const key=entity(idKey(card.id),idKey(from));
+        if(!privateIds.has(key)){
+          let next;
+          do{next=uid('rx');}while(used.has(idKey(next)));
+          used.add(idKey(next));privateIds.set(key,next);
+        }
+        return privateIds.get(key);
+      });
+    }
+    for(const card of library.characters)isolate(card);
+    return isolate;
+  }
+  function remapWork(row,kind,ref,entryById) {
     if(kind==='regexScripts')return;
     function prop(obj,k,collection){if(obj && obj[k]!=null)obj[k]=ref(collection,obj[k]);}
     if(kind==='personas'){
@@ -161,8 +233,9 @@
       if(Array.isArray(row.expressionAssetIds))row.expressionAssetIds=row.expressionAssetIds.map(v=>ref('assets',v));
     }else prop(row,'coverAssetId','assets');
     prop(row,'stickerPackId','stickerPacks');
+    remapStatus(row,kind,ref,entryById);
   }
-  function merge(local,incoming,library,maps=new Map()) {
+  function merge(local,incoming,library,maps=new Map(),isolateStatus) {
     const out=structuredClone(local), copies=[], batchMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map();
@@ -181,6 +254,12 @@
     const localId=(kind,id)=>owners.get(entity(kind,idKey(id))) ?? id;
     const incomingId=(kind,id)=>maps.get(kind)?.get(idKey(id)) ?? localId(kind,id);
     const entryIndexes=new Map();
+    function entryById(bookId,id){
+      const entries=bookEntries.get(bookId);
+      if(!entries)return;
+      if(!entryIndexes.has(bookId))entryIndexes.set(bookId,new Map(entries.map(e=>[idKey(e.id),e])));
+      return entryIndexes.get(bookId).get(idKey(id));
+    }
     const nativeKey=root.TAStore.personaIdentity;
     const nativeOwners=new Map((library.personas || []).map(work=>[nativeKey(work),work.id]));
     const byPersonaId=new Map((library.personas || []).map(work=>[idKey(work.id),work]));
@@ -207,13 +286,9 @@
     function alignSnapshot(row,resolveId,personas){
       row.id=row.kind==='personas'?personaVersion(row,resolveId,personas):resolveId(row.kind,row.id);
       row.value.id=row.id;
-      remapWork(row.value,row.kind,resolveId);
-      const entries=row.kind==='worldBooks' && bookEntries.get(row.id);
-      if(entries){
-        if(!entryIndexes.has(row.id))entryIndexes.set(row.id,new Map(entries.map(e=>[idKey(e.id),e.id])));
-        const index=entryIndexes.get(row.id);
-        for(const entry of row.value.entries || [])entry.id=index.get(idKey(entry.id)) ?? entry.id;
-      }
+      remapWork(row.value,row.kind,resolveId,entryById);
+      if(row.kind==='characters' && resolveId===incomingId)isolateStatus?.(row.value);
+      if(row.kind==='worldBooks')for(const entry of row.value.entries || [])entry.id=entryById(row.id,entry.id)?.id ?? entry.id;
       return row;
     }
     const keyName=(id,n)=>n===0?id:String(id)+'~backup'+(n===1?'':n);
@@ -253,7 +328,7 @@
           const occupied=new Set(library[kind].map(x=>String(x.id)));
           for(const row of others)if(collections[row.plan.task]===kind)occupied.add(String(row.plan.operations[0].value.id));
           const initial=w.id;
-          w.id=available(w.id,occupied);remapWork(w,kind,incomingId);
+          w.id=available(w.id,occupied);remapWork(w,kind,incomingId,entryById);
           if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
           if(p.creationInput)for(const [k,bucket] of [['cardId','characters'],['bookId','worldBooks']]){
             const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);
@@ -352,5 +427,5 @@
   function transfer(baseline,state,mode){
     return {expected:baseline.token,data:materialize(state),epoch:root.TAStore.uid('restore'),mode};
   }
-  root.TAWorkBackup={normalize,merge,transfer,readSnapshot:snapshot,missingVersions};
+  root.TAWorkBackup={normalize,merge,transfer,readSnapshot:snapshot,missingVersions,remapStatus,isolateStatusCopies};
 })(globalThis);

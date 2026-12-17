@@ -449,7 +449,7 @@ function createCardWorldFormats(resourceSource) {
             throw invalidEntries();
         const rows = Object.entries(source);
         const standalone = isRecord(source) && rows.every(([key]) => /^(0|[1-9]\d*)$/.test(key));
-        return rows.map(([key, raw]) => {
+        const entries = rows.map(([key, raw]) => {
             if (!looksLikeEntry(raw))
                 throw invalidEntries();
             const embedded = !standalone && (fromCharacterBook || Object.hasOwn(raw, 'insertion_order') || Object.hasOwn(raw, 'secondary_keys'));
@@ -495,6 +495,30 @@ function createCardWorldFormats(resourceSource) {
                 ...(Object.hasOwn(entry, 'category') || Object.hasOwn(nativeExtensions, 'realmweave_category')
                     ? { category: entryText(entry.category ?? nativeExtensions.realmweave_category) } : {}),
             };
+        });
+        // The keys of a native World Info map enumerate UIDs, not display slots.
+        // For ties and invalid hints keep the original stable source order.
+        const positions = entries.map((entry, index) => {
+            const display = numericUid(entry.stSettings?.displayIndex);
+            return { index, rank: display !== undefined && display >= 0 ? display : index };
+        }).sort((a, b) => a.rank - b.rank || a.index - b.index);
+        if (positions.every((row, i) => row.index === i))
+            return entries;
+        // A missing embedded ID means the original array slot, even after an
+        // explicitly numbered row. Keep explicit IDs if a malformed file collides.
+        if (Array.isArray(source)) {
+            const explicit = new Set(entries.map(row => row.stUid));
+            entries.forEach((entry, index) => {
+                if (entry.stUid == null && !explicit.has(index))
+                    entry.stUid = index;
+            });
+        }
+        const numbers = entryNumbers(entries);
+        return positions.map(({ index }) => {
+            const entry = entries[index];
+            if (entry.stUid == null)
+                entry.stUid = numbers[index];
+            return entry;
         });
     }
     function worldInfoToBook(json, fallbackName = '', fromCharacterBook = false) {
@@ -715,11 +739,21 @@ async function backupBlob(packet) {
     }));
   }
 
+  // The standalone JSON editor accepts extension fields. Native sync and
+  // single-file packs deliberately use the narrower regexToExport schema.
+  const localRegexFields=['workSource','stId','stExtras','backupCopyOf','backupCopyIndex'];
+  const nativeRegexFields=['id','name',...Object.keys(blankRegex()),...localRegexFields];
+  function regexToFile(scripts) {
+    return regexToExport(scripts).map((native,index)=>({
+      ...otherFields(scripts[index].stExtras,nativeRegexFields),...native,
+    }));
+  }
+
   function regexFromImport(json) {
     let list = json;
     if (json && typeof json === 'object' && !Array.isArray(json)) {
-      if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
-      else if (typeof json.findRegex === 'string') list = [json];
+      if (typeof json.findRegex === 'string') list = [json];
+      else if (json.scripts || json.regex_scripts || json.data) list = json.scripts || json.regex_scripts || json.data;
     }
     if (!Array.isArray(list) || list.some(script => !script || typeof script !== 'object' ||
         Array.isArray(script) || typeof script.findRegex !== 'string')) {
@@ -728,6 +762,7 @@ async function backupBlob(packet) {
     return list.map((script) => blankRegex({
       // The editor assigns a new library ID on acceptance. Keep ST's identity
       // separately so a later rename still resolves the original regex preset.
+      stExtras:otherFields(script,nativeRegexFields),
       ...((Number.isSafeInteger(script.id) || (typeof script.id === 'string' && script.id.trim())) ? {stId:script.id} : {}),
       scriptName: script.scriptName || script.name || '未命名脚本',
       findRegex: script.findRegex || '',
@@ -1834,12 +1869,33 @@ async function backupBlob(packet) {
     return { steps, issues };
   }
 
+  // The author keeps the complete book. A card-specific view suppresses
+  // another reader's generated status protocol before activation or export.
+  function statusBook(character,book) {
+    if(!character || !book?.entries?.length)return book;
+    const bar=character.statusBar,same=root.TAStore?.sameId || ((a,b)=>a!=null && a!=='' && String(a)===String(b));
+    let entries;
+    for(const [index,entry] of book.entries.entries()){
+      const source=entry.workSource;
+      if(source?.statusBar!==true || source.characterId==null || source.characterId==='' || entry.enabled===false)continue;
+      if(same(source.characterId,character.id)){
+        if(bar?.version!==1 || bar.skipWorldEntry!==true || bar.writeWorldEntry || !same(source.bookId,book.id) ||
+            !same(bar.bookId,book.id) || !same(bar.worldEntryId,entry.id) || bar.worldEntrySnapshot?.content!==entry.content)continue;
+      }
+      entries??=book.entries.slice();
+      entries[index]={...entry,enabled:false};
+    }
+    return entries?{...book,entries}:book;
+  }
   root.TAFormats = {
     ...cardWorld,
+    statusBook,
+    characterToCard:(character,book)=>cardWorld.characterToCard(character,statusBook(character,book)),
     entryNumbers,
     PLACEMENTS,
     ACTIVATION,
     regexToExport,
+    regexToFile,
     regexFromImport,
     regexFromString,
     createRegexEngine, splitRegexInput,
@@ -2222,15 +2278,15 @@ async function backupBlob(packet) {
             pair && foundList ? { ...top, suggestions: items } : card ? { character: { ...source } } : null;
         return { payload, discarded, closed, openFence };
     }
-    // Longest exact suffix/prefix match in linear time. Single punctuation marks
-    // (especially adjacent closing braces) are commonly real, repeated syntax.
+    // Longest exact suffix/prefix match in linear time, counted in code points.
+    // The UTF-16 bound only limits how much of each fragment we have to inspect.
     function join(prefix, tail) {
         const n = Math.min(prefix.length, tail.length);
         if (!n)
             return prefix + tail;
-        const pattern = tail.slice(0, n), failure = new Uint32Array(n);
+        const pattern = Array.from(tail.slice(0, n)), failure = new Uint32Array(pattern.length);
         let matched = 0;
-        for (let i = 1; i < n; i++) {
+        for (let i = 1; i < pattern.length; i++) {
             while (matched && pattern[matched] !== pattern[i])
                 matched = failure[matched - 1];
             if (pattern[matched] === pattern[i])
@@ -2238,40 +2294,52 @@ async function backupBlob(packet) {
             failure[i] = matched;
         }
         matched = 0;
-        for (let i = prefix.length - n; i < prefix.length; i++) {
-            while (matched && pattern[matched] !== prefix[i])
+        for (const ch of prefix.slice(-n)) {
+            while (matched && pattern[matched] !== ch)
                 matched = failure[matched - 1];
-            if (pattern[matched] === prefix[i])
+            if (pattern[matched] === ch)
                 matched++;
         }
-        const overlap = matched >= 2 && /[^\s}\]]/.test(pattern.slice(0, matched)) ? matched : 0;
-        const joined = prefix + tail.slice(overlap);
-        if (matched === 1 && /[",:]/.test(tail[0])) {
-            // A repeated quote may also delimit an intentionally empty value.
-            // Drop one punctuation mark only if the ordinary join is invalid.
-            try {
-                parse(joined);
+        let joined = prefix + tail;
+        const fenced = /\x60{3}|~{3}/.test(prefix) && !prefix.trimStart().startsWith('{');
+        function completed(value) {
+            // An omitted final fence is safe to unwrap only if everything after the
+            // single opener parses, including when a punctuation seam is repaired.
+            if (fenced && [...value.matchAll(/\x60{3}|~{3}/g)].length === 1) {
+                const body = envelope(value, false, true);
+                decode(body);
+                return body;
             }
-            catch {
-                const alternate = prefix + tail.slice(1);
+            parse(value);
+            return value;
+        }
+        const echo = pattern.slice(0, matched).join('');
+        if (/[^\s}\]]/.test(echo) && (matched >= 2 || /[",:]/.test(echo))) {
+            const alternate = prefix + tail.slice(echo.length);
+            // Short repetitions can be authored text, including two adjacent emoji
+            // or the pair of quotes around an empty value. Only repair an unambiguous
+            // seam. Longer repeated anchors retain the provider-echo behavior.
+            if (matched >= 5)
+                joined = alternate;
+            else {
                 try {
-                    parse(alternate);
-                    return alternate;
+                    return completed(joined);
                 }
-                catch { /* Need more text. */ }
+                catch {
+                    try {
+                        return completed(alternate);
+                    }
+                    catch {
+                        return joined;
+                    }
+                }
             }
         }
-        // A provider may omit the closing Markdown fence on continuation. Unwrap
-        // only a single known opener; the whole remaining body must still parse.
-        if (/\x60{3}|~{3}/.test(prefix) && !prefix.trimStart().startsWith('{')) {
+        if (fenced) {
             try {
-                if ([...joined.matchAll(/\x60{3}|~{3}/g)].length === 1) {
-                    const body = envelope(joined, false, true);
-                    decode(body);
-                    return body;
-                }
+                return completed(joined);
             }
-            catch { /* Keep the full fragment for the next attempt. */ }
+            catch { /* Keep the fragment for the next attempt. */ }
         }
         return joined;
     }

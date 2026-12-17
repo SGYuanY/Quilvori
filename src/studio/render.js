@@ -408,6 +408,7 @@ function createStudioRenderer(ctx) {
     });
     for(const preview of stage.querySelectorAll('[data-plan]')){
       const plan=root.TAStore.byId(shownPlans,preview.dataset.plan);
+      if(plan?.readOnlyContinuation)continue;
       const paint=root.TAStudioDrafts.mountPreview(preview,plan);
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
         root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint,

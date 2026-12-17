@@ -421,7 +421,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     if (!isRecord(source) && !Array.isArray(source)) throw invalidEntries();
     const rows: [string, unknown][] = Object.entries(source);
     const standalone = isRecord(source) && rows.every(([key]) => /^(0|[1-9]\d*)$/.test(key));
-    return rows.map(([key, raw]) => {
+    const entries:ImportedEntry[]=rows.map(([key, raw]) => {
       if (!looksLikeEntry(raw)) throw invalidEntries();
       const embedded = !standalone && (fromCharacterBook || Object.hasOwn(raw,'insertion_order') || Object.hasOwn(raw,'secondary_keys'));
       // World Info and character-book content is authored text, even when it is valid JSON.
@@ -464,6 +464,27 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
         ...(Object.hasOwn(entry,'category') || Object.hasOwn(nativeExtensions,'realmweave_category')
           ? {category:entryText(entry.category ?? nativeExtensions.realmweave_category)} : {}),
       };
+    });
+    // The keys of a native World Info map enumerate UIDs, not display slots.
+    // For ties and invalid hints keep the original stable source order.
+    const positions=entries.map((entry,index)=>{
+      const display=numericUid(entry.stSettings?.displayIndex);
+      return {index,rank:display!==undefined && display>=0?display:index};
+    }).sort((a,b)=>a.rank-b.rank || a.index-b.index);
+    if(positions.every((row,i)=>row.index===i))return entries;
+    // A missing embedded ID means the original array slot, even after an
+    // explicitly numbered row. Keep explicit IDs if a malformed file collides.
+    if(Array.isArray(source)){
+      const explicit=new Set(entries.map(row=>row.stUid));
+      entries.forEach((entry,index)=>{
+        if(entry.stUid==null && !explicit.has(index))entry.stUid=index;
+      });
+    }
+    const numbers=entryNumbers(entries);
+    return positions.map(({index})=>{
+      const entry=entries[index]!;
+      if(entry.stUid==null)entry.stUid=numbers[index];
+      return entry;
     });
   }
 

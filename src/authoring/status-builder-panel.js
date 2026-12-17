@@ -377,12 +377,39 @@
       pending=true;refreshActions();
       try{
         if(changed(card) && !await confirm('卡上的状态栏已更改。工坊保留了你的草稿，应用前请核对。','应用到角色卡'))return;
-        let saved;
-        try{saved=await editor.save(lib,card,snapshot,compiled);}
+        let saved,apply=snapshot;
+        const previous=snapshot.destination==='system_prompt'?'post_history_instructions':'system_prompt';
+        const last=card?.statusBar?.written ?? (store.sameId(card?.id,snapshot.boundCardId)?snapshot.written:null);
+        if(card && snapshot.rule && last?.[previous]){
+          let body=t('另一栏已有状态栏提示词。迁移会移除原段落，并更新已核实的开场与显示脚本。');
+          if(store.idKey(card.statusBar?.worldEntryId)!==undefined)
+            body+=' '+t('若不写入世界书，本卡试玩和导出会跳过已被替换的旧规则，原书不变。');
+          const answer=await ui.ask({title:t('迁移状态栏'),body,actions:[
+            {id:'cancel',label:t('取消')},{id:'keep',label:t('保留原位置')},{id:'migrate',label:t('迁移状态栏'),kind:'btn-primary'},
+          ]});
+          if(!['migrate','keep'].includes(answer) || !unchanged() || !panel.isConnected)return;
+          if(ui.state.lib!==lib || revision!==ui.editingRevision?.())throw new Error('资料库已变化，请重新打开。');
+          if(answer==='keep')apply={...apply,destination:previous};
+        }
+        try{saved=await editor.save(lib,card,apply,compiled);}
         catch(error){
-          if(error.code!=='status-entry-missing')throw error;
-          if(!await confirm(error.message,'新建条目'))return;
-          saved=await editor.save(lib,card,snapshot,compiled,{createWorldEntry:true});
+          const missing=error.code==='status-entry-missing';
+          if(!missing && error.code!=='status-shared-book')throw error;
+          const readers=editor.otherReaders(lib,card);
+          if(readers.length){
+            if(!unchanged() || !panel.isConnected)return;
+            const body=document.createElement('p');body.dataset.noTranslate='';
+            body.textContent=[...(missing?[t(error.message)]:[]),t('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),
+              ...readers.map(row=>(row.name || '')+' (#'+row.id+')')].join('\n');
+            const answer=await ui.ask({title:t('世界书常驻规则条目'),body,actions:[
+              {id:'card',label:t('只写本卡提示词'),kind:'btn-primary'},
+              {id:'yes',label:t(missing?'新建条目':'写入共享世界书')},{id:'no',label:t('取消')},
+            ]});
+            if(!['yes','card'].includes(answer) || !unchanged() || !panel.isConnected)return;
+            if(ui.state.lib!==lib || revision!==ui.editingRevision?.())throw new Error('资料库已变化，请重新打开。');
+            if(answer==='card')apply={...apply,world:false,rule:true};
+          }else if(!await confirm(error.message,'新建条目'))return;
+          saved=await editor.save(lib,card,apply,compiled,{createWorldEntry:missing,allowSharedBook:!!readers.length});
         }
         if(!unchanged())return;
         const {receipt,written,embedId}=saved;
@@ -390,13 +417,16 @@
         draft.notice=card ? (draft.embed ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         if(card){
           draft.baseBar=structuredClone(store.byId(ui.state.lib.characters,card.id)?.statusBar);
+          get('destination').value=draft.destination=apply.destination;
           Object.assign(draft,{written,boundCardId:card.id,embedId,dirty:false,rule:false,greeting:false,script:false,embed:false,world:false});
           for(const node of panel.querySelectorAll('[data-sb-choice],[data-sb-embed],[data-sb-world]'))node.checked=false;
         }
         ui.toast(t(draft.notice),{kind:'success'});
       }catch(error){
         if(!current())return;
-        if(error.code==='status-entry-edited' && panel.isConnected){
+        if(error.code==='status-text-edited' && panel.isConnected){
+          void ui.ask({title:t('迁移状态栏'),body:t(error.message),actions:[{id:'keep',label:t('保留原状态栏')}]});
+        }else if(error.code==='status-entry-edited' && panel.isConnected){
           const content=root.TAIntegrityPanel.difference(error.current,error.incoming,['当前条目正文','工坊生成的正文']);
           void ui.ask({title:t('世界书常驻规则条目'),body:t(error.message),content,actions:[{id:'no',label:t('关闭')}]});
         }else ui.toast(t(error.message),{kind:'error'});

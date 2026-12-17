@@ -153,6 +153,18 @@
   function text(value) {
     return typeof value === "string" && !!value.trim();
   }
+  // Check only the protocol object the caller is about to consume. Manuscript
+  // values and vendor extensions may legitimately contain these field names.
+  function checkControl(value) {
+    if (!object(value)) return;
+    const tr=key=>root.TAI18n?.t(key) || key;
+    if (value.unsure || value.status==="needs_input" || value.status==="needs-input")
+      throw fail(text(value.question) ? value.question : tr("模型需要你补充信息。"),"needs-input");
+    if (value.error || value.status==="error") {
+      const message=typeof value.error==="string" ? value.error : value.error?.message;
+      throw fail(text(message) ? message : tr("模型未完成任务。"),"model-error");
+    }
+  }
   function strings(value) {
     return (
       Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -288,10 +300,49 @@
       return quoteMarks[token] || (/^[.…]/u.test(token) ? "…" : "—");
     });
   }
+  const wellFormed = value => typeof value === "string" &&
+    (value.isWellFormed ? value.isWellFormed() : !/[\uD800-\uDFFF]/u.test(value));
+  const damagedText = value => (Array.isArray(value) ? value : [value])
+    .some(part => typeof part === "string" && !wellFormed(part));
+  const damagedEntry = entry => Object.keys(ENTRY_FIELDS).some(field => damagedText(entry?.[field]));
+  function checkedReplacements(result) {
+    if (!Array.isArray(result?.suggestions)) return result;
+    // Feed the pair validator an invalid value for just the damaged operation.
+    // It can then omit that suggestion before reserving fields or detecting
+    // conflicts, without touching the raw response or other suggestions.
+    const suggestions = result.suggestions.map(item => {
+      if (!object(item)) return item;
+      const checked = {...item};
+      if (Array.isArray(item.changes)) checked.changes = item.changes.map(change => {
+        if (change?.action === "add_entry")
+          return damagedEntry(change.entry ?? change.value ?? change) ? {...change, entry:{}} : change;
+        return damagedText(change?.value) ? {...change, value:null} : change;
+      });
+      if (Array.isArray(item.addEntries))
+        checked.addEntries = item.addEntries.map(entry => damagedEntry(entry) ? null : entry);
+      return checked;
+    });
+    return {...result,suggestions};
+  }
+  const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined,{granularity:"grapheme"}) : null;
+  // Offsets come from UTF-16 searches. The text at each boundary must still
+  // form a whole grapheme in the author's field, including variation selectors.
+  function wholeRange(source, start, end) {
+    if (start < 0 || start >= end || end > source.length) return false;
+    const segments = graphemes?.segment(source);
+    function boundary(at) {
+      if (!at || at === source.length) return true;
+      if (segments) return segments.containing(at)?.index === at;
+      return !/[\uDC00-\uDFFF]/.test(source[at]) && source[at-1] !== "\u200d" &&
+        !/[\p{M}\p{Emoji_Modifier}\u200d]/u.test(String.fromCodePoint(source.codePointAt(at)));
+    }
+    return boundary(start) && boundary(end);
+  }
   function matchQuote(source, quote, unique = false) {
-    if (typeof source !== "string" || !text(quote)) return null;
-    const exact = source.includes(quote);
-    if (exact && !unique) return {text:quote, omitted:false};
+    if (typeof source !== "string" || !text(quote) || !wellFormed(quote)) return null;
+    const exact = source.indexOf(quote);
+    if (exact >= 0 && !wholeRange(source, exact, exact + quote.length)) return null;
+    if (exact >= 0 && !unique) return {text:quote, omitted:false};
     // Avoid rebuilding large unrelated passages during a whole-book review.
     const word = quote.match(/[\p{L}\p{N}]+/u)?.[0];
     if (word && !source.includes(word)) return null;
@@ -312,12 +363,14 @@
         }
         omitted = true;
       } else if (unique && body.indexOf(needle, start + 1) !== -1) return null;
-      if (exact) return {text:quote, omitted:false};
+      if (exact >= 0) return {text:quote, omitted:false};
       const range = [start, end];
       foldQuote(source, marks, range);
-      let original = source.slice(...range);
-      if (!/^\s/u.test(quote)) original = original.trimStart();
+      const raw = source.slice(...range);
+      let original = /^\s/u.test(quote) ? raw : raw.trimStart();
+      const offset = range[0] + raw.length - original.length;
       if (!/\s$/u.test(quote)) original = original.trimEnd();
+      if (!wellFormed(original) || !wholeRange(source, offset, offset + original.length)) return null;
       return {text:original, omitted};
     }
     return null;
@@ -339,6 +392,11 @@
       }
     }
     if (card) add("character", card, CARD_FIELDS);
+    // The two book header fields can support a legacy quotation, but neither
+    // has an editable entry address. Never walk scope, IDs or extension data.
+    for (const field of ["name", "description"]) if (text(book?.[field]))
+      passages.push({target:"book",id:book.id,bookId:book.id,bookName:book.name,
+        field,value:book[field],arrayIndex:null,readOnly:true});
     for (const entry of book?.entries || []) add("entry", entry, ENTRY_FIELDS);
     return passages;
   }
@@ -386,7 +444,7 @@
       const matches = reviewMatches(passages, item, raw);
       if (matches.length !== 1) continue;
       const passage = matches[0];
-      if (passage.id == null || passage.id === "" || (passage.target === "entry" && passage.bookId == null)) continue;
+      if (passage.readOnly || passage.id == null || passage.id === "" || (passage.target === "entry" && passage.bookId == null)) continue;
       const hit = matchQuote(passage.value, quote, true);
       if (!hit) continue;
       const start = passage.value.indexOf(hit.text), end = start + hit.text.length;
@@ -407,6 +465,10 @@
   }
 
   function validate(task, result, context = {}) {
+    if (task.startsWith("create:") || task==="status:design") {
+      checkControl(result);
+      checkControl(result?.[task==="status:design" ? "status" : task.slice(7)]);
+    }
     if (task==='status:design' || task==='create:status') return root.TAStatusAI.validate(result);
     if (task==='copilot:clarify' || task==='copilot:revise') return root.TAEditorCopilot.validate(task,result,context);
     if (task==='vision:card') return root.TAVisionCard.validate(result,context);
@@ -422,7 +484,7 @@
       );
     if(task==='source-review')return root.TAWritingSourceReview.validate(result,context);
     if (task === 'persona-revise') return root.TAPersonas.revise(result);
-    if (task === 'pair-review') return root.TAPairReview.validate(result,context);
+    if (task === 'pair-review') return root.TAPairReview.validate(checkedReplacements(result),context);
     if (task === 'linked-review') return root.TALinkedReview.validate(result,context);
     if (task === "edit") {
       need(Array.isArray(result.changes), "模型没有返回修改清单，原稿已保留。");
@@ -438,6 +500,7 @@
           change.target === "character" ? CARD_FIELDS : ENTRY_FIELDS,
         );
         Object.entries(change.fields).forEach(([field, value]) => {
+          need(!damagedText(value), "pair.invalidValue");
           need(
             target.fields.includes(field),
             "模型尝试修改未选中的栏位，原稿已保留。",
@@ -476,14 +539,6 @@
         Array.isArray(result.items),
         "检查结果缺少问题列表，不能判为检查通过。",
       );
-      const source = [];
-      const collect = (value) => {
-        if (typeof value === "string") source.push(value);
-        else if (Array.isArray(value)) value.forEach(collect);
-        else if (object(value)) Object.values(value).forEach(collect);
-      };
-      collect(context.card);
-      collect(context.book);
       const passages = reviewPassages(context);
       const items = result.items.map((item) => {
         need(
@@ -504,7 +559,7 @@
             item.evidence.length > 0 &&
             item.evidence.every(
               (quote) =>
-                text(quote) && source.some((body) => matchQuote(body, quote)),
+                text(quote) && passages.some(({value}) => matchQuote(value, quote)),
             ),
           "检查引用无法在原文中找到，请重新检查；这次结果未写入。",
         );
@@ -1241,7 +1296,7 @@
     need((pair || plan.task==='edit') && plan.operations.includes(op) && !op.applied, 'pair.stale');
     const suggestion=pair && plan.result.suggestions[op.adviceIndex];
     if (op.kind==='add-entry' && suggestion) {
-      need(object(value) && Object.keys(ENTRY_FIELDS).every(k=>own(value,k)) &&
+      need(object(value) && !damagedEntry(value) && Object.keys(ENTRY_FIELDS).every(k=>own(value,k)) &&
         Object.keys(value).every(k=>own(ENTRY_FIELDS,k)), 'pair.invalidValue');
       const edited=root.TAPairReview.addition(value);
       const additions=plan.operations.filter(item=>item.kind==='add-entry' && item.adviceIndex===op.adviceIndex);
@@ -1251,7 +1306,7 @@
       Object.assign(op.value,copy(edited));
       op.label=op.value.comment;
     } else {
-      need(op.kind==='set','pair.invalidValue');
+      need(op.kind==='set' && !damagedText(value),'pair.invalidValue');
       const target=op.path[0]==='characters'?'character':op.entryId==null?'book':'entry';
       const id=op.entryId ?? op.id, field=op.field;
       const matches=item=>item.target===target && root.TAStore.sameId(item.id,id);
@@ -1284,6 +1339,12 @@
       (op) => chosen.has(op.key) && !op.applied && !(['pair-review','copilot:revise'].includes(plan.task) && op.rejected),
     );
     need(operations.length, "没有选中可应用的修改。");
+    // Older previews may have been saved before malformed text was rejected.
+    if (['pair-review','linked-review','copilot:revise','edit'].includes(plan.task))
+      for (const op of operations) {
+        if (op.kind==='set') need(!damagedText(op.after),'pair.invalidValue');
+        if (op.kind==='add-entry') need(!damagedEntry(op.value),'pair.invalidValue');
+      }
     if(plan.task==='copilot:revise')root.TAEditorCopilot.assertCurrent(lib,plan.guard);
     if(plan.task==='pair-review'){
       need(plan.pair.intent==='revise','pair.adviceOnly');
@@ -1461,6 +1522,9 @@
     CARD_FIELDS,
     ENTRY_FIELDS,
     matchQuote,
+    checkControl,
+    wellFormed,
+    wholeRange,
     REGEX_OPTIONS,
     safeMemoryFragment,
     reviewPassages,

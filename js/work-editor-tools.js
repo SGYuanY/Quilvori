@@ -601,13 +601,14 @@
     if (!host || !owner || !root.TAI18n || !root.TAI18n.prefs.jsonMode) { if (host) host.innerHTML = ''; return; }
     const collection = kind === 'card' ? 'characters' : 'worldBooks';
     const serialize = work => kind === 'card' ? F.characterToCard(work,null) : F.bookToWorldInfo(work);
-    const data = serialize(owner), before = JSON.stringify(data);
+    const identities=work=>kind==='card'?null:work.entries.map(entry=>[Store.idKey(entry.id),entry.stUid,entry.workSource]);
+    const data = serialize(owner), before = JSON.stringify([data,identities(owner)]);
     host.innerHTML = `<details class="paper"><summary>JSON 互转</summary><textarea id="json-box" rows="8">${UI.esc(JSON.stringify(data, null, 2))}</textarea><button type="button" class="btn" id="json-back">从 JSON 转回</button></details>`;
     host.querySelector('#json-back').onclick = async () => {
       try {
         const raw = host.querySelector('#json-box').value;
         const lib = UI.state.lib, current = Store.byId(lib[collection],owner.id);
-        if (!current || current.id !== owner.id || JSON.stringify(serialize(current)) !== before) {
+        if (!current || !Store.sameId(current.id,owner.id) || JSON.stringify([serialize(current),identities(current)]) !== before) {
           throw new Error(UI.t('资料库已变化，请重新打开。'));
         }
         const target = structuredClone(current);
@@ -623,8 +624,21 @@
           delete card.book;
           Object.assign(target,card);
         } else {
-          const prior = new Map(F.bookToCharacterBook(target).entries.map((entry,index)=>[entry.id,target.entries[index]]));
+          const prior = new Map(F.entryNumbers(target.entries).map((uid,index)=>[uid,target.entries[index]]));
           const book = F.worldInfoToBook(JSON.parse(raw),owner.name);
+          // JSON carries native UIDs, never authority to manage a local rule.
+          // Reject ambiguous matches on either side, including 0 and "0".
+          function duplicates(keys){
+            const seen=new Set(),repeated=new Set();
+            for(const key of keys)if(key!==undefined){
+              if(seen.has(key))repeated.add(key);
+              seen.add(key);
+            }
+            return repeated;
+          }
+          const repeated=duplicates(book.entries.map(entry=>entry.stUid));
+          const duplicateSource=duplicates(target.entries.map(entry=>Store.idKey(entry.stUid)));
+          const duplicateIds=duplicates(target.entries.map(entry=>Store.idKey(entry.id)));
           book.entries = book.entries.map(entry => {
             const previous = prior.get(entry.stUid);
             prior.delete(entry.stUid);
@@ -632,7 +646,11 @@
             if (previous?.stEmbedded && !current.stOriginalData) {
               entry.stEmbedded = {...previous.stEmbedded,...entry.stEmbedded};
             }
-            return {...entry,id:previous?.id ?? Store.uid('lore'),...(previous?.graphSource ? {graphSource:previous.graphSource} : {})};
+            const trusted=previous?.workSource && !repeated.has(entry.stUid) && Store.idKey(previous.id)!==undefined &&
+              !duplicateIds.has(Store.idKey(previous.id)) && !duplicateSource.has(Store.idKey(previous.stUid)) &&
+              Store.sameId(previous.workSource.bookId,current.id);
+            return {...entry,id:previous?.id ?? Store.uid('lore'),...(previous?.graphSource ? {graphSource:previous.graphSource} : {}),
+              ...(trusted?{workSource:previous.workSource}:{})};
           });
           Object.assign(target,book);
         }

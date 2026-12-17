@@ -36,6 +36,51 @@ function test(name, fn) {
   total++;
   console.log("ok", name);
 }
+test("C04 recovery compares only the character and world drafts actually used, including ID zero and legacy claims",()=>{
+  const batch=root.TACreativeBatch,lib=S.emptyLibrary();
+  const peer=(kind,id,value)=>{
+    const result={[kind]:value},plan={...A.proposal(lib,'create:'+kind,result),result,id,batchId:'0',draftRevision:'rev-'+kind};
+    plan.operations[0].value.id=0;
+    return plan;
+  };
+  const card=peer('character',0,{name:'海遥',description:'潮汐魔力'}),
+    book=peer('world','b',{name:'海港',entries:[{comment:'渡口',content:'归来。'}]});
+  const plans=[card,book],context={created:{...C.draftResult(card),...C.draftResult(book)}};
+  const capture=context=>({context,creationInput:{companionDrafts:batch.companionDrafts(plans,context)}});
+  const saved=capture(context);
+  assert.deepEqual(plain(saved.creationInput.companionDrafts.character),{id:0,workId:0,revision:'rev-character'});
+  assert.doesNotMatch(JSON.stringify(context),/draftRevision|workId|rev-character/);
+  const typed=structuredClone(card);typed.id='0';typed.operations[0].value.id='0';
+  assert.equal(batch.companionsChanged([typed,book],saved),false);
+  for(const changed of [
+    [card],[book],[card,{...book,id:'new'}],[{...card,draftRevision:'rerun'},book],
+    [card,{...book,result:{world:{name:'海港',entries:[{comment:'渡口',content:'手改。'}]}}}],
+    [C.editDraft(lib,card,{character:{name:'白鹿'}}),book],
+    [card,book,structuredClone(card)],
+  ])assert.ok(batch.companionsChanged(changed,saved));
+  const otherWork=structuredClone(book);otherWork.operations[0].value.id=100;
+  assert.ok(batch.companionsChanged([card,otherWork],saved));
+  const partial=capture({previousDrafts:{character:context.created.character}});
+  assert.equal(batch.companionsChanged([card,otherWork],partial),false);
+  assert.equal(batch.companionsChanged(plans,{context}),false);
+  assert.equal(batch.companionsChanged([book],{context}),true);
+  assert.equal(batch.companionsChanged([],{context:{created:{character:{id:0,name:'Library reference'}}}}),false);
+  // Old cast and reply IDs must not bind to a replacement or prevent a preview
+  // if the original character disappeared from the library entirely.
+  const linked={...context,availableCharacters:[{id:'0',name:'海遥'}],quickSource:{characterId:'0'}};
+  const options={batchId:'new',inputs:saved.creationInput,separate:true};
+  for(const [kind,value] of Object.entries({
+    group:{name:'同伴',members:[{characterId:'0'}]},
+    graph:{nodes:[{label:'海遥',characterId:0}],edges:[]},
+    script:{name:'旧稿',beats:[{speaker:'0',line:'潮汐来了。'}]},
+    quick:{name:'旧稿',replies:[{label:'潮汐',message:'涨潮了。'}]},
+  })){
+    const detached=batch.plan(lib,kind,{[kind]:value},linked,options);
+    assert.equal(detached.readOnlyContinuation,true);
+    assert.deepEqual(plain(detached.result[kind]),value);assert.equal(detached.operations.length,0);
+  }
+  assert.equal(lib.characters.length,0);assert.equal(lib.quickReplySets.length,0);
+});
 test("only explicitly adopted full ideas enter the creative request", () => {
   const state = {
     brief: "写一位学院角色",

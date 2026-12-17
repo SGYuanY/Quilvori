@@ -29,6 +29,22 @@ const report=()=>({summary:'The ferry is scheduled at two different times.',sugg
   ]}]});
 const plain=x=>JSON.parse(JSON.stringify(x));
 
+test('C11 isolated surrogates in replacement text cannot consume another suggestion or reach the manuscript',()=>{
+  const {ai,lib,context}=fixture();
+  const raw=report(),safe=raw.suggestions[0];
+  raw.suggestions.unshift({...safe,changes:[{...safe.changes[0],value:'bad\ud800'}]},
+    {...safe,changes:[{...safe.changes[1],field:'keys',value:['\udfff']} ]});
+  const result=ai.validate('pair-review',raw,context);
+  assert.deepEqual(plain(result.omitted),[{number:1,reason:'pair.invalidValue'},{number:2,reason:'pair.invalidValue'}]);
+  assert.equal(result.suggestions.length,1);assert.equal(raw.suggestions[0].changes[0].value,'bad\ud800');
+  const plan=ai.proposal(lib,'pair-review',raw,context),op=plan.operations[0],before=structuredClone(lib);
+  assert.throws(()=>ai.editOperation(plan,op,'\udfffbroken'),/pair.invalidValue/);
+  assert.equal(op.after,safe.changes[0].value);
+  op.after='old\ud800';
+  assert.throws(()=>ai.commit(lib,plan),/pair.invalidValue/);
+  assert.deepEqual(plain(lib),plain(before));
+});
+
 test('the request contains selected writing fields and whole entry text with typed, collection-scoped IDs',()=>{
   const {core,lib,context}=fixture(['0']);
   assert.deepEqual(plain(context.book.entries.map(e=>e.id)),[0]);

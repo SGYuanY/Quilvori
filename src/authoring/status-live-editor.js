@@ -196,7 +196,37 @@
       world:!!book && bar.writeWorldEntry===true && root.TAStore.sameId(book.id,bar.bookId)};
   }
   const append=(original,addition,previous)=>root.TAStatusLive.updateWrittenText(original,addition,previous);
-  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry){
+  const alternate=field=>field==='system_prompt'?'post_history_instructions':'system_prompt';
+  function writtenChanges(card,compiled,{destination,rule,greeting},last){
+    const changes={},written={};
+    for(const key of ['first_mes','post_history_instructions','system_prompt']){
+      if(typeof last?.[key]==='string')written[key]=last[key];
+    }
+    if(rule){
+      const old=alternate(destination);
+      if(written[old]){
+        changes[old]=append(card[old],'',written[old]);
+        delete written[old];
+      }
+      changes[destination]=append(card[destination],compiled.promptRule,written[destination]);
+      written[destination]=compiled.promptRule;
+    }
+    if(greeting){
+      changes.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
+      written.first_mes=compiled.greetingBlock;
+    }
+    // Older or incomplete receipts may omit a second live paragraph. Never
+    // claim it by tag or title alone, even if the new schema uses the same tag.
+    if(last || card.statusBar?.version===1){
+      const tags=new Set([card.statusBar?.spec?.tagName,compiled.greetingBlock.slice(1,compiled.greetingBlock.indexOf('>'))]
+        .filter(tag=>typeof tag==='string').map(builder.normalizeTagName));
+      const count=field=>Array.from(tags).reduce((n,tag)=>n+root.TAStatusLive.blockRanges(changes[field] ?? card[field] ?? '',tag).length,0);
+      if((rule && count('system_prompt')+count('post_history_instructions')!==1) || (greeting && count('first_mes')!==1))
+        throw Object.assign(new Error('原状态栏段落已更改或无法唯一定位，已保留原文。'),{code:'status-text-edited'});
+    }
+    return {changes,written};
+  }
+  function updateEntry(card,book,bar,prior,previous,incoming,createWorldEntry,moving=false){
     const store=root.TAStore;
     const owns=entry=>entry?.workSource?.statusBar===true && store.sameId(entry.workSource.characterId,card.id) &&
       store.sameId(entry.workSource.bookId,book.id);
@@ -207,8 +237,17 @@
       bar.worldEntryId=prior.worldEntryId;
       bar.worldEntrySnapshot=structuredClone(prior.worldEntrySnapshot ?? previous);
     }
-    if(!bar.writeWorldEntry)return;
     const original=bound && store.byId(book.entries,bar.worldEntryId);
+    if(!bar.writeWorldEntry){
+      // When the author moves the prompt but leaves the book unchecked,
+      // retire only the verified old rule in this card's temporary view.
+      if(moving && original && original.content!==incoming.content){
+        if(!owns(original) || original.content!==bar.worldEntrySnapshot?.content)
+          throw Object.assign(new Error('已有状态栏的原文或脚本已变化，无法安全迁移。'),{code:'status-text-edited'});
+        bar.skipWorldEntry=true;
+      }else if(!moving && bound && prior.skipWorldEntry===true)bar.skipWorldEntry=true;
+      return;
+    }
     if(!owns(original)){
       // The source marker is copied by older versions. It cannot identify an
       // original after deletion, even when there is exactly one surviving copy.
@@ -259,17 +298,61 @@
     }
     throw new Error(scriptConflict);
   }
-  async function save(lib,card,draft,compiled,{createWorldEntry=false}={}){
+  function otherReaders(lib,card){
+    const book=bookFor(lib,card),store=root.TAStore;
+    return book?lib.characters.filter(row=>!store.sameId(row.id,card.id) &&
+      store.sameId(row.embeddedBookId ?? row.source?.embeddedBookId,book.id)):[];
+  }
+  // Bundle adoption is a proposal. Only return reversible edits to confirmed
+  // owners, leaving the live works untouched until the whole proposal commits.
+  function migrate(lib,card,script,compiled,bar,translate){
+    const store=root.TAStore,old=savedSpec(card),prior=card.statusBar;
+    const conflict=()=>Object.assign(new Error('已有状态栏的原文或脚本已变化，无法安全迁移。'),{code:'status-migration'});
+    if(!old)throw conflict();
+    const earlier=builder.compileStatusBar(old,translate),rows=card.stMetadata?.extensions?.regex_scripts ?? [];
+    if(!Array.isArray(rows))throw conflict();
+    const attached=rows.filter(row=>store.sameId(row?.id,prior.scriptId)),global=store.byId(lib.regexScripts,prior.scriptId);
+    if(attached.length>1 || rows.some(row=>store.sameId(row?.id,script.id) && row!==attached[0]) ||
+       attached.some(row=>!matches(row,earlier.regexScript)))throw conflict();
+    let retire;
+    if(global && !store.sameId(global.id,script.id) && !global.disabled){
+      if(!matches(global,earlier.regexScript) ||
+          lib.characters.some(peer=>!store.sameId(peer.id,card.id) && store.sameId(peer.statusBar?.scriptId,global.id)))throw conflict();
+      retire=global;
+    }
+    const embedded=attached.length?{...card,stMetadata:{...card.stMetadata,extensions:{...card.stMetadata.extensions,
+      regex_scripts:rows.map(row=>row===attached[0]?{...row,...script}:row)}}}:
+      root.TARegexWorkshop.embedInCard(card,script,{matchName:false});
+    const book=bookFor(lib,card);
+    let entry,updated;
+    if(store.idKey(prior.worldEntryId)!==undefined){
+      if(!book || !store.sameId(prior.bookId,book.id))throw conflict();
+      entry=store.byId(book.entries,prior.worldEntryId);
+      if(!entry || entry.workSource?.statusBar!==true || !store.sameId(entry.workSource.characterId,card.id) ||
+          !store.sameId(entry.workSource.bookId,book.id) || entry.content!==(prior.worldEntrySnapshot ?? earlier.worldEntry).content)throw conflict();
+      bar.writeWorldEntry=true;
+      const entries=updateEntry(card,book,bar,prior,earlier.worldEntry,compiled.worldEntry,false);
+      bar.writeWorldEntry=prior.writeWorldEntry===true;
+      if(entries)updated=store.byId(entries,entry.id);
+    }
+    return {embedded,retire,book,entry,updated};
+  }
+  async function save(lib,card,draft,compiled,{createWorldEntry=false,allowSharedBook=false}={}){
     const owner=Object.hasOwn(draft,'identity') ? draft.identity : identity();
     checkLibrary(lib,owner);
-    const store=root.TAStore, embed=!!card && draft.embed, saveScript=!card || draft.script;
+    const store=root.TAStore;
     const spec=checked({...draft.spec,title:draft.spec.title.trim() ? draft.spec.title : t('当前状态'),
       tagName:builder.normalizeTagName(draft.spec.tagName)});
     if(!spec)throw new Error('请先修正状态栏中的无效字段。');
     const old=savedSpec(card), prior=old ? card.statusBar : {};
     const bound=card && store.sameId(draft.boundCardId,card.id);
+    const last=prior.written ?? (bound ? draft.written : null);
+    const destination=draft.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
+    const moving=!!(draft.rule && last?.[alternate(destination)]);
     const known=prior.scriptId ?? (bound ? draft.embedId : null);
     const id=store.idKey(known)!==undefined ? known : store.uid('rx');
+    const embed=!!card && (draft.embed || moving && !!attachedTo(card,id));
+    const saveScript=!card || draft.script || moving && !!store.byId(lib.regexScripts,id);
     const previous=saveScript && store.byId(lib.regexScripts,id);
     const attached=embed && attachedTo(card,id);
     const script={...compiled.regexScript,id:previous?.id ?? attached?.id ?? id};
@@ -283,23 +366,12 @@
       checkLibrary(lib,owner);
     }
     const next={...lib}, targets=[], draftWorks=[];
-    const managed=!!card && (!!old || embed || draft.world || spec.fields.some(dynamic));
-    const written={};
+    const managed=!!card && (!!old || moving || embed || draft.world || spec.fields.some(dynamic));
+    let written={};
     if(card){
       const changed={...(embed ? root.TARegexWorkshop.embedInCard(card,script,{matchName:false}) : card),updatedAt:new Date().toISOString()};
-      const destination=draft.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
-      const last=prior.written ?? (bound ? draft.written : null);
-      for(const key of ['first_mes','post_history_instructions','system_prompt']){
-        if(typeof last?.[key]==='string')written[key]=last[key];
-      }
-      if(draft.rule){
-        changed[destination]=append(card[destination],compiled.promptRule,written[destination]);
-        written[destination]=compiled.promptRule;
-      }
-      if(draft.greeting){
-        changed.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
-        written.first_mes=compiled.greetingBlock;
-      }
+      const text=writtenChanges(card,compiled,{destination,rule:draft.rule,greeting:draft.greeting || moving && last?.first_mes},last);
+      Object.assign(changed,text.changes);written=text.written;
       // Static, append-only edits intentionally retain the old card shape.
       if(managed){
         const book=bookFor(lib,card);
@@ -308,8 +380,10 @@
         else if(store.idKey(known)!==undefined)bar.scriptId=known;
         if(book){
           bar.bookId=book.id;
-          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry);
+          const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry,moving);
           if(entries){
+            if(!allowSharedBook && otherReaders(lib,card).length)throw Object.assign(
+              new Error('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),{code:'status-shared-book'});
             next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
             targets.push(['worldBooks',book]);
           }
@@ -371,5 +445,5 @@
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }
-  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,load,save,undo};
+  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,migrate,load,save,undo};
 })(globalThis);

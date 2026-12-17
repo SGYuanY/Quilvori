@@ -60,6 +60,62 @@ const test = (name, fn) => {
   total++;
   console.log("ok", name);
 };
+test("C14 restored zero IDs resolve snapshots, legacy reports, links and the task panel in either direction", () => {
+  for (const [before,after] of [[0,"0"],["0",0]]) {
+    const value=id=>({card:{id,name:"Pilot",description:"One\nRead me."},
+      book:A.reviewBook({id,name:"Log",entries:[{id,comment:"Pier",content:"Open late."}]},[id])});
+    const current=value(after), live={characters:[current.card],worldBooks:[current.book]};
+    const item={...oldItem,evidence:["Read me.","Open late."]};
+    const saved={cardId:before,bookId:before,entryIds:[before],items:[item]};
+    const snapshot={...saved,source:JSON.stringify(value(before))};
+    assert.ok(R.matches(saved,after,after));assert.ok(!R.matches(saved,"00",after));
+    assert.equal(R.changed(snapshot,current),false);
+    assert.equal(R.changed(snapshot,{...current,card:{...current.card,description:"Changed"}}),true);
+    assert.equal(R.changed(snapshot,{...current,book:{...current.book,scope:{...current.book.scope,entryIds:[]}}}),true);
+    for (const old of [saved,snapshot]) {
+      const locations=R.readable(item,old,live).locations;
+      assert.deepEqual(Array.from(locations,p=>[p.id,p.bookId,p.line,p.exists]),[[after,null,2,true],[after,after,1,true]]);
+      assert.doesNotMatch(R.html(old,live),/disabled|原条目已不存在/);
+      const button={dataset:{reviewSource:JSON.stringify(locations[1])}};
+      const host={contains:b=>b===button};
+      let chosen;
+      root.NIJANStudio={openSource:address=>{chosen=address;}};
+      R.bind(host,old);
+      host.onclick({target:{closest:()=>button}});
+      assert.deepEqual([chosen.target,chosen.bookId,chosen.id,chosen.field],["entry",after,after,"content"]);
+    }
+    const duplicates={...snapshot,source:JSON.stringify({book:{...current.book,entries:[
+      current.book.entries[0],{...current.book.entries[0],id:before}]}})};
+    assert.equal(R.resolve("Open late.",item,duplicates,live).length,1);
+    const gone={characters:[],worldBooks:[{...current.book,entries:[]}]};
+    assert.ok(R.readable(item,snapshot,gone).locations.every(p=>!p.exists));
+    assert.match(R.html(snapshot,gone),/disabled/);
+    root.TAUI={t:k=>k,state:{lib:{...live,settings:{aiReviews:[snapshot,{...saved,cardId:"00",items:[]}]}}}};
+    root.document={createElement:()=>({dataset:{}})};
+    vm.runInContext(fs.readFileSync(new URL("../js/task-activity.js",import.meta.url),"utf8"),root);
+    const output={replaceChildren:()=>assert.fail("Should find the saved review.")};
+    root.TATaskActivity.bindReview({isConnected:true},{button:{after(){}},progress:{},output,source:()=>current});
+    assert.match(output.innerHTML,/Read me/);
+  }
+});
+test("C15 unaddressed evidence can cite selected prose and read-only book headers, never internal metadata", () => {
+  const source=A.reviewBook({...book,description:"General context",extensions:{note:"vendor-only"},
+    entries:[{id:0,content:"The station opens.",extensions:{code:"never-public"}},{id:1,content:"Excluded prose."}]},["0"]);
+  const context={card:{...card,source:{note:"private-credit"}},book:source};
+  const validate=quote=>A.validate("review",{items:[{...oldItem,severity:"warn",evidence:[quote]}]},context).items[0];
+  for (const token of ["selected_entries","private-credit","vendor-only","never-public","Excluded prose.",card.id,book.id])
+    assert.throws(()=>validate(token),/检查引用无法在原文中找到/);
+  for (const quote of [source.name,source.description]) {
+    const item=validate(quote), saved={source:JSON.stringify(context),items:[item]};
+    const location=R.readable(item,saved,library).locations[0];
+    assert.equal(location.target,"book");assert.equal(location.readOnly,true);
+    assert.doesNotMatch(R.html(saved,library),/data-review-source/);
+  }
+  source.entries[0].content="Literal text selected_entries in the manuscript.";
+  const item=validate("selected_entries");
+  const found=R.readable(item,{source:JSON.stringify(context)},library).locations;
+  assert.deepEqual(Array.from(found,p=>[p.target,p.id,p.field]),[["entry",0,"content"]]);
+});
 test("old reports resolve exact fields, names and line numbers from quotations", () => {
   const view = R.readable(oldItem, report, library);
   assert.equal(view.locations.length, 3);
@@ -210,7 +266,12 @@ test("one statement, repeated or overlapping quotes, and ambiguous matches need 
   ];
   for (const evidence of weak) {
     const item = {...oldItem, evidence};
-    const result = A.validate("review", {items:[item]}, {card, book});
+    // Historical ID-only reports still render at warning level. New reports
+    // must cite real prose, even when the author literally wrote those IDs.
+    const idsOnly=evidence[0]===card.id;
+    if(idsOnly)assert.throws(()=>A.validate("review",{items:[item]},{card,book}),/检查引用无法在原文中找到/);
+    const source=idsOnly?{...card,description:card.id+" and "+book.id}:card;
+    const result = A.validate("review", {items:[item]}, {card:source, book});
     assert.equal(result.items[0].severity, "warn");
     assert.equal(item.severity, "error", "keep the supplied model result intact");
     const historical = {...report, items:[item]};

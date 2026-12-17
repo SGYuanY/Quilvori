@@ -119,6 +119,64 @@ const spec={title:'Bridge',tagName:'status',theme:'minimal',fields:[
 const withBar={statusBar:{version:1,spec}};
 const reply=(trust,mood)=>'<status>\nTrust: '+trust+'/100\nMood: '+mood+'\n</status>';
 const codes=warnings=>Array.from(warnings,w=>w.code);
+test('B07 compares sent inputs on related edits, ignoring untouched readers, dormant entries and book metadata',()=>{
+  const lib=base(),card=lib.characters[0],book=lib.worldBooks[0],selection={cardId:'0',bookId:0},message='Can we sail?';
+  const baseline=ab.captureBaseline(lib,0,0);
+  const sent=ab.compareAssembly(baseline,lib,selection,message).b;
+  const matches=()=>ab.currentInput(sent,lib,selection,message);
+  assert.equal(matches(),true);
+  lib.characters[1].description='Changed elsewhere.';book.entries[3].content='Still disabled.';book.name='New title';
+  assert.equal(matches(),true);
+  const gate={version:1,id:'gate',speaker:'Mira',reveal:'Board',alternative:'Stay'};
+  book.entries[2].stExtensions={quilvori_story:gate};
+  assert.equal(matches(),false,'saving a story gate changes the outgoing system message');
+  const gated=ab.compareAssembly(baseline,lib,selection,message).b;
+  delete book.entries[2].stExtensions;
+  assert.equal(ab.currentInput(gated,lib,selection,message),false,'removing a gate also changes the request');
+  assert.equal(matches(),true);
+  card.description='Different speaker instructions.';
+  assert.equal(matches(),false,'the selected card was revised');
+  card.description=baseline.card.description;card.statusBar={version:1,spec};
+  assert.equal(matches(),false,'a new reply protocol changes the comparison even if the messages are identical');
+});
+
+test('B08 measures each latest reply from its own sent greeting, including expanded alternative openings and different specs',()=>{
+  const lib=base(),card=lib.characters[0];
+  const protocol=(tagName,value,stepLimit)=>({version:1,spec:{title:'Bridge',theme:'minimal',tagName,
+    fields:[{type:'meter',label:'Trust',min:0,max:100,value,stepLimit}]}});
+  const block=(tag,value)=>'<'+tag+'>\nTrust [0..100]: '+value+'/100\n</'+tag+'>';
+  const selection={cardId:0,bookId:'0',greetingIndex:1};
+  card.mes_example='{{char}}: '+block('status',99);
+  card.first_mes=block('status',85);
+  card.alternate_greetings=['{{char}}: '+block('status',10)];
+  card.statusBar=protocol('status',60,2);
+  const baseline=ab.captureBaseline(lib,'0');
+  card.alternate_greetings=[block('next',30)];card.statusBar=protocol('next',1,4);
+  const {a,b}=ab.compareAssembly(baseline,lib,selection,'Ready?');
+  assert.equal(a.statusInput.greeting,'Mira: '+block('status',10));
+  assert.equal(b.statusInput.greeting,block('next',30));
+  for(const side of [a,b])assert.ok(side.modelMessages.some(m=>m.role==='assistant' && m.content===side.statusInput.greeting));
+  card.statusBar.spec.fields[0].stepLimit=100;card.alternate_greetings[0]=block('next',35);
+  const compare=(x,y)=>ab.compareTurns(a.statusInput,b.statusInput,block('status',x),block('next',y)).status;
+  const first=compare(11,35);
+  assert.deepEqual(codes(first.a.warnings),[]);assert.deepEqual(codes(first.b.warnings),['step_exceeded']);
+  assert.equal(first.a.changes[0].delta,1);assert.equal(first.b.changes[0].delta,5);
+  const second=compare(10,34);
+  assert.deepEqual(codes(second.a.warnings),['no_change']);assert.equal(second.a.warnings[0].level,'info');
+  assert.deepEqual(codes(second.b.warnings),[],'the other reply must not be used as the previous turn');
+  const nonrendering=ab.compareTurns(a.statusInput,b.statusInput,block('status',11).replace(' [0..100]',''),block('next',31));
+  assert.deepEqual(codes(nonrendering.status.a.warnings),['render_mismatch']);
+  const empty={statusBar:protocol('status',1,2)};
+  assert.deepEqual(codes(ab.compareReplies(empty,empty,block('status',45),block('status',1)).status.a.warnings),[],
+    'without an opening there is no earlier turn to compare');
+  card.first_mes='';delete card.statusBar;card.alternate_greetings=['',block('status',15)];
+  const fallback=ab.compareAssembly(ab.captureBaseline(lib,0),lib,{},'Hello');
+  assert.deepEqual(codes(ab.compareTurns(fallback.a.statusInput,fallback.b.statusInput,'Hello','Hi').status.b.warnings),['missing_block']);
+  assert.deepEqual(codes(ab.compareReplies(card,card,'Hello','Hi').status.a.warnings),['missing_block']);
+  const both={first_mes:block('status',10),statusBar:protocol('status',10,2)};
+  assert.deepEqual(codes(ab.compareReplies(both,both,block('status',11),block('status',30)).status.b.warnings),['step_exceeded']);
+});
+
 test('saved protocols yield exact field values, stage transitions and warning additions and removals',()=>{
   const {status}=ab.compareReplies(withBar,withBar,reply(10,'Invalid'),reply(42,'Calm'));
   assert.deepEqual(plain(status.fields[0]),{key:'Trust',a:10,b:42,changed:true,stageA:'New',stageB:'Known'});

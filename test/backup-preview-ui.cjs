@@ -128,4 +128,48 @@ suite('backup-preview',async({open,run,wait,click,file,win})=>{
   });
   assert.deepEqual(result.paths,['statusBar']);assert.deepEqual(result.kept,result.before);
   assert.deepEqual(result.ids,[[result.before.scriptId],[result.before.scriptId],[result.before.worldEntryId]]);
+  // A05. Follow real v2 backup bytes through the preview Worker, IndexedDB
+  // transfer, two independent history restores and a new workshop application.
+  const copied=await run(async()=>{
+    const {state}=TAUI,store=TAStore,tag='Wave 2 copy history';
+    const kinds=['characters','worldBooks','regexScripts'];
+    for(const kind of kinds.slice(0,2))await TAHistory.save(kind,state.lib[kind][0],tag);
+    const source=await TALibraryDB.workingState(true);
+    const blob=await TAFormats.backupBlob(TAFormats.backupOf(source.library,source.state,source.syncHints));
+    const local=structuredClone(state.lib);
+    local.characters[0].name='Retained local card';
+    local.worldBooks[0].name='Retained local book';
+    local.regexScripts[0].scriptName='Retained local script';
+    await TAUI.commitLibrary(local);
+    const before=await TALibraryDB.workingState(true);
+    const preview=await TABackupPreviewClient.open(blob,false,new AbortController().signal);
+    try{
+      const choices=new Map(preview.summary.firstPage.filter(row=>kinds.includes(row.owner?.collection)).map(row=>[row.key,'copy']));
+      const {candidate,expectedState,hints,token}=await preview.resolve('merge',choices);
+      await TAUI.commitLibrary(candidate,[],false,null,{transfer:TAWorkBackup.transfer({token},expectedState,'merge'),syncHints:hints});
+    }finally{preview.close();}
+    const [card,book,script]=kinds.map(kind=>state.lib[kind].find(row=>store.sameId(row.backupCopyOf,local[kind][0].id)));
+    if(!card || !book || !script)throw Error('Missing a conflict copy');
+    const ids=[card.id,book.id,script.id],entry=book.entries[0].id;
+    for(const [kind,work] of [['worldBooks',book],['characters',card]]){
+      const version=(await TAHistory.list(kind,work.id)).find(row=>row.label===tag);
+      if(!version)throw Error('Missing copied '+kind+' history');
+      await TAHistory.restore(version,store.byId(state.lib[kind],work.id));
+    }
+    const current=store.byId(state.lib.characters,card.id),draft=TAStatusLiveEditor.load(state.lib,current);
+    await TAStatusLiveEditor.save(state.lib,current,draft,TAStatusBuilder.compileStatusBar(draft.spec,TAUI.t));
+    const {library}=await TALibraryDB.workingState(true);
+    const saved=store.byId(library.characters,card.id),rules=store.byId(library.worldBooks,book.id).entries;
+    return {ids,entry,selected:[draft.world,draft.script,draft.embed],binding:[saved.statusBar.bookId,
+      saved.statusBar.worldEntryId,saved.statusBar.scriptId,saved.stMetadata.extensions.regex_scripts.map(s=>s.id)],
+      rules:rules.map(row=>[row.id,row.workSource?.characterId,row.workSource?.bookId]),
+      retained:kinds.map(kind=>store.sameValue(store.byId(library[kind],local[kind][0].id),before.library[kind][0])),
+      counts:kinds.map(kind=>library[kind].length)};
+  });
+  const [cardId,bookId,scriptId]=copied.ids;
+  assert.deepEqual(copied.selected,[true,true,true]);
+  assert.deepEqual(copied.binding,[bookId,copied.entry,scriptId,[scriptId]]);
+  assert.deepEqual(copied.rules,[[copied.entry,cardId,bookId]]);
+  assert.deepEqual(copied.counts,[2,2,2]);assert.deepEqual(copied.retained,[true,true,true]);
+  console.log('A05: v2 Worker merge, history rollback, and reapplication kept the copied ownership graph isolated.');
 });
