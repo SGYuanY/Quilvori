@@ -86,7 +86,7 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
         stMetadata:{extensions:{untouched:{zero:0}}}}];
       await TAUI.commitLibrary(lib,[],true);TAI18n.save({lang:'en',motion:'full'});TAUI.go('home');
     });
-    assert.equal(await run(()=>document.querySelector('[data-app-version]').textContent),'v1.11.1');
+    assert.equal(await run(()=>document.querySelector('[data-app-version]').textContent),'v1.12.0');
     await appearance(guide);await click(guide+' summary');
     await wait(()=>JSON.parse(localStorage.getItem('nijan-ui')).hideStarterGuide===true,'collapsed preference');
     await reload();await wait(()=>document.querySelector('[data-starter-guide]')?.open===false,'collapsed after reload');
@@ -98,7 +98,7 @@ suite('v180-creation-bundle',async({win,open,run,click,input,wait,download})=>{
     await run(()=>document.querySelector('dialog[open]').close());await run(()=>TAUI.go('home'));
     await click(guide+' [href*="status-builder"]');await wait(()=>!!document.querySelector('[data-sb-title]'),'builder shortcut');
     await click('[data-sb-settings]');
-    assert.equal(await run(()=>document.querySelector('[data-settings-version]').textContent),'Quilvori v1.11.1');
+    assert.equal(await run(()=>document.querySelector('[data-settings-version]').textContent),'Quilvori v1.12.0');
     await click('#set-close');
     await run(async(base,key)=>{
       await NIJANModel.ready;NIJANModel.save({baseUrl:base+'/v1',model:'loopback',key,protocol:'chat'});await NIJANModel.flushCredentials();
