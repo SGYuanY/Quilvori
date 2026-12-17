@@ -4,12 +4,7 @@
   const modules=['character','world','status','regex','quick'];
   const eligible=op=>!op.applied && !op.rejected;
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
-  function appendBlock(original,block){
-    if(!original)return block;
-    const bounded=text=>'\n\n'+text.replaceAll('\r\n','\n')+'\n\n';
-    if(bounded(original).includes(bounded(block)))return original;
-    return original+'\n\n'+block;
-  }
+  const appendBlock=(original,block)=>root.TAStatusLive.updateWrittenText(original,block);
   function prepare(lib,plans,batchId,t){
     return assemble(lib,plans,batchId,t,false);
   }
@@ -61,6 +56,12 @@
       if(linkCardTo(status)){
         changes.post_history_instructions=appendBlock(card.post_history_instructions,compiled.promptRule);
         changes.first_mes=appendBlock(card.first_mes,compiled.greetingBlock);
+        // The prompt already contains all update rules. Keep the reviewed
+        // book untouched and include the editor metadata in the same receipt.
+        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
+        changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
+          ...(store.idKey(bookId)!==undefined ? {bookId} : {}),destination:'post_history_instructions',writeWorldEntry:false,
+          written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
       }
       let embedded=card;
       for(const script of [status,regex])if(linkCardTo(script))embedded=root.TARegexWorkshop.embedInCard(embedded,script.value,{matchName:false});

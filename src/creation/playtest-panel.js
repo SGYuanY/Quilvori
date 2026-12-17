@@ -560,7 +560,7 @@
     const overview=el('div',null,'assembler-metrics'),categories=el('ul',null,'assembler-legend');
     const total=el('strong'),bar=el('div',null,'assembler-bar'),warning=el('p',null,'assembler-warning');
     bar.setAttribute('aria-hidden','true');warning.setAttribute('role','status');overview.append(total,bar,categories,warning);
-    const source=details(t('messages')),sourceList=el('div');source.append(sourceList);
+    const source=details(t('messages')),sourceList=el('div');source.dataset.playtestMessages='';source.append(sourceList);
     const activation=details(tr('assembler.triggers'),true),items=el('div');activation.append(items);
     const story=el('section',null,'playtest-story'),caseButton=action('save-case',t('saveCase'),saveCase);
     const target=el('select');target.dataset.playtestTarget='';target.setAttribute('aria-label',t('target'));
@@ -577,7 +577,20 @@
     });
     const footer=el('div',null,'row playtest-footer');footer.append(caseButton,target,revise);
     const positionNote=el('small',tr('assembler.position9'),'help');positionNote.hidden=byId(lib.personas,session.personaId)?.position!==9;
-    right.append(el('h3',t('inspector')),field(t('view'),lens),overview,positionNote,source,activation,story,footer);
+    const status=root.TAPlaytestStatusPanel.create({card,messages:session.messages,busy:!!job || saving || editing!==null,
+      commit(edit){
+        if(job || saving || editing!==null || !status.isConnected)return;
+        try{
+          session=edit(session,byId(library().characters,session.cardId));
+          view='next';issue='';persist();redraw();
+          const newSource=panel()?.querySelector('[data-playtest-messages]');
+          if(source.open && newSource)newSource.open=true;
+          if(!cacheIssue)ui().toast(tr('已更新最新回复中的状态块。'),{kind:'success'});
+          panel()?.querySelector('[data-playtest-action="status-apply"]')?.focus({preventScroll:true});
+        }catch(error){errorToast(error);redraw();}
+      },
+    },{el,authored,action,details,field,opt,tr,t});
+    right.append(el('h3',t('inspector')),field(t('view'),lens),overview,positionNote,source,status,activation,story,footer);
     layout.append(left,right);host.replaceChildren(setup,tools,layout);display.render();
     let displayed=null,frame=null;
     const percent=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});

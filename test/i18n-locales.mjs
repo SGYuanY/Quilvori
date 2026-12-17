@@ -345,6 +345,50 @@ test("status builder controls, presets, field examples and format instructions r
     assert.equal(I.t('statusBuilder.fieldCount',{used:3,limit:16},lang),count.replace('{used}','3').replace('{limit}','16'));
   }
 });
+test("live builder, inferred status debugger and presets have complete six-language registrations",()=>{
+  const langs=['zh','en','ja','ru','ko','th'],builder=context.TAStatusBuilder;
+  const entries={phrases:{},templates:{}};
+  for(const module of ['authoring/status-builder-phrases','creation/playtest-phrases']){
+    const source=fs.readFileSync(new URL('../src/'+module+'.js',import.meta.url),'utf8');
+    vm.runInNewContext(source,{TAI18n:{add(phrases,templates){
+      Object.assign(entries.phrases,phrases);
+      Object.assign(entries.templates,templates);
+    }}});
+  }
+  for(const key of ['枚举状态','活状态栏情景预设','世界书常驻规则条目','同时写入关联世界书常驻规则条目',
+    '载入该卡状态栏配置','更新触发规则','单轮最大变化幅度','阶段阈值规则表','行为指引','活状态栏调试器',
+    '角色卡规格','自动推断','逐轮变量变化','缺少状态块','状态块标签未闭合','缺少字段','数值格式无效',
+    '数值超出范围','不在允许的选项中','超出单轮最大变化幅度','本轮所有变量均无变化。','状态块合规',
+    '写入最新消息并续聊','恢复为本轮实测值',...Object.values(builder.livePresetNames)])assert.ok(entries.phrases[key],key);
+  assert.deepEqual(tokens(entries.templates['playtest.statusTurn'].zh),['{n}']);
+  for(const [kind,rows] of Object.entries(entries))for(const [key,row] of Object.entries(rows)){
+    assert.deepEqual(Object.keys(row).sort(),langs.slice().sort(),key);
+    for(const lang of langs){
+      assert.ok(row[lang]?.trim(),key+' / '+lang);
+      assert.deepEqual(tokens(row[lang]),tokens(row.zh),key+' / '+lang);
+      assert.ok(catalog[kind][key]?.[lang]?.trim(),key+' must be in a generated bundle');
+    }
+  }
+  for(const lang of langs){
+    const t=key=>{
+      const value=I.t(key,undefined,lang);
+      assert.equal(value,lang==='zh'?key:catalog.phrases[key]?.[lang],key+' / '+lang);
+      assert.ok(value.trim());return value;
+    };
+    assert.equal(I.t('playtest.statusTurn',{n:73},lang),entries.templates['playtest.statusTurn'][lang].replace('{n}','73'));
+    for(const name of ['romance','rpg']){
+      const spec=builder.createLivePreset(name,t),compiled=builder.compileStatusBar(spec,t);
+      assert.doesNotThrow(()=>context.TAStatusAI.validate({status:spec}));
+      assert.ok(compiled.rules.includes(t('单轮最大变化幅度')));
+      assert.ok(compiled.worldEntry.content.includes(t('允许的选项')));
+      assert.ok(compiled.promptRule.endsWith(compiled.greetingBlock));
+      const snapshot=context.TAStatusLive.parseStatusBlock(compiled.greetingBlock,spec);
+      assert.equal(snapshot.warnings.length,0);
+      assert.equal(context.TAStatusLive.renderStatusBlock(spec,snapshot.values),compiled.greetingBlock);
+    }
+  }
+});
+
 test("all six locale choices update the document language and persist", () => {
   for (const lang of ["zh", "en", "ja", "ru", "ko", "th"]) {
     I.save({ lang });

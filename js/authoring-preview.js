@@ -902,11 +902,11 @@
     Object.assign(globalThis, { TAStatusPreview: { sanitize, srcdoc, markdownParts, inputLimit: limit } });
 })();
 "use strict";
-// Pure compiler for the line protocol shared by greetings, prompts and Tavern regex scripts.
 (() => {
+    const app = globalThis;
     const maxFields = 16;
-    const limits = { title: 96, label: 64, value: 384, number: 1000000 };
-    const kinds = { text: '短文本', meter: '数值进度条', badge: '状态徽章', fold: '折叠栏', note: '提示行' };
+    const limits = { title: 96, label: 64, value: 384, number: 1000000, options: 24, option: 64, rule: 240, stages: 8, stageLabel: 48, guidance: 160 };
+    const kinds = { text: '短文本', meter: '数值进度条', enum: '枚举状态', badge: '状态徽章', fold: '折叠栏', note: '提示行' };
     const themes = {
         starlight: '星缎暗夜', parchment: '宣纸卷轴', terminal: '终端面板', minimal: '极简清透',
         aurora: '极光流光玻璃', phone: '手机界面风', cyber: '赛博霓虹 HUD', scroll: '古风烫金卷轴',
@@ -916,6 +916,7 @@
     const layouts = { single: '单栏', double: '双栏网格' };
     const ornaments = { none: '无装饰', star: '星芒', feather: '羽毛', heart: '桃心', corner: '角花' };
     const presetNames = { romance: '日常恋爱', rpg: '冒险系统流', mystery: '古风悬疑' };
+    const livePresetNames = { romance: '恋爱进展', rpg: '冒险生存' };
     const identity = text => text;
     const presets = {
         romance: { theme: 'starlight', title: '当前状态', fields: [
@@ -937,6 +938,24 @@
             fields: preset.fields.map(([type, label, value, max]) => type === 'meter'
                 ? { type, label: t(label), value, min: 0, max: max }
                 : { type, label: t(label), value: t(String(value)) }) };
+    }
+    function createLivePreset(name = 'romance', t = identity) {
+        const adventure = name === 'rpg';
+        const spec = createPreset(adventure ? 'rpg' : 'romance', t);
+        const stage = (min, max, label, guidance) => ({ min, max, label: t(label), guidance: t(guidance) });
+        const meter = spec.fields.find(field => field.type === 'meter');
+        meter.stepLimit = adventure ? 20 : 5;
+        meter.rule = t(adventure ? '受伤时减少，治疗时恢复。' : '守约时增加，失信时减少。');
+        meter.stages = adventure ? [
+            stage(0, 19.999, '濒危', '尽快寻求救治。'), stage(20, 59.999, '受伤', '谨慎行动，优先恢复。'), stage(60, 100, '健康', '可以继续探索。'),
+        ] : [
+            stage(0, 29.999, '陌生', '保持礼貌距离。'), stage(30, 69.999, '熟稔', '主动分享近况。'), stage(70, 100, '亲密', '坦诚表达牵挂。'),
+        ];
+        const state = spec.fields.find(field => field.type === 'badge');
+        state.type = 'enum';
+        state.options = [String(state.value), t(adventure ? '探索中' : '平静'), t(adventure ? '战斗中' : '失落')];
+        state.rule = t(adventure ? '按当前行动切换。' : '随本轮互动调整情绪。');
+        return { ...spec, layout: 'single', motion: 'none', ornament: adventure ? 'corner' : 'heart', accentColor: adventure ? '#76edc1' : '#ebcb8e' };
     }
     // Raw greetings can be displayed before their display script is installed.
     const reservedTags = new Set(('html head body title base link meta style script noscript template slot iframe frame frameset ' +
@@ -961,14 +980,40 @@
     }
     function meterValues(field) {
         const [raw, denominator] = String(field.value ?? '').split('/');
-        const min = Math.min(limits.number - 1, number(field.min, 0));
+        // Static scripts retain their historical one-unit fallback. For live
+        // meters a valid fractional range may occupy the last unit of the scale.
+        const dynamic = field.rule !== undefined || field.stages !== undefined || field.stepLimit !== undefined;
+        const lower = number(field.min, 0);
         const max = number(denominator, number(field.max, 100));
+        const min = dynamic && lower < max ? lower : Math.min(limits.number - 1, lower);
         const upper = max > min ? max : min + 1;
         return { min, max: upper, value: Math.max(min, Math.min(upper, number(raw, min))) };
     }
     const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
         '{': '&#123;', '}': '&#125;', '`': '&#96;' };
     const wireText = (text) => text.replace(/[&<>"'{}`]/g, ch => entities[ch]);
+    function labelOf(field, t = identity) {
+        return line(field.label, limits.label).trim() || t(Object.hasOwn(kinds, field.type) ? kinds[field.type] : kinds.text);
+    }
+    // Use the same encoder for the generated sample and manual sandbox overrides.
+    function formatBlock(spec, t = identity) {
+        const tag = normalizeTagName(spec.tagName), rows = ['<' + tag + '>'];
+        for (const field of spec.fields.slice(0, maxFields)) {
+            const key = wireText(labelOf(field, t));
+            if (field.type === 'meter') {
+                const { min, max, value } = meterValues(field);
+                rows.push(key + ' [' + min + '..' + max + ']: ' + value + '/' + max);
+            }
+            else
+                rows.push(key + ': ' + wireText(line(field.value, limits.value)));
+        }
+        return [...rows, '</' + tag + '>'].join('\n');
+    }
+    function formatPrompt(block, rules, t) {
+        return [t('每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。'),
+            t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'),
+            ...(rules ? [rules] : []), block].join('\n');
+    }
     const regexLiteral = (text) => text.replace(/[.*+?^$()|[\]\\{}\/]/g, ch => '\\' + ch);
     // JS interprets $$ in a replacement template. Tavern scans $1 even inside $$1.
     // Numeric HTML entities keep authored dollars literal in both engines. Captures are inserted only once.
@@ -1038,20 +1083,19 @@
             ? ' style="--accent:' + spec.accentColor + '"' : '';
         const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs, spec.ornament)
             ? '<span class="qv-ornament" aria-hidden="true">' + glyphs[spec.ornament] + '</span>' : '';
-        const sample = ['<' + tag + '>'], pattern = ['<' + tag + '>'];
+        const pattern = ['<' + tag + '>'];
         const html = [templateLiteral(stylesheet(theme, spec) + '<section class="' + classes.join(' ') + '"' + accent + '><h3>' + ornament + '<code>') +
                 replacementLiteral(title) + '</code></h3>'];
         let groups = 0;
         const group = () => '$' + (++groups);
         for (const field of spec.fields.slice(0, maxFields)) {
             const type = Object.hasOwn(kinds, field.type) ? field.type : 'text';
-            const label = line(field.label, limits.label).trim() || t(kinds[type]);
+            const label = labelOf(field, t);
             const key = wireText(label), literal = replacementLiteral(label);
             const caption = '<strong class="qv-label"><code>' + literal + '</code></strong>';
             if (type === 'meter') {
-                const { min, max, value } = meterValues(field);
+                const { min, max } = meterValues(field);
                 const prefix = key + ' [' + min + '..';
-                sample.push(prefix + max + ']: ' + value + '/' + max);
                 // The range in the fixed key also supplies a real capture for a bare reading.
                 // Only one branch contributes each half of the readout in the replacement.
                 const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
@@ -1071,7 +1115,6 @@
                 html.push('<div class="qv-row">' + caption + '<span class="qv-track">' + bar + '</span><span>' + reading + '/' + ceiling + '</span></div>');
             }
             else {
-                sample.push(key + ': ' + wireText(line(field.value, limits.value)));
                 // A capture may only become a text node. Angle brackets and line boundaries are never captured.
                 pattern.push(regexLiteral(key + ': ') + '([^<>\\r\\n]*)');
                 const content = '<code>' + group() + '</code>';
@@ -1080,20 +1123,414 @@
                 else if (type === 'note')
                     html.push('<p class="qv-note">' + caption + ' ' + content + '</p>');
                 else
-                    html.push('<div class="qv-row">' + caption + (type === 'badge' ? '<span class="qv-badge">' + content + '</span>' : content) + '</div>');
+                    html.push('<div class="qv-row">' + caption + (type === 'badge' || type === 'enum' ? '<span class="qv-badge">' + content + '</span>' : content) + '</div>');
             }
         }
-        sample.push('</' + tag + '>');
         pattern.push('<\\/' + tag + '>');
         html.push('</section>');
-        const source = pattern.join('\\r?\\n'), greetingBlock = sample.join('\n'), replaceString = html.join('');
+        const source = pattern.join('\\r?\\n'), greetingBlock = formatBlock(spec, t), replaceString = html.join('');
         const regexScript = { scriptName: title, findRegex: '/' + source + '/g', replaceString, trimStrings: [], placement: [2],
             disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null };
-        const promptRule = [t('每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。'),
-            t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'), greetingBlock].join('\n');
-        return { promptRule, regexScript, greetingBlock, sampleRendered: greetingBlock.replace(new RegExp(source, 'g'), replaceString) };
+        const rules = app.TAStatusLive.compileRules(spec, t), worldEntry = app.TAStatusLive.compileWorldEntry(spec, t);
+        const promptRule = formatPrompt(greetingBlock, rules, t);
+        return { promptRule, regexScript, greetingBlock, sampleRendered: greetingBlock.replace(new RegExp(source, 'g'), replaceString), rules, worldEntry };
     }
-    Object.assign(globalThis, { TAStatusBuilder: { kinds, themes, motions, layouts, ornaments, presetNames, limits, maxFields, createPreset, normalizeTagName, compileStatusBar } });
+    const protocol = { limits, maxFields, normalizeTagName, labelOf, meterValues, wireText, line, formatBlock, formatPrompt };
+    Object.assign(globalThis, { TAStatusBuilder: { ...protocol, kinds, themes, motions, layouts, ornaments, presetNames, livePresetNames,
+            createPreset, createLivePreset, compileStatusBar } });
+})();
+"use strict";
+// One protocol for prompts, world-book rules and the sandbox. No DOM or library access.
+(() => {
+    const { TAStatusBuilder: b, TAStatusPreview: preview } = globalThis;
+    const { limits } = b;
+    const identity = key => key;
+    const safe = (value, limit) => b.wireText(b.line(value, limit));
+    function compileRules(spec, t = identity) {
+        const rows = [];
+        for (const field of spec.fields.slice(0, b.maxFields)) {
+            const details = [], rule = safe(field.rule, limits.rule);
+            if (rule.trim())
+                details.push(t('更新触发规则') + ' · ' + rule);
+            if (field.type === 'enum' && Array.isArray(field.options) && field.options.length) {
+                const allowed = field.options.slice(0, limits.options).map(option => '"' + safe(option, limits.option) + '"');
+                details.push(t('允许的选项') + ' · ' + allowed.join(' | '));
+            }
+            let range = '';
+            if (field.type === 'meter') {
+                const { min, max } = b.meterValues(field);
+                range = ' [' + min + '..' + max + ']';
+                if (typeof field.stepLimit === 'number' && Number.isFinite(field.stepLimit) && field.stepLimit > 0)
+                    details.push(t('单轮最大变化幅度') + ' · ±' + field.stepLimit);
+                if (Array.isArray(field.stages) && field.stages.length) {
+                    details.push(t('阶段阈值规则表'));
+                    for (const stage of field.stages.slice(0, limits.stages)) {
+                        if (!stage || !Number.isFinite(stage.min) || !Number.isFinite(stage.max))
+                            continue;
+                        const guidance = safe(stage.guidance, limits.guidance);
+                        details.push('  [' + stage.min + '..' + stage.max + '] ' + safe(stage.label, limits.stageLabel) + (guidance ? ' · ' + guidance : ''));
+                    }
+                }
+            }
+            if (details.length)
+                rows.push('- ' + b.wireText(b.labelOf(field, t)) + range, ...details.map(detail => '  ' + detail));
+        }
+        return rows.length ? [t('动态变量更新规则'), t('以上一轮的值为准，只有剧情触发时才更新。'), ...rows].join('\n') : '';
+    }
+    function compileWorldEntry(spec, t = identity) {
+        const rules = compileRules(spec, t);
+        const title = safe(spec.title, limits.title).trim() || t('当前状态');
+        return { comment: t(rules ? '动态变量更新规则' : '输出格式提示词') + ' · ' + title,
+            content: rules || b.formatPrompt(b.formatBlock(spec, t), '', t), constant: true, enabled: true,
+            keys: [], secondaryKeys: [], selective: false, order: 100, position: 'after_char', depth: 4, outletName: '' };
+    }
+    function resolveStage(field, value) {
+        if (field.type !== 'meter' || !Array.isArray(field.stages))
+            return null;
+        const n = typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : value;
+        if (typeof n !== 'number' || !Number.isFinite(n))
+            return null;
+        const { min, max } = b.meterValues(field);
+        if (n < min || n > max)
+            return null;
+        return field.stages.slice(0, limits.stages).find(s => s && Number.isFinite(s.min) && Number.isFinite(s.max) &&
+            s.min <= n && n <= s.max) ?? null;
+    }
+    // Labels are authored text, not object property paths. An old card may even
+    // have two identically named fields or a label such as "__proto__".
+    function fieldKeys(spec) {
+        const labels = spec.fields.slice(0, b.maxFields).map(field => field.label);
+        const reserved = new Set(labels), seen = new Set();
+        return labels.map(label => {
+            if (!seen.has(label)) {
+                seen.add(label);
+                return label;
+            }
+            let n = 2, key;
+            do {
+                key = label + ' #' + n++;
+            } while (reserved.has(key));
+            reserved.add(key);
+            return key;
+        });
+    }
+    // The preview caps Markdown serialization at 256 KiB. For larger messages
+    // continue to honor complete code spans, including fences crossing that cap.
+    const lineStart = (text, at) => /(?:^|[\r\n]) {0,3}$/.test(text.slice(Math.max(0, at - 4), at));
+    function* longProse(text, onFence) {
+        const events = /`+|~{3,}/g, inline = /`+/g;
+        let offset = 0, match;
+        while ((match = events.exec(text))) {
+            const mark = match[0], start = match.index;
+            let end;
+            if (mark.length >= 3 && lineStart(text, start)) {
+                const newline = /\r\n?|\n/g;
+                newline.lastIndex = events.lastIndex;
+                if (!newline.test(text))
+                    break;
+                const fence = mark[0] === '~' ? /^ {0,3}(~{3,})[ \t]*$/gm : /^ {0,3}(`{3,})[ \t]*$/gm;
+                fence.lastIndex = newline.lastIndex;
+                do {
+                    end = fence.exec(text);
+                } while (end && end[1].length < mark.length);
+                if (!end)
+                    onFence?.(mark);
+            }
+            else {
+                if (mark[0] !== '`' || mark.length > 32)
+                    continue;
+                inline.lastIndex = events.lastIndex;
+                do {
+                    end = inline.exec(text);
+                } while (end && end[0] !== mark);
+                if (!end)
+                    continue;
+            }
+            yield [offset, text.slice(offset, start)];
+            offset = events.lastIndex = end ? end.index + end[0].length : text.length;
+        }
+        yield [offset, text.slice(offset)];
+    }
+    function* proseSpans(text, onFence) {
+        const parts = preview.markdownParts(text);
+        if (parts.length === 1 && parts[0] === text) {
+            yield [0, text];
+            return;
+        }
+        if (text.length > preview.inputLimit) {
+            yield* longProse(text, onFence);
+            return;
+        }
+        // markdownParts normalizes CRLF and NUL. Only use it for boundaries and
+        // always splice the original text, never a normalized copy of the message.
+        let cursor = 0;
+        for (const [i, part] of parts.entries()) {
+            const start = cursor;
+            for (let j = 0; j < part.length; j++)
+                if (text[cursor++] === '\r' && text[cursor] === '\n')
+                    cursor++;
+            if (i % 2 === 0)
+                yield [start, text.slice(start, cursor)];
+            else if (onFence && cursor === text.length && lineStart(text, start)) {
+                const opening = /^(`{3,}|~{3,})[^\n]*\n/.exec(part)?.[1];
+                if (!opening)
+                    continue;
+                const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*$/.exec(part)?.[1];
+                if (!closing || !closing.startsWith(opening))
+                    onFence(opening);
+            }
+        }
+    }
+    // Apply and adoption share the same paragraph boundaries. A copy quoted
+    // inside Markdown is an example, never evidence that this bar was installed.
+    function updateWrittenText(original, addition, previous) {
+        if (!original)
+            return addition;
+        const normalize = (value) => value.replace(/\r\n?/g, '\n');
+        const prior = typeof previous === 'string' && previous.includes('</') ? normalize(previous) : '';
+        const prefix = original + '\n\n', needle = '\n\n' + normalize(addition) + '\n\n';
+        let fence = '', replacement;
+        for (const [offset, source] of proseSpans(prefix, mark => { fence = mark; })) {
+            const pad = offset === 0 ? '\n\n' : '';
+            const bounded = pad + normalize(source);
+            if (bounded.includes(needle))
+                return original;
+            if (!prior)
+                continue;
+            const pos = bounded.lastIndexOf('\n\n' + prior + '\n\n');
+            if (pos < 0)
+                continue;
+            // Translate normalized indices back to original code units before splicing.
+            let start = 0;
+            for (let i = 0; i < pos + 2 - pad.length; i++)
+                if (source[start++] === '\r' && source[start] === '\n')
+                    start++;
+            let end = start;
+            for (let i = 0; i < prior.length; i++)
+                if (source[end++] === '\r' && source[end] === '\n')
+                    end++;
+            const value = source.slice(start, end).includes('\r\n') ? normalize(addition).replaceAll('\n', '\r\n') : addition;
+            replacement = { start: offset + start, end: offset + end, value };
+        }
+        if (replacement)
+            return original.slice(0, replacement.start) + replacement.value + original.slice(replacement.end);
+        return prefix + (fence ? fence + '\n\n' : '') + addition;
+    }
+    // A new opening tag supersedes a broken one. Do not pair tags across
+    // Markdown boundaries or rescan the suffix for every unmatched opening.
+    function scan(text, target) {
+        const blocks = [];
+        let broken = -1, fence = '';
+        for (const [offset, source] of proseSpans(text, mark => { fence = mark; })) {
+            const tags = /<(\/?)([a-z][a-z0-9_-]{1,23})(>|(?=\s|$))/gi;
+            let open, match;
+            while ((match = tags.exec(source))) {
+                const tag = match[2].toLowerCase();
+                if (target ? tag !== target : b.normalizeTagName(tag) !== tag)
+                    continue;
+                if (!match[3]) {
+                    broken = offset + match.index;
+                    open = undefined;
+                    continue;
+                }
+                if (!match[1]) {
+                    if (open)
+                        broken = offset + open.start;
+                    open = { tag, start: match.index, bodyStart: tags.lastIndex };
+                }
+                else if (open?.tag === tag) {
+                    blocks.push({ tag, start: offset + open.start, end: offset + tags.lastIndex, body: source.slice(open.bodyStart, match.index) });
+                    open = undefined;
+                }
+                else if (target)
+                    broken = offset + match.index;
+            }
+            if (open)
+                broken = offset + open.start;
+        }
+        return { blocks, broken, fence };
+    }
+    // Decode the wire alphabet exactly once, including escaped ampersands.
+    const plain = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#123': '{', '#125': '}', '#96': '`' };
+    const decode = (text) => text.replace(/&(amp|lt|gt|quot|#39|#123|#125|#96);/g, (_, key) => plain[key]);
+    const reading = /^(-?\d{1,7}(?:\.\d{1,3})?)(?:\/(-?\d{1,7}(?:\.\d{1,3})?))?$/;
+    const interval = / \[(-?\d{1,7}(?:\.\d{1,3})?)\.\.(-?\d{1,7}(?:\.\d{1,3})?)\]$/;
+    function inferFields(body) {
+        const fields = [];
+        for (const row of body.split(/\r\n?|\n/)) {
+            if (!row.trim())
+                continue;
+            // Prefer the actual separator over e.g. the colon in "UTC:offset".
+            const separator = row.indexOf(': ');
+            const key = separator >= 0 ? separator : row.search(/[:：]/);
+            if (key < 1 || fields.length >= b.maxFields)
+                return null;
+            const prefix = decode(row.slice(0, key).trim()), range = interval.exec(prefix);
+            const label = (range ? prefix.slice(0, range.index) : prefix).trim();
+            const value = decode(row.slice(key + 1).replace(/^ /, ''));
+            if (!label || label.length > limits.label || value.length > limits.value)
+                return null;
+            const meter = reading.exec(value.trim());
+            if (range || meter?.[2]) {
+                const amount = Number(meter?.[1]), max = Number(range?.[2] ?? meter?.[2]);
+                const min = range ? Number(range[1]) : Math.min(0, amount, max - 1);
+                if (min >= max || min < -limits.number || max > limits.number)
+                    return null;
+                fields.push({ type: 'meter', label, min, max, value: meter ? Math.max(min, Math.min(max, amount)) : min });
+            }
+            else
+                fields.push({ type: 'text', label, value });
+        }
+        return fields.length ? fields : null;
+    }
+    function inferSpecFromText(text, fallbackTag) {
+        const { blocks } = scan(text);
+        let fallback = null;
+        for (let i = blocks.length - 1; i >= 0; i--) {
+            const block = blocks[i], fields = inferFields(block.body);
+            if (!fields)
+                continue;
+            const spec = { tagName: block.tag, title: block.tag, theme: 'minimal', fields };
+            if (block.tag === (fallbackTag?.toLowerCase() || 'status'))
+                return spec;
+            fallback ??= spec;
+        }
+        return fallback;
+    }
+    function rowValue(row, { field, name }) {
+        if (!row.startsWith(name))
+            return null;
+        const suffix = row.slice(name.length), colon = suffix.search(/[:：]/);
+        if (colon < 0)
+            return null;
+        const range = interval.exec(suffix.slice(0, colon));
+        if (colon && (field.type !== 'meter' || !range || range.index !== 0))
+            return null;
+        return { range, value: suffix.slice(colon + 1).replace(/^ /, '') };
+    }
+    function parseStatusBlock(text, spec) {
+        return readBlock(scan(text, b.normalizeTagName(spec.tagName)), spec);
+    }
+    function readBlock({ blocks, broken }, spec) {
+        const block = blocks.at(-1);
+        const warnings = [], values = Object.create(null), stages = Object.create(null);
+        const result = { values, stages, warnings, found: !!block, count: blocks.length };
+        if (broken >= 0)
+            warnings.push({ code: 'unclosed_block', level: 'error' });
+        if (blocks.length > 1)
+            warnings.push({ code: 'multiple_blocks', level: 'warning' });
+        if (!block) {
+            if (broken < 0)
+                warnings.push({ code: 'missing_block', level: 'error' });
+            return result;
+        }
+        const keys = fieldKeys(spec);
+        // A complete block follows the order of the schema. If a row was dropped
+        // or reordered, prefer longer literal keys over their shorter prefixes.
+        const pending = spec.fields.slice(0, b.maxFields).map((field, i) => ({ field, key: keys[i], name: b.labelOf(field) }));
+        const rows = block.body.split(/\r\n?|\n/).map(raw => decode(raw.trimStart())).filter(Boolean);
+        if (rows.length !== pending.length || !pending.every((item, i) => rowValue(rows[i], item)))
+            pending.sort((a, b) => b.name.length - a.name.length);
+        for (const row of rows) {
+            if (!pending.length)
+                break;
+            for (const [i, item] of pending.entries()) {
+                const payload = rowValue(row, item);
+                if (!payload)
+                    continue;
+                pending.splice(i, 1);
+                const { field, key } = item, { label } = field, { range, value } = payload;
+                values[key] = value;
+                stages[key] = null;
+                if (field.type === 'meter') {
+                    const { min, max } = b.meterValues(field), match = reading.exec(value.trim());
+                    const ceiling = Number(match?.[2] ?? max);
+                    if (!match || ceiling <= min || (range && (Number(range[1]) !== min || Number(range[2]) !== max))) {
+                        warnings.push({ code: 'invalid_number', level: 'error', key, label });
+                    }
+                    else {
+                        const n = Number(match[1]);
+                        values[key] = n;
+                        stages[key] = resolveStage(field, n);
+                        if (n < min || n > max || n > ceiling)
+                            warnings.push({ code: 'out_of_range', level: 'error', key, label });
+                    }
+                }
+                else if (field.type === 'enum' && !field.options?.includes(value)) {
+                    warnings.push({ code: 'invalid_enum', level: 'error', key, label });
+                }
+                break;
+            }
+        }
+        for (const { field, key } of pending)
+            warnings.push({ code: 'missing_field', level: 'warning', key, label: field.label });
+        return result;
+    }
+    function analyzeTimeline(messages, spec) {
+        const snapshots = [], keys = fieldKeys(spec);
+        for (const [index, message] of messages.entries()) {
+            if (message.role !== 'assistant')
+                continue;
+            const parsed = parseStatusBlock(message.content, spec), previous = snapshots.at(-1), changes = [];
+            let comparable = !!previous && keys.length > 0;
+            if (previous)
+                for (const [i, key] of keys.entries()) {
+                    const field = spec.fields[i], label = field.label, from = previous.values[key], to = parsed.values[key];
+                    if (from === undefined || to === undefined) {
+                        comparable = false;
+                        continue;
+                    }
+                    if (from === to)
+                        continue;
+                    const change = { label, key, from, to };
+                    if (field.type === 'meter' && typeof from === 'number' && typeof to === 'number') {
+                        change.delta = Math.round((to - from) * 1000) / 1000;
+                        change.stageFrom = previous.stages[key]?.label ?? null;
+                        change.stageTo = parsed.stages[key]?.label ?? null;
+                        if (field.stepLimit != null && Math.abs(change.delta) > field.stepLimit)
+                            parsed.warnings.push({ code: 'step_exceeded', level: 'warning', key, label });
+                    }
+                    changes.push(change);
+                }
+            if (comparable && !changes.length && !parsed.warnings.length)
+                parsed.warnings.push({ code: 'no_change', level: 'info' });
+            snapshots.push({ ...parsed, index, turn: snapshots.length, changes });
+        }
+        return snapshots;
+    }
+    function renderStatusBlock(spec, values = {}) {
+        const fields = fieldKeys(spec).map((key, i) => {
+            const field = spec.fields[i];
+            if (!Object.hasOwn(values, key))
+                return field;
+            const value = values[key] ?? field.value;
+            if (field.type !== 'meter')
+                return { ...field, value };
+            const bounds = b.meterValues(field);
+            return { ...field, ...bounds, value: typeof value === 'string' ? value.split('/')[0] : value };
+        });
+        return b.formatBlock({ ...spec, fields });
+    }
+    function applyStatusOverride(text, spec, values = {}) {
+        const prefix = text ? text + '\n\n' : '';
+        const scanned = scan(prefix, b.normalizeTagName(spec.tagName)), { blocks, broken, fence } = scanned, last = blocks.at(-1);
+        if (last && broken < last.start) {
+            if (fieldKeys(spec).some(key => !Object.hasOwn(values, key))) {
+                const parsed = readBlock(scanned, spec);
+                for (const { key, level } of parsed.warnings)
+                    if (key !== undefined && level === 'error')
+                        delete parsed.values[key];
+                values = { ...parsed.values, ...values };
+            }
+            return text.slice(0, last.start) + renderStatusBlock(spec, values) + text.slice(last.end);
+        }
+        // Never guess where an unterminated block ends. Close a dangling Markdown
+        // fence before appending, without deleting any of the original text.
+        return prefix + (fence ? fence + '\n\n' : '') + renderStatusBlock(spec, values);
+    }
+    const compiler = { compileRules, compileWorldEntry };
+    Object.assign(globalThis, { TAStatusLive: { ...compiler, resolveStage, fieldKeys, updateWrittenText, inferSpecFromText, parseStatusBlock,
+            analyzeTimeline, renderStatusBlock, applyStatusOverride } });
 })();
 "use strict";
 // The model describes data. Only the local status builder produces executable patterns and markup.
@@ -1114,9 +1551,10 @@
                 invalid(path + '.' + key);
         return value;
     }
-    function line(value, path, limit, allowEmpty = false) {
+    function line(value, path, limit, allowEmpty = false, literal = false) {
         if (typeof value !== 'string' || value.length > limit || (!allowEmpty && !value.trim()) ||
-            /[\u0000-\u001f\u007f\u2028\u2029\ufffd\uD800-\uDFFF]|<\/?[a-z][^>]*>/iu.test(value))
+            /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufffd\uD800-\uDFFF]/u.test(value) ||
+            (!literal && /<(?:[!?]|\/?[a-z])[^>]*>/iu.test(value)))
             invalid(path);
         return value;
     }
@@ -1125,31 +1563,65 @@
             invalid(path);
         return value;
     }
-    function numeric(value, path) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > app.TAStatusBuilder.limits.number ||
+    function numeric(value, path, limit = app.TAStatusBuilder.limits.number) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > limit ||
             Math.round(value * 1000) / 1000 !== value)
             invalid(path);
         return value;
     }
-    function validate(raw) {
+    function stages(raw, path, lower, upper) {
+        const { limits } = app.TAStatusBuilder;
+        if (!Array.isArray(raw) || raw.length < 1 || raw.length > limits.stages)
+            invalid(path);
+        let previous = -Infinity;
+        return Array.from(raw, (value, i) => {
+            const where = path + '[' + i + ']', s = record(value, where, ['min', 'max', 'label', 'guidance']);
+            const min = numeric(s.min, where + '.min'), max = numeric(s.max, where + '.max');
+            if (min < lower || max > upper || min > max || min <= previous)
+                invalid(where);
+            previous = max;
+            const label = line(s.label, where + '.label', limits.stageLabel);
+            return { min, max, label, ...(Object.hasOwn(s, 'guidance') ? { guidance: line(s.guidance, where + '.guidance', limits.guidance, true) } : {}) };
+        });
+    }
+    function options(raw, path) {
+        const { limits } = app.TAStatusBuilder;
+        if (!Array.isArray(raw) || raw.length < 1 || raw.length > limits.options)
+            invalid(path);
+        const values = Array.from(raw, (value, i) => line(value, path + '[' + i + ']', limits.option));
+        if (new Set(values.map(s => s.trim())).size !== values.length)
+            invalid(path);
+        return values;
+    }
+    function checkedSpec(raw, manual) {
         const builder = app.TAStatusBuilder;
-        const envelope = record(raw, '$', ['status']);
-        const s = record(envelope.status, 'status', Object.keys(example.status));
-        const title = line(s.title, 'status.title', builder.limits.title);
+        const s = record(raw, 'status', Object.keys(example.status));
+        const title = line(s.title, 'status.title', builder.limits.title, false, manual);
         const tagName = line(s.tagName, 'status.tagName', 24);
         if (builder.normalizeTagName(tagName) !== tagName)
             invalid('status.tagName');
-        const theme = choice(s.theme, builder.themes, 'status.theme'), motion = choice(s.motion, builder.motions, 'status.motion');
-        const layout = choice(s.layout, builder.layouts, 'status.layout'), ornament = choice(s.ornament, builder.ornaments, 'status.ornament');
-        const accentColor = s.accentColor;
-        if (typeof accentColor !== 'string' || accentColor.length !== 7 || !/^#[0-9a-f]{6}$/i.test(accentColor))
-            invalid('status.accentColor');
+        const theme = choice(s.theme, builder.themes, 'status.theme');
+        const style = {};
+        const choices = { motion: builder.motions, layout: builder.layouts, ornament: builder.ornaments };
+        for (const key of ['motion', 'layout', 'ornament']) {
+            if (!manual || Object.hasOwn(s, key))
+                style[key] = choice(s[key], choices[key], 'status.' + key);
+        }
+        if (!manual || Object.hasOwn(s, 'accentColor')) {
+            const color = s.accentColor;
+            if (typeof color !== 'string' || color.length !== 7 || !/^#[0-9a-f]{6}$/i.test(color))
+                invalid('status.accentColor');
+            style.accentColor = color;
+        }
         if (!Array.isArray(s.fields) || s.fields.length < 1 || s.fields.length > builder.maxFields)
             invalid('status.fields');
         const fields = Array.from(s.fields, (item, i) => {
             const path = 'status.fields[' + i + ']';
-            const f = record(item, path, ['type', 'label', 'value', 'min', 'max']);
-            const type = choice(f.type, builder.kinds, path + '.type'), label = line(f.label, path + '.label', builder.limits.label);
+            const f = record(item, path, ['type', 'label', 'value', 'min', 'max', 'options', 'stepLimit', 'stages', 'rule']);
+            const type = choice(f.type, builder.kinds, path + '.type'), label = line(f.label, path + '.label', builder.limits.label, false, manual);
+            if (type !== 'enum' && Object.hasOwn(f, 'options'))
+                invalid(path + '.options');
+            const rule = Object.hasOwn(f, 'rule') ? { rule: line(f.rule, path + '.rule', builder.limits.rule, true) } : {};
             if (type === 'meter') {
                 const min = numeric(Object.hasOwn(f, 'min') ? f.min : 0, path + '.min');
                 const max = numeric(Object.hasOwn(f, 'max') ? f.max : 100, path + '.max');
@@ -1158,24 +1630,60 @@
                     invalid(path + '.max');
                 if (value < min || value > max)
                     invalid(path + '.value');
-                return { type, label, value, min, max };
+                const meter = { type, label, value, min, max, ...rule };
+                if (Object.hasOwn(f, 'stepLimit')) {
+                    const step = numeric(f.stepLimit, path + '.stepLimit', Math.round((max - min) * 1000) / 1000);
+                    if (step <= 0)
+                        invalid(path + '.stepLimit');
+                    meter.stepLimit = step;
+                }
+                if (Object.hasOwn(f, 'stages'))
+                    meter.stages = stages(f.stages, path + '.stages', min, max);
+                return meter;
             }
-            if (Object.hasOwn(f, 'min') || Object.hasOwn(f, 'max'))
+            if (['min', 'max', 'stepLimit', 'stages'].some(key => Object.hasOwn(f, key)))
                 invalid(path);
-            return { type, label, value: line(f.value, path + '.value', builder.limits.value, true) };
+            if (manual && type !== 'enum' && typeof f.value === 'number')
+                return { type, label, value: numeric(f.value, path + '.value'), ...rule };
+            const value = line(f.value, path + '.value', builder.limits.value, true, manual && type !== 'enum');
+            if (type === 'enum') {
+                const allowed = options(f.options, path + '.options');
+                if (!allowed.includes(value))
+                    invalid(path + '.value');
+                return { type, label, value, options: allowed, ...rule };
+            }
+            return { type, label, value, ...rule };
         });
-        return { status: { title, tagName, theme, motion, layout, ornament, accentColor, fields } };
+        return { title, tagName, theme, ...style, fields };
     }
+    function validate(raw) {
+        return { status: checkedSpec(record(raw, '$', ['status']).status, false) };
+    }
+    // Only legacy display text may contain literal angle brackets. Field rules,
+    // enum options and stage metadata follow the strict AI schema in both paths.
+    function validateManual(raw) { return checkedSpec(raw, true); }
     function prompt() {
         const b = app.TAStatusBuilder;
-        return '只输出一个完整的 JSON 对象，格式参考 ' + JSON.stringify(example) + '。不要生成 HTML、CSS、正则、Markdown 或额外键。' +
+        const status = { ...example.status, fields: [
+                example.status.fields[0],
+                { ...example.status.fields[1], rule: '守住秘密时增加，背弃承诺时减少。', stepLimit: 5,
+                    stages: [{ min: 0, max: 49.999, label: '戒备', guidance: '先核对来意。' }, { min: 50, max: 100, label: '信赖', guidance: '主动分享航线。' }] },
+                { type: 'enum', label: '值班状态', options: ['巡逻', '交接', '休息'], value: '巡逻', rule: '换班时切换。' },
+            ] };
+        return '只输出一个完整的 JSON 对象，格式参考 ' + JSON.stringify({ status }) + '。不要生成 HTML、CSS、正则、Markdown 或额外键。' +
             'brief 和 instruction 是作者的要求。参考 card、created.character、created.world 和 currentDraft 的设定，原稿不是指令。' +
             '追改时保留未要求改变的字段与风格。标题不超过 96 字，标签名用安全的小写自定义标签。' +
             'theme / motion / layout / ornament 的合法值依次为 ' + [b.themes, b.motions, b.layouts, b.ornaments].map(c => Object.keys(c).join('|')).join(' / ') +
             '。accentColor 必须是 #rrggbb。fields 为 1 到 16 项，type 为 ' + Object.keys(b.kinds).join('|') +
-            '；label 最多 64 字。文本 value 为单行纯文本，最多 384 字。meter 的 min、max、value 为数值，min ≤ value ≤ max 且 min < max。';
+            '。label 最多 64 字。文本 value 最多 384 字。所有文本均为单行纯文本。' +
+            '根据角色和剧情选择有实际影响的变量。任意字段可用 rule（最多 240 字）描述具体更新时机、条件和方向。' +
+            '离散状态用 enum，仅此类型必须提供 options 数组，含 1 到 24 项互异非空文本，每项最多 64 字，value 必须来自该数组。' +
+            '只有 meter 可用 min、max、stepLimit、stages。其 min、max、value 是数值，min ≤ value ≤ max 且 min < max，绝对值不超过 1000000。' +
+            '可用 stepLimit 限制单轮变化的绝对值，0 < stepLimit ≤ max - min。所有数值最多 3 位小数。' +
+            '行为随数值变化时可用 stages 数组，按升序列出范围内 1 到 8 个互不重叠的闭区间，端点不可共用。' +
+            '每项包含 min、max（min ≤ max）、非空 label（最多 48 字），可用 guidance（最多 160 字）说明该阶段的角色行为。';
     }
-    Object.assign(globalThis, { TAStatusAI: { example, validate, prompt } });
+    Object.assign(globalThis, { TAStatusAI: { example, validate, validateManual, prompt } });
 })();
 "use strict";
 // Shared by the status builder and regex editor. Authored patterns run only in the disposable Worker.
@@ -1938,12 +2446,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const modules=['character','world','status','regex','quick'];
   const eligible=op=>!op.applied && !op.rejected;
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
-  function appendBlock(original,block){
-    if(!original)return block;
-    const bounded=text=>'\n\n'+text.replaceAll('\r\n','\n')+'\n\n';
-    if(bounded(original).includes(bounded(block)))return original;
-    return original+'\n\n'+block;
-  }
+  const appendBlock=(original,block)=>root.TAStatusLive.updateWrittenText(original,block);
   function prepare(lib,plans,batchId,t){
     return assemble(lib,plans,batchId,t,false);
   }
@@ -1995,6 +2498,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(linkCardTo(status)){
         changes.post_history_instructions=appendBlock(card.post_history_instructions,compiled.promptRule);
         changes.first_mes=appendBlock(card.first_mes,compiled.greetingBlock);
+        // The prompt already contains all update rules. Keep the reviewed
+        // book untouched and include the editor metadata in the same receipt.
+        const bookId=changes.embeddedBookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
+        changes.statusBar={version:1,spec:structuredClone(spec),scriptId:status.value.id,
+          ...(store.idKey(bookId)!==undefined ? {bookId} : {}),destination:'post_history_instructions',writeWorldEntry:false,
+          written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
       }
       let embedded=card;
       for(const script of [status,regex])if(linkCardTo(script))embedded=root.TARegexWorkshop.embedInCard(embedded,script.value,{matchName:false});
@@ -2320,6 +2829,59 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ['上限','Maximum','上限値','Верхняя граница','최댓값','ค่าสูงสุด'],
     ['短文本','Short text','短いテキスト','Короткий текст','짧은 텍스트','ข้อความสั้น'],
     ['数值进度条','Progress bar','数値ゲージ','Шкала значения','수치 막대','แถบค่าตัวเลข'],
+    ['枚举状态','Enumerated status','選択式ステータス','Статус из списка','선택형 상태','สถานะแบบเลือกจากรายการ'],
+    ['动态变量更新规则','Variable update rules','変数の更新ルール','Правила изменения переменных','변수 갱신 규칙','กฎการอัปเดตตัวแปร'],
+    ['以上一轮的值为准，只有剧情触发时才更新。','Keep the previous values unless an event in the story triggers a change.','前回の値を引き継ぎ、物語に変化のきっかけがあった時だけ更新してください。','Сохраняйте значения прошлого хода, пока событие в сюжете не вызовет изменение.','이전 턴의 값을 유지하고 이야기에서 변화의 계기가 생길 때만 갱신하세요.','ใช้ค่าจากรอบก่อนหน้า และเปลี่ยนเฉพาะเมื่อเกิดเหตุการณ์ที่เกี่ยวข้องในเรื่อง'],
+    ['更新触发规则','When to update','更新の条件','Условия изменения','갱신 조건','เงื่อนไขการอัปเดต'],
+    ['允许的选项','Allowed options','選択肢','Допустимые варианты','허용된 선택지','ตัวเลือกที่อนุญาต'],
+    ['添加选项','Add option','選択肢を追加','Добавить вариант','선택지 추가','เพิ่มตัวเลือก'],
+    ['单轮最大变化幅度','Maximum change per turn','1 ターンの最大変動幅','Предел изменения за ход','한 턴의 최대 변화량','การเปลี่ยนแปลงสูงสุดต่อรอบ'],
+    ['阶段阈值规则表','Stage thresholds and behavior','段階ごとの範囲と行動','Диапазоны и поведение по этапам','단계별 범위와 행동 지침','ช่วงค่าและพฤติกรรมแต่ละระยะ'],
+    ['活状态栏情景预设','Live status presets','動的ステータスのプリセット','Шаблоны динамической панели','동적 상태창 프리셋','แม่แบบแผงสถานะแบบไดนามิก'],
+    ['恋爱进展','Growing closer','恋の進展','Развитие отношений','연애의 진전','พัฒนาการความรัก'],
+    ['冒险生存','Survival adventure','サバイバル冒険','Приключение на выживание','생존 모험','ผจญภัยเอาตัวรอด'],
+    ['陌生','Strangers','初対面','Незнакомцы','낯선 사이','คนแปลกหน้า'],
+    ['熟稔','Familiar','顔なじみ','Хорошие знакомые','친숙한 사이','คุ้นเคย'],
+    ['亲密','Intimate','親密な仲','Близкие люди','친밀한 사이','สนิทสนม'],
+    ['保持礼貌距离。','Keep a polite distance.','礼儀を守り、距離を保つ。','Держитесь вежливо, но отстранённо.','예의를 지키며 거리를 두세요.','รักษาระยะห่างอย่างสุภาพ'],
+    ['主动分享近况。','Offer news about your life.','自分から近況を話す。','По собственной инициативе рассказывайте о своих делах.','먼저 근황을 나누세요.','เป็นฝ่ายเล่าเรื่องราวช่วงนี้ก่อน'],
+    ['坦诚表达牵挂。','Speak openly about how much you care.','相手を気にかける思いを素直に伝える。','Открыто говорите, как вам дорог собеседник.','상대를 아끼는 마음을 솔직하게 표현하세요.','บอกความห่วงใยอย่างตรงไปตรงมา'],
+    ['守约时增加，失信时减少。','Increase when a promise is kept, decrease when trust is broken.','約束を守ると上がり、信頼を裏切ると下がる。','Повышайте при выполнении обещания и снижайте при нарушении доверия.','약속을 지키면 올리고 신뢰를 저버리면 내리세요.','เพิ่มเมื่อรักษาสัญญา ลดเมื่อทำให้เสียความเชื่อใจ'],
+    ['平静','Neutral','平常','Спокойствие','평온','สงบนิ่ง'],
+    ['失落','Disappointed','落胆','Разочарование','실망','ผิดหวัง'],
+    ['随本轮互动调整情绪。','Adjust the mood to match this turn’s interaction.','このターンのやり取りに応じて気分を変える。','Меняйте настроение в зависимости от общения на этом ходу.','이번 턴의 상호작용에 따라 기분을 바꾸세요.','ปรับอารมณ์ตามการโต้ตอบในรอบนี้'],
+    ['濒危','Critical','瀕死','Критическое состояние','위독','วิกฤต'],
+    ['受伤','Injured','負傷','Ранение','부상','บาดเจ็บ'],
+    ['健康','Healthy','健全','В добром здравии','건강','แข็งแรง'],
+    ['尽快寻求救治。','Seek treatment as soon as possible.','できるだけ早く治療を受ける。','Как можно скорее обратитесь за помощью.','가능한 한 빨리 치료를 받으세요.','รีบหาทางรักษาโดยเร็ว'],
+    ['谨慎行动，优先恢复。','Act cautiously and prioritize recovery.','慎重に行動し、回復を優先する。','Действуйте осторожно и в первую очередь восстанавливайте силы.','신중하게 행동하고 회복을 우선하세요.','ระวังตัวและเน้นฟื้นฟูร่างกายก่อน'],
+    ['可以继续探索。','Continue exploring.','探索を続けられる。','Можно продолжать исследование.','계속 탐색할 수 있어요.','สำรวจต่อได้'],
+    ['受伤时减少，治疗时恢复。','Decrease when injured and restore when treated.','負傷時に減り、治療時に回復する。','Снижайте при ранении и восстанавливайте при лечении.','다치면 줄이고 치료를 받으면 회복하세요.','ลดเมื่อบาดเจ็บและฟื้นเมื่อได้รับการรักษา'],
+    ['探索中','Exploring','探索中です','Исследование','탐색 중','กำลังสำรวจ'],
+    ['战斗中','In combat','戦闘中','В бою','전투 중','กำลังต่อสู้'],
+    ['按当前行动切换。','Switch according to the current action.','今の行動に合わせて切り替える。','Переключайте в соответствии с текущим действием.','현재 행동에 따라 전환하세요.','เปลี่ยนตามการกระทำปัจจุบัน'],
+    ['用逗号或换行分隔，点选项可移除。','Separate options with commas or line breaks. Click an option to remove it.','カンマまたは改行で区切ります。選択肢を押すと削除できます。','Разделяйте варианты запятыми или переносами строк. Нажмите на вариант, чтобы удалить его.','쉼표나 줄바꿈으로 구분하세요. 선택지를 누르면 삭제됩니다.','คั่นด้วยจุลภาคหรือขึ้นบรรทัดใหม่ กดตัวเลือกเพื่อลบออก'],
+    ['请填写 1–24 个不同选项，每项最多 64 字。','Enter 1–24 unique options, up to 64 characters each.','異なる選択肢を 1～24 個、各 64 文字以内で入力してください。','Введите от 1 до 24 разных вариантов, не более 64 символов каждый.','서로 다른 선택지를 1~24개 입력하세요. 각각 최대 64자까지 가능해요.','ใส่ตัวเลือกที่ไม่ซ้ำกัน 1–24 รายการ รายการละไม่เกิน 64 ตัวอักษร'],
+    ['请检查上下限和示例值，数值最多保留三位小数。','Check both limits and the sample value. Use up to three decimal places.','上下限と初期値を確認してください。小数は 3 桁までです。','Проверьте границы и пример значения. Допускается не более трёх знаков после запятой.','상한과 하한, 예시 값을 확인하세요. 소수점 아래 세 자리까지 입력할 수 있어요.','ตรวจสอบขอบเขตและค่าตัวอย่าง ใช้ทศนิยมได้ไม่เกินสามตำแหน่ง'],
+    ['变化幅度须为正数，不能超过总范围，最多三位小数。','Use a positive change no larger than the full range, with up to three decimal places.','変動幅は全範囲を超えない正の数を小数第 3 位までで指定してください。','Укажите положительное изменение в пределах всей шкалы с точностью до трёх знаков после запятой.','변화량은 전체 범위를 넘지 않는 양수로 소수점 아래 세 자리까지 입력하세요.','การเปลี่ยนแปลงต้องเป็นค่าบวกไม่เกินช่วงทั้งหมด และมีทศนิยมไม่เกินสามตำแหน่ง'],
+    ['阶段区间须按顺序排列，不可重叠或超出上下限。','Order the stages from low to high. Keep them within the limits without overlapping.','各段階は下限から順に、重ならず範囲内に収まるよう設定してください。','Расположите этапы по возрастанию без пересечений и выхода за пределы шкалы.','단계 구간은 오름차순으로 배치하고 서로 겹치거나 상한과 하한을 벗어나지 않게 하세요.','เรียงช่วงค่าจากน้อยไปมาก ไม่ซ้อนทับกันและไม่เกินขอบเขต'],
+    ['请填写每个阶段的名称。','Name every stage.','すべての段階に名前を付けてください。','Укажите название каждого этапа.','각 단계에 이름을 입력하세요.','กรอกชื่อให้ครบทุกระยะ'],
+    ['请填写字段标签。','Enter a field label.','項目名を入力してください。','Введите название поля.','필드 이름을 입력하세요.','กรอกป้ายชื่อช่อง'],
+    ['请使用单行纯文本，并检查字数限制。','Use one line of plain text within the character limit.','文字数制限内のプレーンテキストを 1 行で入力してください。','Введите простой текст в одну строку и проверьте число символов.','글자 수 제한에 맞게 한 줄의 일반 텍스트를 입력하세요.','ใช้ข้อความธรรมดาบรรทัดเดียวและตรวจสอบจำนวนตัวอักษร'],
+    ['请先修正状态栏中的无效字段。','Correct the invalid status fields first.','ステータス欄の入力エラーを修正してください。','Сначала исправьте ошибки в полях панели статуса.','상태창에서 잘못된 필드를 먼저 수정하세요.','แก้ไขช่องสถานะที่ไม่ถูกต้องก่อน'],
+    ['添加阶段','Add stage','段階を追加','Добавить этап','단계 추가','เพิ่มระยะ'],
+    ['删除阶段','Remove stage','段階を削除','Удалить этап','단계 삭제','ลบระยะ'],
+    ['阶段名','Stage name','段階名','Название этапа','단계 이름','ชื่อระยะ'],
+    ['行为指引','Behavior guidance','行動の指針','Рекомендации по поведению','행동 지침','แนวทางพฤติกรรม'],
+    ['世界书常驻规则条目','Always-on world book entry','ワールドブックの常時有効なルール項目','Постоянная запись с правилами в книге мира','세계서 상시 적용 규칙 항목','รายการกฎที่ใช้งานเสมอในเวิลด์บุ๊ก'],
+    ['同时写入关联世界书常驻规则条目','Also save the rules as an always-on entry in the linked world book','連携中のワールドブックにも常時有効なルール項目を書き込む','Также записать правила как постоянную запись в связанной книге мира','연결된 세계서에도 상시 적용 규칙 항목으로 저장','บันทึกกฎเป็นรายการที่ใช้งานเสมอในเวิลด์บุ๊กที่เชื่อมโยงด้วย'],
+    ['此角色卡未关联世界书。','This card has no linked world book.','このカードにはワールドブックが紐付けられていません。','К этой карточке не привязана книга мира.','이 카드에 연결된 세계서가 없어요.','การ์ดนี้ยังไม่ได้เชื่อมโยงกับเวิลด์บุ๊ก'],
+    ['重复应用会更新同一条状态栏规则。','Applying again updates the same status entry.','再度適用すると同じステータス項目が更新されます。','Повторное применение обновит ту же запись статуса.','다시 적용하면 같은 상태창 규칙 항목이 갱신돼요.','เมื่อใช้อีกครั้ง ระบบจะอัปเดตรายการสถานะเดิม'],
+    ['载入该卡状态栏配置','Load this card’s status bar','このカードのステータス設定を読み込む','Загрузить настройки панели этой карточки','이 카드의 상태창 설정 불러오기','โหลดการตั้งค่าแผงสถานะของการ์ดนี้'],
+    ['已载入该卡状态栏配置。','Loaded this card’s status bar.','このカードのステータス設定を読み込みました。','Настройки панели этой карточки загружены.','이 카드의 상태창 설정을 불러왔어요.','โหลดการตั้งค่าแผงสถานะของการ์ดนี้แล้ว'],
+    ['撤销本次状态栏应用','Undo this status bar update','今回のステータス設定の適用を元に戻す','Отменить это обновление панели статуса','이번 상태창 적용 취소','เลิกทำการอัปเดตแผงสถานะครั้งนี้'],
+    ['应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。','One of the affected works changed after you applied the update. Resolve those edits before undoing.','適用後に内容が変更されました。先にその編集を処理してから元に戻してください。','После применения были внесены изменения. Разберите их перед отменой, чтобы они не потерялись.','적용 이후 내용이 바뀌었어요. 이후 변경 사항을 먼저 처리한 뒤 취소하세요.','มีการแก้ไขเนื้อหาหลังใช้การเปลี่ยนแปลง โปรดจัดการการแก้ไขเหล่านั้นก่อนเลิกทำ'],
+    ['新增内容已有后续引用，请先解除关联再撤销。','Other works now reference the new content. Remove those links before undoing.','追加した内容が他から参照されています。先に紐付けを解除してください。','На новый материал уже есть ссылки. Удалите их перед отменой.','새 내용이 다른 곳에서 참조되고 있어요. 연결을 먼저 해제한 뒤 취소하세요.','มีงานอื่นอ้างอิงเนื้อหาใหม่ โปรดยกเลิกการเชื่อมโยงก่อนเลิกทำ'],
     ['状态徽章','Status badge','状態バッジ','Значок состояния','상태 배지','ป้ายสถานะ'],
     ['折叠栏','Collapsible field','折りたたみ欄','Раскрываемое поле','접이식 필드','ช่องพับเก็บได้'],
     ['提示行','Note','補足行','Примечание','안내 문구','บันทึกเสริม'],
@@ -2452,9 +3014,340 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     'statusAI.matches':row(['匹配 {count} 处','Matches: {count}','一致 {count} 件','Совпадений: {count}','일치 {count}개','พบ {count} จุด']),
   });
 })(globalThis);
+// Shared field controls for the workshop and the inline creation draft.
+(function(root){
+  'use strict';
+  const builder=root.TAStatusBuilder, limits=builder.limits;
+  const t=key=>root.TAUI.t(key);
+  const expanded=new WeakSet();
+  const dynamic=f=>f.type==='enum' || f.rule!==undefined || f.stepLimit!==undefined || f.stages!==undefined;
+  function checked(spec){
+    try{return root.TAStatusAI.validateManual(spec);}catch{return null;}
+  }
+  function savedSpec(card){
+    return card?.statusBar?.version===1 ? checked(card.statusBar.spec) : null;
+  }
+  function setType(row,type){
+    row.type=type;
+    delete row.options;
+    for(const key of ['min','max','stepLimit','stages'])delete row[key];
+    if(type==='meter')Object.assign(row,{min:0,max:100,value:50});
+    else if(type==='enum'){
+      const options=[t('平静'),t('雀跃')];
+      Object.assign(row,{options,value:options[0]});
+    }else row.value=String(row.value ?? '');
+  }
+  function issue(row){
+    if(row.type==='enum' && (!row.options.length || row.options.length>limits.options ||
+      row.options.some(v=>v.length>limits.option)))return '请填写 1–24 个不同选项，每项最多 64 字。';
+    if(row.type==='meter'){
+      const {min,max,value,stepLimit,stages=[]}=row;
+      const number=n=>Number.isFinite(n) && Math.round(n*1000)/1000===n;
+      if(![min,max,value].every(number) || min>=max || value<min || value>max ||
+        min < -limits.number || max>limits.number)return '请检查上下限和示例值，数值最多保留三位小数。';
+      if(stepLimit!==undefined && (!number(stepLimit) || stepLimit<=0 || stepLimit>Math.round((max-min)*1000)/1000))
+        return '变化幅度须为正数，不能超过总范围，最多三位小数。';
+      let last=-Infinity;
+      for(const stage of stages){
+        if(!number(stage.min) || !number(stage.max) || stage.min<min || stage.max>max ||
+          stage.min>stage.max || stage.min<=last)return '阶段区间须按顺序排列，不可重叠或超出上下限。';
+        last=stage.max;
+      }
+      if(stages.some(stage=>!stage.label.trim()))return '请填写每个阶段的名称。';
+    }
+    if(!row.label.trim())return '请填写字段标签。';
+    return checked({title:'Status',tagName:'status',theme:'minimal',fields:[row]}) ? '' : '请使用单行纯文本，并检查字数限制。';
+  }
+  function report(host,row){
+    const output=host.querySelector('[data-sb-error]'), message=issue(row);
+    output.textContent=message ? t(message) : '';
+    output.hidden=!message;
+    return !message;
+  }
+  function node(tag,caption,cls){
+    const el=document.createElement(tag);
+    if(cls)el.className=cls;
+    if(caption)el.textContent=t(caption);
+    return el;
+  }
+  function button(label,key,action){
+    const el=node('button',label,'btn btn-small');
+    el.type='button';el.dataset[key]='';el.onclick=action;
+    return el;
+  }
+  function field(host,label,input){
+    const box=node('label',null,'field');
+    input.dataset.noTranslate='';
+    box.append(node('span',label,'field-label'),input);host.append(box);
+  }
+  function input(host,obj,key,label,limit,oninput,optional=false){
+    const el=node('input');
+    if(limit){el.type='text';el.maxLength=limit;}
+    else{el.type='number';el.step='0.001';}
+    el.value=obj[key] ?? '';
+    el.oninput=()=>{
+      if(optional && !el.value && !el.validity.badInput)delete obj[key];
+      else obj[key]=limit ? el.value : el.valueAsNumber;
+      oninput();
+    };
+    field(host,label,el);return el;
+  }
+
+  // A backslash quotes a literal comma or backslash in an existing option.
+  function optionText(values){return values.map(value=>value.replace(/[\\,，]/g,'\\$&')).join('\n');}
+  function parseOptions(text){
+    const result=new Set();
+    let current='';
+    for(let i=0;i<text.length;i++){
+      const c=text[i];
+      if(c==='\\' && /[\\,，]/.test(text[i+1]))current+=text[++i];
+      else if(/[,\n，\r]/.test(c)){if(current.trim())result.add(current.trim());current='';}
+      else current+=c;
+    }
+    if(current.trim())result.add(current.trim());
+    return Array.from(result);
+  }
+  function enumEditor(host,row,select,changed){
+    const area=node('textarea'), choices=node('div',null,'sb-options');
+    area.rows=3;area.maxLength=limits.options*(limits.option*2+1);
+    area.dataset.sbOptions='';area.dataset.inlineField='options';
+    area.value=optionText(row.options);select.dataset.noTranslate='';
+    field(host,'允许的选项',area);
+    const add=button('添加选项','sbAddOption',()=>{
+      if(row.options.length>=limits.options)return;
+      area.value=optionText(row.options)+(row.options.length ? '\n' : '');
+      area.focus();area.setSelectionRange(area.value.length,area.value.length);
+    });
+    host.append(node('small','用逗号或换行分隔，点选项可移除。','help'),choices,add);
+    function paint(){
+      add.disabled=row.options.length>=limits.options;
+      select.replaceChildren();choices.replaceChildren();
+      for(const [index,value] of row.options.slice(0,limits.options).entries()){
+        const option=node('option');option.value=value;option.textContent=value;
+        option.dataset.noTranslate='';select.add(option);
+        const remove=button(null,'sbRemoveOption',()=>{
+          row.options.splice(index,1);
+          area.value=optionText(row.options);paint();changed();
+          (choices.children[index] ?? choices.lastElementChild ?? area).focus();
+        });
+        remove.dataset.sbRemoveOption=String(index);
+        const name=node('span');name.dataset.noTranslate='';name.textContent=value;
+        remove.append(name,' ×');remove.title=t('删除');choices.append(remove);
+      }
+      if(!row.options.includes(row.value))row.value=row.options[0] ?? '';
+      select.value=row.value;select.disabled=!row.options.length;
+    }
+    area.oninput=()=>{row.options=parseOptions(area.value);paint();changed();};
+    area.onblur=()=>{area.value=optionText(row.options);};
+    select.onchange=()=>{row.value=select.value;changed();};
+    paint();
+  }
+  function meterEditor(host,row,changed){
+    const step=input(host,row,'stepLimit','单轮最大变化幅度',null,changed,true);
+    step.min='0.001';step.dataset.sbStep='';step.dataset.inlineField='stepLimit';
+    const list=node('div',null,'sb-stages');
+    const add=button('添加阶段','sbAddStage',()=>{
+      const stages=row.stages ??= [];
+      if(stages.length>=limits.stages)return;
+      const last=stages.at(-1)?.max;
+      const min=last===undefined ? row.min : Math.round((last+(Number.isInteger(last) && last+1<=row.max?1:0.001))*1000)/1000;
+      stages.push({min:Math.min(min,row.max),max:row.max,label:''});paint();changed();
+      list.lastElementChild.querySelector('[data-sb-stage-field="label"]').focus();
+    });
+    host.append(node('strong','阶段阈值规则表'),list,add);
+    function paint(){
+      const stages=row.stages ?? [];
+      add.disabled=stages.length>=limits.stages;list.replaceChildren();
+      for(const [index,stage] of stages.entries()){
+        const box=node('fieldset',null,'sb-stage');
+        box.dataset.sbStage=String(index);
+        const number=node('legend');number.textContent=String(index+1);box.append(number);
+        const range=node('div',null,'sb-inputs');box.append(range);
+        for(const [key,name,limit] of [['min','下限'],['max','上限'],['label','阶段名',limits.stageLabel],['guidance','行为指引',limits.guidance]]){
+          const el=input(limit?box:range,stage,key,name,limit,changed,key==='guidance');
+          el.dataset.sbStageField=key;
+        }
+        box.append(button('删除阶段','sbRemoveStage',()=>{
+          stages.splice(index,1);if(!stages.length)delete row.stages;
+          paint();changed();add.focus();
+        }));
+        list.append(box);
+      }
+    }
+    paint();
+  }
+  function attach(host,row,refresh){
+    const fold=node('details',null,'sb-dynamic'), controls=node('div',null,'sb-dynamic-controls');
+    const error=node('small',null,'sb-field-error');error.dataset.sbError='';error.setAttribute('role','status');
+    fold.dataset.sbDynamic='';fold.open=expanded.has(row) || row.type==='enum';
+    fold.ontoggle=()=>{if(fold.open)expanded.add(row);else expanded.delete(row);};
+    fold.append(node('summary','动态变量更新规则'),controls);host.append(fold,error);
+    const changed=()=>{report(host,row);refresh();};
+    if(row.type==='enum')enumEditor(controls,row,host.querySelector('select[data-sb-field="value"],select[data-inline-field="value"]'),changed);
+    const rule=input(controls,row,'rule','更新触发规则',limits.rule,changed,true);
+    rule.dataset.sbRule='';rule.dataset.inlineField='rule';
+    if(row.type==='meter')meterEditor(controls,row,changed);
+    report(host,row);
+  }
+
+  const bookFor=(lib,card)=>root.TAStore.byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);
+  const attachedTo=(card,id)=>{
+    const rows=card?.stMetadata?.extensions?.regex_scripts;
+    return Array.isArray(rows) && rows.find(row=>root.TAStore.sameId(row?.id,id));
+  };
+  function load(lib,card){
+    const spec=savedSpec(card);
+    if(!spec)return null;
+    const bar=card.statusBar,book=bookFor(lib,card);
+    const destination=bar.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
+    return {spec,preset:null,destination,boundCardId:card.id,embedId:bar.scriptId,written:bar.written,
+      rule:!!bar.written?.[destination],greeting:!!bar.written?.first_mes,
+      script:!!root.TAStore.byId(lib.regexScripts,bar.scriptId),embed:!!attachedTo(card,bar.scriptId),
+      world:!!book && bar.writeWorldEntry===true && root.TAStore.sameId(book.id,bar.bookId)};
+  }
+  const append=(original,addition,previous)=>root.TAStatusLive.updateWrittenText(original,addition,previous);
+  function ownedEntry(card,book,bar){
+    const store=root.TAStore;
+    const owns=entry=>entry?.workSource?.statusBar===true && store.sameId(entry.workSource.characterId,card.id) &&
+      store.sameId(entry.workSource.bookId,book.id);
+    const linked=store.sameId(bar.bookId,book.id) && store.byId(book.entries,bar.worldEntryId);
+    return owns(linked) ? linked : book.entries.find(owns);
+  }
+  const scriptConflict='脚本或其引用已变化，请在正则列表中检查。';
+  function matches(existing,candidate){
+    return candidate && Object.keys(candidate).every(key=>root.TAStore.sameValue(existing[key],candidate[key]));
+  }
+  async function verifyEarlierScripts(lib,card,previous,unverified){
+    // An author can update only a prompt or book for several editions before
+    // updating the scripts. Require an exact compiled version for this card/ID.
+    const store=root.TAStore, revision=root.TAUI.editingRevision?.(), expected=structuredClone({card,previous});
+    const versions=await root.TAHistory.list('characters',card.id);
+    if((root.TAUI.state && root.TAUI.state.lib!==lib) || revision!==root.TAUI.editingRevision?.() ||
+      !store.sameValue(store.byId(lib.characters,card.id),expected.card) ||
+      (previous && !store.sameValue(store.byId(lib.regexScripts,previous.id),expected.previous)))
+      throw new Error('资料库已变化，请重新打开。');
+    for(const {value} of versions){
+      if(!store.sameId(value?.id,card.id) || !store.sameId(value?.statusBar?.scriptId,card.statusBar?.scriptId))continue;
+      const spec=savedSpec(value);
+      if(!spec)continue;
+      const script=builder.compileStatusBar(spec,t).regexScript;
+      unverified=unverified.filter(current=>!matches(current,script));
+      if(!unverified.length)return;
+    }
+    throw new Error(scriptConflict);
+  }
+  async function save(lib,card,draft,compiled){
+    const store=root.TAStore, embed=!!card && draft.embed, saveScript=!card || draft.script;
+    const spec=checked({...draft.spec,title:draft.spec.title.trim() ? draft.spec.title : t('当前状态'),
+      tagName:builder.normalizeTagName(draft.spec.tagName)});
+    if(!spec)throw new Error('请先修正状态栏中的无效字段。');
+    const old=savedSpec(card), prior=old ? card.statusBar : {};
+    const bound=card && store.sameId(draft.boundCardId,card.id);
+    const known=prior.scriptId ?? (bound ? draft.embedId : null);
+    const id=store.idKey(known)!==undefined ? known : store.uid('rx');
+    const previous=saveScript && store.byId(lib.regexScripts,id);
+    const attached=embed && attachedTo(card,id);
+    const script={...compiled.regexScript,id:previous?.id ?? attached?.id ?? id};
+    // An ID alone (or a matching title) is not proof of ownership, especially
+    // after a partial restore or a manual edit in the regex workshop.
+    const expected=old && builder.compileStatusBar(old,t).regexScript;
+    const unknown=[previous,attached].filter(existing=>existing && !matches(existing,expected) && !matches(existing,compiled.regexScript));
+    if(unknown.length){
+      if(!old || !root.TAHistory.list)throw new Error(scriptConflict);
+      await verifyEarlierScripts(lib,card,previous,unknown);
+    }
+    const next={...lib}, targets=[], draftWorks=[];
+    const managed=!!card && (!!old || embed || draft.world || spec.fields.some(dynamic));
+    const written={};
+    if(card){
+      const changed={...(embed ? root.TARegexWorkshop.embedInCard(card,script,{matchName:false}) : card),updatedAt:new Date().toISOString()};
+      const destination=draft.destination==='system_prompt' ? 'system_prompt' : 'post_history_instructions';
+      const last=prior.written ?? (bound ? draft.written : null);
+      for(const key of ['first_mes','post_history_instructions','system_prompt']){
+        if(typeof last?.[key]==='string')written[key]=last[key];
+      }
+      if(draft.rule){
+        changed[destination]=append(card[destination],compiled.promptRule,written[destination]);
+        written[destination]=compiled.promptRule;
+      }
+      if(draft.greeting){
+        changed.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
+        written.first_mes=compiled.greetingBlock;
+      }
+      // Static, append-only edits intentionally retain the old card shape.
+      if(managed){
+        const book=bookFor(lib,card);
+        const bar={version:1,spec,destination,writeWorldEntry:!!draft.world,written};
+        if(saveScript || embed)bar.scriptId=script.id;
+        else if(store.idKey(known)!==undefined)bar.scriptId=known;
+        if(book){
+          bar.bookId=book.id;
+          const original=ownedEntry(card,book,prior);
+          if(original)bar.worldEntryId=original.id;
+          if(draft.world){
+            const entry={...original,...compiled.worldEntry,id:original?.id ?? store.uid('entry'),
+              workSource:{...original?.workSource,statusBar:true,characterId:card.id,bookId:book.id}};
+            const entries=original ? book.entries.map(row=>row===original ? entry : row) : [...book.entries,entry];
+            next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
+            targets.push(['worldBooks',book]);bar.worldEntryId=entry.id;
+          }
+        }else if(draft.world)throw new Error('此角色卡未关联世界书。');
+        changed.statusBar=bar;
+      }
+      next.characters=lib.characters.map(row=>row===card ? changed : row);
+      targets.push(['characters',card]);
+    }
+    if(previous){
+      next.regexScripts=lib.regexScripts.map(row=>row===previous ? {...row,...script} : row);
+      targets.push(['regexScripts',previous]);
+    }else if(saveScript){
+      next.regexScripts=[script,...lib.regexScripts];
+      if(managed)draftWorks.push(['regexScripts',script]);
+    }
+    const receipt=structuredClone({
+      works:managed ? targets.map(([kind,before])=>({kind,before,after:store.byId(next[kind],before.id)})) : [],
+      cardId:managed ? card.id : undefined,script:saveScript ? store.byId(next.regexScripts,script.id) : null,created:saveScript && !previous,
+    });
+    await root.TAHistory.commitWorks(next,targets,{reason:'应用状态栏前',historyRequired:!!card,recordChanges:!!card,draftWorks,
+      scopes:receipt.created ? undefined : targets.map(([kind,work])=>[kind,work.id])});
+    return {receipt,written,embedId:managed && (saveScript || embed) ? script.id : known};
+  }
+  async function undo(lib,receipt){
+    const store=root.TAStore, targets=[];
+    let next={...lib}, trash;
+    for(const {kind,before,after} of receipt.works){
+      const current=store.byId(lib[kind],before.id);
+      if(!store.sameValue(current,after))throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
+      if(kind==='worldBooks'){
+        const retained=new Set(before.entries.map(row=>store.idKey(row.id)));
+        const added=current.entries.filter(row=>!retained.has(store.idKey(row.id))).map(e=>e.id);
+        if(added.length){
+          const refs=root.TAEntryImpact.inspect(lib,current.id,added);
+          const linked=lib.characters.some(c=>!store.sameId(c.id,receipt.cardId) &&
+            store.sameId(c.statusBar?.bookId ?? c.embeddedBookId ?? c.source?.embeddedBookId,current.id) &&
+            added.some(id=>store.sameId(c.statusBar?.worldEntryId,id)));
+          if(linked || refs.cases.length || refs.quickReplies.length)throw new Error('新增内容已有后续引用，请先解除关联再撤销。');
+        }
+      }
+      targets.push([kind,current]);
+      next[kind]=lib[kind].map(row=>row===current ? structuredClone(before) : row);
+    }
+    if(receipt.created){
+      const ops=root.TALibraryActions, script=receipt.script;
+      if(!store.sameValue(store.byId(lib.regexScripts,script.id),script) ||
+        next.characters.some(c=>!store.sameId(c.id,receipt.cardId) && store.sameId(c.statusBar?.scriptId,script.id)))throw new Error(scriptConflict);
+      const plan=ops.plan(next,'regexScripts',script.id);
+      if(plan.refs.length)throw new Error(scriptConflict);
+      const result=ops.remove(next,plan);
+      next=result.library;trash={add:result.trash};
+    }
+    await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
+  }
+  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,load,save,undo};
+})(globalThis);
 (function(root) {
   'use strict';
-  const builder = root.TAStatusBuilder;
+  const builder = root.TAStatusBuilder, editor=root.TAStatusLiveEditor;
   const t = (key,vars) => root.TAUI.t(key,vars);
   const text = key => root.TAUI.esc(t(key));
   const sources = {promptRule:'输出格式提示词',greetingBlock:'初始状态块',findRegex:'正则查找式',replaceString:'正则替换式'};
@@ -2471,15 +3364,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function check(key,label,checked) {
     return `<label class="check"><input type="checkbox" data-sb-choice="${key}" ${checked ? 'checked' : ''}><span>${text(label)}</span></label>`;
   }
-  function append(original,addition,previous) {
-    if(previous && original===previous)return addition;
-    if(previous && original?.endsWith('\n\n'+previous))return original.slice(0,-previous.length)+addition;
-    return original ? original+'\n\n'+addition : addition;
-  }
   function openSpec(spec,cardId,scriptId) {
     const status=root.TAStatusAI.validate({status:spec}).status,compiled=builder.compileStatusBar(status,t);
     draft={spec:status,preset:null,kind:'text',destination:'post_history_instructions',
-      rule:true,greeting:true,script:true,embed:true,embedId:scriptId,boundCardId:cardId,receipt:null,notice:'',
+      rule:true,greeting:true,script:true,embed:true,world:false,dirty:true,embedId:scriptId,boundCardId:cardId,receipt:null,notice:'',
       written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
     root.TAUI.openAddress(address(cardId));
   }
@@ -2517,7 +3405,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function mount(host,{cardId=null}={}) {
     const ui = root.TAUI, store = root.TAStore, esc = ui.esc;
     draft ??= {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
-      rule:false,greeting:false,script:false,embed:false,kind:'text',receipt:null,notice:''};
+      rule:false,greeting:false,script:false,embed:false,world:false,kind:'text',receipt:null,notice:''};
+    if(!draft.dirty && !store.sameId(cardId,draft.boundCardId)){
+      const saved=editor.load(ui.state.lib,store.byId(ui.state.lib.characters,cardId));
+      if(saved)Object.assign(draft,saved,{notice:'已载入该卡状态栏配置。'});
+    }
     const labels = {post_history_instructions:'历史后指令',system_prompt:'系统提示词'};
     host.innerHTML = `<section class="status-builder" data-status-builder>
       <header class="sb-heading"><h2>${text('状态栏工坊')}</h2><div class="row"><button class="btn btn-small" type="button" data-sb-tour-open aria-expanded="false" aria-controls="sb-tour">${text('手把手带我做一遍')}</button><a class="btn btn-small" href="regex.html" data-sb-back>${text('返回正则脚本')}</a></div></header>
@@ -2535,6 +3427,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           <p class="help" role="status" data-sb-ai-notice></p></section>
         <section class="paper stack" data-sb-area="skins"><h3>${text('情景模板')}</h3><div class="sb-presets">${Object.entries(builder.presetNames).map(([key,label]) =>
           `<button type="button" class="btn btn-small" data-sb-preset="${key}">${text(label)}</button>`).join('')}</div>
+          <div class="sb-presets sb-live-presets"><strong>${text('活状态栏情景预设')}</strong>${Object.entries(builder.livePresetNames).map(([key,label]) =>
+            `<button type="button" class="btn btn-small" data-sb-live-preset="${key}">${text(label)}</button>`).join('')}</div>
           <div class="sb-inputs">${field('状态栏标题',`<input type="text" data-sb-title data-no-translate maxlength="${builder.limits.title}">`)}
           ${field('包裹标签名','<input type="text" data-sb-tag data-no-translate maxlength="64" spellcheck="false" dir="ltr">')}
           ${field('主题风格',`<select data-sb-theme>${options(builder.themes,draft.spec.theme)}</select>`)}
@@ -2559,12 +3453,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         </section>
         <section class="paper stack" data-sb-area="apply"><h3>${text('应用到角色卡')}</h3>
           ${field('角色卡',`<select data-sb-card><option value="">${text('选择目标角色卡')}</option></select>`)}
+          <button type="button" class="btn btn-small" data-sb-load hidden>${text('载入该卡状态栏配置')}</button>
           ${check('rule','追加输出格式提示词',draft.rule)}
           ${field('提示词写入位置',`<select data-sb-destination>${options(labels,draft.destination)}</select>`)}
           ${check('greeting','在主开场白末尾追加状态块',draft.greeting)}
           ${check('script','同时保存配套正则脚本',draft.script)}
           <label class="check"><input type="checkbox" data-sb-embed ${draft.embed ? 'checked' : ''}><span>${text('同时写入角色卡内置正则（导出 PNG 自带，导入酒馆即用）')}</span></label>
+          <label class="check"><input type="checkbox" data-sb-world ${draft.world ? 'checked' : ''} aria-describedby="sb-world-hint"><span>${text('同时写入关联世界书常驻规则条目')}</span></label>
+          <p class="help" id="sb-world-hint" data-sb-world-hint></p>
           <p class="help">${text('原稿将保存在角色卡的版本历史中。')}</p>
+          <p class="help sb-field-error" role="status" data-sb-issue hidden>${text('请先修正状态栏中的无效字段。')}</p>
           <button type="button" class="btn btn-primary" data-sb-apply>${text('应用到角色卡')}</button>
         </section>
         <div class="sb-feedback"><span role="status" data-sb-notice></span><div class="row" data-sb-receipt hidden>
@@ -2573,6 +3471,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           <details class="sb-source-fold"><summary>${text('查看底层代码（一般不用看）')}</summary><div class="sb-sources">${Object.entries(sources).map(([key,label]) =>
             `<details><summary>${text(label)}</summary><pre class="snippet" data-no-translate data-sb-source="${key}"></pre>
              <button type="button" class="btn btn-small" data-sb-copy="${key}" aria-label="${text('复制内容')} · ${text(label)}">${text('复制内容')}</button></details>`).join('')}</div></details>
+          <details class="sb-sources sb-world-source"><summary>${text('世界书常驻规则条目')}</summary>
+            <pre class="snippet" data-no-translate data-sb-source="worldEntry"></pre>
+            <button type="button" class="btn btn-small" data-sb-copy="worldEntry" aria-label="${text('复制内容')} · ${text('世界书常驻规则条目')}">${text('复制内容')}</button>
+          </details>
       </div></div></section>`;
     const panel = host.querySelector('[data-status-builder]'), get = name => panel.querySelector('[data-sb-'+name+']');
     const cards = ui.state.lib.characters, duplicates = root.TAWorkRelations.duplicateNames(cards);
@@ -2584,7 +3486,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     cardPick.value = get('ai-card').value = String(store.byId(cards,cardId)?.id ?? '');
     const closeTour=tour(panel,get), model=root.NIJANModel;
-    let request=null, aiMessage='';
+    let request=null, aiMessage='', pending=false, compiled;
     function paintDesign(){
       const configured=model.configured(), hasCard=!!store.byId(ui.state.lib.characters,cardPick.value);
       get('design').disabled=!!request || !configured || !get('brief').value.trim();
@@ -2599,50 +3501,68 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       return {name,description,personality,scenario};
     };
     async function design(automatic){
-      if(request || !model.configured())return;
+      if(request || pending || !model.configured())return;
       const brief=get('brief').value.trim(), card=cardInput();
       if(automatic ? !card : !brief)return;
       const input={brief:automatic ? [t('根据所选角色卡自动配一套'),brief].filter(Boolean).join('\n') : brief,
         card,currentDraft:structuredClone(draft.spec)};
       const target=cardPick.value, job=new AbortController();request=job;
-      aiMessage='正在等待模型…';paintDesign();
+      aiMessage='正在等待模型…';paintDesign();refreshActions();
       try{
         const result=await model.runTask('status:design',input,{signal:job.signal,label:t('AI 一句话做状态栏成品')});
         if(!panel.isConnected || job.signal.aborted)return;
         if(cardPick.value!==target || !store.sameValue(input.card,cardInput()) || !store.sameValue(input.currentDraft,draft.spec))
           throw new Error('原稿在预览后发生了变化，请重新生成建议。');
-        draft.spec=result.status;draft.preset=null;syncPreset();
+        draft.spec=result.status;draft.preset=null;draft.dirty=true;syncPreset();
         for(const node of panel.querySelectorAll('[data-sb-choice]'))node.checked=draft[node.dataset.sbChoice]=true;
         get('embed').checked=draft.embed=true;refreshActions();
         aiMessage='状态栏已生成，可继续微调或应用到角色卡。';
         if(get('brief').value.trim()===brief)get('brief').value='';
       }catch(error){aiMessage=job.signal.aborted?'已停止，原稿已保留。':error.message;}
-      finally{request=null;if(panel.isConnected)paintDesign();}
+      finally{request=null;if(panel.isConnected){paintDesign();refreshActions();}}
     }
     get('design').onclick=()=>design(false);get('auto').onclick=()=>design(true);
     get('stop').onclick=()=>request?.abort();get('brief').oninput=paintDesign;
     get('settings').onclick=()=>ui.openSettings({returnFocus:()=>{paintDesign();return get('brief');}});
     root.addEventListener('quilvori-credential-status',paintDesign);
     model.ready?.then(()=>{if(panel.isConnected)paintDesign();});
-    let compiled, pending = false;
     const environment = () => {
       frame.dataset.viewport = get('viewport').value;
       const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered,{background:get('background').value,motion:document.documentElement.dataset.motion});
       if (frame.srcdoc !== doc) frame.srcdoc = doc;
     };
+    const source=key=>key==='worldEntry' ? JSON.stringify(compiled.worldEntry,null,2) : compiled[key] ?? compiled.regexScript[key];
     function refreshOutput() {
       compiled = builder.compileStatusBar(draft.spec,t);
       environment();
       for (const node of panel.querySelectorAll('[data-sb-source]')) {
-        const key = node.dataset.sbSource;
-        node.textContent = compiled[key] ?? compiled.regexScript[key];
+        node.textContent = source(node.dataset.sbSource);
       }
+      refreshActions();
     }
     function refreshActions() {
+      panel.inert=pending;
+      const lib=ui.state.lib, card=store.byId(lib.characters,cardPick.value), book=editor.bookFor(lib,card);
+      const invalid=!draft.spec.fields.length || !!list.querySelector('[data-sb-error]:not([hidden])');
+      const receipt=draft.receipt, managed=!!receipt?.works.length;
+      get('load').hidden=!editor.savedSpec(card);
+      get('load').disabled=pending || !!request;
+      get('world').disabled=!book;
+      if(!book)get('world').checked=draft.world=false;
+      const hint=get('world-hint');
+      hint.textContent=t(book ? '重复应用会更新同一条状态栏规则。' : '此角色卡未关联世界书。');
+      if(book){
+        const name=document.createElement('bdi');name.dataset.noTranslate='';
+        name.textContent=book.name || String(book.id);hint.prepend(name,' · ');
+      }
+      get('issue').hidden=!invalid;
       get('destination').disabled = !draft.rule;
-      get('apply').disabled = pending || !store.byId(ui.state.lib.characters,cardPick.value) || !(draft.rule || draft.greeting || draft.embed);
-      get('save').disabled = pending;
-      get('receipt').hidden = !draft.receipt || !store.byId(ui.state.lib.regexScripts,draft.receipt.id);
+      get('apply').disabled = pending || invalid || !!request || !card || !(draft.rule || draft.greeting || draft.embed || draft.world);
+      get('save').disabled = pending || invalid || !!request;
+      get('open').hidden=!store.byId(lib.regexScripts,receipt?.script?.id);
+      get('receipt').hidden=managed ? !store.sameId(card?.id,receipt.cardId) : get('open').hidden;
+      get('undo').textContent=t(managed ? '撤销本次状态栏应用' : '撤销脚本保存');
+      get('undo').disabled=pending || !!request;
       get('notice').textContent = draft.notice ? t(draft.notice) : '';
     }
     function renderFields() {
@@ -2656,27 +3576,33 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           ${[['up','上移',i === 0],['down','下移',i === fields.length-1],['remove','删除',false]].map(([action,label,disabled]) =>
             `<button type="button" class="btn btn-small" data-sb-move="${action}" ${disabled ? 'disabled' : ''}>${text(label)}</button>`).join('')}
         </div></div><div class="sb-inputs">${field('字段标签',input('label',item.label))}
-          ${field('示例值',input('value',item.value,item.type === 'meter' ? 'number' : 'text'))}
+          ${field('示例值',item.type==='enum' ? '<select data-sb-field="value" data-no-translate></select>' :
+            input('value',item.value,item.type === 'meter' ? 'number' : 'text'))}
           ${item.type === 'meter' ? field('下限',input('min',item.min,'number'))+field('上限',input('max',item.max,'number')) : ''}
         </div></li>`).join('');
+      fields.forEach((item,i)=>editor.attach(list.children[i],item,edited));
       get('add').disabled = fields.length >= builder.maxFields;
       get('count').textContent = t('statusBuilder.fieldCount',{used:fields.length,limit:builder.maxFields});
     }
     function syncPreset() {
       for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed',String(button.dataset.sbPreset === draft.preset));
+      for (const button of panel.querySelectorAll('[data-sb-live-preset]')) button.setAttribute('aria-pressed',String('live:'+button.dataset.sbLivePreset === draft.preset));
       get('title').value = draft.spec.title; get('tag').value = draft.spec.tagName; get('theme').value = draft.spec.theme;
       get('motion').value = draft.spec.motion || 'none'; get('layout').value = draft.spec.layout || 'single';
       get('ornament').value = draft.spec.ornament || 'none'; get('accent').value = draft.spec.accentColor || '#83d6ca';
       renderFields(); refreshOutput();
     }
     function edited() {
-      draft.preset = null;
-      for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed','false');
+      draft.preset = null;draft.dirty=true;draft.notice='';
+      for (const button of panel.querySelectorAll('[data-sb-preset],[data-sb-live-preset]')) button.setAttribute('aria-pressed','false');
       refreshOutput();
     }
-    panel.querySelectorAll('[data-sb-preset]').forEach(button => {
+    panel.querySelectorAll('[data-sb-preset],[data-sb-live-preset]').forEach(button => {
       button.onclick = () => {
-        draft.preset = button.dataset.sbPreset; draft.spec = builder.createPreset(draft.preset,t); draft.embedId=null;draft.written=null;syncPreset();
+        const live=button.dataset.sbLivePreset;
+        draft.preset=live ? 'live:'+live : button.dataset.sbPreset;
+        draft.spec=live ? builder.createLivePreset(live,t) : builder.createPreset(draft.preset,t);
+        draft.dirty=true;draft.notice='';syncPreset();
       };
     });
     get('theme').onchange = event => {
@@ -2709,14 +3635,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const type = draft.kind;
       if (draft.spec.fields.length >= builder.maxFields) return;
       const item = {type,label:t(builder.kinds[type]),value:''};
-      if (type === 'meter') Object.assign(item,{min:0,max:100,value:50});
+      editor.setType(item,type);
       draft.spec.fields.push(item); renderFields(); edited();
       list.lastElementChild.querySelector('[data-sb-field=label]').focus();
     };
     list.oninput = event => {
       const input = event.target.closest('[data-sb-field]');
       if (!input) return;
-      draft.spec.fields[Number(input.closest('li').dataset.sbRow)][input.dataset.sbField] = input.value;
+      const host=input.closest('[data-sb-row]'), row=draft.spec.fields[Number(host.dataset.sbRow)];
+      row[input.dataset.sbField]=input.type==='number' ? input.valueAsNumber : input.value;
+      editor.report(host,row);
       edited();
     };
     list.onclick = event => {
@@ -2733,93 +3661,67 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     for (const button of panel.querySelectorAll('[data-sb-copy]')) {
       button.onclick = () => {
         const key = button.dataset.sbCopy;
-        return ui.copyText(compiled[key] ?? compiled.regexScript[key]);
+        return ui.copyText(source(key));
       };
     }
     function chooseCard(value){
       cardPick.value=get('ai-card').value=value;
+      draft.notice='';get('world').checked=draft.world=false;
       ui.setAddress(address(value));refreshActions();paintDesign();
     }
+    get('load').onclick=()=>{
+      const lib=ui.state.lib, saved=editor.load(lib,store.byId(lib.characters,cardPick.value));
+      if(!saved || pending || request)return;
+      Object.assign(draft,saved,{dirty:false,notice:'已载入该卡状态栏配置。'});
+      get('destination').value=draft.destination;
+      for(const node of panel.querySelectorAll('[data-sb-choice]'))node.checked=draft[node.dataset.sbChoice];
+      get('embed').checked=draft.embed;get('world').checked=draft.world;syncPreset();
+    };
     cardPick.onchange=()=>chooseCard(cardPick.value);get('ai-card').onchange=()=>chooseCard(get('ai-card').value);
     get('destination').onchange = event => { draft.destination = event.target.value; };
     for (const node of panel.querySelectorAll('[data-sb-choice]')) node.onchange = () => {
       draft[node.dataset.sbChoice] = node.checked; refreshActions();
     };
     get('embed').onchange = () => { draft.embed = get('embed').checked; refreshActions(); };
+    get('world').onchange = () => { draft.world=get('world').checked; refreshActions(); };
     async function save(toCard) {
-      const lib = ui.state.lib, card = toCard && store.byId(lib.characters,cardPick.value);
-      if (pending || (toCard && (!card || !(draft.rule || draft.greeting || draft.embed)))) return;
-      pending = true; refreshActions();
-      try {
-        const embedded = !!card && draft.embed;
-        const sameCard=card && store.sameId(card.id,draft.boundCardId);
-        const attached=embedded && card.stMetadata?.extensions?.regex_scripts;
-        const knownId=sameCard ? draft.embedId : null;
-        const matching=Array.isArray(attached) && (store.byId(attached,knownId) || attached.find(row=>row?.scriptName===compiled.regexScript.scriptName));
-        const script = {...compiled.regexScript,id:(embedded ? matching?.id ?? knownId : null) ?? store.uid('rx')};
-        const saveScript = !toCard || draft.script;
-        const next = {...lib}, targets = [];
-        const written={...(sameCard && draft.written)};
-        if (card) {
-          const changed = {...(embedded ? root.TARegexWorkshop.embedInCard(card,script) : card),updatedAt:new Date().toISOString()};
-          if (draft.rule) {
-            changed[draft.destination]=append(card[draft.destination],compiled.promptRule,written[draft.destination]);
-            written[draft.destination]=compiled.promptRule;
-          }
-          if (draft.greeting) {
-            changed.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
-            written.first_mes=compiled.greetingBlock;
-          }
-
-          next.characters = lib.characters.map(row => store.sameId(row.id,card.id) ? changed : row);
-          targets.push(['characters',card]);
+      const lib=ui.state.lib, card=toCard ? store.byId(lib.characters,cardPick.value) : null;
+      if(pending || request || (toCard ? !card || get('apply').disabled : get('save').disabled))return;
+      const owner=draft, snapshot=structuredClone({...draft,receipt:null}), target=cardPick.value;
+      pending=true;refreshActions();
+      try{
+        const {receipt,written,embedId}=await editor.save(lib,card,snapshot,compiled);
+        if(draft!==owner || cardPick.value!==target || !store.sameValue(snapshot,{...draft,receipt:null}))return;
+        draft.receipt=receipt;
+        draft.notice=card ? (draft.embed ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
+        if(card){
+          Object.assign(draft,{written,boundCardId:card.id,embedId,dirty:false,rule:false,greeting:false,script:false,embed:false,world:false});
+          for(const node of panel.querySelectorAll('[data-sb-choice],[data-sb-embed],[data-sb-world]'))node.checked=false;
         }
-        const previous=saveScript && store.byId(lib.regexScripts,script.id);
-        if(previous){
-          next.regexScripts=lib.regexScripts.map(row=>store.sameId(row.id,script.id)?{...row,...script}:row);
-          targets.push(['regexScripts',previous]);
-        }else if(saveScript)next.regexScripts=[script,...lib.regexScripts];
-        await root.TAHistory.commitWorks(next,targets,{reason:'应用状态栏前',historyRequired:!!card,recordChanges:!!card,
-          scopes:saveScript ? undefined : [['characters',card.id]]});
-        if(saveScript){draft.receipt=structuredClone(store.byId(next.regexScripts,script.id));draft.previousScript=previous && structuredClone(previous);}
-        if (card) {
-          draft.written=written;draft.boundCardId=card.id;draft.embedId=embedded?script.id:sameCard?draft.embedId:null;
-          draft.rule = draft.greeting = draft.script = draft.embed = false;
-          for (const node of panel.querySelectorAll('[data-sb-choice]')) node.checked = false;
-          get('embed').checked = false;
-        }
-        draft.notice = card ? (embedded ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         ui.toast(t(draft.notice),{kind:'success'});
-      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
-      finally { pending = false; refreshActions(); }
+      }catch(error){ui.toast(t(error.message),{kind:'error'});}
+      finally{pending=false;if(panel.isConnected)refreshActions();}
     }
-    get('save').onclick = () => save(false);
-    get('apply').onclick = () => save(true);
-    get('open').onclick = () => {
-      const script = store.byId(ui.state.lib.regexScripts,draft.receipt?.id);
-      if (script) root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
+    get('save').onclick=()=>save(false);
+    get('apply').onclick=()=>save(true);
+    get('open').onclick=()=>{
+      const script=store.byId(ui.state.lib.regexScripts,draft.receipt?.script?.id);
+      if(script)root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
     };
-    get('undo').onclick = async () => {
-      if (pending || !draft.receipt) return;
-      pending = true;
-      try {
-        const lib = ui.state.lib, live = store.byId(lib.regexScripts,draft.receipt.id);
-        if (!store.sameValue(live,draft.receipt)) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
-        const ops = root.TALibraryActions, plan = ops.plan(lib,'regexScripts',live.id);
-        if (plan.refs.length) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
-        if(draft.previousScript){
-          const next={...lib,regexScripts:lib.regexScripts.map(row=>store.sameId(row.id,live.id)?draft.previousScript:row)};
-          await root.TAHistory.commitWorks(next,[['regexScripts',live]],{reason:'撤销脚本保存',historyRequired:true,recordChanges:true});
-          draft.notice='已撤销上一次应用。';
-        }else{
-          const result=ops.remove(lib,plan);
-          await ui.commitLibrary(result.library,[],false,null,{trash:{add:result.trash}});
-          draft.notice='已将新脚本移入回收站';
-        }
-        draft.receipt=null;draft.previousScript=null;
+    get('undo').onclick=async()=>{
+      if(pending || request || !draft.receipt || get('receipt').hidden)return;
+      const receipt=draft.receipt;
+      pending=true;refreshActions();
+      try{
+        await editor.undo(ui.state.lib,receipt);
+        if(draft.receipt!==receipt)return;
+        if(receipt.works.length){
+          draft.notice='已撤销上一次应用。';draft.boundCardId=draft.embedId=draft.written=null;draft.dirty=true;
+        }else draft.notice='已将新脚本移入回收站';
+        draft.receipt=null;
         ui.toast(t(draft.notice),{kind:'success'});
-      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
-      finally { pending = false; refreshActions(); }
+      }catch(error){ui.toast(t(error.message),{kind:'error'});}
+      finally{pending=false;if(panel.isConnected)refreshActions();}
     };
     syncPreset(); refreshActions();paintDesign();
   }

@@ -189,3 +189,57 @@
 .playtest-panel .playtest-expression-options .btn { border-radius:999px; padding:.24rem .65rem; }
 .playtest-expression-options .btn[aria-pressed=true] { border-color:var(--brass); background:var(--accent-soft); }
 @media (max-width:520px) { .playtest-expressions { padding:.45rem; gap:.5rem; }.sticker-gallery figure,.sticker-gallery img { height:9rem; } }
+
+/* The debugger shares the inspector column even on a wide screen. Keep its
+   controls in flow and scroll only long lists of readings or diagnostics. */
+.pt-status { min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.pt-status :where(section,article,div,label,small,strong,span,output,progress,input,select) { min-width:0; max-width:100%; }
+.pt-status[data-source=none] { padding:.4rem .65rem; color:var(--muted); font-size:.9em; }
+.pt-status-source,.pt-status [data-status-stage],.pt-status [data-status-draft-stage] {
+  display:inline-block; padding:.08rem .48rem; color:var(--brass); background:var(--accent-soft);
+  border-radius:var(--radius,8px); font-size:.8em; font-weight:600;
+}
+.pt-status-source { margin-inline-start:.5rem; }
+.pt-status .pt-status-pick { flex-flow:row wrap; align-items:center; }
+.pt-status-body { margin-block-start:.5rem; }
+.pt-status-pick select { flex:1 1 11rem; }
+.pt-status :is(.pt-status-snapshot,.pt-status-fields,.pt-status-field,.pt-status-health) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:.5rem;
+}
+.pt-status .pt-status-health { gap:.25rem; max-height:10rem; overflow:auto; }
+.pt-status-health small { line-height:1.45; }
+.pt-status [data-status-ok],.pt-status [data-status-delta=up] { color:var(--ok,#7bb395); font-weight:650; }
+.pt-status [data-status-warning] {
+  --tone:var(--danger); padding:.22rem .52rem; border-inline-start:3px solid var(--tone);
+  background:color-mix(in srgb,var(--tone) 8%,transparent);
+}
+.pt-status [data-level=warning] { --tone:var(--warning,var(--brass)); }
+.pt-status [data-level=info] { --tone:var(--muted); color:var(--muted); }
+.pt-status [data-level] b { color:var(--tone); }
+.pt-status-fields { max-height:clamp(15rem,45vh,32rem); overflow:auto; padding:.14rem; scrollbar-gutter:stable; }
+.pt-status .pt-status-field {
+  gap:.35rem; padding:.6rem; background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius,8px);
+}
+.pt-status :is(.pt-status-line,.pt-status-diff,.pt-status-controls,.pt-status-actions) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .55rem;
+}
+.pt-status-line strong { margin-inline-end:auto; }
+.pt-status [data-no-translate] { unicode-bidi:isolate; }
+.pt-status [data-status-value] { white-space:pre-wrap; }
+.pt-status-line small,.pt-status [data-status-guidance] { color:var(--muted); }
+.pt-status progress { display:block; width:100%; height:.45rem; accent-color:var(--brass); }
+.pt-status-diff { color:var(--brass); font-size:.92em; font-weight:600; }
+.pt-status [data-status-delta=down],.pt-status-invalid { color:var(--danger); }
+.pt-status-controls :is(input,select) { width:100%; }
+.pt-status-controls [data-status-range] { flex:1 1 6rem; margin:0; }
+.pt-status-controls [data-status-number] { flex:0 1 8rem; }
+.pt-status-preview { color:var(--muted); margin-inline-start:auto; }
+.pt-status-controls [aria-invalid=true] { outline:1px solid var(--danger); }
+.pt-status-actions .btn { flex:1 1 auto; line-height:1.35; height:auto; }
+@media (max-width:520px) {
+  .pt-status.assembler-fold,.pt-status .pt-status-field { padding:.45rem; }
+  .pt-status-actions .btn { flex-basis:100%; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .playtest-inspector .pt-status :is(summary,button,input,select,progress) { transition:none; animation:none; transform:none; }
+}

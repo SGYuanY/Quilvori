@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const env=vm.createContext({});
+vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),env);
+vm.runInContext(readFileSync(new URL('../js/formats.js',import.meta.url),'utf8'),env);
+const {TAStatusBuilder:builder,TAStatusLive:live,TAStatusAI:ai,TAStatusPreview:preview}=env;
+const plain=value=>JSON.parse(JSON.stringify(value));
+const codes=parsed=>Array.from(parsed.warnings,row=>row.code);
+const specOf=(...fields)=>({...structuredClone(ai.example.status),tagName:'tide-log',fields});
+const assistant=content=>({role:'assistant',content});
+const meter=()=>({type:'meter',label:'Trust',value:0,min:-10,max:10,stepLimit:5,rule:'Keep a promise.',
+  stages:[{min:-10,max:0,label:'Strangers',guidance:'Remain polite.'},{min:1,max:10,label:'Friends'}]});
+const mood=()=>({type:'enum',label:'Mood',options:['Calm','Happy'],value:'Calm',rule:'React to the weather.'});
+const spec=specOf(meter(),mood(),{type:'text',label:'Location',value:'Pier'});
+const block=values=>live.renderStatusBlock(spec,values);
+
+test('the twelve original presets and themes keep all four v1.11.1 outputs byte-for-byte',()=>{
+  const samples=[];
+  for(const name of ['romance','rpg','mystery'])for(const theme of ['starlight','parchment','terminal','minimal']){
+    const source={...builder.createPreset(name),theme};
+    const {promptRule,regexScript,greetingBlock,sampleRendered,rules,worldEntry}=builder.compileStatusBar(source);
+    assert.equal(rules,'');assert.equal(worldEntry.content,promptRule);
+    assert.equal(live.renderStatusBlock(source),greetingBlock);
+    samples.push([promptRule,regexScript,greetingBlock,sampleRendered]);
+  }
+  // Recorded from 12a92cb before adding the dynamic fields.
+  assert.equal(createHash('sha256').update(JSON.stringify(samples)).digest('hex'),
+    'da0ada04ea2ccd6cfed8e5e30559cfe7dd1dd32bfc7235dae4b390312ff1911a');
+});
+
+test('dynamic presets build independent, AI-valid rules, badges and native constant entries',()=>{
+  for(const name of ['romance','rpg']){
+    const original=builder.createLivePreset(name),checked=ai.validate({status:original}).status;
+    assert.deepEqual(plain(checked),plain(original));
+    const compiled=builder.compileStatusBar(checked);
+    const {worldEntry,rules,promptRule,greetingBlock}=compiled;
+    const gauge=checked.fields.find(f=>f.stepLimit),state=checked.fields.find(f=>f.type==='enum');
+    for(const fragment of [gauge.rule,'±'+gauge.stepLimit,state.rule,...state.options,
+      ...gauge.stages.flatMap(stage=>['['+stage.min+'..'+stage.max+']',stage.label,stage.guidance])])
+      assert.ok(rules.includes(fragment),fragment);
+    assert.ok(promptRule.endsWith('\n'+rules+'\n'+greetingBlock));
+    assert.match(compiled.sampleRendered,/class="qv-badge"/);
+    assert.equal(worldEntry.content,rules);
+    assert.equal(worldEntry.constant,true);assert.equal(worldEntry.enabled,true);
+    assert.equal(worldEntry.position,'after_char');assert.equal(worldEntry.depth,4);
+    assert.deepEqual(worldEntry,live.compileWorldEntry(checked));
+    assert.equal(rules,live.compileRules(checked));
+    assert.deepEqual(codes(live.parseStatusBlock(greetingBlock,checked)),[]);
+    gauge.stages[0].label='changed';state.options.push('extra');
+    assert.deepEqual(plain(builder.createLivePreset(name)),plain(original));
+  }
+  for(const key of ['enum','options','rule','stepLimit','stages','guidance'])assert.ok(ai.prompt().includes(key));
+});
+
+test('AI accepts exact length and precision boundaries, singleton stages and every rule-bearing type',()=>{
+  const options=Array.from({length:24},(_,i)=>String(i).padStart(64,'x'));
+  const stages=Array.from({length:8},(_,i)=>({min:i,max:i,label:'x'.repeat(48),guidance:'y'.repeat(160)}));
+  const fields=[
+    {...meter(),stepLimit:0.001,stages},
+    {...meter(),label:'Signed',min:-1000000,max:1000000,stepLimit:2000000},
+    {type:'meter',label:'Ratio',value:0.1,min:0.1,max:0.3,stepLimit:0.2},
+    {...mood(),value:options[0],options},
+    ...['text','badge','fold','note'].map(type=>({type,label:type,value:'',rule:'z'.repeat(240)})),
+  ];
+  assert.deepEqual(plain(ai.validate({status:specOf(...fields)}).status.fields),fields);
+});
+
+test('manual cards allow legacy literal display text and omitted styles, while both paths reject invalid metadata',()=>{
+  const source=plain(builder.createPreset('romance'));
+  source.title='<log>';source.fields[0].label='<time>';source.fields[0].value='<b>dawn</b>';
+  source.fields[1].value=0;
+  source.fields.push(meter(),mood());
+  const saved=ai.validateManual(source);
+  assert.deepEqual(plain(saved),source);
+  assert.throws(()=>ai.validate({status:source}),/status\.title/);
+  const rendered=builder.compileStatusBar(saved).sampleRendered;
+  assert.doesNotMatch(rendered,/<log>|<time>|<b>dawn/);
+  saved.fields.at(-1).options.push('new');
+  assert.equal(source.fields.at(-1).options.length,2);
+  for(const field of [{...mood(),rule:'<b>unsafe</b>'},{...meter(),stepLimit:-1},{...mood(),options:['Calm','<em>']}])
+    assert.throws(()=>ai.validateManual({...source,fields:[field]}),/status\.fields/);
+  for(const change of [{motion:'spin'},{layout:null},{ornament:''},{accentColor:undefined},{unknown:1}]){
+    assert.throws(()=>ai.validateManual({...source,...change}),/status\./);
+  }
+});
+
+test('AI rejects illegal options, invalid intervals, numeric overflows and wrong-kind metadata',()=>{
+  const reject=field=>assert.throws(()=>ai.validate({status:specOf(field)}),/status\.fields/);
+  for(const type of ['text','badge','note','fold','enum'])for(const key of ['min','max','stepLimit','stages']){
+    reject({...(type==='enum'?mood():{type,label:'X',value:'Y'}),[key]:key==='stages'?meter().stages:0});
+  }
+  for(const type of ['text','badge','note','fold','meter'])reject({...meter(),type,options:['Calm']});
+  for(const options of [undefined,null,'Calm',[],['Calm','Calm'],['Calm',' Calm '],['Calm',' '],['Calm',3],
+    ['Calm','x'.repeat(65)],['Calm','<b>tag</b>'],['Calm','A\nB'],Array.from({length:25},(_,i)=>i?'x'+i:'Calm')])
+    reject({...mood(),options});
+  for(const value of [1,'Unknown','calm',null])reject({...mood(),value});
+  for(const stepLimit of [0,-1,21,0.0001,NaN,Infinity,'1',null,undefined])reject({...meter(),stepLimit});
+  const s={min:0,max:1,label:'Low'};
+  for(const stages of [[],null,{},[null],Array.from({length:9},(_,i)=>({...s,min:i,max:i})),
+    [s,{...s,min:1,max:2}],[s,{...s,min:-8,max:-7}],...[
+      {min:-11},{max:11},{min:2},{min:'0'},{max:Infinity},{min:0.0001},{label:' '},{label:'x'.repeat(49)},
+      {label:'A\u0000B'},{label:'<em>A</em>'},{guidance:0},{guidance:'x'.repeat(161)},{guidance:'bad\u2028line'},
+      {guidance:'<script>x</script>'},{unexpected:1},
+    ].map(change=>[{...s,...change}])])reject({...meter(),stages});
+  for(const rule of [false,null,'x'.repeat(241),'a\rb','\u0085','<script>x</script>','\ud800'])reject({...mood(),rule});
+});
+
+test('user-supplied text is inert across the rules, sample, regex engine and replacement path',()=>{
+  const hostile='<img src=x onerror=1> {{char}} ` $1 $& .+? [*] &lt; "';
+  const unsafe=specOf({...mood(),label:'Mood: $1 {{match}} [.*]',value:hostile,options:[hostile,'A&B'],rule:hostile},
+    {...meter(),stages:[{min:0,max:1,label:'<style>x</style>',guidance:hostile}]});
+  unsafe.title=hostile;
+  const output=builder.compileStatusBar(unsafe);
+  const {greetingBlock,worldEntry,regexScript:r,sampleRendered,rules}=output;
+  for(const text of [greetingBlock,worldEntry.comment,worldEntry.content,sampleRendered,rules])
+    assert.doesNotMatch(text,/<img\b|<style>x|{{(?:char|match)}}|`/);
+  assert.match(rules,/&lt;img/);assert.match(rules,/&#123;&#123;char&#125;&#125;/);
+  const trial=env.TAFormats.createRegexEngine(k=>k).regexTrial(r.findRegex,greetingBlock,r.replaceString);
+  assert.equal(trial.matches.length,1);assert.equal(trial.replaced,sampleRendered);
+  assert.doesNotMatch(preview.sanitize(trial.replaced),/<img\b|<[^>]+ onerror=/i);
+  const parsed=live.parseStatusBlock(greetingBlock,unsafe);
+  assert.equal(parsed.values[unsafe.fields[0].label],hostile);
+  assert.equal(live.renderStatusBlock(unsafe,parsed.values),greetingBlock);
+  assert.deepEqual(codes(parsed),[]);
+});
+
+test('timeline starts at the greeting, skips non-assistant messages and reports stage, enum and text transitions',()=>{
+  const next=block({Trust:7,Mood:'Happy',Location:'Dock'}),last=block({Trust:2,Mood:'Happy',Location:'Dock'});
+  const messages=[{...assistant(block()),greeting:true},{role:'user',content:block({Trust:10})},
+    assistant(next),{role:'system',content:'system'},assistant(last),assistant(last)];
+  const before=structuredClone(messages),timeline=live.analyzeTimeline(messages,spec);
+  assert.deepEqual(plain(timeline.map(t=>[t.index,t.turn])),[[0,0],[2,1],[4,2],[5,3]]);
+  assert.deepEqual(codes(timeline[0]),[]);assert.equal(timeline[0].stages.Trust.label,'Strangers');
+  assert.equal(timeline[1].stages.Trust.label,'Friends');
+  assert.deepEqual(plain(timeline[1].changes),[
+    {label:'Trust',key:'Trust',from:0,to:7,delta:7,stageFrom:'Strangers',stageTo:'Friends'},
+    {label:'Mood',key:'Mood',from:'Calm',to:'Happy'},{label:'Location',key:'Location',from:'Pier',to:'Dock'},
+  ]);
+  assert.deepEqual(codes(timeline[1]),['step_exceeded']);assert.equal(timeline[1].warnings[0].label,'Trust');
+  assert.deepEqual(codes(timeline[2]),[]);assert.equal(timeline[2].changes[0].delta,-5);
+  assert.deepEqual(plain(timeline[3].warnings),[{code:'no_change',level:'info'}]);
+  assert.deepEqual(messages,before);
+});
+
+test('missing, broken, malformed and out-of-range readings are distinct and never become false no-change events',()=>{
+  for(const [text,code] of [['Prose only','missing_block'],['<tide-log>\nTrust: 1','unclosed_block'],
+    ['</tide-log>','unclosed_block'],[block().replace('Mood: Calm\n',''),'missing_field'],
+    [block().replace('0/10','oops'),'invalid_number'],[block().replace('0/10','11/10'),'out_of_range'],
+    [block().replace('Calm','Quiet'),'invalid_enum']]){
+    const [first,second]=live.analyzeTimeline([assistant(text),assistant(text)],spec);
+    assert.deepEqual(codes(first),[code]);assert.deepEqual(codes(second),[code]);
+  }
+  for(const value of ['','NaN','Infinity','2e1','-','1/0.1/3','0x2','2.1234','1/xx','1/-10'])
+    assert.deepEqual(codes(live.parseStatusBlock(block().replace('0/10',value),spec)),['invalid_number']);
+  const next=block().replace('0/10','-12/10').replace('Calm','Quiet');
+  const [,{warnings,values}]=live.analyzeTimeline([assistant(block()),assistant(next)],spec);
+  assert.deepEqual(Array.from(warnings,w=>w.code),['out_of_range','invalid_enum','step_exceeded']);
+  assert.equal(values.Trust,-12);assert.equal(values.Mood,'Quiet');
+  const afterGap=live.analyzeTimeline([assistant(block()),assistant('missing'),assistant(block({Trust:10}))],spec);
+  assert.deepEqual(codes(afterGap[2]),[]);
+});
+
+test('closed stage ranges, negative ceilings and decimal step arithmetic preserve zero',()=>{
+  const f=meter();
+  for(const value of [-10,0,'0'])assert.equal(live.resolveStage(f,value),f.stages[0]);
+  for(const value of [1,10])assert.equal(live.resolveStage(f,value),f.stages[1]);
+  for(const value of [false,'',null,'bad',NaN,Infinity,-11,0.5,11])assert.equal(live.resolveStage(f,value),null);
+  assert.equal(live.resolveStage(mood(),0),null);
+  const signed=specOf({...meter(),max:0,stepLimit:0.1});
+  const texts=[-0.3,-0.2,-0.1,0].map(Trust=>assistant(live.renderStatusBlock(signed,{Trust})));
+  assert.match(texts.at(-1).content,/Trust \[-10\.\.0\]: 0\/0/);
+  const timeline=live.analyzeTimeline(texts,signed);
+  assert.deepEqual(plain(timeline.flatMap(t=>t.warnings)),[]);
+  assert.deepEqual(plain(timeline.flatMap(t=>t.changes.map(change=>change.delta))),[0.1,0.1,0.1]);
+  const debt=specOf({...meter(),max:-1,value:-2});
+  assert.equal(live.parseStatusBlock(live.renderStatusBlock(debt),debt).values.Trust,-2);
+  const precise=specOf({type:'meter',label:'Count',value:999999.5,min:999999.25,max:999999.5,stepLimit:0.25});
+  const source=builder.compileStatusBar(precise).greetingBlock;
+  assert.match(source,/Count \[999999\.25\.\.999999\.5\]: 999999\.5\/999999\.5/);
+  assert.deepEqual(codes(live.parseStatusBlock(source,precise)),[]);
+});
+
+test('Markdown examples are inert; CRLF, NUL, earlier blocks and trailing prose remain byte-identical',()=>{
+  const fake=block({Trust:9}),real=block({Trust:4}),written=block({Trust:0,Mood:'Happy'});
+  const code='`'+fake+'`\n```md\n'+fake+'\n```\n~~~\n'+fake+'\n~~~';
+  assert.deepEqual(codes(live.parseStatusBlock(code,spec)),['missing_block']);
+  assert.equal(live.inferSpecFromText(code),null);
+  const head=('🪶\u0000\n'+fake+'\n'+code+'\nBefore\n').replaceAll('\n','\r\n');
+  const tail=('\nAfter\n'+code+'\n  ').replaceAll('\n','\r\n');
+  const text=head+real.replaceAll('\n','\r\n')+tail;
+  const parsed=live.parseStatusBlock(text,spec);
+  assert.deepEqual(codes(parsed),['multiple_blocks']);assert.equal(parsed.count,2);assert.equal(parsed.values.Trust,4);
+  assert.equal(live.applyStatusOverride(text,spec,{Trust:0,Mood:'Happy'}),head+written+tail);
+});
+
+test('overrides append rather than crossing code or consuming an unfinished message',()=>{
+  const replacement=block({Trust:7});
+  assert.equal(live.applyStatusOverride('',spec,{Trust:7}),replacement);
+  for(const text of ['Ordinary prose.','<tide-log>\nBody survives.',block()+'\n<tide-log>\nMore prose.',
+    '<tide-log>\n`literal`\n</tide-log>','`'+block()+'`']){
+    const result=live.applyStatusOverride(text,spec,{Trust:7});
+    assert.equal(result,text+'\n\n'+replacement);
+    assert.equal(live.parseStatusBlock(result,spec).values.Trust,7);
+  }
+  const raw='$& ` {{user}} <b>\n</tide-log>';
+  const result=live.applyStatusOverride('Intro\n'+block()+'\nTail',spec,{Location:raw});
+  assert.equal(result,'Intro\n'+block({Location:raw})+'\nTail');
+  assert.equal(live.parseStatusBlock(result,spec).values.Location,raw.replace('\n',' '));
+});
+
+test('manual repair only appends a closing delimiter when the original Markdown fence was unfinished',()=>{
+  for(const fence of ['```','~~~~']){
+    for(const text of [fence,'Intro\r\n  '+fence+'md\r\n'+block(),fence+'\nText\n'+fence.slice(1)+'\n']){
+      const written=live.applyStatusOverride(text,spec,{Trust:7});
+      assert.equal(written,text+'\n\n'+fence+'\n\n'+block({Trust:7}));
+      assert.equal(live.parseStatusBlock(written,spec).values.Trust,7);
+    }
+    const closed=fence+'\nText\n'+fence;
+    assert.equal(live.applyStatusOverride(closed,spec,{}),closed+'\n\n'+block());
+  }
+});
+
+test('partial overrides retain valid observations and fall back only for absent or invalid values',()=>{
+  const old=block({Trust:9,Mood:'Happy',Location:'Ship'});
+  const next=live.applyStatusOverride(old,spec,{Trust:0});
+  assert.equal(next,block({Trust:0,Mood:'Happy',Location:'Ship'}));
+  const invalid=old.replace('Happy','bad').replace('9/10','20/10');
+  assert.equal(live.applyStatusOverride(invalid,spec,{Location:'Sea'}),block({Location:'Sea'}));
+  assert.deepEqual(codes(live.parseStatusBlock(old.replace('</tide-log>','</broken>'),spec)),['unclosed_block']);
+});
+
+test('inference recovers old custom tags, signed meter bounds, shorthand readings and escaped text',()=>{
+  const old='<old-v2>\nDebt [-10..0]: -2.5/0\nHP: 0/80\nMood: A &amp; B\n</old-v2>';
+  const inferred=live.inferSpecFromText('Prose\n'+old+'\n`'+block()+'`');
+  assert.equal(inferred.tagName,'old-v2');
+  assert.deepEqual(plain(inferred.fields),[
+    {type:'meter',label:'Debt',value:-2.5,min:-10,max:0},{type:'meter',label:'HP',value:0,min:0,max:80},
+    {type:'text',label:'Mood',value:'A & B'},
+  ]);
+  assert.deepEqual(codes(live.parseStatusBlock(old,inferred)),[]);
+  assert.equal(live.inferSpecFromText(old+'\n'+block(),'old-v2').tagName,'old-v2');
+  assert.equal(live.inferSpecFromText('<old-v2>UTC:offset: +8</old-v2>').fields[0].label,'UTC:offset');
+  for(const input of ['plain text','<aside>Time: 5</aside>','<script>Time: 5</script>','<foo>not a row</foo>','<bar>HP: 0'])
+    assert.equal(live.inferSpecFromText(input),null);
+});
+
+test('duplicate labels, literal punctuation and prototype names use separate lossless keys',()=>{
+  const labels=['Time','Time: UTC','__proto__','constructor','A & B',' A:B ','Time','Time #2'];
+  const source=specOf(...labels.map((label,i)=>({type:'text',label,value:i===0?0:' '+i+' &amp; '})));
+  const keys=live.fieldKeys(source),greeting=builder.compileStatusBar(source).greetingBlock;
+  const parsed=live.parseStatusBlock(greeting,source);
+  assert.equal(new Set(keys).size,labels.length);assert.deepEqual(codes(parsed),[]);
+  assert.equal(parsed.values.Time,'0');assert.equal(parsed.values.__proto__,' 2 &amp; ');
+  assert.equal(Object.getPrototypeOf(parsed.values),null);
+  assert.equal(live.renderStatusBlock(source,parsed.values),greeting);
+  const override=live.renderStatusBlock(source,{[keys[6]]:'new'});
+  assert.equal(override,greeting.replace('Time:  6 &amp;amp; ','Time: new'));
+});
+
+test('ambiguous colon prefixes use complete schema order, then longest-key matching when a row is absent',()=>{
+  const source=specOf({type:'text',label:'A',value:'B: x'},{type:'text',label:'A: B',value:'z'},
+    {type:'text',label:'A: B: z',value:''});
+  const text=live.renderStatusBlock(source);
+  const parsed=live.parseStatusBlock(text,source);
+  assert.deepEqual(plain(parsed.values),{A:'B: x','A: B':'z','A: B: z':''});
+  assert.equal(live.renderStatusBlock(source,parsed.values),text);
+  const partial=live.parseStatusBlock(text.replace('A: B: x\n',''),source);
+  assert.deepEqual(plain(partial.values),{'A: B':'z','A: B: z':''});
+  assert.deepEqual(Array.from(partial.warnings,w=>w.label),['A']);
+});
+
+function workshopFixture(){
+  const ctx=vm.createContext({structuredClone,TextEncoder,crypto,TAUI:{t:key=>key}});
+  for(const name of ['store','formats','library-actions','entry-impact','authoring-preview'])
+    vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name});
+  const {TAStore:store,TAStatusLiveEditor:editor}=ctx;
+  const manual={id:0,scriptName:spec.title,findRegex:'/manual/g',replaceString:'Keep',extra:{value:false}};
+  const state={lib:store.verify({characters:[{id:0,name:'Keeper',embeddedBookId:'0',first_mes:'Narrative.',
+    stMetadata:{extensions:{vendor:[0],regex_scripts:[manual]}}}],
+    worldBooks:[{id:0,name:'Port',entries:[{id:'0',content:'Keep me.',comment:spec.title}]}],regexScripts:[manual]})};
+  ctx.TAUI.state=state;
+  const commits=[];
+  ctx.TAHistory={list:async()=>[],commitWorks:async(next,targets,options)=>{
+    for(const [kind,work] of targets)assert.ok(store.sameValue(work,store.byId(state.lib[kind],work.id)));
+    commits.push({targets,options});state.lib=next;
+  }};
+  function save(source=spec,flags={}){
+    return editor.save(state.lib,state.lib.characters[0],{spec:source,embed:true,script:true,world:true,rule:true,greeting:true,
+      destination:'post_history_instructions',...flags},builder.compileStatusBar(source));
+  }
+  return {ctx,editor,state,commits,save};
+}
+
+test('one application owns only its new entry and script and can roll both back without touching a namesake',async()=>{
+  const {state,commits,save,editor}=workshopFixture();
+  const before=plain(state.lib),{receipt}=await save();
+  const {worldBooks:[book],characters:[card],regexScripts:scripts}=state.lib;
+  assert.equal(commits.length,1);
+  assert.deepEqual(plain(commits[0].targets.map(([kind])=>kind).sort()),['characters','worldBooks']);
+  assert.equal(commits[0].options.draftWorks[0][1].id,card.statusBar.scriptId);
+  assert.equal(book.entries.length,2);assert.equal(scripts.length,2);
+  assert.deepEqual(plain(book.entries[0]),before.worldBooks[0].entries[0]);
+  assert.deepEqual(plain(scripts[1]),before.regexScripts[0]);
+  assert.deepEqual(plain(card.stMetadata.extensions.regex_scripts[0]),before.characters[0].stMetadata.extensions.regex_scripts[0]);
+  const after=plain(state.lib);
+  for(const change of [
+    lib=>{lib.worldBooks[0].entries[1].content='Edited by hand';},
+    lib=>{lib.regexScripts[0].replaceString='Different template';},
+    lib=>{lib.characters.push({id:'peer',statusBar:{version:1,scriptId:card.statusBar.scriptId}});},
+    lib=>{lib.characters.push({id:'peer',statusBar:{version:1,bookId:'0',worldEntryId:card.statusBar.worldEntryId}});},
+    lib=>{lib.quickReplySets.push({id:'set',replies:[],workSource:{bookId:'0',entryIds:[card.statusBar.worldEntryId]}});},
+  ]){
+    state.lib=structuredClone(after);change(state.lib);
+    const protectedData=plain(state.lib);
+    await assert.rejects(editor.undo(state.lib,receipt));
+    assert.deepEqual(plain(state.lib),protectedData);assert.equal(commits.length,1);
+  }
+  state.lib=structuredClone(after);
+  await editor.undo(state.lib,receipt);
+  assert.deepEqual(plain(state.lib),before);assert.equal(commits.length,2);
+  assert.ok(commits[1].options.trash.add);
+});
+
+test('workshop appends outside unclosed fences and only rewrites the owned paragraph on reapply',async()=>{
+  const {state,save}=workshopFixture();
+  const opening='Keep these notes.\r\n  ~~~~xml\r\n\r\n'+block()+'\n\nNot a complete example.';
+  state.lib.characters[0].first_mes=opening;
+  await save();
+  const first=state.lib.characters[0].first_mes;
+  assert.equal(first,opening+'\n\n~~~~\n\n'+block());
+  assert.deepEqual(codes(live.parseStatusBlock(first,spec)),[]);
+  const revised=structuredClone(spec);revised.fields[0].value=3;
+  await save(revised);
+  assert.equal(state.lib.characters[0].first_mes,opening+'\n\n~~~~\n\n'+block({Trust:3}));
+  assert.equal(live.parseStatusBlock(state.lib.characters[0].first_mes,spec).values.Trust,3);
+});
+
+test('resync preserves fenced copies and CRLF, an edited script stops the whole transaction',async()=>{
+  const {state,commits,save}=workshopFixture();
+  await save();
+  const card=state.lib.characters[0],old=card.statusBar.written;
+  const crlf=value=>value.replaceAll('\n','\r\n');
+  const fenced='~~~xml\r\n\r\n'+crlf(old.first_mes)+'\r\n\r\n~~~\r\n\r\nTail';
+  card.first_mes=crlf(card.first_mes)+'\r\n\r\n'+fenced;
+  card.post_history_instructions='Intro\r\n\r\n'+crlf(old.post_history_instructions)+'\r\n\r\nNotes';
+  const next=builder.createLivePreset('rpg'),compiled=builder.compileStatusBar(next);
+  await save(next);
+  assert.equal(state.lib.characters[0].first_mes,'Narrative.\r\n\r\n'+crlf(compiled.greetingBlock)+'\r\n\r\n'+fenced);
+  assert.equal(state.lib.characters[0].post_history_instructions,'Intro\r\n\r\n'+crlf(compiled.promptRule)+'\r\n\r\nNotes');
+  for(const where of ['library','embedded']){
+    const original=structuredClone(state.lib);
+    const script=where==='library'?state.lib.regexScripts[0]:state.lib.characters[0].stMetadata.extensions.regex_scripts[1];
+    script.findRegex='/personal/g';
+    const before=plain(state.lib);
+    await assert.rejects(save(),/脚本/);
+    assert.deepEqual(plain(state.lib),before);assert.equal(commits.length,2);state.lib=original;
+  }
+});
+
+test('long unclosed input has bounded scans and code crossing the preview limit stays untouched',()=>{
+  const incomplete='<tide-log>\nTrust [-10..10]: 0/10\n'.repeat(16000)+'x'.repeat(250000);
+  const start=performance.now();
+  assert.deepEqual(codes(live.parseStatusBlock(incomplete,spec)),['unclosed_block']);
+  assert.equal(live.inferSpecFromText(incomplete),null);
+  assert.ok(performance.now()-start<2000,'incomplete tags must not trigger repeated suffix scans');
+  const head='```\n'+'x'.repeat(preview.inputLimit)+'\n'+block()+'\n```\n';
+  const tail='\n`'+block()+'`';
+  const text=head+block({Trust:3})+tail,parsed=live.parseStatusBlock(text,spec);
+  assert.equal(parsed.values.Trust,3);assert.deepEqual(codes(parsed),[]);
+  assert.equal(live.applyStatusOverride(text,spec,{Trust:4}),head+block({Trust:4})+tail);
+});

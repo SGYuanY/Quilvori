@@ -196,6 +196,47 @@ test('mixed iTXt and tEXt editions yield identical native ST bytes on export and
   }
 });
 
+test('live status travels through both PNG editions, native world info and regex without editor receipts',()=>{
+  const context=vm.createContext({structuredClone});
+  vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),context);
+  const builder=context.TAStatusBuilder, spec=builder.createLivePreset('rpg');
+  const {worldEntry,rules,regexScript,greetingBlock,promptRule}=builder.compileStatusBar(spec);
+  const script={id:0,...structuredClone(regexScript)};
+  const entry={...structuredClone(worldEntry),id:'0',stUid:0,workSource:{statusBar:true,bookId:0,characterId:'0'}};
+  const world={id:0,name:'Camp',entries:[entry]};
+  const character={id:'0',name:'Guide',description:'Trail keeper',first_mes:'Dawn\n\n'+greetingBlock,post_history_instructions:promptRule,
+    embeddedBookId:'0',stMetadata:{extensions:{vendor:{zero:0},regex_scripts:[script]}},
+    statusBar:{version:1,spec,scriptId:'0',bookId:0,worldEntryId:'0',written:{first_mes:greetingBlock},writeWorldEntry:true}};
+  const before=JSON.stringify({character,world,script});
+  const records=bundle.plan({regexScripts:[script]},character,world,
+    {name:'Guide',packs:[],expressions:[],quickReplies:[],worldFile:true,regexScripts:['0']});
+  const files=records.filter(r=>!r.script).map(r=>({path:r.path,bytes:r.card?
+    png(TAFormats.characterToCard(r.card,r.book)):encode(TAFormats.bookToWorldInfo(r.world))}));
+  const source=workshop.serialize({files,regex:TAFormats.regexToExport(records.filter(r=>r.script).map(r=>r.script))});
+  const parsed=companion.parse(source);
+  assert.deepEqual(parsed,workshop.parse(source));
+  assert.equal(parsed.regexScripts[0].id,0);
+  assert.match(parsed.regexScripts[0].replaceString,/class="qv-badge"/);
+  const info=parsed.worldBooks[0].data.entries[0];
+  assert.deepEqual([info.constant,info.disable,info.content,info.depth],[true,false,rules,4]);
+  assert.doesNotMatch(source,/"(?:workSource|statusBar|worldEntryId|written)":/);
+  const {chara,ccv3}=TAPng.cardVariants(companion.bytes(parsed.character));
+  for(const variant of [chara,ccv3]){
+    const data=variant.data;
+    assert.equal(data.first_mes,character.first_mes);
+    assert.equal(data.post_history_instructions,promptRule);
+    assert.equal(data.character_book.entries[0].content,rules);
+    assert.equal(data.character_book.entries[0].constant,true);
+    assert.deepEqual(data.extensions.vendor,{zero:0});
+    assert.equal(data.extensions.regex_scripts[0].findRegex,regexScript.findRegex);
+    assert.doesNotMatch(JSON.stringify(variant),/"(?:workSource|statusBar|worldEntryId|written)":/);
+    const inferred=context.TAStatusLive.inferSpecFromText(data.first_mes);
+    assert.equal(inferred.fields.length,spec.fields.length);
+    assert.equal(context.TAStatusLive.parseStatusBlock(data.first_mes,inferred).warnings.length,0);
+  }
+  assert.equal(JSON.stringify({character,world,script}),before);
+});
+
 test('an adopted card with LF or CRLF receives each pending status block exactly once',async()=>{
   const env=vm.createContext({structuredClone,crypto,TextEncoder,TextDecoder});
   for (const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks','creation']) {

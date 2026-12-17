@@ -64,6 +64,54 @@ test('inline status edits recompile the same script and preserve its identity',(
   assert.equal(original.result.status.theme,'aurora');
   result.status.motion='external';assert.throws(()=>env.NIJANCreation.editDraft(lib,original,result));
 });
+test('a live status kit retains its schema, written text and exact undo for new and previously adopted cards',()=>{
+  for(const alreadySaved of [false,true]){
+    const lib=store.emptyLibrary(),plans=kit(lib);
+    const spec=builder.createLivePreset('romance');
+    const meter=spec.fields.find(f=>f.type==='meter'),state=spec.fields.find(f=>f.type==='enum');
+    meter.value=0;meter.stepLimit=1.25;meter.rule='Change only after a promise.';
+    state.options.push('Waiting');state.value='Waiting';
+    plans[2]=env.NIJANCreation.editDraft(lib,plans[2],{status:spec});
+    assert.equal(plans[2].operations[0].value.id,0);
+    if(alreadySaved)ai.commit(lib,plans[0]);
+    const before=plain(lib),drafts=plain(plans),{next,receipt}=bundle.prepare(lib,plans,'same',s=>s);
+    const [card]=next.characters,[book]=next.worldBooks,compiled=builder.compileStatusBar(spec);
+    assert.deepEqual(plain(card.statusBar),{version:1,spec:plain(spec),scriptId:0,bookId:'0',destination:'post_history_instructions',
+      writeWorldEntry:false,written:{first_mes:compiled.greetingBlock,post_history_instructions:compiled.promptRule}});
+    assert.equal(card.first_mes,'Hello\n\n'+compiled.greetingBlock);
+    assert.equal(card.post_history_instructions,'Keep watch.\n\n'+compiled.promptRule);
+    assert.equal(card.post_history_instructions.split(meter.rule).length,2);
+    assert.ok(compiled.rules.includes('Waiting') && compiled.rules.includes('±1.25'));
+    assert.equal(book.entries.length,1,'the reviewed book stays unchanged when rules are written in the card prompt');
+    assert.equal(store.byId(card.stMetadata.extensions.regex_scripts,'0').findRegex,compiled.regexScript.findRegex);
+    assert.deepEqual(plain(receipt.bundle.status),plain(spec));
+    assert.deepEqual(plain(plans),drafts);
+    assert.deepEqual(plain(lib),before);
+    const changed=structuredClone(next);
+    changed.characters[0].statusBar.spec.fields[0].rule='An author revision';
+    assert.throws(()=>ai.undo(changed,receipt));
+    ai.undo(next,receipt);
+    assert.deepEqual(plain(next),before);
+  }
+});
+
+test('a fenced illustration in a creation draft does not suppress a real live greeting or prompt',()=>{
+  const lib=store.emptyLibrary(),plans=kit(lib);
+  const spec=builder.createLivePreset('rpg');
+  plans[2]=env.NIJANCreation.editDraft(lib,plans[2],{status:spec});
+  const {greetingBlock,promptRule}=builder.compileStatusBar(spec);
+  const card=plans[0].operations[0].value;
+  card.first_mes='Example\n~~~\n\n'+greetingBlock+'\n\n~~~';
+  card.post_history_instructions='Notes\n~~~txt\n\n'+promptRule+'\n\nAn unfinished example';
+  const {next,receipt}=bundle.prepare(lib,plans,'same',s=>s);
+  const [saved]=next.characters;
+  assert.equal(saved.first_mes,card.first_mes+'\n\n'+greetingBlock);
+  assert.equal(saved.post_history_instructions,card.post_history_instructions+'\n\n~~~\n\n'+promptRule);
+  const parsed=env.TAStatusLive.parseStatusBlock(saved.first_mes,spec);
+  assert.equal(parsed.count,1);assert.equal(parsed.warnings.length,0);
+  ai.undo(next,receipt);assert.deepEqual(plain(next),plain(lib));
+});
+
 test('one kit receipt binds zero IDs, preserves opaque data and undoes only that batch',()=>{
   const lib=store.emptyLibrary(),plans=kit(lib),unrelated=plan(lib,'regex',{regex:{scriptName:'Other',findRegex:'x',replaceString:'y'}});
   unrelated.batchId='other';plans.push(unrelated);

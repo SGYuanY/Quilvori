@@ -1,6 +1,6 @@
 (function(root) {
   'use strict';
-  const builder = root.TAStatusBuilder;
+  const builder = root.TAStatusBuilder, editor=root.TAStatusLiveEditor;
   const t = (key,vars) => root.TAUI.t(key,vars);
   const text = key => root.TAUI.esc(t(key));
   const sources = {promptRule:'输出格式提示词',greetingBlock:'初始状态块',findRegex:'正则查找式',replaceString:'正则替换式'};
@@ -17,15 +17,10 @@
   function check(key,label,checked) {
     return `<label class="check"><input type="checkbox" data-sb-choice="${key}" ${checked ? 'checked' : ''}><span>${text(label)}</span></label>`;
   }
-  function append(original,addition,previous) {
-    if(previous && original===previous)return addition;
-    if(previous && original?.endsWith('\n\n'+previous))return original.slice(0,-previous.length)+addition;
-    return original ? original+'\n\n'+addition : addition;
-  }
   function openSpec(spec,cardId,scriptId) {
     const status=root.TAStatusAI.validate({status:spec}).status,compiled=builder.compileStatusBar(status,t);
     draft={spec:status,preset:null,kind:'text',destination:'post_history_instructions',
-      rule:true,greeting:true,script:true,embed:true,embedId:scriptId,boundCardId:cardId,receipt:null,notice:'',
+      rule:true,greeting:true,script:true,embed:true,world:false,dirty:true,embedId:scriptId,boundCardId:cardId,receipt:null,notice:'',
       written:{post_history_instructions:compiled.promptRule,first_mes:compiled.greetingBlock}};
     root.TAUI.openAddress(address(cardId));
   }
@@ -63,7 +58,11 @@
   function mount(host,{cardId=null}={}) {
     const ui = root.TAUI, store = root.TAStore, esc = ui.esc;
     draft ??= {spec:builder.createPreset('romance',t),preset:'romance',destination:'post_history_instructions',
-      rule:false,greeting:false,script:false,embed:false,kind:'text',receipt:null,notice:''};
+      rule:false,greeting:false,script:false,embed:false,world:false,kind:'text',receipt:null,notice:''};
+    if(!draft.dirty && !store.sameId(cardId,draft.boundCardId)){
+      const saved=editor.load(ui.state.lib,store.byId(ui.state.lib.characters,cardId));
+      if(saved)Object.assign(draft,saved,{notice:'已载入该卡状态栏配置。'});
+    }
     const labels = {post_history_instructions:'历史后指令',system_prompt:'系统提示词'};
     host.innerHTML = `<section class="status-builder" data-status-builder>
       <header class="sb-heading"><h2>${text('状态栏工坊')}</h2><div class="row"><button class="btn btn-small" type="button" data-sb-tour-open aria-expanded="false" aria-controls="sb-tour">${text('手把手带我做一遍')}</button><a class="btn btn-small" href="regex.html" data-sb-back>${text('返回正则脚本')}</a></div></header>
@@ -81,6 +80,8 @@
           <p class="help" role="status" data-sb-ai-notice></p></section>
         <section class="paper stack" data-sb-area="skins"><h3>${text('情景模板')}</h3><div class="sb-presets">${Object.entries(builder.presetNames).map(([key,label]) =>
           `<button type="button" class="btn btn-small" data-sb-preset="${key}">${text(label)}</button>`).join('')}</div>
+          <div class="sb-presets sb-live-presets"><strong>${text('活状态栏情景预设')}</strong>${Object.entries(builder.livePresetNames).map(([key,label]) =>
+            `<button type="button" class="btn btn-small" data-sb-live-preset="${key}">${text(label)}</button>`).join('')}</div>
           <div class="sb-inputs">${field('状态栏标题',`<input type="text" data-sb-title data-no-translate maxlength="${builder.limits.title}">`)}
           ${field('包裹标签名','<input type="text" data-sb-tag data-no-translate maxlength="64" spellcheck="false" dir="ltr">')}
           ${field('主题风格',`<select data-sb-theme>${options(builder.themes,draft.spec.theme)}</select>`)}
@@ -105,12 +106,16 @@
         </section>
         <section class="paper stack" data-sb-area="apply"><h3>${text('应用到角色卡')}</h3>
           ${field('角色卡',`<select data-sb-card><option value="">${text('选择目标角色卡')}</option></select>`)}
+          <button type="button" class="btn btn-small" data-sb-load hidden>${text('载入该卡状态栏配置')}</button>
           ${check('rule','追加输出格式提示词',draft.rule)}
           ${field('提示词写入位置',`<select data-sb-destination>${options(labels,draft.destination)}</select>`)}
           ${check('greeting','在主开场白末尾追加状态块',draft.greeting)}
           ${check('script','同时保存配套正则脚本',draft.script)}
           <label class="check"><input type="checkbox" data-sb-embed ${draft.embed ? 'checked' : ''}><span>${text('同时写入角色卡内置正则（导出 PNG 自带，导入酒馆即用）')}</span></label>
+          <label class="check"><input type="checkbox" data-sb-world ${draft.world ? 'checked' : ''} aria-describedby="sb-world-hint"><span>${text('同时写入关联世界书常驻规则条目')}</span></label>
+          <p class="help" id="sb-world-hint" data-sb-world-hint></p>
           <p class="help">${text('原稿将保存在角色卡的版本历史中。')}</p>
+          <p class="help sb-field-error" role="status" data-sb-issue hidden>${text('请先修正状态栏中的无效字段。')}</p>
           <button type="button" class="btn btn-primary" data-sb-apply>${text('应用到角色卡')}</button>
         </section>
         <div class="sb-feedback"><span role="status" data-sb-notice></span><div class="row" data-sb-receipt hidden>
@@ -119,6 +124,10 @@
           <details class="sb-source-fold"><summary>${text('查看底层代码（一般不用看）')}</summary><div class="sb-sources">${Object.entries(sources).map(([key,label]) =>
             `<details><summary>${text(label)}</summary><pre class="snippet" data-no-translate data-sb-source="${key}"></pre>
              <button type="button" class="btn btn-small" data-sb-copy="${key}" aria-label="${text('复制内容')} · ${text(label)}">${text('复制内容')}</button></details>`).join('')}</div></details>
+          <details class="sb-sources sb-world-source"><summary>${text('世界书常驻规则条目')}</summary>
+            <pre class="snippet" data-no-translate data-sb-source="worldEntry"></pre>
+            <button type="button" class="btn btn-small" data-sb-copy="worldEntry" aria-label="${text('复制内容')} · ${text('世界书常驻规则条目')}">${text('复制内容')}</button>
+          </details>
       </div></div></section>`;
     const panel = host.querySelector('[data-status-builder]'), get = name => panel.querySelector('[data-sb-'+name+']');
     const cards = ui.state.lib.characters, duplicates = root.TAWorkRelations.duplicateNames(cards);
@@ -130,7 +139,7 @@
     }
     cardPick.value = get('ai-card').value = String(store.byId(cards,cardId)?.id ?? '');
     const closeTour=tour(panel,get), model=root.NIJANModel;
-    let request=null, aiMessage='';
+    let request=null, aiMessage='', pending=false, compiled;
     function paintDesign(){
       const configured=model.configured(), hasCard=!!store.byId(ui.state.lib.characters,cardPick.value);
       get('design').disabled=!!request || !configured || !get('brief').value.trim();
@@ -145,50 +154,68 @@
       return {name,description,personality,scenario};
     };
     async function design(automatic){
-      if(request || !model.configured())return;
+      if(request || pending || !model.configured())return;
       const brief=get('brief').value.trim(), card=cardInput();
       if(automatic ? !card : !brief)return;
       const input={brief:automatic ? [t('根据所选角色卡自动配一套'),brief].filter(Boolean).join('\n') : brief,
         card,currentDraft:structuredClone(draft.spec)};
       const target=cardPick.value, job=new AbortController();request=job;
-      aiMessage='正在等待模型…';paintDesign();
+      aiMessage='正在等待模型…';paintDesign();refreshActions();
       try{
         const result=await model.runTask('status:design',input,{signal:job.signal,label:t('AI 一句话做状态栏成品')});
         if(!panel.isConnected || job.signal.aborted)return;
         if(cardPick.value!==target || !store.sameValue(input.card,cardInput()) || !store.sameValue(input.currentDraft,draft.spec))
           throw new Error('原稿在预览后发生了变化，请重新生成建议。');
-        draft.spec=result.status;draft.preset=null;syncPreset();
+        draft.spec=result.status;draft.preset=null;draft.dirty=true;syncPreset();
         for(const node of panel.querySelectorAll('[data-sb-choice]'))node.checked=draft[node.dataset.sbChoice]=true;
         get('embed').checked=draft.embed=true;refreshActions();
         aiMessage='状态栏已生成，可继续微调或应用到角色卡。';
         if(get('brief').value.trim()===brief)get('brief').value='';
       }catch(error){aiMessage=job.signal.aborted?'已停止，原稿已保留。':error.message;}
-      finally{request=null;if(panel.isConnected)paintDesign();}
+      finally{request=null;if(panel.isConnected){paintDesign();refreshActions();}}
     }
     get('design').onclick=()=>design(false);get('auto').onclick=()=>design(true);
     get('stop').onclick=()=>request?.abort();get('brief').oninput=paintDesign;
     get('settings').onclick=()=>ui.openSettings({returnFocus:()=>{paintDesign();return get('brief');}});
     root.addEventListener('quilvori-credential-status',paintDesign);
     model.ready?.then(()=>{if(panel.isConnected)paintDesign();});
-    let compiled, pending = false;
     const environment = () => {
       frame.dataset.viewport = get('viewport').value;
       const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered,{background:get('background').value,motion:document.documentElement.dataset.motion});
       if (frame.srcdoc !== doc) frame.srcdoc = doc;
     };
+    const source=key=>key==='worldEntry' ? JSON.stringify(compiled.worldEntry,null,2) : compiled[key] ?? compiled.regexScript[key];
     function refreshOutput() {
       compiled = builder.compileStatusBar(draft.spec,t);
       environment();
       for (const node of panel.querySelectorAll('[data-sb-source]')) {
-        const key = node.dataset.sbSource;
-        node.textContent = compiled[key] ?? compiled.regexScript[key];
+        node.textContent = source(node.dataset.sbSource);
       }
+      refreshActions();
     }
     function refreshActions() {
+      panel.inert=pending;
+      const lib=ui.state.lib, card=store.byId(lib.characters,cardPick.value), book=editor.bookFor(lib,card);
+      const invalid=!draft.spec.fields.length || !!list.querySelector('[data-sb-error]:not([hidden])');
+      const receipt=draft.receipt, managed=!!receipt?.works.length;
+      get('load').hidden=!editor.savedSpec(card);
+      get('load').disabled=pending || !!request;
+      get('world').disabled=!book;
+      if(!book)get('world').checked=draft.world=false;
+      const hint=get('world-hint');
+      hint.textContent=t(book ? '重复应用会更新同一条状态栏规则。' : '此角色卡未关联世界书。');
+      if(book){
+        const name=document.createElement('bdi');name.dataset.noTranslate='';
+        name.textContent=book.name || String(book.id);hint.prepend(name,' · ');
+      }
+      get('issue').hidden=!invalid;
       get('destination').disabled = !draft.rule;
-      get('apply').disabled = pending || !store.byId(ui.state.lib.characters,cardPick.value) || !(draft.rule || draft.greeting || draft.embed);
-      get('save').disabled = pending;
-      get('receipt').hidden = !draft.receipt || !store.byId(ui.state.lib.regexScripts,draft.receipt.id);
+      get('apply').disabled = pending || invalid || !!request || !card || !(draft.rule || draft.greeting || draft.embed || draft.world);
+      get('save').disabled = pending || invalid || !!request;
+      get('open').hidden=!store.byId(lib.regexScripts,receipt?.script?.id);
+      get('receipt').hidden=managed ? !store.sameId(card?.id,receipt.cardId) : get('open').hidden;
+      get('undo').textContent=t(managed ? '撤销本次状态栏应用' : '撤销脚本保存');
+      get('undo').disabled=pending || !!request;
       get('notice').textContent = draft.notice ? t(draft.notice) : '';
     }
     function renderFields() {
@@ -202,27 +229,33 @@
           ${[['up','上移',i === 0],['down','下移',i === fields.length-1],['remove','删除',false]].map(([action,label,disabled]) =>
             `<button type="button" class="btn btn-small" data-sb-move="${action}" ${disabled ? 'disabled' : ''}>${text(label)}</button>`).join('')}
         </div></div><div class="sb-inputs">${field('字段标签',input('label',item.label))}
-          ${field('示例值',input('value',item.value,item.type === 'meter' ? 'number' : 'text'))}
+          ${field('示例值',item.type==='enum' ? '<select data-sb-field="value" data-no-translate></select>' :
+            input('value',item.value,item.type === 'meter' ? 'number' : 'text'))}
           ${item.type === 'meter' ? field('下限',input('min',item.min,'number'))+field('上限',input('max',item.max,'number')) : ''}
         </div></li>`).join('');
+      fields.forEach((item,i)=>editor.attach(list.children[i],item,edited));
       get('add').disabled = fields.length >= builder.maxFields;
       get('count').textContent = t('statusBuilder.fieldCount',{used:fields.length,limit:builder.maxFields});
     }
     function syncPreset() {
       for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed',String(button.dataset.sbPreset === draft.preset));
+      for (const button of panel.querySelectorAll('[data-sb-live-preset]')) button.setAttribute('aria-pressed',String('live:'+button.dataset.sbLivePreset === draft.preset));
       get('title').value = draft.spec.title; get('tag').value = draft.spec.tagName; get('theme').value = draft.spec.theme;
       get('motion').value = draft.spec.motion || 'none'; get('layout').value = draft.spec.layout || 'single';
       get('ornament').value = draft.spec.ornament || 'none'; get('accent').value = draft.spec.accentColor || '#83d6ca';
       renderFields(); refreshOutput();
     }
     function edited() {
-      draft.preset = null;
-      for (const button of panel.querySelectorAll('[data-sb-preset]')) button.setAttribute('aria-pressed','false');
+      draft.preset = null;draft.dirty=true;draft.notice='';
+      for (const button of panel.querySelectorAll('[data-sb-preset],[data-sb-live-preset]')) button.setAttribute('aria-pressed','false');
       refreshOutput();
     }
-    panel.querySelectorAll('[data-sb-preset]').forEach(button => {
+    panel.querySelectorAll('[data-sb-preset],[data-sb-live-preset]').forEach(button => {
       button.onclick = () => {
-        draft.preset = button.dataset.sbPreset; draft.spec = builder.createPreset(draft.preset,t); draft.embedId=null;draft.written=null;syncPreset();
+        const live=button.dataset.sbLivePreset;
+        draft.preset=live ? 'live:'+live : button.dataset.sbPreset;
+        draft.spec=live ? builder.createLivePreset(live,t) : builder.createPreset(draft.preset,t);
+        draft.dirty=true;draft.notice='';syncPreset();
       };
     });
     get('theme').onchange = event => {
@@ -255,14 +288,16 @@
       const type = draft.kind;
       if (draft.spec.fields.length >= builder.maxFields) return;
       const item = {type,label:t(builder.kinds[type]),value:''};
-      if (type === 'meter') Object.assign(item,{min:0,max:100,value:50});
+      editor.setType(item,type);
       draft.spec.fields.push(item); renderFields(); edited();
       list.lastElementChild.querySelector('[data-sb-field=label]').focus();
     };
     list.oninput = event => {
       const input = event.target.closest('[data-sb-field]');
       if (!input) return;
-      draft.spec.fields[Number(input.closest('li').dataset.sbRow)][input.dataset.sbField] = input.value;
+      const host=input.closest('[data-sb-row]'), row=draft.spec.fields[Number(host.dataset.sbRow)];
+      row[input.dataset.sbField]=input.type==='number' ? input.valueAsNumber : input.value;
+      editor.report(host,row);
       edited();
     };
     list.onclick = event => {
@@ -279,93 +314,67 @@
     for (const button of panel.querySelectorAll('[data-sb-copy]')) {
       button.onclick = () => {
         const key = button.dataset.sbCopy;
-        return ui.copyText(compiled[key] ?? compiled.regexScript[key]);
+        return ui.copyText(source(key));
       };
     }
     function chooseCard(value){
       cardPick.value=get('ai-card').value=value;
+      draft.notice='';get('world').checked=draft.world=false;
       ui.setAddress(address(value));refreshActions();paintDesign();
     }
+    get('load').onclick=()=>{
+      const lib=ui.state.lib, saved=editor.load(lib,store.byId(lib.characters,cardPick.value));
+      if(!saved || pending || request)return;
+      Object.assign(draft,saved,{dirty:false,notice:'已载入该卡状态栏配置。'});
+      get('destination').value=draft.destination;
+      for(const node of panel.querySelectorAll('[data-sb-choice]'))node.checked=draft[node.dataset.sbChoice];
+      get('embed').checked=draft.embed;get('world').checked=draft.world;syncPreset();
+    };
     cardPick.onchange=()=>chooseCard(cardPick.value);get('ai-card').onchange=()=>chooseCard(get('ai-card').value);
     get('destination').onchange = event => { draft.destination = event.target.value; };
     for (const node of panel.querySelectorAll('[data-sb-choice]')) node.onchange = () => {
       draft[node.dataset.sbChoice] = node.checked; refreshActions();
     };
     get('embed').onchange = () => { draft.embed = get('embed').checked; refreshActions(); };
+    get('world').onchange = () => { draft.world=get('world').checked; refreshActions(); };
     async function save(toCard) {
-      const lib = ui.state.lib, card = toCard && store.byId(lib.characters,cardPick.value);
-      if (pending || (toCard && (!card || !(draft.rule || draft.greeting || draft.embed)))) return;
-      pending = true; refreshActions();
-      try {
-        const embedded = !!card && draft.embed;
-        const sameCard=card && store.sameId(card.id,draft.boundCardId);
-        const attached=embedded && card.stMetadata?.extensions?.regex_scripts;
-        const knownId=sameCard ? draft.embedId : null;
-        const matching=Array.isArray(attached) && (store.byId(attached,knownId) || attached.find(row=>row?.scriptName===compiled.regexScript.scriptName));
-        const script = {...compiled.regexScript,id:(embedded ? matching?.id ?? knownId : null) ?? store.uid('rx')};
-        const saveScript = !toCard || draft.script;
-        const next = {...lib}, targets = [];
-        const written={...(sameCard && draft.written)};
-        if (card) {
-          const changed = {...(embedded ? root.TARegexWorkshop.embedInCard(card,script) : card),updatedAt:new Date().toISOString()};
-          if (draft.rule) {
-            changed[draft.destination]=append(card[draft.destination],compiled.promptRule,written[draft.destination]);
-            written[draft.destination]=compiled.promptRule;
-          }
-          if (draft.greeting) {
-            changed.first_mes=append(card.first_mes,compiled.greetingBlock,written.first_mes);
-            written.first_mes=compiled.greetingBlock;
-          }
-
-          next.characters = lib.characters.map(row => store.sameId(row.id,card.id) ? changed : row);
-          targets.push(['characters',card]);
+      const lib=ui.state.lib, card=toCard ? store.byId(lib.characters,cardPick.value) : null;
+      if(pending || request || (toCard ? !card || get('apply').disabled : get('save').disabled))return;
+      const owner=draft, snapshot=structuredClone({...draft,receipt:null}), target=cardPick.value;
+      pending=true;refreshActions();
+      try{
+        const {receipt,written,embedId}=await editor.save(lib,card,snapshot,compiled);
+        if(draft!==owner || cardPick.value!==target || !store.sameValue(snapshot,{...draft,receipt:null}))return;
+        draft.receipt=receipt;
+        draft.notice=card ? (draft.embed ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
+        if(card){
+          Object.assign(draft,{written,boundCardId:card.id,embedId,dirty:false,rule:false,greeting:false,script:false,embed:false,world:false});
+          for(const node of panel.querySelectorAll('[data-sb-choice],[data-sb-embed],[data-sb-world]'))node.checked=false;
         }
-        const previous=saveScript && store.byId(lib.regexScripts,script.id);
-        if(previous){
-          next.regexScripts=lib.regexScripts.map(row=>store.sameId(row.id,script.id)?{...row,...script}:row);
-          targets.push(['regexScripts',previous]);
-        }else if(saveScript)next.regexScripts=[script,...lib.regexScripts];
-        await root.TAHistory.commitWorks(next,targets,{reason:'应用状态栏前',historyRequired:!!card,recordChanges:!!card,
-          scopes:saveScript ? undefined : [['characters',card.id]]});
-        if(saveScript){draft.receipt=structuredClone(store.byId(next.regexScripts,script.id));draft.previousScript=previous && structuredClone(previous);}
-        if (card) {
-          draft.written=written;draft.boundCardId=card.id;draft.embedId=embedded?script.id:sameCard?draft.embedId:null;
-          draft.rule = draft.greeting = draft.script = draft.embed = false;
-          for (const node of panel.querySelectorAll('[data-sb-choice]')) node.checked = false;
-          get('embed').checked = false;
-        }
-        draft.notice = card ? (embedded ? '内置正则已写入角色卡。' : '已追加到角色卡') : '已保存新正则脚本';
         ui.toast(t(draft.notice),{kind:'success'});
-      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
-      finally { pending = false; refreshActions(); }
+      }catch(error){ui.toast(t(error.message),{kind:'error'});}
+      finally{pending=false;if(panel.isConnected)refreshActions();}
     }
-    get('save').onclick = () => save(false);
-    get('apply').onclick = () => save(true);
-    get('open').onclick = () => {
-      const script = store.byId(ui.state.lib.regexScripts,draft.receipt?.id);
-      if (script) root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
+    get('save').onclick=()=>save(false);
+    get('apply').onclick=()=>save(true);
+    get('open').onclick=()=>{
+      const script=store.byId(ui.state.lib.regexScripts,draft.receipt?.script?.id);
+      if(script)root.TASearch.open({kind:'regex',id:script.id,field:'findRegex'});
     };
-    get('undo').onclick = async () => {
-      if (pending || !draft.receipt) return;
-      pending = true;
-      try {
-        const lib = ui.state.lib, live = store.byId(lib.regexScripts,draft.receipt.id);
-        if (!store.sameValue(live,draft.receipt)) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
-        const ops = root.TALibraryActions, plan = ops.plan(lib,'regexScripts',live.id);
-        if (plan.refs.length) throw new Error('脚本或其引用已变化，请在正则列表中检查。');
-        if(draft.previousScript){
-          const next={...lib,regexScripts:lib.regexScripts.map(row=>store.sameId(row.id,live.id)?draft.previousScript:row)};
-          await root.TAHistory.commitWorks(next,[['regexScripts',live]],{reason:'撤销脚本保存',historyRequired:true,recordChanges:true});
-          draft.notice='已撤销上一次应用。';
-        }else{
-          const result=ops.remove(lib,plan);
-          await ui.commitLibrary(result.library,[],false,null,{trash:{add:result.trash}});
-          draft.notice='已将新脚本移入回收站';
-        }
-        draft.receipt=null;draft.previousScript=null;
+    get('undo').onclick=async()=>{
+      if(pending || request || !draft.receipt || get('receipt').hidden)return;
+      const receipt=draft.receipt;
+      pending=true;refreshActions();
+      try{
+        await editor.undo(ui.state.lib,receipt);
+        if(draft.receipt!==receipt)return;
+        if(receipt.works.length){
+          draft.notice='已撤销上一次应用。';draft.boundCardId=draft.embedId=draft.written=null;draft.dirty=true;
+        }else draft.notice='已将新脚本移入回收站';
+        draft.receipt=null;
         ui.toast(t(draft.notice),{kind:'success'});
-      } catch (error) { ui.toast(t(error.message),{kind:'error'}); }
-      finally { pending = false; refreshActions(); }
+      }catch(error){ui.toast(t(error.message),{kind:'error'});}
+      finally{pending=false;if(panel.isConnected)refreshActions();}
     };
     syncPreset(); refreshActions();paintDesign();
   }

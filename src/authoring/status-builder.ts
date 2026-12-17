@@ -1,21 +1,46 @@
 // Pure compiler for the line protocol shared by greetings, prompts and Tavern regex scripts.
+type StatusTranslate = (source: string) => string;
+interface StatusStage { min: number; max: number; label: string; guidance?: string }
+interface StatusField {
+  type: 'text' | 'meter' | 'enum' | 'badge' | 'fold' | 'note';
+  label: string; value: string | number; min?: number; max?: number;
+  options?: string[]; stepLimit?: number; stages?: StatusStage[]; rule?: string;
+}
+interface StatusBarSpec {
+  title: string; tagName: string; fields: StatusField[];
+  theme: 'starlight' | 'parchment' | 'terminal' | 'minimal' | 'aurora' | 'phone' | 'cyber' | 'scroll' | 'gothic' | 'bento';
+  motion?: 'none' | 'shimmer' | 'breathe'; layout?: 'single' | 'double';
+  ornament?: 'none' | 'star' | 'feather' | 'heart' | 'corner'; accentColor?: string;
+}
+interface StatusProtocol {
+  maxFields: number;
+  limits: Record<'title'|'label'|'value'|'number'|'option'|'options'|'rule'|'stages'|'stageLabel'|'guidance',number>;
+  normalizeTagName(value:string):string;
+  labelOf(field:StatusField,t?:StatusTranslate):string;
+  meterValues(field:StatusField):{min:number;max:number;value:number};
+  wireText(text:string):string;
+  line(value:unknown,limit:number):string;
+  formatBlock(spec:StatusBarSpec,t?:StatusTranslate):string;
+  formatPrompt(block:string,rules:string,t:StatusTranslate):string;
+}
+interface StatusRuleCompiler {
+  compileRules(spec:StatusBarSpec,t:StatusTranslate):string;
+  compileWorldEntry(spec:StatusBarSpec,t:StatusTranslate):LibraryEntry;
+}
+
 (() => {
-  type Kind = 'text' | 'meter' | 'badge' | 'fold' | 'note';
-  type Theme = 'starlight' | 'parchment' | 'terminal' | 'minimal' | 'aurora' | 'phone' | 'cyber' | 'scroll' | 'gothic' | 'bento';
-  type Motion = 'none' | 'shimmer' | 'breathe';
-  type Layout = 'single' | 'double';
-  type Ornament = 'none' | 'star' | 'feather' | 'heart' | 'corner';
+  type Kind = StatusField['type'];
+  type Theme = StatusBarSpec['theme'];
+  type Motion = NonNullable<StatusBarSpec['motion']>;
+  type Layout = NonNullable<StatusBarSpec['layout']>;
+  type Ornament = NonNullable<StatusBarSpec['ornament']>;
   type Preset = 'romance' | 'rpg' | 'mystery';
-  type Translate = (source: string) => string;
-  interface Field { type: Kind; label: string; value: string | number; min?: number; max?: number }
-  interface StatusBarSpec {
-    title: string; tagName: string; theme: Theme; fields: Field[];
-    motion?: Motion; layout?: Layout; ornament?: Ornament; accentColor?: string;
-  }
+  type LivePreset = 'romance' | 'rpg';
+  const app = globalThis as typeof globalThis & {TAStatusLive:StatusRuleCompiler};
 
   const maxFields = 16;
-  const limits = {title: 96, label: 64, value: 384, number: 1000000};
-  const kinds: Record<Kind, string> = {text:'短文本', meter:'数值进度条', badge:'状态徽章', fold:'折叠栏', note:'提示行'};
+  const limits = {title:96,label:64,value:384,number:1000000,options:24,option:64,rule:240,stages:8,stageLabel:48,guidance:160};
+  const kinds: Record<Kind, string> = {text:'短文本', meter:'数值进度条', enum:'枚举状态', badge:'状态徽章', fold:'折叠栏', note:'提示行'};
   const themes: Record<Theme, string> = {
     starlight:'星缎暗夜', parchment:'宣纸卷轴', terminal:'终端面板', minimal:'极简清透',
     aurora:'极光流光玻璃', phone:'手机界面风', cyber:'赛博霓虹 HUD', scroll:'古风烫金卷轴',
@@ -25,7 +50,8 @@
   const layouts: Record<Layout, string> = {single:'单栏', double:'双栏网格'};
   const ornaments: Record<Ornament, string> = {none:'无装饰', star:'星芒', feather:'羽毛', heart:'桃心', corner:'角花'};
   const presetNames: Record<Preset, string> = {romance:'日常恋爱', rpg:'冒险系统流', mystery:'古风悬疑'};
-  const identity: Translate = text => text;
+  const livePresetNames: Record<LivePreset,string> = {romance:'恋爱进展',rpg:'冒险生存'};
+  const identity: StatusTranslate = text => text;
   const presets: Record<Preset, {theme: Theme; title: string; fields: [Kind,string,string | number,number?][]}> = {
     romance: {theme:'starlight', title:'当前状态', fields:[
       ['text','时间','傍晚六点'], ['text','地点','街角书店'], ['meter','好感度',65,100],
@@ -41,12 +67,31 @@
     ]},
   };
 
-  function createPreset(name: Preset = 'romance', t: Translate = identity): StatusBarSpec {
+  function createPreset(name: Preset = 'romance', t: StatusTranslate = identity): StatusBarSpec {
     const preset = Object.hasOwn(presets,name) ? presets[name] : presets.romance;
     return {title:t(preset.title), tagName:'status', theme:preset.theme,
       fields:preset.fields.map(([type,label,value,max]) => type === 'meter'
         ? {type,label:t(label),value,min:0,max:max!}
         : {type,label:t(label),value:t(String(value))})};
+  }
+
+  function createLivePreset(name:LivePreset='romance',t:StatusTranslate=identity):StatusBarSpec {
+    const adventure=name==='rpg';
+    const spec=createPreset(adventure?'rpg':'romance',t);
+    const stage=(min:number,max:number,label:string,guidance:string)=>({min,max,label:t(label),guidance:t(guidance)});
+    const meter=spec.fields.find(field=>field.type==='meter')!;
+    meter.stepLimit=adventure?20:5;
+    meter.rule=t(adventure?'受伤时减少，治疗时恢复。':'守约时增加，失信时减少。');
+    meter.stages=adventure ? [
+      stage(0,19.999,'濒危','尽快寻求救治。'),stage(20,59.999,'受伤','谨慎行动，优先恢复。'),stage(60,100,'健康','可以继续探索。'),
+    ] : [
+      stage(0,29.999,'陌生','保持礼貌距离。'),stage(30,69.999,'熟稔','主动分享近况。'),stage(70,100,'亲密','坦诚表达牵挂。'),
+    ];
+    const state=spec.fields.find(field=>field.type==='badge')!;
+    state.type='enum';
+    state.options=[String(state.value),t(adventure?'探索中':'平静'),t(adventure?'战斗中':'失落')];
+    state.rule=t(adventure?'按当前行动切换。':'随本轮互动调整情绪。');
+    return {...spec,layout:'single',motion:'none',ornament:adventure?'corner':'heart',accentColor:adventure?'#76edc1':'#ebcb8e'};
   }
 
   // Raw greetings can be displayed before their display script is installed.
@@ -69,10 +114,14 @@
     const n = Number(value);
     return Number.isFinite(n) ? Math.round(Math.max(-limits.number,Math.min(limits.number,n))*1000)/1000 : fallback;
   }
-  function meterValues(field: Field) {
+  function meterValues(field: StatusField) {
     const [raw,denominator] = String(field.value ?? '').split('/');
-    const min = Math.min(limits.number-1,number(field.min,0));
+    // Static scripts retain their historical one-unit fallback. For live
+    // meters a valid fractional range may occupy the last unit of the scale.
+    const dynamic=field.rule!==undefined || field.stages!==undefined || field.stepLimit!==undefined;
+    const lower=number(field.min,0);
     const max = number(denominator,number(field.max,100));
+    const min=dynamic && lower<max ? lower : Math.min(limits.number-1,lower);
     const upper = max > min ? max : min+1;
     return {min, max:upper, value:Math.max(min,Math.min(upper,number(raw,min)))};
   }
@@ -80,6 +129,26 @@
   const entities: Record<string,string> = {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
     '{':'&#123;', '}':'&#125;', '`':'&#96;'};
   const wireText = (text: string) => text.replace(/[&<>"'{}`]/g,ch => entities[ch]!);
+  function labelOf(field:StatusField,t:StatusTranslate=identity) {
+    return line(field.label,limits.label).trim() || t(Object.hasOwn(kinds,field.type)?kinds[field.type]:kinds.text);
+  }
+  // Use the same encoder for the generated sample and manual sandbox overrides.
+  function formatBlock(spec:StatusBarSpec,t:StatusTranslate=identity) {
+    const tag=normalizeTagName(spec.tagName),rows=['<'+tag+'>'];
+    for(const field of spec.fields.slice(0,maxFields)){
+      const key=wireText(labelOf(field,t));
+      if(field.type==='meter'){
+        const {min,max,value}=meterValues(field);
+        rows.push(key+' ['+min+'..'+max+']: '+value+'/'+max);
+      }else rows.push(key+': '+wireText(line(field.value,limits.value)));
+    }
+    return [...rows,'</'+tag+'>'].join('\n');
+  }
+  function formatPrompt(block:string,rules:string,t:StatusTranslate) {
+    return [t('每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。'),
+      t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'),
+      ...(rules?[rules]:[]),block].join('\n');
+  }
   const regexLiteral = (text: string) => text.replace(/[.*+?^$()|[\]\\{}\/]/g,ch => '\\'+ch);
   // JS interprets $$ in a replacement template. Tavern scans $1 even inside $$1.
   // Numeric HTML entities keep authored dollars literal in both engines. Captures are inserted only once.
@@ -138,7 +207,7 @@
     return '<style>'+rules.join('\n')+'</style>';
   }
 
-  function compileStatusBar(spec: StatusBarSpec, t: Translate = identity) {
+  function compileStatusBar(spec: StatusBarSpec, t: StatusTranslate = identity) {
     const title = line(spec.title,limits.title).trim() || t('当前状态');
     const tag = normalizeTagName(spec.tagName);
     const theme = Object.hasOwn(themes,spec.theme) ? spec.theme : 'starlight';
@@ -149,20 +218,19 @@
       ? ' style="--accent:'+spec.accentColor+'"' : '';
     const ornament = spec.ornament && spec.ornament !== 'none' && Object.hasOwn(glyphs,spec.ornament)
       ? '<span class="qv-ornament" aria-hidden="true">'+glyphs[spec.ornament]+'</span>' : '';
-    const sample = ['<'+tag+'>'], pattern = ['<'+tag+'>'];
+    const pattern = ['<'+tag+'>'];
     const html = [templateLiteral(stylesheet(theme,spec)+'<section class="'+classes.join(' ')+'"'+accent+'><h3>'+ornament+'<code>')+
       replacementLiteral(title)+'</code></h3>'];
     let groups = 0;
     const group = () => '$'+(++groups);
     for (const field of spec.fields.slice(0,maxFields)) {
       const type = Object.hasOwn(kinds,field.type) ? field.type : 'text';
-      const label = line(field.label,limits.label).trim() || t(kinds[type]);
+      const label = labelOf(field,t);
       const key = wireText(label), literal = replacementLiteral(label);
       const caption = '<strong class="qv-label"><code>'+literal+'</code></strong>';
       if (type === 'meter') {
-        const {min,max,value} = meterValues(field);
+        const {min,max} = meterValues(field);
         const prefix = key+' ['+min+'..';
-        sample.push(prefix+max+']: '+value+'/'+max);
         // The range in the fixed key also supplies a real capture for a bare reading.
         // Only one branch contributes each half of the readout in the replacement.
         const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
@@ -180,22 +248,23 @@
           ceiling+' - '+min+')),100%)"><meter min="'+min+'" max="'+ceiling+'" value="'+reading+'" aria-label="'+literal+'">'+bar+'</meter></span>';
         html.push('<div class="qv-row">'+caption+'<span class="qv-track">'+bar+'</span><span>'+reading+'/'+ceiling+'</span></div>');
       } else {
-        sample.push(key+': '+wireText(line(field.value,limits.value)));
         // A capture may only become a text node. Angle brackets and line boundaries are never captured.
         pattern.push(regexLiteral(key+': ')+'([^<>\\r\\n]*)');
         const content = '<code>'+group()+'</code>';
         if (type === 'fold') html.push('<details><summary><code>'+literal+'</code></summary>'+content+'</details>');
         else if (type === 'note') html.push('<p class="qv-note">'+caption+' '+content+'</p>');
-        else html.push('<div class="qv-row">'+caption+(type === 'badge' ? '<span class="qv-badge">'+content+'</span>' : content)+'</div>');
+        else html.push('<div class="qv-row">'+caption+(type === 'badge' || type === 'enum' ? '<span class="qv-badge">'+content+'</span>' : content)+'</div>');
       }
     }
-    sample.push('</'+tag+'>'); pattern.push('<\\/'+tag+'>'); html.push('</section>');
-    const source = pattern.join('\\r?\\n'), greetingBlock = sample.join('\n'), replaceString = html.join('');
+    pattern.push('<\\/'+tag+'>'); html.push('</section>');
+    const source = pattern.join('\\r?\\n'), greetingBlock = formatBlock(spec,t), replaceString = html.join('');
     const regexScript = {scriptName:title,findRegex:'/'+source+'/g',replaceString,trimStrings:[] as string[],placement:[2],
       disabled:false,markdownOnly:true,promptOnly:false,runOnEdit:false,substituteRegex:0,minDepth:null,maxDepth:null};
-    const promptRule = [t('每次回复末尾输出下面的完整状态块。逐行保留标签、键名、顺序和冒号后的空格，只更新值。'),
-      t('每个值只占一行。文本中的 &、<、> 写成 &amp;、&lt;、&gt;。数值按范围填写为 当前值/上限。'),greetingBlock].join('\n');
-    return {promptRule,regexScript,greetingBlock,sampleRendered:greetingBlock.replace(new RegExp(source,'g'),replaceString)};
+    const rules=app.TAStatusLive.compileRules(spec,t),worldEntry=app.TAStatusLive.compileWorldEntry(spec,t);
+    const promptRule=formatPrompt(greetingBlock,rules,t);
+    return {promptRule,regexScript,greetingBlock,sampleRendered:greetingBlock.replace(new RegExp(source,'g'),replaceString),rules,worldEntry};
   }
-  Object.assign(globalThis,{TAStatusBuilder:{kinds,themes,motions,layouts,ornaments,presetNames,limits,maxFields,createPreset,normalizeTagName,compileStatusBar}});
+  const protocol:StatusProtocol={limits,maxFields,normalizeTagName,labelOf,meterValues,wireText,line,formatBlock,formatPrompt};
+  Object.assign(globalThis,{TAStatusBuilder:{...protocol,kinds,themes,motions,layouts,ornaments,presetNames,livePresetNames,
+    createPreset,createLivePreset,compileStatusBar}});
 })();

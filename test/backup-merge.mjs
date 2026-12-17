@@ -280,6 +280,46 @@ for (const bad of [{mode:'other'},{filterAvailable:'false'},{tagPrefix:3},{fallb
 assert.deepEqual(plain(store.verify(oldPack).stickerPacks),oldPack.stickerPacks);
 console.log('Sticker modes, false values, labels and opaque fields survive restore with consistent copy IDs.');
 
+// Work, entry and script IDs have independent namespaces, including zero.
+// Editor receipts refer to the compiled edition, never to an unrelated local work.
+for(const [localId,incomingId] of [[0,'0'],['0',0]]){
+  function liveLibrary(id,name){
+    const spec={title:name,tagName:'lantern',theme:'minimal',fields:[
+      {type:'enum',label:'Mode',options:['Off','Lit'],value:'Off',rule:'Light the lamp at dusk.'},
+      {type:'meter',label:'Fuel',value:0,min:-1,max:5,stepLimit:0.5,stages:[{min:-1,max:0,label:'Dry',guidance:'Refill.'}]},
+    ]};
+    const statusBar={version:1,spec,scriptId:id,bookId:id,worldEntryId:id,destination:'system_prompt',writeWorldEntry:true,
+      written:{first_mes:'Opening '+name,system_prompt:'Rules '+name}};
+    return {characters:[{id,name,embeddedBookId:id,statusBar,stMetadata:{extensions:{regex_scripts:[{id,scriptName:name,vendor:[0]}]}}}],
+      worldBooks:[{id,name,entries:[{id,content:name,constant:true,workSource:{statusBar:true,bookId:id,characterId:id}},
+        {id:'manual',content:'Keep',workSource:{bookId:id,characterId:id}}]}],
+      regexScripts:[{id,scriptName:name,findRegex:'/lantern/g',replaceString:name}]};
+  }
+  const local=liveLibrary(localId,'Local'), incoming=liveLibrary(incomingId,'Backup');
+  const backup=ctx.TAFormats.backupLibrary(plain(ctx.TAFormats.backupOf(incoming)));
+  const saved=incoming.characters[0].statusBar;
+  assert.deepEqual(plain(store.verify(backup).characters[0].statusBar),saved);
+  const merged=store.merge({worldBooks:[{id:localId,entries:[{id:localId}]}],regexScripts:[{id:localId}]},backup);
+  assert.deepEqual(plain(merged.characters[0].statusBar),{...saved,scriptId:localId,bookId:localId,worldEntryId:localId});
+  assert.equal(merged.worldBooks[0].entries[0].workSource.bookId,localId);
+  const preview=ctx.TABackupReview.plan(local,backup);
+  assert.ok(!preview.conflicts.some(c=>c.path.includes('statusBar') && c.path.at(-1).endsWith('Id')));
+  const split=ctx.TABackupReview.apply(preview,new Map(preview.conflicts.map(c=>[c.key,'copy'])),local);
+  const [card,book,script]=['characters','worldBooks','regexScripts'].map(kind=>split[kind].find(row=>row.backupCopyOf===localId));
+  const entry=store.byId(book.entries,localId);
+  assert.deepEqual(plain(card.statusBar),{...saved,scriptId:script.id,bookId:book.id,worldEntryId:entry.id});
+  assert.deepEqual(plain(card.stMetadata.extensions.regex_scripts),[{id:script.id,scriptName:'Backup',vendor:[0]}]);
+  assert.deepEqual(plain(entry.workSource),{statusBar:true,bookId:book.id,characterId:card.id});
+  assert.deepEqual(plain(book.entries[1].workSource),incoming.worldBooks[0].entries[1].workSource);
+  assert.deepEqual(plain(store.byId(split.characters,incomingId).statusBar),local.characters[0].statusBar);
+  const reloaded=store.verify(ctx.TAFormats.backupLibrary(plain(ctx.TAFormats.backupOf(split))));
+  assert.deepEqual(plain(store.byId(reloaded.characters,card.id).statusBar),plain(card.statusBar));
+  const reduced={version:1,spec:saved.spec};
+  assert.deepEqual(plain(store.merge(local,{characters:[{id:incomingId,statusBar:reduced}]}).characters[0].statusBar),reduced);
+  assert.deepEqual(plain(backup),incoming);
+}
+console.log('Live status backups keep typed links to the right book, rule entry and script across copies and restores.');
+
 // Independent script copies need a stable native identity, even with identical display names.
 {
   Object.assign(ctx,{TextEncoder,TextDecoder,TAUI:{}});

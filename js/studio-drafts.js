@@ -322,7 +322,7 @@
     sample.oninput=()=>paint({regex:script});paint();return paint;
   }
   function statusEditor(panel,spec,refresh){
-    const b=root.TAStatusBuilder,t=root.TAUI.t;
+    const b=root.TAStatusBuilder,t=root.TAUI.t,live=root.TAStatusLiveEditor;
     const fields=element('div','draft-editor-fields'),rows=element('div','stack');panel.append(fields,rows);
     function input(host,obj,key,label,choices,type='text',after=refresh){
       const wrapper=element('label','field'),el=element(choices?'select':'input');
@@ -342,12 +342,17 @@
       for(const [index,row] of spec.fields.entries()){
         const group=element('fieldset','draft-editor-fields');group.append(element('legend','',String(index+1)));
         input(group,row,'type','字段类型',b.kinds,'text',()=>{
-          if(row.type==='meter')Object.assign(row,{min:0,max:100,value:50});
-          else{row.value=String(row.value);delete row.min;delete row.max;}
+          live.setType(row,row.type);
           draw();refresh();rows.children[index].querySelector('select').focus();
         });
-        input(group,row,'label','字段标签');input(group,row,'value','示例值',null,row.type==='meter'?'number':'text');
-        if(row.type==='meter'){input(group,row,'min','下限',null,'number');input(group,row,'max','上限',null,'number');}
+        const changed=()=>{live.report(group,row);refresh();};
+        input(group,row,'label','字段标签',null,'text',changed);
+        input(group,row,'value','示例值',row.type==='enum'?{}:null,row.type==='meter'?'number':'text',changed);
+        if(row.type==='meter'){
+          input(group,row,'min','下限',null,'number',changed);
+          input(group,row,'max','上限',null,'number',changed);
+        }
+        live.attach(group,row,refresh);
         const remove=control('删除','inlineRemove');remove.disabled=spec.fields.length===1;
         remove.onclick=()=>{spec.fields.splice(index,1);draw();refresh();add.focus();};
         group.append(remove);rows.append(group);

@@ -1014,6 +1014,27 @@
       const old=record(original.characters,card.id);
       link(card,old,'embeddedBookId','worldBooks');
       link(card.source,old?.source,'embeddedBookId','worldBooks');
+      if(isRecord(card.statusBar) && card.statusBar.version===1){
+        const bar=card.statusBar, prior=old?.statusBar, scriptId=bar.scriptId;
+        link(bar,prior,'scriptId','regexScripts');
+        link(bar,prior,'bookId','worldBooks');
+        // Entry IDs are local to the destination book. Never use a similarly
+        // numbered entry from a different book to resolve this link.
+        if(validId(bar.worldEntryId)){
+          const bookId=bar.bookId ?? card.embeddedBookId ?? card.source?.embeddedBookId;
+          const priorBook=prior?.bookId ?? old?.embeddedBookId ?? old?.source?.embeddedBookId;
+          const book=record(result.worldBooks,bookId);
+          bar.worldEntryId=sameId(bookId,priorBook) && sameId(bar.worldEntryId,prior?.worldEntryId)
+            ? prior.worldEntryId : record(book?.entries,bar.worldEntryId)?.id ?? bar.worldEntryId;
+        }
+        // A copied script can also have a card-local counterpart. Keep opaque
+        // extension data and unrelated embedded scripts intact.
+        const scripts=card.stMetadata?.extensions?.regex_scripts;
+        if(validId(scriptId) && !sameId(scriptId,bar.scriptId) && Array.isArray(scripts)){
+          const embedded=scripts.find(row=>isRecord(row) && sameId(row.id,scriptId));
+          if(embedded && !scripts.some(row=>sameId(row?.id,bar.scriptId)))embedded.id=bar.scriptId;
+        }
+      }
       link(card,old,'avatarAssetId','assets');link(card,old,'stickerPackId','stickerPacks');
       const previous=new Map((old?.expressionAssetIds || []).map(id=>[idKey(id),id]));
       card.expressionAssetIds=card.expressionAssetIds.map(id=>destination('assets',id,previous.get(idKey(id))));
@@ -1023,7 +1044,7 @@
       link(book,old,'coverAssetId','assets');link(book,old,'stickerPackId','stickerPacks');
       for (const entry of book.entries) {
         const source=entry.workSource;
-        if (!isRecord(source) || !validId(source.stickerPackId)) continue;
+        if (!isRecord(source) || (source.statusBar!==true && !validId(source.stickerPackId))) continue;
         const prior=record(old?.entries,entry.id)?.workSource;
         link(source,prior,'stickerPackId','stickerPacks');
         link(source,prior,'characterId','characters');
@@ -1231,6 +1252,9 @@
     }
     function combine(current, backup, path) {
       if(path==='personas.nativeExtras')return structuredClone(backup);
+      // The rules, field list and write receipts describe one compiled bar.
+      // An omitted optional key must not inherit a link to an older edition.
+      if(path==='characters.statusBar' && backup?.version===1)return structuredClone(backup);
       // Removing an assertion is itself an edit. Combining memberships here could
       // silently reinstate an old assertion, or attach it to another manuscript.
       if(path==='dialogueTests.expectations' || (path==='dialogueTests' && isRecord(current) && !sameDialogueOwner(current,backup)))
