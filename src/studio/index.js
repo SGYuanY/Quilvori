@@ -289,6 +289,9 @@ function installStudio(ctx) {
         if(!active())return;
         const original=root.NIJANModel.history().find(row=>row.id===recovery.origin);
         plan=await recoverWork(kind,result,hash,source,creationInput,original);
+      } else if(task.startsWith('create:')) {
+        plan=deliverRecoveredModule(record,result);
+        s.mode='create';
       } else if(task==='pair-review') {
         plan=savePairResult(context,result,recovery.batch);
         s.mode='pair';
@@ -305,13 +308,10 @@ function installStudio(ctx) {
       } else {
         plan=AI().proposal(lib(),task,result,context);
         s.mode=task==='edit'?'edit':'create';
-        if(task.startsWith('create:')){
-          plan.batchId=root.TAStore.idKey(recovery.batch) ?? root.TAStore.uid('batch');
-          plan.creationInput=creationInput;
-        }
         rememberPlan(plan,result,'recovery:'+record.id);
       }
       if(!active() || !plan)return;
+      if(task.startsWith('create:'))resolveCreationIssue(record);
       s.allowClear=false;
       if(salvage){
         recovery.salvaged=true;

@@ -206,17 +206,47 @@
     actions.append(lock,rewrite);box.append(field('这条建议的修改要求（可留空）',note),send);
     article.append(actions,box);show(false);update();
   }
+  function omissions(host,result){
+    if(!result.omitted?.length)return;
+    const details=node('details'),list=node('ul',null,'work-outcomes');
+    details.dataset.pairOmitted='';
+    details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),
+      node('p',tr('以下建议仅供参考，不会写入作品。'),'help'));
+    if(result.recordId && typeof result.rawReply==='string' && result.rawReply){
+      const raw=button(tr('查看完整原始回复（系统消息中心）'),'btn btn-small');
+      raw.dataset.pairRaw='';
+      raw.onclick=()=>root.TASystemMessagePanel.open({taskId:result.recordId,output:result.rawReply});
+      const actions=node('div',null,'row draft-actions');
+      actions.append(raw);details.append(actions);
+    }else details.append(node('p',tr('这份旧审稿记录未保存原始回复。'),'help'));
+    const byNumber=new Map((result.omittedDetails || []).map(item=>[item.number,item]));
+    for(const issue of result.omitted){
+      const item=byNumber.get(issue.number),row=node('li'),heading=node('span','#'+issue.number);
+      row.dataset.pairOmission=String(issue.number);
+      if(item?.title){
+        const title=authored('strong',item.title);title.dataset.pairOmittedTitle='';
+        heading.append(' · ',title);
+      }
+      if(item?.targetSummary?.length){
+        const targets=item.targetSummary.map(({target,id,field})=>
+          targetLabel(target)+(target==='entry'?' #'+id:'')+' / '+fieldLabel(field));
+        heading.append(authored('small',' · '+targets.join(' · '),'help'));
+      }
+      const reason=node('p',tr(issue.reason),'help');reason.dataset.pairOmittedReason='';
+      row.append(heading,reason);
+      if(item?.advice){
+        const advice=authored('blockquote',item.advice,'ai-model-thought help');
+        advice.dataset.pairOmittedAdvice='';row.append(advice);
+      }
+      list.append(row);
+    }
+    details.append(list);host.append(details);
+  }
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
     if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
-    if(result.omitted?.length){
-      const details=node('details'),list=node('ul');
-      details.dataset.pairOmitted='';
-      details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),list);
-      for(const issue of result.omitted)list.append(node('li','#'+issue.number+' · '+tr(issue.reason)));
-      host.append(details);
-    }
+    omissions(host,result);
     const checks=[];
     result.suggestions.forEach((item,index)=>{
       const article=node('article',null,'pair-advice');
@@ -239,7 +269,8 @@
       const selected=()=>checks.filter(check=>check.checked).map(check=>Number(check.dataset.pairAdvice));
       go.disabled=busy || !selected().length;
       for(const c of checks)c.onchange=()=>{plan.pickedAdvice=selected();go.disabled=busy || !plan.pickedAdvice.length;persist();};
-      go.onclick=()=>request('revise',plan,selected());host.append(go);
+      const actions=node('div',null,'row draft-actions');
+      go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
   root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview,clarifyCard};

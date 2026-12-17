@@ -2430,16 +2430,68 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         return { summary: plan.result.summary.slice(0, 600), operations, kept: plan.kept };
     }
     function prompt(task) {
-        const common = '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
+        const common = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。' +
+            '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
         if (task === 'copilot:clarify')
             return common + ' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
         return common + ' 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。' +
+            ' quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文。同一字段的多处修改必须合并为同一条建议，只提交一个完整值，不得拆成多条冲突修改。' +
+            ' 若作者只要文字建议（advice），将建议写入 summary，suggestions 返回空数组，严禁输出 changes、addEntries、deleteEntries 或其他修改操作。' +
             ' 修改使用 {"kind":"set","target":"character|book|entry","id":"原编号","field":"栏位","value":"改后完整值","sources":[]}。角色只可改 cardFields；世界书页角色只读。bookRange=none 时世界书只读；current 时只可改或删 targets 列出的条目；book 时可改书名或简介、改删实际提供的条目或新增。' +
             ' 书可改 name、description；条目可改 comment、content、keys、secondaryKeys。数组用非空字符串数组，不可清空栏位。新增使用 {"kind":"add-entry","entry":{"comment":"名称","content":"正文"},"sources":[]}，可选 keys、secondaryKeys、enabled、constant、selective、position、depth、order。' +
             ' 删除使用 {"kind":"delete-entry","id":"条目编号","reason":"具体理由","sources":[]}。不得重复修改、重复删除或改删同条。以 clarifications 中的回答与纠正为准。按 followUpInstruction 结合最新原稿微调。previousProposal 中的 applied 与 kept 必须保留，也请留意 rejected 与 pending。只返回这一个 JSON 对象。';
     }
     Object.assign(globalThis, { TAEditorCopilot: { build, defaults, works, capture, assertCurrent, checkInput, validate, proposal, summarize, prompt } });
 })();
+(function(root){
+  'use strict';
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。',
+      'The reply was cut off at the model’s per-response output limit, including reasoning tokens. A context window overflow occurs when the input and reserved output together exceed the window size.',
+      '思考トークンを含む1回の出力上限に達したため、応答が途中で切れました。コンテキスト上限の超過は、入力と出力の予約枠の合計がウィンドウのサイズを超えた場合に起こります。',
+      'Ответ обрезан, так как достигнут лимит на один ответ модели, включая токены рассуждения. Переполнение окна контекста происходит, когда запрос и резерв для ответа вместе превышают размер окна.',
+      '모델의 1회 출력 한도(추론 토큰 포함)에 도달해 답변이 잘렸습니다. 입력과 예약된 출력의 합이 컨텍스트 창 크기를 넘으면 컨텍스트 한도 초과가 발생합니다.',
+      'คำตอบถูกตัดเมื่อถึงขีดจำกัดการสร้างคำตอบต่อครั้งของโมเดล ซึ่งรวมโทเคนการคิดด้วย ส่วนกรณีเกินหน้าต่างบริบทจะเกิดเมื่อข้อมูลนำเข้ารวมกับพื้นที่ที่สำรองไว้สำหรับคำตอบมีขนาดเกินหน้าต่างบริบท'],
+    ['可一键续写，或查看本次原稿。','Continue in one click or view the original reply.',
+      'ワンクリックで続きを生成するか、今回の応答原文を確認できます。','Можно продолжить в один клик или просмотреть исходный ответ.',
+      '한 번의 클릭으로 이어 쓰거나 이번 답변 원문을 확인하세요.','กดครั้งเดียวเพื่อเขียนต่อ หรือดูคำตอบต้นฉบับครั้งนี้'],
+    ['可在任务记录中查看本次原稿。','View the original reply in the task log.',
+      'タスク履歴で今回の応答原文を確認できます。','Исходный ответ доступен в истории задач.',
+      '작업 기록에서 이번 답변 원문을 확인하세요.','ดูคำตอบต้นฉบับครั้งนี้ได้ในประวัติงาน'],
+    ['本次没有生成正文，请缩小范围后重试。','No text was generated. Narrow the scope and try again.',
+      '本文が生成されませんでした。範囲を絞って再試行してください。','Текст не создан. Сузьте задачу и повторите попытку.',
+      '본문이 생성되지 않았습니다. 범위를 줄인 후 다시 시도하세요.','ไม่ได้สร้างเนื้อหา โปรดลดขอบเขตแล้วลองอีกครั้ง'],
+    ['已忽略的附带字段','Ignored extra fields','無視した追加フィールド','Пропущенные дополнительные поля','무시된 추가 필드','ช่องเพิ่มเติมที่ละเว้น'],
+    ['未完成的模块','Unfinished modules','未完了のモジュール','Незавершённые модули','완료되지 않은 모듈','โมดูลที่ยังไม่เสร็จ'],
+    ['只重跑该模块','Retry only this module','このモジュールのみ再実行','Повторить только этот модуль','이 모듈만 다시 실행','ลองเฉพาะโมดูลนี้อีกครั้ง'],
+    ['查看本次原稿','View original reply','今回の応答原文を表示','Открыть исходный ответ','이번 답변 원문 보기','ดูคำตอบต้นฉบับครั้งนี้'],
+    ['本次没有可查看的原稿。','No original reply is available.','今回の応答原文はありません。','Исходный ответ недоступен.','확인할 답변 원문이 없습니다.','ไม่มีคำตอบต้นฉบับให้ดูในครั้งนี้'],
+    ['整套采纳后自动写入对应栏位','Accepting the set fills these fields automatically','一括採用すると各欄に自動で反映されます',
+      'При принятии набора эти поля заполняются автоматически','전체 수락 시 해당 항목에 자동 저장됩니다','เมื่อรับทั้งชุด ระบบจะบันทึกลงในช่องเหล่านี้โดยอัตโนมัติ'],
+    ['酒馆包 · 一键导出或同步到本机酒馆','SillyTavern package · Export or sync to local SillyTavern',
+      'SillyTavern パッケージ · 一括エクスポートまたはローカルへの同期',
+      'Пакет SillyTavern · Экспорт или синхронизация с локальной установкой',
+      'SillyTavern 패키지 · 한 번에 내보내기 또는 로컬 SillyTavern과 동기화','แพ็กเกจ SillyTavern · ส่งออกในคลิกเดียวหรือซิงก์กับ SillyTavern ในเครื่อง'],
+    ['酒馆包 · 一键导出','SillyTavern package · One-click export','SillyTavern パッケージ · 一括エクスポート',
+      'Пакет SillyTavern · Экспорт в один клик','SillyTavern 패키지 · 한 번에 내보내기','แพ็กเกจ SillyTavern · ส่งออกในคลิกเดียว'],
+    ['角色卡、世界书和段落预设同批时，整套同步不可用。可一键导出酒馆包，或采纳后分开同步到本机酒馆。',
+      'A character card, world book and section presets cannot sync together in one batch. Export the package in one click, or accept the drafts and sync them separately to local SillyTavern.',
+      'キャラクターカード、ワールドブック、段落プリセットは同時に同期できません。パッケージを一括エクスポートするか、採用後にローカルの SillyTavern へ個別に同期してください。',
+      'Карточку персонажа, книгу мира и пресеты разделов нельзя синхронизировать одновременно. Экспортируйте пакет в один клик или примите черновики и синхронизируйте их с локальным SillyTavern по отдельности.',
+      '캐릭터 카드, 세계관 책, 단락 프리셋은 한 번에 동기화할 수 없습니다. 패키지를 한 번에 내보내거나 수락 후 로컬 SillyTavern과 각각 동기화하세요.',
+      'ไม่สามารถซิงก์การ์ดตัวละคร หนังสือโลก และพรีเซ็ตย่อหน้าพร้อมกันได้ ส่งออกแพ็กเกจในคลิกเดียว หรือรับร่างแล้วแยกซิงก์กับ SillyTavern ในเครื่อง'],
+    ['仅保存在本地','Saved locally only','ローカルにのみ保存','Только локально','로컬에만 저장','บันทึกในเครื่องเท่านั้น'],
+    ['HTML 记忆区','HTML memory','HTML メモリー','Память HTML','HTML 메모리','หน่วยความจำ HTML'],
+    ['HTML 记忆区只保存在本地「记忆区」页面，SillyTavern 不支持原生导入。',
+      'HTML memory stays on the local Memory page. SillyTavern has no native import for it.',
+      'HTML メモリーはローカルのメモリーページにのみ保存されます。SillyTavern の標準インポートには対応していません。',
+      'Память HTML сохраняется только на локальной странице «Память». В SillyTavern нет встроенного импорта для неё.',
+      'HTML 메모리는 로컬 메모리 페이지에만 저장됩니다. SillyTavern은 이 항목의 기본 가져오기를 지원하지 않습니다.',
+      'หน่วยความจำ HTML บันทึกไว้ในหน้าหน่วยความจำในเครื่องเท่านั้น SillyTavern ไม่มีฟังก์ชันนำเข้าข้อมูลนี้โดยตรง'],
+  ];
+  root.TAI18n?.add(Object.fromEntries(phrases.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+})(globalThis);
 /* Prepare one reversible proposal from the reviewed drafts, without touching the live library. */
 (function(root){
   'use strict';
@@ -2560,6 +2612,26 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return batch.filter(exportable);
   }
 
+  // Use the same eligible operations as adoption and transfer, including
+  // accepted works whose previews the author has already closed.
+  function destinations(plans,batchId,receipt){
+    const selected=plan=>root.TAStore.sameId(plan.batchId,batchId) && plan.task.startsWith('create:');
+    // A reload or a retry can change insertion order, not the order of destinations.
+    const order=[...new Set(['character','world','status','regex','sections','quick','prompt','memory',
+      ...Object.keys(root.NIJANAI.MODULES)])];
+    const kinds=items=>{
+      const found=new Set(items.filter(selected).map(p=>p.task.slice(7)));
+      return order.filter(kind=>found.has(kind));
+    };
+    const local=[...plans,...(receipt?.plans || [])].filter(plan=>
+      !nativeTasks.has(plan.task) && plan.operations.some(op=>op.applied || eligible(op)));
+    return {
+      pending:kinds(plans.filter(pending)),
+      pack:kinds(packPlans(plans,receipt)),
+      local:kinds(local),
+    };
+  }
+
   async function transfer(lib,plans,batchId,t){
     const store=root.TAStore,formats=root.TAFormats,bundle=root.TAStBundle;
     const batch=plans.filter(plan=>store.sameId(plan.batchId,batchId) && exportable(plan));
@@ -2599,7 +2671,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,prepare,packPlans,transfer};
+  root.TACreationBundle={modules,pending,prepare,packPlans,transfer,destinations};
 })(globalThis);
 (function(root) {
   'use strict';
@@ -4334,7 +4406,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     partial:'部分内容可用', needs_input:'等待补充', cancelled:'已停止', error:'未完成'};
   const phases = {waiting:'等待接口响应', receiving:'正在接收接口数据', reasoning:'正在接收推理', writing:'正在接收正文'};
   const shell = () => document.querySelector('[data-shell="messages"]');
-  let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport;
+  let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
   function keys() {
     const config = root.NIJANModel?.load?.();
@@ -4475,7 +4547,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         tr('本次读取的模型 ID'), ids].filter(Boolean).join('\n'));
     }
     const text = [metadata, ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])].filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, 20000));
+    return ui().copyText(store().clean(text, row.id===original?.id ? Number.MAX_SAFE_INTEGER : 20000));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -4548,6 +4620,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   function paint() {
     const counts = store().counts();
+    const temporary=original && !store().list('ai').some(row=>row.id===original.id);
+    if (temporary) { counts.all++; counts.ai++; counts.alerts++; }
     for (const tab of dialog.querySelectorAll('[data-message-filter]')) {
       const key = tab.dataset.messageFilter;
       tab.setAttribute('aria-pressed', String(key === filter));
@@ -4555,7 +4629,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     const list = dialog.querySelector('[data-message-list]');
     const needle = query.trim().toLocaleLowerCase();
-    const rows = store().list(filter).filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
+    const messages = store().list(filter);
+    // A draft may outlive its clipped message. Show its redacted reply for this
+    // dialog only, without recreating cleared history or raising storage limits.
+    if (original && (filter==='all' || filter==='ai' || filter==='alerts' && ['warning','error'].includes(original.severity))) {
+      const index=messages.findIndex(row=>row.id===original.id);
+      if (index<0) messages.unshift(original);
+      else messages[index]={...messages[index],output:original.output};
+    }
+    const rows = messages.filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
       row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
       modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
@@ -4573,6 +4655,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   function close() { if (dialog?.open) dialog.close(); }
   function open(id) {
+    original = null;
+    if (id && typeof id==='object' && typeof id.output==='string' && id.taskId) {
+      const taskId=store().clean(id.taskId,120);
+      const row=store().list('ai').find(item=>item.taskId===taskId) ||
+        root.TASystemMessages.create(undefined,keys).task({id:taskId,label:'原始结果（排查用）',
+          output:id.output,status:id.status==='error'?'error':'partial'});
+      original={...row,read:true,output:store().clean(id.output,Number.MAX_SAFE_INTEGER)};
+      id=row.id;
+    }
     const active = !id && [...live.values()].at(-1)?.row;
     if (active && !store().list('ai').some(row => row.id === active.id)) store().put(active);
     const running = !id && (active?.id || store().counts().running);
@@ -4600,7 +4691,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       search.oninput = () => { query = search.value; paint(); };
       const read = action('全部已读', 'data-messages-read'), clear = action('清空当前分类', 'data-messages-clear');
       read.onclick = () => { store().mark(); paint(); };
-      clear.onclick = () => { store().clear(filter); expanded = ''; paint(); };
+      clear.onclick = () => { original=null; store().clear(filter); expanded = ''; paint(); };
       toolbar.append(search, read, clear);
       const list = node('div', null, 'qv-message-list'); list.dataset.messageList = '';
       const empty = node('p', tr('没有符合条件的消息。'), 'help'); empty.dataset.messagesEmpty = '';
@@ -4608,7 +4699,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       panel.onclose = () => {
         panel.remove();
         if (dialog !== panel) return;
-        dialog = null;
+        dialog = null; original = null;
         if (!document.querySelector('#modal-root.show') || !document.activeElement?.closest('#modal-root'))
           (previous?.isConnected && !previous.closest('.toast, [inert]') && previous !== document.body ? previous : shell())?.focus();
       };
@@ -4618,7 +4709,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if (expanded) store().mark(expanded);
     paint();
     const target = [...dialog.querySelectorAll('[data-message-card]')].find(el => el.dataset.messageCard === expanded);
-    if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
+    const output=original && target?.querySelector('[data-message-text="结果与报错"]');
+    if (output) {
+      output.tabIndex=0;
+      output.setAttribute('aria-label',tr('结果与报错'));
+      output.focus({preventScroll:true});
+      output.scrollIntoView({block:'center'});
+    } else if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
   root.TASystemMessagePanel = {open, toast, beginExport, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};

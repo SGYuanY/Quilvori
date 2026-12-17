@@ -118,6 +118,26 @@
     return batch.filter(exportable);
   }
 
+  // Use the same eligible operations as adoption and transfer, including
+  // accepted works whose previews the author has already closed.
+  function destinations(plans,batchId,receipt){
+    const selected=plan=>root.TAStore.sameId(plan.batchId,batchId) && plan.task.startsWith('create:');
+    // A reload or a retry can change insertion order, not the order of destinations.
+    const order=[...new Set(['character','world','status','regex','sections','quick','prompt','memory',
+      ...Object.keys(root.NIJANAI.MODULES)])];
+    const kinds=items=>{
+      const found=new Set(items.filter(selected).map(p=>p.task.slice(7)));
+      return order.filter(kind=>found.has(kind));
+    };
+    const local=[...plans,...(receipt?.plans || [])].filter(plan=>
+      !nativeTasks.has(plan.task) && plan.operations.some(op=>op.applied || eligible(op)));
+    return {
+      pending:kinds(plans.filter(pending)),
+      pack:kinds(packPlans(plans,receipt)),
+      local:kinds(local),
+    };
+  }
+
   async function transfer(lib,plans,batchId,t){
     const store=root.TAStore,formats=root.TAFormats,bundle=root.TAStBundle;
     const batch=plans.filter(plan=>store.sameId(plan.batchId,batchId) && exportable(plan));
@@ -157,5 +177,5 @@
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,prepare,packPlans,transfer};
+  root.TACreationBundle={modules,pending,prepare,packPlans,transfer,destinations};
 })(globalThis);

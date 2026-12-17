@@ -2043,10 +2043,16 @@ async function backupBlob(packet) {
             return JSON.parse(repair(body));
         }
     }
-    // Allow bracketed prose, but never remove a possible array, a second document or a thought.
+    // Keep offsets intact when finding the document edges. Decode only the
+    // original text, including any literal "[note]" in a quoted JSON string.
+    function maskNotes(text) {
+        return text.replace(/\[([^\[\]{}"]+)\]/g, (group, note) => /^[\p{L}]/u.test(note.trim()) && !/^(?:true|false|null)\b/.test(note.trim()) ? ' '.repeat(group.length) : group);
+    }
     function prose(text) {
-        const rest = text.replace(/\[([^\[\]{}"]+)\]/g, (group, note) => /^[\p{L}]/u.test(note.trim()) && !/^(?:true|false|null)\b/.test(note.trim()) ? '' : group);
-        return !/[{}\[\]]|<\/?(?:think|thinking|analysis)\b|\x60{3}|~{3}/i.test(rest);
+        if (/<\/?(?:think|thinking|analysis)\b|\x60{3}|~{3}/i.test(text))
+            return false;
+        const rest = maskNotes(text).trim();
+        return !/[{}\[\]]/.test(rest) && !/^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|".*"|[,;:\\]+)$/.test(rest);
     }
     function envelope(text, strict, partial) {
         const markers = [...text.matchAll(/\x60{3}|~{3}/g)];
@@ -2061,13 +2067,16 @@ async function backupBlob(packet) {
         }
         if (strict)
             return invalid();
-        const start = text.search(/[{\[]/);
+        const edges = maskNotes(text), start = edges.search(/[{\[]/);
         if (start < 0)
             return invalid();
         const before = text.slice(0, start);
-        const end = partial ? text.length : Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1;
-        if (end <= start || /[{}\[\]<>]/.test(before + text.slice(end)) ||
-            (before.trim() && !/[:：\n]\s*$/.test(before)))
+        const end = partial ? text.length : Math.max(edges.lastIndexOf('}'), edges.lastIndexOf(']')) + 1;
+        if (end <= start || !prose(before) || !prose(text.slice(end)))
+            return invalid();
+        // Still require a recognizable separator. A bare inline prefix can be
+        // part of a malformed response, even when a valid object follows it.
+        if (before.trim() && !/[:：\n][^\S\n]*$|\[|<\/?\p{L}[^<>]*>/u.test(before))
             return invalid();
         return text.slice(start, end);
     }
@@ -2082,6 +2091,7 @@ async function backupBlob(packet) {
     }
     function inspect(task, raw) {
         const world = task === 'create:world', card = task === 'create:character', pair = task === 'pair-review';
+        const draft = /^create:(?:status|regex|sections|memory|quick|prompt)$/.test(task);
         const module = world ? 'world' : card ? 'character' : '';
         const list = world ? 'entries' : pair ? 'suggestions' : '';
         const body = thoughts(raw).text.trim();
@@ -2192,7 +2202,8 @@ async function backupBlob(packet) {
             return invalid();
         try {
             value(0, 'root');
-            if (text.slice(pos).trim())
+            const tail = text.slice(pos).trim();
+            if (tail && !(draft && /^[<\[\p{L}]/u.test(tail) && prose(tail)))
                 return invalid();
             closed = true;
         }
@@ -2201,7 +2212,9 @@ async function backupBlob(packet) {
                 throw error;
         }
         const source = wrapped ? fields : top;
-        const unsafe = top.error || top.unsure || ['needs_input', 'error'].includes(String(top.status)) ||
+        // A status draft has an object named "status". A control reply has a
+        // string there instead. Never make a draft from a partial module.
+        const unsafe = top.error || top.unsure || (typeof top.status === 'string' && ['needs_input', 'needs-input', 'error'].includes(top.status)) ||
             (wrapped && Object.keys(top).some(k => k !== module));
         if (unsafe)
             return invalid();

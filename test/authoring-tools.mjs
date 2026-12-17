@@ -4,6 +4,8 @@ import vm from 'node:vm';
 import test from 'node:test';
 import './regex-workshop.mjs';
 import './creation-bundle.mjs';
+import './creation-resilience.mjs';
+import './review-citations.mjs';
 import {webcrypto} from 'node:crypto';
 
 function environment(){

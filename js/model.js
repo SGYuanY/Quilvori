@@ -479,8 +479,12 @@
   function usesStudioBudget(task) {
     return task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
   }
-  function tooLarge(task) {
-    return new Error(tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。'));
+  function tooLarge(task, message = tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。')) {
+    // A local projection may be too large for just one module. No HTTP
+    // request was sent, and peers can have much smaller reference scopes.
+    const error=new Error(message);
+    if (task?.startsWith('create:')) error.code='input-too-large';
+    return error;
   }
   function configured() {
     const reg=registry();
@@ -858,10 +862,21 @@
       if (opts.continuation && record.output.trim() && record.errorCode==='incomplete-output')
         record.output=root.TAJsonRecovery.join(opts.continuation.output,record.output);
       retainRequest(record,messages,opts,providers.secrets(config,false));
+      // A lost stream, a provider refusal and a full completion budget need
+      // different remedies. Only a provider length signal identifies the last.
+      if (record.errorCode==='incomplete-output' && /^(?:length|max_(?:output_)?tokens)$/i.test(record.stopReason || '')) {
+        const limit=tr('回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。');
+        const action=record.recovery?.round<2 ? tr('可一键续写，或查看本次原稿。') :
+          record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
+        record.error=limit+' '+action;
+      }
       await root.TACreationRecords?.save(record);
       notify(record);
       const wrapped = new Error(record.error);
       wrapped.code = record.errorCode;
+      wrapped.recordId = record.id;
+      if(record.httpStatus>=400)wrapped.httpStatus=record.httpStatus;
+      if(error.interrupted)wrapped.interrupted=true;
       wrapped.name = timeout ? 'TimeoutError' : record.status === 'cancelled' ? 'AbortError' : 'Error';
       throw wrapped;
     } finally {
@@ -903,7 +918,7 @@
       if (!object(context)) return;
       const request = snapshot({instruction:messages[0].content,context,creationInput:options.creationInput,
         draftId:options.draftId,origin:options.continuation?.recovery.origin || record.id,
-        batch:options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1});
+        batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1});
       // Invalid business results and ambiguous/malformed documents cannot be fixed by appending text.
       const prefix = root.TAJsonRecovery.inspect(record.task,record.output);
       if (!prefix.closed || prefix.openFence || record.errorCode==='incomplete-output') record.recovery=request;
@@ -946,10 +961,15 @@
   }
   function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
-    if (isStatusTask(task) || isCopilot(task) || task==='vision:card' || task==='extract:lore' || task==='regex:revise') return parseStrictJson(raw);
+    if (task==='vision:card' || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
+  }
+  function recordIgnored(record, keys, secrets) {
+    if(!keys?.length)return;
+    record.ignored=keys.map(key=>safeText(key,secrets));
+    record.scope+='\n'+tr('已忽略的附带字段')+' · '+record.ignored.join(' / ');
   }
   function taskLabel(task,label){
     const title=typeof label==='string' && label.trim() ? label : '';
@@ -1065,14 +1085,14 @@
       const books = [input.reference?.book, input.reference?.sourceBook];
       if (task === 'create:status') books.push(input.created?.world);
       const limited = books.find(book => book?.scope?.overLimit);
-      if (limited) throw new Error(tr('ref.limit', {count:limited.scope.fitEntries}));
+      if (limited) throw tooLarge(task,tr('ref.limit', {count:limited.scope.fitEntries}));
     }
     const serialized = JSON.stringify(input);
     if(isCopilot(task) && editEnvelopeSize(input,task)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
       throw new Error(tr('copilot.limit'));
     const inputLimit=usesStudioBudget(task) ? requestLimit() : 350000;
     if (serialized.length > inputLimit) {
-      if (input.writingReferences?.length) throw new Error(tr('writing.tooMuch'));
+      if (input.writingReferences?.length) throw tooLarge(task,tr('writing.tooMuch'));
       throw tooLarge(task);
     }
     let writingSelections;
@@ -1097,9 +1117,10 @@
         creative: task.startsWith("create:"),
         json: options?.json ?? true,
         workRecord: ['create:character','create:world'].includes(task) ? {
-          workKinds:options?.workKinds || [task.slice(7)],workBatch:options?.workBatch || '',workBrief:input.brief || '',
+          workKinds:options?.workKinds || [task.slice(7)],workBatch:String(options?.workBatch ?? ''),workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
-        } : isCopilot(task) ? {work:input.page==='world'
+        } : task.startsWith('create:') && options?.workBatch!=null ? {workBatch:options.workBatch} :
+          isCopilot(task) ? {work:input.page==='world'
           ? {kind:'book',id:input.reference.book.id,name:input.reference.book.name}
           : {kind:'character',id:input.reference.card.id,name:input.reference.card.name}} : task === 'edit' && input.targets?.length ? {work:input.targets[0].target === 'entry'
           ? {kind:'book', id:input.bookId, name:input.reference?.book?.name}
@@ -1112,6 +1133,7 @@
       if (response.record.workKinds && root.NIJANCreationOutput) {
         const kind=task.slice(7);
         const report=root.NIJANCreationOutput.collect(resume ? parseJson(response.text) : response.text,response.record.workKinds,input);
+        recordIgnored(response.record,report.ignored,secrets);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
         const terminal=report.code==='needs-input' || report.code==='model-error';
@@ -1142,7 +1164,14 @@
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
       }
-      result = root.NIJANAI.validate(task, taskOutput(task,response.text), input);
+      let parsed=taskOutput(task,response.text);
+      if (!options?.collectWorks && root.NIJANCreationOutput?.normalizeModule &&
+          (task.startsWith('create:') || task==='status:design' || task==='regex:revise')) {
+        const normalized=root.NIJANCreationOutput.normalizeModule(task,parsed,input);
+        parsed=normalized.result;
+        recordIgnored(response.record,normalized.ignored,secrets);
+      }
+      result = root.NIJANAI.validate(task,parsed,input);
       if (task==='regex:revise') {
         const runner=root.TARegexRunner.createRunner(), signal=options?.signal;
         signal?.throwIfAborted();
@@ -1151,6 +1180,10 @@
           result.trial=await root.TARegexWorkshop.compareRevision(runner,input.regex,result.regex,input.sample);
           signal?.throwIfAborted();
         } finally { signal?.removeEventListener('abort',runner.cancel); }
+      }
+      if(task==='pair-review' && result.omitted?.length){
+        result.recordId=response.record.id;
+        if(root.TASystemMessages?.redact)result.rawReply=root.TASystemMessages.redact(response.record.output,secrets,Number.MAX_SAFE_INTEGER);
       }
       const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
@@ -1166,6 +1199,8 @@
       retainRequest(response.record,messages,options || {},secrets);
       await root.TACreationRecords?.save(response.record);
       notify(response.record);
+      error.code ||= response.record.errorCode;
+      error.recordId = response.record.id;
       throw error;
     }
   }

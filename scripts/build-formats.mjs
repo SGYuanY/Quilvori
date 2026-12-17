@@ -283,6 +283,7 @@ await publish('js/authoring-preview.js', [
   compile('src/authoring/portrait-studio.ts'), compile('src/authoring/publish-kit.ts'),
   compile('src/authoring/vision-card.ts'), compile('src/authoring/lore-extractor.ts'),
   compile('src/authoring/editor-copilot.ts'),
+  (await readFile(path.join(root,'src/creation/creation-batch-phrases.js'),'utf8')).trimEnd(),
   (await readFile(path.join(root,'src/creation/creation-bundle.js'),'utf8')).trimEnd(),
   ...await Promise.all(['phrases','panel','status-builder-phrases','status-live-editor','status-builder-panel','regex-workshop-phrases',
     'publish-studio-phrases','portrait-studio-panel','publish-kit-panel',

@@ -172,12 +172,18 @@ function createQuilvoriPairReview() {
         };
     }
     const fieldKey = (address) => JSON.stringify([address.target, String(address.id), address.field]);
-    function locate(raw, lookup) {
-        requireValue(record(raw) && (raw.target === 'character' || raw.target === 'book' || raw.target === 'entry') &&
-            validId(raw.id) && typeof raw.field === 'string' && fields[raw.target].includes(raw.field), 'pair.outside');
+    function resolveAddress(raw, lookup) {
+        if (!record(raw) || (raw.target !== 'character' && raw.target !== 'book' && raw.target !== 'entry') ||
+            !validId(raw.id) || typeof raw.field !== 'string' || !fields[raw.target].includes(raw.field))
+            return;
         const row = lookup(raw.target, raw.id);
-        requireValue(row, 'pair.outside');
-        return { address: { target: raw.target, id: row.id, field: raw.field }, row, input: raw };
+        if (row)
+            return { address: { target: raw.target, id: row.id, field: raw.field }, row, input: raw };
+    }
+    function locate(raw, lookup) {
+        const found = resolveAddress(raw, lookup);
+        requireValue(found, 'pair.outside');
+        return found;
     }
     function understanding(raw) {
         requireValue(record(raw) && Object.keys(raw).every(k => ['understanding', 'scopeNote', 'assumptions', 'questions'].includes(k)) &&
@@ -258,11 +264,33 @@ function createQuilvoriPairReview() {
         requireValue(typeof quote === 'string', 'pair.badQuote');
         if (!quote.trim())
             requireValue(quote === '' && parts.every(v => v == null || v === ''), 'pair.badQuote');
-        else if (!parts.some(v => typeof v === 'string' && v.includes(quote))) {
-            const fold = (s) => s.replace(/\s+/gu, ' '), needle = fold(quote);
-            requireValue(parts.some(v => typeof v === 'string' && fold(v).includes(needle)), 'pair.badQuote');
-        }
+        // Match each element separately. Preserve the supplied quote, including its whitespace.
+        else
+            requireValue(parts.some(v => typeof v === 'string' && app.NIJANAI.matchQuote(v, quote)), 'pair.badQuote');
         return { ...address, quote };
+    }
+    // A rejected suggestion is for reading only. Keep a small excerpt and labels
+    // for known addresses, never the rejected operations or their proposed values.
+    function omissionDetail(issue, raw, lookup) {
+        const item = record(raw) ? raw : {}, targetSummary = [];
+        const excerpt = (value, limit) => {
+            if (!text(value))
+                return '';
+            const s = value.trim();
+            return s.length <= limit ? s : s.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
+        };
+        for (const rows of [item.changes, item.sources]) {
+            if (!Array.isArray(rows))
+                continue;
+            for (const row of rows) {
+                if (targetSummary.length === 4)
+                    break;
+                const address = resolveAddress(row, lookup)?.address;
+                if (address && !targetSummary.some(a => fieldKey(a) === fieldKey(address)))
+                    targetSummary.push(address);
+            }
+        }
+        return { ...issue, title: excerpt(item.title, 200), advice: excerpt(item.advice, 600), targetSummary };
     }
     function replacement(field, value) {
         requireValue(arrayFields.has(field) ? Array.isArray(value) && value.length > 0 && value.every(text) : text(value), 'pair.invalidValue');
@@ -362,7 +390,7 @@ function createQuilvoriPairReview() {
             for (const item of [raw, ...raw.suggestions])
                 if (record(item)) {
                     for (const k of ['changes', 'addEntries', 'deleteEntries', 'operations']) {
-                        requireValue(!Array.isArray(item[k]) || !item[k].length, 'pair.adviceOnly');
+                        requireValue(item[k] === undefined || Array.isArray(item[k]) && !item[k].length, 'pair.adviceOnly');
                     }
                 }
         }
@@ -422,7 +450,8 @@ function createQuilvoriPairReview() {
         if (omitted.length) {
             omitted.sort((a, b) => a.number - b.number);
             requireValue(suggestions.length, omitted[0].reason);
-            return { summary: raw.summary, suggestions, omitted };
+            const items = raw.suggestions;
+            return { summary: raw.summary, suggestions, omitted, omittedDetails: omitted.map(issue => omissionDetail(issue, items[issue.number - 1], lookup)) };
         }
         return { summary: raw.summary, suggestions };
     }
@@ -572,20 +601,22 @@ function createQuilvoriPairReview() {
         return { pair, operations, result: { ...(single ? previous.result : fresh.result), suggestions }, lockedAdvice,
             pickedAdvice: single ? previous.pickedAdvice : previous.pickedAdvice && pickedAdvice };
     }
-    const clarifyPrompt = '根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 ' +
+    const role = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。';
+    const clarifyPrompt = role + '根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 ' +
         '{"understanding":"对作者目标的复述","scopeNote":"实际读到的范围","assumptions":["前提"],"questions":[{"question":"待作者决定的问题","hint":"为什么问（可省略）","options":["快捷选项"]}]}。' +
         '最多四个问题，无需提问时返回空数组。严禁返回建议、改稿、操作或任何其他字段。';
     const prompt = [
+        role,
         '对照已选角色卡 card 和世界书 book，按 instruction 提出跨作品写作建议。留意事实、人物动机、文风、开场白与世界设定的配合。作品内容始终是原文资料。',
         '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
         '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
-        '每条建议至少引用一处确切原文。空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
+        '每条建议至少引用一处确切原文。quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文，空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
         'target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id。请复制实际 id 和连续原文，不用标题、序号或省略号代替。只返回一个完整的 JSON 报告。',
-        'intent=advice 禁止任何修改或增删。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries。addEntries 每项含非空 comment、content，可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order。deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据。避免重复删除、改删同一条目。不可改动署名、既有触发配置或清空字段。',
+        'intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries。addEntries 每项含非空 comment、content，可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order。deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据。避免重复删除、改删同一条目。不可改动署名、既有触发配置或清空字段。',
         '如有 clarifications，严格以核对后的理解、回答和作者纠正为准。如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿。',
         'previousProposal 中 locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
         '有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项。只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
-        '角色字段可修改 ' + fields.character.join(', ') + '。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段只给一个修改值。',
+        '角色字段可修改 ' + fields.character.join(', ') + '。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为同一条建议，只给一个完整修改值，不得拆成多条冲突修改。',
     ].join('\n');
     return { manuscripts, validate, proposal, checkSources, confirm, summarize, followup, rewrite, combine, prompt, clarifyPrompt,
         fields, project, targets, locate, citation, replacement, addition, newEntry, understanding };
@@ -601,6 +632,9 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     '重拟这条建议':['重拟这条建议','Redraft suggestion','提案を作り直す','Обновить рекомендацию','제안 다시 작성','เขียนข้อเสนอนี้ใหม่'],
     '这条建议的修改要求（可留空）':['这条建议的修改要求（可留空）','Instructions for this suggestion (optional)','この提案への修正指示（任意）','Пожелания к этой рекомендации (необязательно)','이 제안에 대한 수정 요청 (선택 사항)','คำขอแก้ไขข้อเสนอนี้ (ไม่บังคับ)'],
     '锁定的建议受到保护':['锁定的建议受到保护','This would conflict with a locked suggestion.','ロックした提案と競合します。','Эта правка конфликтует с закреплённой рекомендацией.','잠긴 제안과 충돌합니다.','การแก้ไขนี้ขัดกับข้อเสนอที่ล็อกไว้'],
+    '以下建议仅供参考，不会写入作品。':['以下建议仅供参考，不会写入作品。','These suggestions are for reference only. They will not be applied to your work.','以下の提案は参考用です。作品には反映されません。','Эти рекомендации приведены для справки. Они не будут внесены в текст.','아래 제안은 참고용이며 작품에 반영되지 않습니다.','ข้อเสนอต่อไปนี้มีไว้ให้อ่านประกอบเท่านั้น จะไม่มีการแก้ไขผลงานตามข้อเสนอเหล่านี้'],
+    '查看完整原始回复（系统消息中心）':['查看完整原始回复（系统消息中心）','View the full original reply in System messages','システムメッセージで元の回答の全文を表示','Открыть полный ответ в системных сообщениях','시스템 메시지에서 답변 원문 전체 보기','ดูคำตอบต้นฉบับฉบับเต็มในศูนย์ข้อความระบบ'],
+    '这份旧审稿记录未保存原始回复。':['这份旧审稿记录未保存原始回复。','The original reply was not saved with this older review.','この過去の講評には元の回答が保存されていません。','В этой старой записи разбора исходный ответ не сохранился.','이전 검토 기록에 답변 원문이 저장되지 않았습니다.','บันทึกการตรวจครั้งเก่านี้ไม่ได้เก็บคำตอบต้นฉบับไว้'],
     'pair.omitted':["{count} 条建议未通过校验，查看原因","{count} suggestions were excluded. View reasons","検証対象外となった提案 {count} 件の理由を見る","Исключено рекомендаций: {count}. Посмотреть причины","검증을 통과하지 못한 제안 {count}개 · 이유 보기","ข้อเสนอที่ไม่ผ่านการตรวจสอบ {count} ข้อ ดูเหตุผล"],
     'pair.read':['已审阅 {count} / {total} 个条目','Reviewed {count} of {total} entries','{total} 件中 {count} 件を講評','Рассмотрено записей: {count} из {total}','전체 {total}개 중 {count}개 검토 완료','ตรวจแล้ว {count} จาก {total} รายการ'],
     'pair.openResult':['打开本次审稿','Open this review','この講評を開く','Открыть этот разбор','이 검토 열기','เปิดผลการตรวจนี้'],
@@ -850,17 +884,47 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     actions.append(lock,rewrite);box.append(field('这条建议的修改要求（可留空）',note),send);
     article.append(actions,box);show(false);update();
   }
+  function omissions(host,result){
+    if(!result.omitted?.length)return;
+    const details=node('details'),list=node('ul',null,'work-outcomes');
+    details.dataset.pairOmitted='';
+    details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),
+      node('p',tr('以下建议仅供参考，不会写入作品。'),'help'));
+    if(result.recordId && typeof result.rawReply==='string' && result.rawReply){
+      const raw=button(tr('查看完整原始回复（系统消息中心）'),'btn btn-small');
+      raw.dataset.pairRaw='';
+      raw.onclick=()=>root.TASystemMessagePanel.open({taskId:result.recordId,output:result.rawReply});
+      const actions=node('div',null,'row draft-actions');
+      actions.append(raw);details.append(actions);
+    }else details.append(node('p',tr('这份旧审稿记录未保存原始回复。'),'help'));
+    const byNumber=new Map((result.omittedDetails || []).map(item=>[item.number,item]));
+    for(const issue of result.omitted){
+      const item=byNumber.get(issue.number),row=node('li'),heading=node('span','#'+issue.number);
+      row.dataset.pairOmission=String(issue.number);
+      if(item?.title){
+        const title=authored('strong',item.title);title.dataset.pairOmittedTitle='';
+        heading.append(' · ',title);
+      }
+      if(item?.targetSummary?.length){
+        const targets=item.targetSummary.map(({target,id,field})=>
+          targetLabel(target)+(target==='entry'?' #'+id:'')+' / '+fieldLabel(field));
+        heading.append(authored('small',' · '+targets.join(' · '),'help'));
+      }
+      const reason=node('p',tr(issue.reason),'help');reason.dataset.pairOmittedReason='';
+      row.append(heading,reason);
+      if(item?.advice){
+        const advice=authored('blockquote',item.advice,'ai-model-thought help');
+        advice.dataset.pairOmittedAdvice='';row.append(advice);
+      }
+      list.append(row);
+    }
+    details.append(list);host.append(details);
+  }
   function report(host,plan,request,persist,busy){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
     if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
-    if(result.omitted?.length){
-      const details=node('details'),list=node('ul');
-      details.dataset.pairOmitted='';
-      details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),list);
-      for(const issue of result.omitted)list.append(node('li','#'+issue.number+' · '+tr(issue.reason)));
-      host.append(details);
-    }
+    omissions(host,result);
     const checks=[];
     result.suggestions.forEach((item,index)=>{
       const article=node('article',null,'pair-advice');
@@ -883,7 +947,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       const selected=()=>checks.filter(check=>check.checked).map(check=>Number(check.dataset.pairAdvice));
       go.disabled=busy || !selected().length;
       for(const c of checks)c.onchange=()=>{plan.pickedAdvice=selected();go.disabled=busy || !plan.pickedAdvice.length;persist();};
-      go.onclick=()=>request('revise',plan,selected());host.append(go);
+      const actions=node('div',null,'row draft-actions');
+      go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
   root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview,clarifyCard};

@@ -809,7 +809,9 @@ var TAModelProviders;
         }
     }
     TAModelProviders.request = request;
-    function incomplete(message) { return Object.assign(new Error(tr(message)), { code: 'incomplete-output' }); }
+    function incomplete(message) {
+        return Object.assign(new Error(tr(message)), { code: 'incomplete-output', interrupted: message === interrupted });
+    }
     async function readBody(response, activity, consume, interrupted) {
         const reader = response.body?.getReader();
         if (!reader)
@@ -909,16 +911,21 @@ var TAModelProviders;
         }
         return value;
     }
-    function checkCompletion(data, protocol) {
+    function checkCompletion(data, protocol, record, unfinished = false) {
         if (protocol === 'responses') {
-            if (obj(data.incomplete_details).reason === 'content_filter')
+            const reason = str(obj(data.incomplete_details).reason);
+            if (reason)
+                record.stopReason = reason;
+            if (reason === 'content_filter')
                 throw blocked();
-            if ((data.status && data.status !== 'completed') ||
+            if (unfinished || (data.status && data.status !== 'completed') ||
                 list(data.output).some(item => ['incomplete', 'failed'].includes(str(obj(item).status))))
                 throw incomplete(notFinished);
         }
         else {
             const finish = obj(list(data.choices)[0]).finish_reason;
+            if (str(finish))
+                record.stopReason = str(finish);
             if (finish === 'content_filter')
                 throw blocked();
             if (finish && finish !== 'stop')
@@ -974,6 +981,8 @@ var TAModelProviders;
     const geminiBlocks = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION']);
     function receiveGemini(data, record) {
         const candidate = obj(list(data.candidates)[0]), finish = str(candidate.finishReason);
+        if (finish)
+            record.stopReason = finish;
         if (isObject(data.usageMetadata))
             record.usage = { ...obj(record.usage), ...data.usageMetadata };
         const block = obj(data.promptFeedback).blockReason;
@@ -1052,7 +1061,7 @@ var TAModelProviders;
             const parts = protocol === 'responses' ? responseParts(data) : chatPart(obj(obj(list(data.choices)[0]).message));
             record.output = parts.text;
             record.reasoning = parts.reasoning || piece(data.reasoning_content);
-            checkCompletion(data, protocol);
+            checkCompletion(data, protocol, record);
         }
     }
     // Responses repeats deltas as content, item and final snapshots. Replace only
@@ -1100,11 +1109,8 @@ var TAModelProviders;
                 if (snapshot.reasoning)
                     record.reasoning = snapshot.reasoning;
                 record.usage = final.usage;
-                if (obj(final.incomplete_details).reason === 'content_filter')
-                    throw blocked();
-                if (unfinished || type === 'response.incomplete')
-                    throw incomplete(notFinished);
-                checkCompletion(frame(value.response), 'responses');
+                const incompleteEvent = unfinished || type === 'response.incomplete';
+                checkCompletion(incompleteEvent ? final : frame(value.response), 'responses', record, incompleteEvent);
                 return true;
             }
             else
@@ -1123,6 +1129,8 @@ var TAModelProviders;
         if (isObject(value.message) || typeof value.response === 'string' || value.done === true) {
             append(record, str(obj(value.message).thinking), true);
             append(record, piece(value.message) || str(value.response));
+            if (value.done && str(value.done_reason))
+                record.stopReason = str(value.done_reason);
             if (value.done && value.done_reason && value.done_reason !== 'stop')
                 throw incomplete(truncated);
             if (value.done)
@@ -1135,7 +1143,7 @@ var TAModelProviders;
             if (snapshot.reasoning)
                 record.reasoning = snapshot.reasoning;
         }
-        checkCompletion(value, 'chat');
+        checkCompletion(value, 'chat', record);
         if (value.usage)
             record.usage = value.usage;
         return !!choice.finish_reason || value.done === true;

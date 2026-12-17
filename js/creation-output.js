@@ -1,4 +1,4 @@
-/* Turn model-authored card/book JSON into independently validated draft inputs. */
+/* Normalize model responses before the strict task validators see them. */
 (function (root) {
   'use strict';
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -63,6 +63,131 @@
     const first=value[found[0]];
     if(found.slice(1).some(key=>JSON.stringify(value[key])!==JSON.stringify(first))) fail('同一栏位有互相冲突的值。');
     return first;
+  }
+  const envelopes=['result','output','data','结果'];
+  function checkControl(value){
+    if(value?.unsure || value?.status==='needs_input' || value?.status==='needs-input'){
+      throw Object.assign(new Error(text(value.question)?value.question:tr('模型需要你补充信息。')),{code:'needs-input'});
+    }
+    if(value?.error || value?.status==='error'){
+      const message=typeof value.error==='string'?value.error:value.error?.message;
+      throw Object.assign(new Error(text(message)?message:tr('模型未完成任务。')),{code:'model-error'});
+    }
+  }
+  const annotations=new Set(['note','notes','comment','description','summary','explanation','reason','说明','备注']);
+  function withoutNotes(value,kind,ignored){
+    const draft={...value};
+    for(const [key,item] of Object.entries(value)){
+      if((kind==='backup' && key==='note') || (kind==='timeline' && key==='notes'))continue;
+      if(annotations.has(key) && (typeof item==='string' || (Array.isArray(item) && item.every(v=>typeof v==='string')))){
+        delete draft[key];
+        ignored?.add(key);
+      }
+    }
+    return draft;
+  }
+  function aliases(value,groups){
+    if(!object(value))return value;
+    const draft={...value};
+    for(const [key,...rest] of groups){
+      const resolved=read(value,[key,...rest]);
+      if(resolved!==undefined)draft[key]=resolved;
+      for(const alias of rest)delete draft[alias];
+    }
+    return draft;
+  }
+  function meterNumber(raw){
+    if(typeof raw!=='string')return raw;
+    const match=/^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/iu.exec(raw.trim());
+    if(!match)return raw;
+    // Enforce the three-place precision before Number can round a value
+    // just outside the bounds to the endpoint (including underflow to zero).
+    const [,whole,fraction='',exponent='0']=match;
+    const cutoff=Math.max(0,whole.length+Number(exponent)+3);
+    if(/[1-9]/u.test((whole+fraction).slice(cutoff)))return raw;
+    const n=Number(raw);
+    return Number.isFinite(n)?n:raw;
+  }
+  function meterNumbers(value,keys){
+    if(!object(value))return value;
+    const draft=withoutNotes(value);
+    for(const key of keys)if(own(draft,key))draft[key]=meterNumber(draft[key]);
+    return draft;
+  }
+  function statusSpec(value){
+    // Only absent appearance options get defaults. Never coerce invalid choices,
+    // text values, bounds or executable fields into something the validator accepts.
+    const draft={motion:'shimmer',layout:'double',ornament:'star',accentColor:'#83d6ca',...value};
+    if(typeof draft.accentColor==='string' && /^#[0-9a-f]{3}$/iu.test(draft.accentColor))
+      draft.accentColor=draft.accentColor.replace(/[0-9a-f]/giu,'$&$&');
+    if(Array.isArray(draft.fields))draft.fields=draft.fields.map(field=>{
+      if(!object(field))return field;
+      if(field.type!=='meter')return withoutNotes(field);
+      const meter=meterNumbers(field,['min','max','value','stepLimit']);
+      if(Array.isArray(meter.stages))meter.stages=meter.stages.map(stage=>meterNumbers(stage,['min','max']));
+      return meter;
+    });
+    return draft;
+  }
+  function memorySpec(value){
+    const draft=aliases(value,[['html','content','body']]),html=draft.html;
+    if(!root.NIJANAI.safeMemoryFragment(html))return draft;
+    const heading=/<h2(?=[\s>])/iu.test(html);
+    if(!heading || !/<section(?=[\s>])/iu.test(html)){
+      draft.html='<section class="mem-section">'+(heading?'':'<h2>'+tr('HTML 记忆')+'</h2>')+html+'</section>';
+    }
+    return draft;
+  }
+  function listSpec(value,quick){
+    const list=quick?'replies':'blocks';
+    const draft=aliases(value,[['name','title','label'],quick?['replies','items']:['blocks','prompts','items']]);
+    const fields=quick?[['label','title','name'],['message','content','text']]:[['name','title','label'],['content','message','text']];
+    if(Array.isArray(draft[list]))draft[list]=draft[list].map(item=>aliases(item,fields));
+    return draft;
+  }
+  const sectionKeys=['style','pov','bond','safe','format','r18','nsfw'];
+  function normalizeModule(task,parsed){
+    const kind=task==='status:design'?'status':task==='regex:revise'?'regex':task.startsWith('create:')?task.slice(7):'';
+    const ignored=new Set();
+    if(!own(root.NIJANAI.MODULES,kind) || kind==='character' || kind==='world')return {result:parsed,ignored:[]};
+    let value=parsed,wrapped=false;
+    // An explicit module wins over its companions. Never guess between two
+    // alternative envelopes or discard a request for clarification.
+    while(object(value)){
+      checkControl(value);
+      const keys=Object.keys(value);
+      if(kind==='status' && keys.some(key=>/^(?:findRegex|replaceString|scriptName|regexScript|html|css|javascript|on\w+|__proto__|constructor|prototype)$/iu.test(key) ||
+          (key==='script' && !object(value.script))))fail('模型返回了该模块不支持的字段。');
+      const nested=matches(value,envelopes).filter(key=>object(value[key]));
+      wrapped=object(value[kind]);
+      if(!wrapped && !nested.length)break;
+      if(!wrapped && nested.length>1)fail('同一栏位有互相冲突的值。');
+      const take=wrapped?kind:nested[0];
+      for(const key of keys)if(key!==take)ignored.add(key);
+      value=value[take];
+      if(wrapped)break;
+    }
+    if(!object(value))return {result:parsed,ignored:[...ignored]};
+    checkControl(value);
+    const draft=withoutNotes(value,kind,wrapped?null:ignored);
+    let module=draft;
+    if(kind==='status'){
+      if(/[<>]/u.test(JSON.stringify(value)))fail('模型返回了该模块不支持的字段。');
+      module=statusSpec(draft);
+    }else if(kind==='regex'){
+      module=aliases(draft,[['scriptName','name'],['findRegex','pattern'],['replaceString','replacement']]);
+      // A revision owns only the pattern and replacement. Tavern switches and
+      // the local script identity belong to the existing, author-edited row.
+      if(task==='regex:revise')for(const key of root.NIJANAI.REGEX_OPTIONS)delete module[key];
+    }else if(kind==='sections'){
+      module={};
+      for(const [key,item] of Object.entries(draft)){
+        if(!sectionKeys.includes(key)){ignored.add(key);continue;}
+        module[key]=object(item)?read(item,['text','custom','content']):item;
+      }
+    }else if(kind==='memory')module=memorySpec(draft);
+    else if(kind==='quick' || kind==='prompt')module=listSpec(draft,kind==='quick');
+    return {result:{[kind]:module},ignored:[...ignored]};
   }
   function words(value) {
     if(typeof value==='string') return value.split(/[,，、;\n；]/u).map(word=>word.trim()).filter(Boolean);
@@ -205,17 +330,16 @@
       const dataKey=matches(value,cardEnvelopes).find(k=>object(value[k]) && matches(value[k],names).length);
       const data=dataKey?value[dataKey]:value;
       if(hasCardContent(data) || (matches(data,names).length && requested.size===1 && requested.has('character'))){addCard(value);return;}
-      const envelope=matches(value,['result','output','data','结果']);
-      if(envelope.length===1)locate(value[envelope[0]],allowList);
+      const envelope=matches(value,envelopes);
+      if(envelope.length===1){
+        const wrapped=value[envelope[0]];
+        checkControl(wrapped);
+        locate(wrapped,allowList);
+      }
     }
     try{
       const parsed=parse(rawOrObject);
-      if(parsed?.error||parsed?.unsure||['error','needs_input'].includes(parsed?.status)){
-        if(parsed.status==='error'||parsed.error){
-          const err=new Error(typeof parsed.error==='string'?parsed.error:parsed.error?.message||tr('模型未完成任务。'));err.code='model-error';throw err;
-        }
-        const err=new Error(text(parsed.question)?parsed.question:tr('模型需要你补充信息。'));err.code='needs-input';throw err;
-      }
+      checkControl(parsed);
       locate(parsed);
     }catch(error){
       for(const kind of requested)if(own(found,kind))errors[kind]=error.message;
@@ -252,5 +376,5 @@
       return count ? {result,count,discarded} : null;
     } catch {return null;}
   }
-  root.NIJANCreationOutput={collect,salvage};
+  root.NIJANCreationOutput={collect,normalizeModule,salvage};
 })(globalThis);

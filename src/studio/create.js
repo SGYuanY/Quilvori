@@ -163,15 +163,57 @@ function createStudioBatches(ctx) {
     return ()=>active() && !ctx.controller && !ctx.openingDraft && s.mode===mode && UI().state.route===route &&
       root.TAStore.idKey(s.creationBatchId)===batch;
   }
-  async function generateCreation(instruction,onlyPlan=null,appendCount=0) {
+  // Keep unresolved failures separate from the transient task status. Looking
+  // at a reply or rerunning one module must not drop the other retry actions.
+  function rememberCreationIssues(s,batchId,delivered,issues,instruction){
+    const settled=new Set([...delivered,...issues.map(issue=>issue.kind)]);
+    const retained=(s.creationFailures || []).filter(row=>!root.TAStore.sameId(row.batchId,batchId) || !settled.has(row.kind));
+    const records=root.NIJANModel.history();
+    for(const issue of issues){
+      const row={...issue,batchId,instruction};
+      const source=records.find(record=>record.id===row.recordId);
+      // Durable work and continuation records already have a local copy.
+      // Only keep a sanitized fallback for a failed, session-only reply.
+      if(source?.output && !source.recovery && !root.TACreationRecords.isWork(source))
+        row.rawReply=root.TASystemMessagePanel?.clean(source.output);
+      retained.push(row);
+    }
+    s.creationFailures=retained.slice(-24);
+  }
+  function resolveCreationIssue(record){
+    const s=data(),origin=record.recovery?.origin ?? record.id;
+    s.creationFailures=s.creationFailures?.filter(row=>row.kind!==record.task.slice(7) || row.recordId!==origin);
+  }
+  function deliverRecoveredModule(record,result){
+    const {task,recovery}=record,kind=task.slice(7),s=data(),{context}=recovery;
+    let batchId=root.TAStore.idKey(recovery.batch) ?? root.TAStore.uid('batch');
+    let previous=creationPlans(batchId).find(p=>p.task===task),inputs=recovery.creationInput;
+    const failure=s.creationFailures?.find(row=>root.TAStore.sameId(row.batchId,batchId) && row.kind===kind);
+    // A late continuation must never replace a newer delivery or a manually
+    // edited/locked draft. Give it a separate preview and adoption receipt.
+    if((failure && failure.recordId!==recovery.origin) || (previous && (!failure || root.NIJANCreation.fixed(previous) ||
+       !AI().same(root.NIJANCreation.draftResult(previous)[kind],context.currentDraft)))){
+      previous=null;
+      batchId=root.TAStore.uid('batch');
+      inputs={...inputs,modules:[kind]};
+    }
+    const {virtual}=root.NIJANCreation.stageDrafts(lib(),creationPlans(batchId),[kind]);
+    const plan=root.TACreativeBatch.plan(virtual,kind,result,context,{previous,batchId,inputs});
+    if(previous)s.plans=s.plans.filter(p=>p!==previous);
+    rememberPlan(plan,plan.result,'create:'+batchId+':'+kind);
+    return plan;
+  }
+  async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null) {
     if(ctx.controller || ctx.openingDraft) return false;
     const s = data();
     syncCreationInputs();
+    if(retry && (!s.creationFailures?.includes(retry) || !root.TAStore.sameId(retry.batchId,s.creationBatchId)))return false;
     if(onlyPlan && (!s.plans.includes(onlyPlan) || root.NIJANCreation.fixed(onlyPlan)))return false;
     const batchId=root.TAStore.idKey(onlyPlan?.batchId) ?? root.TAStore.idKey(s.creationBatchId) ?? root.TAStore.uid('batch');
     const archived=onlyPlan && (!root.TAStore.sameId(batchId,s.creationBatchId) || s.mode!=='create') ? onlyPlan.creationInput || {} : null;
     const brief=(archived ? archived.brief : s.brief) || onlyPlan?.creationInput?.brief || onlyPlan?.request || '';
     const selected=archived ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...s.modules];
+    if(retry && !selected.includes(retry.kind))selected.push(retry.kind);
     if(onlyPlan && !brief.trim() && !instruction)instruction=UI().t(appendCount?'继续追加新条目':'只重跑这一栏');
     if (!onlyPlan && !brief.trim()) {
       UI().toast(UI().t("先写下创作要求。"));
@@ -200,12 +242,12 @@ function createStudioBatches(ctx) {
     // An explicit resolution of a newer saved revision supersedes the old excerpts.
     if(!ownDraft && s.writingDraftRevision!==revision)writing=s.writingSelections;
     const existing=creationPlans(batchId);
-    const modules=root.NIJANCreation.modulesToRun(selected,existing,onlyPlan?.task.slice(7));
+    const modules=root.NIJANCreation.modulesToRun(selected,existing,retry?.kind || onlyPlan?.task.slice(7));
     if(!modules.length){
       const message='所选模块均已锁定或采用。请解锁一栏，或另起一稿。';
       status(message);UI().toast(UI().t(message));return false;
     }
-    if(onlyPlan)snapshot.modules=[...modules];
+    if(onlyPlan || retry)snapshot.modules=[...modules];
     if(writing?.some(row=>row.parts.length)){
       inputs.writingSelections=root.TAWritingSourceSession.snapshot(writing);
       snapshot.writingSelections=inputs.writingSelections;
@@ -216,7 +258,7 @@ function createStudioBatches(ctx) {
     }
     const workRun = root.TAStore.uid('generation');
     if(!onlyPlan)s.creationBatchId=batchId;
-    if (instruction && !onlyPlan) {
+    if (instruction && !onlyPlan && !retry) {
       rememberCreation("user", instruction);
       snapshot.creationHistory=AI().copy(s.creationHistory);
       s.creationMessage = "";
@@ -244,7 +286,13 @@ function createStudioBatches(ctx) {
         },
         async deliver(module,result,context,sourceKey,recordId,peerKeys){
           const previous=previousFor(module);
-          const plan=root.TACreativeBatch.plan(virtual,module,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys});
+          let plan;
+          try{
+            plan=root.TACreativeBatch.plan(virtual,module,result,context,{previous,batchId,inputs,sourceKey,recordId,peerKeys});
+          }catch(error){
+            error.recordId=recordId ?? root.NIJANModel.recordFor(signal)?.id;
+            throw error;
+          }
           if(module==='character' && previous?.writingReport){
             plan.writingReport=root.TAWritingSourceReview.afterRevision(previous,plan);
           }
@@ -263,8 +311,12 @@ function createStudioBatches(ctx) {
             }
           }
         },
+      }).catch(error=>{
+        if(active() && error.issues?.length)rememberCreationIssues(s,batchId,[],error.issues,instruction);
+        throw error;
       });
       if(!active())return;
+      rememberCreationIssues(s,batchId,delivered,issues,instruction);
       const message=status('studio.creationResult',{delivered,issues});
       if(issues.length && failedId)s.failedRecordId=failedId;
       if(!archived && root.TAStore.sameId(s.creationBatchId,batchId))rememberCreation('assistant',message);
@@ -431,11 +483,13 @@ function createStudioBatches(ctx) {
 
   return {
     create, creationPlans, syncCreationInputs, rememberCreation, creationPreview, deliverAppend,
+    deliverRecoveredModule, resolveCreationIssue,
     generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
   };
 }
 
 const {
   create, creationPlans, syncCreationInputs, rememberCreation, creationPreview, deliverAppend,
+  deliverRecoveredModule, resolveCreationIssue,
   generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
 } = createStudioBatches(studioSession);

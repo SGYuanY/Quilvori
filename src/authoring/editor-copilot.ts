@@ -217,9 +217,12 @@
     return {summary:plan.result.summary.slice(0,600),operations,kept:plan.kept};
   }
   function prompt(task:string) {
-    const common='按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
+    const common='你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风，严格按要求输出结构化 JSON，不要输出与任务无关的说教、评判或出戏免责声明。'+
+      '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
     if(task==='copilot:clarify')return common+' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
     return common+' 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。'+
+      ' quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文。同一字段的多处修改必须合并为同一条建议，只提交一个完整值，不得拆成多条冲突修改。'+
+      ' 若作者只要文字建议（advice），将建议写入 summary，suggestions 返回空数组，严禁输出 changes、addEntries、deleteEntries 或其他修改操作。'+
       ' 修改使用 {"kind":"set","target":"character|book|entry","id":"原编号","field":"栏位","value":"改后完整值","sources":[]}。角色只可改 cardFields；世界书页角色只读。bookRange=none 时世界书只读；current 时只可改或删 targets 列出的条目；book 时可改书名或简介、改删实际提供的条目或新增。'+
       ' 书可改 name、description；条目可改 comment、content、keys、secondaryKeys。数组用非空字符串数组，不可清空栏位。新增使用 {"kind":"add-entry","entry":{"comment":"名称","content":"正文"},"sources":[]}，可选 keys、secondaryKeys、enabled、constant、selective、position、depth、order。'+
       ' 删除使用 {"kind":"delete-entry","id":"条目编号","reason":"具体理由","sources":[]}。不得重复修改、重复删除或改删同条。以 clarifications 中的回答与纠正为准。按 followUpInstruction 结合最新原稿微调。previousProposal 中的 applied 与 kept 必须保留，也请留意 rejected 与 pending。只返回这一个 JSON 对象。';

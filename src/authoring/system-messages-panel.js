@@ -9,7 +9,7 @@
     partial:'部分内容可用', needs_input:'等待补充', cancelled:'已停止', error:'未完成'};
   const phases = {waiting:'等待接口响应', receiving:'正在接收接口数据', reasoning:'正在接收推理', writing:'正在接收正文'};
   const shell = () => document.querySelector('[data-shell="messages"]');
-  let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport;
+  let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
   function keys() {
     const config = root.NIJANModel?.load?.();
@@ -150,7 +150,7 @@
         tr('本次读取的模型 ID'), ids].filter(Boolean).join('\n'));
     }
     const text = [metadata, ...blocks(row).flatMap(([key, body]) => [key && tr(key), body])].filter(Boolean).join('\n');
-    return ui().copyText(store().clean(text, 20000));
+    return ui().copyText(store().clean(text, row.id===original?.id ? Number.MAX_SAFE_INTEGER : 20000));
   }
   function card(id) {
     const el = node('article', null, 'qv-message-card');
@@ -223,6 +223,8 @@
   }
   function paint() {
     const counts = store().counts();
+    const temporary=original && !store().list('ai').some(row=>row.id===original.id);
+    if (temporary) { counts.all++; counts.ai++; counts.alerts++; }
     for (const tab of dialog.querySelectorAll('[data-message-filter]')) {
       const key = tab.dataset.messageFilter;
       tab.setAttribute('aria-pressed', String(key === filter));
@@ -230,7 +232,15 @@
     }
     const list = dialog.querySelector('[data-message-list]');
     const needle = query.trim().toLocaleLowerCase();
-    const rows = store().list(filter).filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
+    const messages = store().list(filter);
+    // A draft may outlive its clipped message. Show its redacted reply for this
+    // dialog only, without recreating cleared history or raising storage limits.
+    if (original && (filter==='all' || filter==='ai' || filter==='alerts' && ['warning','error'].includes(original.severity))) {
+      const index=messages.findIndex(row=>row.id===original.id);
+      if (index<0) messages.unshift(original);
+      else messages[index]={...messages[index],output:original.output};
+    }
+    const rows = messages.filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
       row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
       modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
@@ -248,6 +258,15 @@
   }
   function close() { if (dialog?.open) dialog.close(); }
   function open(id) {
+    original = null;
+    if (id && typeof id==='object' && typeof id.output==='string' && id.taskId) {
+      const taskId=store().clean(id.taskId,120);
+      const row=store().list('ai').find(item=>item.taskId===taskId) ||
+        root.TASystemMessages.create(undefined,keys).task({id:taskId,label:'原始结果（排查用）',
+          output:id.output,status:id.status==='error'?'error':'partial'});
+      original={...row,read:true,output:store().clean(id.output,Number.MAX_SAFE_INTEGER)};
+      id=row.id;
+    }
     const active = !id && [...live.values()].at(-1)?.row;
     if (active && !store().list('ai').some(row => row.id === active.id)) store().put(active);
     const running = !id && (active?.id || store().counts().running);
@@ -275,7 +294,7 @@
       search.oninput = () => { query = search.value; paint(); };
       const read = action('全部已读', 'data-messages-read'), clear = action('清空当前分类', 'data-messages-clear');
       read.onclick = () => { store().mark(); paint(); };
-      clear.onclick = () => { store().clear(filter); expanded = ''; paint(); };
+      clear.onclick = () => { original=null; store().clear(filter); expanded = ''; paint(); };
       toolbar.append(search, read, clear);
       const list = node('div', null, 'qv-message-list'); list.dataset.messageList = '';
       const empty = node('p', tr('没有符合条件的消息。'), 'help'); empty.dataset.messagesEmpty = '';
@@ -283,7 +302,7 @@
       panel.onclose = () => {
         panel.remove();
         if (dialog !== panel) return;
-        dialog = null;
+        dialog = null; original = null;
         if (!document.querySelector('#modal-root.show') || !document.activeElement?.closest('#modal-root'))
           (previous?.isConnected && !previous.closest('.toast, [inert]') && previous !== document.body ? previous : shell())?.focus();
       };
@@ -293,7 +312,13 @@
     if (expanded) store().mark(expanded);
     paint();
     const target = [...dialog.querySelectorAll('[data-message-card]')].find(el => el.dataset.messageCard === expanded);
-    if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
+    const output=original && target?.querySelector('[data-message-text="结果与报错"]');
+    if (output) {
+      output.tabIndex=0;
+      output.setAttribute('aria-label',tr('结果与报错'));
+      output.focus({preventScroll:true});
+      output.scrollIntoView({block:'center'});
+    } else if (target) { target.firstElementChild.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else dialog.querySelector('[data-message-search]').focus();
   }
   root.TASystemMessagePanel = {open, toast, beginExport, exported, previousSync, record, paintBadge, clean:value => store().clean(value, Number.MAX_SAFE_INTEGER)};

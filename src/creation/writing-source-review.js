@@ -15,21 +15,31 @@
   function validate(raw,input){
     if(!Array.isArray(raw.findings))throw Error('writing.badEvidence');
     const findings=[],seen=new Set();
+    const {matchQuote}=root.NIJANAI;
     for(const item of raw.findings){
       const src=Number.isSafeInteger(item?.source) && input.writingReferences[item.source];
       const excerpt=src && Number.isSafeInteger(item.excerpt) && src.excerpts[item.excerpt];
       const field=fields.includes(item?.field) && input.fields[item.field];
-      if(!excerpt || !field || ![item.sourceQuote,item.draftQuote,item.note].every(x=>typeof x==='string' && x.trim()) ||
-         !excerpt.text.includes(item.sourceQuote) || ![field].flat().some(v=>v.includes(item.draftQuote)))continue;
-      const key=JSON.stringify([item.source,item.excerpt,item.field,item.sourceQuote,item.draftQuote]);
+      if(!excerpt || !field || ![item.sourceQuote,item.draftQuote,item.note].every(x=>typeof x==='string' && x.trim()))continue;
+      const source=matchQuote(excerpt.text,item.sourceQuote);
+      if(!source)continue;
+      let draft;
+      for(const value of Array.isArray(field)?field:[field]){
+        draft=matchQuote(value,item.draftQuote);
+        if(draft)break;
+      }
+      if(!draft)continue;
+      // A reused finding must quote actual manuscript text, including its original punctuation.
+      const sourceQuote=source.text,draftQuote=draft.text;
+      const key=JSON.stringify([item.source,item.excerpt,item.field,sourceQuote,draftQuote]);
       if(seen.has(key))continue;
       seen.add(key);
-      findings.push({source:item.source,excerpt:item.excerpt,field:item.field,sourceQuote:item.sourceQuote,draftQuote:item.draftQuote,note:item.note});
+      findings.push({source:item.source,excerpt:item.excerpt,field:item.field,sourceQuote,draftQuote,note:item.note});
     }
     if(raw.findings.length && !findings.length)throw Error('writing.badEvidence');
     return {findings,omitted:raw.findings.length-findings.length};
   }
-  // A freshness marker covers the full supplied wording. Readback also rechecks both exact quotations.
+  // A freshness marker covers the full supplied wording. Readback also rechecks both quotations.
   function stamp(input){
     const bytes=new TextEncoder().encode(JSON.stringify(input));
     return bytes.length+':'+root.TAPng.crc32(bytes);

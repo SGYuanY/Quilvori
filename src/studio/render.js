@@ -1,5 +1,70 @@
 // Render the workbench and bind its controls to the current session.
 function createStudioRenderer(ctx) {
+  function mountCreationIssues(stage,s){
+    if(s.mode!=='create')return;
+    const issues=s.creationFailures?.filter(row=>root.TAStore.sameId(row.batchId,s.creationBatchId) && Object.hasOwn(AI().MODULES,row.kind));
+    if(!issues?.length)return;
+    for(const label of stage.querySelectorAll('#ai-status,#creation-feedback'))label.style.whiteSpace='pre-line';
+    const panel=document.createElement('section'),list=document.createElement('ul'),t=UI().t;
+    panel.dataset.batchIssues='';list.className='work-outcomes';
+    const heading=document.createElement('h4');heading.textContent=t('未完成的模块');
+    panel.append(heading,list);
+    const records=new Map(root.NIJANModel.history().map(record=>[record.id,record]));
+    for(const issue of issues){
+      const row=document.createElement('li'),kind=issue.kind;
+      let record=records.get(issue.recordId);
+      for(let i=0;i<2 && record?.recovery?.nextId;i++){
+        const next=records.get(record.recovery.nextId);
+        if(next?.status!=='error')break;
+        record=next;
+      }
+      row.dataset.batchIssue=kind;
+      const reason=record && record.id!==issue.recordId ? record.error : issue.reason;
+      row.innerHTML=`<strong>${esc(t(AI().MODULES[kind]))}</strong>
+        <div class="row"><button class="btn btn-small" type="button" data-retry-module="${kind}">${esc(t('只重跑该模块'))}</button>
+        <button class="btn btn-small" type="button" data-view-module-output="${kind}">${esc(t('查看本次原稿'))}</button></div>
+        <p class="help" data-no-translate>${esc(t(reason || '没有有效内容，原稿保持原样。'))}</p>`;
+      const retry=row.querySelector('[data-retry-module]'),view=row.querySelector('[data-view-module-output]');
+      for(const button of [retry,view])button.setAttribute('aria-label',button.textContent+' · '+t(AI().MODULES[kind]));
+      retry.disabled=s.busy;
+      retry.onclick=()=>generateCreation(issue.instruction || '',null,0,issue);
+      view.disabled=!record && !issue.rawReply;
+      if(view.disabled)view.title=t('本次没有可查看的原稿。');
+      view.onclick=()=>{
+        if(record && root.NIJANModel.history().some(item=>item.id===record.id))openTaskReply(record.id);
+        else if(issue.rawReply)root.TASystemMessagePanel.open({taskId:issue.recordId,output:issue.rawReply,status:'error'});
+        else UI().toast(t('本次没有可查看的原稿。'));
+      };
+      if(record?.recovery)root.TACreativeRecovery.mountActions(row,record,s.busy);
+      list.append(row);
+    }
+    stage.querySelector('.ai-previews > .ai-panel-heading').after(panel);
+  }
+  function mountDestinations(stage,plans,s){
+    const groups=new Map(),receipt=s.receipt?.bundle,t=UI().t;
+    for(const button of stage.querySelectorAll('[data-adopt-bundle],[data-st-pack],[data-bundle-sync]')){
+      const id=button.dataset.adoptBundle ?? button.dataset.stPack ?? button.dataset.bundleSync;
+      groups.set(id,button.parentElement);
+    }
+    const result=stage.querySelector('.bundle-result'),resultId=root.TAStore.idKey(receipt?.batchId);
+    if(result && !groups.has(resultId))groups.set(resultId,result);
+    const labels={prompt:'提示词预设',memory:'HTML 记忆区'};
+    const line=(key,kinds)=>`<div class="row"><strong>${esc(t(key))}</strong>
+      <span>${esc(kinds.map(kind=>t(labels[kind] || AI().MODULES[kind])).join(' / '))}</span></div>`;
+    for(const [id,actions] of groups){
+      const {pending,pack,local}=root.TACreationBundle.destinations(plans,id,receipt);
+      const guide=document.createElement('section');
+      guide.className='paper stack';guide.dataset.bundleDestinations=id;
+      const sync=actions.querySelector('[data-bundle-sync]');
+      const separateSync=!sync && root.nijanDesktop?.stSyncInspect && ['character','world','sections'].every(kind=>pack.includes(kind));
+      guide.innerHTML=(actions.querySelector('[data-adopt-bundle]') ? line('整套采纳后自动写入对应栏位',pending) : '')+
+        (pack.length ? line(sync?'酒馆包 · 一键导出或同步到本机酒馆':'酒馆包 · 一键导出',pack) : '')+
+        (separateSync ? `<p class="help" data-bundle-separate-sync>${esc(t('角色卡、世界书和段落预设同批时，整套同步不可用。可一键导出酒馆包，或采纳后分开同步到本机酒馆。'))}</p>` : '')+
+        (local.length ? line('仅保存在本地',local) : '')+
+        (local.includes('memory') ? `<p class="help">${esc(t('HTML 记忆区只保存在本地「记忆区」页面，SillyTavern 不支持原生导入。'))}</p>` : '');
+      actions.after(guide);
+    }
+  }
   function studioHeading(s) {
     const pairMode=s.mode==="pair", panel=s.mode==="context"?'assembler':s.mode==="playtest"?'playtest':'';
     return `<header class="ws-studio-heading"><div><h2>${UI().t(panel ? panel+'.tab' : pairMode ? 'pair.title' : s.mode === 'create' ? '先写个大概 💭' : s.mode === 'review' ? '查查有没有矛盾 🔎' : '想改哪儿？')}</h2><p>${UI().t(panel ? panel+'.about' : pairMode ? 'pair.about' : s.mode === 'create' ? '人物、背景，或者一段还没成形的想法，都可以。' : s.mode === 'review' ? '对照你选的卡和世界书，把说不通的地方找出来。' : '左边选内容，右边说要求。改完先看稿，再决定用不用。')}</p></div></header>
@@ -143,6 +208,8 @@ function createStudioRenderer(ctx) {
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
     const paintReferences=mountReferencePanel(stage,s);
+    mountCreationIssues(stage,s);
+    mountDestinations(stage,shownPlans,s);
     const bind = (selector, event, fn) => {
       const element = stage.querySelector(selector);
       if (element) element.addEventListener(event, fn);
