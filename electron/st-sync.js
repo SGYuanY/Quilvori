@@ -10,7 +10,7 @@ const {checkReplies} = require('../js/st-pack');
 const settings='settings.json', folder='OpenAI Settings';
 const errors=new Set(['invalid-profile','unsafe-path','unsafe-directory','invalid-settings','invalid-preset',
   'invalid-file','invalid-name','invalid-layout','size','duplicate','unsupported-filesystem','profile-changed',
-  'rollback-conflict','invalid-backup','recovery-needed','target-busy']);
+  'rollback-conflict','invalid-backup','recovery-needed','target-busy','active-scripts']);
 
 const localStore=trustStore();
 async function access(input,io,action,run,store=localStore,recover) {
@@ -284,9 +284,34 @@ async function scan(ctx,profile,previous,payload,options) {
   }
   const items=[], changes=[];
   let size=0, storyChanged=0, storySelected=0;
-  for (const [i,job] of jobs.entries()) {
+  // Native permission is per avatar. An already authorized card can start
+  // using the new rules as soon as the PNG lands, even with no settings write.
+  // Keep the original selection keys but publish its reviewed images first.
+  const ordered=[...jobs.entries()];
+  const authorized=original.extension_settings?.character_allowed_regex;
+  const active=ordered.find(([,job])=>/^characters\/[^/]+\.png$/i.test(job.file) &&
+    Array.isArray(authorized) && authorized.includes(path.basename(job.file)));
+  if (active) {
+    ordered.splice(ordered.indexOf(active),1);
+    const settingsIndex=ordered.findIndex(([,job])=>job.patch);
+    ordered.splice(settingsIndex<0 ? ordered.length : settingsIndex,0,active);
+  }
+  for (const [i,job] of ordered) {
     const checked=selected && (choices.get(String(i)) ?? new Set());
     const delta=differences(job,job.before,original,checked);
+    if (job===active?.[1] && delta.items[0].state!=='unchanged') {
+      const previous=job.before.stat && !delta.items[0].replaceCard ? globalThis.TAPng.cardVariants(job.before.bytes) : {};
+      const required=new Set();
+      for (const [edition,card] of Object.entries(globalThis.TAPng.cardVariants(delta.output()))) {
+        const old=previous[edition] ?? previous.ccv3 ?? previous.chara;
+        for (const url of merge.activeStickerPaths(old,card,job.scope)) {
+          const file=url.slice(1).split('/').map(decodeURIComponent).join('/');
+          if (!files.has(file)) fail('active-scripts',job.file);
+          required.add(files.get(file));
+        }
+      }
+      if (required.size) delta.items[0].requires=[...required].map(key=>[key]);
+    }
     if (job.patch) dependencies(job.patch,files,delta.items,i+'/',job.scope);
     let write=false;
     for (const item of delta.items) {

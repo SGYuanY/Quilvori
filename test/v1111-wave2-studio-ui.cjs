@@ -81,6 +81,24 @@ suite('v1111-wave2-studio',async({win,open,run,wait,click,input,download})=>{
   await click('#ai-allow-clear');await click('[data-mode=create]');await click('[data-mode=edit]');
   assert.equal(await run(()=>q('#ai-allow-clear').checked),false);
 
+  // R04/R08. A works-only backup may reuse the same ID for unrelated text.
+  await run(()=>edit(0));
+  await click('#ai-allow-clear');
+  const replacements=await run(async()=>{
+    const original=structuredClone(TAUI.state.lib),states=[];
+    for(const change of [false,true,false]){
+      const next=structuredClone(original);
+      next.characters[0].id='0';
+      if(change)Object.assign(next.characters[0],{name:'New owner',description:'New source'});
+      TAUI.go('home');
+      await TAUI.commitLibrary(TAStore.verify(next),[],false,null,{resetWorldEditors:true,worldSync:{reset:true}});
+      TAUI.go('studio');
+      states.push([q('#ai-original').value,q('#ai-allow-clear').checked]);
+    }
+    return states;
+  });
+  assert.deepEqual(replacements,[['\nAuthor text during cancel',false],['New source',false],['\nAuthor text during cancel',false]]);
+
   // R05. A replacement library can change '0' to 0 while retaining the
   // checked target. If it disappears altogether, don't issue a blank review.
   await run(async()=>{

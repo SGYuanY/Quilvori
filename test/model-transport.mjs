@@ -481,6 +481,8 @@ await test('M05 only the Chat accounting deadline can discard an unfinished usag
   try {
     await withClock(async({advance,settle})=>{
       for(const [tail,code] of [[partial,null],[partial+'{"total_tokens":',null],
+        ['event: usage\ndata: {',null],['event: usage\ndata: {"error":','protocol-error'],
+        ['event: usage\ndata: {"choices":[{"delta":','protocol-error'],
         ['data: {"choices":[{"delta":{"content":','protocol-error'],
         ['event: error\ndata: {"usage":','protocol-error'],
         ['event: error\ndata: {"type":"usage","choices":[]}\n\n','request-failed'],
@@ -1734,7 +1736,14 @@ await test('M04 and M07 Cohere sends the explicit off switch and separates ident
     assert.equal(last().reasoning,'First thought.');
     assert.equal(last().reasoningEffort,'none');
   }
-  model.save({reasoningEffort:'high'});
+  const oldContext={instruction:'Review',targets:[],reference:{book:null,card:null},history:[]};
+  model.save({reasoningEffort:'auto'});
+  const sizes=['edit','create:character','create:world'].map(task=>[task,model.editEnvelopeSize(oldContext,task)]);
+  for (const effort of ['medium','max','high']) {
+    model.save({reasoningEffort:effort});
+    for(const [task,size] of sizes) assert.equal(model.editEnvelopeSize(oldContext,task),size);
+    assert.equal(model.load().reasoningEffort,effort);
+  }
   ctx.fetch=()=>assert.fail('unsupported Cohere effort must not be sent silently');
   await assert.rejects(model.testMessage('Test'),/推理强度/);
 });

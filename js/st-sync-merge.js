@@ -37,6 +37,17 @@
     }
     return result;
   }
+  // Some v1 producers emit null for absent containers. Only the schema
+  // containers are optional here. Preserve explicit nulls inside vendor data.
+  function withExtensions(row) {
+    if (!object(row)) fail('invalid-card');
+    if (row.extensions===null) {
+      const {extensions,...rest}=row;
+      return rest;
+    }
+    if (row.extensions!==undefined && !object(row.extensions)) fail('invalid-card');
+    return row;
+  }
   function indexedEntries(book) {
     if (!object(book) || !Array.isArray(book.entries)) fail('invalid-card');
     const entries=new Map();
@@ -49,13 +60,16 @@
     return entries;
   }
   function mergeCard(before,after) {
-    if (!object(after?.data) || (after.data.extensions!=null && !object(after.data.extensions))) fail('invalid-card');
+    const fields={...withExtensions(after?.data)};
+    if (fields.character_book===null) delete fields.character_book;
+    if (fields.character_book!==undefined) fields.character_book=withExtensions(fields.character_book);
+    after={...after,data:fields};
     const next=overlay(before,after), data=next.data, old=before?.data ?? {};
     const ext=old.extensions ?? {}, incoming=after.data.extensions;
     if (after.data.character_book!=null) {
       const entries=indexedEntries(after.data.character_book);
       const prior=old.character_book==null ? new Map() : indexedEntries(old.character_book);
-      data.character_book.entries=Array.from(entries,([id,row])=>overlay(prior.get(id),row));
+      data.character_book.entries=Array.from(entries,([id,row])=>overlay(prior.get(id),withExtensions(row)));
     }
     // Empty wire defaults are emitted for a card without a linked book or
     // depth note. Empty ordinary authored fields, including arrays, are edits.
@@ -162,6 +176,29 @@
       }
       expected.delete(id);
     }
+  }
+  // SillyTavern's existing grant covers every script on this avatar, including
+  // replacements. Permit unchanged local scripts and reviewed workshop rules
+  // only. Return the exact images needed before publishing an active change.
+  function activeStickerPaths(before,after,scope) {
+    const old=before?.data?.extensions?.regex_scripts ?? [];
+    const next=after?.data?.extensions?.regex_scripts ?? [];
+    if (sameValue(old,next)) return [];
+    if (scope?.manual || !Array.isArray(old) || !Array.isArray(next)) fail('active-scripts');
+    const prior=lookup(old,row=>idKey(row?.id)), seen=new Set(), paths=new Set();
+    const approved=new Map(scope?.scripts.map(row=>[idKey(row.id),row]));
+    for (const [index,row] of next.entries()) {
+      const id=idKey(row?.id);
+      if (id!==undefined && seen.has(id)) fail('active-scripts');
+      seen.add(id);
+      const saved=old[id===undefined ? index : prior(id)];
+      if (saved && sameValue(saved,row)) continue;
+      const reviewed=approved.get(id), parts=stickerParts(row);
+      if (!reviewed || !parts || reviewed.findRegex!==row.findRegex ||
+          reviewed.replaceString!==row.replaceString) fail('active-scripts');
+      for (const url of parts.paths) paths.add(url);
+    }
+    return [...paths];
   }
   function stickerSettings(original,avatar,scope,selected) {
     avatarStem(avatar);
@@ -686,7 +723,7 @@
     return {data:chosen.size ? data : existing,items};
   }
 
-  const api = {portraitBytes:bytes=>root.TAPng.portraitBytes(bytes),mergeCard,mergeStickerScripts,stickerParts,scopeStickers,checkStickerScope,stickerKey,
+  const api = {portraitBytes:bytes=>root.TAPng.portraitBytes(bytes),mergeCard,mergeStickerScripts,stickerParts,scopeStickers,checkStickerScope,activeStickerPaths,stickerKey,
     regex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
     expressions,quickReplyBindings,settings,checkSettingsTargets};
   if (commonJS) module.exports = api;

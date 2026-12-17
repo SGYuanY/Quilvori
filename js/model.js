@@ -608,8 +608,11 @@
   function editEnvelopeSize(context, task='edit') {
     const config = load(), protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
     const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,context),task)}, {role:'user',content:'0'}];
-    // An unsupported Gemini effort is still reported by the actual transport on send.
-    const effort = config.protocol === 'gemini' && config.reasoningEffort === 'max' ? 'high' : config.reasoningEffort || 'auto';
+    // Legacy choices must not interrupt rendering. Only estimate with a supported
+    // effort here. Sending still validates the original setting and reports it.
+    let effort = config.reasoningEffort || 'auto';
+    if (config.protocol === 'gemini' && effort === 'max') effort='high';
+    if (config.protocol === 'cohere' && !['auto','none'].includes(effort)) effort='auto';
     const outputLimit = tokenLimit(capabilities().maxTokens);
     return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
       {task,reasoningEffort:effort}, task.startsWith('create:'), outputLimit, true)).length)) - 1;

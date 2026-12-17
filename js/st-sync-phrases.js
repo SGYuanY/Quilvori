@@ -2,6 +2,18 @@
 (function (root) {
   'use strict';
   const phrases={
+    '目标角色已授权正则。请先在酒馆撤销授权，再导入未经核实的脚本。':[
+      'This character already allows regex scripts. Revoke permission in SillyTavern before importing unverified scripts.',
+      'このキャラクターの正規表現は許可済みです。未確認のスクリプトを読み込む前に、SillyTavern で許可を取り消してください。',
+      'Для персонажа уже разрешены регулярные выражения. Перед импортом непроверенных скриптов отзовите разрешение в SillyTavern.',
+      '이 캐릭터는 정규식 사용이 허용된 상태입니다. 확인되지 않은 스크립트를 가져오기 전에 SillyTavern에서 허용을 해제하세요.',
+      'ตัวละครนี้อนุญาตให้ใช้สคริปต์ regex อยู่ โปรดยกเลิกสิทธิ์ใน SillyTavern ก่อนนำเข้าสคริปต์ที่ยังไม่ได้ตรวจสอบ'],
+    '请先勾选角色贴纸正则所需的全部图片。':[
+      'Select all images used by the character’s sticker rules first.',
+      '先にキャラクターのスタンプ用正規表現で使う画像をすべて選択してください。',
+      'Сначала выберите все изображения, используемые правилами стикеров персонажа.',
+      '먼저 캐릭터의 스티커 정규식에 필요한 이미지를 모두 선택하세요.',
+      'โปรดเลือกรูปภาพทั้งหมดที่กฎสติกเกอร์ของตัวละครใช้ก่อน'],
     '快捷回复插件已整体停用。请在酒馆中手动启用。':[
       'Quick Reply is disabled globally. Enable it manually in SillyTavern.',
       'クイック返信拡張機能は全体で無効です。SillyTavern で手動で有効にしてください。',

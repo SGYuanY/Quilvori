@@ -375,7 +375,14 @@ function installStudio(ctx) {
     render, openFor, openPair, openDraft, recoverWork, recoverOutput, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     selectKit(){const s=data();if(!s.busy){s.allowClear=false;s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},
     worldTestPlans,
-    resetAfterClear:()=>{
+    resetAfterClear:({worksOnly=false}={})=>{
+      if(worksOnly){
+        // A works-only restore retains drafts and selections, never a prior
+        // permission or a pending read from the previous library.
+        ctx.revision++;
+        if(ctx.state){ctx.state.allowClear=false;persist();}
+        return;
+      }
       cancel();root.TAPlaytestPanel?.reset();
       if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
       ctx.persistTimer=null;ctx.sessionDirty=false;ctx.state=null;

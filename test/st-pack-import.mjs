@@ -1199,6 +1199,87 @@ function stickerDoc(name, file, embedded, others = []) {
         { path: 'characters/' + name + '/' + file, bytes: pixel }], regex: embedded ? [] : [rule] });
 }
 
+for (const cause of ['deselected', '403', 'missing on readback', 'manual', 'regenerated', 'granted during preview', 'valid']) {
+    test('S01/S06 existing avatar permission never publishes unavailable or unreviewed scripts — ' + cause, async t => {
+        const { importer, ctx, cards, sprites, state, writes, reject } = host(t);
+        assert.deepEqual((await applyAll(importer, stickerDoc('Rain', 'joy.png', true))).errors, []);
+        assert.deepEqual(ctx.extensionSettings.character_allowed_regex, ['Rain.png']);
+        const original = structuredClone(cards.get('Rain.png').meta.data);
+        if (cause === 'granted during preview') ctx.extensionSettings.character_allowed_regex = [];
+        const others = cause === 'manual' ? [script('foreign', 'Other script', '/other/g')] : [];
+        const doc = cause === 'regenerated' ? parse({ files: [cardFile({ extensions: { regex_scripts: [
+            { ...sticker('Rain', 'joy-2.png'), id: 'quilvori-sticker-regenerated' },
+        ] } }), { path: 'characters/Rain/joy-2.png', bytes: pixel }] }) : stickerDoc('Rain', 'joy-2.png', true, others);
+        const review = await importer.preview(doc), card = review.items.find(row => row.type === 'character');
+        const selected = all(review);
+        writes.length = 0;
+        if (cause === 'deselected') {
+            selected.delete(review.items.find(row => row.type === 'expression').key);
+            assert.equal(importer.blockedItems(review, selected).get(card.key), 'scope-skipped');
+        } else if (cause === '403') reject('/api/sprites/upload');
+        else if (cause === 'missing on readback') state.onSpriteRead = () => sprites.set('joy-2.png', Uint8Array.of(0));
+        else if (cause === 'granted during preview') ctx.extensionSettings.character_allowed_regex = ['Rain.png'];
+        else if (cause === 'manual' || cause === 'regenerated') {
+            assert.equal(card.error, 'active-scripts');
+            card.error = undefined; // a public preview mutation must not change the private selection
+        }
+        const result = await importer.apply(review, selected);
+        const now = cards.get('Rain.png').meta.data;
+        if (cause === 'valid') {
+            assert.deepEqual(result.errors, []);
+            assert.deepEqual(writes.map(item => item.url), ['/api/sprites/upload', '/api/characters/edit']);
+            assert.match(now.extensions.regex_scripts[0].replaceString, /joy-2\.png/);
+            assert.ok(sprites.has('joy-2.png'));
+        } else {
+            assert.deepEqual(now, original);
+            assert.ok(!writes.some(item => item.url === '/api/characters/edit'));
+            if (!['manual', 'regenerated'].includes(cause)) assert.ok(result.errors.length);
+        }
+        assert.deepEqual(ctx.extensionSettings.character_allowed_regex, ['Rain.png']);
+    });
+}
+
+test('S01/S06 native extension changes cannot strand an authorized sticker even with only the image selected', async t => {
+    const { importer, cards, sprites, writes, reject, ctx } = host(t);
+    await applyAll(importer, stickerDoc('Rain', 'joy.png', true));
+    const original = structuredClone(cards.get('Rain.png').meta.data);
+    const gif = Buffer.from('R0lGODdhAQABAIEAAP+AAQAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==', 'base64');
+    const doc = parse({ files: [cardFile({ extensions: { regex_scripts: [sticker('Rain', 'joy.gif')] } }),
+        { path: 'characters/Rain/joy.gif', bytes: gif }] });
+    writes.length = 0;
+    reject('/api/characters/edit');
+    for (const onlyImage of [true, false]) {
+        const review = await importer.preview(doc);
+        const image = review.items.find(row => row.type === 'expression');
+        assert.equal(image.error, 'active-sprite');
+        assert.equal(importer.blockedItems(review, all(review)).get('character-0'), 'scope-skipped');
+        assert.equal((await importer.apply(review, onlyImage ? [image.key] : all(review))).applied, 0);
+        assert.deepEqual([...sprites.keys()], ['joy.png']);
+        assert.deepEqual(cards.get('Rain.png').meta.data, original);
+    }
+    const review = await importer.preview(stickerDoc('Rain','joy-2.png',true));
+    ctx.extensionSettings.character_allowed_regex = [];
+    assert.equal((await importer.apply(review, all(review))).errors[0].code, 'stale');
+    assert.deepEqual(writes, []);
+});
+
+test('D02/D03 null extension containers in external v1 cards do not erase local data', async t => {
+    const { importer, setCard, cards } = host(t);
+    const extensions = { world: 'World', vendor: { original: 9 }, depth_prompt: { prompt: 'Depth', depth: 12, role: 'user' } };
+    const entry = { id: 0, content: 'old', extensions: { realmweave_category: 'local', vendor: { original: 10 } } };
+    for (const book of [null, { extensions: null, entries: [{ id: '0', content: 'edit', extensions: null }] }]) {
+        setCard(cardPng({ extensions, character_book: { extensions: { keep: 7 }, entries: [entry] } }), { fav: true });
+        const doc = parse({ files: [cardFile({ description: 'Changed', extensions: null, character_book: book })] });
+        assert.deepEqual(await applyAll(importer, doc), { applied: 1, errors: [] });
+        const data = cards.get('Rain.png').meta.data;
+        assert.equal(data.description, 'Changed');
+        assert.deepEqual(data.extensions, { ...extensions, fav: true });
+        assert.deepEqual(data.character_book.extensions, { keep: 7 });
+        assert.deepEqual(data.character_book.entries[0].extensions, entry.extensions);
+        assert.equal(data.character_book.entries[0].content, book ? 'edit' : 'old');
+    }
+});
+
 for (const names of [['Alice', 'Bob'], ['Bob', 'Alice']]) {
     test('S01 isolates matching sticker tags and one-card updates in either order — ' + names.join(' then '), async t => {
         const { importer, cards, state, ctx } = host(t);

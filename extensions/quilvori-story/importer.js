@@ -15,7 +15,8 @@ const itemName = row => ['enableExtension', 'filterAvailable'].includes(row.type
 function errorInfo(error) {
     const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate',
         'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as',
-        'folder-skipped', 'binding-skipped', 'preset-changed', 'invalid-card', 'replacement-required'].includes(error.code)
+        'folder-skipped', 'binding-skipped', 'preset-changed', 'invalid-card', 'replacement-required',
+        'scope-skipped', 'active-scripts', 'active-sprite'].includes(error.code)
         ? error.code : 'request-failed';
     const issue = { code, message: error.message === code ? '' : error.message };
     if (error.backup) issue.backup = error.backup;
@@ -370,6 +371,20 @@ async function readSprite(ctx, image, folders) {
 
 const sameSprite = (a, b) => a === b || !!(a && b && a.filename === b.filename && sameBytes(a.bytes, b.bytes));
 
+// The native endpoint deletes the other extension before copying a new sprite.
+// A partial import or a later failed card edit would strand a live image URL.
+function checkSpritePath(host, target, image, old) {
+    if (!old || old.filename === image.name) return;
+    const path = '/characters/' + encodeURIComponent(image.character) + '/' + encodeURIComponent(old.filename);
+    const granted = host.extensionSettings?.character_allowed_regex ?? [];
+    const uses = data => data?.extensions?.regex_scripts?.some(rule => pack.stickerParts(rule)?.paths.includes(path));
+    if (granted.includes(target.avatar) && uses(target.saved?.data)) fail('active-sprite');
+    for (const card of host.characters ?? []) {
+        if (!granted.includes(card.avatar)) continue;
+        if (uses(card.data) || (card.shallow && fold(stem(card.avatar)) === fold(image.character))) fail('active-sprite');
+    }
+}
+
 async function writeSprite(host, image, old, ready) {
     const spriteName = stem(image.name);
     const fields = { name: image.character, spriteName, label: spriteName.split(/[-.]/)[0] || spriteName };
@@ -637,6 +652,9 @@ function dependencies(target, settings, items, source) {
             labels.get(label).push({ row, image });
         } catch { /* Legacy filenames can be valid sprites without a registrable label. */ }
     }
+    if (target.activePaths?.length) {
+        needs.set(character, target.activePaths.map(path => [paths.get(path)]));
+    }
     for (const row of rows) {
         const groups = [];
         if (row.scoped) {
@@ -689,7 +707,7 @@ function dependencyIssue(row, target) {
     if (row.type === 'fallbackExpression' && target.needs.get(row)?.some(([dep]) => dep?.type === 'folderOverride')) {
         return 'fallback-skipped';
     }
-    if (row.scoped) return 'scope-skipped';
+    if (row.scoped || row.type === 'character') return 'scope-skipped';
     return 'resource-skipped';
 }
 
@@ -858,6 +876,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         if (character) {
             const avatar = character.stem + '.png';
             const occupied = new Set();
+            const authorized = resources.isAuthorized = host => host.extensionSettings?.character_allowed_regex?.includes(avatar) === true;
             resources.avatar = avatar;
             resources.incoming = pack.cardData(upload.bytes);
             resources.character = await add('character', [character.name], {
@@ -872,6 +891,13 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     const candidate = old ? pack.mergeCard(old.card, incoming) : incoming;
                     pack.checkStickerScope(resources.scope, candidate);
                     resources.candidate = candidate;
+                    resources.authorized = authorized(ctx);
+                    if (resources.authorized) {
+                        const paths = pack.activeStickerPaths(old && { data: old.data }, candidate, resources.scope);
+                        // Never upload to an ambiguous folder in order to replace another identity.
+                        if (paths.length && old?.card.data.name !== incoming.data.name) fail('active-scripts');
+                        resources.activePaths = paths;
+                    }
                     if (!old) return ['create'];
                     const oldName = old.card.data.name;
                     if (oldName !== incoming.data.name) return [{ state: 'update', replaceCard: true, oldName, avatar }];
@@ -882,6 +908,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 equal: (a, b) => a === b || !!(a && b && a.chat === b.chat && a.fav === b.fav
                     && a.create_date === b.create_date && pack.sameValue(a.data, b.data) && sameBytes(a.bytes, b.bytes)),
                 async write(host, old) {
+                    if (authorized(host) !== resources.authorized) fail('stale');
                     let actual = avatar;
                     if (old) {
                         await request(host, '/api/characters/edit', editCharacter(upload, avatar, old, resources.candidate), 'empty');
@@ -924,12 +951,15 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 read: (host, cache) => readSprite(host, resolved(), cache),
                 async diff(old) {
                     await verifyImage(image.name, image);
+                    checkSpritePath(ctx, resources, resolved(), old);
                     return [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(image)) ? 'unchanged' : 'update'];
                 },
                 // There is no preview approval to replace an existing image
                 // in a different directory chosen by the server.
                 equal: (before, current) => folder() === image.character ? sameSprite(before, current) : current === null,
                 write(host, old) {
+                    if (resources.isAuthorized && resources.isAuthorized(host) !== resources.authorized) fail('stale');
+                    checkSpritePath(host, resources, resolved(), old);
                     row.name = folder() + '/' + image.name;
                     return writeSprite(host, resolved(), old, ready);
                 },
@@ -1106,6 +1136,14 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         const settings = groups.at(-1)?.job.source ? groups.pop() : null;
         const result = { applied: 0, errors: conflicts(plan, keys) };
         const card = resources.character;
+        const cardGroup = groups.find(group => group.job.rows[0] === card);
+        const required = new Set((resources.needs.get(card) ?? []).flat());
+        if (cardGroup && required.size) {
+            if (blockedItems(plan, keys).has(card.key)) result.errors.push({ name: card.name, code: 'scope-skipped' });
+            // An existing native grant applies immediately at edit time. Put
+            // only the required uploads in front of this card, not its settings.
+            groups.sort((a, b) => Number(required.has(b.job.rows[0])) - Number(required.has(a.job.rows[0])));
+        }
         if (card?.replaceCard && keys.has(card.key) && !resources.confirmed) {
             result.errors.push({ name: card.avatar, code: 'replacement-required' });
         }
@@ -1115,12 +1153,31 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         let blocked, interrupted = false;
         applying = true;
         try {
+            if (cardGroup && required.size) {
+                const job = cardGroup.job;
+                try {
+                    if (!job.equal(job.before, await job.read(ready(), new Map())) ||
+                        resources.isAuthorized(ready()) !== resources.authorized) fail('stale');
+                } catch (error) {
+                    result.errors.push({ name: card.name, ...errorInfo(error) });
+                    return result;
+                }
+            }
             for (const [index, { job, indices, name }] of groups.entries()) {
                 let saved = false;
                 const type = job.rows[0].type;
                 try {
                     if (type === 'expression' && blocked === fold(job.folder)) fail('sprite-skipped');
                     if (job.rows[0].requiresReplacement && card.outcome !== 'packApplied') fail('replacement-required');
+                    if (type === 'character' && required.size) {
+                        const folders = new Map();
+                        for (const { row, image } of resources.images) {
+                            if (!required.has(row)) continue;
+                            if (row.state !== 'unchanged' && row.outcome !== 'packApplied') fail('scope-skipped');
+                            const savedImage = await readSprite(ready(), image, folders);
+                            if (savedImage?.filename !== image.name || !sameBytes(savedImage.bytes, pack.bytes(image))) fail('scope-skipped');
+                        }
+                    }
                     // Never share a sprite directory across writes, even for
                     // consecutive images in the same character's folder.
                     const current = await job.read(ready(), new Map());

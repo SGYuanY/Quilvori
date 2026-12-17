@@ -6,6 +6,7 @@
     'invalid-profile':'themeST.invalidProfile','choose-user':'themeST.chooseUser','unknown-user':'themeST.unknownUser',
     'unsafe-path':'路径包含链接或不安全的文件。请选择实际的本地目录。','unsafe-directory':'目标目录包含链接或已经变更',
     'invalid-settings':'themeST.invalidSettings','invalid-preset':'无法安全合并这份预设，请检查提示词块和顺序。',
+    'active-scripts':'目标角色已授权正则。请先在酒馆撤销授权，再导入未经核实的脚本。',
     'invalid-file':'文件内容无效','invalid-name':'文件名不能用于酒馆目录','invalid-layout':'资源包的目录结构无效',
     'size':'同步最多支持 4096 项、256 MiB。','duplicate':'文件名或条目标识重复，请检查所选项目。',
     'unsupported-filesystem':'当前磁盘不支持安全替换文件。','profile-changed':'酒馆文件已更改。请刷新预览后重试。',
@@ -203,7 +204,7 @@
       const controls=[], confirmed=new Set();
       for (const item of rows) {
         const {key,name,path,state,identifier,group,replaceCard,kind,requires,conflicts}=item;
-        const consent=!!conflicts?.length;
+        const consent=!!conflicts?.length || !!(replaceCard && requires);
         const line=document.createElement('label'), input=document.createElement('input');
         line.className='check'; line.dataset.state=state;
         if (kind) line.dataset.settingKind=kind;
@@ -231,7 +232,7 @@
         if (name && name!==path) details.append(raw('small',path));
         const hint=requires && state!=='unchanged' && raw('small','');
         if (hint) details.append(hint);
-        controls.push({key,input,requires,hint,identity,state,consent});
+        controls.push({key,input,requires,hint,identity,state,consent,kind});
         if (item.quickDisabled && kind==='quickReplySet') details.append(raw('small',t(quickOff)));
         if (item.scoped) {
           line.dataset.scoped='';
@@ -258,10 +259,10 @@
       }
       plan.refreshDependencies=()=>{
         const available=new Set();
-        for (const {key,input,requires,hint,identity,state,consent} of controls) {
+        for (const {key,input,requires,hint,identity,state,consent,kind} of controls) {
           const ready=!requires || requires.every(group=>group.some(id=>available.has(id)));
           if (hint) {
-            hint.textContent=ready?'':t('请先勾选此设置所需的资源。');
+            hint.textContent=ready?'':t(kind?'请先勾选此设置所需的资源。':'请先勾选角色贴纸正则所需的全部图片。');
             input.disabled=!ready;
             if (!ready) confirmed.delete(key);
             input.checked=ready && (!consent || confirmed.has(key)) && !skipped.has(identity);

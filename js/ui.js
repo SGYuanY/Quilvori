@@ -468,6 +468,9 @@
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
       }
       state.lib = candidate; state.save = 'saved';
+      if(replacement && !clearVersions && transfer?.mode!=='replace'){
+        root.NIJANStudio?.resetAfterClear?.({worksOnly:true});
+      }
       const rendered=boundWork;
       if(rendered && !rendered.collection && rendered.library!==candidate){
         // Let the initiating action finish its own focus or navigation first.

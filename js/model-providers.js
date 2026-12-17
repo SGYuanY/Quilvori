@@ -1167,7 +1167,7 @@ var TAModelProviders;
                 // Only the optional accounting frame may be cut short by our own deadline.
                 // Natural EOF, provider errors and partial content still fail closed.
                 if (trailerExpired && (!type || type === 'message' || type === 'usage') &&
-                    /"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) &&
+                    (/"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) || (type === 'usage' && raw.startsWith('{'))) &&
                     !/"(?:error|finish_reason|delta|message|type)"\s*:|"choices"\s*:\s*\[\s*\{/.test(raw))
                     return;
                 throw error;

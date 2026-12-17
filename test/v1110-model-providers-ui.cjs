@@ -323,6 +323,27 @@ app.whenReady().then(async()=>{
   }));
   console.log('Provider groups, protected Vertex credentials, specialized fields, keyless loopback IPC, complete catalogs and test receipts passed.');
 
+  // A saved pre-upgrade effort must not break reference estimates or prevent
+  // the workbench from binding its edit controls.
+  const legacy=await run(async()=>{
+    NIJANModel.save({providerId:'cohere',model:'command-a-reasoning-08-2025',key:'legacy-fixture',reasoningEffort:'high'});
+    await NIJANModel.flushCredentials();
+    const lib=TAStore.emptyLibrary();
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Guide',description:'Hello'}];
+    lib.worldBooks=[{id:0,name:'Port',entries:[{id:0,content:'Harbor',comment:'Harbor',keys:['Harbor']}]}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    NIJANStudio.openFor({kind:'character',cardId:'0',referenceBookId:0,fields:['description']});
+    const field=document.querySelector('#ai-instruction');
+    field.value='Harbor';field.dispatchEvent(new Event('input',{bubbles:true}));
+    NIJANStudio.flushPersist();
+    const context=NIJANStudio.editContext('Harbor');
+    const result=[context.reference.book.entries.length,NIJANModel.load().reasoningEffort,
+      JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).instruction];
+    NIJANModel.save({providerId:'ollama',key:'',reasoningEffort:'auto'});await NIJANModel.flushCredentials();
+    return result;
+  });
+  assert.deepEqual(legacy,[1,'high','Harbor']);
+
   const dir=await fs.mkdtemp(path.join(await fs.realpath(sandbox),'qa-tavern-'));
   const profile=path.join(dir,'data','reader'), settingsFile=path.join(profile,'settings.json');
   for (const folder of ['characters','QuickReplies','worlds','OpenAI Settings'])

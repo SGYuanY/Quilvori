@@ -1305,7 +1305,12 @@ function createStudioEdits(ctx) {
   }
   function manualKey(s,selected) {
     const key=root.TAStore.idKey;
-    return JSON.stringify([selected.target,selected.target==='entry'?key(s.bookId):null,key(selected.item.id),s.focusField]);
+    // An imported edition can reuse the same IDs for unrelated text. Keep the
+    // pending edit available if the exact source is restored, never overlay it
+    // on another edition just because its field and IDs happen to match.
+    const entry=selected.target==='entry', item=selected.item;
+    return JSON.stringify([selected.target,entry?key(s.bookId):null,key(item.id),s.focusField,
+      entry?book()?.name:null,entry?item.comment:item.name,item[s.focusField]]);
   }
   async function manualSave(stage) {
     flushPersist();
@@ -3017,7 +3022,14 @@ function installStudio(ctx) {
     render, openFor, openPair, openDraft, recoverWork, recoverOutput, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     selectKit(){const s=data();if(!s.busy){s.allowClear=false;s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},
     worldTestPlans,
-    resetAfterClear:()=>{
+    resetAfterClear:({worksOnly=false}={})=>{
+      if(worksOnly){
+        // A works-only restore retains drafts and selections, never a prior
+        // permission or a pending read from the previous library.
+        ctx.revision++;
+        if(ctx.state){ctx.state.allowClear=false;persist();}
+        return;
+      }
       cancel();root.TAPlaytestPanel?.reset();
       if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
       ctx.persistTimer=null;ctx.sessionDirty=false;ctx.state=null;

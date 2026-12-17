@@ -1220,6 +1220,48 @@ test('S01 an unrelated script retained in either merged PNG edition prevents aut
   }
 });
 
+test('S01/S06 active avatars require all changed sticker assets before the card and block new unreviewed scripts',async t=>{
+  const {file,profile,apply,plan}=await fixture(t);
+  const payload=(image,more=[])=>({files:[{path:'characters/Rain.png',bytes:cardPng({
+    name:'Rain',description:'Guide',stMetadata:{extensions:{regex_scripts:[workshopRule('Rain',image),...more]}},
+  })},sprite('Rain',image)]});
+  await apply(payload('joy.png'));
+  const png=file('characters/Rain.png'),before=await fs.readFile(png),settings=await fs.readFile(file('settings.json'));
+  const next=payload('joy-2.png'),preview=await plan(next);
+  const card=preview.items.find(item=>item.path==='characters/Rain.png');
+  const image=preview.items.find(item=>item.path==='characters/Rain/joy-2.png');
+  assert.deepEqual(card.requires,[[image.key]]);
+  assert.ok(preview.items.indexOf(image)<preview.items.indexOf(card));
+  assert.equal((await sync.apply(profile,next,{revision:preview.revision,selected:[card.key]})).code,'invalid-layout');
+  const mixed=payload('joy-2.png',[script('hand','Handwritten','/x/')]);
+  assert.equal((await sync.plan(profile,mixed)).code,'active-scripts');
+  assert.deepEqual(await fs.readFile(png),before);
+  assert.deepEqual(await fs.readFile(file('settings.json')),settings);
+  await apply(next,preview);
+  assert.ok(await exists(file('characters/Rain/joy-2.png')));
+  assert.match(pack.cardData(await fs.readFile(png)).data.extensions.regex_scripts[0].replaceString,/joy-2\.png/);
+  const after=await plan(next);
+  expectOK(await sync.rollback(profile,{revision:after.last.revision}));
+  assert.deepEqual(await fs.readFile(png),before);
+  assert.equal(await exists(file('characters/Rain/joy-2.png')),false);
+  assert.deepEqual(await fs.readFile(file('settings.json')),settings);
+});
+
+test('D02/D03 native PNG updates preserve null extension containers and explicit vendor child values',()=>{
+  const png=data=>TAPng.embedChara(pixel,JSON.stringify({spec:'chara_card_v2',spec_version:'2.0',data:{name:'Rain',description:'Old',...data}}));
+  const ext={world:'Linked',vendor:{keep:1,clear:2}},entry={id:0,extensions:{vendor:3,realmweave_category:'original'}};
+  const before=png({extensions:ext,character_book:{extensions:{keep:7},entries:[entry]}});
+  for(const extensions of [null,{vendor:{clear:null}}]){
+    const merged=bundle.mergeCardPng(before,png({description:'Edited',extensions,
+      character_book:{extensions:null,entries:[{id:'0',extensions:null,content:'Changed'}]}}));
+    const data=pack.cardData(merged.bytes).data;
+    assert.deepEqual(data.extensions,extensions?{world:'Linked',vendor:{keep:1,clear:null}}:ext);
+    assert.deepEqual(data.character_book.extensions,{keep:7});
+    assert.deepEqual(data.character_book.entries[0].extensions,entry.extensions);
+    assert.equal(data.character_book.entries[0].content,'Changed');
+  }
+});
+
 test('S01 each reviewed script must match a distinct embedded script in every edition',()=>{
   const reviewed=workshopRule('Rain'), manual=script('manual','Handwritten','/x/');
   const card=scripts=>({data:{extensions:{regex_scripts:scripts}}});

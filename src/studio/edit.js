@@ -263,7 +263,12 @@ function createStudioEdits(ctx) {
   }
   function manualKey(s,selected) {
     const key=root.TAStore.idKey;
-    return JSON.stringify([selected.target,selected.target==='entry'?key(s.bookId):null,key(selected.item.id),s.focusField]);
+    // An imported edition can reuse the same IDs for unrelated text. Keep the
+    // pending edit available if the exact source is restored, never overlay it
+    // on another edition just because its field and IDs happen to match.
+    const entry=selected.target==='entry', item=selected.item;
+    return JSON.stringify([selected.target,entry?key(s.bookId):null,key(item.id),s.focusField,
+      entry?book()?.name:null,entry?item.comment:item.name,item[s.focusField]]);
   }
   async function manualSave(stage) {
     flushPersist();
