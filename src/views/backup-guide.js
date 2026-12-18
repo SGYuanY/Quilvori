@@ -266,21 +266,23 @@
       ['导入文件', '新建一条脚本，类型选 HTML。点导入，选择叙翎集导出的 HTML 记忆文件；如果导入只收 JSON，就把文件内容粘进脚本正文。'],
       ['启用面板', '保存并勾选启用。聊天旁边会出现这块 HTML 记忆面板。以后在叙翎集改完，重新导出，再替换同一条脚本的内容。'],
     ];
-    stage.innerHTML = `<div class="stack">
-      <section class="paper stack">
-        <div class="row">
-          <button type="button" class="btn" id="memory-import">导入 HTML</button>
-          <button type="button" class="btn btn-primary" id="memory-export">导出 HTML</button>
-        </div>
-        ${UI.field('记忆 HTML', `<textarea id="memory-html" rows="14">${UI.esc(lib.memoryHtml)}</textarea>`)}
-        <p class="help">这里写或贴 SillyTavern 记忆扩展用来显示的 HTML 面板。预览在下方，脚本跑在隔离框里。</p>
-        <div id="memory-assist"></div>
-      </section>
-      <section class="paper">
-        <h3>预览</h3>
-        <iframe id="memory-preview" class="memory-frame" sandbox="allow-scripts" title="HTML 记忆预览"></iframe>
-      </section>
-      <section class="paper stack">
+    stage.innerHTML = `<div class="stack qv-memory-page">
+      <div class="qv-memory-grid">
+        <section class="paper stack qv-memory-editor">
+          <div class="row qv-memory-actions">
+            <button type="button" class="btn" id="memory-import">导入 HTML</button>
+            <button type="button" class="btn btn-primary" id="memory-export">导出 HTML</button>
+          </div>
+          ${UI.field('记忆 HTML', `<textarea id="memory-html" rows="14">${UI.esc(lib.memoryHtml)}</textarea>`)}
+          <p class="help">这里写或贴 SillyTavern 记忆扩展用来显示的 HTML 面板。预览在下方，脚本跑在隔离框里。</p>
+          <div id="memory-assist"></div>
+        </section>
+        <section class="paper stack qv-memory-preview-card">
+          <h3>预览</h3>
+          <iframe id="memory-preview" class="memory-frame" sandbox="allow-scripts" title="HTML 记忆预览"></iframe>
+        </section>
+      </div>
+      <section class="paper stack qv-memory-guide">
         <h3>放进 SillyTavern</h3>
         <ol class="lesson">${steps.map(([title, body], index) => `<li><strong>${index + 1}. ${title}</strong> ${body}</li>`).join('')}</ol>
       </section>
@@ -295,7 +297,10 @@
     }
     function paint() {
       cancelPreview();
-      if (frame.isConnected) frame.srcdoc = area.value || '<p></p>';
+      if (!frame.isConnected) return;
+      if (area.value) { frame.srcdoc = area.value; return; }
+      const bg = getComputedStyle(frame).backgroundColor || '#1b151a';
+      frame.srcdoc = `<style>html,body{margin:0;height:100%;background:${bg};}</style>`;
     }
     area.addEventListener('input', () => {
       lib.memoryHtml = area.value;

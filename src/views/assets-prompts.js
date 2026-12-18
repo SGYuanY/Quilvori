@@ -78,7 +78,7 @@
     const paint = () => {
       host.innerHTML = `<div><div class="paper stack" style="margin-bottom:12px">${UI.field('预设名', UI.text('name', current.name))}${current.stOrderCharacterId != null ? `<p class="help" data-no-translate>${UI.esc(UI.t('提示块执行范围'))} · character_id: ${UI.esc(current.stOrderCharacterId)}</p>` : ''}</div>
         <div id="blocks">${current.blocks.map((block) => `<article class="paper block${block.enabled ? '' : ' off'}" data-id="${UI.esc(block.id)}">
-          <div class="handle" draggable="true" data-drag="${UI.esc(block.id)}" title="拖动排序">序</div>
+          <div class="handle" draggable="true" data-drag="${UI.esc(block.id)}" title="${UI.esc(UI.t('拖动排序'))}" aria-label="${UI.esc(UI.t('拖动排序'))}"><svg viewBox="0 0 12 18" width="12" height="18" aria-hidden="true"><circle cx="3.5" cy="3.5" r="1.35" fill="currentColor"/><circle cx="8.5" cy="3.5" r="1.35" fill="currentColor"/><circle cx="3.5" cy="9" r="1.35" fill="currentColor"/><circle cx="8.5" cy="9" r="1.35" fill="currentColor"/><circle cx="3.5" cy="14.5" r="1.35" fill="currentColor"/><circle cx="8.5" cy="14.5" r="1.35" fill="currentColor"/></svg></div>
           <div class="stack">
             <div class="qv-block-head">
               <input data-block="${UI.esc(block.id)}" data-key="name" value="${UI.esc(block.name)}">
@@ -144,16 +144,31 @@
         paint();
       };
       let fromId = null;
+      const clearDragState = () => {
+        host.querySelectorAll('.block.is-dragging,.block.is-drop-target').forEach((el) => el.classList.remove('is-dragging', 'is-drop-target'));
+      };
       host.querySelectorAll('[data-drag]').forEach((handle) => {
         handle.addEventListener('dragstart', (event) => {
           fromId = handle.dataset.drag;
           event.dataTransfer.effectAllowed = 'move';
+          handle.closest('.block')?.classList.add('is-dragging');
+        });
+        handle.addEventListener('dragend', () => {
+          fromId = null;
+          clearDragState();
         });
       });
       host.querySelectorAll('.block').forEach((blockEl) => {
-        blockEl.addEventListener('dragover', (event) => event.preventDefault());
+        blockEl.addEventListener('dragover', (event) => {
+          event.preventDefault();
+          if (fromId && blockEl.dataset.id !== fromId) blockEl.classList.add('is-drop-target');
+        });
+        blockEl.addEventListener('dragleave', (event) => {
+          if (!blockEl.contains(event.relatedTarget)) blockEl.classList.remove('is-drop-target');
+        });
         blockEl.addEventListener('drop', (event) => {
           event.preventDefault();
+          clearDragState();
           const toId = blockEl.dataset.id;
           if (!fromId || fromId === toId) return;
           const from = current.blocks.indexOf(Store.byId(current.blocks,fromId));

@@ -322,7 +322,7 @@
     const paint = () => {
       host.innerHTML = `<div><div class="paper stack" style="margin-bottom:12px">${UI.field('预设名', UI.text('name', current.name))}${current.stOrderCharacterId != null ? `<p class="help" data-no-translate>${UI.esc(UI.t('提示块执行范围'))} · character_id: ${UI.esc(current.stOrderCharacterId)}</p>` : ''}</div>
         <div id="blocks">${current.blocks.map((block) => `<article class="paper block${block.enabled ? '' : ' off'}" data-id="${UI.esc(block.id)}">
-          <div class="handle" draggable="true" data-drag="${UI.esc(block.id)}" title="拖动排序">序</div>
+          <div class="handle" draggable="true" data-drag="${UI.esc(block.id)}" title="${UI.esc(UI.t('拖动排序'))}" aria-label="${UI.esc(UI.t('拖动排序'))}"><svg viewBox="0 0 12 18" width="12" height="18" aria-hidden="true"><circle cx="3.5" cy="3.5" r="1.35" fill="currentColor"/><circle cx="8.5" cy="3.5" r="1.35" fill="currentColor"/><circle cx="3.5" cy="9" r="1.35" fill="currentColor"/><circle cx="8.5" cy="9" r="1.35" fill="currentColor"/><circle cx="3.5" cy="14.5" r="1.35" fill="currentColor"/><circle cx="8.5" cy="14.5" r="1.35" fill="currentColor"/></svg></div>
           <div class="stack">
             <div class="qv-block-head">
               <input data-block="${UI.esc(block.id)}" data-key="name" value="${UI.esc(block.name)}">
@@ -388,16 +388,31 @@
         paint();
       };
       let fromId = null;
+      const clearDragState = () => {
+        host.querySelectorAll('.block.is-dragging,.block.is-drop-target').forEach((el) => el.classList.remove('is-dragging', 'is-drop-target'));
+      };
       host.querySelectorAll('[data-drag]').forEach((handle) => {
         handle.addEventListener('dragstart', (event) => {
           fromId = handle.dataset.drag;
           event.dataTransfer.effectAllowed = 'move';
+          handle.closest('.block')?.classList.add('is-dragging');
+        });
+        handle.addEventListener('dragend', () => {
+          fromId = null;
+          clearDragState();
         });
       });
       host.querySelectorAll('.block').forEach((blockEl) => {
-        blockEl.addEventListener('dragover', (event) => event.preventDefault());
+        blockEl.addEventListener('dragover', (event) => {
+          event.preventDefault();
+          if (fromId && blockEl.dataset.id !== fromId) blockEl.classList.add('is-drop-target');
+        });
+        blockEl.addEventListener('dragleave', (event) => {
+          if (!blockEl.contains(event.relatedTarget)) blockEl.classList.remove('is-drop-target');
+        });
         blockEl.addEventListener('drop', (event) => {
           event.preventDefault();
+          clearDragState();
           const toId = blockEl.dataset.id;
           if (!fromId || fromId === toId) return;
           const from = current.blocks.indexOf(Store.byId(current.blocks,fromId));
@@ -1228,9 +1243,13 @@
         const length = Math.hypot(dx, dy) || 1;
         const labelX = midX + (-dy / length) * 16;
         const labelY = midY + (dx / length) * 16;
-        return `<g data-edge="${UI.esc(edge.id)}"><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="transparent" stroke-width="16"/><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="#ff2bd6" stroke-width="1.6"/><text x="${labelX}" y="${labelY}" fill="#3dffe8" font-size="13" text-anchor="middle">${UI.esc(edge.label || '')}</text></g>`;
+        const selectedEdge = UI.state.sel.edge != null && Store.sameId(edge.id, UI.state.sel.edge);
+        return `<g data-edge="${UI.esc(edge.id)}"${selectedEdge ? ' data-selected="true"' : ''}><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="transparent" stroke-width="16"/><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="#ff2bd6" stroke-width="1.6"/><text data-no-translate x="${labelX}" y="${labelY}" fill="#3dffe8" font-size="13" text-anchor="middle">${UI.esc(edge.label || '')}</text></g>`;
       }).join('');
-      const nodes = graphData.nodes.map((node) => `<g data-node="${UI.esc(node.id)}" transform="translate(${node.x} ${node.y})" style="cursor:grab"><circle r="36" fill="#101820" stroke="#3dffe8"/><text text-anchor="middle" y="5" font-size="14" fill="#d6ff3f">${UI.esc(nodeLabel(node).slice(0, 4))}</text></g>`).join('');
+      const nodes = graphData.nodes.map((node) => {
+        const selectedNode = UI.state.sel.node != null && Store.sameId(node.id, UI.state.sel.node);
+        return `<g data-node="${UI.esc(node.id)}"${selectedNode ? ' data-selected="true"' : ''} transform="translate(${node.x} ${node.y})" style="cursor:grab"><circle r="36" fill="#101820" stroke="#3dffe8"/><text data-no-translate text-anchor="middle" y="5" font-size="14" fill="#d6ff3f">${UI.esc(nodeLabel(node).slice(0, 4))}</text></g>`;
+      }).join('');
       svg.innerHTML = edges + nodes;
       svg.querySelectorAll('[data-node]').forEach((nodeEl) => {
         nodeEl.onpointerdown = (event) => {
@@ -1268,7 +1287,11 @@
         };
       });
       svg.querySelectorAll('[data-edge]').forEach((edgeEl) => {
-        edgeEl.onclick = () => { UI.state.sel.edge = Store.byId(graphData.edges,edgeEl.dataset.edge)?.id; paintSide(); };
+        edgeEl.onclick = () => {
+          UI.state.sel.edge = Store.byId(graphData.edges,edgeEl.dataset.edge)?.id;
+          svg.querySelectorAll('[data-edge]').forEach((el) => el.toggleAttribute('data-selected', el === edgeEl));
+          paintSide();
+        };
       });
     };
     function paintEdgesOnly() {
@@ -1744,21 +1767,23 @@
       ['导入文件', '新建一条脚本，类型选 HTML。点导入，选择叙翎集导出的 HTML 记忆文件；如果导入只收 JSON，就把文件内容粘进脚本正文。'],
       ['启用面板', '保存并勾选启用。聊天旁边会出现这块 HTML 记忆面板。以后在叙翎集改完，重新导出，再替换同一条脚本的内容。'],
     ];
-    stage.innerHTML = `<div class="stack">
-      <section class="paper stack">
-        <div class="row">
-          <button type="button" class="btn" id="memory-import">导入 HTML</button>
-          <button type="button" class="btn btn-primary" id="memory-export">导出 HTML</button>
-        </div>
-        ${UI.field('记忆 HTML', `<textarea id="memory-html" rows="14">${UI.esc(lib.memoryHtml)}</textarea>`)}
-        <p class="help">这里写或贴 SillyTavern 记忆扩展用来显示的 HTML 面板。预览在下方，脚本跑在隔离框里。</p>
-        <div id="memory-assist"></div>
-      </section>
-      <section class="paper">
-        <h3>预览</h3>
-        <iframe id="memory-preview" class="memory-frame" sandbox="allow-scripts" title="HTML 记忆预览"></iframe>
-      </section>
-      <section class="paper stack">
+    stage.innerHTML = `<div class="stack qv-memory-page">
+      <div class="qv-memory-grid">
+        <section class="paper stack qv-memory-editor">
+          <div class="row qv-memory-actions">
+            <button type="button" class="btn" id="memory-import">导入 HTML</button>
+            <button type="button" class="btn btn-primary" id="memory-export">导出 HTML</button>
+          </div>
+          ${UI.field('记忆 HTML', `<textarea id="memory-html" rows="14">${UI.esc(lib.memoryHtml)}</textarea>`)}
+          <p class="help">这里写或贴 SillyTavern 记忆扩展用来显示的 HTML 面板。预览在下方，脚本跑在隔离框里。</p>
+          <div id="memory-assist"></div>
+        </section>
+        <section class="paper stack qv-memory-preview-card">
+          <h3>预览</h3>
+          <iframe id="memory-preview" class="memory-frame" sandbox="allow-scripts" title="HTML 记忆预览"></iframe>
+        </section>
+      </div>
+      <section class="paper stack qv-memory-guide">
         <h3>放进 SillyTavern</h3>
         <ol class="lesson">${steps.map(([title, body], index) => `<li><strong>${index + 1}. ${title}</strong> ${body}</li>`).join('')}</ol>
       </section>
@@ -1773,7 +1798,10 @@
     }
     function paint() {
       cancelPreview();
-      if (frame.isConnected) frame.srcdoc = area.value || '<p></p>';
+      if (!frame.isConnected) return;
+      if (area.value) { frame.srcdoc = area.value; return; }
+      const bg = getComputedStyle(frame).backgroundColor || '#1b151a';
+      frame.srcdoc = `<style>html,body{margin:0;height:100%;background:${bg};}</style>`;
     }
     area.addEventListener('input', () => {
       lib.memoryHtml = area.value;

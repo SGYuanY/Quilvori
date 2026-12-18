@@ -174,10 +174,23 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
         }
         if (id === 'graph') {
           const work = stage.querySelector('.work'), assist = stage.querySelector('.ai-assist');
+          const edgeText = stage.querySelector('#graph-svg [data-edge] text');
           layoutChecks.graphCanvasFirst = !!(work && assist && (work.compareDocumentPosition(assist) & Node.DOCUMENT_POSITION_FOLLOWING));
+          layoutChecks.graphEdgeText = !edgeText || (edgeText.hasAttribute('data-no-translate') && getComputedStyle(edgeText).paintOrder.includes('stroke'));
+        }
+        if (id === 'timeline') {
+          const items = [...stage.querySelectorAll('#tl .tl-item')].map(el => el.getBoundingClientRect());
+          layoutChecks.timelineStacked = items.length < 2 || items[1].top >= items[0].bottom - 1;
+          layoutChecks.timelineSummaryLocalized = TAI18n.load().lang !== 'en' || TAUI.t('摘要') === 'Summary';
+        }
+        if (id === 'memory') {
+          const frame = stage.querySelector('.qv-memory-grid #memory-preview.memory-frame');
+          layoutChecks.memoryDarkFrame = !!(frame && getComputedStyle(frame).backgroundColor !== 'rgb(255, 255, 255)');
         }
         if (id === 'prompts') {
+          const handle = stage.querySelector('#blocks .block .handle');
           layoutChecks.promptHead = !!stage.querySelector('#blocks .block .qv-block-head');
+          layoutChecks.promptGrip = !!(handle && handle.querySelector('svg') && getComputedStyle(handle).writingMode === 'horizontal-tb');
         }
         if (id === 'assets') {
           const card = stage.querySelector('.asset-card');
@@ -198,7 +211,12 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     assert.equal(result.layoutChecks.loreBoardFirst, true, lang + ' world-book board appears above auxiliary dock');
     assert.equal(result.layoutChecks.charBodyFirst, true, lang + ' character editor appears above auxiliary dock');
     assert.equal(result.layoutChecks.graphCanvasFirst, true, lang + ' graph canvas appears above AI assist');
+    assert.equal(result.layoutChecks.graphEdgeText, true, lang + ' graph edge labels stay untranslated with legible stroke halo');
+    assert.equal(result.layoutChecks.timelineStacked, true, lang + ' story journal entries stack vertically along the timeline rail');
+    assert.equal(result.layoutChecks.timelineSummaryLocalized, true, lang + ' story journal beat summary label is localized');
+    assert.equal(result.layoutChecks.memoryDarkFrame, true, lang + ' HTML memory uses dark-aware glass preview frame');
     assert.equal(result.layoutChecks.promptHead, true, lang + ' prompt block renders single-row header');
+    assert.equal(result.layoutChecks.promptGrip, true, lang + ' prompt block drag handle uses horizontal SVG grip across all locales');
     if (lang === 'zh' && result.layoutChecks.assetCard) {
       assert.ok(['头像', '表情', '背景'].includes(result.layoutChecks.assetCard.badge), 'localized asset badge ' + JSON.stringify(result.layoutChecks.assetCard));
       assert.ok(result.layoutChecks.assetCard.title.length > 0 && /KB$/.test(result.layoutChecks.assetCard.size), 'separated asset title and size');
@@ -234,5 +252,29 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     return {width: panel.clientWidth, content: panel.scrollWidth, actions: !!panel.querySelector('[data-persona-import]')};
   });
   assert.ok(dimensions.actions && dimensions.width > 0 && dimensions.content <= dimensions.width + 2, JSON.stringify(dimensions));
+  win.setContentSize(1280, 860);
+  const imageMotion = await run(async () => {
+    const prev = TAI18n.load().motion || 'full';
+    TAUI.go('assets');
+    try {
+      TAI18n.save({motion: 'full'}); TAI18n.apply();
+      await TAImageStudioPanel.open({mode: 'asset'});
+      const dialog = document.querySelector('dialog.image-studio[open]');
+      const fullCss = getComputedStyle(dialog);
+      const full = {name: fullCss.animationName, dur: parseFloat(fullCss.animationDuration)};
+      TAI18n.save({motion: 'gentle'}); TAI18n.apply();
+      const gentleDur = parseFloat(getComputedStyle(dialog).animationDuration);
+      TAI18n.save({motion: 'off'}); TAI18n.apply();
+      const offName = getComputedStyle(dialog).animationName;
+      TAImageStudioPanel.close();
+      return {full, gentleDur, offName};
+    } finally {
+      TAImageStudioPanel.close();
+      TAI18n.save({motion: prev}); TAI18n.apply();
+    }
+  });
+  assert.equal(imageMotion.full.name, 'qv-is-dialog-in', 'image studio uses restrained glass entrance in full motion');
+  assert.ok(imageMotion.full.dur > 0 && imageMotion.gentleDur > imageMotion.full.dur, 'gentle motion slows image studio entrance: ' + JSON.stringify(imageMotion));
+  assert.equal(imageMotion.offName, 'none', 'off motion disables image studio entrance animation');
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

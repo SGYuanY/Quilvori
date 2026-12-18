@@ -7973,6 +7973,291 @@ body.room-theme #stage[data-route="characters"] .ws-form-heading .row > .qv-copi
   padding: 5px 14px;
 }
 
+/* --- 24.4 Older Modules Glass Hierarchy, Multilingual Layout & Restrained Micro-Motion --- */
+/* Compact AI Assist panels on secondary workspaces so primary editors sit higher above the fold */
+body.room-theme #stage:is([data-route="timeline"], [data-route="script"], [data-route="graph"], [data-route="memory"]) .ai-assist {
+  padding: 13px 15px;
+  gap: 8px;
+}
+
+body.room-theme #stage:is([data-route="timeline"], [data-route="script"], [data-route="graph"], [data-route="memory"]) .ai-assist textarea {
+  min-height: 62px;
+}
+
+/* 1. Story Journal (timeline): true vertical rail, glass entry cards & smooth selection micro-motion */
+body.room-theme #stage[data-route="timeline"] .timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-left: 14px;
+  padding-left: 20px;
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 15px;
+  text-align: start;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--line) 84%, transparent);
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--paper-2) 76%, var(--paper)),
+    var(--paper)
+  );
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.06), 0 6px 18px rgba(0, 0, 0, 0.14);
+  cursor: var(--cursor-hot);
+  overflow-wrap: anywhere;
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 200ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item::before {
+  left: -25px;
+  top: 17px;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item:hover {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 44%, var(--line));
+  transform: translateX(2px);
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.09), 0 10px 22px rgba(0, 0, 0, 0.2);
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 64%, var(--line));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--brass, #d6b680) 14%, var(--paper-2)),
+    var(--paper)
+  );
+  box-shadow:
+    inset 0 1px rgba(255, 255, 255, 0.12),
+    0 0 0 1px color-mix(in srgb, var(--brass, #d6b680) 28%, transparent),
+    0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item[aria-pressed="true"]::before {
+  transform: scale(1.22);
+  box-shadow: 0 0 0 4px var(--bg), 0 0 16px color-mix(in srgb, var(--qv-glow-gold) 72%, transparent);
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item > small {
+  display: block;
+  font-size: calc(11.5px * var(--ui-scale, 1));
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item > strong {
+  display: block;
+  font-size: calc(14px * var(--ui-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.38;
+}
+
+body.room-theme #stage[data-route="timeline"] .tl-item > p {
+  margin: 2px 0 0;
+  font-size: calc(12.5px * var(--ui-scale, 1));
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 2. Relationship Graph (graph): crisp edge label legibility halo & restrained node/edge feedback */
+body.room-theme #graph-svg [data-edge] text {
+  paint-order: stroke;
+  stroke: color-mix(in srgb, var(--lacquer, #101820) 94%, #080d14);
+  stroke-width: 6px;
+  stroke-linejoin: round;
+  transition: fill 160ms ease;
+}
+
+body.room-theme #graph-svg [data-edge] line:nth-of-type(2) {
+  transition: stroke 160ms ease, stroke-width 160ms ease, opacity 160ms ease;
+}
+
+body.room-theme #graph-svg [data-edge][data-selected="true"] line:nth-of-type(2) {
+  stroke: var(--qv-glow-gold, var(--brass));
+  stroke-width: 2.8;
+  opacity: 1;
+}
+
+body.room-theme #graph-svg [data-edge][data-selected="true"] text {
+  fill: var(--qv-glow-gold, #f3d79b);
+  font-weight: 600;
+}
+
+body.room-theme #graph-svg [data-node][data-selected="true"] circle {
+  stroke: var(--qv-glow-gold, var(--brass));
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--qv-glow-gold) 52%, transparent));
+}
+
+body.room-theme #stage[data-route="graph"] .graph-side {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--paper-2) 78%, var(--paper)),
+    var(--paper)
+  );
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.07), 0 12px 26px rgba(0, 0, 0, 0.18);
+}
+
+/* 3. HTML Memory (memory): balanced 2-column glass studio & dark-aware preview frame */
+body.room-theme #stage[data-route="memory"] .qv-memory-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 14px;
+  align-items: start;
+}
+
+body.room-theme #stage[data-route="memory"] .qv-memory-preview-card {
+  position: sticky;
+  top: 10px;
+}
+
+body.room-theme #stage[data-route="memory"] .qv-memory-preview-card > h3,
+body.room-theme #stage[data-route="memory"] .qv-memory-guide > h3 {
+  margin: 0;
+  font-size: calc(15px * var(--ui-scale, 1));
+  font-weight: 600;
+}
+
+body.room-theme #stage[data-route="memory"] .qv-memory-guide .lesson {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+body.room-theme #stage[data-route="memory"] .memory-frame {
+  width: 100%;
+  min-height: 360px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--brass, #d6b680) 20%, var(--line));
+  background: color-mix(in srgb, var(--control-bg, var(--lacquer)) 92%, transparent);
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.05);
+  transition: border-color 180ms ease, box-shadow 200ms ease;
+}
+
+body.room-theme #stage[data-route="memory"] .memory-frame:hover {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 40%, var(--line));
+}
+
+@container workspace (max-width: 900px) {
+  body.room-theme #stage[data-route="memory"] .qv-memory-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body.room-theme #stage[data-route="memory"] .qv-memory-preview-card {
+    position: static;
+  }
+}
+
+/* 4. Prompt Blocks (prompts): language-neutral 6-dot grip & restrained drag/toggle motion */
+body.room-theme #stage[data-route="prompts"] .block .handle {
+  writing-mode: horizontal-tb;
+  letter-spacing: 0;
+  width: 32px;
+  height: 34px;
+  padding: 0;
+  align-self: start;
+  margin-top: 1px;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+body.room-theme #stage[data-route="prompts"] .block .handle:active {
+  cursor: grabbing;
+  transform: scale(0.95);
+}
+
+body.room-theme #stage[data-route="prompts"] .block {
+  transition: border-color 160ms ease, opacity 180ms ease, box-shadow 180ms ease;
+}
+
+body.room-theme #stage[data-route="prompts"] .block.is-dragging {
+  opacity: 0.56;
+  border-style: dashed;
+}
+
+body.room-theme #stage[data-route="prompts"] .block.is-drop-target {
+  border-color: color-mix(in srgb, var(--qv-glow-gold, var(--brass)) 72%, var(--line));
+  box-shadow:
+    inset 0 1px rgba(255, 255, 255, 0.12),
+    0 0 0 2px color-mix(in srgb, var(--qv-glow-gold, var(--brass)) 26%, transparent),
+    0 12px 24px rgba(0, 0, 0, 0.22);
+}
+
+body.room-theme #stage[data-route="prompts"] #order-preview li {
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.room-theme #stage[data-route="prompts"] #order-preview li:hover {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 40%, var(--line));
+  transform: translateX(2px);
+}
+
+/* 5. Group Script (script): glass speaker pills, elevated beat cards & editorial preview sheet */
+body.room-theme #stage[data-route="script"] .ai-assist fieldset {
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--control-bg, var(--paper-2)) 52%, transparent);
+}
+
+body.room-theme #stage[data-route="script"] .ai-assist fieldset .check {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 72%, transparent);
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+body.room-theme #stage[data-route="script"] .ai-assist fieldset .check:has(input:checked) {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 56%, var(--line));
+  background: color-mix(in srgb, var(--brass, #d6b680) 16%, var(--paper-2));
+  color: var(--ink);
+}
+
+body.room-theme #stage[data-route="script"] #beats > article.paper {
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  background: linear-gradient(
+    158deg,
+    color-mix(in srgb, var(--paper-2) 76%, var(--paper)),
+    var(--paper)
+  );
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.06), 0 8px 20px rgba(0, 0, 0, 0.14);
+  transition: border-color 180ms ease, box-shadow 200ms ease;
+}
+
+body.room-theme #stage[data-route="script"] #beats > article.paper:hover {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 40%, var(--line));
+}
+
+body.room-theme #stage[data-route="script"] .script-page {
+  border: 1px solid color-mix(in srgb, var(--brass, #d6b680) 22%, var(--line));
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.07), 0 12px 26px rgba(0, 0, 0, 0.18);
+}
+
+body.room-theme #stage[data-route="script"] .script-line {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line) 66%, transparent);
+  border-inline-start: 3px solid color-mix(in srgb, var(--brass, #d6b680) 54%, var(--line));
+  background: color-mix(in srgb, var(--paper-2) 64%, transparent);
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+body.room-theme #stage[data-route="script"] .script-line:hover {
+  border-color: color-mix(in srgb, var(--brass, #d6b680) 38%, var(--line));
+}
+
 /* Section 24 Motion Guards */
 html[data-motion="off"] :is(
   .paper,
@@ -8037,7 +8322,19 @@ html[data-motion="off"] :is(
   input[type="checkbox"],
   input[type="checkbox"]::after,
   .nav .rail-char,
-  .desk-resume
+  .desk-resume,
+  #stage[data-route="timeline"] .tl-item,
+  #stage[data-route="timeline"] .tl-item::before,
+  #stage[data-route="prompts"] .block,
+  #stage[data-route="prompts"] .block .handle,
+  #stage[data-route="prompts"] #order-preview li,
+  #stage[data-route="memory"] .memory-frame,
+  #stage[data-route="script"] #beats > article.paper,
+  #stage[data-route="script"] .script-line,
+  #stage[data-route="script"] .ai-assist fieldset .check,
+  #graph-svg [data-node] circle,
+  #graph-svg [data-edge] line,
+  #graph-svg [data-edge] text
 ) {
   transition: none !important;
   animation: none !important;
@@ -8054,7 +8351,19 @@ html[data-motion="off"] :is(
     input[type="checkbox"],
     input[type="checkbox"]::after,
     .nav .rail-char,
-    .desk-resume
+    .desk-resume,
+    #stage[data-route="timeline"] .tl-item,
+    #stage[data-route="timeline"] .tl-item::before,
+    #stage[data-route="prompts"] .block,
+    #stage[data-route="prompts"] .block .handle,
+    #stage[data-route="prompts"] #order-preview li,
+    #stage[data-route="memory"] .memory-frame,
+    #stage[data-route="script"] #beats > article.paper,
+    #stage[data-route="script"] .script-line,
+    #stage[data-route="script"] .ai-assist fieldset .check,
+    #graph-svg [data-node] circle,
+    #graph-svg [data-edge] line,
+    #graph-svg [data-edge] text
   ) {
     transition: none !important;
     animation: none !important;

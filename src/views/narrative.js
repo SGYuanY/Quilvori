@@ -255,9 +255,13 @@
         const length = Math.hypot(dx, dy) || 1;
         const labelX = midX + (-dy / length) * 16;
         const labelY = midY + (dx / length) * 16;
-        return `<g data-edge="${UI.esc(edge.id)}"><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="transparent" stroke-width="16"/><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="#ff2bd6" stroke-width="1.6"/><text x="${labelX}" y="${labelY}" fill="#3dffe8" font-size="13" text-anchor="middle">${UI.esc(edge.label || '')}</text></g>`;
+        const selectedEdge = UI.state.sel.edge != null && Store.sameId(edge.id, UI.state.sel.edge);
+        return `<g data-edge="${UI.esc(edge.id)}"${selectedEdge ? ' data-selected="true"' : ''}><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="transparent" stroke-width="16"/><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="#ff2bd6" stroke-width="1.6"/><text data-no-translate x="${labelX}" y="${labelY}" fill="#3dffe8" font-size="13" text-anchor="middle">${UI.esc(edge.label || '')}</text></g>`;
       }).join('');
-      const nodes = graphData.nodes.map((node) => `<g data-node="${UI.esc(node.id)}" transform="translate(${node.x} ${node.y})" style="cursor:grab"><circle r="36" fill="#101820" stroke="#3dffe8"/><text text-anchor="middle" y="5" font-size="14" fill="#d6ff3f">${UI.esc(nodeLabel(node).slice(0, 4))}</text></g>`).join('');
+      const nodes = graphData.nodes.map((node) => {
+        const selectedNode = UI.state.sel.node != null && Store.sameId(node.id, UI.state.sel.node);
+        return `<g data-node="${UI.esc(node.id)}"${selectedNode ? ' data-selected="true"' : ''} transform="translate(${node.x} ${node.y})" style="cursor:grab"><circle r="36" fill="#101820" stroke="#3dffe8"/><text data-no-translate text-anchor="middle" y="5" font-size="14" fill="#d6ff3f">${UI.esc(nodeLabel(node).slice(0, 4))}</text></g>`;
+      }).join('');
       svg.innerHTML = edges + nodes;
       svg.querySelectorAll('[data-node]').forEach((nodeEl) => {
         nodeEl.onpointerdown = (event) => {
@@ -295,7 +299,11 @@
         };
       });
       svg.querySelectorAll('[data-edge]').forEach((edgeEl) => {
-        edgeEl.onclick = () => { UI.state.sel.edge = Store.byId(graphData.edges,edgeEl.dataset.edge)?.id; paintSide(); };
+        edgeEl.onclick = () => {
+          UI.state.sel.edge = Store.byId(graphData.edges,edgeEl.dataset.edge)?.id;
+          svg.querySelectorAll('[data-edge]').forEach((el) => el.toggleAttribute('data-selected', el === edgeEl));
+          paintSide();
+        };
       });
     };
     function paintEdgesOnly() {
