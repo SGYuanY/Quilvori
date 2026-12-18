@@ -101,6 +101,16 @@ async function exercise() {
   },selectors.file,source);
   await waitFor(()=>run(sel=>document.querySelector(sel)?.value==='Twilight Index',selectors.name),'loaded authored theme');
   assert.equal(await run(()=>!!document.querySelector('.qv-theme-split .qv-theme-preview-pane [data-workshop-preview]')),true,'3-zone theme studio preview pane');
+  const previewButtons=await run(async()=>{
+    const prev=TAI18n.load().lang;
+    try{
+      TAI18n.save({lang:'en'});TAI18n.apply();await document.fonts.ready;
+      return [...document.querySelectorAll('.qv-theme-preview-pane .theme-actions .btn:not([hidden])')].map(el=>({
+        text:el.textContent.trim(),clientWidth:el.clientWidth,scrollWidth:el.scrollWidth,
+      }));
+    }finally{TAI18n.save({lang:prev});TAI18n.apply();}
+  });
+  assert.ok(previewButtons.length>=2 && previewButtons.every(b=>b.clientWidth>0 && b.scrollWidth<=b.clientWidth+1),'theme preview action buttons wrap without horizontal clipping: '+JSON.stringify(previewButtons));
   await fill(selectors.author,credit);
   await fill(selectors.post,post);
   await fill(selectors.ink,'#dcaaff');

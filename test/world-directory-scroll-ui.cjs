@@ -21,7 +21,7 @@ suite('world-directory-scroll', async ({open,run,wait,input,click,key,win}) => {
   const frames = () => run(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   win.webContents.debugger.attach('1.3');
   try {
-    for (const [width,height,count,lang,scale] of [[1280,900,42,'zh',1],[900,660,123,'en',1.2],[390,844,123,'ru',1.2]]) {
+    for (const [width,height,count,lang,scale] of [[1440,900,42,'en',1],[1280,900,42,'zh',1],[900,660,123,'en',1.2],[390,844,123,'ru',1.2]]) {
       win.setContentSize(width,height);
       await run(async (count,lang,scale)=>{
         TAI18n.save({lang,scale}); TAI18n.apply();
@@ -36,6 +36,19 @@ suite('world-directory-scroll', async ({open,run,wait,input,click,key,win}) => {
         document.querySelector('.board').scrollIntoView({block:'start'});
       },count,lang,scale);
       await frames();
+      const selectors=await run(()=>{
+        const labels=[...document.querySelectorAll('.qc-book-selectors > label')].map(el=>el.getBoundingClientRect());
+        const actions=document.querySelector('.qc-book-actions').getBoundingClientRect();
+        const overlap=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1;
+        return {
+          widths:labels.map(r=>r.width),
+          labelOverlap:labels.length===2 && overlap(labels[0],labels[1]),
+          actionOverlap:labels.some(r=>overlap(r,actions)),
+        };
+      });
+      assert.ok(selectors.widths.every(w=>w>=100),'world-book selectors stay usable at '+width+'px ('+lang+'): '+JSON.stringify(selectors.widths));
+      assert.equal(selectors.labelOverlap,false,'world-book selector labels do not overlap at '+width+'px ('+lang+')');
+      assert.equal(selectors.actionOverlap,false,'world-book selectors do not overlap actions at '+width+'px ('+lang+')');
       const initial=await bounds();
       assert.equal(initial.pager===null,count<=50);
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{

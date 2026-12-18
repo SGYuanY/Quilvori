@@ -137,7 +137,9 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
     await wait(()=>!NIJANStudio.running() && document.querySelector('#ai-status').textContent.includes(TAUI.t('pair.tooLarge')),'feedback size limit');
     assert.equal(requests.length,beforeLimit);
     await input(pair+' [data-pair-followup]','');
-    await click('[data-mode=create]');await input('#ai-brief','A keeper and a signal manual.');
+    await click('[data-mode=create]');
+    assert.equal(await run(()=>document.querySelector('.ai-creation-conversation .help')?.textContent.trim()),await run(()=>TAUI.t('有想法就直接说，边聊边把稿子改顺。')),'empty creation conversation hint is localized');
+    await input('#ai-brief','A keeper and a signal manual.');
     await run(()=>{for(const e of document.querySelectorAll('[data-module]'))if(e.checked!==['character','world','backup'].includes(e.dataset.module))e.click();});
     const actor={character:{name:'New keeper',description:'Initial handwriting'}};
     const world={world:{name:'Signals',entries:[{comment:'Call',content:'One bell.',keys:['call']}]}};
