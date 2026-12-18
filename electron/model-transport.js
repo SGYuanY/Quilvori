@@ -49,6 +49,16 @@ async function checkRedirect(response) {
   }
 }
 
+// Date.parse alone accepts arbitrary local dates and normalizes impossible days.
+// Round-trip HTTP dates before forwarding anything from this header over IPC.
+function validRetryAfter(value) {
+  if (typeof value!=='string' || !value || value.length>64) return false;
+  if (/^\d+$/.test(value)) return true;
+  if (value.length!==29) return false;
+  const date=new Date(value);
+  return Number.isFinite(date.getTime()) && date.toUTCString()===value;
+}
+
 function serviceAccount(json) {
   try {
     if (typeof json!=='string' || json.length>65536) throw Error();
@@ -209,8 +219,10 @@ function createModelTransport({fetchImpl=globalThis.fetch,now=Date.now,tokenTime
         fail('too-large');
       }
       // The client decodes UTF-8 across chunk boundaries, including on non-2xx responses.
-      send({type:'headers',status:response.status,statusText:response.statusText,
-        headers:{'content-type':response.headers.get('content-type') || ''}});
+      const headers={'content-type':response.headers.get('content-type') || ''};
+      const retryAfter=response.headers.get('retry-after');
+      if (validRetryAfter(retryAfter)) headers['retry-after']=retryAfter;
+      send({type:'headers',status:response.status,statusText:response.statusText,headers});
       let received=0;
       if (response.body) for await (const bytes of response.body) {
         signal.throwIfAborted();

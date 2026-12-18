@@ -41,13 +41,13 @@
     return raw;
   }
   async function save(theme,{activate=false,asset=null,original=null}={}){
-    const lib=structuredClone(ui().state.lib);
+    const lib=structuredClone(ui().state.lib),store=root.TAStore;
     ui().ensureTheme(lib);
     const row=structuredClone(theme);
-    const prior=original && lib.themes.find(item=>item.id===original.id);
-    if(original && JSON.stringify(prior)!==JSON.stringify(original))throw new Error('主题已在其他位置更改，请重新打开。');
-    row.id=prior?.id || root.TAStore.uid('theme');
-    const names=new Set(lib.themes.filter(item=>item.id!==row.id).map(item=>item.name)),base=row.name.trim();
+    const prior=original && store.byId(lib.themes,original.id);
+    if(original && !store.sameValue(prior,original))throw new Error('主题已在其他位置更改，请重新打开。');
+    row.id=prior?.id ?? store.uid('theme');
+    const names=new Set(lib.themes.filter(item=>!store.sameId(item.id,row.id)).map(item=>item.name)),base=row.name.trim();
     if(!base)throw new Error('请输入主题名称。');
     row.name=base;
     for(let n=2;names.has(row.name);n++)row.name=base+' ('+n+')';
@@ -56,19 +56,24 @@
     if(asset){
       const match=lib.assets.find(item=>item.kind==='background' && item.dataUrl===asset.dataUrl);
       if(!match)lib.assets.push(structuredClone(asset));
-      row.backgroundAssetId=(match || asset).id;
+      row.backgroundAssetId=(match ?? asset).id;
     }
-    if(row.backgroundAssetId && !lib.assets.some(item=>item.id===row.backgroundAssetId && root.TAThemeAppearance.wallpaperUrl(item)))row.backgroundAssetId='';
+    if(row.backgroundAssetId!=null && row.backgroundAssetId!==''){
+      const background=store.byId(lib.assets,row.backgroundAssetId);
+      row.backgroundAssetId=root.TAThemeAppearance.wallpaperUrl(background)?background.id:'';
+    }
     if(prior)lib.themes[lib.themes.indexOf(prior)]=row;else lib.themes.push(row);
     if(activate)lib.activeThemeId=row.id;
+    const active=store.byId(lib.themes,lib.activeThemeId);
+    if(!active)throw new Error('主题已在其他位置更改，请重新打开。');
     await ui().commitLibrary(lib);
-    if(activate || prior?.id===lib.activeThemeId)ui().applyTheme();
+    if(active===row)ui().applyTheme();
     return row;
   }
   async function select(id){
-    if(id===ui().state.lib.activeThemeId)return;
     const library=ui().state.lib,theme=root.TAStore.byId(library.themes,id);
     if(!theme)throw new Error('主题已在其他位置更改，请重新打开。');
+    if(root.TAStore.sameId(theme.id,library.activeThemeId))return;
     await ui().commitLibrary({...library,activeThemeId:theme.id},[],false,null,{scopes:[['activeThemeId']]});
     ui().applyTheme();
   }
@@ -77,7 +82,7 @@
     const s=host.style,a=root.TAThemeFormat.sanitizeAppearance(theme.appearance),v=theme.vars;
     for(const [key,value] of Object.entries({bg:v.bg,paper:v.paper,ink:v.ink,accent:v.accent,line:a.borderColor||v.accent,
       user:a.userTint||v.lacquer,bot:a.botTint||v.paper,opacity:a.panelOpacity??1,chat:a.chatOpacity??1,blur:(a.blur||0)+'px',scale:v.fontScale||1}))s.setProperty('--sample-'+key,value);
-    const url=root.TAThemeAppearance.wallpaperUrl(asset || ui().state.lib.assets.find(item=>item.id===theme.backgroundAssetId));
+    const url=root.TAThemeAppearance.wallpaperUrl(asset ?? root.TAStore.byId(ui().state.lib.assets,theme.backgroundAssetId));
     host.style.backgroundImage=url?'url("'+url+'")':'';
     const board=el('div',undefined,'theme-sample-window'),head=el('div',undefined,'theme-sample-head');
     const title=el('strong',theme.name);title.dataset.noTranslate='';head.append(title);board.append(head);
@@ -89,8 +94,8 @@
   function backgroundOptions(select,selected,extra){
     select.replaceChildren(new Option(tr('无壁纸'),''));
     for(const a of ui().state.lib.assets)if(root.TAThemeAppearance.wallpaperUrl(a)){const op=new Option(a.name,a.id);op.dataset.noTranslate='';select.add(op);}
-    if(extra && ![...select.options].some(op=>op.value===extra.id)){const op=new Option(extra.name,extra.id);op.dataset.noTranslate='';select.add(op);}
-    select.value=selected || '';
+    if(extra && ![...select.options].some(op=>root.TAStore.sameId(op.value,extra.id))){const op=new Option(extra.name,extra.id);op.dataset.noTranslate='';select.add(op);}
+    select.value=String(selected ?? '');
   }
   function mountSettings(host,afterSelect){
     const esc=ui().esc;
@@ -114,7 +119,13 @@
       const file=e.target.files[0];if(!file || saving)return;e.target.value='';reset();const n=version;
       try{const theme=await fromFile(file);if(n!==version || !host.isConnected)return;pending=theme;paint();}catch(ex){if(n===version)say(ex);}
     };
-    bg.onchange=()=>{if(pending){version++;reading=false;saveButton.disabled=false;if(asset?.id!==bg.value)asset=null;pending.backgroundAssetId=bg.value;paint();}};
+    bg.onchange=()=>{
+      if(!pending)return;
+      version++;reading=false;saveButton.disabled=false;
+      if(!root.TAStore.sameId(asset?.id,bg.value))asset=null;
+      pending.backgroundAssetId=asset?.id ?? root.TAStore.byId(ui().state.lib.assets,bg.value)?.id ?? '';
+      paint();
+    };
     get('[data-theme-wallpaper]').onchange=async e=>{
       const file=e.target.files[0];if(!file || !pending || saving)return;e.target.value='';const n=++version;
       reading=true;saveButton.disabled=true;err.textContent='';

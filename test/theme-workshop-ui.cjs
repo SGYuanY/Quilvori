@@ -149,6 +149,51 @@ async function exercise() {
   await win.loadFile(path.join(__dirname,'..','index.html'));
   await waitFor(()=>run(()=>!!window.TAUI?.state.lib),'restored home');
   assert.equal(await run(()=>TAUI.state.lib.themes.find(item=>item.name==='Twilight Index').raw.custom_css),source.custom_css);
+  // D14 D15. The active theme is deliberately second. Neither its nor the
+  // wallpaper's reference type has to match the type on the stored row.
+  for(const [id,ref] of [[0,0],[0,'0'],['0',0],['0','0'],[7,'7']]){
+    const snapshot=await run(async(id,ref)=>{
+      const make=name=>TAThemeLibrary.fromText(JSON.stringify({name,main_text_color:'#ffeedf',blur_tint_color:'#393742'}),'theme.json');
+      const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;
+      canvas.getContext('2d').fillRect(5,5,50,80);
+      const asset={id,kind:'background',name:'Wallpaper.webp',mime:'image/webp',dataUrl:canvas.toDataURL('image/webp')};
+      const lib=TAStore.emptyLibrary();lib.assets=[asset];
+      lib.themes=[{...make('First'),id:'first'},{...make('Active'),id,backgroundAssetId:ref}];lib.activeThemeId=ref;
+      await TAUI.commitLibrary(lib,[],true);TAUI.applyTheme();TAUI.go('themes');TAUI.renderStage();
+      const selected=TAUI.ensureTheme();
+      const valid=()=>document.body.classList.contains('st-theme-wallpaper') &&
+        getComputedStyle(document.body).getPropertyValue('--st-wallpaper').includes(asset.dataUrl);
+      const initial=[selected.id,TAUI.state.lib.activeThemeId,valid(),document.querySelector('[data-workshop-name]').value,
+        document.querySelector('[data-workshop-background]').value,
+        document.querySelector('[data-workshop-preview]').style.backgroundImage.includes(asset.dataUrl),
+        document.querySelector('[data-saved-theme="'+id+'"]').getAttribute('aria-pressed')];
+      await TAThemeLibrary.select('first');const hidden=!valid() && !document.body.style.getPropertyValue('--st-wallpaper');
+      await TAThemeLibrary.select(String(id));
+      return [...initial,hidden,valid()];
+    },id,ref);
+    assert.deepEqual(snapshot,[id,ref,true,'Active',String(id),true,'true',true,true]);
+    await fill(selectors.author,'Zero owner');await click(selectors.save);
+    await waitFor(()=>run(()=>!TAThemeWorkshop.unsaved() && TAUI.state.lib.themes[1].author==='Zero owner'),'ordinary active theme save');
+    assert.deepEqual(await run(async()=>{
+      const {library}=await TALibraryDB.readCommittedLibrary(),active=TAStore.byId(library.themes,library.activeThemeId);
+      return [library.themes.length,active.id,active.name,library.activeThemeId,library.assets.length,library.assets[0].id,
+        TAStore.sameId(active.backgroundAssetId,library.assets[0].id),document.body.classList.contains('st-theme-wallpaper')];
+    }),[2,id,'Active',id,1,id,true,true]);
+    await fill('[data-workshop-background]','','change');await fill('[data-workshop-background]',String(id),'change');
+    await click('[data-workshop-apply]');
+    await waitFor(()=>run(()=>!TAThemeWorkshop.unsaved() && !!document.body.style.getPropertyValue('--st-wallpaper')),'save and apply wallpaper');
+    const exported=await download(selectors.export);
+    assert.equal(exported.name,'Active');
+    await run(()=>TAUI.go('backup'));
+    const saved=await download('#save-backup');
+    assert.deepEqual([saved.library.activeThemeId,saved.library.themes[1].id,saved.library.themes[1].backgroundAssetId,
+      saved.library.assets[0].id],[id,id,id,id]);
+    await win.loadFile(path.join(__dirname,'..','index.html'));
+    await waitFor(()=>run(()=>!!window.TAUI?.state.lib && !!document.body.style.getPropertyValue('--st-wallpaper')),'restored CSS');
+    assert.ok(await run(()=>document.body.classList.contains('st-theme-wallpaper') &&
+      document.body.style.getPropertyValue('--st-wallpaper').includes(TAUI.state.lib.assets[0].dataUrl)));
+  }
+  console.log('D14 D15 · four numeric/string zero combinations and nonzero control preserve active theme, selection, CSS, save, export and reload.');
   assert.deepEqual(requests,[]);
   console.log('Theme authoring, native JSON and backup round trips, and the two-profile desktop ST connection passed.');
   app.exit(0);

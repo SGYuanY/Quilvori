@@ -1,6 +1,7 @@
 /* Apply only the display settings supported by Quilvori. The saved theme is never changed here. */
 (function (root) {
   'use strict';
+  const store = typeof module !== 'undefined' && module.exports ? require('./store') : root.TAStore;
   const cachedWallpapers = new WeakMap();
   const propertyPrefix = '--st-';
   let applied = new Map();
@@ -69,7 +70,9 @@
       const bg = color(palette.bg,'#20232b').slice(0,7), paper = color(palette.paper,bg).slice(0,7);
       const rail = color(palette.lacquer,bg).slice(0,7), ink = color(palette.ink,'#eeeeee');
       const accent = color(palette.accent,ink).slice(0,7);
-      if (theme.backgroundAssetId) image = wallpaperUrl(library?.assets?.find(asset => asset.id === theme.backgroundAssetId));
+      if (theme.backgroundAssetId != null && theme.backgroundAssetId !== '') {
+        image = wallpaperUrl(store.byId(library?.assets,theme.backgroundAssetId));
+      }
       const panelOpacity = bounded(appearance.panelOpacity,.93,1);
       const chatOpacity = bounded(appearance.chatOpacity,.86,1);
       // The wallpaper sits beneath one continuous ink wash. Both extremes bound every possible picture pixel.

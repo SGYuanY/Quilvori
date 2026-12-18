@@ -7,7 +7,8 @@
   interface Key {kind: string; id: Id;}
   interface Hint extends Key {name: string; hash?: string; mayKeepExisting?: boolean;}
   interface Target {kind: string; id?: Id; name?: string; bookId?: Id;}
-  interface Finding {reason: string; target: Target; field?: string; relatedId?: Id; sourceBook?:{id:Id;name:string} | null;}
+  interface Finding {reason: string; target: Target; field?: string; fileName?: string; relatedId?: Id; sourceBook?:{id:Id;name:string} | null;}
+  interface ImageSource {id?:Id;src?:Fields;owners:{target:Target;field:string;fileName?:string}[];}
   interface Library extends Fields {characters: Item[]; personas: Item[]; worldBooks: Item[]; assets: Item[]; stickerPacks: Item[]; dialogueTests: Item[];quickReplySets:Item[];regexScripts:Item[];
     groups: Item[]; chats: Item[]; graph:{nodes:Item[];edges:Item[]}; timeline:{notes:Item[];beats:Item[]}; themes:Item[];settings:Fields;}
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
@@ -42,16 +43,18 @@
   // for all its owners, and a single-work restore skips unrelated images.
   function imageReferences(saved:Library,scope?:Key[]){
     const selected=scope && new Set(scope.map(key));
-    const sources=new Map<string,{id:Id;src:Item|undefined;owners:{target:Target;field:string}[]}>();
+    const sources=new Map<string,ImageSource>(),linkedPacks=new Set<string>();
     const assets=index(saved.assets);
     function add(where:Target,field:string,id:unknown){
       if(!isId(id) || (selected && !selected.has(key({kind:'assets',id})) &&
           !(where.id!=null && selected.has(key({kind:where.kind,id:where.id})))))return;
-      const token=String(id),source=sources.get(token) || {id,src:assets.get(token),owners:[]};
+      const token=String(id),src=assets.get(token),source=sources.get(token) || {id:src?.id ?? id,src,owners:[]};
       source.owners.push({target:where,field});sources.set(token,source);
     }
     for(const kind of ['characters','personas','worldBooks','themes'] as const)for(const row of saved[kind]){
       const where=target(kind,row);
+      if((kind==='characters' || kind==='worldBooks') && selected?.has(key({kind,id:row.id})) && isId(row.stickerPackId))
+        linkedPacks.add(String(row.stickerPackId));
       if(kind==='worldBooks')add(where,'coverAssetId',row.coverAssetId);
       else if(kind==='themes')add(where,'backgroundAssetId',row.backgroundAssetId);
       else{
@@ -62,12 +65,24 @@
       }
     }
     add({kind:'library'},'settings.chatBackgroundAssetId',saved.settings.chatBackgroundAssetId);
-    return sources;
+    // Visit embedded images once per pack even if several selected cards and
+    // books share it. Keep a separate finding address for every sticker.
+    const images=[...sources.values()];
+    for(const pack of saved.stickerPacks){
+      if(selected && !selected.has(key({kind:'stickerPacks',id:pack.id})) && !linkedPacks.has(String(pack.id)))continue;
+      const where=target('stickerPacks',pack);
+      if(Array.isArray(pack.stickers))pack.stickers.forEach((sticker:unknown,i)=>{
+        const src=fields(sticker)?sticker:{};
+        const fileName=typeof src.name==='string'?src.name:undefined;
+        images.push({src,owners:[{target:where,field:'stickers['+i+']',fileName}]});
+      });
+    }
+    return images;
   }
   async function readback(expected:Library,saved:Library,options:Options={},fallback?:(image:Blob)=>Promise<boolean>,signal?:AbortSignal){
     const sources=imageReferences(saved,options.scope),result=compare(expected,saved,options,sources);
     const decoded=new Map<string,boolean>();
-    for(const {src,owners} of sources.values()){
+    for(const {id,src,owners} of sources){
       signal?.throwIfAborted();
       if(!src)continue; // The ordinary reference check already reports a missing asset.
       const data=src.dataUrl;
@@ -75,11 +90,15 @@
       if(typeof data!=='string' || !data.trim())reason='imageEmpty';
       else{
         let usable=decoded.get(data);
-        if(usable===undefined){usable=await app.TAPortraitImage.readable(data,fallback,signal);decoded.set(data,usable);}
+        if(usable===undefined){
+          usable=await app.TAPortraitImage.readable(data,fallback,signal);
+          signal?.throwIfAborted();
+          decoded.set(data,usable);
+        }
         if(usable)continue;
         reason='imageUnreadable';
       }
-      for(const owner of owners)result.attention.push({...owner,reason,relatedId:src.id});
+      for(const owner of owners)result.attention.push({...owner,reason,...(id!=null?{relatedId:id}:{})});
     }
     return result;
   }
@@ -120,7 +139,7 @@
     const includes=(kind:string,id:Id)=>!selected || selected.has(key({kind,id}));
     const books=index(saved.worldBooks),cards=index(saved.characters),packs=index(saved.stickerPacks);
     const involvedBooks=new Set<string>(),entries=new Map<string,Set<string>>();
-    for(const source of images.values()){
+    for(const source of images){
       if(source.src)links.images+=source.owners.length;
       else for(const owner of source.owners)attention.push({...owner,reason:'reference',relatedId:source.id});
     }

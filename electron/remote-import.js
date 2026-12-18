@@ -6,12 +6,15 @@ const { normalizeUrl, safeUrl, filename, MAX_BYTES, TIMEOUT, error } = require('
 const blocked = new net.BlockList();
 for (const [ip, bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]]) blocked.addSubnet(ip,bits,'ipv4');
 blocked.addSubnet('2001::',23,'ipv6'); blocked.addSubnet('2001:db8::',32,'ipv6'); blocked.addSubnet('2002::',16,'ipv6');
+const globalUnicast = new net.BlockList();
+globalUnicast.addSubnet('2000::',3,'ipv6');
 const reservedImageRanges = new net.BlockList();
 reservedImageRanges.addSubnet('192.88.99.0',24,'ipv4');
 reservedImageRanges.addSubnet('3fff::',20,'ipv6');
 function isPublicAddress(address) {
   const family = net.isIP(address);
-  return family === 4 ? !blocked.check(address,'ipv4') : family === 6 && /^[23]/i.test(address) && !blocked.check(address,'ipv6');
+  return family === 4 ? !blocked.check(address,'ipv4') :
+    family === 6 && globalUnicast.check(address,'ipv6') && !blocked.check(address,'ipv6');
 }
 function createDownloader({ lookup = dns.lookup.bind(dns), request = https.request, image = false } = {}) {
   const maxBytes = image ? 16 * 1024 * 1024 : MAX_BYTES;

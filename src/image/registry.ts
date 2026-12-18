@@ -144,6 +144,32 @@ namespace TAImageProviders {
       !model.trim() && provider.group!=='local') fail('no-model');
     return model.trim();
   }
+  // Both studio panels and the sender use this plan. A selected image must
+  // never silently become a text-only request or reach a model without edits.
+  export function referencePlan(config:Config) {
+    const unsupported=(code='unsupported-reference')=>({supported:false,mode:'',code});
+    try {
+      const {id,protocol}=requireProvider(config),model=modelId(config);
+      if (/^dall-e-3$/i.test(model) || id==='xai' && /^(?:xai\/)?grok-2-image/i.test(model) ||
+          id==='ark' && /-t2i/i.test(model)) return unsupported();
+      if (protocol==='comfyui') {
+        const path=config.bindings?.image;
+        if (typeof path!=='string' || !path.trim()) return unsupported();
+        TAImageAdapters.workflow(config);
+      }
+      const mode=protocol==='novelai'?'character_reference':protocol==='gemini'?'inlineData':
+        protocol==='sdwebui'?'img2img':protocol==='comfyui'?'bindings.image':
+          id==='ark' || id==='siliconflow'?'image':'edits';
+      return {supported:true,mode,code:''};
+    } catch (error) {
+      const code=(error as {code?:string})?.code;
+      return unsupported(code && ['no-model','invalid-workflow','unsafe-input'].includes(code)?code:'invalid-provider');
+    }
+  }
+  export function requireReference(config:Config) {
+    const route=referencePlan(config);
+    if (!route.supported) fail(route.code);
+  }
   export function nativeConfig(config:Config):TAModelProviders.Config {
     const provider=requireProvider(config), mode=config.vertexAuthMode ?? 'express';
     return {...TAModelProviders.defaults,protocol:'gemini',temperature:0,providerId:provider.id,

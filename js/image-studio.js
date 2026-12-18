@@ -157,6 +157,38 @@ var TAImageProviders;
         return model.trim();
     }
     TAImageProviders.modelId = modelId;
+    // Both studio panels and the sender use this plan. A selected image must
+    // never silently become a text-only request or reach a model without edits.
+    function referencePlan(config) {
+        const unsupported = (code = 'unsupported-reference') => ({ supported: false, mode: '', code });
+        try {
+            const { id, protocol } = requireProvider(config), model = modelId(config);
+            if (/^dall-e-3$/i.test(model) || id === 'xai' && /^(?:xai\/)?grok-2-image/i.test(model) ||
+                id === 'ark' && /-t2i/i.test(model))
+                return unsupported();
+            if (protocol === 'comfyui') {
+                const path = config.bindings?.image;
+                if (typeof path !== 'string' || !path.trim())
+                    return unsupported();
+                TAImageAdapters.workflow(config);
+            }
+            const mode = protocol === 'novelai' ? 'character_reference' : protocol === 'gemini' ? 'inlineData' :
+                protocol === 'sdwebui' ? 'img2img' : protocol === 'comfyui' ? 'bindings.image' :
+                    id === 'ark' || id === 'siliconflow' ? 'image' : 'edits';
+            return { supported: true, mode, code: '' };
+        }
+        catch (error) {
+            const code = error?.code;
+            return unsupported(code && ['no-model', 'invalid-workflow', 'unsafe-input'].includes(code) ? code : 'invalid-provider');
+        }
+    }
+    TAImageProviders.referencePlan = referencePlan;
+    function requireReference(config) {
+        const route = referencePlan(config);
+        if (!route.supported)
+            fail(route.code);
+    }
+    TAImageProviders.requireReference = requireReference;
     function nativeConfig(config) {
         const provider = requireProvider(config), mode = config.vertexAuthMode ?? 'express';
         return { ...TAModelProviders.defaults, protocol: 'gemini', temperature: 0, providerId: provider.id,
@@ -437,7 +469,8 @@ var TAImageAdapters;
 (function (TAImageAdapters) {
     const providers = TAImageProviders;
     const fail = providers.fail;
-    const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const numbers = JSON;
+    const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && !numbers.isRawJSON?.(v);
     const obj = (v) => isObject(v) ? v : {};
     const array = (v) => Array.isArray(v) ? v : [];
     const str = (v) => typeof v === 'string' ? v : '';
@@ -620,6 +653,8 @@ var TAImageAdapters;
         providers.validateConfig(config, false);
         const provider = providers.requireProvider(config), root = providers.providerRoot(config), model = providers.modelId(config);
         const p = providers.validateParams(params), headers = auth(config, accessToken);
+        if (p.references.length)
+            providers.requireReference(config);
         if (provider.protocol === 'comfyui')
             return json(root + '/prompt', headers, { prompt: workflow(config, p, uploadedImage) });
         const images = p.references.map(reference);
@@ -648,19 +683,33 @@ var TAImageAdapters;
     TAImageAdapters.test = test;
     function catalog(bytes, kind = 'models') {
         const payload = parse(bytes), data = obj(payload);
-        const rows = Array.isArray(payload) ? payload : array(data.data ?? data.models);
+        const rows = Array.isArray(payload) ? payload : Array.isArray(data.data) ? data.data : data.models;
+        if (!Array.isArray(rows))
+            fail('protocol-error');
         const names = new Set();
         for (const row of rows) {
             const item = obj(row);
             const name = str(row) || str(kind === 'samplers' ? item.name : item.title ?? item.model_name ?? item.id ?? item.name);
-            if (name && name.length <= 512 && !/[\u0000-\u001f\u007f]/.test(name))
+            if (name.length <= 512 && name.trim() && !/[\u0000-\u001f\u007f]/.test(name))
                 names.add(name);
             if (names.size >= 4096)
                 break;
         }
+        if (rows.length && !names.size)
+            fail('protocol-error');
         return [...names];
     }
     TAImageAdapters.catalog = catalog;
+    // Subscription and system-stats endpoints do not return model catalogs.
+    function checkService(bytes, providerId) {
+        const data = obj(parse(bytes));
+        const valid = providerId === 'novelai' ? typeof data.active === 'boolean' ||
+            typeof data.tier === 'number' && Number.isSafeInteger(data.tier) && data.tier >= 0 :
+            Array.isArray(data.devices) || !!str(obj(data.system).os);
+        if (!valid)
+            fail('protocol-error');
+    }
+    TAImageAdapters.checkService = checkService;
     function jsonValue(bytes) {
         if (bytes.byteLength > TAImageZip.maxBytes)
             fail('too-large');
@@ -671,14 +720,25 @@ var TAImageAdapters;
             return null;
         }
     }
-    function diagnostic(data, status) {
+    const authCodes = new Set(['401', '403', 'UNAUTHENTICATED', 'PERMISSION_DENIED', 'UNAUTHORIZED', 'FORBIDDEN', 'INVALID_API_KEY']);
+    function responseCodes(data) {
         const error = obj(data.error);
+        return [data.code, data.status, data.statusCode, error.code, error.status].map(value => typeof value === 'number' ? String(value) : str(value).slice(0, 64).trim().toUpperCase());
+    }
+    function diagnostic(data, status, codes = responseCodes(data)) {
+        const error = obj(data.error);
+        if (status === 401 || status === 403)
+            fail('auth-failed');
+        if (status === 429)
+            fail('quota');
+        if (codes.some(code => authCodes.has(code)))
+            fail('auth-failed');
         const info = [error.code, error.status, error.message, data.error, data.message, data.status].map(v => str(v).slice(0, 512)).join(' ');
-        if (status === 429 || error.code === 429 || data.code === 429 || /resource_exhausted|quota|rate.limit|too many requests/i.test(info))
+        if (codes.includes('429') || codes.includes('RESOURCE_EXHAUSTED') || /resource_exhausted|quota|rate.limit|too many requests/i.test(info))
             fail('quota');
         if (/safety|blocked|content_filter|content.policy|moderation|prohibited_content/i.test(info))
             fail('safety-blocked');
-        if (status === 401 || status === 403 || /unauthenticated|permission_denied|invalid.api.key/i.test(info))
+        if (/unauthenticated|permission_denied|invalid.api.key/i.test(info))
             fail('auth-failed');
         if (status === 408 || status === 504)
             fail('timeout');
@@ -695,22 +755,26 @@ var TAImageAdapters;
         const payload = jsonValue(bytes), data = obj(payload);
         if (!isObject(payload) && !Array.isArray(payload))
             fail('protocol-error');
-        if (data.error || data.success === false || data.status === 'RESOURCE_EXHAUSTED' || data.code === 429)
-            diagnostic(data, 200);
+        const codes = responseCodes(data);
+        if (data.error || data.success === false ||
+            codes.some(code => authCodes.has(code) || /^(?:[45]\d\d|ERROR|FAILED|RESOURCE_EXHAUSTED)$/.test(code)))
+            diagnostic(data, 200, codes);
         return payload;
+    }
+    function blockedRating(data) {
+        return [data.safetyRatings, data.safety_ratings].some(ratings => array(ratings).some(r => obj(r).blocked === true));
     }
     function nativeImages(data) {
         const results = [];
-        const feedback = obj(data.promptFeedback ?? data.prompt_feedback);
-        const block = feedback.blockReason ?? feedback.block_reason;
-        if (block && block !== 'BLOCK_REASON_UNSPECIFIED')
-            fail('safety-blocked');
+        for (const feedback of [obj(data.promptFeedback), obj(data.prompt_feedback)]) {
+            if (blockedRating(feedback) || [feedback.blockReason, feedback.block_reason].some(block => block && block !== 'BLOCK_REASON_UNSPECIFIED'))
+                fail('safety-blocked');
+        }
         const blocked = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII',
             'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION'];
         for (const item of array(data.candidates)) {
             const candidate = obj(item);
-            if (blocked.includes(str(candidate.finishReason ?? candidate.finish_reason)) ||
-                array(candidate.safetyRatings ?? candidate.safety_ratings).some(rating => obj(rating).blocked === true))
+            if (blocked.includes(str(candidate.finishReason ?? candidate.finish_reason)) || blockedRating(candidate))
                 fail('safety-blocked');
             for (const value of array(obj(candidate.content).parts)) {
                 const part = obj(value), inline = obj(part.inlineData ?? part.inline_data);
@@ -723,6 +787,28 @@ var TAImageAdapters;
             }
         }
         return results;
+    }
+    function validSeed(value) {
+        return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
+    }
+    TAImageAdapters.validSeed = validSeed;
+    // A1111 usually serializes info as JSON. An incomplete list or an offset
+    // (e.g. a grid image) must not shift another image's seed into this slot.
+    function webUISeeds(value, count) {
+        if (typeof value === 'string') {
+            try {
+                value = JSON.parse(value);
+            }
+            catch {
+                return [];
+            }
+        }
+        const { all_seeds, seed, index_of_first_image: offset = 0 } = obj(value);
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= count)
+            return [];
+        const seeds = Array.isArray(all_seeds) && all_seeds.length === count - offset && all_seeds.every(validSeed) ?
+            all_seeds : validSeed(seed) ? [seed] : [];
+        return new Array(offset).concat(seeds);
     }
     async function decode(config, bytes, status = 200) {
         checkStatus(status, bytes);
@@ -744,12 +830,15 @@ var TAImageAdapters;
                 const rows = array(data.data ?? data.images);
                 if (rows.length > 4)
                     fail('too-large');
-                for (const row of rows) {
+                const seeds = provider.protocol === 'sdwebui' ? webUISeeds(data.info, rows.length) : [];
+                for (const [index, row] of rows.entries()) {
                     const image = obj(row), encoded = str(row) || str(image.b64_json);
+                    const seed = seeds[index] ?? image.seed ?? (rows.length === 1 ? data.seed : undefined);
+                    const source = validSeed(seed) ? { seed } : {};
                     if (encoded)
-                        results.push({ dataUrl: dataUrl(unpack(encoded).bytes) });
+                        results.push({ dataUrl: dataUrl(unpack(encoded).bytes), ...source });
                     else if (provider.protocol === 'openai' && image.url)
-                        results.push({ url: providers.remoteUrl(str(image.url)) });
+                        results.push({ url: providers.remoteUrl(str(image.url)), ...source });
                     else
                         fail('invalid-image');
                 }
@@ -764,6 +853,21 @@ var TAImageAdapters;
     // construct nested properties from an imported mapping.
     const protectedKeys = new Set(['__proto__', 'constructor', 'prototype']);
     const bindings = ['prompt', 'negative', 'seed', 'width', 'height', 'image', 'count', 'steps', 'cfg'];
+    // ComfyUI accepts uint64 seeds. Preserve the source token, including
+    // decimal precision, exponents and -0, whenever JSON.stringify would change it.
+    function workflowNumber(_key, value, context) {
+        if (typeof value !== 'number')
+            return value;
+        if (!Number.isFinite(value))
+            fail('invalid-workflow');
+        const source = context?.source;
+        if (source && source !== String(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) {
+            if (!source || !numbers.rawJSON || !numbers.isRawJSON)
+                fail('invalid-workflow');
+            return numbers.rawJSON(source);
+        }
+        return value;
+    }
     function checkTree(root, inspect) {
         // Some plugin inputs are themselves serialized workflows. Count decoded
         // JSON bytes across the entire graph, not independently for every branch.
@@ -817,7 +921,7 @@ var TAImageAdapters;
             fail('invalid-workflow');
         let graph;
         try {
-            graph = JSON.parse(source);
+            graph = JSON.parse(source, workflowNumber);
         }
         catch {
             fail('invalid-workflow');
@@ -871,7 +975,10 @@ var TAImageAdapters;
                     fail('invalid-workflow');
                 parent = parent[part];
             }
-            if (!isObject(parent) || !Object.hasOwn(parent, field) || !['string', 'number'].includes(typeof parent[field]))
+            if (!isObject(parent) || !Object.hasOwn(parent, field))
+                fail('invalid-workflow');
+            const original = parent[field], text = key === 'prompt' || key === 'negative' || key === 'image';
+            if (text ? typeof original !== 'string' : typeof original !== 'number' && !numbers.isRawJSON?.(original))
                 fail('invalid-workflow');
             if (values && (key !== 'image' || uploadedImage))
                 parent[field] = values[key];
@@ -892,8 +999,7 @@ var TAImageAdapters;
         if (config.providerId !== 'comfyui')
             fail('invalid-provider');
         providers.validateConfig(config);
-        if (!config.bindings?.image)
-            fail('invalid-reference');
+        providers.requireReference(config);
         const { bytes, mimeType } = reference(ref);
         const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
         const filename = 'quilvori-' + nonce + '.' + extension(mimeType);
@@ -947,8 +1053,12 @@ var TAImageAdapters;
                     subfolder && !validPath(subfolder) || !['output', 'temp'].includes(type))
                     fail('invalid-image');
                 const selected = type === 'temp' ? previews : outputs;
-                if (selected.length < 4)
-                    selected.push(get(config, '/view?' + new URLSearchParams({ filename, subfolder, type })));
+                if (selected.length < 4) {
+                    const view = get(config, '/view?' + new URLSearchParams({ filename, subfolder, type }));
+                    if (validSeed(image.seed))
+                        view.seed = image.seed;
+                    selected.push(view);
+                }
                 if (outputs.length === 4)
                     return outputs;
             }
@@ -1059,17 +1169,21 @@ var ImagePrivate;
     ImagePrivate.wait = wait;
     ImagePrivate.failure = (code) => Object.assign(new Error(code), { code });
     const known = new Set(['invalid-url', 'invalid-header', 'invalid-provider', 'invalid-key', 'invalid-service-account',
-        'desktop-required', 'invalid-vertex', 'no-model', 'invalid-params', 'invalid-reference', 'invalid-workflow',
+        'desktop-required', 'invalid-vertex', 'no-model', 'invalid-params', 'invalid-reference', 'unsupported-reference', 'invalid-workflow',
         'invalid-image', 'unsafe-url', 'invalid-zip', 'too-large', 'safety-blocked', 'quota', 'auth-failed',
         'protocol-error', 'request-failed', 'timeout', 'redirect', 'network', 'cancelled', 'response-limit',
         'browser-url', 'library-changed', 'profile-invalid', 'profile-changed', 'credential-unavailable',
         'gallery-storage', 'gallery-limit', 'gallery-changed', 'prompt-empty', 'prompt-failed',
         'unsafe-input', 'connection-changed', 'library-revision']);
     // Exceptions may contain an echoed authorization header or service account.
-    // Forward only application-defined diagnostic codes, never the raw message.
+    // Forward only application-defined diagnostics and bounded delays.
     function safeError(error, fallback = 'network') {
-        const code = error?.code;
-        return ImagePrivate.failure(code && known.has(code) ? code : fallback);
+        const { code, retryAfterMs } = (error ?? {});
+        const diagnostic = ImagePrivate.failure(code && known.has(code) ? code : fallback);
+        if (code === diagnostic.code && typeof retryAfterMs === 'number' && Number.isSafeInteger(retryAfterMs) &&
+            retryAfterMs >= 0 && retryAfterMs <= 60000)
+            Object.assign(diagnostic, { retryAfterMs });
+        return diagnostic;
     }
     ImagePrivate.safeError = safeError;
     function id() {
@@ -1124,7 +1238,8 @@ var ImagePrivate;
     ImagePrivate.publicText = publicText;
     function parameters(p, keys) {
         const { width, height, steps, cfg, count, seed, transparent, strength, fidelity, noise, referenceMode } = p;
-        return { prompt: safeText(p.prompt, keys), negativePrompt: safeText(p.negativePrompt, keys), width, height, steps, cfg, count, seed,
+        return { prompt: safeText(p.prompt, keys), negativePrompt: safeText(p.negativePrompt, keys), width, height, steps, cfg, count,
+            ...(seed === undefined ? {} : { seed }),
             transparent, strength, fidelity, noise, referenceMode, sampler: publicText(p.sampler, keys),
             aspectRatio: p.aspectRatio, imageSize: p.imageSize };
     }
@@ -1171,19 +1286,55 @@ var ImagePrivate;
             throw ImagePrivate.failure('too-large');
         const view = new DataView(png.buffer, png.byteOffset, png.byteLength), width = view.getUint32(16), height = view.getUint32(20);
         dimensions(width, height);
-        const chunks = [png.subarray(0, 8)];
-        let used = 8, count = 0;
+        const depth = view.getUint8(24), color = view.getUint8(25), chunks = [png.subarray(0, 8)];
+        const depths = color === 0 ? [1, 2, 4, 8, 16] : color === 3 ? [1, 2, 4, 8] : [2, 4, 6].includes(color) ? [8, 16] : [];
+        if (!depths.includes(depth))
+            throw ImagePrivate.failure('invalid-image');
+        let used = 8, count = 0, palette = 0, transparent = false, pixels = false, ended = false;
         for (let offset = 8; offset + 12 <= png.length;) {
-            const end = offset + view.getUint32(offset) + 12;
+            const size = view.getUint32(offset), end = offset + size + 12;
             if (end > png.length || ++count > 8192)
                 break;
             const type = String.fromCharCode(...png.subarray(offset + 4, offset + 8));
-            if (['IHDR', 'PLTE', 'IDAT', 'tRNS', 'IEND'].includes(type)) {
+            if ((count === 1) !== (type === 'IHDR') || type === 'IHDR' && size !== 13)
+                break;
+            if (type === 'PLTE') {
+                if (palette || transparent || pixels || color === 0 || color === 4 || !size || size % 3 || size > 768)
+                    break;
+                palette = size / 3;
+                if (color === 3 && palette > 2 ** depth)
+                    break;
+            }
+            else if (type === 'tRNS') {
+                if (transparent || pixels || color === 4 || color === 6)
+                    break;
+                if (color === 3) {
+                    if (!size || size > palette)
+                        break;
+                }
+                else {
+                    if (size !== (color === 0 ? 2 : 6))
+                        break;
+                    for (let i = 0; i < size; i += 2)
+                        if (view.getUint16(offset + 8 + i) >= 2 ** depth)
+                            throw ImagePrivate.failure('invalid-image');
+                }
+                transparent = true;
+            }
+            else if (type === 'IDAT') {
+                if (ended || color === 3 && !palette)
+                    break;
+                pixels = true;
+            }
+            else if (pixels)
+                ended = true;
+            // An optional suggested palette for truecolor images is not pixel data.
+            if (['IHDR', 'IDAT', 'tRNS', 'IEND'].includes(type) || type === 'PLTE' && color === 3) {
                 chunks.push(png.subarray(offset, end));
                 used += end - offset;
             }
             if (type === 'IEND') {
-                if (end !== png.length)
+                if (!pixels || size || end !== png.length)
                     break;
                 if (used === png.length && source)
                     return { dataUrl: source, width, height, bytes: used };
@@ -1634,6 +1785,17 @@ const TAImageClient = (() => {
             throw failure('auth-failed');
         return result.accessToken;
     }
+    function retryDelay(value) {
+        if (typeof value !== 'string' || !value || value.length > 64)
+            return;
+        if (/^\d+$/.test(value))
+            return Math.min(60000, Number(value) * 1000);
+        if (value.length !== 29)
+            return;
+        const date = new Date(value);
+        if (Number.isFinite(date.getTime()) && date.toUTCString() === value)
+            return Math.max(0, Math.min(60000, date.getTime() - Date.now()));
+    }
     async function request(build, signal, check, download = false, binary = false) {
         await check();
         signal.throwIfAborted();
@@ -1643,7 +1805,7 @@ const TAImageClient = (() => {
         const body = download ? undefined : plan.multipart ? multipart(plan.multipart, headers) : plan.body;
         const desktop = host.nijanDesktop, limit = binary || download ? ImagePrivate.imageLimit : maxBytes;
         const buffer = responseBuffer(limit);
-        let status = 0;
+        let status = 0, retryAfter;
         if (desktop?.modelRequest) {
             let failed = false;
             const result = await native(desktop, signal, (requestId, stop) => desktop.modelRequest({
@@ -1652,8 +1814,10 @@ const TAImageClient = (() => {
                 if (failed || signal.aborted)
                     return;
                 try {
-                    if (event.type === 'headers' && !status)
+                    if (event.type === 'headers' && !status) {
                         status = event.status;
+                        retryAfter = event.headers?.['retry-after'];
+                    }
                     else if (event.type === 'chunk' && status && ArrayBuffer.isView(event.bytes))
                         buffer.append(event.bytes);
                     else
@@ -1675,6 +1839,7 @@ const TAImageClient = (() => {
             const response = await fetch(url, { method, body, headers, signal, credentials: 'omit', redirect: 'manual',
                 cache: 'no-store', referrerPolicy: 'no-referrer' });
             status = response.status;
+            retryAfter = response.headers.get('retry-after');
             if (response.redirected || response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
                 void response.body?.cancel().catch(() => { });
                 throw failure('redirect');
@@ -1712,8 +1877,17 @@ const TAImageClient = (() => {
         if (status >= 300 && status < 400)
             throw failure('redirect');
         const bytes = buffer.bytes();
-        if (status < 200 || status >= 300)
-            TAImageAdapters.checkStatus(status, bytes);
+        if (status < 200 || status >= 300) {
+            try {
+                TAImageAdapters.checkStatus(status, bytes);
+            }
+            catch (error) {
+                const delay = status === 429 || status === 503 ? retryDelay(retryAfter) : undefined;
+                if (delay === undefined)
+                    throw error;
+                throw Object.assign(safeError(error), { retryAfterMs: delay });
+            }
+        }
         return bytes;
     }
     async function run(input, options, generating, action) {
@@ -1781,6 +1955,10 @@ const TAImageClient = (() => {
             const list = async (kind) => {
                 const data = await request(() => TAImageAdapters.test(config, kind, bearer), signal, check);
                 await check();
+                if (config.providerId === 'novelai' || config.providerId === 'comfyui') {
+                    TAImageAdapters.checkService(data, config.providerId);
+                    return [];
+                }
                 const keys = secrets();
                 return TAImageAdapters.catalog(data, kind).filter(item => safeText(item, keys) === item);
             };
@@ -1808,7 +1986,7 @@ const TAImageClient = (() => {
             }
             const results = [];
             for (const plan of views.slice(0, count))
-                results.push({ dataUrl: TAImageAdapters.dataUrl(await request(() => plan, signal, check, false, true)) });
+                results.push({ seed: plan.seed, dataUrl: TAImageAdapters.dataUrl(await request(() => plan, signal, check, false, true)) });
             return results;
         }
     }
@@ -1818,6 +1996,17 @@ const TAImageClient = (() => {
         const label = host.TAI18n?.t('AI 绘卷工坊');
         host.dispatchEvent(new CustomEvent('nijan-task', { detail: { id: task, label, status, phase: 'waiting', errorCode: 'image' } }));
     }
+    function outputSeed(providerId, initial, sent, index, actual) {
+        if (TAImageAdapters.validSeed(actual))
+            return { seedSource: 'actual', seed: actual };
+        if (sent !== undefined && index === 0)
+            return { seedSource: 'requested', seed: sent };
+        // Preserve the old serial/resume value for these clients. It never came
+        // from the service and must not be presented or locked as a known seed.
+        if (['gemini', 'vertexai', 'novelai'].includes(providerId))
+            return { seedSource: 'unknown', seed: (initial + index) >>> 0 };
+        return { seedSource: 'unknown' };
+    }
     async function generate(input, params, options = {}) {
         const task = 'image-' + id(), owner = ImagePrivate.identity(), scope = ImagePrivate.scope();
         const out = [];
@@ -1825,7 +2014,9 @@ const TAImageClient = (() => {
         try {
             const result = await run(input, options, true, async (config, signal, bearer, check, stamp) => {
                 const { providerId } = config, p = TAImageProviders.validateParams(params), model = TAImageProviders.modelId(config);
-                if (providerId === 'comfyui' && (p.references.length > 1 || p.references.length && !config.bindings?.image))
+                if (p.references.length)
+                    TAImageProviders.requireReference(config);
+                if (providerId === 'comfyui' && p.references.length > 1)
                     throw failure('invalid-reference');
                 // Older direct clients accept sanitized authored prompts. Other
                 // connections' credentials and structural fields must fail closed.
@@ -1867,18 +2058,22 @@ const TAImageClient = (() => {
                         inspect();
                         return adapter.build(config, args, bearer, uploaded);
                     }, signal, check);
-                    const decoded = providerId === 'comfyui' ? await comfy(config, signal, bytes, args.count, check) : await adapter.decode(config, bytes);
+                    const decoded = providerId === 'comfyui' ?
+                        await comfy(config, signal, bytes, args.count, check) : await adapter.decode(config, bytes);
+                    const usesSeed = ['sdwebui', 'novelai', 'siliconflow', 'ark'].includes(providerId) ||
+                        providerId === 'comfyui' && !!config.bindings?.seed;
+                    const sent = usesSeed ? args.seed : undefined;
                     if (!decoded.length)
                         throw failure('invalid-image');
                     for (const [index, item] of decoded.slice(0, args.count).entries()) {
                         signal.throwIfAborted();
                         const url = 'dataUrl' in item ? item.dataUrl :
                             adapter.dataUrl(await request(() => ({ method: 'GET', headers: {}, url: item.url }), signal, check, true));
-                        const image = await ImagePrivate.raster(url, signal), seed = (args.seed + index) >>> 0;
+                        const image = await ImagePrivate.raster(url, signal);
                         await check();
                         const keys = secrets();
-                        const output = { ...image, name: 'image-' + (out.length + 1) + '.png', providerId, model: ImagePrivate.publicText(model, keys), seed,
-                            params: ImagePrivate.parameters({ ...p, seed }, keys) };
+                        const output = { ...image, name: 'image-' + (out.length + 1) + '.png', providerId, model: ImagePrivate.publicText(model, keys),
+                            ...outputSeed(providerId, args.seed, sent, index, item.seed), params: ImagePrivate.parameters({ ...p, seed: sent }, keys) };
                         stamps.set(output, stamp);
                         ImagePrivate.owners.set(output, scope);
                         ImagePrivate.decoded.set(output, image);
@@ -1936,16 +2131,24 @@ const TAImageGallery = (() => {
     const retire = new Set(), draftScopes = new WeakMap();
     let verified = new Map();
     function draft(value, image, id, createdAt, pinned, keys) {
-        const params = value.params || { prompt: '' }, seed = value.seed ?? params.seed ?? 0;
-        if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)
+        const params = value.params || { prompt: '' };
+        // Old numeric seeds stay available for editing but have no provenance.
+        // A batch's starting seed in params is not evidence for another frame.
+        const seed = value.seed ?? (value.seedSource === undefined ? params.seed : undefined);
+        if (seed !== undefined && !TAImageAdapters.validSeed(seed))
+            throw failure('invalid-params');
+        const seedSource = seed !== undefined && (value.seedSource === 'actual' || value.seedSource === 'requested') ?
+            value.seedSource : 'unknown';
+        const requested = params.seed ?? (seedSource === 'requested' ? seed : undefined);
+        if (requested !== undefined && !TAImageAdapters.validSeed(requested))
             throw failure('invalid-params');
         // Only the editable parameters survive. Discard credentials, references,
         // caller-supplied file names and unknown properties on both read and write.
-        const safe = TAImageProviders.validateParams({ ...params, prompt: params.prompt || '-', references: [], seed });
+        const safe = TAImageProviders.validateParams({ ...params, prompt: params.prompt || '-', references: [], seed: requested ?? 0 });
         const model = ImagePrivate.publicText(value.model, keys).slice(0, 512);
         const providerId = TAImageProviders.getProvider(value.providerId || '')?.id || '';
-        return { ...image, id, createdAt, name: 'image-' + id + '.png', pinned, providerId, model, seed,
-            params: ImagePrivate.parameters({ ...safe, prompt: params.prompt || '' }, keys) };
+        return { ...image, id, createdAt, name: 'image-' + id + '.png', pinned, providerId, model, seedSource,
+            ...(seed === undefined ? {} : { seed }), params: ImagePrivate.parameters({ ...safe, prompt: params.prompt || '', seed: requested }, keys) };
     }
     async function checked(rows, expected, added) {
         // Treat persisted bytes as untrusted on every page load. Subsequent reads
@@ -2446,15 +2649,23 @@ const TAImageExpressions = (() => {
             throw failure('too-large');
         // An original and an export can alias different images, or two candidates
         // can address a single old image. Neither case permits an implicit winner.
-        const names = new Map(), claimed = new Set();
-        function reserve(name, index) {
-            const key = fold(name), old = names.get(key);
-            names.set(key, old === undefined || old === index ? index : -1);
+        const { stickerKeys } = app.TAWorkEditorTools ?? require('./work-editor-tools.js');
+        const names = new Map(), stems = new Map(), claimed = new Set();
+        function reserve(name, file, index) {
+            const { original, exported, stem } = stickerKeys(name, file);
+            for (const [map, key] of [[names, original], [names, exported], [stems, stem]]) {
+                const old = map.get(key);
+                map.set(key, old === undefined || old === index ? index : -1);
+            }
+        }
+        function conflict(name) {
+            const { exported, stem } = stickerKeys(name, name);
+            const exact = names.get(exported), base = stems.get(stem);
+            return exact !== undefined && base !== undefined && exact !== base ? -1 : exact ?? base;
         }
         for (const [index, image] of images.entries()) {
             try {
-                reserve(bundle.segment(image.name), index);
-                reserve(bundle.expressionFilename(image), index);
+                reserve(bundle.segment(image.name), bundle.expressionFilename(image), index);
             }
             catch {
                 throw failure('invalid-pack');
@@ -2463,7 +2674,7 @@ const TAImageExpressions = (() => {
         let count = images.length + 1;
         return labelsFor(labels).map(label => {
             let name = filename(label), index = -1, status = 'add';
-            const hit = names.get(fold(name));
+            const hit = conflict(name);
             if (hit !== undefined) {
                 status = strategy;
                 if (strategy === 'replace') {
@@ -2476,40 +2687,120 @@ const TAImageExpressions = (() => {
                     let n = 2;
                     do {
                         name = filename(label, '-' + n++);
-                    } while (names.has(fold(name)));
+                    } while (conflict(name) !== undefined);
                 }
             }
             if (status === 'add' || status === 'variant') {
                 if (++count > bundle.maxFiles)
                     throw failure('too-large');
-                reserve(name, -1);
+                reserve(name, name, -1);
             }
-            return { label, name, file: name, status, index };
+            const previous = hit !== undefined && hit >= 0 ? bundle.expressionFilename(images[hit]) : undefined;
+            return { label, name, file: name, status, index, previous };
         });
     }
-    function referencePlan(config) {
-        const unsupported = (code = 'unsupported-reference') => ({ supported: false, mode: '', code });
-        try {
-            const { id, protocol } = TAImageProviders.requireProvider(config);
-            const model = TAImageProviders.modelId(config);
-            if (/^dall-e-3$/i.test(model) || id === 'xai' && /^grok-2-image/i.test(model) ||
-                id === 'ark' && /-t2i(?:-|$)/i.test(model))
-                return unsupported();
-            if (protocol === 'comfyui') {
-                const path = config.bindings?.image;
-                if (typeof path !== 'string' || !path.trim())
-                    return unsupported();
-                TAImageAdapters.workflow(config);
-            }
-            const mode = protocol === 'novelai' ? 'character_reference' : protocol === 'gemini' ? 'inlineData' :
-                protocol === 'sdwebui' ? 'img2img' : protocol === 'comfyui' ? 'bindings.image' :
-                    id === 'ark' || id === 'siliconflow' ? 'image' : 'edits';
-            return { supported: true, mode, code: '' };
+    // Preview and commit use the same positions, labels and PNG extension.
+    // Planning needs only a MIME prefix. No original pixels are decoded here.
+    function stickersFor(pack, planned, images) {
+        const stickers = pack?.stickers.slice() ?? [];
+        let index = 0;
+        for (const row of planned) {
+            if (row.status === 'skip')
+                continue;
+            const dataUrl = images ? images[index++]?.dataUrl : 'data:image/png;base64,';
+            if (!dataUrl)
+                throw failure('invalid-image');
+            const image = { name: row.name, label: row.label, dataUrl };
+            if (row.status === 'replace')
+                stickers[row.index] = { ...stickers[row.index], ...image };
+            else
+                stickers.push(image);
         }
-        catch (error) {
-            return unsupported(safeError(error, 'invalid-provider').code);
-        }
+        return stickers;
     }
+    // Reconstruct the previous generated text and native rule before proposing
+    // any change. A workSource marker alone can survive copying or hand edits.
+    function packImpact(library, pack, planned) {
+        const renames = planned.filter(row => row.status === 'replace' && row.previous !== row.file)
+            .map(row => ({ from: row.previous, to: row.file }));
+        if (!pack || !renames.length)
+            return null;
+        const { TAStore: store, TAStBundle: bundle, TAWorkEditorTools: tools, TAI18n: i18n } = app;
+        const { sameId, byId } = store;
+        const linked = (item) => sameId(item?.stickerPackId, pack.id);
+        const stickers = stickersFor(pack, planned);
+        const cards = new Set(library.characters.filter(linked)), books = new Set(library.worldBooks.filter(linked));
+        const orphaned = new Set(), owned = new Map();
+        for (const book of library.worldBooks) {
+            for (const entry of book.entries) {
+                if (!linked(entry.workSource))
+                    continue;
+                books.add(book);
+                orphaned.add(entry);
+                const card = byId(library.characters, entry.workSource?.characterId);
+                if (card)
+                    cards.add(card);
+            }
+        }
+        const updates = [];
+        let blocked = false;
+        for (const script of library.regexScripts) {
+            const source = script.workSource;
+            if (!source || !linked(source))
+                continue;
+            const card = byId(library.characters, source.characterId), book = byId(library.worldBooks, source.bookId);
+            if (card)
+                cards.add(card);
+            if (book)
+                books.add(book);
+            const ids = source.entryIds;
+            const entry = book && Array.isArray(ids) && ids.length === 1 && byId(book.entries, ids[0]);
+            if (!card || !book || !entry || !orphaned.has(entry) || !sameId(entry.workSource?.characterId, card.id) ||
+                !sameId(entry.workSource?.bookId, book.id) || entry.constant !== true || entry.selective !== false) {
+                blocked = true;
+                continue;
+            }
+            if (!owned.has(book))
+                owned.set(book, bundle.stickerEntries(library, book));
+            const native = script.stId ?? script.id;
+            if (!owned.get(book).has(entry) ||
+                library.regexScripts.some(other => other !== script && sameId(other.stId ?? other.id, native))) {
+                blocked = true;
+                continue;
+            }
+            try {
+                const folder = bundle.portableStem(card.name, 'character');
+                const { tags, ...before } = tools.stickerRule(folder, pack.stickers);
+                const locale = ['zh', 'en', 'ja', 'ru', 'ko', 'th'].find(lang => entry.content === i18n.t('sticker.instructions', { tags: tags.join(' ') }, lang) &&
+                    entry.comment === i18n.t('贴纸规则', {}, lang) + ' · ' + pack.name &&
+                    script.scriptName === i18n.t('贴纸显示', {}, lang) + ' · ' + folder + ' · ' + pack.name);
+                if (!locale || !app.TAStSyncMerge.stickerParts(app.TAFormats.regexToExport([script])[0]) ||
+                    Object.keys(before).some(key => key !== 'disabled' && !store.sameValue(before[key], script[key]))) {
+                    blocked = true;
+                    continue;
+                }
+                const next = tools.stickerRule(folder, stickers);
+                updates.push({ characterId: card.id, bookId: book.id, entryId: entry.id, scriptId: script.id,
+                    content: i18n.t('sticker.instructions', { tags: next.tags.join(' ') }, locale),
+                    findRegex: next.findRegex, replaceString: next.replaceString });
+                orphaned.delete(entry);
+            }
+            catch {
+                blocked = true;
+            }
+        }
+        for (const card of library.characters) {
+            const book = byId(library.worldBooks, app.TAEntryImpact.cardBook(card));
+            if (book && (linked(card) || linked(book))) {
+                cards.add(card);
+                books.add(book);
+            }
+        }
+        const describe = ({ id, name }) => ({ id, name });
+        return { renames, cards: [...cards].map(describe), books: [...books].map(describe),
+            blocked: blocked || !!orphaned.size, updates };
+    }
+    const referencePlan = TAImageProviders.referencePlan;
     function seedFor(seed = -1, prior) {
         if (seed === -1) {
             const next = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -2537,7 +2828,7 @@ const TAImageExpressions = (() => {
         const expected = scope();
         let changed = false;
         const stale = () => changed ||= scope() !== expected;
-        let active;
+        let active, halt;
         const stop = () => active?.abort();
         function checkLibrary() {
             if (stale()) {
@@ -2566,6 +2857,7 @@ const TAImageExpressions = (() => {
                 throw failure('invalid-params');
             const controller = new AbortController();
             active = controller;
+            halt = undefined;
             if (signal?.aborted)
                 stop();
             else
@@ -2597,7 +2889,7 @@ const TAImageExpressions = (() => {
                     }
                     catch (error) {
                         checkLibrary();
-                        const code = safeError(error).code;
+                        const { code, retryAfterMs } = safeError(error);
                         if (code === 'library-changed') {
                             changed = true;
                             stop();
@@ -2613,6 +2905,12 @@ const TAImageExpressions = (() => {
                         }
                         // Keep the previous approved candidate visible if a retry failed.
                         publish(item, 'failed', code);
+                        // Authentication and provider limits affect the whole queue. Never
+                        // replay a paid operation on a timer. Only an explicit retry resumes.
+                        if (code === 'auth-failed' || code === 'quota' || retryAfterMs !== undefined) {
+                            halt = { code, retryAfterMs };
+                            break;
+                        }
                         continue;
                     }
                     checkLibrary();
@@ -2646,7 +2944,7 @@ const TAImageExpressions = (() => {
             item.status = 'pending';
             return execute([item]);
         }
-        return { items, run: () => execute(items.filter(item => item.status === 'pending')), stop, retry };
+        return { items, get halt() { return halt; }, run: () => execute(items.filter(item => item.status === 'pending')), stop, retry };
     }
     function pngBytes(image) {
         return ImagePrivate.bytes(image.dataUrl.slice(image.dataUrl.indexOf(',') + 1));
@@ -2721,7 +3019,7 @@ const TAImageExpressions = (() => {
         }
     }
     return Object.freeze({ get standard() { return standard(); }, maxItems, presets, labelKey, template,
-        validateLabel, plan, referencePlan, createBatch, compress });
+        validateLabel, plan, stickersFor, packImpact, referencePlan, createBatch, compress });
 })();
   const api = {TAImageProviders,TAImageZip,TAImageAdapters,TAImageClient,TAImageGallery,TAImagePromptCraft,TAImageExpressions};
   Object.assign(globalThis,api);
@@ -2732,6 +3030,16 @@ const TAImageExpressions = (() => {
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,index)=>[lang,values[index]]));
   const phrases=[
+    ["种子未知","Seed unknown","シード不明","Сид неизвестен","시드 알 수 없음","ไม่ทราบค่าซีด"],
+    ["鉴权失败，批量生成已停止。请检查密钥和权限后逐张重试。","Batch stopped because authentication failed. Check your key and permissions, then retry individual images.","認証に失敗したため一括生成を停止しました。キーと権限を確認し、1 枚ずつ再試行してください。","Пакетная генерация остановлена из-за ошибки авторизации. Проверьте ключ и права доступа и повторите попытку для каждого изображения отдельно.","인증에 실패해 일괄 생성을 중지했습니다. 키와 권한을 확인한 후 한 장씩 다시 시도하세요.","หยุดสร้างภาพเป็นชุดเพราะยืนยันตัวตนไม่สำเร็จ ตรวจสอบคีย์และสิทธิ์แล้วลองใหม่ทีละภาพ"],
+    ["服务限流或暂不可用，批量生成已停止。请稍后逐张重试。","Batch stopped because the service is busy or rate-limited. Retry individual images later.","サービスの利用制限または一時停止のため、一括生成を停止しました。しばらくしてから 1 枚ずつ再試行してください。","Пакетная генерация остановлена. Достигнут лимит запросов или сервис временно недоступен. Повторите попытку позже для каждого изображения отдельно.","요청 한도에 도달했거나 서비스를 일시적으로 사용할 수 없어 일괄 생성을 중지했습니다. 나중에 한 장씩 다시 시도하세요.","หยุดสร้างภาพเป็นชุดเพราะบริการจำกัดคำขอหรือไม่พร้อมใช้งานชั่วคราว โปรดลองใหม่ทีละภาพในภายหลัง"],
+    ["导出名将改变，以下作品会受到影响。","Exported filenames will change for the works below.","次の作品で書き出しファイル名が変わります。","У перечисленных ниже работ изменятся имена файлов при экспорте.","다음 작품의 내보내기 파일 이름이 바뀝니다.","ชื่อไฟล์ที่ส่งออกของผลงานต่อไปนี้จะเปลี่ยนไป"],
+    ["部分规则已手改或无法确认归属。请保留原导出名，改用差分后缀或新建包。","Some rules were edited or their owners could not be verified. Keep the original filenames by adding a variant suffix or creating a new pack.","手動で編集されたルール、または対応先が不明なルールがあります。元の書き出し名を保つには、差分の接尾辞を付けるか別のセットを作成してください。","Некоторые правила изменены вручную или их связь с работой не подтверждена. Чтобы сохранить исходные имена, добавьте суффикс варианта или создайте новый набор.","일부 규칙을 직접 수정했거나 연결 대상을 확인할 수 없습니다. 원래 파일 이름을 유지하려면 변형 접미사를 붙이거나 새 팩을 만드세요.","บางกฎถูกแก้ไขเองหรือยืนยันเจ้าของไม่ได้ หากต้องการเก็บชื่อส่งออกเดิม ให้เพิ่มคำต่อท้ายสำหรับรูปแบบย่อยหรือสร้างชุดใหม่"],
+    ["确认后将同步更新这些作品的自动贴纸规则和正则。","Confirm to update the generated sticker instructions and display rules for these works.","確認すると、これらの作品の自動生成されたスタンプの指示と表示用の正規表現を更新します。","После подтверждения будут обновлены автоматически созданные инструкции и регулярные выражения для стикеров этих работ.","확인하면 이 작품들의 자동 생성된 스티커 지침과 표시 정규식을 함께 업데이트합니다.","เมื่อยืนยัน ระบบจะอัปเดตคำสั่งสติกเกอร์และนิพจน์ปกติสำหรับแสดงผลที่สร้างอัตโนมัติของผลงานเหล่านี้"],
+    ["确认覆盖并同步自动规则","Replace and update generated rules","上書きして自動生成ルールを更新","Заменить и обновить созданные правила","덮어쓰고 자동 규칙 업데이트","ยืนยันการเขียนทับและอัปเดตกฎอัตโนมัติ"],
+    ["改用差分后缀","Use a variant suffix","差分の接尾辞を付ける","Добавить суффикс варианта","변형 접미사 사용","ใช้คำต่อท้ายสำหรับรูปแบบย่อย"],
+    ["新建包保留原别名","Create a new pack and keep the old aliases","別のセットを作り元の別名を保つ","Создать новый набор и сохранить прежние псевдонимы","새 팩을 만들고 기존 별칭 유지","สร้างชุดใหม่และเก็บชื่อแทนเดิม"],
+    ["关联作品的导出文件冲突，请改用差分后缀或新建表情包。","A linked work has conflicting export files. Use a variant suffix or create another pack.","関連作品の書き出しファイルが競合しています。差分の接尾辞を付けるか、新しいセットを作成してください。","Конфликт файлов при экспорте связанной работы. Добавьте суффикс варианта или создайте новый набор.","연결된 작품의 내보내기 파일이 충돌합니다. 변형 접미사를 붙이거나 새 팩을 만드세요.","ไฟล์ส่งออกของผลงานที่เชื่อมโยงกันมีชื่อซ้ำ โปรดเพิ่มคำต่อท้ายสำหรับรูปแบบย่อยหรือสร้างชุดใหม่"],
     ["提炼绘图提示词","Draft an image prompt","画像用プロンプトの作成","Подготовка запроса для изображения","이미지 프롬프트 작성","ร่างพรอมต์สำหรับภาพ"],
     ["发送范围未记录。","The sent material was not recorded.","送信範囲の記録はありません。","Состав отправленных данных не записан.","전송 범위가 기록되지 않았습니다.","ไม่ได้บันทึกขอบเขตข้อมูลที่ส่ง"],
     ["文本模型连接已变化，请重新确认提炼范围。","The text model connection changed. Review the selected sources and try again.","テキストモデルの接続先が変わりました。抽出する範囲を再確認してください。","Подключение к текстовой модели изменилось. Ещё раз проверьте выбранные материалы.","텍스트 모델 연결이 변경되었습니다. 선택한 자료를 다시 확인하세요.","การเชื่อมต่อโมเดลข้อความเปลี่ยนไป โปรดตรวจสอบข้อมูลที่เลือกอีกครั้ง"],
@@ -2974,6 +3282,7 @@ const TAImageExpressions = (() => {
     ["已停止生成，已完成的图片仍可采纳。","Generation stopped. You can still use the finished images.","生成を停止しました。完了した画像は引き続き採用できます。","Создание остановлено. Готовые картинки можно применить.","생성을 중지했습니다. 완성된 이미지는 계속 사용할 수 있습니다.","หยุดการสร้างแล้ว คุณยังใช้ภาพที่สร้างเสร็จแล้วได้"],
   ];
   root.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    "image.existingFile":row(["已有文件 {file}","Existing file {file}","既存のファイル {file}","Имеющийся файл {file}","기존 파일 {file}","ไฟล์เดิม {file}"]),
     "image.promptScope":row(["角色字段 {fields} 项 · 世界书描述 {world} 项 · 世界书条目 {entries} 条 · 参考档案 {references} 份","Character fields {fields} · World book descriptions {world} · Entries {entries} · Reference files {references}","キャラクター項目 {fields} 件 · ワールドブックの説明 {world} 件 · エントリー {entries} 件 · 参考資料 {references} 件","Поля персонажа {fields} · Описания книг мира {world} · Записи {entries} · Файлы материалов {references}","캐릭터 항목 {fields}개 · 월드북 설명 {world}개 · 항목 {entries}개 · 참고 파일 {references}개","ข้อมูลตัวละคร {fields} ช่อง · คำอธิบายเวิลด์บุ๊ก {world} รายการ · รายการเวิลด์บุ๊ก {entries} รายการ · ไฟล์อ้างอิง {references} ไฟล์"]),
     "image.partial":row(["已完成 {done}/{total} 张。{reason} 已将生成张数调整为剩余张数。","Completed {done}/{total}. {reason} The image count now covers only the remaining images.","{done}/{total} 枚が完成しました。{reason} 生成枚数を残りの枚数に変更しました。","Готово {done}/{total}. {reason} Количество изображений изменено на оставшееся.","{done}/{total}장 완료. {reason} 생성 수량을 남은 장수로 조정했습니다.","เสร็จแล้ว {done}/{total} ภาพ {reason} ปรับจำนวนภาพที่จะสร้างเป็นจำนวนที่เหลือแล้ว"]),
     "image.wallpaperMetrics":row(["壁纸 · {width} × {height} px · WebP · {kb} KB","Wallpaper · {width} × {height} px · WebP · {kb} KB","壁紙 · {width} × {height} px · WebP · {kb} KB","Обои · {width} × {height} пкс · WebP · {kb} КБ","배경 화면 · {width} × {height} px · WebP · {kb} KB","ภาพพื้นหลัง · {width} × {height} px · WebP · {kb} KB"]),
@@ -2984,8 +3293,10 @@ const TAImageExpressions = (() => {
     "image.catalog":row(["已连接 · {models} 个模型 · {samplers} 个采样器","Connected · Models {models} · Samplers {samplers}","接続済み · モデル {models} 件 · サンプラー {samplers} 件","Подключено · Модели {models} · Сэмплеры {samplers}","연결됨 · 모델 {models}개 · 샘플러 {samplers}개","เชื่อมต่อแล้ว · โมเดล {models} รายการ · ตัวสุ่ม {samplers} รายการ"]),
     "image.sources":row(["已选 {count} 项","Selected {count}","{count} 件選択済み","Выбрано {count}","{count}개 선택됨","เลือกแล้ว {count} รายการ"]),
     "image.removeRef":row(["移除参考图 {name}","Remove reference {name}","参照画像 {name} を削除","Удалить образец {name}","참고 이미지 {name} 제거","ลบภาพอ้างอิง {name}"]),
-    "image.metrics":row(["{width} × {height} px · {kb} KB · 种子 {seed}","{width} × {height} px · {kb} KB · Seed {seed}","{width} × {height} px · {kb} KB · シード {seed}","{width} × {height} пкс · {kb} КБ · Зерно {seed}","{width} × {height} px · {kb} KB · 시드 {seed}","{width} × {height} px · {kb} KB · ซีด {seed}"]),
-    "image.preview":row(["预览草稿 {index} · 种子 {seed}","Preview draft {index} · Seed {seed}","下書き {index} を表示 · シード {seed}","Просмотр черновика {index} · Зерно {seed}","초안 {index} 미리보기 · 시드 {seed}","ดูตัวอย่างร่าง {index} · ซีด {seed}"]),
+    "image.actualSeed":row(["实际种子 {seed}","Actual seed {seed}","実際のシード {seed}","Фактический сид {seed}","실제 시드 {seed}","ค่าซีดจริง {seed}"]),
+    "image.requestedSeed":row(["请求种子 {seed}","Requested seed {seed}","指定したシード {seed}","Запрошенный сид {seed}","요청한 시드 {seed}","ค่าซีดที่ขอ {seed}"]),
+    "image.metrics":row(["{width} × {height} px · {kb} KB · {seed}","{width} × {height} px · {kb} KB · {seed}","{width} × {height} px · {kb} KB · {seed}","{width} × {height} пкс · {kb} КБ · {seed}","{width} × {height} px · {kb} KB · {seed}","{width} × {height} px · {kb} KB · {seed}"]),
+    "image.preview":row(["预览草稿 {index} · {seed}","Preview draft {index} · {seed}","下書き {index} を表示 · {seed}","Просмотр черновика {index} · {seed}","초안 {index} 미리보기 · {seed}","ดูตัวอย่างร่าง {index} · {seed}"]),
     "image.generated":row(["已生成 {count} 张草稿。","Drafts generated · {count}","下書きを {count} 枚生成しました。","Создано черновиков · {count}","초안 {count}장을 생성했습니다.","สร้างร่างแล้ว {count} ภาพ"]),
   });
 })(globalThis);
@@ -3005,6 +3316,7 @@ const TAImageExpressions = (() => {
     'no-model':'请填写模型 ID。',
     'invalid-params':'请检查提示词、画幅和参数范围。',
     'invalid-reference':'请检查参考图数量、大小和参考模式。',
+    'unsupported-reference':'此配置无法传递参考图。请更换服务或检查工作流的图片绑定。',
     'invalid-workflow':'请检查 API 格式工作流及节点路径。',
     'invalid-image':'图片格式无效或无法解码。',
     'image-invalid':'图片格式无效或无法解码。',
@@ -3048,6 +3360,16 @@ const TAImageExpressions = (() => {
     'sync.staleWork':'sync.staleWork',
   };
   const errorKey=code=>Object.hasOwn(errors,code)?errors[code]:'操作失败，请检查配置与本机存储。';
+  function seedText({seed,seedSource}) {
+    const {t}=root.TAUI;
+    if (root.TAImageAdapters.validSeed(seed)) {
+      if (seedSource==='actual') return t('image.actualSeed',{seed});
+      if (seedSource==='requested') return t('image.requestedSeed',{seed});
+    }
+    return t('种子未知');
+  }
+  const metrics=image=>root.TAUI.t('image.metrics',{width:image.width,height:image.height,
+    kb:(image.bytes/1024).toFixed(1),seed:seedText(image)});
   const bindings=[
     ['prompt','正向提示词','6.inputs.text'],['negative','负向提示词','7.inputs.text'],
     ['seed','随机种子','3.inputs.seed'],['width','图像宽度','5.inputs.width'],
@@ -3238,6 +3560,7 @@ const TAImageExpressions = (() => {
               ${input('files','type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple hidden')}
             </div>
             <div class="is-row" data-is="references"></div>
+            <p class="is-note" data-is="ref-note" role="alert" hidden></p>
             <div class="is-grid" data-is="reference-settings">
               ${field('参考模式',select('referenceMode',[['character_reference','精准角色参考'],['img2img','图生图'],['vibe_transfer','风格迁移']]))}
               ${field('参考强度',number('strength',0,1,0.6,0.01))}
@@ -3319,9 +3642,13 @@ const TAImageExpressions = (() => {
       dialog.remove();
       (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
     }
+    function updateGenerate() {
+      get('generate').disabled=working || get('ref-note').dataset.code==='unsupported-reference';
+    }
     function lock(busy,cancellable=false) {
       working=busy; get('body').inert=busy;
-      get('generate').disabled=busy; get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
+      updateGenerate();
+      get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
       dialog.setAttribute('aria-busy',String(busy));
     }
     async function run(action,progress='',cancellable=false) {
@@ -3400,6 +3727,10 @@ const TAImageExpressions = (() => {
       });
       return {key:value('key'),vertexProxyKey:value('vertexProxyKey'),vertexServiceAccount:value('vertexServiceAccount'),customHeaders};
     }
+    function workflowFields() {
+      return {workflow:value('workflow'),
+        bindings:Object.fromEntries(bindings.map(([key])=>[key,value('bind-'+key)]).filter(([,path])=>path))};
+    }
     function config(credentials=enteredCredentials()) {
       const providerId=value('provider'), model=value('model');
       const result={providerId,model,customHeaders:credentials.customHeaders};
@@ -3414,14 +3745,23 @@ const TAImageExpressions = (() => {
         }
       } else Object.assign(result,{baseUrl:value('baseUrl'),key:value('key')});
       if (providerId==='comfyui') {
-        result.workflow=value('workflow');
+        Object.assign(result,workflowFields());
         if (result.workflow) client.checkWorkflow(result.workflow,credentials);
-        result.bindings=Object.fromEntries(bindings.map(([key])=>[key,value('bind-'+key)]).filter(([,path])=>path));
       }
       return result;
     }
+    function referenceNote() {
+      const note=get('ref-note'), providerId=value('provider');
+      const plan=references.length && providers.referencePlan({providerId,model:value('model'),
+        ...(providerId==='comfyui'?workflowFields():{})});
+      const code=plan && !plan.supported?plan.code:'';
+      note.hidden=!code; note.dataset.code=code; note.dataset.tone=code?'error':'';
+      note.textContent=code?t(errorKey(code)):'';
+      updateGenerate();
+    }
     function summary() {
       get('summary').textContent=[value('name'),t(provider().label),value('model')].filter(Boolean).join(' · ');
+      referenceNote();
     }
     const secrets={key:'hasKey',vertexServiceAccount:'hasAccount',vertexProxyKey:'hasProxyKey',customHeaders:'hasHeaders'};
     function credentials(wipe=false) {
@@ -3490,7 +3830,9 @@ const TAImageExpressions = (() => {
     get('vertexAuthMode').onchange=()=>{options(); credentials(true);};
     for (const key of ['baseUrl','vertexProxyUrl']) get(key).oninput=()=>credentials(true);
     get('clearSecrets').onchange=()=>credentials();
-    get('name').oninput=get('model').oninput=summary;
+    get('name').oninput=get('model').oninput=get('model').onchange=summary;
+    get('workflow').oninput=get('workflow').onchange=referenceNote;
+    for (const [key] of bindings) get('bind-'+key).oninput=get('bind-'+key).onchange=referenceNote;
     get('save-profile').onclick=()=>run(async()=>{
       const row=await client.save({id:profile?.id,revision:profile?.revision,name:value('name') || t(provider().label),
         config:config(),clearSecrets:get('clearSecrets').checked});
@@ -3516,7 +3858,7 @@ const TAImageExpressions = (() => {
       if (!file) return;
       if (file.size>1024*1024) fail('invalid-workflow');
       const source=await file.text(); live();
-      client.checkWorkflow(source,enteredCredentials()); set('workflow',source);
+      client.checkWorkflow(source,enteredCredentials()); set('workflow',source); referenceNote();
       status(t('工作流导入后，请核对所有节点与参数再生成。'));
     });
 
@@ -3656,6 +3998,7 @@ const TAImageExpressions = (() => {
         transparent:!get('transparent').closest('label').hidden && get('transparent').checked,
         referenceMode:value('referenceMode'),imageSize:value('imageSize'),sampler:value('sampler')};
       for (const name of ['width','height','steps','cfg','seed','strength','fidelity','noise']) {
+        if (name==='seed' && !get('lock').checked) continue;
         const control=get(name);
         if (control.closest('[hidden]') && !['width','height'].includes(name)) continue;
         if (!control.validity.valid) fail('invalid-params');
@@ -3673,7 +4016,7 @@ const TAImageExpressions = (() => {
       if (!draft) {image.removeAttribute('src');return;}
       image.src=draft.dataUrl;
       get('model-used').textContent=draft.model || t(providers.getProvider(draft.providerId)?.label || '生图模型');
-      get('metrics').textContent=t('image.metrics',{width:draft.width,height:draft.height,kb:(draft.bytes/1024).toFixed(1),seed:draft.seed});
+      get('metrics').textContent=metrics(draft);
       get('pin').hidden=!!draft.temporary;
       get('pin').textContent=t(draft.pinned?'取消固定':'固定草稿');
       get('pin').setAttribute('aria-pressed',String(draft.pinned));
@@ -3682,7 +4025,7 @@ const TAImageExpressions = (() => {
       const node=document.createElement('button');
       node.type='button'; node.dataset.is='preview'; node.dataset.draftId=draft.id;
       if (draft.temporary) node.dataset.temporary='';
-      node.setAttribute('aria-label',t('image.preview',{index,seed:draft.seed})+(draft.temporary?' · '+t('未保存的图片'):''));
+      node.setAttribute('aria-label',t('image.preview',{index,seed:seedText(draft)})+(draft.temporary?' · '+t('未保存的图片'):''));
       node.innerHTML=`<img alt="" loading="lazy"><span data-no-translate>${draft.pinned?icon('pin'):''}${String(index).padStart(2,'0')}</span>`;
       node.querySelector('img').src=draft.dataUrl;
       node.onclick=()=>{if (!working && !dismiss && node.isConnected) choose(draft);};
@@ -3738,7 +4081,13 @@ const TAImageExpressions = (() => {
       // the previous in-memory previews and never count them as durable rows.
       const persisted=new Set(rows.map(row=>row.id));
       const stored=next.filter(row=>persisted.has(row.id));
-      temporary=images.filter(image=>!stored.some(row=>row.seed===image.seed && row.dataUrl===image.dataUrl))
+      // Equal pixels and unknown seeds can occur more than once in a batch.
+      const remainingRows=stored.slice();
+      temporary=images.filter(image=>{
+        const index=remainingRows.findIndex(row=>row.seed===image.seed && row.seedSource===image.seedSource && row.dataUrl===image.dataUrl);
+        if (index<0) return true;
+        remainingRows.splice(index,1); return false;
+      })
         .map(image=>({...image,id:store.uid('preview'),temporary:true}));
       const batch=[...stored,...temporary];
       latest=new Set(batch.map(row=>row.id));
@@ -3751,7 +4100,7 @@ const TAImageExpressions = (() => {
         const remaining=total-images.length;
         if (remaining>0) {
           set('count',remaining);
-          if (get('lock').checked) set('seed',(images.at(-1).seed+1)>>>0);
+          if (get('lock').checked) set('seed',(get('seed').valueAsNumber+images.length)>>>0);
         }
         notes.push(t('image.partial',{done:images.length,total,reason:t(errorKey(partial))}));
       }
@@ -3800,7 +4149,7 @@ const TAImageExpressions = (() => {
       if (!selected || selected.temporary) return;
       await gallery.pin(selected.id,!selected.pinned); await paintGallery();
     });
-    get('zoom').onclick=()=>{if (selected && !working && !dismiss) review('放大预览',[[selected.dataUrl,'已选草稿']],'',false,true);};
+    get('zoom').onclick=()=>{if (selected && !working && !dismiss) review('放大预览',[[selected.dataUrl,'已选草稿']],metrics(selected),false,true);};
     get('reuse').onclick=()=>{
       if (!selected || working || dismiss) return;
       const {params,seed,model,providerId}=selected;
@@ -3809,7 +4158,8 @@ const TAImageExpressions = (() => {
       const dims=sizes[value('aspectRatio')];
       if (!dims || dims[0]!==params.width || dims[1]!==params.height) set('aspectRatio','custom');
       if (model && providerId===value('provider')) set('model',model);
-      set('seed',seed); get('lock').checked=true;
+      set('seed',seed);
+      get('lock').checked=selected.seedSource==='actual' && root.TAImageAdapters.validSeed(seed);
       get('transparent').checked=!!params.transparent; options();
       get('config').open=false; get('body').scrollTop=0; get('prompt').focus({preventScroll:true});
       status(t('参数已复用，请核对当前服务和参考图。'),'ok');
@@ -3907,7 +4257,7 @@ const TAImageExpressions = (() => {
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent};
+  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
 })(globalThis);
 (function(root) {
   'use strict';
@@ -3919,7 +4269,6 @@ const TAImageExpressions = (() => {
   const errors={
     'invalid-label':'标签无效，请检查路径字符、保留字、点、连字符、双花括号和长度。',
     'duplicate-label':'标签重复，已忽略大小写和 Unicode 写法差异。',
-    'unsupported-reference':'此配置无法传递参考图。请更换服务或检查工作流的图片绑定。',
     'ambiguous-conflict':'同名项不唯一，请选择添加差分后缀或跳过。',
     'bad-reference':'已选参考图无效，请重新选择或清除。',
     'no-profile':'请选择已保存的生图配置，或打开绘卷工坊新建。',
@@ -3928,6 +4277,7 @@ const TAImageExpressions = (() => {
     'empty-name':'请填写表情包名称。',
     'invalid-pack':'请先修正标记有误的图片。',
     'missing-target':'请先选择目标角色和世界书。',
+    'export-conflict':'关联作品的导出文件冲突，请改用差分后缀或新建表情包。',
   };
   const errorKey=code=>Object.hasOwn(errors,code)?errors[code]:root.TAImageStudioPanel.errorKey(code);
   const statuses={pending:'等待生成',running:'正在生成',done:'已完成',failed:'生成失败',skipped:'已跳过'};
@@ -4126,7 +4476,7 @@ const TAImageExpressions = (() => {
     const mounted=()=>dialog.open && dialog.isConnected;
     const items=new Map(), custom=new Set(), selected=new Set();
     let busy=false, controller, batch, stopped=false, dismiss, profile, reference, invalidReference=false;
-    let character, mode='sprites', configDialog;
+    let character, mode='sprites', configDialog, tileSerial=0;
     function live() {
       if (!mounted() || epoch!==identity()) changed();
       controller?.signal.throwIfAborted();
@@ -4182,7 +4532,7 @@ const TAImageExpressions = (() => {
 
     // The workshop itself is modal. Render its questions in the top layer,
     // including the exact same ambiguous-entry chooser as manual linking.
-    function review(title,body='',content,confirm='确认',danger=false) {
+    function review(title,body='',content,confirm='确认',danger=false,blocked=false) {
       return new Promise(resolve=>{
         const box=document.createElement('dialog'), focus=document.activeElement;
         box.className='is-review ix-review'+(!confirm?' is-zoom':'');
@@ -4200,7 +4550,10 @@ const TAImageExpressions = (() => {
         dismiss=()=>finish(false);
         box.oncancel=event=>{event.preventDefault(); event.stopPropagation(); finish(false);};
         get('back',box).onclick=dismiss;
-        if (confirm) get('confirm',box).onclick=()=>finish(true);
+        if (confirm) {
+          get('confirm',box).disabled=blocked;
+          get('confirm',box).onclick=()=>finish(true);
+        }
         dialog.append(box); box.showModal();
       });
     }
@@ -4343,20 +4696,41 @@ const TAImageExpressions = (() => {
     }
     const destination=()=>value('destination')==='current'?original:null;
     const plan=rows=>engine.plan(rows.map(item=>item.label),destination(),value('strategy'));
+    function describeImpact(impact) {
+      const names=rows=>rows.map(row=>row.name+' (#'+row.id+')').join(' · ');
+      return [t('导出名将改变，以下作品会受到影响。'),
+        impact.renames.map(({from,to})=>from+' → '+to).join(' · '),
+        impact.cards.length && t('目标角色')+' · '+names(impact.cards),
+        impact.books.length && t('目标世界书')+' · '+names(impact.books),
+        impact.conflict?t(errors['export-conflict']):
+          impact.blocked?t('部分规则已手改或无法确认归属。请保留原导出名，改用差分后缀或新建包。'):
+          impact.updates.length && t('确认后将同步更新这些作品的自动贴纸规则和正则。')].filter(Boolean).join('\n');
+    }
     function paintPlan() {
       const rows=chosen(), warning=get('warning');
       warning.hidden=true; warning.textContent='';
       for (const {tile} of rows) {
         get('file',tile).textContent=''; get('conflict',tile).textContent='';
+        get('previous',tile).hidden=true; get('previous',tile).textContent='';
         get('conflict',tile).hidden=true;
         delete get('conflict',tile).dataset.conflict;
       }
       try {
         const candidates=rows.filter(row=>row.accepted || !row.output && row.status==='pending');
-        for (const row of plan(candidates)) {
+        const planned=plan(candidates);
+        for (const row of planned) {
           const {tile}=items.get(row.label), badge=get('conflict',tile);
           badge.hidden=false; badge.dataset.conflict=row.status; badge.textContent=t(outcomes[row.status]);
           get('file',tile).textContent=row.file;
+          if (row.previous && row.previous!==row.file) {
+            const previous=get('previous',tile);
+            previous.hidden=false; previous.textContent=t('image.existingFile',{file:row.previous});
+          }
+        }
+        const impact=previewImpact(ui.state.lib,destination(),planned);
+        if (impact) {
+          warning.hidden=false; warning.dataset.noTranslate=''; warning.dataset.tone=impact.blocked?'error':'warning';
+          warning.textContent=describeImpact(impact);
         }
       } catch (error) {
         warning.hidden=false; warning.textContent=t(errorKey(error.code)); warning.dataset.tone='error';
@@ -4379,16 +4753,19 @@ const TAImageExpressions = (() => {
       if (output) {
         const image=zoom.querySelector('img');
         if (image.getAttribute('src')!==output.dataUrl) image.src=output.dataUrl;
-        zoom.title=t('image.metrics',{width:output.width,height:output.height,kb:Math.ceil(output.bytes/1024),seed:output.seed});
+        zoom.title=root.TAImageStudioPanel.metrics(output);
       } else zoom.querySelector('img').removeAttribute('src');
     }
     function createItem(name) {
       const tile=document.createElement('article');
+      const id='ix-expression-'+(++tileSerial);
       tile.className='ix-tile'; tile.dataset.item=name;
-      tile.innerHTML=`<div class="is-row is-middle"><b class="is-grow ix-title" data-no-translate>${esc(name)}</b>
+      tile.setAttribute('aria-labelledby',id);
+      tile.innerHTML=`<div class="is-row is-middle"><b class="is-grow ix-title" id="${id}" data-no-translate>${esc(name)}</b>
         <span class="ix-status" data-ix="state"></span></div>
-        <button type="button" data-ix="zoom" class="ix-zoom" aria-label="${label('放大预览')}" hidden><img alt=""></button>
+        <button type="button" data-ix="zoom" class="ix-zoom" hidden><span hidden>${label('放大预览')}</span><img alt=""></button>
         <p data-ix="message" class="is-note" hidden></p>
+        <p data-ix="previous" class="ix-file" data-no-translate hidden></p>
         <div class="is-row is-middle"><span class="ix-badge" data-ix="conflict"></span>
           <span class="ix-file is-grow" data-ix="file" data-no-translate></span></div>
         <details class="is-extra"><summary>${label('单张微调')}</summary>
@@ -4396,6 +4773,13 @@ const TAImageExpressions = (() => {
           ${field('随机种子',input('seed',`type="number" min="0" max="4294967295" step="1" placeholder="${label('每次随机')}"`))}
         </details>
         <div class="is-row is-middle">${check('accept','选择采纳')}${button('retry','重试')}</div>`;
+      // Keep translated verbs separate from literal, author-defined labels.
+      for (const key of ['zoom','accept','retry']) {
+        const control=get(key,tile);
+        const verb=key==='accept'?control.nextElementSibling:key==='zoom'?control.firstElementChild:control;
+        verb.id=id+'-'+key;
+        control.setAttribute('aria-labelledby',verb.id+' '+id);
+      }
       const row={label:name,tile,status:'pending',accepted:false};
       get('accept',tile).onchange=event=>{row.accepted=event.target.checked; paintPlan();};
       get('retry',tile).onclick=()=>generate(row);
@@ -4463,10 +4847,10 @@ const TAImageExpressions = (() => {
     function template() {set('template',templates.get(templateKey()) ?? engine.template(mode,transparent()));}
     get('template').oninput=()=>templates.set(templateKey(),value('template'));
     get('transparent').onchange=template;
-    function layout() {
+    function layout(initialMode) {
       dialog.dataset.mode=mode; get('mode-label').textContent=t(mode==='chibi'?chibi:appearance);
       show('transparent',mode==='chibi');
-      set('pack-mode',mode==='chibi'?'chat':'sprites');
+      set('pack-mode',initialMode || (mode==='chibi'?'chat':'sprites'));
       template(); packSettings();
     }
     get('mode').onchange=()=>run(async()=>{
@@ -4529,7 +4913,11 @@ const TAImageExpressions = (() => {
         if (single) await batch.retry(single.label,requests[0]); else await batch.run();
         live(); paintPlan();
         const failed=queue.some(row=>row.status==='failed');
-        status(stopped?t('已停止生成，已完成的图片仍可采纳。'):get('summary').textContent,failed?'warning':'ok');
+        if (batch.halt) {
+          const auth=batch.halt.code==='auth-failed';
+          status(t(auth?'鉴权失败，批量生成已停止。请检查密钥和权限后逐张重试。':
+            '服务限流或暂不可用，批量生成已停止。请稍后逐张重试。')+' '+get('summary').textContent,auth?'error':'warning');
+        } else status(stopped?t('已停止生成，已完成的图片仍可采纳。'):get('summary').textContent,failed?'warning':'ok');
         if (!single) get('review').scrollTop=0;
       },true);
     }
@@ -4539,6 +4927,79 @@ const TAImageExpressions = (() => {
       if (batch) batch.stop(); else controller?.abort();
       get('stop').disabled=true;
     };
+
+    function sharedReview(content,impact) {
+      const note=document.createElement('div');
+      note.dataset.ix='impact'; note.dataset.noTranslate='';
+      for (const text of describeImpact(impact).split('\n')) {
+        const line=document.createElement('p'); line.textContent=text; note.append(line);
+      }
+      content.append(note);
+      const choices=document.createElement('div'); choices.className='is-row';
+      choices.innerHTML=button('keep-variant','改用差分后缀')+button('keep-new','新建包保留原别名');
+      for (const [key,field,choice] of [['keep-variant','strategy','variant'],['keep-new','destination','new']]) {
+        get(key,choices).onclick=()=>{
+          dismiss(); set(field,choice);
+          if (impact.blocked) {
+            get('link').checked=false;
+            if (choice==='variant') set('pack-mode',original.mode);
+          }
+          packSettings();
+        };
+      }
+      content.append(choices);
+    }
+    // Change only the verified generated text and patterns. Preserve local
+    // and native IDs, disabled states, extensions, and original languages.
+    function applyRules(library,updates) {
+      const worldBooks=library.worldBooks.map(book=>{
+        const edits=updates.filter(item=>store.sameId(item.bookId,book.id));
+        if (!edits.length) return book;
+        return {...book,entries:book.entries.map(entry=>{
+          const edit=edits.find(item=>store.sameId(item.entryId,entry.id));
+          return edit?{...entry,content:edit.content}:entry;
+        })};
+      });
+      const regexScripts=library.regexScripts.map(script=>{
+        const edit=updates.find(item=>store.sameId(item.scriptId,script.id));
+        return edit?{...script,findRegex:edit.findRegex,replaceString:edit.replaceString}:script;
+      });
+      return {...library,worldBooks,regexScripts};
+    }
+    // Use the same selected packs, native expressions and scoped rules as
+    // the default ST export, including a pack inherited through a book.
+    function checkExports(library,packId) {
+      for (const card of library.characters) {
+        const book=store.byId(library.worldBooks,root.TAEntryImpact.cardBook(card));
+        const packs=[card.stickerPackId,book?.stickerPackId].filter(id=>store.idKey(id)!==undefined);
+        if (!packs.some(id=>store.sameId(id,packId))) continue;
+        const regexScripts=library.regexScripts.filter(({workSource:s})=>s?.stickerPackId!=null &&
+          store.sameId(s.characterId,card.id) && (s.bookId==null || store.sameId(s.bookId,book?.id))).map(s=>s.id);
+        const assets=new Set((card.expressionAssetIds || []).map(id=>store.byId(library.assets,id)).filter(Boolean));
+        const expressions=Array.from(assets,asset=>asset.id);
+        try {
+          const records=root.TAStBundle.plan(library,card,book,{name:root.TAStBundle.portableStem(card.name,'character'),
+            packs,expressions,regexScripts,quickReplies:[],worldFile:true});
+          const stems=new Set();
+          for (const {image} of records) if (image) {
+            const file=root.TAStBundle.expressionFilename(image);
+            const {stem}=tools.stickerKeys(file,file);
+            if (stems.has(stem)) fail('export-conflict');
+            stems.add(stem);
+          }
+        } catch {fail('export-conflict');}
+      }
+    }
+
+    function previewImpact(library,pack,planned) {
+      const impact=engine.packImpact(library,pack,planned);
+      if (!impact || impact.blocked) return impact;
+      const updated={...pack,mode:value('pack-mode'),stickers:engine.stickersFor(pack,planned)};
+      const stickerPacks=library.stickerPacks.map(row=>store.sameId(row.id,pack.id)?updated:row);
+      try {checkExports(applyRules({...library,stickerPacks},impact.updates),pack.id);}
+      catch {return {...impact,blocked:true,conflict:true};}
+      return impact;
+    }
 
     async function adopt() {
       const library=ui.state.lib, revision=ui.editingRevision(), pack=destination();
@@ -4552,6 +5013,7 @@ const TAImageExpressions = (() => {
       const planned=plan(accepted), writes=planned.filter(row=>row.status!=='skip');
       if (!planned.length) fail('no-output');
       const packId=pack?.id ?? store.uid('pack');
+      const impact=previewImpact(library,pack,planned);
       const relations=structuredClone(connections(library,packId));
       function guard() {
         live();
@@ -4559,6 +5021,7 @@ const TAImageExpressions = (() => {
             !store.sameValue(store.byId(library.stickerPacks,owner.stickerPackId),original) ||
             !store.sameValue(store.byId(library.stickerPacks,packId),pack) ||
             !store.sameValue(connections(library,packId),relations) ||
+            (impact && !store.sameValue(impact,previewImpact(library,pack,planned))) ||
             (link && !store.sameValue(store.byId(library[other],target.id),snapshot))) fail('sync.staleWork');
       }
       guard();
@@ -4572,29 +5035,31 @@ const TAImageExpressions = (() => {
       content.innerHTML=`<b data-no-translate>${esc(names.join(' · '))}</b>
         <p>${esc(get('destination').selectedOptions[0].textContent)} · ${esc(get('pack-mode').selectedOptions[0].textContent)} · ${esc(get('tier').selectedOptions[0].textContent)}</p>
         ${link?`<p>${label('同时生成/更新配套贴纸规则与显示正则')}</p>`:''}`;
-      if (!await review('确认采纳表情',summary,content,reason,replaced>0)) return;
+      if (impact) sharedReview(content,impact);
+      const confirm=impact?.updates.length?'确认覆盖并同步自动规则':reason;
+      if (!await review('确认采纳表情',summary,content,confirm,replaced>0,impact?.blocked) || impact?.blocked) return;
       guard(); status(t('正在压缩表情…'));
       const images=await engine.compress(writes.map(row=>items.get(row.label).output),value('tier'));
       guard();
-      const stickers=[...(pack?.stickers ?? [])];
-      for (const [index,row] of writes.entries()) {
-        const sticker={name:row.name,label:row.label,dataUrl:images[index].dataUrl};
-        if (row.status==='replace') stickers[row.index]={...stickers[row.index],...sticker};
-        else stickers.push(sticker);
-      }
+      const stickers=engine.stickersFor(pack,writes,images);
       if (tools.inspectStickers(stickers).some(row=>row.error)) fail('invalid-pack');
       if (stickers.reduce((n,image)=>n+(image.dataUrl.length-image.dataUrl.indexOf(',')-1)*.75,0)>root.TAStBundle.maxBytes) fail('too-large');
       const updated={...pack,id:packId,name,mode:outputMode,stickers};
       const packs=library.stickerPacks;
       let next={...library,stickerPacks:pack?packs.map(row=>store.sameId(row.id,packId)?updated:row):[...packs,updated]};
       if (!pack) next[kind]=library[kind].map(row=>store.sameId(row.id,owner.id)?{...row,stickerPackId:packId}:row);
+      if (impact) next=applyRules(next,impact.updates);
+      const alreadyLinked=impact?.updates.some(item=>store.sameId(item.characterId,world?target?.id:owner.id) &&
+        store.sameId(item.bookId,world?owner.id:target?.id));
+      const createLink=link && !alreadyLinked;
       const changeMode=!!pack && pack.mode!==outputMode;
-      if (link || changeMode) {
-        const author=store.byId(next[kind],owner.id);
-        next=await tools.linkStickers(updated,world?target:author,world?author:target,
-          {library:next,link,changeMode,prompt:review});
+      if (createLink || changeMode) {
+        const author=store.byId(next[kind],owner.id),partner=store.byId(next[other],target?.id);
+        next=await tools.linkStickers(updated,world?partner:author,world?author:partner,
+          {library:next,link:createLink,changeMode,prompt:review});
         if (next===false) {status(); return;}
       }
+      if (pack) checkExports(next,packId);
       guard();
       const rows=changes(library,next);
       if (!rows.length) {status(t('与当前稿相同'));return;}
@@ -4624,7 +5089,7 @@ const TAImageExpressions = (() => {
     current={dialog,close};
     set('target',store.byId(options,preferred)?.id);
     set('name',[owner.name,t('一套表情')].filter(Boolean).join(' · '));
-    preset('common'); layout();
+    preset('common'); layout(original?.mode);
     document.body.append(dialog); dialog.showModal();
     return run(async()=>{
       await Promise.all([client.refresh(),root.NIJANModel.ready]); live();

@@ -18,7 +18,7 @@ const device=path.join(profile,'image-batch2');
 app.setPath('userData',device);app.setPath('sessionData',device);
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const calls=[],outside=[],errors=[],art={},key='batch2-synthetic-provider-key';
-let origin='',blockOnce=true,stallAt=-1,active=0,peak=0;
+let origin='',blockOnce=true,stallAt=-1,active=0,peak=0,serviceStop;
 const server=http.createServer(async(req,res)=>{
   try{
     const chunks=[];
@@ -32,7 +32,7 @@ const server=http.createServer(async(req,res)=>{
     const refs=novel?params.director_reference_images:parts.filter(p=>p.inlineData).map(p=>p.inlineData.data);
     const prompt=novel?data.input:parts.at(-1).text;
     const ratio=data.generationConfig?.imageConfig.aspectRatio;
-    const label=prompt.match(/\b(neutral|joy|anger|sadness|surprise|embarrassment)\b|眨眼/u)?.[0];
+    const label=prompt.match(/\b(neutral|joy|anger|sadness|surprise|embarrassment|WiNk)\b|眨眼|取消/u)?.[0];
     const call={novel,prompt,label,ratio,seed:params?.seed,count:params?.n_samples,refs:refs?.length,
       portrait:refs?.[0]===art.neutral,closed:false};
     calls.push(call);
@@ -40,6 +40,10 @@ const server=http.createServer(async(req,res)=>{
     res.on('close',()=>{active--;call.closed=true;});
     if(calls.length===stallAt)return; // Only an actual IPC cancellation can release this response.
     const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+    if(serviceStop?.at===calls.length){
+      if(serviceStop.status!==401)res.setHeader('Retry-After','120');
+      return json({message:'DO-NOT-ECHO'},serviceStop.status);
+    }
     if(novel){
       if(label==='anger' && blockOnce){
         blockOnce=false;
@@ -314,6 +318,21 @@ async function exercise(){
   };
   const status=()=>run(()=>Object.fromEntries([...document.querySelectorAll('[data-item][data-status]')]
     .map(el=>[el.dataset.item,el.dataset.status])));
+  async function accessibleTiles(labels){
+    const verbs=await run(()=>{
+      const ids=[...document.querySelectorAll('.ix-tile .ix-title[data-no-translate]')].map(el=>el.id);
+      if(!ids.every(Boolean) || new Set(ids).size!==ids.length)throw Error('Missing or duplicate expression name');
+      return ['放大预览','选择采纳','重试'].map(key=>TAUI.t(key));
+    });
+    const {nodes}=await api.sendCommand('Accessibility.getFullAXTree');
+    const named=role=>nodes.filter(n=>!n.ignored && n.role.value===role).map(n=>n.name?.value);
+    assert.deepEqual(named('article').sort(),[...labels].sort());
+    for(const [index,verb] of verbs.entries()){
+      const names=named(index===1?'checkbox':'button');
+      for(const label of labels)assert.equal(names.filter(name=>name===verb+' '+label).length,1,verb+' '+label+' '+JSON.stringify(names));
+      assert.ok(!names.includes(verb),'no unqualified action '+verb);
+    }
+  }
   const original=()=>run(()=>['characters','worldBooks','stickerPacks','regexScripts','assets']
     .every(kind=>TAStore.sameValue(TAUI.state.lib[kind],window.beforeBatch[kind])));
   const confirm=async()=>{
@@ -537,6 +556,10 @@ async function exercise(){
   assert.ok(await run(src=>document.querySelector('[data-item=anger] img').src===src,accepted));
   assert.ok(await checked(item('anger','accept')));
   await act(item('anger','retry'));assert.equal((await status()).anger,'done');
+  const commonLabels=['neutral','joy','anger','sadness','embarrassment','surprise'];
+  await accessibleTiles([...commonLabels,'眨眼']);
+  await click(chip('眨眼'));await accessibleTiles(commonLabels);await click(chip('眨眼'));
+  console.log('U03 · Chromium AX tree has unique article, zoom, adoption and retry names for six and seven tiles.');
   await click(item('joy','zoom'));await visible(review+' img');await click(review+' '+ix('back'));await absent(review);
   await check(item('surprise','accept'),false);
   for(const [strategy,name] of [['skip','joy.png'],['replace','joy.png'],['variant','joy-2.png']]){
@@ -984,6 +1007,38 @@ async function exercise(){
     await TAImageGallery.add({dataUrl:canvas.toDataURL(),seed:42});
   });
 
+  for(const httpStatus of [401,429,503]){
+    await freshBatch();await openPack();await choose(['joy','anger','sadness']);
+    const before=calls.length;
+    serviceStop={at:before+2,status:httpStatus};
+    await act(ix('generate'));serviceStop=undefined;
+    assert.equal(calls.length,before+2);
+    assert.deepEqual(await status(),{joy:'done',anger:'failed',sadness:'skipped'});
+    const message=await text(ix('status'));
+    assert.match(message,httpStatus===401?/鉴权失败.*停止/:/限流.*停止/);assert.doesNotMatch(message,/DO-NOT-ECHO/);
+    assert.ok(await checked(item('joy','accept')));
+    await act(item('sadness','retry'));assert.equal(calls.length,before+3);assert.equal(calls.at(-1).label,'sadness');
+    await act(item('anger','retry'));assert.equal(calls.length,before+4);
+    assert.deepEqual(await status(),{joy:'done',anger:'done',sadness:'done'});
+    if(httpStatus===503){
+      await closePack();await run(()=>TAI18n.save({lang:'en'}));await openPack();await act(ix('generate'));
+      await accessibleTiles(commonLabels);
+      for(const custom of ['WiNk','取消']){
+        await interact(ix('custom'),custom);await click(ix('add'));art[custom]=art['眨眼'];
+      }
+      await click(ix('generate'));await confirm();await idle();await accessibleTiles([...commonLabels,'WiNk','取消']);
+      for(const custom of ['WiNk','取消'])assert.equal(await text('[data-item="'+custom+'"] .ix-title[data-no-translate]'),custom);
+      assert.equal(await run(()=>TAUI.t('取消')),'Cancel');
+    }
+    await closePack();
+  }
+  await run(()=>TAI18n.save({lang:'zh'}));
+  await freshBatch();await openPack();await choose(['joy','anger','sadness']);
+  serviceStop={at:calls.length+2,status:429};await act(ix('generate'));serviceStop=undefined;
+  await commitBatch();
+  assert.deepEqual(await run(()=>TAUI.state.lib.stickerPacks[0].stickers.map(s=>s.name)),['joy.png']);
+  console.log('P06 U03 · desktop 401/429/503 halt, paid frame adoption, individual retries and mixed-case AX labels passed.');
+
   await freshBatch({future:true});await seedGallery();
   await makeBatch(['joy','anger']);
   await click(ix('config'));await visible('dialog.image-studio:not(.expression-panel)[aria-busy=false]');
@@ -1169,6 +1224,159 @@ async function exercise(){
   await syncPack('chat',['joy.png','anger.png'],split);
   console.log('D04 · actual v2 merge and restored rule and book retain independent originals, ST pack, scoped script and desktop sync.');
 
+  // Two real rule owners share pack 0. Keep native IDs independent from
+  // local zero IDs, and check the default checkboxes as well as export bytes.
+  async function sharedPack({manual=false,mixed=false}={}){
+    await freshBatch({bound:true});
+    await run(async(manual,mixed)=>{
+      let lib=structuredClone(TAUI.state.lib);
+      const pack=lib.stickerPacks[0];pack.mode='both';
+      const image=pack.stickers[0];
+      if(mixed){
+        const canvas=document.createElement('canvas');canvas.width=48;canvas.height=48;
+        canvas.getContext('2d').fillRect(0,0,24,24);
+        image.name='joy.webp';image.dataUrl=canvas.toDataURL('image/webp');
+      }else image.label='amusement';
+      lib.characters.push({...structuredClone(lib.characters[0]),id:'00',name:'Second Actor',embeddedBookId:1,stickerPackId:0});
+      lib.worldBooks[1].stickerPackId='0';lib.worldBooks[1].name='Second Book';
+      for(let i=0;i<2;i++)lib=await TAWorkEditorTools.linkStickers(pack,lib.characters[i],lib.worldBooks[i],{library:lib,link:true});
+      lib.regexScripts[1].id=0;lib.regexScripts[1].vendor={extension:7};
+      const book=lib.worldBooks[1],entry=book.entries.at(-1);
+      book.entries[0].id='before';entry.id=0;lib.regexScripts[1].workSource.entryIds=['0'];
+      entry.workSource.stickerPackId='0';entry.workSource.bookId='1';
+      if(manual==='entry')entry.content+=' Hand-written';
+      if(manual==='script')lib.regexScripts[1].findRegex='custom-expression';
+      if(manual==='ambiguous')lib.regexScripts[1].workSource.entryIds=['before','0'];
+      if(manual==='missing-id')delete lib.regexScripts[1].stId;
+      if(manual==='disabled'){entry.enabled=false;lib.regexScripts[1].disabled=true;}
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);TAUI.renderStage();
+      window.sharedBefore=structuredClone(TAUI.state.lib);
+    },manual,mixed);
+  }
+  const sharedExports=async(files,tag,ids=['0','00'])=>{
+    for(const id of ids){
+      const result=await run(async(id,tag)=>{
+        const lib=TAUI.state.lib,card=TAStore.byId(lib.characters,id),book=TAStore.byId(lib.worldBooks,TAEntryImpact.cardBook(card));
+        TAUI.state.sel.character=card.id;TAUI.state.sel.book=book.id;TAUI.go('characters');TAUI.renderStage();
+        const selected=key=>[...document.querySelectorAll('#st-bundle [data-'+key+']:checked')].map(e=>e.value);
+        const actions=['zip','st-pack','install'].map(key=>document.querySelector('#st-bundle [data-'+key+']')?.disabled);
+        const script=lib.regexScripts.find(s=>TAStore.sameId(s.workSource?.characterId,card.id));
+        const plan=TAStBundle.plan(lib,card,book,{name:card.name,packs:selected('pack'),expressions:selected('expression'),
+          regexScripts:selected('bundle-regex'),quickReplies:[],worldFile:true});
+        const assets=await TAStBundle.materialize(plan,TACharacterEditor.makeCardPng);
+        const zip=TAStBundle.zip(assets),packet=TAStPack.parse(TAStPack.serialize({files:assets}));
+        const bytes=TAStPack.bytes(packet.character);
+        const {scope}=TAStSyncMerge.scopeStickers(bytes,packet.regexScripts,packet.expressions);
+        const entry=book.entries.find(row=>TAStBundle.stickerEntries(lib,book).has(row));
+        return {actions,zip:zip.size>0,files:packet.expressions.map(row=>row.name).sort(),scoped:plan[0].scopedScripts.length,
+          safe:scope?.scripts.length===1 && scope.scripts[0].id===script.stId && !scope.manual,
+          tag:entry.content.includes('[表情:'+tag+']')};
+      },id,tag);
+      assert.deepEqual(result,{actions:[false,false,false],zip:true,files:[...files].sort(),scoped:1,safe:true,tag:true},id);
+    }
+    await run(()=>{TAUI.state.sel.character='0';TAUI.state.sel.book=0;TAUI.renderStage();});
+  };
+  const sharedIntact=()=>['characters','worldBooks','regexScripts','stickerPacks'].every(key=>TAStore.sameValue(sharedBefore[key],TAUI.state.lib[key]));
+  await sharedPack();
+  await makeBatch(['joy'],{replace:true});
+  assert.equal(await value(ix('pack-mode')),'both','retain existing shared mode without relying on an explicit link');
+  await click(ix('adopt'));await visible(review+' '+ix('impact'));
+  await run(()=>{TAUI.state.lib.worldBooks[1].entries.at(-1).content+=' authored during review';});
+  await confirm();await idle();
+  assert.ok(await run(()=>document.querySelector('[data-ix=status]').dataset.tone==='error' &&
+    TAUI.state.lib.worldBooks[1].entries.at(-1).content.endsWith(' authored during review') &&
+    TAStore.sameValue(TAUI.state.lib.stickerPacks,sharedBefore.stickerPacks) &&
+    TAStore.sameValue(TAUI.state.lib.regexScripts,sharedBefore.regexScripts)));
+  await closePack();
+  await sharedPack();
+  await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    lib.characters[1].expressionAssetIds=['independent'];
+    lib.assets.push({...lib.assets[0],name:'joy.png',kind:'expression',id:'independent'});
+    await TAUI.commitLibrary(lib);TAUI.renderStage();window.sharedBefore=structuredClone(TAUI.state.lib);
+  });
+  await makeBatch(['joy'],{replace:true});await click(ix('adopt'));await visible(review+' '+ix('impact'));
+  assert.match(await text(review),/导出文件冲突/);
+  assert.ok(await run(()=>document.querySelector('.ix-review [data-ix=confirm]').disabled));
+  await click(review+' '+ix('back'));await idle();assert.ok(await run(sharedIntact));await closePack();
+  for(const mixed of [false,true]){
+    await sharedPack({mixed});
+    const old=mixed?'joy.webp':'amusement.png',tag=mixed?'joy':'amusement';
+    await sharedExports([old],tag);
+    await makeBatch(['joy'],{replace:true,link:true});
+    assert.ok((await text(item('joy','previous'))).includes(old));
+    await click(ix('adopt'));await visible(review+' '+ix('impact'));
+    const impact=await text(review+' '+ix('impact'));
+    for(const term of ['Second Actor','Second Book',old,'joy.png','自动贴纸规则'])assert.ok(impact.includes(term),term+' '+impact);
+    await click(review+' '+ix('back'));await idle();assert.ok(await run(sharedIntact));
+    await commitBatch();
+    assert.ok(await run(()=>TAUI.state.lib.regexScripts.length===2 && TAUI.state.lib.regexScripts.every((row,i)=>
+      row.id===sharedBefore.regexScripts[i].id && row.stId===sharedBefore.regexScripts[i].stId &&
+      row.replaceString.includes('/joy.png') && !row.replaceString.includes('amusement')) &&
+      TAStore.byId(TAUI.state.lib.regexScripts,'0').vendor.extension===7));
+    await sharedExports(['joy.png'],'joy');
+    await click(undo);await wait(sharedIntact,'both cards and rules restored exactly');
+    await sharedExports([old],tag);
+    await makeBatch(['joy'],{replace:true,link:true});
+    await click(ix('adopt'));await visible(review);await click(ix('keep-variant'));await idle();
+    assert.equal(await value(ix('strategy')),'variant');assert.equal(await text(item('joy','file')),'joy-2.png');
+    await commitBatch();await sharedExports([old,'joy-2.png'],tag);
+    await click(undo);await wait(sharedIntact,'variant undo');
+  }
+  for(const manual of ['entry','script','ambiguous','missing-id']){
+    await sharedPack({manual});await makeBatch(['joy'],{replace:true,link:true});
+    await click(ix('adopt'));await visible(review+' '+ix('impact'));
+    assert.match(await text(review),/手改或无法确认归属/);
+    assert.ok(await run(()=>document.querySelector('.ix-review [data-ix=confirm]').disabled));
+    assert.ok(await run(sharedIntact));
+    if(manual==='entry'){
+      await click(ix('keep-new'));await idle();assert.equal(await value(ix('destination')),'new');
+      await commitBatch();
+      assert.ok(await run(()=>TAUI.state.lib.stickerPacks.length===2 &&
+        TAStore.sameValue(TAUI.state.lib.stickerPacks[0],sharedBefore.stickerPacks[0]) &&
+        TAStore.sameValue(TAUI.state.lib.regexScripts,sharedBefore.regexScripts) &&
+        TAStore.sameValue(TAUI.state.lib.worldBooks,sharedBefore.worldBooks)));
+      await sharedExports(['amusement.png'],'amusement',['00']);
+      await click(undo);await wait(sharedIntact,'new pack undo');await sharedExports(['amusement.png'],'amusement');
+    }else{
+      await click(ix('keep-variant'));await idle();await commitBatch();
+      assert.ok(await run(()=>TAStore.sameValue(TAUI.state.lib.regexScripts,sharedBefore.regexScripts) &&
+        TAStore.sameValue(TAUI.state.lib.worldBooks,sharedBefore.worldBooks)));
+      await click(undo);await wait(sharedIntact,'hand-edited owner undo');
+    }
+  }
+  await sharedPack({manual:'disabled'});await makeBatch(['joy'],{replace:true,link:true});await commitBatch();
+  assert.ok(await run(()=>TAUI.state.lib.worldBooks[1].entries.at(-1).enabled===false && TAUI.state.lib.regexScripts[1].disabled));
+  await sharedExports(['joy.png'],'joy');
+  await syncPack('chat',['joy.png']);
+  console.log('D08 D09 · shared WebP and alias replacements, variants, both default ZIP/ST exports, opt-out, manual rules and undo passed.');
+
+  for(const full of [false,true]){
+    await run(async full=>{
+      const {library,state}=await TALibraryDB.workingState(true);
+      window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(library,full?state:undefined));
+    },full);
+    await restoreBackup('replace');
+    await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),'clean restored sticker pack');
+    await sharedExports(['joy.png'],'joy');
+  }
+  await run(async()=>{
+    const {library,state}=await TALibraryDB.workingState(true);
+    library.stickerPacks[0].stickers[0].dataUrl='data:image/png;base64,AAAA';
+    window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(library,state));
+  });
+  await restoreBackup('replace');
+  await visible('[data-verification-list=attention]');
+  await run(()=>{document.querySelector('[data-verification-list=attention]').open=true;});
+  await visible('[data-verification-list=attention] li');
+  assert.ok(await run(async()=>{
+    const list=document.querySelector('[data-verification-list=attention]'),lib=(await TALibraryDB.readCommittedLibrary()).library;
+    return list.closest('[data-no-translate]') && list.querySelectorAll('li').length===1 &&
+      [lib.stickerPacks[0].name,'stickers[0]','joy.png',TAUI.t('verifyRestore.imageUnreadable')].every(term=>list.innerText.includes(term)) &&
+      lib.stickerPacks[0].stickers[0].dataUrl==='data:image/png;base64,AAAA';
+  }));
+  console.log('D12 · real v1 and v2 restores retain healthy ST exports and identify the damaged embedded image without deleting it.');
+
   // A just-adopted background can be in use before the theme has ever been saved.
   const importTheme=async title=>{
     await go('themes');
@@ -1221,6 +1429,45 @@ async function exercise(){
     }
   }
   console.log('D13 · saved and unsaved background use, switched wallpaper with ID 0 and unreferenced undo passed.');
+
+  for(const [id,activate] of [[0,false],['0',true]]){
+    await freshBatch();
+    await run(async id=>{
+      const lib=TAStore.emptyLibrary();
+      const make=name=>TAThemeLibrary.fromText(JSON.stringify({name,main_text_color:'#fdfdfd',blur_tint_color:'#162735'}),'theme.json');
+      const canvas=document.createElement('canvas');canvas.width=128;canvas.height=96;
+      const c=canvas.getContext('2d');c.fillStyle='#417196';c.fillRect(0,0,90,90);
+      const {png}=await TAPortraitImage.read(canvas.toDataURL());
+      const prepared=await TAWallpaperImport.prepare(png);
+      lib.assets=[{id,name:'Zero.webp',kind:'background',...prepared}];
+      lib.themes=[{id:'first',...make('First')},{id,...make('Active')}];lib.activeThemeId=id;
+      window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(lib));
+    },id);
+    await restoreBackup('replace');await seedGallery();await go('themes');
+    assert.equal(await value(name),'Active');
+    await readyStudio(wallButton);await click(is('adopt'));await visible(sample);await click(is('confirm'));await visible(wallUndo);
+    assert.ok(await run(()=>TAThemeWorkshop.unsaved() &&
+      document.querySelector('[data-workshop-preview]').style.backgroundImage.includes(TAUI.state.lib.assets[0].dataUrl)));
+    await click(activate?'[data-workshop-apply]':'[data-workshop-save]');
+    await wait(()=>!TAThemeWorkshop.unsaved() && document.body.classList.contains('st-theme-wallpaper'),'deduplicated zero wallpaper applied');
+    assert.equal(await value(bg),'0');
+    const active=()=>run(async()=>{
+      const {library}=await TALibraryDB.readCommittedLibrary(),theme=TAStore.byId(library.themes,library.activeThemeId);
+      return [library.assets.length,library.themes.length,library.activeThemeId,theme.id,theme.name,theme.backgroundAssetId,
+        document.body.classList.contains('st-theme-wallpaper'),
+        getComputedStyle(document.body).getPropertyValue('--st-wallpaper').includes(library.assets[0].dataUrl)];
+    });
+    assert.deepEqual(await active(),[1,2,id,id,'Active',id,true,true]);
+    await run(async()=>{
+      const {library,state}=await TALibraryDB.workingState(true);
+      window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(library,state));
+      await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);TAUI.applyTheme();
+    });
+    await restoreBackup('replace');await go('themes');
+    assert.deepEqual(await active(),[1,2,id,id,'Active',id,true,true]);
+    assert.equal(await value(name),'Active');assert.equal(await value(bg),'0');
+  }
+  console.log('D14 D15 · actual gallery adoption deduplicates zero-ID WebP and retains the second active theme through v1/v2 restore.');
 
   for(const operation of ['cancel','failure','merge','works','full','erase']){
     await freshBatch();

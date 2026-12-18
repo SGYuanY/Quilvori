@@ -7,6 +7,8 @@ const path=require('node:path');
 const http=require('node:http');
 const {once}=require('node:events');
 const {zipSync}=require('fflate');
+const {deflateSync}=require('node:zlib');
+require('../js/png.js');
 const {app,BrowserWindow,session}=require('electron');
 const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
 
@@ -18,7 +20,7 @@ app.setPath('userData',device);app.setPath('sessionData',device);
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const calls=[],outside=[],errors=[],art=[];
 const key='isolated-image-token-qa',routeKey='private-route-qa',textKey='isolated-text-token-qa';
-let origin='',polls=0,pending=false,waveReply;
+let origin='',polls=0,pending=false,waveReply,catalogReply,sdReply;
 const server=http.createServer(async(req,res)=>{
   try {
     const url=new URL(req.url,origin), p=url.pathname, chunks=[];
@@ -61,6 +63,8 @@ const server=http.createServer(async(req,res)=>{
       return json({candidates:[{content:{parts:[{text:'illustration'},{inlineData:{mimeType:'image/png',data:art[2].toString('base64')}}]}}]});
     if(p==='/openai/v1/images/generations' || p==='/openai/v1/images/edits')
       return json({data:[{b64_json:art[1].toString('base64')}]});
+    if(catalogReply && (p==='/sdapi/v1/sd-models' || p==='/sdapi/v1/samplers'))return json(...catalogReply);
+    if(sdReply && (p==='/sdapi/v1/txt2img' || p==='/sdapi/v1/img2img'))return json(sdReply);
     if(p==='/sdapi/v1/sd-models')return json([{title:'Harbor XL'},{title:'Linework'}]);
     if(p==='/sdapi/v1/samplers')return json([{name:'Euler a'},{name:'DPM++ 2M'}]);
     if(p==='/sdapi/v1/txt2img' || p==='/sdapi/v1/img2img' || p==='/web/sdapi/v1/txt2img')
@@ -83,6 +87,24 @@ const server=http.createServer(async(req,res)=>{
     errors.push('unexpected path '+p);json({},404);
   }catch{errors.push('loopback fixture failed');res.destroy();}
 });
+
+function transparencyFixtures(){
+  function chunk(name,bytes){
+    const block=Buffer.alloc(12+bytes.length);
+    block.writeUInt32BE(bytes.length);block.write(name,4);bytes.copy(block,8);
+    block.writeUInt32BE(TAPng.crc32(block.subarray(4,-4)),block.length-4);
+    return block;
+  }
+  function make(color,w,h,blocks,rows){
+    const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=color;
+    return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),...blocks,
+      chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);
+  }
+  return {
+    indexed:make(3,2,1,[chunk('PLTE',Buffer.from([50,90,10,180,0,90])),chunk('tRNS',Buffer.from([0,255]))],Buffer.from([0,0,1])),
+    redundant:make(6,5,9,[chunk('tRNS',Buffer.from('PRIVATE-PNG-'.repeat(180)))],Buffer.alloc(9*21)),
+  };
+}
 
 // Stable, visually distinct local PNG fixtures. A blank or stale crop cannot match both previews.
 function samples(){
@@ -790,6 +812,8 @@ app.whenReady().then(async()=>{
   await click(q('back'));
   await set('prompt','edited');await click(q('reuse'));
   assert.equal(await value('prompt'),draft+', rim light');assert.equal(await value('seed'),'1');
+  assert.ok(await run(()=>!document.querySelector('[data-is=lock]').checked &&
+    document.querySelector('[data-is=metrics]').textContent.includes('种子未知')),'P05 a legacy sequence hint must not lock');
   const downloaded=await download(q('download'),'art.png');await idle('PNG download');
   assert.match(downloaded.name,/\.png$/i);assert.deepEqual(downloaded.bytes,art[1]);
   await act('pin');
@@ -913,6 +937,23 @@ app.whenReady().then(async()=>{
   });
   await idle('local upload');
   assert.equal(await run(()=>document.querySelector('[data-is="references"] figcaption').textContent),'画室 · 参考.png');
+  const refState=()=>run(()=>{
+    const note=document.querySelector('[data-is=ref-note]');
+    return [document.querySelector('[data-is=generate]').disabled,note.dataset.code,note.hidden,note.textContent];
+  });
+  const rejectedAt=calls.length;
+  for(const [provider,model] of [['openai','dall-e-3'],['xai','grok-2-image'],['ark','doubao-seedream-3-0-t2i-250415']]){
+    await setProvider(provider,'/openai/v1');await set('model',model);
+    const state=await refState();assert.deepEqual(state.slice(0,3),[true,'unsupported-reference',false]);assert.match(state[3],/参考图/);
+    await click(q('clear-references'));assert.equal((await refState())[0],false);
+    await set('asset-source','0');await idle('unsupported after selecting picture');
+    assert.deepEqual(await refState(),state);
+    await run(()=>document.querySelector('[data-is=generate]').click());
+    assert.equal(calls.length,rejectedAt);
+  }
+  await setProvider('comfyui','','');assert.equal((await refState())[1],'unsupported-reference');
+  await setProvider('openai','/openai/v1');assert.deepEqual((await refState()).slice(0,3),[false,'',true]);
+  console.log('P02 · image-first and model-first unsupported combinations disable generation with zero sends.');
   await act('generate');
   assert.ok(calls.find(r=>r.path==='/openai/v1/images/edits')?.multipart);
   await click(q('clear-references'));
@@ -927,7 +968,17 @@ app.whenReady().then(async()=>{
   await click(undo);
   await wait(n=>TAUI.state.lib.assets.length===n,'atomic asset undo',initialAssets);
 
-  await show();await setProvider('sdwebui','','');await act('connect');
+  await show();await setProvider('sdwebui','','');
+  for(const [body,httpStatus] of [[{code:401,status:'UNAUTHENTICATED'},200],[{code:403},200],[{},403]]){
+    catalogReply=[{...body,message:'PRIVATE-AUTH-TEXT'},httpStatus];
+    const state=await act('connect',true);
+    assert.equal(state.tone,'error');assert.match(state.text,/鉴权失败/);assert.doesNotMatch(state.text,/已连接|PRIVATE-/);
+  }
+  catalogReply=[{unsupported:true}];assert.match((await act('connect',true)).text,/格式不符/);
+  catalogReply=[[]];const emptyDirectory=await act('connect');
+  assert.equal(emptyDirectory.tone,'ok');assert.match(emptyDirectory.text,/0 个模型.*0 个采样器/);
+  catalogReply=null;await act('connect');
+  console.log('P09 · wrapped and HTTP auth failures are redacted errors, empty and populated catalogs succeed.');
   assert.equal(await value('model'),'Harbor XL');assert.equal(await value('sampler'),'Euler a');
   await set('prompt','A sketch of a lighthouse');await act('generate');
   assert.ok(calls.find(r=>r.path==='/sdapi/v1/txt2img')?.noKey);
@@ -950,6 +1001,15 @@ app.whenReady().then(async()=>{
   for(const [name,node] of Object.entries({prompt:'6.inputs.text',negative:'7.inputs.text',seed:'3.inputs.seed',
     image:'8.inputs.image',width:'5.inputs.width',height:'5.inputs.height',count:'5.inputs.batch_size',
     steps:'3.inputs.steps',cfg:'3.inputs.cfg'}))await set('bind-'+name,node);
+  const invalidAt=calls.length;
+  for(const [binding,wrong,right] of [['prompt','5.inputs.width','6.inputs.text'],['seed','6.inputs.text','3.inputs.seed'],
+    ['image','3.inputs.steps','8.inputs.image']]){
+    await set('bind-'+binding,wrong);
+    assert.equal((await refState())[1],'invalid-workflow');
+    await act('save-profile',true);await act('generate',true);assert.equal(calls.length,invalidAt);
+    await set('bind-'+binding,right);
+  }
+  assert.equal((await refState())[1],'');
   await set('prompt','Moonlit lighthouse');await set('negativePrompt','letters');await set('seed','27');
   await set('aspectRatio','16:9');await act('generate');
   assert.ok(calls.find(r=>r.path==='/upload/image')?.multipart);
@@ -959,6 +1019,7 @@ app.whenReady().then(async()=>{
   assert.equal(workflow[8].inputs.image,'refs/uploaded.png');
   assert.equal(workflow[6].inputs.text,'Moonlit lighthouse');
   assert.equal(workflow[7].inputs.text,'letters');assert.equal(workflow[3].inputs.seed,27);
+  assert.match(await run(()=>document.querySelector('[data-is=metrics]').textContent),/请求种子 27/);
   assert.deepEqual(workflow[5].inputs,{width:1024,height:576,batch_size:1});
   assert.ok(polls>=2);assert.equal(await nodeCount(),8);
   pending=true;
@@ -1176,6 +1237,66 @@ app.whenReady().then(async()=>{
   await act('save-profile');
   const clearGallery=async()=>{await click(q('clear'));await confirm();await idle('clear wave gallery');};
   await clearGallery();
+  // The service may return different seeds, or a fixed, unbound workflow may
+  // send identical prompts. Verify the actual IndexedDB rows and retry controls.
+  await setProvider('sdwebui','','');await set('seed','0');await set('count','2');
+  sdReply={images:[art[0].toString('base64'),art[1].toString('base64')],info:JSON.stringify({all_seeds:[90210,91919]})};
+  await act('generate');await click(q('close'));await closed();await show();
+  const seedUI=async(index,source,seed,text)=>{
+    await choose(index);
+    assert.deepEqual(await run(async n=>{
+      const row=(await TAImageGallery.list())[n];return [row.seedSource,row.seed ?? null];
+    },index),[source,seed]);
+    assert.ok(await run((n,expected)=>document.querySelector('[data-is=metrics]').textContent.includes(expected) &&
+      document.querySelectorAll('[data-is=preview]')[n].getAttribute('aria-label').includes(expected),index,text));
+    await click(q('zoom'));
+    assert.ok(await run(expected=>document.querySelector('dialog.is-zoom').textContent.includes(expected),text));
+    await click(q('back'));await click(q('reuse'));
+    assert.equal(await value('seed'),String(seed ?? ''));
+    assert.equal(await run(()=>document.querySelector('[data-is=lock]').checked),source==='actual');
+  };
+  await seedUI(0,'actual',90210,'实际种子 90210');await seedUI(1,'actual',91919,'实际种子 91919');
+  await setProvider('sdwebui','','');await set('seed','0');delete sdReply.info;await act('generate');
+  await seedUI(0,'requested',0,'请求种子 0');await seedUI(1,'unknown',null,'种子未知');
+  sdReply=null;
+  await setProvider('comfyui','','');await set('workflow',JSON.stringify(graph).replace('"seed":12','"seed":777'));
+  await set('bind-prompt','6.text');await set('count','3');await set('seed','0');
+  const sentAt=calls.length;await act('generate');
+  assert.deepEqual(calls.slice(sentAt).filter(r=>r.path==='/prompt').map(r=>r.data.prompt[3].inputs.seed),[777,777,777]);
+  await click(q('close'));await closed();await show();
+  for(const index of [0,1,2])await seedUI(index,'unknown',null,'种子未知');
+  await clearGallery();
+  console.log('P03 P05 · mismatched workflow fields stay local, actual, requested and unknown seeds survive reopening and reuse.');
+
+  const {indexed,redundant}=transparencyFixtures();
+  const localImage=async(bytes,failed)=>{await run(data=>{
+    const input=document.querySelector('[data-is=files]'),dt=new DataTransfer();
+    dt.items.add(new File([Uint8Array.fromBase64(data)],'transparency.png',{type:'image/png'}));
+    input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+  },bytes.toString('base64'));await idle('PNG transparency',failed);};
+  await setProvider('sdwebui','','');await set('count','1');await set('prompt','Indexed preview');
+  const markerAt=calls.length;
+  assert.equal(redundant.readUInt32BE(33),2160);
+  assert.ok(await run(bytes=>TAPortraitImage.readable('data:image/png;base64,'+bytes),redundant.toString('base64')),
+    'the ordinary decoder accepts this redundant RGBA transparency chunk');
+  await localImage(redundant,true);
+  assert.equal(calls.length,markerAt);assert.equal(await gallerySize(),0);
+  assert.ok(await run(()=>!document.querySelector('[data-is=references] img')));
+  sdReply={images:[redundant.toString('base64')]};await act('generate',true);
+  assert.equal(await gallerySize(),0);assert.equal(await nodeCount(),0);
+  await localImage(indexed,false);sdReply={images:[indexed.toString('base64')]};await act('generate');
+  assert.equal(calls.at(-1).data.init_images[0],indexed.toString('base64'));
+  assert.equal(await run(async()=>(await TAImageGallery.list())[0].dataUrl.split(',')[1]),indexed.toString('base64'));
+  const resultPNG=await download(q('download'),'indexed.png');await idle('transparent download');
+  assert.deepEqual(resultPNG.bytes,indexed);
+  assert.deepEqual(await run(async data=>{
+    const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+    const pixels=ctx.getImageData(0,0,2,1).data;return [pixels[3],pixels[7]];
+  },resultPNG.bytes.toString('base64')),[0,255]);
+  await click(q('clear-references'));await clearGallery();sdReply=null;
+  await setProvider('gemini','/google/v1beta');await set('prompt','harbor at dusk');
+  console.log('S08 · forbidden RGBA tRNS rejected, palette transparency preserved in upload, gallery and downloaded PNG.');
   for(const [failure,message] of [[429,/配额/],[504,/超时/],['stop',/停止/]]){
     const before=calls.length;
     waveReply={at:before+2,failure};

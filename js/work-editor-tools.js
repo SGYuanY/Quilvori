@@ -1,5 +1,14 @@
 /* Shared import feedback, editor controls, attached media and JSON editing. */
 (function (root) {
+  const folded=name=>name.normalize('NFC').toLowerCase();
+  // ST replaces a sprite by its entire filename stem, including any variant suffix.
+  function stickerKeys(name,file){
+    return {original:folded(name),exported:folded(file),stem:folded(file.slice(0,file.lastIndexOf('.')))};
+  }
+  if(typeof module!=='undefined' && module.exports){
+    module.exports={stickerKeys};
+    if(!root.TAUI)return;
+  }
   const UI = root.TAUI;
   const F = root.TAFormats;
   const Store = root.TAStore;
@@ -68,7 +77,6 @@
   const duplicateName='文件名或导出名重复，忽略大小写。';
   const invalidImage='图片无效或格式不支持，请使用 PNG、JPEG、GIF、WebP 或 AVIF。';
   const changed='资料库已变化，请重新打开。';
-  const folded=name=>name.normalize('NFC').toLowerCase();
   const escPattern=value=>value.replace(/[.*+?^${}()|[\]\\/]/g,'\\$&');
   const escAlt=value=>value.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
     .replace(/'/g,'&#39;').replace(/\$/g,'&#36;').replace(/{/g,'&#123;').replace(/}/g,'&#125;');
@@ -91,13 +99,15 @@
     }catch{return {error:invalidLabel};}
   }
 
-  function inspectStickers(images){
-    const originals=new Map(),exports=new Map();
+  function inspectFiles(images,forExport){
+    const originals=new Map(),exports=new Map(),stems=new Map();
     return images.map(image=>{
       const row=stickerInfo(image);
       if(!row.error){
-        const original=folded(image.name),file=folded(row.file);
-        for(const [names,key] of [[originals,original],[exports,file]]){
+        const {original,exported,stem}=stickerKeys(image.name,row.file);
+        const checks=[[originals,original],[exports,exported]];
+        if(forExport)checks.push([stems,stem]);
+        for(const [names,key] of checks){
           const other=names.get(key);
           if(other)other.error=row.error=duplicateName;
           else names.set(key,row);
@@ -106,14 +116,17 @@
       return row;
     });
   }
+  const inspectStickers=images=>inspectFiles(images,true);
 
   // Each branch captures only the literal "[". ST 1.19 fills unchosen captures
   // with an empty string before evaluating its built-in conditional macros.
   // No untrusted part of a message becomes an HTML attribute or a macro argument.
-  function stickerRule(folder,stickers){
+  function stickerRule(folder,stickers,forExport=false){
     const directory=encodeURIComponent(root.TAStBundle.segment(folder));
     if(!stickers?.length)throw Error('请先添加图片。');
-    const rows=inspectStickers(stickers),patterns=[],replacements=[],tags=[];
+    // Local display rules can still address legacy files by full name.
+    // Newly adopted packs must also pass the extensionless sprite check.
+    const rows=inspectFiles(stickers,forExport),patterns=[],replacements=[],tags=[];
     const invalid=rows.find(row=>row.error);
     if(invalid)throw Error(invalid.error);
     const labels=root.TAStBundle.stickerTags(rows.map(({file,label},i)=>({file,label:stickers[i].label || label})));
@@ -159,7 +172,7 @@
     const folder=root.TAStBundle.portableStem(character.name,'character');
     if(Store.byId(lib.stickerPacks,pack.id)!==pack || Store.byId(lib.characters,character.id)!==character ||
         Store.byId(lib.worldBooks,book.id)!==book)throw Error(changed);
-    const {tags,...rule}=stickerRule(folder,pack.stickers);
+    const {tags,...rule}=stickerRule(folder,pack.stickers,!!staged);
     const matches=row=>Store.sameId(row.workSource?.stickerPackId,pack.id) &&
       Store.sameId(row.workSource?.characterId,character.id) && Store.sameId(row.workSource?.bookId,book.id);
     const candidates=book.entries.filter(matches),scripts=lib.regexScripts.filter(matches);
@@ -549,7 +562,11 @@
     }
     query('#pack-crop-all').onclick=guarded(()=>revise(null,false));
     query('#pack-generate').onclick=guarded(async()=>{
-      if(invalid)throw Error('请先修正标记有误的图片。');
+      // Keep local rule repair available for an imported pack that already
+      // has a stem collision. Never use a rejected edit or damaged image.
+      // stickerRule still validates every original name and full export path.
+      if(invalid && tiles.some(({name,label,image,safe})=>!safe || name.value!==image.name ||
+          label.value!==(image.label ?? '')))throw Error('请先修正标记有误的图片。');
       const card=world?Store.byId(lib.characters,target.value):owner;
       const book=world?owner:Store.byId(lib.worldBooks,target.value);
       if(await linkStickers(pack,card,book)===false)return;
@@ -745,5 +762,5 @@
     };
   }
 
-  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar,inspectStickers,linkStickers};
+  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar,inspectStickers,linkStickers,stickerKeys};
 })(globalThis);

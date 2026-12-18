@@ -129,6 +129,42 @@ await test('the build repairs the CSP and shared scripts and checks both without
   }
 });
 
+await test('U04 equivalent shared attributes and every unsourced script fail without rewriting any entry', () => {
+  const temp=fs.realpathSync(tmpdir()),root=fs.mkdtempSync(path.join(temp,'quilvori-entry-attributes-'));
+  const file=name=>path.join(root,name);
+  const before='<head>\n  <meta http-equiv="Content-Security-Policy" content="default-src \'self\'">\n';
+  const style='  <link rel="stylesheet" href="css/shared.css" data-shared>\n';
+  const body='</head><body>\n<!-- Shared scripts (source: index.html) -->\n'+
+    '<script src="js/shared.js"></script>\n<!-- End shared scripts -->\n';
+  const footer='<!-- <script>comment</script> --><SCRIPT SRC="./js/local.js?rev=1"></SCRIPT></body>';
+  const page=before+style+body+footer;
+  try {
+    fs.mkdirSync(file('js'));fs.mkdirSync(file('css'));
+    for(const name of ['css/shared.css','js/shared.js','js/local.js'])fs.writeFileSync(file(name),'');
+    for(const name of policy.appPages)fs.writeFileSync(file(name),page);
+    syncEntryScripts(root,{check:true});
+    for(const drift of [
+      ...[style,style.replace('data-shared','data-shared=""'),style.replace('link','LINK').replace('data-shared',"DATA-SHARED=''"),
+        style.replace('data-shared','DATA-SHARED'),style.replace('data-shared','DaTa-ShArEd = ""')]
+        .map(extra=>before+style+extra+body+footer),
+      ...['<script>/* comment */</script>','<SCRIPT defer></SCRIPT>','<script src=""></script>',
+        '<script title=\' src="js/local.js"\'></script>','<script src="js/local.js">text</script>',
+        '<script src="../js/local.js"></script>',style].map(extra=>before+style+body+extra+footer),
+      before+body+footer,
+    ]){
+      fs.writeFileSync(file('assets.html'),drift);
+      const stamp=new Date(2001,0,1);fs.utimesSync(file('assets.html'),stamp,stamp);
+      assert.throws(()=>syncEntryScripts(root,{check:true}),/assets\.html/);
+      assert.equal(fs.statSync(file('assets.html')).mtimeMs,stamp.getTime());
+      for(const name of policy.appPages)assert.equal(fs.readFileSync(file(name),'utf8'),name==='assets.html'?drift:page);
+    }
+    fs.writeFileSync(file('assets.html'),page);syncEntryScripts(root,{check:true});
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(root)),temp);
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+});
+
 await test('other local files, nested pages and web content cannot become trusted application pages', () => {
   for (const value of [local('unknown.html'), local('js/ui.js'), local('nested/index.html'), local('../index.html'),
     'https://example.com/index.html', 'http://localhost/index.html', 'about:blank', 'data:text/html,test',

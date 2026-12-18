@@ -16,19 +16,21 @@
     // for all its owners, and a single-work restore skips unrelated images.
     function imageReferences(saved, scope) {
         const selected = scope && new Set(scope.map(key));
-        const sources = new Map();
+        const sources = new Map(), linkedPacks = new Set();
         const assets = index(saved.assets);
         function add(where, field, id) {
             if (!isId(id) || (selected && !selected.has(key({ kind: 'assets', id })) &&
                 !(where.id != null && selected.has(key({ kind: where.kind, id: where.id })))))
                 return;
-            const token = String(id), source = sources.get(token) || { id, src: assets.get(token), owners: [] };
+            const token = String(id), src = assets.get(token), source = sources.get(token) || { id: src?.id ?? id, src, owners: [] };
             source.owners.push({ target: where, field });
             sources.set(token, source);
         }
         for (const kind of ['characters', 'personas', 'worldBooks', 'themes'])
             for (const row of saved[kind]) {
                 const where = target(kind, row);
+                if ((kind === 'characters' || kind === 'worldBooks') && selected?.has(key({ kind, id: row.id })) && isId(row.stickerPackId))
+                    linkedPacks.add(String(row.stickerPackId));
                 if (kind === 'worldBooks')
                     add(where, 'coverAssetId', row.coverAssetId);
                 else if (kind === 'themes')
@@ -41,12 +43,26 @@
                 }
             }
         add({ kind: 'library' }, 'settings.chatBackgroundAssetId', saved.settings.chatBackgroundAssetId);
-        return sources;
+        // Visit embedded images once per pack even if several selected cards and
+        // books share it. Keep a separate finding address for every sticker.
+        const images = [...sources.values()];
+        for (const pack of saved.stickerPacks) {
+            if (selected && !selected.has(key({ kind: 'stickerPacks', id: pack.id })) && !linkedPacks.has(String(pack.id)))
+                continue;
+            const where = target('stickerPacks', pack);
+            if (Array.isArray(pack.stickers))
+                pack.stickers.forEach((sticker, i) => {
+                    const src = fields(sticker) ? sticker : {};
+                    const fileName = typeof src.name === 'string' ? src.name : undefined;
+                    images.push({ src, owners: [{ target: where, field: 'stickers[' + i + ']', fileName }] });
+                });
+        }
+        return images;
     }
     async function readback(expected, saved, options = {}, fallback, signal) {
         const sources = imageReferences(saved, options.scope), result = compare(expected, saved, options, sources);
         const decoded = new Map();
-        for (const { src, owners } of sources.values()) {
+        for (const { id, src, owners } of sources) {
             signal?.throwIfAborted();
             if (!src)
                 continue; // The ordinary reference check already reports a missing asset.
@@ -58,6 +74,7 @@
                 let usable = decoded.get(data);
                 if (usable === undefined) {
                     usable = await app.TAPortraitImage.readable(data, fallback, signal);
+                    signal?.throwIfAborted();
                     decoded.set(data, usable);
                 }
                 if (usable)
@@ -65,7 +82,7 @@
                 reason = 'imageUnreadable';
             }
             for (const owner of owners)
-                result.attention.push({ ...owner, reason, relatedId: src.id });
+                result.attention.push({ ...owner, reason, ...(id != null ? { relatedId: id } : {}) });
         }
         return result;
     }
@@ -113,7 +130,7 @@
         const includes = (kind, id) => !selected || selected.has(key({ kind, id }));
         const books = index(saved.worldBooks), cards = index(saved.characters), packs = index(saved.stickerPacks);
         const involvedBooks = new Set(), entries = new Map();
-        for (const source of images.values()) {
+        for (const source of images) {
             if (source.src)
                 links.images += source.owners.length;
             else
@@ -547,7 +564,7 @@
     const {mode,time,backend,revision,token,auxiliary,stale,result,legacyHash}=report;
     try{
       const value=JSON.stringify({mode,time,backend,revision,token,auxiliary,stale,result,legacyHash,error:!!report.error},
-        (key,value)=>key==='name'?undefined:value);
+        (key,value)=>key==='name' || key==='fileName'?undefined:value);
       // Keep especially large reports in this window and reopen the workbench in place.
       if(value.length>128*1024)return false;
       root.history.replaceState({...root.history.state,[startupKey]:value},'','#/backup');
@@ -621,6 +638,12 @@
     }
     if(row && searchKinds[where.kind])return [tr('workPage.open'),()=>root.TASearch.open({kind:searchKinds[where.kind],id:where.id,
       field:where.kind==='regexScripts'?'scriptName':'name',selectOnly:true})];
+    if(row && where.kind==='stickerPacks'){
+      for(const kind of ['characters','worldBooks']){
+        const owner=lib[kind].find(work=>root.TAStore.sameId(work.stickerPackId,row.id));
+        if(owner)return destination({kind,id:owner.id});
+      }
+    }
     if(row && (where.kind==='assets' || where.kind==='quickReplySets')){
       const page=where.kind==='assets'?'assets':'quick';return [tr('workPage.open'),()=>ui().openAddress(page+'.html#'+encodeURIComponent(where.id))];
     }
@@ -700,6 +723,12 @@
       const finding=(li,item)=>{
         const parts=[label(item.target)];
         if(item.field)parts.push(item.field);
+        const sticker=item.target.kind==='stickerPacks' && /^stickers\[(\d+)\]$/.exec(item.field);
+        if(sticker){
+          const pack=!report.stale && !report.checking && root.TAStore.byId(ui().state.lib.stickerPacks,item.target.id);
+          const fileName=item.fileName ?? pack?.stickers?.[Number(sticker[1])]?.name;
+          if(fileName)parts.push(fileName);
+        }
         if(item.sourceBook){
           const book=item.sourceBook;
           parts.push(typeName('worldBooks')+' · '+(book.name?book.name+' ':'')+'(#'+book.id+')');
@@ -709,7 +738,7 @@
         let [text,action]=destination(item.target);
         if(item.reason==='missingHint' || item.reason==='changedHint'){
           text=t('locate');action=()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id});
-        }else if(['memberCharacter','nodeCharacter','edgeNode','journalChat','imageEmpty','imageUnreadable'].includes(item.reason)){
+        }else if(!sticker && ['memberCharacter','nodeCharacter','edgeNode','journalChat','imageEmpty','imageUnreadable'].includes(item.reason)){
           text=tr('workPage.open');action=()=>referenceDestination(item);
         }else if(['replyCard','replyBook','replyEntry'].includes(item.reason) && root.TAStore.byId(ui().state.lib.quickReplySets,item.target.id)){
           const sourceField={replyCard:'characterId',replyBook:'bookId'}[item.reason];

@@ -1,4 +1,7 @@
 /// <reference lib="dom" />
+declare function require(path:'./work-editor-tools.js'):{
+  stickerKeys(name:string,file:string):{original:string;exported:string;stem:string};
+};
 // In-memory batches own no credentials, gallery records or library writes.
 // The panel reviews the plan before committing the selected PNGs as one edit.
 const TAImageExpressions=(()=>{
@@ -6,6 +9,14 @@ const TAImageExpressions=(()=>{
   type Strategy='replace'|'variant'|'skip';
   type Tier='standard'|'compact'|'original';
   type Sticker={name:string;label?:string;dataUrl:string};
+  type Id=string|number;
+  type Owner={id:Id;name:string;stickerPackId?:Id};
+  type Pack=Owner & {stickers:Sticker[];mode:string};
+  type Source={characterId?:Id;bookId?:Id;stickerPackId?:Id;entryIds?:Id[]};
+  type Entry={id:Id;workSource?:Source;comment:string;content:string;constant:boolean;selective:boolean};
+  type Book=Owner & {entries:Entry[]};
+  type Script={id:Id;stId?:Id;workSource?:Source;scriptName:string;[key:string]:unknown};
+  type Library={characters:Owner[];worldBooks:Book[];regexScripts:Script[];stickerPacks:Pack[]};
   type Crop={naturalWidth:number;naturalHeight:number;aspect:'free'};
   type Size={width:number;height:number};
   type Pixels=Awaited<ReturnType<typeof ImagePrivate.raster>>;
@@ -21,9 +32,21 @@ const TAImageExpressions=(()=>{
     signal?:AbortSignal;onChange?:(item:Item,items:readonly Item[])=>void;
   };
   const app=globalThis as typeof globalThis & {
-    TAStSyncMerge:{ST_DEFAULT_EXPRESSIONS:readonly string[];expressionLabel(file:string):string};
+    TAStore:{
+      sameId(a:unknown,b:unknown):boolean;sameValue(a:unknown,b:unknown):boolean;
+      byId<T extends {id:Id}>(items:T[],id:unknown):T|null;
+    };
+    TAWorkEditorTools:ReturnType<typeof require> & {
+      stickerRule(folder:string,stickers:Sticker[]):{tags:string[];findRegex:string;replaceString:string;[key:string]:unknown};
+    };
+    TAI18n:{t(key:string,vars?:Record<string,string>,locale?:string):string};
+    TAFormats:{regexToExport(scripts:Script[]):unknown[]};
+    TAEntryImpact:{cardBook(card:Owner):Id|undefined};
+    TAStSyncMerge:{ST_DEFAULT_EXPRESSIONS:readonly string[];expressionLabel(file:string):string;stickerParts(rule:unknown):unknown};
     TAStBundle:{
       maxFiles:number;maxBytes:number;segment(name:string):string;expressionFilename(image:Sticker):string;
+      portableStem(name:string,fallback:string):string;
+      stickerEntries(library:Library,book:Book):Set<Entry>;
       checkImage(path:string,bytes:Uint8Array,decode:boolean):void|Promise<void>;
     };
     TAPortraitStudio:{
@@ -82,21 +105,29 @@ const TAImageExpressions=(()=>{
     if(images.length+1>bundle.maxFiles)throw failure('too-large');
     // An original and an export can alias different images, or two candidates
     // can address a single old image. Neither case permits an implicit winner.
-    const names=new Map<string,number>(),claimed=new Set<number>();
-    function reserve(name:string,index:number) {
-      const key=fold(name),old=names.get(key);
-      names.set(key,old===undefined || old===index?index:-1);
+    const {stickerKeys}=app.TAWorkEditorTools ?? require('./work-editor-tools.js');
+    const names=new Map<string,number>(),stems=new Map<string,number>(),claimed=new Set<number>();
+    function reserve(name:string,file:string,index:number) {
+      const {original,exported,stem}=stickerKeys(name,file);
+      for(const [map,key] of [[names,original],[names,exported],[stems,stem]] as const){
+        const old=map.get(key);
+        map.set(key,old===undefined || old===index?index:-1);
+      }
+    }
+    function conflict(name:string) {
+      const {exported,stem}=stickerKeys(name,name);
+      const exact=names.get(exported),base=stems.get(stem);
+      return exact!==undefined && base!==undefined && exact!==base?-1:exact ?? base;
     }
     for(const [index,image] of images.entries()){
       try{
-        reserve(bundle.segment(image.name),index);
-        reserve(bundle.expressionFilename(image),index);
+        reserve(bundle.segment(image.name),bundle.expressionFilename(image),index);
       }catch{throw failure('invalid-pack');}
     }
     let count=images.length+1;
     return labelsFor(labels).map(label=>{
       let name=filename(label),index=-1,status:'add'|Strategy='add';
-      const hit=names.get(fold(name));
+      const hit=conflict(name);
       if(hit!==undefined){
         status=strategy;
         if(strategy==='replace'){
@@ -104,35 +135,102 @@ const TAImageExpressions=(()=>{
           claimed.add(hit);index=hit;
         }else if(strategy==='variant'){
           let n=2;
-          do{name=filename(label,'-'+n++);}while(names.has(fold(name)));
+          do{name=filename(label,'-'+n++);}while(conflict(name)!==undefined);
         }
       }
       if(status==='add' || status==='variant'){
         if(++count>bundle.maxFiles)throw failure('too-large');
-        reserve(name,-1);
+        reserve(name,name,-1);
       }
-      return {label,name,file:name,status,index};
+      const previous=hit!==undefined && hit>=0?bundle.expressionFilename(images[hit]!):undefined;
+      return {label,name,file:name,status,index,previous};
     });
   }
 
-  function referencePlan(config:Config) {
-    const unsupported=(code='unsupported-reference')=>({supported:false,mode:'',code});
-    try{
-      const {id,protocol}=TAImageProviders.requireProvider(config);
-      const model=TAImageProviders.modelId(config);
-      if(/^dall-e-3$/i.test(model) || id==='xai' && /^grok-2-image/i.test(model) ||
-        id==='ark' && /-t2i(?:-|$)/i.test(model))return unsupported();
-      if(protocol==='comfyui'){
-        const path=config.bindings?.image;
-        if(typeof path!=='string' || !path.trim())return unsupported();
-        TAImageAdapters.workflow(config);
-      }
-      const mode=protocol==='novelai'?'character_reference':protocol==='gemini'?'inlineData':
-        protocol==='sdwebui'?'img2img':protocol==='comfyui'?'bindings.image':
-          id==='ark' || id==='siliconflow'?'image':'edits';
-      return {supported:true,mode,code:''};
-    }catch(error){return unsupported(safeError(error,'invalid-provider').code);}
+  // Preview and commit use the same positions, labels and PNG extension.
+  // Planning needs only a MIME prefix. No original pixels are decoded here.
+  function stickersFor(pack:Pack|null,planned:ReturnType<typeof plan>,images?:readonly {dataUrl:string}[]) {
+    const stickers=pack?.stickers.slice() ?? [];
+    let index=0;
+    for(const row of planned){
+      if(row.status==='skip')continue;
+      const dataUrl=images?images[index++]?.dataUrl:'data:image/png;base64,';
+      if(!dataUrl)throw failure('invalid-image');
+      const image={name:row.name,label:row.label,dataUrl};
+      if(row.status==='replace')stickers[row.index]={...stickers[row.index],...image};
+      else stickers.push(image);
+    }
+    return stickers;
   }
+
+  // Reconstruct the previous generated text and native rule before proposing
+  // any change. A workSource marker alone can survive copying or hand edits.
+  function packImpact(library:Library,pack:Pack|null,planned:ReturnType<typeof plan>) {
+    const renames=planned.filter(row=>row.status==='replace' && row.previous!==row.file)
+      .map(row=>({from:row.previous!,to:row.file}));
+    if(!pack || !renames.length)return null;
+    const {TAStore:store,TAStBundle:bundle,TAWorkEditorTools:tools,TAI18n:i18n}=app;
+    const {sameId,byId}=store;
+    const linked=(item?:Source)=>sameId(item?.stickerPackId,pack.id);
+    const stickers=stickersFor(pack,planned);
+    const cards=new Set(library.characters.filter(linked)),books=new Set(library.worldBooks.filter(linked));
+    const orphaned=new Set<Entry>(),owned=new Map<Book,Set<Entry>>();
+    for(const book of library.worldBooks){
+      for(const entry of book.entries){
+        if(!linked(entry.workSource))continue;
+        books.add(book);orphaned.add(entry);
+        const card=byId(library.characters,entry.workSource?.characterId);
+        if(card)cards.add(card);
+      }
+    }
+    const updates:{characterId:Id;bookId:Id;entryId:Id;scriptId:Id;content:string;findRegex:string;replaceString:string}[]=[];
+    let blocked=false;
+    for(const script of library.regexScripts){
+      const source=script.workSource;
+      if(!source || !linked(source))continue;
+      const card=byId(library.characters,source.characterId),book=byId(library.worldBooks,source.bookId);
+      if(card)cards.add(card);
+      if(book)books.add(book);
+      const ids=source.entryIds;
+      const entry=book && Array.isArray(ids) && ids.length===1 && byId(book.entries,ids[0]);
+      if(!card || !book || !entry || !orphaned.has(entry) || !sameId(entry.workSource?.characterId,card.id) ||
+          !sameId(entry.workSource?.bookId,book.id) || entry.constant!==true || entry.selective!==false){
+        blocked=true;continue;
+      }
+      if(!owned.has(book))owned.set(book,bundle.stickerEntries(library,book));
+      const native=script.stId ?? script.id;
+      if(!owned.get(book)!.has(entry) ||
+          library.regexScripts.some(other=>other!==script && sameId(other.stId ?? other.id,native))){
+        blocked=true;continue;
+      }
+      try{
+        const folder=bundle.portableStem(card.name,'character');
+        const {tags,...before}=tools.stickerRule(folder,pack.stickers);
+        const locale=['zh','en','ja','ru','ko','th'].find(lang=>
+          entry.content===i18n.t('sticker.instructions',{tags:tags.join(' ')},lang) &&
+          entry.comment===i18n.t('贴纸规则',{},lang)+' · '+pack.name &&
+          script.scriptName===i18n.t('贴纸显示',{},lang)+' · '+folder+' · '+pack.name);
+        if(!locale || !app.TAStSyncMerge.stickerParts(app.TAFormats.regexToExport([script])[0]) ||
+            Object.keys(before).some(key=>key!=='disabled' && !store.sameValue(before[key],script[key]))){
+          blocked=true;continue;
+        }
+        const next=tools.stickerRule(folder,stickers);
+        updates.push({characterId:card.id,bookId:book.id,entryId:entry.id,scriptId:script.id,
+          content:i18n.t('sticker.instructions',{tags:next.tags.join(' ')},locale),
+          findRegex:next.findRegex,replaceString:next.replaceString});
+        orphaned.delete(entry);
+      }catch{blocked=true;}
+    }
+    for(const card of library.characters){
+      const book=byId(library.worldBooks,app.TAEntryImpact.cardBook(card));
+      if(book && (linked(card) || linked(book))){cards.add(card);books.add(book);}
+    }
+    const describe=({id,name}:Owner)=>({id,name});
+    return {renames,cards:[...cards].map(describe),books:[...books].map(describe),
+      blocked:blocked || !!orphaned.size,updates};
+  }
+
+  const referencePlan=TAImageProviders.referencePlan;
   function seedFor(seed=-1,prior?:number) {
     if(seed===-1){
       const next=crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -157,7 +255,7 @@ const TAImageExpressions=(()=>{
     const expected=scope();
     let changed=false;
     const stale=()=>changed ||= scope()!==expected;
-    let active:AbortController|undefined;
+    let active:AbortController|undefined,halt:{code:string;retryAfterMs?:number}|undefined;
     const stop=()=>active?.abort();
     function checkLibrary() {
       if(stale()){stop();throw failure('library-changed');}
@@ -178,7 +276,7 @@ const TAImageExpressions=(()=>{
     async function execute(queue:Item[]) {
       if(active)throw failure('invalid-params');
       const controller=new AbortController();
-      active=controller;
+      active=controller;halt=undefined;
       if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
       // Ordinary gallery clears cannot expire an independent expression batch.
       ImagePrivate.tasks.add(controller);
@@ -201,12 +299,17 @@ const TAImageExpressions=(()=>{
             output=result;
           }catch(error){
             checkLibrary();
-            const code=safeError(error).code;
+            const {code,retryAfterMs}=safeError(error);
             if(code==='library-changed'){changed=true;stop();throw failure(code);}
             if(code==='profile-changed' || code==='library-revision'){stop();throw failure(code);}
             if(controller.signal.aborted || code==='cancelled'){stop();break;}
             // Keep the previous approved candidate visible if a retry failed.
             publish(item,'failed',code);
+            // Authentication and provider limits affect the whole queue. Never
+            // replay a paid operation on a timer. Only an explicit retry resumes.
+            if(code==='auth-failed' || code==='quota' || retryAfterMs!==undefined){
+              halt={code,retryAfterMs};break;
+            }
             continue;
           }
           checkLibrary();
@@ -233,7 +336,7 @@ const TAImageExpressions=(()=>{
       item.status='pending';
       return execute([item]);
     }
-    return {items,run:()=>execute(items.filter(item=>item.status==='pending')),stop,retry};
+    return {items,get halt(){return halt;},run:()=>execute(items.filter(item=>item.status==='pending')),stop,retry};
   }
 
   function pngBytes(image:Pixels) {
@@ -294,5 +397,5 @@ const TAImageExpressions=(()=>{
     }catch(error){live();throw safeError(error,'invalid-image');}
   }
   return Object.freeze({get standard(){return standard();},maxItems,presets,labelKey,template,
-    validateLabel,plan,referencePlan,createBatch,compress});
+    validateLabel,plan,stickersFor,packImpact,referencePlan,createBatch,compress});
 })();

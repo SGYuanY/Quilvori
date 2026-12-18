@@ -14,6 +14,7 @@
     'no-model':'请填写模型 ID。',
     'invalid-params':'请检查提示词、画幅和参数范围。',
     'invalid-reference':'请检查参考图数量、大小和参考模式。',
+    'unsupported-reference':'此配置无法传递参考图。请更换服务或检查工作流的图片绑定。',
     'invalid-workflow':'请检查 API 格式工作流及节点路径。',
     'invalid-image':'图片格式无效或无法解码。',
     'image-invalid':'图片格式无效或无法解码。',
@@ -57,6 +58,16 @@
     'sync.staleWork':'sync.staleWork',
   };
   const errorKey=code=>Object.hasOwn(errors,code)?errors[code]:'操作失败，请检查配置与本机存储。';
+  function seedText({seed,seedSource}) {
+    const {t}=root.TAUI;
+    if (root.TAImageAdapters.validSeed(seed)) {
+      if (seedSource==='actual') return t('image.actualSeed',{seed});
+      if (seedSource==='requested') return t('image.requestedSeed',{seed});
+    }
+    return t('种子未知');
+  }
+  const metrics=image=>root.TAUI.t('image.metrics',{width:image.width,height:image.height,
+    kb:(image.bytes/1024).toFixed(1),seed:seedText(image)});
   const bindings=[
     ['prompt','正向提示词','6.inputs.text'],['negative','负向提示词','7.inputs.text'],
     ['seed','随机种子','3.inputs.seed'],['width','图像宽度','5.inputs.width'],
@@ -247,6 +258,7 @@
               ${input('files','type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple hidden')}
             </div>
             <div class="is-row" data-is="references"></div>
+            <p class="is-note" data-is="ref-note" role="alert" hidden></p>
             <div class="is-grid" data-is="reference-settings">
               ${field('参考模式',select('referenceMode',[['character_reference','精准角色参考'],['img2img','图生图'],['vibe_transfer','风格迁移']]))}
               ${field('参考强度',number('strength',0,1,0.6,0.01))}
@@ -328,9 +340,13 @@
       dialog.remove();
       (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
     }
+    function updateGenerate() {
+      get('generate').disabled=working || get('ref-note').dataset.code==='unsupported-reference';
+    }
     function lock(busy,cancellable=false) {
       working=busy; get('body').inert=busy;
-      get('generate').disabled=busy; get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
+      updateGenerate();
+      get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
       dialog.setAttribute('aria-busy',String(busy));
     }
     async function run(action,progress='',cancellable=false) {
@@ -409,6 +425,10 @@
       });
       return {key:value('key'),vertexProxyKey:value('vertexProxyKey'),vertexServiceAccount:value('vertexServiceAccount'),customHeaders};
     }
+    function workflowFields() {
+      return {workflow:value('workflow'),
+        bindings:Object.fromEntries(bindings.map(([key])=>[key,value('bind-'+key)]).filter(([,path])=>path))};
+    }
     function config(credentials=enteredCredentials()) {
       const providerId=value('provider'), model=value('model');
       const result={providerId,model,customHeaders:credentials.customHeaders};
@@ -423,14 +443,23 @@
         }
       } else Object.assign(result,{baseUrl:value('baseUrl'),key:value('key')});
       if (providerId==='comfyui') {
-        result.workflow=value('workflow');
+        Object.assign(result,workflowFields());
         if (result.workflow) client.checkWorkflow(result.workflow,credentials);
-        result.bindings=Object.fromEntries(bindings.map(([key])=>[key,value('bind-'+key)]).filter(([,path])=>path));
       }
       return result;
     }
+    function referenceNote() {
+      const note=get('ref-note'), providerId=value('provider');
+      const plan=references.length && providers.referencePlan({providerId,model:value('model'),
+        ...(providerId==='comfyui'?workflowFields():{})});
+      const code=plan && !plan.supported?plan.code:'';
+      note.hidden=!code; note.dataset.code=code; note.dataset.tone=code?'error':'';
+      note.textContent=code?t(errorKey(code)):'';
+      updateGenerate();
+    }
     function summary() {
       get('summary').textContent=[value('name'),t(provider().label),value('model')].filter(Boolean).join(' · ');
+      referenceNote();
     }
     const secrets={key:'hasKey',vertexServiceAccount:'hasAccount',vertexProxyKey:'hasProxyKey',customHeaders:'hasHeaders'};
     function credentials(wipe=false) {
@@ -499,7 +528,9 @@
     get('vertexAuthMode').onchange=()=>{options(); credentials(true);};
     for (const key of ['baseUrl','vertexProxyUrl']) get(key).oninput=()=>credentials(true);
     get('clearSecrets').onchange=()=>credentials();
-    get('name').oninput=get('model').oninput=summary;
+    get('name').oninput=get('model').oninput=get('model').onchange=summary;
+    get('workflow').oninput=get('workflow').onchange=referenceNote;
+    for (const [key] of bindings) get('bind-'+key).oninput=get('bind-'+key).onchange=referenceNote;
     get('save-profile').onclick=()=>run(async()=>{
       const row=await client.save({id:profile?.id,revision:profile?.revision,name:value('name') || t(provider().label),
         config:config(),clearSecrets:get('clearSecrets').checked});
@@ -525,7 +556,7 @@
       if (!file) return;
       if (file.size>1024*1024) fail('invalid-workflow');
       const source=await file.text(); live();
-      client.checkWorkflow(source,enteredCredentials()); set('workflow',source);
+      client.checkWorkflow(source,enteredCredentials()); set('workflow',source); referenceNote();
       status(t('工作流导入后，请核对所有节点与参数再生成。'));
     });
 
@@ -665,6 +696,7 @@
         transparent:!get('transparent').closest('label').hidden && get('transparent').checked,
         referenceMode:value('referenceMode'),imageSize:value('imageSize'),sampler:value('sampler')};
       for (const name of ['width','height','steps','cfg','seed','strength','fidelity','noise']) {
+        if (name==='seed' && !get('lock').checked) continue;
         const control=get(name);
         if (control.closest('[hidden]') && !['width','height'].includes(name)) continue;
         if (!control.validity.valid) fail('invalid-params');
@@ -682,7 +714,7 @@
       if (!draft) {image.removeAttribute('src');return;}
       image.src=draft.dataUrl;
       get('model-used').textContent=draft.model || t(providers.getProvider(draft.providerId)?.label || '生图模型');
-      get('metrics').textContent=t('image.metrics',{width:draft.width,height:draft.height,kb:(draft.bytes/1024).toFixed(1),seed:draft.seed});
+      get('metrics').textContent=metrics(draft);
       get('pin').hidden=!!draft.temporary;
       get('pin').textContent=t(draft.pinned?'取消固定':'固定草稿');
       get('pin').setAttribute('aria-pressed',String(draft.pinned));
@@ -691,7 +723,7 @@
       const node=document.createElement('button');
       node.type='button'; node.dataset.is='preview'; node.dataset.draftId=draft.id;
       if (draft.temporary) node.dataset.temporary='';
-      node.setAttribute('aria-label',t('image.preview',{index,seed:draft.seed})+(draft.temporary?' · '+t('未保存的图片'):''));
+      node.setAttribute('aria-label',t('image.preview',{index,seed:seedText(draft)})+(draft.temporary?' · '+t('未保存的图片'):''));
       node.innerHTML=`<img alt="" loading="lazy"><span data-no-translate>${draft.pinned?icon('pin'):''}${String(index).padStart(2,'0')}</span>`;
       node.querySelector('img').src=draft.dataUrl;
       node.onclick=()=>{if (!working && !dismiss && node.isConnected) choose(draft);};
@@ -747,7 +779,13 @@
       // the previous in-memory previews and never count them as durable rows.
       const persisted=new Set(rows.map(row=>row.id));
       const stored=next.filter(row=>persisted.has(row.id));
-      temporary=images.filter(image=>!stored.some(row=>row.seed===image.seed && row.dataUrl===image.dataUrl))
+      // Equal pixels and unknown seeds can occur more than once in a batch.
+      const remainingRows=stored.slice();
+      temporary=images.filter(image=>{
+        const index=remainingRows.findIndex(row=>row.seed===image.seed && row.seedSource===image.seedSource && row.dataUrl===image.dataUrl);
+        if (index<0) return true;
+        remainingRows.splice(index,1); return false;
+      })
         .map(image=>({...image,id:store.uid('preview'),temporary:true}));
       const batch=[...stored,...temporary];
       latest=new Set(batch.map(row=>row.id));
@@ -760,7 +798,7 @@
         const remaining=total-images.length;
         if (remaining>0) {
           set('count',remaining);
-          if (get('lock').checked) set('seed',(images.at(-1).seed+1)>>>0);
+          if (get('lock').checked) set('seed',(get('seed').valueAsNumber+images.length)>>>0);
         }
         notes.push(t('image.partial',{done:images.length,total,reason:t(errorKey(partial))}));
       }
@@ -809,7 +847,7 @@
       if (!selected || selected.temporary) return;
       await gallery.pin(selected.id,!selected.pinned); await paintGallery();
     });
-    get('zoom').onclick=()=>{if (selected && !working && !dismiss) review('放大预览',[[selected.dataUrl,'已选草稿']],'',false,true);};
+    get('zoom').onclick=()=>{if (selected && !working && !dismiss) review('放大预览',[[selected.dataUrl,'已选草稿']],metrics(selected),false,true);};
     get('reuse').onclick=()=>{
       if (!selected || working || dismiss) return;
       const {params,seed,model,providerId}=selected;
@@ -818,7 +856,8 @@
       const dims=sizes[value('aspectRatio')];
       if (!dims || dims[0]!==params.width || dims[1]!==params.height) set('aspectRatio','custom');
       if (model && providerId===value('provider')) set('model',model);
-      set('seed',seed); get('lock').checked=true;
+      set('seed',seed);
+      get('lock').checked=selected.seedSource==='actual' && root.TAImageAdapters.validSeed(seed);
       get('transparent').checked=!!params.transparent; options();
       get('config').open=false; get('body').scrollTop=0; get('prompt').focus({preventScroll:true});
       status(t('参数已复用，请核对当前服务和参考图。'),'ok');
@@ -916,5 +955,5 @@
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent};
+  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
 })(globalThis);

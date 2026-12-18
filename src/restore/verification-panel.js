@@ -103,7 +103,7 @@
     const {mode,time,backend,revision,token,auxiliary,stale,result,legacyHash}=report;
     try{
       const value=JSON.stringify({mode,time,backend,revision,token,auxiliary,stale,result,legacyHash,error:!!report.error},
-        (key,value)=>key==='name'?undefined:value);
+        (key,value)=>key==='name' || key==='fileName'?undefined:value);
       // Keep especially large reports in this window and reopen the workbench in place.
       if(value.length>128*1024)return false;
       root.history.replaceState({...root.history.state,[startupKey]:value},'','#/backup');
@@ -177,6 +177,12 @@
     }
     if(row && searchKinds[where.kind])return [tr('workPage.open'),()=>root.TASearch.open({kind:searchKinds[where.kind],id:where.id,
       field:where.kind==='regexScripts'?'scriptName':'name',selectOnly:true})];
+    if(row && where.kind==='stickerPacks'){
+      for(const kind of ['characters','worldBooks']){
+        const owner=lib[kind].find(work=>root.TAStore.sameId(work.stickerPackId,row.id));
+        if(owner)return destination({kind,id:owner.id});
+      }
+    }
     if(row && (where.kind==='assets' || where.kind==='quickReplySets')){
       const page=where.kind==='assets'?'assets':'quick';return [tr('workPage.open'),()=>ui().openAddress(page+'.html#'+encodeURIComponent(where.id))];
     }
@@ -256,6 +262,12 @@
       const finding=(li,item)=>{
         const parts=[label(item.target)];
         if(item.field)parts.push(item.field);
+        const sticker=item.target.kind==='stickerPacks' && /^stickers\[(\d+)\]$/.exec(item.field);
+        if(sticker){
+          const pack=!report.stale && !report.checking && root.TAStore.byId(ui().state.lib.stickerPacks,item.target.id);
+          const fileName=item.fileName ?? pack?.stickers?.[Number(sticker[1])]?.name;
+          if(fileName)parts.push(fileName);
+        }
         if(item.sourceBook){
           const book=item.sourceBook;
           parts.push(typeName('worldBooks')+' · '+(book.name?book.name+' ':'')+'(#'+book.id+')');
@@ -265,7 +277,7 @@
         let [text,action]=destination(item.target);
         if(item.reason==='missingHint' || item.reason==='changedHint'){
           text=t('locate');action=()=>root.TASyncOverviewPanel.open({kind:item.target.kind,id:item.target.id});
-        }else if(['memberCharacter','nodeCharacter','edgeNode','journalChat','imageEmpty','imageUnreadable'].includes(item.reason)){
+        }else if(!sticker && ['memberCharacter','nodeCharacter','edgeNode','journalChat','imageEmpty','imageUnreadable'].includes(item.reason)){
           text=tr('workPage.open');action=()=>referenceDestination(item);
         }else if(['replyCard','replyBook','replyEntry'].includes(item.reason) && root.TAStore.byId(ui().state.lib.quickReplySets,item.target.id)){
           const sourceField={replyCard:'characterId',replyBook:'bookId'}[item.reason];

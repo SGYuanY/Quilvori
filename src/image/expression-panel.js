@@ -8,7 +8,6 @@
   const errors={
     'invalid-label':'标签无效，请检查路径字符、保留字、点、连字符、双花括号和长度。',
     'duplicate-label':'标签重复，已忽略大小写和 Unicode 写法差异。',
-    'unsupported-reference':'此配置无法传递参考图。请更换服务或检查工作流的图片绑定。',
     'ambiguous-conflict':'同名项不唯一，请选择添加差分后缀或跳过。',
     'bad-reference':'已选参考图无效，请重新选择或清除。',
     'no-profile':'请选择已保存的生图配置，或打开绘卷工坊新建。',
@@ -17,6 +16,7 @@
     'empty-name':'请填写表情包名称。',
     'invalid-pack':'请先修正标记有误的图片。',
     'missing-target':'请先选择目标角色和世界书。',
+    'export-conflict':'关联作品的导出文件冲突，请改用差分后缀或新建表情包。',
   };
   const errorKey=code=>Object.hasOwn(errors,code)?errors[code]:root.TAImageStudioPanel.errorKey(code);
   const statuses={pending:'等待生成',running:'正在生成',done:'已完成',failed:'生成失败',skipped:'已跳过'};
@@ -215,7 +215,7 @@
     const mounted=()=>dialog.open && dialog.isConnected;
     const items=new Map(), custom=new Set(), selected=new Set();
     let busy=false, controller, batch, stopped=false, dismiss, profile, reference, invalidReference=false;
-    let character, mode='sprites', configDialog;
+    let character, mode='sprites', configDialog, tileSerial=0;
     function live() {
       if (!mounted() || epoch!==identity()) changed();
       controller?.signal.throwIfAborted();
@@ -271,7 +271,7 @@
 
     // The workshop itself is modal. Render its questions in the top layer,
     // including the exact same ambiguous-entry chooser as manual linking.
-    function review(title,body='',content,confirm='确认',danger=false) {
+    function review(title,body='',content,confirm='确认',danger=false,blocked=false) {
       return new Promise(resolve=>{
         const box=document.createElement('dialog'), focus=document.activeElement;
         box.className='is-review ix-review'+(!confirm?' is-zoom':'');
@@ -289,7 +289,10 @@
         dismiss=()=>finish(false);
         box.oncancel=event=>{event.preventDefault(); event.stopPropagation(); finish(false);};
         get('back',box).onclick=dismiss;
-        if (confirm) get('confirm',box).onclick=()=>finish(true);
+        if (confirm) {
+          get('confirm',box).disabled=blocked;
+          get('confirm',box).onclick=()=>finish(true);
+        }
         dialog.append(box); box.showModal();
       });
     }
@@ -432,20 +435,41 @@
     }
     const destination=()=>value('destination')==='current'?original:null;
     const plan=rows=>engine.plan(rows.map(item=>item.label),destination(),value('strategy'));
+    function describeImpact(impact) {
+      const names=rows=>rows.map(row=>row.name+' (#'+row.id+')').join(' · ');
+      return [t('导出名将改变，以下作品会受到影响。'),
+        impact.renames.map(({from,to})=>from+' → '+to).join(' · '),
+        impact.cards.length && t('目标角色')+' · '+names(impact.cards),
+        impact.books.length && t('目标世界书')+' · '+names(impact.books),
+        impact.conflict?t(errors['export-conflict']):
+          impact.blocked?t('部分规则已手改或无法确认归属。请保留原导出名，改用差分后缀或新建包。'):
+          impact.updates.length && t('确认后将同步更新这些作品的自动贴纸规则和正则。')].filter(Boolean).join('\n');
+    }
     function paintPlan() {
       const rows=chosen(), warning=get('warning');
       warning.hidden=true; warning.textContent='';
       for (const {tile} of rows) {
         get('file',tile).textContent=''; get('conflict',tile).textContent='';
+        get('previous',tile).hidden=true; get('previous',tile).textContent='';
         get('conflict',tile).hidden=true;
         delete get('conflict',tile).dataset.conflict;
       }
       try {
         const candidates=rows.filter(row=>row.accepted || !row.output && row.status==='pending');
-        for (const row of plan(candidates)) {
+        const planned=plan(candidates);
+        for (const row of planned) {
           const {tile}=items.get(row.label), badge=get('conflict',tile);
           badge.hidden=false; badge.dataset.conflict=row.status; badge.textContent=t(outcomes[row.status]);
           get('file',tile).textContent=row.file;
+          if (row.previous && row.previous!==row.file) {
+            const previous=get('previous',tile);
+            previous.hidden=false; previous.textContent=t('image.existingFile',{file:row.previous});
+          }
+        }
+        const impact=previewImpact(ui.state.lib,destination(),planned);
+        if (impact) {
+          warning.hidden=false; warning.dataset.noTranslate=''; warning.dataset.tone=impact.blocked?'error':'warning';
+          warning.textContent=describeImpact(impact);
         }
       } catch (error) {
         warning.hidden=false; warning.textContent=t(errorKey(error.code)); warning.dataset.tone='error';
@@ -468,16 +492,19 @@
       if (output) {
         const image=zoom.querySelector('img');
         if (image.getAttribute('src')!==output.dataUrl) image.src=output.dataUrl;
-        zoom.title=t('image.metrics',{width:output.width,height:output.height,kb:Math.ceil(output.bytes/1024),seed:output.seed});
+        zoom.title=root.TAImageStudioPanel.metrics(output);
       } else zoom.querySelector('img').removeAttribute('src');
     }
     function createItem(name) {
       const tile=document.createElement('article');
+      const id='ix-expression-'+(++tileSerial);
       tile.className='ix-tile'; tile.dataset.item=name;
-      tile.innerHTML=`<div class="is-row is-middle"><b class="is-grow ix-title" data-no-translate>${esc(name)}</b>
+      tile.setAttribute('aria-labelledby',id);
+      tile.innerHTML=`<div class="is-row is-middle"><b class="is-grow ix-title" id="${id}" data-no-translate>${esc(name)}</b>
         <span class="ix-status" data-ix="state"></span></div>
-        <button type="button" data-ix="zoom" class="ix-zoom" aria-label="${label('放大预览')}" hidden><img alt=""></button>
+        <button type="button" data-ix="zoom" class="ix-zoom" hidden><span hidden>${label('放大预览')}</span><img alt=""></button>
         <p data-ix="message" class="is-note" hidden></p>
+        <p data-ix="previous" class="ix-file" data-no-translate hidden></p>
         <div class="is-row is-middle"><span class="ix-badge" data-ix="conflict"></span>
           <span class="ix-file is-grow" data-ix="file" data-no-translate></span></div>
         <details class="is-extra"><summary>${label('单张微调')}</summary>
@@ -485,6 +512,13 @@
           ${field('随机种子',input('seed',`type="number" min="0" max="4294967295" step="1" placeholder="${label('每次随机')}"`))}
         </details>
         <div class="is-row is-middle">${check('accept','选择采纳')}${button('retry','重试')}</div>`;
+      // Keep translated verbs separate from literal, author-defined labels.
+      for (const key of ['zoom','accept','retry']) {
+        const control=get(key,tile);
+        const verb=key==='accept'?control.nextElementSibling:key==='zoom'?control.firstElementChild:control;
+        verb.id=id+'-'+key;
+        control.setAttribute('aria-labelledby',verb.id+' '+id);
+      }
       const row={label:name,tile,status:'pending',accepted:false};
       get('accept',tile).onchange=event=>{row.accepted=event.target.checked; paintPlan();};
       get('retry',tile).onclick=()=>generate(row);
@@ -552,10 +586,10 @@
     function template() {set('template',templates.get(templateKey()) ?? engine.template(mode,transparent()));}
     get('template').oninput=()=>templates.set(templateKey(),value('template'));
     get('transparent').onchange=template;
-    function layout() {
+    function layout(initialMode) {
       dialog.dataset.mode=mode; get('mode-label').textContent=t(mode==='chibi'?chibi:appearance);
       show('transparent',mode==='chibi');
-      set('pack-mode',mode==='chibi'?'chat':'sprites');
+      set('pack-mode',initialMode || (mode==='chibi'?'chat':'sprites'));
       template(); packSettings();
     }
     get('mode').onchange=()=>run(async()=>{
@@ -618,7 +652,11 @@
         if (single) await batch.retry(single.label,requests[0]); else await batch.run();
         live(); paintPlan();
         const failed=queue.some(row=>row.status==='failed');
-        status(stopped?t('已停止生成，已完成的图片仍可采纳。'):get('summary').textContent,failed?'warning':'ok');
+        if (batch.halt) {
+          const auth=batch.halt.code==='auth-failed';
+          status(t(auth?'鉴权失败，批量生成已停止。请检查密钥和权限后逐张重试。':
+            '服务限流或暂不可用，批量生成已停止。请稍后逐张重试。')+' '+get('summary').textContent,auth?'error':'warning');
+        } else status(stopped?t('已停止生成，已完成的图片仍可采纳。'):get('summary').textContent,failed?'warning':'ok');
         if (!single) get('review').scrollTop=0;
       },true);
     }
@@ -628,6 +666,79 @@
       if (batch) batch.stop(); else controller?.abort();
       get('stop').disabled=true;
     };
+
+    function sharedReview(content,impact) {
+      const note=document.createElement('div');
+      note.dataset.ix='impact'; note.dataset.noTranslate='';
+      for (const text of describeImpact(impact).split('\n')) {
+        const line=document.createElement('p'); line.textContent=text; note.append(line);
+      }
+      content.append(note);
+      const choices=document.createElement('div'); choices.className='is-row';
+      choices.innerHTML=button('keep-variant','改用差分后缀')+button('keep-new','新建包保留原别名');
+      for (const [key,field,choice] of [['keep-variant','strategy','variant'],['keep-new','destination','new']]) {
+        get(key,choices).onclick=()=>{
+          dismiss(); set(field,choice);
+          if (impact.blocked) {
+            get('link').checked=false;
+            if (choice==='variant') set('pack-mode',original.mode);
+          }
+          packSettings();
+        };
+      }
+      content.append(choices);
+    }
+    // Change only the verified generated text and patterns. Preserve local
+    // and native IDs, disabled states, extensions, and original languages.
+    function applyRules(library,updates) {
+      const worldBooks=library.worldBooks.map(book=>{
+        const edits=updates.filter(item=>store.sameId(item.bookId,book.id));
+        if (!edits.length) return book;
+        return {...book,entries:book.entries.map(entry=>{
+          const edit=edits.find(item=>store.sameId(item.entryId,entry.id));
+          return edit?{...entry,content:edit.content}:entry;
+        })};
+      });
+      const regexScripts=library.regexScripts.map(script=>{
+        const edit=updates.find(item=>store.sameId(item.scriptId,script.id));
+        return edit?{...script,findRegex:edit.findRegex,replaceString:edit.replaceString}:script;
+      });
+      return {...library,worldBooks,regexScripts};
+    }
+    // Use the same selected packs, native expressions and scoped rules as
+    // the default ST export, including a pack inherited through a book.
+    function checkExports(library,packId) {
+      for (const card of library.characters) {
+        const book=store.byId(library.worldBooks,root.TAEntryImpact.cardBook(card));
+        const packs=[card.stickerPackId,book?.stickerPackId].filter(id=>store.idKey(id)!==undefined);
+        if (!packs.some(id=>store.sameId(id,packId))) continue;
+        const regexScripts=library.regexScripts.filter(({workSource:s})=>s?.stickerPackId!=null &&
+          store.sameId(s.characterId,card.id) && (s.bookId==null || store.sameId(s.bookId,book?.id))).map(s=>s.id);
+        const assets=new Set((card.expressionAssetIds || []).map(id=>store.byId(library.assets,id)).filter(Boolean));
+        const expressions=Array.from(assets,asset=>asset.id);
+        try {
+          const records=root.TAStBundle.plan(library,card,book,{name:root.TAStBundle.portableStem(card.name,'character'),
+            packs,expressions,regexScripts,quickReplies:[],worldFile:true});
+          const stems=new Set();
+          for (const {image} of records) if (image) {
+            const file=root.TAStBundle.expressionFilename(image);
+            const {stem}=tools.stickerKeys(file,file);
+            if (stems.has(stem)) fail('export-conflict');
+            stems.add(stem);
+          }
+        } catch {fail('export-conflict');}
+      }
+    }
+
+    function previewImpact(library,pack,planned) {
+      const impact=engine.packImpact(library,pack,planned);
+      if (!impact || impact.blocked) return impact;
+      const updated={...pack,mode:value('pack-mode'),stickers:engine.stickersFor(pack,planned)};
+      const stickerPacks=library.stickerPacks.map(row=>store.sameId(row.id,pack.id)?updated:row);
+      try {checkExports(applyRules({...library,stickerPacks},impact.updates),pack.id);}
+      catch {return {...impact,blocked:true,conflict:true};}
+      return impact;
+    }
 
     async function adopt() {
       const library=ui.state.lib, revision=ui.editingRevision(), pack=destination();
@@ -641,6 +752,7 @@
       const planned=plan(accepted), writes=planned.filter(row=>row.status!=='skip');
       if (!planned.length) fail('no-output');
       const packId=pack?.id ?? store.uid('pack');
+      const impact=previewImpact(library,pack,planned);
       const relations=structuredClone(connections(library,packId));
       function guard() {
         live();
@@ -648,6 +760,7 @@
             !store.sameValue(store.byId(library.stickerPacks,owner.stickerPackId),original) ||
             !store.sameValue(store.byId(library.stickerPacks,packId),pack) ||
             !store.sameValue(connections(library,packId),relations) ||
+            (impact && !store.sameValue(impact,previewImpact(library,pack,planned))) ||
             (link && !store.sameValue(store.byId(library[other],target.id),snapshot))) fail('sync.staleWork');
       }
       guard();
@@ -661,29 +774,31 @@
       content.innerHTML=`<b data-no-translate>${esc(names.join(' · '))}</b>
         <p>${esc(get('destination').selectedOptions[0].textContent)} · ${esc(get('pack-mode').selectedOptions[0].textContent)} · ${esc(get('tier').selectedOptions[0].textContent)}</p>
         ${link?`<p>${label('同时生成/更新配套贴纸规则与显示正则')}</p>`:''}`;
-      if (!await review('确认采纳表情',summary,content,reason,replaced>0)) return;
+      if (impact) sharedReview(content,impact);
+      const confirm=impact?.updates.length?'确认覆盖并同步自动规则':reason;
+      if (!await review('确认采纳表情',summary,content,confirm,replaced>0,impact?.blocked) || impact?.blocked) return;
       guard(); status(t('正在压缩表情…'));
       const images=await engine.compress(writes.map(row=>items.get(row.label).output),value('tier'));
       guard();
-      const stickers=[...(pack?.stickers ?? [])];
-      for (const [index,row] of writes.entries()) {
-        const sticker={name:row.name,label:row.label,dataUrl:images[index].dataUrl};
-        if (row.status==='replace') stickers[row.index]={...stickers[row.index],...sticker};
-        else stickers.push(sticker);
-      }
+      const stickers=engine.stickersFor(pack,writes,images);
       if (tools.inspectStickers(stickers).some(row=>row.error)) fail('invalid-pack');
       if (stickers.reduce((n,image)=>n+(image.dataUrl.length-image.dataUrl.indexOf(',')-1)*.75,0)>root.TAStBundle.maxBytes) fail('too-large');
       const updated={...pack,id:packId,name,mode:outputMode,stickers};
       const packs=library.stickerPacks;
       let next={...library,stickerPacks:pack?packs.map(row=>store.sameId(row.id,packId)?updated:row):[...packs,updated]};
       if (!pack) next[kind]=library[kind].map(row=>store.sameId(row.id,owner.id)?{...row,stickerPackId:packId}:row);
+      if (impact) next=applyRules(next,impact.updates);
+      const alreadyLinked=impact?.updates.some(item=>store.sameId(item.characterId,world?target?.id:owner.id) &&
+        store.sameId(item.bookId,world?owner.id:target?.id));
+      const createLink=link && !alreadyLinked;
       const changeMode=!!pack && pack.mode!==outputMode;
-      if (link || changeMode) {
-        const author=store.byId(next[kind],owner.id);
-        next=await tools.linkStickers(updated,world?target:author,world?author:target,
-          {library:next,link,changeMode,prompt:review});
+      if (createLink || changeMode) {
+        const author=store.byId(next[kind],owner.id),partner=store.byId(next[other],target?.id);
+        next=await tools.linkStickers(updated,world?partner:author,world?author:partner,
+          {library:next,link:createLink,changeMode,prompt:review});
         if (next===false) {status(); return;}
       }
+      if (pack) checkExports(next,packId);
       guard();
       const rows=changes(library,next);
       if (!rows.length) {status(t('与当前稿相同'));return;}
@@ -713,7 +828,7 @@
     current={dialog,close};
     set('target',store.byId(options,preferred)?.id);
     set('name',[owner.name,t('一套表情')].filter(Boolean).join(' · '));
-    preset('common'); layout();
+    preset('common'); layout(original?.mode);
     document.body.append(dialog); dialog.showModal();
     return run(async()=>{
       await Promise.all([client.refresh(),root.NIJANModel.ready]); live();

@@ -121,6 +121,76 @@ test('original and exported aliases share a collision budget, with no writes dur
   assert.throws(()=>E.plan(['joy'],{stickers:[sticker('../portrait.png')]}),{code:'invalid-pack'});
 });
 
+test('D08 original, alias and extensionless ST collisions round-trip with skip, replace and variant',()=>{
+  const st=require('../js/st-pack.js');
+  const webp='data:image/webp;base64,UklGRjwAAABXRUJQVlA4IDAAAAAQAgCdASoBAAEAAUAmJaACdLoB+AH4AAPIAP7qKv/9581gOq/uNf+2hnVCX++YAAA=';
+  const jpeg='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AK4AzIT/2Q==';
+  const old={name:'joy.webp',dataUrl:webp};
+  const files=images=>images.map(image=>({path:'characters/Actor/'+bundle.expressionFilename(image),bytes:bytes(image.dataUrl)}));
+  assert.throws(()=>st.serialize({files:files([old,sticker('joy.png')])}),{code:'duplicate'});
+  assert.throws(()=>stickerRule('Actor',[old,sticker('joy.png')],true),/重复/);
+  assert.equal(stickerRule('Actor',[old,sticker('joy.png')]).tags.length,2,'legacy local playback uses full filenames');
+  for(const [image,label] of [[old,'joy'],[{name:'JOY.jpeg',dataUrl:jpeg},'joy'],[sticker('JOY.PNG'),'joy'],
+    [{name:'smile.webp',label:'Joy',dataUrl:webp},'joy'],[{name:'Cafe\u0301.webp',dataUrl:webp},'CAFÉ']]){
+    const pack={stickers:[image]};
+    assert.ok(inspectStickers([image,sticker(label+'.png')]).every(row=>row.error));
+    for(const strategy of ['skip','replace','variant']){
+      const [step]=E.plan([label],pack,strategy),images=pack.stickers.slice();
+      assert.equal(step.status,strategy);
+      assert.equal(step.previous,bundle.expressionFilename(image));
+      if(strategy==='replace'){assert.equal(step.index,0);images[step.index]=sticker(step.file,label);}
+      if(strategy==='variant'){assert.equal(step.file,label+'-2.png');images.push(sticker(step.file,label));}
+      assert.ok(inspectStickers(images).every(row=>!row.error));
+      const source=st.serialize({files:files(images)});
+      assert.deepEqual(st.parse(source).expressions.map(row=>row.name),images.map(bundle.expressionFilename));
+    }
+  }
+  assert.equal(E.plan(['joy'],{stickers:[old,{name:'joy-2.jpg',dataUrl:jpeg}]})[0].file,'joy-3.png');
+  assert.throws(()=>E.plan(['joy'],{stickers:[old,sticker('joy.png','smile')]},'replace'),{code:'ambiguous-conflict'});
+});
+
+test('D09 shared alias preview honors indirect readers, native identity, language and manual changes',t=>{
+  require('../js/entry-impact.js');
+  const decoder=globalThis.TAPortraitImage;
+  t.after(()=>{globalThis.TAPortraitImage=decoder;});
+  require('../js/formats.js');
+  const pack={id:0,name:'Cloud',mode:'both',stickers:[sticker('joy.png','amusement')]};
+  const plan=E.plan(['joy'],pack,'replace');
+  const cards=[{id:0,name:'First',stickerPackId:'0',embeddedBookId:0},{id:'00',name:'Reader',embeddedBookId:'0'},
+    {id:2,name:'Unrelated',stickerPackId:'other'}];
+  const source={stickerPackId:0,characterId:'00',bookId:'0'};
+  const {tags,...rule}=stickerRule('Reader',pack.stickers);
+  const translate=(key,fields={},locale='en')=>locale+'-'+key+(fields.tags ?? '');
+  t.mock.method(TAI18n,'t',translate);
+  const entry={id:0,workSource:{...source},enabled:false,constant:true,selective:false,
+    content:translate('sticker.instructions',{tags:tags.join(' ')},'ja'),comment:'ja-贴纸规则 · Cloud'};
+  const script={...rule,id:'0',stId:'quilvori-sticker-stable',scriptName:'ja-贴纸显示 · Reader · Cloud',
+    disabled:true,workSource:{...source,entryIds:['0']}};
+  const lib={characters:cards,worldBooks:[{id:0,name:'Shared book',stickerPackId:0,entries:[entry]}],
+    stickerPacks:[pack],regexScripts:[script]};
+  const before=structuredClone(lib),impact=E.packImpact(lib,pack,plan);
+  assert.deepEqual(impact.cards.map(row=>row.id),[0,'00']);
+  assert.deepEqual(impact.books.map(row=>row.id),[0]);
+  assert.deepEqual(impact.renames,[{from:'amusement.png',to:'joy.png'}]);
+  assert.equal(impact.blocked,false);assert.equal(impact.updates.length,1);
+  const edit=impact.updates[0];
+  assert.deepEqual([edit.characterId,edit.bookId,edit.entryId,edit.scriptId],['00',0,0,'0']);
+  assert.equal(edit.content,'ja-sticker.instructions[表情:joy]');
+  assert.match(edit.replaceString,/Reader\/joy\.png/);
+  assert.equal(E.packImpact(lib,pack,E.plan(['joy'],pack,'variant')),null);
+  assert.equal(E.packImpact(lib,pack,E.plan(['joy'],pack,'skip')),null);
+  assert.deepEqual(lib,before);
+  for(const mutate of [
+    (e,s)=>{e.content+=' manual';},(e,s)=>{e.comment='author';},(e,s)=>{s.replaceString+=' manual';},
+    (e,s)=>{s.workSource.entryIds=[];},(e,s)=>{s.stId='custom';},(e,s)=>{s.placement=[1];},
+    (e,s,l)=>{l.regexScripts.push({...s,id:4,workSource:{}});},
+    (e,s,l)=>{l.worldBooks[0].entries.push({...e,id:5});},
+  ]){
+    const changed=structuredClone(lib);mutate(changed.worldBooks[0].entries[0],changed.regexScripts[0],changed);
+    assert.equal(E.packImpact(changed,pack,plan).blocked,true);
+  }
+});
+
 test('a full native pack reserves the required card file and still permits precise replacements',()=>{
   const pack={stickers:Array.from({length:bundle.maxFiles-1},(_,i)=>sticker('frame'+i+'.png'))};
   const [row]=E.plan(['frame0'],pack,'replace');
@@ -223,6 +293,34 @@ test('serial execution isolates failures and retries with author edits, seed zer
   assert.equal(calls.length,8,'run never repeats a paid result');
   await assert.rejects(job.retry('missing'),{code:'invalid-params'});
   await assert.rejects(job.retry('fear',{seed:2**32}),{code:'invalid-params'});
+});
+
+test('P06 global 401, 429 and 503 halt a 28-item batch, preserve paid images and allow explicit retries',async t=>{
+  const items=E.standard.map(label=>({label}));
+  for(const [status,code,delay] of [[401,'auth-failed',undefined],[429,'quota',60000],[503,'request-failed',60000]]){
+    for(const at of [1,2]){
+      let calls=0;
+      const transport=t.mock.method(globalThis,'fetch',async()=>++calls!==at?reply():
+        Response.json({message:'DO-NOT-SHOW'},{status,headers:{'Retry-After':'120'}}));
+      const job=batch({items});await job.run();
+      assert.equal(calls,at);assert.equal(job.halt.code,code);assert.equal(job.halt.retryAfterMs,delay);
+      assert.equal(job.items[at-1].code,code);assert.equal(job.items[at-1].status,'failed');
+      assert.ok(job.items.slice(at).every(item=>item.status==='skipped' && !item.output));
+      assert.doesNotMatch(JSON.stringify(job),/DO-NOT-SHOW/);
+      const completed=job.items[0].output;
+      if(at===2)assert.equal(completed.dataUrl,dataUrl);
+      job.stop();await job.run();assert.equal(calls,at);
+      await job.retry(items[at-1].label);await job.retry(items.at(-1).label);
+      assert.equal(calls,at+2);assert.equal(job.halt,undefined);
+      assert.equal(job.items[at-1].status,'done');assert.equal(job.items.at(-1).status,'done');
+      if(at===2)assert.equal(job.items[0].output,completed);
+      transport.mock.restore();
+    }
+  }
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>++calls===1?Response.json({error:{message:'content_filter'}},{status:400}):reply());
+  const allowed=batch({});await allowed.run();
+  assert.deepEqual(statuses(allowed),['failed','done']);assert.equal(allowed.halt,undefined);
 });
 
 test('batch limits, unsafe authored prompts and source validation run before the request leaves the client',async t=>{

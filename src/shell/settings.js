@@ -5,15 +5,17 @@
       lib.themes.push({ id: 'theme_live', name: '夜漆', vars: { bg: '#1c1c1c', lacquer: '#141414', paper: '#2e2e2e', ink: '#e8e8e8', accent: '#d0d0d0', fontScale: 1, radius: 10 } });
       if (lib===state.lib) markDirty();
     }
-    const theme = lib.themes.find((item) => item.id === lib.activeThemeId) || lib.themes[0];
-    if (lib===state.lib && lib.activeThemeId!==theme.id) markDirty('activeThemeId');
-    lib.activeThemeId = theme.id;
+    const theme = TAStore.byId(lib.themes,lib.activeThemeId) ?? lib.themes[0];
+    if (!TAStore.sameId(lib.activeThemeId,theme.id)) {
+      lib.activeThemeId = theme.id;
+      if (lib===state.lib) markDirty('activeThemeId');
+    }
     if (!theme.vars) theme.vars = {};
     return theme;
   }
 
   function applyTheme() {
-    const theme = (state.lib.themes || []).find(item => item.id === state.lib.activeThemeId);
+    const theme = state.lib.themes?.length ? TAStore.byId(state.lib.themes,state.lib.activeThemeId) : null;
     const resolved = root.TARoomTheme.resolve(state.route, theme?.vars || {}, theme?.useRoomPalette);
     const style = document.documentElement.style, vars = resolved.colors;
     document.body.classList.add('room-theme');

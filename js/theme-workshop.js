@@ -66,7 +66,7 @@
       const epoch=++generation;
       try{
         const row=await lib().fromFile(file,catalogCredit(entry));if(epoch!==generation || !pane.isConnected)return;
-        selectDraft(row,{entry,id:entry?.id || ''});
+        selectDraft(row,{entry,id:entry?.id ?? ''});
       }catch(error){if(epoch===generation && pane.isConnected)fail(error);}
     }
     async function catalog(entry,initial=false){
@@ -110,7 +110,7 @@
         const file=await root.TALinkImport.download(url);
         if(epoch!==generation || !pane.isConnected)return;
         if(file.bytes.byteLength>st().MAX_BYTES)throw Object.assign(new Error('theme-size'),{code:'theme-size'});
-        selectDraft(lib().fromText(new TextDecoder().decode(file.bytes),file.filename,catalogCredit(entry)),{entry,id:entry?.id || ''});
+        selectDraft(lib().fromText(new TextDecoder().decode(file.bytes),file.filename,catalogCredit(entry)),{entry,id:entry?.id ?? ''});
       }catch(error){if(epoch===generation && pane.isConnected)fail(error);}
     }
     function urlInput(entry){
@@ -132,14 +132,14 @@
           rgb(r.blur_tint_color || v.bg).hex,
         ];
       }
-      const key=((entry?.id || '')+' '+(entry?.name || '')).toLowerCase();
+      const key=((entry?.id ?? '')+' '+(entry?.name || '')).toLowerCase();
       if(key.includes('lavender'))return ['#f2edf9','#f4b8d6','#8a60ba','#26203c'];
       if(key.includes('inkflow'))return ['#e8f6ff','#70e0d2','#3a5683','#141c2c'];
       if(key.includes('solarized'))return ['#fdf6e3','#b58900','#2aa198','#586e75'];
       return ['#f5effb','#ffd479','#c79cff','#251f34'];
     }
     function listButton(name,author,id,fn,saved=false,swatches=[]){
-      const b=element('button',undefined,'theme-card');b.type='button';b.setAttribute('aria-pressed',String(id===selection));
+      const b=element('button',undefined,'theme-card');b.type='button';b.setAttribute('aria-pressed',String(root.TAStore.sameId(id,selection)));
       b.dataset[saved?'savedTheme':'sourceTheme']=id;b.value=id;const title=element('strong',name);title.dataset.noTranslate='';b.append(title);
       if(author){const by=element('small',author);by.dataset.noTranslate='';b.append(by);}
       if(swatches.length){
@@ -179,7 +179,7 @@
       if(draft.author){const by=element('span',draft.author);by.dataset.noTranslate='';credit.append(by);}
       if(draft.postUrl){if(draft.author)credit.append(' · ');credit.append(link('原帖',draft.postUrl));}
       head.append(credit);const sample=element('div',undefined,'theme-sample');sample.dataset.workshopPreview='';
-      const preview=()=>lib().sample(sample,draft,asset || root.TAStore.byId(ui().state.lib.assets,draft.backgroundAssetId));
+      const preview=()=>lib().sample(sample,draft,asset);
       const options=element('div',undefined,'row theme-actions');
       const saveButton=button('保存到主题库',()=>save(false),true);saveButton.dataset.workshopSave='';
       const revert=button('放弃本次主题修改',()=>{if(allowed()){generation++;selectDraft(firstDraft,{saved:original,entry:source,id:selection});}});
@@ -248,7 +248,7 @@
       edit.append(colors,controls);
       const wall=element('div',undefined,'row theme-controls'),bg=document.createElement('select');
       bg.dataset.workshopBackground='';
-      const backgrounds=()=>lib().backgroundOptions(bg,String(draft.backgroundAssetId ?? ''),asset);
+      const backgrounds=()=>lib().backgroundOptions(bg,draft.backgroundAssetId,asset);
       backgrounds();
       const generate=button('AI 生成壁纸',()=>{
         const epoch=generation,owner=identity(),store=root.TAStore;
@@ -298,8 +298,7 @@
         generate.disabled=saveButton.disabled=apply.disabled=true;
         try{
           if(opened!==draft || draftOwner!==identity() || !pane.isConnected)throw new Error('资料库已变化，请重新打开。');
-          const background=root.TAStore.byId(ui().state.lib.assets,draft.backgroundAssetId);
-          const stored=await lib().save(background?{...draft,backgroundAssetId:background.id}:draft,{activate,asset,original});
+          const stored=await lib().save(draft,{activate,asset,original});
           if(opened!==draft || !pane.isConnected)return;
           selectDraft(stored,{id:stored.id,saved:stored});say(tr(activate?'已应用主题':'主题已保存'));
         }catch(error){fail(error);}finally{generate.disabled=saveButton.disabled=apply.disabled=false;}
@@ -311,7 +310,8 @@
     });
     const saved=ui().state.lib.themes.filter(row=>row.kind==='sillytavern' && row.raw);
     paintList();
-    if(opened)paintDetail();else if(saved.length)selectDraft(saved[0],{id:saved[0].id,saved:saved[0]});
+    const initial=root.TAStore.byId(saved,ui().state.lib.activeThemeId) ?? saved[0];
+    if(opened)paintDetail();else if(initial)selectDraft(initial,{id:initial.id,saved:initial});
     else if(root.TAThemeCatalog.length)catalog(source||root.TAThemeCatalog[0],true);
   }
   root.TAThemeWorkshop={render,reset:forget,unsaved:()=>dirty,referencesAsset};

@@ -10,10 +10,11 @@ namespace TAImageAdapters {
   export interface Request {
     url:string; method:'GET'|'POST'; headers:Record<string,string>; body?:string; multipart?:Part[];
   }
-  export type Result={dataUrl:string}|{url:string};
+  export type Result=({dataUrl:string}|{url:string}) & {seed?:number};
   const providers=TAImageProviders;
   const fail:(code:string)=>never=providers.fail;
-  const isObject=(v:unknown):v is Dict=>!!v && typeof v==='object' && !Array.isArray(v);
+  const numbers=JSON as typeof JSON & {rawJSON?(source:string):object;isRawJSON?(value:unknown):boolean};
+  const isObject=(v:unknown):v is Dict=>!!v && typeof v==='object' && !Array.isArray(v) && !numbers.isRawJSON?.(v);
   const obj=(v:unknown):Dict=>isObject(v) ? v : {};
   const array=(v:unknown):unknown[]=>Array.isArray(v) ? v : [];
   const str=(v:unknown)=>typeof v==='string' ? v : '';
@@ -168,6 +169,7 @@ namespace TAImageAdapters {
     providers.validateConfig(config,false);
     const provider=providers.requireProvider(config), root=providers.providerRoot(config), model=providers.modelId(config);
     const p=providers.validateParams(params), headers=auth(config,accessToken);
+    if (p.references.length) providers.requireReference(config);
     if (provider.protocol==='comfyui') return json(root+'/prompt',headers,{prompt:workflow(config,p,uploadedImage)});
     const images=p.references.map(reference);
     switch (provider.protocol) {
@@ -192,15 +194,25 @@ namespace TAImageAdapters {
   }
   export function catalog(bytes:Uint8Array,kind:Catalog='models') {
     const payload=parse(bytes), data=obj(payload);
-    const rows=Array.isArray(payload) ? payload : array(data.data ?? data.models);
+    const rows=Array.isArray(payload) ? payload : Array.isArray(data.data) ? data.data : data.models;
+    if (!Array.isArray(rows)) fail('protocol-error');
     const names=new Set<string>();
     for (const row of rows) {
       const item=obj(row);
       const name=str(row) || str(kind==='samplers' ? item.name : item.title ?? item.model_name ?? item.id ?? item.name);
-      if (name && name.length<=512 && !/[\u0000-\u001f\u007f]/.test(name)) names.add(name);
+      if (name.length<=512 && name.trim() && !/[\u0000-\u001f\u007f]/.test(name)) names.add(name);
       if (names.size>=4096) break;
     }
+    if (rows.length && !names.size) fail('protocol-error');
     return [...names];
+  }
+  // Subscription and system-stats endpoints do not return model catalogs.
+  export function checkService(bytes:Uint8Array,providerId:'novelai'|'comfyui') {
+    const data=obj(parse(bytes));
+    const valid=providerId==='novelai' ? typeof data.active==='boolean' ||
+      typeof data.tier==='number' && Number.isSafeInteger(data.tier) && data.tier>=0 :
+      Array.isArray(data.devices) || !!str(obj(data.system).os);
+    if (!valid) fail('protocol-error');
   }
 
   function jsonValue(bytes:Uint8Array) {
@@ -208,13 +220,22 @@ namespace TAImageAdapters {
     try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)) as unknown;}
     catch {return null;}
   }
-  function diagnostic(data:Dict,status:number):never {
+  const authCodes=new Set(['401','403','UNAUTHENTICATED','PERMISSION_DENIED','UNAUTHORIZED','FORBIDDEN','INVALID_API_KEY']);
+  function responseCodes(data:Dict) {
     const error=obj(data.error);
+    return [data.code,data.status,data.statusCode,error.code,error.status].map(value=>
+      typeof value==='number' ? String(value) : str(value).slice(0,64).trim().toUpperCase());
+  }
+  function diagnostic(data:Dict,status:number,codes=responseCodes(data)):never {
+    const error=obj(data.error);
+    if (status===401 || status===403) fail('auth-failed');
+    if (status===429) fail('quota');
+    if (codes.some(code=>authCodes.has(code))) fail('auth-failed');
     const info=[error.code,error.status,error.message,data.error,data.message,data.status].map(v=>str(v).slice(0,512)).join(' ');
-    if (status===429 || error.code===429 || data.code===429 || /resource_exhausted|quota|rate.limit|too many requests/i.test(info))
+    if (codes.includes('429') || codes.includes('RESOURCE_EXHAUSTED') || /resource_exhausted|quota|rate.limit|too many requests/i.test(info))
       fail('quota');
     if (/safety|blocked|content_filter|content.policy|moderation|prohibited_content/i.test(info)) fail('safety-blocked');
-    if (status===401 || status===403 || /unauthenticated|permission_denied|invalid.api.key/i.test(info)) fail('auth-failed');
+    if (/unauthenticated|permission_denied|invalid.api.key/i.test(info)) fail('auth-failed');
     if (status===408 || status===504) fail('timeout');
     fail('request-failed');
   }
@@ -225,20 +246,26 @@ namespace TAImageAdapters {
   function parse(bytes:Uint8Array) {
     const payload=jsonValue(bytes), data=obj(payload);
     if (!isObject(payload) && !Array.isArray(payload)) fail('protocol-error');
-    if (data.error || data.success===false || data.status==='RESOURCE_EXHAUSTED' || data.code===429) diagnostic(data,200);
+    const codes=responseCodes(data);
+    if (data.error || data.success===false ||
+        codes.some(code=>authCodes.has(code) || /^(?:[45]\d\d|ERROR|FAILED|RESOURCE_EXHAUSTED)$/.test(code)))
+      diagnostic(data,200,codes);
     return payload;
+  }
+  function blockedRating(data:Dict) {
+    return [data.safetyRatings,data.safety_ratings].some(ratings=>array(ratings).some(r=>obj(r).blocked===true));
   }
   function nativeImages(data:Dict):Result[] {
     const results:Result[]=[];
-    const feedback=obj(data.promptFeedback ?? data.prompt_feedback);
-    const block=feedback.blockReason ?? feedback.block_reason;
-    if (block && block!=='BLOCK_REASON_UNSPECIFIED') fail('safety-blocked');
+    for (const feedback of [obj(data.promptFeedback),obj(data.prompt_feedback)]) {
+      if (blockedRating(feedback) || [feedback.blockReason,feedback.block_reason].some(
+        block=>block && block!=='BLOCK_REASON_UNSPECIFIED')) fail('safety-blocked');
+    }
     const blocked=['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','RECITATION','SPII',
       'IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION'];
     for (const item of array(data.candidates)) {
       const candidate=obj(item);
-      if (blocked.includes(str(candidate.finishReason ?? candidate.finish_reason)) ||
-          array(candidate.safetyRatings ?? candidate.safety_ratings).some(rating=>obj(rating).blocked===true)) fail('safety-blocked');
+      if (blocked.includes(str(candidate.finishReason ?? candidate.finish_reason)) || blockedRating(candidate)) fail('safety-blocked');
       for (const value of array(obj(candidate.content).parts)) {
         const part=obj(value), inline=obj(part.inlineData ?? part.inline_data);
         if (!inline.data || part.thought===true) continue;
@@ -248,6 +275,21 @@ namespace TAImageAdapters {
       }
     }
     return results;
+  }
+  export function validSeed(value:unknown):value is number {
+    return typeof value==='number' && Number.isSafeInteger(value) && value>=0 && value<=0xffffffff;
+  }
+  // A1111 usually serializes info as JSON. An incomplete list or an offset
+  // (e.g. a grid image) must not shift another image's seed into this slot.
+  function webUISeeds(value:unknown,count:number):number[] {
+    if (typeof value==='string') {
+      try {value=JSON.parse(value);} catch {return [];}
+    }
+    const {all_seeds,seed,index_of_first_image:offset=0}=obj(value);
+    if (typeof offset!=='number' || !Number.isSafeInteger(offset) || offset<0 || offset>=count) return [];
+    const seeds=Array.isArray(all_seeds) && all_seeds.length===count-offset && all_seeds.every(validSeed) ?
+      all_seeds : validSeed(seed) ? [seed] : [];
+    return new Array<number>(offset).concat(seeds);
   }
   export async function decode(config:Config,bytes:Uint8Array,status=200):Promise<Result[]> {
     checkStatus(status,bytes);
@@ -264,10 +306,13 @@ namespace TAImageAdapters {
       else {
         const rows=array(data.data ?? data.images);
         if (rows.length>4) fail('too-large');
-        for (const row of rows) {
+        const seeds=provider.protocol==='sdwebui' ? webUISeeds(data.info,rows.length) : [];
+        for (const [index,row] of rows.entries()) {
           const image=obj(row), encoded=str(row) || str(image.b64_json);
-          if (encoded) results.push({dataUrl:dataUrl(unpack(encoded).bytes)});
-          else if (provider.protocol==='openai' && image.url) results.push({url:providers.remoteUrl(str(image.url))});
+          const seed=seeds[index] ?? image.seed ?? (rows.length===1 ? data.seed : undefined);
+          const source=validSeed(seed) ? {seed} : {};
+          if (encoded) results.push({dataUrl:dataUrl(unpack(encoded).bytes),...source});
+          else if (provider.protocol==='openai' && image.url) results.push({url:providers.remoteUrl(str(image.url)),...source});
           else fail('invalid-image');
         }
       }
@@ -281,6 +326,18 @@ namespace TAImageAdapters {
   const protectedKeys=new Set(['__proto__','constructor','prototype']);
   const bindings:readonly TAImageProviders.Binding[]=['prompt','negative','seed','width','height','image','count','steps','cfg'];
   type Inspect=(text:string,structural:boolean)=>void;
+  // ComfyUI accepts uint64 seeds. Preserve the source token, including
+  // decimal precision, exponents and -0, whenever JSON.stringify would change it.
+  function workflowNumber(_key:string,value:unknown,context?:{source?:string}) {
+    if (typeof value!=='number') return value;
+    if (!Number.isFinite(value)) fail('invalid-workflow');
+    const source=context?.source;
+    if (source && source!==String(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      if (!source || !numbers.rawJSON || !numbers.isRawJSON) fail('invalid-workflow');
+      return numbers.rawJSON(source);
+    }
+    return value;
+  }
   function checkTree(root:unknown,inspect?:Inspect) {
     // Some plugin inputs are themselves serialized workflows. Count decoded
     // JSON bytes across the entire graph, not independently for every branch.
@@ -318,7 +375,7 @@ namespace TAImageAdapters {
   export function checkWorkflow(source:string|undefined,inspect?:Inspect) {
     if (typeof source!=='string' || !source || source.length>1024*1024) fail('invalid-workflow');
     let graph:unknown;
-    try {graph=JSON.parse(source);} catch {fail('invalid-workflow');}
+    try {graph=JSON.parse(source,workflowNumber);} catch {fail('invalid-workflow');}
     if (!isObject(graph) || !Object.keys(graph).length || Object.keys(graph).length>1024) fail('invalid-workflow');
     checkTree(graph,inspect);
     for (const [id,value] of Object.entries(graph)) {
@@ -356,7 +413,9 @@ namespace TAImageAdapters {
         if (!isObject(parent) || !Object.hasOwn(parent,part)) fail('invalid-workflow');
         parent=parent[part];
       }
-      if (!isObject(parent) || !Object.hasOwn(parent,field) || !['string','number'].includes(typeof parent[field]))
+      if (!isObject(parent) || !Object.hasOwn(parent,field)) fail('invalid-workflow');
+      const original=parent[field],text=key==='prompt' || key==='negative' || key==='image';
+      if (text ? typeof original!=='string' : typeof original!=='number' && !numbers.isRawJSON?.(original))
         fail('invalid-workflow');
       if (values && (key!=='image' || uploadedImage)) parent[field]=values[key];
     }
@@ -373,7 +432,7 @@ namespace TAImageAdapters {
   export function upload(config:Config,ref:TAImageProviders.Reference):Request {
     if (config.providerId!=='comfyui') fail('invalid-provider');
     providers.validateConfig(config);
-    if (!config.bindings?.image) fail('invalid-reference');
+    providers.requireReference(config);
     const {bytes,mimeType}=reference(ref);
     const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
     const filename='quilvori-'+nonce+'.'+extension(mimeType);
@@ -400,7 +459,8 @@ namespace TAImageAdapters {
   export function history(config:Config,id:string):Request {
     return get(config,'/history/'+checkedId(id));
   }
-  export function views(config:Config,id:string,bytes:Uint8Array):Request[] {
+  type View=Request & {seed?:number};
+  export function views(config:Config,id:string,bytes:Uint8Array):View[] {
     const payload=obj(parse(bytes));
     if (!Object.hasOwn(payload,checkedId(id))) return [];
     const record=obj(payload[id]), status=obj(record.status);
@@ -409,7 +469,7 @@ namespace TAImageAdapters {
     if (status.completed===false) return [];
     // A graph can contain both PreviewImage and SaveImage nodes. Prefer final
     // outputs, and use previews only for graphs that do not save images.
-    const outputs:Request[]=[], previews:Request[]=[];
+    const outputs:View[]=[], previews:View[]=[];
     for (const output of Object.values(obj(record.outputs))) {
       for (const value of array(obj(output).images)) {
         const image=obj(value), filename=str(image.filename), subfolder=str(image.subfolder);
@@ -418,7 +478,11 @@ namespace TAImageAdapters {
             subfolder && !validPath(subfolder) || !['output','temp'].includes(type))
           fail('invalid-image');
         const selected=type==='temp' ? previews : outputs;
-        if (selected.length<4) selected.push(get(config,'/view?'+new URLSearchParams({filename,subfolder,type})));
+        if (selected.length<4) {
+          const view:View=get(config,'/view?'+new URLSearchParams({filename,subfolder,type}));
+          if (validSeed(image.seed)) view.seed=image.seed;
+          selected.push(view);
+        }
         if (outputs.length===4) return outputs;
       }
     }

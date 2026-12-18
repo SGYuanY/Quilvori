@@ -13,15 +13,22 @@ const TAImageGallery=(()=>{
   const retire=new Set<string>(),draftScopes=new WeakMap<object,string>();
   let verified=new Map<string,Pixels>();
   function draft(value:Input,image:Pixels,id:string,createdAt:string,pinned:boolean,keys:string[]):Draft {
-    const params=value.params || {prompt:''},seed=value.seed ?? params.seed ?? 0;
-    if(!Number.isSafeInteger(seed) || seed<0 || seed>0xffffffff)throw failure('invalid-params');
+    const params=value.params || {prompt:''};
+    // Old numeric seeds stay available for editing but have no provenance.
+    // A batch's starting seed in params is not evidence for another frame.
+    const seed=value.seed ?? (value.seedSource===undefined?params.seed:undefined);
+    if(seed!==undefined && !TAImageAdapters.validSeed(seed))throw failure('invalid-params');
+    const seedSource=seed!==undefined && (value.seedSource==='actual' || value.seedSource==='requested')?
+      value.seedSource:'unknown';
+    const requested=params.seed ?? (seedSource==='requested'?seed:undefined);
+    if(requested!==undefined && !TAImageAdapters.validSeed(requested))throw failure('invalid-params');
     // Only the editable parameters survive. Discard credentials, references,
     // caller-supplied file names and unknown properties on both read and write.
-    const safe=TAImageProviders.validateParams({...params,prompt:params.prompt || '-',references:[],seed});
+    const safe=TAImageProviders.validateParams({...params,prompt:params.prompt || '-',references:[],seed:requested ?? 0});
     const model=ImagePrivate.publicText(value.model,keys).slice(0,512);
     const providerId=TAImageProviders.getProvider(value.providerId || '')?.id || '';
-    return {...image,id,createdAt,name:'image-'+id+'.png',pinned,providerId,model,seed,
-      params:ImagePrivate.parameters({...safe,prompt:params.prompt || ''},keys)};
+    return {...image,id,createdAt,name:'image-'+id+'.png',pinned,providerId,model,seedSource,
+      ...(seed===undefined?{}:{seed}),params:ImagePrivate.parameters({...safe,prompt:params.prompt || '',seed:requested},keys)};
   }
   async function checked(rows:Draft[],expected:string,added:Draft[]) {
     // Treat persisted bytes as untrusted on every page load. Subsequent reads

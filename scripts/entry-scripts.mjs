@@ -6,6 +6,16 @@ const startMarker = '<!-- Shared scripts (source: index.html) -->';
 const endMarker = '<!-- End shared scripts -->';
 const scriptTag = /^<script\s+src\s*=\s*(["'])(js\/(?:[\w-]+\/)*[\w-]+\.js)\1\s*>\s*<\/script>$/;
 const policyAttribute = /\shttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy'|Content-Security-Policy(?=[\s/>]))/i;
+const resourceTag = /<!--[\s\S]*?-->|(?:\r?\n[ \t]*)?<(?:meta|link|script)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+
+// A valueless attribute is present with value "". Consume complete quoted
+// values so that text such as title=' src="js/local.js"' is never a source.
+function attribute(tag, key) {
+  const attrs = tag.replace(/^<\w+/, '');
+  for (const [, name, double, single, plain] of attrs.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    if (name.toLowerCase() === key) return double ?? single ?? plain ?? '';
+  }
+}
 
 function readEntry(root, name) {
   const file = path.join(root, name);
@@ -19,14 +29,15 @@ function readEntry(root, name) {
   if (!head) throw new Error(name+' is missing its head before the shared scripts.');
   let policy;
   const styles = [];
-  const withoutPolicy = head.replace(/<!--[\s\S]*?-->|(?:\r?\n[ \t]*)?<(?:meta|link)\b[^>]*>/gi, tag => {
-    if (tag.trimStart().startsWith('<link') && /\sdata-shared(?=[\s>])/.test(tag)) {
-      const style = /^<link rel="stylesheet" href="(css\/[\w/-]+\.css)" data-shared>$/.exec(tag.trim());
+  const withoutPolicy = head.replace(resourceTag, tag => {
+    const element = tag.trim();
+    if (/^<link\b/i.test(element) && attribute(element,'data-shared') !== undefined) {
+      const style = /^<link rel="stylesheet" href="(css\/[\w/-]+\.css)" data-shared>$/.exec(element);
       if (!style) throw new Error(name+' has an invalid shared stylesheet.');
       styles.push(style[1]);
       return '';
     }
-    if (tag.startsWith('<!--') || !policyAttribute.test(tag)) return tag;
+    if (!/^<meta\b/i.test(element) || !policyAttribute.test(tag)) return tag;
     if (policy) throw new Error(name+' contains duplicate CSP meta tags.');
     policy = tag.trim();
     return '';
@@ -69,11 +80,18 @@ export function syncEntryScripts(root, {check = false} = {}) {
 
   const expected = canonical.block.replace(/\r\n/g, '\n'), changed = [];
   for (const entry of entries) {
-    const outside = (entry.before + entry.after).replace(/<!--[\s\S]*?-->/g, '');
-    for (const tag of outside.matchAll(/<script\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-      const src = tag[1] ?? tag[2] ?? tag[3];
-      const script = path.posix.normalize(src.split(/[?#]/, 1)[0]);
-      if (!/^js\/[\w/-]+\.js$/.test(script)) throw new Error(entry.name+' has a script outside the packaged js/ directory.');
+    const outside = entry.before + entry.after;
+    for (const match of outside.matchAll(resourceTag)) {
+      const tag = match[0].trim();
+      if (/^<link\b/i.test(tag) && attribute(tag,'data-shared') !== undefined)
+        throw new Error(entry.name+' has a shared stylesheet outside its head.');
+      if (!/^<script\b/i.test(tag)) continue;
+      const src = attribute(tag,'src')?.split(/[?#]/, 1)[0];
+      if (!src || !/^(?:\.\/)?js\/(?:[\w-]+\/)*[\w-]+\.js$/.test(src))
+        throw new Error(entry.name+' has a script without a valid src in the packaged js/ directory.');
+      if (!/^\s*<\/script\s*>/i.test(outside.slice(match.index+match[0].length)))
+        throw new Error(entry.name+' has inline script content outside its block.');
+      const script = path.posix.normalize(src);
       if (shared.has(script)) throw new Error(entry.name+' also loads a shared script outside its block: '+script);
       verifyFile(script, entry.name);
     }
@@ -85,8 +103,9 @@ export function syncEntryScripts(root, {check = false} = {}) {
     const html = before + expected.replace(/\n/g, eol) + entry.after;
     if (html !== entry.html) changed.push({name:entry.name, file:entry.file, html});
   }
-  if (check && changed.length) {
-    throw new Error('Shared scripts, styles or CSP are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
+  if (check) {
+    if (changed.length) throw new Error('Shared scripts, styles or CSP are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
+    return;
   }
   for (const entry of changed) {
     writeFileSync(entry.file, entry.html);

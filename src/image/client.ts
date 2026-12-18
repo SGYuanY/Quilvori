@@ -3,7 +3,7 @@
 // image request passes through the text-model registry or its task archive.
 namespace ImagePrivate {
   type Failure = {ok:false;code:string};
-  type Event = {type:'headers';status:number}|{type:'chunk';bytes:Uint8Array};
+  type Event = {type:'headers';status:number;headers?:Record<string,string>}|{type:'chunk';bytes:Uint8Array};
   export interface Desktop {
     sealModelKey(id:string,value:string):Promise<string>;
     openModelKey(id:string,value:string):Promise<string>;
@@ -31,7 +31,7 @@ namespace ImagePrivate {
   export type Config=TAImageProviders.Config;
   export type Params=TAImageProviders.Params;
   export type Output={dataUrl:string;name:string;bytes:number;width:number;height:number;
-    model:string;providerId:string;seed:number;params:Omit<Params,'references'>};
+    model:string;providerId:string;seed?:number;seedSource:'actual'|'requested'|'unknown';params:Omit<Params,'references'>};
   export const owners=new WeakMap<object,string>();
   export const decoded=new WeakMap<object,Awaited<ReturnType<typeof raster>>>();
   export const tasks=new Set<AbortController>();
@@ -101,17 +101,21 @@ namespace ImagePrivate {
   }
   export const failure=(code:string)=>Object.assign(new Error(code),{code});
   const known=new Set(['invalid-url','invalid-header','invalid-provider','invalid-key','invalid-service-account',
-    'desktop-required','invalid-vertex','no-model','invalid-params','invalid-reference','invalid-workflow',
+    'desktop-required','invalid-vertex','no-model','invalid-params','invalid-reference','unsupported-reference','invalid-workflow',
     'invalid-image','unsafe-url','invalid-zip','too-large','safety-blocked','quota','auth-failed',
     'protocol-error','request-failed','timeout','redirect','network','cancelled','response-limit',
     'browser-url','library-changed','profile-invalid','profile-changed','credential-unavailable',
     'gallery-storage','gallery-limit','gallery-changed','prompt-empty','prompt-failed',
     'unsafe-input','connection-changed','library-revision']);
   // Exceptions may contain an echoed authorization header or service account.
-  // Forward only application-defined diagnostic codes, never the raw message.
-  export function safeError(error:unknown,fallback='network') {
-    const code=(error as {code?:string})?.code;
-    return failure(code && known.has(code)?code:fallback);
+  // Forward only application-defined diagnostics and bounded delays.
+  export function safeError(error:unknown,fallback='network'):ReturnType<typeof failure> & {retryAfterMs?:number} {
+    const {code,retryAfterMs}=(error ?? {}) as {code?:string;retryAfterMs?:number};
+    const diagnostic=failure(code && known.has(code)?code:fallback);
+    if(code===diagnostic.code && typeof retryAfterMs==='number' && Number.isSafeInteger(retryAfterMs) &&
+        retryAfterMs>=0 && retryAfterMs<=60000)
+      Object.assign(diagnostic,{retryAfterMs});
+    return diagnostic;
   }
   export function id() {
     if(host.crypto?.randomUUID)return host.crypto.randomUUID();
@@ -153,7 +157,8 @@ namespace ImagePrivate {
   }
   export function parameters(p:Params,keys:string[]) {
     const {width,height,steps,cfg,count,seed,transparent,strength,fidelity,noise,referenceMode}=p;
-    return {prompt:safeText(p.prompt,keys),negativePrompt:safeText(p.negativePrompt,keys),width,height,steps,cfg,count,seed,
+    return {prompt:safeText(p.prompt,keys),negativePrompt:safeText(p.negativePrompt,keys),width,height,steps,cfg,count,
+      ...(seed===undefined?{}:{seed}),
       transparent,strength,fidelity,noise,referenceMode,sampler:publicText(p.sampler,keys),
       aspectRatio:p.aspectRatio,imageSize:p.imageSize};
   }
@@ -192,17 +197,38 @@ namespace ImagePrivate {
     if(png.length>imageLimit)throw failure('too-large');
     const view=new DataView(png.buffer,png.byteOffset,png.byteLength),width=view.getUint32(16),height=view.getUint32(20);
     dimensions(width,height);
-    const chunks=[png.subarray(0,8)];
-    let used=8,count=0;
+    const depth=view.getUint8(24),color=view.getUint8(25),chunks=[png.subarray(0,8)];
+    const depths=color===0?[1,2,4,8,16]:color===3?[1,2,4,8]:[2,4,6].includes(color)?[8,16]:[];
+    if(!depths.includes(depth))throw failure('invalid-image');
+    let used=8,count=0,palette=0,transparent=false,pixels=false,ended=false;
     for(let offset=8;offset+12<=png.length;){
-      const end=offset+view.getUint32(offset)+12;
+      const size=view.getUint32(offset),end=offset+size+12;
       if(end>png.length || ++count>8192)break;
       const type=String.fromCharCode(...png.subarray(offset+4,offset+8));
-      if(['IHDR','PLTE','IDAT','tRNS','IEND'].includes(type)){
+      if((count===1)!==(type==='IHDR') || type==='IHDR' && size!==13)break;
+      if(type==='PLTE'){
+        if(palette || transparent || pixels || color===0 || color===4 || !size || size%3 || size>768)break;
+        palette=size/3;
+        if(color===3 && palette>2**depth)break;
+      }else if(type==='tRNS'){
+        if(transparent || pixels || color===4 || color===6)break;
+        if(color===3){
+          if(!size || size>palette)break;
+        }else{
+          if(size!==(color===0?2:6))break;
+          for(let i=0;i<size;i+=2)if(view.getUint16(offset+8+i)>=2**depth)throw failure('invalid-image');
+        }
+        transparent=true;
+      }else if(type==='IDAT'){
+        if(ended || color===3 && !palette)break;
+        pixels=true;
+      }else if(pixels)ended=true;
+      // An optional suggested palette for truecolor images is not pixel data.
+      if(['IHDR','IDAT','tRNS','IEND'].includes(type) || type==='PLTE' && color===3){
         chunks.push(png.subarray(offset,end));used+=end-offset;
       }
       if(type==='IEND'){
-        if(end!==png.length)break;
+        if(!pixels || size || end!==png.length)break;
         if(used===png.length && source)return {dataUrl:source,width,height,bytes:used};
         const cleaned=new Uint8Array(used);
         let position=0;
@@ -572,6 +598,14 @@ const TAImageClient=(()=>{
       throw failure('auth-failed');
     return result.accessToken;
   }
+  function retryDelay(value:unknown) {
+    if(typeof value!=='string' || !value || value.length>64)return;
+    if(/^\d+$/.test(value))return Math.min(60000,Number(value)*1000);
+    if(value.length!==29)return;
+    const date=new Date(value);
+    if(Number.isFinite(date.getTime()) && date.toUTCString()===value)
+      return Math.max(0,Math.min(60000,date.getTime()-Date.now()));
+  }
   async function request(build:()=>Request,signal:AbortSignal,check:Check,download=false,binary=false) {
     await check();
     signal.throwIfAborted();
@@ -581,7 +615,7 @@ const TAImageClient=(()=>{
     const body=download?undefined:plan.multipart?multipart(plan.multipart,headers):plan.body;
     const desktop=host.nijanDesktop,limit=binary || download?ImagePrivate.imageLimit:maxBytes;
     const buffer=responseBuffer(limit);
-    let status=0;
+    let status=0,retryAfter:string|null|undefined;
     if(desktop?.modelRequest){
       let failed=false;
       const result=await native(desktop,signal,(requestId,stop)=>desktop.modelRequest({
@@ -589,8 +623,10 @@ const TAImageClient=(()=>{
       },event=>{
         if(failed || signal.aborted)return;
         try{
-          if(event.type==='headers' && !status)status=event.status;
-          else if(event.type==='chunk' && status && ArrayBuffer.isView(event.bytes))buffer.append(event.bytes);
+          if(event.type==='headers' && !status){
+            status=event.status;
+            retryAfter=event.headers?.['retry-after'];
+          }else if(event.type==='chunk' && status && ArrayBuffer.isView(event.bytes))buffer.append(event.bytes);
           else throw failure('protocol-error');
         }catch(error){failed=true;stop(error);}
       }));
@@ -603,6 +639,7 @@ const TAImageClient=(()=>{
       const response=await fetch(url,{method,body,headers,signal,credentials:'omit',redirect:'manual',
         cache:'no-store',referrerPolicy:'no-referrer'});
       status=response.status;
+      retryAfter=response.headers.get('retry-after');
       if(response.redirected || response.type==='opaqueredirect' || (status>=300 && status<400)){
         void response.body?.cancel().catch(()=>{});
         throw failure('redirect');
@@ -630,7 +667,14 @@ const TAImageClient=(()=>{
     if(!Number.isInteger(status) || status<100 || status>599)throw failure('protocol-error');
     if(status>=300 && status<400)throw failure('redirect');
     const bytes=buffer.bytes();
-    if(status<200 || status>=300)TAImageAdapters.checkStatus(status,bytes);
+    if(status<200 || status>=300){
+      try{TAImageAdapters.checkStatus(status,bytes);}
+      catch(error){
+        const delay=status===429 || status===503?retryDelay(retryAfter):undefined;
+        if(delay===undefined)throw error;
+        throw Object.assign(safeError(error),{retryAfterMs:delay});
+      }
+    }
     return bytes;
   }
   async function run<T>(input:Config,options:Options,generating:boolean,
@@ -689,6 +733,10 @@ const TAImageClient=(()=>{
       const list=async(kind:'models'|'samplers')=>{
         const data=await request(()=>TAImageAdapters.test(config,kind,bearer),signal,check);
         await check();
+        if(config.providerId==='novelai' || config.providerId==='comfyui'){
+          TAImageAdapters.checkService(data,config.providerId);
+          return [];
+        }
         const keys=secrets();
         return TAImageAdapters.catalog(data,kind).filter(item=>safeText(item,keys)===item);
       };
@@ -713,7 +761,7 @@ const TAImageClient=(()=>{
       if(!views.length){await pause(signal);continue;}
       const results=[];
       for(const plan of views.slice(0,count))
-        results.push({dataUrl:TAImageAdapters.dataUrl(await request(()=>plan,signal,check,false,true))});
+        results.push({seed:plan.seed,dataUrl:TAImageAdapters.dataUrl(await request(()=>plan,signal,check,false,true))});
       return results;
     }
   }
@@ -722,6 +770,15 @@ const TAImageClient=(()=>{
     const label=host.TAI18n?.t('AI 绘卷工坊');
     host.dispatchEvent(new CustomEvent('nijan-task',{detail:{id:task,label,status,phase:'waiting',errorCode:'image'}}));
   }
+  function outputSeed(providerId:string,initial:number,sent:number|undefined,index:number,actual?:number):
+      Pick<ImagePrivate.Output,'seedSource'|'seed'> {
+    if(TAImageAdapters.validSeed(actual))return {seedSource:'actual',seed:actual};
+    if(sent!==undefined && index===0)return {seedSource:'requested',seed:sent};
+    // Preserve the old serial/resume value for these clients. It never came
+    // from the service and must not be presented or locked as a known seed.
+    if(['gemini','vertexai','novelai'].includes(providerId))return {seedSource:'unknown',seed:(initial+index)>>>0};
+    return {seedSource:'unknown'};
+  }
   async function generate(input:Config,params:Params,options:Options={}) {
     const task='image-'+id(),owner=ImagePrivate.identity(),scope=ImagePrivate.scope();
     const out:ImagePrivate.Output[]=[];
@@ -729,8 +786,8 @@ const TAImageClient=(()=>{
     try{
       const result=await run(input,options,true,async(config,signal,bearer,check,stamp)=>{
         const {providerId}=config,p=TAImageProviders.validateParams(params),model=TAImageProviders.modelId(config);
-        if(providerId==='comfyui' && (p.references.length>1 || p.references.length && !config.bindings?.image))
-          throw failure('invalid-reference');
+        if(p.references.length)TAImageProviders.requireReference(config);
+        if(providerId==='comfyui' && p.references.length>1)throw failure('invalid-reference');
         // Older direct clients accept sanitized authored prompts. Other
         // connections' credentials and structural fields must fail closed.
         const own=secretValues(config);
@@ -766,17 +823,21 @@ const TAImageClient=(()=>{
             inspect();
             return adapter.build(config,args,bearer,uploaded);
           },signal,check);
-          const decoded=providerId==='comfyui'?await comfy(config,signal,bytes,args.count,check):await adapter.decode(config,bytes);
+          const decoded:TAImageAdapters.Result[]=providerId==='comfyui'?
+            await comfy(config,signal,bytes,args.count,check):await adapter.decode(config,bytes);
+          const usesSeed=['sdwebui','novelai','siliconflow','ark'].includes(providerId) ||
+            providerId==='comfyui' && !!config.bindings?.seed;
+          const sent=usesSeed?args.seed:undefined;
           if(!decoded.length)throw failure('invalid-image');
           for(const [index,item] of decoded.slice(0,args.count).entries()){
             signal.throwIfAborted();
             const url='dataUrl' in item?item.dataUrl:
               adapter.dataUrl(await request(()=>({method:'GET',headers:{},url:item.url}),signal,check,true));
-            const image=await ImagePrivate.raster(url,signal),seed=(args.seed+index)>>>0;
+            const image=await ImagePrivate.raster(url,signal);
             await check();
             const keys=secrets();
-            const output={...image,name:'image-'+(out.length+1)+'.png',providerId,model:ImagePrivate.publicText(model,keys),seed,
-              params:ImagePrivate.parameters({...p,seed},keys)};
+            const output={...image,name:'image-'+(out.length+1)+'.png',providerId,model:ImagePrivate.publicText(model,keys),
+              ...outputSeed(providerId,args.seed,sent,index,item.seed),params:ImagePrivate.parameters({...p,seed:sent},keys)};
             stamps.set(output,stamp);
             ImagePrivate.owners.set(output,scope);ImagePrivate.decoded.set(output,image);out.push(output);
           }

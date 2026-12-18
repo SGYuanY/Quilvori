@@ -57,6 +57,55 @@ test('image checks decode only referenced images in scope, once per asset and on
   assert.deepEqual(plain((await warnings([{kind:'assets',id:0}])).map(f=>f.reason)),['imageEmpty','imageEmpty']);
   assert.deepEqual(called,[]);
 });
+test('D12 embedded stickers are verified serially in scope with one decode per payload and exact owners',async()=>{
+  const good='data:image/png;base64,QUJD',bad='data:image/png;base64,AAAA';
+  const lib=store.verify({characters:[{id:0,name:'Card',stickerPackId:'0'}],
+    worldBooks:[{id:'00',name:'Book',entries:[],stickerPackId:0}],
+    stickerPacks:[{id:0,name:'Private pack',stickers:[{name:'happy.png',dataUrl:good},{name:'void.png',dataUrl:''},
+      {name:'joy.png',dataUrl:bad},{name:'copy.png',dataUrl:bad},{name:'also.png',dataUrl:good}]},
+      {id:'00',name:'Elsewhere',stickers:[{name:'unrelated.png',dataUrl:'elsewhere'}]}]});
+  const original=obj(lib),called=[];
+  let active=0;
+  env.TAPortraitImage={readable:async data=>{
+    assert.equal(++active,1);called.push(data);await Promise.resolve();active--;return data===good;
+  }};
+  for(const scope of [[{kind:'characters',id:'0'}],[{kind:'worldBooks',id:'00'}],[{kind:'stickerPacks',id:0}],
+    [{kind:'characters',id:0},{kind:'worldBooks',id:'00'},{kind:'stickerPacks',id:'0'}]]){
+    called.length=0;
+    const report=await verify.readback(lib,lib,{scope});
+    assert.deepEqual(called,[good,bad]);assert.equal(report.links.images,5);
+    assert.deepEqual(plain(report.differences),[]);
+    assert.deepEqual(plain(report.attention),[
+      ['imageEmpty',1,'void.png'],['imageUnreadable',2,'joy.png'],['imageUnreadable',3,'copy.png'],
+    ].map(([reason,i,fileName])=>({reason,target:{kind:'stickerPacks',id:0,name:'Private pack'},field:'stickers['+i+']',fileName})));
+    assert.doesNotMatch(JSON.stringify(report),/data:image|unrelated/);
+  }
+  called.length=0;
+  const full=await verify.readback(lib,lib);
+  assert.deepEqual(called,[good,bad,'elsewhere']);assert.equal(full.links.images,6);assert.equal(full.attention.length,4);
+  assert.deepEqual(plain(lib),plain(original),'failed decoding must not remove any record');
+  const clean=obj(lib);clean.stickerPacks[0].stickers.splice(1,3);
+  clean.assets=[{id:0,name:'Portrait',dataUrl:good}];clean.characters[0].avatarAssetId='0';
+  called.length=0;
+  const scoped=await verify.readback(clean,clean,{scope:[{kind:'characters',id:0}]});
+  assert.equal(scoped.links.images,3);assert.deepEqual(plain(scoped.attention),[]);assert.deepEqual(called,[good]);
+});
+
+test('D12 startup navigation retains sticker field coordinates but no private names or bytes',async()=>{
+  const library=store.verify({stickerPacks:[{id:0,name:'SECRET-PACK',stickers:[{name:'SECRET-IMAGE.png',dataUrl:'SECRET-BYTES'}]}]});
+  const db={database:()=>true,clearEpoch:()=>2,revision:()=>3,assertCurrent:async()=>3,replacementGuard:async()=>({token:'fixture'}),
+    readCommittedLibrary:async()=>({library,revision:3,token:'fixture',boundWorks:[]})};
+  const history={state:{},replaceState(state){this.state=state;}};
+  Object.assign(env,{history,AbortController,TALibraryDB:db,TAUI:{state:{lib:library,save:'saved'}},
+    document:{getElementById:()=>null},TAPortraitImage:{readable:async()=>false}});
+  const panel=env.TARestoreVerificationPanel;
+  await panel.verify(library,{mode:'startup'});
+  assert.equal(panel.stageStartup(),true);
+  const raw=history.state.quilvoriRestoreCheck;
+  assert.doesNotMatch(raw,/SECRET-|fileName/);
+  assert.deepEqual(JSON.parse(raw).result.attention,[{reason:'imageUnreadable',target:{kind:'stickerPacks',id:0},field:'stickers[0]'}]);
+});
+
 test('Quick Reply findings come from the stored owner, respect the restore scope and distinguish 0 from 00',()=>{
   const library=fixture();library.worldBooks.push({id:'00',name:'Harbor',entries:[{id:'00',comment:'Other entry'}]});
   const set=(id,characterId,bookId,entryIds)=>({id,name:'Signals',replies:[],workSource:{characterId,bookId,entryIds}});

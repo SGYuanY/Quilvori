@@ -308,6 +308,38 @@ test('generated image GET pins DNS, rejects any private answer and drops all pro
   assert.deepEqual(pinned,[address]);
 });
 
+test('S07 image DNS rejects short and expanded non-global IPv6 answers as a group and pins valid unicast',async()=>{
+  const url='https://art.example/portrait.png',calls=[];
+  let answers,status=200;
+  const download=createDownloader({image:true,lookup:async()=>answers,request:(_target,options,ready)=>{
+    calls.push(options);
+    const req=new EventEmitter();
+    req.end=()=>queueMicrotask(()=>{
+      const res=new PassThrough();
+      res.statusCode=status;res.headers=status===307?{location:'https://redirect.example/'}:{};
+      ready(res);res.end(png);
+    });
+    return req;
+  }});
+  const ip=address=>({address,family:6}),good=ip('2606:4700:4700::1111');
+  for(const group of ['2','20','200','3','3ff']){
+    for(const address of [group+'::1',group.padStart(4,'0')+':0:0:0:0:0:0:1']){
+      assert.throws(()=>P.remoteUrl('https://['+address+']/image.png'),{code:'unsafe-url'});
+      for(answers of [[ip(address)],[good,ip(address)],[ip(address),good]])
+        await assert.rejects(download(url),{code:'private-url'});
+    }
+  }
+  assert.equal(calls.length,0);
+  for(const addr of [good,ip('3001:abcd::1')]){
+    answers=[addr];await download(url);
+    const options=calls.at(-1);
+    options.lookup('art.example',{all:true},(err,ips)=>{assert.ifError(err);assert.deepEqual(ips,[addr]);});
+    assert.doesNotMatch(JSON.stringify(options.headers),/authorization|cookie|x-private/i);
+  }
+  status=307;await assert.rejects(download(url),{code:'redirect'});
+  assert.equal(calls.length,3,'no request to the redirect target');
+});
+
 test('desktop accepts only marked binary multipart and bounds headers and streamed image bytes',async()=>{
   const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false});
   let answer=()=>new Response(png), calls=0;
@@ -374,6 +406,201 @@ function environment(overrides={}) {
   return {host,storage,events,checked,client:host.TAImageClient,gallery:host.TAImageGallery,prompts:host.TAImagePromptCraft};
 }
 const row=()=>({dataUrl,providerId:'openai',model:'qa',seed:0,params:{prompt:'portrait'}});
+
+test('S08 PNG palette and transparency must match IHDR, precede pixels and survive only when valid',async()=>{
+  const signature=png.subarray(0,8),end=chunk('IEND',Buffer.alloc(0));
+  const image=(color,blocks,depth=8)=>{
+    const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1);ihdr.writeUInt32BE(1,4);ihdr[8]=depth;ihdr[9]=color;
+    return A.dataUrl(Buffer.concat([signature,chunk('IHDR',ihdr),...blocks,end]));
+  };
+  const palette=chunk('PLTE',Buffer.from([0,0,0,255,255,255]));
+  const alpha=n=>chunk('tRNS',Buffer.alloc(n)),hidden=chunk('tRNS',Buffer.from('NON_RENDERED_DATA_'.repeat(120)));
+  const pixels=n=>chunk('IDAT',deflateSync(Buffer.alloc(n+1)));
+  const indexed=image(3,[palette,alpha(1),pixels(1)]);
+  const bad=[
+    image(6,[hidden,pixels(4)]),image(4,[alpha(2),pixels(2)]),image(4,[palette,pixels(2)]),
+    image(0,[alpha(1),pixels(1)]),image(0,[palette,pixels(1)]),image(2,[alpha(5),pixels(3)]),
+    image(2,[alpha(6),palette,pixels(3)]),image(2,[alpha(6),alpha(6),pixels(3)]),
+    image(3,[alpha(1),palette,pixels(1)]),image(3,[palette,alpha(3),pixels(1)]),image(3,[pixels(1)]),
+    image(3,[palette,pixels(1),alpha(1)]),image(3,[palette,palette,pixels(1)]),
+    image(3,[chunk('PLTE',Buffer.alloc(4)),pixels(1)]),image(3,[chunk('PLTE',Buffer.alloc(9)),pixels(1)],1),
+    image(6,[pixels(4),palette]),image(3,[palette,alpha(0),pixels(1)]),
+  ];
+  const requests=[];
+  const {client,gallery}=environment({fetch:async(_url,init)=>{
+    requests.push(JSON.parse(init.body));return Response.json({images:[requests.length===1?indexed:bad[0]]});
+  }});
+  for(const dataUrl of bad){
+    await assert.rejects(client.reference(dataUrl),{code:'invalid-image'});
+    await assert.rejects(gallery.add({dataUrl}),{code:'invalid-image'});
+  }
+  const sd=config('sdwebui');
+  await assert.rejects(client.generate(sd,{...params,references:[{dataUrl:bad[0]}]}),{code:'invalid-image'});
+  assert.equal(requests.length,0);assert.equal((await gallery.list()).length,0);
+  for(const url of [indexed,image(0,[alpha(2),pixels(1)]),image(2,[alpha(6),pixels(3)])])
+    assert.equal(await client.reference(url),url);
+  const result=await client.generate(sd,{...params,references:[{dataUrl:indexed}]});
+  assert.equal(requests[0].init_images[0],indexed.split(',')[1]);
+  await gallery.add(result);assert.equal((await gallery.list())[0].dataUrl,indexed);
+  await assert.rejects(client.generate(sd,params),{code:'invalid-image'});
+  assert.equal((await gallery.list()).length,1);
+});
+
+test('P02 the registry, expression planner, adapters and client share reference eligibility before upload',async()=>{
+  const calls=[];
+  const {client,host}=environment({fetch:async(url,init)=>{
+    calls.push([url,init]);return Response.json({data:[{b64_json:b64}]});
+  }});
+  assert.equal(host.TAImageExpressions.referencePlan,host.TAImageProviders.referencePlan);
+  const args={...params,references:[reference]};
+  for(const cfg of [config('openai',{model:'DALL-E-3'}),config('xai'),config('xai',{model:'xai/grok-2-image-latest'}),
+    config('ark',{model:'doubao-seedream-3-0-t2i-250415'}),{...comfy,bindings:{prompt:'6.text'}}]){
+    assert.equal(P.referencePlan(cfg).code,'unsupported-reference');
+    assert.throws(()=>A.build(cfg,args),{code:'unsupported-reference'});
+    await assert.rejects(client.generate(cfg,args),{code:'unsupported-reference'});
+  }
+  assert.equal(calls.length,0);
+  await client.generate(config('openai'),args);
+  assert.equal(calls.length,1);assert.match(calls[0][0],/\/images\/edits$/);
+});
+
+test('P03 ComfyUI rejects both directions of scalar type mismatch before save or image upload',async()=>{
+  let requests=0;
+  const {client}=environment({fetch:async()=>{requests++;throw Error('must not send');}});
+  for(const name of ['prompt','negative','image','seed','steps','width','height','count','cfg']){
+    const cfg={...comfy,bindings:{prompt:'6.text',image:'8.image',
+      [name]:['prompt','negative','image'].includes(name)?'5.inputs.width':'7.inputs.text'}};
+    assert.throws(()=>A.upload(cfg,reference),{code:'invalid-workflow'});
+    assert.equal(P.referencePlan(cfg).code,'invalid-workflow');
+    await assert.rejects(client.save({name:'invalid',config:cfg}),{code:'invalid-workflow'});
+    await assert.rejects(client.generate(cfg,{...params,references:[reference]}),{code:'invalid-workflow'});
+  }
+  assert.equal(requests,0);assert.equal(client.profiles().length,0);
+  const graph=structuredClone(nodes);graph[3].inputs.details={seed:42};
+  const valid={...comfy,workflow:JSON.stringify(graph),bindings:{prompt:'6.text',seed:'3.inputs.details.seed'}};
+  const sent=parse(A.build(valid,params)).prompt;
+  assert.equal(sent[3].inputs.details.seed,0);assert.equal(sent[6].inputs.text,params.prompt);
+});
+
+test('P05 service, requested and unknown seeds survive SD and ComfyUI generation and gallery readback',async()=>{
+  let info;
+  const submitted=[];
+  const {client,gallery}=environment({fetch:async(url,init)=>{
+    if(url.endsWith('/prompt')){submitted.push(JSON.parse(init.body).prompt[3].inputs.seed);return Response.json({prompt_id:'job'});}
+    if(url.endsWith('/history/job'))return Response.json(history);
+    if(url.includes('/view?'))return new Response(png);
+    return Response.json({images:[b64,b64],info});
+  }});
+  const observed=rows=>Array.from(rows,row=>[row.seedSource,row.seed]);
+  const fallback=[['requested',0],['unknown',undefined]];
+  for(const [value,expected] of [
+    [JSON.stringify({all_seeds:[90210,91919],seed:9}),[['actual',90210],['actual',91919]]],
+    [{all_seeds:[0,0xffffffff]},[['actual',0],['actual',0xffffffff]]],
+    [{seed:43},[['actual',43],['unknown',undefined]]],
+    [{all_seeds:[4],index_of_first_image:1},[['requested',0],['actual',4]]],
+    [undefined,fallback],['bad json',fallback],[{all_seeds:[1]},fallback],
+    ...[-1,1.5,2**32,'90210',null].map(seed=>[{all_seeds:[7,seed]},fallback]),
+  ]){
+    info=value;
+    const rows=await client.generate(config('sdwebui'),{...params,count:2});
+    assert.deepEqual(observed(rows),expected);
+    await gallery.add(rows);
+    assert.deepEqual(observed((await gallery.list()).slice(0,2)),expected);
+  }
+  const graph={...comfy,workflow:comfy.workflow.replace('"seed":123','"seed":777'),bindings:{prompt:'6.text'}};
+  const fixed=await client.generate(graph,{...params,count:3});
+  assert.deepEqual(submitted,[777,777,777]);
+  assert.ok(fixed.every(row=>row.seedSource==='unknown' && !('seed' in row) && !('seed' in row.params)));
+  await gallery.add(fixed);
+  assert.deepEqual(observed((await gallery.list()).slice(0,3)),observed(fixed));
+  const bound=await client.generate({...graph,bindings:{...graph.bindings,seed:'3.seed'}},{...params,count:2});
+  assert.deepEqual(submitted.slice(-2),[0,1]);
+  assert.deepEqual(observed(bound),[['requested',0],['requested',1]]);
+  await gallery.add([{dataUrl,seed:42},{dataUrl}]);
+  assert.deepEqual(observed((await gallery.list()).slice(0,2)),[['unknown',42],['unknown',undefined]]);
+});
+
+test('P06 desktop and browser accept only bounded Retry-After on 429 and 503 without response text',async()=>{
+  const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false});
+  const future=new Date(Date.now()+3600000).toUTCString();
+  for(const [status,header,delay] of [[429,'120',60000],[503,'2',2000],[503,'0',0],[429,future,60000],
+    [503,'Sun, 06 Nov 1994 08:49:37 GMT',0],[503,'13/03/2019',undefined],[503,'1'.repeat(65),undefined],
+    [503,'-1',undefined],[503,'0.5',undefined],[503,'Sat, 31 Feb 2024 00:00:00 GMT',undefined],[401,'2',undefined]]){
+    const answer=async()=>Response.json({message:'PRIVATE-RESPONSE'},{status,headers:{
+      'Retry-After':header,'Set-Cookie':'PRIVATE-COOKIE','X-Echo':'PRIVATE-HEADER'}});
+    const transport=createModelTransport({fetchImpl:answer}),events=[];
+    const desktop={modelRequest:(payload,send)=>transport.request(owner,payload,e=>{events.push(e);send(e);})};
+    for(const overrides of [{fetch:answer},{nijanDesktop:desktop}]){
+      const {client}=environment(overrides);
+      await assert.rejects(client.generate(config('sdwebui'),params),error=>{
+        assert.equal(error.code,status===429?'quota':status===401?'auth-failed':'request-failed');
+        assert.equal(error.retryAfterMs,delay);
+        assert.doesNotMatch(error.message+JSON.stringify(error),/PRIVATE-/);
+        return true;
+      });
+    }
+    assert.equal(events[0].headers['retry-after'],delay!==undefined || status===401?header:undefined);
+    assert.doesNotMatch(JSON.stringify(events[0]),/PRIVATE-/);
+  }
+});
+
+test('P07 Gemini prompt ratings block even an otherwise valid image in either naming convention',async()=>{
+  const inlineData={data:b64,mimeType:'image/png'};
+  const valid=[{content:{parts:[{thought:true,inlineData:{...inlineData,data:'AAAA'}},{inlineData}]}}];
+  for(const [feedback,ratings,reason] of [['promptFeedback','safetyRatings','blockReason'],['prompt_feedback','safety_ratings','block_reason']]){
+    for(const candidates of [[],valid]){
+      const payload={[feedback]:{[ratings]:[{blocked:false},{blocked:true}]},candidates};
+      const {client,gallery}=environment({fetch:async()=>Response.json(payload)});
+      await assert.rejects(client.generate(config('gemini'),params),{code:'safety-blocked'});
+      assert.equal((await gallery.list()).length,0);
+    }
+    const payload={[feedback]:{[ratings]:[{blocked:false}],[reason]:'BLOCK_REASON_UNSPECIFIED'},candidates:valid};
+    assert.deepEqual(await A.decode(config('gemini'),encoded(payload)),[{dataUrl}]);
+  }
+});
+
+test('P09 catalog probes reject wrapped authentication failures and unknown objects, accept empty lists',async()=>{
+  const sd=config('sdwebui');
+  for(const value of [{code:401},{code:'403'},{status:'UNAUTHENTICATED'},{status:'PERMISSION_DENIED'},
+    {error:{code:401}},{status:403,models:[]}]){
+    const payload={message:'PRIVATE-RESPONSE',...value};
+    assert.throws(()=>A.catalog(encoded(payload)),{code:'auth-failed'});
+    await assert.rejects(A.decode(sd,encoded({...payload,images:[b64]})),{code:'auth-failed'});
+    const {client}=environment({fetch:async()=>Response.json(payload)});
+    await assert.rejects(client.connect(sd),error=>error.code==='auth-failed' && !error.message.includes('PRIVATE-'));
+  }
+  for(const value of [{},{data:{}},{models:null},{code:500,models:[]},[{}]])
+    assert.throws(()=>A.catalog(encoded(value)),code(/protocol-error|request-failed/));
+  for(const value of [[],{data:[]},{models:[]}])assert.deepEqual(A.catalog(encoded(value)),[]);
+  assert.deepEqual(A.catalog(encoded({data:[{id:'fixture'}]})),['fixture']);
+  assert.deepEqual(A.catalog(encoded({models:[{name:'DPM++'}]}),'samplers'),['DPM++']);
+  for(const status of [401,403]){
+    const {client}=environment({fetch:async()=>Response.json([],{status})});
+    await assert.rejects(client.connect(sd),{code:'auth-failed'});
+  }
+});
+
+test('P04 ComfyUI preserves unbound uint64 and decimal tokens in the actual prompt JSON',async()=>{
+  const fragment='"safe":9007199254740991,"big":9007199254740993,"seed":18446744073709551615,'+
+    '"weight":0.123456789012345678901,"cfg":5.6700,"exp":1.2500e+2,"neg":-0';
+  const workflow='{"6":{"class_type":"Prompt","inputs":{"text":"old",'+fragment+'}}}';
+  const cfg={...comfy,workflow,bindings:{prompt:'6.text'}};
+  const requests=[];
+  const {client,host}=environment({nijanDesktop:{sealModelKey:async()=>'sealed'},fetch:async(url,init)=>{
+    if(url.endsWith('/prompt')){requests.push(init.body);return Response.json({prompt_id:'job'});}
+    return url.endsWith('/history/job')?Response.json(history):new Response(png);
+  }});
+  const saved=await client.save({name:'large seed',config:cfg});
+  assert.equal(saved.config.workflow,workflow);
+  await client.generate(saved.config,params,{profileId:saved.id});
+  assert.equal(requests.length,1);assert.ok(requests[0].includes(fragment),requests[0]);
+  const bound={...cfg,bindings:{...cfg.bindings,seed:'6.seed'}};
+  assert.match(A.build(bound,params).body,/"seed":0,/);
+  assert.throws(()=>A.workflow({...cfg,bindings:{prompt:'6.seed'}}),{code:'invalid-workflow'});
+  vm.runInContext('JSON.rawJSON=undefined',host);
+  assert.throws(()=>host.TAImageAdapters.build(cfg,params),{code:'invalid-workflow'});
+  assert.doesNotThrow(()=>host.TAImageAdapters.build(comfy,params));
+});
 const imageReply=()=>Response.json({data:[{b64_json:b64}]});
 
 test('encrypted named profiles stay independent, cannot silently rebind keys and survive reload',async()=>{
