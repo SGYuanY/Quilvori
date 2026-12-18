@@ -2,13 +2,16 @@
   'use strict';
   const clampOffset = v => Math.max(-1,Math.min(1,v));
 
-  function open(character, opener) {
+  function open(character, opener, initialSource = null) {
     const ui = root.TAUI, store = root.TAStore, core = root.TAPortraitStudio;
     const {t,esc} = ui, label = key=>esc(t(key));
     const original = structuredClone(character), fingerprint = JSON.stringify(original);
     const oldAsset = store.byId(ui.state.lib.assets,original.avatarAssetId);
     const oldUrl = oldAsset?.dataUrl;
+    const identity = root.TALibraryDB?.identity?.();
+    const route = ui.state.route, selection = store.idKey(ui.state.sel.character);
     const dialog = document.createElement('dialog');
+    if (initialSource) dialog.dataset.imageCrop='';
     dialog.className = 'publication-dialog portrait-studio'; dialog.setAttribute('aria-labelledby','portrait-studio-title');
     dialog.innerHTML = `<header><h2 id="portrait-studio-title">${label('裁剪与头像预览')}</h2>
       <button type="button" class="btn" data-ps="close">${label('关闭')}</button></header>
@@ -34,12 +37,15 @@
         <p class="studio-spec" data-ps="source"></p><p class="studio-spec" data-ps="output" aria-live="polite"></p>
       </section></div><footer><p role="status" data-ps="status"></p>
         <button type="button" class="btn btn-primary" data-ps="save" disabled>${label('保存为角色立绘')}</button></footer>`;
-    opener.after(dialog);
+    if (opener?.isConnected) opener.after(dialog);
+    else document.body.append(dialog);
     const get = key=>dialog.querySelector('[data-ps="'+key+'"]');
     const main = get('crop'), zoom = get('zoom'), save = get('save'), status = get('status');
     let bitmap, sourceName, offsetX = 0, offsetY = 0, generation = 0, loadId = 0, pickId = 0, timer, ready, drag, saving = false;
     const mounted = ()=>dialog.isConnected && dialog.open;
-    const selected = ()=>mounted() && store.sameId(ui.state.sel.character,original.id);
+    const selected = ()=>mounted() && identity === root.TALibraryDB?.identity?.() &&
+      (initialSource ? ui.state.route===route && store.idKey(ui.state.sel.character)===selection :
+        store.sameId(ui.state.sel.character,original.id));
     const input = ()=>({naturalWidth:bitmap.width,naturalHeight:bitmap.height,aspect:get('aspect').value,
       zoom:Number(zoom.value),offsetX,offsetY});
     function currentCard() {
@@ -102,6 +108,10 @@
       get('source').textContent=get('output').textContent=''; status.textContent=t('正在读取立绘…');
       try {
         let blob=source;
+        if (initialSource && source===initialSource.dataUrl) {
+          source=await root.TAImageClient.reference(source);
+          if (!selected() || loadId!==request) return;
+        }
         if (typeof source==='string') {
           if (!/^data:/i.test(source)) throw new Error('card.localPortrait');
           blob=await (await fetch(source)).blob();
@@ -164,8 +174,13 @@
           characters:lib.characters.map(card=>store.sameId(card.id,current.id)?updated:card)},
           [['characters',original]],{reason:'裁剪立绘前',historyRequired:true,recordChanges:true});
         if (mounted()) dialog.close();
-        if (store.sameId(ui.state.sel.character,original.id) && opener.isConnected) ui.renderStage();
-        ui.toast(t('已保存裁剪立绘'),{kind:'success'});
+        if (initialSource ? ui.state.route===route : store.sameId(ui.state.sel.character,original.id) && opener?.isConnected) {
+          ui.renderStage();
+          if (initialSource) document.querySelector('[data-act="image-studio"]')?.focus();
+        }
+        if (initialSource && root.TAImageStudioPanel?.saved)
+          root.TAImageStudioPanel.saved('characters',original,updated,t('已保存裁剪立绘'));
+        else ui.toast(t('已保存裁剪立绘'),{kind:'success'});
       } catch (err) {
         if (mounted()) status.textContent=t(err.code || err.message);
       } finally {
@@ -178,7 +193,8 @@
     dialog.oncancel=event=>{if (saving) event.preventDefault();};
     dialog.onclose=()=>{invalidate();++loadId;bitmap?.close();dialog.remove();};
     dialog.showModal();
-    if (oldUrl) load(oldUrl,oldAsset.name);
+    if (initialSource) load(initialSource.dataUrl,typeof initialSource.name==='string'?initialSource.name:'');
+    else if (oldUrl) load(oldUrl,oldAsset.name);
     else status.textContent=t(oldAsset || original.avatarAssetId!=null && original.avatarAssetId!=='' ? 'card.localPortrait' : '选择图片开始裁剪。');
   }
   root.TAPortraitStudioPanel={open};

@@ -2,6 +2,8 @@
 'use strict';
 const crypto=require('node:crypto');
 const {validateHeaderName}=require('node:http');
+const {createDownloader}=require('./remote-import');
+const imageLimit=32*1024*1024;
 
 const TOKEN_URL='https://oauth2.googleapis.com/token';
 const SCOPE='https://www.googleapis.com/auth/cloud-platform';
@@ -20,8 +22,9 @@ function requestOptions(payload,signal) {
   if (!matches(url,/^https?:\/\/[^/\\\s]/i) || url.length>8192 || /[\u0000-\u001f\u007f\\]/.test(url)) fail('invalid-url');
   let target;
   try { target=new URL(url); } catch { fail('invalid-url'); }
+  const multipart=payload.imageRequest===true && body instanceof Uint8Array && body.length<=imageLimit;
   if (!['http:','https:'].includes(target.protocol) || !target.hostname || target.username || target.password ||
-      !['GET','POST'].includes(method) || (body!==undefined && (method!=='POST' || typeof body!=='string'))) fail('invalid-url');
+      !['GET','POST'].includes(method) || (body!==undefined && (method!=='POST' || typeof body!=='string' && !multipart))) fail('invalid-url');
 
   // Auth headers are built by the adapter. Never let a renderer override framing,
   // the host, proxy routing or the browser's ambient credentials.
@@ -36,6 +39,7 @@ function requestOptions(payload,signal) {
         value.length>8192 || (size+=name.length+value.length)>49152) fail('invalid-header');
     checked[lower]=value;
   }
+  if (multipart && !/^multipart\/form-data;\s*boundary=[\w-]{1,70}$/i.test(checked['content-type'])) fail('invalid-header');
   return [target.href,{method,headers:checked,body,signal,credentials:'omit',redirect:'manual'}];
 }
 async function checkRedirect(response) {
@@ -136,7 +140,7 @@ function createTokenCache(fetchImpl,now,timeoutMs) {
   };
 }
 
-function createModelTransport({fetchImpl=globalThis.fetch,now=Date.now,tokenTimeoutMs=20000}={}) {
+function createModelTransport({fetchImpl=globalThis.fetch,now=Date.now,tokenTimeoutMs=20000,downloadImage=createDownloader({image:true})}={}) {
   const owners=new WeakMap(), caches=new WeakMap();
   function track(owner) {
     if (owners.has(owner)) return owners.get(owner);
@@ -183,14 +187,34 @@ function createModelTransport({fetchImpl=globalThis.fetch,now=Date.now,tokenTime
   }
   function request(owner,payload,send) {
     return run(owner,payload,async signal=>{
-      const response=await fetchImpl(...requestOptions(payload,signal));
+      const options=requestOptions(payload,signal);
+      if (payload.imageDownload===true) {
+        // A provider-selected URL never inherits request headers, cookies or auth.
+        // Resolve and pin all DNS answers in the main process, with no redirects.
+        if (payload.method!=='GET') fail('invalid-url');
+        const result=await downloadImage(options[0],{signal}).catch(error=>{
+          if (['redirect','too-large','timeout','private-url','invalid-url','https-required'].includes(error.code)) fail(error.code);
+          fail('network');
+        });
+        signal.throwIfAborted();
+        send({type:'headers',status:200,statusText:'OK',headers:{'content-type':result.contentType}});
+        send({type:'chunk',bytes:result.bytes});
+        return {ok:true};
+      }
+      const response=await fetchImpl(...options);
       signal.throwIfAborted();
       await checkRedirect(response);
+      if (payload.imageRequest===true && Number(response.headers.get('content-length'))>imageLimit) {
+        await response.body?.cancel().catch(()=>{});
+        fail('too-large');
+      }
       // The client decodes UTF-8 across chunk boundaries, including on non-2xx responses.
       send({type:'headers',status:response.status,statusText:response.statusText,
         headers:{'content-type':response.headers.get('content-type') || ''}});
+      let received=0;
       if (response.body) for await (const bytes of response.body) {
         signal.throwIfAborted();
+        if (payload.imageRequest===true && (received+=bytes.byteLength)>imageLimit) fail('too-large');
         if (bytes.byteLength) send({type:'chunk',bytes:new Uint8Array(bytes)});
       }
       return {ok:true};

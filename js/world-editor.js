@@ -60,8 +60,11 @@
     const loreUndo = UI.state.loreUndo.get(book.id) || [];
     UI.state.loreUndo.set(book.id,loreUndo);
     const undo=root.TAEntryUndo;
+    const cover=UI.imageUrl(Store.byId(lib.assets,book.coverAssetId));
     stage.innerHTML = `<div class="toolbar">
-      <div class="qv-book-medallion" aria-hidden="true" data-no-translate><span>WORLD</span><b data-medallion-title>${UI.esc((book.name || '书').slice(0, 6))}</b><small>${book.entries.length}</small></div>
+      <div class="qv-book-medallion" aria-hidden="true" data-no-translate>${cover
+        ? `<img data-book-cover alt="" src="${UI.esc(cover)}">`
+        : `<span>WORLD</span><b data-medallion-title>${UI.esc((book.name || '书').slice(0, 6))}</b><small>${book.entries.length}</small>`}</div>
       <div class="qc-book-selectors">
         <label><span>当前世界书</span><select id="book-select" data-no-translate>${lib.worldBooks.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,book.id) ? ' selected' : ''}>${UI.esc(root.TAWorkPage.itemLabel(item,duplicateBooks))}</option>`).join('')}</select></label>
         <label><span>目录分组</span><select id="lore-group-by">
@@ -72,6 +75,7 @@
       <div class="qc-book-actions">
         <button type="button" class="btn btn-primary" id="new-entry">${root.TAWorkspace.icon('plus')}新建条目</button>
         <button type="button" class="btn" id="organize-book" data-qc-for="organize-world">${root.TAWorkspace.icon('sections')}AI 整理条目</button>
+        <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 生成封面'))}</button>
         <button type="button" class="btn" id="export-book">导出世界书</button>
         <button type="button" class="btn qc-more-trigger" data-qc-more popovertarget="qc-book-more" aria-expanded="false" aria-controls="qc-book-more" aria-label="${UI.esc(UI.t('更多世界书操作'))}" title="${UI.esc(UI.t('更多世界书操作'))}">${root.TAWorkspace.icon('more')}</button>
       </div>
@@ -115,6 +119,8 @@
     const toolbar = stage.querySelector('.toolbar');
     toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
     const bookActions = toolbar.querySelector('.qc-book-actions');
+    const opener=bookActions.querySelector('[data-act="image-studio"]');
+    opener.onclick=()=>root.TAImageStudioPanel.open({mode:'world',targetId:book.id,opener});
     const moreTrigger = bookActions?.querySelector('.qc-more-trigger');
     mountExtractor(bookActions);
     const copilotTrigger = root.TAEditorCopilotPanel.mount(bookActions);

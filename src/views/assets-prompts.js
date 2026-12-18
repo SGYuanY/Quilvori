@@ -209,6 +209,7 @@
         <button type="button" class="btn btn-primary" data-kind="avatar">上传头像</button>
         <button type="button" class="btn" data-kind="expression">上传表情</button>
         <button type="button" class="btn" data-kind="background">上传背景</button>
+        <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 绘卷工坊'))}</button>
       </div>
       <div class="qv-asset-filters" role="group">
         ${['all', 'avatar', 'expression', 'background'].map((value) => `<button type="button" class="btn btn-small${kind === value ? ' btn-primary' : ''}" data-filter="${value}">${kindLabels[value]}</button>`).join('')}
@@ -219,6 +220,8 @@
     </div>
     <div class="work"><div class="asset-grid" id="asset-grid">${list.map((item) => `<button type="button" class="paper asset-card${item.id === asset?.id ? ' on' : ''}" data-id="${UI.esc(item.id)}"><span class="qv-asset-thumb"><img alt=""${/^data:/i.test(item.dataUrl) ? ` src="${UI.esc(item.dataUrl)}"` : ''}><span class="qv-asset-badge">${UI.esc(kindLabels[item.kind] || item.kind)}</span></span><span class="qv-asset-meta"><b data-no-translate>${UI.esc(item.name)}</b><small class="muted" data-no-translate>${Math.max(1, Math.round((item.bytes || 0) / 1024))} KB</small></span></button>`).join('')}</div><div id="asset-side"></div></div>`;
     if (!list.length) stage.querySelector('#asset-grid').appendChild(UI.empty('素材库是空的', '上传头像、表情或聊天背景。大图会先提醒你。', '', null));
+    const opener=stage.querySelector('[data-act="image-studio"]');
+    opener.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener});
     stage.querySelectorAll('[data-kind]').forEach((button) => { button.onclick = () => ingestImagesFrom(button.dataset.kind); });
     stage.querySelectorAll('[data-filter]').forEach((button) => { button.onclick = () => { UI.state.assetKind = button.dataset.filter; UI.renderStage(); }; });
     stage.querySelectorAll('.asset-card').forEach((card) => { card.onclick = () => { UI.state.sel.asset = Store.byId(list,card.dataset.id)?.id; paintSide(); stage.querySelectorAll('.asset-card').forEach((item) => item.classList.toggle('on', item.dataset.id === card.dataset.id)); }; });

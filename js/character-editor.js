@@ -165,6 +165,7 @@
       <div class="qv-card-bar-secondary">
         ${!galleryOn ? `<div class="qv-bar-group qv-bar-studio">
           ${character ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
+          <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 生成立绘'))}</button>
           <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>
           <button type="button" class="btn" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>` : ''}
           <button type="button" class="btn" data-act="lore-extractor" aria-haspopup="dialog">${UI.esc(UI.t('长文本拆卡'))}</button>
@@ -266,6 +267,8 @@
       const vision=toolbar.querySelector('[data-act="vision-card"]');
       vision.onclick=()=>root.TAVisionCardPanel.open(character,vision);
       crop.onclick=()=>root.TAPortraitStudioPanel.open(character,crop);
+      const opener=toolbar.querySelector('[data-act="image-studio"]');
+      opener.onclick=()=>root.TAImageStudioPanel.open({mode:'character',targetId:character.id,opener});
       publish.onclick=()=>root.TAPublishKitPanel.open(character,bookOf(),publish,makeCardPng);
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);

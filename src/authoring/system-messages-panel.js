@@ -12,12 +12,13 @@
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
   function keys(catalog=false) {
+    const images = root.TAImageClient?.secrets?.() || [];
     const config = root.NIJANModel?.load?.();
-    if (!config) return [];
+    if (!config) return images;
     // Catalog IDs may intentionally equal a routing header. Task text, old
     // replies, copies and diagnostic details must check every header value.
-    if (root.TAModelProviders?.secrets) return root.TAModelProviders.secrets(config,!catalog);
-    return [config.key, config.vertexProxyKey, config.vertexServiceAccount,
+    if (root.TAModelProviders?.secrets) return [...images,...root.TAModelProviders.secrets(config,!catalog)];
+    return [...images,config.key, config.vertexProxyKey, config.vertexServiceAccount,
       ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }
   function store() {

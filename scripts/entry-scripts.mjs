@@ -18,7 +18,14 @@ function readEntry(root, name) {
   const head = before.match(/<head\b[^>]*>[\s\S]*?<\/head>/i)?.[0];
   if (!head) throw new Error(name+' is missing its head before the shared scripts.');
   let policy;
-  const withoutPolicy = head.replace(/<!--[\s\S]*?-->|(?:\r?\n[ \t]*)?<meta\b[^>]*>/gi, tag => {
+  const styles = [];
+  const withoutPolicy = head.replace(/<!--[\s\S]*?-->|(?:\r?\n[ \t]*)?<(?:meta|link)\b[^>]*>/gi, tag => {
+    if (tag.trimStart().startsWith('<link') && /\sdata-shared(?=[\s>])/.test(tag)) {
+      const style = /^<link rel="stylesheet" href="(css\/[\w/-]+\.css)" data-shared>$/.exec(tag.trim());
+      if (!style) throw new Error(name+' has an invalid shared stylesheet.');
+      styles.push(style[1]);
+      return '';
+    }
     if (tag.startsWith('<!--') || !policyAttribute.test(tag)) return tag;
     if (policy) throw new Error(name+' contains duplicate CSP meta tags.');
     policy = tag.trim();
@@ -30,7 +37,7 @@ function readEntry(root, name) {
     if (!tag) throw new Error(name+' has unexpected content inside its shared scripts block: '+line);
     return tag[2];
   });
-  return {name, file, html, before:before.replace(head, () => withoutPolicy), block, after, scripts, policy};
+  return {name, file, html, before:before.replace(head, () => withoutPolicy), block, after, scripts, policy, styles};
 }
 
 export function syncEntryScripts(root, {check = false} = {}) {
@@ -49,6 +56,11 @@ export function syncEntryScripts(root, {check = false} = {}) {
     checked.add(script);
   }
   const shared = new Set();
+  for (const style of canonical.styles) {
+    if (shared.has(style)) throw new Error('Duplicate shared stylesheet in index.html: '+style);
+    if (!statSync(path.join(root,style),{throwIfNoEntry:false})?.isFile()) throw new Error('Missing stylesheet: '+style);
+    shared.add(style);
+  }
   for (const script of canonical.scripts) {
     if (shared.has(script)) throw new Error('Duplicate shared script in index.html: '+script);
     verifyFile(script, canonical.name);
@@ -67,13 +79,14 @@ export function syncEntryScripts(root, {check = false} = {}) {
     }
     const eol = (entry.block.match(/\r?\n/) || entry.before.match(/\r?\n/))?.[0] ?? '\n';
     // Enforce the policy before the first resource, including on pages that lost the tag.
+    const styles = canonical.styles.map(style => '  <link rel="stylesheet" href="'+style+'" data-shared>'+eol).join('');
     const before = entry.before.replace(/<head\b[^>]*>(?:\s*<meta\s+charset\b[^>]*>)?/i,
-      start => start + eol + '  ' + canonical.policy);
+      start => start + eol + '  ' + canonical.policy).replace(/<\/head>/i, end => styles + end);
     const html = before + expected.replace(/\n/g, eol) + entry.after;
     if (html !== entry.html) changed.push({name:entry.name, file:entry.file, html});
   }
   if (check && changed.length) {
-    throw new Error('Shared scripts or CSP are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
+    throw new Error('Shared scripts, styles or CSP are stale in '+changed.map(entry => entry.name).join(', ')+'. Run npm run build:formats.');
   }
   for (const entry of changed) {
     writeFileSync(entry.file, entry.html);

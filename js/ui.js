@@ -469,6 +469,12 @@
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
+        root.TAImageStudioPanel?.close?.();
+        document.querySelector?.('dialog[data-image-crop][open]')?.close();
+        // The library transaction already succeeded. Cleanup must not report a failed save.
+        let cleaned;
+        try { cleaned=await root.TAImageGallery?.clearForLibrary?.(); } catch { cleaned=false; }
+        if (cleaned===false) toast(root.TAI18n.t('旧画廊清理失败，草稿已隔离。'),{kind:'warning'});
       }
       state.lib = candidate; state.save = 'saved';
       if(replacement && !clearVersions && transfer?.mode!=='replace'){
