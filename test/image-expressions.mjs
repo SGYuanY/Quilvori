@@ -387,3 +387,65 @@ test('a validated provider output cannot cross library identity through the comp
   t.mock.method(TALibraryDB,'identity',()=>'library-two');
   await assert.rejects(E.compress([output]),{code:'library-changed'});
 });
+
+test('D02 normal gallery clear leaves both in-flight and completed expression outputs eligible in this library',async t=>{
+  const entered=Promise.withResolvers(),gate=Promise.withResolvers();
+  const calls=t.mock.method(globalThis,'fetch',async(_url,{signal})=>{
+    entered.resolve(signal);await gate.promise;return reply();
+  });
+  await gallery.add({dataUrl});
+  const job=batch({}),running=job.run();
+  const result=running.then(()=>true,err=>err.code);
+  const signal=await entered.promise;
+  try{await gallery.clear();assert.equal(signal.aborted,false);}
+  finally{gate.resolve();await result;}
+  assert.equal(await result,true);
+  assert.equal(calls.mock.callCount(),2);
+  assert.deepEqual(statuses(job),['done','done']);
+  await gallery.add({dataUrl});await gallery.clear();
+  assert.equal((await gallery.list()).length,0);
+  const outputs=job.items.map(item=>item.output);
+  assert.deepEqual((await E.compress(outputs)).map(item=>item.dataUrl),[dataUrl,dataUrl]);
+  t.mock.method(TALibraryDB,'identity',()=>'library-after-replacement');
+  await assert.rejects(E.compress(outputs),{code:'library-changed'});
+  await assert.rejects(job.retry('joy'),{code:'library-changed'});
+});
+
+test('S04 batch prompts check text credentials and standalone short values without changing ordinary labels',async t=>{
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async(_url,init)=>{sent.push(JSON.parse(init.body));return reply();});
+  globalThis.NIJANModel={load:()=>({key:'writer-key-fixture',vertexProxyKey:'proxy-fixture',
+    customHeaders:[{name:'X-Route',value:'326577'}]})};
+  t.after(()=>{delete globalThis.NIJANModel;});
+  const queue=batch({items:[{label:'joy',prompt:'ink writer-key-fixture'},{label:'fear',prompt:'route 326577 for portrait'},
+    {label:'love',prompt:'ink proxy-fixture'},{label:'smile',prompt:'model-326577-v1, 12326577'}]});
+  await queue.run();
+  assert.deepEqual(queue.items.map(row=>row.code),['unsafe-input','unsafe-input','unsafe-input',undefined]);
+  assert.equal(sent.length,1);assert.match(sent[0].prompt,/model-326577-v1, 12326577/);
+  assert.doesNotMatch(JSON.stringify(sent),/writer-key-fixture|proxy-fixture|route 326577/);
+  for(const change of [{negativePrompt:'writer-key-fixture'},{base:'route 326577'},{template:'ink proxy-fixture'}]){
+    const unsafe=batch(change);await unsafe.run();assert.ok(unsafe.items.every(row=>row.code==='unsafe-input'));
+  }
+  assert.equal(sent.length,1);
+});
+
+test('S03 U02 a revoked profile stops a batch before subsequent items can request more images',async t=>{
+  const calls=t.mock.method(client,'generate',async()=>{throw diagnostic('profile-changed');});
+  const job=batch({});
+  await assert.rejects(job.run(),{code:'profile-changed'});
+  assert.equal(calls.mock.callCount(),1);assert.equal(job.items[1].status,'skipped');
+  assert.ok(job.items.every(item=>!item.output));
+});
+
+test('D16 selected quick-reply entries, saved replies and tests protect a new sticker rule across ID spellings',()=>{
+  require('../js/entry-impact.js');
+  const check=(ref,extra={})=>TAEntryImpact.referencesEntries({worldBooks:[{id:0,entries:[{id:0},{id:'other'}]}],...extra},'0',[0],ref);
+  const ref={bookId:0,scope:'selected',entryIds:['0']};
+  assert.equal(check(ref),true);
+  assert.equal(check({...ref,bookId:1}),false);
+  assert.equal(check({...ref,scope:'relevant'}),false);
+  assert.equal(check({...ref,entryIds:['other']}),false);
+  assert.equal(check(null,{quickReplySets:[{id:'reply',workSource:ref}]}),true);
+  assert.equal(check(null,{dialogueTests:[{id:0,bookId:'0',expectations:[{id:'0'}]}]}),true);
+  assert.equal(check(null),false);
+});

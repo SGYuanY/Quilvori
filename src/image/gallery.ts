@@ -6,10 +6,11 @@ const TAImageGallery=(()=>{
   type Draft=Output & {id:string;createdAt:string;pinned:boolean};
   type Bucket={owner:string;rows:Draft[]};
   type Pixels=Awaited<ReturnType<typeof ImagePrivate.raster>>;
-  const {host,failure,safeError,identity,scope,current,owners}=ImagePrivate;
+  const {host,failure,safeError,identity,galleryScope:scope,assertLibrary,owners}=ImagePrivate;
   const limits=Object.freeze({count:24,bytes:24*1024*1024});
   const database='quilvori-image-drafts',storeName='gallery';
-  let memory:Bucket|undefined,pending:Promise<unknown>=Promise.resolve(),purge=false;
+  let memory:Bucket|undefined,pending:Promise<unknown>=Promise.resolve(),lastOwner:string|undefined;
+  const retire=new Set<string>(),draftScopes=new WeakMap<object,string>();
   let verified=new Map<string,Pixels>();
   function draft(value:Input,image:Pixels,id:string,createdAt:string,pinned:boolean,keys:string[]):Draft {
     const params=value.params || {prompt:''},seed=value.seed ?? params.seed ?? 0;
@@ -33,7 +34,8 @@ const TAImageGallery=(()=>{
         const previous=verified.get(row.id) || fresh.get(row.id);
         const image=previous?.dataUrl===row.dataUrl?previous:await ImagePrivate.raster(row.dataUrl);
         const item=draft(row,image,row.id,row.createdAt,row.pinned===true,keys);
-        next.set(row.id,image);owners.set(item,expected);ImagePrivate.decoded.set(item,image);
+        next.set(row.id,image);owners.set(item,ImagePrivate.scope());draftScopes.set(item,expected);
+        ImagePrivate.decoded.set(item,image);
         result.push(item);
       }catch{/* A damaged draft cannot become a preview or prevent opening valid drafts. */}
     }
@@ -73,39 +75,31 @@ const TAImageGallery=(()=>{
       req.onerror=()=>reject(req.error);
     });
   }
-  // Read, evict and write in a single transaction so two windows cannot both
-  // fill the same remaining capacity. A replacement clears the single bucket.
-  async function update(owner:string,expected:string,mutation?:(rows:Draft[])=>void,clear=false) {
-    await current(owner);
-    function calculate(bucket?:Bucket):Bucket {
-      if(scope()!==expected)throw failure('library-changed');
-      const rows=clear || purge || bucket?.owner!==owner?[]:candidates(bucket);
-      mutation?.(rows);
-      return {owner,rows};
-    }
-    // Private browsing and static previews may lack IndexedDB. Never fall
-    // back to the library, the text-model store, or an unbounded local key.
+  // IndexedDB serializes these read/write transactions across all windows.
+  // Undefined leaves the bucket untouched, null deletes the exact bucket read.
+  async function update(owner:string,calculate:(bucket?:Bucket)=>Bucket|null|undefined,cleanup=false) {
     if(!host.indexedDB || owner===''){
-      memory=calculate(structuredClone(memory));
-      purge=false;
-      return structuredClone(memory.rows);
+      if(!cleanup)await assertLibrary(owner);
+      const result=calculate(structuredClone(memory));
+      if(result!==undefined)memory=result ?? undefined;
+      return structuredClone(result?.rows ?? []);
     }
     const db=await open();
     try{
+      if(!cleanup)await assertLibrary(owner);
       return await new Promise<Draft[]>((resolve,reject)=>{
         const tx=db.transaction(storeName,'readwrite'),store=tx.objectStore(storeName);
         const req=store.get('current');
-        let result:Bucket,error:unknown;
+        let result:Bucket|null|undefined,error:unknown;
         req.onsuccess=()=>{
           try{
-            const old:Bucket|undefined=req.result;
-            result=calculate(old);
-            if(!result.rows.length)store.delete('current');
-            else if(mutation)store.put(result,'current');
-          }catch(cause){error=cause;tx.abort();}
+            result=calculate(req.result);
+            if(result===null)store.delete('current');
+            else if(result && result!==req.result)store.put(result,'current');
+          }catch(cause){error=cause;try{tx.abort();}catch{/* Already aborted by storage. */}}
         };
-        tx.oncomplete=()=>{purge=false;resolve(result.rows);};
-        tx.onabort=()=>reject(error || tx.error);
+        tx.oncomplete=()=>resolve(result?.rows ?? []);
+        tx.onabort=()=>reject(error || tx.error || failure('gallery-storage'));
       });
     }finally{db.close();}
   }
@@ -113,26 +107,50 @@ const TAImageGallery=(()=>{
     const owner=identity();
     const job=pending.then(async()=>{
       try{
-        if(!clear)await TAImageClient.ready;
-        const operation=()=>update(owner,expected,mutation,clear);
-        const rows=await (host.navigator?.locks?host.navigator.locks.request(database,operation):operation());
-        await current(owner);
+        if(!clear)await Promise.all([TAImageClient.ready,host.NIJANModel?.ready]);
+        const retry=new Set(retire);
+        let other:string|undefined;
+        const apply=(bucket?:Bucket)=>{
+          if(scope()!==expected)throw failure('library-changed');
+          const same=bucket?.owner===owner,retired=!!bucket && retry.has(bucket.owner);
+          if(!mutation){
+            if(retired || (clear && same))return null;
+            return same?bucket:undefined;
+          }
+          // The head and the gallery live in separate databases. If a write
+          // encounters an unfamiliar bucket, release this transaction first,
+          // verify the library again, then replace only the owner just seen.
+          if(added.length && bucket && !same && !retired){
+            if(typeof bucket.owner!=='string')throw failure('gallery-storage');
+            if(other===undefined){other=bucket.owner;return undefined;}
+            if(other!==bucket.owner)throw failure('library-changed');
+          }
+          const next=same && !retired?candidates(bucket):[];
+          mutation(next);
+          return next.length?{owner,rows:next}:same || retired?null:undefined;
+        };
+        let rows=await update(owner,apply);
+        if(other!==undefined)rows=await update(owner,apply);
+        for(const old of retry)retire.delete(old);
+        await assertLibrary(owner);
         if(scope()!==expected)throw failure('library-changed');
-        return await checked(rows,expected,added);
+        if(rows.length)lastOwner=owner;
+        return await checked(candidates({owner,rows}),expected,added);
       }catch(error){throw safeError(error,'gallery-storage');}
     });
     pending=job.catch(()=>{});
     return job;
   }
   const list=()=>transact(scope());
-  async function add(input:Input|readonly Input[]) {
+  async function add(input:Input|readonly Input[],credentials?:Partial<ImagePrivate.Config>) {
     const expected=scope(),drafts:Draft[]=[];
-    await TAImageClient.ready;
-    const keys=TAImageClient.secrets();
+    await Promise.all([TAImageClient.ready,host.NIJANModel?.ready]);
+    const keys=TAImageClient.secrets(credentials);
     const values:readonly Input[]=Array.isArray(input)?input:[input];
     if(!values.length || values.length>limits.count)throw failure('gallery-limit');
+    TAImageClient.assertResults(values);
     for(const value of values){
-      if(owners.has(value) && owners.get(value)!==expected)throw failure('library-changed');
+      if(draftScopes.has(value) && draftScopes.get(value)!==expected)throw failure('library-changed');
       const previous=ImagePrivate.decoded.get(value);
       const image=previous?.dataUrl===value.dataUrl?previous:await ImagePrivate.raster(value.dataUrl);
       const item=draft(value,image,ImagePrivate.id(),new Date().toISOString(),false,keys);
@@ -140,14 +158,20 @@ const TAImageGallery=(()=>{
     }
     const ids=new Set(drafts.map(row=>row.id));
     const rows=await transact(expected,rows=>{
-      rows.unshift(...drafts);
+      TAImageClient.assertResults(values);
+      const latest=TAImageClient.secrets(credentials);
+      rows.unshift(...drafts.map(row=>draft(row,ImagePrivate.decoded.get(row)!,row.id,row.createdAt,false,latest)));
       trim(rows);
       if(!rows.some(row=>ids.has(row.id)))throw failure('gallery-limit');
     },false,drafts);
     return rows.filter(row=>ids.has(row.id));
   }
-  const remove=(id:string)=>transact(scope(),rows=>{
+  const remove=(id:string,expected?:Draft)=>transact(scope(),rows=>{
     const index=rows.findIndex(row=>row.id===id);
+    const row=rows[index];
+    if(expected?(!row || row.id!==expected.id || row.dataUrl!==expected.dataUrl ||
+       row.createdAt!==expected.createdAt || (row.pinned===true)!==expected.pinned):row?.pinned)
+      throw failure('gallery-changed');
     if(index>=0)rows.splice(index,1);
   });
   const pin=(id:string,pinned:boolean)=>transact(scope(),rows=>{
@@ -155,15 +179,24 @@ const TAImageGallery=(()=>{
     if(row)row.pinned=pinned===true;
   });
   function clear(){
-    ++ImagePrivate.epoch;
+    ImagePrivate.invalidate(false);
     verified.clear();
-    for(const task of ImagePrivate.tasks)task.abort();
     return transact(scope(),undefined,true);
   }
-  async function clearForLibrary() {
-    purge=true;
-    try{await clear();return true;}
-    catch{purge=true;return false;} // The library commit succeeded. Retry purging on next access.
+  async function clearForLibrary(oldOwner=lastOwner) {
+    ImagePrivate.invalidate(true);
+    verified.clear();lastOwner=undefined;
+    if(oldOwner===undefined)return true;
+    // Retire only the old identity. A late cleanup or a retry after a failed
+    // delete cannot take ownership of a fresh window's replacement bucket.
+    retire.add(oldOwner);
+    await Promise.resolve(); // Let the shell finish publishing before taking any storage lock.
+    const purge=()=>update(oldOwner,bucket=>bucket?.owner===oldOwner?null:undefined,true);
+    try{
+      await (host.navigator?.locks?host.navigator.locks.request(database,purge):purge());
+      retire.delete(oldOwner);
+      return true;
+    }catch{return false;}
   }
   return {limits,list,add,remove,pin,clear,clearForLibrary};
 })();

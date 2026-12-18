@@ -221,9 +221,29 @@
     for(const card of library.characters)isolate(card);
     return isolate;
   }
-  function remapWork(row,kind,ref,entryById) {
-    if(kind==='regexScripts')return;
+  // A local ID can outlive the native script it originally described. Neither
+  // a handwritten script nor an unbound legacy snapshot may acquire a managed
+  // ST identity just because it occupies a copied script's local slot.
+  function stickerScriptKey(script) {
+    const source=script.workSource,native=script.stId ?? script.id;
+    if(!text(native) || !native.startsWith('quilvori-sticker-') ||
+        !id(source?.stickerPackId) || !id(source.characterId) || !id(source.bookId) ||
+        !Array.isArray(source.entryIds) || source.entryIds.length!==1 || !id(source.entryIds[0]))return;
+    const keys=[script.id,source.characterId,source.bookId,source.stickerPackId,source.entryIds[0]];
+    return JSON.stringify([native,...keys.map(root.TAStore.idKey)]);
+  }
+  function remapWork(row,kind,ref,entryById,incoming=true) {
     function prop(obj,k,collection){if(obj && obj[k]!=null)obj[k]=ref(collection,obj[k]);}
+    function sticker(source){
+      if(!incoming || !object(source) || !id(source.stickerPackId))return;
+      prop(source,'stickerPackId','stickerPacks');
+      if(id(source.characterId))prop(source,'characterId','characters');
+      if(!id(source.bookId))return;
+      prop(source,'bookId','worldBooks');
+      if(Array.isArray(source.entryIds))
+        source.entryIds=source.entryIds.map(key=>id(key)?entryById(source.bookId,key)?.id ?? key:key);
+    }
+    if(kind==='regexScripts'){sticker(row.workSource);return;}
     if(kind==='personas'){
       prop(row,'worldBookId','worldBooks');prop(row,'avatarAssetId','assets');
       return;
@@ -231,17 +251,22 @@
     if(kind==='characters'){
       prop(row,'embeddedBookId','worldBooks');prop(row.source,'embeddedBookId','worldBooks');prop(row,'avatarAssetId','assets');
       if(Array.isArray(row.expressionAssetIds))row.expressionAssetIds=row.expressionAssetIds.map(v=>ref('assets',v));
-    }else prop(row,'coverAssetId','assets');
+    }else{
+      prop(row,'coverAssetId','assets');
+      for(const entry of row.entries || [])sticker(entry.workSource);
+    }
     prop(row,'stickerPackId','stickerPacks');
     remapStatus(row,kind,ref,entryById);
   }
   function merge(local,incoming,library,maps=new Map(),isolateStatus) {
     const out=structuredClone(local), copies=[], batchMap=new Map();
     const {idKey,sameId}=root.TAStore;
-    const owners=new Map(),bookEntries=new Map();
+    const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
     for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences']){
       for(const item of library[kind] || []){
-        owners.set(entity(kind,idKey(item.id)),item.id);
+        const key=entity(kind,idKey(item.id));
+        owners.set(key,item.id);
+        if(id(item.backupCopyOf) && sameId(maps.get(kind)?.get(idKey(item.backupCopyOf)),item.id))copyOwners.set(key,item);
         if(kind==='worldBooks')bookEntries.set(item.id,item.entries);
       }
     }
@@ -284,10 +309,23 @@
       return owner;
     }
     function alignSnapshot(row,resolveId,personas){
+      const imported=resolveId===incomingId;
+      if(row.kind==='regexScripts' && imported && maps.get('regexScripts')?.has(idKey(row.id))){
+        const native=maps.get('stickerNativeIds')?.get(stickerScriptKey(row.value));
+        if(native!==undefined)row.value.stId=native;
+        // An unrelated historical script cannot address the original native
+        // rule, or inherit the current copy's eligibility for automatic use.
+        else if(String(row.value.stId).startsWith('quilvori-sticker-'))delete row.value.stId;
+      }
       row.id=row.kind==='personas'?personaVersion(row,resolveId,personas):resolveId(row.kind,row.id);
       row.value.id=row.id;
-      remapWork(row.value,row.kind,resolveId,entryById);
-      if(row.kind==='characters' && resolveId===incomingId)isolateStatus?.(row.value);
+      const owner=imported && copyOwners.get(entity(row.kind,idKey(row.id)));
+      if(owner){
+        row.value.backupCopyOf=owner.backupCopyOf;
+        row.value.backupCopyIndex=owner.backupCopyIndex;
+      }
+      remapWork(row.value,row.kind,resolveId,entryById,imported);
+      if(row.kind==='characters' && imported)isolateStatus?.(row.value);
       if(row.kind==='worldBooks')for(const entry of row.value.entries || [])entry.id=entryById(row.id,entry.id)?.id ?? entry.id;
       return row;
     }
@@ -427,5 +465,5 @@
   function transfer(baseline,state,mode){
     return {expected:baseline.token,data:materialize(state),epoch:root.TAStore.uid('restore'),mode};
   }
-  root.TAWorkBackup={normalize,merge,transfer,readSnapshot:snapshot,missingVersions,remapStatus,isolateStatusCopies};
+  root.TAWorkBackup={normalize,merge,transfer,readSnapshot:snapshot,missingVersions,remapStatus,isolateStatusCopies,stickerScriptKey};
 })(globalThis);

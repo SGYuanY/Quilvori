@@ -46,31 +46,25 @@
     };
   }
 
-  function changes(lib,next,kind,id) {
+  function changes(lib,next) {
     const rows=[];
     for (const key of ['stickerPacks','characters','worldBooks','regexScripts']) {
-      // All changes below replace rows in place or append. Include the owner's
-      // snapshot even if the binding was already correct.
+      // Linking may rebuild an unchanged book. A pack-only edit keeps its
+      // own before/after bytes without consuming a manuscript history slot.
       for (const [index,after] of next[key].entries()) {
         const before=lib[key][index];
-        if (before!==after || (kind===key && root.TAStore.sameId(after.id,id))) rows.push({key,before,after});
+        if (!root.TAStore.sameValue(before,after)) rows.push({key,before,after});
       }
     }
     return structuredClone(rows);
   }
 
   const targets=(rows,field)=>rows.filter(row=>row.before && row.key!=='stickerPacks').map(row=>[row.key,row[field]]);
-  function offerUndo(epoch,packId,rows,relations,previousPack) {
+  function offerUndo({epoch,packId,rows,relations,previousPack,kind,owner,ids}) {
     const {TAUI:ui,TAStore:store,TAHistory:history}=root;
     const saved=targets(rows,'before');
-    // Imported snapshots can be future-dated. Sequence numbers reflect insertion order.
-    const versions=Promise.all(saved.map(async([kind,before])=>{
-      const {rows}=await history.inventory(kind,before.id);
-      return rows.reduce((seq,row)=>Math.max(seq,row.seq),0);
-    })).catch(()=>null);
     async function undo() {
-      const ids=await versions;
-      if (!ids || epoch!==identity()) changed();
+      if (epoch!==identity() || ids.some(id=>id==null)) changed();
       const snapshots=await Promise.all(ids.map(id=>history.get(id)));
       for (const [index,[kind,before]] of saved.entries()) {
         const row=snapshots[index];
@@ -78,7 +72,8 @@
             !store.sameValue(row.value,before)) changed();
       }
       const lib=ui.state.lib, next={...lib};
-      if (epoch!==identity() || !store.sameValue(relations,connections(lib,packId))) changed();
+      if (epoch!==identity() || !store.sameValue(relations,connections(lib,packId)) ||
+          !store.sameValue(store.byId(lib[kind],owner.id),owner)) changed();
       if (previousPack && !store.sameValue(store.byId(lib.stickerPacks,previousPack.id),previousPack)) changed();
       for (const {key,before,after} of rows) {
         const live=store.byId(next[key],after.id);
@@ -86,15 +81,12 @@
         if (key==='regexScripts' && !before && lib.characters.some(card=>store.sameId(card.statusBar?.scriptId,after.id))) changed();
         if (key==='worldBooks') {
           const added=after.entries.filter(entry=>!store.byId(before.entries,entry.id)).map(entry=>entry.id);
-          if (added.length) {
-            const refs=root.TAEntryImpact.inspect(lib,after.id,added);
-            if (refs.cases.length || refs.quickReplies.length) changed();
-          }
+          if (added.length && root.TAEntryImpact.referencesEntries(lib,after.id,added,ui.state.replyReference)) changed();
         }
         next[key]=before?next[key].map(row=>row===live?before:row):next[key].filter(row=>row!==live);
       }
-      await history.commitWorks(next,targets(rows,'after'),{reason:'撤销本次采纳',historyRequired:true,recordChanges:true,
-        restore:{seq:ids[0],entity:snapshots[0].entity}});
+      const restore=snapshots.length?{seq:ids[0],entity:snapshots[0].entity}:undefined;
+      await history.commitWorks(next,targets(rows,'after'),{reason:'撤销本次采纳',historyRequired:true,recordChanges:true,restore});
       if (epoch===identity()) {
         refresh(); ui.toast(ui.t('已撤销本次采纳。'),{kind:'success'});
       }
@@ -166,8 +158,10 @@
             <details class="is-sources" data-ix="sources">
               <summary>${label('提炼素材')}<span data-ix="source-count"></span>${icon('chevron')}</summary>
               <div data-ix="checks" data-is="checks"></div>
-              <p class="is-note" data-ix="source-note"></p>
             </details>
+            <p class="is-note" data-ix="source-info" id="ix-source-info">
+              <span data-ix="source-note"></span> <strong data-ix="source-total"></strong>
+            </p>
             <div class="is-row is-middle">
               <h3 class="is-grow">${icon('studio')}${label('基础外观词')}</h3>
               ${button('craft','从外貌档案或设定提炼提示词','btn-small','quick')}
@@ -214,6 +208,7 @@
       </footer>`;
 
     const get=(key,node=dialog)=>node.querySelector(`[data-ix="${key}"]`);
+    const consent=root.TAImageStudioPanel.sourceConsent(get,'ix-source-info');
     const value=key=>get(key).value, set=(key,v)=>{get(key).value=v??'';};
     const show=(key,visible)=>{(get(key).closest('label') || get(key)).hidden=!visible;};
     const status=(message='',tone='')=>{get('status').textContent=message; get('status').dataset.tone=tone;};
@@ -232,7 +227,7 @@
       if (configDialog?.open) root.TAImageStudioPanel.close();
       if (dialog.open) dialog.close();
       if (current?.dialog!==dialog) return;
-      current=null; dialog.remove();
+      current=null; consent.close(); items.clear(); selected.clear(); reference=null; dialog.remove();
       (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
     }
     function lock(working,canStop=false) {
@@ -252,9 +247,18 @@
         live(); await action(controller?.signal);
       } catch (error) {
         if (!mounted()) return;
-        if (epoch!==identity() || error?.code==='library-changed') {close(); return;}
-        const code=controller?.signal.aborted || error?.name==='AbortError'?'cancelled':error?.code || error?.message;
-        status(t(errorKey(code)),code==='cancelled'?'':'error');
+        if (epoch!==identity()) {close(); return;}
+        const code=typeof error?.code==='string'?error.code:
+          controller?.signal.aborted || error?.name==='AbortError'?'cancelled':error?.message;
+        if (code==='connection-changed') consent.changed();
+        if (code==='profile-changed') {
+          await client.refresh();
+          if (!mounted()) return;
+          profiles();
+        }
+        const message=code==='profile-changed'?(client.locked()?errorKey('credential-unavailable'):'生图配置已刷新，请核对后重试。'):errorKey(code);
+        status(t(message),
+          code==='cancelled'?'':code==='connection-changed'?'warning':'error');
       } finally {
         batch=null; controller=null;
         if (mounted()) {
@@ -309,15 +313,19 @@
       const box=document.querySelector('dialog.image-studio[open]:not(.expression-panel)');
       if (!box) return;
       configDialog=box;
-      box.addEventListener('close',()=>{
-        configDialog=null;
-        if (mounted() && epoch===identity()) {status(); profiles();}
-      },{once:true});
+      // The native close event is queued. Keep the outer operation busy until
+      // its refresh has finished so it cannot erase a later adoption warning.
+      const closed=new Promise(resolve=>box.addEventListener('close',resolve,{once:true}));
       await ready;
-      if (!box.open) return;
-      box.querySelector('[data-is="config"]').open=true;
-      box.querySelector('[data-is="body"]').scrollTop=0;
-      box.querySelector('[data-is="name"]').focus({preventScroll:true});
+      if (box.open) {
+        box.querySelector('[data-is="config"]').open=true;
+        box.querySelector('[data-is="body"]').scrollTop=0;
+        box.querySelector('[data-is="name"]').focus({preventScroll:true});
+      }
+      await closed;
+      configDialog=null;
+      if (!mounted() || epoch!==identity()) return;
+      await client.refresh();live();profiles();
     });
 
     const assets=lib.assets.filter(item=>/^data:image\/(?:png|jpeg|webp);base64,/i.test(item.dataUrl));
@@ -378,32 +386,22 @@
       live(); await useReference({name:file.name,dataUrl});
     });
 
-    let generation;
-    function sourceNotice() {
-      const model=root.NIJANModel, before=generation;
-      generation=model.configured()?model.credentialStatus().generation:null;
-      get('source-note').textContent=t(generation!=null?'仅将勾选的内容交给文本模型提炼。':'未配置文本模型，将在本机拼装提示词。');
-      return before!==generation;
-    }
     const checks=get('checks');
-    checks.onchange=()=>{get('source-count').textContent=t('image.sources',{count:checks.querySelectorAll('input:checked').length});};
     async function portrait() {
       character=world?structuredClone(store.byId(ui.state.lib.characters,value('target'))):owner;
       checks.innerHTML=(character?.description?check('description','角色描述'):'')+sources.map(row=>
         `<label class="is-check"><input type="checkbox" data-writing="${esc(row.id)}"><span data-no-translate>${esc(row.name)}</span></label>`).join('');
       if (get('description')) get('description').checked=true;
-      checks.onchange();
+      consent.count();
       show('use-current',hasPortrait());
       show('sources',!!checks.childElementCount); show('craft',!!checks.childElementCount);
-      get('sources').open=!!sources.length || generation!=null;
+      show('source-info',!!checks.childElementCount);
+      get('sources').open=!!sources.length || root.NIJANModel.configured();
       if (hasPortrait()) await useAsset(character.avatarAssetId);
       else await useReference(null);
     }
     get('craft').onclick=()=>run(async signal=>{
-      await root.NIJANModel.ready; live();
-      if (sourceNotice() && generation!=null) {
-        get('sources').open=true; status(get('source-note').textContent); return;
-      }
+      const expectedConnection=consent.capture();
       if (character && !store.sameValue(store.byId(ui.state.lib.characters,character.id),character)) fail('sync.staleWork');
       const fields=get('description')?.checked?['description']:[];
       const writingReferences=Array.from(checks.querySelectorAll('[data-writing]:checked'),node=>{
@@ -412,7 +410,7 @@
         return row;
       });
       status(t('正在提炼提示词…'));
-      const result=await craft.craft({character,fields,writingReferences,signal});
+      const result=await craft.craft({character,fields,writingReferences,signal,expectedConnection});
       live(); set('prompt',result.prompt); set('negative',result.negativePrompt);
       status(t(result.source==='local'?'已在本机拼装提示词，可继续修改。':'提示词已提炼，可继续修改。'),'ok');
     },true);
@@ -600,7 +598,7 @@
             !await review('重新生成会替换已有预览，继续吗？','',null,'确认',true)) return;
         live();
         batch=engine.createBatch({
-          config:profile.config,profileId:profile.id,mode,transparent:transparent(),base:value('prompt').trim(),
+          config:profile.config,profileId:profile.id,revision:profile.revision,mode,transparent:transparent(),base:value('prompt').trim(),
           template:value('template').trim(),negativePrompt:value('negative').trim(),reference:reference?.dataUrl,signal,
           items:requests,onChange:item=>{
             if (!mounted() || epoch!==identity()) return;
@@ -687,11 +685,15 @@
         if (next===false) {status(); return;}
       }
       guard();
-      const rows=changes(library,next,kind,owner.id);
+      const rows=changes(library,next);
+      if (!rows.length) {status(t('与当前稿相同'));return;}
       const after=structuredClone(connections(next,packId));
+      const approved=structuredClone(store.byId(next[kind],owner.id));
       await root.TAHistory.commitWorks(next,targets(rows,'before'),{reason,recordChanges:true,historyRequired:true});
       if (epoch!==identity()) return;
-      close(); refresh(); offerUndo(epoch,packId,rows,after,pack?null:original);
+      const ids=targets(rows,'after').map(([collection,row])=>root.TAHistory.snapshotSeq(store.byId(next[collection],row.id)));
+      close(); refresh();
+      offerUndo({epoch,packId,rows,relations:after,previousPack:pack?null:original,kind,owner:approved,ids});
     }
     get('adopt').onclick=()=>run(adopt);
     get('close').onclick=close;
@@ -714,8 +716,8 @@
     preset('common'); layout();
     document.body.append(dialog); dialog.showModal();
     return run(async()=>{
-      await Promise.all([client.ready,root.NIJANModel.ready]); live();
-      profiles(); sourceNotice(); await portrait();
+      await Promise.all([client.refresh(),root.NIJANModel.ready]); live();
+      profiles(); consent.ready(); await portrait();
     });
   }
 

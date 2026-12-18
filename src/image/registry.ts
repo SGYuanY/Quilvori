@@ -78,6 +78,30 @@ namespace TAImageProviders {
     if (value.includes('?') || url.protocol!=='https:' && !loopback(url.hostname)) fail('invalid-url');
     return url.href.replace(/\/+$/,'');
   }
+  // The hint and the request must agree even while the endpoint is being
+  // edited. Never offer credential reuse for an incomplete or invalid URL.
+  export function sameCredentialScope(before:Config|undefined,after:Config) {
+    if(!before || before.providerId!==after.providerId)return false;
+    try{
+      const provider=requireProvider(before);
+      if(provider.id!=='vertexai')
+        return endpoint(before.baseUrl ?? provider.baseUrl)===endpoint(after.baseUrl ?? provider.baseUrl);
+      const mode=before.vertexAuthMode ?? 'express';
+      return mode===(after.vertexAuthMode ?? 'express') &&
+        (mode!=='proxy' || endpoint(before.vertexProxyUrl ?? '')===endpoint(after.vertexProxyUrl ?? ''));
+    }catch{return false;}
+  }
+  // Inspect each decoded path segment independently. A plain ComfyUI input
+  // named "key" is an ordinary parameter, not a credential declaration.
+  export function credentialField(field:unknown) {
+    return typeof field==='string' &&
+      /^(?:(?:x(?:goog)?)?apikey|(?:access|auth|bearer|refresh|id|session)?token|(?:proxy)?authorization|privatekey(?:id)?|clientsecret|password)$/i
+        .test(field.replace(/[\s_-]/g,''));
+  }
+  export function credentialText(text:string) {
+    return /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer[ \t]+[a-z0-9_.+/=-]{8,}/i.test(text) ||
+      /(?:^|[^\w])(?:(?:x[-_ ]?(?:goog[-_ ]?)?)?api[-_ ]?key|(?:(?:access|auth|bearer|refresh|id|session)[-_ ]?)?token|(?:proxy[-_ ]?)?authorization|private[-_ ]?key(?:[-_ ]?id)?|client[-_ ]?secret|pass[-_ ]?word)["']?\s*(?:[:=：]|[—–])/i.test(text);
+  }
   // An output URL is untrusted server data. Check the canonical URL (including
   // packed IPv4 and IPv6), and never attach the provider's credentials to it.
   function publicHost(host:string) {

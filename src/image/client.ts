@@ -15,8 +15,13 @@ namespace ImagePrivate {
   }
   export const host=globalThis as typeof globalThis & {
     nijanDesktop?:Desktop;
-    TALibraryDB?:{identity():string; assertCurrent?():Promise<unknown>};
-    TAI18n?:{t(key:string):string};
+    TALibraryDB?:{identity():string;assertCurrent?():Promise<unknown>;database?():IDBDatabase|undefined};
+    TAStore?:{KEY:string;databaseMarker:string};
+    TAImageStudioPanel?:{close():void};
+    TAImageExpressionPanel?:{close():void};
+    TAThemeWorkshop?:{reset():void};
+    NIJANModel?:{load?():Partial<TAImageProviders.Config>;ready?:Promise<unknown>};
+    TAI18n?:{t(key:string,variables?:Record<string,unknown>):string};
     TASystemMessages?:{authored(text:string,keys:string[]):string};
     TAPortraitImage?:{
       readable(source:string,fallback?:undefined,signal?:AbortSignal):Promise<boolean>;
@@ -30,12 +35,69 @@ namespace ImagePrivate {
   export const owners=new WeakMap<object,string>();
   export const decoded=new WeakMap<object,Awaited<ReturnType<typeof raster>>>();
   export const tasks=new Set<AbortController>();
-  export let epoch=0;
+  export const galleryTasks=new Set<AbortController>();
+  let libraryEpoch=0,galleryEpoch=0;
   export const identity=()=>host.TALibraryDB?.identity() ?? '';
-  export const scope=()=>JSON.stringify([identity(),epoch]);
-  export async function current(owner:string) {
-    try {await host.TALibraryDB?.assertCurrent?.();} catch {throw failure('library-changed');}
+  export const scope=()=>JSON.stringify([identity(),libraryEpoch]);
+  export const galleryScope=()=>JSON.stringify([scope(),galleryEpoch]);
+  export function invalidate(library:boolean,reason='cancelled') {
+    if(library)++libraryEpoch;
+    ++galleryEpoch;
+    for(const task of library?tasks:galleryTasks)task.abort(failure(reason));
+  }
+  // The JavaScript identity in another window does not move when the durable
+  // head is replaced. A normal edit changes its sequence but keeps its owner.
+  async function committedOwner(owner:string) {
+    const db=host.TALibraryDB?.database?.();
+    if(db)return new Promise<string|null>((resolve,reject)=>{
+      const tx=db.transaction('library'),req=tx.objectStore('library').get('current');
+      tx.oncomplete=()=>resolve(req.result?.identity ?? (req.result?'prior-'+req.result.seq:null));
+      tx.onabort=()=>reject(tx.error);
+    });
+    if(host.TAStore?.KEY && host.localStorage && String(owner).startsWith('legacy-')){
+      if(localStorage.getItem(host.TAStore.databaseMarker)==='1')return null;
+      const raw=localStorage.getItem(host.TAStore.KEY);
+      if(raw===null)return owner;
+      const mark=JSON.parse(raw)?.__quilvoriLocalStorage;
+      return mark?.format==='quilvori-local-v1'?mark.id:'legacy-prior';
+    }
+    await host.TALibraryDB?.assertCurrent?.();
+    return identity();
+  }
+  export async function assertLibrary(owner:string) {
     if(owner!==identity())throw failure('library-changed');
+    let latest:string|null;
+    try{latest=await committedOwner(owner);}
+    catch{throw failure('library-revision');}
+    if(owner!==identity())throw failure('library-changed');
+    if(latest!==owner){
+      invalidate(true,'library-changed');
+      host.TAImageStudioPanel?.close();
+      host.TAImageExpressionPanel?.close();
+      host.document?.querySelector<HTMLDialogElement>('dialog[data-image-crop][open]')?.close();
+      host.TAThemeWorkshop?.reset();
+      throw failure('library-changed');
+    }
+  }
+  export async function current(owner:string) {
+    if(owner!==identity())throw failure('library-changed');
+    try{await host.TALibraryDB?.assertCurrent?.();}
+    catch{
+      if(!host.TALibraryDB?.database?.() && !host.TAStore?.KEY)throw failure('library-changed');
+      await assertLibrary(owner);
+      throw failure('library-revision');
+    }
+    if(owner!==identity())throw failure('library-changed');
+  }
+  // Web Locks and IndexedDB may outlive a task. Always observe their eventual
+  // completion, but never let a late resolution resume a stopped request.
+  export function wait<T>(promise:Promise<T>,signal?:AbortSignal):Promise<T> {
+    if(!signal)return promise;
+    return new Promise<T>((resolve,reject)=>{
+      const stop=()=>reject(signal.reason);
+      if(signal.aborted)stop();else signal.addEventListener('abort',stop,{once:true});
+      promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',stop));
+    });
   }
   export const failure=(code:string)=>Object.assign(new Error(code),{code});
   const known=new Set(['invalid-url','invalid-header','invalid-provider','invalid-key','invalid-service-account',
@@ -43,7 +105,8 @@ namespace ImagePrivate {
     'invalid-image','unsafe-url','invalid-zip','too-large','safety-blocked','quota','auth-failed',
     'protocol-error','request-failed','timeout','redirect','network','cancelled','response-limit',
     'browser-url','library-changed','profile-invalid','profile-changed','credential-unavailable',
-    'gallery-storage','gallery-limit','prompt-empty','prompt-failed']);
+    'gallery-storage','gallery-limit','gallery-changed','prompt-empty','prompt-failed',
+    'unsafe-input','connection-changed','library-revision']);
   // Exceptions may contain an echoed authorization header or service account.
   // Forward only application-defined diagnostic codes, never the raw message.
   export function safeError(error:unknown,fallback='network') {
@@ -64,14 +127,20 @@ namespace ImagePrivate {
   }
   export function safeText(value:unknown,keys=TAImageClient.secrets()):string {
     if(typeof value!=='string')return '';
-    if(host.TASystemMessages?.authored)return host.TASystemMessages.authored(value,keys);
-    if(/-----BEGIN [^-]*PRIVATE KEY-----|\b(?:api[_ -]?key|authorization|access_token|private_key)\s*[:=]/i.test(value))
-      return '[redacted]';
-    return keys.reduce((text,key)=>{
-      if(key.length>=8)return text.split(key).join('[redacted]');
+    if(TAImageProviders.credentialText(value))return '[redacted]';
+    const long=keys.filter(key=>key.length>=8);
+    let text=host.TASystemMessages?.authored?.(value,long) ??
+      long.reduce((out,key)=>out.split(key).join('[redacted]'),value);
+    for(const key of keys){
+      if(!key || key.length>=8 || !text.includes(key))continue;
       const literal=key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-      return text.replace(new RegExp('(?<![\\w.-])'+literal+'(?![\\w.-])','g'),'[redacted]');
-    },value);
+      // Multi-character ASCII headers can touch CJK text without a space.
+      // Preserve other words, decimals, model slugs and endpoint segments.
+      const letters=key.length>1 && /^[\x20-\x7e]+$/.test(key)?'\\p{Script=Latin}':'\\p{L}';
+      const word='['+letters+'\\p{N}\\p{M}_/-]';
+      text=text.replace(new RegExp('(?<!'+word+'|\\.)(?:'+literal+')(?!'+word+'|\\.'+word+')','gu'),'[redacted]');
+    }
+    return text;
   }
   // A placeholder credential such as "a" or "key" is also a common URL
   // segment, model path or workflow property. Do not rewrite those structures.
@@ -167,25 +236,44 @@ const TAImageClient=(()=>{
   type Params=ImagePrivate.Params;
   type Request=TAImageAdapters.Request;
   type Profile={id:string;name:string;config:Config};
-  type Options={profileId?:string;clearSecrets?:boolean;signal?:AbortSignal;timeoutMs?:number};
+  type Credentials=Partial<Config>;
+  type Options={profileId?:string;revision?:string;credentials?:Credentials;batch?:boolean;
+    clearSecrets?:boolean;signal?:AbortSignal;timeoutMs?:number};
   type Stored={id:string;revision:string;parts:string[];iv?:string};
-  const {host,failure,safeError,id,safeText}=ImagePrivate;
+  type Stamp={owner:string;profile?:Stored;gallery?:string};
+  type Check=()=>Promise<void>;
+  const {host,failure,safeError,id,safeText,wait,assertLibrary}=ImagePrivate;
   const key='nijan-image-model';
   const storage=host.nijanDesktop?'desktop':'web';
   const encoder=()=>new TextEncoder();
   let rows:Profile[]=[],stored:Stored[]=[],selected='',source:string|null=null,locked=false;
-  const running=new Map<AbortController,string[]>();
-  function secretValues(config:Config) {
+  const running=new Map<AbortController,{keys:string[];stamp:Stamp}>();
+  const stamps=new WeakMap<object,Stamp>();
+  function secretValues(config:Credentials={}) {
     const values=[config.key,config.vertexProxyKey,config.vertexServiceAccount,
-      ...(config.customHeaders || []).map(row=>row.value)];
+      ...(Array.isArray(config.customHeaders)?config.customHeaders.map(row=>row?.value):[])];
     if(config.vertexServiceAccount)try{
       const account=JSON.parse(config.vertexServiceAccount);
       values.push(account.private_key,account.private_key_id,account.client_email);
     }catch{/* Malformed credentials still need masking as a whole. */}
     return values.flatMap(value=>typeof value==='string' && value.trim()?[value,value.trim()]:[]);
   }
-  function secrets(){
-    return [...new Set([...rows.flatMap(row=>secretValues(row.config)),...[...running.values()].flat()])];
+  function secrets(credentials?:Credentials,includeTextHeaders=true):string[]{
+    const text=host.NIJANModel?.load?.();
+    return [...new Set([...rows.flatMap(row=>secretValues(row.config)),...[...running.values()].flatMap(job=>job.keys),
+      ...secretValues(credentials),...secretValues(includeTextHeaders?text:{...text,customHeaders:[]})])]
+      .sort((a,b)=>b.length-a.length);
+  }
+  function assertSafe(text:string,credentials?:Credentials) {
+    if(safeText(text,secrets(credentials))!==text)throw failure('unsafe-input');
+  }
+  function checkWorkflow(source:string,credentials?:Credentials) {
+    const keys=secrets(credentials),long=keys.filter(key=>key.length>=8);
+    TAImageAdapters.checkWorkflow(source,(value,structural)=>{
+      // A node ID or a one-letter widget key can coincide with a local
+      // placeholder. Free text must still reject the same value on its own.
+      if(safeText(value,structural?long:keys)!==value)throw failure('unsafe-input');
+    });
   }
   function view({id,name,config}:Profile,keys=secrets()) {
     const visible:Config={providerId:config.providerId,vertexAuthMode:config.vertexAuthMode};
@@ -196,7 +284,8 @@ const TAImageClient=(()=>{
       for(const field of ['prompt','negative','seed','width','height','steps','cfg','count','image'] as const)
         if(config.bindings[field])visible.bindings[field]=ImagePrivate.publicText(config.bindings[field],keys);
     }
-    return {id,name:ImagePrivate.publicText(name,keys),config:visible,hasKey:!!config.key,hasProxyKey:!!config.vertexProxyKey,
+    return {id,revision:stored.find(row=>row.id===id)?.revision,name:ImagePrivate.publicText(name,keys),
+      config:visible,hasKey:!!config.key,hasProxyKey:!!config.vertexProxyKey,
       hasAccount:!!config.vertexServiceAccount,hasHeaders:!!config.customHeaders?.length};
   }
   function profiles(){
@@ -274,20 +363,37 @@ const TAImageClient=(()=>{
     if(profile.id!==row.id || !profile.config)throw failure('credential-unavailable');
     return profile;
   }
-  const ready=(async()=>{
+  async function reload() {
     try{
-      source=host.localStorage?.getItem(key) ?? null;
-      if(source===null)return;
-      const saved=JSON.parse(source);
-      if(saved.version!==1 || !Array.isArray(saved.profiles) || saved.profiles.length>64)throw failure('profile-invalid');
-      const opened:Profile[]=[];
-      for(const row of saved.profiles)opened.push(await open(row));
-      if(new Set(opened.map(p=>p.id)).size!==opened.length || !opened.some(p=>p.id===saved.active))
-        throw failure('profile-invalid');
-      stored=saved.profiles;selected=saved.active;rows=opened;
-    }catch{locked=true;}
-  })();
+      for(let attempt=0;attempt<2;attempt++){
+        const raw=host.localStorage?.getItem(key) ?? null;
+        if(!locked && raw===source)return;
+        const saved=raw===null?{version:1,profiles:[],active:''}:JSON.parse(raw);
+        if(saved.version!==1 || !Array.isArray(saved.profiles) || saved.profiles.length>64)throw failure('profile-invalid');
+        const opened:Profile[]=[];
+        for(const row of saved.profiles){
+          const profile=await open(row);
+          if(typeof profile.name!=='string' || !TAImageProviders.getProvider(profile.config.providerId))
+            throw failure('profile-invalid');
+          TAImageProviders.validateHeaders(profile.config.customHeaders || []);
+          opened.push(profile);
+        }
+        if(raw!==null && (new Set(opened.map(p=>p.id)).size!==opened.length || !opened.some(p=>p.id===saved.active)))
+          throw failure('profile-invalid');
+        if((host.localStorage?.getItem(key) ?? null)!==raw)continue;
+        source=raw;stored=saved.profiles;selected=saved.active;rows=opened;locked=false;
+        return;
+      }
+    }catch{/* Never expose partially opened profiles or replace damaged data. */}
+    locked=true;source=null;stored=[];rows=[];selected='';
+  }
+  const ready=reload();
   let pending:Promise<unknown>=ready;
+  function refresh() {
+    const job=pending.then(reload);
+    pending=job.catch(()=>{});
+    return job;
+  }
   function change<T>(action:()=>Promise<T>):Promise<T> {
     const job=pending.then(async()=>{
       if(locked)throw failure('credential-unavailable');
@@ -302,54 +408,96 @@ const TAImageClient=(()=>{
     const raw=next.length?JSON.stringify({version:1,active:activeId,profiles:encrypted}):null;
     if(raw===null)localStorage.removeItem(key);else localStorage.setItem(key,raw);
     source=raw;rows=next;stored=encrypted;selected=activeId;
+    recheckProfiles();
   }
-  function existing(profileId:string) {
+  function existing(profileId:string,revision?:string) {
     const row=rows.find(p=>p.id===profileId);
-    if(!row || localStorage.getItem(key)!==source)throw failure('profile-changed');
+    if(!row || localStorage.getItem(key)!==source ||
+        revision!==undefined && !stored.some(item=>item.id===profileId && item.revision===revision))
+      throw failure('profile-changed');
     return row;
   }
-  function resolve(input:Config,{profileId,clearSecrets}:Options,generating=true):Config {
-    const before=profileId?existing(profileId).config:undefined;
+  function resolve(input:Config,{profileId,clearSecrets,revision}:Options,generating=true):Config {
+    const before=profileId?existing(profileId,revision).config:undefined;
     const config=structuredClone(input);
     config.customHeaders=TAImageProviders.validateHeaders(config.customHeaders ?? []);
-    const endpoint=(c:Config)=>(c.baseUrl || TAImageProviders.getProvider(c.providerId)?.baseUrl || '').trim().replace(/\/+$/,'');
-    const same=before && !clearSecrets && before.providerId===config.providerId && endpoint(before)===endpoint(config) &&
-      (before.vertexAuthMode || 'express')===(config.vertexAuthMode || 'express') &&
-      (before.vertexProxyUrl || '')===(config.vertexProxyUrl || '');
-    if(same){
+    if(before && !clearSecrets && TAImageProviders.sameCredentialScope(before,config)){
       config.key ||= before.key;
       config.vertexProxyKey ||= before.vertexProxyKey;
       config.vertexServiceAccount ||= before.vertexServiceAccount;
       if(!config.customHeaders?.length)config.customHeaders=before.customHeaders;
     }
     TAImageProviders.validateConfig(config,generating);
-    const keys=secretValues(config);
+    if(config.providerId==='comfyui' && config.workflow)checkWorkflow(config.workflow,config);
+    const keys=secrets(config);
     for(const field of [config.baseUrl,config.vertexProxyUrl,config.model,config.workflow]){
       if(field!==undefined && ImagePrivate.publicText(field,keys)!==field)throw failure('profile-invalid');
     }
     return config;
   }
-  function save(input:{id?:string;name:string;config:Config;clearSecrets?:boolean}) {
+  function save(input:{id?:string;revision?:string;name:string;config:Config;clearSecrets?:boolean}) {
     return change(async()=>{
       const name=input.name?.trim();
       if(!name || name.length>128 || (!input.id && rows.length>=64))throw failure('profile-invalid');
-      const config=resolve(input.config,{profileId:input.id,clearSecrets:input.clearSecrets});
-      if(ImagePrivate.publicText(name,secretValues(config))!==name)throw failure('profile-invalid');
+      const config=resolve(input.config,{profileId:input.id,revision:input.revision,clearSecrets:input.clearSecrets});
+      if(ImagePrivate.publicText(name,secrets(config))!==name)throw failure('profile-invalid');
       const row={id:input.id || id(),name,config},sealed=await seal(row);
       const replace=<T extends {id:string}>(all:T[],item:T)=>input.id?all.map(v=>v.id===item.id?item:v):[...all,item];
       publish(replace(rows,row),replace(stored,sealed),row.id);
       return view(row);
     });
   }
-  const select=(profileId:string)=>change(async()=>{
-    const row=existing(profileId);
+  const select=(profileId:string,revision?:string)=>change(async()=>{
+    const row=existing(profileId,revision);
     publish(rows,stored,row.id);return view(row);
   });
-  const remove=(profileId:string)=>change(async()=>{
-    existing(profileId);
+  const remove=(profileId:string,revision?:string)=>change(async()=>{
+    existing(profileId,revision);
     const next=rows.filter(p=>p.id!==profileId);
     publish(next,stored.filter(p=>p.id!==profileId),profileId===selected?next[0]?.id || '':selected);
     return active();
+  });
+
+  function assertProfile({profile}:Stamp) {
+    if(!profile)return;
+    try{
+      const raw=localStorage.getItem(key);
+      if(raw===source && stored.includes(profile))return;
+      const saved=raw && JSON.parse(raw);
+      if(saved?.version===1 && Array.isArray(saved.profiles) && saved.profiles.length<=64){
+        const matching=saved.profiles.filter((row:Stored)=>row?.id===profile.id);
+        if(matching.length===1 && matching[0].revision===profile.revision &&
+            JSON.stringify(matching[0])===JSON.stringify(profile))return;
+      }
+    }catch{/* An unreadable grant cannot authorize another request. */}
+    throw failure('profile-changed');
+  }
+  function assertResults(images:readonly object[]) {
+    for(const image of images){
+      const stamp=stamps.get(image),owner=ImagePrivate.owners.get(image);
+      if(owner!==undefined && owner!==ImagePrivate.scope() ||
+          stamp?.gallery!==undefined && stamp.gallery!==ImagePrivate.galleryScope())
+        throw failure('library-changed');
+      if(stamp)assertProfile(stamp);
+    }
+  }
+  function recheckProfiles() {
+    for(const [controller,job] of running){
+      try{assertProfile(job.stamp);}catch(error){controller.abort(error);}
+    }
+  }
+  function recheckLibrary() {
+    const owner=ImagePrivate.identity();
+    for(const [controller,{stamp}] of running)
+      if(owner!==stamp.owner)controller.abort(failure('library-changed'));
+    void assertLibrary(owner).catch(error=>{
+      if(owner===ImagePrivate.identity())for(const controller of running.keys())controller.abort(error);
+    });
+  }
+  host.addEventListener?.('quilvori-library-changed',recheckLibrary);
+  host.addEventListener?.('storage',event=>{
+    if(event.key===null || event.key===key)recheckProfiles();
+    if(event.key===null || event.key==='quilvori-library-changed' || event.key===host.TAStore?.KEY)recheckLibrary();
   });
 
   const maxBytes=TAImageZip.maxBytes;
@@ -424,8 +572,10 @@ const TAImageClient=(()=>{
       throw failure('auth-failed');
     return result.accessToken;
   }
-  async function request(plan:Request,signal:AbortSignal,download=false,binary=false) {
+  async function request(build:()=>Request,signal:AbortSignal,check:Check,download=false,binary=false) {
+    await check();
     signal.throwIfAborted();
+    const plan=build();
     const {method}=plan,url=download?TAImageProviders.remoteUrl(plan.url):plan.url;
     const headers:Record<string,string>=download?{}:{...plan.headers};
     const body=download?undefined:plan.multipart?multipart(plan.multipart,headers):plan.body;
@@ -484,39 +634,61 @@ const TAImageClient=(()=>{
     return bytes;
   }
   async function run<T>(input:Config,options:Options,generating:boolean,
-      action:(config:Config,signal:AbortSignal,bearer:string)=>Promise<T>):Promise<T> {
+      action:(config:Config,signal:AbortSignal,bearer:string,check:Check,stamp:Stamp)=>Promise<T>):Promise<T> {
     const controller=new AbortController(),{signal}=controller;
+    const owner=ImagePrivate.identity(),scope=ImagePrivate.scope();
+    const stamp:Stamp={owner,gallery:generating && !options.batch?ImagePrivate.galleryScope():undefined,
+      profile:stored.find(row=>row.id===options.profileId)};
     const deadline=generating?300000:20000;
     const timeout=Number.isFinite(options.timeoutMs)?Math.min(deadline,Math.max(100,options.timeoutMs!)):deadline;
-    const cancel=()=>controller.abort();
-    let expired=false;
-    const timer=setTimeout(()=>{expired=true;cancel();},timeout);
+    const cancel=()=>controller.abort(failure('cancelled'));
+    const timer=setTimeout(()=>controller.abort(failure('timeout')),timeout);
     if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
-    if(generating)ImagePrivate.tasks.add(controller);
-    try{
-      await pending;
+    ImagePrivate.tasks.add(controller);
+    if(stamp.gallery!==undefined)ImagePrivate.galleryTasks.add(controller);
+    const keys=[...secretValues(input),...secretValues(options.credentials)];
+    running.set(controller,{keys,stamp});
+    const check=async()=>{
       signal.throwIfAborted();
-      const config=resolve(input,options,generating),keys=secretValues(config);
-      running.set(controller,keys);
+      assertProfile(stamp);
+      await wait(ImagePrivate.current(owner),signal);
+      signal.throwIfAborted();
+      if(scope!==ImagePrivate.scope())throw failure('library-changed');
+      assertProfile(stamp);
+    };
+    try{
+      await wait(Promise.all([pending,host.NIJANModel?.ready]),signal);
+      signal.throwIfAborted();
+      // No network call runs under the profile lock. A queued reader should
+      // be removable even when a writer is waiting for the operating system.
+      const read=()=>{signal.throwIfAborted();return resolve(input,options,generating);};
+      const locks=host.navigator?.locks;
+      const config=options.profileId && locks?.request ?
+        await wait(locks.request(key,{mode:'shared',signal},read),signal):read();
+      stamp.profile ??= stored.find(row=>row.id===options.profileId);
+      keys.push(...secretValues(config));
+      await check();
       const bearer=await token(config,signal);
       if(bearer)keys.push(bearer);
       signal.throwIfAborted();
-      const result=await action(config,signal,bearer);
+      const result=await wait(action(config,signal,bearer,check,stamp),signal);
       signal.throwIfAborted();
       return result;
     }catch(error){
-      if(signal.aborted)throw failure(expired?'timeout':'cancelled');
+      if(signal.aborted)throw safeError(signal.reason,'cancelled');
       throw safeError(error);
     }finally{
       clearTimeout(timer);
       options.signal?.removeEventListener('abort',cancel);
       running.delete(controller);ImagePrivate.tasks.delete(controller);
+      ImagePrivate.galleryTasks.delete(controller);
     }
   }
   function connect(input:Config,options:Options={}) {
-    return run(input,options,false,async(config,signal,bearer)=>{
+    return run(input,options,false,async(config,signal,bearer,check)=>{
       const list=async(kind:'models'|'samplers')=>{
-        const data=await request(TAImageAdapters.test(config,kind,bearer),signal);
+        const data=await request(()=>TAImageAdapters.test(config,kind,bearer),signal,check);
+        await check();
         const keys=secrets();
         return TAImageAdapters.catalog(data,kind).filter(item=>safeText(item,keys)===item);
       };
@@ -533,15 +705,15 @@ const TAImageClient=(()=>{
       signal.addEventListener('abort',stop,{once:true});
     });
   }
-  async function comfy(config:Config,signal:AbortSignal,bytes:Uint8Array,count:number) {
+  async function comfy(config:Config,signal:AbortSignal,bytes:Uint8Array,count:number,check:Check) {
     const promptId=TAImageAdapters.promptId(bytes);
     for(;;){
-      const history=await request(TAImageAdapters.history(config,promptId),signal);
+      const history=await request(()=>TAImageAdapters.history(config,promptId),signal,check);
       const views=TAImageAdapters.views(config,promptId,history);
       if(!views.length){await pause(signal);continue;}
       const results=[];
       for(const plan of views.slice(0,count))
-        results.push({dataUrl:TAImageAdapters.dataUrl(await request(plan,signal,false,true))});
+        results.push({dataUrl:TAImageAdapters.dataUrl(await request(()=>plan,signal,check,false,true))});
       return results;
     }
   }
@@ -552,46 +724,81 @@ const TAImageClient=(()=>{
   }
   async function generate(input:Config,params:Params,options:Options={}) {
     const task='image-'+id(),owner=ImagePrivate.identity(),scope=ImagePrivate.scope();
+    const out:ImagePrivate.Output[]=[];
     notify(task,'running');
     try{
-      const result=await run(input,options,true,async(config,signal,bearer)=>{
+      const result=await run(input,options,true,async(config,signal,bearer,check,stamp)=>{
         const {providerId}=config,p=TAImageProviders.validateParams(params),model=TAImageProviders.modelId(config);
         if(providerId==='comfyui' && (p.references.length>1 || p.references.length && !config.bindings?.image))
           throw failure('invalid-reference');
-        const adapter=TAImageAdapters,refs=[];
+        // Older direct clients accept sanitized authored prompts. Other
+        // connections' credentials and structural fields must fail closed.
+        const own=secretValues(config);
+        if(bearer)own.push(bearer);
+        for(const key of ['prompt','negativePrompt'] as const)p[key]=safeText(p[key],own);
+        const adapter=TAImageAdapters,refs:TAImageProviders.Reference[]=[];
+        function inspect() {
+          const keys=secrets();
+          for(const text of [p.prompt,p.negativePrompt])
+            if(safeText(text,keys)!==text)throw failure('unsafe-input');
+          for(const text of [p.sampler,model])
+            if(ImagePrivate.publicText(text,keys)!==text)throw failure('unsafe-input');
+          if(providerId==='comfyui')checkWorkflow(config.workflow!);
+        }
+        inspect();
         for(const ref of p.references){
           const {dataUrl}=await ImagePrivate.raster(ref.dataUrl,signal);
           refs.push({dataUrl,name:'reference-'+(refs.length+1)+'.png'});
         }
-        await ImagePrivate.current(owner);
-        const keys=secrets(),out:ImagePrivate.Output[]=[];
-        const uploaded=providerId==='comfyui' && refs[0]
-          ?adapter.uploaded(await request(adapter.upload(config,refs[0]),signal)):'';
+        let uploaded='';
+        if(providerId==='comfyui' && refs[0]){
+          uploaded=adapter.uploaded(await request(()=>{
+            inspect();
+            adapter.workflow(config,p,'reference.png');
+            return adapter.upload(config,refs[0]!);
+          },signal,check));
+        }
         const single=['gemini','vertexai','ark'].includes(providerId) || model==='dall-e-3' ||
           (providerId==='comfyui' && !config.bindings?.count);
         for(let i=0;i<(single?p.count:1);i++){
           const args={...p,seed:(p.seed+i)>>>0,references:refs,count:single?1:p.count};
-          const bytes=await request(adapter.build(config,args,bearer,uploaded),signal);
-          const decoded=providerId==='comfyui'?await comfy(config,signal,bytes,args.count):await adapter.decode(config,bytes);
+          const bytes=await request(()=>{
+            inspect();
+            return adapter.build(config,args,bearer,uploaded);
+          },signal,check);
+          const decoded=providerId==='comfyui'?await comfy(config,signal,bytes,args.count,check):await adapter.decode(config,bytes);
           if(!decoded.length)throw failure('invalid-image');
           for(const [index,item] of decoded.slice(0,args.count).entries()){
             signal.throwIfAborted();
             const url='dataUrl' in item?item.dataUrl:
-              adapter.dataUrl(await request({method:'GET',headers:{},url:item.url},signal,true));
+              adapter.dataUrl(await request(()=>({method:'GET',headers:{},url:item.url}),signal,check,true));
             const image=await ImagePrivate.raster(url,signal),seed=(args.seed+index)>>>0;
+            await check();
+            const keys=secrets();
             const output={...image,name:'image-'+(out.length+1)+'.png',providerId,model:ImagePrivate.publicText(model,keys),seed,
               params:ImagePrivate.parameters({...p,seed},keys)};
+            stamps.set(output,stamp);
             ImagePrivate.owners.set(output,scope);ImagePrivate.decoded.set(output,image);out.push(output);
           }
         }
-        await ImagePrivate.current(owner);
-        if(ImagePrivate.scope()!==scope)throw failure('library-changed');
+        assertResults(out);
         return out;
       });
       notify(task,'validated');
       return result;
     }catch(error){
       const diagnostic=safeError(error);
+      if(out.length && !['profile-changed','library-changed','library-revision','auth-failed','unsafe-input'].includes(diagnostic.code)){
+        // A timeout or stop must also settle while a library transaction is
+        // stuck. Only release paid results whose current owner can be proved.
+        const deadline=new AbortController(),timer=setTimeout(()=>deadline.abort(),100);
+        try{
+          await wait(assertLibrary(owner),deadline.signal);
+          assertResults(out);
+          Object.assign(diagnostic,{partial:out.slice()});
+        }catch{/* Never attach images after the grant or library changed. */}
+        finally{clearTimeout(timer);}
+      }
       notify(task,diagnostic.code==='cancelled'?'cancelled':'error');
       throw diagnostic;
     }
@@ -601,5 +808,6 @@ const TAImageClient=(()=>{
     try{return (await ImagePrivate.raster(dataUrl,signal)).dataUrl;}
     finally{if(signal?.aborted)throw failure('cancelled');}
   }
-  return {storage,ready,locked:()=>locked,profiles,active,save,select,remove,secrets,generate,connect,reference};
+  return {storage,ready,refresh,locked:()=>locked,profiles,active,save,select,remove,secrets,
+    assertSafe,checkWorkflow,assertLibrary,assertResults,generate,connect,reference};
 })();

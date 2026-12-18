@@ -651,3 +651,388 @@ test('reference normalization rejects disguised SVG and incomplete pixels before
   assert.equal(checked.length,2);
   await assert.rejects(client.reference(dataUrl,AbortSignal.abort()),code(/cancelled/));
 });
+
+// Wave 1: exercise the generated bundle with the same public APIs as the renderer.
+const googleReply=()=>({candidates:[{content:{parts:[{inlineData:{mimeType:'image/png',data:b64}}]}}]});
+const writersConfig=()=>({key:'writer-fixture-123',vertexProxyKey:'proxy-fixture-123',
+  vertexServiceAccount:JSON.stringify({private_key:'fixture-private-pem',private_key_id:'fixture-private-id',client_email:'fixture@writer.example'}),
+  customHeaders:[{name:'X-Route',value:'writer-route-qa'},{name:'X-Short',value:'326577'}]});
+
+test('S01 parsed paths, TXT and unsplit legacy references omit credential subtrees and keep visual details',async()=>{
+  const sent=[],model={configured:()=>false,askJson:async(_task,payload)=>{
+    sent.push(JSON.stringify(payload));return {prompt:'clean portrait',negativePrompt:'blur'};
+  }};
+  const {host,prompts,client,gallery}=environment({NIJANModel:model,fetch:async(_url,init)=>{sent.push(init.body);return imageReply();}});
+  vm.runInContext(read('js/writing-references.js'),host);
+  const json=JSON.stringify({cast:[{appearance:'indigo eyes',access_token:'VOID-01',Authorization:'VOID-02',
+    'aPi-KeY':'VOID-03',apiKey:'VOID-04',Private_Key:'VOID-05',clientSecret:{outfit:'VOID-06',items:['VOID-07']},
+    password:'VOID-08',token:[{name:'VOID-09',hair:'VOID-10'}],outfit:'gold cape'}],
+    scene:'lighthouse',key:'brass key',tokensOfAffection:'silver brooch'});
+  const txt='Hair: platinum\nACCESS-TOKEN: VOID-11\nClient_Secret = VOID-12\nCostume: black tie\nPassword：VOID-13';
+  const parse=(name,value)=>host.TAWritingReferences.parse(name,new TextEncoder().encode(value),'auto',true);
+  for(const [ref,keep] of [[parse('appearance.json',json),['indigo eyes','gold cape','lighthouse','brass key','silver brooch']],
+    [parse('outfit.txt',txt),['platinum','black tie']], [{body:json},['indigo eyes','gold cape','lighthouse']],
+    [{body:txt},['platinum','black tie']], [{parts:[{label:'cast → [0] → AcCeSs_ToKeN → eyes',text:'VOID-14'},
+      {key:'json:["cast",0,"client-secret","owner"]',label:'Appearance',text:'VOID-PATH'},
+      {label:'Outfit',text:'velvet scarf'}],body:'VOID-15'},['velvet scarf']]]){
+    const input={writingReferences:[ref],fields:[],character:{description:'VOID-16'}};
+    model.configured=()=>false;
+    const local=await prompts.craft(input);
+    for(const word of keep)assert.ok(local.prompt.includes(word),word);
+    assert.doesNotMatch(JSON.stringify(local),/VOID-/);
+    const images=await client.generate(config('openai'),{...params,prompt:local.prompt});
+    await gallery.add(images);
+    model.configured=()=>true;
+    await prompts.craft(input);
+    for(const word of keep)assert.ok(sent.at(-1).includes(word),word);
+    assert.doesNotMatch(JSON.stringify([sent,await gallery.list()]),/VOID-/);
+  }
+});
+
+test('S02 S05 a waiting prompt never changes recipients and a stable request carries counts only',async()=>{
+  const hold=Promise.withResolvers(),entered=Promise.withResolvers(),calls=[];
+  let connection='writer-A';
+  const model={configured:()=>true,connectionIdentity:()=>connection,askJson:async(...args)=>{
+    calls.push(args);return {prompt:'seaside',negativePrompt:'blur'};
+  }};
+  const {prompts}=environment({NIJANModel:model,TAI18n:{add(){},t:(key,vars)=>vars?JSON.stringify(vars):key},
+    TALibraryDB:{identity:()=>'book-A',assertCurrent:async()=>{
+    entered.resolve();await hold.promise;
+  }}});
+  const args={fields:['description'],character:{description:'selected-description',first_mes:'unselected-greeting'},
+    world:{description:'selected-world'},entries:[{content:'selected-entry'}],writingReferences:[{body:'selected-file'}]};
+  const job=prompts.craft({...args,expectedConnection:connection});
+  await entered.promise;connection='writer-B';hold.resolve();
+  await assert.rejects(job,{code:'connection-changed'});assert.equal(calls.length,0);
+  await prompts.craft({...args,expectedConnection:connection});
+  assert.equal(calls.length,1);
+  const [,input,,options]=calls[0];
+  assert.equal(input.passages.length,4);
+  assert.doesNotMatch(JSON.stringify(input),/unselected-greeting/);
+  assert.equal(options.expectedConnection,connection);
+  assert.doesNotMatch(JSON.stringify(options),/selected-|连接测试/);
+  assert.equal(options.task,'image-prompt');assert.equal(options.label,'提炼绘图提示词');
+  assert.deepEqual(JSON.parse(options.scopeSummary),{fields:1,world:1,entries:1,references:1});
+});
+
+test('S04 text, proxy, account, header and unsaved credentials are absent on the wire and in drafts',async()=>{
+  const sent=[],model={load:writersConfig,configured:()=>true,askJson:async(_task,input)=>{
+    sent.push(JSON.stringify(input));return {prompt:'studio-typing-qa, indigo',negativePrompt:'writer-route-qa'};
+  }};
+  const {client,gallery,prompts}=environment({NIJANModel:model,fetch:async(_url,init)=>{sent.push(init.body);return imageReply();}});
+  const credentials={key:'studio-typing-qa',customHeaders:[{name:'X-Test',value:'draft-header-mark'}]};
+  const bad=['writer-fixture-123','proxy-fixture-123','writer-route-qa','fixture-private-id','fixture-private-pem',
+    'fixture@writer.example','326577','studio-typing-qa','draft-header-mark'];
+  const prompt='ink, '+bad.join(' ')+' sky';
+  const crafted=await prompts.craft({character:{description:prompt},credentials});
+  await assert.rejects(client.generate(config('openai'),{...params,prompt},{credentials}),{code:'unsafe-input'});
+  assert.equal(sent.length,1);
+  const generated=await client.generate(config('openai'),{...params,prompt:'ink sky'},{credentials});
+  const drafts=await gallery.add([...generated,{...row(),params:{prompt,negativePrompt:prompt}}],credentials);
+  const surface=JSON.stringify([sent,crafted,generated,drafts,await gallery.list()]);
+  for(const value of bad){
+    assert.ok(!surface.includes(value),'a synthetic credential reached a public surface');
+    assert.throws(()=>client.assertSafe('ink '+value+' sky',credentials),{code:'unsafe-input'});
+  }
+  assert.ok(sent.every(body=>body.includes('ink') && body.includes('sky')));
+  const normal='studio-326577-v2, 93265778, https://gateway.example/326577/models';
+  client.assertSafe(normal,credentials);
+  await client.generate(config('openai'),{...params,prompt:normal,seed:326577},{credentials});
+  assert.ok(sent.at(-1).includes(normal),'short route values do not rewrite ordinary paths and numbers');
+});
+
+test('S06 decoded workflow keys and embedded JSON are checked before import, save, upload and prompt',async()=>{
+  const calls=[];
+  const {client,storage}=environment({nijanDesktop:{sealModelKey:async()=>'sealed',modelRequest:async payload=>{
+    calls.push(payload);return {ok:false,code:'network'};
+  }},NIJANModel:{load:writersConfig}});
+  const graph=inputs=>JSON.stringify({...nodes,9:{class_type:'Plugin',inputs}});
+  const nested=JSON.stringify({extra:[{access_token:'VOID-INNER'}]});
+  assert.throws(()=>A.upload({...comfy,workflow:graph({auth:nested})},reference),code(/unsafe-input|invalid-workflow/));
+  assert.throws(()=>A.build({...comfy,workflow:graph({auth:nested})},params),code(/unsafe-input|invalid-workflow/));
+  let deep=JSON.stringify({ink:'blue'});
+  for(let n=0;n<5;n++)deep=JSON.stringify({nested:deep});
+  const expensive=JSON.stringify({nested:JSON.stringify({ink:'雪'.repeat(400000)})});
+  for(const text of [deep,expensive]){
+    const workflow=graph({note:text});
+    assert.ok(workflow.length<1024*1024);
+    assert.throws(()=>client.checkWorkflow(workflow),{code:'invalid-workflow'});
+  }
+  const bad=[graph({auth:nested}),graph({authorization:'VOID-DIRECT'}),graph({note:JSON.stringify({deep:nested})}),
+    graph({auth:'{"Api\\u005fKey":"VOID-ESCAPED"}'}),graph({note:'-----BEGIN PRIVATE KEY-----\nVOID-PEM'}),
+    graph({note:'writer-fixture-123'}),graph({note:'x'.repeat(1024*1024)}),
+    graph({auth:{'Client-Secret':{key:'VOID-TREE'}}}),graph({nested:JSON.stringify({password:'VOID-PASS'})}),
+    graph({auth:JSON.stringify([['Authorization','VOID-HEADER']])}),graph({note:JSON.stringify({name:'API_KEY',value:'VOID-PAIR'})}),
+    graph({notes:JSON.stringify({color:'ink writer-route-qa'})}),graph({notes:JSON.stringify({color:'ink 326577'})})];
+  for(const workflow of bad){
+    const invalid=err=>['unsafe-input','invalid-workflow'].includes(err.code) && !/VOID-|writer-fixture/.test(err.message);
+    const cfg={...comfy,workflow};
+    assert.throws(()=>client.checkWorkflow(workflow),invalid);
+    await assert.rejects(client.save({name:'Workflow',config:cfg}),invalid);
+    await assert.rejects(client.generate(cfg,{...params,references:[reference]}),invalid);
+    assert.equal(calls.length,0);assert.ok(!storage.has('nijan-image-model'));
+  }
+  const safe=graph({key:'normal',note:'Text with "quotes", braces {sky} and a key',data:JSON.stringify({key:'value'})});
+  client.checkWorkflow(safe);
+  assert.equal((await client.save({name:'Safe',config:{...comfy,workflow:safe}})).config.workflow,safe);
+  assert.equal(A.workflow({...comfy,workflow:safe})[9].inputs.key,'normal');
+});
+
+test('S09 reuse matches normalized endpoints, auth modes and explicit credential removal',async()=>{
+  const requests=[];
+  const {client}=environment({nijanDesktop:{sealModelKey:async()=>'sealed',modelRequest:async(payload,emit)=>{
+    requests.push(payload);emit({type:'headers',status:200});emit({type:'chunk',bytes:encoded({data:[{b64_json:b64}]})});return {ok:true};
+  }}});
+  const cfg=config('custom',{baseUrl:'https://gateway.example/v1',model:'artist',customHeaders:[{name:'X-Route',value:'stored-route'}]});
+  const {id:profileId,config:visible}=await client.save({name:'Art',config:cfg});
+  for(const suffix of ['/','////']){
+    const next={...visible,baseUrl:cfg.baseUrl+suffix};
+    assert.ok(P.sameCredentialScope(visible,next));
+    await client.generate(next,params,{profileId});
+    assert.equal(requests.at(-1).headers.Authorization,'Bearer '+key);
+    await client.generate({...next,key:'new-token-qa'},params,{profileId});
+    assert.equal(requests.at(-1).headers.Authorization,'Bearer new-token-qa');
+    assert.equal(requests.at(-1).headers['X-Route'],'stored-route');
+    await client.generate({...next,key:'new-token-qa'},params,{profileId,clearSecrets:true});
+    assert.equal(requests.at(-1).headers['X-Route'],undefined);
+    await assert.rejects(client.connect(next,{profileId,clearSecrets:true}),{code:'invalid-key'});
+  }
+  const count=requests.length;
+  for(const baseUrl of ['https://other.example/v1',cfg.baseUrl+'/different']){
+    const next={...visible,baseUrl};
+    assert.equal(P.sameCredentialScope(visible,next),false);
+    await assert.rejects(client.generate(next,params,{profileId}),{code:'invalid-key'});
+  }
+  const proxy=config('vertexai',{vertexAuthMode:'proxy',vertexProxyUrl:'https://v.example/google'});
+  assert.ok(P.sameCredentialScope(proxy,{...proxy,vertexProxyUrl:proxy.vertexProxyUrl+'//'}));
+  assert.equal(P.sameCredentialScope(proxy,{...proxy,vertexAuthMode:'express'}),false);
+  assert.equal(requests.length,count);
+  const changed=await client.save({id:profileId,name:'Clean',config:{...visible,key:'new-token-qa'},clearSecrets:true});
+  assert.equal(changed.hasHeaders,false);
+});
+
+
+// A deferred desktop response lets a second window revoke authorization at
+// a precise boundary. No credentials or requests leave this fixture.
+function desktopFixture(){
+  const vault=new Map(),calls=[],cancelled=[];
+  const desktop={
+    async sealModelKey(id,text){const key='blob-'+vault.size;vault.set(key,{id,text});return key;},
+    async openModelKey(id,key){const item=vault.get(key);assert.equal(item.id,id);return item.text;},
+    async cancelModelRequest(id){cancelled.push(id);},
+    async vertexAccessToken(){throw Error('Unexpected authorization');},
+    async modelRequest(payload,emit){
+      calls.push(payload);emit({type:'headers',status:200});emit({type:'chunk',bytes:encoded({data:[{b64_json:b64}]})});
+      return {ok:true};
+    },
+  };
+  return {desktop,calls,cancelled};
+}
+async function bounded(promise,ms=1000){
+  let timer;
+  try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('wait remained blocked')),ms);})]);}
+  finally{clearTimeout(timer);}
+}
+
+test('U02 a stale editor conflicts, then refresh decrypts selections, edits and removals without overwriting another writer',async()=>{
+  const {desktop,calls}=desktopFixture(),a=environment({nijanDesktop:desktop});
+  const first=await a.client.save({name:'A',config:config('openai')});
+  const second=await a.client.save({name:'B',config:config('openai',{key:'another-route-key'})});
+  const b=environment({nijanDesktop:desktop,localStorage:a.host.localStorage}).client;
+  await b.ready;
+  await b.select(first.id);
+  await a.client.refresh();assert.equal(a.client.active().id,first.id);
+  await b.save({id:first.id,name:'A renamed',config:config('openai',{key:'updated-key-qa',baseUrl:'https://remote.example/v1'})});
+  const edited=a.storage.get('nijan-image-model');
+  await assert.rejects(a.client.save({id:first.id,name:'Stale A',config:first.config}),{code:'profile-changed'});
+  assert.equal(a.storage.get('nijan-image-model'),edited);
+  await a.client.refresh();assert.equal(a.client.active().name,'A renamed');
+  await assert.rejects(a.client.save({id:first.id,revision:first.revision,name:'Stale editor',config:first.config}),{code:'profile-changed'});
+  await assert.rejects(a.client.remove(first.id,first.revision),{code:'profile-changed'});
+  assert.equal(a.storage.get('nijan-image-model'),edited);
+  await a.client.generate(a.client.active().config,params,{profileId:first.id});
+  assert.equal(new URL(calls[0].url).hostname,'remote.example');
+  assert.equal(calls[0].headers.Authorization,'Bearer updated-key-qa');
+  await b.remove(first.id);await b.remove(second.id);
+  await a.client.refresh();assert.equal(a.client.active(),null);assert.equal(a.client.profiles().length,0);
+  const replacement=await a.client.save({name:'C',config:config('openai')});
+  await a.client.generate(replacement.config,params,{profileId:replacement.id});
+  assert.equal(calls.length,2);
+  const damaged=JSON.parse(a.storage.get('nijan-image-model'));damaged.profiles[0].revision='f'.repeat(32);
+  a.storage.set('nijan-image-model',JSON.stringify(damaged));
+  await a.client.refresh();
+  assert.ok(a.client.locked());assert.equal(a.client.profiles().length,0);
+  await assert.rejects(a.client.save({name:'No',config:config('openai')}),{code:'credential-unavailable'});
+  assert.equal(a.storage.get('nijan-image-model'),JSON.stringify(damaged));
+});
+
+test('S03 revoke at OAuth, upload, submission, polling, download and serial POST boundaries with no late IPC',async()=>{
+  const account=JSON.stringify({type:'service_account',project_id:'cloud-fixture',client_email:'test@cloud-fixture.example',
+    private_key:'-----BEGIN PRIVATE KEY-----\nMIIEfake\n-----END PRIVATE KEY-----'});
+  const cases=[
+    ['oauth',config('vertexai',{key:'',vertexAuthMode:'full',vertexRegion:'global',vertexServiceAccount:account})],
+    ['upload',comfy],['prompt',comfy],['poll',comfy],['download',config('openai')],['serial',config('gemini')],
+  ];
+  for(const [phase,cfg] of cases)for(const invalidation of ['profile','library']){
+    const {desktop,cancelled}=desktopFixture(),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    const calls=[],events=new EventTarget();let owner='lib-A';
+    const a=environment({nijanDesktop:desktop,TALibraryDB:{identity:()=>owner},
+      addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)});
+    const saved=await a.client.save({name:'A',config:cfg});
+    const b=environment({nijanDesktop:desktop,localStorage:a.host.localStorage}).client;
+    await b.ready;
+    async function waitAt(label,requestId){
+      calls.push(label);
+      if(label===phase){entered.resolve(requestId);await gate.promise;}
+    }
+    desktop.vertexAccessToken=async({requestId})=>{
+      await waitAt('oauth',requestId);return {ok:true,projectId:'cloud-fixture',accessToken:'oauth-reply'};
+    };
+    desktop.modelRequest=async({url,requestId,imageDownload},emit)=>{
+      const route=new URL(url).pathname;
+      const label=route==='/upload/image'?'upload':route==='/prompt'?'prompt':route.startsWith('/history/')?'poll':
+        route==='/view'?'view':imageDownload?'get':route.endsWith(':generateContent')?'serial':'download';
+      await waitAt(label,requestId);
+      const data={upload:{name:'a.png',type:'input',subfolder:''},prompt:{prompt_id:'job'},poll:history,
+        download:{data:[{url:'https://93.184.216.34/image.png'}]},serial:googleReply()}[label];
+      emit({type:'headers',status:200});emit({type:'chunk',bytes:data?encoded(data):png});return {ok:true};
+    };
+    const operation=a.client.generate(saved.config,{...params,count:3,references:cfg===comfy?[reference]:[]},{profileId:saved.id});
+    const expected=invalidation==='profile'?'profile-changed':'library-changed';
+    const rejected=operation.then(()=>assert.fail('revocation was ignored'),error=>{
+      assert.equal(error.code,expected,phase+' '+invalidation);assert.equal(error.partial,undefined);
+    });
+    try{
+      const requestId=await bounded(entered.promise);
+      const issued=calls.length;
+      if(invalidation==='profile'){
+        await b.remove(saved.id);
+        events.dispatchEvent(Object.assign(new Event('storage'),{key:'nijan-image-model',newValue:null}));
+      }else{owner='lib-B';events.dispatchEvent(new Event('quilvori-library-changed'));}
+      await bounded(rejected);
+      assert.deepEqual(cancelled,[requestId],phase);
+      gate.resolve();await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(calls.length,issued,phase+' may not continue with the old authorization');
+      assert.equal((await a.gallery.list()).length,0);
+    }finally{gate.resolve();await rejected;}
+  }
+});
+
+test('S03 persisted revocation between responses blocks the next POST even before a storage event',async()=>{
+  for(const mode of ['deleted','revised','library']){
+    const {desktop,calls}=desktopFixture();let identity='A';
+    const a=environment({nijanDesktop:desktop,TALibraryDB:{identity:()=>identity}});
+    const profile=await a.client.save({name:'Active',config:config('gemini')});
+    const b=environment({nijanDesktop:desktop,localStorage:a.host.localStorage}).client;
+    await b.ready;
+    desktop.modelRequest=async(payload,emit)=>{
+      calls.push(payload);
+      if(calls.length===1){
+        if(mode==='library')identity='B';
+        else if(mode==='deleted')await b.remove(profile.id);
+        else await b.save({id:profile.id,name:'Updated',config:config('gemini',{key:'second-image-key'})});
+      }
+      emit({type:'headers',status:200});emit({type:'chunk',bytes:encoded(googleReply())});return {ok:true};
+    };
+    await assert.rejects(a.client.generate(profile.config,{...params,count:3},{profileId:profile.id}),err=>
+      err.code===(mode==='library'?'library-changed':'profile-changed') && !err.partial);
+    assert.equal(calls.length,1);
+  }
+});
+
+test('P01 Gemini, Vertex and Ark keep one verified image on rate limit, timeout and stop',async()=>{
+  for(const providerId of ['gemini','vertexai','ark'])for(const reason of ['quota','timeout','cancelled']){
+    const calls=[],controller=new AbortController();
+    const {client,gallery}=environment({fetch:async(url,{signal})=>{
+      calls.push(url);
+      if(calls.length===1)return providerId==='ark'?imageReply():Response.json(googleReply());
+      if(reason==='quota')return Response.json({error:{message:'rate limited'}},{status:429});
+      return new Promise((_,reject)=>{
+        signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+        if(reason==='cancelled')controller.abort();
+      });
+    }});
+    const cfg=config(providerId,providerId==='vertexai'?{vertexRegion:'global',vertexAuthMode:'express'}:{});
+    let partial;
+    await assert.rejects(client.generate(cfg,{...params,count:3},{signal:controller.signal,timeoutMs:250}),err=>{
+      partial=err.partial;return err.code===reason;
+    });
+    assert.equal(calls.length,2);
+    assert.equal(partial?.length,1,providerId+' '+reason);
+    assert.equal(partial[0].dataUrl,dataUrl);
+    await gallery.add(partial);assert.equal((await gallery.list()).length,1);
+  }
+});
+
+test('P01 S03 a third-frame failure preserves both earlier frames only while the grant and library are valid',async()=>{
+  for(const mode of ['quota','deleted','replaced','auth']){
+    const {desktop,calls}=desktopFixture();let owner='A';
+    const a=environment({nijanDesktop:desktop,TALibraryDB:{identity:()=>owner}});
+    const profile=await a.client.save({name:'Frame',config:config('gemini')});
+    const b=environment({nijanDesktop:desktop,localStorage:a.host.localStorage}).client;
+    await b.ready;
+    desktop.modelRequest=async(payload,emit)=>{
+      calls.push(payload);
+      if(calls.length===3){
+        if(mode==='deleted')await b.remove(profile.id);
+        if(mode==='replaced')owner='B';
+        emit({type:'headers',status:mode==='auth'?401:429});
+        emit({type:'chunk',bytes:encoded({error:{message:'fixture'}})});
+      }else{
+        emit({type:'headers',status:200});emit({type:'chunk',bytes:encoded(googleReply())});
+      }
+      return {ok:true};
+    };
+    const error=await a.client.generate(profile.config,{...params,count:4},{profileId:profile.id})
+      .then(()=>assert.fail('expected failure on third frame'),error=>error);
+    assert.equal(calls.length,3);
+    if(mode==='quota'){
+      assert.equal(error.code,'quota');assert.deepEqual(Array.from(error.partial,image=>image.seed),[0,1]);
+      await b.remove(profile.id);
+      await assert.rejects(a.gallery.add(error.partial),{code:'profile-changed'});
+    }else assert.equal(error.partial,undefined,'authorization failure or replacement cannot release prior frames');
+    assert.equal((await a.gallery.list()).length,0);
+  }
+});
+
+test('P08 storage waits abort before release, keep the first cause and never dispatch a late request',async()=>{
+  for(const wait of ['configuration','lock','library'])for(const reason of ['cancelled','timeout']){
+    const gate=Promise.withResolvers(),entered=Promise.withResolvers(),controller=new AbortController();
+    const {desktop,calls}=desktopFixture();
+    const hold=()=>{entered.resolve();return gate.promise;};
+    let blockLock=false;
+    const {client,events}=environment({nijanDesktop:desktop,
+      navigator:{locks:{request:async(_name,...args)=>{if(blockLock)await hold();return args.at(-1)();}}},
+      TALibraryDB:{identity:()=>'stable',assertCurrent:()=>wait==='library'?hold():Promise.resolve(1)}});
+    await client.ready;
+    const profile=wait==='lock'?await client.save({name:'Profile',config:config('openai')}):null;
+    blockLock=wait!=='library';
+    const write=wait==='configuration'?client.save({name:'Queued',config:config('openai')}):Promise.resolve();
+    const request=client.generate(profile?.config ?? config('openai'),params,{profileId:profile?.id,signal:controller.signal,timeoutMs:100});
+    const settled=request.then(()=>false,error=>error.code);
+    try{
+      await bounded(entered.promise);
+      if(reason==='cancelled')controller.abort();
+      assert.equal(await bounded(settled,400),reason);
+      if(reason==='cancelled')await new Promise(resolve=>setTimeout(resolve,120));
+      assert.equal(calls.length,0);
+      assert.deepEqual(events.map(row=>row.status),['running',reason==='timeout'?'error':'cancelled']);
+    }finally{gate.resolve();await write;await settled;}
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.length,0);
+  }
+});
+
+test('D06 draft deletion checks both the observed pin state and the exact image in one mutation',async()=>{
+  const {gallery}=environment();
+  const [draft]=await gallery.add(row());
+  await gallery.pin(draft.id,true);
+  await assert.rejects(gallery.remove(draft.id,draft),{code:'gallery-changed'});
+  const [fixed]=await gallery.list();assert.ok(fixed.pinned);
+  await gallery.pin(draft.id,false);
+  await assert.rejects(gallery.remove(draft.id,fixed),{code:'gallery-changed'});
+  await assert.rejects(gallery.remove(draft.id,{...draft,id:'different'}),{code:'gallery-changed'});
+  await assert.rejects(gallery.remove(draft.id,{...draft,dataUrl:A.dataUrl(raster(3,2))}),{code:'gallery-changed'});
+  assert.equal((await gallery.list()).length,1);
+  await gallery.remove(draft.id,draft);assert.equal((await gallery.list()).length,0);
+});

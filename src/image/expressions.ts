@@ -16,7 +16,7 @@ const TAImageExpressions=(()=>{
     status:'pending'|'running'|'done'|'failed'|'skipped';code?:string;output?:ImagePrivate.Output;
   };
   type Options={
-    config:Config;profileId?:string;mode:Mode;transparent?:boolean;reference?:string;
+    config:Config;profileId?:string;revision?:string;mode:Mode;transparent?:boolean;reference?:string;
     base?:string;template?:string;negativePrompt?:string;items:readonly (Tuning & {label:string})[];
     signal?:AbortSignal;onChange?:(item:Item,items:readonly Item[])=>void;
   };
@@ -142,7 +142,7 @@ const TAImageExpressions=(()=>{
     return seed;
   }
   function createBatch(options:Options) {
-    const {mode,reference,profileId,base='',negativePrompt='',signal,onChange}=options;
+    const {mode,reference,profileId,revision,base='',negativePrompt='',signal,onChange}=options;
     if(!['sprites','chibi'].includes(mode) || !Array.isArray(options.items) ||
         !options.items.length || options.items.length>maxItems)throw failure('invalid-params');
     const config=structuredClone(options.config),route=referencePlan(config);
@@ -164,9 +164,8 @@ const TAImageExpressions=(()=>{
     }
     function parameters(item:Item):TAImageProviders.Params {
       const prompt=[base,overlay,item.label,item.prompt].filter(Boolean).join('\n');
-      const keys=[...TAImageClient.secrets(),config.key,config.vertexProxyKey,config.vertexServiceAccount,
-        ...(config.customHeaders?.map(row=>row.value) ?? [])].filter((key):key is string=>!!key && key.length>=8);
-      if([prompt,negativePrompt].some(value=>ImagePrivate.safeText(value,keys)!==value))throw failure('unsafe-input');
+      TAImageClient.assertSafe(prompt,config);
+      TAImageClient.assertSafe(negativePrompt,config);
       const layout=mode==='sprites'?{width:768,height:1152,aspectRatio:'2:3'}:{width:1024,height:1024,aspectRatio:'1:1'};
       return {...layout,prompt,negativePrompt,seed:item.seed,count:1,transparent,references,
         referenceMode:route.mode==='img2img'?'img2img':'character_reference'};
@@ -181,12 +180,13 @@ const TAImageExpressions=(()=>{
       const controller=new AbortController();
       active=controller;
       if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
-      // Gallery disposal immediately aborts every image task. Also observe
-      // identity changes during a request outside the shell's replacement flow.
+      // Ordinary gallery clears cannot expire an independent expression batch.
       ImagePrivate.tasks.add(controller);
       const watch=typeof setInterval==='function'?setInterval(()=>{if(stale())stop();},100):undefined;
       try{
-        await TAImageClient.ready;
+        await ImagePrivate.wait(TAImageClient.ready,controller.signal).catch(error=>{
+          if(!controller.signal.aborted)throw error;
+        });
         checkLibrary();
         for(const item of queue){
           checkLibrary();
@@ -196,13 +196,14 @@ const TAImageExpressions=(()=>{
           if(controller.signal.aborted)break;
           let output:ImagePrivate.Output;
           try{
-            const [result]=await TAImageClient.generate(config,parameters(item),{profileId,signal:controller.signal});
+            const [result]=await TAImageClient.generate(config,parameters(item),{profileId,revision,batch:true,signal:controller.signal});
             if(!result)throw failure('invalid-image');
             output=result;
           }catch(error){
             checkLibrary();
-            const code=(error as {code?:string})?.code==='unsafe-input'?'unsafe-input':safeError(error).code;
+            const code=safeError(error).code;
             if(code==='library-changed'){changed=true;stop();throw failure(code);}
+            if(code==='profile-changed' || code==='library-revision'){stop();throw failure(code);}
             if(controller.signal.aborted || code==='cancelled'){stop();break;}
             // Keep the previous approved candidate visible if a retry failed.
             publish(item,'failed',code);
@@ -241,7 +242,7 @@ const TAImageExpressions=(()=>{
   async function compress(outputs:readonly {dataUrl:string}[],tier:Tier='standard',signal?:AbortSignal) {
     if(!Array.isArray(outputs) || outputs.length>maxItems || !['original','standard','compact'].includes(tier))
       throw failure('invalid-params');
-    const expected=scope(),studio=app.TAPortraitStudio,bundle=app.TAStBundle;
+    const expected=scope(),library=ImagePrivate.identity(),studio=app.TAPortraitStudio,bundle=app.TAStBundle;
     function live() {
       if(scope()!==expected)throw failure('library-changed');
       if(signal?.aborted)throw failure('cancelled');
@@ -273,6 +274,7 @@ const TAImageExpressions=(()=>{
     let total=0;
     try{
       live();
+      await ImagePrivate.wait(TAImageClient.assertLibrary(library),signal);
       for(const output of outputs){
         const owner=ImagePrivate.owners.get(output);
         if(owner!==undefined && owner!==expected)throw failure('library-changed');
@@ -286,6 +288,8 @@ const TAImageExpressions=(()=>{
         live();
         result.push({...png});
       }
+      await ImagePrivate.wait(TAImageClient.assertLibrary(library),signal);
+      live();
       return result;
     }catch(error){live();throw safeError(error,'invalid-image');}
   }

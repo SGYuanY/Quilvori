@@ -18,7 +18,7 @@ app.setPath('userData',device);app.setPath('sessionData',device);
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const calls=[],outside=[],errors=[],art=[];
 const key='isolated-image-token-qa',routeKey='private-route-qa',textKey='isolated-text-token-qa';
-let origin='',polls=0,pending=false;
+let origin='',polls=0,pending=false,waveReply;
 const server=http.createServer(async(req,res)=>{
   try {
     const url=new URL(req.url,origin), p=url.pathname, chunks=[];
@@ -40,6 +40,13 @@ const server=http.createServer(async(req,res)=>{
     calls.push(call);
     // CORS headers are deliberately absent on the desktop routes.
     const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+    if(waveReply?.at===calls.length){
+      const current=waveReply;
+      if(current.failure==='stop'){res.once('close',()=>{current.closed=true;});return;}
+      if(current.failure==='invalid')return json({candidates:[{content:{parts:[{inlineData:{mimeType:'image/png',data:'AAAA'}}]}}]});
+      return json({error:{message:'fixture failure'}},current.failure);
+    }
+    if(p==='/system_stats')return json({devices:[]});
     if(p==='/text/v1/chat/completions') {
       const content=JSON.stringify({prompt:'Amber eyes, ocean-blue coat, silver earrings',negativePrompt:'blurry reflections'});
       return json({choices:[{message:{content},finish_reason:'stop'}]});
@@ -161,6 +168,397 @@ async function reload(win,run){
   const loaded=once(win.webContents,'did-finish-load',{signal:AbortSignal.timeout(30000)});
   win.webContents.reload();await loaded;await waitForWorkbench(run,'image');
   await run(async()=>{await Promise.all([NIJANModel.ready,TAImageClient.ready]);return true;});
+}
+
+// Independent renderer windows share Web Crypto, localStorage, Web Locks and
+// IndexedDB. The fetch boundary records request bytes and never contacts a host.
+async function waveWindows(){
+  const partition=session.fromPartition('wave1-shared');
+  offline(partition);
+  const windows=[];
+  async function openWindow(){
+    const win=new BrowserWindow({show:false,width:1440,height:1024,webPreferences:{
+      session:partition,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    windows.push(win);
+    const run=evaluate(win);
+    await win.loadFile(path.join(__dirname,'..','assets.html'));
+    await waitForWorkbench(run,'assets');
+    await run(async()=>{
+      document.querySelector('[data-boot-skip]')?.click();
+      TAI18n.save({lang:'zh',motion:'off',bootAnimation:'off'});
+      await Promise.all([TAImageClient.ready,NIJANModel.ready]);
+      const canvas=document.createElement('canvas');canvas.width=48;canvas.height=48;
+      canvas.getContext('2d').fillRect(4,4,28,28);
+      const q=window.wave={data:canvas.toDataURL(),wire:[],events:[]};
+      q.el=(key,type='is')=>document.querySelector('[data-'+type+'="'+key+'"]');
+      q.set=(key,value,type)=>{const el=q.el(key,type);el.value=value;
+        el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
+      q.busy=()=>document.querySelector('dialog.image-studio[open]')?.getAttribute('aria-busy');
+      q.open=async(type='is')=>{
+        if(type==='ix')await TAImageExpressionPanel.open({collection:'characters',targetId:'0'});
+        else await TAImageStudioPanel.open({mode:type==='world'?'world':'character',targetId:0});
+      };
+      q.close=()=>{TAImageStudioPanel.close();TAImageExpressionPanel.close();};
+      q.saveText=async(route,model='writer')=>{
+        NIJANModel.save({providerId:'custom',protocol:'chat',model,baseUrl:'http://127.0.0.1:49111/'+route+'/v1',
+          key:'text-credential-qa',useDesktopProxy:false,customHeaders:[{name:'X-Route',value:'text-routing-qa'}]});
+        await NIJANModel.flushCredentials();
+      };
+      q.saveImage=(route,id)=>TAImageClient.save({id,name:route,config:{providerId:'gemini',
+        baseUrl:'http://127.0.0.1:49111/'+route+'/v1beta',key:'image-credential-qa',model:'fixture-image',
+        customHeaders:[{name:'X-Color',value:'326577'}]}});
+      q.hold=()=>new Promise(resolve=>{
+        const tx=TALibraryDB.database().transaction('library','readwrite'),table=tx.objectStore('library');
+        const deadline=performance.now()+12000;
+        q.held=true;
+        function loop(){resolve();if(q.held && performance.now()<deadline)table.getKey('current').onsuccess=loop;}
+        table.getKey('current').onsuccess=loop;
+      });
+      q.raw=()=>new Promise((resolve,reject)=>{
+        const req=indexedDB.open('quilvori-image-drafts');
+        req.onerror=()=>reject(req.error);
+        req.onsuccess=()=>{
+          const db=req.result,read=db.transaction('gallery').objectStore('gallery').get('current');
+          read.onsuccess=()=>{resolve(JSON.stringify(read.result ?? {}));db.close();};
+          read.onerror=()=>reject(read.error);
+        };
+      });
+      addEventListener('nijan-task',({detail:{id,label,status,scope}})=>q.events.push({id,label,status,scope}));
+      const original=window.fetch;
+      window.fetch=async(url,options)=>{
+        if(/^(?:data|blob):/.test(String(url)))return original(url,options);
+        const {origin,pathname}=new URL(url);
+        if(origin!=='http://127.0.0.1:49111')throw Error('Unplanned fixture endpoint');
+        q.wire.push({pathname,body:options.body,signal:options.signal});
+        if(pathname.endsWith('/chat/completions')){
+          const content=JSON.stringify({prompt:'clean blue coat',negativePrompt:'blur'});
+          return Response.json({choices:[{message:{content},finish_reason:'stop'}]});
+        }
+        if(!pathname.endsWith(':generateContent'))throw Error('Unexpected image endpoint');
+        if(q.delay)await q.delay.promise;
+        return Response.json({candidates:[{content:{parts:[{inlineData:{mimeType:'image/png',data:q.data.split(',')[1]}}]}}]});
+      };
+    });
+    return run;
+  }
+  try{
+    const a=await openWindow(),api=windows[0].webContents.debugger;
+    api.attach('1.3');
+    const wait=(fn,label,...args)=>poll(()=>a(fn,...args),label,230);
+    const idle=()=>wait(()=>wave.busy()==='false','active workshop idle');
+    const act=async(key,type='is')=>{await a((k,t)=>wave.el(k,t).click(),key,type);await idle();};
+    const count=()=>a(()=>wave.wire.length);
+    const current=await a(async()=>{
+      const lib=TAStore.emptyLibrary();
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'Rain',description:'CHECKED ink unsaved-image-qa',
+        personality:'PERSONALITY',tags:['TAGS'],first_mes:'EXCLUDED greeting'}];
+      lib.worldBooks=[{id:0,name:'Moon',description:'HARBOR',entries:[{...TAWorldEditor.createEntry(),id:'0',content:'HILL'}]}];
+      await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+      TAUI.state.sel.character=0;TAUI.state.sel.book='0';TAUI.state.sel.entry=0;
+      await wave.saveImage('art-A');
+      return TALibraryDB.identity();
+    });
+    const b=await openWindow();
+    assert.equal(await b(()=>TALibraryDB.identity()),current);
+    const setText=async(route,model='writer')=>{
+      await b((name,model)=>wave.saveText(name,model),route,model);
+      await wait((name,id)=>!NIJANModel.credentialStatus().opening && NIJANModel.load().baseUrl.includes('/'+name+'/') &&
+        NIJANModel.configured()===!!id,'text connection '+route,route,model);
+    };
+    async function notice(type,active,total){
+      const state=await a((type,active,total)=>{
+        const field=key=>wave.el(key,type),button=field('craft'),sources=field('sources');
+        const method=TAUI.t(active?'仅将勾选的内容交给文本模型提炼。':'未配置文本模型，将在本机拼装提示词。');
+        const amount=TAUI.t('image.sources',{count:total});
+        const desc=button.getAttribute('aria-describedby')?.split(/\s+/).map(id=>document.getElementById(id)) ?? [];
+        const visible=el=>!!el?.checkVisibility() && !!el.getClientRects().length;
+        const initial=sources.open,checked=[...field('checks').querySelectorAll('input:checked')];
+        const expanded=!active || initial && checked.every(visible);
+        sources.open=false;
+        const text=desc.map(el=>el?.textContent).join(' ');
+        const always=visible(button) && desc.every(visible) && text.includes(method) && text.includes(amount);
+        return {method,amount,expanded,always,count:checked.length,title:button.textContent.trim()};
+      },type,active,total);
+      assert.ok(state.always && state.expanded && state.count===total,JSON.stringify(state));
+      const tree=await api.sendCommand('Accessibility.getFullAXTree');
+      const button=tree.nodes.find(n=>!n.ignored && n.role?.value==='button' && n.name?.value?.includes(state.title));
+      assert.ok(button?.description?.value?.includes(state.method) && button.description.value.includes(state.amount),
+        'the accessibility description must retain the method and count when collapsed');
+    }
+    async function scope(expected){
+      const detail=await a(expected=>{
+        const event=wave.events.filter(row=>row.status==='validated').at(-1);
+        const row=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).find(r=>r.taskId===event.id);
+        const text=TAUI.t('image.promptScope',expected);
+        TASystemMessagePanel.open(row.id);
+        const box=document.querySelector('[data-message-card][data-expanded=true]');
+        const shown=box.querySelector('[data-message-text="发送范围"]').textContent;
+        let copied='';
+        const saved=TAUI.copyText;
+        try{TAUI.copyText=value=>{copied=value;};box.querySelector('[data-copy-message]').click();}
+        finally{TAUI.copyText=saved;document.querySelector('[data-messages-close]').click();}
+        return {title:row.title,label:event.label,scope:event.scope,stored:row.scope,shown,copied,text};
+      },expected);
+      assert.equal(detail.label,'提炼绘图提示词');assert.equal(detail.title,detail.label);
+      for(const value of [detail.scope,detail.stored,detail.shown])assert.equal(value,detail.text);
+      assert.ok(detail.copied.includes(detail.text));assert.doesNotMatch(detail.copied,/连接测试|CHECKED|EXCLUDED|VOID-|credential-qa/);
+    }
+    await a(()=>wave.open());
+    await notice('is',false,3);
+    await act('craft');assert.equal(await count(),0);
+    assert.equal(await a(()=>wave.events.length),0);
+    await setText('A');
+    await act('craft');assert.equal(await count(),0,'enabling a model requires another click');
+    await notice('is',true,3);
+    await a(()=>{wave.set('key','unsaved-image-qa');wave.el('sources').open=true;});
+    await act('craft');
+    const first=await a(()=>wave.wire.at(-1).body);
+    assert.match(first,/CHECKED/);assert.match(first,/PERSONALITY/);assert.match(first,/TAGS/);
+    assert.doesNotMatch(first,/EXCLUDED|unsaved-image-qa/);
+    await scope({fields:3,world:0,entries:0,references:0});
+    await a(()=>{for(const el of wave.el('checks').querySelectorAll('input:checked'))el.click();});
+    await notice('is',true,0);await act('craft');assert.equal(await count(),1);
+    await a(()=>wave.close());
+    for(const type of ['is','ix']){
+      await setText('start-'+type);
+      await a(t=>wave.open(t),type);
+      await notice(type,true,type==='is'?3:1);
+      await a(t=>{wave.el('sources',t).open=true;
+        for(const el of wave.el('checks',t).querySelectorAll('input:checked'))if(el.dataset.field && el.dataset.field!=='description')el.click();
+      },type);
+      for(const [route,model] of [['switch-'+type,'other-writer'],['same-name-'+type,'other-writer'],['disabled-'+type,'']]){
+        const before=await count();
+        await b(()=>wave.hold());
+        try{
+          await a(t=>wave.el('craft',t).click(),type);
+          await wait(()=>wave.busy()==='true','craft waiting on library');
+          await setText(route,model);
+        }finally{await b(()=>{wave.held=false;});}
+        await idle();assert.equal(await count(),before,'no automatic request to '+route);
+        assert.match(await a(t=>wave.el('status',t).textContent,type),/重新确认/);
+        await notice(type,!!model,1);
+        await act('craft',type);
+        assert.equal(await count(),before+Number(!!model));
+        if(model){
+          const request=await a(()=>({pathname:wave.wire.at(-1).pathname,body:wave.wire.at(-1).body}));
+          assert.equal(request.pathname,'/'+route+'/v1/chat/completions');
+          assert.match(request.body,/CHECKED/);assert.doesNotMatch(request.body,/PERSONALITY|TAGS|EXCLUDED/);
+          await scope({fields:1,world:0,entries:0,references:0});
+        }
+      }
+      await a(()=>wave.close());
+    }
+    await a(async()=>{
+      const json={characters:[{appearance:'amber eyes',access_token:'VOID-ACCESS',authorization:'VOID-AUTH',api_key:'VOID-KEY',
+        private_key:'-----BEGIN PRIVATE KEY-----\nVOID-PRIVATE\n-----END PRIVATE KEY-----',clientSecret:[{name:'VOID-SECRET'}],
+        outfit:'gold coat'}]};
+      const doc=TAWritingReferences.parse('appearance.json',new TextEncoder().encode(JSON.stringify(json)),'auto',true);
+      const refs=[{...doc,id:0,edition:'ref-a'}, {...TAWritingReferences.fromText('Not selected','EXCLUDED notes'),id:'unused',edition:'ref-b'}];
+      await TAUI.commitLibrary(TAStore.verify({...TAUI.state.lib,writingReferences:refs}));
+      await wave.open();
+      for(const el of wave.el('checks').querySelectorAll('input:checked'))el.click();
+      document.querySelector('[data-writing="0"]').click();
+    });
+    await notice('is',false,1);
+    await act('craft');
+    const local=await a(()=>wave.el('prompt').value);
+    assert.match(local,/amber eyes/);assert.match(local,/gold coat/);assert.doesNotMatch(local,/VOID-|EXCLUDED|PRIVATE KEY/);
+    await act('generate');
+    const surfaces=await a(async()=>[wave.wire.at(-1).body,JSON.stringify(await TAImageGallery.list()),await wave.raw()]);
+    for(const value of surfaces){assert.match(value,/amber eyes/);assert.doesNotMatch(value,/VOID-|EXCLUDED|PRIVATE KEY/);}
+    await setText('notes');
+    await act('craft');await act('craft');
+    const notes=await a(()=>wave.wire.at(-1).body);
+    assert.match(notes,/gold coat/);assert.doesNotMatch(notes,/VOID-|EXCLUDED|CHECKED|PRIVATE KEY/);
+    await scope({fields:0,world:0,entries:0,references:1});
+    const beforeSecrets=await count();
+    for(const value of ['text-credential-qa','text-routing-qa','326577','image-credential-qa','temporary-route-qa']){
+      await a(value=>{wave.set('customHeaders','X-Draft: temporary-route-qa');wave.set('prompt','illustration '+value);},value);
+      await act('generate');
+      assert.equal(await count(),beforeSecrets);
+      assert.match(await a(()=>wave.el('status').textContent),/凭证/);
+      assert.ok(!(await a(()=>wave.raw())).includes(value));
+    }
+    await a(async()=>{
+      wave.close();await wave.open('world');
+      for(const el of wave.el('checks').querySelectorAll('[data-entry],[data-field]'))if(!el.checked)el.click();
+    });
+    await act('craft');await scope({fields:0,world:1,entries:1,references:0});
+    const world=await a(()=>wave.wire.at(-1).body);
+    assert.match(world,/HARBOR/);assert.match(world,/HILL/);assert.doesNotMatch(world,/CHECKED|EXCLUDED/);
+    await a(async()=>{wave.close();await NIJANModel.askJson('Return JSON',{prompt:'manual'});});
+    assert.equal(await a(()=>wave.events.at(-1).scope),'发送范围未记录。');
+    // Changing a secret and changing it back during task publication invalidates
+    // the original consent even though the current endpoint and key match.
+    assert.deepEqual(await a(async()=>{
+      const before=wave.wire.length,expectedConnection=NIJANModel.connectionIdentity();
+      let diagnostic,changed=false;
+      function rotate({detail}){
+        if(detail.status!=='running' || changed)return;
+        changed=true;
+        const {key}=NIJANModel.load();
+        NIJANModel.save({key:'temporary-text-key-qa'});NIJANModel.save({key});
+      }
+      addEventListener('nijan-task',rotate);
+      try{await NIJANModel.askJson('Return JSON',{prompt:'CHECKED'},undefined,{expectedConnection});}
+      catch(error){diagnostic=error.code;}
+      finally{removeEventListener('nijan-task',rotate);await NIJANModel.flushCredentials();}
+      return [changed,diagnostic,wave.wire.length-before];
+    }),[true,'connection-changed',0]);
+    console.log('S01 S02 S04 S05 U01 · both panels, same-name endpoint changes, consent, raw drafts, copied scope and accessibility tree passed.');
+
+    await a(async()=>{await wave.open();wave.set('prompt','woodcut');});
+    const priorLock=await count();
+    await b(()=>wave.hold());
+    try{
+      await a(()=>wave.el('generate').click());
+      await wait(()=>wave.busy()==='true','waiting on transaction');
+      assert.equal(await a(async()=>{
+        wave.el('stop').click();
+        await new Promise(resolve=>setTimeout(resolve,200));
+        return wave.busy();
+      }),'false','stop releases the panel while IndexedDB is still held');
+      await idle();
+      assert.match(await a(()=>wave.el('status').textContent),/停止/);
+      assert.ok(await b(()=>wave.held));
+    }finally{await b(()=>{wave.held=false;});}
+    await a(()=>TALibraryDB.assertCurrent());assert.equal(await count(),priorLock);
+    await b(()=>new Promise(resolve=>{
+      const gate=Promise.withResolvers();wave.unlockProfile=gate.resolve;
+      wave.profileLock=navigator.locks.request('nijan-image-model',()=>{resolve();return gate.promise;});
+    }));
+    try{
+      await a(()=>wave.el('generate').click());
+      await wait(async()=> (await navigator.locks.query()).pending.some(item=>item.name==='nijan-image-model'),'queued profile reader');
+      await act('stop');
+      assert.match(await a(()=>wave.el('status').textContent),/停止/);
+      assert.ok(await a(async()=>!(await navigator.locks.query()).pending.some(item=>item.name==='nijan-image-model')));
+    }finally{await b(async()=>{wave.unlockProfile();await wave.profileLock;});}
+    assert.equal(await count(),priorLock);
+
+    // Observe real storage events with an outstanding, deliberately late response.
+    const start=async()=>{
+      const before=await count();
+      await a(()=>{
+        wave.delay=Promise.withResolvers();wave.set('prompt','serial portrait');wave.set('count','3');
+        wave.el('generate').click();
+      });
+      await wait(n=>wave.wire.length===n+1,'first frame in flight',before);
+      return before;
+    };
+    const finish=async before=>{
+      await wait(()=>wave.wire.at(-1).signal.aborted,'outstanding fetch aborted before release');
+      await a(()=>{wave.delay.resolve();wave.delay=null;});
+      await a(()=>new Promise(resolve=>setTimeout(resolve,50)));
+      assert.equal(await count(),before+1,'no new POST after grant was withdrawn');
+    };
+    const issued=await start();
+    await b(async()=>{await TAImageClient.remove(TAImageClient.active().id);});
+    await finish(issued);await idle();
+    assert.equal(await a(()=>wave.el('name').value),'');
+    assert.equal(await a(async()=>(await TAImageGallery.list()).length),1,'no partial result from a revoked profile');
+    await a(async()=>{wave.close();await wave.open();});
+    assert.equal(await a(()=>wave.el('name').value),'');
+    await a(()=>{
+      wave.set('provider','gemini');wave.set('name','Art B');wave.set('baseUrl','http://127.0.0.1:49111/art-B/v1beta');
+      wave.set('key','replacement-qa');wave.set('prompt','new library preview');
+    });
+    await act('save-profile');await act('generate');
+    assert.match(await a(()=>wave.wire.at(-1).pathname),/^\/art-B\//);
+    const other=await b(async()=>{await TAImageClient.refresh();return (await wave.saveImage('art-C')).id;});
+    await a(async()=>{wave.close();await wave.open('ix');});
+    assert.equal(await a(()=>wave.el('profile','ix').value),other);
+    await b(async()=>{await wave.saveImage('art-D',TAImageClient.active().id);});
+    await a(()=>{wave.el('none','ix').click();document.querySelector('[data-expression="joy"]').click();});
+    const beforeChange=await count();
+    await act('generate','ix');
+    assert.equal(await count(),beforeChange,'a stale batch must request confirmation');
+    assert.match(await a(()=>wave.el('profile','ix').selectedOptions[0].textContent),/art-D/);
+    await act('generate','ix');assert.match(await a(()=>wave.wire.at(-1).pathname),/^\/art-D\//);
+    await a(async()=>{wave.close();await wave.open();wave.set('name','local unsaved');wave.set('key','old-typed-token');});
+    await b(async()=>{await wave.saveImage('art-E',TAImageClient.active().id);});
+    await act('save-profile');
+    assert.deepEqual(await a(()=>[wave.el('name').value,wave.el('key').value]),['art-E','']);
+    const changed=await start();
+    await b(async()=>{await wave.saveImage('art-F',TAImageClient.active().id);});
+    await finish(changed);await idle();
+    assert.equal(await a(()=>wave.el('name').value),'art-F');
+    console.log('S03 U02 P08 · held transaction, revoked in-flight profile, reopened and refreshed editors passed.');
+
+    // A stale pin observation can only trigger another review of the same image.
+    await a(async()=>{wave.close();await TAImageGallery.clear();await TAImageGallery.add({dataUrl:wave.data});await wave.open();});
+    const fresh=await openWindow();
+    await fresh(async()=>{const [row]=await TAImageGallery.list();await TAImageGallery.pin(row.id,true);});
+    await a(()=>wave.el('remove').click());
+    await wait(()=>!!wave.el('confirm'),'newly pinned draft asks again');
+    assert.ok(await fresh(async()=>(await TAImageGallery.list())[0].pinned));
+    await fresh(async()=>{const [row]=await TAImageGallery.list();await TAImageGallery.pin(row.id,false);});
+    await a(()=>wave.el('confirm').click());await idle();
+    assert.equal(await fresh(async()=>(await TAImageGallery.list()).length),1,'the changed prompt cannot delete an unpinned draft');
+    await fresh(async()=>{const [row]=await TAImageGallery.list();await TAImageGallery.pin(row.id,true);});
+    await a(()=>wave.el('remove').click());await wait(()=>!!wave.el('confirm'),'second pin rechecked');
+    await a(()=>wave.el('confirm').click());await idle();
+    assert.equal(await fresh(async()=>(await TAImageGallery.list()).length),0);
+
+    // Keep both dialogs open while another window replaces the library.
+    await a(async()=>{wave.close();await wave.open('ix');wave.el('config','ix').click();});
+    await wait(()=>document.querySelector('dialog.image-studio:not(.expression-panel)[aria-busy=false]')!=null,'nested sheet ready');
+    const erase=await start();
+    await fresh(async()=>{await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);});
+    await finish(erase);
+    await wait(()=>!document.querySelector('dialog.image-studio[open]'),'both stale dialogs closed');
+    assert.equal(await fresh(async()=>(await TAImageGallery.list()).length),0);
+
+    const seed=run=>run(async()=>{
+      const [row]=await TAImageGallery.add({dataUrl:wave.data,seed:42,params:{prompt:'new owner'}});
+      await TAImageGallery.pin(row.id,true);return row.id;
+    });
+    const verify=async(run,id)=>assert.deepEqual(await run(async()=>(await TAImageGallery.list()).map(d=>[d.id,d.seed,d.pinned])),[[id,42,true]]);
+    await seed(fresh);
+    await fresh(async()=>{
+      const remove=IDBObjectStore.prototype.delete;
+      wave.failed=0;wave.restore=()=>{IDBObjectStore.prototype.delete=remove;};
+      IDBObjectStore.prototype.delete=function(key){
+        if(this.transaction.db.name==='quilvori-image-drafts' && this.name==='gallery' && key==='current' && !wave.failed++){
+          throw new DOMException('Synthetic deletion failure','AbortError');
+        }
+        return remove.call(this,key);
+      };
+      await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+    });
+    await poll(()=>fresh(()=>wave.failed===1),'one failed cleanup');await fresh(()=>wave.restore());
+    const next=await openWindow();
+    assert.equal(await next(async()=>(await TAImageGallery.list()).length),0);
+    const id=await seed(next);
+    for(let i=0;i<2;i++){
+      await fresh(async()=>{await TAImageStudioPanel.open({mode:'asset'});wave.close();});
+      await verify(fresh,id);await verify(next,id);
+    }
+    await reload(windows.at(-1),next);await verify(next,id);
+    await fresh(async()=>{
+      const lib=structuredClone(TAUI.state.lib);
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'Visible before erase'}];
+      await TAUI.commitLibrary(lib);
+    });
+    await a(()=>new Promise(resolve=>{
+      const gate=Promise.withResolvers();wave.release=gate.resolve;
+      wave.lock=navigator.locks.request('quilvori-image-drafts',()=>{resolve();return gate.promise;});
+    }));
+    const owner=await fresh(()=>TALibraryDB.identity());
+    let newId;
+    try{
+      await fresh(()=>{wave.commit=TAUI.commitLibrary(TAStore.emptyLibrary(),[],true).then(()=>{wave.saved=true;});});
+      await poll(()=>fresh(id=>TALibraryDB.identity()!==id,owner),'new identity committed with gallery still locked');
+      await new Promise(resolve=>setTimeout(resolve,900));
+      assert.deepEqual(await fresh(async()=>[wave.saved,TAUI.state.save,document.getElementById('app').inert,
+        TAUI.state.lib.characters.length,(await TALibraryDB.readCommittedLibrary()).library.characters.length]),[true,'saved',false,0,0]);
+      const writer=await openWindow();
+      newId=await seed(writer);await verify(writer,newId);
+    }finally{await a(async()=>{wave.release();await wave.lock;});}
+    await fresh(()=>wave.commit);await verify(fresh,newId);
+    await reload(windows.at(-1),evaluate(windows.at(-1)));await verify(evaluate(windows.at(-1)),newId);
+    console.log('D01 D02 D06 D07 S03 · cross-window pin race, nested replacement, failed deletion, held gallery lock and restart passed.');
+  }finally{for(const win of windows)if(!win.isDestroyed())win.destroy();}
 }
 
 async function webVault(){
@@ -726,6 +1124,183 @@ app.whenReady().then(async()=>{
   await run(async()=>{await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);});
   await wait(()=>!document.querySelector('[data-image-crop]'),'library clear removes a detached generated crop');
   assert.equal(await gallerySize(),0);
+  // S04 S06 S09: compare the form with the headers actually seen by the server.
+  await run(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=120;canvas.height=120;
+    const ref={id:0,name:'Fixture.png',kind:'avatar',mime:'image/png',dataUrl:canvas.toDataURL()};
+    await TAUI.commitLibrary({...TAUI.state.lib,assets:[ref]});
+  });
+  await goto('assets');await show();
+  await setProvider('custom','/openai/v1');await set('model','fixture-art');
+  await expand('extras');await set('customHeaders','X-Image-Route: '+routeKey);await act('save-profile');
+  await set('prompt','harbor sunset');
+  for(const suffix of ['/','///']){
+    await expand('config');await set('baseUrl',origin+'/openai/v1'+suffix);
+    assert.ok(await run(()=>['key','customHeaders'].every(k=>document.querySelector('[data-is="'+k+'"]').placeholder.includes('沿用')) &&
+      !document.querySelector('[data-is=clearSecrets]').closest('label').hidden));
+    await act('generate');assert.ok(calls.at(-1).auth && calls.at(-1).routed);
+    await expand('config');await set('key','explicitly-supplied-qa');await act('generate');
+    assert.ok(!calls.at(-1).auth && calls.at(-1).routed);
+  }
+  await expand('config');await click(q('clearSecrets'));await set('key','');
+  let prior=calls.length;
+  await act('connect',true);await act('generate',true);await act('save-profile',true);assert.equal(calls.length,prior);
+  await set('key',key);await act('generate');assert.ok(calls.at(-1).auth && !calls.at(-1).routed);
+  await expand('config');await act('save-profile');assert.ok(await run(()=>!TAImageClient.active().hasHeaders));
+  await set('baseUrl',origin+'/openai/v1/different');
+  assert.ok(await run(()=>!document.querySelector('[data-is=key]').placeholder && document.querySelector('[data-is=clearSecrets]').closest('label').hidden));
+  prior=calls.length;await act('generate',true);assert.equal(calls.length,prior);
+
+  await setProvider('comfyui','','');await set('bind-prompt','6.inputs.text');await set('bind-image','8.inputs.image');
+  await act('connect');
+  assert.equal(calls.at(-1).path,'/system_stats','an empty graph must still allow a connection check');
+  prior=calls.length;
+  await set('asset-source','0');await idle('workflow reference before rejected upload');
+  for(const bad of [{auth:JSON.stringify({access_token:'VOID-nested-credential'})},{notes:textKey},{'Api-Key':'VOID-direct-credential'}]){
+    const raw=JSON.stringify({...graph,9:{class_type:'Plugin',inputs:bad}});
+    await run(raw=>{
+      const field=document.querySelector('[data-is=workflow-file]'),dt=new DataTransfer();
+      dt.items.add(new File([raw],'fixture.json',{type:'application/json'}));field.files=dt.files;
+      field.dispatchEvent(new Event('change',{bubbles:true}));
+    },raw);
+    await idle('reject workflow on import',true);
+    assert.equal(await value('workflow'),'');
+    await set('workflow',raw);await act('save-profile',true);
+    const result=await act('generate',true);assert.doesNotMatch(result.text,/VOID-|isolated-text-token/);
+    assert.equal(calls.length,prior);await set('workflow','');
+  }
+  console.log('S04 S06 S09 · endpoint reuse, clearing credentials and decoded ComfyUI import/save/send checks passed.');
+
+  // A first frame must be shown exactly once even if the next request fails or is stopped.
+  await click(q('clear-references'));await setProvider('gemini','/google/v1beta');await set('prompt','harbor at dusk');
+  await act('save-profile');
+  const clearGallery=async()=>{await click(q('clear'));await confirm();await idle('clear wave gallery');};
+  await clearGallery();
+  for(const [failure,message] of [[429,/配额/],[504,/超时/],['stop',/停止/]]){
+    const before=calls.length;
+    waveReply={at:before+2,failure};
+    await set('count','3');await set('seed','0');await click(q('generate'));
+    if(failure==='stop'){
+      await poll(()=>calls.length===before+2,'second image in flight');
+      await click(q('stop'));await poll(()=>waveReply.closed,'stopped desktop request released');
+    }
+    const result=await idle('partial generation '+failure);
+    assert.equal(calls.length,before+2);
+    assert.match(result.text,message);assert.match(result.text,/1\s*\/\s*3/);
+    assert.equal(await nodeCount(),1);assert.equal(await gallerySize(),1);
+    assert.deepEqual((await download(q('download'),'partial-'+failure+'.png')).bytes,art[2]);await idle('download paid frame');
+    waveReply=null;
+    if(failure===429){
+      assert.equal(await value('count'),'2');
+      await act('generate');assert.equal(calls.length,before+4);assert.equal(await gallerySize(),3);
+      assert.deepEqual(await run(async()=>(await TAImageGallery.list()).map(row=>row.seed).sort()),[0,1,2]);
+    }
+    await clearGallery();
+  }
+  console.log('P01 · quota, timeout and user stop preserve the first decoded image, retry sends only missing frames.');
+
+  await set('count','1');
+  for(const failure of ['stop','invalid']){
+    waveReply={at:calls.length+1,failure};
+    await click(q('generate'));
+    if(failure==='stop'){
+      await poll(()=>calls.length===waveReply.at,'first image in flight');
+      await click(q('stop'));await poll(()=>waveReply.closed,'cancelled initial request closed');
+    }
+    await idle('no session fallback for '+failure,failure==='invalid');
+    assert.equal(await gallerySize(),0);assert.equal(await nodeCount(),0);
+    waveReply=null;
+  }
+  for(const fault of ['quota','abort','read','list']){
+    await run(fault=>{
+      const proto=IDBObjectStore.prototype,put=proto.put,get=proto.get;
+      const target=store=>store.name==='gallery' && store.transaction.db.name==='quilvori-image-drafts';
+      let wrote=false;
+      window.waveFaults=0;
+      window.undoFault=()=>{proto.put=put;proto.get=get;};
+      proto.put=function(...args){
+        if(target(this)){
+          wrote=true;
+          if(fault==='quota'){waveFaults++;throw new DOMException('Fixture quota','QuotaExceededError');}
+          if(fault==='abort'){waveFaults++;this.transaction.abort();return;}
+        }
+        return put.apply(this,args);
+      };
+      proto.get=function(...args){
+        if(target(this) && (fault==='read' || fault==='list' && wrote)){
+          waveFaults++;throw new DOMException('Fixture read','UnknownError');
+        }
+        return get.apply(this,args);
+      };
+    },fault);
+    try{
+      const result=await act('generate');
+      assert.ok(await run(()=>waveFaults>0));
+      assert.equal(result.tone,'warning');assert.doesNotMatch(result.text,/已生成.*草稿|已保存/);
+      assert.equal(await nodeCount(),1);
+      assert.ok(await run(()=>document.querySelector('[data-is=preview][aria-pressed=true]')?.hasAttribute('data-temporary') &&
+        !document.querySelector('[data-is=temporary]').hidden && document.querySelector('[data-is=pin]').hidden));
+      assert.deepEqual((await download(q('download'),'session-'+fault+'.png')).bytes,art[2]);
+      await idle('temporary download during storage failure');
+      if(fault==='read'){
+        await act('remove');
+        assert.equal(await nodeCount(),0);
+        assert.equal(await run(()=>document.querySelector('[data-is=selection]').hidden),true);
+      }
+    }finally{await run(()=>undoFault());}
+    assert.equal(await gallerySize(),fault==='list'?1:0);
+    if(fault==='list'){
+      await run(async()=>{await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);});
+      await closed();await show();assert.equal(await nodeCount(),0);
+    }else if(fault!=='read')await clearGallery();
+  }
+  await set('prompt','stored after recovery');await act('generate');assert.equal(await gallerySize(),1);
+  assert.ok(await run(()=>!document.querySelector('[data-temporary]')));
+  await click(q('close'));await closed();
+  console.log('D05 · quota, transaction abort, unavailable reads and failed list after commit retain a downloadable session image only in the same library.');
+
+  // D10: import an actual v2 state with the opposing snapshot one hour ahead.
+  for(const target of ['character','world'])for(const stale of [false,true]){
+    const kind=target==='character'?'characters':'worldBooks',field=target==='character'?'avatarAssetId':'coverAssetId';
+    const previous=await run(async(kind,field,stale)=>{
+      const lib=TAStore.emptyLibrary();
+      lib.characters=[{...TACharacterEditor.create(),id:0,name:'Portrait'}];
+      lib.worldBooks=[{id:'0',name:'Cover',entries:[]}];
+      const work=lib[kind][0];
+      const state={drafts:[],records:[],limits:[{kind,id:work.id,keep:1}],versions:[
+        {kind,id:work.id,time:Date.now()+(stale?-1:1)*3600000,reason:'Archive',label:'Other device',value:{...work,name:'Old edition'}}]};
+      const file=await TAFormats.backupBlob(TAFormats.backupOf(lib,state));
+      const backup=await TABackupPreview.prepare(file,{revision:TALibraryDB.revision(),indexed:true});
+      const {candidate,expectedState,token}=await backup.resolve('replace');
+      await TAUI.commitLibrary(candidate,[],false,null,{transfer:TAWorkBackup.transfer({token},expectedState,'replace'),resetWorldEditors:true});
+      TAUI.state.sel.character='0';TAUI.state.sel.book=0;TAUI.state.cardView='edit';
+      TAUI.go(kind==='characters'?'characters':'lore');
+      const canvas=document.createElement('canvas');canvas.width=256;canvas.height=384;
+      canvas.getContext('2d').fillRect(0,0,256,384);
+      await TAImageGallery.add({dataUrl:canvas.toDataURL()});
+      return {value:TAUI.state.lib[kind][0][field] ?? null,count:(await TAHistory.list(kind,0)).length};
+    },kind,field,stale);
+    assert.equal(previous.count,1);
+    await show();await click(q('adopt'));
+    if(target==='character'){await cropReady();await click(ps('save'));}
+    else await confirm();
+    await closed();await waitUndo();
+    const after=await run(async(kind,field,stale)=>{
+      const live=TAUI.state.lib[kind][0],inventory=await TAHistory.inventory(kind,'0');
+      if(stale){live.name='Later hand edit';TAUI.markDirty(kind,live.id);await TAUI.flush();}
+      return [live[field],inventory.limit,inventory.rows.length,inventory.rows[0].label,TAHistory.snapshotSeq(live),inventory.rows[0].seq];
+    },kind,field,stale);
+    assert.notEqual(after[0],previous.value);
+    assert.deepEqual(after.slice(1,4),[1,1,'']);assert.equal(after[4],after[5]);
+    await run(()=>{for(const toast of document.querySelectorAll('.toast:not([data-toast-id=image-undo])'))toast.dismissToast?.(true);});
+    await click(undo);
+    if(stale){
+      await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>el.textContent.includes('无法直接撤销')),'outdated undo refused');
+      assert.deepEqual(await run((k,f)=>[TAUI.state.lib[k][0][f],TAUI.state.lib[k][0].name],kind,field),[after[0],'Later hand edit']);
+    }else await wait((k,f,old)=>(TAUI.state.lib[k][0][f] ?? null)===old,'future snapshot undo '+kind,kind,field,previous.value);
+  }
+  console.log('D10 · imported future portrait/cover histories, exact seq receipts and guarded stale undo passed.');
+  await waveWindows();
   await webVault();
   assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
   console.log('Verified redaction and downloaded backup, 6 languages × 2 widths × 2 themes, gallery isolation after erase, reload and replacement.');

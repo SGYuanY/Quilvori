@@ -432,6 +432,25 @@
   const sameCatalog=(a,b)=>catalogProtocol(a.protocol)===catalogProtocol(b.protocol) &&
     connectionFields.every(key=>sameField(a,b,key));
   let catalogRevision=0;
+  // This token contains no endpoint, model name, header, or secret. Generation
+  // changes on vault reload. Same-window saves and selections have their own
+  // monotonic revision, including a switch away and back before an await ends.
+  let connectionRevision=0;
+  function connectionIdentity() {
+    return configured()?JSON.stringify([registry().active.id,generation,connectionRevision]):null;
+  }
+  const changedConnection=()=>Object.assign(new Error(tr('文本模型连接已变化，请重新确认提炼范围。')),
+    {code:'connection-changed'});
+  function checkConnection(expected,checkStorage=false) {
+    if(expected===undefined)return;
+    if(expected===null || expected!==connectionIdentity())throw changedConnection();
+    if(checkStorage && codec){
+      // A storage notification can still be queued behind the next microtask.
+      const disk=diskRegistry();
+      if(!persisted || (persisted.index ? !disk.index || disk.raw!==persisted.revision :
+          disk.index || disk.raw!==persisted.raw))throw changedConnection();
+    }
+  }
   function save(next={}) {
     const reg = registry(), prev = reg.active.config;
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
@@ -440,6 +459,7 @@
     if ((selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) && !Object.hasOwn(next,'contextWindow'))
       updated.contextWindow=0;
     if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
+    if(!sameCatalog(prev,updated) || prev.protocol!==updated.protocol || prev.model!==updated.model)connectionRevision++;
     if (!sameCatalog(prev,updated)) { catalogs.delete(reg.active); reg.active.models=[]; catalogRevision++; }
     reg.active.config=updated;
     cacheSelection(reg.active);
@@ -454,6 +474,7 @@
     const reg = registry(), row = reg.profiles.find(p=>p.id===id);
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
     if (!row) throw new Error('请选择模型配置');
+    if(reg.active.id!==row.id)connectionRevision++;
     catalogRevision++;
     reg.active = row; persist(reg);
   }
@@ -463,6 +484,7 @@
     const reg = registry();
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
     catalogRevision++;
+    connectionRevision++;
     reg.active = {id:root.crypto.randomUUID(),name:name.trim(),config:configOf(),models:[]};
     reg.profiles.push(reg.active); persist(reg);
   }
@@ -752,8 +774,9 @@
   async function requestResult(messages, options) {
     const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
-    const config = load(),
-      opts = options || {};
+    const opts=options || {},expected=opts.expectedConnection;
+    checkConnection(expected);
+    const config=load();
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
     const filter=outputProtection(config);
@@ -781,6 +804,7 @@
     const info = capabilities(), outputLimit = tokenLimit(info.maxTokens);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
+    checkConnection(expected,true);
     providers.validateConnection(config);
     const nativeGemini = config.protocol === 'gemini';
     const record = {
@@ -799,7 +823,8 @@
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
       output: "",
-      scope: redact(opts.scopeSummary || tr(images.length ? "本次请求包含本地图片。" : "连接测试，没有发送角色卡或世界书。")),
+      scope: redact(opts.scopeSummary || tr(images.length ? "本次请求包含本地图片。" :
+        !opts.task || opts.task==='test' ? "连接测试，没有发送角色卡或世界书。" : '发送范围未记录。')),
       startedAt: new Date().toISOString(),
     };
     records.push(record);
@@ -824,6 +849,14 @@
       return {text:record.task==='test' ? redactImages(filter.authored(text,true),images) : record.output,echo};
     }
     const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
+    // A desktop Vertex request can be awaiting OAuth inside the transport.
+    // Abort its signal immediately on a recipient change, before its POST.
+    let changed=false;
+    const onConnection=()=>{
+      try{checkConnection(expected,true);}
+      catch{changed=true;activity.close();}
+    };
+    if(expected!==undefined)root.addEventListener?.('quilvori-credential-status',onConnection);
     try {
       const protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
       let result;
@@ -838,6 +871,8 @@
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (payload.length > wireLimit) throw tooLarge(opts.task);
           activity.begin();
+          if(expected!==undefined)opts.beforeSend?.();
+          checkConnection(expected,true);
           const response = await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
@@ -887,7 +922,8 @@
       const partial=publishProgress(true,error.code==='incomplete-output' || error.code==='header-echo');
       if(partial.echo && !activity.signal.aborted && error.code!=='safety-blocked')
         error=Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
-      record.status = activity.signal.aborted && !timeout ? 'cancelled' : 'error';
+      if(changed)error=changedConnection();
+      record.status = activity.signal.aborted && !timeout && !changed ? 'cancelled' : 'error';
       if (timeout === 'first-byte-timeout') record.error = tr('等待接口首个数据包超时。可在模型设置延长空闲等待。');
       else if (timeout === 'idle-timeout') record.error = tr('接收中途超时。接口已停止传输，已收到的内容可在任务记录中查看。');
       else if (record.status === 'cancelled') record.error = tr('已停止，原稿已保留。');
@@ -915,6 +951,7 @@
       wrapped.name = timeout ? 'TimeoutError' : record.status === 'cancelled' ? 'AbortError' : 'Error';
       throw wrapped;
     } finally {
+      if(expected!==undefined)root.removeEventListener?.('quilvori-credential-status',onConnection);
       activity.close();
     }
   }
@@ -1357,7 +1394,7 @@
       controller.abort();
     }
   }
-  async function askJson(task, user, signal) {
+  async function askJson(task, user, signal, options={}) {
     const response = await requestResult(
       [
         { role: "system", content: systemPrompt(task) },
@@ -1366,7 +1403,8 @@
           content: typeof user === "string" ? user : JSON.stringify(user),
         },
       ],
-      { signal, task: "utility", json: true, label: "辅助任务" },
+      {signal,task:options.task || 'utility',json:true,label:options.label || '辅助任务',
+        scopeSummary:options.scopeSummary,expectedConnection:options.expectedConnection,beforeSend:options.beforeSend},
     );
     try {
       const result = parseJson(response.text);
@@ -1411,7 +1449,7 @@
     credentialStatus: () => ({pending:credentialDirty,opening:unlocking,issue:credentialIssue,catalogWarning,locked:!!secured?.locked,
       generation,recoverable:!!damage && !unlocking,recoveryToken:damage?.token ?? null,
       recoveryKind:damage?.kind ?? null,recoveryCount:damage?.count ?? 0}),
-    flushCredentials, retryCredentials, rebuildCredentials,
+    flushCredentials, retryCredentials, rebuildCredentials, connectionIdentity,
     load,
     save,
     configured,

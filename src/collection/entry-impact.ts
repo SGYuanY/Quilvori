@@ -4,7 +4,7 @@ var TAEntryImpact = (() => {
   interface Item {id: Id; name?: string;}
   interface Card extends Item {embeddedBookId?: unknown; source?: unknown;}
   interface Book extends Item {entries?: readonly {id: Id}[];}
-  interface ReplySource {bookId?: unknown; characterId?: unknown; entryIds?: readonly Id[];}
+  interface ReplySource {bookId?: unknown; characterId?: unknown; entryIds?: readonly Id[]; scope?: unknown;}
   interface Library {
     worldBooks?: readonly Book[];
     characters?: readonly Card[];
@@ -106,6 +106,16 @@ var TAEntryImpact = (() => {
     const direct=(rows:Map<string,Direct>)=>Array.from(rows.values(),({id,name,entries})=>({id,name,entryIds:[...entries.values()]}));
     return {quickReplies:direct(quickReplies),cases:direct(cases),characters:[...characters.values()],personas:[...personas.values()]};
   }
+  // The quick-reply editor retains checkbox choices when switching back to
+  // automatic scope. Only a manual selection is an active unsaved reference.
+  function referencesEntries(lib:Library,bookId:Id,entryIds:Iterable<Id>,reply?:ReplySource | null):boolean {
+    const selected=new Set(Array.from(entryIds).filter(isId).map(String));
+    if(!selected.size)return false;
+    const uses=(ids:readonly Id[])=>ids.some(id=>isId(id) && selected.has(String(id)));
+    if(reply && reply.scope!=='relevant' && uses(replyEntries(reply,bookId) ?? []))return true;
+    for(const link of bookLinks(lib,bookId))if('entryIds' in link && uses(link.entryIds))return true;
+    return false;
+  }
   function changedEntries(before:Book,after:Book):Id[] {
     if(!app.TAStore.sameId(before.id,after.id))throw new Error('资料库已变化，请重新打开。');
     const prior=new Map((before.entries || []).map((row,rank)=>[String(row.id),{row,rank}]));
@@ -136,6 +146,6 @@ var TAEntryImpact = (() => {
     for(const [key,{row}] of prior)if(!seen.has(key) || changed.has(key))result.push(row.id);
     return result.concat(added);
   }
-  return {inspect,changedEntries,bookLinks,cardBook,readersByBook,replyMatches,replyEntries};
+  return {inspect,referencesEntries,changedEntries,bookLinks,cardBook,readersByBook,replyMatches,replyEntries};
 })();
 Object.assign(globalThis,{TAEntryImpact});

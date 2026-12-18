@@ -34,7 +34,10 @@
     'credential-unavailable':'无法读写加密凭证，请检查本机安全存储。',
     'profile-invalid':'请检查配置名称和必填项。',
     'profile-changed':'配置已变化，请重新打开工坊。',
+    'connection-changed':'文本模型连接已变化，请重新确认提炼范围。',
     'library-changed':alertChanged,
+    'library-revision':alertChanged,
+    'gallery-changed':'草稿或固定状态已变化，请核对后再删除。',
     'gallery-storage':'无法读写草稿，请检查本机存储空间。',
     'gallery-limit':'草稿空间不足，请取消固定或删除部分图片。',
     'wallpaper-format':'请选择 PNG、JPEG 或 WebP 壁纸。',
@@ -67,6 +70,38 @@
   const fail=code=>{throw Object.assign(new Error(code),{code});};
   let current;
 
+  // Keep the description outside the collapsible picker. A credentials event
+  // can change the notice, but only a new click can confirm a new recipient.
+  function sourceConsent(get,id) {
+    const model=root.NIJANModel;
+    let confirmed=model.connectionIdentity();
+    get('craft').setAttribute('aria-describedby',id);
+    function update() {
+      const connection=model.connectionIdentity();
+      get('source-note').textContent=root.TAUI.t(connection!=null?
+        '仅将勾选的内容交给文本模型提炼。':'未配置文本模型，将在本机拼装提示词。');
+      if(connection!=null && connection!==confirmed)get('sources').open=true;
+      return connection;
+    }
+    function count() {
+      const text=root.TAUI.t('image.sources',{count:get('checks').querySelectorAll('input:checked').length});
+      get('source-count').textContent=get('source-total').textContent=text;
+    }
+    get('checks').onchange=count;
+    root.addEventListener('quilvori-credential-status',update);
+    return {
+      count,
+      ready(){confirmed=update();if(confirmed!=null)get('sources').open=true;},
+      capture(){
+        const expected=update();
+        if(expected!==confirmed)fail('connection-changed');
+        return expected;
+      },
+      changed(){confirmed=update();get('sources').open=true;},
+      close(){root.removeEventListener('quilvori-credential-status',update);},
+    };
+  }
+
   // Keep a one-click undo bound to the exact library, version and assets the author approved.
   function saved(kind,original,updated,message) {
     const ui=root.TAUI, store=root.TAStore, history=root.TAHistory;
@@ -74,10 +109,9 @@
     const field=kind==='characters'?'avatarAssetId':'coverAssetId';
     const image=id=>store.byId(ui.state.lib.assets,id)?.dataUrl;
     const prior=image(before[field]), approved=image(after[field]);
-    // Imported snapshots can have a future date. IndexedDB's sequence records insertion order.
-    const snapshot=history.inventory(kind,before.id).then(list=>list.rows.reduce((n,row)=>Math.max(n,row.seq),0)).catch(()=>null);
+    const seq=history.snapshotSeq(updated);
     offerUndo(message,async()=>{
-      const seq=await snapshot, row=seq!=null && await history.get(seq);
+      const row=seq!=null && await history.get(seq);
       if (owner!==identity() || !row || row.kind!==kind || !store.sameId(row.id,before.id) ||
           !store.sameValue(row.value,before) || !store.sameValue(store.byId(ui.state.lib[kind],after.id),after) ||
           prior!==image(before[field]) || approved!==image(after[field])) fail('library-changed');
@@ -101,7 +135,7 @@
       const ui=root.TAUI, lib=ui.state.lib, actions=root.TALibraryActions;
       if (identity()!==owner || !root.TAStore.sameValue(root.TAStore.byId(lib.assets,approved.id),approved)) fail('library-changed');
       const plan=actions.plan(lib,'assets',approved.id);
-      if (plan.refs.length) fail('library-changed');
+      if (plan.refs.length || root.TAThemeWorkshop?.referencesAsset(approved.id)) fail('library-changed');
       const {library,trash}=actions.remove(lib,plan);
       await ui.commitLibrary(library,[],false,null,{trash:{add:trash}});
     });
@@ -196,8 +230,10 @@
             <details class="is-sources" data-is="sources">
               <summary>${label('提炼素材')}<span data-is="source-count"></span>${icon('chevron')}</summary>
               <div data-is="checks">${world || wallpaper?'<div data-is="book-checks"></div>':''}</div>
-              <p class="is-note" data-is="source-note"></p>
             </details>
+            <p class="is-note" data-is="source-info" id="is-source-info">
+              <span data-is="source-note"></span> <strong data-is="source-total"></strong>
+            </p>
             <div class="is-row">
               ${field('提示词风格',select('style',[['natural','自然语言'],['tags','标签式']]),'is-grow')}
               ${button('craft',wallpaper?'提炼场景氛围提示词':'从外貌档案或设定提炼提示词','btn-small','quick')}
@@ -263,6 +299,7 @@
         ${button('stop','停止生成','btn-danger')}${button('generate','开始生成','btn-primary','quick')}
       </footer>`;
     const get=key=>dialog.querySelector(`[data-is="${key}"]`);
+    const consent=sourceConsent(get,'is-source-info');
     const value=key=>get(key).value.trim(), set=(key,v)=>{get(key).value=v??'';};
     const show=(key,visible)=>{(get(key).closest('label') || get(key)).hidden=!visible;};
     const status=(text='',tone='')=>{get('status').textContent=text; get('status').dataset.tone=tone;};
@@ -285,7 +322,8 @@
       controller?.abort(); dismiss?.();
       if (dialog.open) dialog.close();
       if (current?.dialog!==dialog) return;
-      current=null;
+      current=null; consent.close();
+      references=[];temporary=[];latest.clear();selected=null;
       for (const key of Object.keys(secrets)) set(key,'');
       dialog.remove();
       (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
@@ -305,8 +343,17 @@
         live(); await action(controller?.signal);
       } catch (err) {
         if (!mounted()) return;
-        const code=controller?.signal.aborted || err?.name==='AbortError'?'cancelled':String(err?.code || err?.message || '');
-        status(t(errorKey(code)),code==='cancelled'?'':'error');
+        const code=typeof err?.code==='string'?err.code:
+          controller?.signal.aborted || err?.name==='AbortError'?'cancelled':String(err?.message || '');
+        if (code==='connection-changed') consent.changed();
+        if (code==='profile-changed') {
+          await client.refresh();
+          if (!mounted()) return;
+          loadProfile(client.active());
+        }
+        const message=code==='profile-changed'?(client.locked()?errors['credential-unavailable']:'生图配置已刷新，请核对后重试。'):errorKey(code);
+        status(t(message),
+          code==='cancelled'?'':code==='connection-changed'?'warning':'error');
         if (/invalid-(url|header|key|service-account|vertex|workflow)|no-model|auth-failed|profile-/.test(code)) {
           get('config').open=true; get('body').scrollTop=0;
         }
@@ -353,22 +400,18 @@
       });
     }
     const provider=()=>providers.getProvider(value('provider'));
-    const session=()=>({profileId:profile?.id,clearSecrets:get('clearSecrets').checked});
-    function checkPrivate(text) {
-      const formatted=/-----BEGIN (?:RSA )?PRIVATE KEY-----|\b(?:authorization|private_key|api[_-]?key|access_token)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?[A-Za-z0-9_./+-]{8,}/i;
-      const entered=[value('key'),value('vertexProxyKey'),value('vertexServiceAccount')];
-      const headers=value('customHeaders').split(/\r?\n/).map(line=>line.slice(line.indexOf(':')+1).trim());
-      if (formatted.test(text) || [...entered,...headers,...client.secrets()].some(key=>key?.length>=8 && text.includes(key)))
-        fail('unsafe-input');
-    }
-    function config() {
-      const providerId=value('provider'), model=value('model');
+    const session=()=>({profileId:profile?.id,revision:profile?.revision,clearSecrets:get('clearSecrets').checked});
+    function enteredCredentials() {
       const customHeaders=value('customHeaders').split(/\r?\n/).filter(line=>line.trim()).map(line=>{
         const split=line.indexOf(':');
         if (split<1) fail('invalid-header');
         return {name:line.slice(0,split).trim(),value:line.slice(split+1).trim()};
       });
-      const result={providerId,model,customHeaders};
+      return {key:value('key'),vertexProxyKey:value('vertexProxyKey'),vertexServiceAccount:value('vertexServiceAccount'),customHeaders};
+    }
+    function config(credentials=enteredCredentials()) {
+      const providerId=value('provider'), model=value('model');
+      const result={providerId,model,customHeaders:credentials.customHeaders};
       if (providerId==='vertexai') {
         const vertexAuthMode=value('vertexAuthMode');
         result.vertexAuthMode=vertexAuthMode;
@@ -380,7 +423,8 @@
         }
       } else Object.assign(result,{baseUrl:value('baseUrl'),key:value('key')});
       if (providerId==='comfyui') {
-        result.workflow=value('workflow'); checkPrivate(result.workflow);
+        result.workflow=value('workflow');
+        if (result.workflow) client.checkWorkflow(result.workflow,credentials);
         result.bindings=Object.fromEntries(bindings.map(([key])=>[key,value('bind-'+key)]).filter(([,path])=>path));
       }
       return result;
@@ -391,10 +435,8 @@
     const secrets={key:'hasKey',vertexServiceAccount:'hasAccount',vertexProxyKey:'hasProxyKey',customHeaders:'hasHeaders'};
     function credentials(wipe=false) {
       const stored=profile?.config;
-      const same=stored?.providerId===value('provider') && (stored.providerId==='vertexai'
-        ? (stored.vertexAuthMode || 'express')===value('vertexAuthMode') &&
-          (stored.vertexAuthMode!=='proxy' || stored.vertexProxyUrl===value('vertexProxyUrl'))
-        : (stored.baseUrl || provider().baseUrl)===value('baseUrl'));
+      const same=providers.sameCredentialScope(stored,{providerId:value('provider'),baseUrl:value('baseUrl'),
+        vertexAuthMode:value('vertexAuthMode'),vertexProxyUrl:value('vertexProxyUrl')});
       const reuse=same && !get('clearSecrets').checked;
       for (const [key,flag] of Object.entries(secrets)) {
         if (wipe) set(key,'');
@@ -459,12 +501,13 @@
     get('clearSecrets').onchange=()=>credentials();
     get('name').oninput=get('model').oninput=summary;
     get('save-profile').onclick=()=>run(async()=>{
-      const row=await client.save({id:profile?.id,name:value('name') || t(provider().label),config:config(),clearSecrets:get('clearSecrets').checked});
+      const row=await client.save({id:profile?.id,revision:profile?.revision,name:value('name') || t(provider().label),
+        config:config(),clearSecrets:get('clearSecrets').checked});
       live(); loadProfile(row); status(t('生图配置已保存。'),'ok');
     });
     get('remove-profile').onclick=()=>run(async()=>{
       if (!profile || !await review('删除此配置及其凭证？',[],profile.name,true)) return;
-      live(); await client.remove(profile.id); live(); loadProfile(client.active()); status(t('生图配置已删除。'),'ok');
+      live(); await client.remove(profile.id,profile.revision); live(); loadProfile(client.active()); status(t('生图配置已删除。'),'ok');
     });
     get('connect').onclick=()=>run(async signal=>{
       const {models,samplers}=await client.connect(config(),{signal,...session()});
@@ -482,8 +525,7 @@
       if (!file) return;
       if (file.size>1024*1024) fail('invalid-workflow');
       const source=await file.text(); live();
-      try { JSON.parse(source); } catch { fail('invalid-workflow'); }
-      checkPrivate(source); set('workflow',source);
+      client.checkWorkflow(source,enteredCredentials()); set('workflow',source);
       status(t('工作流导入后，请核对所有节点与参数再生成。'));
     });
 
@@ -498,7 +540,6 @@
     if (sources.length) sourceList.insertAdjacentHTML('beforeend',`<strong>${label('已保存的参考档案')}</strong>`+
       sources.map(row=>checkSource('writing',row.id,row.name,false,true)).join(''));
     const chosen=type=>[...sourceList.querySelectorAll(`[data-${type}]:checked`)].map(node=>node.dataset[type]);
-    sourceList.onchange=()=>{get('source-count').textContent=t('image.sources',{count:sourceList.querySelectorAll('input:checked').length});};
     let scene=world?original:null;
     function showSources() {
       if (wallpaper) scene=structuredClone(store.byId(ui.state.lib.worldBooks,get('world-book').value));
@@ -508,8 +549,9 @@
           item.comment || item.content.slice(0,55),world && store.sameId(item.id,ui.state.sel.entry),true)).join('');
       const available=!!sourceList.querySelector('input');
       show('sources',available); show('style',available); show('craft',available);
-      get('sources').open=available && (sources.length>0 || world || wallpaper);
-      sourceList.onchange();
+      show('source-info',available);
+      get('sources').open=available && (root.NIJANModel.configured() || sources.length>0 || world || wallpaper);
+      consent.count();
     }
     if (wallpaper) {
       set('world-book',store.byId(ui.state.lib.worldBooks,worldBookId)?.id);
@@ -520,21 +562,8 @@
       if (kind) currentTarget();
       if (wallpaper && scene && !store.sameValue(store.byId(ui.state.lib.worldBooks,scene.id),scene)) fail('sync.staleWork');
     }
-    // A stored text profile can finish unlocking or change in another window.
-    // A click made under a local-only notice must never send the passages out.
-    let textGeneration;
-    function sourceNotice() {
-      const model=root.NIJANModel, before=textGeneration;
-      textGeneration=model.configured()?model.credentialStatus().generation:null;
-      get('source-note').textContent=t(textGeneration!=null?'仅将勾选的内容交给文本模型提炼。':'未配置文本模型，将在本机拼装提示词。');
-      return before!==textGeneration;
-    }
     get('craft').onclick=()=>run(async signal=>{
-      await root.NIJANModel.ready; live();
-      if (sourceNotice() && textGeneration!=null) {
-        get('sources').open=true; status(get('source-note').textContent);
-        return;
-      }
+      const expectedConnection=consent.capture(),credentials=enteredCredentials();
       verifySource();
       const fields=chosen('field'), writingReferences=chosen('writing').map(id=>{
         const row=store.byId(sources,id);
@@ -545,7 +574,7 @@
         character:character?original:undefined,fields,writingReferences,
         world:scene && fields.includes('description')?scene:undefined,
         entries:scene?chosen('entry').map(id=>store.byId(scene.entries,id)):[],
-        style:value('style'),signal,
+        style:value('style'),signal,expectedConnection,credentials,
       });
       live(); verifySource();
       const suffix=wallpaper?(value('style')==='tags'?', ':' ')+t('宽幅构图，环境光影，层次分明，为聊天气泡留出简洁的背景。'):'';
@@ -627,10 +656,10 @@
     get('lock').onchange=()=>{
       set('seed',get('lock').checked?value('seed') || crypto.getRandomValues(new Uint32Array(1))[0]:'');
     };
-    function parameters() {
+    function parameters(credentials) {
       const prompt=value('prompt'), negativePrompt=value('negativePrompt');
       if (!prompt) fail('no-prompt');
-      checkPrivate(prompt); checkPrivate(negativePrompt);
+      client.assertSafe(prompt,credentials); client.assertSafe(negativePrompt,credentials);
       checkCount(references.length);
       const params={prompt,negativePrompt,references,aspectRatio:value('aspectRatio'),count:Number(value('count')),
         transparent:!get('transparent').closest('label').hidden && get('transparent').checked,
@@ -668,13 +697,13 @@
       node.onclick=()=>{if (!working && !dismiss && node.isConnected) choose(draft);};
       return node;
     }
-    async function paintGallery(id=selected?.id) {
-      const rows=await gallery.list(); live();
+    function renderGallery(rows,id,unavailable=false) {
+      live();
       const drafts=[...rows,...temporary].filter(row=>raster(row.dataUrl));
       const grid=get('gallery');
       grid.replaceChildren(); grid.hidden=!drafts.length;
       get('clear').disabled=!drafts.length; get('empty').hidden=!!drafts.length;
-      get('quota').textContent=rows.length+' / '+gallery.limits.count;
+      get('quota').textContent=unavailable?'':rows.length+' / '+gallery.limits.count;
       get('temporary').hidden=!temporary.length;
       let index=0;
       for (const recent of [true,false]) {
@@ -687,30 +716,68 @@
       }
       choose(drafts.find(row=>row.id===id) || drafts[0]);
     }
-    get('generate').onclick=()=>run(async signal=>{
-      if (kind) currentTarget();
-      const images=await client.generate(config(),parameters(),{signal,...session()});
-      live();
-      lock(true); status(t('正在保存草稿…'));
-      let next;
-      try { next=await gallery.add(images); }
+    async function paintGallery(id=selected?.id) {
+      try { renderGallery(await gallery.list(),id); }
       catch (error) {
-        if (error.code!=='gallery-limit') throw error;
-        next=[];
+        if (error.code!=='gallery-storage') throw error;
+        await client.assertLibrary(owner);
+        renderGallery([],id,true);
+        status(t(errors['gallery-storage']),'warning');
+      }
+    }
+    async function deliver(images,credentials,partial,total) {
+      // A stopped serial request can still have fully decoded earlier frames.
+      // The save itself is a separate, non-cancellable step.
+      controller=null; live(); lock(true); status(t('正在保存草稿…'));
+      await client.assertLibrary(owner); live(); client.assertResults(images);
+      let next=[],rows=[],readFailed=false,problem;
+      try { next=await gallery.add(images,credentials); }
+      catch (error) {
+        if (!['gallery-limit','gallery-storage'].includes(error.code)) throw error;
+        problem=error.code;
       }
       live();
-      // A full pinned gallery must not discard a paid result before it can be
-      // reviewed. Unstored images live only until this sheet closes or regenerates.
-      temporary=images.filter(image=>!next.some(row=>row.seed===image.seed && row.dataUrl===image.dataUrl))
+      try { rows=await gallery.list(); }
+      catch (error) {
+        if (error.code!=='gallery-storage') throw error;
+        problem=error.code; readFailed=true;
+      }
+      live(); await client.assertLibrary(owner); live(); client.assertResults(images);
+      // At most four verified frames can belong to this generation. Discard
+      // the previous in-memory previews and never count them as durable rows.
+      const persisted=new Set(rows.map(row=>row.id));
+      const stored=next.filter(row=>persisted.has(row.id));
+      temporary=images.filter(image=>!stored.some(row=>row.seed===image.seed && row.dataUrl===image.dataUrl))
         .map(image=>({...image,id:store.uid('preview'),temporary:true}));
-      const batch=[...next,...temporary];
+      const batch=[...stored,...temporary];
       latest=new Set(batch.map(row=>row.id));
-      await paintGallery(batch[0]?.id);
+      renderGallery(rows,batch[0]?.id,readFailed);
       get('config').open=false;
       get('gallery').scrollTop=0; get('body').scrollTop=0;
       if (matchMedia('(max-width: 830px)').matches) get('proof').scrollIntoView({block:'start'});
-      if (temporary.length) status(t(errors['gallery-limit']),'warning');
-      else status(t('image.generated',{count:next.length}),'ok');
+      const notes=[];
+      if (partial) {
+        const remaining=total-images.length;
+        if (remaining>0) {
+          set('count',remaining);
+          if (get('lock').checked) set('seed',(images.at(-1).seed+1)>>>0);
+        }
+        notes.push(t('image.partial',{done:images.length,total,reason:t(errorKey(partial))}));
+      }
+      if (temporary.length) notes.push(t(problem==='gallery-storage'?
+        '草稿存储异常，请在关闭前下载本轮图片。':errors['gallery-limit']));
+      status(notes.join(' ') || t('image.generated',{count:stored.length}),notes.length?'warning':'ok');
+    }
+    get('generate').onclick=()=>run(async signal=>{
+      if (kind) currentTarget();
+      const credentials=enteredCredentials(),params=parameters(credentials);
+      let images,partial;
+      try { images=await client.generate(config(credentials),params,{signal,...session(),credentials}); }
+      catch (error) {
+        if (!error.partial?.length) throw error;
+        images=error.partial; partial=error.code;
+      }
+      await deliver(images,credentials,partial,params.count);
     },'正在生成图片…',true);
     get('stop').onclick=()=>{controller?.abort(); get('stop').disabled=true;};
     get('clear').onclick=()=>run(async()=>{
@@ -719,11 +786,24 @@
       status(t('生图草稿已清空。'),'ok');
     });
     get('remove').onclick=()=>run(async()=>{
-      if (!selected || selected.pinned && !await review('删除这张固定草稿？',[[selected.dataUrl,'已选草稿']],'',true)) return;
-      live();
-      if (selected.temporary) temporary=temporary.filter(row=>row!==selected);
-      else await gallery.remove(selected.id);
-      await paintGallery();
+      if (!selected) return;
+      if (selected.temporary) {
+        temporary=temporary.filter(row=>row!==selected);
+        return paintGallery();
+      }
+      for (let attempt=0;attempt<2;attempt++) {
+        const expected=selected;
+        if (expected.pinned && !await review('删除这张固定草稿？',[[expected.dataUrl,'已选草稿']],'',true)) return;
+        live();
+        try { await gallery.remove(expected.id,expected); return paintGallery(); }
+        catch (error) {
+          if (error.code!=='gallery-changed') throw error;
+          await paintGallery(expected.id);
+          status(t(errors['gallery-changed']),'warning');
+          if (expected.pinned || !selected?.pinned || expected.id!==selected.id ||
+            expected.dataUrl!==selected.dataUrl || expected.createdAt!==selected.createdAt) return;
+        }
+      }
     });
     get('pin').onclick=()=>run(async()=>{
       if (!selected || selected.temporary) return;
@@ -745,9 +825,9 @@
     };
     async function checkedDraft(row=selected) {
       if (!row || !raster(row.dataUrl) || !await root.TAPortraitImage.readable(row.dataUrl)) fail('invalid-image');
-      const rows=await gallery.list();
-      live();
-      const exists=row.temporary?temporary.includes(row):rows.some(item=>item.id===row.id && item.dataUrl===row.dataUrl);
+      const exists=row.temporary?temporary.includes(row):
+        (await gallery.list()).some(item=>item.id===row.id && item.dataUrl===row.dataUrl);
+      await client.assertLibrary(owner); live();
       if (!exists || row!==selected) fail('stale-draft');
       return row;
     }
@@ -827,8 +907,8 @@
     };
     current={dialog,close}; document.body.append(dialog); dialog.showModal();
     return run(async()=>{
-      await Promise.all([client.ready,root.NIJANModel.ready]); live();
-      sourceNotice();
+      await Promise.all([client.refresh(),root.NIJANModel.ready]); live();
+      consent.ready();
       loadProfile(client.active()); get('config').open=!profile;
       set('aspectRatio',world || wallpaper?'16:9':character?'2:3':'1:1'); changeSize();
       if (!wallpaper) set('kind',character?'avatar':'background');
@@ -836,5 +916,5 @@
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey};
+  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent};
 })(globalThis);

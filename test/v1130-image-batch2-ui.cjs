@@ -409,7 +409,7 @@ async function exercise(){
   await fs.mkdir(path.join(reader,'themes'));
   const settings=path.join(reader,'settings.json'),initialSettings='{"extension_settings":{"test_field":42}}';
   await fs.writeFile(settings,initialSettings);
-  const syncPack=async(mode,names)=>{
+  const syncPack=async(mode,names,copy=null)=>{
     const id=k=>'#st-sync [data-st-sync="'+k+'"]';
     const done=async kind=>{
       await wait(()=>document.querySelector('#st-sync')?.getAttribute('aria-busy')==='false','local ST preview');
@@ -418,13 +418,13 @@ async function exercise(){
       },id('status'));
       if(kind)assert.equal(state,kind,message);else assert.notEqual(state,'error',message);
     };
-    await run(()=>{
+    await run(copy=>{
       const bundle=document.querySelector('#st-bundle');
       for(let el=bundle;el;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
       // A linked world book may have an older independent pack. Sync only this character's chosen pack.
-      const packId=TAStore.byId(TAUI.state.lib.characters,0).stickerPackId;
+      const packId=TAStore.byId(TAUI.state.lib.characters,copy?.card ?? 0).stickerPackId;
       for(const box of bundle.querySelectorAll('[data-pack]'))if(box.checked!==TAStore.sameId(box.value,packId))box.click();
-    });
+    },copy);
     assert.ok((await text('#st-bundle [data-files]')).includes(mode==='chat'?'joy.png':'joy-2.png'));
     if(mode==='sprites')await check('#st-bundle [data-sync-expressions]');
     await click('#st-bundle [data-install]');await done();
@@ -437,10 +437,10 @@ async function exercise(){
     await click(id('apply'));await done('success');
     const dir=path.join(reader,'characters','星遥'),card=path.join(reader,'characters','星遥.png');
     assert.deepEqual((await fs.readdir(dir)).sort(),[...names].sort());
-    const expected=await run(()=>{
-      const lib=TAUI.state.lib,pack=TAStore.byId(lib.stickerPacks,lib.characters[0].stickerPackId);
+    const expected=await run(copy=>{
+      const lib=TAUI.state.lib,pack=TAStore.byId(lib.stickerPacks,copy?.pack ?? lib.characters[0].stickerPackId);
       return Object.fromEntries(pack.stickers.map(row=>[TAStBundle.expressionFilename(row),row.dataUrl.split(',')[1]]));
-    });
+    },copy);
     for(const name of names)assert.ok((await fs.readFile(path.join(dir,name))).equals(Buffer.from(expected[name],'base64')),name);
     const ext=JSON.parse(await fs.readFile(settings,'utf8')).extension_settings;
     assert.equal(ext.test_field,42);
@@ -451,6 +451,7 @@ async function exercise(){
       require('../js/png');
       const data=TAPng.cardVariants(await fs.readFile(card)).chara.data;
       assert.ok(data.extensions.regex_scripts.some(rule=>rule.replaceString.includes('joy.png')));
+      if(copy)assert.deepEqual(data.extensions.regex_scripts.map(row=>row.id),[copy.native]);
       assert.ok(data.character_book.entries.some(entry=>entry.content.includes('[表情:joy]')));
       assert.equal(ext.expressions,undefined);
     }
@@ -935,6 +936,337 @@ async function exercise(){
     if(!erase)assert.ok(await original());
   }
   assert.ok(await run(()=>!TAUI.state.lib.stickerPacks.length && !TAUI.state.lib.characters.length && TAImageClient.active()?.hasKey));
+  // Fresh copies keep the fixture's numeric IDs and original portrait. Isolate
+  // each undo scenario with a real, committed library and a separate snapshot budget.
+  async function freshBatch({bound=false,future=false}={}){
+    await run(async(bound,future,profile)=>{
+      const lib=structuredClone(window.beforeBatch);
+      lib.regexScripts=[];lib.quickReplySets=[];
+      if(!bound){
+        lib.stickerPacks=[];delete lib.characters[0].stickerPackId;delete lib.worldBooks[0].stickerPackId;
+      }
+      await TAUI.commitLibrary(lib,[],true);
+      if(future){
+        const state={drafts:[],records:[],limits:[{kind:'characters',id:0,keep:1}],versions:[{
+          kind:'characters',id:0,value:{...lib.characters[0],name:'Future edition'},label:'Imported',reason:'Archive',time:Date.now()+3600000}]};
+        const file=await TAFormats.backupBlob(TAFormats.backupOf(lib,state));
+        const session=await TABackupPreview.prepare(file,{revision:TALibraryDB.revision(),indexed:true});
+        const {candidate,expectedState,token}=await session.resolve('replace');
+        await TAUI.commitLibrary(candidate,[],false,null,{transfer:TAWorkBackup.transfer({token},expectedState,'replace'),resetWorldEditors:true});
+      }
+      await TAImageClient.select(profile);
+      TAUI.state.sel.character='0';TAUI.state.sel.book='0';TAUI.state.cardView='edit';TAUI.go('characters');TAUI.renderStage();
+      window.waveBase=structuredClone(TAUI.state.lib);
+    },bound,future,profiles.novel);
+  }
+  const clearToasts=()=>run(()=>{for(const el of document.querySelectorAll('.toast'))el.dismissToast?.(true);});
+  async function expectBlocked(button){
+    await run(()=>{for(const el of document.querySelectorAll('.toast:not([data-toast-id])'))el.dismissToast?.(true);});
+    await click(button);
+    await wait(()=>[...document.querySelectorAll('.toast:not(.toast-leaving) .toast-message')]
+      .some(el=>el.textContent.includes('无法直接撤销')),'guarded undo warning');
+  }
+  async function makeBatch(labels,{link=false,replace=false}={}){
+    await openPack();await choose(labels);
+    if(link){
+      await interact(ix('pack-mode'),'both');await interact(ix('target'),'0');await idle();await check(ix('link'));
+    }
+    if(replace)await interact(ix('strategy'),'replace');
+    await act(ix('generate'));
+    assert.deepEqual(await status(),Object.fromEntries(labels.map(label=>[label,'done'])));
+    assert.ok(await run(()=>document.querySelector('dialog.expression-panel[open] [data-ix=adopt]')?.disabled===false),
+      'completed batch must keep a live adoption control');
+  }
+  const commitBatch=async()=>{await click(ix('adopt'));await confirm();await adopted();};
+  const seedGallery=()=>run(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=128;canvas.height=96;
+    const c=canvas.getContext('2d');c.fillStyle='#417196';c.fillRect(0,0,90,90);
+    await TAImageGallery.add({dataUrl:canvas.toDataURL(),seed:42});
+  });
+
+  await freshBatch({future:true});await seedGallery();
+  await makeBatch(['joy','anger']);
+  await click(ix('config'));await visible('dialog.image-studio:not(.expression-panel)[aria-busy=false]');
+  assert.equal(await run(()=>document.querySelector('dialog.expression-panel').getAttribute('aria-busy')),'true',
+    'keep the parent busy until the child closes and its profile refresh finishes');
+  await click(is('clear'));await visible(review+' '+is('confirm'));await click(is('confirm'));
+  await visible('dialog.image-studio:not(.expression-panel)[aria-busy=false]');
+  await click(is('close'));await absent('dialog.image-studio:not(.expression-panel)');await idle();
+  assert.deepEqual(await status(),{joy:'done',anger:'done'});
+  assert.equal(await run(async()=>(await TAImageGallery.list()).length),0);
+  await run(()=>{
+    const save=TAStore.save;
+    TAStore.save=async()=>{TAStore.save=save;throw Object.assign(Error('same library conflict'),{code:'library-changed'});};
+  });
+  await click(ix('adopt'));await confirm();await idle();
+  assert.deepEqual(await status(),{joy:'done',anger:'done'});
+  await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.match(await text(ix('status')),/资料库已变化/);
+  await commitBatch();
+  assert.deepEqual(await run(async()=>{
+    const inventory=await TAHistory.inventory('characters','0');
+    const live=TAUI.state.lib.characters[0];
+    return [TAUI.state.lib.stickerPacks[0].stickers.length,inventory.limit,inventory.rows.length,
+      inventory.rows[0].reason,TAHistory.snapshotSeq(live)===inventory.rows[0].seq];
+  }),[2,1,1,'采纳所选表情',true]);
+  await click(undo);await wait(()=>!TAUI.state.lib.stickerPacks.length && TAStore.sameValue(TAUI.state.lib.characters,waveBase.characters),
+    'exact expression undo after a gallery clear and a future import');
+  await freshBatch({future:true});await makeBatch(['neutral']);await commitBatch();
+  await run(async()=>{const card=TAUI.state.lib.characters[0];card.description='Later hand edit';TAUI.markDirty('characters',0);await TAUI.flush();});
+  await expectBlocked(undo);
+  assert.deepEqual(await run(()=>[TAUI.state.lib.characters[0].description,TAUI.state.lib.stickerPacks.length]),['Later hand edit',1]);
+  console.log('D02 D10 · nested gallery clear, same-library conflict, exact future-snapshot undo and later edits passed.');
+
+  await freshBatch({bound:true});
+  await run(async()=>{
+    for(const kind of ['characters','worldBooks']){
+      await TAHistory.save(kind,TAUI.state.lib[kind][0],'Original manuscript');
+      await TAHistory.clean(TAHistory.cleanupPlan(await TAHistory.inventory(kind,'0'),1));
+    }
+    const next=structuredClone(TAUI.state.lib);
+    next.characters[0].description='Newer text';next.worldBooks[0].description='Updated world';
+    await TAUI.commitLibrary(next);TAUI.renderStage();
+  });
+  async function checkManuscript(){
+    const intact=await run(async()=>{
+      const {library,state}=await TALibraryDB.workingState(true);
+      const exported=TAFormats.readBackup(JSON.parse(await (await TAFormats.backupBlob(TAFormats.backupOf(library,state))).text()));
+      const versions=exported.workState.versions;
+      for(const kind of ['characters','worldBooks']){
+        const [version]=await TAHistory.list(kind,'0'),live=library[kind][0];
+        if(version?.label!=='Original manuscript' || !TAHistory.diff(version.value,live).length ||
+          !TAStore.sameValue(version.value,waveBase[kind][0]) || (await TAHistory.inventory(kind,0)).limit!==1)return false;
+      }
+      return versions.length===2 && versions.every(row=>row.label==='Original manuscript');
+    });
+    assert.ok(intact,'a pack-only edit must not consume the character or book history budget');
+  }
+  for(let round=0;round<2;round++){
+    await makeBatch(['joy'],{replace:true});await commitBatch();await checkManuscript();
+    assert.ok(await run(()=>TAUI.state.lib.stickerPacks[0].stickers[0].dataUrl!==waveBase.stickerPacks[0].stickers[0].dataUrl));
+    await click(undo);
+    await wait(()=>TAStore.sameValue(TAUI.state.lib.stickerPacks,waveBase.stickerPacks),'exact replacement bytes restored');
+    await checkManuscript();
+  }
+  await run(async()=>{
+    const [row]=await TAHistory.list('characters',0);await TAHistory.restore(row,TAUI.state.lib.characters[0]);
+  });
+  assert.ok(await run(()=>TAUI.state.lib.characters[0].description===waveBase.characters[0].description));
+  console.log('D11 · two replacement and rollback cycles retain both manual snapshots, v2 versions and restorable text.');
+
+  for(const use of ['selected','saved','removed','none']){
+    await freshBatch();await makeBatch(['neutral'],{link:true});await commitBatch();
+    const entryId=await run(()=>TAUI.state.lib.worldBooks[0].entries.at(-1).id);
+    if(use==='selected' || use==='removed'){
+      await go('quick');await interact('[data-ref-world]','0');await interact('[data-ref-scope]','selected');
+      const control='.reply-entry-choices input[value="'+entryId+'"]';
+      await check(control);
+      if(use==='removed')await check(control,false);
+    }else if(use==='saved'){
+      await run(async id=>{
+        const set={id:0,name:'Reading',replies:[],workSource:{bookId:'0',entryIds:[id]}};
+        await TAUI.commitLibrary({...TAUI.state.lib,quickReplySets:[set]});
+      },entryId);
+    }
+    if(use==='selected' || use==='saved'){
+      await expectBlocked(undo);
+      assert.ok(await run(id=>{
+        const {lib,replyReference}=TAUI.state;
+        return !!TAStore.byId(lib.worldBooks[0].entries,id) && TAStore.hasReplySources(lib,replyReference) &&
+          lib.regexScripts.length===1 && lib.stickerPacks.length===1;
+      },entryId));
+      if(use==='selected')assert.ok(await checked('.reply-entry-choices input[value="'+entryId+'"]'));
+    }else{
+      await click(undo);
+      await wait(()=>!TAUI.state.lib.stickerPacks.length && !TAUI.state.lib.regexScripts.length &&
+        TAStore.sameValue(TAUI.state.lib.worldBooks,waveBase.worldBooks),'unused rule removed');
+    }
+  }
+  console.log('D16 · temporary and saved quick replies block undo, cleared and unused references allow it.');
+
+  // Replace only the native file picker. The backup worker, review dialog,
+  // transaction, readback and history restoration use the application code.
+  async function restoreBackup(action,copy=false){
+    await go('backup');
+    const revision=await run(()=>{
+      const original=TAUI.pickFile;
+      TAUI.pickFile=async()=>{TAUI.pickFile=original;return new File([window.waveBackup],'wave.json',{type:'application/json'});};
+      return TALibraryDB.revision();
+    });
+    await click('#load-backup');await visible('#modal-root [data-act=replace]');
+    if(copy){
+      const chosen=await run(()=>{
+        const copied=new Set();
+        for(const row of document.querySelectorAll('[data-merge-choice]')){
+          const [,address]=JSON.parse(row.dataset.mergeChoice),kind=address[0];
+          if(!['characters','worldBooks','stickerPacks','regexScripts'].includes(kind))continue;
+          row.value='copy';if(row.value!=='copy')throw Error('Unavailable copy');
+          row.dispatchEvent(new Event('change',{bubbles:true}));copied.add(kind);
+        }
+        return [...copied].sort();
+      });
+      assert.deepEqual(chosen,['characters','regexScripts','stickerPacks','worldBooks']);
+    }
+    await click('#modal-root [data-act='+action+']');await absent('#modal-root.show');
+    if(action!=='no')await wait(seq=>TALibraryDB.revision()>seq && TAUI.state.save==='saved' &&
+      !!document.querySelector('[data-restore-verification]'),'committed '+action,revision);
+  }
+  await freshBatch();
+  await makeBatch(['joy'],{link:true});await commitBatch();
+  await run(()=>{window.waveFirst=structuredClone(TAUI.state.lib);});
+  await makeBatch(['anger'],{link:true});await commitBatch();
+  await run(async()=>{
+    const {library,state}=await TALibraryDB.workingState(true);
+    window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(library,state));
+    const original=waveFirst;
+    original.characters[0].name='Local Rain';original.worldBooks[0].name='Local Book';
+    original.stickerPacks[0].name='Local Pack';original.regexScripts[0].scriptName='Local Display';
+    await TAUI.commitLibrary(original,[],true);TAUI.renderStage();
+  });
+  await restoreBackup('merge',true);
+  const split=await run(()=>{
+    const lib=TAUI.state.lib,copy=k=>lib[k].find(row=>row.backupCopyOf!=null);
+    return {card:copy('characters').id,book:copy('worldBooks').id,script:copy('regexScripts').id,
+      native:copy('regexScripts').stId,pack:copy('stickerPacks').id,original:lib.regexScripts[0].stId};
+  });
+  assert.notEqual(split.native,split.original);
+  for(const kind of ['current','regexScripts','worldBooks']){
+    const checkedCopy=await run(async(kind,ids)=>{
+      const pick=(key,id)=>TAStore.byId(TAUI.state.lib[key],id);
+      if(kind!=='current'){
+        const id=kind==='regexScripts'?ids.script:ids.book;
+        const history=await TAHistory.list(kind,id);
+        const row=history.find(row=>kind==='regexScripts'?row.value.replaceString.includes('joy.png'):
+          row.value.entries.some(entry=>entry.workSource?.stickerPackId!=null));
+        if(!row)throw Error('Missing copied version '+kind);
+        await TAHistory.restore(row,pick(kind,id));
+        if(!TAStore.sameValue(pick(kind,id),row.value))throw Error('Snapshot restoration drift');
+      }
+      const lib=TAUI.state.lib,card=pick('characters',ids.card),world=pick('worldBooks',ids.book);
+      const script=pick('regexScripts',ids.script),entry=world.entries.find(row=>row.workSource?.stickerPackId!=null);
+      const valid=[entry,script].every(({workSource:src})=>src.characterId===card.id && src.bookId===world.id && src.stickerPackId===ids.pack);
+      const originals=['characters','worldBooks','stickerPacks','regexScripts'].every(key=>TAStore.sameValue(lib[key][0],waveFirst[key][0]));
+      const plan=TAStBundle.plan(lib,card,world,{name:card.name,packs:[ids.pack],expressions:[],quickReplies:[],regexScripts:[ids.script]});
+      const files=await TAStBundle.materialize(plan,TACharacterEditor.makeCardPng);
+      const packet=TAStPack.parse(TAStPack.serialize({files})),bytes=TAStPack.bytes(packet.character);
+      const {scope}=TAStSyncMerge.scopeStickers(bytes,packet.regexScripts,packet.expressions);
+      const data=TAStPack.cardData(bytes).data;
+      return {originals,valid,entry:entry.enabled && TAStore.sameId(script.workSource.entryIds[0],entry.id),
+        counts:[TAStBundle.stickerEntries(lib,lib.worldBooks[0]).size,TAStBundle.stickerEntries(lib,world).size],
+        scripts:scope?.scripts.map(row=>row.id),native:data.extensions.regex_scripts.map(row=>row.id),
+        scoped:plan[0].scopedScripts.length,files:packet.expressions.map(row=>row.name).sort(),
+        manual:scope.manual,active:data.character_book.entries.some(e=>e.enabled && e.content.includes('[表情:joy]')),
+        kept:script.backupCopyOf!=null && world.backupCopyOf!=null};
+    },kind,split);
+    assert.deepEqual(checkedCopy,{originals:true,valid:true,entry:true,counts:[1,1],scripts:[split.native],native:[split.native],
+      scoped:1,files:['anger.png','joy.png'],manual:false,active:true,kept:true},kind+' '+JSON.stringify(checkedCopy));
+  }
+  await run(ids=>{
+    TAUI.state.cardView='edit';TAUI.state.sel.character=ids.card;TAUI.state.sel.book=ids.book;TAUI.go('characters');TAUI.renderStage();
+  },split);
+  await visible('#st-bundle');
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('#st-bundle [data-bundle-regex]:checked')].map(box=>box.value)),[split.script]);
+  await syncPack('chat',['joy.png','anger.png'],split);
+  console.log('D04 · actual v2 merge and restored rule and book retain independent originals, ST pack, scoped script and desktop sync.');
+
+  // A just-adopted background can be in use before the theme has ever been saved.
+  const importTheme=async title=>{
+    await go('themes');
+    await run(title=>{
+      const field=document.querySelector('[data-workshop-file]'),dt=new DataTransfer();
+      dt.items.add(new File([JSON.stringify({name:title,main_text_color:'#ffffff',blur_tint_color:'#102839',blur_strength:2})],
+        'draft.json',{type:'application/json'}));
+      field.files=dt.files;field.dispatchEvent(new Event('change',{bubbles:true}));
+    },title);
+    await wait(title=>document.querySelector('[data-workshop-name]')?.value===title,'imported theme',title);
+  };
+  for(const use of ['unsaved','saved','switched','unused']){
+    await freshBatch();
+    await run(async()=>{
+      const lib=structuredClone(TAUI.state.lib);lib.assets[0].id='portrait';lib.characters[0].avatarAssetId='portrait';
+      lib.assets[1].id=0;await TAUI.commitLibrary(lib);
+    });
+    await seedGallery();await go('assets');await readyStudio('#stage [data-act=image-studio]');
+    await interact(is('kind'),'background');await click(is('asset'));await visible(review);await click(is('confirm'));
+    const button=toastAction('image-undo');
+    await visible(button);
+    const asset=await run(()=>TAUI.state.lib.assets[0].id);
+    await importTheme('Theme '+use);
+    if(use!=='unused'){
+      await interact(bg,asset);
+      assert.ok(await run(id=>TAThemeWorkshop.unsaved() && TAThemeWorkshop.referencesAsset(id) &&
+        document.querySelector('[data-workshop-preview]').style.backgroundImage.includes(TAStore.byId(TAUI.state.lib.assets,id).dataUrl),asset));
+      if(use==='switched'){
+        await interact(bg,'0');
+        assert.ok(await run(()=>TAThemeWorkshop.referencesAsset(0) && TAThemeWorkshop.referencesAsset('0')));
+      }
+    }
+    const saveTheme=async()=>{
+      await click('[data-workshop-save]');
+      await wait(()=>!TAThemeWorkshop.unsaved() && TAUI.state.lib.themes.some(theme=>theme.kind==='sillytavern'),'theme saved');
+    };
+    if(use==='saved')await saveTheme();
+    if(['unsaved','saved'].includes(use)){
+      await expectBlocked(button);
+      assert.equal(await value(bg),asset);
+      if(use==='unsaved')await saveTheme();
+      assert.ok(await run(async id=>{
+        const {library}=await TALibraryDB.readCommittedLibrary();
+        return library.themes.some(theme=>theme.backgroundAssetId===id) && !!TAStore.byId(library.assets,id);
+      },asset));
+    }else{
+      await click(button);
+      await wait(id=>!TAStore.byId(TAUI.state.lib.assets,id),'unreferenced asset rolled back',asset);
+      if(use==='switched'){assert.equal(await value(bg),'0');await saveTheme();}
+    }
+  }
+  console.log('D13 · saved and unsaved background use, switched wallpaper with ID 0 and unreferenced undo passed.');
+
+  for(const operation of ['cancel','failure','merge','works','full','erase']){
+    await freshBatch();
+    const title='Wallpaper '+operation;
+    const owner=await run(async full=>{
+      const lib=TAStore.emptyLibrary();
+      const state=full?{versions:[],limits:[],drafts:[],records:[]}:undefined;
+      window.waveBackup=await TAFormats.backupBlob(TAFormats.backupOf(lib,state));
+      return TALibraryDB.identity();
+    },operation==='full');
+    await seedGallery();await importTheme(title);await readyStudio(wallButton);
+    await click(is('adopt'));await visible(sample);await click(is('confirm'));await visible(wallUndo);
+    const previous=await run(()=>{
+      window.detachedSave=document.querySelector('[data-workshop-save]');
+      return document.querySelector('[data-workshop-preview]').style.backgroundImage;
+    });
+    assert.match(previous,/data:image\/webp/);
+    if(operation==='failure'){
+      assert.ok(await run(async()=>{
+        const invalid=TAStore.emptyLibrary();invalid.characters=[{id:1},{id:1}];
+        try{await TAUI.commitLibrary(invalid,[],false,null,{resetWorldEditors:true});return false;}catch{return true;}
+      }));
+    }else if(operation==='erase'){
+      await go('backup');await click('#backup-clear');await click('#modal-root [data-act=yes]');
+      await wait(old=>TALibraryDB.identity()!==old && TAUI.state.save==='saved','erase complete',owner);
+    }else await restoreBackup(operation==='merge'?'merge':operation==='cancel'?'no':'replace');
+    const retained=['cancel','failure','merge'].includes(operation);
+    assert.deepEqual(await run((id,selector)=>[TALibraryDB.identity()===id,TAThemeWorkshop.unsaved(),!!document.querySelector(selector)],
+      owner,wallUndo),[retained,retained,retained],operation);
+    await go('themes');
+    if(retained){
+      assert.equal(await value(name),title);
+      assert.equal(await run(s=>document.querySelector(s).style.backgroundImage,preview),previous);
+    }else{
+      assert.equal(await run(async()=>(await TAImageGallery.list()).length),0);
+      assert.ok(await run(async(title,previous)=>{
+        await detachedSave.onclick();
+        const {library}=await TALibraryDB.readCommittedLibrary();
+        return document.querySelector('[data-workshop-name]')?.value!==title &&
+          document.querySelector('[data-workshop-preview]')?.style.backgroundImage!==previous &&
+          !library.themes.some(theme=>theme.name===title) && !library.assets.some(asset=>previous.includes(asset.dataUrl));
+      },title,previous),operation);
+    }
+  }
+  await clearToasts();
+  console.log('D03 · AI wallpaper survives failure, cancellation and merge, but is discarded after works-only/full restore or erase.');
   assert.equal(peak,1,'Batch requests must be serial');assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
   console.log('Stale undo refused. Library replacement and erase closed the panel and cancelled in-flight IPC; failed replacement preserved it.');
   console.log('Image batch 2 passed. Loopback calls:',calls.length,'peak concurrency:',peak,'external requests:',outside.length,

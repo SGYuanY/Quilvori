@@ -280,23 +280,47 @@ namespace TAImageAdapters {
   // construct nested properties from an imported mapping.
   const protectedKeys=new Set(['__proto__','constructor','prototype']);
   const bindings:readonly TAImageProviders.Binding[]=['prompt','negative','seed','width','height','image','count','steps','cfg'];
-  function checkTree(value:unknown,depth=0) {
-    if (depth>32 || typeof value==='number' && !Number.isFinite(value)) fail('invalid-workflow');
-    if (Array.isArray(value)) {
-      for (const field of value) checkTree(field,depth+1);
-    } else if (isObject(value)) {
-      for (const [key,field] of Object.entries(value)) {
-        if (protectedKeys.has(key)) fail('invalid-workflow');
-        checkTree(field,depth+1);
+  type Inspect=(text:string,structural:boolean)=>void;
+  function checkTree(root:unknown,inspect?:Inspect) {
+    // Some plugin inputs are themselves serialized workflows. Count decoded
+    // JSON bytes across the entire graph, not independently for every branch.
+    let remaining=2*1024*1024;
+    function visit(value:unknown,depth:number,nested:number,structural=false) {
+      if(depth>32 || typeof value==='number' && !Number.isFinite(value))fail('invalid-workflow');
+      if(typeof value==='string'){
+        if(providers.credentialText(value))fail('unsafe-input');
+        const text=value.trim();
+        if(/^(?:\{|\[|")/.test(text) && /[}\]"]$/.test(text)){
+          remaining-=new TextEncoder().encode(text).length;
+          if(remaining<0 || nested>=4)fail('invalid-workflow');
+          let decoded:unknown;
+          try{decoded=JSON.parse(text);}catch{/* A literal brace in a prompt need not be JSON. */}
+          if(decoded!==undefined){visit(decoded,depth+1,nested+1);return;}
+        }
+        inspect?.(value,structural);
+      }else if(Array.isArray(value)){
+        if(value.length===2 && providers.credentialField(value[0]))fail('unsafe-input');
+        const link=value.length===2 && typeof value[0]==='string' && Number.isSafeInteger(value[1]);
+        for(const [index,item] of value.entries())visit(item,depth+1,nested,link && index===0);
+      }else if(isObject(value)){
+        for(const [key,field] of Object.entries(value)){
+          if(protectedKeys.has(key))fail('invalid-workflow');
+          if(providers.credentialField(key) || providers.credentialText(key) ||
+             /^(?:key|name)$/i.test(key) && providers.credentialField(field) && Object.hasOwn(value,'value'))
+            fail('unsafe-input');
+          inspect?.(key,true);
+          visit(field,depth+1,nested,key==='key' && typeof field==='string' && field.length===1);
+        }
       }
     }
+    visit(root,0,0);
   }
-  function apiGraph(source:string|undefined) {
+  export function checkWorkflow(source:string|undefined,inspect?:Inspect) {
     if (typeof source!=='string' || !source || source.length>1024*1024) fail('invalid-workflow');
     let graph:unknown;
     try {graph=JSON.parse(source);} catch {fail('invalid-workflow');}
     if (!isObject(graph) || !Object.keys(graph).length || Object.keys(graph).length>1024) fail('invalid-workflow');
-    checkTree(graph);
+    checkTree(graph,inspect);
     for (const [id,value] of Object.entries(graph)) {
       const node=obj(value);
       if (!/^[\w:-]{1,128}$/.test(id) || !str(node.class_type).trim() || !isObject(node.inputs)) fail('invalid-workflow');
@@ -304,7 +328,7 @@ namespace TAImageAdapters {
     return graph;
   }
   export function workflow(config:Config,p?:Options,uploadedImage='') {
-    const graph=apiGraph(config.workflow), map=config.bindings;
+    const graph=checkWorkflow(config.workflow), map=config.bindings;
     if (!isObject(map) || !Object.hasOwn(map,'prompt') || !str(map.prompt).trim() ||
         Object.keys(map).some(k=>!bindings.includes(k as TAImageProviders.Binding)))
       fail('invalid-workflow');
@@ -336,6 +360,7 @@ namespace TAImageAdapters {
         fail('invalid-workflow');
       if (values && (key!=='image' || uploadedImage)) parent[field]=values[key];
     }
+    if(values)checkTree(graph);
     return graph;
   }
   function validName(name:string) {

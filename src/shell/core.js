@@ -447,6 +447,7 @@
         [...dirtyScopes.values(),...options.scopes] : undefined;
       const transfer=options.transfer;
       const replacement=clearVersions || options.resetWorldEditors===true || transfer?.mode==='replace';
+      const oldOwner=replacement?root.TALibraryDB?.identity?.():undefined;
       const fileBinding=options.fileBinding ?? options.worldSync;
       if((transfer || options.importSnapshots?.length || fileBinding?.id!=null) && !root.TALibraryDB?.database())throw new Error('完整工作状态需要 IndexedDB');
       if((transfer || (replacement && !clearVersions)) &&
@@ -469,11 +470,11 @@
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();
+        root.TAThemeWorkshop?.reset();
         document.querySelector?.('dialog[data-image-crop][open]')?.close();
-        // The library transaction already succeeded. Cleanup must not report a failed save.
-        let cleaned;
-        try { cleaned=await root.TAImageGallery?.clearForLibrary?.(); } catch { cleaned=false; }
-        if (cleaned===false) toast(root.TAI18n.t('旧画廊清理失败，草稿已隔离。'),{kind:'warning'});
+        // Cancel old work synchronously. Never hold the committed library or
+        // its controls hostage to the separate cache's lock or database.
+        void retireImageGallery(oldOwner);
       }
       state.lib = candidate; state.save = 'saved';
       if(replacement && !clearVersions && transfer?.mode!=='replace'){
@@ -502,7 +503,7 @@
       }
       if(clearVersions){
         delete state.sel.persona;root.TAPersonaPanel?.reset();
-        root.TAThemeWorkshop?.reset();root.NIJANModel?.clearHistory();root.TAStudioDrafts?.reset();root.NIJANStudio?.resetAfterClear?.();
+        root.NIJANModel?.clearHistory();root.TAStudioDrafts?.reset();root.NIJANStudio?.resetAfterClear?.();
       }
       if (typeof warning === 'string') toast(root.TAI18n.t(warning),{kind:'warning'});
       root.TASearch?.invalidate();
@@ -512,6 +513,19 @@
       if (state.save === 'dirty') state.timer = setTimeout(flush,320);
       throw error;
     } finally { replacing = false; app.inert = wasInert; paintSave(); }
+  }
+
+  async function retireImageGallery(owner) {
+    if(!root.TAImageGallery?.clearForLibrary)return;
+    let timer,cleaned;
+    try{
+      cleaned=await Promise.race([
+        root.TAImageGallery.clearForLibrary(owner),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve(false),350);}),
+      ]);
+    }catch{cleaned=false;}
+    finally{clearTimeout(timer);}
+    if(cleaned===false)toast(root.TAI18n.t('旧画廊清理失败，草稿已隔离。'),{kind:'warning'});
   }
 
   async function commitCurrentLibrary(update) {

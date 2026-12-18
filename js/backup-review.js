@@ -179,17 +179,28 @@
         if(!liveWork)throw new Error('资料库已变化，请重新打开。');
       }
     }
-    function addCopy(collection,rows,originalId,duplicate) {
+    function addCopy(collection,rows,originalId,duplicate,source=duplicate) {
       let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
       duplicate.id=newId;duplicate.backupCopyOf=originalId;
-      const source=duplicate.workSource;
-      if(collection==='regexScripts' && store().idKey(source?.stickerPackId)!==undefined &&
-          store().idKey(source.characterId)!==undefined && store().idKey(source.bookId)!==undefined &&
-          Array.isArray(source.entryIds) && source.entryIds.length &&
-          String(duplicate.stId ?? originalId).startsWith('quilvori-sticker-')){
-        // ST addresses the script by its native ID, including after subsequent renames.
-        do {duplicate.stId='quilvori-sticker-'+store().uid();}
-        while(rows.some(row=>store().sameId(row.stId ?? row.id,duplicate.stId)));
+      if(collection==='regexScripts'){
+        // A partial incoming script cannot borrow the local sticker's provenance.
+        if(!own(source,'workSource') && store().idKey(duplicate.workSource?.stickerPackId)!==undefined)delete duplicate.workSource;
+        const key=root.TAWorkBackup?.stickerScriptKey(source);
+        if(key!==undefined){
+          // Allocate once for the incoming native identity and all its snapshots.
+          do {duplicate.stId='quilvori-sticker-'+store().uid();}
+          while(rows.some(row=>store().sameId(row.stId ?? row.id,duplicate.stId)));
+          if(!copies.has('stickerNativeIds'))copies.set('stickerNativeIds',new Map());
+          copies.get('stickerNativeIds').set(key,duplicate.stId);
+        }else if(String(duplicate.stId).startsWith('quilvori-sticker-'))delete duplicate.stId;
+      }
+      if(collection==='worldBooks' && Array.isArray(duplicate.entries)){
+        const entries=new Map(duplicate.entries.map(row=>[store().idKey(row.id),row.id]));
+        for(const entry of duplicate.entries){
+          const ref=entry.workSource;
+          if(store().idKey(ref?.stickerPackId)!==undefined && store().sameId(ref.bookId,originalId) && Array.isArray(ref.entryIds))
+            ref.entryIds=ref.entryIds.map(id=>entries.get(store().idKey(id)) ?? id);
+        }
       }
       if(collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
       duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(originalId)
@@ -206,7 +217,7 @@
       const duplicate=clone({...merged,...source});
       if(work.collection==='writingReferences')duplicate.edition=merged.edition;
       if(['characters','worldBooks'].includes(work.collection))copyOrigins(duplicate,source);
-      addCopy(work.collection,rows,work.id,duplicate);
+      addCopy(work.collection,rows,work.id,duplicate,source);
     }
     if(copies.size || active.incoming.settings?.linkedReviewExceptions)
       store().remapBackupReferences(result,active.current,copies,active.incoming);

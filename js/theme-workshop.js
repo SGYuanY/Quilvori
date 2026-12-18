@@ -20,10 +20,18 @@
     return match ? {hex:'#'+match.slice(0,3).map(v=>Number(v).toString(16).padStart(2,'0')).join(''),alpha:Math.round(Number(match[3])*100)} : {hex:'#000000',alpha:100};
   }
   let opened=null,dirty=false,selection='',original=null,asset=null,source=null,generation=0,needsSourceFile=false;
-  let firstDraft=null,wallpaperUndo=null;
+  let firstDraft=null,wallpaperUndo=null,draftOwner=null;
   function dismissWallpaperUndo(){wallpaperUndo?.close(true);wallpaperUndo=null;}
-  function forget(){dismissWallpaperUndo();opened=null;firstDraft=null;dirty=false;selection='';original=null;asset=null;source=null;needsSourceFile=false;generation++;}
+  function forget(){
+    generation++;dismissWallpaperUndo();
+    opened=null;firstDraft=null;draftOwner=null;dirty=false;selection='';original=null;asset=null;source=null;needsSourceFile=false;
+  }
+  function referencesAsset(id){
+    return dirty && !!opened && draftOwner===identity() && root.TAStore.sameId(opened.backgroundAssetId,id);
+  }
   function render(stage){
+    const library=identity();
+    if(opened && draftOwner!==library)forget();
     const pane=element('section',undefined,'theme-workshop');
     stage.replaceChildren(pane);
     const desktop=root.nijanDesktop;
@@ -43,6 +51,8 @@
     }
     function catalogCredit(entry){return entry ? {author:entry.author,url:entry.fileUrl || entry.postUrl} : {};}
     function selectDraft(row,{saved=null,entry=null,id=''}={}){
+      if(identity()!==library)return;
+      draftOwner=library;
       opened=structuredClone(row);firstDraft=structuredClone(row);original=saved?structuredClone(saved):null;
       source=entry || root.TAThemeCatalog.find(item=>item.fileUrl===row.postUrl || item.postUrl===row.postUrl) || null;asset=null;dirty=false;
       selection=id;needsSourceFile=false;root.TAThemeSTPanel.draftChanged?.();say('');paintList();paintDetail();
@@ -62,7 +72,7 @@
     async function catalog(entry,initial=false){
       if(!initial && !allowed())return;
       const epoch=++generation;
-      source=entry;original=null;opened=null;asset=null;dirty=false;needsSourceFile=false;selection=entry.id;root.TAThemeSTPanel.draftChanged?.();say('');paintList();paintDetail();
+      source=entry;original=null;opened=null;firstDraft=null;draftOwner=null;asset=null;dirty=false;needsSourceFile=false;selection=entry.id;root.TAThemeSTPanel.draftChanged?.();say('');paintList();paintDetail();
       if(!entry.localFile){needsSourceFile=true;paintDetail();return;}
       try{
         let text='';
@@ -242,7 +252,7 @@
       backgrounds();
       const generate=button('AI 生成壁纸',()=>{
         const epoch=generation,owner=identity(),store=root.TAStore;
-        const valid=()=>epoch===generation && pane.isConnected && opened===draft && identity()===owner && !generate.disabled;
+        const valid=()=>epoch===generation && pane.isConnected && opened===draft && draftOwner===owner && identity()===owner && !generate.disabled;
         root.TAImageStudioPanel.open({mode:'wallpaper',worldBookId:ui().state.sel.book,themeDraft:draft,opener:generate,
           onAdopt(image){
             if(!valid() || !root.TAThemeAppearance.wallpaperUrl(image))return false;
@@ -287,6 +297,7 @@
         if(saveButton.disabled || !draft.name.trim())return;
         generate.disabled=saveButton.disabled=apply.disabled=true;
         try{
+          if(opened!==draft || draftOwner!==identity() || !pane.isConnected)throw new Error('资料库已变化，请重新打开。');
           const background=root.TAStore.byId(ui().state.lib.assets,draft.backgroundAssetId);
           const stored=await lib().save(background?{...draft,backgroundAssetId:background.id}:draft,{activate,asset,original});
           if(opened!==draft || !pane.isConnected)return;
@@ -295,7 +306,7 @@
       }
     }
     root.TAThemeSTPanel.mount(local,{
-      getTheme:()=>opened?.name.trim()?lib().external(opened):null,
+      getTheme:()=>opened?.name.trim() && draftOwner===identity()?lib().external(opened):null,
       openTheme:raw=>{if(!allowed())return false;generation++;selectDraft(lib().fromText(JSON.stringify(raw),raw.name || 'SillyTavern'));},
     });
     const saved=ui().state.lib.themes.filter(row=>row.kind==='sillytavern' && row.raw);
@@ -303,5 +314,5 @@
     if(opened)paintDetail();else if(saved.length)selectDraft(saved[0],{id:saved[0].id,saved:saved[0]});
     else if(root.TAThemeCatalog.length)catalog(source||root.TAThemeCatalog[0],true);
   }
-  root.TAThemeWorkshop={render,reset:forget,unsaved:()=>dirty};
+  root.TAThemeWorkshop={render,reset:forget,unsaved:()=>dirty,referencesAsset};
 })(globalThis);

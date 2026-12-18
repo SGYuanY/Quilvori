@@ -4838,12 +4838,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   let history, dialog, filter = 'all', query = '', expanded = '', frame = 0, pendingExport, original;
   const live = new Map();
   function keys(catalog=false) {
-    const images = root.TAImageClient?.secrets?.() || [];
+    // Image Studio already includes the active text profile, its service
+    // account fields and all input headers. Catalog IDs keep their existing
+    // exception for text-only routing metadata.
+    const images = root.TAImageClient?.secrets?.(undefined,!catalog) || [];
     const config = root.NIJANModel?.load?.();
     if (!config) return images;
     // Catalog IDs may intentionally equal a routing header. Task text, old
     // replies, copies and diagnostic details must check every header value.
-    if (root.TAModelProviders?.secrets) return [...images,...root.TAModelProviders.secrets(config,!catalog)];
+    if (root.TAModelProviders?.secrets) return [...new Set([...images,...root.TAModelProviders.secrets(config,!catalog)])];
     return [...images,config.key, config.vertexProxyKey, config.vertexServiceAccount,
       ...(config.customHeaders || []).map(header => header.value)].filter(Boolean);
   }

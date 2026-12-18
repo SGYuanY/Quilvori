@@ -393,3 +393,80 @@ console.log('Independent workshop copies retain their own native IDs and keep ha
   assert.deepEqual(Array.from(state.lib.worldBooks[0].entries,row=>row.id),[bindings.worldEntryId]);
 }
 console.log('A01 keeping a local status bar preserves every write receipt and reuses its scripts and rule on reapply.');
+
+
+// D04: both the current split and the incoming history must agree on all
+// identities. A snapshot does not get to borrow a native ID from a local copy.
+for(const [localId,remoteId] of [[0,'0'],['0',0]]){
+  function stickerLibrary(id,name,labels){
+    const workSource={bookId:id,characterId:id,stickerPackId:id};
+    const stickers=labels.map(label=>({name:label+'.png',label,dataUrl:'data:image/png;base64,AA=='}));
+    const {tags,...rule}=ctx.TAWorkEditorTools.stickerRule(name,stickers);
+    return store.verify({
+      characters:[{id,name,embeddedBookId:id,stickerPackId:id}],
+      stickerPacks:[{id,name,mode:'both',stickers}],
+      worldBooks:[{id,name,stickerPackId:id,entries:[{id,content:tags.join(' '),enabled:true,workSource:{...workSource}},
+        {id:'note',content:'Unmanaged',workSource:{characterId:id,bookId:id}}]}],
+      regexScripts:[{...rule,id,stId:'quilvori-sticker-original',scriptName:'Display '+name,workSource:{...workSource,entryIds:[id]}}],
+    });
+  }
+  const original=stickerLibrary(localId,'Rain',['joy']),incoming=stickerLibrary(remoteId,'Snow',['joy','anger']);
+  const past=stickerLibrary(remoteId,'Snow',['joy']);
+  const snapshot=(lib,kind)=>({kind,id:lib[kind][0].id,time:100,reason:'Manual',label:'First',value:plain(lib[kind][0])});
+  const kinds=['characters','worldBooks','regexScripts'];
+  const state=lib=>({...emptyState(),versions:kinds.map(kind=>snapshot(lib,kind))});
+  const sources=JSON.stringify([original,incoming,past]);
+  function splitWithHistory(backup,history){
+    const preview=ctx.TABackupReview.plan(original,backup),copies=new Map();
+    const lib=ctx.TABackupReview.apply(preview,new Map(preview.conflicts.map(c=>[c.key,'copy'])),preview.current,copies);
+    const merged=ctx.TAWorkBackup.merge(state(original),state(history),lib,copies).state;
+    const copy=kind=>lib[kind].find(row=>store.sameId(row.backupCopyOf,localId));
+    const prior=kind=>merged.versions.find(row=>row.kind===kind && row.id===copy(kind).id).value;
+    return {lib,copy,prior,merged};
+  }
+  const {lib,copy,prior,merged}=splitWithHistory(incoming,past);
+  const [card,book,pack,script]=['characters','worldBooks','stickerPacks','regexScripts'].map(copy);
+  assert.ok([card,book,pack,script].every(Boolean));
+  const source={bookId:book.id,characterId:card.id,stickerPackId:pack.id};
+  assert.deepEqual(plain(prior('regexScripts').workSource),{...source,entryIds:[book.entries[0].id]});
+  assert.deepEqual(plain(prior('worldBooks').entries[0].workSource),source);
+  assert.deepEqual(plain(prior('worldBooks').entries[1].workSource),past.worldBooks[0].entries[1].workSource);
+  assert.equal(prior('characters').stickerPackId,pack.id);assert.equal(prior('characters').embeddedBookId,book.id);
+  assert.equal(prior('regexScripts').stId,script.stId);
+  assert.notEqual(script.stId,original.regexScripts[0].stId);
+  assert.equal(merged.versions.length,6);
+  for(const kind of kinds){
+    const local=merged.versions.find(row=>row.kind===kind && row.id===localId);
+    assert.deepEqual(plain(local.value),plain(original[kind][0]));
+  }
+  for(const kind of ['regexScripts','worldBooks']){
+    lib[kind]=lib[kind].map(row=>row.id===copy(kind).id?prior(kind):row);
+    for(const table of [...kinds,'stickerPacks'])assert.deepEqual(plain(store.byId(lib[table],remoteId)),plain(original[table][0]));
+    const currentBook=store.byId(lib.worldBooks,book.id),currentScript=store.byId(lib.regexScripts,script.id);
+    assert.equal(ctx.TAStBundle.stickerEntries(lib,lib.worldBooks[0]).size,1);
+    assert.equal(ctx.TAStBundle.stickerEntries(lib,currentBook).size,1);
+    const [plan]=ctx.TAStBundle.plan(lib,card,currentBook,{name:card.name,packs:[pack.id],expressions:[],quickReplies:[],regexScripts:[script.id]});
+    assert.equal(plan.scopedScripts.length,1);
+    const [native]=plan.card.stMetadata.extensions.regex_scripts;
+    assert.equal(native.id,script.stId);assert.ok(ctx.TAStSyncMerge.stickerParts(native));
+    const saved=ctx.TAStSyncMerge.regex({},ctx.TAFormats.regexToExport([original.regexScripts[0],script]));
+    const sync=ctx.TAStSyncMerge.regex(saved.data,ctx.TAFormats.regexToExport([{...currentScript,scriptName:'Restored'}]));
+    assert.equal(sync.items[0].state,'update');
+    assert.deepEqual(plain(sync.data.extension_settings.regex.map(row=>[row.id,row.scriptName])),
+      [[original.regexScripts[0].stId,original.regexScripts[0].scriptName],[script.stId,'Restored']]);
+  }
+  const legacy=plain(past);
+  delete legacy.regexScripts[0].stId;
+  const unmanaged=splitWithHistory(legacy,legacy);
+  for(const row of [unmanaged.copy('regexScripts'),unmanaged.prior('regexScripts')]){
+    assert.ok(!ctx.TAStSyncMerge.stickerParts(ctx.TAFormats.regexToExport([row])[0]),'an unproven source cannot borrow a native sticker identity');
+  }
+  const ambiguous=plain(past);ambiguous.regexScripts[0].stId='manual-native-id';
+  const {prior:legacyHistory}=splitWithHistory(incoming,ambiguous);
+  assert.ok(!ctx.TAStSyncMerge.stickerParts(ctx.TAFormats.regexToExport([legacyHistory('regexScripts')])[0]));
+  const foreign=plain(past);foreign.regexScripts[0].workSource.entryIds=['note'];
+  const detached=splitWithHistory(incoming,foreign).prior('regexScripts');
+  assert.ok(!ctx.TAStSyncMerge.stickerParts(ctx.TAFormats.regexToExport([detached])[0]));
+  assert.equal(JSON.stringify([original,incoming,past]),sources);
+}
+console.log('D04 copied sticker snapshots isolate both books, card-scoped scripts, native sync IDs and unowned legacy rules.');

@@ -6,6 +6,9 @@
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   // Restored snapshots can be written long after they were taken.
   const newestFirst = (a,b) => b.time-a.time || b.seq-a.seq;
+  // Both keys are in-memory objects. Never put transaction receipts in a backup
+  // or infer a caller's snapshot from a later read of the shared history index.
+  const inserted=new WeakMap(),receipts=new WeakMap();
   function database() {
     const db = root.TALibraryDB?.database();
     if (!db) throw new Error('版本库存储不可用');
@@ -29,10 +32,15 @@
   }
   function append(tx,rows,prune=true) {
     const versions=tx.objectStore('versions'),info=tx.objectStore('versionInfo');
+    const fresh=new Set();
     for (const row of rows) {
       const entry=summary(row);
       const add=versions.add(row);
-      add.onsuccess=()=>{entry.seq=add.result;info.put(entry);};
+      add.onsuccess=()=>{
+        entry.seq=add.result;info.put(entry);
+        inserted.set(row,entry.seq);
+        if(prune)fresh.add(entry.seq);
+      };
     }
     if(!prune)return;
     for (const entity of new Set(rows.map(row=>row.entity))) {
@@ -40,7 +48,10 @@
       policy.onsuccess=()=>{
         if (!policy.result) return;
         const all=info.index('entity').getAll(entity);
-        all.onsuccess=()=>remove(tx,all.result.sort(newestFirst).slice(policy.result).map(row=>row.seq));
+        // A clock ahead on another device must not evict the undo basis of
+        // this write. Keep normal chronological ordering for older snapshots.
+        const retainedFirst=(a,b)=>Number(fresh.has(b.seq))-Number(fresh.has(a.seq)) || newestFirst(a,b);
+        all.onsuccess=()=>remove(tx,all.result.sort(retainedFirst).slice(policy.result).map(row=>row.seq));
       };
     }
   }
@@ -202,7 +213,15 @@
         rows.push(snapshot);
       }
     }
-    return root.TAUI.commitLibrary(next,rows,false,draft,options);
+    const committed=root.TAUI.commitLibrary(next,rows,false,draft,options);
+    if(!rows.length)return committed;
+    return Promise.resolve(committed).then(result=>{
+      for(const row of rows){
+        const seq=inserted.get(row),after=root.TAStore.byId(next[row.kind],row.id);
+        if(after && seq!==undefined)receipts.set(after,seq);
+      }
+      return result;
+    });
   }
   function preview(plan, keys, library = root.TAUI.state.lib) {
     const chosen = plan.operations.filter(op => !op.applied && !(['pair-review','copilot:revise'].includes(plan.task) && op.rejected) && (!keys || keys.includes(op.key)));
@@ -245,6 +264,7 @@
       scopes:[[row.kind,row.id]],restore:{seq:row.seq,entity:row.entity}});
   }
   root.TAHistory = {tables,summary,append,importedRows,appendImported,list,inventory,overview,cleanupPlan,clean,diff,preview,apply,restore,commitWorks,
+    snapshotSeq:after=>receipts.get(after),
     get:seq=>read(database().transaction('versions').objectStore('versions').get(seq)),
     save:(kind,item,label)=>{
       const snapshot=version(kind,item,'手动快照',label);

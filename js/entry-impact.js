@@ -103,6 +103,20 @@ var TAEntryImpact = (() => {
         const direct = (rows) => Array.from(rows.values(), ({ id, name, entries }) => ({ id, name, entryIds: [...entries.values()] }));
         return { quickReplies: direct(quickReplies), cases: direct(cases), characters: [...characters.values()], personas: [...personas.values()] };
     }
+    // The quick-reply editor retains checkbox choices when switching back to
+    // automatic scope. Only a manual selection is an active unsaved reference.
+    function referencesEntries(lib, bookId, entryIds, reply) {
+        const selected = new Set(Array.from(entryIds).filter(isId).map(String));
+        if (!selected.size)
+            return false;
+        const uses = (ids) => ids.some(id => isId(id) && selected.has(String(id)));
+        if (reply && reply.scope !== 'relevant' && uses(replyEntries(reply, bookId) ?? []))
+            return true;
+        for (const link of bookLinks(lib, bookId))
+            if ('entryIds' in link && uses(link.entryIds))
+                return true;
+        return false;
+    }
     function changedEntries(before, after) {
         if (!app.TAStore.sameId(before.id, after.id))
             throw new Error('资料库已变化，请重新打开。');
@@ -145,7 +159,7 @@ var TAEntryImpact = (() => {
                 result.push(row.id);
         return result.concat(added);
     }
-    return { inspect, changedEntries, bookLinks, cardBook, readersByBook, replyMatches, replyEntries };
+    return { inspect, referencesEntries, changedEntries, bookLinks, cardBook, readersByBook, replyMatches, replyEntries };
 })();
 Object.assign(globalThis, { TAEntryImpact });
 (function(root){
