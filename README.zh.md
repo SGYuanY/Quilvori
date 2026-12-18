@@ -12,22 +12,30 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 ## 界面实拍
 
-以下截图均使用软件内置虚构示例作品与示例主题实机截取。
+以下截图均在软件**英文界面**下，使用虚构示例作品、示例配图与示例主题实机截取。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="叙翎集收藏室首页，展示新版星羽徽章、双语艺术字标与作品封面画廊"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 收藏室英文界面首页，展示 v1.13.0 版本标识、继续创作卡片与虚构示例作品画廊"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="世界书编辑器，展示 3D 翡翠书封横幅、悬浮胶囊操作岛、条目目录与玻璃卡片编辑区"></a></td>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器，展示左侧粘性立绘海报展台与右侧圆角玻璃卡片表单"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="世界书工作台，展示书封徽章、胶囊操作栏、条目目录与剧情条件编辑区"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器，展示立绘展台、AI 创作工具栏与分栏表单"></a></td>
   </tr>
   <tr>
     <td align="center">世界书工作台</td>
     <td align="center">角色卡编辑器</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="主题工坊三区工作室，展示四色圆点展架、配色调色与右侧粘性实时聊天气泡预览"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 创作工作台，展示极光分段胶囊模式栏与三栏协同编辑台"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI 绘卷工坊，展示提示词来源、参考图与本机草稿画廊"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI 批量表情包与 Q 版贴纸工坊，展示 NovelAI 精准参考与同名冲突处理"></a></td>
+  </tr>
+  <tr>
+    <td align="center">AI 绘卷工坊（立绘、封面与壁纸）</td>
+    <td align="center">AI 批量表情包与 Q 版贴纸</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="主题工坊三区工作室，展示配色卡片、透明度调色与实时壁纸聊天气泡预览"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 创作工作台，展示模式切换、参考卡书 Token 汇总与协同写稿区"></a></td>
   </tr>
   <tr>
     <td align="center">主题工坊</td>
@@ -40,7 +48,7 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="玩家人设页面，展示单行档案栏、极光聚光主卡与左侧粘性人设列表"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="玩家人设页面，展示档案选择栏、主卡预览与绑定世界书"></a></td>
     <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="离线上下文预览，展示 SillyTavern 真实注入顺序与多分类 Token 占比条"></a></td>
   </tr>
   <tr>
@@ -57,7 +65,7 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 点击封面标题旁的图钉，可以把常用角色卡或世界书放到书架前排。取消置顶后，作品回到原有次序。整库备份会保存置顶状态，导出到 SillyTavern 的作品只包含作品内容。
 
-首页以大封面收藏画廊展示角色卡和世界书，支持搜索、分类、原文预览，并保留“写角色卡”“写世界书”入口。角色卡使用已有肖像；缺少肖像时显示文字书封，不生成替代作品。标题花边、书封角花和藏书章呼应书卷氛围。
+首页以大封面收藏画廊展示角色卡和世界书，支持搜索、分类、原文预览，并保留“写角色卡”“写世界书”入口。角色卡使用已有肖像；缺少肖像时显示文字书封，除非作者主动在「AI 绘卷工坊」生成或上传图片，否则不会自动替换立绘。标题花边、书封角花和藏书章呼应书卷氛围。
 
 各页面使用柔和的分区配色：收藏室雾紫、AI 创作蓝紫、角色卡豆沙灰、世界书鼠尾草绿、写作工具香槟灰、结构工具石板蓝、阅读区暖墨棕、叙事区灰葡萄紫、素材与资源区烟粉灰、工具区石墨灰。可在“设置 → 外观与语言”切换“按功能分区配色”或自定义颜色；已有自定义主题会保留。
 
@@ -72,11 +80,14 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 ## 可以用它做什么
 
 - 编辑角色的描述、性格、情景、开场白、对话示例和扮演指令，并实时查看预览。
+- 使用 **AI 绘卷工坊** 生成角色立绘、世界书封面、批量 SillyTavern 28 标准表情差分与 Q 版聊天贴纸，以及 16:9 / 21:9 主题工坊场景壁纸。
 - 把角色卡中混在一起的资料按原文片段整理分栏，保留细节、已有内容和可选留白。
-- 为世界书中的未命名条目补名称、分类和主关键词，核对常驻与关键词触发方式。
-- 让 AI 只改选中的栏位、条目或文字；先看前后对照，再选择应用，并可撤销。
-- 在创作过程中采用灵感、补充要求、讨论安排，继续修改当前样稿。
-- 检查人物、事实与时间线，得到带条目名、栏位地址和原文依据的可读报告。
+- 为世界书中的未命名条目补名称、分类和主关键词，在**群像大纲视图**下管理大型世界书，核对常驻与关键词触发方式。
+- 接入 **30+ AI 文本服务商**（OpenAI、Claude、Gemini、Vertex AI Express/OAuth2/Proxy、DeepSeek、OpenRouter、Cohere v2、Azure OpenAI、Workers AI，以及 Ollama / LM Studio / vLLM 等免密本机后端）与独立加密的生图模型配置。
+- 让 AI 只改选中的栏位、条目或文字；先看前后对照，再选择应用，并支持撤销与长稿续写恢复。
+- 复用**写作参考档案与硬性锚点**，执行**跨作品铁律检查**与原子重命名，并在创作过程中边聊边改。
+- 使用**动态状态栏工坊**可视化设计变量、触发规则与阶段状态，离线预演上下文 Token，并用 **A/B 试聊对照**比较两版改稿。
+- 将角色卡、世界书、表情包、快捷回复与正则打包为单文件 `.quilvori-st.json` 或 ZIP，或在桌面端直连本机酒馆同步并支持回滚。
 - 管理提示词、正则、快捷回复、关系图、时间线和 HTML 记忆，导出适用的文件。
 
 ### 酒馆主题工坊
@@ -145,18 +156,33 @@ Electron 打开同一套界面，桌面版可以读取你选择的文件夹中�
 
 在「设置 → 模型接入」里配置：
 
-1. 填写服务商的 API 根地址，例如 `https://api.openai.com/v1`，不要填某次请求的完整端点。
-2. 填写自己的 API 密钥，选择接口协议，然后点「连接」。
-3. 从接口返回的列表选择模型；可以先用「测试一句」检查连通性。
+1. 可直接选用 **30+ 内置服务商预设**，或手动填写任意兼容 API 根地址（例如 `https://api.openai.com/v1`），不要填某次请求的完整端点。
+2. 填写自己的 API 密钥（Ollama、LM Studio、vLLM、KoboldCpp、llama.cpp 等本机后端可留空免密），选择接口协议，然后点「连接」。
+3. 从接口返回的列表选择模型，或手动填入模型 ID；可以先用「测试一句」检查连通性。
 4. 按需选择推理强度。默认跟随模型，不额外发送推理参数；其他档位是否可用取决于模型和接口。
 
-支持 OpenAI 兼容的 **Responses** 和 **Chat Completions**。自动模式优先尝试 Responses，在端点不支持时切换；只支持 Chat Completions 的服务可以直接选该协议。鉴权失败、格式错误等情况不会被当成成功。
+支持的文本协议涵盖 OpenAI 兼容的 **Responses** 与 **Chat Completions**、原生 **Anthropic Claude**、**Google Gemini**、**Vertex AI**（Express API Key / Full OAuth2 服务账号 JSON / Proxy 三种模式）、**Cohere v2**、**Azure OpenAI** 与 **Cloudflare Workers AI**。自动模式优先尝试 Responses，在端点不支持时切换；只支持 Chat Completions 的服务可以直接选该协议。鉴权失败、格式错误等情况不会被当成成功。
 
 推理强度越高，通常耗时越长。接口若不支持选中的档位，会显示错误，可以改回默认或换档。模型服务的可用性、输出质量与费用由你使用的服务决定。
 
 每个模型配置可单独设置 1–60 分钟的空闲等待，默认 5 分钟。每收到一段数据就重新计时，任务记录会区分等待首包超时和接收途中超时。
 
-手动工作可以离线完成。点击 AI 生成、整理、讨论或检查时，请求中选用的原文、参考资料、要求与相关对话会发送到你配置的接口；桌面版使用 Windows 用户级保护或 macOS 钥匙串加密模型密钥。网页版使用保存在本浏览器 IndexedDB 中的不可导出加密密钥。升级时会验证各配置的密钥均可解密，再替换旧记录。角色卡和整库备份不包含模型密钥。
+手动工作可以离线完成。点击 AI 生成、整理、讨论、检查或生图时，仅将当前选中的原文、参考资料、要求与相关对话发送到你配置的接口；桌面版使用 Windows 用户级保护或 macOS 钥匙串分别加密文本密钥（`nijan-model`）与生图密钥（`nijan-image-model`）。网页版使用保存在本浏览器 IndexedDB 中的不可导出加密密钥。升级时会验证各配置的密钥均可解密，再替换旧记录。角色卡和整库备份均不包含任何模型与生图密钥。
+
+## AI 绘卷工坊、批量表情包与场景壁纸
+
+**AI 绘卷工坊**将生图配置独立加密保存在 `nijan-image-model`，与文本模型互不干扰，支持四大类生图协议：
+
+- **NovelAI**（V4.5 / V5，原生支持 **Precise Reference** 精准参考一致画风与 ZIP 自动解包）。
+- **Google Gemini 与 Vertex AI**（Nano Banana / Imagen 生图端点）。
+- **OpenAI 兼容生图接口**（OpenAI Images、Seedream、硅基流动 SiliconFlow、xAI 及自定义兼容端点）。
+- **免密本机后端**（**Stable Diffusion WebUI** 与 **ComfyUI**，桌面端内置 SSRF 与来源校验）。
+
+核心工作流：
+
+- **角色立绘与世界书封面**：在角色卡页点「AI 生成立绘」或在世界书页点「AI 生成封面」。可勾选角色/世界书字段与参考档案自动拼装提示词（也可交由文本模型润色），附加参考图，在最多 24 张会话草稿中对比、裁切预览后再采纳，并受版本历史保护、随时撤销。
+- **AI 批量表情差分与 Q 版聊天贴纸**：在角色「表情与贴纸」面板点击「AI 批量生成表情／贴纸」，支持 6 常用、12 扩展、全套 28 个 SillyTavern 标准表情及自定义标签；可切换「酒馆表情立绘」或「Q 版聊天贴纸」风格，内置同名冲突策略（保留两者／覆盖／跳过）与单张重试，采纳后自动写入 `stickerPacks` 与酒馆展示正则，支持一键撤销。
+- **世界书场景 → 主题工坊壁纸**：从世界书条目生成 16:9 或 21:9 宽屏场景图，经本机有界壁纸管线压成 WebP（长边 ≤ 1600 px、≤ 500 KB）存入素材库，并直接在**主题工坊**聊天背景中实时预览。
 
 在设置中可手填模型 ID，保存多套命名配置，并在创作台切换。接口提供的上下文长度和推理强度会显示在设置里。
 
@@ -199,6 +225,14 @@ Electron 打开同一套界面，桌面版可以读取你选择的文件夹中�
 可点击「定位原文」查看依据，再返回报告。报告保留生成时的原文地址；原稿改变后会提示重新检查。可选空栏只作提示。标为「模型判为冲突」至少需要两处能定位的独立原文。只有一条引文或引文相互重叠时，报告和导出的 JSON 都标为「需要确认」。检查本身不会改写稿件。
 
 大世界书可以按选中条目分批检查；部分检查会注明范围。任务记录分别保存状态、接口返回的思考和结果，模型未返回思考时会明确说明。
+
+### 动态状态栏工坊、参考档案、跨作品铁律检查与 A/B 试聊
+
+- **动态状态栏工坊**：可视化配置变量、更新规则、阶段条件与实时状态栏卡片，内置交互式 **Live Playtest** 调试器，一键生成可直接导入酒馆的正则与世界书联动规则。
+- **可复用写作参考档案与硬性锚点**：把文风手册、角色外形表、世界铁律沉淀在参考档案中，在 AI 创作、角色改稿和 AI 绘卷工坊中按需勾选引用。
+- **跨作品铁律检查与群像大纲视图**：跨角色卡与关联世界书批量核查称谓、术语和铁律一致性，支持带预览与撤销的原子改名；大型世界书可切换为「按群像大纲」分组视图高效整理。
+- **A/B 试聊对照与离线上下文预览**：离线预演 SillyTavern 真实注入顺序与分类 Token 占比，或用 **A/B 试聊**并排对照两套改稿方案的实测效果。
+- **表情贴纸包与 `.quilvori-st.json` 一键打包**：统一管理 28 标准表情差分与聊天内嵌贴纸，支持单文件 `.quilvori-st.json`／ZIP 一键打包，以及桌面端带完整回滚的本地酒馆同步。
 
 ## 角色卡：整理分栏
 
@@ -421,9 +455,10 @@ npm ci
 
 ```bash
 npm run validate
+npm run typecheck
 ```
 
-`npm run validate` 检查 JavaScript 语法、角色卡、世界书和提示词预设的转换类型、浏览器产物与源码的一致性，并运行行为测试。改动格式转换源码后，运行 `npm run build:formats`。CI 在 Ubuntu 和 Windows 上使用 Node.js 22、24。
+`npm run validate` 检查 JavaScript 语法、角色卡、世界书和提示词预设的转换类型、浏览器产物与源码的一致性，并运行行为测试；`npm run typecheck` 对全部 TypeScript 模块（`src/formats/`、`src/image/`、`src/model/`、`src/story/`、`src/work/` 等）执行独立类型检查。改动源码模块后，运行 `npm run build:formats`。CI 在 Ubuntu 和 Windows 上使用 Node.js 22、24。
 
 测试使用示例数据和模拟接口，不调用真实付费模型。覆盖导入导出、文件夹去重、原文分栏、元数据整理、字段范围、留白、过期预览、应用与撤销、检查依据、协议传输、推理参数和多语言。
 

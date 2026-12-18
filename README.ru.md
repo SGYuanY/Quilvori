@@ -12,9 +12,9 @@ Quilvori помогает готовить материалы для SillyTavern
 
 ## Снимки экрана
 
-На снимках показаны встроенные демонстрационные работы и пример темы.
+На снимках показан **англоязычный интерфейс** Quilvori с вымышленной демонстрационной коллекцией, примерами иллюстраций и темой оформления.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori с обложками"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori в английском интерфейсе (v1.13.0)"></a>
 
 <table>
   <tr>
@@ -26,8 +26,16 @@ Quilvori помогает готовить материалы для SillyTavern
     <td align="center">Редактор персонажей</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Мастерская тем с палитрами и живым предпросмотром чата"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="ИИ-мастерская с тремя колонками"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="ИИ-студия изображений (портреты, обложки и обои)"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="Пакетная генерация эмоций и чиби-стикеров с ИИ"></a></td>
+  </tr>
+  <tr>
+    <td align="center">ИИ-студия изображений (портреты, обложки, обои)</td>
+    <td align="center">Пакетные эмоции и чиби-стикеры ИИ</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Мастерская тем с палитрами и живым предпросмотром обоев в чате"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="ИИ-мастерская"></a></td>
   </tr>
   <tr>
     <td align="center">Мастерская тем</td>
@@ -72,6 +80,10 @@ Quilvori помогает готовить материалы для SillyTavern
 ## Возможности
 
 - Редактирование описания, характера, сценария, приветствий, примеров диалогов и инструкций с предпросмотром.
+- **ИИ-студия изображений**: генерация портретов персонажей, обложек книг мира, пакетных эмоций SillyTavern (28 стандартных + свои метки), чиби-стикеров и обоев 16:9 / 21:9 для мастерской тем (NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, OpenAI-совместимые API и локальные SD WebUI / ComfyUI с отдельным шифрованием `nijan-image-model`).
+- Подключение **30+ провайдеров текстовых моделей** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure, локальные Ollama / LM Studio / vLLM и др.).
+- **Мастерская динамических статус-баров**, переиспользуемые справочные материалы, проверка канона между работами, обзор больших книг мира и **A/B-тестирование диалогов**.
+- Экспорт единого пакета `.quilvori-st.json` и локальная синхронизация с SillyTavern с откатом.
 - Распределение смешанных заметок по полям с сохранением исходного текста и уже заполненных полей.
 - Названия, категории и точные ключевые слова для записей книги мира без переписывания основного текста.
 - Изменение только выбранных полей, записей или фрагмента; сравнение до применения и отмена.

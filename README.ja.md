@@ -12,9 +12,9 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
 
 ## 画面紹介
 
-スクリーンショットは内蔵の架空サンプル作品とサンプルテーマを使用しています。
+以下のスクリーンショットは**英語 UI** で架空のサンプル作品・サンプル画像・サンプルテーマを使用して実機撮影したものです。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="コレクション画面の表紙ギャラリー"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori コレクション画面（英語 UI・v1.13.0）の表紙ギャラリー"></a>
 
 <table>
   <tr>
@@ -26,8 +26,16 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
     <td align="center">キャラクターカード編集</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="テーマ工房の3カラム編集とチャットプレビュー"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI スタジオの3カラム作業画面"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI 画像スタジオ（立ち絵・表紙・壁紙生成）"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI 一括表情差分・ちびキャラステッカー工房"></a></td>
+  </tr>
+  <tr>
+    <td align="center">AI 画像スタジオ（立ち絵・表紙・壁紙）</td>
+    <td align="center">AI 一括表情差分・チャットステッカー</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="テーマ工房の3カラム編集と壁紙付きチャットプレビュー"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI スタジオの作業画面"></a></td>
   </tr>
   <tr>
     <td align="center">テーマ工房</td>
@@ -72,6 +80,10 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
 ## できること
 
 - 外見・背景、性格、シナリオ、挨拶、会話例、ロールプレイ指示を編集し、プレビューで確認。
+- **AI 画像スタジオ**でキャラクター立ち絵、ワールドブック表紙、SillyTavern 28 標準表情差分・ちびステッカーの一括生成、16:9 / 21:9 テーマ壁紙を作成（NovelAI V4.5/V5 Precise Reference・Gemini/Vertex Nano Banana・OpenAI 互換・ローカル SD WebUI / ComfyUI に対応、暗号化設定 `nijan-image-model` で独立管理）。
+- **30 以上の AI モデルプロバイダー**（OpenAI・Claude・Gemini・Vertex AI Express/OAuth2/Proxy・Cohere v2・Azure・Ollama / LM Studio / vLLM 等）に接続。
+- **動的ステータスバー工房**、再利用可能な執筆リファレンス、作品横断の設定整合チェック、大型ワールドブックの群像アウトライン表示、**A/B テストプレイ比較**に対応。
+- `.quilvori-st.json` ワンクリックパック書き出しと、ロールバック可能なデスクトップ版 SillyTavern 直接同期に対応。
 - 一つの欄に混在した設定を、原文と移動先の既存内容を保ったまま適切な欄へ整理。
 - 無題のワールドブック項目に名前、分類、主キーワードを補い、本文は保持。
 - 選択した欄、項目、文章だけを AI に修正してもらい、比較してから反映・取り消し。

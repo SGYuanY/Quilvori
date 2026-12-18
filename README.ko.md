@@ -12,9 +12,9 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 
 ## 화면 미리보기
 
-아래 스크린샷은 내장된 가상의 샘플 작품과 샘플 테마로 촬영했습니다.
+아래 스크린샷은 **영어 인터페이스**에서 가상의 쇼케이스 작품, 샘플 일러스트 및 샘플 테마로 직접 촬영했습니다.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="컬렉션 갤러리 메인 화면"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 컬렉션 갤러리 메인 화면 (영어 UI · v1.13.0)"></a>
 
 <table>
   <tr>
@@ -26,7 +26,15 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
     <td align="center">캐릭터 카드 편집기</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="테마 공방 3분할 스튜디오와 실시간 채팅 미리보기"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI 이미지 스튜디오 (초상화, 표지 및 배경화면 생성)"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI 일괄 표정 스프라이트 및 SD 채팅 스티커 공방"></a></td>
+  </tr>
+  <tr>
+    <td align="center">AI 이미지 스튜디오 (초상화·표지·배경화면)</td>
+    <td align="center">AI 일괄 표정·채팅 스티커 공방</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="테마 공방 3분할 스튜디오와 실시간 배경화면 채팅 미리보기"></a></td>
     <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 스튜디오 작업 공간"></a></td>
   </tr>
   <tr>
@@ -72,6 +80,10 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 ## 할 수 있는 일
 
 - 설명, 성격, 시나리오, 첫 인사, 대화 예시, 역할 지침을 편집하고 바로 미리 봅니다.
+- **AI 이미지 스튜디오**로 캐릭터 초상화, 월드북 표지, SillyTavern 28종 표준 표정 및 SD 채팅 스티커 일괄 생성, 16:9 / 21:9 테마 배경화면 생성을 지원합니다(NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, OpenAI 호환 API, 로컬 SD WebUI/ComfyUI 지원 및 `nijan-image-model` 분리 암호화).
+- **30개 이상의 AI 텍스트 프로바이더**(OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure, 로컬 Ollama/LM Studio/vLLM 등)를 연결합니다.
+- **동적 상태창 공방**, 재사용 가능한 집필 참고 자료, 작품 간 설정 일관성 검사, 대형 월드북 군상 개요 보기, **A/B 플레이테스트 비교**를 지원합니다.
+- `.quilvori-st.json` 원클릭 번들 내보내기 및 롤백 가능한 데스크톱 SillyTavern 직접 동기화를 제공합니다.
 - 한 필드에 섞인 자료를 원문 그대로 옮기며 기존 대상 필드의 내용도 보관합니다.
 - 이름 없는 월드북 항목에 이름, 분류, 정확한 주 키워드를 제안하고 본문은 유지합니다.
 - 선택한 필드, 항목 또는 텍스트 구간만 AI로 수정하고 전후 비교 후 적용·취소합니다.

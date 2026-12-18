@@ -12,22 +12,30 @@ Quilvori prepares material for SillyTavern. Edit character cards and world books
 
 ## See the workbench
 
-Screenshots below use Quilvori’s built-in fictional sample library and sample theme.
+Screenshots below are captured from Quilvori’s **English interface** using a fictional showcase library, sample artwork, and sample theme.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery with brand emblem, wordmark, and sample covers"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery in English showing v1.13.0 badge, resume card, and fictional character and world-book covers"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="World book editor with 3D cover medallion, capsule action island, directory, and entry editor"></a></td>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character card editor with sticky left portrait poster showcase and rounded glass field cards"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="World book workbench with illustrated cover medallion, action capsule, entry directory, and story-condition editor"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character card editor with portrait showcase, AI writing tools, and structured card fields"></a></td>
   </tr>
   <tr>
     <td align="center">World book workbench</td>
     <td align="center">Character card editor</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette dot cards, color controls, and sticky live chat preview"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with segmented mode tabs and three-column editing workspace"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI Image Studio generating character portraits with prompt sources, reference images, and local draft gallery"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI Batch Expressions and Chibi Stickers workshop with NovelAI Precise Reference and conflict controls"></a></td>
+  </tr>
+  <tr>
+    <td align="center">AI Image Studio (portraits, covers &amp; wallpapers)</td>
+    <td align="center">AI Batch Expressions &amp; Chibi Stickers</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette cards, color controls, and live wallpaper chat preview"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with mode tabs, reference character and world-book token summary, and collaborative draft workspace"></a></td>
   </tr>
   <tr>
     <td align="center">Theme workshop</td>
@@ -40,7 +48,7 @@ Screenshots below use Quilvori’s built-in fictional sample library and sample 
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Player personas manager with compact profile bar, spotlight card, and sticky shelf"></a></td>
+    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Player personas manager with profile selector, persona spotlight card, and linked world book"></a></td>
     <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Offline Context Assembler showing SillyTavern injection order and multi-category token share bar"></a></td>
   </tr>
   <tr>
@@ -56,11 +64,14 @@ Screenshots below use Quilvori’s built-in fictional sample library and sample 
 - Browse your collection as a portrait and book-cover gallery, with a distinct color palette for each workspace.
 - Discover public-source cards, world books, and wallpapers with creator credit and links to the original posts.
 - Edit descriptions, personality, scenarios, greetings, example dialogue, and role instructions with a live preview.
+- Generate character portraits, world-book covers, batch SillyTavern expression sprites (28 standard + custom labels), chibi chat stickers, and 16:9 / 21:9 theme wallpapers in **AI Image Studio**.
 - Move mixed character notes into appropriate fields while retaining the original wording and existing destination content.
-- Name untitled world entries, classify them, and suggest precise primary keywords without rewriting their bodies.
-- Ask AI to edit selected fields, entries, or a text selection; compare the result before applying it, with undo support.
-- Adopt ideas, discuss choices, and continue revising the current draft instead of starting over.
-- Review facts, characterization, and timelines with source quotations and readable addresses.
+- Name untitled world entries, classify them, organize large books in an **ensemble outline view**, and suggest precise primary keywords without rewriting their bodies.
+- Connect **30+ text AI providers** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, DeepSeek, OpenRouter, Cohere v2, Azure OpenAI, Workers AI, and keyless local Ollama/LM Studio/vLLM) plus isolated image-model profiles.
+- Ask AI to edit selected fields, entries, or a text selection; compare the result before applying it, with undo support and resilient continuation for long drafts.
+- Adopt ideas, discuss choices, attach **reusable writing reference archives**, and run **cross-work canon consistency checks** with atomic renames.
+- Build **dynamic status-bar variables and live HUD cards**, preview SillyTavern context assembly offline, and compare two revisions side by side in **A/B playtest**.
+- Package cards, world books, expression/sticker packs, Quick Replies, and regex into one-click `.quilvori-st.json` / ZIP bundles or sync directly to local SillyTavern with rollback.
 - Work with prompts, regex, quick replies, relationship graphs, timelines, and HTML memory.
 
 ## Collection gallery and page colors
@@ -69,7 +80,7 @@ Open a cover to view its work page. It lists the embedded book, linked expressio
 
 Use the pin beside a cover’s title to keep a card or world book at the front of the shelf. Unpinning restores its usual position. Pins travel with library backups and stay local when you export to SillyTavern.
 
-The **Collection** home page displays large character portraits and decorative world-book covers, with search, type filters, original-text previews, and quiet **Write a character card** / **Write a world book** actions. Missing portraits use a title cover; the gallery does not generate replacement artwork or change the stored character image.
+The **Collection** home page displays large character portraits and decorative world-book covers, with search, type filters, original-text previews, and quiet **Write a character card** / **Write a world book** actions. Missing portraits use a title cover; the gallery never replaces artwork automatically unless you explicitly generate or upload an image.
 
 Pages share typography and controls but use different muted palettes: mist purple for the collection, blue-violet for AI creation, rose gray for characters, sage for world books, champagne for writing tools, slate blue for structural tools, warm brown for reading, plum for narrative planning, smoky pink for assets and resources, and graphite for utilities. The collection adds bookplate scrollwork, corner ornaments, and a colophon seal.
 
@@ -145,19 +156,34 @@ Loading the demo and clearing the library require confirmation. Loading the demo
 
 Open **Settings → Model connection**:
 
-1. Enter your provider's API base URL, such as `https://api.openai.com/v1`, rather than a complete request endpoint.
-2. Enter your API key, choose a protocol, and connect.
+1. Pick from **30+ built-in provider presets** or enter any custom API base URL (such as `https://api.openai.com/v1`), rather than a single request endpoint.
+2. Enter your API key (or leave it blank for keyless local backends such as Ollama, LM Studio, vLLM, KoboldCpp, and llama.cpp), choose a protocol, and connect.
 3. Select a model from the provider list or enter a model ID. The settings display the context window and reasoning levels when the provider supplies them. You can enter a known context length manually.
-4. Save separate named profiles for writing and review. Switch profiles in the AI creation workspace.
+4. Save separate named profiles for writing, review, and image generation. Switch text profiles in AI Studio and image profiles in **AI Image Studio**.
 5. Optionally select reasoning effort. The default sends no extra reasoning parameter; supported levels depend on the service and model.
 
-Both OpenAI-compatible **Responses** and **Chat Completions** are supported. Automatic mode tries Responses first and switches when the endpoint is unsupported. Choose Chat Completions explicitly for services that only support it. Authentication failures and invalid responses are reported as errors.
+Supported text protocols include OpenAI-compatible **Responses** and **Chat Completions**, native **Anthropic Claude**, **Google Gemini**, **Vertex AI** (Express API Key, Full OAuth2 / Service Account JSON, and Proxy modes), **Cohere v2**, **Azure OpenAI**, and **Cloudflare Workers AI**. Automatic mode tries Responses first and switches when the endpoint is unsupported. Choose Chat Completions explicitly for services that only support it. Authentication failures and invalid responses are reported as errors.
 
 Higher reasoning effort usually takes longer. If a level is unsupported, select the model default or a supported level. Availability, output quality, and fees depend on your model provider.
 
 Each model profile has an idle timeout of 1–60 minutes, with a default of 5 minutes. Each incoming chunk starts a new interval. The task record distinguishes waiting for the first data from a stream that has stalled.
 
-Manual work can stay offline. When you request AI generation, organization, discussion, or review, the selected source text, references, instructions, and relevant conversation are sent to your configured endpoint. Desktop model keys use operating-system encryption (Windows user protection or macOS Keychain). The web edition encrypts keys with a non-extractable Web Crypto key held in this browser’s IndexedDB. Migration verifies that every saved key can be decrypted before replacing the old settings. Card exports and library backups omit model credentials.
+Manual work can stay offline. When you request AI generation, organization, discussion, review, or image generation, only the selected source text, references, instructions, and relevant conversation are sent to your configured endpoint. Desktop model keys (`nijan-model` for text and `nijan-image-model` for images) use operating-system encryption (Windows user protection or macOS Keychain). The web edition encrypts keys with a non-extractable Web Crypto key held in this browser’s IndexedDB. Migration verifies that every saved key can be decrypted before replacing the old settings. Card exports and library backups omit all model and image credentials.
+
+## AI Image Studio, batch expressions & scene wallpapers
+
+**AI Image Studio** keeps image-generation profiles isolated in `nijan-image-model` with its own encrypted credentials and supports four provider groups:
+
+- **NovelAI** (V4.5 / V5, including **Precise Reference** character consistency and ZIP archive unpacking).
+- **Google Gemini & Vertex AI** (Nano Banana / Imagen image endpoints).
+- **OpenAI-compatible image APIs** (OpenAI Images, Seedream, SiliconFlow, xAI, and custom endpoints).
+- **Keyless local backends** (**Stable Diffusion WebUI** and **ComfyUI** over loopback/local addresses, with SSRF and origin safeguards on desktop).
+
+Key workflows:
+
+- **Character portraits & world-book covers:** open **Generate AI portrait** in the character editor or **Generate AI cover** in the world-book editor. Draft prompts locally from selected character/world fields and saved reference notes (or refine them with your text model), attach reference portraits, inspect up to 24 session drafts, crop and preview before applying, and undo safely through version history.
+- **Batch expressions & chibi chat stickers:** open **Generate expressions and stickers with AI** from a character’s **Expressions & stickers** panel to queue 6 essentials, 12 expanded, all 28 SillyTavern standard expressions, or custom labels. Choose **ST expression sprites** or **Chibi chat stickers**, handle filename conflicts (`keep both`, `overwrite`, or `skip`), retry individual tiles, and apply selected assets directly into `stickerPacks` with automatic SillyTavern display regex and one-click undo.
+- **World-book scene → Theme Workshop wallpaper:** generate 16:9 or 21:9 scene art from world-book entries, compress it locally to WebP (≤ 1600 px / 500 KB) via the bounded wallpaper pipeline, save it to the asset library, and preview it live behind chat bubbles in **Theme workshop**.
 
 In the relationship graph, select cast members to share their names and IDs. HTML memory has its own character and world-book selectors. AI backup notes use your writing request and the counts of cards and books. Downloading a library backup runs locally.
 
@@ -198,6 +224,14 @@ Local rules and AI reviews appear separately. Reports explain the conclusion, wh
 Open a source quotation and return to the report afterward. Reports preserve their source addresses and are marked outdated when relevant text changes. Optional blank fields appear as notes. A conflict requires two distinct passages that can be located in the source. A single quotation or overlapping excerpts appear under **Needs confirmation** in the report and its JSON export. Review itself does not rewrite the draft.
 
 Large books can be reviewed in selected batches, with the scope stated in the report. Task records separate status, reasoning returned by the service, and results; missing reasoning is reported explicitly.
+
+### Status-bar workshop, reusable references, canon checks & A/B playtest
+
+- **Dynamic status-bar workshop:** author visual HUD status bars with typed variables, update rules, stage conditions, and an interactive **Live Playtest** simulator that tests variable transitions and exports ready-to-use regex/world-book rules for SillyTavern.
+- **Reusable writing references & hard anchors:** store style guides, character sheets, and world rules once in **Writing references** and attach them selectively across AI Studio, character editing, and AI Image Studio prompt drafting.
+- **Cross-work canon check & ensemble outline:** audit names, terms, and hard canon rules across cards and linked world books, run atomic cross-work renames with preview and undo, and switch large world books into the **Ensemble outline** grouping mode for fast batch curation.
+- **A/B playtest & offline Context Assembler:** preview exact SillyTavern injection order and category token shares offline, test characters in the sandbox chat, or run side-by-side **A/B playtest** comparisons against two prompt/book revisions.
+- **Expression packs & `.quilvori-st.json` one-click bundles:** manage 28 standard SillyTavern expressions and inline chat sticker packs, export single-file `.quilvori-st.json` or ZIP bundles, and sync cleanly with local SillyTavern profiles with full rollback.
 
 ## Organize character fields
 
@@ -438,9 +472,10 @@ Restart the desktop app or refresh the web page. Web-only users do not need `npm
 
 ```bash
 npm run validate
+npm run typecheck
 ```
 
-`npm run validate` checks JavaScript syntax, typed formats, restore and work-tracking logic, generated browser scripts, and the behavior tests. After editing the TypeScript sources, run `npm run build:formats`. CI uses Node.js 22 and 24 on Ubuntu and Windows.
+`npm run validate` checks JavaScript syntax, typed formats, restore and work-tracking logic, generated browser scripts, and the behavior tests. `npm run typecheck` runs standalone TypeScript verification across all typed modules (`src/formats/`, `src/image/`, `src/model/`, `src/story/`, `src/work/`, etc.). After editing source modules, run `npm run build:formats`. CI uses Node.js 22 and 24 on Ubuntu and Windows.
 
 Tests use sample data and mock interfaces rather than paid model calls. They cover format round trips, folder deduplication, lossless moves, metadata organization, editable scope, optional blanks, stale previews, apply/undo, evidence, transport protocols, reasoning parameters, locales, page palettes, attribution sanitization, resource catalogs, and bounded wallpaper imports.
 

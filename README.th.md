@@ -12,9 +12,9 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 
 ## ภาพหน้าจอ
 
-ภาพหน้าจอด้านล่างใช้คลังตัวอย่างสมมติและธีมตัวอย่างที่มาพร้อมโปรแกรม
+ภาพหน้าจอด้านล่างจับภาพจาก**อินเทอร์เฟซภาษาอังกฤษ**ของ Quilvori โดยใช้คลังตัวอย่างสมมติ ภาพประกอบตัวอย่าง และธีมตัวอย่าง
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori พร้อมปกตัวอย่าง"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori ภาษาอังกฤษ (v1.13.0) พร้อมปกตัวอย่าง"></a>
 
 <table>
   <tr>
@@ -26,8 +26,16 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
     <td align="center">ตัวแก้ไขการ์ดตัวละคร</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="เวิร์กชอปธีมแบบ 3 ส่วนพร้อมตัวอย่างแชตแบบเรียลไทม์"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI สตูดิโอแบบ 3 คอลัมน์"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI Image Studio สำหรับสร้างภาพตัวละคร ปก และวอลเปเปอร์"></a></td>
+    <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="เวิร์กชอปสร้างชุดสีหน้าและสติกเกอร์จิบิด้วย AI แบบกลุ่ม"></a></td>
+  </tr>
+  <tr>
+    <td align="center">AI Image Studio (ภาพตัวละคร ปก และวอลเปเปอร์)</td>
+    <td align="center">ชุดสีหน้าและสติกเกอร์จิบิ AI แบบกลุ่ม</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="เวิร์กชอปธีมแบบ 3 ส่วนพร้อมตัวอย่างวอลเปเปอร์ในแชตแบบเรียลไทม์"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI สตูดิโอ"></a></td>
   </tr>
   <tr>
     <td align="center">เวิร์กชอปธีม</td>
@@ -72,6 +80,10 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 ## ทำอะไรได้บ้าง
 
 - แก้คำอธิบาย บุคลิก ฉาก คำทักทาย ตัวอย่างบทสนทนา และคำสั่งสวมบทบาท พร้อมดูตัวอย่างทันที
+- **AI Image Studio**: สร้างภาพตัวละคร ปกสมุดโลก ชุดสีหน้า SillyTavern แบบกลุ่ม (28 สีหน้ามาตรฐาน + ป้ายกำหนดเอง) สติกเกอร์จิบิในแชต และวอลเปเปอร์ธีม 16:9 / 21:9 (รองรับ NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, API แบบ OpenAI และ SD WebUI / ComfyUI ในเครื่อง พร้อมแยกการเข้ารหัส `nijan-image-model`)
+- เชื่อมต่อ**ผู้ให้บริการโมเดลข้อความกว่า 30 ราย** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure และแบ็กเอนด์ในเครื่องเช่น Ollama / LM Studio / vLLM)
+- **เวิร์กชอปแถบสถานะไดนามิก** คลังเอกสารอ้างอิงที่ใช้ซ้ำได้ การตรวจความสอดคล้องข้ามผลงาน โครงร่างสมุดโลกขนาดใหญ่ และ**การทดลองแชตเปรียบเทียบ A/B**
+- ส่งออกชุดไฟล์เดียว `.quilvori-st.json` และซิงก์กับ SillyTavern บนเดสก์ท็อปพร้อมย้อนกลับได้
 - ย้ายข้อมูลตัวละครที่ปนกันไปยังช่องที่เหมาะสม โดยคงข้อความเดิมและเนื้อหาที่มีอยู่ในช่องปลายทาง
 - ตั้งชื่อ จัดหมวด และเสนอคำหลักเรียกใช้ให้รายการสมุดโลก โดยไม่เขียนเนื้อหาหลักใหม่
 - ให้ AI แก้เฉพาะช่อง รายการ หรือช่วงข้อความที่เลือก เปรียบเทียบก่อนใช้ และย้อนกลับได้
