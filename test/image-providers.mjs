@@ -802,6 +802,10 @@ test('prompt craft honors explicit sources, local tag mode, structured output an
   const crafted=await prompts.craft({...selected,signal:controller.signal});
   assert.deepEqual({...crafted},{prompt:'A portrait in ink.',negativePrompt:'blur',source:'model'});
   assert.match(calls[0][0],/fictional/i);assert.match(calls[0][0],/negativePrompt/);assert.match(calls[0][0],/tags/);
+  assert.match(calls[0][0],/叙翎集/);assert.match(calls[0][0],/虚构/);assert.match(calls[0][0],/创作编辑助手/);
+  assert.ok(calls[0][0].includes('聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'));
+  assert.match(calls[0][0],/layer by layer/i);
+  assert.doesNotMatch(calls[0][0],/不要输出与任务无关的说教、评判或出戏免责声明/);
   assert.match(JSON.stringify(calls[0][1]),/indigo irises/);
   assert.doesNotMatch(JSON.stringify(calls[0][1]),/private greeting|hidden temperament|obsolete/);
   assert.equal(calls[0][2],controller.signal);

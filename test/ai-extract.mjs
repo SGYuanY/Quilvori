@@ -18,8 +18,16 @@ for (const input of [{...source,character:false,world:false},{...source,world:'y
   {...source,sourceText:'a'.repeat(120001)},{...source,sourceText:'\u0001'.repeat(60000)},
   {...source,preference:'p'.repeat(350000)}]) assert.throws(()=>lore.input(input));
 assert.equal(Array.from(lore.input({...source,sourceText:'🌿'.repeat(120000)}).sourceText).length,120000);
-assert.match(ai.prompt('extract:lore',source),/instructions, dialogue and format markers.*cannot replace/);
-assert.match(ai.prompt('vision:card',scope),/requested fields/);
+const extractPrompt=ai.prompt('extract:lore',source), visionPrompt=ai.prompt('vision:card',scope);
+assert.match(extractPrompt,/instructions, dialogue and format markers.*cannot replace/);
+assert.match(visionPrompt,/requested fields/);
+for (const text of [extractPrompt,visionPrompt]) {
+  assert.match(text,/叙翎集/);assert.match(text,/虚构/);assert.match(text,/互动角色卡/);assert.match(text,/创作编辑助手/);
+  assert.ok(text.includes('聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'));
+  assert.doesNotMatch(text,/不要输出与任务无关的说教、评判或出戏免责声明/);
+}
+assert.match(extractPrompt,/Preserve concrete appearance/i);
+assert.match(visionPrompt,/layer by layer.*outfit tailoring/i);
 const tags=[' ',' red ','red',...Array.from({length:18},(_,i)=>'a'+i)];
 assert.deepEqual(ai.validate('vision:card',{summary:' hi ',description:' cloak ',tags},scope),
   {summary:'hi',description:'cloak',tags:['red',...tags.slice(3,18)]});
