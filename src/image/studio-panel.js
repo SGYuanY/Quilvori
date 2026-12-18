@@ -37,6 +37,12 @@
     'library-changed':alertChanged,
     'gallery-storage':'无法读写草稿，请检查本机存储空间。',
     'gallery-limit':'草稿空间不足，请取消固定或删除部分图片。',
+    'wallpaper-format':'请选择 PNG、JPEG 或 WebP 壁纸。',
+    'wallpaper-dimensions':'图片尺寸过大或无效。',
+    'wallpaper-save-size':'压缩后图片仍然过大。',
+    'wallpaper-decode':'图片无法解码。',
+    'wallpaper-webp':'无法生成有效的 WebP 壁纸，请换一张草稿。',
+    'wallpaper-stale':'主题已在其他位置更改，请重新打开。',
     'prompt-empty':'请先勾选有内容的创作素材。',
     'no-prompt':'填写正向提示词后再生成。',
     'unsafe-input':'请移除提示词或工作流中的凭证。',
@@ -47,13 +53,16 @@
     '资料库已变化，请重新打开。':alertChanged,
     'sync.staleWork':'sync.staleWork',
   };
+  const errorKey=code=>Object.hasOwn(errors,code)?errors[code]:'操作失败，请检查配置与本机存储。';
   const bindings=[
     ['prompt','正向提示词','6.inputs.text'],['negative','负向提示词','7.inputs.text'],
     ['seed','随机种子','3.inputs.seed'],['width','图像宽度','5.inputs.width'],
     ['height','图像高度','5.inputs.height'],['count','生成张数','5.inputs.batch_size'],
     ['image','参考图文件名','10.inputs.image'],['steps','采样步数','3.inputs.steps'],['cfg','提示词引导系数','3.inputs.cfg'],
   ];
-  const sizes={'2:3':[768,1152],'3:4':[768,1024],'1:1':[1024,1024],'16:9':[1024,576]};
+  const sizes={'1:1':[1024,1024],'2:3':[768,1152],'3:2':[1152,768],'3:4':[768,1024],'4:3':[1024,768],
+    '4:5':[768,960],'5:4':[960,768],'9:16':[576,1024],'16:9':[1024,576],'21:9':[1344,576]};
+  const ratioLabels={'2:3':'2:3 竖卡','3:4':'3:4 半身','1:1':'1:1 头像','16:9':'16:9 宽屏场景','21:9':'21:9 超宽场景'};
   const raster=url=>typeof url==='string' && /^data:image\/(?:png|jpeg|webp);base64,/i.test(url);
   const fail=code=>{throw Object.assign(new Error(code),{code});};
   let current;
@@ -98,11 +107,12 @@
     });
   }
 
-  function open({mode='asset',targetId,opener}={}) {
+  function open({mode='asset',targetId,opener,worldBookId,themeDraft,onAdopt}={}) {
     current?.close();
     const ui=root.TAUI, store=root.TAStore, {esc,t}=ui;
     const providers=root.TAImageProviders, client=root.TAImageClient, gallery=root.TAImageGallery, craft=root.TAImagePromptCraft;
-    const character=mode==='character', world=mode==='world', kind=character?'characters':world?'worldBooks':null;
+    const character=mode==='character', world=mode==='world', wallpaper=mode==='wallpaper';
+    const kind=character?'characters':world?'worldBooks':null;
     const owner=identity(), selectedId=()=>ui.state.sel[character?'character':'book'];
     const route=ui.state.route, selection=selectedId();
     const work=kind && store.byId(ui.state.lib[kind],targetId ?? selection);
@@ -125,12 +135,13 @@
     const providerOptions=providers.groups.map(group=>`<optgroup label="${label(group.label)}">${providers.providers
       .filter(item=>item.group===group.id).map(item=>option(item.id,item.label)).join('')}</optgroup>`).join('');
     const modelHint=label('选择或输入模型 ID');
-    const title=character?'角色立绘':world?'世界书封面':'素材库';
-    const assetKinds={avatar:'头像',expression:'表情',background:'背景'};
+    const title=character?'角色立绘':world?'世界书封面':wallpaper?'AI 生成壁纸':'素材库';
+    const assetKinds={avatar:'头像',expression:'表情',background:'背景 / 壁纸'};
+    const repeated=wallpaper && root.TAWorkRelations.duplicateNames(ui.state.lib.worldBooks);
     dialog.innerHTML=`
       <header class="is-heading">
         <span class="is-mark">${icon('themes')}</span>
-        <div><h2 id="image-studio-title">${label('AI 绘卷工坊')}</h2><p>${label(title)}${work?` · <b data-no-translate>${esc(work.name)}</b>`:''}</p></div>
+        <div><h2 id="image-studio-title">${label('AI 绘卷工坊')}</h2><p>${label(title)}${work || themeDraft?` · <b data-no-translate>${esc((work || themeDraft).name)}</b>`:''}</p></div>
         ${button('close','关闭','btn-small','close')}
       </header>
       <div class="is-scroll" data-is="body">
@@ -180,14 +191,16 @@
         <div class="is-workspace">
           <section class="is-stack is-compose">
             <h3>${icon('studio')}${label('画面设定')}</h3>
+            ${wallpaper?field('场景世界书（可选）',`<select data-is="world-book">${option('','自由写词')}${
+              ui.state.lib.worldBooks.map(book=>option(book.id,root.TAWorkPage.itemLabel(book,repeated),true)).join('')}</select>`):''}
             <details class="is-sources" data-is="sources">
               <summary>${label('提炼素材')}<span data-is="source-count"></span>${icon('chevron')}</summary>
-              <div data-is="checks"></div>
+              <div data-is="checks">${world || wallpaper?'<div data-is="book-checks"></div>':''}</div>
               <p class="is-note" data-is="source-note"></p>
             </details>
             <div class="is-row">
               ${field('提示词风格',select('style',[['natural','自然语言'],['tags','标签式']]),'is-grow')}
-              ${button('craft','从外貌档案或设定提炼提示词','btn-small','quick')}
+              ${button('craft',wallpaper?'提炼场景氛围提示词':'从外貌档案或设定提炼提示词','btn-small','quick')}
             </div>
             ${field('正向提示词',area('prompt',4,`placeholder="${label('描写人物、场景、光线和构图…')}"`))}
             ${field('负向提示词',area('negativePrompt',2,`placeholder="${label('不希望画面中出现的内容…')}"`))}
@@ -206,7 +219,7 @@
             </div>
             <h3>${icon('settings')}${label('画幅与参数')}</h3>
             <div class="is-grid">
-              ${field('画幅比例',select('aspectRatio',[['2:3','2:3 竖卡'],['3:4','3:4 半身'],['1:1','1:1 头像'],['16:9','16:9 宽屏场景'],['custom','自定义宽高']]))}
+              ${field('画幅比例',select('aspectRatio',[...providers.ratios.map(id=>[id,ratioLabels[id] || id]),['custom','自定义宽高']]))}
               ${field('生成张数',select('count',[1,2,3,4].map(n=>[n,String(n)])))}
               ${field('图像宽度',number('width',64,4096,768))}
               ${field('图像高度',number('height',64,4096,1152))}
@@ -234,9 +247,11 @@
                 <p class="is-note" data-is="metrics"></p></div>
                 ${button('reuse','复用参数','btn-small')}${button('pin','固定草稿','btn-small')}${button('remove','删除草稿','btn-small btn-danger')}</div>
               ${kind?button('adopt',character?'裁切并设为角色立绘':'设为世界书封面','btn-primary',character?'characters':'lore'):''}
+              ${wallpaper?button('adopt','采纳为当前主题壁纸','btn-primary','themes'):''}
+              ${world || mode==='asset'?check('compress-wallpaper','按主题壁纸规格压缩（≤ 500 KB）'):''}
               <div class="is-row">
-                ${field('素材种类',select('kind',Object.entries(assetKinds)),'is-grow')}
-                ${button('asset','收入素材库',kind?'':'btn-primary','assets')}
+                ${wallpaper?'':field('素材种类',select('kind',Object.entries(assetKinds)),'is-grow')+
+                  button('asset','收入素材库',kind?'':'btn-primary','assets')}
                 ${button('download','下载 PNG')}
               </div>
             </div>
@@ -291,8 +306,7 @@
       } catch (err) {
         if (!mounted()) return;
         const code=controller?.signal.aborted || err?.name==='AbortError'?'cancelled':String(err?.code || err?.message || '');
-        const message=Object.hasOwn(errors,code)?errors[code]:'操作失败，请检查配置与本机存储。';
-        status(t(message),code==='cancelled'?'':'error');
+        status(t(errorKey(code)),code==='cancelled'?'':'error');
         if (/invalid-(url|header|key|service-account|vertex|workflow)|no-model|auth-failed|profile-/.test(code)) {
           get('config').open=true; get('body').scrollTop=0;
         }
@@ -306,7 +320,7 @@
       }
     }
 
-    function review(title,images=[],detail='',danger=false,zoom=false) {
+    function review(title,images=[],detail='',danger=false,zoom=false,themeAsset=null) {
       return new Promise(resolve=>{
         const box=document.createElement('dialog');
         box.className='is-review'+(zoom?' is-zoom':''); box.setAttribute('aria-labelledby','is-review-title');
@@ -318,6 +332,12 @@
           const figure=document.createElement('figure');
           figure.innerHTML=`<img alt=""><figcaption>${label(caption)}</figcaption>`;
           figure.querySelector('img').src=source; box.querySelector('.is-review-images').append(figure);
+        }
+        if (themeAsset) {
+          const previewBox=box.querySelector('.is-review-images');
+          box.classList.add('is-wallpaper-review');
+          previewBox.className='theme-sample'; previewBox.dataset.is='wallpaper-preview';
+          root.TAThemeLibrary.sample(previewBox,themeDraft,themeAsset);
         }
         const focus=document.activeElement;
         const finish=accepted=>{
@@ -475,19 +495,31 @@
     const characterFields=[['description','角色描述'],['personality','性格'],['tags','标签']];
     if (character) sourceList.innerHTML=characterFields.filter(([key])=>original[key]?.length)
       .map(([key,name])=>checkSource('field',key,name,true)).join('');
-    if (world) {
-      if (original.description) sourceList.innerHTML=checkSource('field','description','世界书描述',true);
-      sourceList.insertAdjacentHTML('beforeend',original.entries.filter(row=>row.content).map(item=>
-        checkSource('entry',item.id,item.comment || item.content.slice(0,55),store.sameId(item.id,ui.state.sel.entry),true)).join(''));
-    }
     if (sources.length) sourceList.insertAdjacentHTML('beforeend',`<strong>${label('已保存的参考档案')}</strong>`+
       sources.map(row=>checkSource('writing',row.id,row.name,false,true)).join(''));
-    const available=!!sourceList.querySelector('input');
-    show('sources',available); show('style',available); show('craft',available);
-    get('sources').open=available && (sources.length>0 || world);
     const chosen=type=>[...sourceList.querySelectorAll(`[data-${type}]:checked`)].map(node=>node.dataset[type]);
     sourceList.onchange=()=>{get('source-count').textContent=t('image.sources',{count:sourceList.querySelectorAll('input:checked').length});};
-    sourceList.onchange();
+    let scene=world?original:null;
+    function showSources() {
+      if (wallpaper) scene=structuredClone(store.byId(ui.state.lib.worldBooks,get('world-book').value));
+      if (world || wallpaper) get('book-checks').innerHTML=
+        (scene?.description?checkSource('field','description','世界书描述',world):'')+
+        (scene?.entries || []).filter(row=>row.content).map(item=>checkSource('entry',item.id,
+          item.comment || item.content.slice(0,55),world && store.sameId(item.id,ui.state.sel.entry),true)).join('');
+      const available=!!sourceList.querySelector('input');
+      show('sources',available); show('style',available); show('craft',available);
+      get('sources').open=available && (sources.length>0 || world || wallpaper);
+      sourceList.onchange();
+    }
+    if (wallpaper) {
+      set('world-book',store.byId(ui.state.lib.worldBooks,worldBookId)?.id);
+      get('world-book').onchange=showSources;
+    }
+    showSources();
+    function verifySource() {
+      if (kind) currentTarget();
+      if (wallpaper && scene && !store.sameValue(store.byId(ui.state.lib.worldBooks,scene.id),scene)) fail('sync.staleWork');
+    }
     // A stored text profile can finish unlocking or change in another window.
     // A click made under a local-only notice must never send the passages out.
     let textGeneration;
@@ -503,7 +535,7 @@
         get('sources').open=true; status(get('source-note').textContent);
         return;
       }
-      if (kind) currentTarget();
+      verifySource();
       const fields=chosen('field'), writingReferences=chosen('writing').map(id=>{
         const row=store.byId(sources,id);
         if (!row || !store.sameValue(store.byId(ui.state.lib.writingReferences,id),row)) fail('library-changed');
@@ -511,12 +543,13 @@
       });
       const result=await craft.craft({
         character:character?original:undefined,fields,writingReferences,
-        world:world && fields.includes('description')?original:undefined,
-        entries:world?chosen('entry').map(id=>store.byId(original.entries,id)):[],
+        world:scene && fields.includes('description')?scene:undefined,
+        entries:scene?chosen('entry').map(id=>store.byId(scene.entries,id)):[],
         style:value('style'),signal,
       });
-      live(); if (kind) currentTarget();
-      set('prompt',result.prompt); set('negativePrompt',result.negativePrompt);
+      live(); verifySource();
+      const suffix=wallpaper?(value('style')==='tags'?', ':' ')+t('宽幅构图，环境光影，层次分明，为聊天气泡留出简洁的背景。'):'';
+      set('prompt',result.prompt+suffix); set('negativePrompt',result.negativePrompt);
       status(t(result.source==='local'?'已在本机拼装提示词，可继续修改。':'提示词已提炼，可继续修改。'),'ok');
     },'正在提炼提示词…',true);
 
@@ -722,14 +755,35 @@
       const draft=await checkedDraft(), {png}=await root.TAPortraitImage.read(draft.dataUrl);
       live(); ui.downloadBlob(ui.safeName(draft.name),new Blob([png],{type:'image/png'}));
     });
+    async function prepareWallpaper(choice) {
+      status(t('正在压缩壁纸…'));
+      const {png}=await root.TAPortraitImage.read((await checkedDraft(choice)).dataUrl);
+      live();
+      const {mime,dataUrl,width,height,bytes}=await root.TAWallpaperImport.prepare(png);
+      live(); status();
+      const asset={id:store.uid('asset'),kind:'background',name:choice.name.replace(/\.png$/i,'.webp'),
+        mime,dataUrl,width,height,bytes,createdAt:new Date().toISOString()};
+      if (mime!=='image/webp' || bytes>root.TAWallpaperImport.MAX_SAVED_BYTES ||
+          !root.TAThemeAppearance.wallpaperUrl(asset)) fail('wallpaper-webp');
+      return asset;
+    }
     async function adopt(cover) {
-      const type=cover?'background':value('kind');
+      const type=cover || wallpaper?'background':value('kind');
       const choice=selected;
-      const preview=[[choice.dataUrl,'已选草稿']];
+      const compress=wallpaper || !cover && type==='background' && get('compress-wallpaper')?.checked;
+      const prepared=compress?await prepareWallpaper(choice):null;
+      const preview=wallpaper?[]:[[prepared?.dataUrl || choice.dataUrl,'已选草稿']];
       if (cover && raster(oldImage)) preview.unshift([oldImage,'当前封面']);
-      if (!await review(cover?'确认设为世界书封面？':'确认收入素材库？',preview,cover?original.name:t(assetKinds[type]))) return;
+      const title=wallpaper?'确认采纳为当前主题壁纸？':cover?'确认设为世界书封面？':'确认收入素材库？';
+      const detail=prepared?t('image.wallpaperMetrics',{width:prepared.width,height:prepared.height,kb:(prepared.bytes/1024).toFixed(1)}):
+        cover?original.name:t(assetKinds[type]);
+      if (!await review(title,preview,detail,false,false,wallpaper?prepared:null)) return;
       const item=await checkedDraft(choice), lib=ui.state.lib;
-      const asset={id:store.uid('asset'),name:item.name,kind:type,dataUrl:item.dataUrl,
+      if (wallpaper) {
+        if (!onAdopt || await onAdopt(prepared)===false) fail('wallpaper-stale');
+        close(); return;
+      }
+      const asset=prepared || {id:store.uid('asset'),name:item.name,kind:type,dataUrl:item.dataUrl,
         mime:'image/png',bytes:item.bytes,createdAt:new Date().toISOString()};
       const next={...lib,assets:[asset,...lib.assets]};
       let updated;
@@ -748,8 +802,10 @@
       if (cover) saved('worldBooks',original,updated,t('已设为世界书封面。'));
       else assetSaved(asset);
     }
-    get('asset').onclick=()=>run(()=>adopt(false));
-    if (kind) get('adopt').onclick=()=>run(async()=>{
+    if (get('compress-wallpaper')) get('kind').onchange=()=>show('compress-wallpaper',value('kind')==='background');
+    if (!wallpaper) get('asset').onclick=()=>run(()=>adopt(false));
+    if (wallpaper) get('adopt').onclick=()=>run(()=>adopt(false));
+    else if (kind) get('adopt').onclick=()=>run(async()=>{
       if (world) return adopt(true);
       const item=await checkedDraft(), card=currentTarget(), button=opener?.isConnected?opener:entry();
       close(); root.TAPortraitStudioPanel.open(card,button,{name:item.name,dataUrl:item.dataUrl});
@@ -774,11 +830,11 @@
       await Promise.all([client.ready,root.NIJANModel.ready]); live();
       sourceNotice();
       loadProfile(client.active()); get('config').open=!profile;
-      set('aspectRatio',world?'16:9':character?'2:3':'1:1'); changeSize();
-      set('kind',character?'avatar':'background');
+      set('aspectRatio',world || wallpaper?'16:9':character?'2:3':'1:1'); changeSize();
+      if (!wallpaper) set('kind',character?'avatar':'background');
       paintReferences(); await paintGallery();
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved};
+  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey};
 })(globalThis);

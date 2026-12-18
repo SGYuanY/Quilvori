@@ -468,6 +468,7 @@
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
+        root.TAImageExpressionPanel?.close?.();
         document.querySelector?.('dialog[data-image-crop][open]')?.close();
         // The library transaction already succeeded. Cleanup must not report a failed save.
         let cleaned;

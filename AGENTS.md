@@ -52,7 +52,7 @@ extensions/quilvori-story/pack.js
 多数生成产物来自 `src/`。`extensions/quilvori-story/pack.js` 使用 `js/store.js`、`js/prompt-presets.js`、`js/st-bundle.js`、`js/st-pack.js` 中的 `<st-pack>` 片段，以及完整的 `js/png.js`、`js/st-sync-merge.js`。修改这些输入后还需一并生成 `js/story-kit.js`。
 
 共享剧情规则只改 `src/story/rules.ts`。剧情扩展包还读取 `extensions/quilvori-story/` 下的手写扩展文件和根目录 `LICENSE`，变更这些输入后也要重新生成。见 [scripts/build-story-kit.mjs](scripts/build-story-kit.mjs)。
-绘卷工坊的生图协议、配置、草稿和提示词只在 `src/image/*.ts` 中维护，六语文案与面板在同目录的 `phrases.js` 和 `studio-panel.js` 中维护。生图配置独立使用 `nijan-image-model`。
+绘卷工坊的生图协议、配置、草稿和提示词只在 `src/image/*.ts` 中维护，六语文案与面板在同目录的 `phrases.js`、`studio-panel.js` 和 `expression-panel.js` 中维护。生图配置独立使用 `nijan-image-model`。
 若变更各页共享的脚本、加载顺序或带 `data-shared` 的样式，修改 `index.html` 的共享脚本块或样式链接，用同一构建命令同步其他入口页，并一并提交。
 
 ## 2. 数据与兼容性红线

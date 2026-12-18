@@ -2,6 +2,7 @@
 (function(root){
   'use strict';
   const ui=()=>root.TAUI, st=()=>root.TAThemeFormat, lib=()=>root.TAThemeLibrary, tr=key=>ui().t(key);
+  const identity=()=>root.TALibraryDB.identity();
   const palette=[
     ['main_text_color','正文颜色','ink'],['quote_text_color','引用颜色','accent'],['italics_text_color','斜体颜色','ink'],
     ['underline_text_color','下划线颜色','accent'],['blur_tint_color','面板色','paper'],['chat_tint_color','聊天底色','bg'],
@@ -19,8 +20,9 @@
     return match ? {hex:'#'+match.slice(0,3).map(v=>Number(v).toString(16).padStart(2,'0')).join(''),alpha:Math.round(Number(match[3])*100)} : {hex:'#000000',alpha:100};
   }
   let opened=null,dirty=false,selection='',original=null,asset=null,source=null,generation=0,needsSourceFile=false;
-  let firstDraft=null;
-  function forget(){opened=null;firstDraft=null;dirty=false;selection='';original=null;asset=null;source=null;needsSourceFile=false;generation++;}
+  let firstDraft=null,wallpaperUndo=null;
+  function dismissWallpaperUndo(){wallpaperUndo?.close(true);wallpaperUndo=null;}
+  function forget(){dismissWallpaperUndo();opened=null;firstDraft=null;dirty=false;selection='';original=null;asset=null;source=null;needsSourceFile=false;generation++;}
   function render(stage){
     const pane=element('section',undefined,'theme-workshop');
     stage.replaceChildren(pane);
@@ -45,7 +47,10 @@
       source=entry || root.TAThemeCatalog.find(item=>item.fileUrl===row.postUrl || item.postUrl===row.postUrl) || null;asset=null;dirty=false;
       selection=id;needsSourceFile=false;root.TAThemeSTPanel.draftChanged?.();say('');paintList();paintDetail();
     }
-    function allowed(){return !dirty || window.confirm(tr('离开这份主题的未保存修改？'));}
+    function allowed(){
+      if(dirty && !window.confirm(tr('离开这份主题的未保存修改？')))return false;
+      dismissWallpaperUndo();return true;
+    }
     async function importFile(file,entry=null){
       if(!allowed())return;
       const epoch=++generation;
@@ -148,6 +153,7 @@
       box.append(link('原帖',entry.fileUrl || entry.postUrl));
     }
     function paintDetail(){
+      dismissWallpaperUndo();
       detail.replaceChildren();
       if(!opened){
         if(!source)return;
@@ -163,7 +169,7 @@
       if(draft.author){const by=element('span',draft.author);by.dataset.noTranslate='';credit.append(by);}
       if(draft.postUrl){if(draft.author)credit.append(' · ');credit.append(link('原帖',draft.postUrl));}
       head.append(credit);const sample=element('div',undefined,'theme-sample');sample.dataset.workshopPreview='';
-      const preview=()=>lib().sample(sample,draft,asset);
+      const preview=()=>lib().sample(sample,draft,asset || root.TAStore.byId(ui().state.lib.assets,draft.backgroundAssetId));
       const options=element('div',undefined,'row theme-actions');
       const saveButton=button('保存到主题库',()=>save(false),true);saveButton.dataset.workshopSave='';
       const revert=button('放弃本次主题修改',()=>{if(allowed()){generation++;selectDraft(firstDraft,{saved:original,entry:source,id:selection});}});
@@ -231,24 +237,61 @@
       }
       edit.append(colors,controls);
       const wall=element('div',undefined,'row theme-controls'),bg=document.createElement('select');
-      lib().backgroundOptions(bg,draft.backgroundAssetId,asset);
-      bg.onchange=()=>{generation++;saveButton.disabled=apply.disabled=!draft.name.trim();if(bg.value!==asset?.id)asset=null;draft.backgroundAssetId=bg.value;changed();preview();};
+      bg.dataset.workshopBackground='';
+      const backgrounds=()=>lib().backgroundOptions(bg,String(draft.backgroundAssetId ?? ''),asset);
+      backgrounds();
+      const generate=button('AI 生成壁纸',()=>{
+        const epoch=generation,owner=identity(),store=root.TAStore;
+        const valid=()=>epoch===generation && pane.isConnected && opened===draft && identity()===owner && !generate.disabled;
+        root.TAImageStudioPanel.open({mode:'wallpaper',worldBookId:ui().state.sel.book,themeDraft:draft,opener:generate,
+          onAdopt(image){
+            if(!valid() || !root.TAThemeAppearance.wallpaperUrl(image))return false;
+            const previous=asset,priorId=draft.backgroundAssetId,hadId=Object.hasOwn(draft,'backgroundAssetId'),wasDirty=dirty;
+            const prior=structuredClone(store.byId(ui().state.lib.assets,priorId)),approved=structuredClone(image);
+            asset=image;draft.backgroundAssetId=image.id;changed();backgrounds();preview();say('');
+            wallpaperUndo=ui().toast(tr('已将壁纸应用到主题草稿。保存主题后生效。'),{kind:'success',id:'image-wallpaper-undo',duration:15000,action:{
+              label:tr('撤销本次采纳'),onClick:()=>{
+                wallpaperUndo=null;
+                if(!valid() || !store.sameValue(asset,approved) || !store.sameId(draft.backgroundAssetId,approved.id) ||
+                    !store.sameValue(store.byId(ui().state.lib.assets,priorId),prior)){
+                  ui().toast(tr('作品、素材或快照已变化，无法直接撤销。'),{kind:'warning'});return;
+                }
+                // Preserve any edits made to the rest of this draft before or after adoption.
+                asset=previous;
+                if(hadId)draft.backgroundAssetId=priorId;else delete draft.backgroundAssetId;
+                backgrounds();preview();
+                dirty=wasDirty || !store.sameValue(draft,firstDraft);revert.hidden=!dirty;
+                ui().toast(tr('已撤销本次采纳。'),{kind:'success'});
+              },
+            }});
+          },
+        });
+      });
+      generate.dataset.act='image-wallpaper';generate.setAttribute('aria-haspopup','dialog');
+      bg.onchange=()=>{
+        dismissWallpaperUndo();generation++;generate.disabled=false;saveButton.disabled=apply.disabled=!draft.name.trim();
+        if(!root.TAStore.sameId(bg.value,asset?.id))asset=null;
+        draft.backgroundAssetId=asset?.id ?? root.TAStore.byId(ui().state.lib.assets,bg.value)?.id ?? '';
+        changed();backgrounds();preview();
+      };
       wall.append(field('预览壁纸',bg),fileControl('选择本机图片','workshopWallpaper',async file=>{
-        const epoch=++generation;saveButton.disabled=apply.disabled=true;
-        try{const image=await lib().wallpaper(file);if(epoch!==generation || !pane.isConnected || opened!==draft)return;
-          asset=image;draft.backgroundAssetId=asset.id;changed();lib().backgroundOptions(bg,asset.id,asset);preview();}
-        catch(e){if(epoch===generation)fail(e);}finally{if(epoch===generation)saveButton.disabled=apply.disabled=!draft.name.trim();}
-      },'image/png,image/jpeg,image/webp'));edit.append(wall);
+        dismissWallpaperUndo();
+        const epoch=++generation,owner=identity();generate.disabled=saveButton.disabled=apply.disabled=true;
+        try{const image=await lib().wallpaper(file);if(epoch!==generation || !pane.isConnected || opened!==draft || identity()!==owner)return;
+          asset=image;draft.backgroundAssetId=asset.id;changed();backgrounds();preview();}
+        catch(e){if(epoch===generation)fail(e);}finally{if(epoch===generation){generate.disabled=false;saveButton.disabled=apply.disabled=!draft.name.trim();}}
+      },'image/png,image/jpeg,image/webp'),generate);edit.append(wall);
       const custom=element('details'),area=document.createElement('textarea');area.value=draft.raw.custom_css || '';area.rows=7;area.spellcheck=false;area.dataset.workshopCss='';area.onchange=()=>setNative('custom_css',area.value);
       custom.append(element('summary',tr('原生自定义 CSS')),field('酒馆 CSS',area));edit.append(custom);
       async function save(activate){
         if(saveButton.disabled || !draft.name.trim())return;
-        saveButton.disabled=true;apply.disabled=true;
+        generate.disabled=saveButton.disabled=apply.disabled=true;
         try{
-          const stored=await lib().save(draft,{activate,asset,original});
+          const background=root.TAStore.byId(ui().state.lib.assets,draft.backgroundAssetId);
+          const stored=await lib().save(background?{...draft,backgroundAssetId:background.id}:draft,{activate,asset,original});
           if(opened!==draft || !pane.isConnected)return;
           selectDraft(stored,{id:stored.id,saved:stored});say(tr(activate?'已应用主题':'主题已保存'));
-        }catch(error){fail(error);}finally{saveButton.disabled=apply.disabled=false;}
+        }catch(error){fail(error);}finally{generate.disabled=saveButton.disabled=apply.disabled=false;}
       }
     }
     root.TAThemeSTPanel.mount(local,{

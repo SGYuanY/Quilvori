@@ -19,6 +19,7 @@
     "src/image/client.ts",
     "src/image/gallery.ts",
     "src/image/prompt-craft.ts",
+    "src/image/expressions.ts",
     "src/formats/card-world.ts",
     "src/formats/backup-blob.ts",
     "src/sync/file-hints.ts",

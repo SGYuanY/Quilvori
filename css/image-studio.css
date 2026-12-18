@@ -206,6 +206,7 @@ dialog.image-studio [data-is="parameters-note"] {color:var(--ink-soft);}
   max-height:9.2rem;
 }
 .image-studio [data-is="checks"] strong {flex-basis:100%;font-size:.9em;color:var(--ink-soft);}
+.image-studio [data-is="book-checks"] {display:contents;}
 .image-studio [data-is="references"] figure {width:78px;position:relative;}
 .image-studio [data-is="references"] img {width:100%;aspect-ratio:1;object-fit:cover;border-radius:9px;}
 .image-studio [data-is="references"] figcaption {
@@ -330,10 +331,184 @@ dialog.is-review figcaption {margin-top:.45rem;font-size:.9em;color:var(--ink-so
 dialog.is-review.is-zoom {width:min(96vw,90rem);max-height:96dvh;}
 dialog.is-review.is-zoom img {height:70dvh;}
 
+/* Keep the preview on the theme's own palette, including the actual chat bubbles. */
+.theme-workshop .row.theme-controls:has(> [data-act="image-wallpaper"]) {
+  display:flex;
+  align-items:end;
+  flex-wrap:wrap;
+  gap:.6rem;
+}
+.theme-workshop .theme-controls:has(> [data-act="image-wallpaper"]) > .field {flex:1 1 100%;margin:0;}
+.theme-workshop .theme-controls:has(> [data-act="image-wallpaper"]) > .btn {
+  flex:1 1 7.5rem;
+  min-width:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
+  white-space:normal;
+}
+dialog.is-wallpaper-review {
+  width:min(54rem,calc(100vw - 2rem));
+  grid-template-columns:minmax(0,1fr);
+}
+.is-wallpaper-review > p {color:var(--ink-soft);font-size:.93em;font-variant-numeric:tabular-nums;}
+.is-wallpaper-review .theme-sample {
+  min-height:clamp(18rem,49dvh,30rem);
+  padding:clamp(.8rem,5vw,3.4rem);
+}
+.is-wallpaper-review .theme-sample-window {width:min(100%,32rem);margin-inline:auto;}
+:is(.is-wallpaper-review,.theme-workshop) :is(.theme-sample,.theme-sample-window,.theme-sample-msg) {grid-template-columns:minmax(0,1fr);}
+:is(.is-wallpaper-review,.theme-workshop) .theme-sample-msg {width:fit-content;max-width:92%;}
+:is(.is-wallpaper-review,.theme-workshop) .theme-sample-msg :is(span,b) {min-width:0;white-space:normal;overflow-wrap:anywhere;}
+
+/* The selection stays compact. Review cards may contain long authored labels and filenames. */
+.expression-panel {
+  --ix-color:var(--brass);
+  --ix-edge:color-mix(in srgb,var(--ix-color) 35%,var(--line));
+  --ix-fill:color-mix(in srgb,var(--ix-color) 12%,var(--paper));
+}
+.expression-panel[data-mode="chibi"] {--ix-color:color-mix(in srgb,var(--brass) 56%,var(--danger));}
+.expression-panel .ix-modes select {border-color:var(--ix-edge);background-color:var(--ix-fill);}
+.expression-panel .ix-reference {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  width:7.2rem;
+  justify-items:center;
+  gap:.3rem;
+  padding:.45rem;
+  border:1px solid var(--is-rule);
+  border-radius:10px;
+  background:var(--is-surface);
+}
+.expression-panel .ix-reference img {
+  width:100%;
+  height:5.5rem;
+  object-fit:contain;
+  flex:none;
+  border-radius:7px;
+  background:var(--bg);
+}
+.expression-panel .ix-reference figcaption {min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:.84em;text-align:center;}
+.expression-panel :is(.ix-matrix,.ix-custom) {display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;}
+.expression-panel .ix-chip {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:.35rem;
+  min-height:31px;
+  padding:.27rem .65rem;
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:var(--is-surface);
+  color:var(--ink-soft);
+  font-size:.92em;
+  line-height:1.3;
+  cursor:var(--cursor-hot);
+}
+.expression-panel .ix-chip input {
+  flex:none;
+  width:.92rem;
+  height:.92rem;
+  cursor:inherit;
+  accent-color:var(--ix-color);
+}
+.expression-panel .ix-chip:has(input:checked) {
+  color:var(--ink);
+  border-color:var(--ix-edge);
+  background:var(--ix-fill);
+  font-weight:600;
+}
+.expression-panel .ix-chip:has(input:focus-visible) {outline:2px solid var(--brass);outline-offset:2px;}
+.expression-panel .ix-chip:has(input:disabled) {cursor:default;}
+.expression-panel .ix-chip:hover:not(:has(input:disabled)) {border-color:var(--ix-color);}
+.expression-panel [data-ix="progress"] {display:block;width:100%;height:.7rem;min-width:0;accent-color:var(--ix-color);}
+.expression-panel .is-proof {gap:.5rem;}
+.expression-panel .ix-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));
+  gap:.6rem;
+  max-height:clamp(16rem,28dvh,19rem);
+  overflow:auto;
+  padding:.2rem;
+  scroll-padding:.2rem;
+}
+.expression-panel .ix-tile {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  align-content:start;
+  gap:.38rem;
+  padding:.65rem;
+  min-width:0;
+  border:1px solid var(--is-rule);
+  border-radius:12px;
+  background:var(--paper);
+  overflow-wrap:anywhere;
+}
+.expression-panel .ix-tile .is-row {gap:.4rem;align-items:center;}
+.expression-panel .ix-tile .is-grow {flex-basis:4rem;}
+.expression-panel .ix-tile .btn {min-height:30px;padding:.28rem .58rem;font-size:.89em;}
+.expression-panel .ix-tile:is([data-status="running"],:has(input:checked)) {border-color:var(--ix-edge);}
+.expression-panel .ix-tile[data-status="failed"] {border-color:color-mix(in srgb,var(--danger) 65%,var(--line));}
+.expression-panel .ix-tile[data-status="failed"] .ix-status {color:var(--danger);}
+.expression-panel .ix-tile[data-status="done"] .ix-status {color:var(--ok);}
+.expression-panel .ix-tile[data-status="running"] .ix-status {color:var(--ix-color);}
+.expression-panel .ix-tile :is(h4,.ix-title,.ix-status,.ix-file,summary) {
+  min-width:0;
+  max-width:100%;
+  font-size:.91em;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.expression-panel .ix-tile :is(.ix-status,.ix-file) {font-size:.86em;color:var(--ink-soft);}
+.expression-panel .ix-tile .ix-file {font-family:ui-monospace,Consolas,monospace;}
+.expression-panel .ix-tile summary {color:var(--brass);min-height:28px;}
+.expression-panel .ix-tile details[open] {display:grid;gap:.35rem;}
+.expression-panel .ix-zoom {
+  padding:0;
+  width:100%;
+  border:0;
+  border-radius:9px;
+  cursor:zoom-in;
+  background-color:var(--bg);
+  background-image:repeating-conic-gradient(var(--line) 0 25%,transparent 0 50%);
+  background-size:16px 16px;
+}
+.expression-panel .ix-zoom img {width:100%;height:clamp(6.2rem,13dvh,9rem);object-fit:contain;border-radius:inherit;}
+.expression-panel :is(.ix-badge,.ix-mode) {
+  --ix-badge-color:var(--ix-color);
+  display:inline-flex;
+  align-items:center;
+  width:fit-content;
+  min-width:0;
+  max-width:100%;
+  padding:.18rem .55rem;
+  border:1px solid color-mix(in srgb,var(--ix-badge-color) 36%,var(--line));
+  border-radius:999px;
+  background:color-mix(in srgb,var(--ix-badge-color) 12%,var(--paper));
+  color:var(--ink);
+  font-size:.83em;
+  line-height:1.35;
+  font-weight:600;
+  overflow-wrap:anywhere;
+}
+.expression-panel [data-conflict="add"] {--ix-badge-color:var(--ok);}
+.expression-panel [data-conflict="replace"] {--ix-badge-color:var(--danger);}
+.expression-panel [data-conflict="skip"] {--ix-badge-color:var(--warning);}
+.expression-panel .ix-badge:empty,.expression-panel .ix-custom:empty {display:none;}
+.expression-panel [data-ix="status"] {font-size:.94em;max-height:16dvh;overflow:auto;}
+dialog.ix-review {grid-template-columns:minmax(0,1fr);}
+dialog.ix-review :is(b,select,pre,figcaption) {min-width:0;max-width:100%;overflow-wrap:anywhere;}
+dialog.ix-review select {width:100%;text-overflow:ellipsis;}
+dialog.ix-review pre {margin:0;max-height:36dvh;overflow:auto;white-space:pre-wrap;}
+dialog.ix-review > .is-stack {padding:.8rem;border-radius:10px;background:var(--is-surface);font-size:.95em;}
+
 @media(max-width:830px) {
   .image-studio .is-workspace {grid-template-columns:minmax(0,1fr);}
   .image-studio .is-proof {position:static;}
   .image-studio .is-three {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .expression-panel .ix-grid {max-height:65dvh;}
+}
+@media(max-height:830px) {
+  .expression-panel .is-proof {position:static;}
 }
 @media(max-width:560px) {
   dialog.image-studio {width:100vw;height:100dvh;border-radius:0;border:none;}
@@ -350,4 +525,17 @@ dialog.is-review.is-zoom img {height:70dvh;}
   .image-studio > footer [data-is="status"]:not(:empty) {flex-basis:100%;max-height:20dvh;overflow:auto;}
   .image-studio > footer .btn {flex:1 1 auto;}
   .image-studio [data-is="craft"] {flex:1 1 100%;}
+  .expression-panel .is-field:has([data-ix="profile"]) {flex-basis:100%;}
+  .expression-panel .ix-modes {order:1;}
+  .expression-panel [data-ix="body"] > .is-row .is-check {order:2;}
+  .expression-panel .is-proof .is-grid {grid-template-columns:minmax(0,1fr);}
+  .expression-panel .ix-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:.46rem;}
+  .expression-panel .ix-tile {padding:.5rem;}
+  .expression-panel .ix-chip {min-height:34px;}
+  .expression-panel > footer [data-ix="status"]:empty {flex-basis:0;}
+  .expression-panel > footer [data-ix="status"]:not(:empty) {flex-basis:100%;}
+  .is-wallpaper-review .theme-sample {padding:.75rem;}
+}
+@media(max-width:380px) {
+  .expression-panel .ix-grid {grid-template-columns:minmax(0,1fr);}
 }

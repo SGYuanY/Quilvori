@@ -129,7 +129,7 @@
       runOnEdit:true,minDepth:null,maxDepth:null};
   }
 
-  async function chooseStickerEntry(candidates){
+  async function chooseStickerEntry(candidates,prompt=stickerPrompt){
     const content=document.createElement('div');
     content.className='stack';
     const select=document.createElement('select'),preview=document.createElement('pre');
@@ -140,14 +140,23 @@
     preview.dataset.noTranslate='';
     select.onchange=()=>{preview.textContent=Store.byId(candidates,select.value)?.content ?? '';};
     content.append(select,preview);
-    if(!await stickerPrompt('选择要更新的贴纸条目',UI.t('无法确认原来的贴纸条目。请选择要覆盖的条目，或新建一条并保留现有内容。'),
+    if(!await prompt('选择要更新的贴纸条目',UI.t('无法确认原来的贴纸条目。请选择要覆盖的条目，或新建一条并保留现有内容。'),
         content,'更新贴纸规则'))return false;
     return Store.byId(candidates,select.value);
   }
 
-  async function linkStickers(pack,character,book){
+  // AI adoption stages the same owned entry and script in its candidate library.
+  // Its caller commits the binding, images and linked works in one transaction.
+  async function linkStickers(pack,character,book,staged=null){
+    const live=UI.state.lib;
+    let lib=staged?.library ?? live;
+    if(staged?.changeMode){
+      lib={...lib,worldBooks:stickerModeBooks(lib,pack,pack.mode).worldBooks};
+      book=Store.byId(lib.worldBooks,book?.id);
+      if(!staged.link)return lib;
+    }
     if(!character || !book)throw Error('请先选择目标角色和世界书。');
-    const lib=UI.state.lib,folder=root.TAStBundle.portableStem(character.name,'character');
+    const folder=root.TAStBundle.portableStem(character.name,'character');
     if(Store.byId(lib.stickerPacks,pack.id)!==pack || Store.byId(lib.characters,character.id)!==character ||
         Store.byId(lib.worldBooks,book.id)!==book)throw Error(changed);
     const {tags,...rule}=stickerRule(folder,pack.stickers);
@@ -161,9 +170,9 @@
     if(!entry && candidates.length){
       const signature=()=>[pack,character.name,book,lib.regexScripts.filter(matches)];
       const before=structuredClone(signature());
-      entry=await chooseStickerEntry(candidates);
+      entry=await chooseStickerEntry(candidates,staged?.prompt);
       if(entry===false)return false;
-      if(UI.state.lib!==lib || Store.byId(lib.stickerPacks,pack.id)!==pack ||
+      if(UI.state.lib!==live || Store.byId(lib.stickerPacks,pack.id)!==pack ||
           Store.byId(lib.characters,character.id)!==character || Store.byId(lib.worldBooks,book.id)!==book ||
           (entry && Store.byId(book.entries,entry.id)!==entry) ||
           scripts.some(script=>Store.byId(lib.regexScripts,script.id)!==script) ||
@@ -179,9 +188,10 @@
     const nextScript={...script,id,stId:script?.stId ?? id,scriptName:UI.t('贴纸显示')+' · '+folder+' · '+pack.name,
       ...rule,disabled:script?.disabled ?? false,workSource:{...script?.workSource,...source,entryIds:[nextEntry.id]}};
     const replace=(rows,previous,next)=>previous?rows.map(row=>row===previous?next:row):[...rows,next];
-    if(Store.sameValue(nextEntry,entry) && Store.sameValue(nextScript,script))return;
+    if(Store.sameValue(nextEntry,entry) && Store.sameValue(nextScript,script))return staged?lib:undefined;
     const nextBook={...book,entries:replace(book.entries,entry,nextEntry)};
     const next={...lib,worldBooks:replace(lib.worldBooks,book,nextBook),regexScripts:replace(lib.regexScripts,script,nextScript)};
+    if(staged)return next;
     await root.TAHistory.commitWorks(next,[['worldBooks',book]],{reason:'贴纸规则',recordChanges:true});
   }
 
@@ -268,6 +278,32 @@
   }
 
 
+  function stickerModeBooks(lib,pack,mode){
+    const targets=[];
+    const worldBooks=lib.worldBooks.map(book=>{
+      const owned=root.TAStBundle.stickerEntries(lib,book);
+      let edited=false;
+      const entries=book.entries.map(entry=>{
+        const source=entry.workSource;
+        if(!owned.has(entry) || !Store.sameId(source.stickerPackId,pack.id))return entry;
+        if(mode==='sprites'){
+          if(entry.enabled===false)return entry;
+          edited=true;
+          return {...entry,enabled:false,workSource:{...source,stickerPaused:true}};
+        }
+        if(source.stickerPaused!==true)return entry;
+        const workSource={...source};
+        delete workSource.stickerPaused;
+        edited=true;
+        return {...entry,enabled:true,workSource};
+      });
+      if(!edited)return book;
+      targets.push(['worldBooks',book]);
+      return {...book,entries};
+    });
+    return {worldBooks,targets};
+  }
+
   function mountSticker(stage,owner){
     const host=stage.querySelector('#sticker-host');
     if(!host)return;
@@ -302,7 +338,8 @@
       '<div class="sticker-controls">'+stickerField('使用的一套','<select id="pack-select">'+
         stickerOptions([['','不使用']])+works(packs,pack?.id)+'</select>')+
       (pack?stickerField('表情模式','<select id="pack-mode">'+stickerOptions(modes,mode)+'</select>'):'')+
-      '<div class="row">'+stickerButton('id="pack-new"','新建一套')+stickerButton('id="pack-export"','导出表情文件夹')+'</div></div>'+
+      '<div class="row">'+stickerButton('id="pack-new"','新建一套')+stickerButton('id="pack-export"','导出表情文件夹')+'</div>'+
+      stickerButton('data-act="image-expressions" aria-haspopup="dialog"','AI 批量生成表情/贴纸',true)+'</div>'+
       '<div class="sticker-drop" data-sticker-drop>'+stickerButton('id="pack-add"','加入图片',true)+
       '<span>'+esc(t('将多张图片拖到这里，或点击加入图片。'))+'</span></div>'+
       (pack?'<div class="sticker-controls" data-sprite-settings>'+
@@ -338,6 +375,12 @@
       catch(error){UI.toast(t(error.message),{kind:'error'});}
       finally{busy=false;host.removeAttribute('aria-busy');}
     };
+    const opener=query('[data-act="image-expressions"]');
+    opener.onclick=guarded(async()=>{
+      if(!owner)throw Error('先选定一张卡或一本书');
+      if(invalid)throw Error('请先修正标记有误的图片。');
+      await root.TAImageExpressionPanel.open({collection,targetId:owner.id,otherId:query('#pack-target')?.value,opener});
+    });
     query('#pack-select').onchange=event=>{
       if(!owner){UI.toast(t('先选定一张卡或一本书'));return;}
       owner.stickerPackId=Store.byId(packs,event.target.value)?.id ?? null;
@@ -466,28 +509,7 @@
       validate();
     }
     query('#pack-mode').onchange=async event=>{
-      const mode=event.target.value,targets=[];
-      const worldBooks=lib.worldBooks.map(book=>{
-        const owned=root.TAStBundle.stickerEntries(lib,book);
-        let edited=false;
-        const entries=book.entries.map(entry=>{
-          const source=entry.workSource;
-          if(!owned.has(entry) || !Store.sameId(source.stickerPackId,pack.id))return entry;
-          if(mode==='sprites'){
-            if(entry.enabled===false)return entry;
-            edited=true;
-            return {...entry,enabled:false,workSource:{...source,stickerPaused:true}};
-          }
-          if(source.stickerPaused!==true)return entry;
-          const workSource={...source};
-          delete workSource.stickerPaused;
-          edited=true;
-          return {...entry,enabled:true,workSource};
-        });
-        if(!edited)return book;
-        targets.push(['worldBooks',book]);
-        return {...book,entries};
-      });
+      const mode=event.target.value,{worldBooks,targets}=stickerModeBooks(lib,pack,mode);
       if(!targets.length){pack.mode=mode;showMode();notify();return;}
       // The mode and all affected books must be saved together or remain unchanged.
       try{
@@ -723,5 +745,5 @@
     };
   }
 
-  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar};
+  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar,inspectStickers,linkStickers};
 })(globalThis);
