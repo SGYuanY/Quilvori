@@ -253,28 +253,36 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   });
   assert.ok(dimensions.actions && dimensions.width > 0 && dimensions.content <= dimensions.width + 2, JSON.stringify(dimensions));
   win.setContentSize(1280, 860);
-  const imageMotion = await run(async () => {
-    const prev = TAI18n.load().motion || 'full';
-    TAUI.go('assets');
+  let imageMotion;
+  await withDebugger(async api => {
+    const prev = await run(() => TAI18n.load().motion || 'full');
     try {
-      TAI18n.save({motion: 'full'}); TAI18n.apply();
-      await TAImageStudioPanel.open({mode: 'asset'});
-      const dialog = document.querySelector('dialog.image-studio[open]');
-      const fullCss = getComputedStyle(dialog);
-      const full = {name: fullCss.animationName, dur: parseFloat(fullCss.animationDuration)};
-      TAI18n.save({motion: 'gentle'}); TAI18n.apply();
-      const gentleDur = parseFloat(getComputedStyle(dialog).animationDuration);
-      TAI18n.save({motion: 'off'}); TAI18n.apply();
-      const offName = getComputedStyle(dialog).animationName;
-      TAImageStudioPanel.close();
-      return {full, gentleDur, offName};
+      await api.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'no-preference'}]});
+      const tiers = await run(async () => {
+        TAUI.go('assets');
+        TAI18n.save({motion: 'full'}); TAI18n.apply();
+        await TAImageStudioPanel.open({mode: 'asset'});
+        const dialog = document.querySelector('dialog.image-studio[open]');
+        const fullCss = getComputedStyle(dialog);
+        const full = {name: fullCss.animationName, dur: parseFloat(fullCss.animationDuration)};
+        TAI18n.save({motion: 'gentle'}); TAI18n.apply();
+        const gentleDur = parseFloat(getComputedStyle(dialog).animationDuration);
+        TAI18n.save({motion: 'off'}); TAI18n.apply();
+        const offName = getComputedStyle(dialog).animationName;
+        TAI18n.save({motion: 'full'}); TAI18n.apply();
+        return {full, gentleDur, offName};
+      });
+      await api.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
+      const reducedName = await run(() => getComputedStyle(document.querySelector('dialog.image-studio[open]')).animationName);
+      imageMotion = {...tiers, reducedName};
     } finally {
-      TAImageStudioPanel.close();
-      TAI18n.save({motion: prev}); TAI18n.apply();
+      await api.sendCommand('Emulation.setEmulatedMedia', {features: []});
+      await run(saved => { TAImageStudioPanel.close(); TAI18n.save({motion: saved}); TAI18n.apply(); }, prev);
     }
   });
   assert.equal(imageMotion.full.name, 'qv-is-dialog-in', 'image studio uses restrained glass entrance in full motion');
   assert.ok(imageMotion.full.dur > 0 && imageMotion.gentleDur > imageMotion.full.dur, 'gentle motion slows image studio entrance: ' + JSON.stringify(imageMotion));
   assert.equal(imageMotion.offName, 'none', 'off motion disables image studio entrance animation');
+  assert.equal(imageMotion.reducedName, 'none', 'OS reduced motion disables image studio entrance animation');
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });
