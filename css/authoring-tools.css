@@ -231,6 +231,10 @@ dialog:is(.authoring-presets,.world-blueprint,.bp-confirm) .btn-primary::after {
 .preset-item .preset-actions { grid-area:1 / 2 / span 2 / 3; justify-content:flex-end; }
 .preset-item:has(details[open]) { display:flex; flex-direction:column; gap:.6rem; align-items:stretch; }
 .preset-item details[open] p { margin-top:.55rem; white-space:pre-wrap; }
+.preset-import-list { max-height:min(46dvh,32rem); overflow:auto; gap:.6rem; overscroll-behavior:contain; }
+.preset-import-list .check { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.preset-import-list .check input { flex:none; }
+.preset-import-list summary { color:var(--ink-soft); }
 .preset-diff pre { min-height:12rem; max-height:21rem; }
 .preset-diff mark { color:var(--ink); background:var(--accent-soft); border-bottom:1px solid var(--brass); }
 .preset-meta, .bp-muted { color:var(--ink-soft); font-size:calc(.82rem * var(--ui-scale,1)); }

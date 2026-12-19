@@ -1,4 +1,20 @@
   // Regular expression workshop and quick replies.
+  const regexScopeHelp='单文件包导入酒馆「全局正则」并启用后，对所有角色生效。若只用于一张卡，请写入卡内并在酒馆允许该卡的局部正则。';
+  root.TAI18n?.add?.({
+    '编辑消息时也运行':{
+      zh:'编辑消息时也运行',en:'Also run when editing messages',ja:'メッセージの編集時にも実行',
+      ru:'Применять и при редактировании сообщений',ko:'메시지를 편집할 때도 실행',th:'เรียกใช้เมื่อแก้ไขข้อความด้วย',
+    },
+    [regexScopeHelp]:{
+      zh:regexScopeHelp,
+      en:'Import the single-file pack into Global Regex in SillyTavern and enable it for all characters. For one character, embed the script in the card and allow its scoped regex in SillyTavern.',
+      ja:'単一ファイルのパックを SillyTavern の「グローバル正規表現」に読み込んで有効にすると、全キャラクターに適用されます。1 枚だけに使う場合は、カードに書き込み、SillyTavern でそのカードのローカル正規表現を許可してください。',
+      ru:'Импортируйте пакет одним файлом в «Глобальные регулярные выражения» SillyTavern и включите правило для всех персонажей. Для одного персонажа запишите правило в карточку и разрешите для неё локальные правила в SillyTavern.',
+      ko:'단일 파일 패키지를 SillyTavern의 ‘전역 정규식’에 가져와 활성화하면 모든 캐릭터에 적용됩니다. 한 캐릭터에만 적용하려면 카드에 정규식을 저장하고 SillyTavern에서 해당 카드의 로컬 정규식을 허용하세요.',
+      th:'เมื่อนำเข้าแพ็กไฟล์เดียวใน “นิพจน์ปรกติส่วนกลาง” ของ SillyTavern แล้วเปิดใช้ กฎจะมีผลกับทุกตัวละคร หากต้องการใช้กับการ์ดใบเดียว ให้บันทึกกฎลงในการ์ดและอนุญาตนิพจน์ปรกติเฉพาะการ์ดนั้นใน SillyTavern',
+    },
+  });
+
   function mountRegexEmbedding(panel,script) {
     const select=panel.querySelector('select'), button=panel.querySelector('button');
     const cards=UI.state.lib.characters, duplicates=root.TAWorkRelations.duplicateNames(cards);
@@ -154,7 +170,7 @@
     mountPageAssist(stage, 'regex');
     UI.bindPicker(stage, (id) => { UI.state.sel.regex = id; UI.renderStage(); });
     stage.querySelector('#new-rx').onclick = () => {
-      const created = { id: Store.uid('rx'), scriptName: '新脚本', findRegex: '', replaceString: '', trimStrings: [], placement: [2], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null };
+      const created = { id: Store.uid('rx'), scriptName: '新脚本', findRegex: '', replaceString: '', trimStrings: [], placement: [2], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null };
       lib.regexScripts.unshift(created);
       UI.markDirty();
       root.TASearch.open({kind:'regex',id:created.id,field:'findRegex'});
@@ -201,10 +217,12 @@
       <label class="check"><input data-field="disabled" type="checkbox" ${script.disabled ? 'checked' : ''}>停用</label>
       <label class="check"><input data-field="markdownOnly" type="checkbox" ${script.markdownOnly ? 'checked' : ''}>仅 Markdown 显示</label>
       <label class="check"><input data-field="promptOnly" type="checkbox" ${script.promptOnly ? 'checked' : ''}>仅提示词</label>
+      <label class="check"><input data-field="runOnEdit" type="checkbox" ${script.runOnEdit ? 'checked' : ''}>${label('编辑消息时也运行')}</label>
       <div class="grid-2">${UI.field('最小深度', `<input data-field="minDepth" type="number" value="${script.minDepth ?? ''}">`)}${UI.field('最大深度', `<input data-field="maxDepth" type="number" value="${script.maxDepth ?? ''}">`)}</div>
       <details class="rx-tool" data-regex-embed><summary>${label('写入角色卡内置正则')}</summary>
+        <p class="help" data-regex-scope-help>${label(regexScopeHelp)}</p>
         ${UI.field(label('目标角色卡'),`<select data-regex-card><option value="">${label('选择目标角色卡')}</option></select>`)}
-        <button type="button" class="btn" data-regex-embed-go>${label('写入角色卡内置正则')}</button></details>
+        <button type="button" class="btn" style="max-width:100%;white-space:normal;overflow-wrap:anywhere" data-regex-embed-go>${label('写入角色卡内置正则')}</button></details>
       <details class="rx-tool" data-regex-revise><summary>${label('让 AI 帮我改这条正则')}</summary>
         ${UI.field(label('用一句话描述要改什么'),'<textarea rows="3" data-regex-revise-brief data-no-translate></textarea>')}
         ${UI.field(label('可选的期望输出'),'<textarea rows="2" data-regex-revise-expected data-no-translate></textarea>')}

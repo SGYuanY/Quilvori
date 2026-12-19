@@ -29,7 +29,7 @@ test('the twelve original presets and themes keep all four v1.11.1 outputs byte-
   }
   // Recorded from 12a92cb before adding the dynamic fields.
   assert.equal(createHash('sha256').update(JSON.stringify(samples)).digest('hex'),
-    'da0ada04ea2ccd6cfed8e5e30559cfe7dd1dd32bfc7235dae4b390312ff1911a');
+    '268a626aac4d301d6fde6d58419af4e4a7fab3879b0c80e7222a8d5eb7b79005');
 });
 
 test('dynamic presets build independent, AI-valid rules, badges and native constant entries',()=>{
@@ -533,7 +533,7 @@ test('A09 tolerant readings report actual regex compatibility and preserve uncon
   const extra=good.replace('Mood: Calm','Mood: Calm\n  Weather: Rain  \nMood: Also written.');
   for(const [text,expected] of [[good,[]],[good.replace('30/100','30'),[]],[extra,['render_mismatch']],
     [good.replace(meterRow+'\nMood: Calm','Mood: Calm\n'+meterRow),['render_mismatch']],
-    [good.replace('Mood:','Mood：'),['render_mismatch']],[good.replace(meterRow,'HP: 30'),['render_mismatch']],
+    [good.replace('Mood:','Mood：'),[]],[good.replace(meterRow,'HP: 30'),['render_mismatch']],
     [good.replace('30/100','30/200'),['ceiling_mismatch']]]){
     const parsed=live.parseStatusBlock(text,status);
     const native=engine.regexTrial(script.findRegex,text,script.replaceString);

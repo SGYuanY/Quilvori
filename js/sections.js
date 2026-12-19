@@ -3,6 +3,16 @@
   'use strict';
   const UI=root.TAUI;
   const messages={
+    "sections.savePreset":["存为预设","Save as preset","プリセットとして保存","Сохранить как пресет","프리셋으로 저장","บันทึกเป็นพรีเซ็ต"],
+    "sections.saveAllPresets":["一键保存全部已启用段落到预设库","Save all enabled sections to the preset library","有効な段落をすべてプリセット集に保存","Сохранить все включённые разделы в библиотеку пресетов","활성화된 모든 단락을 프리셋 라이브러리에 저장","บันทึกทุกส่วนที่เปิดใช้งานลงในคลังพรีเซ็ต"],
+    "sections.openPresets":["打开预设库","Open preset library","プリセット集を開く","Открыть библиотеку пресетов","프리셋 라이브러리 열기","เปิดคลังพรีเซ็ต"],
+    "sections.emptyPreset":["请先填写段落正文。","Enter some text in the section first.","先に段落の本文を入力してください。","Сначала введите текст раздела.","먼저 단락 본문을 입력하세요.","กรุณากรอกเนื้อหาของส่วนนี้ก่อน"],
+    "sections.noEnabled":["请先启用要保存的段落。","Enable the sections you want to save first.","保存する段落を有効にしてください。","Сначала включите разделы, которые хотите сохранить.","저장할 단락을 먼저 활성화하세요.","กรุณาเปิดใช้งานส่วนที่ต้องการบันทึกก่อน"],
+    "sections.emptyEnabled":["已启用的段落没有正文。","The enabled sections are empty.","有効な段落に本文がありません。","Во включённых разделах нет текста.","활성화된 단락에 본문이 없습니다.","ส่วนที่เปิดใช้งานยังไม่มีเนื้อหา"],
+    "sections.presetExists":["预设库中已有相同内容。","This text is already in the preset library.","同じ内容がすでにプリセット集にあります。","Этот текст уже есть в библиотеке пресетов.","프리셋 라이브러리에 같은 내용이 이미 있습니다.","มีเนื้อหานี้ในคลังพรีเซ็ตแล้ว"],
+    "sections.allExist":["已启用的段落都已在预设库中。","All enabled sections are already in the preset library.","有効な段落はすべてプリセット集に保存済みです。","Все включённые разделы уже есть в библиотеке пресетов.","활성화된 단락이 모두 프리셋 라이브러리에 있습니다.","ทุกส่วนที่เปิดใช้งานมีอยู่ในคลังพรีเซ็ตแล้ว"],
+    "sections.presetSaved":["已保存到预设库。","Saved to the preset library.","プリセット集に保存しました。","Сохранено в библиотеке пресетов.","프리셋 라이브러리에 저장했습니다.","บันทึกลงในคลังพรีเซ็ตแล้ว"],
+    "sections.presetsSaved":["已保存 {saved} 条（跳过 {skipped} 条已有内容）","Saved {saved} (skipped {skipped} duplicates).","{saved} 件を保存しました（重複する {skipped} 件をスキップ）。","Сохранено разделов: {saved}. Пропущено дубликатов: {skipped}.","{saved}개 저장했습니다(중복 {skipped}개 건너뜀).","บันทึกแล้ว {saved} รายการ (ข้ามรายการซ้ำ {skipped} รายการ)"],
     "sections.review":["核对作品差异","Review changes to works","作品との差分を確認","Проверить различия с работами","작품 변경 사항 검토","ตรวจสอบความต่างกับผลงาน"],
     "sections.reviewHelp":["逐项比较已保存的内容和此段落将生成的内容，再选择要应用的字段。","Compare the saved and proposed values, then choose which fields to update.","保存済みの値と生成候補を比較し、更新する項目を選んでください。","Сравните сохранённые и предлагаемые значения и выберите поля для обновления.","저장된 값과 제안된 값을 비교한 뒤 적용할 항목을 선택하세요.","เปรียบเทียบค่าที่บันทึกไว้กับค่าที่เสนอ แล้วเลือกช่องที่ต้องการอัปเดต"],
     "sections.current":["作品当前内容","Current work","作品の現在の値","Сейчас в работе","현재 작품 내용","ค่าปัจจุบันในผลงาน"],
@@ -373,11 +383,12 @@
       return !group.on && !group.sync && !group.templateLanguage && !group.text && !group.custom &&
         !targets(key,group).some(target=>rowsFor(lib,target)?.some(row=>row.id===target.id));
     }));
+    const languageFor=key=>fresh.has(key)?root.TAI18n.prefs.lang:s[key].templateLanguage;
     function displayText(key){
       const group=s[key];
       if(String(group.custom || '').trim())return group.custom;
       if(String(group.text || '').trim())return group.text;
-      return template(key,group,fresh.has(key)?root.TAI18n.prefs.lang:group.templateLanguage);
+      return template(key,group,languageFor(key));
     }
     const groups={
       style:['文风','sections.styleHelp','填入的作者注',[['short','短句干脆'],['long','长描写'],['talk','对话为主'],['spare','冷一点的留白']]],
@@ -388,6 +399,62 @@
       r18:['sections.r18Name','sections.r18Help','填入的作者注',[['hint','只暗示'],['explicit','明确成人'],['consent','强制同意边界']]],
       nsfw:['sections.nsfwName','sections.nsfwHelp','填入的作者注',[['tease','暧昧拉扯'],['explicit','明确成人'],['after','事后余韵']]],
     };
+    function sectionPreset(key,content,names) {
+      const core=root.TAAuthoringPresets,group=s[key],language=languageFor(key);
+      const [title,,,options]=groups[key];
+      const variant=content===template(key,group,language)?options?.find(([id])=>id===group.preset)?.[1]:'自定义';
+      const base=UI.t(title)+(variant?' · '+UI.t(variant):'');
+      let name=base;
+      for(let n=2;names.has(name);n++)name=base+' ('+n+')';
+      names.add(name);
+      const preset={...core.fresh(),name,content,sourceNames:[]};
+      // Keep the displayed manuscript (including whitespace) even when the
+      // generated world entry uses a different version of the same stage.
+      const world=targets(key,{...group,templateLanguage:language}).find(target=>target.bucket==='worldBooks');
+      if(world)return {...preset,category:key==='safe'?'world_axiom':'narrative_law',targetKind:'world_entry',
+        entryMeta:core.entryMeta({...world.defaults,keys:world.fields.keys ?? world.defaults.keys})};
+      return {...preset,category:key==='r18'?'narrative_law':'style_guide',targetKind:'character_field',targetField:'system_prompt'};
+    }
+    let savingPresets=false;
+    async function savePresets(single) {
+      if(savingPresets)return;
+      if(UI.state.lib!==lib){UI.renderStage();return;}
+      const keys=single?[single]:Object.keys(groups).filter(key=>s[key].on);
+      if(!keys.length)return UI.toast(UI.t('sections.noEnabled'));
+      try {
+        const names=new Set(lib.authoringPresets.map(row=>row.name)),rows=[];
+        let skipped=0;
+        for(const key of keys){
+          const area=stage.querySelector('[data-live="'+key+'"]');
+          // A newly cleared editor may still be blank until the next render
+          // restores its template. Never save that fallback behind the user.
+          if(area && !area.value.trim())continue;
+          const content=displayText(key),text=content.trim();
+          if(!text)continue;
+          const preset=sectionPreset(key,content,names);
+          const duplicate=row=>row.targetKind===preset.targetKind && row.content.trim()===text;
+          if(lib.authoringPresets.some(duplicate) || rows.some(duplicate)){skipped++;continue;}
+          rows.push(preset);
+        }
+        if(!rows.length){
+          const message=single?(skipped?'sections.presetExists':'sections.emptyPreset'):(skipped?'sections.allExist':'sections.emptyEnabled');
+          return UI.toast(UI.t(message),{kind:'info'});
+        }
+        savingPresets=true;
+        const scroll=stage.scrollTop;
+        if(single)await root.TAAuthoringPresets.save(rows[0]);
+        else await root.TAAuthoringPresets.saveBatch(rows);
+        // commitWorks replaces the library. Rebind now so the next edit
+        // cannot be intercepted as a write to the previous library.
+        if(UI.state.route==='sections'){
+          UI.renderStage();
+          stage.scrollTop=scroll;
+          stage.querySelector(single?'[data-save-section-preset="'+single+'"]':'[data-save-all-section-presets]')?.focus({preventScroll:true});
+        }
+        UI.toast(UI.t(single?'sections.presetSaved':'sections.presetsSaved',{saved:rows.length,skipped}),{kind:'success'});
+      }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}
+      finally{savingPresets=false;}
+    }
     function buttons(key,options,attr='data-pick'){
       return options.map(([id,name])=>{
         const selected=s[key].preset===id;
@@ -403,25 +470,33 @@
         if(options)controls=`<div class="row">${buttons(key,options)}</div>`;
         if(key==='pov')controls=`<div class="row">${buttons(key,[['first','第一人称'],['third','第三人称']],'data-pov')}
           <label class="check"><input type="checkbox" id="pov-thoughts" ${group.thoughts?'checked':''}>${label('写内心')}</label></div>`;
-        if(key==='safe')controls=UI.field('安全词',`<input data-word type="text" value="${UI.esc(group.word ?? '停')}">`);
-        controls+=UI.field(field,`<textarea data-live="${key}" rows="2">${UI.esc(displayText(key))}</textarea>`);
+        if(key==='safe')controls=UI.field('安全词',`<input data-word data-no-translate type="text" value="${UI.esc(group.word ?? '停')}">`);
+        controls+=UI.field(field,`<textarea data-live="${key}" data-no-translate rows="2">${UI.esc(displayText(key))}</textarea>`);
         const placeholder=key==='format'?'有字时盖过这条快捷回复':'有字时盖过预设';
         controls+=`<details class="section-custom" ${group.custom?'open':''}><summary>${label('自定义')}</summary>
-          <textarea aria-label="${label('自定义')}" data-custom="${key}" rows="2" placeholder="${label(placeholder)}">${UI.esc(group.custom || '')}</textarea></details>`;
+          <textarea aria-label="${label('自定义')}" data-custom="${key}" data-no-translate rows="2" placeholder="${label(placeholder)}">${UI.esc(group.custom || '')}</textarea></details>`;
       }
       return `<section class="paper stack section-group" data-section-group="${key}"><header class="section-group-head">
         <h3><label class="check"><input type="checkbox" data-sec="${key}" ${group.on?'checked':''}>${label(title)}</label></h3>
         <span class="section-toggle-state">${label(group.on?'sections.enabled':'sections.disabled')}</span></header>
         <p class="help">${label(help)}</p>${controls}
         <footer class="section-outputs"><strong>${label('sections.outputs')}</strong><div class="row" data-section-outputs="${key}"></div>
+        <button type="button" class="btn btn-small" data-save-section-preset="${key}">${label('sections.savePreset')}</button>
         <button type="button" class="btn btn-small" data-review-section="${key}">${label('sections.review')}</button></footer></section>`;
     }
     stage.innerHTML=`<div class="stack section-workshop"><p class="section-intro">${label('blurb.sections')}</p>
+      <div class="row" style="grid-column:1/-1">
+        <button type="button" class="btn btn-primary" style="white-space:normal;overflow-wrap:anywhere" data-save-all-section-presets>${label('sections.saveAllPresets')}</button>
+        <button type="button" class="btn" style="white-space:normal;overflow-wrap:anywhere" data-open-section-presets>${label('sections.openPresets')}</button>
+      </div>
       ${Object.entries(groups).map(([key,definition])=>groupCard(key,definition)).join('')}
       <details class="section-transfer"><summary>${label('sections.transfer')}</summary>
       <button type="button" class="btn" data-st-pack="sections">${label('下载酒馆单文件包')}</button>
       ${root.nijanDesktop?.stSyncInspect?'<button type="button" class="btn btn-primary" id="st-sync-sections">'+label('一键同步到本机酒馆')+'</button>':''}
       <ul>${['sections.stPrompt','sections.stWorld','sections.stRegex','sections.stQuick'].map(key=>'<li>'+label(key)+'</li>').join('')}</ul></details></div>`;
+    stage.querySelector('[data-save-all-section-presets]').onclick=()=>savePresets();
+    const opener=stage.querySelector('[data-open-section-presets]');
+    opener.onclick=()=>root.TAAuthoringPresetsPanel.open({opener});
     const transfer=stage.querySelector('#st-sync-sections');
     if(transfer)transfer.onclick=()=>transferSections(false);
     stage.querySelector('[data-st-pack]').onclick=()=>transferSections(true);
@@ -464,6 +539,7 @@
     }
     stage.querySelectorAll('[data-sec]').forEach(box=>{
       const key=box.dataset.sec;
+      stage.querySelector('[data-save-section-preset="'+key+'"]').onclick=()=>savePresets(key);
       stage.querySelector('[data-review-section="'+key+'"]').onclick=()=>review(key);
       outputs(key);refresh(key);
       box.onchange=()=>update(key,group=>{

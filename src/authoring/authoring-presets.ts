@@ -49,8 +49,12 @@
       uid(prefix:string):string; sameId(a:unknown,b:unknown):boolean; idKey(value:unknown):string|undefined;
       byId<T extends Item>(rows:readonly T[]|undefined,id:unknown):T|null; sameValue(a:unknown,b:unknown):boolean;
     };
-    TAI18n?:{t(key:string):string};
-    TAUI:{state:{lib:Library; replyReference?:unknown}; t(key:string):string};
+    TAFormats:{
+      presetFromImport(value:unknown):{blocks:{name:string;content:string}[]};
+      worldInfoToBook(value:unknown,fallbackName:string,embedded:boolean):{entries:Partial<Entry>[]};
+    };
+    TAI18n?:{t(key:string,vars?:Record<string,unknown>):string};
+    TAUI:{state:{lib:Library; replyReference?:unknown}; t(key:string,vars?:Record<string,unknown>):string};
     TALibraryDB?:{identity?():unknown};
     TACreationSessions?:{exportMemoryDigestFor(kind:'character',workId:WorkId):Promise<unknown>};
     TAHistory:{commitWorks(next:Library,works:[Collection,Item][],options:{
@@ -66,18 +70,29 @@
     NIJANModel:{runTask(task:string,input:unknown,options:{profileId?:string; signal?:AbortSignal; label:string}):Promise<unknown>};
   };
   const store=()=>app.TAStore;
-  const tr=(key:string)=>app.TAI18n?.t(key) ?? app.TAUI?.t?.(key) ?? key;
+  const tr=(key:string,vars?:Record<string,unknown>)=>app.TAI18n?.t(key,vars) ?? app.TAUI?.t?.(key,vars) ?? key;
   const owner=()=>app.TALibraryDB?.identity?.() ?? null;
   const limits=Object.freeze({bytes:32*1024*1024,rows:4096,content:2*1024*1024,names:128});
   const builtinIds=['qv:template:viewpoint','qv:template:interaction','qv:template:tone'] as const;
   const reserved=(id:unknown)=>builtinIds.some(key=>store().sameId(key,id));
   const positions=['before_char','after_char','before_an','after_an','at_depth','before_em','after_em','outlet'];
   const format='quilvori.authoring-presets';
-  const invalid='预设格式无效，请检查名称、正文、分类与写入位置。';
+  const unsupported='文件格式不受支持。请选择叙翎集预设包 JSON、SillyTavern 提示词预设 JSON、世界书 JSON 或纯文本（.txt、.md）。';
+  const tooLarge='预设包过大，请分批导入或导出。';
+  const empty='文件内没有可导入的条目。';
+  const badStructure='预设结构无效，请检查文件中的字段。';
+  const badContent='预设正文过长或含无效字符，请分段或清理后重试。';
+  const badNames='请删除原角色名中的空项，并检查每项不超过 256 个字符、总数不超过 128 项。';
+  const missingOutlet='缺少出口名，请在触发与注入设置中填写出口名称。';
+  const badMeta='世界书触发设置无效，请检查关键词、注入位置、深度和顺序。';
+  const badField='角色卡栏位无效，请重新选择。';
+  const badKind='默认写入位置无效，请选择角色卡栏位或世界书新条目。';
+  const badKeys=['__proto__','constructor','prototype'];
   const stale='资料库已变化，请重新打开。';
   const locked='此栏位已锁定，请先在角色卡中解锁。';
-  function fail(key:string,code='invalid'):never {
-    throw Object.assign(new Error(tr(key)),{code:'preset.'+code});
+  function fail(key:string,code='invalid',index?:number):never {
+    const reason=tr(key),message=index===undefined?reason:tr('preset.invalidRow',{number:index+1,reason});
+    throw Object.assign(new Error(message==='preset.invalidRow'?reason:message),{code:'preset.'+code});
   }
 
   // Only the schema's own data properties are accepted, including in nested
@@ -94,8 +109,17 @@
   }
   const text=(value:unknown,limit:number,blank=false):value is string=>typeof value==='string' &&
     value.length<=limit && (blank || !!value.trim()) && !/[\0\ud800-\udfff]/u.test(value);
+  // Reject sparse arrays, accessors and extra properties in direct object imports too.
+  function dataArray(value:unknown[]):boolean {
+    if(Reflect.ownKeys(value).length!==value.length+1)return false;
+    for(let i=0;i<value.length;i++){
+      const field=Object.getOwnPropertyDescriptor(value,i);
+      if(!field?.enumerable || !('value' in field))return false;
+    }
+    return true;
+  }
   const strings=(value:unknown,count=1024,size=4096):value is string[]=>Array.isArray(value) && value.length<=count &&
-    Object.keys(value).length===value.length && Array.from(value).every(s=>text(s,size));
+    dataArray(value) && value.every(s=>text(s,size));
   const timestamp=(value:unknown)=>text(value,64) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
     Number.isFinite(Date.parse(value));
   function validMeta(value:unknown):value is EntryMeta {
@@ -110,16 +134,52 @@
       Number.isSafeInteger(value.depth) && Number(value.depth)>=0 && Number.isSafeInteger(value.order) &&
       strings(value.keys) && strings(value.secondaryKeys) && (value.category===undefined || text(value.category,1024,true));
   }
-  function valid(value:unknown):value is AuthoringPreset {
-    if(!record(value,['id','name','category','targetKind','sourceNames','content','createdAt','updatedAt'],['targetField','entryMeta','notes']))return false;
+  function contentIssue(value:unknown):string {
+    if(text(value,limits.content))return '';
+    return typeof value==='string' && value.trim()?badContent:'请填写预设正文。';
+  }
+  function presetIssue(value:unknown,writing:boolean):string {
+    if(!record(value,[],['id','name','category','targetKind','sourceNames','content','createdAt','updatedAt','targetField','entryMeta','notes']))
+      return badStructure;
+    if(!Object.hasOwn(value,'name'))return '请填写预设名称。';
+    if(!text(value.name,1024))return typeof value.name==='string' && value.name.trim()?
+      '预设名称无效，请使用不超过 1024 个字符的文本。':'请填写预设名称。';
+    const content=contentIssue(Object.hasOwn(value,'content')?value.content:undefined);
+    if(content)return content;
+    if(!Object.hasOwn(value,'category') || !categories.includes(value.category as PresetCategory))return '预设分类无效，请重新选择。';
+    if(!Object.hasOwn(value,'targetKind'))return badKind;
+    if(value.targetKind==='character_field'){
+      if(value.entryMeta!==undefined)return badKind;
+      if(value.targetField!==undefined && !fields.includes(value.targetField as PresetCardField))return badField;
+    }else if(value.targetKind==='world_entry'){
+      if(value.targetField!==undefined)return badKind;
+      if(value.entryMeta!==undefined){
+        if(!validMeta(value.entryMeta))return badMeta;
+        // Older packs may contain an unnamed outlet. Let the editor open it for repair.
+        if(writing && value.entryMeta.position==='outlet' && !value.entryMeta.outletName?.trim())return missingOutlet;
+      }
+    }else return badKind;
+    if(!Object.hasOwn(value,'sourceNames') || !strings(value.sourceNames,limits.names,256))return badNames;
+    // Legacy records used exact equality. Only normalize for a new write.
+    if(new Set(writing?value.sourceNames.map(s=>s.trim()):value.sourceNames).size!==value.sourceNames.length)
+      return '原角色名或昵称重复，请删除重复项。';
+    if(!Object.hasOwn(value,'id') || !Object.hasOwn(value,'createdAt') || !Object.hasOwn(value,'updatedAt'))return badStructure;
     const id=store().idKey(value.id);
-    return text(id,256) && !['__proto__','constructor','prototype'].includes(id) && text(value.name,1024) &&
-      categories.includes(value.category as PresetCategory) && strings(value.sourceNames,limits.names,256) &&
-      new Set(value.sourceNames).size===value.sourceNames.length && text(value.content,limits.content) &&
-      (value.notes===undefined || text(value.notes,65536,true)) && timestamp(value.createdAt) && timestamp(value.updatedAt) &&
-      (value.targetKind==='character_field' && value.entryMeta===undefined &&
-        (value.targetField===undefined || fields.includes(value.targetField as PresetCardField)) ||
-       value.targetKind==='world_entry' && value.targetField===undefined && (value.entryMeta===undefined || validMeta(value.entryMeta)));
+    if(!text(id,256) || badKeys.includes(id) || (writing && reserved(id)))return '预设编号无效，请克隆预设或重新导入。';
+    if(!timestamp(value.createdAt) || !timestamp(value.updatedAt))return '预设的创建或更新时间无效，请检查原文件。';
+    if(value.notes!==undefined && !text(value.notes,65536,true))return '预设备注无效，请使用不超过 65536 个字符的文本。';
+    return '';
+  }
+  function diagnosePreset(value:unknown):string {
+    const issue=presetIssue(value,true);
+    return issue?tr(issue):'';
+  }
+  function valid(value:unknown):value is AuthoringPreset {
+    return !presetIssue(value,false);
+  }
+  function requirePreset(value:unknown,writing=false,index?:number):asserts value is AuthoringPreset {
+    const issue=presetIssue(value,writing);
+    if(issue)fail(issue,issue===missingOutlet?'outlet':'invalid',index);
   }
   function entryMeta(entry:Partial<Entry>={}):EntryMeta {
     return {constant:entry.constant ?? true,enabled:entry.enabled ?? true,selective:entry.selective ?? true,
@@ -134,7 +194,7 @@
       ...(entry.category!==undefined ? {category:entry.category} : {})};
   }
   function requireOutlet(meta?:EntryMeta){
-    if(meta?.position==='outlet' && !meta.outletName?.trim())fail('缺少出口名','outlet');
+    if(meta?.position==='outlet' && !meta.outletName?.trim())fail(missingOutlet,'outlet');
   }
   function builtins():readonly AuthoringPreset[] {
     const createdAt='2026-01-01T00:00:00.000Z';
@@ -163,45 +223,167 @@
     return {id:store().uid('preset'),createdAt,updatedAt:createdAt};
   }
   function fromCard(card:Card,field:PresetCardField):AuthoringPreset {
-    if(!fields.includes(field))return fail(invalid);
+    if(!fields.includes(field))return fail(badField);
     const name=card.name?.trim() || '';
     const category=field==='description'?'appearance_anchor':field==='personality'?'persona_pattern':
       field==='system_prompt'||field==='post_history_instructions'?'style_guide':'other';
     return {...fresh(),name:[name,tr(app.NIJANAI?.CARD_FIELDS[field] ?? field)].filter(Boolean).join(' · '),
       category,targetKind:'character_field',targetField:field,sourceNames:name?[name]:[],content:card[field] ?? ''};
   }
-  function fromEntry(entry:Entry,sourceNames:string[]=[]):AuthoringPreset {
+  function fromEntry(entry:Partial<Entry>,sourceNames:string[]=[]):AuthoringPreset {
     return {...fresh(),name:entry.comment?.trim() || tr('世界书独立条目'),category:entry.constant?'world_axiom':'other',
       targetKind:'world_entry',entryMeta:entryMeta({...entry,constant:entry.constant ?? false}),
       sourceNames:[...new Set(sourceNames.map(s=>s.trim()).filter(Boolean))],content:entry.content ?? ''};
   }
 
+  function checkCount(count:number) {
+    if(count>limits.rows)fail('预设条目过多，请分批处理，每次最多 4096 条。','limit');
+  }
+  function checkBytes(input:string) {
+    if(input.length>limits.bytes || new TextEncoder().encode(input).length>limits.bytes)fail(tooLarge,'limit');
+  }
+  function requireRows(rows:unknown,writing=false):asserts rows is AuthoringPreset[] {
+    if(!Array.isArray(rows))fail(unsupported,'format');
+    checkCount(rows.length);
+    if(!rows.length)fail(empty,'empty');
+    if(!dataArray(rows))fail(badStructure);
+    // Count the envelope and commas too. Check each row before cloning, even
+    // for direct API callers that supply objects rather than a JSON string.
+    const encoder=new TextEncoder();
+    let bytes=JSON.stringify({format,version:1,presets:[]}).length+rows.length-1;
+    for(const [index,row] of rows.entries()){
+      requirePreset(row,writing,rows.length>1?index:undefined);
+      bytes+=encoder.encode(JSON.stringify(row)).length;
+      if(bytes>limits.bytes)fail(tooLarge,'limit');
+    }
+  }
   function exportPackage(input:AuthoringPreset|readonly AuthoringPreset[]) {
-    const presets:AuthoringPreset[]=Array.isArray(input)?input:[input];
-    if(!presets.length || presets.length>limits.rows || !presets.every(valid))return fail(invalid);
-    const pack={format,version:1,presets:structuredClone(presets)};
-    if(new TextEncoder().encode(JSON.stringify(pack)).length>limits.bytes)return fail('预设包过大，请分批导入或导出。','limit');
-    return pack;
+    const presets=Array.isArray(input)?input:[input];
+    requireRows(presets);
+    return {format,version:1,presets:structuredClone(presets)};
+  }
+  function parseFile(input:string):unknown {
+    checkBytes(input);
+    if(!input.trim())fail(empty,'empty');
+    try{
+      // Screen every property before native converters can copy extension data.
+      return JSON.parse(input.replace(/^\uFEFF/,''),(key,value:unknown)=>{
+        if(badKeys.includes(key))fail('文件含不安全的字段，已拒绝导入。','unsafe');
+        return value;
+      });
+    }catch(error){
+      if(error instanceof SyntaxError)fail('JSON 语法无效，请检查文件内容。','json');
+      if(error instanceof RangeError)fail(tooLarge,'limit');
+      throw error;
+    }
   }
   function readPackage(input:unknown,existing:readonly AuthoringPreset[]=[]):AuthoringPreset[] {
-    let value:unknown=input;
-    if(typeof input==='string'){
-      if(input.length>limits.bytes || new TextEncoder().encode(input).length>limits.bytes)return fail('预设包过大，请分批导入或导出。','limit');
-      try{value=JSON.parse(input.replace(/^\uFEFF/,''));}catch{return fail(invalid);}
-    }
-    if(!record(value,['format','version','presets']) || value.format!==format || value.version!==1 ||
-       !Array.isArray(value.presets) || !value.presets.length || value.presets.length>limits.rows ||
-       !Array.from(value.presets).every(valid))return fail(invalid);
+    const value=typeof input==='string'?parseFile(input):input;
+    if(!record(value,['format','version','presets']) || value.format!==format)fail(unsupported,'format');
+    if(value.version!==1)fail('预设包版本不受支持，请使用第 1 版预设包。','version');
+    requireRows(value.presets);
     const used=new Set(existing.map(row=>store().idKey(row.id)));
     return value.presets.map((row:AuthoringPreset)=>{
       const copy=structuredClone(row);
       if(reserved(copy.id) || used.has(store().idKey(copy.id))){
         copy.id=store().uid('preset');
-        if(used.has(store().idKey(copy.id)))return fail(stale,'stale');
+        if(reserved(copy.id) || used.has(store().idKey(copy.id)))return fail(stale,'stale');
       }
       used.add(store().idKey(copy.id));
       return copy;
     });
+  }
+
+  type JsonObject=Record<string,unknown>;
+  const object=(value:unknown):value is JsonObject=>!!value && typeof value==='object' && !Array.isArray(value);
+  function textPreset(name:string,content:string):AuthoringPreset {
+    return {...fresh(),name,content,sourceNames:[],category:'style_guide',targetKind:'character_field',targetField:'system_prompt'};
+  }
+  function promptCandidates(file:JsonObject,rows:unknown[]) {
+    checkCount(rows.length);
+    // Use the same marker, legacy main-prompt and prompt_order semantics as
+    // the prompt editor. Never copy provider settings into a saved preset.
+    if(Array.isArray(file.prompt_order)){
+      checkCount(file.prompt_order.length);
+      for(const scope of file.prompt_order)if(object(scope) && Array.isArray(scope.order))checkCount(scope.order.length);
+    }
+    for(const row of rows){
+      if(object(row) && (row.name==null || typeof row.name==='string' && !row.name.trim())){
+        const id=store().idKey(row.identifier ?? row.id);
+        row.name=id ?? tr('未命名提示块');
+      }
+    }
+    const field=rows===file.prompts?'prompts':'blocks';
+    let parsed;
+    try{parsed=app.TAFormats.presetFromImport({[field]:rows,prompt_order:file.prompt_order});}
+    catch(error){
+      if(object(error) && typeof error.presetField==='string'){
+        const detail=tr('preset.badPromptField',{field:error.presetField});
+        if(detail!=='preset.badPromptField')return fail(detail);
+      }
+      return fail('提示词预设有无效字段，请检查提示块及其顺序。');
+    }
+    return parsed.blocks.filter(block=>block.content.trim()).map(block=>textPreset(block.name,block.content));
+  }
+  function worldCandidates(file:JsonObject) {
+    const {entries,originalData}=file;
+    if(!object(entries) && !Array.isArray(entries))return fail(unsupported,'format');
+    checkCount(Array.isArray(entries)?entries.length:Object.keys(entries).length);
+    if(object(originalData) && Array.isArray(originalData.entries))checkCount(originalData.entries.length);
+    // The general converter tolerates unknown positions and coerces arbitrary
+    // keyword objects to strings. Don't silently change a preset's triggers.
+    const rows=Array.isArray(entries)?entries:Object.values(entries);
+    for(const [i,row] of rows.entries()){
+      if(!object(row))fail(badMeta,'invalid',i);
+      const extension=object(row.extensions)?row.extensions:{};
+      for(const pos of [row.position,extension.position]){
+        if(pos!=null && !(typeof pos==='string' && positions.includes(pos)) &&
+          !((typeof pos==='number' || typeof pos==='string') && /^[0-7]$/.test(String(pos))))fail(badMeta,'invalid',i);
+      }
+      for(const keys of [row.key,row.keys,row.keysecondary,row.secondaryKeys,row.secondary_keys,row['触发关键词']]){
+        if(keys!=null && typeof keys!=='string' &&
+          !(Array.isArray(keys) && keys.length<=1024 && keys.every(key=>typeof key==='string')))fail(badMeta,'invalid',i);
+      }
+    }
+    // Pass only the checked lists. In particular, another nested book must
+    // not override the list after the limit check. Treat array bodies as
+    // authored text as well, even when the text itself looks like JSON.
+    let book;
+    try{book=app.TAFormats.worldInfoToBook({entries,originalData},'',true);}
+    catch{return fail(badMeta);}
+    return book.entries.filter(entry=>entry.content?.trim()).map(entry=>fromEntry(entry));
+  }
+  function inspectImport(input:string,filename='',existing:readonly AuthoringPreset[]=[]) {
+    if(typeof input!=='string')return fail(unsupported,'format');
+    const name=filename.split(/[\\/]/).pop() ?? '';
+    if(/\.(?:md|txt)$/i.test(name)){
+      checkBytes(input);
+      if(input.length>limits.content)return fail(badContent,'limit');
+      if(!input.trim())return fail(empty,'empty');
+      const preset=textPreset(name.replace(/\.[^.]+$/,'') || tr('未命名预设'),input);
+      requirePreset(preset);
+      return {kind:'text' as const,preset};
+    }
+    if(name.includes('.') && !/\.json$/i.test(name))return fail(unsupported,'format');
+    const value=parseFile(input);
+    if(object(value) && value.format===format){
+      return {kind:'package' as const,format,version:1,presets:readPackage(value,existing)};
+    }
+    const file=Array.isArray(value)?{entries:value}:value;
+    if(!object(file))return fail(unsupported,'format');
+    const prompts=Array.isArray(file.prompts)?file.prompts:file.blocks;
+    if(Array.isArray(prompts)){
+      const presets=promptCandidates(file,prompts);
+      requireRows(presets);
+      return {kind:'prompts' as const,presets};
+    }
+    const wrapped=object(file.character) && object(file.character.data)?file.character:file;
+    const data=object(wrapped.data)?wrapped.data:{};
+    const book=data.character_book ?? wrapped.character_book ?? (data.entries?data:wrapped);
+    if(!object(book) || !Object.hasOwn(book,'entries'))return fail(unsupported,'format');
+    const presets=worldCandidates(book);
+    requireRows(presets);
+    return {kind:'world' as const,presets};
   }
 
   function validate(value:unknown):Adapted {
@@ -211,7 +393,8 @@
     return {summary:value.summary,adaptedContent:value.adaptedContent,adaptedKeys:value.adaptedKeys.slice(),notes:value.notes};
   }
   function mappings(pairs:Pair[]):Pair[] {
-    if(!Array.isArray(pairs) || pairs.length>limits.names || !pairs.every(p=>p && text(p.from,256,true) && text(p.to,256,true)))return fail(invalid);
+    if(!Array.isArray(pairs) || pairs.length>limits.names || !pairs.every(p=>p && text(p.from,256,true) && text(p.to,256,true)))
+      return fail('姓名替换表无效。最多填写 128 组，每个名字不超过 256 个字符。');
     // A blank destination is an unresolved alias, never an instruction to erase it.
     return pairs.filter(p=>p.from.trim() && p.to.trim()).map(({from,to})=>({from,to}));
   }
@@ -290,10 +473,11 @@
   }
   async function adapt(preset:AuthoringPreset,options:AdaptOptions={}) {
     options.signal?.throwIfAborted();
-    if(!valid(preset) || !['ai','local'].includes(options.mode ?? 'local'))return fail(invalid);
+    requirePreset(preset);
+    if(!['ai','local'].includes(options.mode ?? 'local'))return fail('请选择本地变量替换或语义智能改配。');
     const pairs=mappings(options.replacements ?? []),kind=options.targetKind ?? preset.targetKind;
-    if(!['character_field','world_entry'].includes(kind) ||
-       (options.targetField!==undefined && !fields.includes(options.targetField)))return fail(invalid);
+    if(!['character_field','world_entry'].includes(kind))return fail(badKind);
+    if(options.targetField!==undefined && !fields.includes(options.targetField))return fail(badField);
     const targetField=kind==='character_field' ? options.targetField ?? preset.targetField : undefined;
     const keys=preset.entryMeta?.keys ?? [],secondary=preset.entryMeta?.secondaryKeys ?? [];
     const replace=(s:string)=>replaceNames(s,pairs);
@@ -329,14 +513,24 @@
     return !!row && !!expected && store().sameId(row.id,expected.id) && store().sameValue(row,{...expected,id:row.id});
   }
   async function save(preset:AuthoringPreset,expected?:AuthoringPreset):Promise<Receipt> {
-    if(!valid(preset) || reserved(preset.id))return fail(invalid);
-    requireOutlet(preset.entryMeta);
+    requirePreset(preset,true);
     const rows=app.TAUI.state.lib.authoringPresets,live=store().byId(rows,preset.id);
     if(expected ? !matches(live,expected) : live)return fail(stale,'stale');
     const row=structuredClone(preset);
     if(!live)return commitPresets([row,...rows]);
     row.id=live.id;row.createdAt=live.createdAt;row.updatedAt=new Date().toISOString();
     return commitPresets(rows.map(item=>item===live?row:item),live.id);
+  }
+  async function saveBatch(presets:AuthoringPreset[]):Promise<Receipt> {
+    requireRows(presets,true);
+    const existing=app.TAUI.state.lib.authoringPresets;
+    const used=new Set(existing.map(row=>store().idKey(row.id)));
+    for(const row of presets){
+      const id=store().idKey(row.id);
+      if(used.has(id))fail(stale,'stale');
+      used.add(id);
+    }
+    return commitPresets([...structuredClone(presets),...existing]);
   }
   async function remove(expected:AuthoringPreset):Promise<Receipt> {
     const rows=app.TAUI.state.lib.authoringPresets,live=store().byId(rows,expected.id);
@@ -353,17 +547,20 @@
     return app.TAHistory.commitWorks(next,[[kind,live]],{reason:tr(reason),recordChanges:true,scopes:[[kind,live.id]]});
   }
   async function apply(preset:AuthoringPreset,result:Copy,to:Destination):Promise<Receipt> {
-    if(!valid(preset) || !text(result.adaptedContent,limits.content) ||
-       !['character_field','world_entry'].includes(to.targetKind))return fail(invalid);
+    requirePreset(preset);
+    const content=contentIssue(result.adaptedContent);
+    if(content)return fail(content);
+    if(!['character_field','world_entry'].includes(to.targetKind))return fail(badKind);
     const lib=app.TAUI.state.lib,isCard=to.targetKind==='character_field';
     const kind=isCard?'characters':'worldBooks',field=to.targetField ?? result.targetField ?? preset.targetField;
     if(!isCard)requireOutlet(preset.entryMeta);
     const live=isCard?store().byId(lib.characters,to.cardId):store().byId(lib.worldBooks,to.bookId);
     if(!live)return fail(isCard?'请先选择目标角色卡。':'请先选择目标世界书。','target');
-    if(isCard && (!field || !fields.includes(field) || (result.targetField && field!==result.targetField)))return fail(invalid);
+    if(isCard && (!field || !fields.includes(field) || (result.targetField && field!==result.targetField)))return fail(badField);
     if(isCard && (app.TAWorkLocks?.locked(live as Card,field!) || (live as Card).lockedFields?.includes(field!)))return fail(locked,'locked');
     if(!matches(live,to.expected))return fail(stale,'stale');
-    if(!isCard && (!text(result.adaptedName,1024) || !strings(result.adaptedKeys) || !strings(result.adaptedSecondaryKeys)))return fail(invalid);
+    if(!isCard && !text(result.adaptedName,1024))return fail('请填写预设名称。');
+    if(!isCard && (!strings(result.adaptedKeys) || !strings(result.adaptedSecondaryKeys)))return fail(badMeta);
     if(scan(preset,result,to.targetKind,to.replacements).length)return fail('仍有旧名，请更正后再写入。','residue');
     const updatedAt=new Date().toISOString();
     let after:Card|Book,entryId:WorkId|undefined;
@@ -401,6 +598,7 @@
     await commitWork(receipt.kind,live,{...structuredClone(receipt.before),id:live.id},'回滚前');
   }
 
-  Object.assign(globalThis,{TAAuthoringPresets:{categories,fields,limits,valid,isBuiltin:reserved,builtins,byId,fresh,entryMeta,
-    fromCard,fromEntry,exportPackage,readPackage,validate,adapt,scan,repair,nameResidues,replaceNames,save,remove,importPackage,apply,undo}});
+  Object.assign(globalThis,{TAAuthoringPresets:{categories,fields,limits,valid,diagnosePreset,isBuiltin:reserved,builtins,byId,fresh,entryMeta,
+    fromCard,fromEntry,exportPackage,readPackage,inspectImport,validate,adapt,scan,repair,nameResidues,replaceNames,
+    save,saveBatch,remove,importPackage,apply,undo}});
 })();

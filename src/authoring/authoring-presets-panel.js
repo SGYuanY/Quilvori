@@ -46,8 +46,8 @@
   const exact=(control,original)=>lines(original ?? '')===control.value?original ?? '':control.value;
   const list=(control,original=[])=>lines(original.join('\n'))===control.value?original.slice():
     control.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-  function checkbox(key,checked=false){
-    const control=mark(node('input'),key);control.type='checkbox';control.checked=checked;return control;
+  function checkbox(key,checked=false,value=''){
+    const control=mark(node('input'),key,value);control.type='checkbox';control.checked=checked;return control;
   }
   function select(key,choices,selected){
     const control=mark(node('select'),key);
@@ -92,7 +92,8 @@
     if(active?.open)return active;
     const identity=owner(),dialog=node('dialog',null,'authoring-presets');
     active=dialog;
-    if(lastReceipt?.owner!==identity)lastReceipt=null;
+    if(lastReceipt?.owner!==identity || lastReceipt?.kind==='authoringPresets' &&
+      !store().sameValue(lastReceipt.after,lib().authoringPresets))lastReceipt=null;
     let category='',query='',controller=null,busy=false;
     const title=node('h2'),status=mark(authored('p','','help'),'status'),body=node('fieldset',null,'preset-body stack');
     dialog.setAttribute('aria-labelledby','preset-title');title.id='preset-title';
@@ -128,8 +129,8 @@
       }catch(error){failure(error);}
       finally{busy=false;close.disabled=body.disabled=false;}
     }
-    function saveForm(preset,expected){
-      page(expected?'编辑预设':'存为预设');
+    function saveForm(preset,expected,heading='存为预设'){
+      page(expected?'编辑预设':heading);
       const name=edit('name',preset.name),cat=select('category',categories,preset.category);
       const target=select('kind',kinds,preset.targetKind),targetField=fieldPicker(preset.targetField);
       const scope=field('角色卡栏位',targetField),meta=metadata(preset.entryMeta);
@@ -141,7 +142,7 @@
       const save=button('保存预设',()=>transaction(()=>{
         const row={...preset,name:name.value.trim(),category:cat.value,targetKind:target.value,
           sourceNames:names.value===preset.sourceNames.join('\n')?preset.sourceNames.slice():
-            [...new Set(names.value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean))],content:exact(content,preset.content)};
+            names.value?names.value.split(/[\n,，、]/).map(s=>s.trim()):[],content:exact(content,preset.content)};
         if(notes.value || preset.notes!==undefined)row.notes=exact(notes,preset.notes);
         if(target.value==='world_entry'){row.entryMeta=meta.read();delete row.targetField;}
         else{row.targetField=targetField.value;delete row.entryMeta;}
@@ -163,15 +164,89 @@
         ui().downloadText(name+'.json',JSON.stringify(core().exportPackage(rows)),'application/json;charset=utf-8');
       }catch(error){failure(error);}
     }
-    async function upload(){
+    function chooseImport(presets){
+      page('挑选要导入的预设');
+      const first=presets[0],selected=presets.map(()=>true);
+      const category=select('import-category',{'':'保留各自分类',...categories},
+        presets.every(row=>row.category===first.category)?first.category:'');
+      const target=select('import-kind',kinds,first.targetKind),targetField=fieldPicker(first.targetField);
+      const scope=field('角色卡栏位',targetField),count=mark(node('span',null,'preset-meta'),'import-count');
+      const outlet=edit('import-outlet',''),repair=field('为缺少出口名的已选条目补填出口名称',outlet);
+      outlet.maxLength=4096;
+      outlet.oninput=()=>notice();
+      const needsOutlet=row=>row.entryMeta?.position==='outlet' && !row.entryMeta.outletName?.trim();
+      count.setAttribute('role','status');
+      target.onchange=update;
+      const list=node('div',null,'preset-list preset-import-list');
+      const confirm=button('导入选中项',()=>{
+        if(!repair.hidden && !outlet.value.trim()){
+          notice(t('缺少出口名'),true);outlet.focus();return;
+        }
+        return transaction(saveSelection,'已导入选中的预设。');
+      },'import-confirm','',true);
+      function saveSelection(){
+        const rows=presets.filter((_,i)=>selected[i]).map(source=>{
+          const row={...source,category:category.value || source.category,targetKind:target.value};
+          if(target.value==='world_entry'){
+            row.entryMeta=needsOutlet(source)?{...source.entryMeta,outletName:outlet.value.trim()}:source.entryMeta ?? core().entryMeta();
+            delete row.targetField;
+          }else{
+            row.targetField=targetField.value;delete row.entryMeta;
+          }
+          return row;
+        });
+        return core().saveBatch(rows);
+      }
+      function update(){
+        const checked=selected.filter(Boolean).length;
+        notice();
+        scope.hidden=target.value!=='character_field';
+        repair.hidden=target.value!=='world_entry' || !presets.some((row,i)=>selected[i] && needsOutlet(row));
+        count.textContent=t('preset.importSelection',{count:checked,total:presets.length});
+        confirm.disabled=!checked;
+      }
+      function toggleAll(checked){
+        selected.fill(checked);
+        for(const box of list.querySelectorAll('[data-preset-import-row]'))box.checked=checked;
+        update();
+      }
+      let next=0;
+      function more(){
+        const end=Math.min(next+24,presets.length);
+        for(;next<end;next++){
+          const i=next,row=presets[i],box=checkbox('import-row',selected[i],i);
+          box.onchange=()=>{selected[i]=box.checked;update();};
+          const article=node('article',null,'preset-item'),details=node('details');
+          details.append(node('summary',t('预览正文')),mark(authored('pre',row.content),'import-preview',i));
+          article.append(check(row.name,box,true),details);list.append(article);
+        }
+        if(next<presets.length){
+          const show=button('显示更多预设',()=>{show.remove();more();},'import-more');
+          list.append(show);
+        }
+      }
+      body.append(grid(field('预设分类',category),field('默认写入位置',target),scope,repair),
+        actions(button('全选',()=>toggleAll(true),'import-all'),button('取消全选',()=>toggleAll(false),'import-none'),count),
+        list,actions(button('返回预设库',browse,'back'),confirm));
+      more();update();category.focus();
+    }
+    async function upload(event){
+      const opener=event.currentTarget;
+      if(busy || opener.disabled)return;
+      opener.disabled=true;
       try{
-        const file=await ui().pickFile('.json,application/json',false);
-        if(!file)return;
+        const file=await ui().pickFile('.json,.txt,.md,application/json,text/plain,text/markdown',false);
+        if(!file || !body.contains(opener))return;
         if(file.size>core().limits.bytes)throw Error('预设包过大，请分批导入或导出。');
         const text=await ui().readText(file);
         live();
-        if(body.querySelector('[data-preset-import]'))await transaction(()=>core().importPackage(text),'预设已导入，重号项已分配新编号。');
-      }catch(error){failure(error);}
+        if(!body.contains(opener))return;
+        const {kind,...result}=core().inspectImport(text,file.name,lib().authoringPresets);
+        if(kind==='package')await transaction(()=>core().importPackage(result),'预设已导入，重号项已分配新编号。');
+        else if(kind==='text')saveForm(result.preset,null,'新建预设');
+        else chooseImport(result.presets);
+      }catch(error){if(body.contains(opener))failure(error);}
+      finally{opener.disabled=false;}
     }
     function item(row,builtin){
       const preset=structuredClone(row),article=mark(node('article',null,'preset-item'),'item',preset.id);
@@ -207,7 +282,7 @@
       all.disabled=!lib().authoringPresets.length;
       const tools=actions(button('新建预设',()=>saveForm({...core().fresh(),name:'',category:category || 'other',
         targetKind:options.targetKind ?? 'character_field',sourceNames:[],content:''}),'new','',true),
-        button('导入预设包',upload,'import'),all);
+        button('导入文件',upload,'import'),all);
       if(lastReceipt)tools.append(button('撤销上次预设操作',()=>transaction(()=>core().undo(lastReceipt),'预设操作已撤销。'),'undo'));
       body.append(tools,grid(field('搜索预设名称、正文或备注',search),field('预设分类',filter)),list);
       function render(){

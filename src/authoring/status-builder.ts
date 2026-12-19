@@ -208,28 +208,49 @@ interface StatusRuleCompiler {
     return '<style>'+rules.join('\n')+'</style>';
   }
 
-  // The debugger must test the exact wire grammar used by the exported regex.
-  function renderPattern(spec: StatusBarSpec, t: StatusTranslate = identity) {
+  // Legacy syntax is reconstructed only to recognize an untouched bound
+  // script. Both generations share the same wire escaping and meter captures.
+  function patternFor(spec: StatusBarSpec, t: StatusTranslate, legacy: boolean) {
     const tag = normalizeTagName(spec.tagName);
-    const pattern = ['<'+tag+'>'];
+    const start = '<'+tag+'>', end = '<\\/'+tag+'>';
+    const nextLine = '[ \\t]*(?:\\r?\\n[ \\t]*)+';
+    // Give padding a single possible split from the value, even on an empty
+    // line. Otherwise a later missing field can retry every run of spaces.
+    const separator = legacy ? ': ' : '[ \\t]*[:：][ \\t]*(?![ \\t])';
+    const pattern = [start];
     for (const field of spec.fields.slice(0,maxFields)) {
-      const key=wireText(labelOf(field,t));
+      const key=regexLiteral(wireText(labelOf(field,t)));
       if(field.type==='meter'){
         const {min,max}=meterValues(field);
-        const prefix=key+' ['+min+'..';
+        const prefix=key+(legacy?' ':'[ \\t]*')+regexLiteral('['+min+'..');
         // The range in the fixed key supplies a real capture for a bare reading.
         const numeric = '-?[0-9]{1,7}(?:\\.[0-9]{1,3})?';
         const upper = min < 0 ? numeric : '(?:[1-9][0-9]{0,6}(?:\\.[0-9]{1,3})?|0\\.0{0,2}[1-9][0-9]{0,2})';
-        const endKey = '\\]: ';
-        pattern.push(regexLiteral(prefix)+'(?:'+regexLiteral(String(max))+endKey+'('+numeric+')\\/('+upper+')|('+
+        const endKey = '\\]'+separator;
+        pattern.push(prefix+'(?:'+regexLiteral(String(max))+endKey+'('+numeric+')\\/('+upper+')|('+
           regexLiteral(String(max))+')'+endKey+'('+numeric+'))');
       }else{
-        // A capture may only become a text node. Do not capture angle brackets or line boundaries.
-        pattern.push(regexLiteral(key+': ')+'([^<>\\r\\n]*)');
+        // Text nodes cannot contain angle brackets or span lines. Leave any
+        // trailing horizontal padding to nextLine, including for empty values.
+        pattern.push(key+separator+(legacy?'([^<>\\r\\n]*)':'((?:[^<>\\r\\n]*[^<>\\r\\n \\t])?)'));
       }
     }
-    pattern.push('<\\/'+tag+'>');
-    return pattern.join('\\r?\\n');
+    pattern.push(end);
+    if(legacy)return pattern.join('\\r?\\n');
+    // Validate and capture the rows once, keeping all template group numbers.
+    // Then consume exactly that tag pair (values cannot contain < or >), either
+    // bare or with two matching fences on their own immediately adjacent lines.
+    const open = (mark: string) => '(?<![^\\n])[ \\t]*'+mark+'(?:[ \\t]*[\\w+#.-]+)?[ \\t]*\\r?\\n[ \\t]*';
+    const close = (mark: string) => '[ \\t]*\\r?\\n[ \\t]*'+mark+'[ \\t]*(?=\\r?\\n|$)';
+    const marks = ['```','~~~'], block = start+'[^<>]*'+end;
+    const validate = '(?=(?:'+open('(?:'+marks.join('|')+')')+')?'+pattern.join(nextLine)+')';
+    return validate+'(?:'+[block,...marks.map(mark=>open(mark)+block+close(mark))].join('|')+')';
+  }
+  function renderPattern(spec: StatusBarSpec, t: StatusTranslate = identity) {
+    return patternFor(spec,t,false);
+  }
+  function legacyFindRegex(spec: StatusBarSpec, t: StatusTranslate = identity) {
+    return '/'+patternFor(spec,t,true)+'/g';
   }
   function compileStatusBar(spec: StatusBarSpec, t: StatusTranslate = identity) {
     const title = line(spec.title,limits.title).trim() || t('当前状态');
@@ -272,12 +293,12 @@ interface StatusRuleCompiler {
     html.push('</section>');
     const source = renderPattern(spec,t), greetingBlock = formatBlock(spec,t), replaceString = html.join('');
     const regexScript = {scriptName:title,findRegex:'/'+source+'/g',replaceString,trimStrings:[] as string[],placement:[2],
-      disabled:false,markdownOnly:true,promptOnly:false,runOnEdit:false,substituteRegex:0,minDepth:null,maxDepth:null};
+      disabled:false,markdownOnly:true,promptOnly:false,runOnEdit:true,substituteRegex:0,minDepth:null,maxDepth:null};
     const rules=app.TAStatusLive.compileRules(spec,t),worldEntry=app.TAStatusLive.compileWorldEntry(spec,t);
     const promptRule=formatPrompt(greetingBlock,rules,t);
     return {promptRule,regexScript,greetingBlock,sampleRendered:greetingBlock.replace(new RegExp(source,'g'),replaceString),rules,worldEntry};
   }
   const protocol:StatusProtocol={limits,maxFields,normalizeTagName,labelOf,meterValues,wireText,line,formatBlock,formatPrompt,renderPattern};
   Object.assign(globalThis,{TAStatusBuilder:{...protocol,kinds,themes,motions,layouts,ornaments,presetNames,livePresetNames,
-    createPreset,createLivePreset,compileStatusBar}});
+    createPreset,createLivePreset,compileStatusBar,legacyFindRegex}});
 })();

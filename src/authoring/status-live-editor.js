@@ -279,6 +279,13 @@
   function matches(existing,candidate){
     return candidate && Object.keys(candidate).every(key=>root.TAStore.sameValue(existing[key],candidate[key]));
   }
+  function matchesGenerated(existing,script,spec,linkedId,translate=t){
+    if(matches(existing,script))return true;
+    // Before v1.14 both the wire pattern and edit flag were different.
+    // Verify the whole legacy output for this binding, including both fields.
+    if(!spec || existing.runOnEdit!==false || !root.TAStore.sameId(existing.id,linkedId))return false;
+    return matches(existing,{...script,findRegex:builder.legacyFindRegex(spec,translate),runOnEdit:false});
+  }
   async function verifyEarlierScripts(lib,card,previous,unverified){
     // An author can update only a prompt or book for several editions before
     // updating the scripts. Require an exact compiled version for this card/ID.
@@ -293,7 +300,7 @@
       const spec=savedSpec(value);
       if(!spec)continue;
       const script=builder.compileStatusBar(spec,t).regexScript;
-      unverified=unverified.filter(current=>!matches(current,script));
+      unverified=unverified.filter(current=>!matchesGenerated(current,script,spec,value.statusBar.scriptId));
       if(!unverified.length)return;
     }
     throw new Error(scriptConflict);
@@ -313,10 +320,10 @@
     if(!Array.isArray(rows))throw conflict();
     const attached=rows.filter(row=>store.sameId(row?.id,prior.scriptId)),global=store.byId(lib.regexScripts,prior.scriptId);
     if(attached.length>1 || rows.some(row=>store.sameId(row?.id,script.id) && row!==attached[0]) ||
-       attached.some(row=>!matches(row,earlier.regexScript)))throw conflict();
+       attached.some(row=>!matchesGenerated(row,earlier.regexScript,old,prior.scriptId,translate)))throw conflict();
     let retire;
     if(global && !store.sameId(global.id,script.id) && !global.disabled){
-      if(!matches(global,earlier.regexScript) ||
+      if(!matchesGenerated(global,earlier.regexScript,old,prior.scriptId,translate) ||
           lib.characters.some(peer=>!store.sameId(peer.id,card.id) && store.sameId(peer.statusBar?.scriptId,global.id)))throw conflict();
       retire=global;
     }
@@ -359,7 +366,8 @@
     // An ID alone (or a matching title) is not proof of ownership, especially
     // after a partial restore or a manual edit in the regex workshop.
     const earlier=old && builder.compileStatusBar(old,t), expected=earlier?.regexScript;
-    const unknown=[previous,attached].filter(existing=>existing && !matches(existing,expected) && !matches(existing,compiled.regexScript));
+    const unknown=[previous,attached].filter(existing=>existing && !matches(existing,compiled.regexScript) &&
+      !matchesGenerated(existing,expected,old,prior.scriptId));
     if(unknown.length){
       if(!old || !root.TAHistory.list)throw new Error(scriptConflict);
       await verifyEarlierScripts(lib,card,previous,unknown);

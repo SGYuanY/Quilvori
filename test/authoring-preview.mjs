@@ -125,7 +125,7 @@ test('all twelve scenario and theme combinations round-trip through the Tavern e
     const script=env.TAFormats.regexToExport([{...compiled.regexScript,id:0}])[0];
     assert.deepEqual(JSON.parse(JSON.stringify(script)),{id:0,scriptName:spec.title,findRegex:compiled.regexScript.findRegex,
       replaceString:compiled.regexScript.replaceString,trimStrings:[],placement:[2],disabled:false,markdownOnly:true,
-      promptOnly:false,runOnEdit:false,substituteRegex:0,minDepth:null,maxDepth:null});
+      promptOnly:false,runOnEdit:true,substituteRegex:0,minDepth:null,maxDepth:null});
     for (const f of spec.fields) {
       assert.ok(result.replaced.includes('<code>'+f.label+'</code>'));
       if (f.type==='meter') {
