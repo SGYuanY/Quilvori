@@ -1,4 +1,4 @@
-/* Generated from src/creation/writing-*. */
+/* Generated from src/creation/writing-*, src/authoring/authoring-presets* and src/creation/world-blueprint*. */
 "use strict";
 /// <reference lib="dom" />
 // Each checkbox addresses one piece of one edition of the author's file.
@@ -1863,4 +1863,2264 @@
       body:tr(fromReport?'writing.reportSelectionHelp':'writing.conflictDetail'),content,actions});
   }
   root.TAWritingSourcePanel={mount,chooseDraftSources};
+})(globalThis);
+"use strict";
+/// <reference lib="dom" />
+// Author-saved text is separate from the three read-only starting points.
+// Resolve browser services at call time: this bundle loads before the store.
+(() => {
+    const categories = Object.freeze(['narrative_law', 'world_axiom', 'persona_pattern', 'style_guide', 'appearance_anchor', 'other']);
+    const fields = Object.freeze(['system_prompt', 'post_history_instructions', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes']);
+    const app = globalThis;
+    const store = () => app.TAStore;
+    const tr = (key) => app.TAI18n?.t(key) ?? app.TAUI?.t?.(key) ?? key;
+    const owner = () => app.TALibraryDB?.identity?.() ?? null;
+    const limits = Object.freeze({ bytes: 32 * 1024 * 1024, rows: 4096, content: 2 * 1024 * 1024, names: 128 });
+    const builtinIds = ['qv:template:viewpoint', 'qv:template:interaction', 'qv:template:tone'];
+    const reserved = (id) => builtinIds.some(key => store().sameId(key, id));
+    const positions = ['before_char', 'after_char', 'before_an', 'after_an', 'at_depth', 'before_em', 'after_em', 'outlet'];
+    const format = 'quilvori.authoring-presets';
+    const invalid = '预设格式无效，请检查名称、正文、分类与写入位置。';
+    const stale = '资料库已变化，请重新打开。';
+    const locked = '此栏位已锁定，请先在角色卡中解锁。';
+    function fail(key, code = 'invalid') {
+        throw Object.assign(new Error(tr(key)), { code: 'preset.' + code });
+    }
+    // Only the schema's own data properties are accepted, including in nested
+    // records. Avoid Object.prototype identity checks across Electron realms.
+    function record(value, required, optional = []) {
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+            return false;
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== null && Object.getPrototypeOf(proto) !== null)
+            return false;
+        return required.every(key => Object.hasOwn(value, key)) && Reflect.ownKeys(value).every(key => {
+            if (typeof key !== 'string' || !(required.includes(key) || optional.includes(key)))
+                return false;
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            return descriptor.enumerable && 'value' in descriptor && descriptor.value !== undefined;
+        });
+    }
+    const text = (value, limit, blank = false) => typeof value === 'string' &&
+        value.length <= limit && (blank || !!value.trim()) && !/[\0\ud800-\udfff]/u.test(value);
+    const strings = (value, count = 1024, size = 4096) => Array.isArray(value) && value.length <= count &&
+        Object.keys(value).length === value.length && Array.from(value).every(s => text(s, size));
+    const timestamp = (value) => text(value, 64) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
+        Number.isFinite(Date.parse(value));
+    function validMeta(value) {
+        return record(value, ['constant', 'position', 'depth', 'order', 'keys', 'secondaryKeys'], ['category', 'enabled', 'selective']) &&
+            typeof value.constant === 'boolean' && (value.enabled === undefined || typeof value.enabled === 'boolean') &&
+            (value.selective === undefined || typeof value.selective === 'boolean') && positions.includes(value.position) &&
+            Number.isSafeInteger(value.depth) && Number(value.depth) >= 0 && Number.isSafeInteger(value.order) &&
+            strings(value.keys) && strings(value.secondaryKeys) && (value.category === undefined || text(value.category, 1024, true));
+    }
+    function valid(value) {
+        if (!record(value, ['id', 'name', 'category', 'targetKind', 'sourceNames', 'content', 'createdAt', 'updatedAt'], ['targetField', 'entryMeta', 'notes']))
+            return false;
+        const id = store().idKey(value.id);
+        return text(id, 256) && !['__proto__', 'constructor', 'prototype'].includes(id) && text(value.name, 1024) &&
+            categories.includes(value.category) && strings(value.sourceNames, limits.names, 256) &&
+            new Set(value.sourceNames).size === value.sourceNames.length && text(value.content, limits.content) &&
+            (value.notes === undefined || text(value.notes, 65536, true)) && timestamp(value.createdAt) && timestamp(value.updatedAt) &&
+            (value.targetKind === 'character_field' && value.entryMeta === undefined &&
+                (value.targetField === undefined || fields.includes(value.targetField)) ||
+                value.targetKind === 'world_entry' && value.targetField === undefined && (value.entryMeta === undefined || validMeta(value.entryMeta)));
+    }
+    function entryMeta(entry = {}) {
+        return { constant: entry.constant ?? true, enabled: entry.enabled ?? true, selective: entry.selective ?? true,
+            position: entry.position ?? 'before_char', depth: entry.depth ?? 4, order: entry.order ?? 100,
+            keys: [...(entry.keys ?? [])], secondaryKeys: [...(entry.secondaryKeys ?? entry.secondary_keys ?? [])],
+            ...(entry.category !== undefined ? { category: entry.category } : {}) };
+    }
+    function builtins() {
+        const createdAt = '2026-01-01T00:00:00.000Z';
+        const samples = [
+            { id: builtinIds[0], name: tr('叙事视角与感官节奏总纲'), category: 'narrative_law', targetKind: 'world_entry', entryMeta: entryMeta(),
+                content: tr('叙事视角与可知范围　____\n主导感官与场景线索　____\n节奏变化与停顿　____'), sourceNames: [], createdAt, updatedAt: createdAt },
+            { id: builtinIds[1], name: tr('角色互动层次与情感反应档案'), category: 'persona_pattern', targetKind: 'character_field', targetField: 'personality',
+                content: tr('初识时的距离　____\n建立信任的契机　____\n情绪变化与外在反应　____'), sourceNames: [], createdAt, updatedAt: createdAt },
+            { id: builtinIds[2], name: tr('题材基调与虚构叙事边界指令'), category: 'style_guide', targetKind: 'character_field', targetField: 'system_prompt',
+                content: tr('题材与叙事基调　____\n用词与句式　____\n虚构世界的边界　____'), sourceNames: [], createdAt, updatedAt: createdAt },
+        ];
+        for (const sample of samples) {
+            Object.freeze(sample.sourceNames);
+            if (sample.entryMeta) {
+                Object.freeze(sample.entryMeta.keys);
+                Object.freeze(sample.entryMeta.secondaryKeys);
+                Object.freeze(sample.entryMeta);
+            }
+            Object.freeze(sample);
+        }
+        return Object.freeze(samples);
+    }
+    function byId(lib, id) {
+        return store().byId(lib.authoringPresets, id) ?? store().byId(builtins(), id) ?? undefined;
+    }
+    function fresh() {
+        const createdAt = new Date().toISOString();
+        return { id: store().uid('preset'), createdAt, updatedAt: createdAt };
+    }
+    function fromCard(card, field) {
+        if (!fields.includes(field))
+            return fail(invalid);
+        const name = card.name?.trim() || '';
+        const category = field === 'description' ? 'appearance_anchor' : field === 'personality' ? 'persona_pattern' :
+            field === 'system_prompt' || field === 'post_history_instructions' ? 'style_guide' : 'other';
+        return { ...fresh(), name: [name, tr(app.NIJANAI?.CARD_FIELDS[field] ?? field)].filter(Boolean).join(' · '),
+            category, targetKind: 'character_field', targetField: field, sourceNames: name ? [name] : [], content: card[field] ?? '' };
+    }
+    function fromEntry(entry, sourceNames = []) {
+        return { ...fresh(), name: entry.comment?.trim() || tr('世界书独立条目'), category: entry.constant ? 'world_axiom' : 'other',
+            targetKind: 'world_entry', entryMeta: entryMeta({ ...entry, constant: entry.constant ?? false }),
+            sourceNames: [...new Set(sourceNames.map(s => s.trim()).filter(Boolean))], content: entry.content ?? '' };
+    }
+    function exportPackage(input) {
+        const presets = Array.isArray(input) ? input : [input];
+        if (!presets.length || presets.length > limits.rows || !presets.every(valid))
+            return fail(invalid);
+        const pack = { format, version: 1, presets: structuredClone(presets) };
+        if (new TextEncoder().encode(JSON.stringify(pack)).length > limits.bytes)
+            return fail('预设包过大，请分批导入或导出。', 'limit');
+        return pack;
+    }
+    function readPackage(input, existing = []) {
+        let value = input;
+        if (typeof input === 'string') {
+            if (input.length > limits.bytes || new TextEncoder().encode(input).length > limits.bytes)
+                return fail('预设包过大，请分批导入或导出。', 'limit');
+            try {
+                value = JSON.parse(input.replace(/^\uFEFF/, ''));
+            }
+            catch {
+                return fail(invalid);
+            }
+        }
+        if (!record(value, ['format', 'version', 'presets']) || value.format !== format || value.version !== 1 ||
+            !Array.isArray(value.presets) || !value.presets.length || value.presets.length > limits.rows ||
+            !Array.from(value.presets).every(valid))
+            return fail(invalid);
+        const used = new Set(existing.map(row => store().idKey(row.id)));
+        return value.presets.map((row) => {
+            const copy = structuredClone(row);
+            if (reserved(copy.id) || used.has(store().idKey(copy.id))) {
+                copy.id = store().uid('preset');
+                if (used.has(store().idKey(copy.id)))
+                    return fail(stale, 'stale');
+            }
+            used.add(store().idKey(copy.id));
+            return copy;
+        });
+    }
+    function validate(value) {
+        if (!record(value, ['summary', 'adaptedContent', 'adaptedKeys', 'notes']) || !text(value.summary, 65536) ||
+            !text(value.adaptedContent, limits.content) || !strings(value.adaptedKeys) || !text(value.notes, 65536, true))
+            return fail('模型返回的预设改配结果不完整，请重新改配。', 'output');
+        return { summary: value.summary, adaptedContent: value.adaptedContent, adaptedKeys: value.adaptedKeys.slice(), notes: value.notes };
+    }
+    function mappings(pairs) {
+        if (!Array.isArray(pairs) || pairs.length > limits.names || !pairs.every(p => p && text(p.from, 256, true) && text(p.to, 256, true)))
+            return fail(invalid);
+        // A blank destination is an unresolved alias, never an instruction to erase it.
+        return pairs.filter(p => p.from.trim() && p.to.trim()).map(({ from, to }) => ({ from, to }));
+    }
+    function scan(preset, result, kind = preset.targetKind) {
+        const residues = [];
+        const rows = preset.sourceNames.map(from => ({ from, to: '' }));
+        function check(source, field) {
+            if (rows.length && residues.length < 128) {
+                for (const hit of app.TAWritingReferences.scanOldNames(source, rows, 128 - residues.length))
+                    residues.push({ ...hit, field });
+            }
+        }
+        check(result.adaptedContent, 'content');
+        if (kind === 'world_entry') {
+            check(result.adaptedName, 'comment');
+            result.adaptedKeys.forEach((key, i) => check(key, 'keys.' + i));
+            result.adaptedSecondaryKeys.forEach((key, i) => check(key, 'secondaryKeys.' + i));
+        }
+        return residues;
+    }
+    function repair(preset, result, replacements, kind = preset.targetKind) {
+        const pairs = mappings(replacements), replace = (value) => app.TAWritingReferences.replaceNames(value, pairs);
+        const updated = { ...result, adaptedContent: replace(result.adaptedContent), adaptedName: replace(result.adaptedName),
+            adaptedKeys: result.adaptedKeys.map(replace), adaptedSecondaryKeys: result.adaptedSecondaryKeys.map(replace) };
+        return { ...updated, residues: scan(preset, updated, kind) };
+    }
+    function request(preset, options, pairs) {
+        const { card, book, references } = options;
+        if (!card || !card.name?.trim())
+            return fail('请先选择目标角色卡。', 'card');
+        // Keep local notes, images, file links, private IDs and native metadata off the wire.
+        const { name, category, targetKind, targetField, entryMeta, content, sourceNames } = preset;
+        return {
+            card: { name: card.name, ...Object.fromEntries(fields.filter(key => card[key]).map(key => [key, card[key]])) },
+            ...(book ? { book: { name: book.name, description: book.description,
+                    entries: book.entries.map(({ comment, content, keys }) => ({ comment, content, keys })) } } : {}),
+            ...(references?.length ? { references: references.map(({ name, parts }) => ({ name, parts: parts.map(({ text, label }) => ({ text, label })) })) } : {}),
+            preset: { name, category, targetKind, targetField, entryMeta, content, sourceNames },
+            replacements: pairs, instruction: options.instruction ?? '',
+        };
+    }
+    async function adapt(preset, options = {}) {
+        options.signal?.throwIfAborted();
+        if (!valid(preset) || !['ai', 'local'].includes(options.mode ?? 'local'))
+            return fail(invalid);
+        const pairs = mappings(options.replacements ?? []), kind = options.targetKind ?? preset.targetKind;
+        const keys = preset.entryMeta?.keys ?? [], secondary = preset.entryMeta?.secondaryKeys ?? [];
+        const replace = (s) => app.TAWritingReferences.replaceNames(s, pairs);
+        let result;
+        if (options.mode === 'ai') {
+            const raw = await app.NIJANModel.runTask('preset:adapt', request(preset, options, pairs), { profileId: options.profileId, signal: options.signal, label: tr('预设改配') });
+            options.signal?.throwIfAborted();
+            result = validate(raw);
+            if (!result.adaptedKeys.length && keys.length)
+                result.adaptedKeys = keys.map(replace);
+        }
+        else
+            result = { summary: '', adaptedContent: replace(preset.content), adaptedKeys: keys.map(replace), notes: '' };
+        const copy = { ...result, adaptedName: replace(preset.name), adaptedSecondaryKeys: secondary.map(replace) };
+        return { ...copy, residues: scan(preset, copy, kind) };
+    }
+    // A preset is not a versioned card/book. Save its collection in the same
+    // transaction API, with a comparison receipt instead of a synthetic work.
+    async function commitPresets(next, editId) {
+        const lib = app.TAUI.state.lib;
+        const receipt = { kind: 'authoringPresets', owner: owner(),
+            before: structuredClone(lib.authoringPresets), after: structuredClone(next) };
+        await app.TAHistory.commitWorks({ ...lib, authoringPresets: next }, [], { reason: tr('编辑预设前'),
+            ...(editId !== undefined ? { scopes: [['authoringPresets', editId]] } : {}) });
+        return receipt;
+    }
+    function matches(row, expected) {
+        return !!row && !!expected && store().sameId(row.id, expected.id) && store().sameValue(row, { ...expected, id: row.id });
+    }
+    async function save(preset, expected) {
+        if (!valid(preset) || reserved(preset.id))
+            return fail(invalid);
+        const rows = app.TAUI.state.lib.authoringPresets, live = store().byId(rows, preset.id);
+        if (expected ? !matches(live, expected) : live)
+            return fail(stale, 'stale');
+        const row = structuredClone(preset);
+        if (!live)
+            return commitPresets([row, ...rows]);
+        row.id = live.id;
+        row.createdAt = live.createdAt;
+        row.updatedAt = new Date().toISOString();
+        return commitPresets(rows.map(item => item === live ? row : item), live.id);
+    }
+    async function remove(expected) {
+        const rows = app.TAUI.state.lib.authoringPresets, live = store().byId(rows, expected.id);
+        if (!matches(live, expected))
+            return fail(stale, 'stale');
+        return commitPresets(rows.filter(row => row !== live));
+    }
+    async function importPackage(input) {
+        const rows = app.TAUI.state.lib.authoringPresets;
+        return commitPresets([...readPackage(input, rows), ...rows]);
+    }
+    function commitWork(kind, live, after, reason) {
+        const lib = app.TAUI.state.lib;
+        const next = { ...lib, [kind]: lib[kind].map(row => row === live ? after : row) };
+        return app.TAHistory.commitWorks(next, [[kind, live]], { reason: tr(reason), recordChanges: true, scopes: [[kind, live.id]] });
+    }
+    async function apply(preset, result, to) {
+        if (!valid(preset) || !text(result.adaptedContent, limits.content) ||
+            !['character_field', 'world_entry'].includes(to.targetKind))
+            return fail(invalid);
+        const lib = app.TAUI.state.lib, isCard = to.targetKind === 'character_field';
+        const kind = isCard ? 'characters' : 'worldBooks', field = to.targetField ?? preset.targetField;
+        const live = isCard ? store().byId(lib.characters, to.cardId) : store().byId(lib.worldBooks, to.bookId);
+        if (!live)
+            return fail(isCard ? '请先选择目标角色卡。' : '请先选择目标世界书。', 'target');
+        if (isCard && (!field || !fields.includes(field)))
+            return fail(invalid);
+        if (isCard && (app.TAWorkLocks?.locked(live, field) || live.lockedFields?.includes(field)))
+            return fail(locked, 'locked');
+        if (!matches(live, to.expected))
+            return fail(stale, 'stale');
+        if (!isCard && (!text(result.adaptedName, 1024) || !strings(result.adaptedKeys) || !strings(result.adaptedSecondaryKeys)))
+            return fail(invalid);
+        if (scan(preset, result, to.targetKind).length)
+            return fail('仍有旧名，请更正后再写入。', 'residue');
+        const updatedAt = new Date().toISOString();
+        let after, entryId;
+        if (isCard) {
+            const before = live[field] ?? '';
+            after = { ...live, [field]: to.append && before ? before + '\n\n' + result.adaptedContent : result.adaptedContent, updatedAt };
+        }
+        else {
+            const book = live;
+            entryId = store().uid('lore');
+            if (store().byId(book.entries, entryId))
+                return fail(stale, 'stale');
+            const entry = { ...entryMeta(preset.entryMeta), id: entryId, comment: result.adaptedName, content: result.adaptedContent,
+                keys: result.adaptedKeys.slice(), secondaryKeys: result.adaptedSecondaryKeys.slice(), locked: to.locked === true };
+            after = { ...book, entries: [...book.entries, entry], updatedAt };
+        }
+        const receipt = { kind, owner: owner(), before: structuredClone(live), after: structuredClone(after), entryId };
+        await commitWork(kind, live, after, '套用预设前');
+        return receipt;
+    }
+    async function undo(receipt) {
+        const lib = app.TAUI.state.lib;
+        if (receipt.owner !== owner())
+            return fail(stale, 'stale');
+        if (receipt.kind === 'authoringPresets') {
+            if (!store().sameValue(lib.authoringPresets, receipt.after))
+                return fail(stale, 'stale');
+            await app.TAHistory.commitWorks({ ...lib, authoringPresets: structuredClone(receipt.before) }, [], { reason: tr('回滚前') });
+            return;
+        }
+        const live = store().byId(lib[receipt.kind], receipt.after.id);
+        if (!live || !matches(live, receipt.after))
+            return fail(stale, 'stale');
+        if (receipt.entryId !== undefined) {
+            const statusBarLink = lib.characters.some(card => store().sameId(card.statusBar?.worldEntryId, receipt.entryId) &&
+                store().sameId(card.statusBar?.bookId ?? card.embeddedBookId ?? card.source?.embeddedBookId, live.id));
+            if (statusBarLink || app.TAEntryImpact?.referencesEntries(lib, live.id, [receipt.entryId], app.TAUI.state.replyReference))
+                return fail('新条目已有引用，请先解除引用。', 'referenced');
+        }
+        await commitWork(receipt.kind, live, { ...structuredClone(receipt.before), id: live.id }, '回滚前');
+    }
+    Object.assign(globalThis, { TAAuthoringPresets: { categories, fields, limits, valid, isBuiltin: reserved, builtins, byId, fresh, entryMeta,
+            fromCard, fromEntry, exportPackage, readPackage, validate, adapt, scan, repair, save, remove, importPackage, apply, undo } });
+})();
+(function(root){
+  'use strict';
+  if(!root.TAI18n)return;
+  const languages=['zh','en','ja','ru','ko','th'];
+  const rows=[
+    ["预设格式无效，请检查名称、正文、分类与写入位置。","Invalid preset. Check the name, text, category and destination.","プリセットの名前、本文、分類、書き込み先を確認してください。","Недопустимый пресет. Проверьте название, текст, категорию и место вставки.","프리셋 이름, 본문, 분류와 적용 위치를 확인하세요.","รูปแบบพรีเซ็ตไม่ถูกต้อง โปรดตรวจชื่อ เนื้อหา หมวดหมู่ และตำแหน่งที่จะใช้"],
+    ["此栏位已锁定，请先在角色卡中解锁。","This field is locked. Unlock it on the character card first.","この欄はロック中です。先にキャラクターカードで解除してください。","Поле заблокировано. Сначала разблокируйте его в карточке персонажа.","잠긴 항목입니다. 먼저 캐릭터 카드에서 잠금을 해제하세요.","ช่องนี้ถูกล็อกอยู่ โปรดปลดล็อกที่การ์ดตัวละครก่อน"],
+    ["叙事视角与感官节奏总纲","Point of view and sensory rhythm","語りの視点と感覚描写のリズム","Точка зрения и ритм чувственных описаний","서술 시점과 감각 묘사의 리듬","มุมมองการเล่าเรื่องและจังหวะการรับรู้"],
+    ["叙事视角与可知范围　____\n主导感官与场景线索　____\n节奏变化与停顿　____","Point of view and limits of knowledge ____\nPrimary sense and details of the scene ____\nChanges of pace and pauses ____","視点と知り得る範囲　____\n中心となる感覚と場面の手がかり　____\n緩急と間　____","Точка зрения и границы знания ____\nВедущее ощущение и детали сцены ____\nПеремены темпа и паузы ____","시점과 알 수 있는 범위 ____\n중심 감각과 장면의 단서 ____\n속도 변화와 쉼 ____","มุมมองและขอบเขตความรู้ ____\nประสาทสัมผัสหลักและรายละเอียดฉาก ____\nการเปลี่ยนจังหวะและช่วงหยุด ____"],
+    ["角色互动层次与情感反应档案","Character interactions and emotional responses","関係の深まりと感情の反応","Развитие отношений и эмоциональные реакции","인물 관계의 변화와 감정 반응","พัฒนาการของความสัมพันธ์และการตอบสนองทางอารมณ์"],
+    ["初识时的距离　____\n建立信任的契机　____\n情绪变化与外在反应　____","Initial distance between characters ____\nWhat builds trust ____\nEmotional shifts and outward reactions ____","初対面での距離感　____\n信頼が生まれるきっかけ　____\n感情の変化と表に出る反応　____","Дистанция при знакомстве ____\nЧто помогает доверию расти ____\nСмена эмоций и внешние реакции ____","첫 만남의 거리감 ____\n신뢰를 쌓는 계기 ____\n감정의 변화와 겉으로 드러나는 반응 ____","ระยะห่างเมื่อแรกพบ ____\nจุดเริ่มต้นของความไว้ใจ ____\nการเปลี่ยนแปลงทางอารมณ์และปฏิกิริยาที่แสดงออก ____"],
+    ["题材基调与虚构叙事边界指令","Genre, tone and the bounds of the fictional world","ジャンル、基調、物語世界の境界","Жанр, тон и границы вымышленного мира","장르와 분위기, 허구 세계의 경계","แนวเรื่อง น้ำเสียง และขอบเขตของโลกสมมติ"],
+    ["题材与叙事基调　____\n用词与句式　____\n虚构世界的边界　____","Genre and narrative tone ____\nDiction and sentence structure ____\nLimits of the fictional world ____","ジャンルと語りの基調　____\n語彙と文体　____\n物語世界の境界　____","Жанр и тон повествования ____\nЛексика и построение фраз ____\nГраницы вымышленного мира ____","장르와 서술 분위기 ____\n어휘와 문장 구조 ____\n허구 세계의 경계 ____","แนวเรื่องและน้ำเสียงการเล่า ____\nการเลือกคำและโครงสร้างประโยค ____\nขอบเขตของโลกสมมติ ____"],
+    ["预设包过大，请分批导入或导出。","Preset pack too large. Import or export smaller batches.","プリセット集が大きすぎます。分割して読み込み、または書き出してください。","Пакет пресетов слишком велик. Импортируйте или экспортируйте его по частям.","프리셋 묶음이 너무 큽니다. 나누어 가져오거나 내보내세요.","ชุดพรีเซ็ตใหญ่เกินไป โปรดแบ่งนำเข้าหรือส่งออกเป็นชุดย่อย"],
+    ["模型返回的预设改配结果不完整，请重新改配。","The model returned an incomplete preset. Try adapting it again.","モデルの改稿結果が不完全です。もう一度調整してください。","Модель вернула неполный результат. Повторите адаптацию.","모델이 불완전한 결과를 반환했습니다. 다시 조정하세요.","โมเดลส่งผลการปรับพรีเซ็ตมาไม่ครบ โปรดลองปรับอีกครั้ง"],
+    ["预设改配","Adapt preset","プリセットを調整","Адаптация пресета","프리셋 조정","ปรับพรีเซ็ต"],
+    ["编辑预设前","Before editing a preset","プリセット編集前","До изменения пресета","프리셋 편집 전","ก่อนแก้ไขพรีเซ็ต"],
+    ["请先选择目标世界书。","Choose a destination world book first.","書き込み先のワールドブックを選んでください。","Сначала выберите книгу мира для вставки.","먼저 적용할 세계관 책을 선택하세요.","กรุณาเลือกสมุดโลกปลายทางก่อน"],
+    ["仍有旧名，请更正后再写入。","Old names remain. Correct them before saving.","旧名が残っています。修正してから書き込んでください。","Остались старые имена. Исправьте их до сохранения.","이전 이름이 남아 있습니다. 수정한 뒤 저장하세요.","ยังมีชื่อเดิมอยู่ โปรดแก้ไขก่อนบันทึก"],
+    ["套用预设前","Before applying a preset","プリセット適用前","До применения пресета","프리셋 적용 전","ก่อนใช้พรีเซ็ต"],
+    ["新条目已有引用，请先解除引用。","The new entry is in use. Remove its references first.","新しい項目は参照されています。先に参照を解除してください。","На новую запись ссылаются другие материалы. Сначала удалите ссылки.","새 항목이 다른 곳에서 참조되고 있습니다. 먼저 참조를 해제하세요.","มีการอ้างถึงรายการใหม่ โปรดยกเลิกการอ้างอิงก่อน"],
+    ["叙事法则","Narrative rules","語りの規則","Правила повествования","서술 규칙","กฎการเล่าเรื่อง"],
+    ["世界公理","World axioms","世界の原則","Аксиомы мира","세계관 원칙","สัจพจน์ของโลก"],
+    ["人设模式","Character patterns","人物設定の型","Типажи персонажей","인물 설정 유형","แบบแผนตัวละคร"],
+    ["文风指南","Style guide","文体ガイド","Руководство по стилю","문체 지침","คู่มือสำนวน"],
+    ["外貌锚点","Appearance anchors","外見の要点","Опорные черты внешности","외모 핵심 설정","ลักษณะภายนอกหลัก"],
+    ["世界书新条目","New world-book entry","ワールドブックの新規項目","Новая запись книги мира","새 세계관 책 항목","รายการใหม่ในสมุดโลก"],
+    ["触发与注入设置","Activation and insertion","発動と挿入の設定","Активация и вставка","발동 및 삽입 설정","การเรียกใช้และการแทรก"],
+    ["预设注入位置","Preset insertion point","プリセットの挿入位置","Место вставки пресета","프리셋 삽입 위치","จุดแทรกพรีเซ็ต"],
+    ["条目分类","Entry category","項目の分類","Категория записи","항목 분류","หมวดหมู่รายการ"],
+    ["主关键词（每行一个）","Primary keywords, one per line","主キーワード（1 行に 1 つ）","Основные ключи, по одному в строке","주요 키워드 (한 줄에 하나씩)","คีย์เวิร์ดหลัก บรรทัดละหนึ่งคำ"],
+    ["次关键词（每行一个）","Secondary keywords, one per line","副キーワード（1 行に 1 つ）","Дополнительные ключи, по одному в строке","보조 키워드 (한 줄에 하나씩)","คีย์เวิร์ดรอง บรรทัดละหนึ่งคำ"],
+    ["编辑预设","Edit preset","プリセットを編集","Изменить пресет","프리셋 편집","แก้ไขพรีเซ็ต"],
+    ["存为预设","Save as preset","プリセットとして保存","Сохранить как пресет","프리셋으로 저장","บันทึกเป็นพรีเซ็ต"],
+    ["保存预设","Save preset","プリセットを保存","Сохранить пресет","프리셋 저장","บันทึกพรีเซ็ต"],
+    ["预设已保存。","Preset saved.","プリセットを保存しました。","Пресет сохранён.","프리셋을 저장했습니다.","บันทึกพรีเซ็ตแล้ว"],
+    ["预设名称","Preset name","プリセット名","Название пресета","프리셋 이름","ชื่อพรีเซ็ต"],
+    ["预设分类","Preset category","プリセットの分類","Категория пресета","프리셋 분류","หมวดหมู่พรีเซ็ต"],
+    ["默认写入位置","Default destination","既定の書き込み先","Место вставки по умолчанию","기본 적용 위치","ตำแหน่งเริ่มต้น"],
+    ["原角色名与昵称（每行一个）","Original name and nicknames, one per line","元の名前と愛称（1 行に 1 つ）","Исходное имя и прозвища, по одному в строке","기존 인물 이름과 별명 (한 줄에 하나씩)","ชื่อเดิมและชื่อเล่นของตัวละคร บรรทัดละหนึ่งชื่อ"],
+    ["预设备注","Preset notes","プリセットのメモ","Заметки к пресету","프리셋 메모","หมายเหตุพรีเซ็ต"],
+    ["预设正文","Preset text","プリセット本文","Текст пресета","프리셋 본문","เนื้อหาพรีเซ็ต"],
+    ["删除预设","Delete preset","プリセットを削除","Удалить пресет","프리셋 삭제","ลบพรีเซ็ต"],
+    ["确认删除这条本地预设？","Delete this local preset?","この端末のプリセットを削除しますか？","Удалить этот локальный пресет?","이 로컬 프리셋을 삭제할까요?","ลบพรีเซ็ตนี้ออกจากเครื่องหรือไม่"],
+    ["确认删除预设","Confirm preset deletion","プリセットの削除を確定","Подтвердить удаление пресета","프리셋 삭제 확인","ยืนยันการลบพรีเซ็ต"],
+    ["预设已删除。","Preset deleted.","プリセットを削除しました。","Пресет удалён.","프리셋을 삭제했습니다.","ลบพรีเซ็ตแล้ว"],
+    ["预设已导入，重号项已分配新编号。","Presets imported. Conflicting IDs were reassigned.","プリセットを読み込みました。重複する ID は再割り当てしました。","Пресеты импортированы. Совпадающие идентификаторы заменены.","프리셋을 가져왔습니다. 중복된 ID에는 새 번호가 할당되었습니다.","นำเข้าพรีเซ็ตแล้ว รายการที่มีรหัสซ้ำได้รับรหัสใหม่"],
+    ["内置骨架","Built-in template","内蔵テンプレート","Встроенный шаблон","기본 템플릿","แม่แบบที่มีให้"],
+    ["本地预设","Local preset","ローカルプリセット","Локальный пресет","로컬 프리셋","พรีเซ็ตในเครื่อง"],
+    ["选择此预设","Select this preset","このプリセットを選択","Выбрать этот пресет","이 프리셋 선택","เลือกพรีเซ็ตนี้"],
+    ["套用预设","Apply preset","プリセットを適用","Применить пресет","프리셋 적용","ใช้พรีเซ็ต"],
+    ["克隆到本地库","Copy to local library","ローカルライブラリに複製","Скопировать в локальную библиотеку","로컬 라이브러리에 복사","คัดลอกไปยังคลังในเครื่อง"],
+    ["规则与人设预设库","Rule and character presets","ルールと人物設定のプリセット集","Пресеты правил и персонажей","규칙 및 인물 설정 프리셋","คลังพรีเซ็ตกฎและตัวละคร"],
+    ["导出全部预设","Export all presets","すべてのプリセットを書き出す","Экспортировать все пресеты","모든 프리셋 내보내기","ส่งออกพรีเซ็ตทั้งหมด"],
+    ["导入预设包","Import preset pack","プリセット集を読み込む","Импортировать пакет пресетов","프리셋 묶음 가져오기","นำเข้าชุดพรีเซ็ต"],
+    ["撤销上次预设操作","Undo last preset action","直前のプリセット操作を取り消す","Отменить последнее действие с пресетом","마지막 프리셋 작업 실행 취소","เลิกทำการเปลี่ยนพรีเซ็ตครั้งล่าสุด"],
+    ["预设操作已撤销。","Preset action undone.","プリセット操作を取り消しました。","Действие с пресетом отменено.","프리셋 작업을 취소했습니다.","เลิกทำการเปลี่ยนพรีเซ็ตแล้ว"],
+    ["搜索预设名称、正文或备注","Search names, text or notes","プリセット名、本文、メモを検索","Поиск по названию, тексту или заметкам","프리셋 이름, 본문, 메모 검색","ค้นหาชื่อ เนื้อหา หรือหมายเหตุ"],
+    ["没有匹配的预设。","No matching presets.","一致するプリセットはありません。","Подходящих пресетов нет.","일치하는 프리셋이 없습니다.","ไม่พบพรีเซ็ตที่ตรงกัน"],
+    ["显示更多预设","Show more presets","プリセットをさらに表示","Показать ещё пресеты","프리셋 더 보기","แสดงพรีเซ็ตเพิ่มเติม"],
+    ["附上外貌参考（可选）","Include appearance references (optional)","外見資料を添付（任意）","Добавить описание внешности (необязательно)","외모 참고 자료 첨부 (선택 사항)","แนบข้อมูลรูปลักษณ์ (ไม่บังคับ)"],
+    ["查看将发送的片段","Review passages to send","送信する抜粋を確認","Проверить отправляемые фрагменты","보낼 문단 확인","ดูข้อความที่จะส่ง"],
+    ["套用与跨主角改配","Apply or adapt for a new protagonist","適用と主人公に合わせた調整","Применение и адаптация под нового героя","다른 주인공에 맞게 조정 및 적용","ใช้หรือปรับให้เข้ากับตัวเอกใหม่"],
+    ["追加到末尾","Append to the end","末尾に追加","Добавить в конец","끝에 추가","เพิ่มต่อท้าย"],
+    ["覆盖写入","Replace current text","上書きする","Заменить текущий текст","기존 본문 덮어쓰기","แทนที่ข้อความเดิม"],
+    ["落盘后立即上只读锁","Lock the entry after saving","保存後すぐに読み取り専用にする","Заблокировать запись после сохранения","저장 직후 읽기 전용으로 잠그기","ล็อกรายการให้อ่านอย่างเดียวหลังบันทึก"],
+    ["写入位置","Destination","書き込み先","Место вставки","적용 위치","ตำแหน่งที่จะใช้"],
+    ["本地变量替换","Local name replacement","端末内で名前を置換","Локальная замена имён","로컬 이름 치환","แทนที่ชื่อในเครื่อง"],
+    ["语义智能改配","AI adaptation","AI で設定に合わせて調整","Адаптация с помощью ИИ","AI 문맥 조정","ปรับตามบริบทด้วย AI"],
+    ["附上参考世界书（可选）","Attach a reference world book (optional)","参考ワールドブックを添付（任意）","Добавить справочную книгу мира (необязательно)","참고 세계관 책 첨부 (선택 사항)","แนบสมุดโลกอ้างอิง (ไม่บังคับ)"],
+    ["改配批注（可选）","Adaptation notes (optional)","調整についての指示（任意）","Пожелания к адаптации (необязательно)","조정 지침 (선택 사항)","คำแนะนำในการปรับ (ไม่บังคับ)"],
+    ["模型将收到预设正文、目标角色卡的文本和你选择的参考资料。","The model receives the preset text, the target card text and the references you select.","モデルにはプリセット本文、対象カードのテキスト、選択した資料を送信します。","Модель получит текст пресета, текст выбранной карточки и отмеченные вами материалы.","모델에 프리셋 본문, 대상 카드의 텍스트와 선택한 참고 자료가 전송됩니다.","โมเดลจะได้รับเนื้อหาพรีเซ็ต ข้อความในการ์ดปลายทาง และข้อมูลอ้างอิงที่เลือก"],
+    ["新昵称","New nickname","新しい愛称","Новое прозвище","새 별명","ชื่อเล่นใหม่"],
+    ["新主角名","New protagonist name","新しい主人公の名前","Имя нового героя","새 주인공 이름","ชื่อตัวเอกใหม่"],
+    ["生成改配预览","Preview adaptation","調整結果をプレビュー","Предпросмотр адаптации","조정 결과 미리 보기","ดูตัวอย่างการปรับ"],
+    ["本地替换不消耗 Token，空白映射将保留原词。","Local replacement uses no tokens. Blank mappings leave the original words in place.","端末内での置換はトークンを消費しません。空欄の語は元のまま残ります。","Локальная замена не расходует токены. Пустые подстановки оставят прежние слова.","로컬 치환은 토큰을 소모하지 않습니다. 빈칸은 기존 표현을 유지합니다.","การแทนที่ในเครื่องไม่ใช้โทเคน ช่องที่เว้นว่างจะคงคำเดิมไว้"],
+    ["按目标角色设定改配，确认预览后才写入。","Adapt to the target character. Nothing is saved until you confirm the preview.","対象の人物設定に合わせて調整します。プレビューで確定してから書き込みます。","Адаптация учитывает образ нового героя. Сохранение произойдёт после подтверждения.","대상 캐릭터의 설정에 맞게 조정합니다. 미리 보기를 확인한 뒤에만 저장됩니다.","ปรับตามข้อมูลตัวละครปลายทาง ระบบจะบันทึกเมื่อคุณยืนยันตัวอย่างแล้วเท่านั้น"],
+    ["改配方式","Adaptation method","調整方法","Способ адаптации","조정 방식","วิธีปรับ"],
+    ["返回预设库","Back to presets","プリセット集に戻る","К списку пресетов","프리셋 목록으로 돌아가기","กลับไปยังคลังพรีเซ็ต"],
+    ["正在改配预设…","Adapting preset…","プリセットを調整中…","Адаптация пресета…","프리셋 조정 중…","กำลังปรับพรีเซ็ต…"],
+    ["重新改配","Adapt again","もう一度調整","Повторить адаптацию","다시 조정","ปรับอีกครั้ง"],
+    ["预设原文","Original preset","プリセット原文","Исходный текст пресета","프리셋 원문","ต้นฉบับพรีเซ็ต"],
+    ["改配结果（可手改）","Adapted text (editable)","調整結果（編集可）","Результат адаптации (можно править)","조정한 본문 (수정 가능)","ข้อความที่ปรับแล้ว (แก้ไขได้)"],
+    ["确认写入","Confirm and save","書き込みを確定","Подтвердить и сохранить","확인 후 저장","ยืนยันและบันทึก"],
+    ["预设已写入。","Preset applied.","プリセットを適用しました。","Пресет применён.","프리셋을 적용했습니다.","ใช้พรีเซ็ตแล้ว"],
+    ["请先填写新主角名或昵称。","Enter the new protagonist’s name or nickname first.","新しい主人公の名前か愛称を入力してください。","Сначала введите имя или прозвище нового героя.","먼저 새 주인공의 이름이나 별명을 입력하세요.","โปรดกรอกชื่อหรือชื่อเล่นของตัวเอกใหม่ก่อน"],
+    ["旧名残留","Old names remaining","残っている旧名","Оставшиеся старые имена","남아 있는 이전 이름","ชื่อเดิมที่ยังเหลืออยู่"],
+    ["局部替换为新名","Replace remaining names locally","残った名前を端末内で置換","Заменить оставшиеся имена локально","남은 이름을 로컬에서 치환","แทนที่ชื่อที่เหลือในเครื่อง"],
+    ["新条目名称","New entry name","新しい項目名","Название новой записи","새 항목 이름","ชื่อรายการใหม่"],
+    ["查看目标栏位当前原文","View the current field text","書き込み先の原文を確認","Показать текущий текст поля","대상 항목의 현재 본문 보기","ดูข้อความปัจจุบันในช่องปลายทาง"],
+  ];
+  root.TAI18n.add(Object.fromEntries(rows.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+})(globalThis);
+/* One local dialog for library management, field capture and reviewed writes. */
+(function(root){
+  'use strict';
+  const core=()=>root.TAAuthoringPresets,ui=()=>root.TAUI,store=()=>root.TAStore;
+  const lib=()=>ui().state.lib,t=(key,vars)=>ui().t(key,vars);
+  const owner=()=>root.TALibraryDB?.identity?.() ?? null;
+  const categories={narrative_law:'叙事法则',world_axiom:'世界公理',persona_pattern:'人设模式',
+    style_guide:'文风指南',appearance_anchor:'外貌锚点',other:'其他'};
+  const kinds={character_field:'角色卡栏位',world_entry:'世界书新条目'};
+  let active,lastReceipt;
+  function node(tag,content,cls){
+    const element=document.createElement(tag);
+    if(content!=null)element.textContent=content;
+    if(cls)element.className=cls;
+    return element;
+  }
+  function authored(tag,text,cls){
+    const element=node(tag,text,cls);element.dataset.noTranslate='';return element;
+  }
+  function mark(element,key,value=''){
+    element.setAttribute('data-preset-'+key,String(value));return element;
+  }
+  function button(key,action,attribute,value='',primary=false){
+    const element=mark(node('button',t(key),'btn btn-small'+(primary?' btn-primary':'')),attribute,value);
+    element.type='button';element.onclick=action;return element;
+  }
+  function group(cls,...children){
+    const element=node('div',null,cls);element.append(...children);return element;
+  }
+  const actions=(...children)=>group('row preset-actions',...children);
+  const grid=(...children)=>group('preset-grid',...children);
+  function field(key,input){
+    const label=node('label',null,'field');
+    label.append(node('span',t(key),'field-label'),input);return label;
+  }
+  function check(key,input,raw=false){
+    const label=node('label',null,'check');
+    label.append(input,raw?authored('span',key):node('span',t(key)));return label;
+  }
+  function edit(key,value,rows=0){
+    const control=mark(authored(rows?'textarea':'input'),key);
+    if(rows)control.rows=rows;else control.type='text';
+    control.value=value ?? '';return control;
+  }
+  const lines=s=>s.replace(/\r\n?/g,'\n');
+  const exact=(control,original)=>lines(original ?? '')===control.value?original ?? '':control.value;
+  const list=(control,original=[])=>lines(original.join('\n'))===control.value?original.slice():
+    control.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  function checkbox(key,checked=false){
+    const control=mark(node('input'),key);control.type='checkbox';control.checked=checked;return control;
+  }
+  function select(key,choices,selected){
+    const control=mark(node('select'),key);
+    for(const [id,label] of Object.entries(choices))control.add(new Option(t(label),id));
+    control.value=selected;return control;
+  }
+  function fieldPicker(value){
+    return select('field',Object.fromEntries(core().fields.map(key=>[key,root.NIJANAI.CARD_FIELDS[key]])),value ?? 'system_prompt');
+  }
+  function workPicker(key,items,id){
+    const control=mark(authored('select'),key);
+    control.add(new Option(t('不选用'),''));
+    const duplicates=root.TAWorkRelations.duplicateNames(items);
+    for(const row of items)control.add(new Option(root.TAWorkPage.itemLabel(row,duplicates),store().idKey(row.id)));
+    control.value=store().idKey(store().byId(items,id)?.id) ?? '';return control;
+  }
+  const cardBook=card=>card?.embeddedBookId ?? card?.source?.embeddedBookId;
+  const readers=bookId=>lib().characters.filter(card=>store().sameId(cardBook(card),bookId));
+
+  function metadata(source){
+    const meta=core().entryMeta(source),host=node('details',null,'stack');
+    const constant=checkbox('constant',meta.constant),enabled=checkbox('enabled',meta.enabled),selective=checkbox('selective',meta.selective);
+    const pos=select('position',Object.fromEntries(root.TAFormats.POSITIONS.map(p=>[p.id,p.label])),meta.position);
+    const depth=edit('depth',meta.depth),order=edit('order',meta.order),category=edit('entry-category',meta.category);
+    depth.type=order.type='number';depth.min='0';
+    const keys=edit('keys',meta.keys.join('\n'),3),secondary=edit('secondary',meta.secondaryKeys.join('\n'),3);
+    host.append(node('summary',t('触发与注入设置')),
+      actions(check('常驻',constant),check('启用',enabled),check('选择性',selective)),
+      grid(field('预设注入位置',pos),field('深度',depth),field('顺序',order),field('条目分类',category)),
+      grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
+    return {host,read:()=>({constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
+      depth:depth.valueAsNumber,order:order.valueAsNumber,keys:list(keys,meta.keys),secondaryKeys:list(secondary,meta.secondaryKeys),
+      ...(category.value || meta.category!==undefined?{category:category.value}:{})})};
+  }
+
+  function open(options={}){
+    if(active?.open)return active;
+    const identity=owner(),dialog=node('dialog',null,'authoring-presets');
+    active=dialog;
+    if(lastReceipt?.owner!==identity)lastReceipt=null;
+    let category='',query='',controller=null,busy=false;
+    const title=node('h2'),status=mark(authored('p','','help'),'status'),body=node('fieldset',null,'preset-body stack');
+    dialog.setAttribute('aria-labelledby','preset-title');title.id='preset-title';
+    status.setAttribute('role','status');status.hidden=true;
+    const close=button('关闭',()=>dialog.close(),'close'),stop=button('停止',()=>controller?.abort(),'stop');
+    stop.hidden=true;
+    dialog.append(group('preset-head',title,actions(stop,close)),status,body);
+    const live=()=>{
+      if(active!==dialog || !dialog.open || identity!==owner())throw Error('资料库已变化，请重新打开。');
+    };
+    dialog.oncancel=event=>{if(busy && !controller)event.preventDefault();};
+    dialog.onclose=()=>{controller?.abort();dialog.remove();if(active===dialog)active=null;};
+    function notice(text='',error=false){
+      status.textContent=text;status.hidden=!text;status.classList.toggle('preset-warning',error);
+      if(error)status.scrollIntoView({block:'nearest'});
+    }
+    function failure(error){notice(t(error.message || String(error)),true);}
+    function page(key){
+      title.textContent=t(key);body.replaceChildren();notice();dialog.scrollTop=0;
+    }
+    async function transaction(action,message){
+      if(busy)return;
+      try{
+        live();busy=true;close.disabled=body.disabled=true;
+        const prior=lastReceipt,receipt=await action();
+        const change=receipt ?? prior;
+        lastReceipt=receipt;
+        if(change?.kind!=='authoringPresets'){
+          ui().renderStage();
+          options.onApplied?.(change);
+        }
+        category='';query='';browse();notice(t(message));
+      }catch(error){failure(error);}
+      finally{busy=false;close.disabled=body.disabled=false;}
+    }
+    function saveForm(preset,expected){
+      page(expected?'编辑预设':'存为预设');
+      const name=edit('name',preset.name),cat=select('category',categories,preset.category);
+      const target=select('kind',kinds,preset.targetKind),targetField=fieldPicker(preset.targetField);
+      const scope=field('角色卡栏位',targetField),meta=metadata(preset.entryMeta);
+      const names=edit('source-names',preset.sourceNames.join('\n'),2),notes=edit('notes',preset.notes,2);
+      const content=edit('content',preset.content,9);
+      name.maxLength=1024;content.maxLength=core().limits.content;notes.maxLength=65536;
+      const toggle=()=>{scope.hidden=target.value!=='character_field';meta.host.hidden=!scope.hidden;};
+      target.onchange=toggle;toggle();
+      const save=button('保存预设',()=>transaction(()=>{
+        const row={...preset,name:name.value.trim(),category:cat.value,targetKind:target.value,
+          sourceNames:names.value===preset.sourceNames.join('\n')?preset.sourceNames.slice():
+            [...new Set(names.value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean))],content:exact(content,preset.content)};
+        if(notes.value || preset.notes!==undefined)row.notes=exact(notes,preset.notes);
+        if(target.value==='world_entry'){row.entryMeta=meta.read();delete row.targetField;}
+        else{row.targetField=targetField.value;delete row.entryMeta;}
+        return core().save(row,expected);
+      },'预设已保存。'),'save','',true);
+      body.append(grid(field('预设名称',name),field('预设分类',cat),field('默认写入位置',target),scope),meta.host,
+        grid(field('原角色名与昵称（每行一个）',names),field('预设备注',notes)),field('预设正文',content),
+        actions(button('取消',browse,'back'),save));
+      name.focus();
+    }
+    function discard(preset){
+      page('删除预设');body.append(authored('strong',preset.name),node('p',t('确认删除这条本地预设？')),
+        actions(button('取消',browse,'back'),button('确认删除预设',()=>transaction(()=>core().remove(preset),'预设已删除。'),'confirm-delete')));
+    }
+    function download(rows){
+      try{
+        live();
+        const name=Array.isArray(rows)?'quilvori-authoring-presets':ui().safeName(rows.name);
+        ui().downloadText(name+'.json',JSON.stringify(core().exportPackage(rows)),'application/json;charset=utf-8');
+      }catch(error){failure(error);}
+    }
+    async function upload(){
+      try{
+        const file=await ui().pickFile('.json,application/json',false);
+        if(!file)return;
+        if(file.size>core().limits.bytes)throw Error('预设包过大，请分批导入或导出。');
+        const text=await ui().readText(file);
+        live();
+        if(body.querySelector('[data-preset-import]'))await transaction(()=>core().importPackage(text),'预设已导入，重号项已分配新编号。');
+      }catch(error){failure(error);}
+    }
+    function item(row,builtin){
+      const preset=structuredClone(row),article=mark(node('article',null,'preset-item'),'item',preset.id);
+      const header=node('details'),caption=node('summary');
+      caption.append(authored('strong',preset.name));
+      header.append(caption);
+      const type=preset.targetField?root.NIJANAI.CARD_FIELDS[preset.targetField]:kinds[preset.targetKind];
+      const labels=[t(builtin?'内置骨架':'本地预设'),t(categories[preset.category]),t(type)];
+      header.append(authored('pre',preset.content));
+      if(preset.notes)header.append(authored('p',preset.notes));
+      if(preset.sourceNames.length)header.append(authored('p',preset.sourceNames.join(' · ')));
+      const tools=actions(button(options.onSelect?'选择此预设':'套用预设',()=>{
+        try{
+          live();
+          if(!store().sameValue(preset,core().byId(lib(),preset.id)))throw Error('资料库已变化，请重新打开。');
+          if(options.onSelect){options.onSelect(preset);dialog.close();}
+          else adaptForm(preset);
+        }catch(error){failure(error);}
+      },'apply',preset.id,true));
+      if(builtin)tools.append(button('克隆到本地库',()=>transaction(
+        ()=>core().save({...preset,...core().fresh()}),'预设已保存。'),'clone',preset.id));
+      else tools.append(button('编辑',()=>saveForm(preset,preset),'edit',preset.id),
+        button('删除',()=>discard(preset),'delete',preset.id));
+      tools.append(button('导出 JSON',()=>download(preset),'export',preset.id));
+      article.append(header,node('small',labels.join(' · '),'preset-meta'),tools);
+      return article;
+    }
+    function browse(){
+      page('规则与人设预设库');
+      const search=edit('search',query),filter=select('filter',{'':'全部',...categories},category);
+      search.type='search';
+      const list=node('div',null,'preset-list'),all=button('导出全部预设',()=>download(lib().authoringPresets),'export-all');
+      all.disabled=!lib().authoringPresets.length;
+      const tools=actions(button('新建预设',()=>saveForm({...core().fresh(),name:'',category:category || 'other',
+        targetKind:options.targetKind ?? 'character_field',sourceNames:[],content:''}),'new','',true),
+        button('导入预设包',upload,'import'),all);
+      if(lastReceipt)tools.append(button('撤销上次预设操作',()=>transaction(()=>core().undo(lastReceipt),'预设操作已撤销。'),'undo'));
+      body.append(tools,grid(field('搜索预设名称、正文或备注',search),field('预设分类',filter)),list);
+      function render(){
+        category=filter.value;query=search.value;list.replaceChildren();
+        const needle=query.trim().toLocaleLowerCase();
+        const rows=[...lib().authoringPresets,...core().builtins()].filter(p=>
+          (!category || p.category===category) && (!needle || [p.name,p.content,p.notes,...p.sourceNames]
+            .some(s=>s?.toLocaleLowerCase().includes(needle))));
+        if(!rows.length)list.append(node('p',t('没有匹配的预设。'),'help'));
+        let count=0;
+        function more(){
+          const next=rows.slice(count,count+24);count+=next.length;
+          for(const row of next)list.append(item(row,core().isBuiltin(row.id)));
+          if(count<rows.length){
+            const buttonMore=button('显示更多预设',()=>{buttonMore.remove();more();},'more');
+            list.append(buttonMore);
+          }
+        }
+        more();
+      }
+      filter.onchange=search.oninput=render;render();
+    }
+
+    function appearance(){
+      const host=node('details'),rows=[];
+      host.append(node('summary',t('附上外貌参考（可选）')));
+      for(const doc of lib().writingReferences || []){
+        const selection=store().byId(options.writingSelections,doc.id);
+        // A pinned passage is local-only. A checked source sends only those
+        // passages, never the rest of the attached document.
+        if(selection && (root.TAWritingReferences.isPin(selection) || selection.edition!==doc.edition ||
+           !root.TAWritingReferences.matchesSelection(doc,selection.parts)))continue;
+        if(doc.category!=='appearance' && !selection?.parts.length)continue;
+        const parts=selection?.parts.length?selection.parts:root.TAWritingReferences.select(doc,doc.parts.map(p=>p.key));
+        const box=checkbox('reference');box.value=store().idKey(doc.id);
+        const details=node('details');details.append(node('summary',t('查看将发送的片段')));
+        details.ontoggle=()=>{
+          if(details.open && !details.querySelector('pre'))details.append(authored('pre',parts.map(p=>p.text).join('\n\n')));
+        };
+        host.append(check(doc.name,box,true),details);
+        rows.push({doc,parts,box});
+      }
+      host.hidden=!rows.length;
+      return {host,read:()=>rows.filter(row=>row.box.checked).map(({doc,parts})=>{
+        const live=store().byId(lib().writingReferences,doc.id);
+        if(!live || live.edition!==doc.edition || !root.TAWritingReferences.matchesSelection(live,parts))
+          throw Error('资料库已变化，请重新打开。');
+        return {name:doc.name,parts};
+      })};
+    }
+    function adaptForm(preset){
+      page('套用与跨主角改配');
+      const linked=readers(options.bookId),initial=options.cardId ?? (linked.length===1?linked[0].id:undefined);
+      const selected=store().byId(lib().characters,initial);
+      const card=workPicker('card',lib().characters,initial),book=workPicker('book',lib().worldBooks,options.bookId ?? cardBook(selected));
+      const chosenCard=()=>store().byId(lib().characters,card.value),chosenBook=()=>store().byId(lib().worldBooks,book.value);
+      const kind=select('kind',kinds,options.targetKind ?? preset.targetKind);
+      const targetField=fieldPicker(options.targetField ?? preset.targetField),lock=checkbox('lock');
+      const write=select('write',{append:'追加到末尾',replace:'覆盖写入'},'append');
+      const cardTools=grid(field('角色卡栏位',targetField),field('写入方式',write));
+      const bookTools=grid(field('目标世界书',book),check('落盘后立即上只读锁',lock));
+      const destination=grid(field('写入位置',kind),field('目标角色卡',card));
+      const mode=select('mode',{local:'本地变量替换',ai:'语义智能改配'},'local');
+      const instructions=edit('instruction','',2),referenceBook=workPicker('context-book',lib().worldBooks);
+      const references=appearance();
+      let profileId=options.profileId ?? '';
+      const profile=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;reset();}});
+      const semantic=group('stack',grid(profile,field('附上参考世界书（可选）',referenceBook)),references.host,
+        field('改配批注（可选）',instructions),node('p',t('模型将收到预设正文、目标角色卡的文本和你选择的参考资料。'),'help'));
+      const names=node('div',null,'preset-map');
+      const mappings=preset.sourceNames.map((from,i)=>{
+        const next=mark(authored('input'),'to',i);next.type='text';next.maxLength=256;
+        next.value=i?'':selected?.name ?? '';
+        const label=node('label',null,'field');
+        label.append(authored('span',from+' → '+t(i?'新昵称':'新主角名'),'field-label'),next);
+        names.append(label);return {from,next};
+      });
+      const pairs=()=>mappings.map(({from,next})=>({from,to:next.value.trim()}));
+      const preview=button('生成改配预览',run,'preview','',true),results=node('section',null,'stack');
+      const hint=node('p',null,'help');
+      function reset(){
+        results.replaceChildren();results.removeAttribute('data-preset-diff');
+        const world=kind.value==='world_entry';
+        cardTools.hidden=world;bookTools.hidden=!world;semantic.hidden=mode.value!=='ai';
+        preview.textContent=t('生成改配预览');
+        hint.textContent=t(mode.value==='local'?'本地替换不消耗 Token，空白映射将保留原词。':'按目标角色设定改配，确认预览后才写入。');
+      }
+      let bookManual=options.bookId!=null;
+      function changedCard(){
+        const current=chosenCard();
+        if(mappings.length)mappings[0].next.value=current?.name ?? '';
+        referenceBook.value='';
+        if(!bookManual)book.value=store().idKey(cardBook(current)) ?? '';
+        reset();
+      }
+      card.onchange=changedCard;
+      book.onchange=()=>{bookManual=true;reset();};
+      for(const control of [kind,targetField,mode,referenceBook,references.host])control.onchange=reset;
+      for(const {next} of mappings)next.oninput=()=>{
+        if(!results.querySelector('[data-preset-residues]:not([hidden])'))reset();
+      };
+      instructions.oninput=reset;
+      reset();
+      body.append(authored('strong',preset.name),destination,cardTools,bookTools,field('改配方式',mode),hint,names,semantic,
+        actions(button('返回预设库',browse,'back'),preview),results);
+      function guard(){
+        live();
+        if(!store().sameValue(core().byId(lib(),preset.id),preset))throw Error('资料库已变化，请重新打开。');
+      }
+      async function run(){
+        if(busy)return;
+        const world=kind.value==='world_entry',ai=mode.value==='ai';
+        const signal=(controller=new AbortController()).signal;
+        try{
+          guard();
+          const target=world?chosenBook():chosenCard();
+          if(!target)throw Error(world?'请先选择目标世界书。':'请先选择目标角色卡。');
+          const expected=structuredClone(target),identity=structuredClone(chosenCard());
+          const context=ai?structuredClone(store().byId(lib().worldBooks,referenceBook.value)):null;
+          const referenceRows=ai?references.read():[];
+          function current(){
+            guard();
+            if(!store().sameValue(identity,chosenCard()) || !store().sameValue(expected,world?chosenBook():chosenCard()) ||
+               (context && !store().sameValue(context,store().byId(lib().worldBooks,context.id))))throw Error('资料库已变化，请重新打开。');
+            if(ai)references.read();
+          }
+          busy=true;body.disabled=true;stop.hidden=!ai;
+          notice(ai?t('正在改配预设…'):'');
+          const result=await core().adapt(preset,{mode:mode.value,targetKind:kind.value,card:identity,book:context,
+            references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value});
+          if(signal.aborted)return;
+          current();notice();showDiff(result,expected,current);
+        }catch(error){if(signal.aborted)notice();else failure(error);}
+        finally{controller=null;busy=false;body.disabled=false;stop.hidden=true;}
+      }
+      function showDiff(initial,expected,current){
+        results.replaceChildren();mark(results,'diff');
+        preview.textContent=t('重新改配');
+        const world=kind.value==='world_entry',warning=mark(node('div',null,'preset-warning'),'residues');
+        warning.setAttribute('role','alert');
+        const input=edit('adapted',initial.adaptedContent,11),name=edit('adapted-name',initial.adaptedName);
+        const keys=edit('adapted-keys',initial.adaptedKeys.join('\n'),2);
+        const secondary=edit('adapted-secondary',initial.adaptedSecondaryKeys.join('\n'),2);
+        const original=authored('pre',preset.content);
+        function highlight(){
+          const old=lines(preset.content),next=input.value;
+          if(old===next){original.textContent=preset.content;return;}
+          // Show every changed line. Cap DOM nodes for exceptionally long works.
+          const before=old.split('\n',513),after=next.split('\n',513);
+          if(before.length>512){original.textContent=preset.content;return;}
+          original.replaceChildren();
+          before.forEach((line,index)=>{
+            if(index)original.append('\n');
+            original.append(line===after[index]?line:authored('mark',line));
+          });
+        }
+        const comparison=group('preset-diff',group('stack',node('strong',t('预设原文')),original),field('改配结果（可手改）',input));
+        const confirm=button('确认写入',()=>transaction(()=>{
+          current();
+          return core().apply(preset,read(),{targetKind:kind.value,cardId:card.value,bookId:book.value,expected,
+            targetField:targetField.value,append:write.value==='append',locked:lock.checked});
+        },'预设已写入。'),'commit','',true);
+        const isLocked=!world && root.TAWorkLocks.locked(expected,targetField.value);
+        let draft=initial;
+        function read(){
+          return {...draft,adaptedContent:exact(input,draft.adaptedContent),adaptedName:name.value,
+            adaptedKeys:list(keys,draft.adaptedKeys),adaptedSecondaryKeys:list(secondary,draft.adaptedSecondaryKeys)};
+        }
+        function repair(){
+          try{
+            current();
+            const rows=pairs(),fallback=rows[0]?.to || chosenCard()?.name || '';
+            if(!fallback && !rows.some(row=>row.to))throw Error('请先填写新主角名或昵称。');
+            draft=core().repair(preset,read(),rows.map(({from,to})=>({from,to:to || fallback})),kind.value);
+            input.value=draft.adaptedContent;name.value=draft.adaptedName;
+            keys.value=draft.adaptedKeys.join('\n');secondary.value=draft.adaptedSecondaryKeys.join('\n');
+            notice();checkNames();
+          }catch(error){failure(error);}
+        }
+        function checkNames(){
+          const value=read(),hits=core().scan(preset,value,kind.value);
+          highlight();warning.replaceChildren();warning.hidden=!hits.length;
+          confirm.disabled=isLocked || !!hits.length || !value.adaptedContent.trim() || world && !value.adaptedName.trim();
+          if(!hits.length)return;
+          const list=node('ul');
+          for(const hit of hits){
+            const [key,index]=hit.field.split('.');
+            const location=t(root.NIJANAI.ENTRY_FIELDS[key])+(index===undefined?'':' #'+(Number(index)+1));
+            list.append(authored('li',hit.from+' · '+location+' · '+(hit.start+1)+'–'+hit.end));
+          }
+          warning.append(node('strong',t('旧名残留')),node('p',t('仍有旧名，请更正后再写入。')),list,
+            actions(button('局部替换为新名',repair,'replace'),button('重新改配',run,'retry')));
+        }
+        for(const control of [input,name,keys,secondary])control.oninput=checkNames;
+        results.append(warning);
+        if(initial.summary)results.append(authored('p',initial.summary));
+        if(initial.notes)results.append(authored('p',initial.notes,'help'));
+        if(isLocked)results.append(node('p',t('此栏位已锁定，请先在角色卡中解锁。'),'preset-warning'));
+        if(world)results.append(field('新条目名称',name),
+          grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
+        else if(expected[targetField.value]){
+          const before=node('details');
+          before.append(node('summary',t('查看目标栏位当前原文')),authored('pre',expected[targetField.value]));results.append(before);
+        }
+        results.append(comparison,actions(confirm));checkNames();
+        results.scrollIntoView({block:'start'});
+      }
+    }
+    document.body.append(dialog);dialog.showModal();
+    if(options.capture)saveForm(options.capture);
+    else browse();
+    return dialog;
+  }
+  function saveCard(card,field){
+    return open({capture:core().fromCard(card,field),cardId:card.id,targetKind:'character_field',targetField:field});
+  }
+  function saveEntry(book,entry){
+    const source=readers(book.id).map(card=>card.name).filter(Boolean);
+    return open({capture:core().fromEntry(entry,source),bookId:book.id,targetKind:'world_entry'});
+  }
+  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry};
+})(globalThis);
+"use strict";
+/// <reference lib="dom" />
+// A blueprint stores editable slots and selected text, never library objects or provider configurations.
+(() => {
+    const app = globalThis;
+    const store = () => app.TAStore;
+    const owner = () => app.TALibraryDB?.identity?.() ?? store().legacyIdentity?.() ?? '';
+    const validId = (id) => store().idKey(id) !== undefined;
+    const tr = (key) => app.TAI18n?.t(key) ?? key;
+    const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+    const text = (value) => typeof value === 'string' && !/[\ud800-\udfff]/u.test(value);
+    const filled = (value) => text(value) && value.trim().length > 0;
+    const strings = (value) => Array.isArray(value) && value.every(text);
+    const size = (value) => value === 'short' || value === 'standard' || value === 'deep';
+    const position = (value) => app.TAFormats.POSITIONS.some(p => p.id === value);
+    const stale = '资料库已变化，请重新打开。', invalid = '蓝图目录或正文格式不正确，请重试。';
+    const missing = '找不到这行的来源，请重新选择。', locked = '只读锁已开启';
+    function requireValue(condition, key = invalid) {
+        if (!condition)
+            throw Error(key);
+    }
+    function checkOwner(project) {
+        requireValue(project.owner === owner(), stale);
+    }
+    function targets(project, library) {
+        checkOwner(project);
+        const card = store().byId(library.characters, project.cardId), book = store().byId(library.worldBooks, project.bookId);
+        requireValue((project.cardId === null || card) && (project.bookId === null || book), stale);
+        return { card, book };
+    }
+    function row(input = {}) {
+        return {
+            id: input.id ?? store().uid('slot'), selected: input.selected !== false,
+            category: input.category ?? '', comment: input.comment ?? '', constant: input.constant === true,
+            keys: [...input.keys ?? []], secondaryKeys: [...input.secondaryKeys ?? []],
+            enabled: input.enabled !== false, selective: input.selective === true, outletName: input.outletName ?? '',
+            position: input.position ?? 'before_char', depth: input.depth ?? 4, order: input.order ?? 100,
+            length: input.length ?? 'standard', summary: input.summary ?? '', source: input.source ?? 'ai_write',
+            sourceBookId: input.sourceBookId ?? null, sourceEntryId: input.sourceEntryId ?? null,
+            referenceId: input.referenceId ?? null, presetId: input.presetId ?? null, adaptMode: input.adaptMode ?? 'local',
+            replacements: (input.replacements ?? []).map(({ from, to }) => ({ from, to })), sourceNames: [...input.sourceNames ?? []],
+            modelMode: input.modelMode ?? 'default', profileId: input.profileId ?? '', polishProfileId: input.polishProfileId ?? '',
+            instruction: input.instruction ?? '', locked: input.locked === true, state: input.state ?? 'idle',
+            content: input.content ?? '', draft: input.draft ?? '', polished: input.polished ?? '', version: input.version ?? 'manual',
+            error: input.error ?? '', warning: input.warning ?? '',
+        };
+    }
+    function skeletons() {
+        const groups = [
+            ['solo', '单主角深度精雕', ['世界总纲', '核心关系', '日常场景', '情感进阶', '私密机制']],
+            ['ensemble', '多角色群像大世界', ['世界观规则', '势力地标', '核心主角群', '配角群像', '事件节点']],
+            ['rules', '规则与机制扩展包', ['核心公理', '数值规则', '触发机制', '边界条款']],
+        ];
+        return groups.map(([id, name, labels]) => ({ id, name: tr(name), rows: labels.map((key, i) => {
+                const label = tr(key);
+                return row({ category: label, comment: label, constant: i === 0, keys: i ? [label] : [], order: 100 + i * 10 });
+            }) }));
+    }
+    function project(input = {}) {
+        return { id: input.id ?? store().uid('blueprint'), owner: input.owner ?? owner(), step: input.step ?? 1,
+            skeleton: input.skeleton ?? 'solo', title: input.title ?? '', overview: input.overview ?? '', cast: input.cast ?? '',
+            cardId: input.cardId ?? null, bookId: input.bookId ?? null, profileId: input.profileId ?? '',
+            relayEnabled: input.relayEnabled === true, polishProfileId: input.polishProfileId ?? '',
+            materials: app.TAWritingSourceSession.snapshot(input.materials ?? []),
+            rows: input.rows?.map(row) ?? skeletons()[0].rows };
+    }
+    function metadata(e) {
+        return { category: e.category ?? '', constant: !!e.constant, position: e.position ?? 'before_char',
+            depth: e.depth ?? 4, order: e.order ?? 100, keys: [...e.keys ?? []], secondaryKeys: [...e.secondaryKeys ?? e.secondary_keys ?? []],
+            enabled: e.enabled !== false, selective: !!e.selective, outletName: e.outletName ?? '' };
+    }
+    function extract(library, bookId) {
+        const book = store().byId(library.worldBooks, bookId);
+        requireValue(book, missing);
+        const sourceNames = library.characters.filter(c => store().sameId(app.TAEntryImpact.cardBook(c), book.id))
+            .map(c => c.name).filter(filled);
+        return book.entries.map(e => row({ ...metadata(e), comment: e.comment || e.category || tr('未命名'),
+            sourceBookId: book.id, sourceEntryId: e.id, sourceNames }));
+    }
+    function attachPreset(slot, preset, card) {
+        requireValue(!slot.locked && slot.state !== 'running', locked);
+        const sourceNames = [...preset.sourceNames];
+        Object.assign(slot, { ...preset.entryMeta ? metadata(preset.entryMeta) : {}, source: 'preset', presetId: preset.id,
+            comment: slot.comment || preset.name, sourceNames,
+            replacements: sourceNames.map(from => ({ from, to: card?.name ?? '' })) });
+    }
+    function selectDocument(doc, priority = 'normal') {
+        return app.TAWritingSourceSession.select(doc, doc.parts.map(part => part.key), { priority });
+    }
+    // Only the nine literary/injection fields can come from an outline. The model
+    // cannot choose a source, a profile, a lock, an ID, or a write destination.
+    const specFields = ['category', 'comment', 'constant', 'keys', 'position', 'depth', 'order', 'length', 'summary'];
+    function validSpec(v) {
+        return object(v) && text(v.category) && text(v.comment) && typeof v.constant === 'boolean' && strings(v.keys)
+            && position(v.position) && Number.isSafeInteger(v.depth) && Number(v.depth) >= 0 && Number.isSafeInteger(v.order)
+            && size(v.length) && text(v.summary);
+    }
+    function validate(task, raw, input) {
+        requireValue(object(raw) && Object.keys(raw).length === 1);
+        if (task === 'world-blueprint:entry') {
+            requireValue(filled(raw.content));
+            return { content: raw.content };
+        }
+        const count = input?.current?.count;
+        requireValue(task === 'world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length > 0 &&
+            raw.rows.length <= 12 && (count === undefined || raw.rows.length === count));
+        const rows = raw.rows.map((v) => {
+            requireValue(object(v) && Object.keys(v).every(key => specFields.includes(key)) && validSpec(v) &&
+                filled(v.comment) && v.comment.length <= 256 && filled(v.category) && v.category.length <= 256 &&
+                filled(v.summary) && v.summary.length <= 1000 && strings(v.keys) && v.keys.length <= 32 &&
+                v.keys.every(k => filled(k) && k.length <= 256));
+            return v;
+        });
+        return { rows };
+    }
+    function slotSpec(r, slot) {
+        const { category, comment, constant, keys, position, depth, order, length, summary, source } = r;
+        return { slot, category, comment, constant, keys: [...keys], position, depth, order, length, summary, source };
+    }
+    function pinFor(p, lib, id) {
+        const attached = store().byId(p.materials, id), doc = store().byId(lib.writingReferences, id);
+        if (!attached)
+            return doc && selectDocument(doc, 'verbatim');
+        if (app.TAWritingReferences.isPin(attached))
+            return attached;
+        // A row can explicitly promote an ordinary selection. Retain its exact
+        // selected passages, and recover spacing only from the same source edition.
+        const parts = doc && doc.edition === attached.edition
+            ? app.TAWritingReferences.pinParts(doc, attached.parts) : attached.parts;
+        return { ...attached, priority: 'verbatim', parts };
+    }
+    function materials(p, lib) {
+        const selected = new Map(p.materials.map(item => [store().idKey(item.id), item]));
+        for (const r of p.rows)
+            if (r.source === 'verbatim' && r.selected) {
+                const pin = pinFor(p, lib, r.referenceId);
+                if (pin)
+                    selected.set(store().idKey(pin.id), pin);
+            }
+        return [...selected.values()];
+    }
+    function references(list) {
+        return list.filter(m => !app.TAWritingReferences.isPin(m)).map(m => ({
+            name: m.name, parts: m.parts.map(({ label, text }) => ({ label, text })),
+        }));
+    }
+    // Explicit projections exclude images, file links, credentials and editor-only metadata.
+    function cardText(card) {
+        const { id, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions } = card;
+        return { id, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions };
+    }
+    function prefix(p, lib, slots, index, profileId, current) {
+        const { card, book } = targets(p, lib);
+        const existing = (book?.entries ?? []).map(e => ({ category: e.category, comment: e.comment, keys: e.keys,
+            constant: !!e.constant, position: e.position, depth: e.depth, order: e.order, enabled: e.enabled !== false }));
+        const list = materials(p, lib), included = new Set(slots);
+        const retained = p.rows.flatMap((r, i) => r.selected && !included.has(r) ? [slotSpec(r, i + 1)] : []);
+        const reference = { title: p.title, overview: p.overview, cast: p.cast, existing, retained, directory: slots.map((r, i) => slotSpec(r, i + 1)),
+            references: references(list), priorEntries: [] };
+        const input = { ...card ? { card: cardText(card) } : {}, reference };
+        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
+        const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
+        const used = JSON.stringify({ ...input, current });
+        let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
+        if (tokenWindow && tokenWindow > 0) {
+            const output = slots[index]?.length === 'deep' ? 6144 : 4096;
+            const available = tokenWindow - app.TAContext.estimate(used).tokens - output;
+            budget = Math.min(budget, Math.max(0, Math.floor(available / 1.5)));
+        }
+        const prior = slots.slice(0, index).flatMap((r, i) => r.state === 'done' ? [{ r, slot: i + 1 }] : []);
+        // Reserve room for every summary first, then promote the most recent entries
+        // that still fit. A local verbatim pin is represented only by its short note.
+        const compact = prior.map(({ r, slot }) => {
+            const summary = r.source === 'verbatim' ? app.TAWritingReferences.pinSummary(r.content, r.summary) :
+                (r.summary || r.content).slice(0, 240).replace(/[\ud800-\udbff]$/u, '');
+            return { slot, comment: r.comment, summary };
+        });
+        // Keep the whole directory above even when an unusually small profile
+        // cannot also fit all the summaries. Favor the nearest finished entries.
+        const cost = (value) => JSON.stringify(value).length + 1;
+        const chosen = new Map();
+        for (let i = compact.length - 1; i >= 0; i--) {
+            const summary = compact[i], size = cost(summary);
+            if (size > budget)
+                continue;
+            chosen.set(i, summary);
+            budget -= size;
+        }
+        for (let i = prior.length - 1; i >= 0; i--) {
+            const { r, slot } = prior[i], summary = chosen.get(i);
+            if (r.source === 'verbatim' || !summary)
+                continue;
+            const available = budget + cost(summary);
+            if (r.content.length > available)
+                continue;
+            const full = { slot, comment: r.comment, content: r.content }, size = cost(full);
+            if (size <= available) {
+                chosen.set(i, full);
+                budget = available - size;
+            }
+        }
+        reference.priorEntries = [...chosen.values()].reverse();
+        return app.TAWritingSourceSession.maskPins(input, list);
+    }
+    async function outline(p, lib, signal = new AbortController().signal) {
+        const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
+        requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
+        const fixed = prefix(p, lib, slots, 0, p.profileId), changes = [], before = JSON.stringify(p);
+        for (let offset = 0; offset < slots.length; offset += 12) {
+            signal.throwIfAborted();
+            const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
+            const input = { ...fixed, current };
+            const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
+            signal.throwIfAborted();
+            const parsed = validate('world-blueprint:outline', raw, input);
+            requireValue('rows' in parsed);
+            changes.push(...parsed.rows);
+        }
+        checkOwner(p);
+        requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
+        slots.forEach((r, i) => Object.assign(r, changes[i], { state: 'idle', error: '' }));
+        return p.rows;
+    }
+    function presetFor(lib, r) {
+        if (r.presetId !== null)
+            return app.TAAuthoringPresets.byId(lib, r.presetId);
+        const book = store().byId(lib.worldBooks, r.sourceBookId);
+        const original = book && store().byId(book.entries, r.sourceEntryId);
+        if (original)
+            return app.TAAuthoringPresets.fromEntry(original, r.sourceNames);
+    }
+    function localSource(p, lib, r) {
+        const refs = app.TAWritingReferences;
+        if (r.source === 'inherit') {
+            const book = store().byId(lib.worldBooks, r.sourceBookId);
+            const entry = book && store().byId(book.entries, r.sourceEntryId);
+            requireValue(entry && filled(entry.content), missing);
+            const pairs = r.replacements.filter(pair => pair.to);
+            const replace = (value) => refs.replaceNames(value, pairs);
+            return { content: replace(entry.content), sourceNames: r.sourceNames, keys: r.keys.map(replace),
+                comment: replace(r.comment), category: replace(r.category), secondaryKeys: r.secondaryKeys.map(replace) };
+        }
+        const item = pinFor(p, lib, r.referenceId);
+        requireValue(item, missing);
+        const content = refs.pinText(item);
+        return { content, sourceNames: (item.replacements ?? []).map(m => m.from) };
+    }
+    function residues(r, names = r.sourceNames) {
+        const mappings = [...names, ...r.replacements.map(pair => pair.from)].map(from => ({ from, to: '' }));
+        const fields = { comment: r.comment, category: r.category, keys: r.keys.join('\n'),
+            secondaryKeys: r.secondaryKeys.join('\n'), content: r.content };
+        return Object.entries(fields).flatMap(([field, body]) => app.TAWritingReferences.scanOldNames(body, mappings, 100).map(hit => ({ ...hit, field })));
+    }
+    function edit(r, content, version = 'manual') {
+        requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+        r.content = content;
+        r.version = version;
+        r.state = filled(content) ? 'done' : 'idle';
+        r.error = '';
+    }
+    function version(r, choice) {
+        requireValue(filled(r[choice]));
+        edit(r, r[choice], choice);
+    }
+    function errorMessage(e) {
+        return object(e) && filled(e.message) ? e.message : invalid;
+    }
+    function authError(e) {
+        return object(e) && [e.httpStatus, e.status, e.statusCode, e.code].some(n => n === 401 || n === 403 || n === '401' || n === '403');
+    }
+    function queue(p, library, change = () => { }) {
+        let controller = null, paused = false, wake;
+        const requests = [];
+        function resume() {
+            paused = false;
+            wake?.();
+            wake = undefined;
+        }
+        function pause() {
+            if (controller && !controller.signal.aborted)
+                paused = true;
+        }
+        function stop() {
+            controller?.abort();
+            resume();
+        }
+        async function generate(r, signal, guard, remember) {
+            const lib = library(), { card, book } = targets(p, lib);
+            const profileId = r.modelMode === 'default' ? p.profileId : r.profileId;
+            if (r.source === 'verbatim' || r.source === 'inherit') {
+                const local = localSource(p, lib, r);
+                requireValue(filled(local.content), missing);
+                return { ...local, locked: true };
+            }
+            if (r.source === 'preset') {
+                // Expansion shares an index, never all the existing manuscripts.
+                const index = book && { id: book.id, name: book.name, entries: book.entries.map(({ id, comment, keys }) => ({ id, comment, keys })) };
+                const list = materials(p, lib), masked = app.TAWritingSourceSession.maskPins({
+                    card: card && cardText(card), book: index, reference: references(list),
+                }, list);
+                const preset = presetFor(lib, r);
+                requireValue(preset, missing);
+                const { adaptedContent, adaptedKeys, adaptedSecondaryKeys } = await app.TAAuthoringPresets.adapt(preset, {
+                    mode: r.adaptMode, replacements: r.replacements.filter(pair => pair.from && pair.to),
+                    card: masked.card ?? undefined, book: masked.book ?? undefined, references: masked.reference,
+                    profileId, signal, instruction: r.instruction,
+                });
+                requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
+                const replace = (text) => app.TAWritingReferences.replaceNames(text, r.replacements.filter(pair => pair.to));
+                return { content: adaptedContent, sourceNames: preset.sourceNames.slice(),
+                    comment: replace(r.comment), category: replace(r.category),
+                    keys: adaptedKeys.length ? adaptedKeys : r.keys.map(replace),
+                    secondaryKeys: adaptedSecondaryKeys.length ? adaptedSecondaryKeys : r.secondaryKeys.map(replace) };
+            }
+            const slots = p.rows.filter(item => item.selected), index = slots.indexOf(r);
+            requireValue(index >= 0);
+            const current = { ...slotSpec(r, index + 1), instruction: r.instruction };
+            const write = async (id, draft) => {
+                guard();
+                const tail = { ...current, stage: draft ? 'polish' : 'draft', ...(draft ? { draft } : {}) };
+                const input = { ...prefix(p, lib, slots, index, id, tail), current: tail };
+                const raw = await app.NIJANModel.runTask('world-blueprint:entry', input, { signal, profileId: id, label: tr('按蓝图精写单条') });
+                guard();
+                const parsed = validate('world-blueprint:entry', raw);
+                requireValue('content' in parsed);
+                return parsed.content;
+            };
+            const draft = await write(profileId);
+            const relay = r.modelMode === 'default' ? p.relayEnabled : r.modelMode === 'relay';
+            if (!relay)
+                return { content: draft };
+            // Save the exact draft before starting the optional second request. Even
+            // a reload or abort in the middle of polishing must retain this version.
+            guard();
+            Object.assign(r, { content: draft, draft, polished: '', version: 'draft' });
+            remember();
+            change(r);
+            const polished = await write(r.modelMode === 'default' ? p.polishProfileId : r.polishProfileId, draft);
+            return { content: polished, draft, polished, version: 'polished' };
+        }
+        async function process(r, signal) {
+            if (app.TAWorkLocks.locked(r) || !r.selected)
+                return;
+            let expected = '';
+            const remember = () => { expected = JSON.stringify(r); };
+            const guard = () => {
+                signal.throwIfAborted();
+                checkOwner(p);
+                requireValue(!app.TAWorkLocks.locked(r) && p.rows.includes(r) && JSON.stringify(r) === expected, stale);
+            };
+            r.state = 'running';
+            r.error = '';
+            r.warning = '';
+            remember();
+            change(r);
+            try {
+                guard();
+                requireValue(filled(r.comment) && validSpec(r));
+                const result = await generate(r, signal, guard, remember);
+                guard();
+                Object.assign(r, { version: 'manual', draft: '', polished: '' }, result, { state: 'done' });
+            }
+            catch (e) {
+                const usable = filled(r.content);
+                r.state = usable ? 'done' : signal.aborted ? 'idle' : 'error';
+                if (!signal.aborted) {
+                    if (usable)
+                        r.warning = errorMessage(e);
+                    else
+                        r.error = errorMessage(e);
+                }
+                if (authError(e) || p.owner !== owner())
+                    stop();
+            }
+            finally {
+                change(r);
+            }
+        }
+        async function run(only) {
+            requireValue(!controller, '蓝图队列正在运行。');
+            checkOwner(p);
+            const pending = only ? [only] : p.rows.filter(r => r.selected && !r.locked && r.state === 'idle');
+            controller = new AbortController();
+            const { signal } = controller;
+            try {
+                while ((pending.length || requests.length) && !signal.aborted) {
+                    if (paused)
+                        await new Promise(resolve => { wake = resolve; });
+                    if (signal.aborted)
+                        break;
+                    const requested = requests.shift(), r = requested ?? pending.shift();
+                    if (requested || only || r.state === 'idle')
+                        await process(r, signal);
+                }
+            }
+            finally {
+                resume();
+                controller = null;
+                // A stop or auth failure also releases rows waiting for a manual
+                // rewrite. Their controls must leave the pending state immediately.
+                for (const cancelled of requests.splice(0))
+                    change(cancelled);
+                change();
+            }
+        }
+        async function rewrite(id, options = {}) {
+            const r = store().byId(p.rows, id);
+            requireValue(r && r.selected, missing);
+            requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+            if (options.instruction !== undefined)
+                r.instruction = options.instruction;
+            if (options.profileId !== undefined) {
+                r.modelMode = 'single';
+                r.profileId = options.profileId;
+            }
+            if (!controller)
+                return run(r);
+            if (!requests.includes(r))
+                requests.push(r);
+            change(r);
+        }
+        return { run, rewrite, pause, resume, stop, get running() { return !!controller; }, get paused() { return paused; },
+            pending: (r) => requests.includes(r) };
+    }
+    const key = 'quilvori.world-blueprint.v1';
+    const revisions = new WeakMap();
+    const checkpointError = '无法恢复蓝图断点，请清空后重新开始。';
+    function checkProject(value) {
+        requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled === 'boolean' &&
+            [1, 2, 3, 4].includes(Number(value.step)) && typeof value.step === 'number' &&
+            [value.title, value.overview, value.cast, value.skeleton, value.profileId, value.polishProfileId].every(text) &&
+            [value.cardId, value.bookId].every(v => v === null || validId(v)) &&
+            Array.isArray(value.materials) && Array.isArray(value.rows), checkpointError);
+        const seen = new Set();
+        for (const r of value.rows) {
+            requireValue(object(r) && validId(r.id) && !seen.has(String(r.id)) && validSpec(r) &&
+                [r.selected, r.enabled, r.selective, r.locked].every(v => typeof v === 'boolean') && strings(r.secondaryKeys) &&
+                strings(r.sourceNames) && Array.isArray(r.replacements) && app.TAWritingReferences.validOptions({ replacements: r.replacements }) &&
+                [r.sourceBookId, r.sourceEntryId, r.referenceId, r.presetId].every(v => v === null || validId(v)) &&
+                [r.content, r.error, r.warning, r.draft, r.polished, r.profileId, r.polishProfileId, r.instruction, r.outletName].every(text) &&
+                ['verbatim', 'ai_write', 'inherit', 'preset'].some(v => r.source === v) && (r.adaptMode === 'ai' || r.adaptMode === 'local') &&
+                ['default', 'single', 'relay'].some(v => r.modelMode === v) && ['draft', 'polished', 'manual'].some(v => r.version === v) &&
+                ['idle', 'running', 'done', 'error'].some(v => r.state === v) && (r.state !== 'done' || filled(r.content)) &&
+                (!r.locked || r.state === 'done'), checkpointError);
+            seen.add(String(r.id));
+        }
+    }
+    function saved(storage) {
+        const raw = storage.getItem(key);
+        if (raw === null)
+            return null;
+        let data;
+        try {
+            data = JSON.parse(raw);
+        }
+        catch {
+            throw Error(checkpointError);
+        }
+        requireValue(object(data) && data.version === 1 && filled(data.revision) && object(data.project), checkpointError);
+        return { revision: data.revision, project: data.project };
+    }
+    function load(storage = localStorage) {
+        const data = saved(storage);
+        if (!data || data.project.owner !== owner())
+            return null;
+        checkProject(data.project);
+        const p = project(data.project);
+        for (const r of p.rows)
+            if (r.state === 'running')
+                r.state = filled(r.content) ? 'done' : 'idle';
+        revisions.set(p, { revision: data.revision, storage });
+        return p;
+    }
+    function current(p, storage) {
+        checkOwner(p);
+        const data = saved(storage);
+        const revision = data?.project.owner === p.owner ? data.revision : undefined;
+        requireValue(revision === revisions.get(p)?.revision, '另一窗口已更新蓝图，请重新打开。');
+    }
+    function save(p, storage = localStorage) {
+        current(p, storage);
+        const value = project(p);
+        checkProject(value);
+        const revision = store().uid('checkpoint');
+        const data = JSON.stringify({ version: 1, revision, project: value });
+        requireValue(!/data:image\/[^,\s]+;base64,/i.test(data), '图片不会写入蓝图断点，请移除图片数据。');
+        storage.setItem(key, data);
+        revisions.set(p, { revision, storage });
+    }
+    function clear(p, storage = localStorage) {
+        if (p) {
+            current(p, storage);
+            revisions.delete(p);
+        }
+        storage.removeItem(key);
+    }
+    function health(p, lib) {
+        const { book } = targets(p, lib), selected = p.rows.filter(r => r.selected);
+        const names = [...new Set(selected.flatMap(r => r.sourceNames.concat(r.replacements.map(pair => pair.from))))];
+        const warnings = selected.flatMap(r => residues(r, names).map(hit => ({ ...hit, id: r.id, comment: r.comment })));
+        const orphans = [], words = new Map();
+        let chars = 0, tokens = 0, constants = 0;
+        for (const entry of [...(book?.entries ?? []), ...selected]) {
+            if (entry.enabled === false)
+                continue;
+            const label = entry.comment || tr('未命名');
+            const keys = new Set((entry.keys ?? []).map(k => k.trim().toLowerCase()).filter(Boolean));
+            if (!entry.constant && !keys.size)
+                orphans.push(label);
+            for (const k of keys) {
+                if (!words.has(k))
+                    words.set(k, []);
+                words.get(k).push(label);
+            }
+            if (entry.constant) {
+                constants++;
+                const amount = app.TAContext.estimate(entry.content ?? '');
+                chars += amount.chars;
+                tokens += amount.tokens;
+            }
+        }
+        const collisions = [...words].filter(([, comments]) => comments.length > 1).map(([key, comments]) => ({ key, comments }));
+        return { orphans, collisions, constants, chars, tokens, warnings, selected: selected.length,
+            unfinished: selected.filter(r => r.state !== 'done' || !filled(r.content) || !filled(r.comment)).length };
+    }
+    const applying = new WeakSet();
+    async function commit(p, options = {}) {
+        requireValue(!applying.has(p), stale);
+        const checkpoint = revisions.get(p);
+        if (checkpoint)
+            current(p, checkpoint.storage);
+        const lib = app.TAUI.state.lib, { book, card } = targets(p, lib), selected = p.rows.filter(r => r.selected);
+        requireValue(selected.length && selected.every(r => r.state === 'done' && filled(r.comment) && filled(r.content) && validSpec(r)), '请先完成勾选条目的正文和标题。');
+        requireValue(!selected.some(r => r.source === 'preset' && residues(r).length), '请先处理预设中残留的旧名。');
+        const ids = new Set(book?.entries.map(e => store().idKey(e.id)));
+        const entries = selected.map(r => {
+            const id = store().uid('lore');
+            requireValue(!ids.has(id), stale);
+            ids.add(id);
+            return { id, ...metadata(r), comment: r.comment, content: r.content, locked: app.TAWorkLocks.locked(r) };
+        });
+        const next = { ...lib }, works = [], operations = [];
+        let previousBookId;
+        const bookId = book?.id ?? store().uid('world');
+        if (book) {
+            const expanded = { ...book, entries: book.entries.concat(entries) };
+            works.push(['worldBooks', book]);
+            next.worldBooks = lib.worldBooks.map(item => item === book ? expanded : item);
+            for (const value of entries)
+                operations.push({ kind: 'add-entry', path: ['worldBooks'], id: book.id, value });
+        }
+        else {
+            requireValue(filled(p.title), '请填写新世界书名称。');
+            requireValue(!store().byId(lib.worldBooks, bookId), stale);
+            const created = { id: bookId, name: p.title, description: p.overview, entries };
+            next.worldBooks = [...lib.worldBooks, created];
+            operations.push({ kind: 'add', path: ['worldBooks'], value: created });
+            if (card && options.bind !== 'keep') {
+                const bound = app.TAEntryImpact.cardBook(card);
+                requireValue(bound === undefined || options.bind === 'replace', '请选择更新绑定或保留原绑定。');
+                if (Object.hasOwn(options, 'expectedBinding'))
+                    requireValue(store().idKey(options.expectedBinding) === store().idKey(bound), stale);
+                if (bound !== undefined && store().byId(lib.worldBooks, bound))
+                    previousBookId = bound;
+                next.characters = lib.characters.map(c => c === card ? { ...c, embeddedBookId: bookId } : c);
+                works.push(['characters', card]);
+                operations.push({ kind: 'set', path: ['characters'], id: card.id, field: 'embeddedBookId', before: card.embeddedBookId, after: bookId });
+            }
+        }
+        const receipt = structuredClone({ owner: p.owner, bookId, previousBookId, operations });
+        applying.add(p);
+        try {
+            await app.TAHistory.commitWorks(next, works, { reason: tr(book ? '按蓝图扩写新条目' : '蓝图模式建新世界书'), recordChanges: true });
+            return receipt;
+        }
+        finally {
+            applying.delete(p);
+        }
+    }
+    async function undo(receipt) {
+        checkOwner(receipt);
+        const { lib, replyReference } = app.TAUI.state, { bookId, operations, previousBookId } = receipt;
+        const book = store().byId(lib.worldBooks, bookId);
+        requireValue(book && (previousBookId === undefined || store().byId(lib.worldBooks, previousBookId)), stale);
+        const added = operations.flatMap(op => op.kind === 'add-entry' ? [op.value.id] : []);
+        const linked = lib.characters.some(c => store().sameId(c.statusBar?.bookId, bookId) &&
+            (!added.length || added.some(id => store().sameId(c.statusBar?.worldEntryId, id))));
+        requireValue(!linked && (added.length
+            ? !app.TAEntryImpact.referencesEntries(lib, bookId, added, replyReference)
+            : !store().sameId(replyReference?.bookId, bookId)), '新增内容已有后续引用，请先解除关联再撤销。');
+        const works = [['worldBooks', book]];
+        const next = { ...lib, worldBooks: lib.worldBooks.map(item => item === book ? { ...book, entries: book.entries.slice() } : item) };
+        for (const op of operations)
+            if (op.kind === 'set') {
+                const card = store().byId(lib.characters, op.id);
+                requireValue(card, stale);
+                works.push(['characters', card]);
+                next.characters = lib.characters.map(c => c === card ? { ...c } : c);
+            }
+        // Reuse the proposal guards for later edits and every surviving library
+        // reference. Only the newly inserted rows and the binding are reversed.
+        app.NIJANAI.undo(next, receipt);
+        await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true });
+    }
+    Object.assign(globalThis, { TAWorldBlueprint: { project, row, skeletons, extract, attachPreset, selectDocument, presetFor,
+            validate, outline, queue, edit, version, residues, health, commit, undo, key, save, load, clear } });
+})();
+(function(root){
+  'use strict';
+  if(!root.TAI18n)return;
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrases=[
+    ['跳转到蓝图条目','Jump to a blueprint entry','設計図の項目へ移動','Перейти к статье плана','설계도 항목으로 이동','ไปยังรายการในแผนผัง'],
+    ['勾选全部条目','Select all entries','全項目を選択','Выбрать все статьи','모든 항목 선택','เลือกทุกรายการ'],
+    ['前序成稿或摘要','Earlier entries or summaries','先行項目の本文または要約','Предыдущие статьи или их сводки','앞선 완성본 또는 요약','รายการก่อนหน้าหรือสรุป'],
+    ['替换残留旧名','Replace remaining old names','残った旧名を置換','Заменить оставшиеся старые имена','남은 이전 이름 바꾸기','แทนที่ชื่อเดิมที่เหลือ'],
+    ['模型会收到所选角色卡、总纲、名单、目录、普通参考及前序成稿或摘要。','Requests include the selected character, overview, cast, outline, regular references and earlier entries or summaries.','選択したカード、概要、登場人物、目次、通常の参考資料、先行原稿または要約をモデルに送信します。','Модель получит выбранную карточку, описание мира, список героев, план, обычные материалы и предыдущие статьи или их сводку.','선택한 카드, 개요, 등장인물, 목차, 일반 참고 자료, 앞선 원고 또는 요약을 모델에 보냅니다.','โมเดลจะได้รับการ์ดที่เลือก ภาพรวม รายชื่อตัวละคร สารบัญ ข้อมูลอ้างอิงทั่วไป และเนื้อหาหรือสรุปรายการก่อนหน้า'],
+    ['语义改配会发送预设正文和换名规则，扩写时仅附上原书条目索引。','AI adaptation sends the preset and name mappings. For an expansion, only the existing entry index is included.','AI による調整ではプリセット本文と名前の対応を送信し、追記時に元の本から添えるのは項目の索引だけです。','ИИ получит текст шаблона и соответствия имён. Из дополняемой книги передаётся только указатель статей.','AI 맞춤에는 프리셋 본문과 이름 대응표를 보냅니다. 확장 시 원본 책에서는 항목 색인만 첨부합니다.','การปรับด้วย AI จะส่งเนื้อหาพรีเซ็ตและรายการเปลี่ยนชื่อ เมื่อเพิ่มเนื้อหาจะส่งเฉพาะดัชนีรายการของหนังสือเดิม'],
+    ['蓝图模式建新世界书','Create a world book from a blueprint','設計図からワールドブックを新規作成','Создать книгу мира по плану','설계도로 새 월드북 만들기','สร้างหนังสือโลกจากพิมพ์เขียว'],
+    ['按蓝图扩写新条目','Add entries from a blueprint','設計図から項目を追加','Дополнить книгу по плану','설계도로 새 항목 추가','เพิ่มรายการตามพิมพ์เขียว'],
+    ['生成目录蓝图','Generate outline','目次の設計図を生成','Составить план','목차 설계도 생성','สร้างโครงสารบัญ'],
+    ['按蓝图精写单条','Write one blueprint entry','設計図から1項目を執筆','Написать один пункт плана','설계도 항목 하나 집필','เขียนหนึ่งรายการจากพิมพ์เขียว'],
+    ['开始按蓝图精写','Write selected entries','選択した項目を順番に執筆','Написать выбранные статьи','선택한 항목 순서대로 집필','เริ่มเขียนรายการที่เลือก'],
+    ['合并追加到当前世界书','Append to this world book','このワールドブックに追記','Добавить в текущую книгу мира','현재 월드북에 추가','เพิ่มลงในหนังสือโลกเล่มนี้'],
+    ['收入资料库并绑定角色卡','Save and link to character','保存してキャラクターカードに紐付ける','Сохранить и привязать к персонажу','저장하고 캐릭터 카드에 연결','บันทึกและเชื่อมกับการ์ดตัวละคร'],
+    ['撤销蓝图入库','Undo blueprint import','設計図の登録を元に戻す','Отменить сохранение по плану','설계도 저장 취소','เลิกทำการบันทึกพิมพ์เขียว'],
+    ['蓝图已收入资料库','World book saved to the library','ワールドブックをライブラリに保存しました','Книга мира сохранена в библиотеке','월드북을 라이브러리에 저장했습니다','บันทึกหนังสือโลกลงคลังแล้ว'],
+    ['正在生成目录蓝图…','Generating the outline…','目次を生成中…','Составляем план…','목차 생성 중…','กำลังสร้างโครงสารบัญ…'],
+    ['骨架与原料','Structure and sources','構成と資料','Структура и материалы','구조와 자료','โครงสร้างและวัตถุดิบ'],
+    ['目录蓝图','Outline','目次','План','목차','สารบัญ'],
+    ['逐条精写','Write entries','項目を執筆','Работа над статьями','항목 집필','เขียนทีละรายการ'],
+    ['体检与入库','Check and save','点検と保存','Проверка и сохранение','점검 및 저장','ตรวจและบันทึก'],
+    ['单主角深度精雕','One protagonist in depth','主人公一人を掘り下げる','Глубокая проработка главного героя','단일 주인공 심층 설정','เจาะลึกตัวเอกคนเดียว'],
+    ['世界总纲','World overview','世界の概要','Обзор мира','세계 개요','ภาพรวมของโลก'],
+    ['核心关系','Key relationships','主要な関係','Основные отношения','핵심 관계','ความสัมพันธ์หลัก'],
+    ['日常场景','Everyday scenes','日常の場面','Повседневные сцены','일상 장면','ฉากชีวิตประจำวัน'],
+    ['情感进阶','Emotional development','感情の変化','Развитие чувств','감정 변화','พัฒนาการทางอารมณ์'],
+    ['私密机制','Private interactions','個人的なやりとり','Личное общение','사적인 상호작용','ปฏิสัมพันธ์ส่วนตัว'],
+    ['多角色群像大世界','Ensemble world','群像劇の世界','Мир с ансамблем персонажей','다인물 군상 세계관','โลกที่มีตัวละครหลายคน'],
+    ['世界观规则','Rules of the world','世界のルール','Правила мира','세계관 규칙','กฎของโลก'],
+    ['势力地标','Factions and landmarks','勢力と名所','Фракции и ориентиры','세력과 주요 장소','กลุ่มอำนาจและสถานที่สำคัญ'],
+    ['核心主角群','Main cast','主要人物','Главные герои','주요 인물','ตัวละครหลัก'],
+    ['配角群像','Supporting cast','脇役たち','Второстепенные персонажи','조연 인물군','ตัวละครสมทบ'],
+    ['事件节点','Key events','転機となる出来事','Ключевые события','주요 사건','เหตุการณ์สำคัญ'],
+    ['规则与机制扩展包','Rules and mechanics','ルールと仕組みの拡張','Расширение правил и механик','규칙과 시스템 확장','ส่วนเสริมกฎและกลไก'],
+    ['核心公理','Core principles','基本原則','Основные принципы','핵심 원칙','หลักการพื้นฐาน'],
+    ['数值规则','Numerical rules','数値のルール','Числовые правила','수치 규칙','กฎตัวเลข'],
+    ['触发机制','Trigger mechanics','発動の仕組み','Механика активации','발동 방식','กลไกการเปิดใช้'],
+    ['边界条款','Limits and exceptions','制約と例外','Ограничения и исключения','제약 및 예외','ข้อจำกัดและข้อยกเว้น'],
+    ['蓝图骨架','Blueprint structure','設計図の構成','Структура плана','설계도 구조','โครงสร้างพิมพ์เขียว'],
+    ['骨架来源书','Source world book','構成の抽出元','Книга-образец','원본 월드북','หนังสือโลกต้นแบบ'],
+    ['从已有世界书抽取骨架','Extract structure from a book','既存の本から構成を抽出','Взять структуру из книги','기존 월드북에서 구조 추출','ถอดโครงจากหนังสือที่มีอยู่'],
+    ['带入常驻条目','Carry over permanent entries','常時有効な項目を引き継ぐ','Перенести постоянные статьи','상시 항목 가져오기','นำรายการที่เปิดใช้เสมอมาด้วย'],
+    ['更换蓝图骨架','Change structure','構成を変更','Сменить структуру','설계도 구조 변경','เปลี่ยนโครงสร้าง'],
+    ['替换待写的 AI 槽位？已完成和本地来源的条目将保留。','Replace pending AI slots? Finished entries and local sources will stay.','未執筆の AI 枠を差し替えますか？完成済みの項目とローカルの資料は残ります。','Заменить незаполненные пункты для ИИ? Готовые статьи и локальные источники останутся.','AI가 쓸 대기 항목을 바꿀까요? 완성된 항목과 로컬 자료는 유지됩니다.','แทนที่ช่องที่ AI ยังไม่ได้เขียนหรือไม่ รายการที่เสร็จแล้วและแหล่งข้อมูลในเครื่องจะยังอยู่'],
+    ['所选世界书没有条目。','The selected world book has no entries.','選択した本には項目がありません。','В выбранной книге мира нет статей.','선택한 월드북에 항목이 없습니다.','หนังสือโลกที่เลือกไม่มีรายการ'],
+    ['本次世界观总纲','World outline for this project','今回の世界設定の概要','Описание мира для этого проекта','이번 세계관 개요','โครงโลกสำหรับงานนี้'],
+    ['角色名单','Cast list','登場人物一覧','Список персонажей','등장인물 목록','รายชื่อตัวละคร'],
+    ['手动编辑目录','Edit outline manually','手動で目次を編集','Изменить план вручную','목차 직접 편집','แก้สารบัญด้วยตนเอง'],
+    ['参考档案与直插原文','References and verbatim inserts','参考資料と原文の挿入','Материалы и дословные вставки','참고 자료와 원문 삽입','เอกสารอ้างอิงและข้อความต้นฉบับ'],
+    ['普通参考随请求发送，直插原文仅提供简短摘要。','Requests include reference text. Verbatim inserts are only summarized.','通常の参考資料は本文を送信します。原文挿入には短い要約のみを使います。','Запрос включает обычные материалы. Для дословных вставок передаётся лишь краткая сводка.','일반 참고 자료는 요청에 포함되고 원문 삽입은 짧은 요약만 전달됩니다.','คำขอจะส่งเนื้อหาอ้างอิงทั่วไป ส่วนข้อความที่แทรกตามต้นฉบับจะส่งเพียงสรุปสั้น ๆ'],
+    ['直插档案','Insert from file','挿入する資料','Файл для вставки','원문 삽입 자료','ไฟล์ที่จะแทรก'],
+    ['写法来源','Writing source','執筆元','Источник текста','작성 방식','แหล่งที่มาของเนื้อหา'],
+    ['AI 精写','Write with AI','AI で執筆','Написать с ИИ','AI 집필','เขียนด้วย AI'],
+    ['原样继承','Keep original text','原文を継承','Перенести как есть','원문 그대로 가져오기','ใช้ข้อความต้นฉบับ'],
+    ['分组','Group','グループ','Группа','그룹','กลุ่ม'],
+    ['字数档位','Target length','目標文字数','Объём текста','목표 분량','ความยาวเป้าหมาย'],
+    ['精简 · 约 300 字','Brief · ~300 characters','簡潔 · 約300字','Кратко · около 300 знаков','간단히 · 약 300자','กระชับ · ราว 300 ตัวอักษร'],
+    ['标准 · 约 800 字','Standard · ~800 characters','標準 · 約800字','Обычно · около 800 знаков','표준 · 약 800자','มาตรฐาน · ราว 800 ตัวอักษร'],
+    ['深度 · 1,500 字以上','In depth · 1,500+ characters','詳細 · 1,500字以上','Подробно · от 1 500 знаков','심층 · 1,500자 이상','เจาะลึก · ตั้งแต่ 1,500 ตัวอักษร'],
+    ['出口名称','Outlet name','出力先の名前','Имя выхода','출력 위치 이름','ชื่อช่องส่งออก'],
+    ['内容提要','Synopsis','内容の要約','Краткое содержание','내용 요약','เรื่องย่อ'],
+    ['新增槽位','Add a slot','枠を追加','Добавить пункт','슬롯 추가','เพิ่มช่อง'],
+    ['移除这个槽位及其正文？','Remove this slot and its text?','この枠と本文を削除しますか？','Удалить пункт вместе с текстом?','이 슬롯과 본문을 삭제할까요?','ลบช่องนี้และเนื้อหาออกหรือไม่'],
+    ['跟随蓝图默认模型','Use blueprint defaults','設計図の既定設定を使用','Как в настройках плана','설계도 기본값 사용','ตามค่าเริ่มต้นของพิมพ์เขียว'],
+    ['指定单个模型','Choose one model','モデルを個別に指定','Выбрать одну модель','모델 하나 지정','เลือกโมเดลเดียว'],
+    ['行级模型','Model for this entry','この項目のモデル','Модель для этой статьи','이 항목의 모델','โมเดลสำหรับรายการนี้'],
+    ['确定','Confirm','確定','Подтвердить','확인','ยืนยัน'],
+    ['继续','Resume','再開','Продолжить','계속','ทำต่อ'],
+    ['暂停','Pause','一時停止','Приостановить','일시 정지','พัก'],
+    ['等待重写','Rewrite queued','書き直し待ち','Ожидает доработки','다시 쓰기 대기','รอเขียนใหม่'],
+    ['等待精写','Pending','執筆待ち','В очереди','집필 대기','รอเขียน'],
+    ['已完成','Complete','完了','Готово','완료','เสร็จแล้ว'],
+    ['精写中','Writing','執筆中','Идёт работа','집필 중','กำลังเขียน'],
+    ['精写失败','Failed','執筆失敗','Ошибка','집필 실패','เขียนไม่สำเร็จ'],
+    ['单条批注','Note for this entry','この項目へのコメント','Указание к этой статье','이 항목에 대한 지시','หมายเหตุสำหรับรายการนี้'],
+    ['换模型或单条重写','Rewrite with the chosen model','選択したモデルで書き直す','Переписать выбранной моделью','선택한 모델로 다시 쓰기','เขียนใหม่ด้วยโมเดลที่เลือก'],
+    ['重新套用','Apply again','再適用','Применить снова','다시 적용','ใช้อีกครั้ง'],
+    ['切换版本会替换当前手改正文。','Switching versions replaces your manual edits.','切り替えると手動編集した本文が置き換わります。','При смене версии внесённые вручную правки заменятся.','버전을 바꾸면 직접 수정한 본문이 대체됩니다.','การสลับเวอร์ชันจะแทนที่เนื้อหาที่แก้ไขด้วยตนเอง'],
+    ['停止当前请求并关闭蓝图工作台？','Stop the request and close the blueprint?','リクエストを停止して設計図を閉じますか？','Остановить запрос и закрыть план?','요청을 중지하고 설계도를 닫을까요?','หยุดคำขอและปิดพิมพ์เขียวหรือไม่'],
+    ['清空另起','Clear and start over','消去してやり直す','Очистить и начать заново','지우고 다시 시작','ล้างแล้วเริ่มใหม่'],
+    ['清空当前蓝图、成稿和断点？资料库中的作品将保留。','Clear this blueprint, its text and checkpoint? Saved library items will stay.','現在の設計図、本文、再開データを消去しますか？ライブラリの作品は残ります。','Очистить план, его тексты и точку продолжения? Работы в библиотеке останутся.','설계도와 원고 및 재개 지점을 지울까요? 라이브러리의 작품은 유지됩니다.','ล้างพิมพ์เขียว เนื้อหา และจุดบันทึกหรือไม่ ผลงานในคลังจะยังอยู่'],
+    ['上次蓝图属于另一目标，请从原入口恢复或清空另起。','The saved blueprint has another destination. Reopen it from its original page or clear it.','保存した設計図の対象が異なります。元の画面から再開するか、消去してください。','У плана другая целевая книга. Откройте его с исходной страницы или очистите.','저장된 설계도의 대상이 다릅니다. 원래 화면에서 복원하거나 지우세요.','พิมพ์เขียวเดิมมีปลายทางอื่น ให้เปิดจากหน้าเดิมหรือล้างแล้วเริ่มใหม่'],
+    ['恢复上次蓝图断点继续精写','Resume the saved blueprint','前回の設計図から執筆を再開','Продолжить с сохранённого места','저장한 설계도에서 이어 쓰기','เขียนต่อจากจุดที่บันทึกไว้'],
+    ['无法恢复蓝图断点，请清空后重新开始。','Could not restore the blueprint. Clear it to start again.','再開データを読み込めません。消去してやり直してください。','Не удалось открыть план. Очистите его и начните заново.','설계도를 복원할 수 없습니다. 지우고 다시 시작하세요.','กู้คืนพิมพ์เขียวไม่ได้ โปรดล้างแล้วเริ่มใหม่'],
+    ['另一窗口已更新蓝图，请重新打开。','Another window changed the blueprint. Reopen it to continue.','別のウィンドウで更新されました。開き直してください。','План изменён в другом окне. Откройте его заново.','다른 창에서 설계도가 변경되었습니다. 다시 여세요.','พิมพ์เขียวถูกแก้ไขในหน้าต่างอื่น โปรดเปิดใหม่'],
+    ['图片不会写入蓝图断点，请移除图片数据。','Remove embedded images before saving the blueprint.','設計図を保存するには埋め込み画像を削除してください。','Перед сохранением плана удалите встроенные изображения.','설계도를 저장하려면 삽입된 이미지 데이터를 제거하세요.','โปรดลบข้อมูลรูปภาพที่ฝังไว้ก่อนบันทึกพิมพ์เขียว'],
+    ['蓝图断点未保存，请在关闭前重试。','Checkpoint not saved. Retry before closing.','再開データが保存されていません。閉じる前に再試行してください。','Точка продолжения не сохранена. Повторите попытку перед закрытием.','재개 지점이 저장되지 않았습니다. 닫기 전에 다시 시도하세요.','ไม่ได้บันทึกจุดพัก โปรดลองใหม่ก่อนปิด'],
+    ['断点未保存，关闭会丢失最近的修改。','The checkpoint was not saved. Closing will discard recent edits.','再開データが未保存のため、閉じると最近の編集が失われます。','Точка продолжения не сохранена. При закрытии последние правки будут утрачены.','재개 지점이 저장되지 않아 닫으면 최근 수정 내용이 사라집니다.','ยังไม่ได้บันทึกจุดพัก การปิดจะทำให้การแก้ไขล่าสุดหายไป'],
+    ['蓝图目录或正文格式不正确，请重试。','The outline or entry has an invalid format. Try again.','目次または本文の形式が正しくありません。再試行してください。','Неверный формат плана или текста. Повторите попытку.','목차 또는 본문 형식이 올바르지 않습니다. 다시 시도하세요.','รูปแบบสารบัญหรือเนื้อหาไม่ถูกต้อง โปรดลองอีกครั้ง'],
+    ['找不到这行的来源，请重新选择。','The source for this row is missing. Select it again.','この行の資料が見つかりません。選び直してください。','Источник для этой строки не найден. Выберите его заново.','이 행의 출처를 찾을 수 없습니다. 다시 선택하세요.','ไม่พบแหล่งข้อมูลของแถวนี้ โปรดเลือกใหม่'],
+    ['先启用至少一个待写的 AI 槽位。','Select at least one pending AI slot.','未執筆の AI 枠を1つ以上有効にしてください。','Выберите хотя бы один незаполненный пункт для ИИ.','AI가 집필할 대기 항목을 하나 이상 선택하세요.','เลือกช่องที่รอ AI เขียนอย่างน้อยหนึ่งช่อง'],
+    ['先勾选要精写的条目。','Select entries to write first.','先に執筆する項目を選択してください。','Сначала выберите статьи для написания.','먼저 집필할 항목을 선택하세요.','เลือกรายการที่จะเขียนก่อน'],
+    ['蓝图队列正在运行。','The blueprint queue is already running.','設計図のキューは実行中です。','Очередь плана уже запущена.','설계도 대기열이 이미 실행 중입니다.','กำลังดำเนินการคิวพิมพ์เขียวอยู่'],
+    ['请先完成勾选条目的正文和标题。','Finish the title and text of every selected entry.','選択した全項目の見出しと本文を完成させてください。','Заполните заголовок и текст каждой выбранной статьи.','선택한 항목의 제목과 본문을 모두 완성하세요.','กรอกชื่อและเนื้อหาของทุกรายการที่เลือกให้ครบ'],
+    ['请先处理预设中残留的旧名。','Resolve old names left in adapted presets first.','プリセットに残った旧名を先に修正してください。','Сначала замените старые имена, оставшиеся в шаблонах.','먼저 프리셋에 남은 이전 이름을 수정하세요.','แก้ชื่อเดิมที่ยังอยู่ในพรีเซ็ตก่อน'],
+    ['请填写新世界书名称。','Enter a name for the new world book.','新しいワールドブックの名前を入力してください。','Укажите название новой книги мира.','새 월드북의 이름을 입력하세요.','ใส่ชื่อหนังสือโลกเล่มใหม่'],
+    ['请选择更新绑定或保留原绑定。','Choose whether to replace or keep the current link.','現在の紐付けを変更するか維持するか選んでください。','Выберите, заменить или сохранить текущую связь.','기존 연결을 바꿀지 유지할지 선택하세요.','เลือกว่าจะเปลี่ยนหรือคงการเชื่อมโยงเดิม'],
+    ['本地快速体检','Run local checks','ローカルで一括点検','Локальная проверка','로컬 빠른 점검','ตรวจด่วนในเครื่อง'],
+    ['孤岛死条目','Entries without triggers','発動条件のない項目','Статьи без условий активации','발동 조건이 없는 항목','รายการที่ไม่มีเงื่อนไขเปิดใช้'],
+    ['主关键词撞车','Shared primary keywords','重複する主要キーワード','Совпадения основных ключей','주요 키워드 중복','คำหลักที่ซ้ำกัน'],
+    ['收入资料库','Save to library','ライブラリに保存','Сохранить в библиотеке','라이브러리에 저장','บันทึกลงคลัง'],
+    ['更新绑定为新书','Link to the new world book','新しい本に紐付け直す','Привязать к новой книге','새 월드북에 연결','เปลี่ยนไปเชื่อมกับเล่มใหม่'],
+    ['保留原绑仅入库','Keep the current link and save only','今の紐付けを維持して保存のみ','Сохранить без изменения связи','기존 연결을 유지하고 저장만 하기','คงการเชื่อมโยงเดิมและบันทึกเท่านั้น'],
+    ['仅收入资料库','Save without linking','紐付けずに保存','Сохранить без привязки','연결 없이 저장','บันทึกโดยไม่เชื่อมโยง'],
+    ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
+  ];
+  const templates={
+    'bp.saved':['上次已完成 {count} / {total} 条','Last session · {count} of {total} complete','前回の進捗 · {count} / {total} 件完了','В прошлый раз готово {count} из {total}','지난 진행 · {count} / {total}개 완료','ครั้งก่อนเสร็จแล้ว {count} จาก {total} รายการ'],
+    'bp.progress':['已完成 {count} / {total} 条 · 失败 {failed} 条','{count} of {total} complete · {failed} failed','{count} / {total} 件完了 · {failed} 件失敗','Готово {count} из {total} · Ошибок {failed}','{count} / {total}개 완료 · {failed}개 실패','เสร็จแล้ว {count} จาก {total} · ล้มเหลว {failed}'],
+    'bp.expand':['扩写目标已固定。原书 {count} 条仅提供索引，不改写原文。','Destination fixed. Only the index of {count} existing entries is used. Their text stays intact.','追加先を固定しています。既存の{count}項目は索引のみを参照し、本文は変更しません。','Книга выбрана. Используется только указатель из {count} статей. Их текст сохранится.','대상 책이 고정되었습니다. 기존 {count}개 항목은 색인만 참조하며 본문은 유지됩니다.','ล็อกหนังสือปลายทางแล้ว ใช้เฉพาะดัชนีของ {count} รายการเดิมและคงข้อความต้นฉบับไว้'],
+    'bp.totals':['勾选 {selected} 条 · 常驻 {constants} 条 · {chars} 字 · 约 {tokens} Token','{selected} selected · {constants} permanent · {chars} characters · ~{tokens} tokens','選択 {selected} 件 · 常時有効 {constants} 件 · {chars} 文字 · 約 {tokens} トークン','Выбрано {selected} · Постоянных {constants} · {chars} знаков · около {tokens} токенов','선택 {selected}개 · 상시 {constants}개 · {chars}자 · 약 {tokens} 토큰','เลือก {selected} รายการ · เปิดเสมอ {constants} รายการ · {chars} ตัวอักษร · ประมาณ {tokens} โทเคน'],
+    'bp.unfinished':['还有 {count} 条未完成，请补写或取消勾选。','{count} unfinished. Complete or deselect them.','未完成の項目が{count}件あります。記入するか選択を外してください。','Не завершено {count}. Допишите или снимите выбор.','미완성 항목이 {count}개 있습니다. 완성하거나 선택을 해제하세요.','เหลือ {count} รายการที่ไม่เสร็จ เขียนให้เสร็จหรือยกเลิกการเลือก'],
+  };
+  const translate=values=>Object.fromEntries(languages.map((name,i)=>[name,values[i]]));
+  root.TAI18n.add(Object.fromEntries(phrases.map(values=>[values[0],translate(values)])),
+    Object.fromEntries(Object.entries(templates).map(([key,values])=>[key,translate(values)])));
+})(globalThis);
+(function(root){
+  'use strict';
+  const app=()=>root.TAUI,lib=()=>app().state.lib,core=()=>root.TAWorldBlueprint;
+  const tr=(key,vars)=>app().t(key,vars),find=(rows,id)=>root.TAStore.byId(rows,id);
+  const same=(a,b)=>root.TAStore.sameId(a,b);
+  const sources={ai_write:'AI 精写',verbatim:'原文直插',preset:'套用预设',inherit:'原样继承'};
+  const lengths={short:'精简 · 约 300 字',standard:'标准 · 约 800 字',deep:'深度 · 1,500 字以上'};
+  const steps=['骨架与原料','目录蓝图','逐条精写','体检与入库'];
+  function node(tag,cls,text){
+    const el=document.createElement(tag);
+    if(cls)el.className=cls;
+    if(text!=null)el.textContent=text;
+    return el;
+  }
+  function authored(tag,cls,text){
+    const el=node(tag,cls,text);el.dataset.noTranslate='';return el;
+  }
+  function group(cls,...children){
+    const el=node('div',cls);el.append(...children);return el;
+  }
+  const actions=(...children)=>group('bp-actions',...children);
+  const grid=(...children)=>group('bp-grid',...children);
+  function button(key,label,action,primary=false,disabled=false){
+    const b=node('button','btn btn-small'+(primary?' btn-primary':''),tr(label));
+    b.type='button';b.dataset.bp=key;b.disabled=disabled;b.onclick=action;
+    return b;
+  }
+  function field(label,input){
+    const el=node('label','field bp-field');el.append(node('span','field-label',tr(label)),input);return el;
+  }
+  function check(key,label,checked,change){
+    const box=node('input');box.type='checkbox';box.dataset.bpField=key;
+    box.checked=checked;box.onchange=()=>change(box.checked);
+    const el=node('label','bp-check');el.append(box,node('span',null,tr(label)));return el;
+  }
+  function select(key,value,options,change){
+    const list=authored('select');list.dataset.bpField=key;
+    for(const [id,label] of options){
+      const item=authored('option',null,label);item.value=String(id);list.append(item);
+    }
+    list.value=String(value ?? '');list.onchange=()=>change(list.value);
+    return list;
+  }
+  const labels=options=>Object.entries(options).map(([id,label])=>[id,tr(label)]);
+  function workOptions(rows){
+    const duplicates=root.TAWorkRelations.duplicateNames(rows);
+    return [['',tr('不选用')],...rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,duplicates)])];
+  }
+  function confirm(title,detail){
+    return new Promise(resolve=>{
+      const dialog=node('dialog','bp-confirm'),heading=node('h3',null,tr(title));
+      heading.id='bp-confirm-title';dialog.setAttribute('aria-labelledby',heading.id);
+      dialog.append(heading,node('p',null,tr(detail)),actions(
+        button('cancel','取消',()=>dialog.close()),
+        button('confirm','确定',()=>dialog.close('yes'),true)));
+      dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='yes');};
+      document.body.append(dialog);dialog.showModal();
+    });
+  }
+  function mountStudio(host,getOptions,busy){
+    const create=button('new','蓝图模式建新世界书',()=>{
+      const {cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview}=getOptions();
+      open({cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview});
+    },true,busy);
+    const presets=button('presets','规则与人设预设库',()=>{
+      const {cardId,bookId,writingSelections,profileId}=getOptions();
+      root.TAAuthoringPresetsPanel.open({cardId,bookId,writingSelections,profileId});
+    },false,busy);
+    for(const control of [create,presets])control.setAttribute('aria-haspopup','dialog');
+    create.dataset.blueprintNew='';presets.dataset.openPresets='';host.append(create,presets);
+  }
+  function open(options={}){
+    if(document.querySelector('dialog.world-blueprint[open]'))return;
+    const target=find(lib().worldBooks,options.bookId);
+    if(root.TAStore.idKey(options.bookId)!==undefined && !target){
+      app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
+    }
+    const opener=document.activeElement,dialog=node('dialog','world-blueprint');
+    const heading=node('h2',null,tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书'));
+    heading.id='bp-title';dialog.setAttribute('aria-labelledby',heading.id);
+    const status=authored('p','bp-warning'),storageNotice=authored('p','bp-warning');
+    status.setAttribute('role','alert');storageNotice.setAttribute('role','status');
+    storageNotice.hidden=status.hidden=true;
+    const nav=node('nav','bp-steps'),body=node('div','bp-body'),footer=node('div','bp-footer');
+    const close=button('close','关闭',requestClose);
+    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,body,footer);
+    let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    let sourceBookId=null,checkpointBlocked=false;
+    const slots=new Map(),progress=node('p','bp-muted');
+    progress.setAttribute('role','status');
+    const running=()=>queue?.running || !!outlineRequest || saving;
+    const chosenCard=()=>find(lib().characters,p.cardId);
+    const selected=()=>p.rows.filter(r=>r.selected);
+    const attached=id=>find(p.materials,id);
+    function report(error){
+      status.hidden=!error;status.textContent=error?tr(error.message || error):'';
+    }
+    function persist(){
+      if(!p || receipt || !dialog.open)return;
+      try{
+        core().save(p);storageNotice.hidden=true;checkpointBlocked=false;
+      }catch(e){
+        storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(e.message);
+        storageNotice.hidden=false;checkpointBlocked=true;
+      }
+    }
+    function repaint(){
+      dirty=true;persist();paint();
+    }
+    function navigate(step){
+      if(running())return;
+      p.step=step;report();persist();paint();body.scrollTop=0;
+    }
+    async function requestClose(){
+      if(saving)return;
+      if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
+      if(checkpointBlocked && !receipt && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
+      outlineRequest?.abort();queue?.stop();dialog.close();
+    }
+    dialog.oncancel=event=>{event.preventDefault();void requestClose();};
+    dialog.onclose=()=>{
+      outlineRequest?.abort();queue?.stop();dialog.remove();
+      if(committed)app().renderStage();
+      if(opener?.isConnected)opener.focus({preventScroll:true});
+    };
+    document.body.append(dialog);dialog.showModal();
+    function start(saved){
+      const card=find(lib().characters,options.cardId);
+      p=saved || core().project({title:target?.name ?? tr('新世界书'),bookId:target?.id ?? null,
+        overview:target?.description ?? options.overview ?? '',profileId:options.profileId,cardId:card?.id ?? null,
+        relayEnabled:options.relayEnabled,polishProfileId:options.polishProfileId});
+      queue=core().queue(p,lib,changed);
+      dirty=!!saved;sourceBookId=p.rows.find(r=>r.sourceBookId!==null)?.sourceBookId ?? null;
+      report();paint();
+    }
+    async function fresh(){
+      if(!await confirm('清空另起','清空当前蓝图、成稿和断点？资料库中的作品将保留。'))return;
+      try{core().clear(p || restorable || undefined);}
+      catch(e){report(e);return;}
+      checkpointBlocked=false;storageNotice.hidden=true;restorable=null;receipt=null;start();
+    }
+    function offerRecovery(){
+      const compatible=restorable && (target?same(target.id,restorable.bookId):restorable.bookId===null);
+      if(restorable){
+        const count=restorable.rows.filter(r=>r.selected && r.state==='done').length;
+        body.append(authored('h3',null,restorable.title),node('p',null,tr('bp.saved',{count,total:restorable.rows.length})));
+        if(!compatible)body.append(node('p','bp-warning',tr('上次蓝图属于另一目标，请从原入口恢复或清空另起。')));
+      }
+      footer.append(button('clear','清空另起',fresh));
+      if(compatible)footer.append(button('restore','恢复上次蓝图断点继续精写',()=>start(restorable),true));
+    }
+    function textField(key,label,object,rows=0,change){
+      const input=authored(rows?'textarea':'input');input.dataset.bpField=key;
+      if(rows)input.rows=rows;
+      input.value=object[key] ?? '';
+      input.oninput=()=>{
+        if(change)change(input.value);else object[key]=input.value;
+        dirty=true;persist();
+      };
+      return field(label,input);
+    }
+    function picker(obj,key,label='本次模型'){
+      const control=root.TAProfilePicker.create({profileId:obj[key],label,
+        onChange:id=>{if(!obj.locked && obj.state!=='running'){obj[key]=id;persist();}}});
+      control.dataset.bpPicker=key;return control;
+    }
+    function modeControls(host,r){
+      const modes={default:'跟随蓝图默认模型',single:'指定单个模型',relay:'两段接力（起草模型 → 润色模型）'};
+      if(r.source==='preset')delete modes.relay;
+      const mode=select('modelMode',r.modelMode,labels(modes),value=>{
+        if(r.locked || r.state==='running')return;
+        r.modelMode=value;persist();paintModels();
+      });
+      const extra=group('bp-models');
+      function paintModels(){
+        extra.replaceChildren();
+        if(r.modelMode!=='default')extra.append(picker(r,'profileId'));
+        if(r.modelMode==='relay')extra.append(picker(r,'polishProfileId','润色模型'));
+        if(r.locked || r.state==='running')for(const el of extra.querySelectorAll('select'))el.disabled=true;
+      }
+      paintModels();host.append(field('行级模型',mode),extra);
+    }
+    function materials(){
+      const choices=new Map();
+      for(const doc of lib().writingReferences)choices.set(root.TAStore.idKey(doc.id),{doc,id:doc.id,name:doc.name});
+      for(const item of [...options.writingSelections || [],...p.materials]){
+        if(!item.parts?.length)continue;
+        const k=root.TAStore.idKey(item.id);
+        choices.set(k,{...choices.get(k),id:item.id,name:item.name,selection:item});
+      }
+      return [...choices.values()];
+    }
+    function material(choice,priority){
+      if(!choice.selection)return core().selectDocument(choice.doc,priority);
+      const item={...choice.selection,priority};
+      if(priority!=='verbatim-patch')delete item.patchedText;
+      if(priority==='verbatim' && choice.doc && choice.doc.edition===item.edition)
+        item.parts=root.TAWritingReferences.pinParts(choice.doc,item.parts);
+      return root.TAWritingSourceSession.snapshot([item])[0];
+    }
+    function pinSlot(item){
+      const hero=chosenCard()?.name;
+      return core().row({comment:item.name,category:tr('原文直插'),source:'verbatim',referenceId:item.id,
+        keys:hero?[hero]:[],sourceNames:(item.replacements || []).map(pair=>pair.from)});
+    }
+    function chooseMaterial(choice,priority){
+      try{
+        const item=priority && material(choice,priority);
+        const linked=r=>r.source==='verbatim' && same(r.referenceId,choice.id);
+        if(!item || !root.TAWritingReferences.isPin(item)){
+          // Keep completed copies and explicitly edited slots. An unselected
+          // reference must never become a whole-document fallback on resume.
+          for(const r of p.rows.filter(linked))if(r.state!=='done'){
+            r.selected=false;r.referenceId=null;
+          }
+        }else if(!p.rows.some(linked))p.rows.push(pinSlot(item));
+        p.materials=p.materials.filter(m=>!same(m.id,choice.id));
+        if(item)p.materials.push(item);
+        repaint();
+      }catch(e){report(e);}
+    }
+    function materialList(){
+      const host=group('bp-box',node('h3',null,tr('参考档案与直插原文')),
+        node('p','bp-muted',tr('普通参考随请求发送，直插原文仅提供简短摘要。')));
+      const choices=materials();
+      if(!choices.length)host.append(node('p','bp-muted',tr('writing.noSources')));
+      for(const choice of choices){
+        const selected=attached(choice.id),initial=choice.selection;
+        const priority=root.TAWritingReferences.priority(selected || initial || {});
+        const line=actions(),pick=check('material','',!!selected,on=>chooseMaterial(choice,on?priority:null));
+        pick.firstChild.dataset.bpRef=String(choice.id);
+        pick.lastChild.replaceWith(authored('span',null,choice.name));line.append(pick);
+        if(selected){
+          const modes={normal:'普通参考',verbatim:'原文直插'};
+          if(priority==='anchor')modes.anchor='硬锚点';
+          if(priority==='verbatim-patch' || find(options.writingSelections,choice.id)?.priority==='verbatim-patch')
+            modes['verbatim-patch']='原文直插 · 局部校准';
+          const menu=select('priority',priority,labels(modes),value=>{
+            const pinned=find(options.writingSelections,choice.id);
+            chooseMaterial(value==='verbatim-patch' && pinned?{...choice,selection:pinned}:choice,value);
+          });
+          menu.dataset.bpRefMode=String(choice.id);menu.setAttribute('aria-label',tr('写法来源'));
+          line.append(menu);
+        }
+        host.append(line);
+      }
+      return host;
+    }
+    async function replaceSkeleton(id){
+      if(dirty && !await confirm('更换蓝图骨架','替换待写的 AI 槽位？已完成和本地来源的条目将保留。')){paint();return;}
+      try{
+        const rows=id==='book'?core().extract(lib(),sourceBookId):core().skeletons().find(s=>s.id===id).rows;
+        if(id==='book' && !rows.length)throw Error('所选世界书没有条目。');
+        p.rows=[...rows,...p.rows.filter(r=>r.locked || r.state==='done' || r.source!=='ai_write')];
+        p.skeleton=id;repaint();
+      }catch(e){report(e);paint();}
+    }
+    function inheritChoices(){
+      const choices=p.rows.filter(r=>r.sourceEntryId!==null && r.constant && !r.locked && r.state!=='done');
+      if(!choices.length)return null;
+      const host=group('bp-box',node('h3',null,tr('带入常驻条目')));
+      for(const r of choices){
+        const pick=check('carry','',r.source!=='ai_write',yes=>changeSource(r,yes?'inherit':'ai_write'));
+        pick.lastChild.replaceWith(authored('span',null,r.comment));
+        const line=actions(pick);
+        if(r.source!=='ai_write')line.append(field('写法来源',select('carryMode',r.source,labels({
+          inherit:'原样继承',preset:'套用预设',
+        }),value=>changeSource(r,value))));
+        host.append(line);
+      }
+      return host;
+    }
+    function scope(){
+      const host=group('bp-scope',node('p','bp-muted',
+        tr('模型会收到所选角色卡、总纲、名单、目录、普通参考及前序成稿或摘要。')));
+      if(selected().some(r=>r.source==='preset' && r.adaptMode==='ai'))
+        host.append(node('p','bp-muted',tr('语义改配会发送预设正文和换名规则，扩写时仅附上原书条目索引。')));
+      return host;
+    }
+    function setup(){
+      const skeletons=core().skeletons();
+      const choices=skeletons.map(s=>[s.id,s.name]);
+      if(p.skeleton==='book')choices.push(['book',tr('从已有世界书抽取骨架')]);
+      const skeleton=select('skeleton',p.skeleton,choices,value=>void replaceSkeleton(value));
+      const source=select('sourceBookId',sourceBookId,workOptions(lib().worldBooks),value=>{
+        sourceBookId=find(lib().worldBooks,value)?.id ?? null;extract.disabled=sourceBookId===null;
+      });
+      const extract=button('extract','从已有世界书抽取骨架',()=>replaceSkeleton('book'),false,sourceBookId===null);
+      const card=select('cardId',p.cardId,workOptions(lib().characters),value=>{
+        const prior=chosenCard()?.name;
+        p.cardId=find(lib().characters,value)?.id ?? null;
+        for(const r of p.rows)if(r.source==='preset' && !r.locked && r.state!=='done')
+          for(const pair of r.replacements)if(!pair.to || pair.to===prior)pair.to=chosenCard()?.name || '';
+        repaint();
+      });
+      const title=textField('title','世界书名称',p);title.querySelector('input').readOnly=!!target;
+      body.append(grid(title,field('目标角色卡',card)));
+      if(target)body.append(node('p','bp-muted',tr('bp.expand',{count:target.entries.length})));
+      body.append(group('bp-box',grid(field('蓝图骨架',skeleton),field('骨架来源书',source),actions(extract)),
+        authored('p','bp-muted',p.rows.map(r=>r.comment).slice(0,12).join(' · ')+(p.rows.length>12?' …':''))),
+        grid(textField('overview','本次世界观总纲',p,4),textField('cast','角色名单',p,4)));
+      const models=grid(picker(p,'profileId'),
+        check('relayEnabled','两段接力（起草模型 → 润色模型）',p.relayEnabled,value=>{p.relayEnabled=value;repaint();}));
+      if(p.relayEnabled)models.append(picker(p,'polishProfileId','润色模型'));
+      body.append(models,materialList(),scope());
+      if(p.skeleton==='book'){
+        const choices=inheritChoices();if(choices)body.append(choices);
+      }
+      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',generateOutline,true));
+    }
+    async function generateOutline(){
+      if(running())return;
+      const request=new AbortController();outlineRequest=request;report();paint();
+      try{
+        await core().outline(p,lib(),request.signal);
+        if(dialog.open && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
+      }catch(e){if(!request.signal.aborted)report(e);}
+      finally{outlineRequest=null;if(dialog.open)paint();}
+    }
+
+    function numberField(r,key,label){
+      const input=authored('input');input.type='number';input.step='1';
+      if(key==='depth')input.min='0';
+      input.dataset.bpField=key;input.value=r[key];
+      input.oninput=()=>{
+        if(!input.validity.valid || !Number.isSafeInteger(input.valueAsNumber))return;
+        r[key]=input.valueAsNumber;dirty=true;persist();
+      };
+      input.onchange=()=>{input.value=r[key];};
+      return field(label,input);
+    }
+    function keyField(r,key,label){
+      const state={[key]:r[key].join('，')};
+      return textField(key,label,state,0,value=>{r[key]=value.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean);});
+    }
+    function mappings(host,r){
+      for(const pair of r.replacements){
+        const from=textField('from','旧名或旧词',pair),to=textField('to','新名或新词',pair);
+        from.querySelector('input').maxLength=to.querySelector('input').maxLength=256;
+        host.append(from,to,button('drop-name','删除',()=>{
+          r.replacements=r.replacements.filter(item=>item!==pair);repaint();
+        }));
+      }
+      host.append(button('add-name','添加换名规则',()=>{
+        r.replacements.push({from:'',to:''});repaint();
+      },false,r.replacements.length>=128));
+    }
+    function bindPreset(r){
+      root.TAAuthoringPresetsPanel.open({cardId:p.cardId,bookId:p.bookId,profileId:p.profileId,onSelect:preset=>{
+        if(!dialog.open || !p.rows.includes(r) || r.state==='done' || r.locked)return;
+        try{core().attachPreset(r,preset,chosenCard());repaint();}
+        catch(e){report(e);}
+      }});
+    }
+    function changeSource(r,source){
+      if(source===r.source || r.locked || r.state==='done')return;
+      Object.assign(r,{source,referenceId:null,presetId:null,sourceNames:[],replacements:[],adaptMode:'local',
+        state:'idle',error:'',warning:''});
+      if(source==='inherit' || source==='preset')r.sourceNames=lib().characters
+        .filter(c=>same(root.TAEntryImpact.cardBook(c),r.sourceBookId)).map(c=>c.name).filter(Boolean);
+      if(source==='preset'){
+        if(r.modelMode==='relay')r.modelMode='default';
+        if(!r.replacements.length)r.replacements=r.sourceNames.map(from=>({from,to:chosenCard()?.name || ''}));
+      }
+      repaint();
+    }
+    function sourceControls(host,r){
+      const choices={...sources};
+      if(r.sourceEntryId===null)delete choices.inherit;
+      const menu=select('source',r.source,labels(choices),value=>changeSource(r,value));
+      const done=r.state==='done';menu.disabled=done;
+      host.append(field('写法来源',menu));
+      if(r.source==='verbatim'){
+        const choices=materials();
+        const reference=select('referenceId',r.referenceId,workOptions(choices),value=>{
+          const choice=find(choices,value);
+          try{
+            if(choice){
+              const priority=root.TAWritingReferences.priority(choice.selection || {});
+              const selection=material(choice,priority==='verbatim-patch'?priority:'verbatim');
+              p.materials=p.materials.filter(item=>!same(item.id,choice.id)).concat(selection);
+              r.sourceNames=(selection.replacements || []).map(pair=>pair.from);
+              if(!r.comment)r.comment=choice.name;
+            }else r.sourceNames=[];
+            r.referenceId=choice?.id ?? null;repaint();
+          }catch(e){reference.value=String(r.referenceId ?? '');report(e);}
+        });
+        reference.disabled=done;host.append(field('直插档案',reference));
+      }
+      if(r.source==='preset'){
+        let preset;
+        try{preset=core().presetFor(lib(),r);}catch(e){report(e);}
+        if(preset)host.append(authored('strong',null,preset.name));
+        host.append(button('preset','规则与人设预设库',()=>bindPreset(r),false,done),
+          field('改配方式',select('adaptMode',r.adaptMode,labels({local:'本地变量替换',ai:'语义智能改配'}),value=>{
+            r.adaptMode=value;repaint();
+          })));
+        mappings(host,r);
+      }
+      if(r.source==='inherit')mappings(host,r);
+      if(r.source==='ai_write' || r.source==='preset' && r.adaptMode==='ai')modeControls(host,r);
+    }
+    function tableRow(r,i){
+      const marker=actions(node('strong',null,String(i+1)),check('selected','启用',r.selected,on=>{
+        r.selected=on;persist();
+      }));
+      const move=by=>{
+        const at=p.rows.indexOf(r);p.rows.splice(at,1);p.rows.splice(at+by,0,r);repaint();
+      };
+      const remove=async()=>{
+        if(r.locked || r.content && !await confirm('删除','移除这个槽位及其正文？'))return;
+        p.rows=p.rows.filter(item=>item!==r);repaint();
+      };
+      const identity=group('bp-cell',marker,textField('category','分组',r),textField('comment','条目名',r),
+        actions(button('up','上移',()=>move(-1),false,i===0),button('down','下移',()=>move(1),false,i===p.rows.length-1),
+          button('remove','删除',remove,false,r.locked)));
+      const trigger=group('bp-cell',check('constant','常驻',r.constant,on=>{r.constant=on;persist();}),
+        keyField(r,'keys','主关键词'),keyField(r,'secondaryKeys','次关键词'),
+        field('注入位置',select('position',r.position,root.TAFormats.POSITIONS.map(s=>[s.id,tr(s.label)]),value=>{
+          r.position=value;repaint();
+        })),actions(numberField(r,'depth','注入深度 @D'),numberField(r,'order','顺序')));
+      if(r.position==='outlet')trigger.append(textField('outletName','出口名称',r));
+      const detail=group('bp-cell',field('字数档位',select('length',r.length,labels(lengths),value=>{
+        r.length=value;persist();
+      })),textField('summary','内容提要',r,4));
+      const origin=group('bp-cell');sourceControls(origin,r);
+      const line=group('bp-row',identity,trigger,detail,origin);line.dataset.bpRow=r.id;
+      slots.set(r,line);
+      if(r.locked){
+        for(const el of line.querySelectorAll('input,button,select,textarea'))if(!el.matches('[data-bp-field="selected"],[data-bp="up"],[data-bp="down"]'))el.disabled=true;
+        identity.append(node('small','bp-muted',tr('只读锁已开启')));
+      }
+      return line;
+    }
+    // A book-sized plan must be easy to navigate even when rows have
+    // unequal heights. Resolve the live row, including after queue repaints.
+    function directoryJump(list){
+      if(list.length<8)return;
+      const title=tr('跳转到蓝图条目');
+      const jump=select('jump','',[['',title],...list.map((r,i)=>[r.id,String(i+1)])],id=>{
+        const target=slots.get(find(list,id));
+        if(!target)return;
+        jump.value='';
+        target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'});
+      });
+      jump.setAttribute('aria-label',title);
+      const refresh=()=>list.forEach((r,i)=>{
+        const name=[String(i+1),r.category,r.comment,r.state==='error'?tr('精写失败'):''].filter(Boolean).join(' · ');
+        if(jump.options[i+1].textContent!==name)jump.options[i+1].textContent=name;
+      });
+      jump.onpointerdown=jump.onfocus=refresh;refresh();
+      const bar=actions(jump);bar.classList.add('bp-jump');
+      if(p.step===2){
+        const toggle=check('all','勾选全部条目',false,on=>{
+          for(const r of list){
+            r.selected=on;slots.get(r).querySelector('[data-bp-field="selected"]').checked=on;
+          }
+          persist();
+        });
+        const update=()=>{
+          const total=selected().length;
+          toggle.firstChild.checked=total===list.length;
+          toggle.firstChild.indeterminate=total>0 && total<list.length;
+        };
+        update();bar.append(toggle);
+        body.querySelector('.bp-table').onchange=event=>{
+          if(event.target.dataset.bpField==='selected')update();
+        };
+      }
+      body.prepend(bar);
+    }
+    function table(){
+      const controls=actions(button('add','新增槽位',()=>{
+        const next=core().row({order:100+p.rows.length*10});p.rows.push(next);repaint();
+        body.querySelector('.bp-row:last-child [data-bp-field="comment"]')?.focus();
+      }),button('outline','生成目录蓝图',generateOutline));
+      body.append(controls,scope(),group('bp-table',...p.rows.map(tableRow)));
+      directoryJump(p.rows);
+      footer.append(button('back','上一步',()=>navigate(1)),button('review','逐条精写',()=>navigate(3)),
+        button('start','开始按蓝图精写',run,true));
+    }
+
+    function oldNames(r){
+      const list=core().residues(r);
+      if(!list.length)return node('span');
+      const names={comment:'条目名',category:'分组',content:'正文',keys:'主关键词',secondaryKeys:'次关键词'};
+      const info=authored('p','bp-warning',tr('旧名残留')+' · '+list.map(hit=>
+        tr(names[hit.field])+' '+hit.from+' @'+(hit.start+1)).join(' · '));
+      info.setAttribute('role','alert');return info;
+    }
+    function queueItem(r,index){
+      const pending=queue.pending(r),busy=r.state==='running' || pending,done=r.state==='done';
+      const row=node('article','bp-queue-item');row.dataset.bpRow=r.id;row.dataset.state=r.state;
+      const stateText=()=>tr(pending?'等待重写':{idle:'等待精写',done:'已完成',running:'精写中',error:'精写失败'}[r.state]);
+      const state=node('span','bp-muted',tr(sources[r.source])+' · '+stateText());
+      const heading=authored('strong',null,(index+1)+' · '+r.comment);
+      const head=actions(heading,state);
+      const lock=root.TAWorkLocks.button('bp','lock',r.locked,r.comment,false);
+      lock.disabled=busy || !done;
+      lock.onclick=()=>{r.locked=!r.locked;changed(r);};
+      head.append(lock);row.append(head);
+      if(r.error || r.warning){
+        const reason=authored('p','bp-warning',tr(r.error || r.warning));reason.setAttribute('role','alert');
+        if(r.error)reason.dataset.bpError='';
+        row.append(reason);
+        if(r.draft && !r.polished)row.append(node('p','bp-muted',tr('润色未完成，起草底稿已保留。')));
+      }
+      if(r.draft && r.polished){
+        const versions=actions();
+        for(const [key,label] of [['draft','起草底稿'],['polished','润色终稿']]){
+          const switcher=button(key,label,async()=>{
+            if(r.version==='manual' && !await confirm(label,'切换版本会替换当前手改正文。'))return;
+            core().version(r,key);changed(r);
+          },false,busy || r.locked || r.version===key);
+          switcher.setAttribute('aria-pressed',String(r.version===key));versions.append(switcher);
+        }
+        row.append(versions);
+      }
+      const hits=group('bp-residues',oldNames(r));
+      const content=textField('content','正文',r,done?6:2,value=>{
+        core().edit(r,value);hits.replaceChildren(oldNames(r));progressText();
+        row.querySelector('[data-bp-error]')?.remove();
+        lock.disabled=r.state!=='done';row.dataset.state=r.state;
+        state.textContent=tr(sources[r.source])+' · '+stateText();
+        if(!queue.running)queueFooter();
+      });
+      content.querySelector('textarea').readOnly=busy || r.locked;
+      row.append(hits);
+      if(r.source==='preset'){
+        try{
+          const preset=core().presetFor(lib(),r);
+          if(preset){
+            const before=authored('textarea');before.value=preset.content;before.rows=6;before.readOnly=true;
+            row.append(grid(field('预设原文',before),content));
+          }else row.append(content);
+        }catch{row.append(content);}
+        const pairs=r.replacements.filter(pair=>pair.from && pair.to);
+        if(pairs.length && core().residues(r).length)row.append(button('repair','替换残留旧名',()=>{
+          if(r.locked || r.state==='running')return;
+          const replace=value=>root.TAWritingReferences.replaceNames(value,pairs);
+          core().edit(r,replace(r.content));
+          r.comment=replace(r.comment);r.category=replace(r.category);
+          r.keys=r.keys.map(replace);r.secondaryKeys=r.secondaryKeys.map(replace);changed(r);
+        },false,r.locked || busy));
+      }else row.append(content);
+      const options=group('bp-grid');
+      const ai=r.source==='ai_write' || r.source==='preset' && r.adaptMode==='ai';
+      if(ai){
+        options.append(textField('instruction','单条批注',r,2));
+        const model=group('bp-models');modeControls(model,r);options.append(model);
+      }
+      const rewrite=button('rewrite',ai?'换模型或单条重写':'重新套用',()=>run(r));
+      options.append(actions(rewrite));
+      if(busy || r.locked)for(const el of options.querySelectorAll('button,input,textarea,select'))el.disabled=true;
+      row.append(options);
+      slots.set(r,row);return row;
+    }
+    function progressText(){
+      const list=selected();
+      progress.textContent=tr('bp.progress',{count:list.filter(r=>r.state==='done').length,total:list.length,
+        failed:list.filter(r=>r.state==='error').length});
+    }
+    function queueFooter(){
+      footer.replaceChildren();
+      if(queue.running)footer.append(
+        button('pause',queue.paused?'继续':'暂停',()=>{
+          if(queue.paused)queue.resume();else queue.pause();queueFooter();
+        }),button('stop','停止',()=>queue.stop(),true));
+      else footer.append(button('back','上一步',()=>navigate(2)),
+        button('start','开始按蓝图精写',run,true,!selected().some(r=>r.state==='idle')),
+        button('check','本地快速体检',()=>navigate(4),false,!selected().length));
+    }
+    function drawQueue(){
+      progressText();
+      const list=selected();
+      body.append(progress,scope(),...list.map(queueItem));
+      directoryJump(list);
+      queueFooter();
+    }
+    function changed(r){
+      if(!dialog.open)return;
+      persist();
+      if(p.step!==3)return;
+      const previous=slots.get(r);
+      if(previous)previous.replaceWith(queueItem(r,selected().indexOf(r)));
+      progressText();queueFooter();
+      for(const b of nav.querySelectorAll('button'))b.disabled=running();
+    }
+    async function run(one){
+      const row=one && p.rows.includes(one)?one:null;
+      if(!row && !selected().length){report('先勾选要精写的条目。');return;}
+      report();
+      if(p.step!==3)navigate(3);
+      try{
+        if(row)await queue.rewrite(row.id);
+        else await queue.run();
+      }catch(e){report(e);}
+    }
+
+    function checks(){
+      const result=core().health(p,lib()),card=chosenCard(),bound=card && root.TAEntryImpact.cardBook(card);
+      const list=selected();
+      const box=(key,items)=>{
+        const section=group('bp-box',node('h3',null,tr(key)+' · '+items.length));
+        if(items.length)section.append(...items.map(text=>authored('p','bp-warning',text)));
+        return section;
+      };
+      body.append(node('p','bp-muted',tr('bp.totals',result)),
+        grid(box('孤岛死条目',result.orphans),box('主关键词撞车',result.collisions.map(hit=>hit.key+' · '+hit.comments.join(' / '))),
+          box('旧名残留',result.warnings.map(hit=>hit.comment+' · '+hit.from+' @'+(hit.start+1)))));
+      if(result.unfinished)body.append(node('p','bp-warning',tr('bp.unfinished',{count:result.unfinished})));
+      const unresolved=list.some(r=>r.source==='preset' && core().residues(r).length);
+      if(unresolved)
+        body.append(node('p','bp-warning',tr('请先处理预设中残留的旧名。')));
+      const preview=group('bp-box',authored('h3',null,p.title));
+      for(const r of list){
+        const item=node('details');
+        item.append(authored('summary',null,[r.comment,r.locked?tr('已锁定'):''].filter(Boolean).join(' · ')),
+          authored('pre',null,r.content));preview.append(item);
+      }
+      body.append(preview);
+      let binding=bound!=null?'':card?'replace':'keep';
+      const save=button('commit','收入资料库',()=>apply(binding,bound),true);
+      const update=()=>{
+        save.disabled=unresolved || !list.length || !!result.unfinished || !target && !binding;
+        save.textContent=tr(target?'合并追加到当前世界书':
+          binding==='keep'?'收入资料库':'收入资料库并绑定角色卡');
+      };
+      if(card && !target){
+        const modes=bound!=null?[['',tr('请选择更新绑定或保留原绑定。')],['replace',tr('更新绑定为新书')],['keep',tr('保留原绑仅入库')]]:
+          [['replace',tr('将新世界书关联到角色卡')],['keep',tr('仅收入资料库')]];
+        body.append(authored('strong',null,card.name),field('角色卡绑定',select('bind',binding,modes,value=>{
+          binding=value;update();
+        })));
+        if(bound!=null)body.append(authored('p','bp-muted',tr('当前世界书')+' · '+(find(lib().worldBooks,bound)?.name ?? bound)));
+      }
+      update();footer.append(button('back','上一步',()=>navigate(3)),save);
+    }
+    async function apply(bind,expectedBinding){
+      if(running() || receipt)return;
+      report();saving=true;dialog.inert=true;
+      try{
+        receipt=await core().commit(p,{bind,expectedBinding});
+        committed=true;
+        try{core().clear(p);storageNotice.hidden=true;}catch(e){report(e);}
+      }catch(e){report(e);}
+      finally{dialog.inert=false;saving=false;paint();}
+    }
+    async function undo(){
+      if(running() || !receipt)return;
+      report();saving=true;dialog.inert=true;
+      try{
+        await core().undo(receipt);
+        receipt=null;persist();
+      }catch(e){report(e);}
+      finally{dialog.inert=false;saving=false;paint();}
+    }
+    function paint(){
+      slots.clear();
+      const top=body.scrollTop;
+      body.replaceChildren();nav.replaceChildren();footer.replaceChildren();
+      if(receipt){
+        body.append(node('h3',null,tr('蓝图已收入资料库')),authored('p',null,p.title));
+        footer.append(button('undo','撤销蓝图入库',undo),button('finish','完成',requestClose,true));
+        return;
+      }
+      for(const [i,key] of steps.entries()){
+        const item=button('step',key,()=>navigate(i+1),false,running());
+        item.textContent=(i+1)+' · '+tr(key);item.dataset.bpStep=i+1;
+        if(i+1===p.step)item.setAttribute('aria-current','step');nav.append(item);
+      }
+      if(outlineRequest){
+        body.append(node('p','bp-muted',tr('正在生成目录蓝图…')));
+        footer.append(button('stop','停止',()=>outlineRequest?.abort()));return;
+      }
+      if(p.step===1)footer.append(button('clear','清空另起',fresh));
+      try{
+        [setup,table,drawQueue,checks][p.step-1]();
+      }catch(e){
+        report(e);
+        if(!footer.querySelector('[data-bp="clear"]'))footer.append(button('clear','清空另起',fresh));
+      }
+      body.scrollTop=top;
+    }
+    try{restorable=core().load();}
+    catch(e){report(e);offerRecovery();return dialog;}
+    if(restorable)offerRecovery();else start();
+    return dialog;
+  }
+  root.TAWorldBlueprintPanel={open,mountStudio};
 })(globalThis);

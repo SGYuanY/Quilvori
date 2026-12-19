@@ -1246,6 +1246,8 @@ const {
   deliverRecoveredModule, resolveCreationIssue,
   generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
 } = createStudioBatches(studioSession);
+const creationAuthoringOptions=s=>({cardId:s.creationReferences.cardId,bookId:s.creationReferences.bookId,overview:s.brief,
+  writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId});
 
 // Propose, inspect and apply changes to existing work and individual draft fields.
 function createStudioEdits(ctx) {
@@ -2467,6 +2469,9 @@ function createStudioRenderer(ctx) {
       const show=()=>{polish.hidden=hint.hidden=!check.checked;};
       check.onchange=()=>{s.relayEnabled=check.checked;show();persist();};
       show();row.append(label,polish,hint);
+      const tools=document.createElement('div');tools.className='row qv-authoring-tools';
+      root.TAWorldBlueprintPanel.mountStudio(tools,()=>creationAuthoringOptions(s),s.busy);
+      stage.querySelector('.ai-create').prepend(tools);
     }
     stage.querySelector('#ai-model-details').before(row);
   }

@@ -1,0 +1,620 @@
+/// <reference lib="dom" />
+// A blueprint stores editable slots and selected text, never library objects or provider configurations.
+(() => {
+  type Id = string | number;
+  type Pair = {from:string; to:string};
+  type Entry = LibraryEntry & {id:Id};
+  type Book = Omit<LibraryBook,'id'|'entries'> & {id:Id; entries:Entry[]};
+  type Card = LibraryCard & {id:Id; embeddedBookId?:Id|null; statusBar?:{bookId?:Id; worldEntryId?:Id}};
+  type Passage = {key:string; label:string; text:string; leading?:string; separator?:string; trailing?:string};
+  type Document = {id:Id; name:string; edition:string; parts:Passage[]};
+  type Selection = Document & {priority?:string; anchor?:boolean; patchedText?:string; note:string; replacements?:Pair[]};
+  type Library = {characters:Card[]; worldBooks:Book[]; writingReferences:Document[]};
+  type Material = {name:string; parts:{label:string; text:string}[]};
+  type Preset = {id:Id; name:string; sourceNames:string[]; entryMeta?:LibraryEntry};
+  type Size = 'short'|'standard'|'deep';
+  type Spec = {category:string; comment:string; constant:boolean; keys:string[]; position:string; depth:number;
+    order:number; length:Size; summary:string};
+  type Row = Spec & {
+    id:Id; selected:boolean; enabled:boolean; secondaryKeys:string[]; selective:boolean; outletName:string;
+    source:'ai_write'|'verbatim'|'inherit'|'preset'; sourceBookId:Id|null; sourceEntryId:Id|null; referenceId:Id|null;
+    presetId:Id|null; adaptMode:'local'|'ai'; replacements:Pair[]; sourceNames:string[];
+    modelMode:'default'|'single'|'relay'; profileId:string; polishProfileId:string; instruction:string;
+    locked:boolean; state:'idle'|'running'|'done'|'error'; error:string; warning:string;
+    content:string; draft:string; polished:string; version:'draft'|'polished'|'manual';
+  };
+  type Project = {id:Id; owner:string; title:string; overview:string; cast:string; skeleton:string;
+    cardId:Id|null; bookId:Id|null; profileId:string; relayEnabled:boolean; polishProfileId:string;
+    materials:Selection[]; rows:Row[]; step:number};
+  type Target = ['worldBooks',Book]|['characters',Card];
+  type Operation = {kind:'add';path:['worldBooks'];value:Book}
+    |{kind:'add-entry';path:['worldBooks'];id:Id;value:Entry}
+    |{kind:'set';path:['characters'];id:Id;field:'embeddedBookId';before?:Id|null;after:Id};
+  type Receipt = {owner:string; bookId:Id; previousBookId?:Id; operations:Operation[]};
+  type Context = {current:{count?:number}};
+  type Result = {rows:Spec[]}|{content:string};
+  type Task = 'world-blueprint:outline'|'world-blueprint:entry';
+  const app=globalThis as typeof globalThis & {
+    TAStore:{
+      idKey(id:unknown):string|undefined; sameId(a:unknown,b:unknown):boolean;
+      byId<T extends {id:Id}>(list:T[],id:unknown):T|null;
+      uid(prefix:string):string; legacyIdentity?():string; sameValue(a:unknown,b:unknown):boolean;
+    };
+    TALibraryDB?:{identity?():string};
+    TAI18n?:{t(key:string):string};
+    TAUI:{state:{lib:Library;replyReference?:{bookId?:Id}}};
+    TAFormats:{POSITIONS:{id:string}[]};
+    TAWorkLocks:{locked(row:Row|Entry):boolean};
+    TAEntryImpact:{
+      cardBook(card:Card):Id|undefined;
+      referencesEntries(lib:Library,bookId:Id,ids:Id[],reply?:unknown):boolean;
+    };
+    TAHistory:{commitWorks(next:Library,targets:Target[],options:{reason:string;recordChanges:true}):Promise<void>};
+    NIJANAI:{undo(next:Library,receipt:Receipt):void};
+    TAContext:{estimate(text:string):{chars:number;tokens:number}};
+    NIJANModel:{
+      runTask(task:string,input:unknown,options:{signal:AbortSignal; profileId:string; label:string}):Promise<unknown>;
+      requestLimit?(context?:number,profileId?:string):number;
+      capabilities?(id:string):{context?:number};
+    };
+    TAWritingSourceSession:{
+      snapshot(list:Selection[]):Selection[];
+      select(doc:Document,keys:string[],options:{priority:string}):Selection;
+      maskPins<T>(input:T,list:Selection[]):T;
+    };
+    TAWritingReferences:{
+      priority(material:Selection):string;
+      isPin(material:Selection):boolean;
+      pinParts(doc:Document,parts:Passage[]):Passage[];
+      pinText(material:Selection):string;
+      pinSummary(text:string,note?:string):string;
+      replaceNames(text:string,pairs:Pair[]):string;
+      scanOldNames(text:string,pairs:Pair[],limit:number):{from:string;start:number;end:number}[];
+      validOptions(options:{replacements:Pair[]}):boolean;
+    };
+    TAAuthoringPresets:{
+      byId(lib:Library,id:Id):Preset|undefined;
+      fromEntry(entry:Entry,sourceNames:string[]):Preset;
+      adapt(preset:Preset,options:{mode:'local'|'ai';replacements:Pair[];card?:Card;book?:Book;references:Material[];
+        profileId:string;signal:AbortSignal;instruction:string}):Promise<{
+          adaptedContent:string; adaptedKeys:string[]; adaptedSecondaryKeys:string[];
+        }>;
+    };
+  };
+  const store=()=>app.TAStore;
+  const owner=()=>app.TALibraryDB?.identity?.() ?? store().legacyIdentity?.() ?? '';
+  const validId=(id:unknown):id is Id=>store().idKey(id)!==undefined;
+  const tr=(key:string)=>app.TAI18n?.t(key) ?? key;
+  const object=(value:unknown):value is Record<string,unknown>=>!!value && typeof value==='object' && !Array.isArray(value);
+  const text=(value:unknown):value is string=>typeof value==='string' && !/[\ud800-\udfff]/u.test(value);
+  const filled=(value:unknown):value is string=>text(value) && value.trim().length>0;
+  const strings=(value:unknown):value is string[]=>Array.isArray(value) && value.every(text);
+  const size=(value:unknown):value is Size=>value==='short' || value==='standard' || value==='deep';
+  const position=(value:unknown):value is string=>app.TAFormats.POSITIONS.some(p=>p.id===value);
+  const stale='资料库已变化，请重新打开。',invalid='蓝图目录或正文格式不正确，请重试。';
+  const missing='找不到这行的来源，请重新选择。',locked='只读锁已开启';
+  function requireValue(condition:unknown,key=invalid):asserts condition {
+    if(!condition)throw Error(key);
+  }
+  function checkOwner(project:{owner:string}){
+    requireValue(project.owner===owner(),stale);
+  }
+  function targets(project:Project,library:Library){
+    checkOwner(project);
+    const card=store().byId(library.characters,project.cardId),book=store().byId(library.worldBooks,project.bookId);
+    requireValue((project.cardId===null || card) && (project.bookId===null || book),stale);
+    return {card,book};
+  }
+  function row(input:Partial<Row>={}):Row {
+    return {
+      id:input.id ?? store().uid('slot'),selected:input.selected!==false,
+      category:input.category ?? '',comment:input.comment ?? '',constant:input.constant===true,
+      keys:[...input.keys ?? []],secondaryKeys:[...input.secondaryKeys ?? []],
+      enabled:input.enabled!==false,selective:input.selective===true,outletName:input.outletName ?? '',
+      position:input.position ?? 'before_char',depth:input.depth ?? 4,order:input.order ?? 100,
+      length:input.length ?? 'standard',summary:input.summary ?? '',source:input.source ?? 'ai_write',
+      sourceBookId:input.sourceBookId ?? null,sourceEntryId:input.sourceEntryId ?? null,
+      referenceId:input.referenceId ?? null,presetId:input.presetId ?? null,adaptMode:input.adaptMode ?? 'local',
+      replacements:(input.replacements ?? []).map(({from,to})=>({from,to})),sourceNames:[...input.sourceNames ?? []],
+      modelMode:input.modelMode ?? 'default',profileId:input.profileId ?? '',polishProfileId:input.polishProfileId ?? '',
+      instruction:input.instruction ?? '',locked:input.locked===true,state:input.state ?? 'idle',
+      content:input.content ?? '',draft:input.draft ?? '',polished:input.polished ?? '',version:input.version ?? 'manual',
+      error:input.error ?? '',warning:input.warning ?? '',
+    };
+  }
+  function skeletons(){
+    const groups=[
+      ['solo','单主角深度精雕',['世界总纲','核心关系','日常场景','情感进阶','私密机制']],
+      ['ensemble','多角色群像大世界',['世界观规则','势力地标','核心主角群','配角群像','事件节点']],
+      ['rules','规则与机制扩展包',['核心公理','数值规则','触发机制','边界条款']],
+    ] as const;
+    return groups.map(([id,name,labels])=>({id,name:tr(name),rows:labels.map((key,i)=>{
+      const label=tr(key);
+      return row({category:label,comment:label,constant:i===0,keys:i?[label]:[],order:100+i*10});
+    })}));
+  }
+  function project(input:Partial<Project>={}):Project {
+    return {id:input.id ?? store().uid('blueprint'),owner:input.owner ?? owner(),step:input.step ?? 1,
+      skeleton:input.skeleton ?? 'solo',title:input.title ?? '',overview:input.overview ?? '',cast:input.cast ?? '',
+      cardId:input.cardId ?? null,bookId:input.bookId ?? null,profileId:input.profileId ?? '',
+      relayEnabled:input.relayEnabled===true,polishProfileId:input.polishProfileId ?? '',
+      materials:app.TAWritingSourceSession.snapshot(input.materials ?? []),
+      rows:input.rows?.map(row) ?? skeletons()[0]!.rows};
+  }
+  function metadata(e:LibraryEntry){
+    return {category:e.category ?? '',constant:!!e.constant,position:e.position ?? 'before_char',
+      depth:e.depth ?? 4,order:e.order ?? 100,keys:[...e.keys ?? []],secondaryKeys:[...e.secondaryKeys ?? e.secondary_keys ?? []],
+      enabled:e.enabled!==false,selective:!!e.selective,outletName:e.outletName ?? ''};
+  }
+  function extract(library:Library,bookId:Id){
+    const book=store().byId(library.worldBooks,bookId);
+    requireValue(book,missing);
+    const sourceNames=library.characters.filter(c=>store().sameId(app.TAEntryImpact.cardBook(c),book.id))
+      .map(c=>c.name).filter(filled);
+    return book.entries.map(e=>row({...metadata(e),comment:e.comment || e.category || tr('未命名'),
+      sourceBookId:book.id,sourceEntryId:e.id,sourceNames}));
+  }
+  function attachPreset(slot:Row,preset:Preset,card?:Card){
+    requireValue(!slot.locked && slot.state!=='running',locked);
+    const sourceNames=[...preset.sourceNames];
+    Object.assign(slot,{...preset.entryMeta?metadata(preset.entryMeta):{},source:'preset',presetId:preset.id,
+      comment:slot.comment || preset.name,sourceNames,
+      replacements:sourceNames.map(from=>({from,to:card?.name ?? ''}))});
+  }
+  function selectDocument(doc:Document,priority='normal'){
+    return app.TAWritingSourceSession.select(doc,doc.parts.map(part=>part.key),{priority});
+  }
+
+  // Only the nine literary/injection fields can come from an outline. The model
+  // cannot choose a source, a profile, a lock, an ID, or a write destination.
+  const specFields=['category','comment','constant','keys','position','depth','order','length','summary'];
+  function validSpec(v:unknown){
+    return object(v) && text(v.category) && text(v.comment) && typeof v.constant==='boolean' && strings(v.keys)
+      && position(v.position) && Number.isSafeInteger(v.depth) && Number(v.depth)>=0 && Number.isSafeInteger(v.order)
+      && size(v.length) && text(v.summary);
+  }
+  function validate(task:Task,raw:unknown,input?:Context):Result {
+    requireValue(object(raw) && Object.keys(raw).length===1);
+    if(task==='world-blueprint:entry'){
+      requireValue(filled(raw.content));
+      return {content:raw.content};
+    }
+    const count=input?.current?.count;
+    requireValue(task==='world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length>0 &&
+      raw.rows.length<=12 && (count===undefined || raw.rows.length===count));
+    const rows=raw.rows.map((v:unknown)=>{
+      requireValue(object(v) && Object.keys(v).every(key=>specFields.includes(key)) && validSpec(v) &&
+        filled(v.comment) && v.comment.length<=256 && filled(v.category) && v.category.length<=256 &&
+        filled(v.summary) && v.summary.length<=1000 && strings(v.keys) && v.keys.length<=32 &&
+        v.keys.every(k=>filled(k) && k.length<=256));
+      return v as Spec;
+    });
+    return {rows};
+  }
+  function slotSpec(r:Row,slot:number){
+    const {category,comment,constant,keys,position,depth,order,length,summary,source}=r;
+    return {slot,category,comment,constant,keys:[...keys],position,depth,order,length,summary,source};
+  }
+  function pinFor(p:Project,lib:Library,id:Id|null){
+    const attached=store().byId(p.materials,id),doc=store().byId(lib.writingReferences,id);
+    if(!attached)return doc && selectDocument(doc,'verbatim');
+    if(app.TAWritingReferences.isPin(attached))return attached;
+    // A row can explicitly promote an ordinary selection. Retain its exact
+    // selected passages, and recover spacing only from the same source edition.
+    const parts=doc && doc.edition===attached.edition
+      ? app.TAWritingReferences.pinParts(doc,attached.parts) : attached.parts;
+    return {...attached,priority:'verbatim',parts};
+  }
+  function materials(p:Project,lib:Library){
+    const selected=new Map(p.materials.map(item=>[store().idKey(item.id),item]));
+    for(const r of p.rows)if(r.source==='verbatim' && r.selected){
+      const pin=pinFor(p,lib,r.referenceId);
+      if(pin)selected.set(store().idKey(pin.id),pin);
+    }
+    return [...selected.values()];
+  }
+  function references(list:Selection[]):Material[]{
+    return list.filter(m=>!app.TAWritingReferences.isPin(m)).map(m=>({
+      name:m.name,parts:m.parts.map(({label,text})=>({label,text})),
+    }));
+  }
+  // Explicit projections exclude images, file links, credentials and editor-only metadata.
+  function cardText(card:Card){
+    const {id,name,description,personality,scenario,first_mes,mes_example,system_prompt,post_history_instructions}=card;
+    return {id,name,description,personality,scenario,first_mes,mes_example,system_prompt,post_history_instructions};
+  }
+  function prefix(p:Project,lib:Library,slots:Row[],index:number,profileId:string,current?:unknown){
+    const {card,book}=targets(p,lib);
+    const existing=(book?.entries ?? []).map(e=>({category:e.category,comment:e.comment,keys:e.keys,
+      constant:!!e.constant,position:e.position,depth:e.depth,order:e.order,enabled:e.enabled!==false}));
+    const list=materials(p,lib),included=new Set(slots);
+    const retained=p.rows.flatMap((r,i)=>r.selected && !included.has(r)?[slotSpec(r,i+1)]:[]);
+    const reference={title:p.title,overview:p.overview,cast:p.cast,existing,retained,directory:slots.map((r,i)=>slotSpec(r,i+1)),
+      references:references(list),priorEntries:[] as {slot:number;comment:string;content?:string;summary?:string}[]};
+    const input={...card?{card:cardText(card)}:{},reference};
+    const tokenWindow=app.NIJANModel.capabilities?.(profileId)?.context;
+    const ceiling=app.NIJANModel.requestLimit?.(undefined,profileId) ?? 350000;
+    const used=JSON.stringify({...input,current});
+    let budget=Math.max(0,Math.floor((ceiling-used.length)*0.7));
+    if(tokenWindow && tokenWindow>0){
+      const output=slots[index]?.length==='deep'?6144:4096;
+      const available=tokenWindow-app.TAContext.estimate(used).tokens-output;
+      budget=Math.min(budget,Math.max(0,Math.floor(available/1.5)));
+    }
+    const prior=slots.slice(0,index).flatMap((r,i)=>r.state==='done'?[{r,slot:i+1}]:[]);
+    // Reserve room for every summary first, then promote the most recent entries
+    // that still fit. A local verbatim pin is represented only by its short note.
+    const compact=prior.map(({r,slot})=>{
+      const summary=r.source==='verbatim' ? app.TAWritingReferences.pinSummary(r.content,r.summary) :
+        (r.summary || r.content).slice(0,240).replace(/[\ud800-\udbff]$/u,'');
+      return {slot,comment:r.comment,summary};
+    });
+    // Keep the whole directory above even when an unusually small profile
+    // cannot also fit all the summaries. Favor the nearest finished entries.
+    const cost=(value:unknown)=>JSON.stringify(value).length+1;
+    const chosen=new Map<number,typeof reference.priorEntries[number]>();
+    for(let i=compact.length-1;i>=0;i--){
+      const summary=compact[i]!,size=cost(summary);
+      if(size>budget)continue;
+      chosen.set(i,summary);budget-=size;
+    }
+    for(let i=prior.length-1;i>=0;i--){
+      const {r,slot}=prior[i]!,summary=chosen.get(i);
+      if(r.source==='verbatim' || !summary)continue;
+      const available=budget+cost(summary);
+      if(r.content.length>available)continue;
+      const full={slot,comment:r.comment,content:r.content},size=cost(full);
+      if(size<=available){chosen.set(i,full);budget=available-size;}
+    }
+    reference.priorEntries=[...chosen.values()].reverse();
+    return app.TAWritingSourceSession.maskPins(input,list);
+  }
+  async function outline(p:Project,lib:Library,signal=new AbortController().signal){
+    const slots=p.rows.filter(r=>r.selected && r.source==='ai_write' && r.state!=='done' && !r.locked);
+    requireValue(slots.length,'先启用至少一个待写的 AI 槽位。');
+    const fixed=prefix(p,lib,slots,0,p.profileId),changes:Spec[]=[],before=JSON.stringify(p);
+    for(let offset=0;offset<slots.length;offset+=12){
+      signal.throwIfAborted();
+      const current={stage:'outline',offset,count:Math.min(12,slots.length-offset)};
+      const input={...fixed,current};
+      const raw=await app.NIJANModel.runTask('world-blueprint:outline',input,
+        {signal,profileId:p.profileId,label:tr('生成目录蓝图')});
+      signal.throwIfAborted();
+      const parsed=validate('world-blueprint:outline',raw,input);
+      requireValue('rows' in parsed);
+      changes.push(...parsed.rows);
+    }
+    checkOwner(p);
+    requireValue(before===JSON.stringify(p) && slots.every(r=>p.rows.includes(r) && !r.locked && r.state!=='done'),stale);
+    slots.forEach((r,i)=>Object.assign(r,changes[i],{state:'idle',error:''}));
+    return p.rows;
+  }
+
+  function presetFor(lib:Library,r:Row){
+    if(r.presetId!==null)return app.TAAuthoringPresets.byId(lib,r.presetId);
+    const book=store().byId(lib.worldBooks,r.sourceBookId);
+    const original=book && store().byId(book.entries,r.sourceEntryId);
+    if(original)return app.TAAuthoringPresets.fromEntry(original,r.sourceNames);
+  }
+  function localSource(p:Project,lib:Library,r:Row){
+    const refs=app.TAWritingReferences;
+    if(r.source==='inherit'){
+      const book=store().byId(lib.worldBooks,r.sourceBookId);
+      const entry=book && store().byId(book.entries,r.sourceEntryId);
+      requireValue(entry && filled(entry.content),missing);
+      const pairs=r.replacements.filter(pair=>pair.to);
+      const replace=(value:string)=>refs.replaceNames(value,pairs);
+      return {content:replace(entry.content),sourceNames:r.sourceNames,keys:r.keys.map(replace),
+        comment:replace(r.comment),category:replace(r.category),secondaryKeys:r.secondaryKeys.map(replace)};
+    }
+    const item=pinFor(p,lib,r.referenceId);
+    requireValue(item,missing);
+    const content=refs.pinText(item);
+    return {content,sourceNames:(item.replacements ?? []).map(m=>m.from)};
+  }
+  function residues(r:Row,names=r.sourceNames){
+    const mappings=[...names,...r.replacements.map(pair=>pair.from)].map(from=>({from,to:''}));
+    const fields={comment:r.comment,category:r.category,keys:r.keys.join('\n'),
+      secondaryKeys:r.secondaryKeys.join('\n'),content:r.content};
+    return Object.entries(fields).flatMap(([field,body])=>
+      app.TAWritingReferences.scanOldNames(body,mappings,100).map(hit=>({...hit,field})));
+  }
+  function edit(r:Row,content:string,version:Row['version']='manual'){
+    requireValue(!app.TAWorkLocks.locked(r) && r.state!=='running',locked);
+    r.content=content;r.version=version;r.state=filled(content)?'done':'idle';r.error='';
+  }
+  function version(r:Row,choice:'draft'|'polished'){
+    requireValue(filled(r[choice]));
+    edit(r,r[choice],choice);
+  }
+  function errorMessage(e:unknown){
+    return object(e) && filled(e.message) ? e.message : invalid;
+  }
+  function authError(e:unknown){
+    return object(e) && [e.httpStatus,e.status,e.statusCode,e.code].some(n=>n===401 || n===403 || n==='401' || n==='403');
+  }
+  function queue(p:Project,library:()=>Library,change:(r?:Row)=>void=()=>{}){
+    let controller:AbortController|null=null,paused=false,wake:(()=>void)|undefined;
+    const requests:Row[]=[];
+    function resume(){
+      paused=false;wake?.();wake=undefined;
+    }
+    function pause(){
+      if(controller && !controller.signal.aborted)paused=true;
+    }
+    function stop(){
+      controller?.abort();resume();
+    }
+    async function generate(r:Row,signal:AbortSignal,guard:()=>void,remember:()=>void){
+      const lib=library(),{card,book}=targets(p,lib);
+      const profileId=r.modelMode==='default'?p.profileId:r.profileId;
+      if(r.source==='verbatim' || r.source==='inherit'){
+        const local=localSource(p,lib,r);
+        requireValue(filled(local.content),missing);
+        return {...local,locked:true};
+      }
+      if(r.source==='preset'){
+        // Expansion shares an index, never all the existing manuscripts.
+        const index=book && {id:book.id,name:book.name,entries:book.entries.map(({id,comment,keys})=>({id,comment,keys}))};
+        const list=materials(p,lib),masked=app.TAWritingSourceSession.maskPins({
+          card:card && cardText(card),book:index,reference:references(list),
+        },list);
+        const preset=presetFor(lib,r);
+        requireValue(preset,missing);
+        const {adaptedContent,adaptedKeys,adaptedSecondaryKeys}=await app.TAAuthoringPresets.adapt(preset,{
+          mode:r.adaptMode,replacements:r.replacements.filter(pair=>pair.from && pair.to),
+          card:masked.card ?? undefined,book:masked.book ?? undefined,references:masked.reference,
+          profileId,signal,instruction:r.instruction,
+        });
+        requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
+        const replace=(text:string)=>app.TAWritingReferences.replaceNames(text,r.replacements.filter(pair=>pair.to));
+        return {content:adaptedContent,sourceNames:preset.sourceNames.slice(),
+          comment:replace(r.comment),category:replace(r.category),
+          keys:adaptedKeys.length ? adaptedKeys : r.keys.map(replace),
+          secondaryKeys:adaptedSecondaryKeys.length ? adaptedSecondaryKeys : r.secondaryKeys.map(replace)};
+      }
+      const slots=p.rows.filter(item=>item.selected),index=slots.indexOf(r);
+      requireValue(index>=0);
+      const current={...slotSpec(r,index+1),instruction:r.instruction};
+      const write=async(id:string,draft?:string)=>{
+        guard();
+        const tail={...current,stage:draft?'polish':'draft',...(draft?{draft}:{})};
+        const input={...prefix(p,lib,slots,index,id,tail),current:tail};
+        const raw=await app.NIJANModel.runTask('world-blueprint:entry',input,
+          {signal,profileId:id,label:tr('按蓝图精写单条')});
+        guard();
+        const parsed=validate('world-blueprint:entry',raw);
+        requireValue('content' in parsed);
+        return parsed.content;
+      };
+      const draft=await write(profileId);
+      const relay=r.modelMode==='default'?p.relayEnabled:r.modelMode==='relay';
+      if(!relay)return {content:draft};
+      // Save the exact draft before starting the optional second request. Even
+      // a reload or abort in the middle of polishing must retain this version.
+      guard();
+      Object.assign(r,{content:draft,draft,polished:'',version:'draft'});remember();change(r);
+      const polished=await write(r.modelMode==='default'?p.polishProfileId:r.polishProfileId,draft);
+      return {content:polished,draft,polished,version:'polished'};
+    }
+    async function process(r:Row,signal:AbortSignal){
+      if(app.TAWorkLocks.locked(r) || !r.selected)return;
+      let expected='';
+      const remember=()=>{expected=JSON.stringify(r);};
+      const guard=()=>{
+        signal.throwIfAborted();checkOwner(p);
+        requireValue(!app.TAWorkLocks.locked(r) && p.rows.includes(r) && JSON.stringify(r)===expected,stale);
+      };
+      r.state='running';r.error='';r.warning='';remember();change(r);
+      try{
+        guard();
+        requireValue(filled(r.comment) && validSpec(r));
+        const result=await generate(r,signal,guard,remember);
+        guard();
+        Object.assign(r,{version:'manual',draft:'',polished:''},result,{state:'done'});
+      }catch(e){
+        const usable=filled(r.content);
+        r.state=usable?'done':signal.aborted?'idle':'error';
+        if(!signal.aborted){
+          if(usable)r.warning=errorMessage(e);
+          else r.error=errorMessage(e);
+        }
+        if(authError(e) || p.owner!==owner())stop();
+      }finally{
+        change(r);
+      }
+    }
+    async function run(only?:Row){
+      requireValue(!controller,'蓝图队列正在运行。');
+      checkOwner(p);
+      const pending=only?[only]:p.rows.filter(r=>r.selected && !r.locked && r.state==='idle');
+      controller=new AbortController();
+      const {signal}=controller;
+      try{
+        while((pending.length || requests.length) && !signal.aborted){
+          if(paused)await new Promise<void>(resolve=>{wake=resolve;});
+          if(signal.aborted)break;
+          const requested=requests.shift(),r=requested ?? pending.shift()!;
+          if(requested || only || r.state==='idle')await process(r,signal);
+        }
+      }finally{
+        resume();controller=null;
+        // A stop or auth failure also releases rows waiting for a manual
+        // rewrite. Their controls must leave the pending state immediately.
+        for(const cancelled of requests.splice(0))change(cancelled);
+        change();
+      }
+    }
+    async function rewrite(id:Id,options:{instruction?:string;profileId?:string}={}){
+      const r=store().byId(p.rows,id);
+      requireValue(r && r.selected,missing);
+      requireValue(!app.TAWorkLocks.locked(r) && r.state!=='running',locked);
+      if(options.instruction!==undefined)r.instruction=options.instruction;
+      if(options.profileId!==undefined){r.modelMode='single';r.profileId=options.profileId;}
+      if(!controller)return run(r);
+      if(!requests.includes(r))requests.push(r);
+      change(r);
+    }
+    return {run,rewrite,pause,resume,stop,get running(){return !!controller;},get paused(){return paused;},
+      pending:(r:Row)=>requests.includes(r)};
+  }
+
+  const key='quilvori.world-blueprint.v1';
+  const revisions=new WeakMap<Project,{revision:string;storage:Storage}>();
+  const checkpointError='无法恢复蓝图断点，请清空后重新开始。';
+  function checkProject(value:unknown):asserts value is Project{
+    requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled==='boolean' &&
+      [1,2,3,4].includes(Number(value.step)) && typeof value.step==='number' &&
+      [value.title,value.overview,value.cast,value.skeleton,value.profileId,value.polishProfileId].every(text) &&
+      [value.cardId,value.bookId].every(v=>v===null || validId(v)) &&
+      Array.isArray(value.materials) && Array.isArray(value.rows),checkpointError);
+    const seen=new Set<string>();
+    for(const r of value.rows){
+      requireValue(object(r) && validId(r.id) && !seen.has(String(r.id)) && validSpec(r) &&
+        [r.selected,r.enabled,r.selective,r.locked].every(v=>typeof v==='boolean') && strings(r.secondaryKeys) &&
+        strings(r.sourceNames) && Array.isArray(r.replacements) && app.TAWritingReferences.validOptions({replacements:r.replacements}) &&
+        [r.sourceBookId,r.sourceEntryId,r.referenceId,r.presetId].every(v=>v===null || validId(v)) &&
+        [r.content,r.error,r.warning,r.draft,r.polished,r.profileId,r.polishProfileId,r.instruction,r.outletName].every(text) &&
+        ['verbatim','ai_write','inherit','preset'].some(v=>r.source===v) && (r.adaptMode==='ai' || r.adaptMode==='local') &&
+        ['default','single','relay'].some(v=>r.modelMode===v) && ['draft','polished','manual'].some(v=>r.version===v) &&
+        ['idle','running','done','error'].some(v=>r.state===v) && (r.state!=='done' || filled(r.content)) &&
+        (!r.locked || r.state==='done'),checkpointError);
+      seen.add(String(r.id));
+    }
+  }
+  function saved(storage:Storage){
+    const raw=storage.getItem(key);
+    if(raw===null)return null;
+    let data:unknown;
+    try{ data=JSON.parse(raw); }catch{throw Error(checkpointError);}
+    requireValue(object(data) && data.version===1 && filled(data.revision) && object(data.project),checkpointError);
+    return {revision:data.revision,project:data.project};
+  }
+  function load(storage=localStorage){
+    const data=saved(storage);
+    if(!data || data.project.owner!==owner())return null;
+    checkProject(data.project);
+    const p=project(data.project);
+    for(const r of p.rows)if(r.state==='running')r.state=filled(r.content)?'done':'idle';
+    revisions.set(p,{revision:data.revision,storage});
+    return p;
+  }
+  function current(p:Project,storage:Storage){
+    checkOwner(p);
+    const data=saved(storage);
+    const revision=data?.project.owner===p.owner ? data.revision : undefined;
+    requireValue(revision===revisions.get(p)?.revision,'另一窗口已更新蓝图，请重新打开。');
+  }
+  function save(p:Project,storage=localStorage){
+    current(p,storage);
+    const value=project(p);
+    checkProject(value);
+    const revision=store().uid('checkpoint');
+    const data=JSON.stringify({version:1,revision,project:value});
+    requireValue(!/data:image\/[^,\s]+;base64,/i.test(data),'图片不会写入蓝图断点，请移除图片数据。');
+    storage.setItem(key,data);
+    revisions.set(p,{revision,storage});
+  }
+  function clear(p?:Project,storage=localStorage){
+    if(p){current(p,storage);revisions.delete(p);}
+    storage.removeItem(key);
+  }
+  function health(p:Project,lib:Library){
+    const {book}=targets(p,lib),selected=p.rows.filter(r=>r.selected);
+    const names=[...new Set(selected.flatMap(r=>r.sourceNames.concat(r.replacements.map(pair=>pair.from))))];
+    const warnings=selected.flatMap(r=>residues(r,names).map(hit=>({...hit,id:r.id,comment:r.comment})));
+    const orphans:string[]=[],words=new Map<string,string[]>();
+    let chars=0,tokens=0,constants=0;
+    for(const entry of [...(book?.entries ?? []),...selected]){
+      if(entry.enabled===false)continue;
+      const label=entry.comment || tr('未命名');
+      const keys=new Set((entry.keys ?? []).map(k=>k.trim().toLowerCase()).filter(Boolean));
+      if(!entry.constant && !keys.size)orphans.push(label);
+      for(const k of keys){
+        if(!words.has(k))words.set(k,[]);
+        words.get(k)!.push(label);
+      }
+      if(entry.constant){
+        constants++;
+        const amount=app.TAContext.estimate(entry.content ?? '');
+        chars+=amount.chars;tokens+=amount.tokens;
+      }
+    }
+    const collisions=[...words].filter(([,comments])=>comments.length>1).map(([key,comments])=>({key,comments}));
+    return {orphans,collisions,constants,chars,tokens,warnings,selected:selected.length,
+      unfinished:selected.filter(r=>r.state!=='done' || !filled(r.content) || !filled(r.comment)).length};
+  }
+  const applying=new WeakSet<Project>();
+  async function commit(p:Project,options:{bind?:'replace'|'keep';expectedBinding?:Id|null}={}){
+    requireValue(!applying.has(p),stale);
+    const checkpoint=revisions.get(p);
+    if(checkpoint)current(p,checkpoint.storage);
+    const lib=app.TAUI.state.lib,{book,card}=targets(p,lib),selected=p.rows.filter(r=>r.selected);
+    requireValue(selected.length && selected.every(r=>r.state==='done' && filled(r.comment) && filled(r.content) && validSpec(r)),
+      '请先完成勾选条目的正文和标题。');
+    requireValue(!selected.some(r=>r.source==='preset' && residues(r).length),'请先处理预设中残留的旧名。');
+    const ids=new Set(book?.entries.map(e=>store().idKey(e.id)));
+    const entries=selected.map(r=>{
+      const id=store().uid('lore');
+      requireValue(!ids.has(id),stale);ids.add(id);
+      return {id,...metadata(r),comment:r.comment,content:r.content,locked:app.TAWorkLocks.locked(r)};
+    });
+    const next={...lib},works:Target[]=[],operations:Operation[]=[];
+    let previousBookId:Id|undefined;
+    const bookId=book?.id ?? store().uid('world');
+    if(book){
+      const expanded={...book,entries:book.entries.concat(entries)};
+      works.push(['worldBooks',book]);
+      next.worldBooks=lib.worldBooks.map(item=>item===book?expanded:item);
+      for(const value of entries)operations.push({kind:'add-entry',path:['worldBooks'],id:book.id,value});
+    }else{
+      requireValue(filled(p.title),'请填写新世界书名称。');
+      requireValue(!store().byId(lib.worldBooks,bookId),stale);
+      const created={id:bookId,name:p.title,description:p.overview,entries};
+      next.worldBooks=[...lib.worldBooks,created];
+      operations.push({kind:'add',path:['worldBooks'],value:created});
+      if(card && options.bind!=='keep'){
+        const bound=app.TAEntryImpact.cardBook(card);
+        requireValue(bound===undefined || options.bind==='replace','请选择更新绑定或保留原绑定。');
+        if(Object.hasOwn(options,'expectedBinding'))
+          requireValue(store().idKey(options.expectedBinding)===store().idKey(bound),stale);
+        if(bound!==undefined && store().byId(lib.worldBooks,bound))previousBookId=bound;
+        next.characters=lib.characters.map(c=>c===card?{...c,embeddedBookId:bookId}:c);
+        works.push(['characters',card]);
+        operations.push({kind:'set',path:['characters'],id:card.id,field:'embeddedBookId',before:card.embeddedBookId,after:bookId});
+      }
+    }
+    const receipt=structuredClone({owner:p.owner,bookId,previousBookId,operations});
+    applying.add(p);
+    try{
+      await app.TAHistory.commitWorks(next,works,{reason:tr(book?'按蓝图扩写新条目':'蓝图模式建新世界书'),recordChanges:true});
+      return receipt;
+    }finally{applying.delete(p);}
+  }
+  async function undo(receipt:Receipt){
+    checkOwner(receipt);
+    const {lib,replyReference}=app.TAUI.state,{bookId,operations,previousBookId}=receipt;
+    const book=store().byId(lib.worldBooks,bookId);
+    requireValue(book && (previousBookId===undefined || store().byId(lib.worldBooks,previousBookId)),stale);
+    const added=operations.flatMap(op=>op.kind==='add-entry'?[op.value.id]:[]);
+    const linked=lib.characters.some(c=>store().sameId(c.statusBar?.bookId,bookId) &&
+      (!added.length || added.some(id=>store().sameId(c.statusBar?.worldEntryId,id))));
+    requireValue(!linked && (added.length
+      ? !app.TAEntryImpact.referencesEntries(lib,bookId,added,replyReference)
+      : !store().sameId(replyReference?.bookId,bookId)),'新增内容已有后续引用，请先解除关联再撤销。');
+    const works:Target[]=[['worldBooks',book]];
+    const next={...lib,worldBooks:lib.worldBooks.map(item=>item===book?{...book,entries:book.entries.slice()}:item)};
+    for(const op of operations)if(op.kind==='set'){
+      const card=store().byId(lib.characters,op.id);
+      requireValue(card,stale);
+      works.push(['characters',card]);
+      next.characters=lib.characters.map(c=>c===card?{...c}:c);
+    }
+    // Reuse the proposal guards for later edits and every surviving library
+    // reference. Only the newly inserted rows and the binding are reversed.
+    app.NIJANAI.undo(next,receipt);
+    await app.TAHistory.commitWorks(next,works,{reason:tr('撤销蓝图入库'),recordChanges:true});
+  }
+  Object.assign(globalThis,{TAWorldBlueprint:{project,row,skeletons,extract,attachPreset,selectDocument,presetFor,
+    validate,outline,queue,edit,version,residues,health,commit,undo,key,save,load,clear}});
+})();

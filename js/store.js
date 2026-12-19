@@ -32,6 +32,7 @@
       meta: { name: '我的酒馆库', updatedAt: now(), seeded: false },
       characters: [],
       writingReferences: [],
+      authoringPresets: [],
       personas: [],
       worldBooks: [],
       dialogueTests: [],
@@ -355,6 +356,7 @@
   // Only describe fields the workshop reads. Native ST settings and extension metadata pass through untouched.
   const rowTypes = {
     writingReferences: {text:['name','format','encoding','edition']},
+    authoringPresets: {},
     personas: {text:['profile','avatarKey','name','title','description','lorebook']},
     characters: {
       text: ['name','description','personality','scenario','first_mes','mes_example','creator','creator_notes','system_prompt','post_history_instructions'],
@@ -505,6 +507,11 @@
       if(path==='writingReferences'){
         if(!root.TAWritingReferences && typeof module!=='undefined' && module.exports)require('./writing-references');
         if(typeof row.edition!=='string' || !row.edition.trim() || !root.TAWritingReferences?.valid(row))invalid(location);
+      }
+      if(path==='authoringPresets'){
+        if(!root.TAAuthoringPresets && typeof module!=='undefined' && module.exports)require('./writing-references');
+        const presets=root.TAAuthoringPresets;
+        if(!presets?.valid(value) || presets.isBuiltin(row.id))invalid(location);
       }
       if (path==='dialogueTests') {
         if (row.bookId===null ? !validId(row.detachedBookId) : !validId(row.bookId) || own(row,'detachedBookId'))
@@ -1196,7 +1203,11 @@
         const local=old.get(id);
         if(!incoming.has(id))return structuredClone(local);
         let row;
-        if(path==='writingReferences'){
+        if(path==='authoringPresets'){
+          // A field and an entry have different optional members. Never graft
+          // the previous destination, nicknames or notes onto an incoming preset.
+          row=structuredClone(incoming.get(id));
+        }else if(path==='writingReferences'){
           // A saved edition owns its filename, decoder, ordered passages and metadata together.
           row=structuredClone(incoming.get(id));
           if(local){

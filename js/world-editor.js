@@ -34,6 +34,13 @@
       button.onclick=()=>root.TALoreExtractorPanel.open({route:'lore',book},button);
       host.append(button);
     };
+    const mountPresets=host=>{
+      const button=document.createElement('button');
+      button.type='button';button.className='btn';button.dataset.openPresets='';
+      button.setAttribute('aria-haspopup','dialog');button.textContent=UI.t('规则与人设预设库');
+      button.onclick=()=>root.TAAuthoringPresetsPanel.open({bookId:book?.id,targetKind:'world_entry'});
+      host.append(button);
+    };
     const mountLinkImport = () => {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.dataset.linkImport = ''; button.textContent = UI.t('链接导入');
       button.onclick = () => root.TALinkImportPanel.open(); stage.querySelector('#import-book').insertAdjacentElement('afterend', button);
@@ -46,6 +53,7 @@
       stage.querySelector('#book-drop-btn').onclick = () => importBook();
       mountLinkImport();
       mountExtractor(stage.querySelector('.toolbar'));
+      mountPresets(stage.querySelector('.toolbar'));
       stage.querySelector('.toolbar').append(root.TAStoryEditor.kitButton());
       return;
     }
@@ -74,6 +82,7 @@
       </div>
       <div class="qc-book-actions">
         <button type="button" class="btn btn-primary" id="new-entry">${root.TAWorkspace.icon('plus')}新建条目</button>
+        <button type="button" class="btn" data-blueprint-expand aria-haspopup="dialog">${UI.esc(UI.t('按蓝图扩写新条目'))}</button>
         <button type="button" class="btn" id="organize-book" data-qc-for="organize-world">${root.TAWorkspace.icon('sections')}AI 整理条目</button>
         <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 生成封面'))}</button>
         <button type="button" class="btn" id="export-book">导出世界书</button>
@@ -122,6 +131,8 @@
     const opener=bookActions.querySelector('[data-act="image-studio"]');
     opener.onclick=()=>root.TAImageStudioPanel.open({mode:'world',targetId:book.id,opener});
     const moreTrigger = bookActions?.querySelector('.qc-more-trigger');
+    bookActions.querySelector('[data-blueprint-expand]').onclick=()=>root.TAWorldBlueprintPanel.open({bookId:book.id});
+    mountPresets(bookActions);
     mountExtractor(bookActions);
     const copilotTrigger = root.TAEditorCopilotPanel.mount(bookActions);
     if (bookActions && copilotTrigger) bookActions.prepend(copilotTrigger);
@@ -217,6 +228,11 @@
         <div class="row"><button type="button" class="btn" id="dup-entry">复制条目</button><button type="button" class="btn btn-danger" id="del-entry">删除条目</button></div>
       </div>`;
       const macroPreview=root.TAAuthoringPreview.mountEditor(editor.querySelector('[data-entry-macro-preview]'),{lib,book,entry:current});
+      const savePreset=document.createElement('button');
+      savePreset.type='button';savePreset.className='btn btn-small';savePreset.dataset.savePreset='entry';
+      savePreset.setAttribute('aria-haspopup','dialog');savePreset.textContent=UI.t('存为预设');
+      savePreset.onclick=()=>root.TAAuthoringPresetsPanel.saveEntry(book,current);
+      editor.querySelector('.ws-editor-heading .row').prepend(savePreset);
       const impact=document.createElement('button');
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
@@ -246,6 +262,13 @@
         root.NIJANStudio.openFor({kind:'world', bookId:book.id, entryId:current.id, useLinkedCard:true});
       editor.querySelector('#lore-ai-edit').onclick = () => root.NIJANStudio.openFor({ kind: 'world', bookId: book.id, entryId: current.id });
       editor.querySelector('#lore-ai-organize').onclick = () => root.NIJANOrganizePanel.open({ kind: 'world', bookId: book.id, entryId: current.id });
+      // Blueprint groups can be authored labels outside the organizer's
+      // fixed categories. Keep the current spelling and never translate it.
+      if(current.category && !Object.hasOwn(root.NIJANOrganize.CATEGORIES,current.category)){
+        const custom=new Option(current.category,current.category,true,true);
+        custom.dataset.noTranslate='';
+        editor.querySelector('[data-field=category]').add(custom);
+      }
       UI.mountFolds(editor, 'lore');
       UI.bindFields(editor, current, (key,after,before,control) => {
         if (key==='content') macroPreview.refresh();

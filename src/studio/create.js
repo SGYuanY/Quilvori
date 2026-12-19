@@ -573,3 +573,5 @@ const {
   deliverRecoveredModule, resolveCreationIssue,
   generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
 } = createStudioBatches(studioSession);
+const creationAuthoringOptions=s=>({cardId:s.creationReferences.cardId,bookId:s.creationReferences.bookId,overview:s.brief,
+  writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId});

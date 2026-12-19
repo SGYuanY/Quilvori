@@ -1103,6 +1103,10 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       p.profileId=id;persist();root.NIJANStudio.paintConnection();
     }});
     picker.dataset.studioRequest='';host.append(picker);
+    const presets=button(tr('规则与人设预设库'),'btn btn-small');
+    presets.dataset.openPresets='';presets.disabled=busy;presets.setAttribute('aria-haspopup','dialog');
+    presets.onclick=()=>root.TAAuthoringPresetsPanel.open({cardId:card?.id,bookId:book?.id,profileId:p.profileId});
+    host.append(presets);
     root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
     cardPick.select.onchange=()=>{
       const chosen=store().byId(lib.characters,cardPick.select.value);

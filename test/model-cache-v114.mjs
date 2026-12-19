@@ -206,6 +206,20 @@ test('only reusable Claude scenes with at least 1,024 static tokens opt into eph
   assert.doesNotMatch(JSON.stringify(requests.at(-1).body),/cache_control/);
 });
 
+test('a truncated extract:lore reply gets Claude continuation caching at exactly 1,024 static tokens',()=>{
+  const {env}=setup({...base,protocol:'anthropic'});
+  const staticPart='界'.repeat(818)+'aa',dynamicPart='{"page":2}';
+  const turns=[{role:'system',content:'JSON only'},{role:'user',content:staticPart+'\n\n'+dynamicPart},
+    {role:'assistant',content:'{"entries":['},{role:'user',content:'Continue'}];
+  const record={task:'extract:lore',reasoningEffort:'auto'};
+  const body=env.TAModelProviders.transportBody('anthropic',turns,base,record,false,0,true,{staticPart,dynamicPart},true);
+  assert.deepEqual(plain(record.cacheMetadata),{scene:'continuation',enabled:true,estimatedPrefixTokens:1024,breakpoints:2});
+  assert.deepEqual(plain(body.system[0].cache_control),{type:'ephemeral'});
+  assert.deepEqual(plain(body.messages[0].content),[
+    {type:'text',text:staticPart,cache_control:{type:'ephemeral'}},{type:'text',text:dynamicPart}]);
+  assert.deepEqual(plain(body.messages.slice(1)),turns.slice(2));
+});
+
 test('native Gemini separates the static text from the current instruction; a continuation retains its profile and prefix',async()=>{
   const {api,requests,responses,last}=setup({active:'g',profiles:[
     {id:'g',name:'Global',config:{...base,protocol:'gemini'}},

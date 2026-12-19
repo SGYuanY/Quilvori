@@ -114,6 +114,9 @@ function createStudioRenderer(ctx) {
       const show=()=>{polish.hidden=hint.hidden=!check.checked;};
       check.onchange=()=>{s.relayEnabled=check.checked;show();persist();};
       show();row.append(label,polish,hint);
+      const tools=document.createElement('div');tools.className='row qv-authoring-tools';
+      root.TAWorldBlueprintPanel.mountStudio(tools,()=>creationAuthoringOptions(s),s.busy);
+      stage.querySelector('.ai-create').prepend(tools);
     }
     stage.querySelector('#ai-model-details').before(row);
   }

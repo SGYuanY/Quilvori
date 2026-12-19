@@ -28,6 +28,8 @@
     "src/collection/linked-review.ts",
     "src/collection/canon-lint.ts",
     "src/creation/writing-references.ts",
+    "src/authoring/authoring-presets.ts",
+    "src/creation/world-blueprint.ts",
     "src/collection/work-page.ts",
     "src/storage/record-edits.ts",
     "src/storage/entry-undo.ts",

@@ -563,7 +563,7 @@ var TAModelProviders;
     TAModelProviders.geminiInput = geminiInput;
     function cachePlan(messages, protocol, config, record, prefix, continuation = false) {
         const scene = continuation ? 'continuation' : record.task;
-        const reusable = ['playtest', 'pair-review', 'edit', 'discuss', 'continuation', 'world-blueprint'].includes(record.task) ||
+        const reusable = ['playtest', 'pair-review', 'edit', 'discuss', 'continuation', 'world-blueprint'].includes(scene) ||
             record.task.startsWith('create:') || record.task.startsWith('copilot:');
         let anchor = prefix ? 1 : -1, text = prefix?.staticPart || '';
         if (scene === 'playtest') {

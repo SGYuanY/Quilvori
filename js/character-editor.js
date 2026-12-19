@@ -160,6 +160,7 @@
           <button type="button" class="btn" data-act="dup" ${character ? '' : 'disabled'}>复制</button>
           <button type="button" class="btn btn-danger" data-act="del" ${character ? '' : 'disabled'}>删除</button>
         </div>
+        ${!galleryOn ? `<button type="button" class="btn" data-open-presets aria-haspopup="dialog">${UI.esc(UI.t('规则与人设预设库'))}</button>` : ''}
         ${character && !galleryOn ? '<div class="qv-copilot-slot" data-copilot-slot></div>' : ''}
       </div>
       <div class="qv-card-bar-secondary">
@@ -194,6 +195,8 @@
       checks.parentNode.insertBefore(details, checks); details.appendChild(checks);
     }
     const body = stage.querySelector('#char-body');
+    const presets=stage.querySelector('[data-open-presets]');
+    if(presets)presets.onclick=()=>root.TAAuthoringPresetsPanel.open({cardId:character?.id,targetKind:'character_field'});
     const extract=stage.querySelector('[data-act="lore-extractor"]');
     if (extract) extract.onclick=()=>root.TALoreExtractorPanel.open({route:'characters',card:character,
       book:Store.byId(UI.state.lib.worldBooks,character?.embeddedBookId ?? character?.source?.embeddedBookId)},extract);
@@ -459,7 +462,16 @@
       macroPreview.refresh();
     };
     paintGreetings();
-    root.TAWorkLocks.mountCard(body.querySelector('#char-form'),character);
+    const form=body.querySelector('#char-form');
+    root.TAWorkLocks.mountCard(form,character);
+    for(const field of root.TAAuthoringPresets.fields){
+      const save=document.createElement('button');
+      save.type='button';save.className='btn btn-small';save.dataset.savePreset=field;
+      save.textContent=UI.t('存为预设');save.setAttribute('aria-haspopup','dialog');
+      save.setAttribute('aria-label',save.textContent+' · '+UI.t(root.NIJANAI.CARD_FIELDS[field]));
+      save.onclick=()=>root.TAAuthoringPresetsPanel.saveCard(character,field);
+      form.querySelector('[data-fold="'+field+'"] .fold-body').append(save);
+    }
     UI.mountLengths(body);
     root.TAContextPanel.mountCharacter(body,character);
     const charCtx = body.querySelector(':scope > .ctx-panel');

@@ -26,7 +26,8 @@
     return keys.length===Object.keys(b).length && keys.every(key=>own(b,key) && equal(a[key],b[key]));
   }
   const typeNames={characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',groups:'群组',scripts:'剧本',chats:'聊天',assets:'素材',themes:'主题',
-    writingReferences:'writing.title',regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
+    authoringPresets:'规则与人设预设库',writingReferences:'writing.title',
+    regexScripts:'正则',quickReplySets:'快捷回复',promptPresets:'提示词',stickerPacks:'表情包','timeline.notes':'剧情手记','timeline.beats':'剧情手记',
     'graph.nodes':'关系图','graph.edges':'关系图'};
   const schema=path=>path.filter(step=>typeof step==='string').map(key=>key.includes('.')?JSON.stringify([key]):key).join('.');
   const rowKey=(row,by)=>store().mergeRowKey(row,by);
@@ -73,7 +74,7 @@
     }
     function walk(a,b,path,names,owner) {
       if(equal(a,b))return;
-      if(owner?.collection==='writingReferences' && path.length===owner.path.length){
+      if(['writingReferences','authoringPresets'].includes(owner?.collection) && path.length===owner.path.length){
         add(path,names,owner,a,b);return;
       }
       if(owner?.collection==='characters' && path.length===owner.path.length+1 && path.at(-1)==='statusBar' &&
@@ -181,7 +182,10 @@
     }
     function addCopy(collection,rows,originalId,duplicate,source=duplicate) {
       let newId;do {newId=store().uid('copy');}while(rows.some(row=>String(row.id)===newId));
-      duplicate.id=newId;duplicate.backupCopyOf=originalId;
+      duplicate.id=newId;
+      // Preset packages have a closed schema. A new ID alone makes a full,
+      // independently editable copy that can also be exported as a preset.
+      if(collection!=='authoringPresets')duplicate.backupCopyOf=originalId;
       if(collection==='regexScripts'){
         // A partial incoming script cannot borrow the local sticker's provenance.
         if(!own(source,'workSource') && store().idKey(duplicate.workSource?.stickerPackId)!==undefined)delete duplicate.workSource;
@@ -203,7 +207,7 @@
         }
       }
       if(collection==='personas')store().readdressPersona(duplicate,store().independentAvatarKey(rows,duplicate.profile,newId));
-      duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(originalId)
+      if(collection!=='authoringPresets')duplicate.backupCopyIndex=1+rows.reduce((max,row)=>String(row.backupCopyOf)===String(originalId)
         ?Math.max(max,Number.isSafeInteger(row.backupCopyIndex)?row.backupCopyIndex:1):max,0);
       rows.push(duplicate);
       if(!copies.has(collection))copies.set(collection,new Map());

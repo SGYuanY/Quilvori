@@ -1073,3 +1073,13 @@ body.collection-page.collection-custom-theme {
 .writing-evidence blockquote { margin: .45rem 0 .75rem; padding-inline-start: .7rem; border-inline-start: 2px solid var(--accent); }
 .writing-file-preview pre { margin: .35rem 0; color: var(--muted); }
 @container workspace (max-width: 630px) { .writing-source .grid-2 { grid-template-columns: minmax(0,1fr); } }
+
+/* Local preset and blueprint launchers stay inside their host editor. */
+#stage :is([data-open-presets],[data-blueprint-new],[data-blueprint-expand],[data-save-preset]),
+#char-form [data-save-preset] {
+  min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere;
+}
+.qv-authoring-tools { display:flex; flex-wrap:wrap; gap:.55rem; align-items:center; }
+.ai-pair-panel > [data-open-presets], #char-form [data-save-preset] { align-self:flex-start; }
+#char-form [data-save-preset] { margin-block:.4rem; color:var(--brass); border-color:var(--accent-line); }
+#char-form .fold-body:has([data-save-preset]) .work-page-link { margin-inline-end:.7rem; }

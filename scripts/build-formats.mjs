@@ -326,9 +326,16 @@ await publish('js/playtest.js', [
     (await readFile(path.join(root,'src/creation/ab-playtest-'+part+'.js'),'utf8')).trimEnd())),
 ]);
 await publish('js/writing-references.js', [
-  '/* Generated from src/creation/writing-*. */',compile('src/creation/writing-references.ts'),
+  '/* Generated from src/creation/writing-*, src/authoring/authoring-presets* and src/creation/world-blueprint*. */',
+  compile('src/creation/writing-references.ts'),
   ...await Promise.all(['session','phrases','review','panel'].map(async name=>
     (await readFile(path.join(root,'src/creation/writing-source-'+name+'.js'),'utf8')).trimEnd())),
+  compile('src/authoring/authoring-presets.ts'),
+  ...await Promise.all(['phrases','panel'].map(async part=>
+    (await readFile(path.join(root,'src/authoring/authoring-presets-'+part+'.js'),'utf8')).trimEnd())),
+  compile('src/creation/world-blueprint.ts'),
+  ...await Promise.all(['phrases','panel'].map(async part=>
+    (await readFile(path.join(root,'src/creation/world-blueprint-'+part+'.js'),'utf8')).trimEnd())),
 ]);
 await publish('js/linked-review.js', [
   '/* Generated from src/collection/linked-review* and canon-lint*. */',compile('src/collection/linked-review.ts'),
