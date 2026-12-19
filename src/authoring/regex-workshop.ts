@@ -64,8 +64,8 @@
     return example || line;
   }
 
-  function embedInCard<T extends {stMetadata?:{extensions?:Fields}}>(card:T,script:Script,{matchName=true}={}) {
-    const metadata=card.stMetadata, extensions=metadata?.extensions, stored=extensions?.regex_scripts;
+  function withScript(extensions:Fields|undefined,script:Script,matchName:boolean) {
+    const stored=extensions?.regex_scripts;
     if (stored!=null && !Array.isArray(stored)) throw new Error('卡内正则列表格式异常，未写入。');
     const scripts:unknown[]=[...(stored ?? [])];
     let index=scripts.findIndex(row=>record(row) && app.TAStore.sameId(row.id,script.id));
@@ -73,7 +73,14 @@
     const incoming=app.structuredClone(script), previous=scripts[index];
     if (index>=0 && record(previous)) scripts[index]={...previous,...incoming,id:previous.id ?? incoming.id};
     else scripts.push(incoming);
-    return {...card,stMetadata:{...metadata,extensions:{...extensions,regex_scripts:scripts}}};
+    return {...extensions,regex_scripts:scripts};
+  }
+  function embedInCard<T extends {stMetadata?:{extensions?:Fields;pngAlternate?:{extensions?:Fields}}}>(card:T,script:Script,{matchName=true}={}) {
+    const metadata=card.stMetadata, alternate=metadata?.pngAlternate;
+    // Match within each edition so native IDs, other rules and vendor fields stay local.
+    const next={...metadata,extensions:withScript(metadata?.extensions,script,matchName)};
+    if (alternate) next.pngAlternate={...alternate,extensions:withScript(alternate.extensions,script,matchName)};
+    return {...card,stMetadata:next};
   }
 
   async function runChain(runner:Runner,scripts:readonly Script[],sample:string,

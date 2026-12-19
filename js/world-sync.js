@@ -287,7 +287,11 @@
             // metadata is included here. Mirrored authored fields are updated after resolution.
             if (local.stOriginalData) {
                 const reference = formats().bookToCharacterBook(read(document, filename));
-                document.originalData = embeddedDelta(raw.originalData, reference, formats().bookToCharacterBook(local));
+                const embedded = formats().bookToCharacterBook(local);
+                // Removing the standalone pack name must not turn a retained mirror
+                // into a second, unrequested local edit on the next comparison.
+                assign(embedded, 'stickerPack', reference.stickerPack);
+                document.originalData = embeddedDelta(raw.originalData, reference, embedded);
             }
         }
         else if (Object.hasOwn(raw, 'originalData'))
@@ -408,6 +412,13 @@
         const previous = byUid(before), current = byUid(after), authored = byUid(plan.library);
         const ids = new Set(plan.library.entries.map(entry => String(entry.id)));
         const book = overlay(without(plan.library, ['entries']), without(before, ['entries', 'source']), without(after, ['entries', 'source']));
+        // Resolve only an accepted file-side change. A local choice or unrelated
+        // edit must keep the existing binding, including a temporarily missing pack.
+        if (!same(plan.local.stickerPack, document.stickerPack)) {
+            const name = document.stickerPack;
+            const pack = typeof name === 'string' && name.trim() ? app.TAUI?.state?.lib?.stickerPacks?.find(row => row.name === name) : undefined;
+            book.stickerPackId = pack?.id ?? null;
+        }
         // Keep an imported fallback in step. Otherwise a later unlink can
         // resurrect the old name from stBookFields on the next comparison.
         if (object(book.stBookFields) && Object.hasOwn(book.stBookFields, 'stickerPack')) {

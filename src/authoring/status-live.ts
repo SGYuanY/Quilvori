@@ -202,7 +202,7 @@
   const plain:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"','#39':"'",'#123':'{','#125':'}','#96':'`'};
   const decode=(text:string)=>text.replace(/&(amp|lt|gt|quot|#39|#123|#125|#96);/g,(_,key:string)=>plain[key]!);
   const reading=/^(-?\d{1,7}(?:\.\d{1,3})?)(?:\/(-?\d{1,7}(?:\.\d{1,3})?))?$/;
-  const interval=/ \[(-?\d{1,7}(?:\.\d{1,3})?)\.\.(-?\d{1,7}(?:\.\d{1,3})?)\]$/;
+  const interval=/\[(-?\d{1,7}(?:\.\d{1,3})?)\.\.(-?\d{1,7}(?:\.\d{1,3})?)\][ \t]*$/;
 
   function inferFields(body:string){
     const fields:StatusField[]=[];
@@ -247,9 +247,14 @@
     if(!row.startsWith(name))return null;
     const suffix=row.slice(name.length),colon=suffix.search(/[:：]/);
     if(colon<0)return null;
-    const range=interval.exec(suffix.slice(0,colon));
-    if(colon && (field.type!=='meter' || !range || range.index!==0))return null;
-    return {range,value:suffix.slice(colon+1).replace(/^ /,'')};
+    const prefix=suffix.slice(0,colon);
+    const range=field.type==='meter'?interval.exec(prefix):null;
+    if(/[^ \t]/.test(prefix.slice(0,range?.index)))return null;
+    // Retain literal spaces in authored text and enum choices. Accept padded
+    // values from the flexible display protocol as well.
+    const raw=suffix.slice(colon+1).replace(/^ /,'');
+    const literal=field.type==='enum'?field.options?.includes(raw):raw===field.value || suffix.startsWith(': ');
+    return {range,value:literal?raw:raw.trim()};
   }
   function parseStatusBlock(text:string,spec:StatusBarSpec) {
     return readBlock(scan(text,b.normalizeTagName(spec.tagName)),spec);

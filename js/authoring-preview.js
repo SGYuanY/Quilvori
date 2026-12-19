@@ -1462,7 +1462,7 @@
     const plain = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#123': '{', '#125': '}', '#96': '`' };
     const decode = (text) => text.replace(/&(amp|lt|gt|quot|#39|#123|#125|#96);/g, (_, key) => plain[key]);
     const reading = /^(-?\d{1,7}(?:\.\d{1,3})?)(?:\/(-?\d{1,7}(?:\.\d{1,3})?))?$/;
-    const interval = / \[(-?\d{1,7}(?:\.\d{1,3})?)\.\.(-?\d{1,7}(?:\.\d{1,3})?)\]$/;
+    const interval = /\[(-?\d{1,7}(?:\.\d{1,3})?)\.\.(-?\d{1,7}(?:\.\d{1,3})?)\][ \t]*$/;
     function inferFields(body) {
         const fields = [];
         for (const row of body.split(/\r\n?|\n/)) {
@@ -1515,10 +1515,15 @@
         const suffix = row.slice(name.length), colon = suffix.search(/[:：]/);
         if (colon < 0)
             return null;
-        const range = interval.exec(suffix.slice(0, colon));
-        if (colon && (field.type !== 'meter' || !range || range.index !== 0))
+        const prefix = suffix.slice(0, colon);
+        const range = field.type === 'meter' ? interval.exec(prefix) : null;
+        if (/[^ \t]/.test(prefix.slice(0, range?.index)))
             return null;
-        return { range, value: suffix.slice(colon + 1).replace(/^ /, '') };
+        // Retain literal spaces in authored text and enum choices. Accept padded
+        // values from the flexible display protocol as well.
+        const raw = suffix.slice(colon + 1).replace(/^ /, '');
+        const literal = field.type === 'enum' ? field.options?.includes(raw) : raw === field.value || suffix.startsWith(': ');
+        return { range, value: literal ? raw : raw.trim() };
     }
     function parseStatusBlock(text, spec) {
         return readBlock(scan(text, b.normalizeTagName(spec.tagName)), spec);
@@ -1896,8 +1901,8 @@
             .replace(/\(\?:|[()?*+]/g, '').split('|')[0] ?? '';
         return example || line;
     }
-    function embedInCard(card, script, { matchName = true } = {}) {
-        const metadata = card.stMetadata, extensions = metadata?.extensions, stored = extensions?.regex_scripts;
+    function withScript(extensions, script, matchName) {
+        const stored = extensions?.regex_scripts;
         if (stored != null && !Array.isArray(stored))
             throw new Error('卡内正则列表格式异常，未写入。');
         const scripts = [...(stored ?? [])];
@@ -1909,7 +1914,15 @@
             scripts[index] = { ...previous, ...incoming, id: previous.id ?? incoming.id };
         else
             scripts.push(incoming);
-        return { ...card, stMetadata: { ...metadata, extensions: { ...extensions, regex_scripts: scripts } } };
+        return { ...extensions, regex_scripts: scripts };
+    }
+    function embedInCard(card, script, { matchName = true } = {}) {
+        const metadata = card.stMetadata, alternate = metadata?.pngAlternate;
+        // Match within each edition so native IDs, other rules and vendor fields stay local.
+        const next = { ...metadata, extensions: withScript(metadata?.extensions, script, matchName) };
+        if (alternate)
+            next.pngAlternate = { ...alternate, extensions: withScript(alternate.extensions, script, matchName) };
+        return { ...card, stMetadata: next };
     }
     async function runChain(runner, scripts, sample, onStep, active) {
         let output = sample;
@@ -2940,8 +2953,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       spec=root.TAStatusAI.validate(status.plan.result).status;
       compiled=root.TAStatusBuilder.compileStatusBar(spec,t);
       if(status.add)Object.assign(status.add.value,compiled.regexScript);
-      else if(character && ['findRegex','replaceString'].some(key=>status.value[key]!==compiled.regexScript[key]))
-        throw Error('原稿在预览后发生了变化，请重新生成建议。');
+      else{
+        // A reopened draft may still reference the previous compiler's output.
+        // Reuse the workshop's exact checks without upgrading the adopted script.
+        const editor=root.TAStatusLiveEditor;
+        if(!editor.matchesGenerated(status.value,compiled.regexScript,spec,status.original.id,t))
+          throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        editor.checkScriptOwner(lib,status.value.id,character.value.id);
+      }
     }
     if(character){
       const card=character.value,changes={};
@@ -3961,13 +3980,30 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       scopes:receipt.created ? undefined : targets.map(([kind,work])=>[kind,work.id])});
     return {receipt,written,embedId:managed && (saveScript || embed) ? script.id : known};
   }
+  // A lock round trip can materialize the unlocked defaults. Compare both
+  // snapshots without those markers, leaving the live works and receipt intact.
+  function undoSnapshot(kind,work){
+    if(kind==='characters' && Array.isArray(work?.lockedFields) && !work.lockedFields.length){
+      const {lockedFields,...card}=work;
+      return card;
+    }
+    if(kind==='worldBooks' && work?.entries.some(row=>row.locked===false)){
+      return {...work,entries:work.entries.map(row=>{
+        if(row.locked!==false)return row;
+        const {locked,...entry}=row;
+        return entry;
+      })};
+    }
+    return work;
+  }
   async function undo(lib,receipt){
     checkLibrary(lib,receipt.identity);
     const store=root.TAStore, targets=[];
     let next={...lib}, trash;
     for(const {kind,before,after} of receipt.works){
       const current=store.byId(lib[kind],before.id);
-      if(!store.sameValue(current,after))throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
+      if(!store.sameValue(undoSnapshot(kind,current),undoSnapshot(kind,after)))
+        throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
       if(kind==='regexScripts')checkScriptOwner(lib,current.id,receipt.cardId);
       if(kind==='worldBooks'){
         const retained=new Set(before.entries.map(row=>store.idKey(row.id)));
@@ -3996,7 +4032,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }
-  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,migrate,load,save,undo};
+  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,matchesGenerated,checkScriptOwner,migrate,load,save,undo};
 })(globalThis);
 (function(root) {
   'use strict';

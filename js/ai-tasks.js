@@ -1244,7 +1244,7 @@
       }
       if (module === "regex") {
         const displayOnly = !own(value, "markdownOnly") && !own(value, "promptOnly") &&
-          /<(?:style|div|section|span|details|table|article|header|footer|aside|main|summary|h[1-6]|p|progress|meter)(?=[\s/>])/i.test(value.replaceString);
+          /<(?:style|div|section|span|details|table|article|header|footer|aside|main|summary|h[1-6]|p|progress|meter|strong|em|b|i|u|s|code|pre|blockquote|ul|ol|li|hr|br|mark|small|sub|sup|kbd|font|center|ruby|rt|rp|img|svg)(?=[\s/>])/i.test(value.replaceString);
         add(
           ["regexScripts"],
           // A model-supplied Tavern ID must never alias an existing local script.

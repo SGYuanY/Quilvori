@@ -126,8 +126,14 @@
       spec=root.TAStatusAI.validate(status.plan.result).status;
       compiled=root.TAStatusBuilder.compileStatusBar(spec,t);
       if(status.add)Object.assign(status.add.value,compiled.regexScript);
-      else if(character && ['findRegex','replaceString'].some(key=>status.value[key]!==compiled.regexScript[key]))
-        throw Error('原稿在预览后发生了变化，请重新生成建议。');
+      else{
+        // A reopened draft may still reference the previous compiler's output.
+        // Reuse the workshop's exact checks without upgrading the adopted script.
+        const editor=root.TAStatusLiveEditor;
+        if(!editor.matchesGenerated(status.value,compiled.regexScript,spec,status.original.id,t))
+          throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        editor.checkScriptOwner(lib,status.value.id,character.value.id);
+      }
     }
     if(character){
       const card=character.value,changes={};

@@ -442,8 +442,8 @@
         }
         savingPresets=true;
         const scroll=stage.scrollTop;
-        if(single)await root.TAAuthoringPresets.save(rows[0]);
-        else await root.TAAuthoringPresets.saveBatch(rows);
+        const receipt=single?await root.TAAuthoringPresets.save(rows[0]):await root.TAAuthoringPresets.saveBatch(rows);
+        root.TAAuthoringPresetsPanel.rememberReceipt(receipt);
         // commitWorks replaces the library. Rebind now so the next edit
         // cannot be intercepted as a write to the previous library.
         if(UI.state.route==='sections'){

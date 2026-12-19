@@ -1939,8 +1939,9 @@
     const badKeys = ['__proto__', 'constructor', 'prototype'];
     const stale = '资料库已变化，请重新打开。';
     const locked = '此栏位已锁定，请先在角色卡中解锁。';
-    function fail(key, code = 'invalid', index) {
-        const reason = tr(key), message = index === undefined ? reason : tr('preset.invalidRow', { number: index + 1, reason });
+    function fail(key, code = 'invalid', sourceNumber) {
+        const number = typeof sourceNumber === 'function' ? sourceNumber() : sourceNumber;
+        const reason = tr(key), message = number === undefined ? reason : tr('preset.invalidRow', { number, reason });
         throw Object.assign(new Error(message === 'preset.invalidRow' ? reason : message), { code: 'preset.' + code });
     }
     // Only the schema's own data properties are accepted, including in nested
@@ -2048,10 +2049,10 @@
     function valid(value) {
         return !presetIssue(value, false);
     }
-    function requirePreset(value, writing = false, index) {
+    function requirePreset(value, writing = false, sourceNumber) {
         const issue = presetIssue(value, writing);
         if (issue)
-            fail(issue, issue === missingOutlet ? 'outlet' : 'invalid', index);
+            fail(issue, issue === missingOutlet ? 'outlet' : 'invalid', sourceNumber);
     }
     function entryMeta(entry = {}) {
         return { constant: entry.constant ?? true, enabled: entry.enabled ?? true, selective: entry.selective ?? true,
@@ -2119,7 +2120,7 @@
         if (input.length > limits.bytes || new TextEncoder().encode(input).length > limits.bytes)
             fail(tooLarge, 'limit');
     }
-    function requireRows(rows, writing = false) {
+    function requireRows(rows, writing = false, sourceNumbers) {
         if (!Array.isArray(rows))
             fail(unsupported, 'format');
         checkCount(rows.length);
@@ -2132,7 +2133,7 @@
         const encoder = new TextEncoder();
         let bytes = JSON.stringify({ format, version: 1, presets: [] }).length + rows.length - 1;
         for (const [index, row] of rows.entries()) {
-            requirePreset(row, writing, rows.length > 1 ? index : undefined);
+            requirePreset(row, writing, sourceNumbers?.[index] ?? (rows.length > 1 ? index + 1 : undefined));
             bytes += encoder.encode(JSON.stringify(row)).length;
             if (bytes > limits.bytes)
                 fail(tooLarge, 'limit');
@@ -2196,50 +2197,110 @@
                 if (object(scope) && Array.isArray(scope.order))
                     checkCount(scope.order.length);
         }
-        for (const row of rows) {
-            if (object(row) && (row.name == null || typeof row.name === 'string' && !row.name.trim())) {
-                const id = store().idKey(row.identifier ?? row.id);
-                row.name = id ?? tr('未命名提示块');
-            }
-        }
+        // The native reader drops markers and applies prompt_order. Carry the
+        // source number in its display name, even for unnamed blocks without IDs.
+        // Keep malformed names intact so the reader still reports the field.
+        const names = [];
+        const numbered = rows.map((row, i) => {
+            if (!object(row) || row.name != null && typeof row.name !== 'string')
+                return row;
+            names[i] = row.name?.trim() ? row.name : store().idKey(row.identifier ?? row.id) ?? tr('未命名提示块');
+            return { ...row, name: String(i + 1) };
+        });
         const field = rows === file.prompts ? 'prompts' : 'blocks';
         let parsed;
         try {
-            parsed = app.TAFormats.presetFromImport({ [field]: rows, prompt_order: file.prompt_order });
+            parsed = app.TAFormats.presetFromImport({ [field]: numbered, prompt_order: file.prompt_order });
         }
         catch (error) {
             if (object(error) && typeof error.presetField === 'string') {
                 const detail = tr('preset.badPromptField', { field: error.presetField });
+                const item = /^(?:prompts|blocks)\[(\d+)\]/.exec(error.presetField);
                 if (detail !== 'preset.badPromptField')
-                    return fail(detail);
+                    return fail(detail, 'invalid', item ? Number(item[1]) + 1 : undefined);
             }
             return fail('提示词预设有无效字段，请检查提示块及其顺序。');
         }
-        return parsed.blocks.filter(block => block.content.trim()).map(block => textPreset(block.name, block.content));
+        const blocks = parsed.blocks.filter(block => block.content.trim());
+        const presets = blocks.map(block => textPreset(names[Number(block.name) - 1], block.content));
+        requireRows(presets, false, blocks.map(block => Number(block.name)));
+        return presets;
     }
-    function worldCandidates(file) {
+    function checkWorldGates(row, sourceNumber) {
+        // These conditions have no representation in EntryMeta. In particular,
+        // a story's author switch alone must never become a normal enabled entry.
+        for (const settings of [row, row.extensions, row.stSettings, row.stExtensions, row.stEmbedded]) {
+            if (!object(settings))
+                continue;
+            if (['quilvori_story', 'quilvori_story_enabled', 'storyRule'].some(key => Object.hasOwn(settings, key)))
+                fail('预设无法保留此条目的剧情触发条件，已取消本次导入。', 'story', sourceNumber);
+            if (settings.useProbability === false || settings.probability == null)
+                continue;
+            const p = settings.probability;
+            if ((typeof p !== 'number' && typeof p !== 'string') || !Number.isFinite(Number(p)))
+                fail(badMeta, 'invalid', sourceNumber);
+            if (Number(p) !== 100)
+                fail('预设无法保留此条目的触发概率，已取消本次导入。', 'probability', sourceNumber);
+        }
+    }
+    function importBook(file) {
+        const wrapped = object(file.character) && object(file.character.data) ? file.character : file;
+        const data = object(wrapped.data) ? wrapped.data : {};
+        const book = data.character_book ?? wrapped.character_book ?? (data.entries ? data : wrapped);
+        if (!object(book) || !Object.hasOwn(book, 'entries'))
+            return fail(unsupported, 'format');
+        return book;
+    }
+    function mapSourceNumber(input, uid) {
+        // JSON.parse enumerates integer keys numerically. Only for diagnostics
+        // after parseFile validated the original, prefix all decimal keys with
+        // zero (including escaped digits). "9", "0", "01" become distinct
+        // non-index keys "09", "00", "001" in this throwaway copy.
+        // Match only an unescaped opening quote and a digit before the closing
+        // quote. A single character class keeps long keys off the regex stack.
+        const copy = input.replace(/^\uFEFF/, '').replace(/(?<!\\)"[\d\\u]*\d"(?=\s*:)/g, key => /^\d+$/.test(JSON.parse(key)) ? '"0' + key.slice(1) : key);
+        const entries = importBook(JSON.parse(copy)).entries;
+        return Object.keys(entries).indexOf(/^\d+$/.test(uid) ? '0' + uid : uid) + 1;
+    }
+    function worldCandidates(file, input) {
         const { entries, originalData } = file;
         if (!object(entries) && !Array.isArray(entries))
             return fail(unsupported, 'format');
-        checkCount(Array.isArray(entries) ? entries.length : Object.keys(entries).length);
-        if (object(originalData) && Array.isArray(originalData.entries))
-            checkCount(originalData.entries.length);
+        const mapKeys = Array.isArray(entries) ? [] : Object.keys(entries);
+        checkCount(Array.isArray(entries) ? entries.length : mapKeys.length);
+        const companions = object(originalData) && Array.isArray(originalData.entries) ? originalData.entries : [];
+        checkCount(companions.length);
+        for (const [i, row] of companions.entries())
+            if (object(row))
+                checkWorldGates(row, i + 1);
         // The general converter tolerates unknown positions and coerces arbitrary
         // keyword objects to strings. Don't silently change a preset's triggers.
         const rows = Array.isArray(entries) ? entries : Object.values(entries);
+        const numeric = (key) => /^(0|[1-9]\d*)$/.test(key);
+        const nativeMap = !Array.isArray(entries) && mapKeys.every(numeric);
+        const reorder = mapKeys.length > 1 && mapKeys.some(key => numeric(key) && Number(key) < 0xffffffff);
+        const sourceAt = (i) => reorder ? () => mapSourceNumber(input, mapKeys[i]) : i + 1;
+        const order = [];
         for (const [i, row] of rows.entries()) {
+            const sourceNumber = sourceAt(i);
             if (!object(row))
-                fail(badMeta, 'invalid', i);
+                fail(badMeta, 'invalid', sourceNumber);
+            checkWorldGates(row, sourceNumber);
             const extension = object(row.extensions) ? row.extensions : {};
+            // Mirror worldInfoToEntries' stable display order without changing
+            // native UIDs, authored content or third-party extension fields.
+            const hint = nativeMap && row.displayIndex !== undefined ? row.displayIndex : extension.display_index;
+            const rank = typeof hint === 'string' && /^(0|[1-9]\d*)$/.test(hint) ? Number(hint) : hint;
+            order.push({ sourceNumber, rank: typeof rank === 'number' && Number.isSafeInteger(rank) && rank >= 0 ? rank : i });
             for (const pos of [row.position, extension.position]) {
                 if (pos != null && !(typeof pos === 'string' && positions.includes(pos)) &&
                     !((typeof pos === 'number' || typeof pos === 'string') && /^[0-7]$/.test(String(pos))))
-                    fail(badMeta, 'invalid', i);
+                    fail(badMeta, 'invalid', sourceNumber);
             }
             for (const keys of [row.key, row.keys, row.keysecondary, row.secondaryKeys, row.secondary_keys, row['触发关键词']]) {
                 if (keys != null && typeof keys !== 'string' &&
                     !(Array.isArray(keys) && keys.length <= 1024 && keys.every(key => typeof key === 'string')))
-                    fail(badMeta, 'invalid', i);
+                    fail(badMeta, 'invalid', sourceNumber);
             }
         }
         // Pass only the checked lists. In particular, another nested book must
@@ -2250,9 +2311,33 @@
             book = app.TAFormats.worldInfoToBook({ entries, originalData }, '', true);
         }
         catch {
+            // Native conversion errors lack a row number. Isolate the bad record
+            // only on failure, before any ordering or empty-entry filtering.
+            for (const source of [rows, companions])
+                for (const [i, row] of source.entries()) {
+                    try {
+                        app.TAFormats.worldInfoToBook({ entries: [row] }, '', true);
+                    }
+                    catch {
+                        return fail(badMeta, 'invalid', source === rows ? sourceAt(i) : i + 1);
+                    }
+                }
             return fail(badMeta);
         }
-        return book.entries.filter(entry => entry.content?.trim()).map(entry => fromEntry(entry));
+        order.sort((a, b) => a.rank - b.rank);
+        const presets = [], sourceNumbers = [];
+        for (const [i, entry] of book.entries.entries()) {
+            if (!entry.content?.trim())
+                continue;
+            // The native reader can combine a top-level probability switch with
+            // an extension's probability value. Check the effective pair too.
+            const { sourceNumber } = order[i];
+            checkWorldGates(entry, sourceNumber);
+            presets.push(fromEntry(entry));
+            sourceNumbers.push(sourceNumber);
+        }
+        requireRows(presets, false, sourceNumbers);
+        return presets;
     }
     function inspectImport(input, filename = '', existing = []) {
         if (typeof input !== 'string')
@@ -2278,19 +2363,9 @@
         if (!object(file))
             return fail(unsupported, 'format');
         const prompts = Array.isArray(file.prompts) ? file.prompts : file.blocks;
-        if (Array.isArray(prompts)) {
-            const presets = promptCandidates(file, prompts);
-            requireRows(presets);
-            return { kind: 'prompts', presets };
-        }
-        const wrapped = object(file.character) && object(file.character.data) ? file.character : file;
-        const data = object(wrapped.data) ? wrapped.data : {};
-        const book = data.character_book ?? wrapped.character_book ?? (data.entries ? data : wrapped);
-        if (!object(book) || !Object.hasOwn(book, 'entries'))
-            return fail(unsupported, 'format');
-        const presets = worldCandidates(book);
-        requireRows(presets);
-        return { kind: 'world', presets };
+        if (Array.isArray(prompts))
+            return { kind: 'prompts', presets: promptCandidates(file, prompts) };
+        return { kind: 'world', presets: worldCandidates(importBook(file), input) };
     }
     function validate(value) {
         if (!record(value, ['summary', 'adaptedContent', 'adaptedKeys', 'notes']) || !text(value.summary, 65536) ||
@@ -2557,6 +2632,8 @@
     ["请删除原角色名中的空项，并检查每项不超过 256 个字符、总数不超过 128 项。","Remove blank original names. Use up to 128 names of at most 256 characters each.","元の名前の空欄を削除してください。最大 128 件、各 256 文字以内です。","Уберите пустые исходные имена. Можно указать до 128 имён длиной до 256 символов каждое.","기존 인물 이름에서 빈 항목을 제거하세요. 최대 128개까지 각 256자 이내로 입력할 수 있습니다.","โปรดลบชื่อเดิมที่ว่าง ระบุได้สูงสุด 128 ชื่อ ชื่อละไม่เกิน 256 อักขระ"],
     ["原角色名或昵称重复，请删除重复项。","Remove duplicate original names or nicknames.","元の名前または愛称に重複があります。重複した項目を削除してください。","Удалите повторяющиеся исходные имена или прозвища.","기존 이름이나 별명에 중복된 항목이 있습니다. 중복 항목을 삭제하세요.","ชื่อเดิมหรือชื่อเล่นซ้ำกัน โปรดลบรายการที่ซ้ำ"],
     ["世界书触发设置无效，请检查关键词、注入位置、深度和顺序。","Invalid world-book activation settings. Check keywords, insertion point, depth and order.","ワールドブックの発動設定が無効です。キーワード、挿入位置、深度、順序を確認してください。","Проверьте настройки активации книги мира, включая ключи, место вставки, глубину и порядок.","세계관 책 발동 설정이 올바르지 않습니다. 키워드, 삽입 위치, 깊이와 순서를 확인하세요.","การตั้งค่าการเรียกใช้สมุดโลกไม่ถูกต้อง โปรดตรวจคีย์เวิร์ด ตำแหน่งแทรก ความลึก และลำดับ"],
+    ["预设无法保留此条目的触发概率，已取消本次导入。","Presets cannot preserve this entry’s activation probability. The import was canceled.","この項目の発動確率をプリセットに保持できないため、インポートを中止しました。","Пресет не может сохранить вероятность срабатывания этой записи. Импорт отменён.","프리셋에 이 항목의 발동 확률을 유지할 수 없어 가져오기를 취소했습니다.","พรีเซ็ตไม่สามารถเก็บความน่าจะเป็นในการเรียกใช้รายการนี้ได้ จึงยกเลิกการนำเข้าแล้ว"],
+    ["预设无法保留此条目的剧情触发条件，已取消本次导入。","Presets cannot preserve this entry’s story trigger conditions. The import was canceled.","この項目のストーリー発動条件をプリセットに保持できないため、インポートを中止しました。","Пресет не может сохранить сюжетные условия срабатывания этой записи. Импорт отменён.","프리셋에 이 항목의 스토리 발동 조건을 유지할 수 없어 가져오기를 취소했습니다.","พรีเซ็ตไม่สามารถเก็บเงื่อนไขการเรียกใช้รายการนี้ตามเนื้อเรื่องได้ จึงยกเลิกการนำเข้าแล้ว"],
     ["预设结构无效，请检查文件中的字段。","Invalid preset structure. Check the fields in the file.","プリセットの構造が無効です。ファイル内の項目を確認してください。","Неверная структура пресета. Проверьте поля в файле.","프리셋 구조가 올바르지 않습니다. 파일의 항목을 확인하세요.","โครงสร้างพรีเซ็ตไม่ถูกต้อง โปรดตรวจสอบฟิลด์ในไฟล์"],
     ["预设编号无效，请克隆预设或重新导入。","Invalid preset ID. Clone the preset or import it again.","プリセット ID が無効です。複製するか、もう一度読み込んでください。","Неверный идентификатор пресета. Создайте копию пресета или импортируйте его снова.","프리셋 ID가 올바르지 않습니다. 프리셋을 복제하거나 다시 가져오세요.","รหัสพรีเซ็ตไม่ถูกต้อง โปรดทำสำเนาหรือนำเข้าพรีเซ็ตอีกครั้ง"],
     ["预设的创建或更新时间无效，请检查原文件。","The preset creation or update time is invalid. Check the original file.","プリセットの作成日時または更新日時が無効です。元のファイルを確認してください。","Некорректное время создания или изменения пресета. Проверьте исходный файл.","프리셋 생성 또는 수정 시간이 올바르지 않습니다. 원본 파일을 확인하세요.","เวลาสร้างหรือแก้ไขพรีเซ็ตไม่ถูกต้อง โปรดตรวจสอบไฟล์ต้นฉบับ"],
@@ -2680,6 +2757,9 @@
     style_guide:'文风指南',appearance_anchor:'外貌锚点',other:'其他'};
   const kinds={character_field:'角色卡栏位',world_entry:'世界书新条目'};
   let active,lastReceipt;
+  function rememberReceipt(receipt){
+    if(receipt?.kind==='authoringPresets' && receipt.owner===owner())lastReceipt=receipt;
+  }
   function node(tag,content,cls){
     const element=document.createElement(tag);
     if(content!=null)element.textContent=content;
@@ -2814,7 +2894,7 @@
       const save=button('保存预设',()=>transaction(()=>{
         const row={...preset,name:name.value.trim(),category:cat.value,targetKind:target.value,
           sourceNames:names.value===preset.sourceNames.join('\n')?preset.sourceNames.slice():
-            names.value?names.value.split(/[\n,，、]/).map(s=>s.trim()):[],content:exact(content,preset.content)};
+            names.value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean),content:exact(content,preset.content)};
         if(notes.value || preset.notes!==undefined)row.notes=exact(notes,preset.notes);
         if(target.value==='world_entry'){row.entryMeta=meta.read();delete row.targetField;}
         else{row.targetField=targetField.value;delete row.entryMeta;}
@@ -3185,7 +3265,7 @@
     const source=readers(book.id).map(card=>card.name).filter(Boolean);
     return open({capture:core().fromEntry(entry,source),bookId:book.id,targetKind:'world_entry'});
   }
-  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry};
+  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt};
 })(globalThis);
 "use strict";
 /// <reference lib="dom" />

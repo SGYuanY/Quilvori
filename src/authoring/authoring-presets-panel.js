@@ -8,6 +8,9 @@
     style_guide:'文风指南',appearance_anchor:'外貌锚点',other:'其他'};
   const kinds={character_field:'角色卡栏位',world_entry:'世界书新条目'};
   let active,lastReceipt;
+  function rememberReceipt(receipt){
+    if(receipt?.kind==='authoringPresets' && receipt.owner===owner())lastReceipt=receipt;
+  }
   function node(tag,content,cls){
     const element=document.createElement(tag);
     if(content!=null)element.textContent=content;
@@ -142,7 +145,7 @@
       const save=button('保存预设',()=>transaction(()=>{
         const row={...preset,name:name.value.trim(),category:cat.value,targetKind:target.value,
           sourceNames:names.value===preset.sourceNames.join('\n')?preset.sourceNames.slice():
-            names.value?names.value.split(/[\n,，、]/).map(s=>s.trim()):[],content:exact(content,preset.content)};
+            names.value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean),content:exact(content,preset.content)};
         if(notes.value || preset.notes!==undefined)row.notes=exact(notes,preset.notes);
         if(target.value==='world_entry'){row.entryMeta=meta.read();delete row.targetField;}
         else{row.targetField=targetField.value;delete row.entryMeta;}
@@ -513,5 +516,5 @@
     const source=readers(book.id).map(card=>card.name).filter(Boolean);
     return open({capture:core().fromEntry(entry,source),bookId:book.id,targetKind:'world_entry'});
   }
-  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry};
+  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt};
 })(globalThis);

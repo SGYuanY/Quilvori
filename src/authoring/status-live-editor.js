@@ -428,13 +428,30 @@
       scopes:receipt.created ? undefined : targets.map(([kind,work])=>[kind,work.id])});
     return {receipt,written,embedId:managed && (saveScript || embed) ? script.id : known};
   }
+  // A lock round trip can materialize the unlocked defaults. Compare both
+  // snapshots without those markers, leaving the live works and receipt intact.
+  function undoSnapshot(kind,work){
+    if(kind==='characters' && Array.isArray(work?.lockedFields) && !work.lockedFields.length){
+      const {lockedFields,...card}=work;
+      return card;
+    }
+    if(kind==='worldBooks' && work?.entries.some(row=>row.locked===false)){
+      return {...work,entries:work.entries.map(row=>{
+        if(row.locked!==false)return row;
+        const {locked,...entry}=row;
+        return entry;
+      })};
+    }
+    return work;
+  }
   async function undo(lib,receipt){
     checkLibrary(lib,receipt.identity);
     const store=root.TAStore, targets=[];
     let next={...lib}, trash;
     for(const {kind,before,after} of receipt.works){
       const current=store.byId(lib[kind],before.id);
-      if(!store.sameValue(current,after))throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
+      if(!store.sameValue(undoSnapshot(kind,current),undoSnapshot(kind,after)))
+        throw new Error('应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。');
       if(kind==='regexScripts')checkScriptOwner(lib,current.id,receipt.cardId);
       if(kind==='worldBooks'){
         const retained=new Set(before.entries.map(row=>store.idKey(row.id)));
@@ -463,5 +480,5 @@
     }
     await root.TAHistory.commitWorks(next,targets,{reason:'撤销本次状态栏应用',historyRequired:!!targets.length,recordChanges:true,trash});
   }
-  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,migrate,load,save,undo};
+  root.TAStatusLiveEditor={savedSpec,setType,attach,report,bookFor,otherReaders,writtenChanges,matchesGenerated,checkScriptOwner,migrate,load,save,undo};
 })(globalThis);

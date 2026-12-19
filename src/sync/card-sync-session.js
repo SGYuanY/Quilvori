@@ -128,25 +128,46 @@
   function download(name,bytes) {
     ui().downloadBlob(name,new Blob([bytes],{type:/\.png$/i.test(name)?'image/png':'application/json'}));
   }
+  function nativeSection(variant,section) {
+    const data=variant.data ?? variant;
+    return section==='extra'?data:data.extensions;
+  }
+  function sharedScriptsAgree(a,b) {
+    if(![a,b].every(list=>Array.isArray(list) && list.every(row=>row && typeof row==='object' && !Array.isArray(row))))return false;
+    // An embedded rule can have its own native ID and vendor metadata in each
+    // edition. Compare the common rules' actual ST fields and execution order.
+    const fields=Object.keys(root.TAFormats.regexToExport([{}])[0]).filter(key=>key!=='id');
+    const common=(list,other)=>{
+      const ids=new Set(other.map(row=>root.TAStore.idKey(row.id)).filter(id=>id!==undefined));
+      const names=new Set(other.map(row=>row.scriptName).filter(Boolean));
+      return list.filter(row=>ids.has(root.TAStore.idKey(row.id)) || names.has(row.scriptName))
+        .map(row=>fields.map(key=>row[key]));
+    };
+    const shared=common(a,b);
+    return shared.length>0 && same(shared,common(b,a));
+  }
   function decodeForWork(bytes,name,card) {
     const file=core().decode(bytes,name), other=card.stMetadata?.pngAlternate;
     if(!file.needsVariant || !['chara','ccv3'].includes(other?.keyword))return file;
     const main=other.keyword==='chara'?'ccv3':'chara';
-    const native=key=>(file.variants[key].data ?? file.variants[key]).extensions;
     // A vendor may store different values under the same key in V2 and V3.
     // Only recognize differences reproduced exactly from both local editions.
     // New external values and authored conflicts still require an explicit choice.
-    const keys=new Set();
-    for(const {path} of file.variantRows){
-      const [section,key]=path;
-      if(section!=='extensions' || !key || ['regex_scripts','depth_prompt'].includes(key) ||
-          !Object.hasOwn(other.extensions ?? {},key) ||
-          !Object.hasOwn(card.stMetadata.extensions ?? {},key) ||
-          !same(other.extensions[key],native(other.keyword)?.[key]) ||
-          !same(card.stMetadata.extensions[key],native(main)?.[key]))return file;
-      keys.add(key);
+    const editionKeys={extensions:new Set(),extra:new Set()};
+    for(const {path:[section,key]} of file.variantRows){
+      if(!key || !Object.hasOwn(editionKeys,section))return file;
+      if(editionKeys[section].has(key))continue;
+      if(section==='extra' && ['assets','nickname','creator_notes_multilingual','source','group_only_greetings',
+          'creation_date','modification_date'].includes(key))return file;
+      for(const [name,meta] of [[main,card.stMetadata],[other.keyword,other]]){
+        if(!Object.hasOwn(meta[section] ?? {},key) ||
+            !same(meta[section][key],nativeSection(file.variants[name],section)?.[key]))return file;
+      }
+      if(section==='extensions' && (key==='depth_prompt' ||
+          key==='regex_scripts' && !sharedScriptsAgree(card.stMetadata.extensions[key],other.extensions[key])))return file;
+      editionKeys[section].add(key);
     }
-    return {...file,needsVariant:false,variantRows:[],variantFields:[],editionKeys:[...keys]};
+    return {...file,needsVariant:false,variantRows:[],variantFields:[],editionKeys};
   }
   function encodeForWork(file,document,replacement,variant) {
     if(!file.editionKeys)return core().encode(file,document,replacement,variant);
@@ -154,7 +175,9 @@
     const bytes=core().encode(file,document,replacement,variant);
     const key=variant==='chara'?'ccv3':'chara', other=file.variants[key];
     const updated=root.TAPng.cardVariants(bytes)[key];
-    for(const field of file.editionKeys)(updated.data ?? updated).extensions[field]=(other.data ?? other).extensions[field];
+    for(const [section,fields] of Object.entries(file.editionKeys)){
+      for(const field of fields)nativeSection(updated,section)[field]=nativeSection(other,section)[field];
+    }
     return root.TAPng.writeCardVariants(bytes,{[key]:updated});
   }
   async function inspect(id,selectedFile,authorize) {
