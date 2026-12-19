@@ -22,6 +22,7 @@
   }
   interface CreationSession {
     id:string;
+    libraryIdentity?:string;
     kind:Kind;
     status:Status;
     title:string;
@@ -38,7 +39,7 @@
     createdAt:string;
     updatedAt:string;
   }
-  type Summary=Pick<CreationSession,'id'|'kind'|'status'|'title'|'brief'|'pinned'|'boundWorks'|'updatedAt'>;
+  type Summary=Pick<CreationSession,'id'|'libraryIdentity'|'kind'|'status'|'title'|'brief'|'pinned'|'boundWorks'|'updatedAt'>;
   type Seed=Partial<Omit<CreationSession,'boundWorks'|'memoryDigest'|'id'>> &
     {id?:Id;boundWorks?:Partial<BoundWorks>;memoryDigest?:Partial<MemoryDigest>};
   type ListPatch=string[]|{add?:string[];remove?:string[]};
@@ -64,6 +65,8 @@
   };
   const store=()=>app.TAStore;
   const db=()=>app.TALibraryDB;
+  const identity=()=>db()?.identity?.();
+  const current=(session:Summary)=>session.libraryIdentity===undefined || session.libraryIdentity===identity();
   const object=(value:unknown):value is Fields=>!!value && typeof value==='object' && !Array.isArray(value);
   const text=(value:unknown):value is string=>typeof value==='string';
   const texts=(value:unknown):value is string[]=>Array.isArray(value) && value.every(text);
@@ -118,10 +121,11 @@
   function normalize(input:unknown):CreationSession{
     ensure(object(input));
     const row=copy(input.status==='adopted'?{...input,drafts:[]}:input);
-    const {kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,boundWorks,
+    const {libraryIdentity,kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,boundWorks,
       drafts,messages,createdAt,updatedAt}=row;
     const key=store().idKey(row.id);
-    ensure(key!==undefined && (kind==='character' || kind==='world' || kind==='pair-refine') &&
+    ensure((libraryIdentity===undefined || text(libraryIdentity) && !!libraryIdentity.trim()) &&
+      key!==undefined && (kind==='character' || kind==='world' || kind==='pair-refine') &&
       (status==='drafting' || status==='draft_ready' || status==='adopted') &&
       text(title) && typeof pinned==='boolean' && text(brief) && (blueprint===null || object(blueprint)) &&
       Array.isArray(writingSelections) && writingSelections.every(object) &&
@@ -132,15 +136,108 @@
     const {characterId,bookId,statusId,regexIds}=boundWorks;
     ensure((characterId===null || id(characterId)) && (bookId===null || id(bookId)) &&
       (statusId===null || id(statusId)) && ids(regexIds));
-    return {id:key,kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,
+    return {id:key,...(libraryIdentity===undefined?{}:{libraryIdentity}),kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,
       boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
+  }
+  // Detached excerpts retain their authored text, but never resolve a new
+  // document just because its numeric ID or edition happens to match.
+  const fields=(list:unknown):Fields[]=>Array.isArray(list)?list.filter(object):[];
+  function detachExcerpts(list:unknown,owner:string){
+    const used=new Set<string>();
+    for(const item of fields(list))if(id(item.id)){
+      // Rotate the namespace on every replacement, without growing IDs on
+      // successive restores. A genuine document can itself have this prefix.
+      const key=String(item.id).replace(/^snapshot:library_[a-f0-9]{16}:/,'');
+      let next='snapshot:'+owner+':'+key;
+      while(used.has(next))next+='~';
+      used.add(next);item.id=next;
+    }
+  }
+  function detachInput(input:unknown,owner=identity() ?? ''){
+    if(!object(input))return;
+    const missing=new Set(Array.isArray(input.detachedReferences)?input.detachedReferences:[]);
+    if(id(input.cardId))missing.add('card');
+    if(id(input.bookId))missing.add('book');
+    if(Array.isArray(input.castIds) && input.castIds.length)missing.add('cast');
+    if(missing.size)input.detachedReferences=[...missing];
+    if('cardId' in input)input.cardId='';
+    if('bookId' in input)input.bookId='';
+    if('castIds' in input)input.castIds=[];
+    if('creationRefOptions' in input)input.creationRefOptions={bookId:'',mode:'auto',selectedIds:[]};
+    detachExcerpts(input.writingSelections,owner);
+  }
+  function detachDraft(plan:unknown,owner=identity() ?? ''){
+    if(!object(plan))return;
+    detachInput(plan.creationInput,owner);
+    const relay=object(plan.relay)?plan.relay.other:null;
+    for(const version of [plan,relay]){
+      if(!object(version))continue;
+      if(object(version.writingReport))detachExcerpts(version.writingReport.writingSelections,owner);
+      for(const op of fields(version.operations))if(object(op.value) && object(op.value.workSource)){
+        for(const key of ['characterId','bookId','entryIds'])delete op.value.workSource[key];
+      }
+    }
+  }
+  function detachReview(form:Fields){
+    for(const key of ['selection','editReferences','selectionSource','manualEdits','entries','writeScope','pairSelection'])
+      delete form[key];
+  }
+  // Called on IndexedDB's detached copy. Advancing the token deterministically
+  // also covers old rows first read after an earlier client replaced the library.
+  function detach(session:CreationSession,owner:string,keepDrafts=false){
+    session.libraryIdentity=owner;
+    session.updatedAt=new Date(Date.parse(session.updatedAt)+1).toISOString();
+    session.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
+    const form=session.drafts;
+    if(object(form)){
+      if(session.kind==='pair-refine')form.detachedTarget=true;
+      const refs=object(form.creationReferences)?form.creationReferences:{};
+      const input:Fields={...refs,castIds:form.creationCast,detachedReferences:form.detachedReferences};
+      detachInput(input,owner);
+      const missing=new Set(Array.isArray(input.detachedReferences)?input.detachedReferences:[]);
+      if(session.presetIds?.length)missing.add('preset');
+      if(missing.size)form.detachedReferences=[...missing];
+      form.creationReferences={cardId:'',bookId:''};
+      form.creationRefOptions={bookId:'',mode:'auto',selectedIds:[]};
+      form.creationCast=[];
+      detachReview(form);
+      if(!keepDrafts){
+        // A full work-state restore installs an unrelated draft shelf.
+        delete form.creationBatchId;delete form.writingDraftId;delete form.writingDraftRevision;
+      }
+      if(Array.isArray(form.plans))form.plans=fields(form.plans).filter(plan=>{
+        if(!keepDrafts || !text(plan.task) || !plan.task.startsWith('create:'))return false;
+        const operations=fields(plan.operations);
+        if(operations.some(op=>op.applied))return false;
+        detachDraft(plan,owner);
+        return true;
+      });
+    }
+    for(const message of fields(session.messages)){
+      if(message.kind==='pending'){detachReview(message);message.plans=[];}
+      if(text(message.scope) && /^\["(?:character|world|pair-review)",/.test(message.scope))message.scope='detached';
+    }
+    session.presetIds=[];
+    detachExcerpts(session.writingSelections,owner);
+    const p=session.blueprint;
+    if(object(p)){
+      Object.assign(p,{owner,cardId:null,bookId:null});
+      detachExcerpts(p.materials,owner);
+      for(const row of fields(p.rows)){
+        Object.assign(row,{sourceBookId:null,sourceEntryId:null,presetId:null,referenceId:null});
+        if(row.state!=='done' && row.source!=='ai_write'){
+          row.state='idle';row.error='找不到这行的来源，请重新选择。';
+        }
+      }
+    }
+    return session;
   }
   const fresh=new WeakSet<CreationSession>();
   function create(seed:Seed={}){
     const now=nextTime();
     const session=normalize({kind:'character',status:'drafting',title:'',pinned:false,brief:'',blueprint:null,
       writingSelections:[],presetIds:[],modelProfileId:'',drafts:[],messages:[],createdAt:now,updatedAt:now,
-      ...seed,id:seed.id ?? store().uid('session'),
+      libraryIdentity:identity(),...seed,id:seed.id ?? store().uid('session'),
       boundWorks:{characterId:null,bookId:null,statusId:null,regexIds:[],...seed.boundWorks},
       memoryDigest:{...emptyDigest(now),...seed.memoryDigest}});
     fresh.add(session);return session;
@@ -161,35 +258,42 @@
   async function clearArchived(){return db().clearArchivedCreationSessions();}
   // A collection of work links shares one cursor walk. Keep only the small
   // index during that read, never an in-memory cache of every manuscript.
-  let pending:Promise<Summary[]>|undefined;
+  let pending:{owner?:string;rows:Promise<Summary[]>}|undefined;
   function sharedSummaries(){
-    pending??=summaries().finally(()=>{pending=undefined;});
-    return pending;
+    const owner=identity();
+    if(!pending || pending.owner!==owner){
+      const rows=summaries().finally(()=>{if(pending?.rows===rows)pending=undefined;});
+      pending={owner,rows};
+    }
+    return pending.rows;
   }
   const binding=(kind:string)=>kind==='character' || kind==='characters'?'characterId':
     kind==='world' || kind==='worldBooks'?'bookId':null;
   async function linkFor(kind:string,workId:Id){
     const field=binding(kind);
     if(!field || !id(workId))return null;
-    const rows=(await sharedSummaries()).filter(row=>store().sameId(row.boundWorks[field],workId));
+    const owner=identity(),items=await sharedSummaries();
+    if(owner!==identity())return null;
+    const rows=items.filter(row=>current(row) && store().sameId(row.boundWorks[field],workId));
     const origins=rows.filter(row=>row.status==='adopted' && row.kind!=='pair-refine');
     const direct=origins.find(row=>row.kind===(field==='characterId'?'character':'world'));
     return (direct ?? origins[0] ?? rows[0])?.id ?? null;
   }
   async function findByWork(kind:string,workId:Id){
-    const field=binding(kind),key=await linkFor(kind,workId);
-    if(key===null || !field)return null;
+    const owner=identity(),field=binding(kind),key=await linkFor(kind,workId);
+    if(key===null || !field || owner!==identity())return null;
     const row=await get(key);
-    return row && store().sameId(row.boundWorks[field],workId)?row:null;
+    return row && owner===identity() && current(row) && store().sameId(row.boundWorks[field],workId)?row:null;
   }
   async function exportMemoryDigestFor(kind:string,workId:Id){
     const row=await findByWork(kind,workId);
-    if(!row)return null;
+    if(!row || !current(row))return null;
     const value=digest(row.memoryDigest);
     return value.toneAndGenre.trim() || value.lockedFacts.length || value.rejectedDirections.length || value.acceptedSummary.length
       ? copy(value) : null;
   }
   function currentWorks(session:CreationSession,library=app.TAUI.state.lib){
+    if(!current(session))return {card:null,book:null,status:null,regex:[],writingSelections:[],memoryDigest:null};
     const {characterId,bookId,statusId,regexIds}=session.boundWorks;
     return {card:store().byId(library.characters,characterId),book:store().byId(library.worldBooks,bookId),
       status:store().byId(library.regexScripts,statusId),
@@ -197,11 +301,11 @@
       writingSelections:copy(session.writingSelections),memoryDigest:copy(session.memoryDigest)};
   }
   async function reopen(key:Id,library?:Library){
-    const session=await get(key);
-    if(!session)return null;
+    const owner=identity(),session=await get(key);
+    if(!session || owner!==identity() || !current(session))return null;
     if(session.blueprint)session.blueprint.owner=db().identity?.() ?? '';
     return {session,...currentWorks(session,library)};
   }
-  Object.assign(globalThis,{TACreationSessions:{create,normalize,save,list,summaries,get,remove,clearArchived,
+  Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,save,list,summaries,get,remove,clearArchived,
     currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch}});
 })();

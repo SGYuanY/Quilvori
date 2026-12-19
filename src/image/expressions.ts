@@ -13,7 +13,8 @@ const TAImageExpressions=(()=>{
   type Owner={id:Id;name:string;stickerPackId?:Id};
   type Pack=Owner & {stickers:Sticker[];mode:string};
   type Source={characterId?:Id;bookId?:Id;stickerPackId?:Id;entryIds?:Id[]};
-  type Entry={id:Id;workSource?:Source;comment:string;content:string;constant:boolean;selective:boolean};
+  type Entry={id:Id;workSource?:Source;comment:string;content:string;constant:boolean;selective:boolean;locked?:boolean};
+  type LockedRule={target:'entry';bookId:Id;id:Id;field:string;action:'set'};
   type Book=Owner & {entries:Entry[]};
   type Script={id:Id;stId?:Id;workSource?:Source;scriptName:string;[key:string]:unknown};
   type Library={characters:Owner[];worldBooks:Book[];regexScripts:Script[];stickerPacks:Pack[]};
@@ -38,6 +39,8 @@ const TAImageExpressions=(()=>{
     };
     TAWorkEditorTools:ReturnType<typeof require> & {
       stickerRule(folder:string,stickers:Sticker[]):{tags:string[];findRegex:string;replaceString:string;[key:string]:unknown};
+      stickerLock(book:Book,entry:Entry,changes:Partial<Entry>):LockedRule|null;
+      assertStickerWrites(blocked:readonly LockedRule[]):void;
     };
     TAI18n:{t(key:string,vars?:Record<string,string>,locale?:string):string};
     TAFormats:{regexToExport(scripts:Script[]):unknown[]};
@@ -184,6 +187,7 @@ const TAImageExpressions=(()=>{
       }
     }
     const updates:{characterId:Id;bookId:Id;entryId:Id;scriptId:Id;content:string;findRegex:string;replaceString:string}[]=[];
+    const lockedSkipped:LockedRule[]=[];
     let blocked=false;
     for(const script of library.regexScripts){
       const source=script.workSource;
@@ -215,10 +219,12 @@ const TAImageExpressions=(()=>{
           blocked=true;continue;
         }
         const next=tools.stickerRule(folder,stickers);
-        updates.push({characterId:card.id,bookId:book.id,entryId:entry.id,scriptId:script.id,
-          content:i18n.t('sticker.instructions',{tags:next.tags.join(' ')},locale),
-          findRegex:next.findRegex,replaceString:next.replaceString});
+        const content=i18n.t('sticker.instructions',{tags:next.tags.join(' ')},locale);
         orphaned.delete(entry);
+        const hit=tools.stickerLock(book,entry,{content});
+        if(hit){lockedSkipped.push(hit);continue;}
+        updates.push({characterId:card.id,bookId:book.id,entryId:entry.id,scriptId:script.id,content,
+          findRegex:next.findRegex,replaceString:next.replaceString});
       }catch{blocked=true;}
     }
     for(const card of library.characters){
@@ -227,7 +233,33 @@ const TAImageExpressions=(()=>{
     }
     const describe=({id,name}:Owner)=>({id,name});
     return {renames,cards:[...cards].map(describe),books:[...books].map(describe),
-      blocked:blocked || !!orphaned.size,updates};
+      blocked:blocked || !!orphaned.size || !!lockedSkipped.length,lockedSkipped,updates:lockedSkipped.length?[]:updates};
+  }
+
+  // Recheck live locks when staging the commit as well as when previewing
+  // the replacement. Preserve native IDs, disabled states and extensions.
+  function applyRules(library:Library,impact:NonNullable<ReturnType<typeof packImpact>>){
+    const {TAStore:store,TAWorkEditorTools:tools}=app,{updates,lockedSkipped}=impact;
+    tools.assertStickerWrites(lockedSkipped);
+    if(impact.blocked)throw failure('invalid-pack');
+    const blocked:LockedRule[]=[];
+    const worldBooks=library.worldBooks.map(book=>{
+      const edits=updates.filter(item=>store.sameId(item.bookId,book.id));
+      if(!edits.length)return book;
+      return {...book,entries:book.entries.map(entry=>{
+        const edit=edits.find(item=>store.sameId(item.entryId,entry.id));
+        if(!edit || edit.content===entry.content)return entry;
+        const hit=tools.stickerLock(book,entry,{content:edit.content});
+        if(hit)blocked.push(hit);
+        return {...entry,content:edit.content};
+      })};
+    });
+    tools.assertStickerWrites(blocked);
+    const regexScripts=library.regexScripts.map(script=>{
+      const edit=updates.find(item=>store.sameId(item.scriptId,script.id));
+      return edit?{...script,findRegex:edit.findRegex,replaceString:edit.replaceString}:script;
+    });
+    return {...library,worldBooks,regexScripts};
   }
 
   const referencePlan=TAImageProviders.referencePlan;
@@ -397,5 +429,5 @@ const TAImageExpressions=(()=>{
     }catch(error){live();throw safeError(error,'invalid-image');}
   }
   return Object.freeze({get standard(){return standard();},maxItems,presets,labelKey,template,
-    validateLabel,plan,stickersFor,packImpact,referencePlan,createBatch,compress});
+    validateLabel,plan,stickersFor,packImpact,applyRules,referencePlan,createBatch,compress});
 })();

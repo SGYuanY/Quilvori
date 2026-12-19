@@ -62,15 +62,23 @@
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
-  function fragments(value,ordered){
+  function fragments(value,ordered,includeMarkers=false){
     const found=ordered.filter(item=>value.includes(item.body));
-    if(!found.length)return [value];
+    if(!found.length && !includeMarkers)return [value];
+    const markers=includeMarkers?value.matchAll(marker):null;
+    let token=markers?.next().value;
     const parts=[];let start=0;
     while(start<value.length){
       let next=null,at=value.length;
       for(const item of found){
         const i=value.indexOf(item.body,start);
         if(i>=0 && i<at){next=item;at=i;}
+      }
+      // A short pin such as "1" must not split a returned marker. A longer
+      // literal passage can itself contain a quoted marker and wins first.
+      while(token && token.index<start)token=markers.next().value;
+      if(token && (token.index<at || token.index===at && token[0].length>next.body.length)){
+        next={body:token[0],placeholder:token[0]};at=token.index;
       }
       if(!next)break;
       if(at>start)parts.push(value.slice(start,at));
@@ -91,18 +99,37 @@
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
-      const needed=new Map();
-      for(const old of values(op.before))for(const item of fragments(old,ordered))
-        if(typeof item!=='string')needed.set(item.placeholder,item.body);
-      const next=values(op.after).map(value=>fragments(value,ordered));
-      for(const parts of next)for(const item of parts)if(typeof item!=='string')needed.delete(item.placeholder);
-      const restored=next.map(parts=>combine(parts,token=>{
-        const value=needed.get(token);
-        if(value===undefined)throw Error('writing.invalidSelection');
-        needed.delete(token);return value;
-      }));
-      if(Array.isArray(op.after))op.after=[...restored,...needed.values()];
-      else op.after=[...restored,...needed.values()].filter(Boolean).join('\n\n');
+      // Each alternate greeting owns its own occurrences. Moving a token to
+      // another item must not make up for an omission in the original item.
+      const before=values(op.before),after=values(op.after),restored=after.slice();
+      for(let i=0;i<Math.max(before.length,after.length);i++){
+        const needed=new Map();
+        for(const item of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
+          if(typeof item==='string')continue;
+          const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
+          slot.count++;needed.set(item.placeholder,slot);
+        }
+        const take=token=>{
+          const slot=needed.get(token);
+          if(!slot || ++slot.used>slot.count)throw Error('writing.invalidSelection');
+          return slot.body;
+        };
+        if(typeof after[i]!=='string'){
+          if(needed.size)throw Error('writing.invalidSelection');
+          continue;
+        }
+        let value=fragments(after[i],ordered,true).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
+        for(const slot of needed.values()){
+          if(slot.used===slot.count)continue;
+          // Keep the existing single-passage fallback. Repeated passages
+          // cannot be safely reconstructed at an arbitrary position.
+          if(slot.count>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
+          value=[value,slot.body].filter(Boolean).join('\n\n');
+        }
+        restored[i]=value;
+      }
+      if(Array.isArray(op.after))op.after=restored;
+      else if(typeof op.after==='string')op.after=restored[0];
     }
   }
   function maskPins(input,list){

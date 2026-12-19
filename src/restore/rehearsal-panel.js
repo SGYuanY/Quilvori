@@ -9,6 +9,15 @@
   const primaryCounts=['characters','worldBooks','worldEntries','assets','chats','dialogueTests',...manuscriptParts,...workStateKinds];
   const failures=new Set(['invalid','quota','unavailable','filePage','readback','cleanup']);
   let current,selection=0;
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrase=(...values)=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  const keep='保留本机的创作会话和记忆。';
+  root.TAI18n?.add?.({
+    [keep]:phrase(keep,'Keep the writing sessions and notes on this device.','この端末の創作セッションとメモを保持します。','Сохранить сеансы работы и заметки на этом устройстве.','이 기기의 창작 세션과 메모를 유지합니다.','เก็บเซสชันการเขียนและบันทึกในเครื่องไว้'),
+  },{
+    'rehearse.replaceSessions':phrase('勾选后将用备份中的 {count} 条创作会话及其记忆覆盖本机的全部创作会话和记忆。','Selecting this option replaces all local writing sessions and notes with {count} sessions and their notes from the backup.','選択すると、この端末の創作セッションとメモをすべて、バックアップの {count} 件のセッションとメモに置き換えます。','При выборе этой опции все локальные сеансы работы и заметки будут заменены сеансами из копии ({count}) и их заметками.','선택하면 이 기기의 모든 창작 세션과 메모를 백업의 세션 {count}개와 해당 메모로 교체합니다.','เมื่อเลือกตัวเลือกนี้ เซสชันการเขียนและบันทึกทั้งหมดในเครื่องจะถูกแทนที่ด้วย {count} เซสชันและบันทึกจากสำเนาสำรอง'),
+    'rehearse.emptySessions':phrase('备份中有 {count} 条创作会话。选择替换将清空本机的全部创作会话和记忆。','This backup contains {count} writing sessions. Replacing them will erase all local writing sessions and notes.','バックアップの創作セッションは {count} 件です。置き換えると、この端末の創作セッションとメモがすべて消去されます。','Число сеансов работы в копии — {count}. При замене все локальные сеансы и заметки будут удалены.','백업에 창작 세션이 {count}개 있습니다. 교체하면 이 기기의 모든 창작 세션과 메모가 삭제됩니다.','สำเนาสำรองนี้มีเซสชันการเขียน {count} เซสชัน การแทนที่จะล้างเซสชันการเขียนและบันทึกทั้งหมดในเครื่อง'),
+  });
 
   function node(tag,text,cls){
     const el=document.createElement(tag);
@@ -34,6 +43,21 @@
     const warning=t('unknownLoss',{items:fields.map(kindName).join(' · ')});
     const known=previous && replaceWarning(root.TABackupCoverage.replaceLoss(fields,previous),'previous');
     return known?warning+'\n'+known:warning;
+  }
+  async function startupSessions(state){
+    if(!state?.creationSessions)return {state};
+    const count=state.creationSessions.length;
+    const warning=t(count?'replaceSessions':'emptySessions',{count});
+    const content=node('div',null,'stack'),choice=node('label',null,'check'),box=node('input');
+    box.type='checkbox';box.dataset.restoreSessions='';box.checked=false;
+    choice.append(box,tr('恢复备份中的创作会话和记忆')+' · '+count);
+    content.append(choice,node('p',warning,'help'));
+    const answer=await ui().ask({title:tr('恢复这份备份'),body:tr(keep),content,
+      actions:[{id:'continue',label:tr('下一步'),kind:'btn-primary'},{id:'no',label:tr('取消')}]});
+    if(answer!=='continue')return null;
+    if(box.checked)return {state,warning};
+    const selected={...state};delete selected.creationSessions;
+    return {state:selected,warning:tr(keep)};
   }
   function findingText(item){
     const parts=[kindName(item.target.kind),named(item.target.id,item.target.name)];
@@ -220,5 +244,5 @@
   }
   root.addEventListener?.('pagehide',abandon);
   root.addEventListener?.('pageshow',paint);
-  root.TABackupRehearsalPanel={mount,replaceWarning,startupWarning};
+  root.TABackupRehearsalPanel={mount,replaceWarning,startupWarning,startupSessions};
 })(globalThis);

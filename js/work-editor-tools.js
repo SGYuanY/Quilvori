@@ -158,6 +158,16 @@
     return Store.byId(candidates,select.value);
   }
 
+  // Preview and commit must agree, including a mode change that only pauses a rule.
+  function stickerLock(book,entry,changes){
+    if(entry?.locked!==true)return null;
+    const field=Object.keys(changes).find(key=>!Store.sameValue(entry[key],changes[key]));
+    return field?{target:'entry',bookId:book.id,id:entry.id,field,action:'set'}:null;
+  }
+  function assertStickerWrites(blocked){
+    if(blocked.length)throw root.TAWorkLocks?.blocked?.(blocked) ??
+      Object.assign(new Error(UI.t('只读锁已开启')),{code:'work-locked',lockedSkipped:blocked});
+  }
   // AI adoption stages the same owned entry and script in its candidate library.
   // Its caller commits the binding, images and linked works in one transaction.
   async function linkStickers(pack,character,book,staged=null){
@@ -196,12 +206,20 @@
     const source={stickerPackId:pack.id,characterId:character.id,bookId:book.id};
     const nextEntry={...(entry || root.TAWorldEditor.createEntry()),comment:UI.t('贴纸规则')+' · '+pack.name,
       content:UI.t('sticker.instructions',{tags:tags.join(' ')}),constant:true,enabled:entry?.enabled ?? true,selective:false,
-      workSource:{...entry?.workSource,...source}};
+      workSource:{...(entry?.workSource ?? source)}};
+    const hit=stickerLock(book,entry,nextEntry);
+    if(hit)assertStickerWrites([hit]);
     const id=script?.id ?? 'quilvori-sticker-'+Store.uid();
     const nextScript={...script,id,stId:script?.stId ?? id,scriptName:UI.t('贴纸显示')+' · '+folder+' · '+pack.name,
       ...rule,disabled:script?.disabled ?? false,workSource:{...script?.workSource,...source,entryIds:[nextEntry.id]}};
+    // A spelling difference alone is not an edit. A real regeneration
+    // records the IDs as stored on the current owners and entry.
+    const linkedIds=script?.workSource.entryIds;
+    const sameLink=Array.isArray(linkedIds) && linkedIds.length===1 && Store.sameId(linkedIds[0],nextEntry.id);
+    if(sameLink && Store.sameValue(nextEntry,entry) && Store.sameValue({...nextScript,workSource:script.workSource},script))
+      return staged?lib:undefined;
+    if(entry && !entry.locked)Object.assign(nextEntry.workSource,source);
     const replace=(rows,previous,next)=>previous?rows.map(row=>row===previous?next:row):[...rows,next];
-    if(Store.sameValue(nextEntry,entry) && Store.sameValue(nextScript,script))return staged?lib:undefined;
     const nextBook={...book,entries:replace(book.entries,entry,nextEntry)};
     const next={...lib,worldBooks:replace(lib.worldBooks,book,nextBook),regexScripts:replace(lib.regexScripts,script,nextScript)};
     if(staged)return next;
@@ -292,28 +310,33 @@
 
 
   function stickerModeBooks(lib,pack,mode){
-    const targets=[];
+    const targets=[],blocked=[];
     const worldBooks=lib.worldBooks.map(book=>{
       const owned=root.TAStBundle.stickerEntries(lib,book);
       let edited=false;
+      const change=(entry,patch)=>{
+        const hit=stickerLock(book,entry,patch);
+        if(hit)blocked.push(hit);
+        edited=true;
+        return {...entry,...patch};
+      };
       const entries=book.entries.map(entry=>{
         const source=entry.workSource;
         if(!owned.has(entry) || !Store.sameId(source.stickerPackId,pack.id))return entry;
         if(mode==='sprites'){
           if(entry.enabled===false)return entry;
-          edited=true;
-          return {...entry,enabled:false,workSource:{...source,stickerPaused:true}};
+          return change(entry,{enabled:false,workSource:{...source,stickerPaused:true}});
         }
         if(source.stickerPaused!==true)return entry;
         const workSource={...source};
         delete workSource.stickerPaused;
-        edited=true;
-        return {...entry,enabled:true,workSource};
+        return change(entry,{enabled:true,workSource});
       });
       if(!edited)return book;
       targets.push(['worldBooks',book]);
       return {...book,entries};
     });
+    assertStickerWrites(blocked);
     return {worldBooks,targets};
   }
 
@@ -522,11 +545,11 @@
       validate();
     }
     query('#pack-mode').onchange=async event=>{
-      const mode=event.target.value,{worldBooks,targets}=stickerModeBooks(lib,pack,mode);
-      if(!targets.length){pack.mode=mode;showMode();notify();return;}
       // The mode and all affected books must be saved together or remain unchanged.
       try{
         if(UI.state.lib!==lib || Store.byId(lib.stickerPacks,pack.id)!==pack)throw Error(changed);
+        const mode=event.target.value,{worldBooks,targets}=stickerModeBooks(lib,pack,mode);
+        if(!targets.length){pack.mode=mode;showMode();notify();return;}
         const stickerPacks=packs.map(row=>row===pack?{...pack,mode}:row);
         await root.TAHistory.commitWorks({...lib,stickerPacks,worldBooks},targets,{reason:'表情模式',recordChanges:true});
         refresh();
@@ -759,8 +782,6 @@
       progress.textContent = UI.t('正在检查…');
       const card = chosenCard();
       const book = chosenBook();
-      if (card) UI.state.sel.character = card.id;
-      if (book) UI.state.sel.book = book.id;
       runPersona(out, card, book && book.id);
       progress.textContent = UI.t('检查写完了');
     };
@@ -768,8 +789,9 @@
       button:host.querySelector('[data-ai="logic"]'),progress,output:out,
       source:()=>({card:root.NIJANStudio.cardContent(chosenCard()),book:root.NIJANStudio.bookContent(chosenBook())})
     });
-    host.querySelector('[data-logic-card]').addEventListener('change',()=>{ UI.state.sel.character=chosenCard()?.id; syncTask(); });
-    host.querySelector('[data-logic-book]').addEventListener('change',()=>{ UI.state.sel.book=chosenBook()?.id; syncTask(); });
+    // The review can target other works without retargeting the editor underneath it.
+    host.querySelector('[data-logic-card]').addEventListener('change',syncTask);
+    host.querySelector('[data-logic-book]').addEventListener('change',syncTask);
     host.querySelector('[data-ai="gaps"]').onclick = () => {
       progress.textContent = '';
       if (page === 'book') {
@@ -780,5 +802,6 @@
     };
   }
 
-  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar,inspectStickers,linkStickers,stickerKeys};
+  root.TAWorkEditorTools = {showReading,mountChips,mountSticker,stickerRule,exportStickerFiles,mountJson,mountAiBar,
+    inspectStickers,linkStickers,stickerKeys,stickerLock,assertStickerWrites};
 })(globalThis);

@@ -921,6 +921,22 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   const fields=()=>root.TAPairReview.fields.character;
   const cardLocks=card=>root.TAFormats.lockedFields(card?.lockedFields);
   const locked=(row,field)=>field===undefined ? row?.locked===true : cardLocks(row).includes(field);
+  const stopped='只读锁已开启，本次未作改动。请先解锁。';
+  root.TAI18n?.add?.({[stopped]:{
+    zh:stopped,
+    en:'No changes were made. Unlock the read-only items first.',
+    ja:'読み取り専用のため変更されませんでした。先にロックを解除してください。',
+    ru:'Изменения не внесены. Сначала снимите блокировку с указанных элементов.',
+    ko:'읽기 전용으로 잠겨 있어 변경하지 않았습니다. 먼저 잠금을 해제하세요.',
+    th:'ยังไม่มีการเปลี่ยนแปลง โปรดปลดล็อกรายการที่อ่านได้อย่างเดียวก่อน',
+  }});
+  function blocked(hits){
+    const tr=key=>ui()?.t?.(key) ?? root.TAI18n?.t?.(key) ?? key;
+    const names=hits.map(hit=>hit.target==='character'
+      ? tr(root.NIJANAI?.CARD_FIELDS?.[hit.field] ?? hit.field)+' (#'+hit.id+')'
+      : tr('世界书')+' #'+hit.bookId+' / '+tr('条目')+' #'+hit.id);
+    return Object.assign(new Error([tr(stopped),...new Set(names)].join(' · ')),{code:'work-locked',lockedSkipped:hits});
+  }
   function address(card,book,hit){
     if(hit.target==='character' && fields().includes(hit.field)){
       const owner=store().sameId(card?.id,hit.id) ? card : byId(ui().state.lib.characters,hit.id);
@@ -1144,7 +1160,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     }
     host.prepend(block);
   }
-  root.TAWorkLocks={locked,set,button,entryButton,mountCard,mountEntry,preflight,matching,panel,skipped};
+  root.TAWorkLocks={locked,blocked,set,button,entryButton,mountCard,mountEntry,preflight,matching,panel,skipped};
 })(globalThis);
 (function(root){
   'use strict';
@@ -1457,10 +1473,11 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       rewrite.setAttribute('aria-expanded',String(open));box.hidden=!open;
       if(open){
         if(!picker){
-          picker=root.TAProfilePicker.create({profileId:p?.profileId,disabled:busy,onChange:id=>{profileId=id;}});
+          profileId=p?.profileId ?? '';
+          picker=root.TAProfilePicker.create({profileId,disabled:busy,onChange:id=>{profileId=id;}});
           picker.dataset.pairRewriteModel=String(index);
           send.before(picker);
-        }else root.TAProfilePicker.refresh(picker,profileId ?? p?.profileId,busy);
+        }else root.TAProfilePicker.refresh(picker,profileId,busy);
         note.focus();
       }
     };

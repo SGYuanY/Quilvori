@@ -9,6 +9,8 @@
   const phases={waiting:'等待接口响应',receiving:'正在接收接口数据',reasoning:'正在接收推理',writing:'正在接收正文'};
   const triggerSelector='[data-act="editor-copilot"]';
   let drawer,session,opener,observer,scopeFrame;
+  const identity=()=>root.TALibraryDB?.identity?.() ?? root.TAStore.legacyIdentity?.();
+  const current=s=>!!s && s===session && s.libraryIdentity===identity();
   const get=selector=>drawer?.querySelector(selector);
   const author=text=>'<span data-no-translate>'+esc(text)+'</span>';
   function button(key,attr,cls='btn btn-small'){
@@ -41,18 +43,23 @@
     return null;
   }
   function create(b){
-    return {page:b.page,id:b.id,entryId:b.entryId,peer:b.peer,manual:false,mode:'auto',selectedIds:[],
+    return {libraryIdentity:identity(),page:b.page,id:b.id,entryId:b.entryId,peer:b.peer,manual:false,mode:'auto',selectedIds:[],
       cardFields:core().defaults(ui().state.openFold?.char),bookRange:b.page==='character'?'none':b.entryId==null?'book':'current',
       instruction:'',followup:'',plan:null,confirmation:null,receipt:null,controller:null,saving:false,unchecked:new Set(),live:null,error:''};
   }
   function invalidate(s){
     s.controller?.abort();s.controller=null;s.plan=null;s.revision=null;s.confirmation=null;s.followup='';s.live=null;s.error='';s.unchecked.clear();
   }
+  function reset(){
+    if(session)invalidate(session);
+    session=null;
+    sync();
+  }
   function sync(){
     if(!drawer)return;
     const b=binding();
     if(!b){close(false);return;}
-    if(!session || b.page!==session.page || !same(b.id,session.id)){
+    if(!current(session) || b.page!==session.page || !same(b.id,session.id)){
       if(session)invalidate(session);
       session=create(b);
     }else{
@@ -132,6 +139,7 @@
   }
   function paintScope(){
     if(!drawer)return;
+    if(!current(session))return sync();
     const s=session,{card,book}=heading(s),prepared=prepare(s),info=root.NIJANAI.describeReference(prepared.input.reference);
     const scope=get('[data-copilot-scope]'), stats=info.book;
     scope.dataset.overLimit=String(prepared.overLimit);
@@ -167,7 +175,7 @@
   }
   root.addEventListener('nijan-task',event=>{
     const s=session,r=event.detail;
-    if(!s?.controller || root.NIJANModel.recordFor(s.controller.signal)?.id!==r.id)return;
+    if(!current(s) || !s.controller || root.NIJANModel.recordFor(s.controller.signal)?.id!==r.id)return;
     s.live={phase:r.phase,status:r.status,reasoning:root.TASystemMessagePanel.clean(r.reasoning)};
     live();
   });
@@ -200,13 +208,14 @@
     get('[data-copilot-apply-checked]').disabled=busy || !host.querySelector('[data-copilot-check]:checked');
     const {card,book}=heading(s);
     root.TAWorkLocks.skipped(host,plan,{card,book,disabled:busy,retry:hit=>{
-      if(s!==session || s.plan!==plan)throw Error('pair.stale');
+      if(!current(s) || s.plan!==plan)throw Error('pair.stale');
       ui().renderStage();
       return send('revise',hit);
     }});
   }
   function render(){
     if(!drawer)return;
+    if(!current(session))return sync();
     const s=session,body=get('[data-copilot-body]'),{book}=heading(s);
     const expanded=[...body.querySelectorAll('details[open]')].map(el=>el.dataset.copilotFields!==undefined?'[data-copilot-fields]':
       el.dataset.refIncluded!==undefined?'[data-ref-included]':null).filter(Boolean);
@@ -240,6 +249,7 @@
   }
   async function send(intent,only){
     const s=session;
+    if(!current(s))return sync();
     if(!drawer || s.controller || s.saving || s.memoryRead)return;
     const {input,overLimit}=prepare(s,only);
     if(overLimit){paintScope();return;}
@@ -247,7 +257,7 @@
     s.controller=controller;s.error='';s.live=null;render();
     try{
       const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal,profileId:s.profileId});
-      if(session!==s || s.controller!==controller || controller.signal.aborted)return;
+      if(!current(s) || s.controller!==controller || controller.signal.aborted)return;
       core().assertCurrent(lib(),guard);
       const plan=root.NIJANAI.proposal(lib(),task,result,input);
       if(only && plan.operations.some(op=>!same(only.id,op.entryId ?? op.id) ||
@@ -258,13 +268,14 @@
       else s.revision=s.plan;
       s.unchecked.clear();s.followup='';
     }catch(error){
-      if(session===s && s.controller===controller && !controller.signal.aborted)showError(s,error,root.NIJANModel.recordFor(controller.signal)?.id);
+      if(current(s) && s.controller===controller && !controller.signal.aborted)showError(s,error,root.NIJANModel.recordFor(controller.signal)?.id);
     }finally{
       if(s.controller===controller){s.controller=null;if(session===s)render();}
     }
   }
   async function write(undo,keys){
     const s=session;
+    if(!current(s))return sync();
     if(!drawer || s.controller || s.saving)return;
     s.saving=true;s.error='';render();
     try{
@@ -277,17 +288,20 @@
           if(!works.some(([k,r])=>k===kind && same(r.id,item.id))){works.push([kind,item]);scopes.push([kind,item.id]);}
         }
         await root.TAHistory.commitWorks(next,works,{reason:'回滚前',historyRequired:true,recordChanges:true,scopes});
+        if(!current(s))return;
         Object.assign(plan,restored);s.receipt=null;
         if(s.plan!==plan){s.plan=null;s.revision=null;s.confirmation=null;s.followup='';}
       }else{
         const plan=s.plan,receipt=await root.TAHistory.apply(plan,keys);
+        if(!current(s))return;
         s.receipt={receipt,plan};
       }
       s.refreshing=true;ui().renderStage();
-    }catch(error){if(s===session){if(s.plan && error.lockedSkipped)s.plan.lockedSkipped=error.lockedSkipped;showError(s,error);}}
+    }catch(error){if(current(s)){if(!undo && s.plan && error.lockedSkipped)s.plan.lockedSkipped=error.lockedSkipped;showError(s,error);}}
     finally{s.saving=false;s.refreshing=false;if(s===session)render();}
   }
   function handleClick(event){
+    if(!current(session))return sync();
     const el=event.target.closest('button');
     if(!el || el.disabled)return;
     const s=session,op=s.plan?.operations.find(o=>o.key===el.closest('[data-copilot-operation]')?.dataset.copilotOperation);
@@ -303,6 +317,7 @@
   }
   async function handleChange(event){
     const el=event.target,s=session;
+    if(!current(s))return sync();
     if(el.matches('[data-copilot-memory]')){
       invalidate(s);
       s.useMemory=el.checked;s.memory=null;s.memoryRead=null;
@@ -311,9 +326,9 @@
       paintScope();
       try{
         const digest=await read;
-        if(session===s && read===s.memoryRead)s.memory=digest;
+        if(current(s) && read===s.memoryRead)s.memory=digest;
       }catch(error){
-        if(session===s && read===s.memoryRead){s.useMemory=false;showError(s,error);}
+        if(current(s) && read===s.memoryRead){s.useMemory=false;showError(s,error);}
       }finally{
         if(session===s && read===s.memoryRead){s.memoryRead=null;render();}
       }
@@ -377,7 +392,11 @@
     if(!drawer)return;
     const panel=drawer,wasHeader=opener?.closest('.ws-editor-heading');
     session?.controller?.abort();
-    if(session){session.controller=null;session.useMemory=false;session.memory=null;session.memoryRead=null;}
+    if(session){
+      session.controller=null;
+      // A temporary route change can return to the same work. Explicit close revokes consent.
+      if(restore){session.useMemory=false;session.memory=null;session.memoryRead=null;}
+    }
     drawer=null;observer?.disconnect();cancelAnimationFrame(scopeFrame);scopeFrame=0;
     document.removeEventListener('keydown',escape);document.removeEventListener('input',leftInput);document.removeEventListener('change',leftInput);
     panel.parentElement.classList.remove('copilot-open');panel.inert=true;panel.removeAttribute('id');panel.removeAttribute('data-copilot-drawer');panel.dataset.closing='';
@@ -386,5 +405,5 @@
     document.querySelectorAll(triggerSelector).forEach(el=>el.setAttribute('aria-expanded','false'));
     if(restore)(opener?.isConnected?opener:(wasHeader && document.querySelector('.ws-editor-heading '+triggerSelector)) || document.querySelector(triggerSelector))?.focus();
   }
-  root.TAEditorCopilotPanel={mount,sync};
+  root.TAEditorCopilotPanel={mount,sync,reset};
 })(globalThis);

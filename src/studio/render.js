@@ -423,7 +423,7 @@ function createStudioRenderer(ctx) {
         return;
       }
       const focusField = s.focusField;
-      s.allowClear=false;
+      s.allowClear=false;s.selectionSource=area.value;s.selectionStale=false;
       s.selection = {
         id: selected.item.id,
         field: focusField,
@@ -439,8 +439,7 @@ function createStudioRenderer(ctx) {
       refresh();
     });
     bind("#ai-clear-selection", "click", () => {
-      s.allowClear=false;
-      s.selection = null;
+      s.allowClear=false;s.selection = null;s.selectionStale=false;
       persist();
       refresh();
     });
@@ -488,7 +487,7 @@ function createStudioRenderer(ctx) {
       const paintModules=()=>{
         const empty=!s.modules.length;
         hint.textContent=UI().t(empty?'请选择至少一种创作内容。':'勾上需要的就好。写完先看稿，喜欢了再收进资料库。');
-        cast.hidden=!s.modules.some(kind=>castModules.has(kind));
+        cast.hidden=!s.detachedReferences?.includes('cast') && !s.modules.some(kind=>castModules.has(kind));
       };
       moduleChoices.onchange=()=>{
         s.modules=[...moduleChoices.querySelectorAll('[data-module]:checked')].map(box=>box.dataset.module);
@@ -537,6 +536,7 @@ function createStudioRenderer(ctx) {
     bind("#ai-create-adjust", "click", () => sendCreation(true));
     bind("#ai-create-new", "click", () => {
       flushPersist();s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
+      delete s.continuationForm;delete s.detachedReferences;
       s.creationBatchId = "";
       s.creationHistory = [];
       s.questions=[]; s.answers=[]; s.ideas=[];
@@ -595,6 +595,7 @@ function createStudioRenderer(ctx) {
         }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
         finally{unlock();}
       }else op.rejected=rejected;
+      if(plan.task.startsWith('create:'))bindAdoption(s,plan.batchId);
       persist();refresh();
       if(rejected)UI().toast(UI().t('这项建议已跳过，原文保持原样。'), {id:'ai-suggestion',kind:'info',
         action:{label:UI().t('恢复此项'),onClick:()=>chooseSuggestion(plan,op,false)}});
@@ -614,8 +615,8 @@ function createStudioRenderer(ctx) {
           s.plans = s.plans.filter(
             (plan) => !root.TAStore.sameId(plan.id,button.dataset.discard),
           );
-          persist();
-          refresh();
+          if(dropping.task.startsWith('create:'))bindAdoption(s,dropping.batchId);
+          persist();refresh();
         }),
     );
     stage

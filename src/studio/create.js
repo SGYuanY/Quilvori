@@ -266,6 +266,10 @@ function createStudioBatches(ctx) {
     if(onlyPlan && (!s.plans.includes(onlyPlan) || root.NIJANCreation.fixed(onlyPlan)))return false;
     const batchId=root.TAStore.idKey(onlyPlan?.batchId) ?? root.TAStore.idKey(s.creationBatchId) ?? root.TAStore.uid('batch');
     const archived=onlyPlan && (!root.TAStore.sameId(batchId,s.creationBatchId) || s.mode!=='create') ? onlyPlan.creationInput || {} : null;
+    if(archived?.detachedReferences?.length || !archived && !sessions().checkReferences(s,onlyPlan?.creationInput)){
+      if(archived)UI().toast(UI().t('资料库已更换，请重新选择参考资料后再生成。'),{kind:'warning'});
+      return false;
+    }
     const brief=(archived ? archived.brief : s.brief) || onlyPlan?.creationInput?.brief || onlyPlan?.request || '';
     const selected=archived ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...s.modules];
     if(retry && !selected.includes(retry.kind))selected.push(retry.kind);
@@ -509,7 +513,8 @@ function createStudioBatches(ctx) {
     if(s.busy)return;
     const unlock=lockDraftForm();
     try{
-      const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t);
+      const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
+      const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
       const {next,targets,draftWorks,receipt,members}=proposal;
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
@@ -580,20 +585,35 @@ const {
   deliverRecoveredModule, resolveCreationIssue,
   generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
 } = createStudioBatches(studioSession);
-const creationAuthoringOptions=s=>({cardId:s.creationReferences.cardId,bookId:s.creationReferences.bookId,overview:s.brief,
-  writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId,
-  blueprint:s.project?.blueprint ?? null,onBlueprint(project,receipt){
-    if(studioSession.state!==s)return;
-    const meta=ensureProject(s);
-    meta.blueprint=project;meta.explicit=true;
-    if(receipt){
-      meta.status='adopted';meta.kind='world';meta.boundWorks.bookId=receipt.bookId;
-      meta.boundWorks.characterId=receipt.operations.find(op=>op.path[0]==='characters')?.id ?? null;
-      noteAcceptance(meta,root.TAStore.byId(lib().worldBooks,receipt.bookId)?.name);persist();
-    }else if(project && receipt===null && meta.status==='adopted'){
-      meta.status='drafting';meta.boundWorks.bookId=meta.boundWorks.characterId=null;persist();
-    }else schedulePersist();
-  }});
+function creationAuthoringOptions(s){
+  const meta=ensureProject(s),ctx=studioSession;
+  let before;
+  return {
+    cardId:s.creationReferences.cardId,bookId:s.creationReferences.bookId,overview:s.brief,
+    writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId,
+    blueprint:meta.blueprint ?? null,conflicted:()=>!!meta.conflict,onFork:()=>forkSession(s,meta),
+    onBlueprint(project,receipt,event){
+      if(ctx.state!==s || s.project!==meta || !sessions().inLibrary(s))return false;
+      meta.blueprint=project;meta.explicit=true;
+      if(event==='adopt'){
+        const {kind,status,boundWorks,memoryDigest}=meta;
+        before=structuredClone({kind,status,boundWorks,memoryDigest});
+        if(status!=='adopted')meta.kind='world';
+        meta.status='adopted';meta.boundWorks.bookId=receipt.bookId;
+        meta.boundWorks.characterId=receipt.operations.find(op=>op.path[0]==='characters')?.id ?? boundWorks.characterId;
+        noteAcceptance(meta,root.TAStore.byId(lib().worldBooks,receipt.bookId)?.name);
+      }else if(event==='undo' && before){
+        Object.assign(meta,before);before=null;
+      }
+      if(event!=='save')return persist();
+      if(!ctx.checkpoint){
+        const ticket=ctx.checkpoint={};
+        ticket.promise=new Promise(resolve=>{ticket.resolve=resolve;});
+      }
+      schedulePersist();return ctx.checkpoint.promise;
+    },
+  };
+}
 
 function noteAcceptance(meta,text){
   const value=text?.trim();
@@ -604,24 +624,8 @@ function noteAcceptance(meta,text){
 }
 function bindAdoption(s,batchId){
   if(!s.project || !root.TAStore.sameId(batchId,s.creationBatchId))return;
-  const meta=s.project,plans=creationPlans(batchId);
-  const bound={characterId:null,bookId:null,statusId:null,regexIds:[]};
-  const names=[];
-  for(const plan of plans)for(const op of plan.operations){
-    if(op.kind!=='add' || !op.applied)continue;
-    const item=root.TAStore.byId(lib()[op.path[0]],op.value.id);
-    if(!item)continue;
-    if(op.path[0]==='characters')bound.characterId=item.id;
-    if(op.path[0]==='worldBooks')bound.bookId=item.id;
-    if(op.path[0]==='regexScripts'){
-      if(plan.task==='create:status')bound.statusId=item.id;
-      else bound.regexIds.push(item.id);
-    }
-    if(item.name || item.scriptName)names.push(item.name || item.scriptName);
-  }
-  meta.boundWorks=bound;
-  const ready=bound.characterId!=null || bound.bookId!=null;
-  meta.status=ready && !plans.some(root.TACreationBundle.pending)?'adopted':'draft_ready';
+  const meta=s.project,{bound,names,status}=root.TACreationBundle.adoptions(lib(),creationPlans(batchId),meta.boundWorks);
+  meta.boundWorks=bound;meta.status=status;
   if(meta.status==='adopted'){
     noteAcceptance(meta,names.join(' · '));
     if(!meta.renamed && names.length){meta.title=names.join(' · ');meta.renamed=true;}
@@ -632,8 +636,12 @@ function continueProject(s){
   if(!card && !book){UI().toast(UI().t('目标已不存在，请重新选择。'));return;}
   flushPersist();
   s.continuing=true;s.allowClear=false;s.preciseOpen=false;s.mode='pair';s.pairMessages=s.continuationMessages || [];
-  s.pairSelection={cardId:card?.id ?? '',bookId:book?.id ?? '',manualBook:true,entries:null,note:s.creationMessage,profileId:s.profileId};
-  syncPairSelection(s,s.pairSelection);persist();refresh();
+  const previous=s.continuationForm;
+  s.pairSelection={entries:null,note:s.creationMessage,profileId:s.profileId,...previous?.pairSelection,
+    cardId:card?.id ?? '',bookId:book?.id ?? '',manualBook:true};
+  syncPairSelection(s,s.pairSelection);
+  if(previous)sessions().restoreEditor(s,previous,card,book);
+  persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
 function mountCreationChoices(host,s,paint){

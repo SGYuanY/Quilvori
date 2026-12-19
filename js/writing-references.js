@@ -895,15 +895,23 @@
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
-  function fragments(value,ordered){
+  function fragments(value,ordered,includeMarkers=false){
     const found=ordered.filter(item=>value.includes(item.body));
-    if(!found.length)return [value];
+    if(!found.length && !includeMarkers)return [value];
+    const markers=includeMarkers?value.matchAll(marker):null;
+    let token=markers?.next().value;
     const parts=[];let start=0;
     while(start<value.length){
       let next=null,at=value.length;
       for(const item of found){
         const i=value.indexOf(item.body,start);
         if(i>=0 && i<at){next=item;at=i;}
+      }
+      // A short pin such as "1" must not split a returned marker. A longer
+      // literal passage can itself contain a quoted marker and wins first.
+      while(token && token.index<start)token=markers.next().value;
+      if(token && (token.index<at || token.index===at && token[0].length>next.body.length)){
+        next={body:token[0],placeholder:token[0]};at=token.index;
       }
       if(!next)break;
       if(at>start)parts.push(value.slice(start,at));
@@ -924,18 +932,37 @@
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
-      const needed=new Map();
-      for(const old of values(op.before))for(const item of fragments(old,ordered))
-        if(typeof item!=='string')needed.set(item.placeholder,item.body);
-      const next=values(op.after).map(value=>fragments(value,ordered));
-      for(const parts of next)for(const item of parts)if(typeof item!=='string')needed.delete(item.placeholder);
-      const restored=next.map(parts=>combine(parts,token=>{
-        const value=needed.get(token);
-        if(value===undefined)throw Error('writing.invalidSelection');
-        needed.delete(token);return value;
-      }));
-      if(Array.isArray(op.after))op.after=[...restored,...needed.values()];
-      else op.after=[...restored,...needed.values()].filter(Boolean).join('\n\n');
+      // Each alternate greeting owns its own occurrences. Moving a token to
+      // another item must not make up for an omission in the original item.
+      const before=values(op.before),after=values(op.after),restored=after.slice();
+      for(let i=0;i<Math.max(before.length,after.length);i++){
+        const needed=new Map();
+        for(const item of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
+          if(typeof item==='string')continue;
+          const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
+          slot.count++;needed.set(item.placeholder,slot);
+        }
+        const take=token=>{
+          const slot=needed.get(token);
+          if(!slot || ++slot.used>slot.count)throw Error('writing.invalidSelection');
+          return slot.body;
+        };
+        if(typeof after[i]!=='string'){
+          if(needed.size)throw Error('writing.invalidSelection');
+          continue;
+        }
+        let value=fragments(after[i],ordered,true).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
+        for(const slot of needed.values()){
+          if(slot.used===slot.count)continue;
+          // Keep the existing single-passage fallback. Repeated passages
+          // cannot be safely reconstructed at an arbitrary position.
+          if(slot.count>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
+          value=[value,slot.body].filter(Boolean).join('\n\n');
+        }
+        restored[i]=value;
+      }
+      if(Array.isArray(op.after))op.after=restored;
+      else if(typeof op.after==='string')op.after=restored[0];
     }
   }
   function maskPins(input,list){
@@ -2892,6 +2919,8 @@
         return { slot, category, comment, constant, keys: [...keys], position, depth, order, length, summary, source };
     }
     function pinFor(p, lib, id) {
+        if (!validId(id))
+            return;
         const attached = store().byId(p.materials, id), doc = store().byId(lib.writingReferences, id);
         if (!attached)
             return doc && selectDocument(doc, 'verbatim');
@@ -3002,8 +3031,10 @@
         return p.rows;
     }
     function presetFor(lib, r) {
-        if (r.presetId !== null)
+        if (validId(r.presetId))
             return app.TAAuthoringPresets.byId(lib, r.presetId);
+        if (!validId(r.sourceBookId) || !validId(r.sourceEntryId))
+            return;
         const book = store().byId(lib.worldBooks, r.sourceBookId);
         const original = book && store().byId(book.entries, r.sourceEntryId);
         if (original)
@@ -3012,6 +3043,7 @@
     function localSource(p, lib, r) {
         const refs = app.TAWritingReferences;
         if (r.source === 'inherit') {
+            requireValue(validId(r.sourceBookId) && validId(r.sourceEntryId), missing);
             const book = store().byId(lib.worldBooks, r.sourceBookId);
             const entry = book && store().byId(book.entries, r.sourceEntryId);
             requireValue(entry && filled(entry.content), missing);
@@ -3605,8 +3637,8 @@
   }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
-      const {cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint}=getOptions();
-      open({cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint});
+      const {bookId,...options}=getOptions();
+      open(options);
     },true,busy);
     const presets=button('presets','规则与人设预设库',()=>{
       const {cardId,bookId,writingSelections,profileId}=getOptions();
@@ -3629,10 +3661,20 @@
     storageNotice.hidden=status.hidden=true;
     const nav=node('nav','bp-steps'),body=node('div','bp-body'),footer=node('div','bp-footer');
     const close=button('close','关闭',requestClose);
-    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,body,footer);
+    storageNotice.dataset.bpUnsaved='';
+    const fork=button('fork','另存为新会话',async()=>{
+      if(running())return;
+      saving=true;dialog.inert=true;
+      try{await settled();if(checkpointBlocked)await observe(options.onFork?.());}
+      catch(error){blocked(error);}
+      finally{dialog.inert=false;saving=false;}
+    });
+    fork.hidden=true;
+    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,fork,body,footer);
     let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    let pending,event='save';
     const release=options.onBlueprint && core().sessionCheckpoint(options.blueprint,
-      next=>options.onBlueprint(next,receipt ?? null));
+      next=>observe(options.onBlueprint(next,receipt ?? null,receipt?'adopt':next?event:'clear')));
     let sourceBookId=null,checkpointBlocked=false;
     const slots=new Map(),progress=node('p','bp-muted');
     const fill=node('span'),meter=group('bp-progress',fill);
@@ -3645,14 +3687,31 @@
     function report(error){
       status.hidden=!error;status.textContent=error?tr(error.message || error):'';
     }
-    function persist(){
+    function blocked(error){
+      const conflict=options.conflicted?.();
+      checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
+      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
+        tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+    }
+    function observe(write){
+      const task=Promise.resolve(write).then(ok=>ok===false?new Error('保存当前会话失败，请重试。'):null,
+        error=>error || new Error('保存当前会话失败，请重试。'));
+      pending=task;
+      return task.then(error=>{if(dialog.open && pending===task)blocked(error);});
+    }
+    async function settled(){
+      let task;
+      do{task=pending;await task;}while(task!==pending);
+    }
+    function persist(reason='save'){
       if(!p || receipt || !dialog.open)return;
+      event=reason;
       try{
-        core().save(p);storageNotice.hidden=true;checkpointBlocked=false;
+        core().save(p);
+        if(!release)blocked(null);
       }catch(e){
-        storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(e.message);
-        storageNotice.hidden=false;checkpointBlocked=true;
-      }
+        pending=null;blocked(e);
+      }finally{event='save';}
     }
     function repaint(){
       dirty=true;persist();paint();
@@ -3664,8 +3723,10 @@
     async function requestClose(){
       if(saving)return;
       if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
-      if(checkpointBlocked && !receipt && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
-      outlineRequest?.abort();queue?.stop();dialog.close();
+      outlineRequest?.abort();queue?.stop();
+      await settled();
+      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
+      dialog.close();
     }
     dialog.oncancel=event=>{event.preventDefault();void requestClose();};
     dialog.onclose=()=>{
@@ -3687,7 +3748,8 @@
       if(!await confirm('清空另起','清空当前蓝图、成稿和断点？资料库中的作品将保留。'))return;
       try{core().clear(p || restorable || undefined);}
       catch(e){report(e);return;}
-      checkpointBlocked=false;storageNotice.hidden=true;restorable=null;receipt=null;start();
+      if(!release)blocked(null);
+      restorable=null;receipt=null;start();
     }
     function offerRecovery(){
       const compatible=restorable && (target?same(target.id,restorable.bookId):restorable.bookId===null);
@@ -4190,9 +4252,11 @@
       if(running() || receipt)return;
       report();saving=true;dialog.inert=true;
       try{
+        await settled();
+        if(checkpointBlocked)return;
         receipt=await core().commit(p,{bind,expectedBinding});
         committed=true;
-        try{core().clear(p);storageNotice.hidden=true;}catch(e){report(e);}
+        try{core().clear(p);await settled();}catch(e){report(e);}
       }catch(e){report(e);}
       finally{dialog.inert=false;saving=false;paint();}
     }
@@ -4201,7 +4265,7 @@
       report();saving=true;dialog.inert=true;
       try{
         await core().undo(receipt);
-        receipt=null;persist();
+        receipt=null;persist('undo');await settled();
       }catch(e){report(e);}
       finally{dialog.inert=false;saving=false;paint();}
     }

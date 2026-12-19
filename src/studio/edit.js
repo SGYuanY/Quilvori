@@ -1,8 +1,7 @@
 // Propose, inspect and apply changes to existing work and individual draft fields.
 function currentPair(s){
-  const previous=s.pairSelection && {...s.pairSelection};
   const p=root.TAPairReviewPanel.selection(s,lib());
-  if(previous && (!sameChoice(previous.bookId,p.bookId) || !sameChoice(previous.cardId,p.cardId)))syncPairSelection(s,p);
+  if(!sameChoice(s.bookId,p.bookId) || !sameChoice(s.cardId,p.cardId))syncPairSelection(s,p);
   return p;
 }
 function syncPairSelection(s,p){
@@ -10,18 +9,18 @@ function syncPairSelection(s,p){
   const bound=meta?.boundWorks;
   const switched=bound && ((bound.characterId!=null && !sameChoice(bound.characterId,p.cardId)) ||
     (bound.bookId!=null && !sameChoice(bound.bookId,p.bookId)));
-  if(switched || s.continuing && (!sameChoice(bound?.characterId,p.cardId) || !sameChoice(bound?.bookId,p.bookId))){
+  const detached=s.detachedTarget || meta?.status==='adopted' && bound.characterId==null && bound.bookId==null;
+  if(switched || (s.continuing || detached) && (!sameChoice(bound?.characterId,p.cardId) || !sameChoice(bound?.bookId,p.bookId))){
     // Never apply a different work's consensus to newly selected manuscripts.
     if(s.continuing)s.continuationMessages=s.pairMessages;
-    if(s.continuing || meta?.stamp){
-      s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
-    }
-    s.continuing=false;s.refineProject=null;s.pairMessages=[];
+    sessions().switchWriting(s,'refineProject');
+    s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
+    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;
   }
   if(s.mode==='pair')ensureProject(s);
   if(!sameChoice(s.bookId,p.bookId)){s.entries=[];s.focus='';}
   if(!sameChoice(s.cardId,p.cardId) || !sameChoice(s.bookId,p.bookId))s.instruction='';
-  s.cardId=p.cardId;s.bookId=p.bookId;s.selection=null;s.allowClear=false;
+  s.cardId=p.cardId;s.bookId=p.bookId;s.selection=null;s.allowClear=false;s.selectionStale=false;
   if(!root.TAStore.byId(lib().worldBooks,p.bookId))s.kind='character';
   else if(!root.TAStore.byId(lib().characters,p.cardId))s.kind='world';
 }
@@ -43,6 +42,7 @@ function createStudioEdits(ctx) {
   function openPair(kind,id,options={}) {
     const s=data();
     flushPersist();
+    if(typeof ctx.openingDraft==='object')ctx.openingDraft=false;
     s.allowClear=false;s.preciseOpen=false;
     root.TAPairReviewPanel.openWork(s,lib(),kind,id);
     if(options.note!==undefined)Object.assign(s.pairSelection,{note:options.note,entries:null,
@@ -147,6 +147,11 @@ function createStudioEdits(ctx) {
     const profileId=options.profileId ?? p.profileId;
     let created;
     const project=ensureProject(s),writingSelections=structuredClone(s.writingSelections);
+    // openWork may mutate the picker in place while the provider responds.
+    const origin={...s,pairSelection:structuredClone(p),writingSelections,pairMessages:[...s.pairMessages || []]};
+    const target={libraryIdentity:s.libraryIdentity,sessionId:project.id,cardId:p.cardId,bookId:p.bookId};
+    const here=()=>s===ctx.state && s.mode==='pair' && s[sessionSlot(s)]===project &&
+      sameChoice(s.pairSelection?.cardId,target.cardId) && sameChoice(s.pairSelection?.bookId,target.bookId);
     project.explicit=true;
     await execute('pair.running',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('pair-review',context,{signal,profileId,writingSelections,label:'pair.title',workBatch:guard});
@@ -158,11 +163,18 @@ function createStudioEdits(ctx) {
         ...(result.questions || []).map(item=>item.question)].filter(Boolean).join('\n');
       const messages=[{role:'user',kind:'pair',text:context.followUpInstruction || context.instruction || UI().t('pair.title')},
         {role:'assistant',kind:'pair',text:response || UI().t('pair.ready')}];
-      if(s[sessionSlot(s)]===project){
+      target.planId=created.id;
+      if(here()){
         (s.pairMessages??=[]).push(...messages);
         if(s.continuing)s.continuationMessages=s.pairMessages;
+        status('pair.ready');
+      }else{
+        origin.plans=s.plans;origin.pairMessages.push(...messages);
+        if(s.project===project)s.continuationMessages=origin.pairMessages;
+        if(s.refineProject===project || s.continuing && s.project===project)s.pairMessages=origin.pairMessages;
+        queueSession(ctx,origin);
+        if(s.status==='pair.running')s.status='';
       }
-      status('pair.ready');
     },s.creationBatchId,profileId);
     if(!created)return;
     const showResult=()=>{
@@ -172,12 +184,14 @@ function createStudioEdits(ctx) {
       if(!target)return false;
       target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});return true;
     };
-    if(UI().state.route==='studio' && s.mode==='pair' && showResult())return;
+    if(UI().state.route==='studio' && here() && showResult())return;
     UI().toast([created.pair.cardName,created.pair.bookName].filter(Boolean).join(' × '),{id:'pair-review-result',kind:'success',title:UI().t('pair.ready'),
-      action:{label:UI().t('pair.openResult'),onClick:()=>{
-        if(!s.plans.includes(created))return;
-        s.allowClear=false;s.mode='pair';Object.assign(p,{cardId:created.pair.cardId,bookId:created.pair.bookId,entries:AI().copy(created.pair.entryIds),writeScope:AI().copy(created.pair.writeScope ?? null),manualBook:true,note:created.request});
-        persist();UI().go('studio');showResult();
+      action:{label:UI().t('pair.openResult'),onClick:async()=>{
+        if(ctx.controller || ctx.openingDraft)return UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'),{kind:'warning'});
+        if(target.libraryIdentity!==root.TALibraryDB.identity())return UI().toast(UI().t('pair.stale'),{kind:'warning'});
+        if(here() && sessions().resultMatches(s,target))await UI().go('studio');
+        else if(!await switchSession(ctx,target.sessionId,null,target))return;
+        showResult();
       }}});
   }
   async function rewriteUnlocked(plan,hit){
@@ -200,8 +214,11 @@ function createStudioEdits(ctx) {
     });
   }
   async function revise() {
-    const s = data(),
-      instruction = s.instruction.trim(),
+    const s = data();
+    if(!sessions().selectionValid(s,card(),book())){
+      UI().toast(UI().t(sessions().staleSelection),{kind:'warning'});return;
+    }
+    const instruction = s.instruction.trim(),
       context = editContext(instruction),
       scope = scopeKey();
     if (!instruction || !context.targets.length) {
@@ -302,6 +319,7 @@ function createStudioEdits(ctx) {
       return;
     }
     const end = after.length - suffix.length;
+    s.selectionSource=after;
     data().selection =
       end > selection.start
         ? Object.assign({}, selection, {
@@ -322,7 +340,7 @@ function createStudioEdits(ctx) {
         receipt.previous=data().receipt;
       data().receipt=receipt;
       const work=root.TAStudioDrafts.libraryItem(plan);
-      if(work){
+      if(plan.task.startsWith('create:')){
         // The preview may be dismissed before the author chooses Undo.
         const {operations,...draft}=plan;
         receipt.draft=draft;
@@ -335,7 +353,7 @@ function createStudioEdits(ctx) {
         if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
         if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
       });
-      if(work)bindAdoption(data(),plan.batchId);
+      if(plan.task.startsWith('create:'))bindAdoption(data(),plan.batchId);
       if(plan.task==='pair-review'){
         const s=data(),meta=s[sessionSlot(s)],summary=plan.result.summary;
         if(meta && !meta.memoryDigest.acceptedSummary.includes(summary))receipt.sessionNote={id:meta.id,summary};

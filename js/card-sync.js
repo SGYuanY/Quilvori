@@ -984,10 +984,14 @@
     const plan=core().review(base,snapshot.card,snapshot.book,raw,file.name);
     const bookChanged=snapshot.book && plan.rows.some(row=>row.path[0]==='character_book');
     const guard=bookChanged ? await bookGuard(snapshot.book) : null;
+    // Even a byte-identical file may have supplied the first stable entry
+    // numbers. This is local bookkeeping, not a request to split a shared book.
+    const numberingGuard=!guard && plan.book?.entries.some((e,i)=>e.stUid!==snapshot.book.entries[i].stUid)
+      ? await bookGuard(snapshot.book) : null;
     const sharedWith=peers(snapshot);
     agreed(snapshot);
     const verificationMismatch=!!(record?.needsVerify && !base);
-    return {...view,variant,plan,art,guard,sharedWith,bookMode:sharedWith.length?'copy':'update',
+    return {...view,variant,plan,art,guard,numberingGuard,sharedWith,bookMode:sharedWith.length?'copy':'update',
       verificationMismatch,message:verificationMismatch?'sync.awaitDownload':view.message,rows:art?.row?[art.row,...plan.rows]:plan.rows,
       instruction:base?'sync.compareHelp':'card.firstHelp'};
   }
@@ -1010,17 +1014,18 @@
     if(view.decoded.needsVariant)job.fileChanges.push({side:'file',path:'PNG · chara / ccv3',after:view.variant});
     if(Array.isArray(snapshot.card.lockedFields))job.card.lockedFields=[...snapshot.card.lockedFields];
     else delete job.card.lockedFields;
-    const mode=choices.bookMode ?? view.bookMode;
+    const mode=view.numberingGuard?'update':choices.bookMode ?? view.bookMode;
+    const guard=view.guard ?? view.numberingGuard;
     if(!['update','copy'].includes(mode))throw fault('card.unresolved');
-    if(result.book && (!snapshot.book || view.guard && (mode==='copy' || !same(snapshot.book,result.book)))) {
+    if(result.book && (!snapshot.book || guard && (mode==='copy' || !same(snapshot.book,result.book)))) {
       const existing=snapshot.book;
       job.replaceBook=!!existing && mode==='update';
       const id=job.replaceBook?existing.id:unique('worldBooks','book');
       job.book={...result.book,id};
       preserveLocks(view.plan.book,job.book);
       if(job.replaceBook){
-        job.bookGuard=view.guard;
-        job.allowBoundBookUpdate=view.guard.bound;
+        job.bookGuard=guard;
+        job.allowBoundBookUpdate=guard.bound;
         job.sharedWith=view.sharedWith;
         await checkUpdate(snapshot,job);
       }else{

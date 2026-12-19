@@ -59,8 +59,8 @@
   }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
-      const {cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint}=getOptions();
-      open({cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint});
+      const {bookId,...options}=getOptions();
+      open(options);
     },true,busy);
     const presets=button('presets','规则与人设预设库',()=>{
       const {cardId,bookId,writingSelections,profileId}=getOptions();
@@ -83,10 +83,20 @@
     storageNotice.hidden=status.hidden=true;
     const nav=node('nav','bp-steps'),body=node('div','bp-body'),footer=node('div','bp-footer');
     const close=button('close','关闭',requestClose);
-    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,body,footer);
+    storageNotice.dataset.bpUnsaved='';
+    const fork=button('fork','另存为新会话',async()=>{
+      if(running())return;
+      saving=true;dialog.inert=true;
+      try{await settled();if(checkpointBlocked)await observe(options.onFork?.());}
+      catch(error){blocked(error);}
+      finally{dialog.inert=false;saving=false;}
+    });
+    fork.hidden=true;
+    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,fork,body,footer);
     let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    let pending,event='save';
     const release=options.onBlueprint && core().sessionCheckpoint(options.blueprint,
-      next=>options.onBlueprint(next,receipt ?? null));
+      next=>observe(options.onBlueprint(next,receipt ?? null,receipt?'adopt':next?event:'clear')));
     let sourceBookId=null,checkpointBlocked=false;
     const slots=new Map(),progress=node('p','bp-muted');
     const fill=node('span'),meter=group('bp-progress',fill);
@@ -99,14 +109,31 @@
     function report(error){
       status.hidden=!error;status.textContent=error?tr(error.message || error):'';
     }
-    function persist(){
+    function blocked(error){
+      const conflict=options.conflicted?.();
+      checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
+      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
+        tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+    }
+    function observe(write){
+      const task=Promise.resolve(write).then(ok=>ok===false?new Error('保存当前会话失败，请重试。'):null,
+        error=>error || new Error('保存当前会话失败，请重试。'));
+      pending=task;
+      return task.then(error=>{if(dialog.open && pending===task)blocked(error);});
+    }
+    async function settled(){
+      let task;
+      do{task=pending;await task;}while(task!==pending);
+    }
+    function persist(reason='save'){
       if(!p || receipt || !dialog.open)return;
+      event=reason;
       try{
-        core().save(p);storageNotice.hidden=true;checkpointBlocked=false;
+        core().save(p);
+        if(!release)blocked(null);
       }catch(e){
-        storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(e.message);
-        storageNotice.hidden=false;checkpointBlocked=true;
-      }
+        pending=null;blocked(e);
+      }finally{event='save';}
     }
     function repaint(){
       dirty=true;persist();paint();
@@ -118,8 +145,10 @@
     async function requestClose(){
       if(saving)return;
       if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
-      if(checkpointBlocked && !receipt && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
-      outlineRequest?.abort();queue?.stop();dialog.close();
+      outlineRequest?.abort();queue?.stop();
+      await settled();
+      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
+      dialog.close();
     }
     dialog.oncancel=event=>{event.preventDefault();void requestClose();};
     dialog.onclose=()=>{
@@ -141,7 +170,8 @@
       if(!await confirm('清空另起','清空当前蓝图、成稿和断点？资料库中的作品将保留。'))return;
       try{core().clear(p || restorable || undefined);}
       catch(e){report(e);return;}
-      checkpointBlocked=false;storageNotice.hidden=true;restorable=null;receipt=null;start();
+      if(!release)blocked(null);
+      restorable=null;receipt=null;start();
     }
     function offerRecovery(){
       const compatible=restorable && (target?same(target.id,restorable.bookId):restorable.bookId===null);
@@ -644,9 +674,11 @@
       if(running() || receipt)return;
       report();saving=true;dialog.inert=true;
       try{
+        await settled();
+        if(checkpointBlocked)return;
         receipt=await core().commit(p,{bind,expectedBinding});
         committed=true;
-        try{core().clear(p);storageNotice.hidden=true;}catch(e){report(e);}
+        try{core().clear(p);await settled();}catch(e){report(e);}
       }catch(e){report(e);}
       finally{dialog.inert=false;saving=false;paint();}
     }
@@ -655,7 +687,7 @@
       report();saving=true;dialog.inert=true;
       try{
         await core().undo(receipt);
-        receipt=null;persist();
+        receipt=null;persist('undo');await settled();
       }catch(e){report(e);}
       finally{dialog.inert=false;saving=false;paint();}
     }

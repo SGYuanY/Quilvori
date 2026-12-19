@@ -10,26 +10,31 @@ function matchesEditScope(message,selection){
 function keepPendingReview(s,messages){
   const p=s.pairSelection;
   if(!p)return;
-  const plans=s.plans.filter(plan=>plan.task==='pair-review' && sameChoice(plan.pair.cardId,p.cardId) &&
+  const plans=s.plans.filter(plan=>sessions().editFor(plan,p)?plan.operations.some(op=>!op.applied && !op.rejected):
+    plan.task==='pair-review' && sameChoice(plan.pair.cardId,p.cardId) &&
     sameChoice(plan.pair.bookId,p.bookId) && (plan.operations.some(op=>!op.applied && !op.rejected) ||
       !plan.operations.length && (plan.result.suggestions?.length || plan.result.lockedSkipped?.length || plan.pair.intent==='clarify')));
-  if(!plans.length && !p.note && !p.writeScope && p.entries===null)return;
-  messages.push({kind:'pending',role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope,
+  if(!plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
+  messages.push({...sessions().editForm(s),kind:'pending',editKind:s.kind,editEntries:s.entries,
+    role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,
     plans:plans.map(plan=>({...plan,result:{...plan.result,rawReply:undefined}}))});
 }
 function restorePendingReview(s,row,card,book){
   const draft=row.messages.findLast(message=>message.kind==='pending');
-  if(!draft || (!card && !book))return;
+  if(!draft)return;
   const p=s.pairSelection;
   if(typeof draft.text==='string')p.note=draft.text;
+  if(!card && !book)return;
   if(Array.isArray(draft.entries) && book)p.entries=draft.entries;
   if(draft.writeScope && Array.isArray(draft.writeScope.cardFields) && Array.isArray(draft.writeScope.entryIds))
     p.writeScope=draft.writeScope;
+  sessions().restoreEditor(s,{...draft,kind:draft.editKind,entries:draft.editEntries},card,book);
   restoreReviewPlans(s,draft.plans,card,book);
 }
 function restoreReviewPlans(s,plans,card,book){
   const p=s.pairSelection;
   for(const plan of Array.isArray(plans)?plans:[]){
+    if(plan?.task==='edit'){sessions().restoreEditPlan(s,plan,card,book);continue;}
     if(plan?.task!=='pair-review' || !sameChoice(plan.pair?.cardId,p.cardId) ||
       !sameChoice(plan.pair?.bookId,p.bookId) || !Array.isArray(plan.operations) || !plan.result)continue;
     try{
@@ -41,7 +46,7 @@ function restoreReviewPlans(s,plans,card,book){
       const indices=plan.operations.filter(op=>!op.applied && !op.rejected).map(op=>op.adviceIndex);
       core.checkSources({characters:card?[card]:[],worldBooks:book?[book]:[]},plan,indices);
       s.plans.push(plan);
-    }catch{s.status='pair.stale';}
+    }catch{if(!s.selectionStale)s.status='pair.stale';}
   }
 }
 // Session-only previews can also arrive in an optional backup. A preview
@@ -269,7 +274,7 @@ function createStudioReview(ctx) {
             }));
     const s=data(), sameBatch=root.TAStore.sameId(s.creationBatchId,plan.batchId);
     const defaults=sameBatch?s.creationReferences:{cardId:'',bookId:''};
-    const { cardId = defaults.cardId, bookId = defaults.bookId } = plan.creationInput || {};
+    const { cardId = defaults.cardId, bookId = defaults.bookId } = plan.creationInput?.detachedReferences?.length?defaults:plan.creationInput || {};
     const refCard = character ? original : root.TAStore.byId(lib().characters, cardId);
     const sourceBook = bookContent(root.TAStore.byId(lib().worldBooks,bookId),false);
     // A different batch or book must not silently replace a draft's saved
@@ -278,6 +283,7 @@ function createStudioReview(ctx) {
     const options=scopeFor(bookId,current ? creationOptions(s) : plan.creationInput?.creationRefOptions);
     const creationInput={...(plan.creationInput || {modules:root.NIJANCreation.modulesForDraft(plan,s.plans)}),
       cardId,bookId,creationRefOptions:AI().copy(options),writingSelections};
+    if(sameBatch && creationInput.detachedReferences){delete creationInput.detachedReferences;creationInput.castIds=[...s.creationCast];}
     const query=[current?s.brief:creationInput.brief,request.instruction].filter(Boolean).join('\n');
     const context = {
       instruction: request.instruction.trim(),
@@ -320,6 +326,11 @@ function createStudioReview(ctx) {
     editor.querySelector('[data-refine-draft]').disabled=data().busy || !!(book?.scope.overLimit || sourceBook?.scope.overLimit);
   }
   async function refineDraft(plan) {
+    const s=data();
+    if(root.TAStore.sameId(s.creationBatchId,plan.batchId)?!sessions().checkReferences(s,plan.creationInput):plan.creationInput?.detachedReferences?.length){
+      if(!root.TAStore.sameId(s.creationBatchId,plan.batchId))UI().toast(UI().t('资料库已更换，请重新选择参考资料后再生成。'),{kind:'warning'});
+      return;
+    }
     plan=await currentWritingDraft(plan);
     if(!plan)return;
     const request = draftRequest(plan),
@@ -456,7 +467,7 @@ function createStudioReview(ctx) {
     // not need to rehydrate the independent collection of AI creation drafts.
     let plans=ctx.state?.plans;
     if(!plans){
-      try {plans=JSON.parse(sessionStorage.getItem(KEY) || 'null')?.plans;}
+      try {const saved=JSON.parse(sessionStorage.getItem(KEY) || 'null');if(sessions().inLibrary(saved))plans=saved?.plans;}
       catch {return [];}
     }
     return Array.isArray(plans) ? plans.filter(plan=>root.TADialogueTestPanel.planBooks(plan)

@@ -78,6 +78,8 @@
     if(p.creationInput!=null){
       if(!object(p.creationInput))fail('draft.creationInput');
       const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId','castIds']);
+      if(Array.isArray(p.creationInput.detachedReferences))
+        input.detachedReferences=p.creationInput.detachedReferences.filter(key=>['card','book','cast','preset'].includes(key));
       if(!own(input,'modules'))input.modules=root.NIJANCreation.modulesForDraft(p,plans);
       if(own(p.creationInput,'creationRefOptions')){
         const options=p.creationInput.creationRefOptions;
@@ -278,7 +280,7 @@
     const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
-    for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences']){
+    for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences','authoringPresets','quickReplySets']){
       for(const item of library[kind] || []){
         const key=entity(kind,idKey(item.id));
         owners.set(key,item.id);
@@ -374,7 +376,8 @@
     }
     // Conflict aliases are stable across retries. Compare a candidate with its actual
     // stored contents before deciding whether to reuse its slot or allocate a new one.
-    const groups=new Map();
+    const groups=new Map(),draftWorks=new Map();
+    const draftKey=(batch,kind,work)=>JSON.stringify([idKey(batch),kind,idKey(work)]);
     for(const d of incoming.drafts){
       if(!groups.has(d.plan.batchId))groups.set(d.plan.batchId,[]);
       groups.get(d.plan.batchId).push(d);
@@ -429,6 +432,7 @@
       for(let i=0;i<selected.length;i++){
         const row=selected[i],p=row.plan;
         planMap.set(idKey(group[i].plan.id),p.id);
+        draftWorks.set(draftKey(batch,collections[p.task],group[i].plan.operations[0].value.id),p.operations[0].value.id);
         if(byKey.has(groupKey(p)))continue;
         if(p.batchId!==batch || p.id!==group[i].plan.id || p.operations[0].value.id!==group[i].plan.operations[0].value.id)copies.push(p.operations[0].value.name||p.id);
         out.drafts.push(row);byKey.set(groupKey(p),row);
@@ -440,12 +444,72 @@
       const taken=new Set(sessions.map(row=>idKey(row.id)));
       const remap=(target,key,kind)=>{if(id(target?.[key]))target[key]=incomingId(kind,target[key]);};
       const array=value=>Array.isArray(value)?value:[];
+      function alignEdit(target){
+        if(!object(target))return;
+        remap(target.editReferences,'bookId','worldBooks');
+        remap(target,'editBookId','worldBooks');
+        if(target.kind==='character' || target.editKind==='character')remap(target.selection,'id','characters');
+        if(!text(target.scope))return;
+        let scope;
+        try{scope=JSON.parse(target.scope);}catch{return;}
+        if(!Array.isArray(scope) || !['character','world'].includes(scope[0]))return;
+        remap(scope,1,'characters');remap(scope,2,'worldBooks');
+        if(scope[0]==='character'){
+          remap(scope[6],'id','characters');remap(target.editSelection,'id','characters');
+        }
+        target.scope=JSON.stringify(scope);
+      }
+      function alignCreation(plan,batch){
+        const input=plan.creationInput;
+        const explicit={characters:input?.cardId,worldBooks:input?.bookId};
+        const ref=(kind,value)=>sameId(explicit[kind],value)?incomingId(kind,value):
+          draftWorks.get(draftKey(batch,kind,value)) ?? incomingId(kind,value);
+        // Explicit references refer to library works. Only peer links may
+        // refer to a new work that has not yet reached the library.
+        remap(input,'cardId','characters');remap(input,'bookId','worldBooks');
+        remap(input?.creationRefOptions,'bookId','worldBooks');
+        if(Array.isArray(input?.castIds))input.castIds=input.castIds.map(key=>incomingId('characters',key));
+        for(const list of [input?.writingSelections,plan.writingReport?.writingSelections])
+          for(const item of array(list))remap(item,'id','writingReferences');
+        if(plan.scope==='create:'+batch+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
+        if(array(plan.operations).some(op=>op?.kind==='add' && !op.applied) && planMap.has(idKey(plan.id)))
+          plan.id=planMap.get(idKey(plan.id));
+        for(const op of array(plan.operations)){
+          const kind=op?.path?.[0],value=op?.value;
+          if(!kind || op.kind!=='add' || !object(value) || !id(value.id))continue;
+          const old=value.id;
+          // Already delivered works use the selected library copy. Pending
+          // manuscripts use their projected draft IDs within this batch.
+          const projected=draftWorks.get(draftKey(batch,kind,old));
+          if(op.applied)value.id=incomingId(kind,old);
+          else if(projected!==undefined)value.id=projected;
+          else if(Array.isArray(library[kind]) && root.TAStore.byId(library[kind],old))
+            value.id=available(old,new Set(library[kind].map(item=>idKey(item.id))));
+          if(['characters','worldBooks','regexScripts'].includes(kind))
+            remapWork(value,kind,ref,entryById);
+          if(object(value.workSource) && !id(value.workSource.stickerPackId)){
+            const source=value.workSource;
+            for(const [key,collection] of [['characterId','characters'],['bookId','worldBooks']])
+              if(id(source[key]))source[key]=ref(collection,source[key]);
+          }
+          if(kind==='groups')for(const member of array(value.members))
+            if(id(member?.characterId))member.characterId=ref('characters',member.characterId);
+          if(kind==='scripts')for(const beat of array(value.beats))
+            if(id(beat?.speaker) && beat.speaker!=='narrator')beat.speaker=String(ref('characters',beat.speaker));
+          if(kind==='graph' && id(value.characterId))value.characterId=ref('characters',value.characterId);
+          for(const change of array(plan.draftDiff))if(sameId(change?.id,old))change.id=value.id;
+          if(plan.relay?.other?.operations?.[0]?.value)alignRelay(plan,kind,old,true);
+        }
+      }
       // A review may have been left open when the backup was captured. Move
       // its evidence and write targets together, leaving entry IDs book-local.
       function alignPreview(plan){
         if(!object(plan))return;
-        if(batchMap.has(plan.batchId))plan.batchId=batchMap.get(plan.batchId);
-        if(plan.task!=='pair-review' || !object(plan.pair))return;
+        const batch=plan.batchId;
+        const mapped=batchMap.get(idKey(batch));
+        if(mapped!==undefined && !sameId(mapped,batch))plan.batchId=mapped;
+        if(text(plan.task) && plan.task.startsWith('create:'))return alignCreation(plan,batch);
+        if(plan.task!=='edit' && (plan.task!=='pair-review' || !object(plan.pair)))return;
         const {pair,result}=plan;
         remap(pair,'cardId','characters');remap(pair,'bookId','worldBooks');
         for(const op of array(plan.operations)){
@@ -457,6 +521,10 @@
             if(item?.target==='character')remap(item,'id','characters');
             if(item?.target==='book')remap(item,'id','worldBooks');
           }
+        }
+        if(plan.task==='edit'){
+          alignEdit(plan);addresses(plan.lockedSkipped);addresses(result?.changes);
+          return;
         }
         for(const list of [pair.sources,pair.kept,plan.lockedSkipped,result?.lockedSkipped,result?.scopeSkipped])addresses(list);
         for(const item of array(result?.suggestions)){addresses(item?.sources);addresses(item?.changes);}
@@ -477,13 +545,18 @@
         }
         remap(form?.creationRefOptions,'bookId','worldBooks');
         if(Array.isArray(form?.creationCast))form.creationCast=form.creationCast.map(key=>incomingId('characters',key));
-        if(batchMap.has(form?.creationBatchId))form.creationBatchId=batchMap.get(form.creationBatchId);
-        if(planMap.has(idKey(form?.writingDraftId)))form.writingDraftId=planMap.get(idKey(form.writingDraftId));
+        const batch=batchMap.get(idKey(form?.creationBatchId)),planId=planMap.get(idKey(form?.writingDraftId));
+        if(batch!==undefined && !sameId(batch,form.creationBatchId))form.creationBatchId=batch;
+        if(planId!==undefined && !sameId(planId,form.writingDraftId))form.writingDraftId=planId;
         for(const key of ['annotations','draftRequests'])if(object(form?.[key])){
           form[key]=Object.fromEntries(Object.entries(form[key]).map(([old,value])=>[planMap.get(idKey(old)) ?? old,value]));
         }
+        alignEdit(form);
         for(const plan of array(form?.plans))alignPreview(plan);
-        for(const message of row.messages)if(message.kind==='pending')for(const plan of array(message.plans))alignPreview(plan);
+        for(const message of row.messages){
+          alignEdit(message);
+          if(message.kind==='pending')for(const plan of array(message.plans))alignPreview(plan);
+        }
         for(const item of array(project?.materials))remap(item,'id','writingReferences');
         for(const item of array(project?.rows)){
           remap(item,'sourceBookId','worldBooks');remap(item,'referenceId','writingReferences');remap(item,'presetId','authoringPresets');
@@ -492,7 +565,7 @@
         // original ID belongs to a different local draft.
         const key=idKey(row.id);
         if(sessions.some(existing=>(sameId(existing.id,row.id) || idKey(existing.id).startsWith(key+'~backup')) &&
-          equal(existing,{...row,id:existing.id})))continue;
+          sameSession(existing,{...row,id:existing.id})))continue;
         if(taken.has(key)){row.id=available(row.id,taken);copies.push(row.title);}
         taken.add(idKey(row.id));sessions.push(row);
       }
@@ -546,18 +619,47 @@
     }
     return {state:out,copies};
   }
+  // The same backup can be imported more than once. Owner stamps and draft
+  // tokens are assigned on this device and cannot identify a second copy.
+  function sameSession(existing,source){
+    const portable=({libraryIdentity,blueprint,drafts,...row})=>({...row,
+      blueprint:blueprint && {...blueprint,owner:undefined},
+      drafts:object(drafts)?{...drafts,writingDraftRevision:undefined}:drafts});
+    return equal(portable(existing),portable(source));
+  }
   function materialize(state) {
+    const revisions=new Map();
+    const drafts=state.drafts.map(d=>{
+      const plan=structuredClone(d.plan),revision=root.TAStore.uid('draftrev');
+      plan.draftRevision=revision;
+      revisions.set(entity(root.TAStore.idKey(plan.batchId),root.TAStore.idKey(plan.id)),revision);
+      return {id:groupKey(plan),time:d.time,revision,plan};
+    });
+    const creationSessions=state.creationSessions?.map(source=>{
+      const row=root.TACreationSessions.normalize(source),form=row.drafts;
+      if(id(form?.creationBatchId) && id(form.writingDraftId)){
+        const revision=revisions.get(entity(root.TAStore.idKey(form.creationBatchId),root.TAStore.idKey(form.writingDraftId)));
+        if(revision)form.writingDraftRevision=revision;
+      }
+      return row;
+    });
     return {
-      drafts:state.drafts.map(d=>{const plan=structuredClone(d.plan),revision=root.TAStore.uid('draftrev');plan.draftRevision=revision;
-        return {id:groupKey(plan),time:d.time,revision,plan};}),
+      drafts,
       versions:state.versions.map(v=>({...v,entity:entity(v.kind,v.id)})),
       limits:state.limits.map(v=>({key:entity(v.kind,v.id),keep:v.keep})),
       records:state.records,
-      ...(state.creationSessions ? {creationSessions:state.creationSessions.map(row=>root.TACreationSessions.normalize(row))} : {}),
+      ...(creationSessions ? {creationSessions} : {}),
     };
   }
   function transfer(baseline,state,mode){
     return {expected:baseline.token,data:materialize(state),epoch:root.TAStore.uid('restore'),mode};
   }
-  root.TAWorkBackup={normalize,merge,transfer,readSnapshot:snapshot,missingVersions,remapStatus,isolateStatusCopies,stickerScriptKey};
+  function localSession(row,owner){
+    return {...row,libraryIdentity:owner,blueprint:row.blueprint && {...row.blueprint,owner}};
+  }
+  function expectedState(state,transfer,owner){
+    const rows=transfer?.data.creationSessions;
+    return rows?{...state,creationSessions:rows.map(row=>localSession(row,owner))}:state;
+  }
+  root.TAWorkBackup={normalize,merge,transfer,expectedState,localSession,readSnapshot:snapshot,missingVersions,remapStatus,isolateStatusCopies,stickerScriptKey};
 })(globalThis);

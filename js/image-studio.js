@@ -2744,6 +2744,7 @@ const TAImageExpressions = (() => {
             }
         }
         const updates = [];
+        const lockedSkipped = [];
         let blocked = false;
         for (const script of library.regexScripts) {
             const source = script.workSource;
@@ -2781,10 +2782,15 @@ const TAImageExpressions = (() => {
                     continue;
                 }
                 const next = tools.stickerRule(folder, stickers);
-                updates.push({ characterId: card.id, bookId: book.id, entryId: entry.id, scriptId: script.id,
-                    content: i18n.t('sticker.instructions', { tags: next.tags.join(' ') }, locale),
-                    findRegex: next.findRegex, replaceString: next.replaceString });
+                const content = i18n.t('sticker.instructions', { tags: next.tags.join(' ') }, locale);
                 orphaned.delete(entry);
+                const hit = tools.stickerLock(book, entry, { content });
+                if (hit) {
+                    lockedSkipped.push(hit);
+                    continue;
+                }
+                updates.push({ characterId: card.id, bookId: book.id, entryId: entry.id, scriptId: script.id, content,
+                    findRegex: next.findRegex, replaceString: next.replaceString });
             }
             catch {
                 blocked = true;
@@ -2799,7 +2805,36 @@ const TAImageExpressions = (() => {
         }
         const describe = ({ id, name }) => ({ id, name });
         return { renames, cards: [...cards].map(describe), books: [...books].map(describe),
-            blocked: blocked || !!orphaned.size, updates };
+            blocked: blocked || !!orphaned.size || !!lockedSkipped.length, lockedSkipped, updates: lockedSkipped.length ? [] : updates };
+    }
+    // Recheck live locks when staging the commit as well as when previewing
+    // the replacement. Preserve native IDs, disabled states and extensions.
+    function applyRules(library, impact) {
+        const { TAStore: store, TAWorkEditorTools: tools } = app, { updates, lockedSkipped } = impact;
+        tools.assertStickerWrites(lockedSkipped);
+        if (impact.blocked)
+            throw failure('invalid-pack');
+        const blocked = [];
+        const worldBooks = library.worldBooks.map(book => {
+            const edits = updates.filter(item => store.sameId(item.bookId, book.id));
+            if (!edits.length)
+                return book;
+            return { ...book, entries: book.entries.map(entry => {
+                    const edit = edits.find(item => store.sameId(item.entryId, entry.id));
+                    if (!edit || edit.content === entry.content)
+                        return entry;
+                    const hit = tools.stickerLock(book, entry, { content: edit.content });
+                    if (hit)
+                        blocked.push(hit);
+                    return { ...entry, content: edit.content };
+                }) };
+        });
+        tools.assertStickerWrites(blocked);
+        const regexScripts = library.regexScripts.map(script => {
+            const edit = updates.find(item => store.sameId(item.scriptId, script.id));
+            return edit ? { ...script, findRegex: edit.findRegex, replaceString: edit.replaceString } : script;
+        });
+        return { ...library, worldBooks, regexScripts };
     }
     const referencePlan = TAImageProviders.referencePlan;
     function seedFor(seed = -1, prior) {
@@ -3020,7 +3055,7 @@ const TAImageExpressions = (() => {
         }
     }
     return Object.freeze({ get standard() { return standard(); }, maxItems, presets, labelKey, template,
-        validateLabel, plan, stickersFor, packImpact, referencePlan, createBatch, compress });
+        validateLabel, plan, stickersFor, packImpact, applyRules, referencePlan, createBatch, compress });
 })();
   const api = {TAImageProviders,TAImageZip,TAImageAdapters,TAImageClient,TAImageGallery,TAImagePromptCraft,TAImageExpressions};
   Object.assign(globalThis,api);
@@ -4578,6 +4613,9 @@ const TAImageExpressions = (() => {
         if (epoch!==identity()) {close(); return;}
         const code=typeof error?.code==='string'?error.code:
           controller?.signal.aborted || error?.name==='AbortError'?'cancelled':error?.message;
+        if (code==='work-locked' && error.lockedSkipped?.length) {
+          status(root.TAWorkLocks.blocked(error.lockedSkipped).message,'error'); return;
+        }
         if (code==='connection-changed') consent.changed();
         if (code==='profile-changed') {
           await client.refresh();
@@ -4769,9 +4807,10 @@ const TAImageExpressions = (() => {
         impact.renames.map(({from,to})=>from+' → '+to).join(' · '),
         impact.cards.length && t('目标角色')+' · '+names(impact.cards),
         impact.books.length && t('目标世界书')+' · '+names(impact.books),
+        impact.lockedSkipped?.length?root.TAWorkLocks.blocked(impact.lockedSkipped).message:
         impact.conflict?t(errors['export-conflict']):
-          impact.blocked?t('部分规则已手改或无法确认归属。请保留原导出名，改用差分后缀或新建包。'):
-          impact.updates.length && t('确认后将同步更新这些作品的自动贴纸规则和正则。')].filter(Boolean).join('\n');
+        impact.blocked?t('部分规则已手改或无法确认归属。请保留原导出名，改用差分后缀或新建包。'):
+        impact.updates.length && t('确认后将同步更新这些作品的自动贴纸规则和正则。')].filter(Boolean).join('\n');
     }
     function paintPlan() {
       const rows=chosen(), warning=get('warning');
@@ -5016,23 +5055,6 @@ const TAImageExpressions = (() => {
       }
       content.append(choices);
     }
-    // Change only the verified generated text and patterns. Preserve local
-    // and native IDs, disabled states, extensions, and original languages.
-    function applyRules(library,updates) {
-      const worldBooks=library.worldBooks.map(book=>{
-        const edits=updates.filter(item=>store.sameId(item.bookId,book.id));
-        if (!edits.length) return book;
-        return {...book,entries:book.entries.map(entry=>{
-          const edit=edits.find(item=>store.sameId(item.entryId,entry.id));
-          return edit?{...entry,content:edit.content}:entry;
-        })};
-      });
-      const regexScripts=library.regexScripts.map(script=>{
-        const edit=updates.find(item=>store.sameId(item.scriptId,script.id));
-        return edit?{...script,findRegex:edit.findRegex,replaceString:edit.replaceString}:script;
-      });
-      return {...library,worldBooks,regexScripts};
-    }
     // Use the same selected packs, native expressions and scoped rules as
     // the default ST export, including a pack inherited through a book.
     function checkExports(library,packId) {
@@ -5063,7 +5085,7 @@ const TAImageExpressions = (() => {
       if (!impact || impact.blocked) return impact;
       const updated={...pack,mode:value('pack-mode'),stickers:engine.stickersFor(pack,planned)};
       const stickerPacks=library.stickerPacks.map(row=>store.sameId(row.id,pack.id)?updated:row);
-      try {checkExports(applyRules({...library,stickerPacks},impact.updates),pack.id);}
+      try {checkExports(engine.applyRules({...library,stickerPacks},impact),pack.id);}
       catch {return {...impact,blocked:true,conflict:true};}
       return impact;
     }
@@ -5115,7 +5137,7 @@ const TAImageExpressions = (() => {
       const packs=library.stickerPacks;
       let next={...library,stickerPacks:pack?packs.map(row=>store.sameId(row.id,packId)?updated:row):[...packs,updated]};
       if (!pack) next[kind]=library[kind].map(row=>store.sameId(row.id,owner.id)?{...row,stickerPackId:packId}:row);
-      if (impact) next=applyRules(next,impact.updates);
+      if (impact) next=engine.applyRules(next,impact);
       const alreadyLinked=impact?.updates.some(item=>store.sameId(item.characterId,world?target?.id:owner.id) &&
         store.sameId(item.bookId,world?owner.id:target?.id));
       const createLink=link && !alreadyLinked;

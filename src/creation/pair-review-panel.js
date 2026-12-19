@@ -309,10 +309,11 @@
       rewrite.setAttribute('aria-expanded',String(open));box.hidden=!open;
       if(open){
         if(!picker){
-          picker=root.TAProfilePicker.create({profileId:p?.profileId,disabled:busy,onChange:id=>{profileId=id;}});
+          profileId=p?.profileId ?? '';
+          picker=root.TAProfilePicker.create({profileId,disabled:busy,onChange:id=>{profileId=id;}});
           picker.dataset.pairRewriteModel=String(index);
           send.before(picker);
-        }else root.TAProfilePicker.refresh(picker,profileId ?? p?.profileId,busy);
+        }else root.TAProfilePicker.refresh(picker,profileId,busy);
         note.focus();
       }
     };

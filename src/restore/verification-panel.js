@@ -248,8 +248,16 @@
     box.append(heading,node('small',t(report.mode)+' · '+when,'help'),line);stage.querySelector('#backup-note').after(box);
     const result=report.result;
     if(result){
+      // Session restore is opt-in. An explicit empty replacement is distinct
+      // from retaining local history, including after the startup handoff.
+      if(report.backend==='indexedDB' && ['startup','previous','replace','merge'].includes(report.mode)){
+        const total=result.checked.creationSessions;
+        const choice=total===undefined?'keep':report.mode==='merge'?'merge':'replace';
+        const notice=node('p',t('sessions.'+choice,{count:total}),'help');
+        notice.dataset.verificationSessions=choice;box.append(notice);
+      }
       const count=node('details'),stats=node('ul');
-      for(const [kind,n] of Object.entries(result.checked))if(n){
+      for(const [kind,n] of Object.entries(result.checked))if(n || kind==='creationSessions'){
         const row=node('li',typeName(kind)+' · '+n);row.dataset.verificationCount=kind;stats.append(row);
       }
       count.append(node('summary',t('readback')),stats);box.append(count);

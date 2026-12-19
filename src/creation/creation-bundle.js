@@ -4,10 +4,61 @@
   const modules=['character','world','status','regex','quick'];
   const eligible=op=>!op.applied && !op.rejected;
   const pending=plan=>plan.task.startsWith('create:') && plan.operations.some(eligible);
+  function adoptions(lib,plans,previous){
+    const {byId,sameId}=root.TAStore;
+    // Closing an adopted preview leaves its book/card in the library. Reserve
+    // the link until Undo or until a different work is actually adopted.
+    const bound={characterId:byId(lib.characters,previous.characterId)?.id ?? null,
+      bookId:byId(lib.worldBooks,previous.bookId)?.id ?? null,
+      statusId:byId(lib.regexScripts,previous.statusId)?.id ?? null,
+      regexIds:previous.regexIds.filter(id=>byId(lib.regexScripts,id))};
+    const names=[];
+    for(const plan of plans)for(const op of plan.operations){
+      const kind=op.path[0];
+      if(op.kind!=='add' || !op.applied || !Array.isArray(lib[kind]))continue;
+      const item=byId(lib[kind],op.value.id);
+      if(!item)continue;
+      if(kind==='characters')bound.characterId=item.id;
+      if(kind==='worldBooks')bound.bookId=item.id;
+      if(kind==='regexScripts'){
+        if(plan.task==='create:status')bound.statusId=item.id;
+        else if(!bound.regexIds.some(id=>sameId(id,item.id)))bound.regexIds.push(item.id);
+      }
+      if(item.name || item.scriptName)names.push(item.name || item.scriptName);
+    }
+    const ready=(bound.characterId!=null || bound.bookId!=null) && !plans.some(pending);
+    return {bound,names,status:ready?'adopted':'draft_ready'};
+  }
   function prepare(lib,plans,batchId,t,choice='migrate'){
     return assemble(lib,plans,batchId,t,false,choice);
   }
-  async function prepareForAdoption(lib,plans,batchId,t){
+  // A partially adopted batch has two sources of IDs. Never assemble a
+  // proposal against a different live work from the one bound to the session.
+  function checkBindings(lib,plans,batchId,bound){
+    if(!bound)return;
+    const store=root.TAStore;
+    for(const plan of plans){
+      if(!store.sameId(plan.batchId,batchId) || !plan.task.startsWith('create:'))continue;
+      for(const op of plan.operations){
+        if(plan.task==='create:quick' && eligible(op)){
+          const link=op.value?.workSource;
+          for(const [key,choice] of [['characterId','cardId'],['bookId','bookId']]){
+            const expected=store.idKey(plan.creationInput?.[choice]) ?? bound[key];
+            if(expected!=null && store.idKey(link?.[key])!==undefined && !store.sameId(expected,link[key]))
+              throw Error('资料库已变化，请重新打开。');
+          }
+        }
+        if(!op.applied || op.kind!=='add')continue;
+        const collection=op.path[0];
+        const ids=collection==='characters'?[bound.characterId]:collection==='worldBooks'?[bound.bookId]:
+          collection==='regexScripts'?(plan.task==='create:status'?[bound.statusId]:bound.regexIds):null;
+        if(ids && (!ids.some(id=>store.sameId(id,op.value.id)) || !store.byId(lib[collection],op.value.id)))
+          throw Error('资料库已变化，请重新打开。');
+      }
+    }
+  }
+  async function prepareForAdoption(lib,plans,batchId,t,bound){
+    checkBindings(lib,plans,batchId,bound);
     let proposal,card,blocked=false;
     try{
       proposal=prepare(lib,plans,batchId,t);
@@ -35,6 +86,7 @@
     if(choice!=='keep' && (choice!=='migrate' || blocked))return null;
     if(lib!==ui.state.lib || owner!==root.TALibraryDB?.identity?.() || revision!==ui.editingRevision?.() ||
         !store.sameValue(before,{card,plans:selected()}))throw Error('资料库已变化，请重新打开。');
+    checkBindings(lib,plans,batchId,bound);
     return prepare(lib,plans,batchId,t,choice);
   }
   function assemble(lib,plans,batchId,t,forExport,choice='migrate'){
@@ -231,5 +283,5 @@
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,prepare,prepareForAdoption,packPlans,transfer,destinations};
+  root.TACreationBundle={modules,pending,adoptions,prepare,prepareForAdoption,packPlans,transfer,destinations};
 })(globalThis);

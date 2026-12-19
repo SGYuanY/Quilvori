@@ -1555,9 +1555,39 @@
     return {...(guard && {guard}),operations:operations.map(op=>op.kind==='delete-entry'
       ? {...structuredClone(op),beforeIndex:deletionIndices.get(op.key)} : copy(op)),proposalId:plan.id};
   }
+  function unlockedEntry(row,before){
+    if(row?.locked!==false || own(before,'locked'))return row;
+    const {locked,...entry}=row;
+    return entry;
+  }
+  function checkUndoGuard(lib,guard){
+    // Unlocking a formerly unmarked work leaves [] or false. Ignore only
+    // those defaults when comparing the complete copilot snapshots.
+    let card=root.TAStore.byId(lib.characters,guard.cardId),book=root.TAStore.byId(lib.worldBooks,guard.bookId);
+    if(Array.isArray(card?.lockedFields) && !card.lockedFields.length && !own(JSON.parse(guard.card),'lockedFields')){
+      card={...card};delete card.lockedFields;
+    }
+    if(book?.entries.some(row=>row.locked===false)){
+      const before=JSON.parse(guard.book).entries;
+      book={...book,entries:book.entries.map((row,i)=>unlockedEntry(row,before[i]))};
+    }
+    root.TAEditorCopilot.assertCurrent({characters:card?[card]:[],worldBooks:book?[book]:[]},guard);
+  }
   function undo(lib, receipt, plan) {
     need(receipt && receipt.operations.length, "没有可撤销的修改。");
-    if(receipt.guard)root.TAEditorCopilot.assertCurrent(lib,receipt.guard);
+    // Check the whole inverse before touching either manuscripts or adoption flags.
+    const blocked=[];
+    for(const op of receipt.operations){
+      // Blueprint insertions can arrive locked. An unchanged insertion
+      // still belongs to its receipt, unlike a lock added after adoption.
+      const added=op.kind==='add-entry' && op.value.locked!==true;
+      if(op.kind!=='set' && !added)continue;
+      const hit=lockedOperation(lib,added?{...op,kind:'delete-entry',entryId:op.value.id}:op);
+      if(hit)blocked.push(hit.target==='entry'?{...hit,bookId:op.id}:hit);
+    }
+    if(blocked.length)throw root.TAWorkLocks?.blocked?.(blocked) ??
+      Object.assign(fail('只读锁已开启','work-locked'),{lockedSkipped:blocked});
+    if(receipt.guard)checkUndoGuard(lib,receipt.guard);
     const changed="应用后内容又有改动，请先处理后续改动，避免撤销覆盖它。";
     const restore=[];
     receipt.operations.forEach((op) => {
@@ -1568,7 +1598,7 @@
         return;
       }
       if(op.kind==='add-entry'){
-        need(Array.isArray(dest) && same(root.TAStore.byId(dest,op.value.id),op.value),changed);
+        need(Array.isArray(dest) && same(unlockedEntry(root.TAStore.byId(dest,op.value.id),op.value),op.value),changed);
         const links=root.TAEntryImpact.inspect(lib,op.id,[op.value.id]);
         need(!links.cases.length && !links.quickReplies.length,"新增内容已有后续引用，请先解除关联再撤销。");
         return;

@@ -291,19 +291,24 @@
       const t = key => esc(root.TAI18n.t(key));
       app.innerHTML = `<main class="paper recovery"><h1>${t('恢复本机资料库')}</h1><p>${t(loaded.missing ? '未找到已迁移的资料库。请选择备份恢复。' : '存档无法读取。先下载原始数据，再选择可用的备份。')}</p><div class="row">${loaded.missing ? '' : '<button class="btn" data-rescue>'+t('下载原始存档')+'</button>'}<button class="btn" id="verify-backup">${t('rehearse.open')}</button><button class="btn" data-file>${t('从备份恢复')}</button>${loaded.previous ? '<button class="btn" data-previous>' + t('恢复上次保存') + '</button>' : ''}</div><p data-rehearsal-anchor role="status"></p></main>`;
       app.querySelector('[data-rescue]')?.addEventListener('click',()=>downloadText('Quilvori-recovery.json', loaded.raw));
+      const modal=document.createElement('div');modal.className=modal.id='modal-root';app.append(modal);
       const verification=root.TARestoreVerificationPanel, storage=root.TALibraryDB;
       if(verification?.pendingStartup?.())app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.unread');
       const restore = async (library,workState=null,syncHints,mode='startup',omitted=[]) => {
         const worksOnly=workState && !storage.database();
-        const expected=worksOnly?null:workState;
-        const baseline=expected?await storage.replacementGuard():null;
+        const available=worksOnly?null:workState;
+        const baseline=available?await storage.replacementGuard():null;
+        const choice=await root.TABackupRehearsalPanel.startupSessions(available);
+        if(!choice)return;
+        const expected=choice.state;
         const prompt=root.TAI18n.t(worksOnly?'verifyRestore.confirmWorksOnly':'用选中的备份恢复资料库？');
         const omissions=root.TABackupRehearsalPanel.startupWarning(omitted,loaded.previous);
-        if (!window.confirm([prompt,omissions,root.TAI18n.t('trash.recoveryWarning')].filter(Boolean).join('\n\n'))) return;
+        if (!window.confirm([prompt,choice.warning,omissions,root.TAI18n.t('trash.recoveryWarning')].filter(Boolean).join('\n\n'))) return;
         const transfer=expected?root.TAWorkBackup.transfer(baseline,expected,'replace'):null;
         await TAStore.recover(loaded.raw,library,transfer,syncHints);
         app.querySelector('[role="status"]').textContent=root.TAI18n.t('verifyRestore.checking');
-        await verification.verify(library,{mode,state:expected,hints:syncHints,expectedToken:transfer?.epoch});
+        const stateToVerify=root.TAWorkBackup.expectedState(expected,transfer,storage.identity());
+        await verification.verify(library,{mode,state:stateToVerify,hints:syncHints,expectedToken:transfer?.epoch});
         if(verification.stageStartup()){location.reload();return;}
         // Some browsers restrict navigation state. Reinitialize the workbench
         // in this document so the full report remains available in memory.

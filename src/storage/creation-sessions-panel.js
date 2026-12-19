@@ -5,6 +5,210 @@
   const ui=()=>root.TAUI,core=()=>root.TACreationSessions;
   const tr=key=>ui().t(key),same=(a,b)=>root.TAStore.sameId(a,b);
   const owner=()=>root.TALibraryDB?.identity?.();
+  const languages=['zh','en','ja','ru','ko','th'];
+  const labels=[
+    ['另存为新会话','Save as a new session','新しいセッションとして保存','Сохранить как новый сеанс','새 세션으로 저장','บันทึกเป็นเซสชันใหม่'],
+    ['重新读取最新会话','Reload the latest session','最新のセッションを再読み込み','Загрузить последнюю версию сеанса','최신 세션 다시 불러오기','โหลดเซสชันล่าสุดอีกครั้ง'],
+    ['放弃此窗口未保存的修改并重新读取？','Discard unsaved changes in this window and reload?','このウィンドウの未保存の変更を破棄して再読み込みしますか？','Отменить несохранённые изменения в этом окне и перезагрузить сеанс?','이 창의 저장하지 않은 변경 사항을 버리고 다시 불러올까요?','ทิ้งการแก้ไขที่ยังไม่ได้บันทึกในหน้าต่างนี้แล้วโหลดใหม่หรือไม่'],
+    ['原文已更改，请重新选择要修改的文字。','The original text changed. Select the passage to edit again.','原文が変更されました。編集する範囲を選び直してください。','Исходный текст изменился. Снова выберите отрывок для правки.','원문이 변경되었습니다. 수정할 구간을 다시 선택하세요.','ต้นฉบับเปลี่ยนไป โปรดเลือกข้อความที่จะแก้ไขอีกครั้ง'],
+    ['资料库已更换，请重新选择参考资料后再生成。','The library changed. Reselect the references before generating.','ライブラリが切り替わりました。生成する前に参照資料を選び直してください。','Библиотека сменилась. Перед генерацией заново выберите материалы.','라이브러리가 변경되었습니다. 생성 전에 참고 자료를 다시 선택하세요.','คลังเปลี่ยนไปแล้ว โปรดเลือกข้อมูลอ้างอิงอีกครั้งก่อนสร้าง'],
+    ['群像参考角色','Cast references','群像の参照キャラクター','Персонажи для групповых сцен','군상극 참고 캐릭터','ตัวละครอ้างอิงสำหรับกลุ่ม'],
+  ];
+  root.TAI18n?.add?.(Object.fromEntries(labels.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+  const staleSelection='原文已更改，请重新选择要修改的文字。',detached='资料库已更换，请重新选择参考资料后再生成。';
+  const belongs=row=>row?.libraryIdentity==null || row.libraryIdentity===owner();
+  const slots=['project','refineProject'];
+  const inLibrary=s=>belongs(s) && slots.every(key=>belongs(s?.[key]));
+  function remember(pointer,s,meta){
+    if(!inLibrary(s) || !meta.stamp)return;
+    try{
+      localStorage.setItem(pointer,String(meta.id));
+      const receipt=Object.fromEntries(slots.flatMap(key=>{
+        const row=s[key];
+        return row?.stamp ? [[key,{id:row.id,stamp:row.stamp,libraryIdentity:owner()}]] : [];
+      }));
+      sessionStorage.setItem(pointer,JSON.stringify(receipt));
+    }catch{/* A failed optional receipt never makes an old form current. */}
+  }
+  async function restorePointer(ctx,library,saved,pointer,slot,fromRow){
+    const identity=owner(),epoch=ctx.historyEpoch;
+    const valid=()=>identity===owner() && epoch===ctx.historyEpoch;
+    if(!saved){
+      const id=localStorage.getItem(pointer);
+      if(id){
+        const opened=await core().reopen(id,library);
+        if(valid() && opened && belongs(opened.session))ctx.restoredSession=opened;
+      }
+      return;
+    }
+    const foreign=!inLibrary(saved),active=slot(saved);
+    let receipts={},adjusted=false;
+    try{
+      if(foreign)sessionStorage.removeItem(pointer);
+      else receipts=JSON.parse(sessionStorage.getItem(pointer) || '{}');
+    }catch{}
+    // A late commit is a receipt only in its own library. On replacement use
+    // the detached history record, never the window's old IDs or manuscript.
+    for(const key of foreign?[active]:slots){
+      const meta=saved[key];
+      if(!meta || (!foreign && meta.conflict))continue;
+      const opened=await core().reopen(meta.id,library);
+      if(!valid() || !belongs(opened?.session))return;
+      const row=opened?.session,receipt=receipts?.[key];
+      if(row && (foreign || meta.stamp!==row.updatedAt)){
+        if(!foreign && receipt?.libraryIdentity===identity && same(receipt.id,meta.id) && receipt.stamp===row.updatedAt){
+          meta.stamp=meta.updatedAt=row.updatedAt;
+        }else if(key===active){
+          for(const field of Object.keys(saved))delete saved[field];
+          Object.assign(saved,fromRow(opened));return true;
+        }else delete saved[key];
+        adjusted=true;
+      }else if(!row && (meta.stamp || same(receipt?.id,meta.id))){
+        delete saved[key];adjusted=true;
+        if(key===active)saved.continuing=false;
+      }
+    }
+    return adjusted;
+  }
+  function readGuard(ctx){
+    const token={},identity=owner(),route=ui().state.route,state=ctx.state,revision=ctx.revision;
+    ctx.openingDraft=token;
+    return {
+      current:()=>ctx.openingDraft===token && !ctx.controller && state===ctx.state &&
+        revision===ctx.revision && identity===owner() && ui().state.route===route,
+      finish:()=>{if(ctx.openingDraft===token)ctx.openingDraft=false;},
+    };
+  }
+  // The field editor may retain a manually edited version under its exact
+  // original-text key. Dynamic source choices and all history belong to the old library.
+  function afterReplacement(s,blank){
+    if(s.mode!=='pair' || !s.preciseOpen || s.continuing)return null;
+    for(const key of ['mode','preciseOpen','kind','cardId','bookId','entries','cardFields','entryFields','focus','focusField','manualEdits'])
+      if(Object.hasOwn(s,key))blank[key]=s[key];
+    blank.sessionOnly=true;
+    blank.pairSelection={cardId:s.cardId,bookId:s.bookId,manualBook:true,entries:null,note:''};
+    return blank;
+  }
+  function switchWriting(s,slot){
+    if(s.writingSlot===slot)return;
+    const prior=s.inactiveWriting;
+    if(s.writingSlot){
+      const {writingSelections,writingDraftId,writingDraftRevision,writingSelectionEdited}=s;
+      s.inactiveWriting={slot:s.writingSlot,writingSelections,writingDraftId,writingDraftRevision,writingSelectionEdited};
+      s.writingSelections=prior?.slot===slot?prior.writingSelections:[];
+      s.writingDraftId=prior?.slot===slot?prior.writingDraftId:null;
+      s.writingDraftRevision=prior?.slot===slot?prior.writingDraftRevision:null;
+      s.writingSelectionEdited=prior?.slot===slot && prior.writingSelectionEdited;
+    }
+    s.writingSlot=slot;
+  }
+  const editFields=['instruction','kind','entries','cardFields','entryFields','focus','focusField','manualEdits','selection','editReferences'];
+  const editFlags=['preciseOpen','selectionStale','detachedTarget'];
+  function editForm(s){
+    const form=Object.fromEntries(editFields.filter(key=>s[key]!==undefined).map(key=>[key,s[key]]));
+    for(const key of editFlags)if(s[key]===true)form[key]=true;
+    if(s.selection)form.selectionSource=s.selectionSource;
+    return form;
+  }
+  function selectionValid(s,card,book){
+    const range=s.selection;
+    if(!range)return !s.selectionStale;
+    const source=s.kind==='character'?card:root.TAStore.byId(book?.entries,range.id);
+    const text=source?.[range.field];
+    return same(source?.id,range.id) && typeof text==='string' && (!Object.hasOwn(s,'selectionSource') || text===s.selectionSource) &&
+      Number.isInteger(range.start) && Number.isInteger(range.end) && range.start>=0 && range.end<=text.length &&
+      range.start<range.end && text.slice(range.start,range.end)===range.text;
+  }
+  function checkSelection(s,card,book){
+    if(selectionValid(s,card,book))return;
+    s.selection=null;s.selectionStale=true;s.preciseOpen=true;s.status=staleSelection;
+  }
+  function restoreEditor(s,form,card,book){
+    if(!form)return;
+    for(const key of ['entries','cardFields','entryFields'])if(Array.isArray(form[key]))s[key]=form[key];
+    for(const key of ['kind','instruction','focus','focusField'])if(['string','number'].includes(typeof form[key]))s[key]=form[key];
+    for(const key of ['manualEdits','selection','editReferences'])
+      if(form[key] && typeof form[key]==='object' && !Array.isArray(form[key]))s[key]=form[key];
+    for(const key of editFlags)s[key]=form[key]===true;
+    if(s.selection)s.selectionSource=form.selectionSource;
+    checkSelection(s,card,book);
+    const refs=s.editReferences;
+    if(refs?.mode==='selected' && (!same(refs.bookId,book?.id) || !Array.isArray(refs.selectedIds) ||
+        refs.selectedIds.some(id=>!root.TAStore.byId(book.entries,id)))){
+      s.editReferences={bookId:book?.id ?? '',mode:'selected',selectedIds:[]};s.status='目标已不存在，请重新选择。';
+    }
+  }
+  function editFor(plan,p){
+    if(plan?.task!=='edit' || !Array.isArray(plan.operations))return false;
+    if(plan.scope?.startsWith?.('[')){
+      try{
+        const [,cardId,bookId]=JSON.parse(plan.scope),key=root.TAStore.idKey;
+        if(key(cardId)!==key(p?.cardId) || key(bookId)!==key(p?.bookId))return false;
+      }catch{return false;}
+    }else if(!plan.operations.length)return false;
+    return plan.operations.every(op=>op?.kind==='set' && Array.isArray(op.path) && op.path.length===1 &&
+      (op.path[0]==='characters' && same(op.id,p?.cardId) && op.entryId==null ||
+       op.path[0]==='worldBooks' && same(op.id,p?.bookId) && root.TAStore.idKey(op.entryId)!==undefined));
+  }
+  function restoreEditPlan(s,plan,card,book){
+    if(!editFor(plan,s.pairSelection) || root.TAStore.idKey(plan.id)===undefined || !Array.isArray(plan.result?.changes))return;
+    for(const op of plan.operations){
+      const character=op.path[0]==='characters';
+      const row=character?card:root.TAStore.byId(book?.entries,op.entryId);
+      const fields=character?root.NIJANAI.CARD_FIELDS:root.NIJANAI.ENTRY_FIELDS;
+      if(!row || !Object.hasOwn(fields,op.field) || typeof op.key!=='string' ||
+          !root.NIJANAI.same(row[op.field],op.applied?op.after:op.before)){
+        if(!s.selectionStale)s.status='原稿在预览后发生了变化，请重新生成建议。';
+        return;
+      }
+    }
+    s.plans.push(plan);
+  }
+  function checkReferences(s,input){
+    const keys=[...new Set([...(s.detachedReferences || []),...(input?.detachedReferences || [])])];
+    if(!keys.length)return true;
+    const lib=ui().state.lib,byId=root.TAStore.byId;
+    const options={
+      card:['参考角色卡',byId(lib.characters,s.creationReferences.cardId)],
+      book:['参考世界书',byId(lib.worldBooks,s.creationReferences.bookId)],
+      cast:['群像参考角色',s.creationCast.some(id=>byId(lib.characters,id))],
+      preset:['全局创作预设',s.project?.presetIds.some(id=>root.TAAuthoringPresets.byId(lib,id))],
+    };
+    const missing=keys.filter(key=>Object.hasOwn(options,key) && !options[key][1]);
+    if(missing.length){
+      ui().toast([tr(detached),...missing.map(key=>tr(options[key][0]))].join(' · '),{kind:'warning'});return false;
+    }
+    delete s.detachedReferences;
+    return true;
+  }
+  async function discardConflict(){
+    const answer=await ui().ask({title:tr('重新读取最新会话'),body:tr('放弃此窗口未保存的修改并重新读取？'),
+      actions:[{id:'cancel',label:tr('取消')},{id:'yes',label:tr('重新读取最新会话'),kind:'btn-primary'}]});
+    return answer==='yes';
+  }
+  async function fork(ctx,s,meta,save,render){
+    if(ctx.state!==s || ctx.controller || !inLibrary(s) || !meta?.conflict)return false;
+    const original={...meta},{id,createdAt,updatedAt}=core().create({kind:meta.kind});
+    ctx.historyEpoch=(ctx.historyEpoch || 0)+1;
+    ctx.pendingSession=null;
+    Object.assign(meta,{id,createdAt,updatedAt,stamp:null,explicit:true,conflict:false});
+    const ok=await save();
+    if(ctx.state!==s || !inLibrary(s))return false;
+    if(!ok)Object.assign(meta,original);
+    render();
+    return !!ok;
+  }
+  function captureReview(s){
+    s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});
+    s.continuationMessages=s.pairMessages;
+  }
+  function resultMatches(s,target){
+    if(!target)return true;
+    const found=root.TAStore.byId(s.plans,target.planId),key=root.TAStore.idKey;
+    return target.libraryIdentity===owner() && found?.task==='pair-review' &&
+      key(s.cardId)===key(target.cardId) && key(s.bookId)===key(target.bookId) &&
+      key(found.pair?.cardId)===key(target.cardId) && key(found.pair?.bookId)===key(target.bookId);
+  }
   const kinds={character:'新角色卡',world:'新世界书','pair-refine':'新精修'};
   const stages={drafting:'草稿未入库',draft_ready:'草稿待采纳',adopted:'已入库·可续改'};
   const title=row=>row.title?.trim() || row.brief?.trim().split(/\r?\n/)[0].slice(0,60) || tr(kinds[row.kind]);
@@ -105,11 +309,11 @@
     });
     memory.panel.open=view.notes ?? false;
     memory.panel.ontoggle=()=>{if(valid())view.notes=memory.panel.open;};
-    const action=fn=>async()=>{
+    const action=(fn,resolve=false)=>async()=>{
       if(!valid() || busy())return;
       acting=true;
       try{
-        if(await options.beforeAction?.()===false || !valid())return;
+        if((!resolve && await options.beforeAction?.()===false) || !valid())return;
         await fn();
       }catch(e){failure(e);}
       finally{acting=false;}
@@ -123,7 +327,11 @@
       if(valid()){await options.onDeleted?.(ids);await refresh();}
     }));
     if(!root.TALibraryDB?.database?.())body.append(node('p','help',tr('本机存储不可用，会话仅在当前窗口中保留。')));
-    body.append(top,memory.panel,filters,list,clear);
+    const warning=node('div','session-actions'),fork=button('另存为新会话','sessionFork','',action(()=>options.onFork?.(),true));
+    warning.dataset.sessionConflict='';warning.setAttribute('role','alert');warning.hidden=!session?.conflict;
+    warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),fork,
+      button('重新读取最新会话','sessionReload','',action(()=>options.onOpen?.(session.id),true)));
+    body.append(top,warning,memory.panel,filters,list,clear);
     if(busy())for(const el of body.querySelectorAll('button,textarea'))el.disabled=true;
     async function confirm(key,detail,content){
       const answer=await ui().ask({title:tr(key),body:tr(detail),content,
@@ -155,7 +363,7 @@
     function item(row){
       const selected=current(row);
       const card=node('article','session-item'+(selected?' is-current':''));
-      const openButton=button('回到原创作会话','sessionOpen',row.id,action(()=>options.onOpen?.(row.id)));
+      const openButton=button('回到原创作会话','sessionOpen',row.id,action(()=>options.onOpen?.(row.id),true));
       openButton.classList.add('session-title');
       const name=authored('strong',null,title(row));
       openButton.replaceChildren(name,node('small',null,tr(stages[row.status])));
@@ -184,6 +392,7 @@
     async function refresh(latest){
       if(!valid())return;
       if(latest && (!session || same(session.id,latest.id)))session=latest;
+      warning.hidden=!session?.conflict;
       const generation=++revision;
       try{
         // Frequent keystroke saves already carry the updated metadata. Avoid
@@ -204,5 +413,7 @@
     void refresh();
     return {refresh,readDigest:memory.readDigest};
   }
-  root.TACreationSessionsPanel={mount,workLink,setOpener,open};
+  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,
+    afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
+    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,captureReview,resultMatches};
 })(globalThis);

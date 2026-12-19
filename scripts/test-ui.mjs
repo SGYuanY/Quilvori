@@ -10,6 +10,7 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'v1140-wave1':'v1140-wave1-ui.cjs',
     'v1140-batch3':'v1140-batch3-ui.cjs',
     'v1140-batch2':'v1140-batch2-ui.cjs',
     'v1140-batch1':'v1140-batch1-ui.cjs',
@@ -118,8 +119,12 @@ try {
   const args=process.argv.slice(2), reduced='--force-prefers-reduced-motion';
   const selected=args.filter(arg=>arg!==reduced);
   for(const phase of selected)if(!Object.hasOwn(phases,phase))throw new Error('Unknown UI test phase: '+phase);
-  for (const [phase,test] of Object.entries(phases)) {
-    if(selected.length && !selected.includes(phase))continue;
+  const runs=Object.entries(phases).filter(([phase])=>!selected.length || selected.includes(phase));
+  // Start a fresh Electron process on the same isolated profile to verify
+  // recovery without any renderer/sessionStorage state from the first run.
+  const wave=runs.findIndex(([phase])=>phase==='v1140-wave1');
+  if(wave!==-1)runs.splice(wave+1,0,['v1140-wave1-restart',phases['v1140-wave1']]);
+  for (const [phase,test] of runs) {
     const entry = fileURLToPath(new URL('../test/'+test,import.meta.url));
     const flags = ['--user-data-dir='+sandbox,'--disable-gpu',...(args.includes(reduced)?[reduced]:[]),runner,entry];
     // Native children can outlive a terminal pipe on Windows. Keep a real file

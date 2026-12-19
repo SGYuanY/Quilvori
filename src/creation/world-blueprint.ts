@@ -196,6 +196,7 @@
     return {slot,category,comment,constant,keys:[...keys],position,depth,order,length,summary,source};
   }
   function pinFor(p:Project,lib:Library,id:Id|null){
+    if(!validId(id))return;
     const attached=store().byId(p.materials,id),doc=store().byId(lib.writingReferences,id);
     if(!attached)return doc && selectDocument(doc,'verbatim');
     if(app.TAWritingReferences.isPin(attached))return attached;
@@ -298,7 +299,8 @@
   }
 
   function presetFor(lib:Library,r:Row){
-    if(r.presetId!==null)return app.TAAuthoringPresets.byId(lib,r.presetId);
+    if(validId(r.presetId))return app.TAAuthoringPresets.byId(lib,r.presetId);
+    if(!validId(r.sourceBookId) || !validId(r.sourceEntryId))return;
     const book=store().byId(lib.worldBooks,r.sourceBookId);
     const original=book && store().byId(book.entries,r.sourceEntryId);
     if(original)return app.TAAuthoringPresets.fromEntry(original,r.sourceNames);
@@ -306,6 +308,7 @@
   function localSource(p:Project,lib:Library,r:Row){
     const refs=app.TAWritingReferences;
     if(r.source==='inherit'){
+      requireValue(validId(r.sourceBookId) && validId(r.sourceEntryId),missing);
       const book=store().byId(lib.worldBooks,r.sourceBookId);
       const entry=book && store().byId(book.entries,r.sourceEntryId);
       requireValue(entry && filled(entry.content),missing);

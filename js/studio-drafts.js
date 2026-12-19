@@ -194,6 +194,11 @@
   function findSaved(batchId,kind){
     return rows.get(batchId+'|create:'+kind)?.plan;
   }
+  // A works-only replacement already detached these references in the
+  // transaction. Update the shelf without issuing a second database write.
+  function detachReferences(){
+    for(const {plan} of rows.values())root.TACreationSessions.detachDraft(plan);
+  }
   function reset(){rows.clear();generation=root.TALibraryDB?.clearEpoch()??0;changed();}
   function libraryItem(plan){
     if(!isWork(plan))return null;
@@ -520,5 +525,5 @@
     }
     toggle('直接微调','editDraft','inlineDraftEditor',(panel,close)=>inlineEditor(panel,plan,update,close,paint));
   }
-  root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,keep,setRejected,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
+  root.TAStudioDrafts={controls,mountPreview,load,readCurrent,replace,detachReferences,keep,setRejected,importSession,discard,findSaved,rehydrate,pending,onAdopt,onUndo,writeTo,committed,ready:()=>ready,isWork,libraryItem,openWork,reset,mount,delivery};
 })(globalThis);

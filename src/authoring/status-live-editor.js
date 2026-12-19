@@ -371,6 +371,11 @@
     if(card){
       const changed={...(embed ? root.TARegexWorkshop.embedInCard(card,script,{matchName:false}) : card),updatedAt:new Date().toISOString()};
       const text=writtenChanges(card,compiled,{destination,rule:draft.rule,greeting:draft.greeting || moving && last?.first_mes},last);
+      // A migration may remove a paragraph from the old destination as well
+      // as write the new one. A skin-only recompile changes neither text.
+      const blocked=Object.keys(text.changes).filter(field=>text.changes[field]!==card[field] &&
+        (root.TAWorkLocks?.locked?.(card,field) ?? (Array.isArray(card.lockedFields) && card.lockedFields.includes(field))))
+        .map(field=>({target:'character',id:card.id,field,action:'set'}));
       Object.assign(changed,text.changes);written=text.written;
       // Static, append-only edits intentionally retain the old card shape.
       if(managed){
@@ -382,7 +387,10 @@
           bar.bookId=book.id;
           const entries=updateEntry(card,book,bar,prior,earlier?.worldEntry,compiled.worldEntry,createWorldEntry,moving);
           if(entries){
-            if(!allowSharedBook && otherReaders(lib,card).length)throw Object.assign(
+            const original=store.byId(book.entries,bar.worldEntryId);
+            if(original?.locked===true && !store.sameValue(original,store.byId(entries,original.id)))
+              blocked.push({target:'entry',bookId:book.id,id:original.id,field:'content',action:'set'});
+            if(!blocked.length && !allowSharedBook && otherReaders(lib,card).length)throw Object.assign(
               new Error('此书由多个角色共用。建议只写入本卡提示词，或先关联独立世界书。'),{code:'status-shared-book'});
             next.worldBooks=lib.worldBooks.map(row=>row===book ? {...book,entries,updatedAt:changed.updatedAt} : row);
             targets.push(['worldBooks',book]);
@@ -390,6 +398,8 @@
         }else if(draft.world)throw new Error('此角色卡未关联世界书。');
         changed.statusBar=bar;
       }
+      if(blocked.length)throw root.TAWorkLocks?.blocked?.(blocked) ??
+        Object.assign(new Error(t('只读锁已开启')),{code:'work-locked',lockedSkipped:blocked});
       next.characters=lib.characters.map(row=>row===card ? changed : row);
       targets.push(['characters',card]);
     }

@@ -401,6 +401,10 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const rows={
+    creationSessions:['创作会话和记忆','Writing sessions and notes','創作セッションとメモ','Сеансы работы и заметки','창작 세션과 메모','เซสชันการเขียนและบันทึก'],
+    'sessions.keep':['本次保留本机创作会话和记忆，未从备份恢复或核对会话。','Local writing sessions and notes were kept. Sessions were excluded from the restore and verification.','既存の創作セッションとメモを保持し、セッションは復元と照合の対象から外しました。','Локальные сеансы работы и заметки сохранены. Сеансы не восстанавливались и не проверялись.','기존 창작 세션과 메모를 유지했습니다. 세션은 복원 및 검증 대상에서 제외했습니다.','เก็บเซสชันการเขียนและบันทึกเดิมไว้ โดยไม่กู้คืนหรือตรวจสอบเซสชันจากข้อมูลสำรอง'],
+    'sessions.replace':['已选择替换本机创作会话和记忆，预期会话数为 {count}。','You chose to replace local writing sessions and notes. The expected session count is {count}.','既存の創作セッションとメモの置き換えを選択しました。照合するセッションは {count} 件です。','Вы выбрали замену локальных сеансов работы и заметок. Ожидаемое число сеансов — {count}.','기존 창작 세션과 메모를 교체하도록 선택했습니다. 예상 세션 수는 {count}개입니다.','คุณเลือกแทนที่เซสชันการเขียนและบันทึกเดิม จำนวนเซสชันที่คาดไว้คือ {count}'],
+    'sessions.merge':['已选择合并创作会话和记忆，合并后的预期会话数为 {count}。','You chose to merge writing sessions and notes. The expected session count after merging is {count}.','創作セッションとメモの統合を選択しました。統合後のセッション数は {count} 件の予定です。','Вы выбрали объединение сеансов работы и заметок. Ожидаемое число сеансов после объединения — {count}.','창작 세션과 메모를 병합하도록 선택했습니다. 병합 후 예상 세션 수는 {count}개입니다.','คุณเลือกรวมเซสชันการเขียนและบันทึก จำนวนเซสชันที่คาดไว้หลังรวมคือ {count}'],
     memberCharacter:['群成员引用的角色卡缺失','Missing group member character card','グループメンバーのキャラクターカードがありません','Отсутствует карточка участника группы','그룹 구성원의 캐릭터 카드가 없습니다','ไม่พบการ์ดตัวละครของสมาชิกกลุ่ม'],
     nodeCharacter:['节点绑定的角色卡缺失','Missing character card linked to this node','ノードに紐づくキャラクターカードがありません','Отсутствует карточка персонажа, связанная с узлом','노드에 연결된 캐릭터 카드가 없습니다','ไม่พบการ์ดตัวละครที่เชื่อมกับจุดนี้'],
     edgeNode:['连线引用的关系图节点缺失','Missing relationship graph endpoint','関係線の接続先ノードがありません','Отсутствует конечный узел связи на графе','관계선의 끝점 노드가 없습니다','ไม่พบจุดปลายของเส้นความสัมพันธ์'],
@@ -711,8 +715,16 @@
     box.append(heading,node('small',t(report.mode)+' · '+when,'help'),line);stage.querySelector('#backup-note').after(box);
     const result=report.result;
     if(result){
+      // Session restore is opt-in. An explicit empty replacement is distinct
+      // from retaining local history, including after the startup handoff.
+      if(report.backend==='indexedDB' && ['startup','previous','replace','merge'].includes(report.mode)){
+        const total=result.checked.creationSessions;
+        const choice=total===undefined?'keep':report.mode==='merge'?'merge':'replace';
+        const notice=node('p',t('sessions.'+choice,{count:total}),'help');
+        notice.dataset.verificationSessions=choice;box.append(notice);
+      }
       const count=node('details'),stats=node('ul');
-      for(const [kind,n] of Object.entries(result.checked))if(n){
+      for(const [kind,n] of Object.entries(result.checked))if(n || kind==='creationSessions'){
         const row=node('li',typeName(kind)+' · '+n);row.dataset.verificationCount=kind;stats.append(row);
       }
       count.append(node('summary',t('readback')),stats);box.append(count);
@@ -1004,6 +1016,15 @@
   const primaryCounts=['characters','worldBooks','worldEntries','assets','chats','dialogueTests',...manuscriptParts,...workStateKinds];
   const failures=new Set(['invalid','quota','unavailable','filePage','readback','cleanup']);
   let current,selection=0;
+  const languages=['zh','en','ja','ru','ko','th'];
+  const phrase=(...values)=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
+  const keep='保留本机的创作会话和记忆。';
+  root.TAI18n?.add?.({
+    [keep]:phrase(keep,'Keep the writing sessions and notes on this device.','この端末の創作セッションとメモを保持します。','Сохранить сеансы работы и заметки на этом устройстве.','이 기기의 창작 세션과 메모를 유지합니다.','เก็บเซสชันการเขียนและบันทึกในเครื่องไว้'),
+  },{
+    'rehearse.replaceSessions':phrase('勾选后将用备份中的 {count} 条创作会话及其记忆覆盖本机的全部创作会话和记忆。','Selecting this option replaces all local writing sessions and notes with {count} sessions and their notes from the backup.','選択すると、この端末の創作セッションとメモをすべて、バックアップの {count} 件のセッションとメモに置き換えます。','При выборе этой опции все локальные сеансы работы и заметки будут заменены сеансами из копии ({count}) и их заметками.','선택하면 이 기기의 모든 창작 세션과 메모를 백업의 세션 {count}개와 해당 메모로 교체합니다.','เมื่อเลือกตัวเลือกนี้ เซสชันการเขียนและบันทึกทั้งหมดในเครื่องจะถูกแทนที่ด้วย {count} เซสชันและบันทึกจากสำเนาสำรอง'),
+    'rehearse.emptySessions':phrase('备份中有 {count} 条创作会话。选择替换将清空本机的全部创作会话和记忆。','This backup contains {count} writing sessions. Replacing them will erase all local writing sessions and notes.','バックアップの創作セッションは {count} 件です。置き換えると、この端末の創作セッションとメモがすべて消去されます。','Число сеансов работы в копии — {count}. При замене все локальные сеансы и заметки будут удалены.','백업에 창작 세션이 {count}개 있습니다. 교체하면 이 기기의 모든 창작 세션과 메모가 삭제됩니다.','สำเนาสำรองนี้มีเซสชันการเขียน {count} เซสชัน การแทนที่จะล้างเซสชันการเขียนและบันทึกทั้งหมดในเครื่อง'),
+  });
 
   function node(tag,text,cls){
     const el=document.createElement(tag);
@@ -1029,6 +1050,21 @@
     const warning=t('unknownLoss',{items:fields.map(kindName).join(' · ')});
     const known=previous && replaceWarning(root.TABackupCoverage.replaceLoss(fields,previous),'previous');
     return known?warning+'\n'+known:warning;
+  }
+  async function startupSessions(state){
+    if(!state?.creationSessions)return {state};
+    const count=state.creationSessions.length;
+    const warning=t(count?'replaceSessions':'emptySessions',{count});
+    const content=node('div',null,'stack'),choice=node('label',null,'check'),box=node('input');
+    box.type='checkbox';box.dataset.restoreSessions='';box.checked=false;
+    choice.append(box,tr('恢复备份中的创作会话和记忆')+' · '+count);
+    content.append(choice,node('p',warning,'help'));
+    const answer=await ui().ask({title:tr('恢复这份备份'),body:tr(keep),content,
+      actions:[{id:'continue',label:tr('下一步'),kind:'btn-primary'},{id:'no',label:tr('取消')}]});
+    if(answer!=='continue')return null;
+    if(box.checked)return {state,warning};
+    const selected={...state};delete selected.creationSessions;
+    return {state:selected,warning:tr(keep)};
   }
   function findingText(item){
     const parts=[kindName(item.target.kind),named(item.target.id,item.target.name)];
@@ -1215,7 +1251,7 @@
   }
   root.addEventListener?.('pagehide',abandon);
   root.addEventListener?.('pageshow',paint);
-  root.TABackupRehearsalPanel={mount,replaceWarning,startupWarning};
+  root.TABackupRehearsalPanel={mount,replaceWarning,startupWarning,startupSessions};
 })(globalThis);
 /* Pure backup preview operations shared by the worker and its compatibility path. */
 (function(root){

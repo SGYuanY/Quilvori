@@ -1665,7 +1665,8 @@
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
         if(answer==='replace')root.TAIntegrityPanel.resetUndo();
-        const verification=root.TARestoreVerificationPanel.verify(candidate,{mode:answer,state:expectedState,hints,expectedToken:transfer?.epoch});
+        const stateToVerify=root.TAWorkBackup.expectedState(expectedState,transfer,root.TALibraryDB.identity());
+        const verification=root.TARestoreVerificationPanel.verify(candidate,{mode:answer,state:stateToVerify,hints,expectedToken:transfer?.epoch});
         UI.applyTheme();UI.toast(answer==='replace'?'已替换为备份':'已合并备份');UI.renderStage();
         if(keepFocus)document.querySelector('#load-backup')?.focus();
         await verification;

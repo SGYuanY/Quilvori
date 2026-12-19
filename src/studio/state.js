@@ -5,6 +5,7 @@ const KEY = "realmweave-studio.v2";
 const castModules = new Set(['group','graph','script']);
 const AI = () => root.NIJANAI,
   UI = () => root.TAUI,
+  sessions = () => root.TACreationSessionsPanel,
   lib = () => UI().state.lib;
 const studioSession = {
   state: null,
@@ -24,12 +25,14 @@ const esc = (value) => UI().esc(value);
 // A library reset discards the session. A stop or a new task invalidates any
 // outstanding asynchronous work even when the session object is unchanged.
 function sessionGuard(s=data(),revision=studioSession.revision) {
-  return () => studioSession.state===s && studioSession.revision===revision;
+  const owner=root.TALibraryDB?.identity?.();
+  return () => studioSession.state===s && studioSession.revision===revision && owner===root.TALibraryDB?.identity?.();
 }
 
 function createStudioState(ctx) {
   function initial() {
     return {
+      libraryIdentity:root.TALibraryDB?.identity?.(),
       mode: "pair",
       kind: "world",
       cardId: "",
@@ -75,16 +78,14 @@ function createStudioState(ctx) {
     if (!ctx.state) {
       let saved = null,legacy=false;
       try {saved=JSON.parse(sessionStorage.getItem(KEY) || 'null');}catch{}
-      if(!saved && ctx.restoredSession)saved=sessionState(ctx.restoredSession);
+      if(saved && !sessions().inLibrary(saved))saved=null;
+      if(!saved && ctx.restoredSession && sessions().inLibrary(ctx.restoredSession.session))saved=sessionState(ctx.restoredSession);
       if(!saved)try{
         const old=JSON.parse(localStorage.getItem(KEY) || 'null');
-        if(old?.mode==='edit'){saved=old;legacy=true;}
+        if(old?.mode==='edit' && sessions().inLibrary(old)){saved=old;legacy=true;}
       }catch{}
       ctx.restoredSession=null;
-      ctx.state = Object.assign(
-        initial(),
-        saved && typeof saved === "object" ? saved : {},
-      );
+      ctx.state = Object.assign(initial(),saved && typeof saved === "object" ? saved : {});
       if(ctx.state.mode==='edit'){
         ctx.state.mode='pair';ctx.state.preciseOpen=true;
         selectPairTarget(ctx.state,ctx.state.instruction);
@@ -93,14 +94,8 @@ function createStudioState(ctx) {
       ctx.state.busy = false;
       ctx.state.allowClear = false;
       if (root.TAStudioDrafts?.ready()) ctx.state.plans = hydratedPlans(ctx.state);
-      if (
-        saved &&
-        !Object.prototype.hasOwnProperty.call(saved, "creationBatchId")
-      ) {
-        ctx.state.creationBatchId =
-          ctx.state.plans.findLast((plan) => plan.task.startsWith("create:"))
-            ?.batchId ?? "";
-      }
+      if(saved && !Object.hasOwn(saved,'creationBatchId'))
+        ctx.state.creationBatchId=ctx.state.plans.findLast(plan=>plan.task.startsWith('create:'))?.batchId ?? '';
       if (!saved || !Object.prototype.hasOwnProperty.call(saved, "cardId"))
         ctx.state.cardId =
           UI().state.sel.character ?? lib().characters[0]?.id ?? "";
@@ -109,6 +104,7 @@ function createStudioState(ctx) {
           UI().state.sel.book ?? lib().worldBooks[0]?.id ?? "";
       ctx.state.cardId=root.TAStore.byId(lib().characters,ctx.state.cardId)?.id ?? '';
       ctx.state.bookId=root.TAStore.byId(lib().worldBooks,ctx.state.bookId)?.id ?? '';
+      if(ctx.state.selection)sessions().checkSelection(ctx.state,card(),book());
       const oldInput=saved && !Object.hasOwn(saved,'creationReferences') && root.TAStore.idKey(ctx.state.creationBatchId)!==undefined
         ? ctx.state.plans.findLast(plan=>root.TAStore.sameId(plan.batchId,ctx.state.creationBatchId) && plan.creationInput)?.creationInput : null;
       const refs=oldInput || ctx.state.creationReferences || {};
@@ -133,9 +129,12 @@ function createStudioState(ctx) {
     try {
       const raw=sessionStorage.getItem(KEY);
       const saved=JSON.parse(raw || 'null');
+      const owner=root.TALibraryDB.identity();
+      const adjusted=await sessions().restorePointer(ctx,library,saved,SESSION_POINTER,sessionSlot,sessionState);
+      if(owner!==root.TALibraryDB.identity() || !raw || sessionStorage.getItem(KEY)!==raw)return;
+      if(!sessions().inLibrary(saved)){sessionStorage.removeItem(KEY);return;}
       const imported=Array.isArray(saved?.plans) && await root.TAStudioDrafts.importSession(saved.plans,library);
-      const adjusted=await restoreSessionPointer(ctx,library,saved);
-      if(raw && (imported || adjusted) && sessionStorage.getItem(KEY)===raw)saveSession(saved);
+      if((imported || adjusted) && owner===root.TALibraryDB.identity() && sessionStorage.getItem(KEY)===raw)saveSession(saved);
     }catch(_) { /* The durable library still opens when session storage is unavailable. */ }
   }
   // Keep the complete redacted replies in the live task and preview. Bound the
@@ -153,7 +152,7 @@ function createStudioState(ctx) {
     }
     for(let i=(creationFailures?.length ?? 0)-1;i>=0;i--)creationFailures[i]=limited(creationFailures[i]);
     // A new page load must not silently start a second, billable request.
-    return {...s,plans,creationFailures,relayEnabled:false};
+    return {...s,libraryIdentity:s.libraryIdentity ?? root.TALibraryDB.identity(),plans,creationFailures,relayEnabled:false};
   }
   function saveSession(s){
     const save=value=>sessionStorage.setItem(KEY,JSON.stringify(value));
@@ -186,13 +185,16 @@ function createStudioState(ctx) {
     if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
     ctx.persistTimer = null;
     if (!ctx.state || !ctx.sessionDirty) return ctx.pendingSession;
+    if(['create','pair'].includes(ctx.state.mode))sessions().switchWriting(ctx.state,sessionSlot(ctx.state));
     ctx.sessionDirty=!saveSession(ctx.state);
     if(!ctx.sessionDirty)ctx.storageWarning=false;
-    return queueSession(ctx,ctx.state);
+    const pending=queueSession(ctx,ctx.state);
+    ctx.checkpoint?.resolve(pending);ctx.checkpoint=null;
+    return pending;
   }
   function persist() {
     ctx.sessionDirty = true;
-    flushPersist();
+    return flushPersist();
   }
   function schedulePersist() {
     ctx.sessionDirty = true;
@@ -205,7 +207,7 @@ function createStudioState(ctx) {
     ctx.state.plans=hydratedPlans(ctx.state);
     const live=root.TAStore.byId(ctx.state.plans,ctx.state.writingDraftId);
     if(live)root.TAWritingSourceSession?.reconcile(ctx.state,live,previous);
-    persist();
+    saveSession(ctx.state);
   }
   async function currentWritingDraft(original,activate=false,saveChoice=true){
     const s=data(),owner=s.writingDraftId,route=UI().state.route,shelf=root.TAStudioDrafts,sources=root.TAWritingSourceSession;
@@ -239,6 +241,7 @@ function createStudioState(ctx) {
   async function currentCreationSources(){
     if(ctx.openingDraft)return false;
     const s=data();
+    if(!sessions().checkReferences(s,root.TAStore.byId(s.plans,s.writingDraftId)?.creationInput))return false;
     if(root.TAStore.idKey(s.writingDraftId)===undefined)return true;
     const plan=root.TAStore.byId(s.plans,s.writingDraftId);
     if(plan)return !!await currentWritingDraft(plan);
@@ -571,6 +574,7 @@ function createStudioState(ctx) {
   }
   function changeScope() {
     data().allowClear = false;
+    data().selectionStale = false;
     data().selection = null;
     data().sourceLocation = null;
     if(data().mode==='pair'){
@@ -593,13 +597,12 @@ function createStudioState(ctx) {
     const s=data(), startMode=s.mode, startScope=scopeKey();
     const active=sessionGuard(s,++ctx.revision);
     ctx.committedDraft=null;
-    ctx.controller = new AbortController();
+    const controller=ctx.controller=new AbortController(),signal=controller.signal;
     s.busy = true;
     s.allowClear = false;
-    status(label);
-    refresh();
-    const signal = ctx.controller.signal;
     try {
+      status(label);
+      refresh();
       await operation(signal, active);
       return active();
     } catch (error) {
@@ -623,12 +626,11 @@ function createStudioState(ctx) {
         }
       }
     } finally {
-      if (active()) {
-        data().busy = false;
+      if (ctx.controller===controller) {
+        s.busy = false;
         ctx.controller = null;
         ctx.committedDraft=null;
-        persist();
-        refresh();
+        if(active()){persist();refresh();}
       }
     }
   }
@@ -668,8 +670,8 @@ function createStudioState(ctx) {
   }
 
   return {
-    initial, data, migrateSessionDrafts, flushPersist, persist, schedulePersist, refreshSavedDrafts,
-    currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
+    initial, data, migrateSessionDrafts, saveSession, flushPersist, persist, schedulePersist, refreshSavedDrafts,
+    currentWritingDraft, currentCreationSources, hasId, card, book, cardContent, bookContent, reference,
     legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
     linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
     paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,
@@ -677,8 +679,8 @@ function createStudioState(ctx) {
 }
 
 const {
-  initial, data, migrateSessionDrafts, flushPersist, persist, schedulePersist, refreshSavedDrafts,
-  currentWritingDraft, currentCreationSources, hasId, book, cardContent, bookContent, reference,
+  initial, data, migrateSessionDrafts, saveSession, flushPersist, persist, schedulePersist, refreshSavedDrafts,
+  currentWritingDraft, currentCreationSources, hasId, card, book, cardContent, bookContent, reference,
   legacyDraft, scopeFor, creationOptions, modelReference, reviewReference, editReferences,
   linkedCard, requestTooLarge, scopeKey, editContext, current, display, refresh, statusText,
   paintStatus, status, cancel, changeScope, execute, draftGuard, protectDraft, rememberPlan,

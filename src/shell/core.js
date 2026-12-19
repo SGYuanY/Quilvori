@@ -477,7 +477,9 @@
         void retireImageGallery(oldOwner);
       }
       state.lib = candidate; state.save = 'saved';
+      if(replacement)root.TAEditorCopilotPanel?.reset?.();
       if(replacement && !clearVersions && transfer?.mode!=='replace'){
+        root.TAStudioDrafts?.detachReferences?.();
         root.NIJANStudio?.resetAfterClear?.({worksOnly:true});
       }
       const rendered=boundWork;

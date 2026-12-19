@@ -525,18 +525,17 @@
   function sessionRow(row,owner,summary=false){
     if(!row)return null;
     const {localOwner,...value}=row;
-    // A replacement without session data keeps the author's old conversations.
-    // A reused numeric work ID in the new library must not acquire their memory.
-    if(localOwner!=null && localOwner!==owner){
-      value.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
-      if(value.blueprint)value.blueprint={...value.blueprint,cardId:null,bookId:null};
-    }
+    // Older versions only recorded localOwner and deferred detaching until
+    // the next read. Never authorize an old binding with a new owner's token.
+    if([localOwner,value.libraryIdentity].some(key=>key!=null && key!==owner))
+      root.TACreationSessions.detach(value,owner);
+    else value.libraryIdentity=owner;
     if(!summary)return value;
     const {id,kind,status,title,brief,pinned,boundWorks,updatedAt}=value;
-    return {id,kind,status,title,brief,pinned,boundWorks,updatedAt};
+    return {id,kind,status,title,brief,pinned,boundWorks,updatedAt,libraryIdentity:owner};
   }
   async function listCreationSessions({summary=false}={}){
-    if(!activeDatabase)return Array.from(temporary().values(),row=>sessionRow(structuredClone(row),null,summary));
+    if(!activeDatabase)return Array.from(temporary().values(),row=>sessionRow(structuredClone(row),temporaryOwner,summary));
     const owner=libraryIdentity,tx=activeDatabase.transaction(['library',sessions]),rows=[];
     const [head]=await Promise.all([request(tx.objectStore('library').get(headKey)),
       eachRecord(tx.objectStore(sessions).index('updatedAt'),null,(_,row)=>rows.push(sessionRow(row,owner,summary)))]);
@@ -546,7 +545,7 @@
   async function getCreationSession(id){
     const key=root.TAStore.idKey(id);
     if(key===undefined)return null;
-    if(!activeDatabase)return sessionRow(structuredClone(temporary().get(key)),null);
+    if(!activeDatabase)return sessionRow(structuredClone(temporary().get(key)),temporaryOwner);
     const owner=libraryIdentity,tx=activeDatabase.transaction(['library',sessions]);
     const [head,row]=await Promise.all([request(tx.objectStore('library').get(headKey)),request(tx.objectStore(sessions).get(key))]);
     if(headIdentity(head)!==owner || owner!==libraryIdentity)throw conflict();
@@ -584,7 +583,7 @@
               if(!result.length)return;
               for(const id of result)table.delete(id);
             }else{
-              check(read.result);
+              check(sessionRow(read.result,libraryIdentity));
               if(row){table.put({...row,localOwner:libraryIdentity});result=row;}
               else{
                 result=!!read.result;
@@ -600,6 +599,9 @@
   }
   async function saveCreationSession(value,expectedUpdatedAt){
     const row=root.TACreationSessions.normalize(value);
+    const owner=activeDatabase?libraryIdentity:root.TAStore.legacyIdentity();
+    if(row.libraryIdentity!==undefined && row.libraryIdentity!==owner)throw staleRevision();
+    row.libraryIdentity=owner;
     return changeSession(row.id,row,expectedUpdatedAt);
   }
   async function deleteCreationSession(id,expectedUpdatedAt){
@@ -673,21 +675,40 @@
     if(state.creationSessions!==undefined){
       const table=tx.objectStore(sessions);
       table.clear();
-      for(const row of state.creationSessions)table.add({...root.TACreationSessions.normalize(row),localOwner:owner});
+      for(const row of state.creationSessions)
+        table.add({...root.TAWorkBackup.localSession(root.TACreationSessions.normalize(row),owner),localOwner:owner});
     }
     // Source sequence numbers are device-local. Fresh keys also invalidate previously opened comparisons.
     history.append(tx,state.versions,false);
     for(const row of state.limits)tx.objectStore('versionLimits').put(row.keep,row.key);
     tx.objectStore('library').put(transfer.epoch,'creationEpoch');
   }
+  function detachLocalSessions(tx,owner,keepDrafts,abort){
+    const table=tx.objectStore(sessions);
+    let touched=!keepDrafts; // A full transfer publishes its own token.
+    function noteChange(){if(!touched){touchWork(tx);touched=true;}}
+    eachRecord(table,null,(_,row)=>{
+      if(!Number.isFinite(Date.parse(row.updatedAt)))return;
+      root.TACreationSessions.detach(row,owner,keepDrafts);
+      table.put({...row,localOwner:owner});noteChange();
+    }).catch(abort);
+    if(!keepDrafts)return;
+    const shelf=tx.objectStore('drafts');
+    eachRecord(shelf,null,(_,row)=>{
+      if(!row.plan?.creationInput)return;
+      root.TACreationSessions.detachDraft(row.plan,owner);
+      shelf.put(row);noteChange();
+    }).catch(abort);
+  }
   function commit(db,expected,batch,options={}) {
     const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer}=options;
+    const detach=options.identity && !clear && transfer?.data.creationSessions===undefined && db.objectStoreNames?.contains(sessions);
     const history=root.TAHistory,trash=options.trash;
     const tables=['library',records];
     if (clear || transfer || snapshots.length || importSnapshots.length || options.restore) tables.push(...history.tables);
-    if (clear || transfer || draft) tables.push('drafts');
+    if (clear || transfer || draft || detach) tables.push('drafts');
     if (clear || transfer) tables.push('creationRecords');
-    if (clear || transfer?.data.creationSessions!==undefined) tables.push(sessions);
+    if (clear || transfer?.data.creationSessions!==undefined || detach) tables.push(sessions);
     return new Promise((resolve,reject) => {
       const tx=db.transaction(tables,'readwrite'),control=tx.objectStore('library'),parts=tx.objectStore(records);
       let failure;
@@ -744,6 +765,7 @@
             if (archive) control.put(archive,archiveKey);
             if (draft) root.TAStudioDrafts.writeTo(tx.objectStore('drafts'),draft,abort);
             if (transfer) restoreWork(tx,transfer,identity);
+            if (detach) detachLocalSessions(tx,identity,!transfer,abort);
             if (clear) {
               control.put(epoch,'creationEpoch'); control.delete(archiveKey);
               for (const name of [...history.tables,'drafts','creationRecords',sessions]) tx.objectStore(name).clear();
@@ -790,7 +812,11 @@
     const db=await open(name);
     try{
       const transfer=state ? root.TAWorkBackup.transfer({token:null},state,'replace') : null;
-      const revision=await commit(db,0,pack(library),{transfer,syncHints,fileBinding:{reset:true},undo:'discard'});
+      const identity=root.TAStore.uid('library');
+      const revision=await commit(db,0,pack(library),{transfer,syncHints,fileBinding:{reset:true},undo:'discard',identity});
+      // The rehearsal worker owns this copy. Compare against the exact local
+      // owner and draft revisions assigned by the isolated restore.
+      if(state?.creationSessions)state.creationSessions=root.TAWorkBackup.expectedState(state,transfer,identity).creationSessions;
       beforeReadback();
       return await readWorkingState(db,revision,true,false,true,state?.creationSessions!==undefined);
     }finally{db.close();}
