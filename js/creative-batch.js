@@ -127,6 +127,8 @@
         throw unchanged();
       proposal.result=merged;
       root.NIJANCreation.preserveIds(proposal,previous);
+      // Deliveries, retries and recovered replies all cross this same boundary.
+      if(isWork(kind))root.TAWritingSourceSession?.restorePins?.(proposal,inputs,context);
       proposal.batchId=batchId;
       proposal.creationInput=inputs;
       proposal.draftRevision=previous?.draftRevision ?? null;

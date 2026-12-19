@@ -220,7 +220,7 @@
         }
       });
   }
-  function refinePlan(virtual, plan, result, context) {
+  function refinePlan(virtual, plan, result, context, inputs=plan.creationInput) {
     const AI = root.NIJANAI,
       module = plan.task.slice(7);
     if (
@@ -235,6 +235,10 @@
     );
     if (!source) throw new Error("没有找到可调整的样稿。");
     const changes = AI.proposal(virtual, "edit", result, context);
+    if(inputs?.writingSelections?.length){
+      root.TAWritingSourceSession.restoreEdits(changes.operations,inputs);
+      changes.operations=changes.operations.filter(op=>!AI.same(op.before,op.after));
+    }
     if (!changes.operations.length) return { plan: copy(plan), count: 0 };
     if(changes.operations.some(op=>isLocked(plan,module==='character'?op.field:op.entryId)))throw Error(unlockFirst);
     AI.commit(virtual, changes);
@@ -262,7 +266,43 @@
     return {world:{name:source.name,entries:source.entries.map(e=>picked(e,keys))}};
   }
   const fixed = plan => !!plan.locked || plan.operations.some(op=>op.applied);
+  function relayVersion(plan){
+    return picked(plan,['result','operations','request','sourceKey','writingReport','draftDiff','pinWarnings']);
+  }
+  function keepDraft(first,polished){
+    if(first.task!==polished.task || !root.TAStore.sameId(first.batchId,polished.batchId) ||
+        fixed(first) || fixed(polished))throw Error(stale);
+    // Only the version-specific content is copied. Reference snapshots,
+    // shelf revisions and adoption identity belong to the single visible draft.
+    polished.id=first.id;
+    if(first.scope!==undefined)polished.scope=first.scope;
+    polished.relay={selected:'polished',other:relayVersion(first)};
+    return polished;
+  }
+  function selectVersion(plan,version){
+    if(fixed(plan) || !plan.relay?.other || !['draft','polished'].includes(version) ||
+        version===plan.relay.selected)throw Error(stale);
+    const next={...plan};
+    for(const key of Object.keys(relayVersion(plan)))delete next[key];
+    Object.assign(next,copy(plan.relay.other));
+    next.relay={selected:version,other:relayVersion(plan)};
+    if(['create:character','create:world'].includes(plan.task)){
+      const old=plan.operations[0].value,value=next.operations[0].value;
+      value.id=old.id;
+      // Either choice accounts for both replies. Preserve the author's
+      // current locks if they were changed while comparing editions.
+      if(old.creationRecordKeys)value.creationRecordKeys=[...old.creationRecordKeys];
+      if(old.creationPeerKeys)value.creationPeerKeys=[...old.creationPeerKeys];
+      if(plan.lockedFields?.length || plan.lockedEntryIds?.length)restoreLocked(next,plan,next.operations[0],plan.operations[0]);
+      if(plan.task==='create:world')for(const row of value.entries){
+        const live=root.TAStore.byId(old.entries,row.id);
+        if(live?.locked===false && row.locked===true)row.locked=false;
+      }
+    }
+    return next;
+  }
   function changeDraft(plan,action){
+    if(action.version)return selectVersion(plan,action.version);
     if(fixed(plan))throw Error(stale);
     const next={...plan},store=root.TAStore;
     if(plan.task==='create:character'){
@@ -283,11 +323,16 @@
         delete next.draftDiff;
       }else{
         next.lockedEntryIds=locked?plan.lockedEntryIds.filter(id=>!store.sameId(id,entry.id)):[...(plan.lockedEntryIds || []),entry.id];
+        // An inserted passage can also carry a durable library lock.
+        if(locked && entry.locked===true){
+          const value={...op.value,entries:entries.map(row=>row===entry?{...row,locked:false}:row)};
+          next.operations=plan.operations.map(item=>item===op?{...op,value}:item);
+        }
       }
     }else throw Error(stale);
     return next;
   }
-  function appendWorld(lib,plan,result,{recordId,sourceKey}={}){
+  function appendWorld(lib,plan,result,{recordId,sourceKey,inputs=plan.creationInput,context}={}){
     if(plan.task!=='create:world' || fixed(plan))throw Error(stale);
     // Validate the entire reply before changing the pending draft. In particular
     // a model cannot supply its own IDs, extensions or a replacement book name.
@@ -302,6 +347,9 @@
       if(result.world.entries[index].order===undefined)entry.order=Math.max(0,100-book.entries.length);
       book.entries.push(entry);
     }
+    // Existing rows are evidence for deduplication only, including unlocked
+    // manual edits. Never expand an old marker again when appending.
+    if(inputs?.writingSelections?.length)root.TAWritingSourceSession.restorePins(next,inputs,context,before);
     if(book.entries.length===before)throw Error('返回的条目均与现有标题重复。');
     if(sourceKey){
       next.sourceKey=sourceKey;
@@ -378,7 +426,7 @@
     return next;
   }
   root.NIJANCreation = {
-    fixed,modulesToRun,stageDrafts,editDraft,draftResult,isLocked,changeDraft,appendWorld,
+    fixed,modulesToRun,stageDrafts,editDraft,draftResult,isLocked,changeDraft,appendWorld,keepDraft,
     selectedIdeas,
     context,
     mergeResult,

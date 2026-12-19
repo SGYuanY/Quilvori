@@ -30,6 +30,14 @@
     for(const key of fields){
       if(record[key]!==undefined)row[key]=record[key];
     }
+    for(const key of ['profileName','provider'])if(typeof record[key]==='string')row[key]=record[key];
+    // Keep measured numeric usage only, never the upstream's raw metadata.
+    const usage={};
+    for(const key of ['inputTokens','outputTokens','cachedInputTokens','cacheWriteTokens']){
+      const count=record.usageStats?.[key];
+      if(Number.isSafeInteger(count) && count>=0)usage[key]=count;
+    }
+    if(Object.keys(usage).length)row.usageStats=usage;
     const selected=writingSnapshot(record);
     if(selected){
       row.writingSelections=selected;

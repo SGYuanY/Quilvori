@@ -56,6 +56,28 @@
     }
     return root.TACardSyncSession.prepare(view,edition);
   }
+  function bookOptions(host,view,decisions) {
+    if(!view.guard)return;
+    const group=element('fieldset'),title=element('legend',t('sync.bookOptions'));
+    group.className='stack';group.append(title,textValue('strong',view.snapshot.book.name || t('未命名')));
+    if(view.sharedWith.length){
+      const note=element('p',t('sync.bookShared',{count:view.sharedWith.length}));
+      note.dataset.syncBookShared='';note.className='banner';group.append(note);
+    }
+    if(view.guard.bound)group.append(element('p',t('sync.bookBound')));
+    if(view.plan.rows.some(row=>row.field==='character_book' && !row.diskPresent))
+      group.append(element('p',t('sync.bookRemoved')));
+    decisions.bookMode=view.bookMode;
+    for(const mode of ['update','copy']){
+      const option=element('label'),radio=element('input');
+      radio.type='radio';radio.name='sync-book';radio.value=mode;radio.dataset.syncBook=mode;
+      radio.checked=mode===decisions.bookMode;
+      radio.onchange=()=>{if(radio.checked)decisions.bookMode=mode;};
+      option.className='check';option.append(radio,element('span',t(mode==='update'?'sync.bookUpdate':'sync.bookCopy')));
+      group.append(option);
+    }
+    host.append(group);
+  }
   function portrait(row,view) {
     if(row.field!=='portrait')return null;
     const grid=element('div');grid.className='world-sync-versions card-sync-images';
@@ -77,11 +99,11 @@
       session:root.TACardSyncSession,title:'card.syncTitle',choose:'card.chooseFile',reader:'cardSyncRead',recover:recoverPortrait,
       dirty:root.TACardSyncSession.dirty,prepare,rowTitle:title,rowView:portrait,webHelp:'card.webHelp',desktopHelp:'card.desktopHelp',
       unlinkHelp:'card.unlinkHelp',exported:'card.exported',cleanup:view=>view.imageUrls?.forEach(url=>URL.revokeObjectURL(url)),
-      introduction(host,view){
+      introduction(host,view,decisions){
         if(view.decoded.needsVariant && view.variant)host.append(element('p',t('overview.edition')+' · '+(view.variant==='chara'?'V2 · chara':'V3 · ccv3')));
         if(view.art?.thumbnail)host.append(element('p',t('card.thumbnail')));
         if(view.art?.unverifiedThumbnail)host.append(element('p',t('card.unverifiedThumbnail')));
-        if(view.plan.rows.some(row=>row.field.startsWith('character_book')))host.append(element('p',t('card.bookHelp')));
+        bookOptions(host,view,decisions);
       }});
   }};
 })(globalThis);

@@ -177,7 +177,7 @@
     if(reuse && rows.length===s.rows.length && rows.every((p,i)=>{
       const old=s.rows[i];
       return keyOf(p)===keyOf(old) && p.text===old.text && p.name===old.name && p.match===old.match &&
-        p.markedAt===old.markedAt && p.ambiguousKeep===old.ambiguousKeep && store().sameValue(p.original,old.original);
+        p.locked===old.locked && p.markedAt===old.markedAt && p.ambiguousKeep===old.ambiguousKeep && store().sameValue(p.original,old.original);
     }))return;
     selectPassages(s,rows);s.rows=rows;
     s.limit=24;s.report=null;s.sent=[];s.edits=new Set();s.notice='';
@@ -222,7 +222,11 @@
       const lib=await current(s),items=s.report.items.filter(item=>s.edits.has(item.passage));
       for(const item of items)if(await isKept(lib,s,s.sent[item.passage-1]))throw Error('linked.stale');
       const currentLib=await current(s);
-      const plan=core().plan(currentLib,s.change,s.sent,items),saved=await root.TAHistory.apply(plan);
+      const plan=core().plan(currentLib,s.change,s.sent,items);
+      if(plan.lockedSkipped?.length){
+        s.report.lockedSkipped=plan.lockedSkipped;progress(s,tr('只读锁已开启'));return;
+      }
+      const saved=await root.TAHistory.apply(plan);
       receipt={identity:s.identity,bookId:s.bookId,entryId:s.entryId,saved};
       // Keep independent proposals usable after one adoption. Only our own
       // proven replacement may shift the offsets of later cited passages.
@@ -230,7 +234,7 @@
       const picked=new Set();
       for(const p of s.rows){
         const selected=s.picked.has(keyOf(p));
-        const op=saved.operations.find(op=>op.id===p.cardId && op.field===p.field);
+        const op=saved.operations.find(op=>store().sameId(op.id,p.cardId) && op.field===p.field);
         if(op){
           let shift=0,edited=false;
           for(const change of changes){
@@ -351,13 +355,22 @@
     controls.append(list);host.append(controls);count();
     const actions=element('div',null,'row');actions.append(send);
     if(s.controller)actions.append(button(tr('停止'),'linkedStop',()=>{s.controller.abort();progress(s,tr('已停止'));}));
-    if(receipt && receipt.identity===s.identity && receipt.bookId===s.bookId && receipt.entryId===s.entryId){
+    if(receipt && receipt.identity===s.identity && store().sameId(receipt.bookId,s.bookId) && store().sameId(receipt.entryId,s.entryId)){
       const saved=receipt,back=button(tr('撤销'),'linkedUndo',()=>undo(s,saved));back.disabled=s.busy;actions.append(back);
     }
     s.status=element('p',s.notice,'help');s.status.setAttribute('role','status');
     const results=element('section',null,'stack');results.dataset.linkedResults='';
     host.append(actions,s.status,results);
     if(!s.report)return;
+    root.TAWorkLocks.skipped(results,s.report,{book,disabled:s.busy,retry:async hit=>{
+      const original=s.sent[hit.number-1];
+      if(!original || !store().sameId(original.cardId,hit.id) || original.field!==hit.field)throw Error('linked.stale');
+      const key=keyOf(original);
+      ui().renderStage();await scan(s);
+      const current=s.rows.find(row=>keyOf(row)===key);
+      if(!current || current.text!==original.text || current.kept)throw Error('linked.stale');
+      s.picked=new Set([key]);return review(s);
+    }});
     if(s.report.omitted)results.append(element('p',t('omitted',{count:s.report.omitted}),'help'));
     const adopt=button(t('apply'),'linkedApply',()=>apply(s),'btn btn-primary');
     adopt.disabled=s.busy||!s.edits.size;

@@ -84,7 +84,7 @@
       /^(?:[男女]主(?:角)?(?:外貌|人物|角色)?(?:档案|檔案)?|(?:female|male) lead(?: profile)?)$/i.test(s))return {title:s,level:1};
     return null;
   }
-  function textParts(source:string):Part[]{
+  function textParts(source:string,spans?:[number,number][]):Part[]{
     const list:Part[]=[],stack:{title:string;level:number}[]=[],counts=new Map<string,number>();
     let start=-1,end=0,field:string|null=null;
     function flush(){
@@ -93,6 +93,7 @@
       const n=(counts.get(parent)||0)+1;counts.set(parent,n);
       const location=[...path,n];
       add(list,address('txt',location),textLabel(location),source.slice(start,end));
+      spans?.push([start,end]);
       start=-1;field=null;
     }
     // Track offsets in the original string so multi-line quotations retain CRLF and indentation.
@@ -549,5 +550,142 @@
       return allowed.some(matches) && !denied.some(matches)?[p.key]:[];
     });
   }
-  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchingParts,matchesSelection}});
+  // Draft selections are independent of reusable document editions. Omission
+  // of priority retains the original serialized form of older normal/anchor rows.
+  type Priority='normal'|'anchor'|'verbatim'|'verbatim-patch';
+  type TargetSlot='auto'|'card:description'|'world:new-entry';
+  type Replacement={from:string;to:string};
+  type PinOptions={priority?:Priority;anchor?:boolean;targetSlot?:TargetSlot;replacements?:Replacement[];patchedText?:string};
+  type Excerpt=Part & {separator?:string; leading?:string; trailing?:string};
+  type Pin=PinOptions & {parts:Excerpt[]};
+  type Residue={from:string;start:number;end:number};
+  type Patch={quote:string;replace:string;reason:string;start:number;end:number};
+  const validString=(value:unknown):value is string=>typeof value==='string' && !/[\ud800-\udfff]/u.test(value);
+  const priority=(row:PinOptions):Priority=>row.priority ?? (row.anchor===true?'anchor':'normal');
+  const isPin=(row:PinOptions)=>priority(row)==='verbatim'||priority(row)==='verbatim-patch';
+  function validOptions(row:PinOptions):boolean{
+    return (row.priority===undefined || ['verbatim','verbatim-patch','anchor','normal'].includes(row.priority)) &&
+      (row.targetSlot===undefined || ['auto','card:description','world:new-entry'].includes(row.targetSlot)) &&
+      (row.patchedText===undefined || priority(row)==='verbatim-patch' && validString(row.patchedText) &&
+         !!row.patchedText.trim() && row.patchedText.length<=maxDecoded) &&
+      (row.replacements===undefined || Array.isArray(row.replacements) && row.replacements.length<=128 &&
+        row.replacements.every(r=>object(r) && validString(r.from) && r.from.length<=256 && validString(r.to) && r.to.length<=256));
+  }
+  // Literal matching is left-to-right and longest-first. The callback's result
+  // cannot match again or interpret '$&' and other substitution syntax.
+  function mapping(rows:readonly Replacement[]):Map<string,string>{
+    const values=new Map<string,string>();
+    for(const {from,to} of rows)if(from && !values.has(from))values.set(from,to);
+    return values;
+  }
+  function replaceNames(source:string,rows:readonly Replacement[]=[]):string{
+    const pairs=mapping(rows);
+    if(!pairs.size)return source;
+    const pattern=[...pairs.keys()].sort((a,b)=>b.length-a.length)
+      .map(s=>s.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')).join('|');
+    let length=source.length;
+    return source.replace(new RegExp(pattern,'gu'),key=>{
+      const value=pairs.get(key)!;
+      length+=value.length-key.length;
+      if(length>maxDecoded)fail('limit');
+      return value;
+    });
+  }
+  function scanOldNames(source:string,rows:readonly Replacement[]=[],limit=Infinity):Residue[]{
+    const hits:Residue[]=[];
+    // Scan each old spelling independently. Even overlapping nicknames are
+    // useful evidence when the author's destination contains an old name.
+    for(const from of mapping(rows).keys()){
+      for(let at=source.indexOf(from);at>=0 && hits.length<limit;at=source.indexOf(from,at+1))
+        hits.push({from,start:at,end:at+from.length});
+    }
+    return hits.sort((a,b)=>a.start-b.start || b.end-a.end);
+  }
+  function pinParts(doc:Document,selected:Part[]):Excerpt[]{
+    if(!doc.body || !selected.length || doc.format!=='txt')return selected;
+    // Reuse the parser's exact offsets. Searching strings would match a
+    // repeated line in a heading before its actual selected paragraph.
+    const spans:[number,number][]=[],items=textParts(doc.body,spans);
+    if(items.length!==spans.length || items.length!==doc.parts.length ||
+       items.some((p,i)=>p.key!==doc.parts[i]?.key || p.text!==doc.parts[i]?.text))return selected;
+    const rows=new Map<string,Excerpt>(selected.map(p=>[p.key,{...p}]));
+    let prior=0,previous=false;
+    for(const [i,[start,end]] of spans.entries()){
+      const gap=doc.body.slice(prior,start),part=rows.get(items[i]!.key);
+      if(part && /^\s+$/u.test(gap)){
+        if(i===0)part.leading=gap;
+        else if(previous)part.separator=gap;
+      }
+      if(part && end<doc.body.length && i===spans.length-1){
+        const rest=doc.body.slice(end);
+        if(/^\s+$/u.test(rest))part.trailing=rest;
+      }
+      previous=!!part;prior=end;
+    }
+    return [...rows.values()];
+  }
+  function pinSource(row:Pin):string{
+    return replaceNames(row.parts.map((p,i)=>(i?p.separator??'\n\n':p.leading??'')+p.text+
+      (i===row.parts.length-1?p.trailing??'':'')).join(''),row.replacements);
+  }
+  function pinText(row:Pin):string{
+    return priority(row)==='verbatim-patch' && row.patchedText!==undefined?row.patchedText:pinSource(row);
+  }
+  function pinSummary(body:string,note=''):string{
+    // Include the author's anchor first. Never give the generator the whole
+    // passage even for short excerpts, and never split a surrogate pair.
+    const sample=body.slice(0,Math.min(180,Math.floor(body.length/2))).replace(/\s+/gu,' ').trim();
+    return [note.trim(),sample].filter(Boolean).join(' · ').slice(0,200).replace(/[\ud800-\udbff]$/u,'');
+  }
+  const ai=()=> (globalThis as unknown as {
+    NIJANAI:{matchQuote(s:string,q:string,unique:boolean):{text:string;omitted:boolean}|null}
+  }).NIJANAI;
+  // Reject broad edits, ambiguously quoted text and overlapping ranges. A
+  // malformed sibling never authorizes rewriting a valid neighbour.
+  function validatePatches(source:string,raw:unknown){
+    if(!object(raw) || !validString(raw.summary) || !Array.isArray(raw.patches) ||
+      Object.keys(raw).some(k=>k!=='summary' && k!=='patches'))return fail('badPatches');
+    const candidates:Patch[]=[],overlaps=new Set<Patch>();
+    for(const row of raw.patches.slice(0,24)){
+      if(!object(row) || Object.keys(row).some(k=>!['quote','replace','reason'].includes(k)) ||
+        !validString(row.quote) || row.quote.length>160 || !validString(row.replace) || row.replace.length>240 ||
+        !row.replace.trim() || !validString(row.reason) || !row.reason.trim() || row.reason.length>800)continue;
+      const hit=ai().matchQuote(source,row.quote,true);
+      if(!hit || hit.omitted || hit.text!==row.quote || hit.text===row.replace)continue;
+      const start=source.indexOf(hit.text),end=start+hit.text.length;
+      if(start<0 || end>source.length || start!==source.lastIndexOf(hit.text))continue;
+      const patch={start,end,quote:hit.text,replace:row.replace,reason:row.reason};
+      for(const prior of candidates)if(start<prior.end && end>prior.start){
+        overlaps.add(prior);overlaps.add(patch);
+      }
+      candidates.push(patch);
+    }
+    const patches:Patch[]=[];
+    // A short sentence may need a word or two. For long references the total
+    // editable span is capped at five percent of the original manuscript.
+    let budget=Math.max(Math.floor(source.length/20),Math.min(24,Math.floor(source.length/4)));
+    for(const p of candidates){
+      if(overlaps.has(p) || p.quote.length>budget || patches.length>=8 ||
+        p.replace.length>Math.max(32,p.quote.length*3))continue;
+      patches.push(p);budget-=p.quote.length;
+    }
+    return {summary:raw.summary,patches,omitted:raw.patches.length-patches.length};
+  }
+  function applyPatches(source:string,patches:readonly Patch[],selected:Iterable<number>):string{
+    const picks=new Set(selected);
+    const changes=patches.filter((_,i)=>picks.has(i));
+    if(changes.length!==picks.size)return fail('badPatches');
+    // Re-check offsets against the current in-memory source before splicing.
+    const checked=validatePatches(source,{summary:'',patches:changes.map(({quote,replace,reason})=>({quote,replace,reason}))});
+    if(checked.omitted || checked.patches.some((p,i)=>p.start!==changes[i]!.start || p.end!==changes[i]!.end))
+      return fail('badPatches');
+    let start=0,body='';
+    for(const p of checked.patches.sort((a,b)=>a.start-b.start)){
+      body+=source.slice(start,p.start)+p.replace;start=p.end;
+    }
+    return body+source.slice(start);
+  }
+
+  Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchingParts,matchesSelection,
+    priority,isPin,validOptions,replaceNames,scanOldNames,pinParts,pinSource,pinText,pinSummary,validatePatches,applyPatches}});
 })();

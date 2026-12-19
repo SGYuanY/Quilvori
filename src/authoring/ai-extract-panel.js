@@ -5,7 +5,8 @@
   const display=value=>Array.isArray(value)?value.join('\n'):value ?? '';
 
   function fields(host, original, proposed, isNew) {
-    const rows=Object.entries(proposed);
+    const locks=isNew?[]:root.TAFormats.lockedFields(original.lockedFields);
+    const rows=Object.entries(proposed).filter(([key])=>!locks.includes(key));
     host.innerHTML=rows.map(([key,value])=>`<fieldset data-review-field="${key}">
       <legend><label class="check"><input type="checkbox" data-select data-field="${key}" checked>
         ${label(root.NIJANAI.CARD_FIELDS[key])}</label></legend>
@@ -17,6 +18,9 @@
         <span data-no-translate>${authored(tag)}</span></label>`).join(''):''}
       <div class="extract-diff">${isNew?'':`<div><small>${label('原稿')}</small><pre data-no-translate>${authored(display(original[key]))}</pre></div>`}
         <div><small>${label('应用后')}</small><pre data-after data-no-translate></pre></div></div></fieldset>`).join('');
+    const lockedSkipped=Object.keys(proposed).filter(key=>locks.includes(key)).map(field=>
+      ({target:'character',field,id:original.id,reason:'只读锁已开启',action:'set'}));
+    if(lockedSkipped.length)root.TAWorkLocks.skipped(host,{lockedSkipped},{card:original});
     return () => {
       const values={...proposed}, choices={};
       for (const row of host.querySelectorAll('[data-review-field]')) {

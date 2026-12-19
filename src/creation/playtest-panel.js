@@ -7,7 +7,7 @@
   const byId=(rows,id)=>root.TAStore.byId(rows,id);
   const panel=()=>document.querySelector('[data-playtest-panel]');
   let session=null,input='',editing=null,beforeEdit='',issue='',cacheIssue='',timer=null,job=null,saving=false,view='next';
-  let raw=false,direct=false,filters={regex:[],quick:[]},disposeDisplay;
+  let raw=false,direct=false,filters={regex:[],quick:[]},disposeDisplay,profileId='';
   function persist(){
     clearTimeout(timer);timer=null;
     if(!session)return;
@@ -38,16 +38,17 @@
       }
     }catch{cacheIssue='playtest.cacheRead';}
     const card=byId(library().characters,preferredCardId),book=linkedBook(card);
-    session=core.createSession({bookId:book?.id,contextWindow:model().capabilities().context || 8192,...bookDefaults(book)},card);
+    const limits=model().capabilities(profileId);
+    session=core.createSession({bookId:book?.id,contextWindow:limits.manual || limits.context || 8192,...bookDefaults(book)},card);
   }
   function reset(){
-    disposeDisplay?.();raw=direct=false;filters={regex:[],quick:[]};
+    disposeDisplay?.();raw=direct=false;filters={regex:[],quick:[]};profileId='';
     const previous=job;job=null;previous?.controller.abort();
     clearTimeout(timer);timer=null;session=null;editing=null;input=beforeEdit=issue=cacheIssue='';view='next';
     try{sessionStorage.removeItem(key);}catch{cacheIssue='playtest.cacheFull';}
   }
   function redraw(){const host=panel();if(host)mount(host);}
-  function canSend(){const api=model(),state=api.credentialStatus();return !state.locked && !state.opening && api.configured();}
+  function canSend(){const api=model(),state=api.credentialStatus();return !state.locked && !state.opening && api.configured(profileId);}
   function updateBadge(){
     const tab=document.querySelector('.ai-mode-tabs [data-mode="playtest"]');
     if(tab){tab.dataset.running=String(!!job);if(job)tab.setAttribute('aria-label',t('running'));else tab.removeAttribute('aria-label');}
@@ -75,7 +76,7 @@
     }
     root.addEventListener('nijan-task',progress);
     try{
-      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,label:t('tab'),scopeSummary:t('scope')});
+      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,profileId,label:t('tab'),scopeSummary:t('scope')});
       if(job!==active)return;
       session=regenerate ? core.addSwipe(session,built,result.text,result.record.reasoning,inspection)
         : core.finishTurn(base,built,result.text,result.record.reasoning,inspection);
@@ -147,7 +148,7 @@
     return await answer==='save-example';
   }
   async function saveExample(index,card){
-    if(job || saving || editing!==null || !root.TAStore.sameId(card.id,session.cardId))return;
+    if(job || saving || editing!==null || card.lockedFields?.includes('mes_example') || !root.TAStore.sameId(card.id,session.cardId))return;
     const owner=session,expected=structuredClone(card);
     saving=true;redraw();
     try{
@@ -155,6 +156,7 @@
       if(!core.previewExample(owner,index,options).safe && !await reviewExample(owner,index,options))return;
       if(!await ui().flush() || session!==owner)throw Error('playtest.stale');
       const lib=library(),current=byId(lib.characters,owner.cardId);
+      if(current?.lockedFields?.includes('mes_example'))throw Error('已锁定，点击解锁后手改');
       if(!root.TAStore.sameValue(current,expected) || !root.TAStore.sameValue(byId(lib.personas,owner.personaId),options.persona))
         throw Error('资料库已变化，请重新打开。');
       const updated={...current,mes_example:core.appendExample(owner,index,current.mes_example,options),updatedAt:new Date().toISOString()};
@@ -501,7 +503,10 @@
       }
       if(card && message.role==='assistant' && !message.greeting && session.messages[index-1]?.role==='user'){
         const save=action('save-example',tr('收进对话示例'),()=>saveExample(index,card));
-        save.disabled=busy;heading.append(save);
+        const locked=card.lockedFields?.includes('mes_example');
+        save.disabled=busy || !!locked;
+        if(locked)save.title=tr('已锁定，点击解锁后手改');
+        heading.append(save);
       }
       const edit=action('edit-message',tr('编辑'),()=>startEdit(index));edit.disabled=!!job || saving;edit.dataset.index=index;heading.append(edit);
     }
@@ -537,7 +542,16 @@
     }
     const notices=authored('p',null,'help playtest-notice');notices.setAttribute('role','status');
     const connection=el('div',null,'row'),connectionName=authored('span',null,'help');
-    const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());connection.append(connectionName,settings);
+    const profile=root.TAProfilePicker.create({profileId,disabled:!!job || saving,onChange:id=>{
+      if(job || saving)return;
+      const previous=model().capabilities(profileId),next=model().capabilities(id);
+      profileId=id;
+      // Preserve an author's custom estimate when changing the recipient.
+      const auto=session.contextWindow===(previous.manual || previous.context || 8192);
+      updateSelection(auto ? {contextWindow:next.manual || next.context || 8192} : {});
+    }});
+    const settings=action('settings',t('settings'),()=>document.querySelector('[data-shell=settings]')?.click());
+    connection.append(profile,connectionName,settings);
     const compose=authored('textarea');compose.rows=3;compose.value=input;compose.dataset.playtestInput='';
     const expressions=core.expressionRows(lib,card,book),portrait=expressionPreview(expressions,rows);
     if(job)portrait.update(job.output);
@@ -606,7 +620,9 @@
     host.paintConnection=()=>{
       const ok=canSend(),busy=!!job || saving,last=session.messages.at(-1);
       quick.connection(ok);
-      connectionName.textContent=ok?model().load().model:t('noModel');settings.disabled=!!job;
+      root.TAProfilePicker.refresh(profile,profileId,busy);
+      connectionName.textContent=ok ? (profileId ? '' : model().load().model) : t('noModel');
+      connectionName.hidden=!connectionName.textContent;settings.disabled=!!job;
       submit.disabled=busy || (editing===null && (!ok || (!input.trim() && last?.role!=='user'))) || (editing!==null && !input.trim());
       compose.disabled=busy;stop.hidden=!job;again.disabled=busy || editing!==null || !!input.trim() || !ok || last?.role!=='assistant' || last.greeting ||
         session.messages.at(-2)?.role!=='user';

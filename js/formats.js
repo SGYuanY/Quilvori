@@ -93,6 +93,18 @@ function createCardWorldFormats(resourceSource) {
     }
     const cardFields = ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example',
         'creator_notes', 'system_prompt', 'post_history_instructions', 'alternate_greetings', 'tags', 'creator', 'character_version'];
+    // Keep lock state in library records only. Third-party extension namespaces
+    // can legitimately have unrelated keys named "locked" and are not traversed.
+    const lockable = new Set(cardFields.filter(k => k !== 'creator' && k !== 'character_version'));
+    function lockedFields(value) {
+        return Array.isArray(value) ? [...new Set(value.filter((v) => typeof v === 'string' && lockable.has(v)))] : [];
+    }
+    function nativeExtras(value) {
+        if (!value || (!Object.hasOwn(value, 'lockedFields') && !Object.hasOwn(value, 'locked')))
+            return value || {};
+        const { lockedFields, locked, ...extras } = value;
+        return extras;
+    }
     function signatureMetadata(card) {
         const info = card.stMetadata || {};
         const header = { ...info.header };
@@ -111,7 +123,7 @@ function createCardWorldFormats(resourceSource) {
         const originalTalk = extensions.talkativeness ?? original.header?.talkativeness;
         const talkValue = originalTalk !== undefined && Number(originalTalk) === Number(talk) ? originalTalk : talk;
         const data = {
-            ...original.extra,
+            ...nativeExtras(original.extra),
             name: character.name || '',
             description: character.description || '',
             personality: character.personality || '',
@@ -137,7 +149,7 @@ function createCardWorldFormats(resourceSource) {
         if (Array.isArray(book?.entries))
             data.character_book = bookToCharacterBook(book);
         return {
-            ...original.header,
+            ...nativeExtras(original.header),
             name: data.name,
             description: data.description,
             personality: data.personality,
@@ -173,8 +185,8 @@ function createCardWorldFormats(resourceSource) {
         const json = wrapper.data ? wrapper : single;
         const data = isRecord(json.data) ? json.data : json;
         const extensions = fields(data.extensions);
-        const header = otherFields(json, [...cardFields, 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
-        const extra = data === json ? {} : otherFields(data, [...cardFields, 'extensions', 'character_book']);
+        const header = otherFields(json, [...cardFields, 'lockedFields', 'locked', 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
+        const extra = data === json ? {} : otherFields(data, [...cardFields, 'lockedFields', 'locked', 'extensions', 'character_book']);
         const talk = Number(extensions.talkativeness ?? json.talkativeness ?? 0.5);
         const source = resourceSource(extensions.quilvori_source);
         function text(value) {
@@ -301,7 +313,7 @@ function createCardWorldFormats(resourceSource) {
                 matchCharacterPersonality: false,
                 matchScenario: false,
                 matchCreatorNotes: false,
-                ...entry.stSettings,
+                ...nativeExtras(entry.stSettings),
                 ...((entry.stExtensions || entry.category) ? { extensions: { ...entry.stExtensions, ...storyWireFields(entry), ...(entry.category ? { realmweave_category: entry.category } : {}) } } : {}),
             }, false);
         });
@@ -335,7 +347,7 @@ function createCardWorldFormats(resourceSource) {
                     insertion_order: Number(entry.order ?? 100),
                     enabled: entry.enabled !== false,
                     position: position.st === 0 ? 'before_char' : 'after_char',
-                    ...(entry.stEmbedded || {}),
+                    ...nativeExtras(entry.stEmbedded),
                     extensions: {
                         position: position.st,
                         depth: Number(entry.depth ?? 4),
@@ -458,7 +470,7 @@ function createCardWorldFormats(resourceSource) {
             const entry = standalone || embedded ? raw : unwrapEntry(raw);
             const nativeExtensions = fields(entry.extensions);
             const content = ((standalone || embedded) ? entry.content : undefined) ?? entry['正文'] ?? entry.body ?? entry.content ?? '';
-            const extras = otherFields(entry, ['uid', 'id', 'comment', 'name', 'content', 'body', 'key', 'keys', 'keysecondary', 'secondary_keys', 'secondaryKeys', 'constant', 'selective', 'order', 'insertion_order', 'position', 'enabled', 'disable', 'depth', 'outletName', 'selectiveLogic', 'caseSensitive', 'matchWholeWords', 'category', 'extensions', '条目名', '触发关键词', '正文']);
+            const extras = otherFields(entry, ['locked', 'lockedFields', 'uid', 'id', 'comment', 'name', 'content', 'body', 'key', 'keys', 'keysecondary', 'secondary_keys', 'secondaryKeys', 'constant', 'selective', 'order', 'insertion_order', 'position', 'enabled', 'disable', 'depth', 'outletName', 'selectiveLogic', 'caseSensitive', 'matchWholeWords', 'category', 'extensions', '条目名', '触发关键词', '正文']);
             const extensions = otherFields(nativeExtensions, ['position', 'depth', 'outlet_name', 'selectiveLogic', 'realmweave_category', 'case_sensitive', 'match_whole_words']);
             const hasGate = hasStoryGate(nativeExtensions);
             if (hasGate) {
@@ -568,7 +580,7 @@ function createCardWorldFormats(resourceSource) {
             ...(source ? { source } : {}),
         };
     }
-    return { POSITIONS, positionById, positionFromSt, singleCard, signatureMetadata, characterToCard, cardToCharacter,
+    return { POSITIONS, lockedFields, positionById, positionFromSt, singleCard, signatureMetadata, characterToCard, cardToCharacter,
         bookToWorldInfo, bookToCharacterBook, worldInfoToBook, worldInfoToEntries, nextEntryUid, entryNumbers, otherFields,
         hasStoryGate, closeStoryGate };
 }

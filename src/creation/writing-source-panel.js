@@ -25,6 +25,130 @@
   function field(key,control){
     const label=el('label',null,'field');label.append(el('span',tr(key),'field-label'),control);return label;
   }
+  const priorities={normal:'普通参考',anchor:'硬锚点',verbatim:'原文直插','verbatim-patch':'原文直插 · 局部校准'};
+  function pinPreview(container,row){
+    container.replaceChildren();
+    if(!row.parts.length)return;
+    try{
+      const text=core().pinText(row),hits=core().scanOldNames(text,row.replacements,100);
+      const preview=el('details',null,'writing-file-preview'),body=authored('pre','');
+      preview.append(el('summary',tr(row.patchedText===undefined?'换名后原文':'已确认的直插定稿')),body);
+      let at=0;
+      for(const {start,end} of hits){
+        if(start<at)continue;
+        body.append(text.slice(at,start),authored('mark',text.slice(start,end)));at=end;
+      }
+      body.append(text.slice(at));
+      if(hits.length){
+        const warning=el('p',tr('仍有旧名，请核对高亮处。'),'help');
+        warning.setAttribute('role','status');container.append(warning);preview.open=true;
+      }
+      container.append(preview);
+    }catch(e){container.append(el('p',tr(e.message),'help'));}
+  }
+  function pinControls({host,get,replace,local,key,brief,live,s}){
+    const initial=get(),slots=el('select'),names=el('div',null,'stack'),preview=el('div'),patches=el('div',null,'stack');
+    slots.dataset.writingSlot=key;
+    for(const [value,label] of Object.entries({auto:'自动选择位置','card:description':'角色卡描述','world:new-entry':'世界书独立条目'}))
+      slots.add(new Option(tr(label),value));
+    slots.value=initial.targetSlot || 'auto';
+    slots.onchange=()=>replace({...get(),targetSlot:slots.value});
+    host.append(el('p',tr('writing.pinHelp'),'help'),field('直插位置',slots),names,preview,patches);
+    const memo=local.patches.get(key) || {profileId:'',setting:brief(),picked:new Set()};
+    local.patches.set(key,memo);
+    if(memo.edition!==initial.edition || memo.source!==undefined && memo.source!==core().pinSource(initial)){
+      memo.controller?.abort();memo.report=null;memo.error='';memo.edition=initial.edition;
+    }
+    function invalidate(){
+      memo.controller?.abort();memo.report=null;memo.error='';memo.picked.clear();
+    }
+    function mappings(){
+      names.replaceChildren();
+      const current=get().replacements || [],rows=current.length?current.slice():[{from:'',to:''}];
+      function update(list){
+        const next={...get(),replacements:list};
+        delete next.patchedText;
+        invalidate();replace(next);pinPreview(preview,next);drawPatch();
+      }
+      for(const [i,pair] of rows.entries()){
+        const from=el('input'),to=el('input'),line=el('div',null,'row');
+        from.dataset.writingFrom=key;to.dataset.writingTo=key;
+        for(const input of [from,to]){input.maxLength=256;input.dataset.noTranslate='';}
+        from.value=pair.from;to.value=pair.to;
+        from.oninput=to.oninput=()=>{rows[i]={from:from.value,to:to.value};update(rows.slice());};
+        const remove=btn('删除',()=>{update(rows.filter((_,n)=>n!==i));mappings();});
+        line.append(field('旧名或旧词',from),field('新名或新词',to),remove);names.append(line);
+      }
+      const add=btn('添加换名规则',()=>{update([...rows,{from:'',to:''}]);mappings();names.querySelectorAll('[data-writing-from]')[rows.length]?.focus();});
+      add.disabled=rows.length>=128;names.append(add);
+    }
+    function drawPatch(){
+      patches.replaceChildren();
+      if(get().priority!=='verbatim-patch' || !get().parts.length)return;
+      const settings=el('textarea'),status=el('p',null,'help');
+      settings.dataset.writingSetting=key;settings.dataset.noTranslate='';settings.rows=3;settings.maxLength=4000;
+      settings.value=memo.setting;settings.disabled=!!memo.controller;
+      settings.oninput=()=>{memo.setting=settings.value;invalidate();patches.querySelector('[data-writing-proposals]')?.remove();};
+      status.setAttribute('role','status');
+      patches.append(field('新作品的世界观、时代与身份',settings));
+      if(root.TAProfilePicker)patches.append(root.TAProfilePicker.create({profileId:memo.profileId,disabled:!!memo.controller,
+        onChange:id=>{memo.profileId=id;}}));
+      const ask=btn('生成局部逻辑校准补丁',async()=>{
+        if(memo.controller || s.busy)return;
+        if(!memo.setting.trim()){status.textContent=tr('请先填写新作品的设定。');settings.focus();return;}
+        const controller=new AbortController();
+        try{
+          live();
+          const row=get(),source=core().pinSource(row),setting=memo.setting;
+          if(!source.trim())throw Error('writing.invalidSelection');
+          memo.source=source;memo.controller=controller;memo.report=null;memo.picked.clear();memo.error='';drawPatch();
+          const raw=await root.NIJANModel.askJson(root.NIJANAI.prompt('verbatim-patch'),{source,setting},controller.signal,
+            {profileId:memo.profileId,task:'verbatim-patch',label:tr('生成局部逻辑校准补丁')});
+          live();
+          const current=get();
+          if(controller.signal.aborted || current.edition!==row.edition || current.priority!=='verbatim-patch' ||
+             memo.setting!==setting || core().pinSource(current)!==source)throw Error('writing.stale');
+          memo.report=core().validatePatches(source,raw);
+        }catch(e){
+          memo.error=controller.signal.aborted?'':tr(e.message);
+        }finally{
+          if(memo.controller===controller)memo.controller=null;
+          if(patches.isConnected)drawPatch();else local.repaint?.();
+        }
+      },true);
+      ask.dataset.writingPatch=key;ask.disabled=!!s.busy || !!memo.controller;
+      patches.append(el('p',tr('writing.patchHelp'),'help'),ask,status);
+      if(memo.controller)patches.append(btn('取消',()=>memo.controller?.abort()));
+      status.textContent=memo.controller?tr('正在生成补丁…'):memo.error;
+      const result=memo.report;
+      if(!result)return;
+      const box=el('section',null,'writing-evidence stack');box.dataset.writingProposals=key;patches.append(box);
+      box.append(authored('p',result.summary));
+      if(result.omitted)box.append(el('p',tr('writing.patchOmitted',{count:result.omitted}),'help'));
+      if(!result.patches.length){box.append(el('p',tr('没有可用的局部补丁。'),'help'));return;}
+      const confirm=btn('仅采用勾选的补丁',()=>{
+        try{
+          live();
+          const row=get(),source=core().pinSource(row);
+          if(memo.report!==result || source!==memo.source || row.priority!=='verbatim-patch')throw Error('writing.stale');
+          const patchedText=core().applyPatches(source,result.patches,memo.picked);
+          const updated={...row,patchedText};replace(updated);invalidate();drawPatch();pinPreview(preview,updated);
+          preview.querySelector('details').open=true;
+        }catch(e){status.textContent=tr(e.message);}
+      },true);
+      confirm.dataset.writingConfirmPatch=key;confirm.disabled=!memo.picked.size || !!s.busy;
+      result.patches.forEach((item,i)=>{
+        const card=el('label',null,'paper writing-finding'),checkbox=el('input'),diff=authored('blockquote','');
+        checkbox.type='checkbox';checkbox.checked=memo.picked.has(i);checkbox.dataset.writingPatchPick=i;
+        checkbox.onchange=()=>{if(checkbox.checked)memo.picked.add(i);else memo.picked.delete(i);confirm.disabled=!memo.picked.size || !!s.busy;};
+        const del=authored('del',item.quote),ins=authored('ins',item.replace);
+        del.style.color='var(--danger)';ins.style.color='var(--ok)';
+        diff.append(del,' → ',ins);card.append(checkbox,authored('span',item.reason),diff);box.append(card);
+      });
+      box.append(confirm);
+    }
+    mappings();pinPreview(preview,initial);drawPatch();
+  }
   function mount(anchor,s,persist){
     const panel=el('details',null,'writing-references');panel.dataset.writingReferences='';
     if(s.writingDraftId!=null)panel.dataset.writingFor=s.writingDraftId;
@@ -33,7 +157,7 @@
     anchor.after(panel);
     const activeLibrary=()=>root.TALibraryDB?.identity?.() ?? null;
     const identity=activeLibrary();
-    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
+    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],patches:new Map(),expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
     const local=transient.get(s);
     const docs=()=>ui().state.lib.writingReferences || [];
     const brief=()=>s.mode==='edit'?s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
@@ -161,9 +285,9 @@
           // A draft can keep an older edition even after the reusable file is gone.
           const doc={...old,format:old.parts[0].key.startsWith('json:')?'json':'txt',encoding:'utf-8',body:null};
           const keys=new Set(core().recommend(doc,conditions));
-          rows.push({...old,parts:old.parts.filter(part=>keys.has(part.key))});
+          rows.push(root.TAWritingSourceSession.withParts(old,old.parts.filter(part=>keys.has(part.key))));
         }
-        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || row.note || row.use!=='facts');
+        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || core().isPin(row) || row.note || row.use!=='facts');
         for(const row of rows)if(row.parts.length)local.expanded.add(String(row.id));
         const count=rows.reduce((n,row)=>n+(visible(root.TAStore.byId(current,row.id))?row.parts.length:0),0);
         local.message=count?tr('writing.picked',{count}):tr('writing.noMatches');
@@ -179,7 +303,7 @@
         const name=frozen || !changed(doc,row)?doc.name:row.name;
         summary.replaceChildren(authored('strong',name),el('small',tr('writing.count',{count:n})));
         if(!frozen)summary.append(el('small',tr(categories[doc.category || 'other'])));
-        if(row?.anchor && n)summary.append(el('small',tr('硬锚点')));
+        if(n && core().priority(row)!=='normal')summary.append(el('small',tr(priorities[core().priority(row)])));
       };
       group.append(summary,inside);paintTitle();
       const get=()=>selected(doc.id) || defaults(doc);
@@ -191,14 +315,23 @@
         use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;note.dataset.noTranslate='';
         use.onchange=()=>replace({...get(),use:use.value});note.oninput=()=>replace({...get(),note:note.value});
         controls.append(field('writing.use',use),field('writing.note',note));inside.append(controls);
-        const lock=el('label',null,'check'),anchor=el('input');
-        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=prior.anchor===true;
-        anchor.onchange=()=>{
-          const row={...get()};
-          if(anchor.checked)row.anchor=true;else delete row.anchor;
-          replace(row);paintTitle();
-        };
-        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));inside.append(lock);
+        const lock=el('label',null,'check'),anchor=el('input'),priority=el('select');
+        for(const [value,label] of Object.entries(priorities))priority.add(new Option(tr(label),value));
+        priority.dataset.writingPriority=key;priority.value=core().priority(prior);
+        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=priority.value==='anchor';
+        function choose(value){
+          const row={...get(),priority:value};
+          if(value==='anchor')row.anchor=true;else delete row.anchor;
+          delete row.patchedText;
+          local.patches.get(key)?.controller?.abort();local.patches.delete(key);
+          replace(root.TAWritingSourceSession.withParts(row,row.parts,old?null:doc));
+          paintTitle();drawFields();
+        }
+        priority.onchange=()=>choose(priority.value);
+        anchor.onchange=()=>choose(anchor.checked?'anchor':'normal');
+        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));
+        if(s.mode==='create' || core().isPin(prior))inside.append(field('插入与优先级',priority));
+        if(!core().isPin(prior))inside.append(lock);
         const actions=el('div',null,'row');
         if(!frozen){
           const edit=btn('编辑档案',()=>startForm(doc));edit.dataset.writingEdit=key;edit.disabled=!!local.form || !!local.saving;
@@ -224,6 +357,7 @@
           }));
         }
         if(prior.parts.length)actions.append(btn('writing.clearFile',()=>{
+          local.patches.get(key)?.controller?.abort();local.patches.delete(key);
           s.writingSelections=s.writingSelections.filter(row=>!same(row.id,doc.id));persist();redraw();
         }));
         inside.append(actions);
@@ -251,9 +385,9 @@
             box.onchange=()=>{
               const current=get(),keys=new Set(current.parts.map(p=>p.key));
               if(box.checked)keys.add(part.key);else keys.delete(part.key);
-              replace(old?{...current,parts:current.parts.filter(p=>keys.has(p.key))}:root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
+              replace(old?root.TAWritingSourceSession.withParts(current,current.parts.filter(p=>keys.has(p.key))):root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
               paintTitle();
-              if(old || !current.parts.length || !keys.size)drawFields();
+              if(old || !current.parts.length || !keys.size || core().isPin(current))drawFields();
               else paintBadges(new Map(get().parts.map(p=>[p.key,p])));
             };
           }
@@ -268,6 +402,7 @@
         filter.oninput=()=>{local.query.set(key,filter.value);local.pages.set(key,0);drawRows();};
         if(parts.length>8)inside.append(filter);
         inside.append(rows,nav);drawRows();
+        if(core().isPin(prior))pinControls({host:inside,get,replace,local,key,brief,live,s});
       }
       group.ontoggle=()=>{if(group.open){local.expanded.add(key);if(!inside.childNodes.length)drawFields();}else local.expanded.delete(key);};
       if(group.open)drawFields();return group;
@@ -315,7 +450,8 @@
       if(!selection.length)details.append(el('p',tr('writing.noSources')));
       for(const source of selection){
         details.append(authored('strong',source.name),el('small',tr('writing.'+source.use)));
-        if(source.anchor)details.append(el('small',tr('硬锚点')));
+        if(core().priority(source)!=='normal')details.append(el('small',tr(priorities[core().priority(source)])));
+        if(core().isPin(source))details.append(authored('blockquote',core().pinText(source)));
         if(source.note)details.append(authored('p',source.note));
         for(const part of source.parts)details.append(authored('small',part.label),authored('blockquote',part.text));
       }

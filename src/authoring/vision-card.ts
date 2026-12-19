@@ -38,7 +38,7 @@ const TAExtractFields = (() => {
     const changed:ExtractValues = {};
     for (const [key,proposal] of Object.entries(proposed)) {
       const choice=choices[key];
-      if (!choice) continue;
+      if (!choice || (Array.isArray(original.lockedFields) && original.lockedFields.includes(key))) continue;
       const old=original[key];
       let next:string | string[];
       if (Array.isArray(proposal)) {

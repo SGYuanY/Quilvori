@@ -51,7 +51,7 @@
     host.append(authored('p',(view.before.name || t('未命名'))+' ↔ '+view.file.name,'world-sync-pair'));
     const instruction=view.instruction || (view.base ? 'sync.compareHelp' : 'sync.firstHelp');
     host.append(el('p',t(instruction),'help'));
-    if(adapter.introduction)adapter.introduction(host,view);
+    if(adapter.introduction)adapter.introduction(host,view,decisions);
     if(view.message)host.append(el('p',t(view.message),'banner'));
     const summary=el('p'),list=el('div',null,'world-sync-rows');
     summary.dataset.syncSummary='';summary.setAttribute('role','status');host.append(summary);
@@ -152,6 +152,23 @@
     return await choice==='sync-apply'?decisions:null;
   }
 
+  async function confirmTransfer({kind,id,name,owners,busy},active) {
+    if(!active())return false;
+    const content=el('div',null,'world-sync-review'),list=el('ul');
+    content.dataset.syncOwners='';
+    for(const owner of owners)list.append(authored('li',root.TAFileSync.ownerLabel(owner),'world-sync-pair'));
+    const intro=t('sync.transferPreview',{file:name,work:root.TAFileSync.ownerLabel({kind,id})});
+    content.append(authored('p',busy?name:intro,'world-sync-pair'),list);
+    if(busy)content.append(el('p',t('sync.ownerBusy'),'banner'));
+    const actions=[{id:'no',label:t('取消')}];
+    if(!busy)actions.push({id:'sync-transfer',label:t('sync.transferHere'),kind:'btn-primary'});
+    const answer=await ui().ask({title:t('sync.transferLink'),body:'',content,actions});
+    return answer==='sync-transfer' && active() && active;
+  }
+  function mountQuickExport(toolbar,work,kind) {
+    const host=toolbar.querySelector(kind==='characters'?'[data-card-sync]':'[data-world-sync]');
+    host?.installQuickExport(work);
+  }
   function mount(toolbar,work,adapter) {
     const session=adapter.session, host=el('section',null,'world-sync-toolbar');
     host.setAttribute(adapter.host,'');if(adapter.host==='data-card-sync')host.classList.add('card-sync-toolbar');
@@ -162,10 +179,12 @@
     undo.hidden=unlink.hidden=true;actions.append(check,undo,unlink);info.append(title,status);host.append(info,actions);
     toolbar.querySelector('.work-export-guide').before(host);
     let current=null, disk=null, busy=false, generation=0;
-    const visible=()=>host.isConnected && ui().state.sel[adapter.selection]===work.id;
+    const visible=()=>host.isConnected && root.TAStore.sameId(ui().state.sel[adapter.selection],work.id);
+    let updateQuick;
     const selected=()=>root.TAStore.byId(ui().state.lib[adapter.collection],work.id);
     function controls() {
       check.disabled=busy;undo.disabled=busy;unlink.disabled=busy;
+      updateQuick?.();
       check.textContent=t(current?.pending?'sync.resume':current?'sync.compare':adapter.choose);
       unlink.hidden=!current;undo.hidden=!session.canRestore(current,disk);
     }
@@ -208,12 +227,61 @@
         }else if(visible())await refresh();
       }catch(error){
         if(visible()){await refresh();if(visible())status.textContent=describeError(error);}
-        if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
+        if(error.exported)exportNotice(error.exported,error);
+        else if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
       }finally{busy=false;if(visible())controls();}
     }
+    const card=adapter.collection==='characters',prefix=card?'cardSync':'worldSync';
+    async function reveal(target) {
+      try {await root.nijanDesktop[prefix+'Reveal'](target);}
+      catch(error){ui().toast(describeError(error),{kind:'error'});}
+    }
+    function exportNotice(file,error) {
+      const label=t(error?'sync.exportUnlinked':file.target?'sync.exportLinked':'sync.quickDownloaded');
+      const location=[file.folderLabel,file.name].filter(Boolean).join(' / ');
+      const reason=error?.cause?describeError(error.cause):'';
+      ui().toast([label,location,reason].filter(Boolean).join(' · '),{
+        kind:error?'warning':file.target?'success':'info',category:'storage',showDetails:true,
+        action:file.target?{label:t('sync.reveal'),onClick:()=>reveal(file.target)}:undefined,
+      });
+    }
+    host.installQuickExport=target=>{
+      if(updateQuick || !root.TAStore.sameId(target?.id,work.id))return;
+      const desktop=!!root.nijanDesktop?.[prefix+'QuickExport'];
+      const quick=button(desktop?'sync.quickExport':'sync.quickDownload','data-sync-quick-export');
+      const format=el('select'),change=button('sync.changeFolder','data-sync-change-folder');
+      const open=button('sync.reveal','data-sync-reveal');
+      if(card){
+        format.dataset.syncExportFormat='';format.dataset.noTranslate='';
+        format.setAttribute('aria-label',t('sync.exportFormat'));
+        format.add(new Option('PNG','.png'));format.add(new Option('JSON','.json'));
+        format.style.width='auto';actions.append(format);
+      }
+      actions.append(quick);
+      if(desktop)actions.append(change,open);
+      const confirmRelink=async name=>{
+        if(!visible())return false;
+        const result=await ui().ask({title:t('sync.quickExport'),
+          body:authored('p',t('sync.exportRelink',{file:name}),'world-sync-pair'),
+          actions:[{id:'no',label:t('取消')},{id:'sync-export-relink',label:t('sync.exportReplace'),kind:'btn-primary'}]});
+        return result==='sync-export-relink' && visible();
+      };
+      const run=changeFolder=>act(async()=>{
+        const file=await session.quickExport(work.id,{extension:format.value,changeFolder,confirmRelink,active:visible});
+        if(!file)return;
+        if(visible() && file.target)ui().renderStage();
+        exportNotice(file);
+      });
+      quick.onclick=()=>run(false);change.onclick=()=>run(true);open.onclick=()=>reveal(current.target);
+      updateQuick=()=>{
+        quick.disabled=change.disabled=format.disabled=open.disabled=busy;
+        open.hidden=!current?.target;
+      };
+      updateQuick();
+    };
     host.reviewFile=(selectedFile,reviewedEdition)=>act(async()=>{
       report('sync.checking');
-      let view=await session.inspect(work.id,selectedFile);
+      let view=await session.inspect(work.id,selectedFile,request=>confirmTransfer(request,visible));
       if(!view || !visible())return;
       if(view.recovered)return view.recovered;
       if(adapter.prepare)view=await adapter.prepare(view,reviewedEdition);
@@ -236,7 +304,7 @@
       if(answer==='undo-file' && visible())return session.restore(before,record,file);
     });
     host.addEventListener('world-edited',event=>{
-      if(event.detail!==work.id || !current || current.pending)return;
+      if(!root.TAStore.sameId(event.detail,work.id) || !current || current.pending)return;
       report(disk && disk.hash!==current.hash?'sync.bothChanged':'sync.localChanged',current.name);
     });
     host.addEventListener('world-recheck',()=>{if(!busy && current?.target)refresh();});
@@ -253,7 +321,7 @@
   root.addEventListener?.('quilvori-card-edited',event=>{
     document.querySelector('[data-card-sync]')?.dispatchEvent(new CustomEvent('world-edited',{detail:event.detail}));
   });
-  root.TAFileSyncPanel={mount,fieldTitle:differenceTitle};
+  root.TAFileSyncPanel={mount,mountQuickExport,fieldTitle:differenceTitle};
   root.TAWorldSyncPanel={mount:(toolbar,book)=>mount(toolbar,book,{
     host:'data-world-sync',collection:'worldBooks',selection:'book',session:root.TAWorldSyncSession,
     title:'sync.title',choose:'sync.chooseFile',reader:'worldSyncRead',

@@ -661,7 +661,15 @@
             scopes = undefined;
           }
           delete card.book;
+          // Native JSON intentionally has no authority over local locks.
+          const locks=F.lockedFields(current.lockedFields);
+          if(locks.some(key=>!Store.sameValue(data.data[key],card[key])))
+            throw Error(UI.t('已锁定，点击解锁后手改'));
           Object.assign(target,card);
+          if(locks.length){
+            target.lockedFields=locks;
+            for(const key of locks)if(Object.hasOwn(current,key))target[key]=current[key];else delete target[key];
+          }
         } else {
           const prior = new Map(F.entryNumbers(target.entries).map((uid,index)=>[uid,target.entries[index]]));
           const book = F.worldInfoToBook(JSON.parse(raw),owner.name);
@@ -691,6 +699,16 @@
             return {...entry,id:previous?.id ?? Store.uid('lore'),...(previous?.graphSource ? {graphSource:previous.graphSource} : {}),
               ...(trusted?{workSource:previous.workSource}:{})};
           });
+          const protectedRows=current.entries.filter(entry=>entry.locked===true);
+          if(protectedRows.length){
+            const revised=F.bookToWorldInfo(book),indexed=new Map(book.entries.map(row=>[Store.idKey(row.id),row]));
+            for(const row of protectedRows){
+              const edited=indexed.get(Store.idKey(row.id));
+              if(!edited || !Store.sameValue(data.entries[edited.stUid],revised.entries[edited.stUid]))
+                throw Error(UI.t('已锁定，点击解锁后手改'));
+              Object.assign(edited,structuredClone(row));
+            }
+          }
           Object.assign(target,book);
         }
         await root.TAHistory.commitWorks(next,[[collection,current]],{reason:'JSON 互转前',scopes});
@@ -728,7 +746,7 @@
     host.className = 'paper stack ai-toolbar';
     const cards = UI.state.lib.characters || [];
     const books = UI.state.lib.worldBooks || [];
-    host.innerHTML = `<div class="row"><label class="field"><span class="field-label">${UI.t('角色卡')}</span><select data-logic-card>${cards.map((item) => `<option value="${UI.esc(item.id)}"${item.id === UI.state.sel.character ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label><label class="field"><span class="field-label">${UI.t('世界书')}</span><select data-logic-book>${books.map((item) => `<option value="${UI.esc(item.id)}"${item.id === UI.state.sel.book ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label></div><div class="row"><button type="button" class="btn" data-ai="persona">${UI.t('本地规则检查')}</button><button type="button" class="btn" data-ai="logic">${UI.t('AI 逻辑与人设检查')}</button><button type="button" class="btn" data-ai="gaps">${UI.t(page === 'book' ? 'AI 整理条目' : '整理分栏')}</button></div><p class="model-progress"></p><div class="ai-check-grid" data-ai-out></div>`;
+    host.innerHTML = `<div class="row"><label class="field"><span class="field-label">${UI.t('角色卡')}</span><select data-logic-card>${cards.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,UI.state.sel.character) ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label><label class="field"><span class="field-label">${UI.t('世界书')}</span><select data-logic-book>${books.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,UI.state.sel.book) ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label></div><div class="row"><button type="button" class="btn" data-ai="persona">${UI.t('本地规则检查')}</button><button type="button" class="btn" data-ai="logic">${UI.t('AI 逻辑与人设检查')}</button><button type="button" class="btn" data-ai="gaps">${UI.t(page === 'book' ? 'AI 整理条目' : '整理分栏')}</button></div><p class="model-progress"></p><div class="ai-check-grid" data-ai-out></div>`;
     const toolbar = stage.querySelector('.toolbar');
     if (toolbar) toolbar.insertAdjacentElement('afterend', host);
     else stage.prepend(host);

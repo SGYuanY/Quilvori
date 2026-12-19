@@ -6,7 +6,7 @@
   const identity=()=>root.TALibraryDB.identity();
   const undoKey='quilvori.canon-lint.undo.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
-  const protectedLabels={speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
+  const protectedLabels={locked:'只读锁已开启',speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
   let saved, draft, generation=0;
 
   function clear(){
@@ -216,6 +216,12 @@
         results.append(list);if(offset<matches.length)results.append(more);
       }
       more.onclick=append;append();
+      root.TAWorkLocks.skipped(results,matches,{...selection(),disabled:busy,retry:hit=>{
+        // This tool runs entirely on the device. Rescan only the unlocked
+        // destination, then let the author inspect the proposed replacements.
+        state.retry={hit,quick:at('quick').checked,bar:at('bar').checked};
+        ui().renderStage();
+      }});
       at('review').hidden=!matches.length;paintCount();
     }
     toggle.onchange=()=>{
@@ -232,6 +238,11 @@
       try{
         matches=core().scan(ui().state.lib,{cardId:card.id,bookId:book?.id ?? null,
           includeQuickReplies:at('quick').checked,includeStatusBar:at('bar').checked},state.rules);
+        const retry=state.retry?.hit;
+        if(retry){
+          matches=matches.filter(hit=>hit.target===retry.target && store().sameId(hit.subId ?? hit.workId,retry.id) && hit.field===retry.field);
+          delete state.retry;
+        }
         editable=matches.filter(hit=>hit.editable);
         status.textContent=t('canon.summary',{total:matches.length,editable:editable.length});
         paintResults();
@@ -264,6 +275,7 @@
     undo.hidden=previous?.key!==key;undo.onclick=()=>save(true);
     paintRules();
     status.textContent=card?state.notice:t('还没有角色卡可检查');state.notice='';
+    if(state.retry){at('quick').checked=state.retry.quick;at('bar').checked=state.retry.bar;scan.onclick();}
   }
   root.TACanonLintPanel={mount,clear};
 })(globalThis);

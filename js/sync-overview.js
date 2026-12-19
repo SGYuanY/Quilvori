@@ -586,12 +586,13 @@
         if(previous.name!==location.name)throw new Error('sync.awaitDownload');
         next={...previous,target,mode:next.mode,stamp:next.stamp};delete next.slot;delete next.lastWrite;
       }else if(previous?.base && (reuseBase || (view.sameEdition && previous.hash===location.hash))){
-        for(const field of ['base','hash','checkedAt','nativeFields','variant','baseArt','baseLocalArt','localArtId','localArtHash']){
+        for(const field of ['base','hash','checkedAt','nativeFields','variant','baseArt','baseLocalArt','localArtId','localArtHash','generatedPortrait']){
           if(Object.hasOwn(previous,field))next[field]=previous[field];
         }
       }
       if(slot)next.slot=slot;
       await ui.commitLibrary(lib,[],false,null,{scopes:[['meta']],fileBinding:{kind,id,expected:previous?.stamp ?? null,next,releaseOwners:owners}});
+      root.TAPairReviewPanel?.noteTransfer?.(lib,{kind,id,owners});
       if(active())source.remember?.(file.key,next.stamp);
       return next;
     });

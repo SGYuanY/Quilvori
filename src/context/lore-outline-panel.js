@@ -38,6 +38,17 @@
     <select id="outline-${name}"><option value="keep">${label('保持原样')}</option>${choices.map(option).join('')}</select></label>`;
   const number=(name,key,min)=>`<label><span>${label(key)}</span><input id="outline-${name}" type="number" step="1"
     ${min==null?'':'min="'+min+'"'} placeholder="${label('保持原样')}"></label>`;
+  function setLocks(book,selected,locked){
+    const keys=new Set(Array.from(selected,root.TAStore.idKey));
+    let changedCount=0;
+    const entries=book.entries.map(entry=>{
+      if(!keys.delete(root.TAStore.idKey(entry.id)) || (entry.locked===true)===locked)return entry;
+      changedCount++;
+      return {...entry,locked};
+    });
+    if(keys.size)throw Error('outline.stale');
+    return {nextBook:{...book,entries},changedCount};
+  }
   function createDirectory(stage,book){
     const mode=ui().state.loreGroupBy || 'position', definitions=mode==='category'?categories():root.TAFormats.POSITIONS;
     const rows=stage.querySelector('.ctx-directory-rows'), search=stage.querySelector('#lore-filter');
@@ -49,7 +60,7 @@
         aria-label="${esc(t('outline.'+key,{title}))}"${disabled?' disabled':''}>${symbol}</button>`;
       return {
         select:`<input type="checkbox" data-outline-select="${id}" aria-label="${esc(t('outline.select',{title}))}">`,
-        move:`<span class="outline-move">${action('up','↑',!index)}${action('down','↓',index===group.count-1)}</span>`,
+        move:`<span class="outline-move">${action('up','↑',!index || entry.locked===true)}${action('down','↓',index===group.count-1 || entry.locked===true)}</span>`,
       };
     }
     function draw(index,reveal,row){
@@ -152,6 +163,7 @@
     }
     function move(entry,target){
       if(!entry || !target || entry===target || groupByEntry.get(entry)?.group!==groupByEntry.get(target)?.group)return;
+      if(entry.locked===true){ui().toast(t('只读锁已开启'),{kind:'warning'});return;}
       save(reserved=>engine().reorderBook(book,entry.id,book.entries.indexOf(target),reserved),entry.id);
     }
     function mount(){
@@ -163,6 +175,10 @@
         <button type="button" class="btn btn-small" id="outline-collapse">${label('折叠全部分组')}</button>
       </div>
       <form id="outline-batch" hidden>
+        <div class="row">
+          <button type="button" class="btn btn-small" id="outline-lock">${label('批量上锁')}</button>
+          <button type="button" class="btn btn-small" id="outline-unlock">${label('批量解锁')}</button>
+        </div>
         ${select('enabled','启用状态',bool('启用','停用'))}
         ${select('constant','常驻方式',bool('常驻','关键词触发'))}
         ${select('category','分类',categories())}
@@ -178,9 +194,14 @@
       at('clear').onclick=()=>{picked.clear();sync();};
       at('expand').onclick=()=>{folded.clear();sync();};
       at('collapse').onclick=()=>{for(const group of groups)folded.add(group.id);sync();};
+      at('lock').onclick=()=>save(()=>setLocks(book,picked,true));
+      at('unlock').onclick=()=>save(()=>setLocks(book,picked,false));
       at('batch').onsubmit=event=>{
         event.preventDefault();
         if(!picked.size)return;
+        if(book.entries.some(row=>row.locked===true && picked.has(root.TAStore.idKey(row.id)))){
+          ui().toast(t('只读锁已开启'),{kind:'warning'});return;
+        }
         const patch={};
         for(const name of ['enabled','constant','category','position']){
           const value=at(name).value;
@@ -227,6 +248,7 @@
       rows.ondragstart=event=>{
         const entry=fromEvent(event);
         if(!entry || !event.dataTransfer)return;
+        if(entry.locked===true){event.preventDefault();return;}
         drag=entry;
         event.dataTransfer.effectAllowed='move';
         event.dataTransfer.setData('application/x-quilvori-entry',String(entry.id));
@@ -255,5 +277,5 @@
     directories.set(stage.querySelector('.ctx-directory-rows'),directory);
     directory.outline.mount();
   }
-  root.TALoreOutlinePanel={createDirectory,mount};
+  root.TALoreOutlinePanel={createDirectory,mount,setLocks};
 })(globalThis);

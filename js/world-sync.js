@@ -238,6 +238,10 @@
     function project(raw, local, filename, first) {
         const imported = read(raw, filename), previous = formats().bookToWorldInfo(imported);
         const wanted = formats().bookToWorldInfo(local);
+        // The editor writes the pack's display name alongside World Info. Its
+        // local relationship is an ID, not an authored removal of this wire field.
+        if (local.stickerPackId != null && typeof raw.stickerPack === 'string')
+            wanted.stickerPack = raw.stickerPack;
         const result = overlay(without(raw, ['entries', 'originalData']), without(previous, ['entries', 'originalData']), without(wanted, ['entries', 'originalData']));
         const entries = {};
         const localOrder = local.entries.map(row => Number(row.stUid));
@@ -406,6 +410,8 @@
             const work = authored.get(uid), from = previous.get(uid), to = current.get(uid);
             if (work && from) {
                 const entry = { ...overlay(work, from, to), id: work.id, stUid: uid };
+                // Local editing locks never follow imported metadata.
+                assign(entry, 'locked', typeof work.locked === 'boolean' ? work.locked : undefined);
                 if (object(entry.stSettings) && Object.hasOwn(entry.stSettings, 'displayIndex')) {
                     entry.stSettings = { ...entry.stSettings };
                     assign(entry.stSettings, 'displayIndex', document.entries[uid].displayIndex);
@@ -417,7 +423,7 @@
             while (ids.has(id))
                 id = prefix + '_' + (++suffix);
             ids.add(id);
-            return { ...to, id, stUid: uid };
+            return { ...without(to, ['locked']), id, stUid: uid };
         });
         return { ...book, entries };
     }
@@ -490,7 +496,8 @@
     return ui.t(owner.kind==='characters'?'角色卡':'世界书')+' · '+(work?.name || ui.t('未命名'))+' (#'+owner.id+')';
   }
   function withWork(kind,id,task){
-    const key='quilvori-'+kind+'-sync-'+JSON.stringify(id);
+    // Web Locks and the fallback queue share IndexedDB's logical work ID.
+    const key='quilvori-'+kind+'-sync-'+JSON.stringify(root.TAStore.idKey(id));
     if(root.navigator?.locks?.request)return root.navigator.locks.request(key,task);
     const job=(active.get(key) || Promise.resolve()).catch(()=>{}).then(task);
     active.set(key,job);
@@ -511,6 +518,23 @@
   'use strict';
   if(!root.TAI18n)return;
   const rows={
+    'sync.bookOptions':['世界书处理','Linked world book','リンク先の本の扱い','Связанная книга мира','연결된 세계관 책 처리','การจัดการหนังสือโลกที่เชื่อมไว้'],
+    'sync.bookUpdate':['更新当前已关联的世界书（保持文件关联与联合审稿对齐）','Update the linked book and keep its file link and joint review in sync','リンク先の本を更新し、ファイル連携と合同レビューの対応を維持','Обновить связанную книгу, сохранив привязку к файлу и совместную проверку','연결된 책을 업데이트하고 파일 연결과 공동 검토 대상 유지','อัปเดตหนังสือที่เชื่อมอยู่และคงการเชื่อมโยงไฟล์กับการตรวจร่วมกัน'],
+    'sync.bookCopy':['另存为一份新的独立副本世界书，并改绑角色卡','Save a separate copy and link this card to it','独立したコピーを作り、このカードのリンク先を変更','Создать отдельную копию и привязать к ней эту карточку','별도의 사본을 만들고 이 카드에 연결','บันทึกเป็นสำเนาแยกแล้วเชื่อมการ์ดนี้กับสำเนา'],
+    'sync.bookShared':['还有 {count} 张角色卡共用此书。已预选副本。原地更新会影响所有共用角色卡。','This book is shared with {count} other cards. Copy is selected. Updating the original affects all linked cards.','他の {count} 枚のカードもこの本を使用中のため、コピーを選択しました。元の本の更新は全カードに反映されます。','Книгу используют и другие карточки ({count}). Выбрано копирование. Обновление оригинала затронет все связанные карточки.','다른 카드 {count}개도 이 책을 사용하므로 사본을 기본으로 선택했습니다. 원본을 업데이트하면 모두에 반영됩니다.','มีการ์ดอื่นอีก {count} ใบที่ใช้หนังสือนี้ จึงเลือกสร้างสำเนาไว้ การอัปเดตต้นฉบับจะมีผลกับทุกการ์ดที่เชื่อมไว้'],
+    'sync.bookBound':['原书已关联磁盘文件。原地更新只修改本机稿，之后可在世界书页核对并写回。','The original has its own file. Update changes only the local draft. Review and write it back from the world book page.','元の本には個別のファイルがあります。端末の原稿のみ更新され、本の画面で確認して書き戻せます。','У книги есть отдельный файл. Изменится только локальный текст. Проверьте и запишите его на странице книги.','원본에 연결된 파일이 있습니다. 로컬 원고만 바뀌며, 세계관 책 페이지에서 확인 후 파일에 쓸 수 있습니다.','ต้นฉบับเชื่อมกับไฟล์อยู่ การอัปเดตจะแก้เฉพาะร่างในเครื่อง ตรวจและเขียนกลับได้ที่หน้าหนังสือโลก'],
+    'sync.bookRemoved':['磁盘角色卡已移除内嵌书。若采用此项删除，将仅解除本卡关联，保留原书。','The file has no embedded book. Accepting that removal only detaches this card. The original book stays in your library.','ファイルから本が削除されています。削除を採用すると、このカードのリンクだけが解除され、元の本は残ります。','В файле нет встроенной книги. Если принять удаление, карточка будет отвязана, а исходная книга сохранится.','파일에서 내장 책을 삭제했습니다. 삭제를 적용하면 카드 연결만 해제되고 원본은 남습니다.','ไฟล์นี้ลบหนังสือที่ฝังไว้แล้ว หากยอมรับ จะยกเลิกเฉพาะการเชื่อมการ์ดนี้และเก็บหนังสือต้นฉบับไว้'],
+    'sync.transferHere':['转移关联到当前作品','Transfer link to this work','この作品にリンクを移管','Перенести привязку сюда','현재 작품으로 연결 이전','ย้ายการเชื่อมโยงมาที่ผลงานนี้'],
+    'sync.quickExport':['一键导出到酒馆目录','Export to SillyTavern folder','酒館フォルダーに書き出す','Экспорт в папку SillyTavern','SillyTavern 폴더로 내보내기','ส่งออกไปยังโฟลเดอร์ SillyTavern'],
+    'sync.quickDownload':['防重名导出','Export with a unique name','重複しない名前で書き出す','Экспорт с уникальным именем','고유한 이름으로 내보내기','ส่งออกด้วยชื่อที่ไม่ซ้ำ'],
+    'sync.exportFormat':['导出格式','Export format','書き出し形式','Формат экспорта','내보내기 형식','รูปแบบไฟล์ส่งออก'],
+    'sync.changeFolder':['更换目录并导出','Change folder and export','出力先を変更して書き出す','Сменить папку и экспортировать','폴더 변경 후 내보내기','เปลี่ยนโฟลเดอร์แล้วส่งออก'],
+    'sync.reveal':['打开所在文件夹','Show in folder','保存先フォルダーを開く','Показать в папке','폴더에서 보기','เปิดโฟลเดอร์ที่เก็บไฟล์'],
+    'sync.exportLinked':['已导出并关联新文件','Exported and linked to a new file','新しいファイルに書き出してリンクしました','Новый файл экспортирован и привязан','새 파일을 내보내고 연결했습니다','ส่งออกและเชื่อมโยงไฟล์ใหม่แล้ว'],
+    'sync.exportUnlinked':['文件已创建，但未能建立关联。请从同步面板重新选择此文件。','File created, but linking failed. Choose it again in the sync panel.','ファイルを作成しましたが、リンクできませんでした。同期画面で再選択してください。','Файл создан, но связать его не удалось. Выберите его снова на панели синхронизации.','파일을 생성했지만 연결하지 못했습니다. 동기화 패널에서 다시 선택하세요.','สร้างไฟล์แล้วแต่เชื่อมโยงไม่สำเร็จ โปรดเลือกไฟล์นี้อีกครั้งในแผงซิงก์'],
+    'sync.quickDownloaded':['已请求下载独立副本。浏览器无法自动关联磁盘文件。','Download requested. Browsers cannot automatically link the new file.','コピーのダウンロードを開始しました。ブラウザーではファイルを自動でリンクできません。','Запрошено скачивание копии. Браузер не может автоматически привязать файл.','사본 다운로드를 요청했습니다. 브라우저에서는 파일을 자동 연결할 수 없습니다.','ขอดาวน์โหลดสำเนาแล้ว เบราว์เซอร์ไม่สามารถเชื่อมโยงไฟล์ให้อัตโนมัติ'],
+    'sync.exportRelink':['当前关联的是 {file}。导出后将关联新文件，原文件保留，原关联的写回撤销记录会清除。','This work is linked to {file}. Exporting links it to a new file. The old file stays, but its write undo history will be cleared.','現在のリンク先は {file} です。書き出すと新しいファイルにリンクします。元のファイルは残り、書き戻しの取り消し履歴は消去されます。','Сейчас привязан файл {file}. При экспорте будет привязан новый файл. Старый файл сохранится, его история отмены записи будет очищена.','현재 {file}에 연결되어 있습니다. 내보내면 새 파일로 연결됩니다. 기존 파일은 보존되고 쓰기 취소 기록은 삭제됩니다.','ปัจจุบันเชื่อมกับ {file} เมื่อส่งออกจะเชื่อมกับไฟล์ใหม่ โดยเก็บไฟล์เดิมไว้และล้างประวัติการย้อนการเขียนของไฟล์เดิม'],
+    'sync.exportReplace':['导出并改绑','Export and relink','書き出してリンクを変更','Экспортировать и перепривязать','내보내고 다시 연결','ส่งออกและเปลี่ยนการเชื่อมโยง'],
     'sync.otherOwner':['此文件已关联其他作品。可在酒馆文件同步总览核对并转移关联。','This file belongs to another work. Review and transfer its link in the file sync overview.','このファイルは別の作品にリンクされています。ファイル同期の一覧で確認し、リンクを移管できます。','Файл уже связан с другим произведением. Проверьте и перенесите привязку в обзоре синхронизации.','이 파일은 다른 작품에 연결되어 있습니다. 파일 동기화 목록에서 확인한 뒤 연결을 이전하세요.','ไฟล์นี้เชื่อมกับผลงานอื่นอยู่ ตรวจสอบและย้ายการเชื่อมโยงในหน้าภาพรวมการซิงก์ไฟล์'],
     'sync.ownerBusy':['请先在原作品中完成待处理的写回或下载核验，再转移此文件。','Finish the pending write or verify the download in the current work before transferring this file.','元の作品で保留中の書き込みまたはダウンロードの確認を終えてから移管してください。','Перед переносом завершите запись или проверьте скачанный файл в исходном произведении.','원래 작품의 쓰기나 다운로드 확인을 마친 뒤 파일 연결을 이전하세요.','ดำเนินการเขียนหรือตรวจสอบไฟล์ดาวน์โหลดของผลงานเดิมให้เสร็จก่อนย้ายการเชื่อมโยง'],
     'sync.transferLink':['转移文件关联','Transfer file link','ファイルのリンクを移管','Перенести привязку файла','파일 연결 이전','ย้ายการเชื่อมโยงไฟล์'],
@@ -606,7 +630,7 @@
   const live=id=>root.TAStore.byId(ui().state.lib.worldBooks,id);
   const binding=id=>db().worldBinding(id);
   const limit=32*1024*1024;
-  const withBook=(id,task)=>root.TAFileSync.withWork('world',id,task);
+  const withBook=(id,task)=>root.TAFileSync.withWork('world',live(id)?.id ?? id,task);
 
   function agreed(before) {
     const current=live(before.id);
@@ -617,7 +641,7 @@
     const state=ui().state;
     const refs=[...(state.lib.quickReplySets || []).map(set=>set.workSource),state.replyReference];
     for(const reference of refs){
-      if(reference?.bookId==null || String(reference.bookId)!==String(before.id))continue;
+      if(!root.TAStore.sameId(reference?.bookId,before.id))continue;
       for(const id of reference.entryIds || []){
         const old=root.TAStore.byId(before.entries,id);
         if(old && !root.TAStore.byId(next.entries,id))throw fault('sync.referenced',old.comment || String(id));
@@ -636,7 +660,7 @@
     const worldSync={id:current.id,expected:old?.stamp ?? null,next:record,verifiedDownload};
     if(updated && (!core().same(current,updated) || fileChanges.length)){
       keepReferences(current,updated);
-      const next={...lib,worldBooks:lib.worldBooks.map(item=>item.id===current.id ? updated : item)};
+      const next={...lib,worldBooks:lib.worldBooks.map(item=>root.TAStore.sameId(item.id,current.id) ? updated : item)};
       await root.TAHistory.commitWorks(next,[['worldBooks',before]],{reason,historyRequired:true,
         recordChanges:true,fileChanges,scopes:[['worldBooks',current.id]],worldSync});
     }else{
@@ -680,17 +704,122 @@
   async function flush() {
     if(!await ui().flush())throw fault('sync.staleWork');
   }
-  async function inspect(id,selectedFile) {
+  // Both native editors use the same claim transaction as the sync overview.
+  // Authorizing a transfer does not imply agreement on any manuscript changes.
+  async function claim(kind,before,record,chooseFile,authorize,check) {
+    // Inspect an existing claim before a native read can reconcile a journal
+    // that belongs to another work. New picks are validated before transfer.
+    let file=record?.target ? null : await chooseFile();
+    const id=before.id,identity=record?.target ? record : file;
+    if(!identity)return null;
+    let owners=[];
+    try {await db().assertFileOwner?.(kind,id,identity);}
+    catch(error){
+      if(error.code!=='sync.otherOwner' || !authorize || !error.owners?.length)throw error;
+      owners=error.owners;
+    }
+    if(owners.some(owner=>owner.busy)){
+      await authorize({kind,id,owners,name:identity.name,busy:true});
+      return null;
+    }
+    file ??= await chooseFile();
+    if(!file)return null;
+    if(!owners.length)return {file,record};
+    const accepted=await authorize({kind,id,owners,name:file.name,busy:false});
+    if(accepted!==true && typeof accepted!=='function')return null;
+    if(!db().database())throw fault('sync.storage');
+    if(file.target){
+      const read=kind==='characters'?'cardSyncRead':'worldSyncRead';
+      const fresh=await native()[read](file.target);
+      if(fresh.target!==file.target || fresh.hash!==file.hash || fresh.name!==file.name)throw fault('sync.staleWork');
+    }
+    check();
+    // The panel supplies its live-selection check with the confirmation.
+    if(typeof accepted==='function' && !accepted())return null;
+    const target=file.target ?? null;
+    const next={...(record || {base:null,hash:file.hash ?? null}),mode:target?'desktop':'web',
+      name:file.name,target,stamp:root.TAStore.uid('link')};
+    if(file.slot)next.slot=file.slot;
+    const fileBinding={kind,id,expected:record?.stamp ?? null,next,releaseOwners:owners};
+    await ui().commitLibrary(ui().state.lib,[],false,null,{scopes:[['meta']],fileBinding});
+    root.TAPairReviewPanel?.noteTransfer?.(ui().state.lib,{kind,id,owners});
+    return {file,record:next};
+  }
+  function numberedBook(book) {
+    if(!book)return null;
+    const ids=root.TAFormats.entryNumbers(book.entries);
+    return {...book,entries:book.entries.map((entry,index)=>{
+      if(entry.stUid==null)return {...entry,stUid:ids[index]};
+      if(!root.TAStore.sameId(entry.stUid,ids[index]))throw fault('sync.uid');
+      return entry;
+    })};
+  }
+  function exportName(value,maxBytes) {
+    let name=ui().safeName(value).replace(/[\x00-\x1f\x7f]/g,'_').replace(/^[.\s]+|[.\s]+$/g,'') || '_';
+    if(/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name))name='_'+name;
+    const characters=Array.from(name.toWellFormed?.() ?? name);
+    while(new TextEncoder().encode(characters.join('')).length>maxBytes)characters.pop();
+    return characters.join('').replace(/[.\s]+$/g,'') || '_';
+  }
+  async function exportWork(kind,before,record,options,prepare,check,commit) {
+    const desktop=native()?.[kind==='characters'?'cardSyncQuickExport':'worldSyncQuickExport'];
+    const extension=kind==='characters'?(options.extension ?? '.png'):'.json';
+    if(!['.png','.json'].includes(extension))throw fault('card.format');
+    if(desktop){
+      if(!db().database())throw fault('sync.storage');
+      if(record?.pending)throw fault('overview.finishPending');
+      if(record?.needsVerify)throw fault('sync.awaitDownload');
+      if(record && !await options.confirmRelink?.(record.name))return null;
+    }
+    const name=exportName(before.name,desktop?235:204),bytes=await prepare(extension,!!desktop);
+    check();
+    if(options.active && !options.active())return null;
+    if(!desktop){
+      // The browser cannot enumerate the download directory or issue a grant.
+      const file=name+' ('+(root.crypto?.randomUUID?.() || root.TAStore.uid('export'))+')'+extension;
+      ui().downloadBlob(file,new Blob([bytes],{type:extension==='.png'?'image/png':'application/json'}));
+      return {name:file,target:null};
+    }
+    const result=await desktop(name,extension,bytes,!!options.changeFolder);
+    if(!result)return null;
+    try {
+      if(!result.target || result.hash!==await root.TAFileSync.digest(bytes))throw fault('sync.staleWork');
+      check();
+      await commit(result);
+    }catch(error){
+      throw Object.assign(fault('sync.exportUnlinked'),{exported:result,cause:error});
+    }
+    return result;
+  }
+  async function quickExport(id,options) {
     await flush();
     const before=structuredClone(live(id));
     if(!before)throw fault('sync.staleWork');
-    const record=await binding(id);
-    if(record?.target)await db().assertFileOwner?.('worldBooks',before.id,record);
-    const file=await choose(record,selectedFile);
-    if(!file)return null;
-    if(record?.needsVerify && file.name!==record.name)throw fault('sync.awaitDownload');
-    if(!record?.target)await db().assertFileOwner?.('worldBooks',before.id,file);
-    core().validate(file.document);
+    const record=await binding(before.id),book=numberedBook(before);
+    let document;
+    return exportWork('worldBooks',before,record,options,()=>{
+      const data=root.TAFormats.bookToWorldInfo(book);
+      const pack=root.TAStore.byId(ui().state.lib.stickerPacks,book.stickerPackId);
+      if(pack)data.stickerPack=pack.name;
+      document=core().validate(JSON.parse(JSON.stringify(data)));
+      return new TextEncoder().encode(JSON.stringify(document,null,2));
+    },()=>agreed(before),result=>save(before,record,confirmed(null,{...result,document}),book,'同步世界书前'));
+  }
+  Object.assign(root.TAFileSync,{claim,exportWork,numberedBook});
+  async function inspect(id,selectedFile,authorize) {
+    await flush();
+    const before=structuredClone(live(id));
+    if(!before)throw fault('sync.staleWork');
+    const prior=await binding(before.id);
+    const selected=await claim('worldBooks',before,prior,async()=>{
+      const file=await choose(prior,selectedFile);
+      if(!file)return null;
+      if(prior?.needsVerify && file.name!==prior.name)throw fault('sync.awaitDownload');
+      core().validate(file.document);
+      return file;
+    },authorize,()=>agreed(before));
+    if(!selected)return null;
+    const {record,file}=selected;
     if(record?.pending){
       const result=await recover(before,record,file);
       if(result.finished)return {recovered:result.message};
@@ -801,8 +930,9 @@
   // Hold the per-work lock only for reading/recovery or applying confirmed choices.
   // An editor reopened during a write must not clear a live job as an interrupted one.
   root.TAWorldSyncSession={
-    binding,canRestore,comparisonBase,
-    inspect:(id,selectedFile)=>withBook(id,()=>inspect(id,selectedFile)),
+    binding,canRestore,comparisonBase,keepReferences,
+    quickExport:(id,options={})=>withBook(id,()=>quickExport(id,options)),
+    inspect:(id,selectedFile,authorize)=>withBook(id,()=>inspect(id,selectedFile,authorize)),
     apply:(view,choices)=>withBook(view.before.id,()=>apply(view,choices)),
     restore:(before,record,file)=>withBook(before.id,()=>restore(before,record,file)),
     unlink:(id,record)=>withBook(id,()=>unlink(id,record)),
@@ -861,7 +991,7 @@
     host.append(authored('p',(view.before.name || t('未命名'))+' ↔ '+view.file.name,'world-sync-pair'));
     const instruction=view.instruction || (view.base ? 'sync.compareHelp' : 'sync.firstHelp');
     host.append(el('p',t(instruction),'help'));
-    if(adapter.introduction)adapter.introduction(host,view);
+    if(adapter.introduction)adapter.introduction(host,view,decisions);
     if(view.message)host.append(el('p',t(view.message),'banner'));
     const summary=el('p'),list=el('div',null,'world-sync-rows');
     summary.dataset.syncSummary='';summary.setAttribute('role','status');host.append(summary);
@@ -962,6 +1092,23 @@
     return await choice==='sync-apply'?decisions:null;
   }
 
+  async function confirmTransfer({kind,id,name,owners,busy},active) {
+    if(!active())return false;
+    const content=el('div',null,'world-sync-review'),list=el('ul');
+    content.dataset.syncOwners='';
+    for(const owner of owners)list.append(authored('li',root.TAFileSync.ownerLabel(owner),'world-sync-pair'));
+    const intro=t('sync.transferPreview',{file:name,work:root.TAFileSync.ownerLabel({kind,id})});
+    content.append(authored('p',busy?name:intro,'world-sync-pair'),list);
+    if(busy)content.append(el('p',t('sync.ownerBusy'),'banner'));
+    const actions=[{id:'no',label:t('取消')}];
+    if(!busy)actions.push({id:'sync-transfer',label:t('sync.transferHere'),kind:'btn-primary'});
+    const answer=await ui().ask({title:t('sync.transferLink'),body:'',content,actions});
+    return answer==='sync-transfer' && active() && active;
+  }
+  function mountQuickExport(toolbar,work,kind) {
+    const host=toolbar.querySelector(kind==='characters'?'[data-card-sync]':'[data-world-sync]');
+    host?.installQuickExport(work);
+  }
   function mount(toolbar,work,adapter) {
     const session=adapter.session, host=el('section',null,'world-sync-toolbar');
     host.setAttribute(adapter.host,'');if(adapter.host==='data-card-sync')host.classList.add('card-sync-toolbar');
@@ -972,10 +1119,12 @@
     undo.hidden=unlink.hidden=true;actions.append(check,undo,unlink);info.append(title,status);host.append(info,actions);
     toolbar.querySelector('.work-export-guide').before(host);
     let current=null, disk=null, busy=false, generation=0;
-    const visible=()=>host.isConnected && ui().state.sel[adapter.selection]===work.id;
+    const visible=()=>host.isConnected && root.TAStore.sameId(ui().state.sel[adapter.selection],work.id);
+    let updateQuick;
     const selected=()=>root.TAStore.byId(ui().state.lib[adapter.collection],work.id);
     function controls() {
       check.disabled=busy;undo.disabled=busy;unlink.disabled=busy;
+      updateQuick?.();
       check.textContent=t(current?.pending?'sync.resume':current?'sync.compare':adapter.choose);
       unlink.hidden=!current;undo.hidden=!session.canRestore(current,disk);
     }
@@ -1018,12 +1167,61 @@
         }else if(visible())await refresh();
       }catch(error){
         if(visible()){await refresh();if(visible())status.textContent=describeError(error);}
-        if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
+        if(error.exported)exportNotice(error.exported,error);
+        else if(!visible() || !adapter.recover?.(error))ui().toast(describeError(error),{kind:'error'});
       }finally{busy=false;if(visible())controls();}
     }
+    const card=adapter.collection==='characters',prefix=card?'cardSync':'worldSync';
+    async function reveal(target) {
+      try {await root.nijanDesktop[prefix+'Reveal'](target);}
+      catch(error){ui().toast(describeError(error),{kind:'error'});}
+    }
+    function exportNotice(file,error) {
+      const label=t(error?'sync.exportUnlinked':file.target?'sync.exportLinked':'sync.quickDownloaded');
+      const location=[file.folderLabel,file.name].filter(Boolean).join(' / ');
+      const reason=error?.cause?describeError(error.cause):'';
+      ui().toast([label,location,reason].filter(Boolean).join(' · '),{
+        kind:error?'warning':file.target?'success':'info',category:'storage',showDetails:true,
+        action:file.target?{label:t('sync.reveal'),onClick:()=>reveal(file.target)}:undefined,
+      });
+    }
+    host.installQuickExport=target=>{
+      if(updateQuick || !root.TAStore.sameId(target?.id,work.id))return;
+      const desktop=!!root.nijanDesktop?.[prefix+'QuickExport'];
+      const quick=button(desktop?'sync.quickExport':'sync.quickDownload','data-sync-quick-export');
+      const format=el('select'),change=button('sync.changeFolder','data-sync-change-folder');
+      const open=button('sync.reveal','data-sync-reveal');
+      if(card){
+        format.dataset.syncExportFormat='';format.dataset.noTranslate='';
+        format.setAttribute('aria-label',t('sync.exportFormat'));
+        format.add(new Option('PNG','.png'));format.add(new Option('JSON','.json'));
+        format.style.width='auto';actions.append(format);
+      }
+      actions.append(quick);
+      if(desktop)actions.append(change,open);
+      const confirmRelink=async name=>{
+        if(!visible())return false;
+        const result=await ui().ask({title:t('sync.quickExport'),
+          body:authored('p',t('sync.exportRelink',{file:name}),'world-sync-pair'),
+          actions:[{id:'no',label:t('取消')},{id:'sync-export-relink',label:t('sync.exportReplace'),kind:'btn-primary'}]});
+        return result==='sync-export-relink' && visible();
+      };
+      const run=changeFolder=>act(async()=>{
+        const file=await session.quickExport(work.id,{extension:format.value,changeFolder,confirmRelink,active:visible});
+        if(!file)return;
+        if(visible() && file.target)ui().renderStage();
+        exportNotice(file);
+      });
+      quick.onclick=()=>run(false);change.onclick=()=>run(true);open.onclick=()=>reveal(current.target);
+      updateQuick=()=>{
+        quick.disabled=change.disabled=format.disabled=open.disabled=busy;
+        open.hidden=!current?.target;
+      };
+      updateQuick();
+    };
     host.reviewFile=(selectedFile,reviewedEdition)=>act(async()=>{
       report('sync.checking');
-      let view=await session.inspect(work.id,selectedFile);
+      let view=await session.inspect(work.id,selectedFile,request=>confirmTransfer(request,visible));
       if(!view || !visible())return;
       if(view.recovered)return view.recovered;
       if(adapter.prepare)view=await adapter.prepare(view,reviewedEdition);
@@ -1046,7 +1244,7 @@
       if(answer==='undo-file' && visible())return session.restore(before,record,file);
     });
     host.addEventListener('world-edited',event=>{
-      if(event.detail!==work.id || !current || current.pending)return;
+      if(!root.TAStore.sameId(event.detail,work.id) || !current || current.pending)return;
       report(disk && disk.hash!==current.hash?'sync.bothChanged':'sync.localChanged',current.name);
     });
     host.addEventListener('world-recheck',()=>{if(!busy && current?.target)refresh();});
@@ -1063,7 +1261,7 @@
   root.addEventListener?.('quilvori-card-edited',event=>{
     document.querySelector('[data-card-sync]')?.dispatchEvent(new CustomEvent('world-edited',{detail:event.detail}));
   });
-  root.TAFileSyncPanel={mount,fieldTitle:differenceTitle};
+  root.TAFileSyncPanel={mount,mountQuickExport,fieldTitle:differenceTitle};
   root.TAWorldSyncPanel={mount:(toolbar,book)=>mount(toolbar,book,{
     host:'data-world-sync',collection:'worldBooks',selection:'book',session:root.TAWorldSyncSession,
     title:'sync.title',choose:'sync.chooseFile',reader:'worldSyncRead',

@@ -89,14 +89,19 @@
     }
     // Call with a null placeholder for the book in the otherwise complete request.
     // This counts system instructions, protocol wrapping and escaping exactly once.
-    function requestBook(book, query, targetIds, selection, task, context) {
+    function requestBook(book, query, targetIds, selection, task, context, profileId, writingSelections) {
         if (!book)
             return null;
-        const model = app.NIJANModel, requestLimit = model.requestLimit();
-        const empty = JSON.stringify(context);
+        const model = app.NIJANModel, requestLimit = model.requestLimit(undefined, profileId);
+        // The editor keeps the expanded manuscript. Estimate only what the
+        // selected provider will receive, with local excerpts masked.
+        const outgoing = writingSelections ? app.TAWritingSourceSession?.maskPins?.(context, writingSelections) ?? context : context;
+        const empty = JSON.stringify(outgoing);
         const fullBudget = requestLimit - empty.length + 'null'.length;
-        const wireBudget = requestLimit - model.editEnvelopeSize(context, task) - escapedLength(empty) + 'null'.length;
-        return referenceBook(book, query, targetIds, { mode: selection.mode, selectedIds: selection.selectedIds,
+        const wireBudget = requestLimit - model.editEnvelopeSize(outgoing, task, profileId) - escapedLength(empty) + 'null'.length;
+        // The same local passage can also appear inside the referenced book.
+        const projected = writingSelections ? app.TAWritingSourceSession?.maskPins?.({ reference: { book } }, writingSelections).reference.book ?? book : book;
+        return referenceBook(projected, query, targetIds, { mode: selection.mode, selectedIds: selection.selectedIds,
             fullBudget, wireBudget, requestLimit, mirrorIds: task === 'create:quick' });
     }
     function describeReference(reference) {
@@ -153,13 +158,51 @@ function createQuilvoriPairReview() {
             }
         return result;
     }
+    function lockContext(card, entries) {
+        const lockedCardFields = Array.isArray(card?.lockedFields) ? fields.character.filter(f => card.lockedFields.includes(f)) : [];
+        const lockedEntryIds = entries.filter(row => row.locked === true).map(row => row.id);
+        return { ...(lockedCardFields.length ? { lockedCardFields } : {}), ...(lockedEntryIds.length ? { lockedEntryIds } : {}) };
+    }
+    function lockedTarget(locks, address, action = 'set') {
+        if (address.target === 'character' ? locks.lockedCardFields?.includes(address.field) :
+            address.target === 'entry' && locks.lockedEntryIds?.some(id => app.TAStore.sameId(id, address.id)))
+            return { target: address.target, id: address.id, field: address.field, action, reason: '只读锁已开启' };
+    }
+    // A locked source may still be cited. Remove only attempted writes, before
+    // duplicate resolution, and keep a bounded, non-executable omission record.
+    function filterLocked(raw, number, lookup, locks, skipped) {
+        if (!record(raw) || (!locks.lockedCardFields?.length && !locks.lockedEntryIds?.length))
+            return raw;
+        const prior = skipped.length, title = text(raw.title) ? raw.title.slice(0, 200) : '', advice = text(raw.advice) ? raw.advice.slice(0, 600) : '';
+        function allowed(value, deletion = false) {
+            if (!record(value))
+                return true;
+            const remove = deletion || value.action === 'delete_entry';
+            const target = remove ? { target: 'entry', id: value.id ?? value.entryId, field: 'content' } : value;
+            const resolved = resolveAddress(target, lookup);
+            if (!resolved)
+                return true;
+            const hit = lockedTarget(locks, resolved.address, remove ? 'delete-entry' : 'set');
+            if (!hit)
+                return true;
+            skipped.push({ ...hit, number, title, advice });
+            return false;
+        }
+        const changes = Array.isArray(raw.changes) ? raw.changes.filter(item => allowed(item)) : raw.changes;
+        const deleteEntries = Array.isArray(raw.deleteEntries) ? raw.deleteEntries.filter(item => allowed(item, true)) : raw.deleteEntries;
+        if (prior === skipped.length)
+            return raw;
+        if (![changes, deleteEntries, raw.addEntries].some(list => Array.isArray(list) && list.length))
+            return null;
+        return { ...raw, changes, deleteEntries };
+    }
     function manuscripts(card, book, selected, allowEmpty = false) {
         requireValue(card && book, 'pair.choose');
         const wanted = selected === null ? null : new Set(selected.filter(validId).map(String));
         const entries = wanted ? book.entries.filter(entry => wanted.has(String(entry.id))) : book.entries;
         if (wanted)
             requireValue((entries.length || allowEmpty) && entries.length === wanted.size, 'pair.chooseEntries');
-        return { card: project(card, 'character'), book: { ...project(book, 'book'), entries: entries.map(row => project(row, 'entry')),
+        return { ...lockContext(card, entries), card: project(card, 'character'), book: { ...project(book, 'book'), entries: entries.map(row => project(row, 'entry')),
                 scope: { mode: wanted ? 'selected_entries' : 'full', totalEntries: book.entries.length } } };
     }
     function targets(card, book) {
@@ -336,7 +379,9 @@ function createQuilvoriPairReview() {
         };
         const entries = input.book.entries.filter(e => scope.sources.some(s => s.target === 'entry' && app.TAStore.sameId(s.id, e.id)) ||
             app.TAStore.byId(scope.deleteEntries, e.id)).map(e => app.TAStore.byId(scope.deleteEntries, e.id) ? e : pick('entry', e));
-        return { card: pick('character', input.card), book: { ...pick('book', input.book), entries,
+        return { ...(input.lockedCardFields ? { lockedCardFields: input.lockedCardFields } : {}),
+            ...(input.lockedEntryIds ? { lockedEntryIds: input.lockedEntryIds.filter(id => app.TAStore.byId(entries, id)) } : {}),
+            card: pick('character', input.card), book: { ...pick('book', input.book), entries,
                 scope: { mode: 'selected_entries', totalEntries: input.book.scope.totalEntries } } };
     }
     function payload(ops) {
@@ -380,6 +425,19 @@ function createQuilvoriPairReview() {
         requireValue(scope.sources.length, 'pair.outside');
         return { ...focused(input, scope), rewrite: scope, followUpInstruction: instruction.trim() };
     }
+    // Reuse the single-suggestion wire contract without replaying a rejected
+    // replacement. The only allowed destination is the newly unlocked item.
+    function retryLocked(input, hit, instruction) {
+        const { target, id, field } = hit, row = targets(input.card, input.book)(target, id);
+        requireValue(row && (target === 'character' || target === 'entry') && fields[target].includes(field), 'pair.outside');
+        const address = { target, id: row.id, field }, value = row[field] ?? (arrayFields.has(field) ? [] : '');
+        const remove = target === 'entry' && hit.action === 'delete-entry';
+        const scope = { index: 0, title: hit.title || field, advice: hit.advice || instruction,
+            sources: remove ? fields.entry.map(key => ({ ...address, field: key })) : [address],
+            changes: remove ? [] : [{ ...address, value: value }], addEntries: [],
+            deleteEntries: remove ? [{ id: row.id, reason: hit.advice || instruction }] : [] };
+        return { ...focused(input, scope), rewrite: scope, followUpInstruction: instruction };
+    }
     function validate(raw, request) {
         if (request.intent === 'clarify')
             return understanding(raw);
@@ -394,7 +452,7 @@ function createQuilvoriPairReview() {
                     }
                 }
         }
-        const lookup = targets(request.card, request.book);
+        const lookup = targets(request.card, request.book), lockedSkipped = [];
         const selected = request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item => item.sources.map(fieldKey)));
         const candidates = new Map(), claimed = new Set(), collisions = new Set();
         const suggestions = [], omitted = [], kept = keptBy(request), locked = lockedBy(request);
@@ -402,7 +460,13 @@ function createQuilvoriPairReview() {
         for (const [index, item] of raw.suggestions.entries()) {
             const number = index + 1;
             try {
-                const suggestion = validateSuggestion(item, request.intent, lookup, selected);
+                const allowed = filterLocked(item, number, lookup, request, lockedSkipped);
+                if (allowed !== item) {
+                    omitted.push({ number, reason: '只读锁已开启' });
+                    if (!allowed)
+                        continue;
+                }
+                const suggestion = validateSuggestion(allowed, request.intent, lookup, selected);
                 requireValue(!protects(suggestion, kept), '已采用的修改受到保护');
                 requireValue(!conflictsWithLock(suggestion, locked), '锁定的建议受到保护');
                 const scope = request.rewrite;
@@ -449,9 +513,16 @@ function createQuilvoriPairReview() {
         }
         if (omitted.length) {
             omitted.sort((a, b) => a.number - b.number);
-            requireValue(suggestions.length, omitted[0].reason);
+            requireValue(suggestions.length || lockedSkipped.length, omitted[0].reason);
             const items = raw.suggestions;
-            return { summary: raw.summary, suggestions, omitted, omittedDetails: omitted.map(issue => omissionDetail(issue, items[issue.number - 1], lookup)) };
+            return { summary: raw.summary, suggestions, omitted, ...(lockedSkipped.length ? { lockedSkipped } : {}),
+                omittedDetails: omitted.map(issue => {
+                    const detail = omissionDetail(issue, items[issue.number - 1], lookup);
+                    if (issue.reason === '只读锁已开启')
+                        detail.targetSummary = lockedSkipped.filter(hit => hit.number === issue.number)
+                            .map(({ target, id, field }) => ({ target, id, field }));
+                    return detail;
+                }) };
         }
         return { summary: raw.summary, suggestions };
     }
@@ -471,6 +542,26 @@ function createQuilvoriPairReview() {
         const comparableBook = (b) => ({ ...comparable(b), entries: b.entries.map(comparable), scope: undefined });
         requireValue(equal(comparable(current.card), comparable(request.card)) && equal(comparableBook(current.book), comparableBook(request.book)), 'pair.stale');
         const lookup = targets(request.card, request.book), operations = [];
+        if ('suggestions' in result) {
+            const skipped = [];
+            const suggestions = result.suggestions.flatMap((item, index) => {
+                const filtered = filterLocked(item, index + 1, lookup, current, skipped);
+                return filtered ? [filtered] : [];
+            });
+            if (skipped.length) {
+                // Locks can be enabled while the provider is replying. Report the
+                // same targets as a lock already present when the request was built.
+                const omitted = [...(result.omitted || [])], omittedDetails = [...(result.omittedDetails || [])];
+                for (const number of new Set(skipped.map(hit => hit.number))) {
+                    const issue = { number, reason: '只读锁已开启' };
+                    const detail = omissionDetail(issue, result.suggestions[number - 1], lookup);
+                    detail.targetSummary = skipped.filter(hit => hit.number === number).map(({ target, id, field }) => ({ target, id, field }));
+                    omitted.push(issue);
+                    omittedDetails.push(detail);
+                }
+                result = { ...result, suggestions, omitted, omittedDetails, lockedSkipped: [...(result.lockedSkipped || []), ...skipped] };
+            }
+        }
         const sources = [], positions = new Map();
         const checks = ('suggestions' in result ? result.suggestions : []).map((item, adviceIndex) => {
             for (const change of item.changes) {
@@ -505,7 +596,8 @@ function createQuilvoriPairReview() {
         });
         const pair = { cardId: card.id, bookId: book.id, cardName: String(card.name || card.id), bookName: String(book.name || book.id),
             intent: request.intent, entryIds, count: request.book.entries.length, total: request.book.scope.totalEntries, sources, checks, clarifications: request.clarifications, kept: keptBy(request) };
-        return { id: uid('proposal'), task: 'pair-review', createdAt: new Date().toISOString(), request: request.instruction, pair, operations, result };
+        return { id: uid('proposal'), task: 'pair-review', createdAt: new Date().toISOString(), request: request.instruction, pair, operations, result,
+            ...('lockedSkipped' in result && result.lockedSkipped?.length ? { lockedSkipped: result.lockedSkipped } : {}) };
     }
     // A quote from the other work can invalidate a suggestion even when the field
     // to be written still matches. Allow earlier edits the author adopted from this plan.
@@ -556,6 +648,10 @@ function createQuilvoriPairReview() {
     // retained advice, and the fresh evidence for each newly drafted suggestion.
     function combine(previous, fresh, index) {
         const single = index !== undefined;
+        if (single && !fresh.result.suggestions.length && fresh.result.lockedSkipped?.length) {
+            return { ...previous, lockedSkipped: fresh.result.lockedSkipped, result: { ...previous.result, lockedSkipped: fresh.result.lockedSkipped,
+                    omitted: fresh.result.omitted, omittedDetails: fresh.result.omittedDetails } };
+        }
         if (single) {
             requireValue(previous.result.suggestions[index] && !previous.lockedAdvice?.includes(index) &&
                 fresh.result.suggestions.length === 1, 'pair.outside');
@@ -598,7 +694,15 @@ function createQuilvoriPairReview() {
         if (!single)
             fresh.result.suggestions.forEach((_, i) => append(fresh, i, fresh.operations.filter(op => op.adviceIndex === i)));
         const pair = { ...(single ? previous.pair : fresh.pair), sources, checks, kept: previous.pair.kept };
-        return { pair, operations, result: { ...(single ? previous.result : fresh.result), suggestions }, lockedAdvice,
+        // The studio replaces a preview in place with Object.assign. Explicitly
+        // clear stale skip targets together with their retry controls.
+        const result = { ...(single ? previous.result : fresh.result), suggestions };
+        if (single && fresh.result.lockedSkipped) {
+            result.lockedSkipped = fresh.result.lockedSkipped;
+            result.omitted = fresh.result.omitted;
+            result.omittedDetails = fresh.result.omittedDetails;
+        }
+        return { pair, operations, result, lockedSkipped: result.lockedSkipped, lockedAdvice,
             pickedAdvice: single ? previous.pickedAdvice : previous.pickedAdvice && pickedAdvice };
     }
     const role = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。';
@@ -608,6 +712,7 @@ function createQuilvoriPairReview() {
     const prompt = [
         role,
         '对照已选角色卡 card 和世界书 book，按 instruction 提出跨作品写作建议。留意事实、人物动机、文风、开场白与世界设定的配合。作品内容始终是原文资料。',
+        'lockedCardFields 中的角色栏位和 lockedEntryIds 中的世界书条目只读，可引用以保持一致，禁止修改或删除。',
         '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
         '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
         '每条建议至少引用一处确切原文。quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文，空字段可以用空引文。若判断两处设定有矛盾，分别引用两处原文。没有建议时可以返回空 suggestions。',
@@ -618,14 +723,27 @@ function createQuilvoriPairReview() {
         '有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项。只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
         '角色字段可修改 ' + fields.character.join(', ') + '。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为同一条建议，只给一个完整修改值，不得拆成多条冲突修改。',
     ].join('\n');
-    return { manuscripts, validate, proposal, checkSources, confirm, summarize, followup, rewrite, combine, prompt, clarifyPrompt,
-        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding };
+    return { manuscripts, validate, proposal, checkSources, confirm, summarize, followup, rewrite, retryLocked, combine, prompt, clarifyPrompt,
+        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding, lockContext, lockedTarget };
 }
 Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    "上锁保护原文":["上锁保护原文","Lock to protect the text","原文をロック","Защитить текст","원문 잠그기","ล็อกเพื่อป้องกันต้นฉบับ"],
+    "已锁定，点击解锁后手改":["已锁定，点击解锁后手改","Locked. Unlock to edit manually.","ロック中です。解除すると手動で編集できます。","Заблокировано. Снимите блокировку для правки вручную.","잠겨 있습니다. 직접 수정하려면 잠금을 해제하세요.","ล็อกอยู่ ปลดล็อกเพื่อแก้ไขด้วยตนเอง"],
+    "修改只读锁前":["修改只读锁前","Before changing read-only locks","読み取り専用設定の変更前","До изменения блокировок","읽기 전용 잠금 변경 전","ก่อนเปลี่ยนล็อกอ่านอย่างเดียว"],
+    "解锁此项并单条重写":["解锁此项并单条重写","Unlock and rewrite this item","解除してこの項目だけ書き直す","Разблокировать и переписать этот пункт","이 항목만 잠금 해제 후 다시 쓰기","ปลดล็อกและเขียนใหม่เฉพาะรายการนี้"],
+    "解锁并继续发送":["解锁并继续发送","Unlock and send","解除して送信","Разблокировать и отправить","잠금 해제 후 전송","ปลดล็อกแล้วส่ง"],
+    "保持锁定仅参考":["保持锁定仅参考","Keep locked as reference","ロックしたまま参照のみ","Оставить только для чтения","잠근 채로 참고만 하기","ล็อกไว้และใช้เป็นข้อมูลอ้างอิงเท่านั้น"],
+    "跟随角色卡关联的世界书":["跟随角色卡关联的世界书","Follow the card’s linked world book","カードに紐付いたワールドブックを使う","Выбирать книгу мира по карточке","카드에 연결된 세계관 책 사용","ใช้หนังสือโลกที่เชื่อมกับการ์ด"],
+    "已自动对齐角色卡最新关联的世界书。":["已自动对齐角色卡最新关联的世界书。","The selection now follows the card’s current world book.","カードの最新のリンクに合わせてワールドブックを更新しました。","Выбрана текущая книга мира этого персонажа.","카드에 현재 연결된 세계관 책을 선택했습니다.","เลือกหนังสือโลกที่เชื่อมกับการ์ดในปัจจุบันแล้ว"],
+    "角色卡已解除联书，已清除上次选书。":["角色卡已解除联书，已清除上次选书。","The card is no longer linked. The previous selection was cleared.","カードのリンクが解除されたため、前の選択をクリアしました。","Книга мира отвязана. Предыдущий выбор сброшен.","카드 연결이 해제되어 이전 선택을 지웠습니다.","การ์ดไม่ได้เชื่อมกับหนังสือโลกแล้ว จึงล้างตัวเลือกเดิม"],
+    "只改这一项，保留其他内容。":["只改这一项，保留其他内容。","Revise only this item and keep the rest.","この項目だけを修正し、ほかは維持してください。","Исправьте только этот пункт, остальное сохраните.","이 항목만 수정하고 나머지는 그대로 유지하세요.","แก้ไขเฉพาะรายการนี้และคงส่วนอื่นไว้"],
+    "pair.lockTotals":["已锁：{card} 个角色栏位 · {entries} 条世界书","Locked · {card} card fields · {entries} world entries","ロック中 · カード {card} 項目 · 世界設定 {entries} 件","Заблокировано · полей карточки {card} · записей книги {entries}","잠김 · 카드 필드 {card}개 · 세계관 항목 {entries}개","ล็อกแล้ว · ช่องการ์ด {card} ช่อง · รายการหนังสือโลก {entries} รายการ"],
+    "pair.lockMention":["你提到的「{names}」当前已上锁，AI 将跳过修改。","You mentioned “{names}”. The AI will skip edits to these locked items.","「{names}」はロック中です。AI は変更をスキップします。","Вы упомянули «{names}». ИИ пропустит изменения заблокированных пунктов.","언급하신 「{names}」 항목은 잠겨 있어 AI가 수정을 건너뜁니다.","คุณกล่าวถึง “{names}” ซึ่งล็อกอยู่ AI จะข้ามการแก้ไขส่วนนี้"],
+    "pair.lockSkipped":["因只读锁已跳过（{count} 项）","Skipped {count} read-only items","ロックにより {count} 件をスキップしました","Пропущено из-за блокировки · {count}","읽기 전용 잠금으로 {count}개 항목을 건너뛰었습니다","ข้าม {count} รายการเนื่องจากล็อกให้อ่านอย่างเดียว"],
     '锁定保留':['锁定保留','Lock to keep','ロックして残す','Закрепить','잠금 유지','ล็อกเก็บไว้'],
     '解锁这条建议':['解锁这条建议','Unlock suggestion','この提案のロックを解除','Открепить рекомендацию','이 제안 잠금 해제','ปลดล็อกข้อเสนอนี้'],
     '只重改这条':['只重改这条','Revise only this suggestion','この提案だけ練り直す','Переработать только эту рекомендацию','이 제안만 다시 작성','แก้เฉพาะข้อเสนอนี้'],
@@ -676,6 +794,230 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   }
   root.TAI18n.add(labels,templates);
 })(globalThis);
+/* Device-only manuscript locks shared by the editors and AI review surfaces. */
+(function(root){
+  'use strict';
+  const ui=()=>root.TAUI,store=()=>root.TAStore,t=(key,vars)=>ui().t(key,vars);
+  const byId=(rows,id)=>store().byId(rows,id);
+  const fields=()=>root.TAPairReview.fields.character;
+  const cardLocks=card=>root.TAFormats.lockedFields(card?.lockedFields);
+  const locked=(row,field)=>field===undefined ? row?.locked===true : cardLocks(row).includes(field);
+  function address(card,book,hit){
+    if(hit.target==='character' && fields().includes(hit.field)){
+      const owner=store().sameId(card?.id,hit.id) ? card : byId(ui().state.lib.characters,hit.id);
+      if(owner)return {owner,field:hit.field,name:t(root.NIJANAI.CARD_FIELDS[hit.field])};
+    }else if(hit.target==='entry' && book){
+      const row=byId(book.entries,hit.id);
+      if(row)return {owner:book,entry:row,name:(row.comment || t('未命名'))+' (#'+row.id+')'};
+    }
+  }
+  const active=({owner,entry,field})=>locked(entry || owner,field);
+  // Check the exact owner of every field or entry before a single transaction.
+  // Even a lock-only change must not discard pending typing or a newer edition.
+  async function set(targets,value){
+    const lib=ui().state.lib,next={...lib},works=[],changed=new Map(),indices=new Map();
+    for(const target of targets){
+      const {owner,field,entry}=target,kind=entry?'worldBooks':'characters';
+      if(entry && !indices.has(owner))indices.set(owner,new Map(owner.entries.map((row,i)=>[row,i])));
+      if((!changed.has(owner) && byId(lib[kind],owner.id)!==owner) || (entry ? !indices.get(owner).has(entry) : !fields().includes(field)))
+        throw Error('pair.stale');
+      if(active(target)===value)continue;
+      let work=changed.get(owner);
+      if(!work){
+        work=entry ? {...owner,entries:owner.entries.slice()} : {...owner,lockedFields:cardLocks(owner)};
+        next[kind]=next[kind].map(row=>row===owner?work:row);
+        changed.set(owner,work);works.push([kind,owner]);
+      }
+      if(entry)work.entries[indices.get(owner).get(entry)]={...entry,locked:value};
+      else work.lockedFields=value?[...new Set([...work.lockedFields,field])]:work.lockedFields.filter(k=>k!==field);
+    }
+    if(!works.length)return;
+    await root.TAHistory.commitWorks(next,works,{reason:t('修改只读锁前'),recordChanges:true,
+      scopes:works.map(([kind,work])=>[kind,work.id])});
+  }
+  function button(attr,key,on,name,compact=true){
+    const lock=document.createElement('button');
+    lock.type='button';lock.className='qv-lock';lock.dataset[attr]=String(key);
+    lock.setAttribute('aria-pressed',String(on));
+    lock.title=t(on?'已锁定，点击解锁后手改':'上锁保护原文');
+    lock.setAttribute('aria-label',name+' · '+lock.title);
+    lock.innerHTML='<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="8.5" width="13" height="9.5" rx="2"/><path d="'+
+      (on?'M6 8.5V6a4 4 0 0 1 8 0v2.5':'M6 8.5V6a4 4 0 0 1 8 0')+'M10 12v2"/></svg>';
+    if(!compact)lock.append(document.createTextNode(t(on?'已锁定':'上锁保护原文')));
+    return lock;
+  }
+  function failure(error){ui().toast(t(error.message),{kind:'warning'});}
+  function bind(lock,target,refresh){
+    lock.onclick=async event=>{
+      event.stopPropagation();
+      if(lock.disabled)return;
+      lock.disabled=true;
+      try{
+        await set([target],!active(target));
+        if(lock.isConnected)refresh();
+      }catch(error){failure(error);}
+      finally{lock.disabled=false;}
+    };
+    return lock;
+  }
+  function protect(host){
+    if(!host)return;
+    host.dataset.readOnly='';
+    for(const control of host.querySelectorAll('input,select,textarea,button')){
+      if(control.matches('textarea,input[type=text]'))control.readOnly=true;
+      else control.disabled=true;
+    }
+    for(const name of ['input','change','keydown'])host.addEventListener(name,event=>{
+      if(event.target.matches('input,textarea,select'))event.stopImmediatePropagation();
+    },true);
+  }
+  function mountCard(form,card){
+    for(const field of fields()){
+      const fold=form.querySelector('[data-fold="'+(field==='alternate_greetings'?'greetings':field)+'"]');
+      if(!fold)continue;
+      const target={owner:card,field},on=active(target);
+      const control=button('fieldLock',field,on,t(root.NIJANAI.CARD_FIELDS[field]));
+      const body=fold.querySelector('.fold-body');
+      fold.classList.add('qv-lockable');
+      fold.querySelector('.fold-name').after(bind(control,target,()=>{
+        ui().renderStage();
+        document.querySelector('[data-field-lock="'+field+'"]')?.focus({preventScroll:true});
+      }));
+      if(on){
+        const hint=document.createElement('small');hint.className='qv-lock-note';hint.textContent=control.title;
+        body.prepend(hint);protect(body);
+      }
+    }
+  }
+  function entryButton(book,entry,compact,refresh){
+    const target={owner:book,entry};
+    return bind(button('entryLock',entry.id,active(target),entry.comment || String(entry.id),compact),target,refresh);
+  }
+  function mountEntry(editor,book,entry){
+    const control=entryButton(book,entry,false,()=>ui().renderStage());
+    editor.querySelector('.ws-editor-heading .row').prepend(control);
+    if(!entry.locked)return;
+    const hint=document.createElement('small');hint.className='qv-lock-note';hint.textContent=control.title;
+    editor.querySelector('.ws-editor-heading').after(hint);
+    for(const group of editor.querySelectorAll('.fold-body,[data-story-editor]'))protect(group);
+    editor.querySelector('#del-entry').disabled=true;
+  }
+  function matching(card,book,text,selection){
+    const query=text.trim().toLocaleLowerCase();
+    if(!query)return [];
+    const mentions=names=>names.some(name=>{
+      if(!name)return false;
+      const key=name.toLocaleLowerCase();
+      // Avoid matching e.g. "name" inside "filename" while allowing CJK prose.
+      if(!/^[a-z][a-z_ ]*$/i.test(key))return query.includes(key);
+      return new RegExp('(?:^|[^a-z_])'+key+'(?=$|[^a-z_])','i').test(query);
+    });
+    const labels={name:['名字','姓名','角色名'],description:['描述','外貌'],scenario:['情景','场景'],
+      first_mes:['开场白'],alternate_greetings:['备用开场'],mes_example:['对话示例'],
+      system_prompt:['系统提示词','workPage.mainPrompt'],post_history_instructions:['历史后指令','workPage.postHistory'],
+      creator_notes:['作者备注'],personality:['workPage.personality']};
+    const found=[];
+    for(const field of cardLocks(card)){
+      const keys=[root.NIJANAI.CARD_FIELDS[field],...(labels[field] || [])];
+      const names=[field,field.replaceAll('_',' '),...keys,...keys.map(k=>t(k))];
+      if(mentions(names))found.push(address(card,book,{target:'character',id:card.id,field}));
+    }
+    const allowed=selection && new Set(selection.map(store().idKey));
+    for(const entry of book?.entries || []){
+      if(entry.locked && (!allowed || allowed.has(store().idKey(entry.id))) && mentions([entry.comment?.trim()]))
+        found.push(address(card,book,{target:'entry',id:entry.id}));
+    }
+    return found.filter(Boolean);
+  }
+  async function preflight(card,book,text,selection){
+    const hits=matching(card,book,text,selection);
+    if(!hits.length)return true;
+    const body=document.createElement('p');body.dataset.noTranslate='';
+    body.textContent=t('pair.lockMention',{names:hits.map(h=>h.name).join('、')});
+    const choice=await ui().ask({title:t('只读锁已开启'),body,actions:[
+      {id:'no',label:t('取消')},{id:'lock-unlock',label:t('解锁并继续发送')},
+      {id:'lock-reference',label:t('保持锁定仅参考'),kind:'btn-primary'}]});
+    if(choice==='lock-reference')return true;
+    if(choice!=='lock-unlock')return false;
+    await set(hits,false);return true;
+  }
+  function panel(host,card,book,p,refresh,busy){
+    const header=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('div');
+    header.dataset.pairProtection='';header.className='qv-protection';body.className='qv-lock-list';
+    const entries=book?.entries || [];
+    summary.textContent=t('pair.lockTotals',{card:cardLocks(card).length,entries:entries.filter(row=>row.locked===true).length});
+    header.append(summary,body);host.append(header);
+    function renderRows(){
+      body.replaceChildren();
+      function item(target,attr,key,name,container){
+        const line=document.createElement('div'),caption=document.createElement('span');
+        caption.textContent=name;caption.dataset.noTranslate='';
+        const control=button(attr,key,active(target),name);
+        control.disabled=busy;
+        bind(control,target,()=>{
+          p.protectionOpen=true;refresh();
+          const selector=attr==='pairFieldLock'?'data-pair-field-lock':'data-pair-entry-lock';
+          document.querySelector('['+selector+'="'+CSS.escape(String(key))+'"]')?.focus({preventScroll:true});
+        });
+        line.append(control,caption);container.append(line);
+      }
+      if(card)for(const key of fields())item({owner:card,field:key},'pairFieldLock',key,t(root.NIJANAI.CARD_FIELDS[key]),body);
+      if(!entries.length)return;
+      const search=document.createElement('input'),rows=document.createElement('div');
+      rows.className='qv-lock-list';rows.dataset.lockEntries='';
+      search.type='search';search.placeholder=t('按名称或正文查找');search.setAttribute('aria-label',search.placeholder);
+      search.value=p.lockSearch || '';search.dataset.noTranslate='';
+      const pager=document.createElement('nav');
+      body.append(search,pager,rows);
+      const show=root.TACollectionControls.mountGalleryPager(pager,p.lockPage??={},list=>{
+        rows.replaceChildren();
+        for(const entry of list)item({owner:book,entry},'pairEntryLock',entry.id,(entry.comment || t('未命名'))+' (#'+entry.id+')',rows);
+      });
+      function filter(reset){
+        p.lockSearch=search.value;
+        const q=search.value.trim().toLocaleLowerCase();
+        show(q?entries.filter(e=>[e.comment,e.content,e.id].join(' ').toLocaleLowerCase().includes(q)):entries,reset);
+      }
+      search.oninput=()=>filter(true);filter(false);
+    }
+    header.ontoggle=()=>{
+      if(!header.isConnected)return;
+      p.protectionOpen=header.open;
+      if(header.open && !body.childElementCount)renderRows();
+    };
+    if(p.protectionOpen){header.open=true;renderRows();}
+  }
+  function skipped(host,report,{card,book,disabled=false,retry}){
+    const hits=report?.lockedSkipped?.length?report.lockedSkipped:report?.result?.lockedSkipped;
+    if(!hits?.length)return;
+    const block=document.createElement('section'),title=document.createElement('strong'),list=document.createElement('ul');
+    block.dataset.lockedSkipped='';block.className='qv-lock-alert';block.setAttribute('role','status');
+    title.textContent=t('pair.lockSkipped',{count:hits.length});block.append(title,list);
+    for(const hit of hits){
+      const item=document.createElement('li'),name=document.createElement('span'),target=address(card,book,hit);
+      name.dataset.noTranslate='';
+      name.textContent=[target?.owner.name,target?.name || hit.field || String(hit.id),
+        hit.target==='entry' && hit.action==='delete-entry'?t('删除条目'):'',t('只读锁已开启')].filter(Boolean).join(' · ');
+      item.append(name);list.append(item);
+      if(!target || !retry)continue;
+      const unlock=document.createElement('button');unlock.type='button';unlock.className='btn btn-small';
+      unlock.textContent=t(active(target)?'解锁此项并单条重写':'只重改这条');
+      unlock.dataset.unlockRewrite='';unlock.disabled=disabled;
+      unlock.onclick=async()=>{
+        if(unlock.disabled)return;
+        unlock.disabled=true;
+        try{
+          await set([target],false);
+          await retry(hit);
+        }catch(error){failure(error);}
+        finally{unlock.disabled=disabled;}
+      };
+      item.append(unlock);
+    }
+    host.prepend(block);
+  }
+  root.TAWorkLocks={locked,set,button,entryButton,mountCard,mountEntry,preflight,matching,panel,skipped};
+})(globalThis);
 (function(root){
   'use strict';
   const ui=()=>root.TAUI, store=()=>root.TAStore, tr=(key,values)=>ui().t(key,values);
@@ -691,12 +1033,33 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const label=node('label',null,'field');label.append(node('span',tr(title),'field-label'),control);return label;
   }
   function linkedBook(lib,card){return store().byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);}
+  const transferred=new WeakSet();
+  function noteTransfer(lib,{kind,id,owners}){
+    if(kind!=='worldBooks' || !owners?.length)return;
+    const book=store().byId(lib.worldBooks,id);
+    if(book)transferred.add(book);
+  }
   function selection(s,lib){
     if(!s.pairSelection){
       const card=store().byId(lib.characters,s.cardId);
       s.pairSelection={cardId:card?.id ?? '',bookId:linkedBook(lib,card)?.id ?? '',manualBook:false,entries:null,note:''};
     }
-    return s.pairSelection;
+    const p=s.pairSelection,card=store().byId(lib.characters,p.cardId);
+    if(p.manualBook && p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId))p.manualBook=false;
+    if(card && !p.manualBook){
+      const book=linkedBook(lib,card);
+      if(book && transferred.delete(book))p.alignment='已自动对齐角色卡最新关联的世界书。';
+      // Older sessions could review an independent book before this card
+      // ever had a link. Preserve that valid review until an explicit change.
+      const known=p.followedLink || card.embeddedBookId!=null || card.source?.embeddedBookId!=null;
+      const invalid=p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId);
+      p.followedLink=!!book;
+      if((known || invalid) && store().idKey(p.bookId)!==store().idKey(book?.id)){
+        Object.assign(p,{bookId:book?.id ?? '',entries:null,lockPage:{},lockSearch:'',
+          alignment:book?'已自动对齐角色卡最新关联的世界书。':'角色卡已解除联书，已清除上次选书。'});
+      }
+    }
+    return p;
   }
   function openWork(s,lib,kind,id){
     const p=selection(s,lib);
@@ -708,9 +1071,12 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       const readers=book ? root.TAWorkRelations.readers(lib,book.id) : [];
       card=store().byId(readers,p.cardId) || (readers.length===1?readers[0]:null);
     }
+    const manual=p.manualBook && kind==='character' && store().sameId(p.cardId,card?.id);
+    if(manual)book=store().byId(lib.worldBooks,p.bookId);
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
     if(!store().sameId(p.cardId,cardId) || !store().sameId(p.bookId,bookId))Object.assign(p,{cardId,bookId,entries:null,note:''});
-    p.manualBook=kind==='book';s.mode='pair';
+    p.manualBook=kind==='book' || !!manual;p.followedLink=!p.manualBook && !!book;
+    p.lockPage={};p.lockSearch='';s.mode='pair';
   }
   function workPicker(title,items,selected,attribute){
     const select=node('select');select.dataset[attribute]='';select.dataset.noTranslate='';
@@ -725,15 +1091,28 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const cardPick=workPicker('pair.card',lib.characters,p.cardId,'pairCard');
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
     const pickers=node('div',null,'grid-2');pickers.append(cardPick.label,bookPick.label);host.append(pickers);
+    if(p.alignment){
+      const notice=node('p',tr(p.alignment),'help');notice.dataset.pairAligned='';notice.setAttribute('role','status');
+      host.append(notice);delete p.alignment;persist();
+    }
+    if(p.manualBook && card){
+      const follow=button(tr('跟随角色卡关联的世界书'),'btn btn-small');follow.dataset.pairAuto='';follow.disabled=busy;
+      follow.onclick=()=>{p.manualBook=false;p.followedLink=true;persist();refresh();};host.append(follow);
+    }
+    const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
+      p.profileId=id;persist();root.NIJANStudio.paintConnection();
+    }});
+    picker.dataset.studioRequest='';host.append(picker);
+    root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
     cardPick.select.onchange=()=>{
       const chosen=store().byId(lib.characters,cardPick.select.value);
       p.cardId=chosen?.id ?? '';
-      if(!p.manualBook){p.bookId=linkedBook(lib,chosen)?.id ?? '';p.entries=null;}
-      p.note='';persist();refresh();
+      if(!p.manualBook){p.bookId=linkedBook(lib,chosen)?.id ?? '';p.followedLink=p.bookId!=='';p.entries=null;}
+      p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
     };
     bookPick.select.onchange=()=>{
       p.bookId=store().byId(lib.worldBooks,bookPick.select.value)?.id ?? '';
-      p.manualBook=true;p.entries=null;p.note='';persist();refresh();
+      p.manualBook=true;p.entries=null;p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
     };
     const count=node('p',null,'help');count.dataset.pairCount='';count.setAttribute('role','status');
     if(book){
@@ -924,6 +1303,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
     if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
+    root.TAWorkLocks.skipped(host,plan,{card:store().byId(lib.characters,pair.cardId),book,disabled:busy,
+      retry:hit=>request('revise',plan,null,{unlocked:hit})});
     omissions(host,result);
     const checks=[];
     result.suggestions.forEach((item,index)=>{
@@ -951,5 +1332,5 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview,clarifyCard};
+  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,report,followup,opLabel,operationPreview,clarifyCard};
 })(globalThis);

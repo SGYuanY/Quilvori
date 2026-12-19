@@ -18,7 +18,8 @@
     return ui.t(owner.kind==='characters'?'角色卡':'世界书')+' · '+(work?.name || ui.t('未命名'))+' (#'+owner.id+')';
   }
   function withWork(kind,id,task){
-    const key='quilvori-'+kind+'-sync-'+JSON.stringify(id);
+    // Web Locks and the fallback queue share IndexedDB's logical work ID.
+    const key='quilvori-'+kind+'-sync-'+JSON.stringify(root.TAStore.idKey(id));
     if(root.navigator?.locks?.request)return root.navigator.locks.request(key,task);
     const job=(active.get(key) || Promise.resolve()).catch(()=>{}).then(task);
     active.set(key,job);

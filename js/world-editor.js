@@ -128,6 +128,7 @@
     if (bookActions && moreTrigger) bookActions.append(moreTrigger);
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
+    root.TAFileSyncPanel.mountQuickExport(toolbar,book,'worldBooks');
     root.TAWorkPage.editorLinks(toolbar,'book',book);
     stage.querySelector('#lore-group-by').onchange = (event) => { UI.state.loreGroupBy = event.target.value; UI.renderStage(); };
     stage.querySelector('#book-select').onchange = (event) => root.TASearch.open({kind:'book',id:event.target.value,field:'name',selectOnly:true});
@@ -185,7 +186,7 @@
       paintEditor();
     },id=>{
       const item = Store.byId(book.entries,id);
-      if (!item) return;
+      if (!item || item.locked===true) return;
       enableEntry(item,item.enabled===false,item.enabled);
       UI.markDirty('worldBooks',book.id); directory.edit(item);
       if (Store.sameId(id,UI.state.sel.entry)) paintEditor();
@@ -226,6 +227,7 @@
         book, entry:current,
         onChange(nextRule,expected) {
           const live = Store.byId(UI.state.lib.worldBooks,book.id);
+          if(current.locked===true)throw Error('只读锁已开启');
           if (live !== book || Store.byId(live.entries,current.id) !== current ||
               !Store.sameValue(current.stExtensions?.quilvori_story,expected)) throw new Error('story.changed');
           const before = current.stExtensions, after = {...before};
@@ -260,6 +262,7 @@
       };
       mountChips(editor.querySelector('#keys'), current.keys, '主关键词', chipChange('keys'),['worldBooks',book.id]);
       mountChips(editor.querySelector('#keys2'), current.secondaryKeys, '次关键词', chipChange('secondaryKeys'),['worldBooks',book.id]);
+      root.TAWorkLocks.mountEntry(editor,book,current);
       UI.mountLengths(editor);
       if (root.TAI18n) root.TAI18n.localize(editor);
       editor.querySelector('#dup-entry').onclick = () => {
@@ -323,6 +326,7 @@
       const lib = UI.state.lib, edited = structuredClone(book);
       const entry = Store.byId(edited.entries,id);
       if (!entry?.constant || !keys.length) return;
+      if(entry.locked===true){UI.toast(UI.t('已锁定，点击解锁后手改'),{kind:'warning'});return;}
       const oldKeys=entry.keys,oldConstant=entry.constant;
       entry.keys = keys; entry.constant = false;
       const next = {...lib,worldBooks:lib.worldBooks.map(row=>Store.sameId(row.id,book.id) ? edited : row)};

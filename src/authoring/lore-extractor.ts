@@ -56,7 +56,13 @@
   type Factories={card:()=>ExtractWork; book:(name:string)=>Book; entry:()=>LibraryEntry};
   function plan(lib:Library, selection:Selection, make:Factories) {
     const {fields,entries}=selection;
-    if (selection.card) common.current(lib.characters,selection.card);
+    if (selection.card) {
+      const current=common.current(lib.characters,selection.card);
+      const locks=Array.isArray(current.lockedFields)?current.lockedFields:[];
+      const lockedSkipped=Object.keys(fields).filter(field=>locks.includes(field)).map(field=>
+        ({target:'character',id:current.id,field,action:'set',reason:'只读锁已开启'}));
+      if(lockedSkipped.length)throw Object.assign(new Error('只读锁已开启'),{lockedSkipped});
+    }
     if (selection.book) common.current(lib.worldBooks,selection.book);
     const next={...lib}, targets:[string,ExtractWork][]=[];
     let book:Book|undefined, card:ExtractWork|undefined;

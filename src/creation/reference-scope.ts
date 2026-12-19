@@ -9,8 +9,9 @@
     requestLimit?: number; mirrorIds?: boolean};
   const app = globalThis as unknown as {
     TAStore: {sameId(a: unknown, b: unknown): boolean};
+    TAWritingSourceSession?: {maskPins?<T>(input:T,selections:unknown):T};
     TAContext: {estimate(value: string): {chars: number; tokens: number}};
-    NIJANModel: {requestLimit(): number; editEnvelopeSize(context: unknown, task: string): number};
+    NIJANModel: {requestLimit(tokens?:number,profileId?:string): number; editEnvelopeSize(context: unknown, task: string,profileId?:string): number};
     TAReferenceScope: unknown;
   };
   const includes = (ids: Id[], id: Id) => ids.some(value => app.TAStore.sameId(value, id));
@@ -102,13 +103,18 @@
   // Call with a null placeholder for the book in the otherwise complete request.
   // This counts system instructions, protocol wrapping and escaping exactly once.
   function requestBook(book: Book | null, query: string, targetIds: Id[], selection: Selection,
-                       task: string, context: unknown) {
+                       task: string, context: unknown, profileId?:string, writingSelections?:unknown) {
     if (!book) return null;
-    const model = app.NIJANModel, requestLimit = model.requestLimit();
-    const empty = JSON.stringify(context);
+    const model = app.NIJANModel, requestLimit = model.requestLimit(undefined,profileId);
+    // The editor keeps the expanded manuscript. Estimate only what the
+    // selected provider will receive, with local excerpts masked.
+    const outgoing=writingSelections ? app.TAWritingSourceSession?.maskPins?.(context,writingSelections) ?? context : context;
+    const empty = JSON.stringify(outgoing);
     const fullBudget = requestLimit - empty.length + 'null'.length;
-    const wireBudget = requestLimit - model.editEnvelopeSize(context, task) - escapedLength(empty) + 'null'.length;
-    return referenceBook(book, query, targetIds, {mode:selection.mode, selectedIds:selection.selectedIds,
+    const wireBudget = requestLimit - model.editEnvelopeSize(outgoing, task, profileId) - escapedLength(empty) + 'null'.length;
+    // The same local passage can also appear inside the referenced book.
+    const projected=writingSelections ? app.TAWritingSourceSession?.maskPins?.({reference:{book}},writingSelections).reference.book ?? book : book;
+    return referenceBook(projected, query, targetIds, {mode:selection.mode, selectedIds:selection.selectedIds,
       fullBudget, wireBudget, requestLimit, mirrorIds:task === 'create:quick'});
   }
 

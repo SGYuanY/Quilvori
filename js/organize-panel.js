@@ -37,25 +37,31 @@
     if (session.kind === 'character') {
       const card = byId(UI().state.lib.characters,session.cardId);
       if (!card) throw new Error(tr('先有一张角色卡'));
-      return { card: O().cardInput(card), fields: O().FIELDS.slice(), instruction: session.instruction.trim() };
+      return { card: O().cardInput(card), ...AI().lockContext(card,null), fields: O().FIELDS.slice(), instruction: session.instruction.trim() };
     }
-    return { book: worldEntries(session), options: { renameAll: session.renameAll, keywords: session.keywords, changeActivation: session.changeActivation }, instruction: session.instruction.trim() };
+    const book=worldEntries(session);
+    return { book, ...AI().lockContext(null,book), options: { renameAll: session.renameAll, keywords: session.keywords, changeActivation: session.changeActivation }, instruction: session.instruction.trim() };
   }
   function selectedPlan(session) {
     if (!session.result || session.applied) return null;
     const result = session.kind === 'character' ? { moves: session.result.moves.filter((_, index) => session.selected.has(String(index))) } : { entries: session.result.entries.filter((entry) => session.selected.has(idKey(entry.id))) };
     return AI().proposal(UI().state.lib, session.task, result, session.context);
   }
-  async function generate(session) {
+  async function generate(session,only) {
     if (session.busy) return;
     if (!root.NIJANModel.configured()) { session.status = tr('先在设置里连接模型，并选一个。'); render(); return; }
-    try { session.context = makeContext(session); }
+    try {
+      session.context = makeContext(only?.target==='entry'?{...session,entryId:only.id,scope:'current'}:session);
+      if(only)session.context.instruction+='\n'+tr('只改这一项，保留其他内容。')+' '+only.field;
+    }
     catch (error) { session.status = error.message; render(); return; }
     session.busy = true; session.error = false; session.result = null; session.plan = null; session.applied = false;
     session.status = tr('正在整理，原稿还没有改动。'); const controller = new AbortController(); session.controller = controller; render();
     try {
       const result = await root.NIJANModel.runTask(session.task, session.context, { label: session.kind === 'character' ? tr('角色卡整理分栏') : tr('世界书条目整理'), signal: controller.signal });
       if (controller.signal.aborted || session.controller !== controller) return;
+      if(only?.target==='character' && result.moves.some(move=>move.from!==only.field && move.to!==only.field))
+        throw Error('pair.outside');
       session.result = result;
       session.selected = new Set(session.kind === 'character' ? result.moves.map((_, index) => String(index)) : result.entries.map((entry) => idKey(entry.id)));
       session.plan = selectedPlan(session);
@@ -68,13 +74,17 @@
   async function apply(session) {
     try {
       const plan = selectedPlan(session);
+      if(plan?.lockedSkipped?.length){session.plan=plan;render();return;}
       if (!plan?.operations.length) return;
       const receipt = await root.TAHistory.apply(plan);
       session.receipt = receipt; session.receiptPlan = plan; session.applied = true; session.plan = plan;
       session.error = false; session.status = tr('整理已应用，可以撤销。'); UI().renderStage(); render();
       const savedReceipt = receipt;
       UI().toast(tr('整理已应用，可以撤销。'), { kind: 'success', action: { label: tr('撤销'), onClick: () => undo(session, savedReceipt) } });
-    } catch (error) { session.error = true; session.status = tr(error.message); render(); }
+    } catch (error) {
+      if(error.lockedSkipped && session.plan)session.plan.lockedSkipped=error.lockedSkipped;
+      session.error = true; session.status = tr(error.message); render();
+    }
   }
   async function undo(session, receipt = session.receipt) {
     try {
@@ -110,6 +120,14 @@
     const name = card ? byId(UI().state.lib.characters,session.cardId)?.name : byId(UI().state.lib.worldBooks,session.bookId)?.name;
     host().innerHTML = `<section class="modal paper organize-modal" role="dialog" aria-modal="true" aria-labelledby="organize-title"><header class="organize-heading"><div><p class="ws-address" data-no-translate>${esc(name || '')}</p><h3 id="organize-title">${esc(tr(title))}</h3></div><button class="ws-icon-button" type="button" data-organize-close aria-label="${esc(tr('关闭'))}">${root.TAWorkspace.icon('close')}</button></header><p class="organize-intro">${esc(tr(card ? '把混在一起的设定放回合适的栏位。只搬原文，未归类的内容留在原栏，可选栏位可以留白。' : '给未命名条目起名，按内容分类，并补充准确的触发词。正文不参与修改，常驻条目可以没有关键词。'))}</p><details class="organize-settings" ${session.result ? '' : 'open'}><summary>${esc(tr('整理设置'))}</summary><div class="organize-controls">${card ? '' : `<label class="field"><span class="field-label">${esc(tr('整理范围'))}</span><select data-organize-scope ${session.busy ? 'disabled' : ''}>${[['current', '当前条目'], ['attention', '未命名或缺少触发词的条目'], ['all', '当前世界书全部条目']].filter(([value]) => value !== 'current' || session.entryId!=null).map(([value, label]) => `<option value="${value}" ${session.scope === value ? 'selected' : ''}>${esc(tr(label))}</option>`).join('')}</select></label><fieldset ${session.busy ? 'disabled' : ''}><legend>${esc(tr('这次允许整理'))}</legend><label class="check"><input type="checkbox" data-organize-option="keywords" ${session.keywords ? 'checked' : ''}>${esc(tr('补充主关键词'))}</label><label class="check"><input type="checkbox" data-organize-option="renameAll" ${session.renameAll ? 'checked' : ''}>${esc(tr('也可调整已有条目名'))}</label><label class="check"><input type="checkbox" data-organize-option="changeActivation" ${session.changeActivation ? 'checked' : ''}>${esc(tr('允许建议调整常驻方式'))}</label></fieldset>`}<label class="field"><span class="field-label">${esc(tr('整理偏好（可选）'))}</span><textarea rows="2" data-organize-instruction ${session.busy ? 'disabled' : ''} placeholder="${esc(tr(card ? '例如：能力和身世留在描述，行为习惯放进性格。' : '例如：优先用人物全名和别名触发，基础规则保持常驻。'))}">${esc(session.instruction)}</textarea></label><div class="row"><button class="btn btn-primary" type="button" data-organize-generate ${session.busy ? 'disabled' : ''}>${esc(tr(session.busy ? '正在整理…' : '让 AI 整理并预览'))}</button>${!root.NIJANModel.configured() ? `<button class="btn" type="button" data-organize-connect>${esc(tr('连接模型'))}</button>` : ''}<span class="help">${esc(tr('使用设置中选定的模型与推理强度'))}</span></div></div></details><p class="organize-status${session.error ? ' organize-error' : ''}" role="status">${esc(session.status || tr('建议会先展示在这里，确认后才写入。'))}</p>${card ? cardPreview(session) : worldPreview(session)}<footer class="organize-footer"><span class="help">${esc(tr(card ? '原文逐字保留，搬移成对应用。' : '仅应用勾选条目；正文和其他注入设置保留。'))}</span><div class="row"><button class="btn" type="button" data-organize-undo ${!session.receipt || session.busy ? 'disabled' : ''}>${esc(tr('撤销整理'))}</button><button class="btn btn-primary" type="button" data-organize-apply ${!pending || session.busy ? 'disabled' : ''}>${esc(tr('应用勾选的整理'))}</button></div></footer></section>`;
     host().querySelector('[data-organize-close]').onclick = close;
+    const skipped=session.plan?.lockedSkipped?.length?session.plan:session.result;
+    root.TAWorkLocks.skipped(host().querySelector('.organize-modal'),skipped,{
+      card:byId(UI().state.lib.characters,session.cardId),book:byId(UI().state.lib.worldBooks,session.bookId),
+      disabled:session.busy,retry:hit=>{
+        if(active!==session)throw Error('pair.stale');
+        UI().renderStage();return generate(session,hit);
+      }
+    });
     if(!card && session.result && !session.applied && session.plan?.operations.length){
       root.TADialogueTestPanel.mountCandidate(host().querySelector('.organize-footer'),session.bookId,()=>selectedPlan(session),
         {open:session.testsOpen,toggled:open=>{session.testsOpen=open;},close});

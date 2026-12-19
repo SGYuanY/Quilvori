@@ -67,6 +67,14 @@
     plan.result=p.result ? {[module]:structuredClone(p.result[module])} :
       {[module]:kind==='characters'?only(work,Object.keys(root.NIJANAI.CARD_FIELDS)):{name:work.name,entries:structuredClone(work.entries||[])}};
     if(kind==='worldBooks' && (!Array.isArray(plan.result.world.entries)||!plan.result.world.entries.every(object)))fail('draft.result.entries');
+    if(p.relay!=null){
+      const {selected,other}=p.relay;
+      if(!['draft','polished'].includes(selected) || !object(other) || own(other,'relay'))fail('draft.relay');
+      const version=only(other,['request','sourceKey','operations','result','writingReport','draftDiff']);
+      const checked=draft({time:raw.time,plan:{...version,task:p.task,id:p.id,batchId:p.batchId}},plans).plan;
+      if(!root.TAStore.sameId(checked.operations[0].value.id,work.id))fail('draft.relay.id');
+      plan.relay={selected,other:only(checked,Object.keys(version))};
+    }
     if(p.creationInput!=null){
       if(!object(p.creationInput))fail('draft.creationInput');
       const input=only(p.creationInput,['brief','modules','questions','answers','ideas','cardId','bookId','castIds']);
@@ -334,6 +342,17 @@
       let n=0;while(used.has(String(keyName(id,n))))n++;
       return keyName(id,n);
     }
+    function alignRelay(plan,kind,oldId,imported){
+      const other=plan.relay?.other;
+      if(!other)return;
+      const work=other.operations[0].value;
+      work.id=plan.operations[0].value.id;
+      for(const op of other.draftDiff || [])if(sameId(op.id,oldId))op.id=work.id;
+      if(imported){
+        remapWork(work,kind,incomingId,entryById);
+        for(const source of other.writingReport?.writingSelections || [])source.id=incomingId('writingReferences',source.id);
+      }
+    }
     // A published work added by the incoming library must not make an existing pending draft disappear.
     for(const d of out.drafts){
       const p=d.plan,kind=collections[p.task],work=p.operations[0].value;
@@ -341,6 +360,7 @@
       const taken=new Set(library[kind].map(item=>String(item.id)));
       for(const other of out.drafts)if(other!==d && collections[other.plan.task]===kind)taken.add(String(other.plan.operations[0].value.id));
       const old=work.id;work.id=available(old,taken);
+      alignRelay(p,kind,old,false);
       for(const diff of p.draftDiff || [])if(sameId(diff.id,old))diff.id=work.id;
       copies.push(work.name || p.id);
     }
@@ -367,6 +387,7 @@
           for(const row of others)if(collections[row.plan.task]===kind)occupied.add(String(row.plan.operations[0].value.id));
           const initial=w.id;
           w.id=available(w.id,occupied);remapWork(w,kind,incomingId,entryById);
+          alignRelay(p,kind,initial,true);
           if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
           if(p.creationInput)for(const [k,bucket] of [['cardId','characters'],['bookId','worldBooks']]){
             const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);

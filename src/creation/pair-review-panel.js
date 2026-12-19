@@ -13,12 +13,33 @@
     const label=node('label',null,'field');label.append(node('span',tr(title),'field-label'),control);return label;
   }
   function linkedBook(lib,card){return store().byId(lib.worldBooks,card?.embeddedBookId ?? card?.source?.embeddedBookId);}
+  const transferred=new WeakSet();
+  function noteTransfer(lib,{kind,id,owners}){
+    if(kind!=='worldBooks' || !owners?.length)return;
+    const book=store().byId(lib.worldBooks,id);
+    if(book)transferred.add(book);
+  }
   function selection(s,lib){
     if(!s.pairSelection){
       const card=store().byId(lib.characters,s.cardId);
       s.pairSelection={cardId:card?.id ?? '',bookId:linkedBook(lib,card)?.id ?? '',manualBook:false,entries:null,note:''};
     }
-    return s.pairSelection;
+    const p=s.pairSelection,card=store().byId(lib.characters,p.cardId);
+    if(p.manualBook && p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId))p.manualBook=false;
+    if(card && !p.manualBook){
+      const book=linkedBook(lib,card);
+      if(book && transferred.delete(book))p.alignment='已自动对齐角色卡最新关联的世界书。';
+      // Older sessions could review an independent book before this card
+      // ever had a link. Preserve that valid review until an explicit change.
+      const known=p.followedLink || card.embeddedBookId!=null || card.source?.embeddedBookId!=null;
+      const invalid=p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId);
+      p.followedLink=!!book;
+      if((known || invalid) && store().idKey(p.bookId)!==store().idKey(book?.id)){
+        Object.assign(p,{bookId:book?.id ?? '',entries:null,lockPage:{},lockSearch:'',
+          alignment:book?'已自动对齐角色卡最新关联的世界书。':'角色卡已解除联书，已清除上次选书。'});
+      }
+    }
+    return p;
   }
   function openWork(s,lib,kind,id){
     const p=selection(s,lib);
@@ -30,9 +51,12 @@
       const readers=book ? root.TAWorkRelations.readers(lib,book.id) : [];
       card=store().byId(readers,p.cardId) || (readers.length===1?readers[0]:null);
     }
+    const manual=p.manualBook && kind==='character' && store().sameId(p.cardId,card?.id);
+    if(manual)book=store().byId(lib.worldBooks,p.bookId);
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
     if(!store().sameId(p.cardId,cardId) || !store().sameId(p.bookId,bookId))Object.assign(p,{cardId,bookId,entries:null,note:''});
-    p.manualBook=kind==='book';s.mode='pair';
+    p.manualBook=kind==='book' || !!manual;p.followedLink=!p.manualBook && !!book;
+    p.lockPage={};p.lockSearch='';s.mode='pair';
   }
   function workPicker(title,items,selected,attribute){
     const select=node('select');select.dataset[attribute]='';select.dataset.noTranslate='';
@@ -47,15 +71,28 @@
     const cardPick=workPicker('pair.card',lib.characters,p.cardId,'pairCard');
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
     const pickers=node('div',null,'grid-2');pickers.append(cardPick.label,bookPick.label);host.append(pickers);
+    if(p.alignment){
+      const notice=node('p',tr(p.alignment),'help');notice.dataset.pairAligned='';notice.setAttribute('role','status');
+      host.append(notice);delete p.alignment;persist();
+    }
+    if(p.manualBook && card){
+      const follow=button(tr('跟随角色卡关联的世界书'),'btn btn-small');follow.dataset.pairAuto='';follow.disabled=busy;
+      follow.onclick=()=>{p.manualBook=false;p.followedLink=true;persist();refresh();};host.append(follow);
+    }
+    const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
+      p.profileId=id;persist();root.NIJANStudio.paintConnection();
+    }});
+    picker.dataset.studioRequest='';host.append(picker);
+    root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
     cardPick.select.onchange=()=>{
       const chosen=store().byId(lib.characters,cardPick.select.value);
       p.cardId=chosen?.id ?? '';
-      if(!p.manualBook){p.bookId=linkedBook(lib,chosen)?.id ?? '';p.entries=null;}
-      p.note='';persist();refresh();
+      if(!p.manualBook){p.bookId=linkedBook(lib,chosen)?.id ?? '';p.followedLink=p.bookId!=='';p.entries=null;}
+      p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
     };
     bookPick.select.onchange=()=>{
       p.bookId=store().byId(lib.worldBooks,bookPick.select.value)?.id ?? '';
-      p.manualBook=true;p.entries=null;p.note='';persist();refresh();
+      p.manualBook=true;p.entries=null;p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
     };
     const count=node('p',null,'help');count.dataset.pairCount='';count.setAttribute('role','status');
     if(book){
@@ -246,6 +283,8 @@
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
     host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
     if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
+    root.TAWorkLocks.skipped(host,plan,{card:store().byId(lib.characters,pair.cardId),book,disabled:busy,
+      retry:hit=>request('revise',plan,null,{unlocked:hit})});
     omissions(host,result);
     const checks=[];
     result.suggestions.forEach((item,index)=>{
@@ -273,5 +312,5 @@
       go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,controls,report,followup,opLabel,operationPreview,clarifyCard};
+  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,report,followup,opLabel,operationPreview,clarifyCard};
 })(globalThis);

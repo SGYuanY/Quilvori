@@ -11,7 +11,7 @@ const { exportExpressions, overwriteOptions } = require('./expression-export');
 const { installBundle } = require('./st-bundle');
 const worldFiles = require('./world-sync');
 const cardFiles = require('./card-sync');
-const {targetAliases} = require('./sync-file');
+const {targetAliases,exportFolder} = require('./sync-file');
 const syncDirectories = require('./sync-directory');
 const personaFiles = require('./persona-sync');
 const {createSync} = require('./st-sync');
@@ -31,6 +31,7 @@ const primaryInstance = app.requestSingleInstanceLock();
 let mainWindow = null;
 
 const folders = createFolderScan(path.join(app.getPath('userData'), 'folders.json'), fs.promises);
+const exportFolders = createFolderScan(path.join(app.getPath('userData'), 'quick-export-folders.json'), fs.promises);
 const stSync=createSync(app.getPath('userData'));
 const restorePoints=createRestorePoints(app.getPath('userData'));
 const fileServices={characters:cardFiles.createCardSync(app.getPath('userData')),worldBooks:worldFiles.createWorldSync(app.getPath('userData'))};
@@ -166,6 +167,36 @@ function registerSync(kind,{service,publicError,folder,label,extensions}) {
     if (result.canceled || !result.filePaths[0]) return null;
     checkOwner();
     return service.bind(result.filePaths[0]);
+  });
+  handle('quickExport',async(event,name,extension,bytes,changeFolder,profile)=>{
+    const owner=mainWindow;
+    const active=()=>{
+      if (!ownsWindow(event,owner)) throw Object.assign(new Error(),{code:kind+'-sync-unsafe'});
+    };
+    if (typeof changeFolder!=='boolean' || !extensions.some(ext=>extension==='.'+ext))
+      throw Object.assign(new Error(),{code:kind+'-sync-invalid'});
+    const [custom,configured]=await Promise.all([exportFolders.getPaths(),folders.getPaths()]);
+    let dir=await exportFolder(folder,custom[folder],profile,configured[folder]);
+    active();
+    if (!dir || changeFolder) {
+      const options={properties:['openDirectory','createDirectory']};
+      if (dir) options.defaultPath=dir;
+      const result=await dialog.showOpenDialog(owner,options);
+      if (result.canceled || !result.filePaths[0]) return null;
+      active();
+      dir=await exportFolder(folder,result.filePaths[0]);
+      if (!dir) throw Object.assign(new Error(),{code:kind+'-sync-unsafe'});
+      active();
+      await exportFolders.select(folder,dir);
+    }
+    return service.quickExport(dir,name,extension,bytes,active);
+  });
+  handle('reveal',(event,target)=>{
+    const owner=mainWindow;
+    return service.reveal(target,file=>{
+      if (!ownsWindow(event,owner)) throw Object.assign(new Error(),{code:kind+'-sync-unsafe'});
+      shell.showItemInFolder(file);
+    });
   });
   handle('read',(_event,target)=>service.read(target));
   handle('write',(_event,target,hash,payload,operationId)=>service.write(target,hash,payload,operationId));

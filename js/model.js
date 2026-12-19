@@ -10,7 +10,7 @@
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
   const defaults = {...providers.defaults, baseUrl:'', model:'', key:'', profile:'default', temperature:.7,
-    protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES};
+    protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES, prefixCache:true};
   const privateMaterial = /-----BEGIN [^-]*PRIVATE KEY-----|["']private_key["']\s*:/i;
   function configOf(raw = {}) {
     const cfg = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,raw[key] ?? value]));
@@ -21,6 +21,7 @@
     if (cfg.vertexServiceAccount.length>65536 || ['model','profile','azureDeployment','azureApiVersion','cloudflareAccountId',
       'vertexProjectId','openRouterTitle'].some(key=>privateMaterial.test(cfg[key]))) throw providers.fail('invalid-service-account');
     cfg.protocol = providers.protocols.includes(cfg.protocol) ? cfg.protocol : 'auto';
+    cfg.prefixCache = cfg.prefixCache!==false;
     const provider=providers.getProvider(raw.providerId ?? providers.inferProvider(cfg.baseUrl,cfg.protocol));
     if (!provider) throw providers.fail('invalid-provider');
     cfg.providerId=provider.id;
@@ -470,6 +471,32 @@
     const reg = registry();
     return reg.profiles.map(({id,name}) => ({id,name,active:id===reg.active.id}));
   }
+  // Every sealed field was opened against this profile's own slot in
+  // openConnections. A one-off request only reads that row; it never calls
+  // selectProfile, save or persist and cannot borrow the active credentials.
+  function profileRow(reg,profileId) {
+    return profileId==null || profileId==='' ? reg.active : reg.profiles.find(row=>row.id===profileId);
+  }
+  function requestProfile(profileId) {
+    const reg=registry(), row=profileRow(reg,profileId);
+    if (reg.locked || unlocking) throw new Error(tr(credentialIssue || credentialError));
+    if (!row) throw Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
+    if (profileId!=null && profileId!=='' && !row.config.model.trim()) throw providers.fail('no-model');
+    return row;
+  }
+  function listProfiles() {
+    const reg=registry(), keys=[...new Set(reg.profiles.flatMap(row=>providers.secrets(row.config)))];
+    const clean=value=>root.TASystemMessages?.redact?.(value,keys,Number.MAX_SAFE_INTEGER,false,true) ?? safeText(value,keys);
+    const items=[];
+    for (const {id,name,config} of reg.profiles) {
+      // Never substitute a redacted ID for the real routing key.
+      if (clean(id)!==id || privateMaterial.test(id)) continue;
+      const {providerId,protocol,model}=config;
+      items.push({id,name:clean(name),providerId,providerLabel:providers.providerLabel(providers.getProvider(providerId)),
+        protocol,model:clean(model),ready:!unlocking && !reg.locked && !credentialIssue && providers.configured(config)});
+    }
+    return items;
+  }
   function selectProfile(id) {
     const reg = registry(), row = reg.profiles.find(p=>p.id===id);
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
@@ -488,13 +515,15 @@
     reg.active = {id:root.crypto.randomUUID(),name:name.trim(),config:configOf(),models:[]};
     reg.profiles.push(reg.active); persist(reg);
   }
-  function capabilities() {
-    const row = registry().active;
+  function capabilities(profileId) {
+    const row=profileRow(registry(),profileId);
+    if (!row) return {...metadata(''),manual:0};
     const id=modelId(row.config);
     const report = catalogs.get(row)?.get(id) || row.models.find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
   }
-  function requestLimit(contextTokens = capabilities().context) {
+  function requestLimit(contextTokens,profileId) {
+    if (contextTokens===undefined) contextTokens=capabilities(profileId).context;
     // Only a reported model capability expands the wire budget. Manual windows are local estimates.
     return root.TAReferenceScope?.effectiveRequestLimit?.(tokenLimit(contextTokens)) ?? 350000;
   }
@@ -508,9 +537,9 @@
     if (task?.startsWith('create:')) error.code='input-too-large';
     return error;
   }
-  function configured() {
-    const reg=registry();
-    return !unlocking && !reg.locked && !credentialIssue && providers.configured(reg.active.config);
+  function configured(profileId) {
+    const reg=registry(), row=profileRow(reg,profileId);
+    return !!row && !unlocking && !reg.locked && !credentialIssue && providers.configured(row.config);
   }
   function tokenCountAvailability() {
     const reg = registry(), config = reg.active.config;
@@ -525,8 +554,9 @@
     try { providers.modelAuth(config); } catch { return notReady(); }
     return {ok:true};
   }
-  function allowsAdult() {
-    return load().profile !== "strict";
+  function allowsAdult(profileId) {
+    const row=profileRow(registry(),profileId);
+    return !!row && row.config.profile !== "strict";
   }
   function jsonMode() {
     return !!(root.TAI18n && root.TAI18n.prefs.jsonMode);
@@ -556,7 +586,7 @@
         : '',
     };
   }
-  function systemPrompt(task, mode) {
+  function systemPrompt(task, mode, profileId) {
     let text = String(task || "");
     const language =
       {
@@ -577,7 +607,7 @@
         text += `\n单段正文目标约 ${guide.count} 字，按该栏用途调整。可选栏位不必填满。`;
       }
       const prefs = (root.TAI18n && root.TAI18n.prefs) || {};
-      if (!allowsAdult() || !prefs.adult)
+      if (!allowsAdult(profileId) || !prefs.adult)
         text += "\n不生成色情或露骨的性内容。";
       else text += "\n亲密设定仅涉及成年人和明确同意，尊重用户指定的边界。";
     }
@@ -630,21 +660,79 @@
       });
   }
   function isCopilot(task) {return task==='copilot:clarify' || task==='copilot:revise';}
-  // One placeholder character keeps native protocols from dropping an empty user turn.
-  function editEnvelopeSize(context, task='edit') {
-    const config = load(), protocols = config.protocol === 'auto' ? ['responses','chat'] : [config.protocol];
-    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,context),task)}, {role:'user',content:'0'}];
+  const volatileKeys=new Set(['timestamp','timeStamp','createdAt','updatedAt','startedAt','finishedAt',
+    'created_at','updated_at','requestId','requestID','request_id','traceId','trace_id']);
+  // Sort even numeric-looking object keys lexically, without changing the
+  // order of arrays (entries, messages, tags) or touching the source objects.
+  function canonicalJson(value) {
+    if (!value || typeof value!=='object' || typeof value.toJSON==='function') return JSON.stringify(value);
+    if (Array.isArray(value)) return '['+Array.from(value,item=>canonicalJson(item) ?? 'null').join(',')+']';
+    const fields=[];
+    for (const key of Object.keys(value).sort()) {
+      if (volatileKeys.has(key)) continue;
+      const encoded=canonicalJson(value[key]);
+      if (encoded!==undefined) fields.push(JSON.stringify(key)+':'+encoded);
+    }
+    return '{'+fields.join(',')+'}';
+  }
+  const prefixKeys=new Set(['card','book','reference','writingReferences','pinnedVerbatim','lockedTargets',
+    'lockedFields','lockedEntries','lockedCardFields','lockedEntryIds','sessionMemoryDigest','persona','availableCharacters',
+    'targets','journalSource','sourceBook']);
+  function taskSegments(input) {
+    if (!object(input)) return {content:JSON.stringify(input)};
+    const stable=Object.create(null), dynamic=Object.create(null);
+    for (const [key,value] of Object.entries(input)) {
+      if (!volatileKeys.has(key)) (prefixKeys.has(key) ? stable : dynamic)[key]=value;
+    }
+    const staticPart=canonicalJson(stable), dynamicPart=JSON.stringify(dynamic);
+    if (staticPart==='{}') return {content:dynamicPart};
+    // Keep one parseable JSON object on legacy string-only endpoints. Its
+    // stable and dynamic fragments share the outer braces. Native adapters
+    // receive both complete JSON documents as separate text blocks.
+    const content=dynamicPart==='{}' ? staticPart : staticPart.slice(0,-1)+',\n\n'+dynamicPart.slice(1);
+    return {content,prefix:{staticPart,dynamicPart:dynamicPart==='{}' ? '' : dynamicPart}};
+  }
+  function outgoingInput(task,input,options) {
+    if (task==='edit' || task==='organize' || task.startsWith('organize:')) {
+      const locks=root.NIJANAI.lockContext?.(input.card ?? input.reference?.card,input.book ?? input.reference?.book,input);
+      if (locks && Object.keys(locks).length) input={...input,...locks};
+    }
+    // The ordinary Edit path applies a literal field patch and has no pin
+    // restoration step. Only draft edits may replace text with placeholders.
+    if(task==='edit' && options?.draftId==null)return input;
+    if (task.startsWith('create:') || options?.writingSelections?.length || input.writingReferences?.length || input.pinnedVerbatim?.length)
+      return root.TAWritingSourceSession?.maskPins?.(input,options?.writingSelections) ?? input;
+    return input;
+  }
+  function editEnvelopeSize(context, task='edit', profileId) {
+    const config=profileRow(registry(),profileId)?.config ?? defaults;
+    const protocols=config.protocol==='auto' ? ['responses','chat'] : [config.protocol];
+    const input=outgoingInput(task,context), {content,prefix}=taskSegments(input);
+    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,profileId)}, {role:'user',content}];
     // Legacy choices must not interrupt rendering. Only estimate with a supported
     // effort here. Sending still validates the original setting and reports it.
     let effort = config.reasoningEffort || 'auto';
     if (config.protocol === 'gemini' && effort === 'max') effort='high';
     if (config.protocol === 'cohere' && !['auto','none'].includes(effort)) effort='auto';
-    const outputLimit = tokenLimit(capabilities().maxTokens);
+    const outputLimit=tokenLimit(capabilities(profileId).maxTokens);
+    // Callers add the escaped length of their unsegmented source. Include the
+    // exact protocol overhead of native blocks and optional cache breakpoints.
     return Math.max(...protocols.map(protocol => JSON.stringify(transportBody(protocol, messages, config,
-      {task,reasoningEffort:effort}, task.startsWith('create:'), outputLimit, true)).length)) - 1;
+      {task,reasoningEffort:effort},task.startsWith('create:'),outputLimit,true,prefix)).length))
+      - (JSON.stringify(JSON.stringify(context)).length-2);
   }
   const tr = (text,vars) => root.TAI18n ? root.TAI18n.t(text,vars) : text;
 
+  function usageLabel(value) {
+    if (typeof value==='string') {
+      try { value=JSON.parse(value); } catch { return ''; }
+    }
+    const stats=providers.normalizeUsage(value);
+    const fmt=new Intl.NumberFormat(root.TAI18n?.prefs?.lang || 'zh');
+    const label=(key,count)=>count===undefined ? '' : tr('model.'+key,{count:fmt.format(count)});
+    return [label('inputTokens',stats.inputTokens),label('cachedInputTokens',stats.cachedInputTokens),
+      label('cacheWriteTokens',stats.cacheWriteTokens),label('outputTokens',stats.outputTokens)].filter(Boolean).join(' · ');
+  }
   // Each attempt permits a full wait for its first bytes. Any nonempty body chunk
   // (including an SSE keep-alive) renews the idle window for that attempt.
   function watchActivity(record, idleMs, parentSignal, publishProgress) {
@@ -776,7 +864,8 @@
     if (unlocking) await ready;
     const opts=options || {},expected=opts.expectedConnection;
     checkConnection(expected);
-    const config=load();
+    const profile=requestProfile(opts.profileId), config=configOf(profile.config);
+    if (expected!==undefined && profile.id!==registry().active.id) throw changedConnection();
     messages = checkedMessages(messages);
     const images = messages.flatMap(message=>Array.isArray(message.content) ? message.content.filter(part=>part.type==='image') : []);
     const filter=outputProtection(config);
@@ -801,7 +890,7 @@
         item.every(kind=>kind==='character' || kind==='world');
       workRecord[key]=kinds ? [...item] : safeMetadata(item);
     }
-    const info = capabilities(), outputLimit = tokenLimit(info.maxTokens);
+    const info=capabilities(profile.id), outputLimit=tokenLimit(info.maxTokens);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     checkConnection(expected,true);
@@ -819,6 +908,7 @@
       bytesReceived: 0,
       httpStatus: null,
       idleMs: Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : config.idleMinutes * 60000,
+      profileName: filter.strict(profile.name), provider: providers.providerLabel(providers.getProvider(config.providerId)),
       model: redact(config.model),
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
@@ -842,7 +932,7 @@
       const echo=filter.echoed(text) && record.task!=='test';
       record.reasoning=filter.strict(redactImages(reasoning,images));
       record.output=echo ? '' : redact(text);
-      for (const key of ['usage','stopReason','transportNote'])
+      for (const key of ['usage','usageStats','stopReason','transportNote'])
         if (key in streamRecord) record[key]=safeMetadata(streamRecord[key]);
       // A connection test can return a model ID equal to a route. Only its
       // short-lived return value has that exemption, never the saved record.
@@ -864,7 +954,8 @@
         const protocol = protocols[index];
         record.protocol = protocol;
         const url = providers.requestUrl(config,protocol);
-        const build = turns => transportBody(protocol,turns,config,record,opts.creative,outputLimit,opts.json ?? isLongTask(record.task));
+        const build = turns => transportBody(protocol,turns,config,record,opts.creative,outputLimit,
+          opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation);
         const body = opts.continuation ? continuationBody(build,messages,wireLimit,record) : build(messages);
         const request = async () => {
           const payload = JSON.stringify(body);
@@ -955,8 +1046,9 @@
       activity.close();
     }
   }
-  // Persist only the task prompt and data that actually went to the model.
-  // Never serialize transport options, connection profiles, headers or image blocks.
+  // Recovery keeps the local task input and an opaque recipient ID. The
+  // next send repeats the same pin masking and stable/dynamic projection.
+  // Never serialize connection settings, credentials, headers or image blocks.
   function removeSecrets(text, secrets) {
     if (typeof text!=='string') return text;
     // A local server may use a one-letter key or a numeric header. Preserve
@@ -982,9 +1074,13 @@
     if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
         messages.some(message=>typeof message.content!=='string')) return;
     try {
-      const context = JSON.parse(messages[1].content);
+      const context=JSON.parse(options.localContext ?? messages[1].content);
       if (!object(context)) return;
-      const data={instruction:messages[0].content,context,creationInput:options.creationInput,
+      const data={instruction:messages[0].content,context,creationInput:options.creationInput,profileId:options.profileId,
+        // A direct caller may not have attached the Studio's creationInput.
+        // Preserve its local selections so resumed requests mask the same text.
+        ...(!options.creationInput?.writingSelections && options.writingSelections?.some(item=>
+          item.priority==='verbatim' || item.priority==='verbatim-patch') && {writingSelections:options.writingSelections}),
         draftId:options.draftId,origin:options.continuation?.recovery.origin || record.id,
         batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1};
       if(filter.echoed(JSON.stringify(data))){omitSnapshot(record);return;}
@@ -1024,9 +1120,10 @@
       settle=await root.TACreationRecords?.reserve(source);
       signal.throwIfAborted();
       const result=await runTask(source.task,request.context,{
-        signal,continuation:source,timeoutMs:options.timeoutMs,json:false,label:source.label,workBatch:source.workBatch ?? request.batch,
+        signal,continuation:source,profileId:options.profileId ?? request.profileId,timeoutMs:options.timeoutMs,
+        json:false,label:source.label,workBatch:source.workBatch ?? request.batch,
         workKinds:source.workKinds, creationInput:request.creationInput,draftId:request.draftId,
-        writingSelections:request.creationInput?.writingSelections,
+        writingSelections:request.creationInput?.writingSelections ?? request.writingSelections,
       });
       signal.throwIfAborted();
       const response={result,record:recordsBySignal.get(signal)};
@@ -1176,10 +1273,17 @@
       const limited = books.find(book => book?.scope?.overLimit);
       if (limited) throw tooLarge(task,tr('ref.limit', {count:limited.scope.fitEntries}));
     }
-    const serialized = JSON.stringify(input);
-    if(isCopilot(task) && editEnvelopeSize(input,task)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
+    if (unlocking) await ready;
+    const selectedProfile=requestProfile(options?.profileId);
+    const original=input;
+    input=outgoingInput(task,input,options);
+    const serialized=JSON.stringify(input);
+    // Snapshot before awaiting the network, even if the editor mutates its
+    // original draft while the response is streaming.
+    const localContext=original===input ? serialized : JSON.stringify(original);
+    if(isCopilot(task) && editEnvelopeSize(input,task,selectedProfile.id)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
       throw new Error(tr('copilot.limit'));
-    const inputLimit=usesStudioBudget(task) ? requestLimit() : 350000;
+    const inputLimit=usesStudioBudget(task) ? requestLimit(undefined,selectedProfile.id) : 350000;
     if (serialized.length > inputLimit) {
       if (input.writingReferences?.length) throw tooLarge(task,tr('writing.tooMuch'));
       throw tooLarge(task);
@@ -1191,11 +1295,10 @@
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
     const resume=options?.continuation;
-    const instruction = resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task, input), task);
-    const messages = [
-      {role:'system',content:instruction},
-      {role:'user',content:blocks.length ? [...blocks,{type:'text',text:serialized}] : serialized},
-    ];
+    const instruction=resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
+    const {content,prefix}=blocks.length ? {content:[...blocks,{type:'text',text:serialized}]} : taskSegments(input);
+    options={...options,profileId:selectedProfile.id,localContext,prefix};
+    const messages=[{role:'system',content:instruction},{role:'user',content}];
     if (resume) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
     const response = await requestResult(messages,
@@ -1278,7 +1381,8 @@
         result.recordId=response.record.id;
         result.rawReply=filter.strict(response.record.output);
       }
-      const partial=(task==='pair-review' && result.omitted?.length) || (['linked-review','source-review'].includes(task) && result.omitted>0);
+      const partial=result.lockedSkipped?.length || (task==='pair-review' && result.omitted?.length) ||
+        (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
       if (task === "review" && !blocks.length) {
@@ -1395,15 +1499,14 @@
     }
   }
   async function askJson(task, user, signal, options={}) {
+    const staticPart=typeof options.staticPrefix==='string' ? options.staticPrefix :
+      options.staticPrefix==null ? '' : canonicalJson(options.staticPrefix);
+    const dynamicPart=typeof user==='string' ? user : JSON.stringify(user);
+    const prefix=staticPart ? {staticPart,dynamicPart} : undefined;
     const response = await requestResult(
-      [
-        { role: "system", content: systemPrompt(task) },
-        {
-          role: "user",
-          content: typeof user === "string" ? user : JSON.stringify(user),
-        },
-      ],
-      {signal,task:options.task || 'utility',json:true,label:options.label || '辅助任务',
+      [{role:'system',content:systemPrompt(task)},
+        {role:'user',content:prefix ? staticPart+'\n\n'+dynamicPart : dynamicPart}],
+      {signal,profileId:options.profileId,prefix,task:options.task || 'utility',json:true,label:options.label || '辅助任务',
         scopeSummary:options.scopeSummary,expectedConnection:options.expectedConnection,beforeSend:options.beforeSend},
     );
     try {
@@ -1460,7 +1563,7 @@
     modelsFromPayload,
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
-    complete, imageBlock, editEnvelopeSize, requestLimit,
+    complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
     runTask, taskLabel, continueOutput,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
@@ -1468,7 +1571,7 @@
     testMessage,
     chat,
     semanticFindings,
-    profiles, selectProfile, newProfile, capabilities,
+    profiles, listProfiles, selectProfile, newProfile, capabilities,
     rememberedModels: ({current=false}={}) => {
       const row=registry().active;
       return current && catalogs.has(row) ? [...catalogs.get(row).keys()] : row.models.map(item=>item.id);

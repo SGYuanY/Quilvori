@@ -18,13 +18,14 @@
   type Address = {target:Target; workId:Id; subId?:Id; field:string};
   type Location = Omit<Address,'target'> & {target:Target|'statusBar'; index?:number};
   type Result = {start:number; end:number; replacement?:string; ruleId:Id; kind:Rule['kind']};
-  type Protection='status'|'sticker'|'speaker'|'outlet';
+  type Protection='status'|'sticker'|'speaker'|'outlet'|'locked';
+  type Skipped={target:'character'|'entry';id:Id;field:string;reason:string;action:'set'};
   type Match = Location & Result & {matchId:string; matched:string; beforeExcerpt:string; afterExcerpt:string; editable:boolean; protection?:Protection};
   type Value = string|string[];
   type Managed = {owner:string;kind:'status'|'sticker'|'speaker';written?:string;tag?:string};
   type Change = Address & {before:Value; after:Value; replyOwner?:string; owner?:string; selectedBookId?:Id};
   type Receipt = {changes:Change[]; count:number};
-  type Source = {address:Address; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:Managed};
+  type Source = {address:Address; locked:boolean; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:Managed};
   const app = globalThis as typeof globalThis & {
     TAStatusLive?:{blockRanges(text:string,tagName:string):{start:number;end:number}[]};
     TAStore:{
@@ -188,6 +189,22 @@
   // one immutable snapshot instead of multiplying a large field by its hit count.
   const sources=new WeakMap<Match,Source>();
   const statusHits=new WeakMap<Match,{spec:unknown;prefix:string;suffix:string}>();
+  const readOnly=(target:Target,row:Item,field:string)=>target==='entry'?row.locked===true:
+    target==='character' && field!=='creator' && field!=='character_version' && Array.isArray(row.lockedFields) && row.lockedFields.includes(field);
+  function lockedSkipped(matches:Match[]):Skipped[]{
+    const seen=new Set<string>(),skipped:Skipped[]=[];
+    for(const hit of matches){
+      if(hit.protection!=='locked' || (hit.target!=='entry' && hit.target!=='character'))continue;
+      const id=hit.subId ?? hit.workId,key=JSON.stringify([hit.target,String(id),hit.field]);
+      if(seen.has(key))continue;
+      seen.add(key);skipped.push({target:hit.target,id,field:hit.field,reason:'只读锁已开启',action:'set'});
+    }
+    return skipped;
+  }
+  function lockedError(change:Address):never{
+    const hit={target:change.target,id:change.subId ?? change.workId,field:change.field,reason:'只读锁已开启',action:'set'};
+    throw Object.assign(new Error(hit.reason),{lockedSkipped:[hit]});
+  }
   function scan(lib:Library,scope:Scope,rules:Rule[]):Match[] {
     const card=app.TAStore.byId(lib.characters,scope.cardId);
     if(!card)return [];
@@ -213,8 +230,9 @@
         if(start<cursor)continue;
         cursor=end;
         while(span<protectedSpans.length && protectedSpans[span]!.end<=start)span++;
-        const protection=span<protectedSpans.length && protectedSpans[span]!.start<end?protectedSpans[span]!.kind:undefined;
-        if(protection==='status' && scope.includeStatusBar===false)continue;
+        const managed=span<protectedSpans.length && protectedSpans[span]!.start<end?protectedSpans[span]!.kind:undefined;
+        if(managed==='status' && scope.includeStatusBar===false)continue;
+        const protection=source?.locked?'locked':managed;
         const matched=text.slice(start,end), {prefix,suffix}=excerpt(text,start,end);
         const hit:Match=Object.freeze({...location,...item,matchId:'canon-'+rows.length,matched,
           beforeExcerpt:prefix+matched+suffix,afterExcerpt:prefix+(replacement??matched)+suffix,
@@ -229,7 +247,7 @@
         const value=row[field];
         if(lists.has(field) ? !Array.isArray(value) || !value.every(v=>typeof v==='string') : typeof value!=='string')continue;
         const address={target,workId,...(target==='character'?{}:{subId:row.id}),field};
-        const source={address,original:clone(value as Value),cardId:scope.cardId,binding,bookId:book?.id,replyOwner:owner,
+        const source={address,locked:readOnly(target,row,field),original:clone(value as Value),cardId:scope.cardId,binding,bookId:book?.id,replyOwner:owner,
           managed:managedText(lib,target,row,field,book?.id)};
         if(Array.isArray(value))value.forEach((text,index)=>search({...address,index},text,source));
         else search(address,value as string,source);
@@ -273,6 +291,8 @@
       }
       read(card.statusBar.spec,'statusBar.spec');
     }
+    const skipped=lockedSkipped(rows);
+    if(skipped.length)Object.defineProperty(rows,'lockedSkipped',{value:skipped});
     return rows;
   }
   function context(hit:Match) {
@@ -324,6 +344,7 @@
         output[output.indexOf(work)]=copy;
       }
       const row=rows.get(subId===undefined?'':String(subId)) ?? fail();
+      if(readOnly(target,row,field))lockedError(change);
       const managed=managedText(lib,target,row,field,target==='entry'?workId:change.selectedBookId);
       if(managed?.owner!==change.owner)fail();
       if(!app.TAStore.sameValue(row[field],before))fail();
@@ -402,12 +423,13 @@
         ...(source.managed?{owner:source.managed.owner}:{}),
         ...(source.address.target==='character' && source.address.field==='name'?{selectedBookId:source.bookId}:{})});
     }
-    return plan(lib,changes,count);
+    const skipped=lockedSkipped(matches);
+    return {...plan(lib,changes,count),...(skipped.length?{lockedSkipped:skipped}:{})};
   }
   function undo(lib:Library,receipt:Receipt) {
     if(!Array.isArray(receipt?.changes) || !receipt.changes.length)fail();
     return plan(lib,receipt.changes.map(change=>({...change,before:change.after,after:change.before})),receipt.count);
   }
   function validate(rule:Rule){compile(rule);}
-  Object.assign(globalThis,{TACanonLint:{scan,apply,undo,context,validate}});
+  Object.assign(globalThis,{TACanonLint:{scan,apply,undo,context,validate,lockedSkipped}});
 })();

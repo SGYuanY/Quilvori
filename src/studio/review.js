@@ -72,7 +72,7 @@ function createStudioReview(ctx) {
     if(!selected.length){UI().toast(UI().t('writing.selectToCheck'));return;}
     const input=root.TAWritingSourceReview.context(value(),selected);
     await execute('writing.review',async(signal,active)=>{
-      const result=await root.NIJANModel.runTask('source-review',input,{signal,label:'writing.review'});
+      const result=await root.NIJANModel.runTask('source-review',input,{signal,profileId:requestProfileId(),label:'writing.review'});
       if(!active())return;
       if(!data().plans.includes(plan) || plan.operations.some(op=>op.applied) ||
          !AI().same(input,root.TAWritingSourceReview.context(value(),selected)))throw Error('writing.stale');
@@ -153,14 +153,14 @@ function createStudioReview(ctx) {
     };
     const {requestBook}=root.TAReferenceScope;
     if(character){
-      context.reference.book=requestBook(sourceBook,query,[],options,'edit',context);
+      context.reference.book=requestBook(sourceBook,query,[],options,'edit',context,requestProfileId(),writingSelections);
     }else{
       // Keep the draft and its edit targets separate from the external source.
       // Entry IDs are local to a book and must never select rows in its peer.
-      context.reference.book=requestBook(bookContent(original,false),request.instruction,request.entries,{mode:'auto'},'edit',context);
+      context.reference.book=requestBook(bookContent(original,false),request.instruction,request.entries,{mode:'auto'},'edit',context,requestProfileId(),writingSelections);
       if(sourceBook && !root.TAStore.sameId(sourceBook.id,original.id)){
         context.reference.sourceBook=null;
-        context.reference.sourceBook=requestBook(sourceBook,query,[],options,'edit',context);
+        context.reference.sourceBook=requestBook(sourceBook,query,[],options,'edit',context,requestProfileId(),writingSelections);
       }
     }
     return {context,creationInput,original};
@@ -202,7 +202,7 @@ function createStudioReview(ctx) {
     }
     await execute("正在调整选中的样稿内容…", async (signal, active) => {
       const result = await root.NIJANModel.runTask("edit", context, {
-        signal,
+        signal,profileId:requestProfileId(),writingSelections:creationInput.writingSelections,
         label: "样稿定向调整",draftId:plan.id,creationInput,
       });
       if (!active()) return;
@@ -234,6 +234,7 @@ function createStudioReview(ctx) {
         plan,
         result,
         context,
+        creationInput,
       );
       if(creationInput)refined.plan.creationInput=AI().copy(creationInput);
       if(refined.plan.writingReport)refined.plan.writingReport=root.TAWritingSourceReview.afterRevision(plan,refined.plan);
@@ -450,7 +451,10 @@ function createStudioReview(ctx) {
     host.querySelector("select").value = selected.id;
     const statusKey=Object.hasOwn(statuses,selected.status) ? statuses[selected.status] : selected.status || (selected.output ? '已接收正文' : '未完成');
     const statusParts=[UI().t(statusKey)];
-    if(typeof selected.model==='string' && selected.model.trim())statusParts.push(selected.model);
+    for(const value of [selected.profileName,selected.provider,selected.model])
+      if(typeof value==='string' && value.trim())statusParts.push(value);
+    const usage=root.NIJANModel.usageLabel(selected.usageStats || selected.usage);
+    if(usage)statusParts.push(usage);
     if(selected.bytesReceived)statusParts.push(UI().t('已接收')+' '+(selected.bytesReceived<1024 ? selected.bytesReceived+' B' : (selected.bytesReceived/1024).toFixed(1)+' KiB'));
     if(selected.reasoningEffort && selected.reasoningEffort!=='auto')statusParts.push(UI().t('推理强度')+' '+selected.reasoningEffort);
     if(selected.transportNote)statusParts.push(UI().t(selected.transportNote));

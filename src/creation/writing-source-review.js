@@ -75,17 +75,43 @@
     const node=(tag,content,authored=false)=>{
       const el=document.createElement(tag);if(content!=null)el.textContent=content;if(authored)el.dataset.noTranslate='';return el;
     };
+    const session=root.TAWritingSourceSession,core=root.TAWritingReferences;
     function evidence(sources,key,attribute){
       const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
-      details.append(node('summary',tr(key)));
+      const pinned=sources.some(core.isPin);
+      details.append(node('summary',tr(pinned?'直插原文与锚点':key)));
       for(const source of sources){
         details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
         if(source.note)details.append(node('p',source.note,true));
+        if(core.isPin(source)){
+          const body=core.pinText(source);
+          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',core.pinSummary(body,source.note),true),
+            node('strong',tr(source.patchedText===undefined?'换名后原文':'已确认的直插定稿')),node('blockquote',body,true));
+          continue;
+        }
         for(const p of source.parts)details.append(node('small',(p.subject?tr('writing.'+p.subject)+' · ':'')+p.label,true),node('blockquote',p.text,true));
       }
       return details;
     }
-    if(selections?.length)host.append(evidence(selections,'writing.sentSources','writingDraftSources'));
+    if(selections?.length){
+      const warnings=session.pinWarnings(plan,selections);
+      if(warnings.length){
+        const banner=node('details'),work=plan.operations.find(op=>op.kind==='add').value;
+        banner.dataset.writingResidue='';banner.className='writing-evidence';
+        banner.setAttribute('role','status');
+        banner.append(node('summary',tr('直插后仍有旧名')+' · '+warnings.length+(warnings.length===100?'+':'')));
+        for(const hit of warnings){
+          const row=hit.entryId==null?work:root.TAStore.byId(work.entries,hit.entryId);
+          const value=hit.index==null?row[hit.field]:row[hit.field][hit.index];
+          const sample=node('blockquote','',true);
+          sample.append(value.slice(Math.max(0,hit.start-30),hit.start),node('mark',hit.from,true),value.slice(hit.end,hit.end+30));
+          const labels=hit.entryId==null?root.NIJANAI.CARD_FIELDS:root.NIJANAI.ENTRY_FIELDS;
+          banner.append(node('small',hit.name+' · '+tr(labels[hit.field])+' · '+(hit.start+1),true),sample);
+        }
+        host.append(banner);
+      }
+      host.append(evidence(selections,'writing.sentSources','writingDraftSources'));
+    }
     if(!card || plan.operations.some(op=>op.applied))return;
     const button=node('button',tr('writing.review'));button.type='button';button.className='btn btn-small';
     button.dataset.writingReview='';button.disabled=busy;button.onclick=()=>check(plan);host.append(button);

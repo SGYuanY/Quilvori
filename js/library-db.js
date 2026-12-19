@@ -297,9 +297,21 @@
       };
     }));
   }
+  // IndexedDB treats 0 and "0" as distinct compound keys. Look up both
+  // spellings without collapsing authored string IDs such as "00".
+  function bindingKeys(prefix,id) {
+    const key=root.TAStore.idKey(id);
+    if(key===undefined)throw conflict();
+    const alias=typeof id==='number'?key:Number(key);
+    return root.TAStore.sameId(alias,id) ? [[prefix,id],[prefix,alias]] : [[prefix,id]];
+  }
+  async function readBinding(control,kind,id) {
+    const rows=await Promise.all(bindingKeys(bindingStores[kind],id).map(key=>request(control.get(key))));
+    return rows.find(row=>row?.pending || row?.needsVerify) ?? rows.find(Boolean) ?? null;
+  }
   function workBinding(kind,id) {
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
-    return activeDatabase ? readControl(activeDatabase,[bindingStores[kind],id]).then(value=>value ?? null) : Promise.resolve(null);
+    return activeDatabase ? readBinding(activeDatabase.transaction('library').objectStore('library'),kind,id) : Promise.resolve(null);
   }
   async function fileIdentity(kind,record) {
     if(!record?.target)return {slot:record?.slot ?? null,targets:[]};
@@ -311,6 +323,16 @@
     return {slot:found.slot,targets:[...new Set(found.targets)]};
   }
   const ownershipError=(code,owners=[])=>Object.assign(new Error(code),{code,owners});
+  async function liveOwners(control,owners) {
+    if(!owners.length)return owners;
+    // Read the committed layout in the same transaction as the claims. A
+    // renderer may be showing an unsaved deletion or an older library.
+    const layout=await request(control.transaction.objectStore(records).get(layoutKey));
+    if(!Array.isArray(layout?.value))throw conflict();
+    const live=new Map(layout.value.filter(([kind])=>Object.hasOwn(bindingStores,kind))
+      .map(([kind,ids])=>[kind,new Set(ids.map(root.TAStore.idKey))]));
+    return owners.filter(owner=>live.get(owner.kind)?.has(root.TAStore.idKey(owner.id)));
+  }
   async function otherFileOwners(control,kind,id,identity) {
     if(!identity.targets.length && !identity.slot)return [];
     const describe=(kind,id,record)=>({kind,id,stamp:record.stamp ?? null,busy:!!(record.pending || record.needsVerify)});
@@ -318,10 +340,10 @@
       // Keep existing v6 databases usable by v0.10. Only a file claim needs to visit these two ranges.
       const targets=new Set(identity.targets),owners=[];
       await Promise.all(Object.entries(bindingStores).map(([ownerKind,store])=>eachRecord(control,syncRange(store),(key,record)=>{
-        if((ownerKind!==kind || key[1]!==id) && (targets.has(record?.target) || identity.slot && identity.slot===record?.slot))
+        if((ownerKind!==kind || !root.TAStore.sameId(key[1],id)) && (targets.has(record?.target) || identity.slot && identity.slot===record?.slot))
           owners.push(describe(ownerKind,key[1],record));
       })));
-      return owners;
+      return liveOwners(control,owners);
     }
     const queries=identity.targets.map(target=>request(control.index('target').getAllKeys(target)));
     if(identity.slot)queries.push(request(control.index('slot').getAllKeys(identity.slot)));
@@ -329,17 +351,19 @@
     for(const key of (await Promise.all(queries)).flat()){
       if(!Array.isArray(key) || key.length!==2)continue;
       const ownerKind=key[0]==='cardSync'?'characters':key[0]==='worldSync'?'worldBooks':null;
-      if(ownerKind && (ownerKind!==kind || key[1]!==id))keys.set(JSON.stringify(key),{key,kind:ownerKind});
+      if(ownerKind && (ownerKind!==kind || !root.TAStore.sameId(key[1],id)))keys.set(JSON.stringify(key),{key,kind:ownerKind});
     }
-    return Promise.all([...keys.values()].map(async({key,kind})=>{
+    const owners=await Promise.all([...keys.values()].map(async({key,kind})=>{
       const record=await request(control.get(key));
-      return describe(kind,key[1],record);
+      // A full save may already have pruned an orphan listed by the index.
+      return record ? describe(kind,key[1],record) : null;
     }));
+    return liveOwners(control,owners.filter(Boolean));
   }
   async function fileOwners(kind,id,record) {
     if(!activeDatabase || (!record?.target&&!record?.slot))return [];
     const identity=await fileIdentity(kind,record);
-    const control=activeDatabase.transaction('library').objectStore('library');
+    const control=activeDatabase.transaction(['library',records]).objectStore('library');
     const [head,owners]=await Promise.all([request(control.get(headKey)),otherFileOwners(control,kind,id,identity)]);
     if(head?.seq!==currentRevision)throw staleRevision();
     return owners;
@@ -409,12 +433,12 @@
         for(const prefix of [store,store+'Hint']){
           const range=syncRange(prefix);
           if(reset){control.delete(range);continue;}
-          const ids=new Set(layout.find(([field])=>field===kind)?.[1]);
+          const ids=new Set((layout.find(([field])=>field===kind)?.[1] || []).map(root.TAStore.idKey));
           const cursor=control.openKeyCursor(range);
           cursor.onsuccess=()=>{
             const row=cursor.result;
             if(!row)return;
-            if(!ids.has(row.key[1]))control.delete(row.key);
+            if(!ids.has(root.TAStore.idKey(row.key[1])))control.delete(row.key);
             row.continue();
           };
         }
@@ -433,23 +457,33 @@
     if(!change || reset)return;
     const kind=change.kind ?? 'worldBooks';
     if(!Object.hasOwn(bindingStores,kind))throw conflict();
-    const key=[bindingStores[kind],change.id];
+    const [key,alias]=bindingKeys(bindingStores[kind],change.id);
     // Every lookup and both sides of an approved transfer share this readwrite transaction.
     const owners=change.next?otherFileOwners(control,kind,change.id,options.fileIdentity):Promise.resolve([]);
-    Promise.all([request(control.get(key)),owners]).then(([prior,others])=>{
+    const guard=change.bookGuard;
+    const linked=guard?readBinding(control,'worldBooks',guard.id):null;
+    Promise.all([readBinding(control,kind,change.id),owners,linked]).then(([prior,others,book])=>{
+      if(guard && (guard.bound!==!!book || guard.stamp!==(book?.stamp ?? null) ||
+        guard.target!==(book?.target ?? null) || book?.pending))throw ownershipError('sync.staleWork');
       if((prior?.stamp ?? null)!==change.expected)throw conflict();
       if(!change.next && prior?.pending)throw ownershipError('overview.finishPending');
       if(prior?.needsVerify && change.next && (!change.next.needsVerify || change.next.downloadHash!==prior.downloadHash) &&
          (!prior.downloadHash || change.verifiedDownload!==prior.downloadHash))throw ownershipError('sync.awaitDownload');
-      const approved=change.releaseOwners || [];
-      if(others.length!==approved.length || !others.every(owner=>approved.some(accepted=>
-        accepted.kind===owner.kind && accepted.id===owner.id && accepted.stamp===owner.stamp)))throw ownershipError('sync.otherOwner',others);
+      const approved=[...(change.releaseOwners || [])];
+      if(others.length!==approved.length)throw ownershipError('sync.otherOwner',others);
+      for(const owner of others){
+        const index=approved.findIndex(accepted=>accepted.kind===owner.kind &&
+          root.TAStore.sameId(accepted.id,owner.id) && accepted.stamp===owner.stamp);
+        if(index<0)throw ownershipError('sync.otherOwner',others);
+        approved.splice(index,1);
+      }
       if(others.some(owner=>owner.busy))throw ownershipError('sync.ownerBusy',others);
       for(const other of others){
         control.delete([bindingStores[other.kind],other.id]);
-        control.delete([bindingStores[other.kind]+'Hint',other.id]);
+        for(const hint of bindingKeys(bindingStores[other.kind]+'Hint',other.id))control.delete(hint);
       }
-      control.delete([bindingStores[kind]+'Hint',change.id]);
+      for(const hint of bindingKeys(bindingStores[kind]+'Hint',change.id))control.delete(hint);
+      if(alias)control.delete(alias);
       if(change.next)control.put(options.fileIdentity.slot?{...change.next,slot:options.fileIdentity.slot}:change.next,key);
       else control.delete(key);
     }).catch(abort);

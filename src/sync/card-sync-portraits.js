@@ -19,6 +19,8 @@
       local:null,localBlob:null,localBytes:null,preferDisk:false,row:null};
     (await bitmap(result.diskBlob)).close();
     if(snapshot.card.avatarAssetId==null || snapshot.card.avatarAssetId===''){
+      // A quick export can render a seal without adding a local avatar.
+      if(record?.generatedPortrait===disk && baseArt===disk)return result;
       result.preferDisk=true;
       result.row=makeRow('disk',baseArt,null,disk,['disk']);
       return result;

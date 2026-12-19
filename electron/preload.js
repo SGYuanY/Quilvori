@@ -9,6 +9,17 @@ async function syncRequest(channel,...args) {
   throw {name:names[channel.split(':')[0]],code:result.code,message:result.code};
 }
 
+// Read the same opt-in profile as TAThemeSTPanel.remembered(). No bridge
+// method takes a destination path. The main process validates this profile
+// and restricts it to the native characters or worlds subdirectory.
+function rememberedProfile() {
+  try {
+    const value=JSON.parse(localStorage.getItem('quilvori.st-theme-profile.v1'));
+    if (typeof value?.path==='string' && typeof value.user==='string') return {path:value.path,user:value.user};
+  } catch { /* No usable profile. Main will use a remembered folder or prompt. */ }
+  return null;
+}
+
 // IPC events and the invoke reply use different delivery paths. Keep the
 // callback alive until even the last chunk counted by the main process arrives.
 const activeModels=new Map();
@@ -76,10 +87,16 @@ contextBridge.exposeInMainWorld('nijanDesktop', {
   cancelLink: (id) => ipcRenderer.invoke('links:cancel', id),
   writeExpressions: (payload) => ipcRenderer.invoke('folders:writeExpressions', payload),
   installBundle: (files) => ipcRenderer.invoke('bundles:install', files),
+  worldSyncQuickExport: (name,extension,bytes,changeFolder=false) =>
+    syncRequest('world-sync:quickExport',name,extension,bytes,changeFolder,rememberedProfile()),
+  worldSyncReveal: target => syncRequest('world-sync:reveal',target),
   worldSyncPick: () => syncRequest('world-sync:pick'),
   worldSyncRead: target => syncRequest('world-sync:read',target),
   worldSyncWrite: (target,hash,document,operationId) => syncRequest('world-sync:write',target,hash,document,operationId),
   worldSyncRestore: (target,hash,operationId) => syncRequest('world-sync:restore',target,hash,operationId),
+  cardSyncQuickExport: (name,extension,bytes,changeFolder=false) =>
+    syncRequest('card-sync:quickExport',name,extension,bytes,changeFolder,rememberedProfile()),
+  cardSyncReveal: target => syncRequest('card-sync:reveal',target),
   cardSyncPick: () => syncRequest('card-sync:pick'),
   cardSyncRead: target => syncRequest('card-sync:read',target),
   cardSyncWrite: (target,hash,bytes,operationId) => syncRequest('card-sync:write',target,hash,bytes,operationId),

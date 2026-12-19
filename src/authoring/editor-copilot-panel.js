@@ -82,9 +82,19 @@
     }
     return {instruction:s.instruction.trim(),language:root.TAI18n.prefs.lang,...extra};
   }
-  function prepare(s){
+  function prepare(s,only){
     // Both actions share one displayed list, even on protocols with different system envelopes.
-    return core().build(lib(),selection(s),round(s),ctx=>Math.max(...['copilot:clarify','copilot:revise'].map(task=>root.NIJANModel.editEnvelopeSize(ctx,task))));
+    const scope=selection(s),input=round(s);
+    if(only){
+      scope.cardFields=only.target==='character'?[only.field]:[];
+      scope.bookRange=only.target==='entry'?'current':'none';
+      if(only.target==='entry'){scope.entryId=only.id;scope.page='world';}
+      if(only.target==='character')scope.page='character';
+      input.instruction=[input.instruction,tr('只改这一项，保留其他内容。'),only.field].join('\n');
+      delete input.previousProposal;delete input.followUpInstruction;
+    }
+    return core().build(lib(),scope,input,ctx=>Math.max(...['copilot:clarify','copilot:revise'].map(task=>
+      root.NIJANModel.editEnvelopeSize(ctx,task,s.profileId))));
   }
   function heading(s){
     const chosen=selection(s),card=byId(lib().characters,chosen.cardId),book=byId(lib().worldBooks,chosen.bookId);
@@ -188,6 +198,12 @@
       '<label class="field">'+label('不满意？继续微调这份方案')+'<textarea rows="2" data-no-translate data-copilot-followup>'+esc(s.followup)+'</textarea></label>'+
       button('按新意见微调','data-copilot-refine');
     get('[data-copilot-apply-checked]').disabled=busy || !host.querySelector('[data-copilot-check]:checked');
+    const {card,book}=heading(s);
+    root.TAWorkLocks.skipped(host,plan,{card,book,disabled:busy,retry:hit=>{
+      if(s!==session || s.plan!==plan)throw Error('pair.stale');
+      ui().renderStage();
+      return send('revise',hit);
+    }});
   }
   function render(){
     if(!drawer)return;
@@ -205,6 +221,9 @@
       '<section data-copilot-live><div class="row"><span data-copilot-phase data-no-translate role="status"></span>'+button('停止','data-copilot-stop')+
       '</div><pre data-copilot-thinking data-no-translate></pre></section><section data-copilot-result></section>'+
       (s.receipt?button('撤销上一次应用','data-copilot-undo'):'');
+    const picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:!!s.controller || s.saving,
+      onChange:id=>{s.profileId=id;paintScope();}});
+    get('[data-copilot-options]').prepend(picker);
     showPlan(s);
     if(s.controller || s.saving){
       for(const control of body.querySelectorAll('input,select,textarea,button'))control.disabled=!control.hasAttribute('data-copilot-stop');
@@ -214,18 +233,22 @@
     if(attribute)body.querySelector('['+attribute.name+'="'+CSS.escape(attribute.value)+'"]')?.focus({preventScroll:true});
     body.scrollTop=scroll;
   }
-  async function send(intent){
+  async function send(intent,only){
     const s=session;
     if(!drawer || s.controller || s.saving)return;
-    const {input,overLimit}=prepare(s);
+    const {input,overLimit}=prepare(s,only);
     if(overLimit){paintScope();return;}
     const task='copilot:'+intent,guard=core().capture(lib(),core().works(input)),controller=new AbortController();
     s.controller=controller;s.error='';s.live=null;render();
     try{
-      const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal});
+      const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal,profileId:s.profileId});
       if(session!==s || s.controller!==controller || controller.signal.aborted)return;
       core().assertCurrent(lib(),guard);
-      s.plan=root.NIJANAI.proposal(lib(),task,result,input);
+      const plan=root.NIJANAI.proposal(lib(),task,result,input);
+      if(only && plan.operations.some(op=>!same(only.id,op.entryId ?? op.id) ||
+          (only.target==='character')!==(op.path[0]==='characters') || op.kind!==only.action ||
+          op.kind==='set' && op.field!==only.field))throw Error('pair.outside');
+      s.plan=plan;
       if(intent==='clarify')s.confirmation=s.plan;
       else s.revision=s.plan;
       s.unchecked.clear();s.followup='';
@@ -256,7 +279,7 @@
         s.receipt={receipt,plan};
       }
       s.refreshing=true;ui().renderStage();
-    }catch(error){if(s===session)showError(s,error);}
+    }catch(error){if(s===session){if(s.plan && error.lockedSkipped)s.plan.lockedSkipped=error.lockedSkipped;showError(s,error);}}
     finally{s.saving=false;s.refreshing=false;if(s===session)render();}
   }
   function handleClick(event){

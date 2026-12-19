@@ -26,13 +26,17 @@ function createStudioEdits(ctx) {
     const s=data(),core=root.TAPairReview;
     const fresh=core.proposal(lib(),context,result,root.TAStore.uid);
     const scope=JSON.stringify(['pair-review',fresh.pair.cardId,fresh.pair.bookId,context.intent,fresh.pair.entryIds]);
+    if(guard?.unlocked){
+      rememberPlan(fresh,fresh.result,'retry:'+fresh.id);
+      return fresh;
+    }
     if(!context.rewrite && !context.previousProposal){
       // Pre-guard recovery records cannot prove ownership of an existing preview.
       if(!AI().same(guard ?? {initial:[]},initialPairRevision(context))){
         fresh.pair.recoveredFrom=sourceId ?? null;
-        rememberPlan(fresh,result,'recovery:'+fresh.id);return fresh;
+        rememberPlan(fresh,fresh.result,'recovery:'+fresh.id);return fresh;
       }
-      rememberPlan(fresh,result,scope);return fresh;
+      rememberPlan(fresh,fresh.result,scope);return fresh;
     }
     if(root.TAStore.idKey(guard?.planId)===undefined)throw Error('pair.stale');
     const prior=root.TAStore.byId(s.plans,guard.planId);
@@ -52,7 +56,14 @@ function createStudioEdits(ctx) {
     const s=data(),p=root.TAPairReviewPanel.selection(s,lib());
     let context;
     try {
-      const card=root.TAStore.byId(lib().characters,p.cardId),book=root.TAStore.byId(lib().worldBooks,p.bookId);
+      const selected=()=>[root.TAStore.byId(lib().characters,p.cardId),root.TAStore.byId(lib().worldBooks,p.bookId)];
+      const [beforeCard,beforeBook]=selected();
+      const note=[previous?.request ?? p.note,options.followUpInstruction,options.clarifications?.correction,
+        ...(options.clarifications?.questions || []).map(q=>q.answer)].filter(Boolean).join('\n');
+      if(!options.unlocked && !await root.TAWorkLocks.preflight(beforeCard,beforeBook,note,p.entries))return;
+      if(s!==data() || s.mode!=='pair' || ctx.controller || !root.TAStore.sameId(beforeCard?.id,p.cardId) ||
+          !root.TAStore.sameId(beforeBook?.id,p.bookId))throw Error('pair.stale');
+      const [card,book]=selected();
       const rewrite=options.rewriteIndex!==undefined,followUp=rewrite || !!options.followUpInstruction,prior=previous?.pair;
       let range=p.entries;
       if(prior && (!s.plans.includes(previous) || !root.TAStore.sameId(prior.cardId,card?.id) ||
@@ -64,7 +75,9 @@ function createStudioEdits(ctx) {
       }
       context={...root.TAPairReview.manuscripts(card,book,range,followUp),intent,instruction:previous?.request ?? p.note.trim(),language:document.documentElement.lang || 'en'};
       if(prior?.clarifications || options.clarifications)context.clarifications=options.clarifications ?? prior.clarifications;
-      if(rewrite){
+      if(options.unlocked){
+        Object.assign(context,root.TAPairReview.retryLocked(context,options.unlocked,UI().t('只改这一项，保留其他内容。')));
+      }else if(rewrite){
         Object.assign(context,root.TAPairReview.rewrite(previous,options.rewriteIndex,options.followUpInstruction,context));
       }else if(followUp){
         Object.assign(context,root.TAPairReview.followup(previous,options.followUpInstruction));
@@ -79,10 +92,10 @@ function createStudioEdits(ctx) {
         }
       }
     } catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
-    const guard=context.rewrite || context.previousProposal ? pairRevision(previous) : initialPairRevision(context);
+    const guard=options.unlocked ? {unlocked:true} : context.rewrite || context.previousProposal ? pairRevision(previous) : initialPairRevision(context);
     let created;
     await execute('pair.running',async(signal,active)=>{
-      const result=await root.NIJANModel.runTask('pair-review',context,{signal,label:'pair.title',workBatch:guard});
+      const result=await root.NIJANModel.runTask('pair-review',context,{signal,profileId:p.profileId,label:'pair.title',workBatch:guard});
       if(!active())return;
       // runTask has validated the individual suggestions and recorded any omissions.
       // Building the proposal still checks the live manuscripts against this request.
@@ -104,6 +117,25 @@ function createStudioEdits(ctx) {
         persist();UI().go('studio');showResult();
       }}});
   }
+  async function rewriteUnlocked(plan,hit){
+    const s=data(),character=hit.target==='character';
+    if(s.busy || !s.plans.includes(plan))throw Error('pair.stale');
+    const book=root.TAStore.byId(lib().worldBooks,plan.editBookId);
+    const row=root.TAStore.byId(character?lib().characters:book?.entries,hit.id);
+    if(!row || !Object.hasOwn(character?AI().CARD_FIELDS:AI().ENTRY_FIELDS,hit.field))throw Error('pair.stale');
+    const context={instruction:[plan.request,UI().t('只改这一项，保留其他内容。')].filter(Boolean).join('\n'),
+      bookId:book?.id,targets:[{target:hit.target,id:row.id,name:row.name ?? row.comment,fields:[hit.field],
+        value:root.TAPairReview.project(row,hit.target)}],reference:{card:null,book:null},allowClear:false,
+      ...AI().lockContext(character?row:null,character?null:{entries:[row]})};
+    await execute('正在阅读选中内容，生成修改建议…',async(signal,active)=>{
+      const result=await root.NIJANModel.runTask('edit',context,{signal,profileId:s.profileId,label:'定向改稿'});
+      if(!active())return;
+      const next=AI().proposal(lib(),'edit',result,context);
+      next.editBookId=book?.id;
+      rememberPlan(next,result,'retry:'+next.id);
+      status('studio.editsReady',{count:next.operations.length});
+    });
+  }
   async function revise() {
     const s = data(),
       instruction = s.instruction.trim(),
@@ -121,8 +153,8 @@ function createStudioEdits(ctx) {
       context.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
       // Keep exactly the entries shown in the scope preview. Added passages
       // and the anchor instruction must both fit in the actual wire budget.
-      const model=root.NIJANModel,limit=model.requestLimit(),json=JSON.stringify(context);
-      if(json.length>limit || model.editEnvelopeSize(context,'edit')+root.TAReferenceScope.escapedLength(json)>limit){
+      const model=root.NIJANModel,limit=model.requestLimit(undefined,s.profileId),json=JSON.stringify(context);
+      if(json.length>limit || model.editEnvelopeSize(context,'edit',s.profileId)+root.TAReferenceScope.escapedLength(json)>limit){
         UI().toast(UI().t('writing.tooMuch'),{kind:'warning'});
         return;
       }
@@ -131,11 +163,12 @@ function createStudioEdits(ctx) {
       s.history.push({ role: "user", scope, text: instruction });
       s.history = s.history.slice(-16);
       const result = await root.NIJANModel.runTask("edit", context, {
-        signal,
+        signal,profileId:s.profileId,writingSelections:s.writingSelections,
         label: "定向改稿",
       });
       if (!active()) return;
       const plan = AI().proposal(lib(), "edit", result, context);
+      plan.editBookId=context.bookId;
       rememberPlan(plan, result, scope);
       s.history.push({
         role: "assistant",
@@ -159,7 +192,7 @@ function createStudioEdits(ctx) {
     }
     await execute("正在对照原文检查…", async (signal, active) => {
       const result = await root.NIJANModel.runTask("review", context, {
-        signal,
+        signal,profileId:data().profileId,
         label: "逻辑与人设检查",
       });
       if (!active()) return;
@@ -252,6 +285,7 @@ function createStudioEdits(ctx) {
       } } });
       return data().receipt;
     } catch (error) {
+      if(error.lockedSkipped?.length){plan.lockedSkipped=error.lockedSkipped;persist();refresh();}
       if(propagateError)throw error;
       UI().toast(UI().t(error.message));
       return null;
@@ -342,6 +376,7 @@ function createStudioEdits(ctx) {
       s.allowClear=false;
       stage.querySelector('#ai-allow-clear').checked=false;
       const plan = AI().proposal(lib(), "edit", result, context);
+      if(plan.lockedSkipped?.length){UI().toast(UI().t('已锁定，点击解锁后手改'),{kind:'warning'});return;}
       if (!plan.operations.length) {
         delete s.manualEdits[key];persist();
         UI().toast(UI().t("内容没有变化。"));
@@ -549,12 +584,12 @@ function createStudioEdits(ctx) {
   }
 
   return {
-    openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
+    openPair, savePairResult, requestPair, revise, rewriteUnlocked, review, trackSelection, apply, undo,
     manualKey, manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
   };
 }
 
 const {
-  openPair, savePairResult, requestPair, revise, review, trackSelection, apply, undo,
+  openPair, savePairResult, requestPair, revise, rewriteUnlocked, review, trackSelection, apply, undo,
   manualKey, manualSave, importFile, entryTitle, choice, mountOperationEditor, preview, rewriteDraft, updateDraft,
 } = createStudioEdits(studioSession);

@@ -217,6 +217,9 @@
   function project(raw: World, local: Book, filename: string, first: boolean): World {
     const imported = read(raw,filename), previous = formats().bookToWorldInfo(imported);
     const wanted = formats().bookToWorldInfo(local);
+    // The editor writes the pack's display name alongside World Info. Its
+    // local relationship is an ID, not an authored removal of this wire field.
+    if (local.stickerPackId != null && typeof raw.stickerPack === 'string') wanted.stickerPack = raw.stickerPack;
     const result = overlay(without(raw,['entries','originalData']),without(previous,['entries','originalData']),
       without(wanted,['entries','originalData'])) as Obj;
     const entries: Record<string,Obj> = {};
@@ -369,6 +372,8 @@
       const work = authored.get(uid), from = previous.get(uid), to = current.get(uid)!;
       if (work && from) {
         const entry = {...overlay(work,from,to) as Obj,id:work.id!,stUid:uid} as Obj;
+        // Local editing locks never follow imported metadata.
+        assign(entry,'locked',typeof work.locked === 'boolean' ? work.locked : undefined);
         if (object(entry.stSettings) && Object.hasOwn(entry.stSettings,'displayIndex')) {
           entry.stSettings = {...entry.stSettings};
           assign(entry.stSettings,'displayIndex',document.entries[uid]!.displayIndex);
@@ -379,7 +384,7 @@
       let id = prefix, suffix = 0;
       while (ids.has(id)) id = prefix + '_' + (++suffix);
       ids.add(id);
-      return {...to,id,stUid:uid};
+      return {...without(to,['locked']),id,stUid:uid};
     });
     return {...book,entries};
   }

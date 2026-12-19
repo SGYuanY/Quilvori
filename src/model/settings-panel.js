@@ -75,6 +75,7 @@
       </div>
       ${field('set-key','密钥','password')}
       <div id="model-advanced" class="stack">
+        <label class="check"><input id="model-prefix-cache" type="checkbox">${label('启用服务端前缀缓存优化')}</label>
         <label class="check"><input id="use-desktop-proxy" type="checkbox">${label('通过桌面主进程请求，避免跨域限制')}</label>
         <details class="ws-assist-details" id="model-headers">
           <summary>${label('额外请求头')}</summary>
@@ -123,6 +124,7 @@
     };
     for (const [id,key] of Object.entries(values)) field(id).value=model[key] ?? '';
     proxy.checked=model.useDesktopProxy;
+    const prefixCache=field('model-prefix-cache');prefixCache.checked=model.prefixCache!==false;
     allowEmpty.checked=model.allowEmptyKey;
     proxy.parentElement.hidden=!desktop;
     const connected=()=>keyNote.isConnected;
@@ -393,7 +395,7 @@
         result[key]=id==='set-temp' ? Number(raw) : field(id).type==='password' ? raw : raw.trim();
       }
       return {...result,contextWindow:Number(windowInput.value) || 0,allowEmptyKey:allowEmpty.checked,
-        useDesktopProxy:desktopPreference,vertexServiceAccount:account};
+        useDesktopProxy:desktopPreference,prefixCache:prefixCache.checked,vertexServiceAccount:account};
     }
     // Compare with what the browser displayed. Opening settings must never rewrite a stored profile.
     let last=connectionValues(), lastHeaders=JSON.stringify(model.customHeaders);
@@ -406,7 +408,7 @@
         windowInput.value=saved.contextWindow || '';
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
-        if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow'].includes(key))) {
+        if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','prefixCache'].includes(key))) {
           resetRequests();
           paintModels(api.rememberedModels({current:true}),selectedModelId(saved));
         }
@@ -444,6 +446,7 @@
     }
     protocol.onchange=()=>{normalizeEffort();guardedFlush();};
     allowEmpty.onchange=guardedFlush;
+    prefixCache.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
     windowInput.oninput=scheduleSettings;
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {

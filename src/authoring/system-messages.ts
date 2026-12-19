@@ -7,12 +7,12 @@
   type Message = {
     id: string; createdAt: string; category: Category; severity: Severity; event: string;
     title: string; summary: string; detail: string; route: string; work?: Work; taskId: string;
-    status: string; phase: string; model: string; protocol: string; scope: string; reasoning: string;
+    status: string; phase: string; profileName:string; provider:string; model: string; protocol: string; scope: string; reasoning: string;
     output: string; error: string; usage: string; settings: boolean; read: boolean;
     models?: string[]; catalogOmitted?: boolean; syncRevision?: string; syncChanges?: string;
   };
   type Input = Partial<Record<keyof Message, unknown>>;
-  type Task = Input & {startedAt?: string; label?: string; errorCode?: string; httpStatus?: number};
+  type Task = Input & {startedAt?: string; label?: string; errorCode?: string; httpStatus?: number; usageStats?:unknown};
   const LIMIT = 120, KEY = 'quilvori.system-messages.v1';
   const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const app = globalThis as unknown as {crypto?: {randomUUID(): string}; TASystemMessages: unknown;
@@ -134,6 +134,7 @@
           (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
           ? {work: {kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240)}} : {}),
         taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
+        profileName:text(raw.profileName,180), provider:text(raw.provider,160),
         model: catalog ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
         protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
         reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
@@ -219,9 +220,10 @@
       return put({...origin, ...old, taskId, createdAt: old?.createdAt || record.startedAt, category: 'ai',
         severity: failed ? 'error' : warning ? 'warning' : status === 'running' ? 'info' : 'success', event,
         title: record.label ?? old?.title, summary: record.error || record.output || record.reasoning || record.label || old?.summary,
-        status, phase, model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
+        status, phase, profileName:record.profileName ?? old?.profileName, provider:record.provider ?? old?.provider,
+        model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
         scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
-        error: record.error ?? old?.error, usage: record.usage ?? old?.usage,
+        error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
         settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth/i.test(record.errorCode) ||
           Number(record.httpStatus) >= 400), read: old?.status === status && old.read}, extraKeys);
     }

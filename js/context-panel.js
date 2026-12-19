@@ -132,8 +132,8 @@
     function row(item,controls) {
       const chosen=root.TAStore.sameId(item.id,ui().state.sel.entry), enabled=item.enabled!==false;
       const label=esc(title(item));
-      return `<article class="entry${chosen?' on':''}${enabled?'':' off'}${active.has(String(item.id))?' hit':''}" data-id="${esc(item.id)}" data-no-translate draggable="true" tabindex="0" aria-label="${label}">
-        ${controls.select}<b>${label}</b><button type="button" class="btn btn-small" data-toggle="${esc(item.id)}">${esc(tr(enabled?'启用':'停用'))}</button>
+      return `<article class="entry${chosen?' on':''}${enabled?'':' off'}${active.has(String(item.id))?' hit':''}" data-id="${esc(item.id)}" data-no-translate draggable="${item.locked!==true}" tabindex="0" aria-label="${label}">
+        ${controls.select}<b>${label}</b><span class="qv-entry-actions"><button type="button" class="btn btn-small" data-toggle="${esc(item.id)}" ${item.locked===true?'disabled':''}>${esc(tr(enabled?'启用':'停用'))}</button></span>
         <span class="ws-entry-snippet">${esc(String(item.content || '').replace(/\s+/g,' ').slice(0,90))}</span>
         <small class="ctx-entry-size" data-entry-size="${esc(item.id)}">${esc(sizeText(C.entrySize(item)))}</small>${controls.move}
         <button type="button" class="ws-entry-peek" data-peek-entry="${esc(item.id)}" data-book="${esc(book.id)}" aria-label="${esc(tr('原文预览'))}">${icon('eye')}</button></article>`;
@@ -141,6 +141,16 @@
     function draw(index,reveal) {
       const result=outline.draw(index,reveal,row);
       page=result.page;
+      for(const slot of rows.querySelectorAll('.qv-entry-actions')){
+        const entry=root.TAStore.byId(book.entries,slot.closest('.entry').dataset.id);
+        if(entry)slot.prepend(root.TAWorkLocks.entryButton(book,entry,true,()=>{
+          const top=rows.scrollTop;
+          ui().renderStage();
+          const fresh=stage.querySelector('.ctx-directory-rows');
+          fresh?.querySelector('[data-entry-lock="'+CSS.escape(String(entry.id))+'"]')?.focus({preventScroll:true});
+          if(fresh)fresh.scrollTop=top;
+        }));
+      }
       counts.textContent=(result.count===book.entries.length ? result.count : result.count+' / '+book.entries.length)+' '+tr('条');
       rows.hidden=!result.count; empty.hidden=!!result.count; pager.hidden=result.pages<=1;
       previous.disabled=!page; next.disabled=page+1>=result.pages;
@@ -172,7 +182,7 @@
     }
     rows.onclick=event=>{
       const target=event.target.closest('.entry');
-      if (!target || event.target.closest('[data-peek-entry],[data-outline-select],.outline-move')) return;
+      if (!target || event.target.closest('[data-peek-entry],[data-outline-select],[data-entry-lock],.outline-move')) return;
       const entry=root.TAStore.byId(book.entries,target.dataset.id);
       if(!entry)return;
       if (event.target.closest('[data-toggle]')) {toggle(entry.id); return;}

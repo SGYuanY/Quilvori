@@ -92,7 +92,7 @@
 
   function portraitRecovery(toolbar,character,bookOf) {
     const exportButton = toolbar.querySelector('[data-act=png]');
-    const active = () => toolbar.isConnected && !exportButton.disabled && UI.state.sel.character === character.id;
+    const active = () => toolbar.isConnected && !exportButton.disabled && Store.sameId(UI.state.sel.character,character.id);
     let panel;
     return error => {
       if (error?.code !== 'card.localPortrait' || !active()) return false;
@@ -271,6 +271,7 @@
       opener.onclick=()=>root.TAImageStudioPanel.open({mode:'character',targetId:character.id,opener});
       publish.onclick=()=>root.TAPublishKitPanel.open(character,bookOf(),publish,makeCardPng);
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
+      root.TAFileSyncPanel.mountQuickExport(toolbar,character,'characters');
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);
     }
     const attached = Store.byId(books,character.embeddedBookId ?? character.source?.embeddedBookId);
@@ -308,7 +309,7 @@
       for(const control of targetControls)control.setAttribute('aria-describedby',currentLabel.id);
       const targetPanels=stage.querySelectorAll('#st-bundle,.revision-panel,#sticker-host,#json-host');
       const showPage = mountGalleryPager(body.querySelector('[data-card-pages]'),prefs,items => {
-        const visible=items.some(item=>item.id===character.id);
+        const visible=items.some(item=>Store.sameId(item.id,character.id));
         for(const control of targetControls)control.disabled=!visible;
         for(const panel of targetPanels)panel.hidden=!visible;
         if(!visible)toolbar.querySelector('.card-portrait-recovery')?.remove();
@@ -316,8 +317,8 @@
         grid.innerHTML = items.map(item => {
           const avatar = assetsById.get(Store.idKey(item.avatarAssetId)), name = UI.esc(root.TAIntegrityPanel.displayName(item));
           const face = avatar ? `<img alt="" src="${UI.esc(UI.imageUrl(avatar))}" loading="lazy" decoding="async">` : `<div class="seal-fallback" data-no-translate>${UI.esc((item.name || '名').slice(0,1))}</div>`;
-          return `<article class="paper gallery-card${item.id === character.id ? ' on' : ''}">
-            <button type="button" class="gallery-open" data-open-card="${UI.esc(item.id)}"${item.id===character.id?' aria-current="true"':''} aria-label="${UI.esc(UI.t('打开编辑'))} · ${name}">${face}</button>
+          return `<article class="paper gallery-card${Store.sameId(item.id,character.id) ? ' on' : ''}">
+            <button type="button" class="gallery-open" data-open-card="${UI.esc(item.id)}"${Store.sameId(item.id,character.id)?' aria-current="true"':''} aria-label="${UI.esc(UI.t('打开编辑'))} · ${name}">${face}</button>
             <div class="gallery-meta"><strong data-no-translate>${name}</strong><div class="row"><button type="button" class="btn btn-small" data-dup-card="${UI.esc(item.id)}" aria-label="${UI.esc(UI.t('复制'))} · ${name}">${UI.t('复制')}</button></div></div>
           </article>`;
         }).join('') || `<p class="help" role="status">${UI.t('没有找到这件藏品')}</p>`;
@@ -412,7 +413,7 @@
         attached ? UI.t('card.book', { name: attached.name || UI.t('未命名'), count: attached.entries.length }) : UI.t('card.bookNone'),
         UI.t('card.spec'),
       ]);
-      const importedCard = UI.state.cardImportId === character.id ? F.explainCard(character) : null;
+      const importedCard = Store.sameId(UI.state.cardImportId,character.id) ? F.explainCard(character) : null;
       showReading(preview.querySelector('#card-import'), UI.t('import.cardTitle'), importedCard);
     };
     stage.querySelector('#attach-book').onchange=paintPreview;
@@ -458,6 +459,7 @@
       macroPreview.refresh();
     };
     paintGreetings();
+    root.TAWorkLocks.mountCard(body.querySelector('#char-form'),character);
     UI.mountLengths(body);
     root.TAContextPanel.mountCharacter(body,character);
     const charCtx = body.querySelector(':scope > .ctx-panel');

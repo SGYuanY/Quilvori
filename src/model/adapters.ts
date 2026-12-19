@@ -19,6 +19,7 @@ namespace TAModelProviders {
   }
   const app = globalThis as typeof globalThis & {
     nijanDesktop?: Desktop; TAI18n?: {t(key:string,vars?:Record<string,string>):string};
+    TAContext?: {estimate(text:string,profile:string):{tokens:number}};
     TASystemMessages?: {redact(text:string,keys:string[],limit:number):string};
   };
   const tr = (key:string) => app.TAI18n?.t(key) ?? key;
@@ -351,7 +352,10 @@ namespace TAModelProviders {
   type Image = {type:'image'; mimeType:string; data:string};
   type Text = {type:'text'; text:string};
   type Message = {role:string; content:string | (Image | Text)[]};
-  interface Task {task:string; reasoningEffort:string; transportNote?:string}
+  export interface Config {prefixCache?:boolean}
+  type Prefix = {staticPart:string; dynamicPart:string};
+  type CacheInfo = {scene:string; enabled:boolean; estimatedPrefixTokens:number; breakpoints:number};
+  interface Task {task:string; reasoningEffort:string; transportNote?:string; cacheMetadata?:CacheInfo}
   export function isLongTask(task?:string) {
     return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore'].includes(task));
   }
@@ -364,6 +368,9 @@ namespace TAModelProviders {
   function openAIInput(messages:Message[], responses:boolean) {
     return messages.map(message=>{
       if (!Array.isArray(message.content)) return message;
+      // Text-only OpenAI-compatible proxies (including local engines) frequently
+      // reject an array even when all of its blocks are ordinary text.
+      if (!message.content.some(part=>part.type==='image')) return {...message,content:piece(message.content)};
       const content=message.content.map(part=>{
         if (part.type==='text') return {type:responses?'input_text':'text',text:part.text};
         const url='data:'+part.mimeType+';base64,'+part.data;
@@ -372,15 +379,18 @@ namespace TAModelProviders {
       return {...message,content};
     });
   }
-  export function geminiInput(messages:Message[]) {
+  // Native APIs have a single, leading system field. In a playtest, never
+  // hoist an in-history @D insertion or a post-history instruction past a turn.
+  export function geminiInput(messages:Message[],playtest=false,prefix?:Prefix) {
     const instructions:string[]=[], contents:{role:string; parts:Dict[]}[]=[];
-    for (const message of messages) {
-      if (message.role==='system') {
+    for (const [i,message] of messages.entries()) {
+      if (message.role==='system' && (!playtest || !contents.length)) {
         const text=piece(message.content);
         if (text) instructions.push(text);
         continue;
       }
-      const parts:Dict[]=Array.isArray(message.content) ? message.content.map(part=>part.type==='image'
+      const parts:Dict[]=i===1 && prefix ? [prefix.staticPart,prefix.dynamicPart].filter(Boolean).map(text=>({text})) :
+        Array.isArray(message.content) ? message.content.map(part=>part.type==='image'
         ? {inlineData:{mimeType:part.mimeType,data:part.data}} : {text:part.text}) : [{text:piece(message.content)}];
       if (!parts.some(part=>part.text || part.inlineData)) continue;
       const role=message.role==='assistant'?'model':'user', previous=contents.at(-1);
@@ -389,17 +399,48 @@ namespace TAModelProviders {
     }
     return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}),contents};
   }
-  export function anthropicInput(messages:Message[]) {
+  function cachePlan(messages:Message[],protocol:WireProtocol,config:Config,record:Task,prefix?:Prefix,continuation=false) {
+    const scene=continuation ? 'continuation' : record.task;
+    const reusable=['playtest','pair-review','edit','discuss','continuation','world-blueprint'].includes(record.task) ||
+      record.task.startsWith('create:') || record.task.startsWith('copilot:');
+    let anchor=prefix ? 1 : -1, text=prefix?.staticPart || '';
+    if (scene==='playtest') {
+      let end=messages.length-1;
+      while (end>=0 && messages[end]!.role!=='user') end--;
+      anchor=end-1;
+      // @D can insert a fresh system message immediately before the new
+      // player input. Keep that material past the stable history breakpoint.
+      while (anchor>0 && messages[anchor]!.role==='system') anchor--;
+      text=messages.slice(0,Math.max(0,anchor+1)).map(m=>piece(m.content)).join('\n\n');
+    }
+    // Only reusable material counts. A long dynamic instruction must not
+    // trigger a paid write. Standalone consumers may omit the estimator.
+    const estimatedPrefixTokens=text ? app.TAContext?.estimate(text,'claude').tokens ??
+      Math.ceil(text.replace(/[^\x00-\x7f]/gu,'xxxx').length/4) : 0;
+    const enabled=config.prefixCache!==false;
+    const info:CacheInfo={scene,enabled,estimatedPrefixTokens,breakpoints:0};
+    record.cacheMetadata=info;
+    if (!enabled || !reusable || protocol!=='anthropic' || estimatedPrefixTokens<1024 || anchor<0) return;
+    return {anchor,info,prefix};
+  }
+  export function anthropicInput(messages:Message[],playtest=false,plan?:ReturnType<typeof cachePlan>) {
     const system:string[]=[], turns:{role:string;content:string|Dict[]}[]=[];
     const blocks=(content:string | Dict[])=>typeof content==='string'?[{type:'text',text:content}]:content;
-    for (const message of messages) {
-      const role=message.role, text=piece(message.content);
+    const mark=(text:string) => {
+      plan!.info.breakpoints++;
+      return {type:'text',text,cache_control:{type:'ephemeral'}};
+    };
+    for (const [i,message] of messages.entries()) {
+      const role=playtest && turns.length && message.role==='system' ? 'user' : message.role;
+      const text=piece(message.content);
       const mixed=Array.isArray(message.content) && message.content.some(part=>part.type==='image');
       if (!mixed && !text.trim()) continue;
       if (role==='system') system.push(text);
       else if (role==='user' || role==='assistant') {
         const content=mixed && Array.isArray(message.content) ? message.content.map(part=>part.type==='text' ? part :
-          {type:'image',source:{type:'base64',media_type:part.mimeType,data:part.data}}) : text;
+          {type:'image',source:{type:'base64',media_type:part.mimeType,data:part.data}}) :
+          plan?.anchor!==i ? text : plan.prefix ? [mark(plan.prefix.staticPart),
+            ...(plan.prefix.dynamicPart ? [{type:'text',text:plan.prefix.dynamicPart}] : [])] : [mark(text)];
         const previous=turns.at(-1);
         if (previous?.role!==role) turns.push({role,content});
         else if (typeof previous.content==='string' && typeof content==='string') previous.content+='\n\n'+content;
@@ -407,7 +448,8 @@ namespace TAModelProviders {
       }
     }
     if (turns[0]?.role!=='user') turns.unshift({role:'user',content:'.'});
-    return {...(system.length ? {system:system.join('\n\n')} : {}), messages:turns};
+    const instruction=system.join('\n\n');
+    return {...(instruction ? {system:plan ? [mark(instruction)] : instruction} : {}),messages:turns};
   }
   export function countBody(messages:Message[], config:Config) {
     if (config.protocol==='anthropic') return {model:config.model,...anthropicInput(messages)};
@@ -431,20 +473,22 @@ namespace TAModelProviders {
   export const claudeTemperature=(config:Config)=>Math.max(0,Math.min(1,config.temperature));
   const budgetTable=new Map(Object.entries({minimal:1024,low:1024,medium:2048,high:4096,xhigh:4096,max:4096}));
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
-                                record:Task, creative=false, outputLimit=0, json=false):Dict {
+                                record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task), limit=long && outputLimit;
+    const playtest=record.task==='playtest';
+    const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
     if (protocol==='gemini') {
       if (effort==='max') throw new Error(tr(unsupportedEffort));
       const thinkingConfig:Dict=effort==='none' ? {thinkingBudget:0} : {includeThoughts:true};
       if (effort!=='auto' && effort!=='none') thinkingConfig.thinkingLevel=effort.toUpperCase();
-      return {...geminiInput(messages),generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
+      return {...geminiInput(messages,playtest,prefix),generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
         ...(limit?{maxOutputTokens:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
     }
     if (protocol==='anthropic') {
       const budget=budgetTable.get(effort) || 0;
       const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget+1024);
       const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(target,outputLimit) : target;
-      const body:Dict={model:config.model,...anthropicInput(messages),max_tokens:maxTokens,stream:true};
+      const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
       const room=long ? Math.floor(maxTokens/4) : Math.max(1024,maxTokens-1024);
       if (budget && maxTokens>1024 && room>=1024) body.thinking={type:'enabled',budget_tokens:Math.min(budget,room)};
@@ -461,6 +505,10 @@ namespace TAModelProviders {
         ...(effort!=='auto' ? {reasoning:{effort}} : {})};
     }
     const body:Dict={model:config.model,messages:openAIInput(messages,false),stream:true};
+    // Explicit usage trailers are opt-in on OpenAI and DeepSeek. Do not add
+    // this field to older gateways, local engines or other protocols.
+    if (protocol==='chat' && ['openai','deepseek'].includes(config.providerId) &&
+        providerRoot(config)===getProvider(config.providerId)?.baseUrl) body.stream_options={include_usage:true};
     if (config.providerId==='azure') {
       if (config.azureApiVersion==='v1') body.model=config.azureDeployment;
       else delete body.model; // Date-versioned Chat URLs already specify the deployment.
@@ -481,6 +529,11 @@ namespace TAModelProviders {
     const native=protocol==='gemini', parameters=native ? obj(body.generationConfig) : body;
     if (protocol!=='anthropic' && [400,422].includes(status) &&
         /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail)) {
+      if (body.stream_options && /stream_options|include_usage/i.test(detail)) {
+        delete body.stream_options;
+        record.transportNote ||= '接口不支持用量统计参数，已移除此参数重试。';
+        return true;
+      }
       const field=native?'responseMimeType':protocol==='responses'?'text':'response_format';
       const named=native ? /response[\s_-]*mime[\s_-]*type/i :
         protocol==='responses' ? /text[.\s_-]+format|['"]text['"]/i : /response[\s_-]*format/i;
@@ -662,8 +715,47 @@ namespace TAModelProviders {
     return cleanError(message || text.trim() || response.statusText,config);
   }
 
+  type TokenUsage = {inputTokens?:number; outputTokens?:number; cachedInputTokens?:number; cacheWriteTokens?:number};
   interface StreamRecord {
-    output:string; reasoning:string; phase:string; usage?:unknown; stopReason?:string;
+    output:string; reasoning:string; phase:string; usage?:unknown; usageStats?:TokenUsage; stopReason?:string;
+  }
+  function count(...values:unknown[]) {
+    return values.find((item):item is number=>typeof item==='number' && Number.isSafeInteger(item) && item>=0);
+  }
+  // Keep the provider payload for compatibility. Only measured, nonnegative
+  // counters enter the portable summary; missing cache data is not a zero hit.
+  export function normalizeUsage(value:unknown):TokenUsage {
+    const data=obj(value), raw=obj(data.usageMetadata ?? data.usage ?? data);
+    const tokens=obj(raw.tokens), billed=obj(raw.billed_units);
+    const cachedInputTokens=count(raw.cachedInputTokens,obj(raw.prompt_tokens_details).cached_tokens,
+      obj(raw.input_tokens_details).cached_tokens,raw.prompt_cache_hit_tokens,raw.cache_read_input_tokens,raw.cachedContentTokenCount);
+    const cacheWriteTokens=count(raw.cacheWriteTokens,raw.cache_creation_input_tokens);
+    let inputTokens=count(raw.inputTokens,raw.prompt_tokens,raw.promptTokenCount,raw.input_tokens,tokens.input_tokens,billed.input_tokens);
+    const outputTokens=count(raw.outputTokens,raw.completion_tokens,raw.candidatesTokenCount,raw.output_tokens,tokens.output_tokens,billed.output_tokens);
+    // Claude's input_tokens excludes reads and cache creation. Other
+    // protocols already count the cached subset in the prompt total.
+    if (count(raw.input_tokens)!==undefined && raw.inputTokens===undefined &&
+        (raw.cache_read_input_tokens!==undefined || raw.cache_creation_input_tokens!==undefined))
+      inputTokens=count(inputTokens!+(cachedInputTokens ?? 0)+(cacheWriteTokens ?? 0));
+    const misses=count(raw.prompt_cache_miss_tokens);
+    if (inputTokens===undefined && cachedInputTokens!==undefined && misses!==undefined) inputTokens=count(cachedInputTokens+misses);
+    return {...(inputTokens!==undefined && {inputTokens}),...(outputTokens!==undefined && {outputTokens}),
+      ...(cachedInputTokens!==undefined && {cachedInputTokens}),...(cacheWriteTokens!==undefined && {cacheWriteTokens})};
+  }
+  // SSE usage is cumulative. Later frames can report only output or more
+  // detail on the same counters. Never sum duplicate frames.
+  function mergeUsage(record:StreamRecord,value:unknown) {
+    if (!isObject(value)) return;
+    const prior=obj(record.usage);
+    const merged:Dict=record.usage ? {...prior} : value;
+    if (record.usage) for (const [key,item] of Object.entries(value)) {
+      if (item==null) continue;
+      if (key==='__proto__') continue;
+      merged[key]=isObject(item) && isObject(prior[key]) ? {...prior[key],...item} : item;
+    }
+    record.usage=merged;
+    const stats=normalizeUsage(merged);
+    if (Object.keys(stats).length) record.usageStats=stats;
   }
   const truncated='模型输出被截断或未完成，原稿已保留。请缩小范围后重试。';
   const interrupted='连接在输出完成前中断，原稿已保留。';
@@ -737,7 +829,7 @@ namespace TAModelProviders {
   function receiveGemini(data:Dict, record:StreamRecord) {
     const candidate=obj(list(data.candidates)[0]), finish=str(candidate.finishReason);
     if (finish) record.stopReason=finish;
-    if (isObject(data.usageMetadata)) record.usage={...obj(record.usage),...data.usageMetadata};
+    mergeUsage(record,data.usageMetadata);
     const block=obj(data.promptFeedback).blockReason;
     if ((block && block!=='BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish))
       throw blocked('Gemini 已因内容限制拦截本次请求，原稿已保留。');
@@ -750,7 +842,7 @@ namespace TAModelProviders {
   function cohereStop(data:Dict, record:StreamRecord) {
     const reason=str(data.finish_reason).toUpperCase();
     record.stopReason=reason;
-    if (data.usage) record.usage=data.usage;
+    mergeUsage(record,data.usage);
     if (['TOXIC','SAFETY','CONTENT_FILTER'].includes(reason)) throw blocked();
     if (reason!=='COMPLETE' && reason!=='STOP_SEQUENCE') throw incomplete(truncated);
   }
@@ -781,7 +873,7 @@ namespace TAModelProviders {
     }
     const data=frame(payload);
     captureStop(data,protocol,record);
-    record.usage=data.usage;
+    if (protocol!=='cohere') mergeUsage(record,data.usage);
     if (protocol==='anthropic') {
       if (!Array.isArray(data.content)) throw invalidJson();
       for (const block of data.content) anthropicBlock(obj(block),record);
@@ -836,7 +928,7 @@ namespace TAModelProviders {
         const snapshot=responseParts(final);
         if (snapshot.text) record.output=snapshot.text;
         if (snapshot.reasoning) record.reasoning=snapshot.reasoning;
-        record.usage=final.usage;
+        mergeUsage(record,final.usage);
         const incompleteEvent=unfinished || type==='response.incomplete';
         checkCompletion(incompleteEvent ? final : frame(value.response),'responses',record,incompleteEvent);
         return true;
@@ -856,15 +948,15 @@ namespace TAModelProviders {
       append(record,piece(value.message) || str(value.response));
       if (value.done && str(value.done_reason)) record.stopReason=str(value.done_reason);
       if (value.done && value.done_reason && value.done_reason!=='stop') throw incomplete(truncated);
-      if (value.done) record.usage={prompt_tokens:value.prompt_eval_count,completion_tokens:value.eval_count};
+      if (value.done) mergeUsage(record,{prompt_tokens:value.prompt_eval_count,completion_tokens:value.eval_count});
     }
     if (choice.message) {
       const snapshot=chatPart(obj(choice.message));
       if (snapshot.text) record.output=snapshot.text;
       if (snapshot.reasoning) record.reasoning=snapshot.reasoning;
     }
+    mergeUsage(record,value.usage);
     checkCompletion(value,'chat',record);
-    if (value.usage) record.usage=value.usage;
     return !!choice.finish_reason || value.done===true;
   }
 
@@ -908,9 +1000,9 @@ namespace TAModelProviders {
       else if (protocol==='anthropic') {
         if (value.type==='content_block_delta') anthropicBlock(obj(value.delta),record);
         if (value.type==='content_block_start') anthropicBlock(obj(value.content_block),record);
-        if (value.type==='message_start') record.usage=obj(value.message).usage;
+        if (value.type==='message_start') mergeUsage(record,obj(value.message).usage);
+        mergeUsage(record,value.usage);
         if (value.type==='message_delta') {
-          if (value.usage) record.usage={...obj(record.usage),...obj(value.usage)};
           const reason=obj(value.delta).stop_reason;
           if (reason) anthropicStop(reason,record);
         }

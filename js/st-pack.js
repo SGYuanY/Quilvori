@@ -223,17 +223,56 @@
   }
   // </st-pack>
 
+  // A supplied native PNG/JSON can bypass the normal library converters.
+  // Remove local guards only on work and entry objects. Preserve extensions
+  // (including similarly named third-party options), the source and its pixels.
+  function withoutLocks(row) {
+    if (!object(row) || !Object.hasOwn(row,'lockedFields') && !Object.hasOwn(row,'locked')) return row;
+    const {locked, lockedFields, ...rest}=row;
+    return rest;
+  }
+  function publicBook(book) {
+    if (!object(book)) return book;
+    let data=withoutLocks(book);
+    for (const key of ['entries','originalData']) {
+      const value=book[key];
+      if (!value || typeof value!=='object') continue;
+      if (key==='originalData') {
+        const original=publicBook(value);
+        if (original!==value) data={...data,originalData:original};
+      } else if (Object.values(value).some(entry=>withoutLocks(entry)!==entry)) {
+        const entries=Array.isArray(value) ? value.map(withoutLocks)
+          : Object.fromEntries(Object.entries(value).map(([id,entry])=>[id,withoutLocks(entry)]));
+        data={...data,entries};
+      }
+    }
+    return data;
+  }
+  function publicCard(card) {
+    const clean=row=>{
+      if (!object(row)) return row;
+      const value=withoutLocks(row),book=publicBook(value.character_book);
+      return book===value.character_book ? value : {...value,character_book:book};
+    };
+    const result=clean(card),data=clean(result.data);
+    return data===result.data ? result : {...result,data};
+  }
   // Preserve authored metadata and pixels, including when a source PNG
   // already has two distinct native editions. Fill only the missing edition.
   function cardBytes(data) {
     let variants;
     try { variants=root.TAPng.cardVariants(data); } catch { fail(); }
-    const {chara,ccv3}=variants;
-    if (chara && ccv3) return root.TAPng.writeCardVariants(data,{});
+    const updates={};
+    for (const [key,original] of Object.entries(variants)) {
+      if (!object(original)) fail();
+      const clean=publicCard(original);
+      if (clean!==original) updates[key]=clean;
+    }
+    const {chara,ccv3}={...variants,...updates};
     if (!chara && !ccv3) fail();
-    return root.TAPng.writeCardVariants(data,chara
-      ? {ccv3:{...chara,spec:'chara_card_v3',spec_version:'3.0'}}
-      : {chara:{...ccv3,spec:'chara_card_v2',spec_version:'2.0'}});
+    if (!ccv3) updates.ccv3={...chara,spec:'chara_card_v3',spec_version:'3.0'};
+    if (!chara) updates.chara={...ccv3,spec:'chara_card_v2',spec_version:'2.0'};
+    return root.TAPng.writeCardVariants(data,updates);
   }
   function publicBlock(block) {
     if (!object(block) || (block.id!=null && idKey(block.id)===undefined)) fail('invalid-preset');
@@ -268,12 +307,12 @@
       } else if (parts.length===2 && file.endsWith('.json')) {
         let native;
         try { native=root.TAPng.readJsonBytes(data); } catch { fail(); }
-        if (dir==='worlds') pack.worldBooks.push({name:file.slice(0,-5),data:native});
+        if (dir==='worlds') pack.worldBooks.push({name:file.slice(0,-5),data:publicBook(native)});
         else if (dir==='QuickReplies' && file===native?.name+'.json') pack.quickReplySets.push(native);
         else fail('invalid-layout',path);
       } else fail('invalid-layout',path);
     }
-    pack.worldBooks.push(...worldBooks);
+    pack.worldBooks.push(...worldBooks.map(book=>object(book)?{...book,data:publicBook(book.data)}:book));
     pack.quickReplySets.push(...quickReplySets);
     for (const item of presets) {
       const {id,blocks,stOrderCharacterId,disabledIdentifiers}=item;

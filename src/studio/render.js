@@ -97,6 +97,44 @@ function createStudioRenderer(ctx) {
         }),
     );
   }
+  function mountProfiles(stage,s){
+    const row=document.createElement('div');row.className='qv-request-models';
+    const picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
+      onChange:id=>{s.profileId=id;persist();paintConnection();}});
+    picker.dataset.studioRequest='';row.append(picker);
+    if(s.mode==='create'){
+      const label=document.createElement('label'),check=document.createElement('input');
+      label.className='check';check.type='checkbox';check.dataset.relayToggle='';
+      check.checked=s.relayEnabled===true;check.disabled=s.busy;
+      label.append(check,UI().t('两段接力（起草模型 → 润色模型）'));
+      const polish=root.TAProfilePicker.create({profileId:s.polishProfileId,label:'润色模型',disabled:s.busy,
+        onChange:id=>{s.polishProfileId=id;persist();}});
+      polish.dataset.polishPicker='';
+      const hint=document.createElement('small');hint.className='help';hint.textContent=UI().t('每个模块会额外请求一次润色，保留两版供选择。');
+      const show=()=>{polish.hidden=hint.hidden=!check.checked;};
+      check.onchange=()=>{s.relayEnabled=check.checked;show();persist();};
+      show();row.append(label,polish,hint);
+    }
+    stage.querySelector('#ai-model-details').before(row);
+  }
+  function versionControls(host,plan,s){
+    if(plan.relayError){
+      const notice=document.createElement('p');notice.dataset.relayFailed='';notice.setAttribute('role','status');
+      notice.dataset.noTranslate='';notice.textContent=UI().t('润色未完成，起草底稿已保留。')+' '+UI().t(plan.relayError);
+      host.querySelector('.ai-plan-request')?.after(notice);
+    }
+    if(!plan.relay || plan.operations.some(op=>op.applied))return;
+    const row=document.createElement('div');row.className='row';
+    for(const [version,label] of [['draft','起草底稿'],['polished','润色终稿']]){
+      const button=document.createElement('button');button.type='button';button.className='btn btn-small';
+      button.textContent=UI().t(label);button.dataset.relayVersion=version;
+      button.disabled=s.busy || !!plan.locked || plan.relay.selected===version;
+      button.setAttribute('aria-pressed',String(plan.relay.selected===version));
+      button.onclick=()=>updateDraft(plan,null,null,{version});
+      row.append(button);
+    }
+    host.querySelector('.ai-plan-request')?.after(row);
+  }
   function render(stage) {
     UI().bindWork?.();
     const s = data();
@@ -207,6 +245,7 @@ function createStudioRenderer(ctx) {
       <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || root.TAStore.byId(shownPlans,s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${batchPreviews(shownPlans,s) || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
+    if(!pairMode)mountProfiles(stage,s);
     const paintReferences=mountReferencePanel(stage,s);
     mountCreationIssues(stage,s);
     mountDestinations(stage,shownPlans,s);
@@ -242,6 +281,8 @@ function createStudioRenderer(ctx) {
     for(const parent of stage.querySelectorAll('[data-plan]')){
       const plan=root.TAStore.byId(shownPlans,parent.dataset.plan);
       if(!plan || (plan.task!=='pair-review' && plan.task!=='edit'))continue;
+      if(plan.task==='edit')root.TAWorkLocks.skipped(parent,plan,{
+        book:root.TAStore.byId(lib().worldBooks,plan.editBookId),disabled:s.busy,retry:hit=>rewriteUnlocked(plan,hit)});
       const refreshTests=root.TADialogueTestPanel.mountProposal(parent,plan);
       const boxes=[...parent.querySelectorAll('[data-operation]:not(:disabled)')],accept=parent.querySelector('[data-apply]');
       const update=()=>{accept.disabled=s.busy || !!parent.querySelector('[data-operation-editor]') || !boxes.some(box=>box.checked);};
@@ -343,6 +384,10 @@ function createStudioRenderer(ctx) {
       // Assign the value directly too: HTML parsing strips a leading newline.
       const area=stage.querySelector('#ai-original');
       area.value=manualText;
+      if(root.TAWorkLocks.locked(currentItem.item,s.kind==='character'?s.focusField:undefined)){
+        area.readOnly=true;area.title=UI().t('已锁定，点击解锁后手改');
+        stage.querySelector('#ai-save-manual').disabled=true;
+      }
       bind('#ai-original','input',()=>{
         if(area.value===originalText)delete s.manualEdits[editKey];
         else s.manualEdits[editKey]=area.value;
@@ -409,6 +454,7 @@ function createStudioRenderer(ctx) {
     for(const preview of stage.querySelectorAll('[data-plan]')){
       const plan=root.TAStore.byId(shownPlans,preview.dataset.plan);
       if(plan?.readOnlyContinuation)continue;
+      versionControls(preview,plan,s);
       const paint=root.TAStudioDrafts.mountPreview(preview,plan);
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
         root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint,

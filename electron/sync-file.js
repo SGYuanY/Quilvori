@@ -4,10 +4,20 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { isDeepStrictEqual } = require('node:util');
+const { isDeepStrictEqual, types } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const MAX_RECORD = 128 * 1024;
+const MAX_EXPORT_NAMES = 1000;
+function validExportDirectory(dir) {
+  return typeof dir==='string' && path.isAbsolute(dir) && !/(?:^|[\\/])\.\.?(?:[\\/]|$)|\0/.test(dir) &&
+    (process.platform!=='win32' || /^[a-z]:[\\/]/i.test(dir));
+}
+function validExportName(name) {
+  return typeof name==='string' && name.length>0 && Buffer.byteLength(name)<=235 &&
+    !/^[.\s]|[.\s]$|[<>:"/\\|?*\x00-\x1f\x7f]/u.test(name) &&
+    !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name);
+}
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const operation = /^[a-zA-Z0-9_.:-]{1,128}$/;
@@ -147,6 +157,30 @@ async function targetAliases(services,kind,target,io=fs) {
   if(!latest || latest.nlink!==1n || !idMatches(latest,slot.id))fail('changed');
   const key=digest(Buffer.from(JSON.stringify([slot.parent.dev,slot.parent.ino,slot.name])));
   return {slot:'native-'+key,targets:[...new Set([target,...groups.flat()])]};
+}
+
+// Custom export folders are separate from auto-import settings. A missing
+// override must prompt again, never silently switch to a different profile.
+async function exportFolder(folder,custom,profile,configured,io=fs) {
+  if (!['cards','worlds'].includes(folder)) fail('invalid');
+  const usable=async dir=>{
+    if (!validExportDirectory(dir)) return null;
+    try {await directory(io,dir);return dir;} catch {return null;}
+  };
+  if (custom) return usable(custom);
+  if (typeof profile?.path==='string' && typeof profile.user==='string' && profile.user) {
+    const dir=profile.path.trim().replace(/^"([^"]+)"$/,'$1');
+    if (await usable(dir)) {
+      try {
+        const result=await require('./st-profile').resolveTarget({path:dir,user:profile.user},io);
+        if (result.ok) {
+          const dir=await usable(path.join(result.profile.directory,folder==='cards'?'characters':'worlds'));
+          if (dir) return dir;
+        }
+      } catch { /* A previously selected SillyTavern profile may have moved. */ }
+    }
+  }
+  return usable(configured);
 }
 
 async function syncDirectory(io,dir) {
@@ -357,6 +391,58 @@ function createFileSync(profile,codec,io=fs) {
     if (!latest || !sameVersion(live.stat,latest) || latest.nlink!==1n) return snapshot(grant,await current(grant));
     return snapshot(grant,live,validated);
   }
+  // Only a trusted, preselected directory enters here. Never treat a renderer
+  // basename as a path, or check existence and then open a file for truncation.
+  async function createExport(dir,name,extension,bytes,active) {
+    if (!validExportDirectory(dir)) fail('unsafe');
+    if (!validExportName(name) || !['.png','.json'].includes(extension) ||
+        !codec.extension.test(name+extension) || !['card','world'].includes(codec.kind)) fail('invalid');
+    codec.read(bytes,name+extension);
+    const parent=await directory(io,dir), actual=await io.realpath(dir);
+    if (!samePath(dir,actual)) fail('changed');
+    dir=actual;
+    const flags=constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0);
+    for (let n=1;n<=MAX_EXPORT_NAMES;n++) {
+      const filename=name+(n===1?'':' ('+n+')')+extension, file=path.join(dir,filename);
+      if (!samePath(path.dirname(file),dir) || !validFile(file,codec)) fail('unsafe');
+      await directory(io,dir,parent);
+      active();
+      let handle;
+      try { handle=await io.open(file,flags,0o600); }
+      catch (error) {
+        if (error.code==='EEXIST') continue;
+        throw error;
+      }
+      let id,complete=false;
+      try {
+        try {
+          const opened=await handle.stat({bigint:true});
+          regular(opened); id=idOf(opened);
+          await directory(io,dir,parent);
+          if (!idMatches(await statAt(io,file),id) || !samePath(await io.realpath(file),file)) fail('changed');
+          active();
+          await handle.writeFile(bytes);
+          await handle.sync();
+          const written=await handle.stat({bigint:true});
+          regular(written);
+          if (written.size!==BigInt(bytes.length)) fail('io');
+        } finally { await handle.close(); }
+        complete=true;
+        await directory(io,dir,parent);
+        await syncDirectory(io,dir);
+        // bind's reviewed-file path rechecks this exact identity and digest
+        // before and after issuing a private grant. It never returns a path.
+        const link=await bind(file,{id,directory:parent,hash:digest(bytes),active});
+        return {...link,folderLabel:path.basename(dir)};
+      } finally {
+        if (!complete && id) {
+          await directory(io,dir,parent);
+          await removeOwned(io,file,id);
+        }
+      }
+    }
+    fail('io');
+  }
   async function storedBackup(meta,backup) {
     const file=path.join(root,backupName(meta.target,backup.slot));
     const stored=await readFile(io,file,codec.maxBytes,'recovery');
@@ -438,6 +524,19 @@ function createFileSync(profile,codec,io=fs) {
   }
   return {
     bind: file=>serial(()=>bind(file)),
+    async quickExport(dir,name,extension,input,active=()=>{}) {
+      if (!types.isUint8Array(input) || !input.byteLength || typeof active!=='function')
+        throw asPublicError(codec.kind,'invalid');
+      if (input.byteLength>codec.maxBytes) throw asPublicError(codec.kind,'too-large');
+      const bytes=Buffer.from(input);
+      return serial(()=>createExport(dir,name,extension,bytes,active),'normal',active);
+    },
+    reveal:(target,show)=>serial(async()=>{
+      const meta=await load(target);
+      await current(meta);
+      show(meta.file);
+      return true;
+    },'inspect'),
     bindReviewed:(file,review)=>serial(()=>bind(file,review),'grant',()=>{
       if(!review || !validId(review.id) || !validId(review.directory) || !isHash(review.hash) ||
         typeof review.active!=='function')fail('invalid');
@@ -463,4 +562,4 @@ function createFileSync(profile,codec,io=fs) {
   };
 }
 
-module.exports={createFileSync,fail,publicError,directory,readSelection,idOf,fileSlot,sharesSlot,targetAliases};
+module.exports={createFileSync,fail,publicError,directory,readSelection,idOf,fileSlot,sharesSlot,targetAliases,exportFolder};

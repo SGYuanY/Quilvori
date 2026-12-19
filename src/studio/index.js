@@ -17,12 +17,15 @@ function createStudioControls(ctx) {
     if (active) select.value = active.id;
     select.disabled = !available || data().busy;
 
+    const s=data(),profileId=requestProfileId(s);
+    for(const picker of document.querySelectorAll('[data-studio-request],[data-polish-picker]'))
+      root.TAProfilePicker.refresh(picker,picker.hasAttribute('data-polish-picker')?s.polishProfileId:profileId,!available || s.busy);
     const model = available && api.load().model;
     document.getElementById("ai-connection").textContent =
       model || UI().t(status.opening ? "正在解锁保存的密钥…" : "连接模型");
     const details = document.getElementById("ai-model-details");
-    if (model) {
-      const limits = api.capabilities();
+    if (model || profileId) {
+      const limits = api.capabilities(profileId);
       details.textContent = [
         UI().t("上下文窗口") + " · " + (limits.manual || limits.context || UI().t("接口未提供")),
         UI().t("推荐推理强度") + " · " + (limits.recommended || UI().t("自动（由接口决定）")),
@@ -91,7 +94,17 @@ function createStudioControls(ctx) {
     };
     const select = get('[data-ref-book-mode]'), manual = get('[data-ref-manual]');
     function paint() {
-      const {context,task,projected}=creating ? creationPreview(s) : {context:editContext(s.instruction.trim()),task:'edit'};
+      let preview;
+      try{preview=creating ? creationPreview(s) : {context:editContext(s.instruction.trim()),task:'edit'};}
+      catch(error){
+        if(!creating || !String(error.message).startsWith('writing.'))throw error;
+        get('[data-ref-notice]').textContent=t(error.message);
+        panel.dataset.overLimit='true';
+        for(const submit of stage.querySelectorAll('#ai-create,#ai-create-adjust,#ai-questions,#ai-ideas,#ai-discuss'))submit.disabled=true;
+        return;
+      }
+      if(creating)for(const submit of stage.querySelectorAll('#ai-questions,#ai-ideas,#ai-discuss'))submit.disabled=s.busy;
+      const {context,task,projected}=preview;
       const info=AI().describeReference(projected || context.reference);
       const {book:scope} = info, limited = requestTooLarge(context,task);
       const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), notice = get('[data-ref-notice]');
@@ -276,14 +289,14 @@ function installStudio(ctx) {
           finishContinuation=response.finishContinuation;
           result=response.result;
           source=response.record;
-        });
+        },s.creationBatchId,recovery.profileId);
         if(!completed || ctx.state!==s)return;
       }
       const active=sessionGuard(s);
       const feedback=salvage ? root.TACreativeRecovery.rescueLabel(task,part) : UI().t('已生成草稿');
       let plan;
       if(task==='create:world' && context.append){
-        plan=await deliverAppend(recovery.draftId,creationInput,result,source);
+        plan=await deliverAppend(recovery.draftId,creationInput,result,source,context);
         if(!active() || !plan)return;
         if(salvage)creationInput.appendRevision=plan.draftRevision;
       } else if(root.TACreationRecords.isWork(record)) {
@@ -310,6 +323,7 @@ function installStudio(ctx) {
         plan=await applyRefinement(plan,result,context,creationInput,active);
       } else {
         plan=AI().proposal(lib(),task,result,context);
+        if(task==='edit')plan.editBookId=context.bookId;
         s.mode=task==='edit'?'edit':'create';
         rememberPlan(plan,result,'recovery:'+record.id);
       }

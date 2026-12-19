@@ -493,6 +493,15 @@
         row[field] = list;
       }
       for (const child of rule.children || []) row[child] = checkedRows(row,child,path + '.' + child);
+      // Old records without a property remain unlocked without rewriting their
+      // shape, which also keeps previously stored comparison hashes valid.
+      if(path==='characters' && own(row,'lockedFields')){
+        const normalize=root.TAFormats?.lockedFields;
+        const allowed=[...rule.text,...rule.textLists].filter(k=>k!=='creator' && k!=='character_version');
+        row.lockedFields=normalize ? normalize(row.lockedFields) : Array.isArray(row.lockedFields)
+          ? [...new Set(row.lockedFields.filter(key=>allowed.includes(key)))] : [];
+      }
+      if(path==='worldBooks.entries' && own(row,'locked'))row.locked=row.locked===true;
       if(path==='writingReferences'){
         if(!root.TAWritingReferences && typeof module!=='undefined' && module.exports)require('./writing-references');
         if(typeof row.edition!=='string' || !row.edition.trim() || !root.TAWritingReferences?.valid(row))invalid(location);

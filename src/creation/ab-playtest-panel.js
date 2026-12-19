@@ -26,9 +26,9 @@
   // A generation can end before an old provider resolves its pending request.
   function createRunner(){
     let generation=0,active;
-    function ready(){
+    function ready(profileId){
       const api=root.NIJANModel,status=api?.credentialStatus?.();
-      return !!api?.chat && !status?.locked && !status?.opening && !!api.configured?.();
+      return !!api?.chat && !status?.locked && !status?.opening && !!api.configured?.(profileId);
     }
     function stop(){
       generation++;
@@ -37,9 +37,9 @@
       root.removeEventListener('nijan-task',progress);
       for(const controller of controllers)controller.abort();
     }
-    async function run(comparison,write,isMounted){
+    async function run(comparison,write,isMounted,profileId){
       stop();
-      if(!ready())return {state:'unavailable'};
+      if(!ready(profileId))return {state:'unavailable'};
       const ticket=generation,api=root.NIJANModel;
       const controllers=sides.map(()=>new AbortController());
       const current=()=>generation===ticket && isMounted();
@@ -54,7 +54,7 @@
         const results=await Promise.allSettled(sides.map(async(key,i)=>{
           const signal=controllers[i].signal;
           if(!current())return;
-          const {text}=await api.chat(comparison[key].modelMessages,{signal,
+          const {text}=await api.chat(comparison[key].modelMessages,{signal,profileId,
             label:t('A/B 试聊对比')+' · '+sideName(key),scopeSummary:t('playtest.scope')});
           if(current())write(key,text);
           return text;
@@ -196,7 +196,7 @@
     toggle.setAttribute('aria-controls',panel.id);toggle.setAttribute('aria-expanded','false');
     toolbar.insertBefore(toggle,toolbar.querySelector(':scope > .qc-more-trigger'));
     grid.append(panel);
-    let baseline=null,busy=false,compared=null;
+    let baseline=null,busy=false,compared=null,profileId=restore?.profileId ?? '';
     const header=element('header'),title=element('h3',t('A/B 试聊对比'));
     const refresh=button('abRefresh','刷新 A 基线',capture),hide=button('abClose','收起',close);
     refresh.title=t('将当前稿设为新的 A 基线。');
@@ -222,6 +222,10 @@
     const stop=button('abStop','停止',cancel,'btn btn-danger');
     const connection=element('div',null,'ab-connection'),model=element('small');
     const settings=button('abSettings','playtest.settings',()=>ui().openSettings());
+    const profile=root.TAProfilePicker.create({profileId,onChange:id=>{
+      if(busy)return;
+      profileId=id;connectionChanged();stale();
+    }});
     connection.append(model,settings);actions.append(local,run,stop);
     const summary=element('section',null,'ab-summary'),responses=element('section'),status=element('section',null,'ab-status');
     const outputs={};
@@ -230,7 +234,7 @@
       output.dataset.abReply=key;output.dataset.noTranslate='';outputs[key]=output;col.append(output);
     });
     status.dataset.abStatus='';responses.append(status);responses.hidden=true;
-    panel.append(header,names,label('playtest.input',prompt),controls,actions,
+    panel.append(header,names,label('playtest.input',prompt),controls,profile,actions,
       element('p',t('本地对比不发送数据。运行回复会向当前模型发送两份上下文。'),'help'),connection,notice,responses,summary);
 
     function attached(){
@@ -238,8 +242,10 @@
         root.TAStore.sameId(owner(),isBook?baseline?.bookId:baseline?.cardId);
     }
     function connectionChanged(){
-      const ready=runner.ready();
-      model.textContent=ready?root.NIJANModel.load().model:t('playtest.noModel');
+      const ready=runner.ready(profileId);
+      root.TAProfilePicker.refresh(profile,profileId,busy);
+      model.textContent=ready ? (profileId ? '' : root.NIJANModel.load().model) : t('playtest.noModel');
+      model.hidden=!model.textContent;
       model.dataset.noTranslate='';run.disabled=busy || !ready;settings.disabled=busy;
     }
     function setBusy(next){
@@ -253,7 +259,7 @@
     }
     const selection=()=>({cardId:getCard()?.id ?? null,bookId:getBook()?.id ?? null,
       budget:budget.valueAsNumber,scanDepth:depth.valueAsNumber,recursion:recursion.checked,
-      contextWindow:root.NIJANModel?.capabilities?.().context || 8192});
+      contextWindow:root.NIJANModel?.capabilities?.(profileId).manual || root.NIJANModel?.capabilities?.(profileId).context || 8192});
     function paintNames(){
       const line=(key,card,book)=>{
         const el=element('div');
@@ -309,7 +315,7 @@
       setBusy(true);status.replaceChildren();responses.hidden=false;
       for(const key of sides)outputs[key].textContent='';
       notice.textContent=t('playtest.running');
-      const reply=await runner.run(result,(key,text)=>{outputs[key].textContent=text;},attached);
+      const reply=await runner.run(result,(key,text)=>{outputs[key].textContent=text;},attached,profileId);
       if(!attached() || reply.state==='cancelled' || compared!==result.b || !recheck())return;
       setBusy(false);
       if(reply.state==='unavailable'){responses.hidden=true;notice.textContent=t('playtest.noModel');return;}
@@ -363,7 +369,7 @@
     const removed=new MutationObserver(()=>{if(!panel.isConnected || !toggle.isConnected)dispose();});
     for(const parent of [stage.parentNode,stage,grid,toolbar])if(parent)removed.observe(parent,{childList:true});
     function snapshot(){
-      return !baseline || panel.hidden?null:{baseline,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
+      return !baseline || panel.hidden?null:{baseline,profileId,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
     }
     function dispose(){
       if(lifetime.signal.aborted)return;

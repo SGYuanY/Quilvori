@@ -133,6 +133,7 @@
                     (typeof work.id === 'string' && work.id !== '' || typeof work.id === 'number' && Number.isSafeInteger(work.id))
                     ? { work: { kind: work.kind, id: typeof work.id === 'number' ? work.id : text(work.id, 180), name: text(work.name, 240) } } : {}),
                 taskId: text(raw.taskId, 120), status: text(raw.status, 60), phase: text(raw.phase, 60),
+                profileName: text(raw.profileName, 180), provider: text(raw.provider, 160),
                 model: catalog ? redact(raw.model, keys, 2048, false, true) : text(raw.model, 160),
                 protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
                 reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
@@ -233,9 +234,10 @@
             return put({ ...origin, ...old, taskId, createdAt: old?.createdAt || record.startedAt, category: 'ai',
                 severity: failed ? 'error' : warning ? 'warning' : status === 'running' ? 'info' : 'success', event,
                 title: record.label ?? old?.title, summary: record.error || record.output || record.reasoning || record.label || old?.summary,
-                status, phase, model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
+                status, phase, profileName: record.profileName ?? old?.profileName, provider: record.provider ?? old?.provider,
+                model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
                 scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
-                error: record.error ?? old?.error, usage: record.usage ?? old?.usage,
+                error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
                 settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth/i.test(record.errorCode) ||
                     Number(record.httpStatus) >= 400), read: old?.status === status && old.read }, extraKeys);
         }
@@ -2196,7 +2198,7 @@ const TAExtractFields = (() => {
         const changed = {};
         for (const [key, proposal] of Object.entries(proposed)) {
             const choice = choices[key];
-            if (!choice)
+            if (!choice || (Array.isArray(original.lockedFields) && original.lockedFields.includes(key)))
                 continue;
             const old = original[key];
             let next;
@@ -2309,8 +2311,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     function plan(lib, selection, make) {
         const { fields, entries } = selection;
-        if (selection.card)
-            common.current(lib.characters, selection.card);
+        if (selection.card) {
+            const current = common.current(lib.characters, selection.card);
+            const locks = Array.isArray(current.lockedFields) ? current.lockedFields : [];
+            const lockedSkipped = Object.keys(fields).filter(field => locks.includes(field)).map(field => ({ target: 'character', id: current.id, field, action: 'set', reason: '只读锁已开启' }));
+            if (lockedSkipped.length)
+                throw Object.assign(new Error('只读锁已开启'), { lockedSkipped });
+        }
         if (selection.book)
             common.current(lib.worldBooks, selection.book);
         const next = { ...lib }, targets = [];
@@ -2339,6 +2346,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
 "use strict";
 // Local guards include the complete works. Only the writing projection goes on the wire.
 (() => {
+    const localReports = new WeakMap();
     const app = globalThis;
     const sameId = (a, b) => app.TAStore.sameId(a, b);
     const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -2377,11 +2385,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
             bookRange: book ? s.bookRange : 'none', targets: entry ? [{ target: 'entry', id: entry.id, name: String(entry.comment ?? ''),
                     fields: [...review.fields.entry], value: review.project(entry, 'entry') }] : [],
             reference: { card: card && review.project(card, 'character'), book: null } };
+        Object.assign(input, review.lockContext(card, book?.entries ?? []));
         const empty = JSON.stringify(input), overhead = envelope(input), wire = overhead + engine.escapedLength(empty);
         if (book) {
             const projected = { ...review.project(book, 'book'), entries: book.entries.map(e => review.project(e, 'entry')) };
             input.reference.book = engine.referenceBook(projected, [round.instruction, round.followUpInstruction].filter(Boolean).join('\n'), input.targets.map(t => t.id), { mode: s.mode, selectedIds: s.selectedIds, fullBudget: engine.requestLimit - empty.length + 4,
                 wireBudget: engine.requestLimit - wire + 4 });
+            if (input.lockedEntryIds) {
+                const visible = new Set([...input.targets, ...input.reference.book.entries].map(row => String(row.id)));
+                input.lockedEntryIds = input.lockedEntryIds.filter(id => visible.has(String(id)));
+            }
         }
         return { input, overLimit: !!input.reference.book?.scope.overLimit || wire > engine.requestLimit };
     }
@@ -2401,7 +2414,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     function checkInput(input) {
         const review = app.TAPairReview;
         requireValue(object(input) && only(input, ['instruction', 'language', 'clarifications', 'previousProposal', 'followUpInstruction',
-            'page', 'cardFields', 'bookRange', 'targets', 'reference']) && object(input.reference) && only(input.reference, ['card', 'book']));
+            'page', 'cardFields', 'bookRange', 'targets', 'reference', 'lockedCardFields', 'lockedEntryIds']) && object(input.reference) && only(input.reference, ['card', 'book']));
         const { card, book } = input.reference;
         requireValue((input.page === 'character' ? !!card : input.page === 'world' && !!book) && typeof input.instruction === 'string' &&
             text(input.language) && Array.isArray(input.cardFields) && input.cardFields.every(f => review.fields.character.includes(f)) &&
@@ -2421,6 +2434,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
                 new Set([...entries, ...input.targets].map(e => String(e.id))).size === entries.length + input.targets.length, 'pair.outside');
             requireValue(!scope.overLimit, 'copilot.limit');
         }
+        if (input.lockedCardFields !== undefined)
+            requireValue(Array.isArray(input.lockedCardFields) &&
+                input.lockedCardFields.every(f => review.fields.character.includes(f)), 'pair.outside');
+        if (input.lockedEntryIds !== undefined)
+            requireValue(Array.isArray(input.lockedEntryIds) && input.lockedEntryIds.every(id), 'pair.outside');
         if (input.clarifications !== undefined)
             requireValue(validConfirmed(input.clarifications));
         const p = input.previousProposal;
@@ -2442,11 +2460,27 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         return m.target === target && sameId(m.id, op.id) && (op.kind !== 'set' || m.kind !== 'set' || m.field === op.field);
     }
     function report(raw, input) {
-        requireValue(object(raw) && only(raw, ['summary', 'suggestions']) && text(raw.summary) && Array.isArray(raw.suggestions));
+        requireValue(object(raw) && only(raw, localReports.has(raw) ? ['summary', 'suggestions', 'lockedSkipped'] : ['summary', 'suggestions']) &&
+            text(raw.summary) && Array.isArray(raw.suggestions));
         const review = app.TAPairReview, lookup = readable(input), keep = kept(input);
         const setFields = new Set(), edited = new Set(), deleted = new Set();
         const book = input.reference.book, inRange = (entryId) => input.bookRange === 'book' || input.bookRange === 'current' && input.targets.some(t => sameId(t.id, entryId));
-        const suggestions = raw.suggestions.map((item) => {
+        const lockedSkipped = [...(localReports.get(raw) || [])];
+        const suggestions = raw.suggestions.filter((item, index) => {
+            if (!object(item) || !id(item.id))
+                return true;
+            const deletion = item.kind === 'delete-entry', target = deletion ? 'entry' : item.target;
+            if (!deletion && item.kind !== 'set' || (target !== 'entry' && target !== 'character'))
+                return true;
+            const row = lookup(target, item.id), field = deletion ? 'content' : item.field;
+            if (!row || typeof field !== 'string' || !review.fields[target].includes(field))
+                return true;
+            const skipped = review.lockedTarget(input, { target, id: row.id, field }, deletion ? 'delete-entry' : 'set');
+            if (!skipped)
+                return true;
+            lockedSkipped.push({ ...skipped, number: index + 1 });
+            return false;
+        }).map((item) => {
             requireValue(object(item) && Array.isArray(item.sources) && item.sources.length, 'pair.badQuote');
             const sources = item.sources.map(s => review.citation(s, lookup));
             requireValue(sources.some(source => text(source.quote)) || item.kind === 'add-entry' && book?.scope.totalEntries === 0 &&
@@ -2483,7 +2517,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
             requireValue(!keep.some(mark => protectedBy(change, mark)), '已采用的修改受到保护');
             return { ...change, sources };
         });
-        return { summary: raw.summary, suggestions };
+        const result = { summary: raw.summary, suggestions, ...(lockedSkipped.length ? { lockedSkipped } : {}) };
+        if (lockedSkipped.length)
+            localReports.set(result, lockedSkipped);
+        return result;
     }
     function validate(task, raw, input) {
         checkInput(input);
@@ -2511,9 +2548,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         }
         for (const target of input.targets)
             compare('entry', target.value);
-        const operations = [];
+        const operations = [], locks = review.lockContext(card, book?.entries || []);
         if ('suggestions' in result)
             result.suggestions.forEach((item, index) => {
+                if (item.kind !== 'add-entry') {
+                    const hit = review.lockedTarget(locks, item.kind === 'set' ? item : { target: 'entry', id: item.id, field: 'content' }, item.kind);
+                    if (hit) {
+                        (result.lockedSkipped ??= []).push({ ...hit, number: index + 1 });
+                        return;
+                    }
+                }
                 const key = uid('op');
                 if (item.kind === 'set') {
                     const row = live(item.target, item.id);
@@ -2532,7 +2576,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
                         before: app.structuredClone(entry), beforeIndex: book.entries.indexOf(entry), reason: item.reason });
                 }
             });
-        return { id: uid('proposal'), task, request: input.instruction, result, operations, kept: kept(input), guard: capture(lib, ids) };
+        return { id: uid('proposal'), task, request: input.instruction, result, operations, kept: kept(input), guard: capture(lib, ids),
+            ...('lockedSkipped' in result && result.lockedSkipped?.length ? { lockedSkipped: result.lockedSkipped } : {}) };
     }
     function summarize(plan) {
         const operations = plan.operations.map((op) => {
@@ -2549,7 +2594,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
             '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
         if (task === 'copilot:clarify')
             return common + ' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
-        return common + ' 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。' +
+        return common + ' lockedCardFields 和 lockedEntryIds 标记的栏位、条目只读，可引用以保持一致，禁止修改或删除。 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。' +
             ' quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文。同一字段的多处修改必须合并为同一条建议，只提交一个完整值，不得拆成多条冲突修改。' +
             ' 若作者只要文字建议（advice），将建议写入 summary，suggestions 返回空数组，严禁输出 changes、addEntries、deleteEntries 或其他修改操作。' +
             ' 修改使用 {"kind":"set","target":"character|book|entry","id":"原编号","field":"栏位","value":"改后完整值","sources":[]}。角色只可改 cardFields；世界书页角色只读。bookRange=none 时世界书只读；current 时只可改或删 targets 列出的条目；book 时可改书名或简介、改删实际提供的条目或新增。' +
@@ -2562,6 +2607,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["两段接力（起草模型 → 润色模型）","Two stages (draft → polish)","2 段階で作成（下書き → 推敲）","Два этапа (черновик → правка)","두 단계로 작성 (초안 → 다듬기)","เขียนสองขั้น (ร่าง → ขัดเกลา)"],
+    ["润色模型","Polishing model","推敲モデル","Модель для правки","다듬기 모델","โมเดลขัดเกลา"],
+    ["起草底稿","First draft","初稿","Черновик","초안","ร่างแรก"],
+    ["润色终稿","Polished draft","推敲稿","После правки","다듬은 원고","ฉบับขัดเกลา"],
+    ["正在润色，起草底稿已保留。","Polishing. The first draft is saved.","推敲中です。初稿は保存済みです。","Идёт правка. Черновик сохранён.","다듬는 중입니다. 초안은 저장되었습니다.","กำลังขัดเกลา เก็บร่างแรกไว้แล้ว"],
+    ["润色未完成，起草底稿已保留。","Polishing did not finish. Your first draft is intact.","推敲は完了しませんでした。初稿は残っています。","Правка не завершена. Черновик сохранён.","다듬기를 완료하지 못해 초안을 유지했습니다.","ขัดเกลาไม่สำเร็จ เก็บร่างแรกไว้แล้ว"],
+    ["每个模块会额外请求一次润色，保留两版供选择。","Each module makes one extra request for polishing. Both versions are kept.","各モジュールで推敲をもう一度依頼し、両方の稿を残します。","Для правки каждого модуля выполняется ещё один запрос. Сохраняются обе версии.","모듈마다 다듬기 요청을 한 번 더 보내며 두 버전 모두 보관합니다.","แต่ละส่วนจะส่งคำขอขัดเกลาเพิ่มหนึ่งครั้งและเก็บทั้งสองฉบับไว้"],
+    ["本次仅润色 currentDraft，保留原有事实、结构、锁定内容和原文直插占位符。","Polish currentDraft only. Keep its facts, structure, locks and verbatim placeholders.","currentDraft のみを推敲し、事実、構成、ロックした内容、原文のプレースホルダーを維持してください。","Отредактируйте только currentDraft. Сохраните факты, структуру, заблокированный текст и метки дословных вставок.","currentDraft만 다듬고 사실관계, 구조, 잠긴 내용과 원문 삽입용 자리표시자를 유지하세요.","ขัดเกลาเฉพาะ currentDraft โดยคงข้อเท็จจริง โครงสร้าง เนื้อหาที่ล็อก และตัวยึดตำแหน่งต้นฉบับไว้"],
     ['根据较早草稿续写的独立预览','Separate preview continued from an earlier draft','以前の下書きから続きを書いた別のプレビュー',
       'Отдельный предпросмотр продолжения прежнего черновика','이전 초안에서 이어 쓴 별도 미리보기','ตัวอย่างแยกของเนื้อหาที่เขียนต่อจากร่างก่อนหน้า'],
     ['同批角色卡或世界书已变化，请按新稿重跑此模块。','The character card or world book in this batch changed. Retry this module with the updated draft.',
@@ -4963,7 +5016,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const titleOf = row => row.taskId ? tr(row.title) : row.title;
   function taskMeta(row) {
     return [tr(statuses[row.status] || row.status), row.status === 'running' && tr(phases[row.phase] || row.phase),
-      row.model, row.protocol, row.usage && tr('用量') + ' · ' + row.usage].filter(Boolean).join(' · ');
+      row.profileName,row.provider,row.model,row.protocol,
+      row.usage && (root.NIJANModel?.usageLabel?.(row.usage) || tr('用量') + ' · ' + row.usage)].filter(Boolean).join(' · ');
   }
   const lists = new WeakMap();
   function modelList(row) {
@@ -5078,7 +5132,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       else messages[index]={...messages[index],output:original.output};
     }
     const rows = messages.filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
-      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
+      row.summary,row.detail,row.scope,row.reasoning,row.output,row.error,row.profileName,row.provider,row.model,row.protocol,
       modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
     rows.forEach((row, i) => {
@@ -5273,9 +5327,19 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     return {instruction:s.instruction.trim(),language:root.TAI18n.prefs.lang,...extra};
   }
-  function prepare(s){
+  function prepare(s,only){
     // Both actions share one displayed list, even on protocols with different system envelopes.
-    return core().build(lib(),selection(s),round(s),ctx=>Math.max(...['copilot:clarify','copilot:revise'].map(task=>root.NIJANModel.editEnvelopeSize(ctx,task))));
+    const scope=selection(s),input=round(s);
+    if(only){
+      scope.cardFields=only.target==='character'?[only.field]:[];
+      scope.bookRange=only.target==='entry'?'current':'none';
+      if(only.target==='entry'){scope.entryId=only.id;scope.page='world';}
+      if(only.target==='character')scope.page='character';
+      input.instruction=[input.instruction,tr('只改这一项，保留其他内容。'),only.field].join('\n');
+      delete input.previousProposal;delete input.followUpInstruction;
+    }
+    return core().build(lib(),scope,input,ctx=>Math.max(...['copilot:clarify','copilot:revise'].map(task=>
+      root.NIJANModel.editEnvelopeSize(ctx,task,s.profileId))));
   }
   function heading(s){
     const chosen=selection(s),card=byId(lib().characters,chosen.cardId),book=byId(lib().worldBooks,chosen.bookId);
@@ -5379,6 +5443,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       '<label class="field">'+label('不满意？继续微调这份方案')+'<textarea rows="2" data-no-translate data-copilot-followup>'+esc(s.followup)+'</textarea></label>'+
       button('按新意见微调','data-copilot-refine');
     get('[data-copilot-apply-checked]').disabled=busy || !host.querySelector('[data-copilot-check]:checked');
+    const {card,book}=heading(s);
+    root.TAWorkLocks.skipped(host,plan,{card,book,disabled:busy,retry:hit=>{
+      if(s!==session || s.plan!==plan)throw Error('pair.stale');
+      ui().renderStage();
+      return send('revise',hit);
+    }});
   }
   function render(){
     if(!drawer)return;
@@ -5396,6 +5466,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       '<section data-copilot-live><div class="row"><span data-copilot-phase data-no-translate role="status"></span>'+button('停止','data-copilot-stop')+
       '</div><pre data-copilot-thinking data-no-translate></pre></section><section data-copilot-result></section>'+
       (s.receipt?button('撤销上一次应用','data-copilot-undo'):'');
+    const picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:!!s.controller || s.saving,
+      onChange:id=>{s.profileId=id;paintScope();}});
+    get('[data-copilot-options]').prepend(picker);
     showPlan(s);
     if(s.controller || s.saving){
       for(const control of body.querySelectorAll('input,select,textarea,button'))control.disabled=!control.hasAttribute('data-copilot-stop');
@@ -5405,18 +5478,22 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if(attribute)body.querySelector('['+attribute.name+'="'+CSS.escape(attribute.value)+'"]')?.focus({preventScroll:true});
     body.scrollTop=scroll;
   }
-  async function send(intent){
+  async function send(intent,only){
     const s=session;
     if(!drawer || s.controller || s.saving)return;
-    const {input,overLimit}=prepare(s);
+    const {input,overLimit}=prepare(s,only);
     if(overLimit){paintScope();return;}
     const task='copilot:'+intent,guard=core().capture(lib(),core().works(input)),controller=new AbortController();
     s.controller=controller;s.error='';s.live=null;render();
     try{
-      const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal});
+      const result=await root.NIJANModel.runTask(task,input,{label:root.NIJANModel.taskLabel(task),signal:controller.signal,profileId:s.profileId});
       if(session!==s || s.controller!==controller || controller.signal.aborted)return;
       core().assertCurrent(lib(),guard);
-      s.plan=root.NIJANAI.proposal(lib(),task,result,input);
+      const plan=root.NIJANAI.proposal(lib(),task,result,input);
+      if(only && plan.operations.some(op=>!same(only.id,op.entryId ?? op.id) ||
+          (only.target==='character')!==(op.path[0]==='characters') || op.kind!==only.action ||
+          op.kind==='set' && op.field!==only.field))throw Error('pair.outside');
+      s.plan=plan;
       if(intent==='clarify')s.confirmation=s.plan;
       else s.revision=s.plan;
       s.unchecked.clear();s.followup='';
@@ -5447,7 +5524,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         s.receipt={receipt,plan};
       }
       s.refreshing=true;ui().renderStage();
-    }catch(error){if(s===session)showError(s,error);}
+    }catch(error){if(s===session){if(s.plan && error.lockedSkipped)s.plan.lockedSkipped=error.lockedSkipped;showError(s,error);}}
     finally{s.saving=false;s.refreshing=false;if(s===session)render();}
   }
   function handleClick(event){
@@ -5604,7 +5681,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const display=value=>Array.isArray(value)?value.join('\n'):value ?? '';
 
   function fields(host, original, proposed, isNew) {
-    const rows=Object.entries(proposed);
+    const locks=isNew?[]:root.TAFormats.lockedFields(original.lockedFields);
+    const rows=Object.entries(proposed).filter(([key])=>!locks.includes(key));
     host.innerHTML=rows.map(([key,value])=>`<fieldset data-review-field="${key}">
       <legend><label class="check"><input type="checkbox" data-select data-field="${key}" checked>
         ${label(root.NIJANAI.CARD_FIELDS[key])}</label></legend>
@@ -5616,6 +5694,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         <span data-no-translate>${authored(tag)}</span></label>`).join(''):''}
       <div class="extract-diff">${isNew?'':`<div><small>${label('原稿')}</small><pre data-no-translate>${authored(display(original[key]))}</pre></div>`}
         <div><small>${label('应用后')}</small><pre data-after data-no-translate></pre></div></div></fieldset>`).join('');
+    const lockedSkipped=Object.keys(proposed).filter(key=>locks.includes(key)).map(field=>
+      ({target:'character',field,id:original.id,reason:'只读锁已开启',action:'set'}));
+    if(lockedSkipped.length)root.TAWorkLocks.skipped(host,{lockedSkipped},{card:original});
     return () => {
       const values={...proposed}, choices={};
       for (const row of host.querySelectorAll('[data-review-field]')) {

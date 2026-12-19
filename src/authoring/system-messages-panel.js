@@ -132,7 +132,8 @@
   const titleOf = row => row.taskId ? tr(row.title) : row.title;
   function taskMeta(row) {
     return [tr(statuses[row.status] || row.status), row.status === 'running' && tr(phases[row.phase] || row.phase),
-      row.model, row.protocol, row.usage && tr('用量') + ' · ' + row.usage].filter(Boolean).join(' · ');
+      row.profileName,row.provider,row.model,row.protocol,
+      row.usage && (root.NIJANModel?.usageLabel?.(row.usage) || tr('用量') + ' · ' + row.usage)].filter(Boolean).join(' · ');
   }
   const lists = new WeakMap();
   function modelList(row) {
@@ -247,7 +248,7 @@
       else messages[index]={...messages[index],output:original.output};
     }
     const rows = messages.filter(row => !needle || [tr(row.event), titleOf(row), sourceOf(row),
-      row.summary, row.detail, row.scope, row.reasoning, row.output, row.error, row.model, row.protocol,
+      row.summary,row.detail,row.scope,row.reasoning,row.output,row.error,row.profileName,row.provider,row.model,row.protocol,
       modelList(row)].join('\n').toLocaleLowerCase().includes(needle));
     const existing = new Map([...list.children].map(el => [el.dataset.messageCard, el]));
     rows.forEach((row, i) => {

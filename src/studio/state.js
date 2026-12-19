@@ -17,6 +17,7 @@ const studioSession = {
   sessionDirty: false,
   storageWarning: false,
 };
+const requestProfileId = (s=data()) => s.mode==='pair' ? s.pairSelection?.profileId : s.profileId;
 const fieldName = (key) =>
   AI().CARD_FIELDS[key] || AI().ENTRY_FIELDS[key] || key;
 const esc = (value) => UI().esc(value);
@@ -143,7 +144,8 @@ function createStudioState(ctx) {
       if(plan.task==='pair-review' && plan.result?.rawReply)plans[i]={...plan,result:limited(plan.result)};
     }
     for(let i=(creationFailures?.length ?? 0)-1;i>=0;i--)creationFailures[i]=limited(creationFailures[i]);
-    return {...s,plans,creationFailures};
+    // A new page load must not silently start a second, billable request.
+    return {...s,plans,creationFailures,relayEnabled:false};
   }
   function saveSession(s){
     const save=value=>sessionStorage.setItem(KEY,JSON.stringify(value));
@@ -295,7 +297,7 @@ function createStudioState(ctx) {
     const ids = targets.filter(target => target.target === 'entry').map(target => target.id);
     if(s.mode==='create'){
       context.reference={card:value.card,book:null};
-      context.reference.book=root.TAReferenceScope.requestBook(value.book,query,ids,creationOptions(s),task,context);
+      context.reference.book=root.TAReferenceScope.requestBook(value.book,query,ids,creationOptions(s),task,context,s.profileId,s.writingSelections);
       return context.reference;
     }
     value.book = AI().referenceBook(value.book,query,ids);
@@ -322,7 +324,8 @@ function createStudioState(ctx) {
     const book=task==='create:status'?context.created.world:context.reference.book;
     if (book?.scope?.mode==='reference') return book.scope.overLimit;
     const model=root.NIJANModel;
-    return model.editEnvelopeSize(context,task) + root.TAReferenceScope.escapedLength(JSON.stringify(context)) > model.requestLimit();
+    const id=requestProfileId();
+    return model.editEnvelopeSize(context,task,id) + root.TAReferenceScope.escapedLength(JSON.stringify(context)) > model.requestLimit(undefined,id);
   }
   function scopeKey() {
     const s = data();
@@ -370,6 +373,7 @@ function createStudioState(ctx) {
       instruction,
       targets,
       bookId: s.bookId,
+      ...AI().lockContext(card(),null,{targets}),
       reference: {card:sources.card, book:null},
       allowClear: s.allowClear,
       selection: AI().copy(s.selection),
@@ -377,7 +381,8 @@ function createStudioState(ctx) {
       previousProposal: previous ? previous.result : null,
     };
     context.reference.book = root.TAReferenceScope.requestBook(sources.book, instruction,
-      targets.filter(item => item.target === 'entry').map(item => item.id),editReferences(s),'edit',context);
+      targets.filter(item => item.target === 'entry').map(item => item.id),editReferences(s),'edit',context,s.profileId);
+    Object.assign(context,AI().lockContext(card(),context.reference.book,context));
     return context;
   }
   function current() {
@@ -561,9 +566,9 @@ function createStudioState(ctx) {
     persist();
     refresh();
   }
-  async function execute(label, operation, historyBatch=data().creationBatchId) {
+  async function execute(label, operation, historyBatch=data().creationBatchId,profileId=requestProfileId()) {
     flushPersist();
-    if (!root.NIJANModel.configured()) {
+    if (!profileId && !root.NIJANModel.configured()) {
       status("先在设置里连接模型，并选择一个。");
       UI().openSettings();
       return false;

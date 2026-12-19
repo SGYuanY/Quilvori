@@ -107,7 +107,7 @@
       const next=after[index];
       if(entry===next)continue;
       if(!next || !matches(next,entry))throw new Error('lore.undoConflict');
-      const changes=enabledChanges(entry,next).concat(['constant','category','position','depth','order']
+      const changes=enabledChanges(entry,next).concat(['constant','category','position','depth','order','locked']
         .filter(key=>!same(entry[key],next[key]))
         .map(key=>({key,before:entry[key],after:next[key]})));
       if(changes.length)edits.push({kind:'edit',...identity(entry),changes,

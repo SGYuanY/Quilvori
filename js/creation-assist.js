@@ -111,7 +111,7 @@
       if(options){
         // A generated peer has its own IDs. Never replay a manual selection
         // against a different world book.
-        reference.book=root.TAReferenceScope.requestBook(value,brief,[],scoped?options:{mode:'auto'},'create:quick',context);
+        reference.book=root.TAReferenceScope.requestBook(value,brief,[],scoped?options:{mode:'auto'},'create:quick',context,setting.profileId,setting.writingSelections);
       }else if(mode==='selected'){
         const entries=value.entries.filter(entry=>(setting.entryIds || []).some(id=>root.TAStore.sameId(id,entry.id)));
         reference.book={...value,entries:structuredClone(entries),scope:{mode:'selected_entries',totalEntries:book.entries.length}};

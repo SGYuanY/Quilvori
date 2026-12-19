@@ -99,7 +99,7 @@
             return { title: s, level: 1 };
         return null;
     }
-    function textParts(source) {
+    function textParts(source, spans) {
         const list = [], stack = [], counts = new Map();
         let start = -1, end = 0, field = null;
         function flush() {
@@ -110,6 +110,7 @@
             counts.set(parent, n);
             const location = [...path, n];
             add(list, address('txt', location), textLabel(location), source.slice(start, end));
+            spans?.push([start, end]);
             start = -1;
             field = null;
         }
@@ -684,7 +685,151 @@
             return allowed.some(matches) && !denied.some(matches) ? [p.key] : [];
         });
     }
-    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchingParts, matchesSelection } });
+    const validString = (value) => typeof value === 'string' && !/[\ud800-\udfff]/u.test(value);
+    const priority = (row) => row.priority ?? (row.anchor === true ? 'anchor' : 'normal');
+    const isPin = (row) => priority(row) === 'verbatim' || priority(row) === 'verbatim-patch';
+    function validOptions(row) {
+        return (row.priority === undefined || ['verbatim', 'verbatim-patch', 'anchor', 'normal'].includes(row.priority)) &&
+            (row.targetSlot === undefined || ['auto', 'card:description', 'world:new-entry'].includes(row.targetSlot)) &&
+            (row.patchedText === undefined || priority(row) === 'verbatim-patch' && validString(row.patchedText) &&
+                !!row.patchedText.trim() && row.patchedText.length <= maxDecoded) &&
+            (row.replacements === undefined || Array.isArray(row.replacements) && row.replacements.length <= 128 &&
+                row.replacements.every(r => object(r) && validString(r.from) && r.from.length <= 256 && validString(r.to) && r.to.length <= 256));
+    }
+    // Literal matching is left-to-right and longest-first. The callback's result
+    // cannot match again or interpret '$&' and other substitution syntax.
+    function mapping(rows) {
+        const values = new Map();
+        for (const { from, to } of rows)
+            if (from && !values.has(from))
+                values.set(from, to);
+        return values;
+    }
+    function replaceNames(source, rows = []) {
+        const pairs = mapping(rows);
+        if (!pairs.size)
+            return source;
+        const pattern = [...pairs.keys()].sort((a, b) => b.length - a.length)
+            .map(s => s.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')).join('|');
+        let length = source.length;
+        return source.replace(new RegExp(pattern, 'gu'), key => {
+            const value = pairs.get(key);
+            length += value.length - key.length;
+            if (length > maxDecoded)
+                fail('limit');
+            return value;
+        });
+    }
+    function scanOldNames(source, rows = [], limit = Infinity) {
+        const hits = [];
+        // Scan each old spelling independently. Even overlapping nicknames are
+        // useful evidence when the author's destination contains an old name.
+        for (const from of mapping(rows).keys()) {
+            for (let at = source.indexOf(from); at >= 0 && hits.length < limit; at = source.indexOf(from, at + 1))
+                hits.push({ from, start: at, end: at + from.length });
+        }
+        return hits.sort((a, b) => a.start - b.start || b.end - a.end);
+    }
+    function pinParts(doc, selected) {
+        if (!doc.body || !selected.length || doc.format !== 'txt')
+            return selected;
+        // Reuse the parser's exact offsets. Searching strings would match a
+        // repeated line in a heading before its actual selected paragraph.
+        const spans = [], items = textParts(doc.body, spans);
+        if (items.length !== spans.length || items.length !== doc.parts.length ||
+            items.some((p, i) => p.key !== doc.parts[i]?.key || p.text !== doc.parts[i]?.text))
+            return selected;
+        const rows = new Map(selected.map(p => [p.key, { ...p }]));
+        let prior = 0, previous = false;
+        for (const [i, [start, end]] of spans.entries()) {
+            const gap = doc.body.slice(prior, start), part = rows.get(items[i].key);
+            if (part && /^\s+$/u.test(gap)) {
+                if (i === 0)
+                    part.leading = gap;
+                else if (previous)
+                    part.separator = gap;
+            }
+            if (part && end < doc.body.length && i === spans.length - 1) {
+                const rest = doc.body.slice(end);
+                if (/^\s+$/u.test(rest))
+                    part.trailing = rest;
+            }
+            previous = !!part;
+            prior = end;
+        }
+        return [...rows.values()];
+    }
+    function pinSource(row) {
+        return replaceNames(row.parts.map((p, i) => (i ? p.separator ?? '\n\n' : p.leading ?? '') + p.text +
+            (i === row.parts.length - 1 ? p.trailing ?? '' : '')).join(''), row.replacements);
+    }
+    function pinText(row) {
+        return priority(row) === 'verbatim-patch' && row.patchedText !== undefined ? row.patchedText : pinSource(row);
+    }
+    function pinSummary(body, note = '') {
+        // Include the author's anchor first. Never give the generator the whole
+        // passage even for short excerpts, and never split a surrogate pair.
+        const sample = body.slice(0, Math.min(180, Math.floor(body.length / 2))).replace(/\s+/gu, ' ').trim();
+        return [note.trim(), sample].filter(Boolean).join(' · ').slice(0, 200).replace(/[\ud800-\udbff]$/u, '');
+    }
+    const ai = () => globalThis.NIJANAI;
+    // Reject broad edits, ambiguously quoted text and overlapping ranges. A
+    // malformed sibling never authorizes rewriting a valid neighbour.
+    function validatePatches(source, raw) {
+        if (!object(raw) || !validString(raw.summary) || !Array.isArray(raw.patches) ||
+            Object.keys(raw).some(k => k !== 'summary' && k !== 'patches'))
+            return fail('badPatches');
+        const candidates = [], overlaps = new Set();
+        for (const row of raw.patches.slice(0, 24)) {
+            if (!object(row) || Object.keys(row).some(k => !['quote', 'replace', 'reason'].includes(k)) ||
+                !validString(row.quote) || row.quote.length > 160 || !validString(row.replace) || row.replace.length > 240 ||
+                !row.replace.trim() || !validString(row.reason) || !row.reason.trim() || row.reason.length > 800)
+                continue;
+            const hit = ai().matchQuote(source, row.quote, true);
+            if (!hit || hit.omitted || hit.text !== row.quote || hit.text === row.replace)
+                continue;
+            const start = source.indexOf(hit.text), end = start + hit.text.length;
+            if (start < 0 || end > source.length || start !== source.lastIndexOf(hit.text))
+                continue;
+            const patch = { start, end, quote: hit.text, replace: row.replace, reason: row.reason };
+            for (const prior of candidates)
+                if (start < prior.end && end > prior.start) {
+                    overlaps.add(prior);
+                    overlaps.add(patch);
+                }
+            candidates.push(patch);
+        }
+        const patches = [];
+        // A short sentence may need a word or two. For long references the total
+        // editable span is capped at five percent of the original manuscript.
+        let budget = Math.max(Math.floor(source.length / 20), Math.min(24, Math.floor(source.length / 4)));
+        for (const p of candidates) {
+            if (overlaps.has(p) || p.quote.length > budget || patches.length >= 8 ||
+                p.replace.length > Math.max(32, p.quote.length * 3))
+                continue;
+            patches.push(p);
+            budget -= p.quote.length;
+        }
+        return { summary: raw.summary, patches, omitted: raw.patches.length - patches.length };
+    }
+    function applyPatches(source, patches, selected) {
+        const picks = new Set(selected);
+        const changes = patches.filter((_, i) => picks.has(i));
+        if (changes.length !== picks.size)
+            return fail('badPatches');
+        // Re-check offsets against the current in-memory source before splicing.
+        const checked = validatePatches(source, { summary: '', patches: changes.map(({ quote, replace, reason }) => ({ quote, replace, reason })) });
+        if (checked.omitted || checked.patches.some((p, i) => p.start !== changes[i].start || p.end !== changes[i].end))
+            return fail('badPatches');
+        let start = 0, body = '';
+        for (const p of checked.patches.sort((a, b) => a.start - b.start)) {
+            body += source.slice(start, p.start) + p.replace;
+            start = p.end;
+        }
+        return body + source.slice(start);
+    }
+    Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchingParts, matchesSelection,
+            priority, isPin, validOptions, replaceNames, scanOldNames, pinParts, pinSource, pinText, pinSummary, validatePatches, applyPatches } });
 })();
 /* A draft carries only the selected text. Its sources may later be revised or removed. */
 (function(root){
@@ -700,27 +845,230 @@
     return list.every(row=>{
       if(!row || !id(row.id) || ids.has(String(row.id)) || !text(row.edition) || !filename(row.name) ||
          !['facts','style'].includes(row.use) || typeof row.note!=='string' || !Array.isArray(row.parts) ||
-         (row.anchor!==undefined && typeof row.anchor!=='boolean') ||
+         (row.anchor!==undefined && typeof row.anchor!=='boolean') || !core().validOptions(row) ||
          row.parts.length>core().limits.parts)return false;
       ids.add(String(row.id));
       const seen=new Set();
       return row.parts.every(p=>{
         if(!p || !text(p.key) || seen.has(p.key) || !text(p.label) || typeof p.text!=='string' ||
+           [p.leading,p.separator,p.trailing].some(gap=>gap!==undefined && (typeof gap!=='string' || !/^\s+$/u.test(gap))) ||
            (p.subject!==undefined && !['female_lead','male_lead'].includes(p.subject)))return false;
         seen.add(p.key);return true;
       });
     });
   }
+  function options(row){
+    if(!row)return {};
+    return {...(row.priority!==undefined?{priority:row.priority}:{}),
+      ...(row.anchor===true && core().priority(row)==='anchor'?{anchor:true}:{}),
+      ...(row.targetSlot!==undefined?{targetSlot:row.targetSlot}:{}),
+      ...(row.replacements?{replacements:row.replacements.map(({from,to})=>({from,to}))}:{}),
+      ...(row.patchedText!==undefined?{patchedText:row.patchedText}:{})};
+  }
   function snapshot(list=[]){
     if(!valid(list))throw Error('writing.invalidSelection');
-    return list.filter(row=>row.parts.length).map(({id,edition,name,use,note,anchor,parts})=>({id,edition,name,use,note,
-      ...(anchor===true?{anchor:true}:{}),
-      parts:parts.map(({key,label,text,subject})=>({key,label,text,...(subject?{subject}:{})}))}));
+    return list.filter(row=>row.parts.length).map(row=>{
+      const {id,edition,name,use,note}=row;
+      return {id,edition,name,use,note,...options(row),
+        parts:row.parts.map(({key,label,text,subject,separator,leading,trailing})=>({key,label,text,...(subject?{subject}:{}),
+          ...(leading?{leading}:{}),...(trailing?{trailing}:{}),
+          ...(separator!==undefined?{separator}:{})}))};
+    });
+  }
+  function pin(row,n){
+    const body=core().pinText(row);
+    if(!text(body))throw Error('writing.invalidSelection');
+    const placeholder='[[QV_PIN:'+n+']]';
+    const targetSlot=row.targetSlot || 'auto';
+    const wire={file:row.name,use:row.use,note:'',priority:row.priority,placeholder,targetSlot,
+      excerpts:[{location:targetSlot,text:core().pinSummary(body,row.note)}]};
+    return {row,body,placeholder,wire};
   }
   function request(list){
-    return snapshot(list).map(row=>({file:row.name,use:row.use,note:row.note,
-      ...(row.anchor===true?{priority:'anchor'}:{}),
-      excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))}));
+    let n=0;
+    return snapshot(list).map(row=>core().isPin(row)?pin(row,++n).wire:
+      {file:row.name,use:row.use,note:row.note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
+        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))});
+  }
+  function pins(list){
+    return snapshot(list).filter(core().isPin).map((row,i)=>pin(row,i+1));
+  }
+  // Separate previously expanded passages before inspecting placeholders.
+  // A literal marker inside an author's text is data, even on a later pass.
+  function fragments(value,ordered){
+    const found=ordered.filter(item=>value.includes(item.body));
+    if(!found.length)return [value];
+    const parts=[];let start=0;
+    while(start<value.length){
+      let next=null,at=value.length;
+      for(const item of found){
+        const i=value.indexOf(item.body,start);
+        if(i>=0 && i<at){next=item;at=i;}
+      }
+      if(!next)break;
+      if(at>start)parts.push(value.slice(start,at));
+      parts.push(next);start=at+next.body.length;
+    }
+    if(start<value.length)parts.push(value.slice(start));
+    return parts;
+  }
+  const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
+  const marker=/\[\[QV_PIN:\d+\]\]/g;
+  const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part.replace(marker,expand):part.body).join('');
+  // A targeted revision cannot add a passage to another field. Keep both
+  // the stored operation and its preview expanded, even if the marker is lost.
+  function restoreEdits(operations,inputs){
+    if(!inputs?.writingSelections?.length)return;
+    const ordered=longest(pins(inputs.writingSelections));
+    if(!ordered.length)return;
+    const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
+    for(const op of operations){
+      if(op.kind!=='set')continue;
+      const needed=new Map();
+      for(const old of values(op.before))for(const item of fragments(old,ordered))
+        if(typeof item!=='string')needed.set(item.placeholder,item.body);
+      const next=values(op.after).map(value=>fragments(value,ordered));
+      for(const parts of next)for(const item of parts)if(typeof item!=='string')needed.delete(item.placeholder);
+      const restored=next.map(parts=>combine(parts,token=>{
+        const value=needed.get(token);
+        if(value===undefined)throw Error('writing.invalidSelection');
+        needed.delete(token);return value;
+      }));
+      if(Array.isArray(op.after))op.after=[...restored,...needed.values()];
+      else op.after=[...restored,...needed.values()].filter(Boolean).join('\n\n');
+    }
+  }
+  function maskPins(input,list){
+    // A later task can see a previously expanded draft three times. Only
+    // replace text in outgoing copies, never in the local revision or receipt.
+    const raw=key=>Array.isArray(input[key]) && input[key].some(row=>Array.isArray(row?.parts));
+    const selected=list?.length?list:input.writingSelections ??
+      (raw('writingReferences')?input.writingReferences:raw('pinnedVerbatim')?input.pinnedVerbatim:[]);
+    if(!Array.isArray(selected) || !selected.length || !selected.some(core().isPin))return input;
+    const items=pins(selected);
+    if(!items.length)return input;
+    const output={...input};
+    if(!input.writingReferences && input.writingSelections?.length)output.writingReferences=request(selected);
+    delete output.writingSelections;
+    if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
+    if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
+    const ordered=longest(items);
+    function mask(value,key){
+      // Author text may coincide with an ID or field key (even the string
+      // "0"). Never substitute routing data while shielding previous drafts.
+      if(['id','bookId','cardId','entryId','field','fields','target','role','entryIds','includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields'].includes(key))return value;
+      if(Array.isArray(value))return value.map(item=>mask(item));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
+      if(typeof value!=='string' || !value)return value;
+      return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+    }
+    for(const key of ['created','currentDraft','previousDrafts','previousProposal','history','targets','reference','card','book']){
+      if(input[key]!=null)output[key]=mask(input[key]);
+    }
+    return output;
+  }
+  function restorePins(plan,inputs=plan.creationInput,context={},appendFrom=0){
+    const kind=plan.task?.slice(7);
+    if(!['character','world'].includes(kind) || !inputs?.writingSelections?.length)return plan;
+    const items=pins(inputs.writingSelections);
+    if(!items.length)return plan;
+    const op=plan.operations.find(item=>item.kind==='add'),work=op.value;
+    const both=inputs.modules?.includes('character') && inputs.modules.includes('world');
+    const world=kind==='world',byToken=new Map(items.map(item=>[item.placeholder,item]));
+    const destination=item=>!both || (item.wire.targetSlot==='world:new-entry')===world;
+    const ordered=longest(items);
+    const allowed=(item,field)=>destination(item) && (world?field==='content':
+      field==='description' || item.wire.targetSlot==='auto' &&
+        ['personality','scenario','first_mes','mes_example','creator_notes','alternate_greetings'].includes(field));
+    const done=new Set(),pinnedEntries=new Map(),locked=new Set((plan.lockedEntryIds || []).map(root.TAStore.idKey));
+    const entries=world?work.entries:[work],slots=[];
+    for(const [position,row] of entries.entries()){
+      const fields=world?root.NIJANAI.ENTRY_FIELDS:root.NIJANAI.CARD_FIELDS;
+      for(const field of Object.keys(fields)){
+        const value=row[field],array=Array.isArray(value);
+        for(const [index,body] of (array?value:[value]).entries()){
+          if(typeof body!=='string')continue;
+          const slot={row,field,index,parts:fragments(body,ordered),array,protected:world?position<appendFrom || row.locked===true || locked.has(root.TAStore.idKey(row.id)):
+            plan.lockedFields?.includes(field) || work.lockedFields?.includes(field)};
+          slots.push(slot);
+          for(const item of slot.parts)if(typeof item!=='string' && allowed(item,field))done.add(item);
+        }
+      }
+    }
+    function pinEntry(entry,item){
+      entry.locked=true;
+      const renamed=item.row.replacements?.filter(r=>r.from && r.to.trim() && item.body.includes(r.to))
+        .sort((a,b)=>b.from.length-a.from.length)[0];
+      const hero=[context.created?.character?.name,context.previousDrafts?.character?.name,renamed?.to,
+        context.reference?.card?.name].find(text);
+      if(hero)entry.keys=[...new Set([hero,...(entry.keys || [])])];
+      if(!locked.has(root.TAStore.idKey(entry.id))){
+        locked.add(root.TAStore.idKey(entry.id));
+        (plan.lockedEntryIds??=[]).push(entry.id);
+      }
+    }
+    for(const slot of slots){
+      if(slot.protected)continue;
+      const {row,field,index,parts,array}=slot;
+      // A single expansion pass preserves literal dollar signs and even other
+      // placeholder-looking strings inside the author's own manuscript.
+      const expanded=combine(parts,token=>{
+        const item=byToken.get(token);
+        if(!item || !allowed(item,field) || done.has(item))return '';
+        done.add(item);
+        if(world)pinnedEntries.set(row,item);
+        return item.body;
+      });
+      if(array)row[field][index]=expanded;
+      else row[field]=expanded;
+    }
+    for(const [entry,item] of pinnedEntries)pinEntry(entry,item);
+    for(const item of items){
+      if(!destination(item) || done.has(item))continue;
+      if(!world){
+        if(plan.lockedFields?.includes('description') || work.lockedFields?.includes('description'))throw Error('只读锁已开启');
+        work.description=[work.description,item.body].filter(Boolean).join('\n\n');
+      }else{
+        const entry={id:root.TAStore.uid('lore'),comment:item.row.name,content:item.body,keys:[],secondaryKeys:[],
+          enabled:true,constant:false,selective:false,position:'before_char',depth:4,order:100,outletName:''};
+        pinEntry(entry,item);work.entries.push(entry);
+      }
+    }
+    if(world)work.entries=work.entries.filter((entry,index)=>index<appendFrom || entry.locked===true || text(entry.content));
+    const result=root.NIJANCreation.draftResult({...plan,result:undefined});
+    root.NIJANAI.validate(plan.task,result,context);
+    plan.result=result;
+    plan.pinWarnings=pinWarnings(plan,inputs.writingSelections);
+    return plan;
+  }
+  function pinWarnings(plan,list=plan.creationInput?.writingSelections || []){
+    const mappings=list.filter(core().isPin).flatMap(row=>row.replacements || []);
+    if(!mappings.length)return [];
+    const hits=[],world=plan.task==='create:world',work=plan.operations.find(item=>item.kind==='add')?.value;
+    if(!work)return [];
+    for(const row of world?work.entries:[work]){
+      for(const field of Object.keys(world?root.NIJANAI.ENTRY_FIELDS:root.NIJANAI.CARD_FIELDS)){
+        const values=row[field];
+        for(const [index,body] of (Array.isArray(values)?values:[values]).entries()){
+          if(typeof body!=='string')continue;
+          for(const hit of core().scanOldNames(body,mappings,100-hits.length)){
+            hits.push({...hit,field,name:world?row.comment:work.name,...(world?{entryId:row.id}:{}),
+              ...(Array.isArray(values)?{index}:{})});
+          }
+          if(hits.length>=100)return hits;
+        }
+      }
+    }
+    return hits;
+  }
+  // Retain exact separators between adjacent TXT passages. Never insert the
+  // headings or unselected paragraphs that lie between two selected parts.
+  function withParts(row,parts,doc){
+    const next={...row,parts};
+    if(next.patchedText!==undefined && (row.parts.length!==parts.length || parts.some((p,i)=>
+        p.key!==row.parts[i].key || p.text!==row.parts[i].text)))delete next.patchedText;
+    if(core().isPin(next) && doc)next.parts=core().pinParts(doc,parts);
+    return next;
   }
   function select(doc,keys,prior,brief,matched){
     const roles=core().roleHints(doc,keys,brief || '');
@@ -731,9 +1079,10 @@
         ? new Map(prior.parts.map(p=>[p.key,p])) : core().matchingParts(doc,prior.parts));
       for(const [key,part] of confirmed)if(part.subject)roles.set(key,part.subject);
     }
-    return {id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
-      ...(prior?.anchor===true?{anchor:true}:{}),
-      parts:core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p)};
+    const current={id:doc.id,edition:doc.edition,name:doc.name,use:prior?.use || (doc.category==='style'?'style':'facts'),note:prior?.note || '',
+      ...options(prior),parts:prior?.parts || []};
+    if(doc.edition!==prior?.edition)delete current.patchedText;
+    return withParts(current,core().select(doc,keys).map(p=>roles.has(p.key)?{...p,subject:roles.get(p.key)}:p),doc);
   }
   function reselect(doc,prior,brief){
     const matched=core().matchingParts(doc,prior.parts);
@@ -780,12 +1129,39 @@
     }
     attach(state,plan);return true;
   }
-  root.TAWritingSourceSession={valid,snapshot,request,select,reselect,updateDocuments,edited,attach,reconcile};
+  root.TAWritingSourceSession={valid,snapshot,request,select,reselect,updateDocuments,edited,attach,reconcile,
+    maskPins,restorePins,restoreEdits,pinWarnings,withParts};
 })(globalThis);
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["只读锁已开启","Read-only lock is on","読み取り専用に固定されています","Включён режим только для чтения","읽기 전용 잠금이 설정되었습니다","ล็อกให้อ่านอย่างเดียวอยู่"],
+    ["批量上锁","Lock selected","選択項目をロック","Заблокировать выбранные","선택 항목 잠그기","ล็อกรายการที่เลือก"],
+    ["批量解锁","Unlock selected","選択項目をロック解除","Разблокировать выбранные","선택 항목 잠금 해제","ปลดล็อกรายการที่เลือก"],
+    ["普通参考","Standard reference","通常の参考資料","Обычный материал","일반 참고","อ้างอิงทั่วไป"],
+    ["原文直插","Insert verbatim","原文をそのまま挿入","Вставить дословно","원문 그대로 삽입","แทรกต้นฉบับตามเดิม"],
+    ["原文直插 · 局部校准","Insert with local edits","原文を部分調整して挿入","Вставить с точечными правками","부분 교정 후 원문 삽입","แทรกต้นฉบับพร้อมแก้เฉพาะจุด"],
+    ["插入与优先级","Insertion and priority","挿入と優先度","Вставка и приоритет","삽입 및 우선순위","การแทรกและลำดับความสำคัญ"],
+    ["换名后原文","Text after replacements","置換後の原文","Текст после замены","이름을 바꾼 원문","ต้นฉบับหลังเปลี่ยนคำ"],
+    ["已确认的直插定稿","Approved text for insertion","挿入する確定稿","Текст, утверждённый для вставки","삽입할 최종 원고","ข้อความที่ยืนยันให้แทรก"],
+    ["仍有旧名，请核对高亮处。","Old names remain. Check the highlights.","旧名が残っています。強調箇所を確認してください。","Прежние имена ещё встречаются. Проверьте выделенные места.","이전 이름이 남아 있습니다. 강조된 부분을 확인하세요.","ยังมีชื่อเดิมอยู่ โปรดตรวจส่วนที่ไฮไลต์"],
+    ["自动选择位置","Automatic placement","挿入先を自動選択","Выбрать место автоматически","위치 자동 선택","เลือกตำแหน่งอัตโนมัติ"],
+    ["角色卡描述","Character description","キャラクターの説明","Описание персонажа","캐릭터 설명","คำอธิบายตัวละคร"],
+    ["世界书独立条目","Dedicated world-book entry","世界設定集の専用項目","Отдельная запись книги мира","세계관 책 전용 항목","รายการเฉพาะในสมุดโลก"],
+    ["直插位置","Insert into","挿入先","Куда вставить","삽입 위치","ตำแหน่งแทรก"],
+    ["旧名或旧词","Old name or term","旧名・置換前の語","Прежнее имя или слово","기존 이름 또는 단어","ชื่อหรือคำเดิม"],
+    ["新名或新词","New name or term","新名・置換後の語","Новое имя или слово","새 이름 또는 단어","ชื่อหรือคำใหม่"],
+    ["添加换名规则","Add replacement","置換ルールを追加","Добавить замену","치환 규칙 추가","เพิ่มกฎการแทนที่"],
+    ["新作品的世界观、时代与身份","New setting, era and character role","新作の世界観、時代、人物の立場","Мир, эпоха и роль героя в новой истории","새 작품의 세계관, 시대, 인물 설정","โลก ยุคสมัย และบทบาทตัวละครของเรื่องใหม่"],
+    ["生成局部逻辑校准补丁","Suggest local continuity edits","設定に合う部分修正を提案","Предложить точечные правки по логике мира","설정에 맞는 부분 교정 제안","เสนอการแก้ความสอดคล้องเฉพาะจุด"],
+    ["请先填写新作品的设定。","Enter the new setting first.","先に新作の設定を入力してください。","Сначала опишите мир новой истории.","먼저 새 작품의 설정을 입력하세요.","โปรดกรอกฉากหลังของเรื่องใหม่ก่อน"],
+    ["正在生成补丁…","Preparing local edits…","部分修正を作成中…","Подготовка правок…","부분 교정안 생성 중…","กำลังเตรียมรายการแก้ไข…"],
+    ["没有可用的局部补丁。","No local edits are available.","適用できる部分修正はありません。","Нет доступных точечных правок.","적용할 부분 교정안이 없습니다.","ไม่มีรายการแก้เฉพาะจุดที่ใช้ได้"],
+    ["仅采用勾选的补丁","Apply checked edits only","チェックした修正のみ適用","Применить только отмеченные правки","선택한 교정안만 적용","ใช้เฉพาะรายการแก้ไขที่เลือก"],
+    ["直插后仍有旧名","Old names remain in the draft","挿入後も旧名が残っています","В черновике остались прежние имена","삽입 후에도 이전 이름이 남아 있습니다","ยังมีชื่อเดิมหลังแทรกข้อความ"],
+    ["直插原文与锚点","Inserted text and anchor","挿入した原文と要点","Вставленный текст и ориентир","삽입한 원문과 핵심 단서","ข้อความที่แทรกและใจความสำคัญ"],
+    ["仅向主模型发送摘要与占位符。","Only the summary and placeholder go to the drafting model.","執筆モデルには要約とプレースホルダーだけを送ります。","Модель для черновика получит только краткое содержание и метку.","초안 모델에는 요약과 자리표시자만 보냅니다.","โมเดลร่างงานจะได้รับเพียงสรุปและตัวแทนข้อความ"],
     ['新建档案','New reference','資料を作成','Создать материал','새 자료 만들기','สร้างเอกสาร'],
     ['编辑档案','Edit reference','資料を編集','Изменить материал','자료 편집','แก้ไขเอกสาร'],
     ['保存档案','Save reference','資料を保存','Сохранить материал','자료 저장','บันทึกเอกสาร'],
@@ -802,6 +1178,10 @@
     ['旧档案仅保存了片段。修改正文后将按纯文本重新分段。','This older reference only saved passages. Editing the body will split it into plain-text passages.','以前の資料には抜粋のみ保存されています。本文を編集するとプレーンテキストとして分割し直します。','В старом материале сохранены только отрывки. При изменении текста он будет заново разбит на фрагменты как обычный текст.','이전 자료에는 발췌문만 저장되어 있습니다. 본문을 수정하면 일반 텍스트로 다시 나뉩니다.','เอกสารเก่าบันทึกไว้เฉพาะข้อความบางส่วน เมื่อแก้ไขเนื้อหา ระบบจะแบ่งข้อความใหม่เป็นข้อความธรรมดา'],
   ];
   const rows={
+    pinHelp:["换名在本机完成。建卡、建书时只发送至多 200 字的摘要与占位符，收到草稿后在本机插入原文。","Names are replaced on this device. Card and book requests use a summary of up to 200 characters and a placeholder. The full text is inserted locally when the draft arrives.","置換は端末内で行います。カードや世界設定集の作成時は最大200文字の要約とプレースホルダーを送り、草稿の受信後に端末内で原文を挿入します。","Замены выполняются на устройстве. Для создания карточки или книги отправятся краткое содержание до 200 знаков и метка. Исходный текст вставляется на устройстве после получения черновика.","이름은 기기에서 바꿉니다. 카드나 세계관 책을 만들 때는 200자 이내의 요약과 자리표시자만 보내며 초안을 받으면 기기에서 원문을 삽입합니다.","เปลี่ยนชื่อบนอุปกรณ์นี้ เมื่อสร้างการ์ดหรือสมุดโลก จะส่งสรุปไม่เกิน 200 ตัวอักษรพร้อมตัวแทนข้อความ แล้วแทรกต้นฉบับบนอุปกรณ์หลังได้รับฉบับร่าง"],
+    patchHelp:["生成补丁会将换名后的所选原文和新设定发给本次模型。你可以逐条核对并勾选。","Requesting edits sends the selected text after replacements and the new setting to this model. Review and choose each edit.","修正案の生成時に、置換後の選択箇所と新設定を今回のモデルに送ります。提案ごとに確認して選択できます。","Для правок выбранная модель получит отрывки после замены и новое описание мира. Просмотрите и отметьте нужные предложения.","교정안을 요청하면 치환한 선택 원문과 새 설정을 이번 모델에 보냅니다. 제안을 하나씩 확인하고 선택하세요.","การขอรายการแก้ไขจะส่งข้อความที่เลือกหลังแทนคำและฉากหลังใหม่ให้โมเดลนี้ ตรวจและเลือกได้ทีละข้อ"],
+    patchOmitted:["有 {count} 处引文无法唯一定位、互相重叠或超出局部修改范围，已跳过。","Skipped {count} edits with ambiguous, overlapping or oversized quotations.","引用の位置が不明確、重複、または修正範囲が広すぎるため、{count} 件を除外しました。","Пропущено правок из-за неоднозначных, пересекающихся или слишком длинных цитат – {count}.","위치가 모호하거나 겹치거나 범위가 너무 넓은 교정안 {count}개를 건너뛰었습니다.","ข้าม {count} รายการที่ระบุตำแหน่งไม่ได้แน่ชัด ซ้อนกัน หรือยาวเกินขอบเขต"],
+    badPatches:["补丁格式无效或原文已变化，请重新生成。","The edits are invalid or the source has changed. Request edits again.","修正案が無効か原文が変更されました。もう一度生成してください。","Формат правок неверен или исходный текст изменился. Запросите правки ещё раз.","교정안 형식이 올바르지 않거나 원문이 변경되었습니다. 다시 생성하세요.","รูปแบบรายการแก้ไขไม่ถูกต้องหรือต้นฉบับเปลี่ยนแล้ว โปรดขอใหม่"],
     titleRequired:['请填写不含斜杠的档案标题，最长 255 个字符。','Enter a title of up to 255 characters without slashes.','スラッシュを含まない 255 文字以内の資料名を入力してください。','Укажите название длиной до 255 символов без косых черт.','슬래시 없이 255자 이내로 자료 제목을 입력하세요.','ตั้งชื่อไม่เกิน 255 ตัวอักษรโดยไม่ใช้เครื่องหมายทับ'],
     outsideFilter:['其他分类中另有 {count} 个已选片段，会一起发送。','{count} selected passages from other categories will also be sent.','他の分類で選択した {count} 件も送信されます。','Также будут отправлены выбранные отрывки из других категорий ({count}).','다른 분류에서 선택한 {count}개도 함께 전송됩니다.','ระบบจะส่งข้อความที่เลือกไว้อีก {count} ส่วนจากหมวดหมู่อื่นด้วย'],
     editDraftSources:['为这份草稿选择资料','Choose references for this draft','この草稿の資料を選ぶ','Выбрать материалы для черновика','이 초안의 자료 선택','เลือกเอกสารสำหรับฉบับร่างนี้'],
@@ -952,17 +1332,43 @@
     const node=(tag,content,authored=false)=>{
       const el=document.createElement(tag);if(content!=null)el.textContent=content;if(authored)el.dataset.noTranslate='';return el;
     };
+    const session=root.TAWritingSourceSession,core=root.TAWritingReferences;
     function evidence(sources,key,attribute){
       const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
-      details.append(node('summary',tr(key)));
+      const pinned=sources.some(core.isPin);
+      details.append(node('summary',tr(pinned?'直插原文与锚点':key)));
       for(const source of sources){
         details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
         if(source.note)details.append(node('p',source.note,true));
+        if(core.isPin(source)){
+          const body=core.pinText(source);
+          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',core.pinSummary(body,source.note),true),
+            node('strong',tr(source.patchedText===undefined?'换名后原文':'已确认的直插定稿')),node('blockquote',body,true));
+          continue;
+        }
         for(const p of source.parts)details.append(node('small',(p.subject?tr('writing.'+p.subject)+' · ':'')+p.label,true),node('blockquote',p.text,true));
       }
       return details;
     }
-    if(selections?.length)host.append(evidence(selections,'writing.sentSources','writingDraftSources'));
+    if(selections?.length){
+      const warnings=session.pinWarnings(plan,selections);
+      if(warnings.length){
+        const banner=node('details'),work=plan.operations.find(op=>op.kind==='add').value;
+        banner.dataset.writingResidue='';banner.className='writing-evidence';
+        banner.setAttribute('role','status');
+        banner.append(node('summary',tr('直插后仍有旧名')+' · '+warnings.length+(warnings.length===100?'+':'')));
+        for(const hit of warnings){
+          const row=hit.entryId==null?work:root.TAStore.byId(work.entries,hit.entryId);
+          const value=hit.index==null?row[hit.field]:row[hit.field][hit.index];
+          const sample=node('blockquote','',true);
+          sample.append(value.slice(Math.max(0,hit.start-30),hit.start),node('mark',hit.from,true),value.slice(hit.end,hit.end+30));
+          const labels=hit.entryId==null?root.NIJANAI.CARD_FIELDS:root.NIJANAI.ENTRY_FIELDS;
+          banner.append(node('small',hit.name+' · '+tr(labels[hit.field])+' · '+(hit.start+1),true),sample);
+        }
+        host.append(banner);
+      }
+      host.append(evidence(selections,'writing.sentSources','writingDraftSources'));
+    }
     if(!card || plan.operations.some(op=>op.applied))return;
     const button=node('button',tr('writing.review'));button.type='button';button.className='btn btn-small';
     button.dataset.writingReview='';button.disabled=busy;button.onclick=()=>check(plan);host.append(button);
@@ -1019,6 +1425,130 @@
   function field(key,control){
     const label=el('label',null,'field');label.append(el('span',tr(key),'field-label'),control);return label;
   }
+  const priorities={normal:'普通参考',anchor:'硬锚点',verbatim:'原文直插','verbatim-patch':'原文直插 · 局部校准'};
+  function pinPreview(container,row){
+    container.replaceChildren();
+    if(!row.parts.length)return;
+    try{
+      const text=core().pinText(row),hits=core().scanOldNames(text,row.replacements,100);
+      const preview=el('details',null,'writing-file-preview'),body=authored('pre','');
+      preview.append(el('summary',tr(row.patchedText===undefined?'换名后原文':'已确认的直插定稿')),body);
+      let at=0;
+      for(const {start,end} of hits){
+        if(start<at)continue;
+        body.append(text.slice(at,start),authored('mark',text.slice(start,end)));at=end;
+      }
+      body.append(text.slice(at));
+      if(hits.length){
+        const warning=el('p',tr('仍有旧名，请核对高亮处。'),'help');
+        warning.setAttribute('role','status');container.append(warning);preview.open=true;
+      }
+      container.append(preview);
+    }catch(e){container.append(el('p',tr(e.message),'help'));}
+  }
+  function pinControls({host,get,replace,local,key,brief,live,s}){
+    const initial=get(),slots=el('select'),names=el('div',null,'stack'),preview=el('div'),patches=el('div',null,'stack');
+    slots.dataset.writingSlot=key;
+    for(const [value,label] of Object.entries({auto:'自动选择位置','card:description':'角色卡描述','world:new-entry':'世界书独立条目'}))
+      slots.add(new Option(tr(label),value));
+    slots.value=initial.targetSlot || 'auto';
+    slots.onchange=()=>replace({...get(),targetSlot:slots.value});
+    host.append(el('p',tr('writing.pinHelp'),'help'),field('直插位置',slots),names,preview,patches);
+    const memo=local.patches.get(key) || {profileId:'',setting:brief(),picked:new Set()};
+    local.patches.set(key,memo);
+    if(memo.edition!==initial.edition || memo.source!==undefined && memo.source!==core().pinSource(initial)){
+      memo.controller?.abort();memo.report=null;memo.error='';memo.edition=initial.edition;
+    }
+    function invalidate(){
+      memo.controller?.abort();memo.report=null;memo.error='';memo.picked.clear();
+    }
+    function mappings(){
+      names.replaceChildren();
+      const current=get().replacements || [],rows=current.length?current.slice():[{from:'',to:''}];
+      function update(list){
+        const next={...get(),replacements:list};
+        delete next.patchedText;
+        invalidate();replace(next);pinPreview(preview,next);drawPatch();
+      }
+      for(const [i,pair] of rows.entries()){
+        const from=el('input'),to=el('input'),line=el('div',null,'row');
+        from.dataset.writingFrom=key;to.dataset.writingTo=key;
+        for(const input of [from,to]){input.maxLength=256;input.dataset.noTranslate='';}
+        from.value=pair.from;to.value=pair.to;
+        from.oninput=to.oninput=()=>{rows[i]={from:from.value,to:to.value};update(rows.slice());};
+        const remove=btn('删除',()=>{update(rows.filter((_,n)=>n!==i));mappings();});
+        line.append(field('旧名或旧词',from),field('新名或新词',to),remove);names.append(line);
+      }
+      const add=btn('添加换名规则',()=>{update([...rows,{from:'',to:''}]);mappings();names.querySelectorAll('[data-writing-from]')[rows.length]?.focus();});
+      add.disabled=rows.length>=128;names.append(add);
+    }
+    function drawPatch(){
+      patches.replaceChildren();
+      if(get().priority!=='verbatim-patch' || !get().parts.length)return;
+      const settings=el('textarea'),status=el('p',null,'help');
+      settings.dataset.writingSetting=key;settings.dataset.noTranslate='';settings.rows=3;settings.maxLength=4000;
+      settings.value=memo.setting;settings.disabled=!!memo.controller;
+      settings.oninput=()=>{memo.setting=settings.value;invalidate();patches.querySelector('[data-writing-proposals]')?.remove();};
+      status.setAttribute('role','status');
+      patches.append(field('新作品的世界观、时代与身份',settings));
+      if(root.TAProfilePicker)patches.append(root.TAProfilePicker.create({profileId:memo.profileId,disabled:!!memo.controller,
+        onChange:id=>{memo.profileId=id;}}));
+      const ask=btn('生成局部逻辑校准补丁',async()=>{
+        if(memo.controller || s.busy)return;
+        if(!memo.setting.trim()){status.textContent=tr('请先填写新作品的设定。');settings.focus();return;}
+        const controller=new AbortController();
+        try{
+          live();
+          const row=get(),source=core().pinSource(row),setting=memo.setting;
+          if(!source.trim())throw Error('writing.invalidSelection');
+          memo.source=source;memo.controller=controller;memo.report=null;memo.picked.clear();memo.error='';drawPatch();
+          const raw=await root.NIJANModel.askJson(root.NIJANAI.prompt('verbatim-patch'),{source,setting},controller.signal,
+            {profileId:memo.profileId,task:'verbatim-patch',label:tr('生成局部逻辑校准补丁')});
+          live();
+          const current=get();
+          if(controller.signal.aborted || current.edition!==row.edition || current.priority!=='verbatim-patch' ||
+             memo.setting!==setting || core().pinSource(current)!==source)throw Error('writing.stale');
+          memo.report=core().validatePatches(source,raw);
+        }catch(e){
+          memo.error=controller.signal.aborted?'':tr(e.message);
+        }finally{
+          if(memo.controller===controller)memo.controller=null;
+          if(patches.isConnected)drawPatch();else local.repaint?.();
+        }
+      },true);
+      ask.dataset.writingPatch=key;ask.disabled=!!s.busy || !!memo.controller;
+      patches.append(el('p',tr('writing.patchHelp'),'help'),ask,status);
+      if(memo.controller)patches.append(btn('取消',()=>memo.controller?.abort()));
+      status.textContent=memo.controller?tr('正在生成补丁…'):memo.error;
+      const result=memo.report;
+      if(!result)return;
+      const box=el('section',null,'writing-evidence stack');box.dataset.writingProposals=key;patches.append(box);
+      box.append(authored('p',result.summary));
+      if(result.omitted)box.append(el('p',tr('writing.patchOmitted',{count:result.omitted}),'help'));
+      if(!result.patches.length){box.append(el('p',tr('没有可用的局部补丁。'),'help'));return;}
+      const confirm=btn('仅采用勾选的补丁',()=>{
+        try{
+          live();
+          const row=get(),source=core().pinSource(row);
+          if(memo.report!==result || source!==memo.source || row.priority!=='verbatim-patch')throw Error('writing.stale');
+          const patchedText=core().applyPatches(source,result.patches,memo.picked);
+          const updated={...row,patchedText};replace(updated);invalidate();drawPatch();pinPreview(preview,updated);
+          preview.querySelector('details').open=true;
+        }catch(e){status.textContent=tr(e.message);}
+      },true);
+      confirm.dataset.writingConfirmPatch=key;confirm.disabled=!memo.picked.size || !!s.busy;
+      result.patches.forEach((item,i)=>{
+        const card=el('label',null,'paper writing-finding'),checkbox=el('input'),diff=authored('blockquote','');
+        checkbox.type='checkbox';checkbox.checked=memo.picked.has(i);checkbox.dataset.writingPatchPick=i;
+        checkbox.onchange=()=>{if(checkbox.checked)memo.picked.add(i);else memo.picked.delete(i);confirm.disabled=!memo.picked.size || !!s.busy;};
+        const del=authored('del',item.quote),ins=authored('ins',item.replace);
+        del.style.color='var(--danger)';ins.style.color='var(--ok)';
+        diff.append(del,' → ',ins);card.append(checkbox,authored('span',item.reason),diff);box.append(card);
+      });
+      box.append(confirm);
+    }
+    mappings();pinPreview(preview,initial);drawPatch();
+  }
   function mount(anchor,s,persist){
     const panel=el('details',null,'writing-references');panel.dataset.writingReferences='';
     if(s.writingDraftId!=null)panel.dataset.writingFor=s.writingDraftId;
@@ -1027,7 +1557,7 @@
     anchor.after(panel);
     const activeLibrary=()=>root.TALibraryDB?.identity?.() ?? null;
     const identity=activeLibrary();
-    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
+    if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],patches:new Map(),expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
     const local=transient.get(s);
     const docs=()=>ui().state.lib.writingReferences || [];
     const brief=()=>s.mode==='edit'?s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
@@ -1155,9 +1685,9 @@
           // A draft can keep an older edition even after the reusable file is gone.
           const doc={...old,format:old.parts[0].key.startsWith('json:')?'json':'txt',encoding:'utf-8',body:null};
           const keys=new Set(core().recommend(doc,conditions));
-          rows.push({...old,parts:old.parts.filter(part=>keys.has(part.key))});
+          rows.push(root.TAWritingSourceSession.withParts(old,old.parts.filter(part=>keys.has(part.key))));
         }
-        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || row.note || row.use!=='facts');
+        s.writingSelections=rows.filter(row=>row.parts.length || row.anchor || core().isPin(row) || row.note || row.use!=='facts');
         for(const row of rows)if(row.parts.length)local.expanded.add(String(row.id));
         const count=rows.reduce((n,row)=>n+(visible(root.TAStore.byId(current,row.id))?row.parts.length:0),0);
         local.message=count?tr('writing.picked',{count}):tr('writing.noMatches');
@@ -1173,7 +1703,7 @@
         const name=frozen || !changed(doc,row)?doc.name:row.name;
         summary.replaceChildren(authored('strong',name),el('small',tr('writing.count',{count:n})));
         if(!frozen)summary.append(el('small',tr(categories[doc.category || 'other'])));
-        if(row?.anchor && n)summary.append(el('small',tr('硬锚点')));
+        if(n && core().priority(row)!=='normal')summary.append(el('small',tr(priorities[core().priority(row)])));
       };
       group.append(summary,inside);paintTitle();
       const get=()=>selected(doc.id) || defaults(doc);
@@ -1185,14 +1715,23 @@
         use.dataset.writingUse=key;note.value=prior.note;note.maxLength=1000;note.dataset.writingNote=key;note.dataset.noTranslate='';
         use.onchange=()=>replace({...get(),use:use.value});note.oninput=()=>replace({...get(),note:note.value});
         controls.append(field('writing.use',use),field('writing.note',note));inside.append(controls);
-        const lock=el('label',null,'check'),anchor=el('input');
-        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=prior.anchor===true;
-        anchor.onchange=()=>{
-          const row={...get()};
-          if(anchor.checked)row.anchor=true;else delete row.anchor;
-          replace(row);paintTitle();
-        };
-        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));inside.append(lock);
+        const lock=el('label',null,'check'),anchor=el('input'),priority=el('select');
+        for(const [value,label] of Object.entries(priorities))priority.add(new Option(tr(label),value));
+        priority.dataset.writingPriority=key;priority.value=core().priority(prior);
+        anchor.type='checkbox';anchor.dataset.writingAnchor=key;anchor.checked=priority.value==='anchor';
+        function choose(value){
+          const row={...get(),priority:value};
+          if(value==='anchor')row.anchor=true;else delete row.anchor;
+          delete row.patchedText;
+          local.patches.get(key)?.controller?.abort();local.patches.delete(key);
+          replace(root.TAWritingSourceSession.withParts(row,row.parts,old?null:doc));
+          paintTitle();drawFields();
+        }
+        priority.onchange=()=>choose(priority.value);
+        anchor.onchange=()=>choose(anchor.checked?'anchor':'normal');
+        lock.append(anchor,el('span',tr('锁定为高优先级硬锚点')));
+        if(s.mode==='create' || core().isPin(prior))inside.append(field('插入与优先级',priority));
+        if(!core().isPin(prior))inside.append(lock);
         const actions=el('div',null,'row');
         if(!frozen){
           const edit=btn('编辑档案',()=>startForm(doc));edit.dataset.writingEdit=key;edit.disabled=!!local.form || !!local.saving;
@@ -1218,6 +1757,7 @@
           }));
         }
         if(prior.parts.length)actions.append(btn('writing.clearFile',()=>{
+          local.patches.get(key)?.controller?.abort();local.patches.delete(key);
           s.writingSelections=s.writingSelections.filter(row=>!same(row.id,doc.id));persist();redraw();
         }));
         inside.append(actions);
@@ -1245,9 +1785,9 @@
             box.onchange=()=>{
               const current=get(),keys=new Set(current.parts.map(p=>p.key));
               if(box.checked)keys.add(part.key);else keys.delete(part.key);
-              replace(old?{...current,parts:current.parts.filter(p=>keys.has(p.key))}:root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
+              replace(old?root.TAWritingSourceSession.withParts(current,current.parts.filter(p=>keys.has(p.key))):root.TAWritingSourceSession.select(doc,[...keys],current,brief()));
               paintTitle();
-              if(old || !current.parts.length || !keys.size)drawFields();
+              if(old || !current.parts.length || !keys.size || core().isPin(current))drawFields();
               else paintBadges(new Map(get().parts.map(p=>[p.key,p])));
             };
           }
@@ -1262,6 +1802,7 @@
         filter.oninput=()=>{local.query.set(key,filter.value);local.pages.set(key,0);drawRows();};
         if(parts.length>8)inside.append(filter);
         inside.append(rows,nav);drawRows();
+        if(core().isPin(prior))pinControls({host:inside,get,replace,local,key,brief,live,s});
       }
       group.ontoggle=()=>{if(group.open){local.expanded.add(key);if(!inside.childNodes.length)drawFields();}else local.expanded.delete(key);};
       if(group.open)drawFields();return group;
@@ -1309,7 +1850,8 @@
       if(!selection.length)details.append(el('p',tr('writing.noSources')));
       for(const source of selection){
         details.append(authored('strong',source.name),el('small',tr('writing.'+source.use)));
-        if(source.anchor)details.append(el('small',tr('硬锚点')));
+        if(core().priority(source)!=='normal')details.append(el('small',tr(priorities[core().priority(source)])));
+        if(core().isPin(source))details.append(authored('blockquote',core().pinText(source)));
         if(source.note)details.append(authored('p',source.note));
         for(const part of source.parts)details.append(authored('small',part.label),authored('blockquote',part.text));
       }

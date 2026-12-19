@@ -55,7 +55,8 @@ function createStudioBatches(ctx) {
   // module is budgeted again once earlier replies have joined the context.
   function creationContext(module,{snapshot,inputs,reference,instruction,virtual,created,previousDrafts,plans}) {
     const task='create:'+module, options=inputs.creationRefOptions;
-    const project=(context)=>root.TAReferenceScope.requestBook(reference.book,snapshot.brief,[],options,task,context);
+    const profileId=snapshot.profileId ?? data().profileId;
+    const project=(context)=>root.TAReferenceScope.requestBook(reference.book,snapshot.brief,[],options,task,context,profileId,snapshot.writingSelections);
     if(module==='status'){
       const settings={};
       const character=created.character ?? previousDrafts.character ?? reference.card;
@@ -76,7 +77,7 @@ function createStudioBatches(ctx) {
     // (even a combined card + book response) fits the selected model.
     if(module==='character' || module==='world'){
       const card=plans.find(p=>p.task==='create:character'),book=plans.find(p=>p.task==='create:world');
-      if(card?.lockedFields?.length)context.lockedFields=[...card.lockedFields];
+      if(card?.lockedFields?.length)context.lockedCardFields=context.lockedFields=[...card.lockedFields];
       if(book?.lockedEntryIds?.length){
         const entries=book.operations.find(op=>op.kind==='add').value.entries;
         const locked=new Set(book.lockedEntryIds.map(root.TAStore.idKey));
@@ -98,7 +99,7 @@ function createStudioBatches(ctx) {
       // and supply the default sources for a new kit without external works.
       return root.TACreationAssist.quickContext(virtual,{
         characterId:reference.card?.id ?? peer('character','characters')?.id,
-        bookId:reference.book?.id ?? peer('world','worldBooks')?.id,creationRefOptions:options,
+        bookId:reference.book?.id ?? peer('world','worldBooks')?.id,creationRefOptions:options,profileId,writingSelections:snapshot.writingSelections,
       },snapshot.brief,context);
     }
     context.reference.book=project(context);
@@ -120,7 +121,8 @@ function createStudioBatches(ctx) {
     }
     const context=creationContext(module,{snapshot:s,inputs,reference:reference(false),instruction:'',virtual,created,previousDrafts,plans});
     const projected=module==='status' ? {card:context.created.character,book:context.created.world?.scope?context.created.world:null} : context.reference;
-    return {context,task:'create:'+module,projected};
+    const wire=root.TAWritingSourceSession?.maskPins?.(context,s.writingSelections) ?? context;
+    return {context:wire,task:'create:'+module,projected};
   }
   // Append requests carry a compact index, never a second copy of a large
   // working manuscript. The draft identity and revision stay on this device.
@@ -133,26 +135,26 @@ function createStudioBatches(ctx) {
     });
     context.append={name:draft.name,count,existing:draft.entries.map(({comment,keys,secondaryKeys})=>({comment,keys,secondaryKeys}))};
     context.reference.book=root.TAReferenceScope.requestBook(sources.book,[snapshot.brief,instruction].join('\n'),
-      [],inputs.creationRefOptions,'create:world',context);
+      [],inputs.creationRefOptions,'create:world',context,requestProfileId(),inputs.writingSelections);
     const creationInput={...inputs,appendRevision:plan.draftRevision ?? null};
     return execute('继续追加新条目',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('create:world',context,{
-        signal,label:UI().t('继续追加新条目'),workBatch:root.TAStore.idKey(plan.batchId),draftId:plan.id,creationInput,writingSelections:inputs.writingSelections,
+        signal,profileId:requestProfileId(),label:UI().t('继续追加新条目'),workBatch:root.TAStore.idKey(plan.batchId),draftId:plan.id,creationInput,writingSelections:inputs.writingSelections,
       });
       if(!active())return;
       const record=root.NIJANModel.recordFor(signal);
-      const next=await deliverAppend(plan.id,creationInput,result,record);
+      const next=await deliverAppend(plan.id,creationInput,result,record,context);
       if(active())status('studio.appended',{count:next.operations[0].value.entries.length-draft.entries.length});
     },plan.batchId);
   }
-  async function deliverAppend(id,creationInput,result,record){
+  async function deliverAppend(id,creationInput,result,record,context){
     const s=data(),active=sessionGuard(s),plan=root.TAStore.byId(s.plans,id);
     const {appendRevision,...inputs}=creationInput;
     if(plan?.task!=='create:world' || root.NIJANCreation.fixed(plan) || !root.TAStore.sameId(plan.batchId,record.workBatch) ||
         (plan.draftRevision ?? null)!==appendRevision)throw Error('样稿已变化，请重新提出修改要求。');
     const sourceKey=record.sourceKey || await root.TACreationRecords.sourceKey(record.output);
     if(!active())return;
-    const next=root.NIJANCreation.appendWorld(lib(),plan,result,{recordId:record.workOrigin || record.id,sourceKey});
+    const next=root.NIJANCreation.appendWorld(lib(),plan,result,{recordId:record.workOrigin || record.id,sourceKey,inputs,context});
     next.creationInput=AI().copy(inputs);
     await root.TAStudioDrafts.keep(next,true,draftGuard(active));
     if(!active())return;
@@ -230,6 +232,29 @@ function createStudioBatches(ctx) {
     rememberPlan(plan,plan.result,'create:'+batchId+':'+kind);
     return plan;
   }
+  async function polishDraft(first,context,virtual,signal,current,profileId){
+    const {batchId,creationInput:inputs,task}=first,kind=task.slice(7);
+    const instruction=[context.instruction,UI().t('本次仅润色 currentDraft，保留原有事实、结构、锁定内容和原文直插占位符。')].filter(Boolean).join('\n');
+    const input={...context,modules:[kind],instruction,currentDraft:root.NIJANCreation.draftResult(first)[kind]};
+    if(first.lockedEntryIds?.length){
+      input.lockedEntryIds=[...first.lockedEntryIds];
+      const locked=new Set(first.lockedEntryIds.map(root.TAStore.idKey));
+      input.lockedEntries=first.operations[0].value.entries.flatMap(({id,comment},index)=>
+        locked.has(root.TAStore.idKey(id))?[{id,comment,index}]:[]);
+    }
+    if(first.lockedFields?.length)input.lockedCardFields=input.lockedFields=[...first.lockedFields];
+    status('正在润色，起草底稿已保留。');
+    const result=await root.NIJANModel.runTask(task,input,{profileId,signal,label:'润色终稿',workBatch:batchId,
+      workKinds:[kind],writingSelections:inputs.writingSelections,creationInput:inputs});
+    if(!current())return;
+    const record=root.NIJANModel.recordFor(signal);
+    const next=root.TACreativeBatch.plan(virtual,kind,result,input,{previous:first,batchId,inputs,
+      recordId:record?.id,sourceKey:record?.sourceKey});
+    root.NIJANCreation.keepDraft(first,next);
+    if(first.writingReport)next.writingReport=root.TAWritingSourceReview.afterRevision(first,next);
+    if(!await protectDraft(next,true) || !current())return;
+    return next;
+  }
   async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null) {
     if(ctx.controller || ctx.openingDraft) return false;
     const s = data();
@@ -255,7 +280,7 @@ function createStudioBatches(ctx) {
     const current=creationGuard(s), refs=archived || s.creationReferences;
     const sources={card:cardContent(root.TAStore.byId(lib().characters,refs.cardId)),
       book:bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId))};
-    const snapshot = {brief,modules:[...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
+    const snapshot = {brief,profileId:s.profileId || '',modules:[...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
         ideas:AI().copy(archived ? archived.ideas || [] : s.ideas),creationHistory:AI().copy(archived ? [] : s.creationHistory)},
       inputs = {brief,modules:onlyPlan ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...selected],
         questions:AI().copy(archived ? archived.questions || [] : s.questions),answers:snapshot.answers,ideas:snapshot.ideas,
@@ -276,7 +301,10 @@ function createStudioBatches(ctx) {
     }
     if(onlyPlan || retry)snapshot.modules=[...modules];
     if(writing?.some(row=>row.parts.length)){
-      inputs.writingSelections=root.TAWritingSourceSession.snapshot(writing);
+      try{
+        inputs.writingSelections=root.TAWritingSourceSession.snapshot(writing);
+        root.TAWritingSourceSession.request(inputs.writingSelections);
+      }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
       snapshot.writingSelections=inputs.writingSelections;
     }
     if(appendCount){
@@ -284,6 +312,8 @@ function createStudioBatches(ctx) {
       return extendWorld(onlyPlan,appendCount,instruction,snapshot,inputs,sources);
     }
     const workRun = root.TAStore.uid('generation');
+    const profileId=snapshot.profileId,relay=s.mode==='create' && s.relayEnabled===true;
+    const polishProfileId=s.polishProfileId || '';
     if(!onlyPlan)s.creationBatchId=batchId;
     if (instruction && !onlyPlan && !retry) {
       rememberCreation("user", instruction);
@@ -307,7 +337,7 @@ function createStudioBatches(ctx) {
             {...inputs,companionDrafts:root.TACreativeBatch.companionDrafts(creationPlans(batchId),context)};
           try{
             return await root.NIJANModel.runTask('create:'+module,context,{
-              signal,label:'创作'+AI().MODULES[module],workKinds:offered,workBatch:batchId,
+              signal,profileId,label:'创作'+AI().MODULES[module],workKinds:offered,workBatch:batchId,
               workRun,workSelection:modules.filter(root.TACreativeBatch.isWork),
               writingSelections:inputs.writingSelections,creationInput,
               collectWorks:root.TACreativeBatch.isWork(module),
@@ -336,6 +366,24 @@ function createStudioBatches(ctx) {
           rememberPlan(plan,plan.result,'create:'+batchId+':'+module);
           if(root.TAStore.sameId(s.creationBatchId,batchId) && (root.TAStore.sameId(previous?.id,s.writingDraftId) || !onlyPlan && modules.filter(root.TACreativeBatch.isWork).length===1 && root.TACreativeBatch.isWork(module))){
             root.TAWritingSourceSession?.attach(s,plan,true);
+          }
+          // The author can stop here or lose the second request without
+          // losing the first delivery, including its restored local passages.
+          if(relay && !plan.draftSaveError){
+            try{
+              const next=await polishDraft(plan,context,virtual,signal,current,polishProfileId);
+              if(!current() || !next)return;
+              s.plans=s.plans.map(item=>item===plan?next:item);
+              created[module]=next.result[module];
+              if(root.TAStore.sameId(s.writingDraftId,plan.id))root.TAWritingSourceSession.attach(s,next,true);
+              persist();
+            }catch(error){
+              if(!current())return;
+              if(error.message==='草稿已在另一窗口更新，请重新打开。')throw error;
+              plan.relayError=String(error.message || '润色未完成，起草底稿已保留。');
+              UI().toast(UI().t('润色未完成，起草底稿已保留。')+' '+UI().t(plan.relayError),{kind:'warning'});
+              persist();
+            }
           }
           if(plan.draftSaveError && recordId){
             const record=root.NIJANModel.history().find(row=>row.id===recordId);
@@ -371,7 +419,7 @@ function createStudioBatches(ctx) {
       UI().toast(UI().t("先写下创作目标。"));
       return;
     }
-    if (!root.NIJANModel.configured()) {
+    if (!requestProfileId(s) && !root.NIJANModel.configured()) {
       UI().toast(UI().t("先在设置里连接模型。"));
       UI().openSettings();
       return;
@@ -396,7 +444,7 @@ function createStudioBatches(ctx) {
     rememberCreation("user", note);
     const submitted = s.creationHistory.at(-1);
     const completed = await execute("正在阅读当前稿和你的建议…", async (signal, active) => {
-      const result = await root.NIJANModel.runTask("discuss", context, { signal, label: "创作沟通" });
+      const result = await root.NIJANModel.runTask("discuss", context, { signal,profileId:s.profileId,writingSelections:s.writingSelections,label:"创作沟通" });
       if (!active()) return;
       rememberCreation("assistant", result.reply);
       s.creationHistory.at(-1).kind = "discussion";
@@ -432,7 +480,7 @@ function createStudioBatches(ctx) {
       async (signal, active) => {
         let result, error;
         try {
-          result = await root.NIJANModel.runTask(task, context, { signal, label: isQuestion ? "创作追问" : "创作灵感" });
+          result = await root.NIJANModel.runTask(task, context, { signal,profileId:s.profileId,writingSelections:s.writingSelections,label:isQuestion ? "创作追问" : "创作灵感" });
         } catch (caught) {
           error = caught;
         }

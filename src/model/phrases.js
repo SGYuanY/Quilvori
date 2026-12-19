@@ -4,6 +4,13 @@
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['本次模型','Model for this request','今回のモデル','Модель для этого запроса','이번 요청의 모델','โมเดลสำหรับคำขอนี้'],
+    ['跟随全局配置','Use global profile','全体設定に従う','Использовать глобальный профиль','전역 설정 사용','ใช้โปรไฟล์ส่วนกลาง'],
+    ['未就绪','Not ready','未設定','Не настроено','준비 안 됨','ยังไม่พร้อม'],
+    ['模型配置已失效','Model profile unavailable','モデル設定が無効です','Профиль модели недоступен','모델 설정을 사용할 수 없음','โปรไฟล์โมเดลไม่พร้อมใช้งาน'],
+    ['本次选择的模型配置已不存在，请重新选择。','The selected model profile no longer exists. Choose another profile.','選んだモデル設定が見つかりません。もう一度選んでください。','Выбранного профиля модели больше нет. Выберите другой.','선택한 모델 설정이 더 이상 없습니다. 다시 선택하세요.','ไม่พบโปรไฟล์โมเดลที่เลือก โปรดเลือกใหม่'],
+    ['启用服务端前缀缓存优化','Optimize server-side prefix caching','サーバー側のプレフィックスキャッシュを最適化','Оптимизировать кеширование префикса на сервере','서버 측 접두사 캐시 최적화','เพิ่มประสิทธิภาพแคชส่วนต้นบนเซิร์ฟเวอร์'],
+    ['接口不支持用量统计参数，已移除此参数重试。','Usage reporting is unsupported. Retried without that option.','使用量パラメータに対応していないため、外して再試行しました。','Сервис не поддерживает передачу статистики. Запрос повторён без этого параметра.','사용량 통계 옵션을 지원하지 않아 제외하고 다시 요청했습니다.','บริการไม่รองรับพารามิเตอร์รายงานการใช้งาน จึงลองอีกครั้งโดยไม่ใช้พารามิเตอร์นี้'],
     ['Cohere 支持跟随模型或关闭推理。','For Cohere, use the model default or turn reasoning off.','Cohere ではモデルの既定設定を使うか、推論をオフにできます。','Для Cohere можно оставить настройки модели по умолчанию или отключить рассуждения.','Cohere에서는 모델 기본값을 사용하거나 추론을 끌 수 있습니다.','สำหรับ Cohere ให้ใช้ค่าเริ่มต้นของโมเดลหรือปิดการให้เหตุผล'],
     ['模型目录缓存空间有限。重新打开后，请连接以查看完整列表。','Model cache space is limited. Reconnect after reopening to see the full list.','モデル一覧のキャッシュ容量が限られています。次回は再接続すると一覧をすべて表示できます。','Место для кеша моделей ограничено. После перезапуска подключитесь снова, чтобы увидеть весь список.','모델 목록의 캐시 공간이 부족합니다. 다시 열면 연결하여 전체 목록을 확인하세요.','พื้นที่แคชรายการโมเดลมีจำกัด เมื่อเปิดใหม่ ให้เชื่อมต่ออีกครั้งเพื่อดูรายการทั้งหมด'],
     ['存储空间不足，模型配置未保存。请释放空间后重试。','There is not enough storage to save the model settings. Free up space and try again.','空き容量不足のため、モデル設定を保存できませんでした。空き容量を確保してから再試行してください。','Не хватает места для сохранения настроек модели. Освободите место и повторите попытку.','저장 공간이 부족해 모델 설정을 저장하지 못했습니다. 공간을 확보한 후 다시 시도하세요.','พื้นที่จัดเก็บไม่พอ จึงบันทึกการตั้งค่าโมเดลไม่ได้ โปรดเพิ่มพื้นที่ว่างแล้วลองอีกครั้ง'],
@@ -41,6 +48,10 @@
     ['搜索模型 ID（最多显示 300 个匹配项）','Search model IDs (up to 300 matches shown)','モデル ID を検索（最大 300 件表示）','Поиск по ID модели (до 300 совпадений)','모델 ID 검색(최대 300개 표시)','ค้นหารหัสโมเดล (แสดงผลสูงสุด 300 รายการ)'],
   ];
   const templates={
+    'model.inputTokens':row(['输入 {count} Token','Input {count} tokens','入力 {count} トークン','Ввод {count} токенов','입력 {count}토큰','อินพุต {count} โทเคน']),
+    'model.cachedInputTokens':row(['命中缓存 {count} Token','Cache hit {count} tokens','キャッシュヒット {count} トークン','Из кеша {count} токенов','캐시 적중 {count}토큰','อ่านจากแคช {count} โทเคน']),
+    'model.cacheWriteTokens':row(['写入缓存 {count} Token','Cache write {count} tokens','キャッシュ書き込み {count} トークン','Запись в кеш {count} токенов','캐시 쓰기 {count}토큰','เขียนลงแคช {count} โทเคน']),
+    'model.outputTokens':row(['输出 {count} Token','Output {count} tokens','出力 {count} トークン','Вывод {count} токенов','출력 {count}토큰','เอาต์พุต {count} โทเคน']),
     'model.accountProject':row(['已读取服务账号 · 项目 {project}','Service account loaded · Project {project}','サービス アカウントを読み込みました · プロジェクト {project}','Сервисный аккаунт загружен · Проект {project}','서비스 계정 로드됨 · 프로젝트 {project}','อ่านบัญชีบริการแล้ว · โปรเจกต์ {project}']),
     'model.connected':row(['已连接 {provider}，读取到 {count} 个模型。','Connected to {provider} · Models found ({count})','{provider} に接続し、モデルを {count} 件取得しました。','Подключено к {provider} · Найдено моделей: {count}','{provider} 연결 성공 · 모델 {count}개를 찾았습니다.','เชื่อมต่อกับ {provider} แล้ว พบ {count} โมเดล']),
     'model.tested':row(['{provider} 测试成功，{model} 已回复。','{provider} test passed · {model} replied.','{provider} のテスト成功 · {model} から応答がありました。','Проверка {provider} прошла успешно · {model} ответила.','{provider} 테스트 성공 · {model} 모델이 응답했습니다.','ทดสอบ {provider} สำเร็จ · {model} ตอบกลับแล้ว']),

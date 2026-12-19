@@ -762,6 +762,8 @@
       local:null,localBlob:null,localBytes:null,preferDisk:false,row:null};
     (await bitmap(result.diskBlob)).close();
     if(snapshot.card.avatarAssetId==null || snapshot.card.avatarAssetId===''){
+      // A quick export can render a seal without adding a local avatar.
+      if(record?.generatedPortrait===disk && baseArt===disk)return result;
       result.preferDisk=true;
       result.row=makeRow('disk',baseArt,null,disk,['disk']);
       return result;
@@ -863,6 +865,7 @@
   async function persist(snapshot,record,next,job,asset,verifiedDownload) {
     const lib=ui().state.lib,card=snapshot.card;
     const fileBinding={kind:'characters',id:card.id,expected:record?.stamp ?? null,verifiedDownload,
+      bookGuard:job?.bookGuard ?? next?.pending?.bookGuard,
       next:next ? {...next,stamp:root.TAStore.uid('link')} : null};
     agreed(snapshot);
     if(!job) {
@@ -870,13 +873,14 @@
       return fileBinding.next;
     }
     const targets=[['characters',card]],scopes=[['characters',card.id]];
-    let candidate={...lib,characters:lib.characters.map(item=>item.id===card.id ? job.card : item)};
+    const candidate={...lib,characters:lib.characters.map(item=>root.TAStore.sameId(item.id,card.id) ? job.card : item)};
     if(job.book){
       const existing=byId(lib.worldBooks,job.book.id);
       if(job.replaceBook){
-        if(!existing || !same(existing,snapshot.book) || !exclusive(card.id,existing.id))throw fault('sync.staleWork');
+        if(!existing || !same(existing,snapshot.book) || !same(peers(snapshot),job.sharedWith || []))throw fault('sync.staleWork');
+        root.TAWorldSyncSession.keepReferences(existing,job.book);
         targets.push(['worldBooks',existing]);scopes.push(['worldBooks',existing.id]);
-        candidate.worldBooks=lib.worldBooks.map(item=>item.id===existing.id?job.book:item);
+        candidate.worldBooks=lib.worldBooks.map(item=>root.TAStore.sameId(item.id,existing.id)?job.book:item);
       }else{
         if(existing)throw fault('sync.staleWork');
         const split=snapshot.book && core().splitStickerBook(lib,job.card,snapshot.book,job.book);
@@ -898,11 +902,36 @@
     else await ui().commitLibrary(lib,[],false,null,{fileBinding,scopes:[['meta']]});
     return fileBinding.next;
   }
-  function exclusive(cardId,bookId) {
-    const state=ui().state,ref=state.replyReference;
-    if(ref?.bookId!=null && String(ref.bookId)===String(bookId))return false;
-    return !root.TALibraryActions.dependencies(state.lib,'worldBooks',bookId).some(ref=>
-      ref.type!=='embedded' || String(ref.path[1].value)!==String(cardId));
+  function peers({card,book}) {
+    if(!book)return [];
+    const {sameId,idKey}=root.TAStore;
+    return ui().state.lib.characters.filter(row=>!sameId(row.id,card.id) &&
+      sameId(row.embeddedBookId ?? row.source?.embeddedBookId,book.id)).map(row=>idKey(row.id)).sort();
+  }
+  async function bookGuard(book) {
+    const record=await db().worldBinding(book.id);
+    return {id:book.id,bound:!!record,stamp:record?.stamp ?? null,target:record?.target ?? null,busy:!!record?.pending};
+  }
+  async function checkUpdate(snapshot,job) {
+    if(!job.replaceBook)return;
+    const actual=await bookGuard(snapshot.book);
+    if(actual.busy || (actual.bound && !job.allowBoundBookUpdate) ||
+        (job.bookGuard && !same(actual,job.bookGuard)) || !same(peers(snapshot),job.sharedWith || []))
+      throw fault('sync.staleWork');
+    root.TAWorldSyncSession.keepReferences(snapshot.book,job.book);
+  }
+  function preserveLocks(original,book) {
+    const {idKey}=root.TAStore;
+    const byId=new Map(),byUid=new Map();
+    for(const entry of original?.entries || []){
+      byId.set(idKey(entry.id),entry);
+      if(entry.stUid!=null)byUid.set(idKey(entry.stUid),entry);
+    }
+    for(const entry of book.entries){
+      const old=byId.get(idKey(entry.id)) ?? byUid.get(idKey(entry.stUid));
+      if(typeof old?.locked==='boolean')entry.locked=old.locked;
+      else delete entry.locked;
+    }
   }
   function unique(collection,prefix) {
     let id;
@@ -912,17 +941,21 @@
   function download(name,bytes) {
     ui().downloadBlob(name,new Blob([bytes],{type:/\.png$/i.test(name)?'image/png':'application/json'}));
   }
-  async function inspect(id,selectedFile) {
+  async function inspect(id,selectedFile,authorize) {
     if(!await ui().flush())throw fault('sync.staleWork');
     const snapshot=structuredClone(current(id));
-    let record=await binding(id);
-    if(record?.target)await db().assertFileOwner?.('characters',snapshot.card.id,record);
-    const file=await choose(record,selectedFile);
-    if(!file)return null;
-    if(record?.needsVerify && file.name!==record.name)throw fault('sync.awaitDownload');
-    if(!record?.target)await db().assertFileOwner?.('characters',snapshot.card.id,file);
-    const decoded=core().decode(file.bytes,file.name);
-    let message='';
+    const prior=await binding(id);
+    let decoded;
+    const selected=await root.TAFileSync.claim('characters',snapshot.card,prior,async()=>{
+      const file=await choose(prior,selectedFile);
+      if(!file)return null;
+      if(prior?.needsVerify && file.name!==prior.name)throw fault('sync.awaitDownload');
+      decoded=core().decode(file.bytes,file.name);
+      return file;
+    },authorize,()=>agreed(snapshot));
+    if(!selected)return null;
+    const {file}=selected;
+    let record=selected.record,message='';
     if(record?.pending) {
       const result=await recover(snapshot,record,file,decoded);
       if(result.finished)return {recovered:result.message};
@@ -949,9 +982,13 @@
     const {base,baseArt,baseLocalArt}=comparisonBases(record,file.hash,raw);
     const art=await images().inspect(snapshot,decoded,record,baseArt,baseLocalArt);
     const plan=core().review(base,snapshot.card,snapshot.book,raw,file.name);
+    const bookChanged=snapshot.book && plan.rows.some(row=>row.path[0]==='character_book');
+    const guard=bookChanged ? await bookGuard(snapshot.book) : null;
+    const sharedWith=peers(snapshot);
     agreed(snapshot);
     const verificationMismatch=!!(record?.needsVerify && !base);
-    return {...view,variant,plan,art,verificationMismatch,message:verificationMismatch?'sync.awaitDownload':view.message,rows:art?.row?[art.row,...plan.rows]:plan.rows,
+    return {...view,variant,plan,art,guard,sharedWith,bookMode:sharedWith.length?'copy':'update',
+      verificationMismatch,message:verificationMismatch?'sync.awaitDownload':view.message,rows:art?.row?[art.row,...plan.rows]:plan.rows,
       instruction:base?'sync.compareHelp':'card.firstHelp'};
   }
   async function makeJob(view,choices,result) {
@@ -971,12 +1008,24 @@
         side:'file',path:r.uid==null?r.field:(r.label || '#'+r.uid)+' / '+r.field,
         ...(r.diskPresent?{before:r.disk}:{}),...(r.localPresent?{after:r.local}:{})}))};
     if(view.decoded.needsVariant)job.fileChanges.push({side:'file',path:'PNG · chara / ccv3',after:view.variant});
-    if(result.book && !same(snapshot.book,result.book)) {
+    if(Array.isArray(snapshot.card.lockedFields))job.card.lockedFields=[...snapshot.card.lockedFields];
+    else delete job.card.lockedFields;
+    const mode=choices.bookMode ?? view.bookMode;
+    if(!['update','copy'].includes(mode))throw fault('card.unresolved');
+    if(result.book && (!snapshot.book || view.guard && (mode==='copy' || !same(snapshot.book,result.book)))) {
       const existing=snapshot.book;
-      job.replaceBook=!!existing && root.TAStore.sameId(record?.ownedBookId,existing.id) && exclusive(snapshot.card.id,existing.id) &&
-        !await db().worldBinding(existing.id);
+      job.replaceBook=!!existing && mode==='update';
       const id=job.replaceBook?existing.id:unique('worldBooks','book');
-      job.book={...result.book,id};job.card.embeddedBookId=id;job.ownedBookId=id;
+      job.book={...result.book,id};
+      preserveLocks(view.plan.book,job.book);
+      if(job.replaceBook){
+        job.bookGuard=view.guard;
+        job.allowBoundBookUpdate=view.guard.bound;
+        job.sharedWith=view.sharedWith;
+        await checkUpdate(snapshot,job);
+      }else{
+        job.card.embeddedBookId=id;job.ownedBookId=id;
+      }
     }else if(!result.book || !root.TAStore.sameId(job.ownedBookId,snapshot.book?.id))job.ownedBookId=null;
     if(art && artSide==='disk'){
       job.assetId=unique('assets','asset');job.card.avatarAssetId=job.assetId;
@@ -991,7 +1040,7 @@
     return {job,bytes,decoded};
   }
   async function finish(snapshot,record,file,decoded,job,needsVerify,asset,verifiedDownload) {
-    if(job.replaceBook && (await db().worldBinding(job.book.id) || !exclusive(snapshot.card.id,job.book.id)))throw fault('sync.staleWork');
+    await checkUpdate(snapshot,job);
     const next={...link(record,file),variant:job.variant,ownedBookId:job.ownedBookId,needsVerify,
       localArtId:job.card.avatarAssetId ?? null,localArtHash:job.baseArt ? await assetHash(asset || snapshot.asset) : null};
     if(needsVerify){
@@ -1073,12 +1122,55 @@
     if(!result.finished)throw fault('sync.recheck');
     return result.message;
   }
+  async function quickExport(id,options) {
+    if(!await ui().flush())throw fault('sync.staleWork');
+    const snapshot=structuredClone(current(id)),record=await binding(id);
+    const card=snapshot.card,book=root.TAFileSync.numberedBook(snapshot.book);
+    const normalize=book && !same(snapshot.book,book);
+    const guard=normalize ? await bookGuard(snapshot.book) : null;
+    const sharedWith=peers(snapshot);
+    let base,baseArt=null,localArtHash=null;
+    return root.TAFileSync.exportWork('characters',card,record,options,async(extension,desktop)=>{
+      if(desktop && guard?.busy)throw fault('sync.staleWork');
+      const png=extension==='.png';
+      let bytes=png ? await root.TACharacterEditor.makeCardPng(card,book) :
+        new TextEncoder().encode(JSON.stringify(root.TAFormats.characterToCard(card,book),null,2));
+      const decoded=core().decode(bytes,'card'+extension);
+      if(decoded.needsVariant)throw fault('card.variant');
+      base=core().select(decoded);
+      // characterToCard supplies an optional empty depth prompt. Leave it
+      // absent for a sparse card so the first comparison is a genuine no-op.
+      if(desktop && !Object.hasOwn(card.stMetadata?.extensions || {},'depth_prompt') &&
+          same(base.data?.extensions?.depth_prompt,{depth:4,prompt:'',role:'system'})){
+        base=structuredClone(base);
+        delete base.data.extensions.depth_prompt;
+        bytes=core().encode(decoded,base);
+      }
+      if(png && desktop){
+        baseArt=await core().portraitFingerprint(bytes);
+        localArtHash=await assetHash(snapshot.asset);
+      }
+      return bytes;
+    },()=>agreed(snapshot),async file=>{
+      const next={...link(null,file),hash:file.hash,checkedAt:Date.now(),needsVerify:false,base,
+        baseArt,baseLocalArt:baseArt,localArtHash,localArtId:card.avatarAssetId ?? null};
+      if(baseArt && !snapshot.asset)next.generatedPortrait=baseArt;
+      // Record newly assigned native UIDs alongside the new baseline so
+      // editing a previously unnumbered entry remains an edit, not a split.
+      const job=normalize?{card,book,replaceBook:true,sharedWith,bookGuard:guard,
+        allowBoundBookUpdate:guard.bound,fileChanges:[]}:null;
+      if(job)await checkUpdate(snapshot,job);
+      await persist(snapshot,record,next,job);
+    });
+  }
   async function dirty(record,work) {
     const snapshot=current(work.id);
     return !!core().review(record.base,snapshot.card,snapshot.book,record.base,record.name).rows.length ||
       !!record.baseArt && record.localArtHash!==await assetHash(snapshot.asset);
   }
-  root.TACardSyncSession={binding,canRestore,dirty,prepare,comparisonBases,inspect:(id,file)=>withCard(id,()=>inspect(id,file)),
+  root.TACardSyncSession={binding,canRestore,dirty,prepare,comparisonBases,
+    quickExport:(id,options={})=>withCard(id,()=>quickExport(id,options)),
+    inspect:(id,file,authorize)=>withCard(id,()=>inspect(id,file,authorize)),
     apply:(view,choices)=>withCard(view.before.id,()=>apply(view,choices)),
     restore:(before,record,file)=>withCard(before.id,()=>restore(before,record,file)),
     unlink:(id,record)=>withCard(id,()=>persist(structuredClone(current(id)),record,null))};
@@ -1141,6 +1233,28 @@
     }
     return root.TACardSyncSession.prepare(view,edition);
   }
+  function bookOptions(host,view,decisions) {
+    if(!view.guard)return;
+    const group=element('fieldset'),title=element('legend',t('sync.bookOptions'));
+    group.className='stack';group.append(title,textValue('strong',view.snapshot.book.name || t('未命名')));
+    if(view.sharedWith.length){
+      const note=element('p',t('sync.bookShared',{count:view.sharedWith.length}));
+      note.dataset.syncBookShared='';note.className='banner';group.append(note);
+    }
+    if(view.guard.bound)group.append(element('p',t('sync.bookBound')));
+    if(view.plan.rows.some(row=>row.field==='character_book' && !row.diskPresent))
+      group.append(element('p',t('sync.bookRemoved')));
+    decisions.bookMode=view.bookMode;
+    for(const mode of ['update','copy']){
+      const option=element('label'),radio=element('input');
+      radio.type='radio';radio.name='sync-book';radio.value=mode;radio.dataset.syncBook=mode;
+      radio.checked=mode===decisions.bookMode;
+      radio.onchange=()=>{if(radio.checked)decisions.bookMode=mode;};
+      option.className='check';option.append(radio,element('span',t(mode==='update'?'sync.bookUpdate':'sync.bookCopy')));
+      group.append(option);
+    }
+    host.append(group);
+  }
   function portrait(row,view) {
     if(row.field!=='portrait')return null;
     const grid=element('div');grid.className='world-sync-versions card-sync-images';
@@ -1162,11 +1276,11 @@
       session:root.TACardSyncSession,title:'card.syncTitle',choose:'card.chooseFile',reader:'cardSyncRead',recover:recoverPortrait,
       dirty:root.TACardSyncSession.dirty,prepare,rowTitle:title,rowView:portrait,webHelp:'card.webHelp',desktopHelp:'card.desktopHelp',
       unlinkHelp:'card.unlinkHelp',exported:'card.exported',cleanup:view=>view.imageUrls?.forEach(url=>URL.revokeObjectURL(url)),
-      introduction(host,view){
+      introduction(host,view,decisions){
         if(view.decoded.needsVariant && view.variant)host.append(element('p',t('overview.edition')+' · '+(view.variant==='chara'?'V2 · chara':'V3 · ccv3')));
         if(view.art?.thumbnail)host.append(element('p',t('card.thumbnail')));
         if(view.art?.unverifiedThumbnail)host.append(element('p',t('card.unverifiedThumbnail')));
-        if(view.plan.rows.some(row=>row.field.startsWith('character_book')))host.append(element('p',t('card.bookHelp')));
+        bookOptions(host,view,decisions);
       }});
   }};
 })(globalThis);
