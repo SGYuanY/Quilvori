@@ -895,11 +895,11 @@
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
-  function fragments(value,ordered,includeMarkers=false){
+  function fragments(value,ordered){
     const found=ordered.filter(item=>value.includes(item.body));
-    if(!found.length && !includeMarkers)return [value];
-    const markers=includeMarkers?value.matchAll(marker):null;
-    let token=markers?.next().value;
+    const markers=value.matchAll(marker);
+    let token=markers.next().value;
+    if(!found.length && !token)return [value];
     const parts=[];let start=0;
     while(start<value.length){
       let next=null,at=value.length;
@@ -910,25 +910,29 @@
       // A short pin such as "1" must not split a returned marker. A longer
       // literal passage can itself contain a quoted marker and wins first.
       while(token && token.index<start)token=markers.next().value;
-      if(token && (token.index<at || token.index===at && token[0].length>next.body.length)){
-        next={body:token[0],placeholder:token[0]};at=token.index;
+      const end=next?at+next.body.length:at;
+      if(token && (token.index<at || token.index<end && token.index+token[0].length>end)){
+        // Only expanded passages have a body. A raw token is still awaiting
+        // expansion, even if the selected manuscript is a single digit.
+        next={placeholder:token[0]};at=token.index;
       }
       if(!next)break;
       if(at>start)parts.push(value.slice(start,at));
-      parts.push(next);start=at+next.body.length;
+      parts.push(next);start=at+(next.body ?? next.placeholder).length;
     }
     if(start<value.length)parts.push(value.slice(start));
     return parts;
   }
   const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
   const marker=/\[\[QV_PIN:\d+\]\]/g;
-  const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part.replace(marker,expand):part.body).join('');
+  const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part:part.body ?? expand(part.placeholder)).join('');
   // A targeted revision cannot add a passage to another field. Keep both
   // the stored operation and its preview expanded, even if the marker is lost.
   function restoreEdits(operations,inputs){
     if(!inputs?.writingSelections?.length)return;
     const ordered=longest(pins(inputs.writingSelections));
     if(!ordered.length)return;
+    const byToken=new Map(ordered.map(item=>[item.placeholder,item]));
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
@@ -937,8 +941,10 @@
       const before=values(op.before),after=values(op.after),restored=after.slice();
       for(let i=0;i<Math.max(before.length,after.length);i++){
         const needed=new Map();
-        for(const item of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
-          if(typeof item==='string')continue;
+        for(const part of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
+          if(typeof part==='string')continue;
+          const item=byToken.get(part.placeholder);
+          if(!item)continue;
           const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
           slot.count++;needed.set(item.placeholder,slot);
         }
@@ -951,7 +957,7 @@
           if(needed.size)throw Error('writing.invalidSelection');
           continue;
         }
-        let value=fragments(after[i],ordered,true).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
+        let value=fragments(after[i],ordered).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
         for(const slot of needed.values()){
           if(slot.used===slot.count)continue;
           // Keep the existing single-passage fallback. Repeated passages
@@ -1018,7 +1024,7 @@
           const slot={row,field,index,parts:fragments(body,ordered),array,protected:world?position<appendFrom || row.locked===true || locked.has(root.TAStore.idKey(row.id)):
             plan.lockedFields?.includes(field) || work.lockedFields?.includes(field)};
           slots.push(slot);
-          for(const item of slot.parts)if(typeof item!=='string' && allowed(item,field))done.add(item);
+          for(const item of slot.parts)if(typeof item!=='string' && item.body!==undefined && allowed(item,field))done.add(item);
         }
       }
     }
@@ -1948,9 +1954,13 @@
     const timestamp = (value) => text(value, 64) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
         Number.isFinite(Date.parse(value));
     function validMeta(value) {
-        return record(value, ['constant', 'position', 'depth', 'order', 'keys', 'secondaryKeys'], ['category', 'enabled', 'selective']) &&
+        return record(value, ['constant', 'position', 'depth', 'order', 'keys', 'secondaryKeys'], ['category', 'enabled', 'selective', 'selectiveLogic', 'caseSensitive', 'matchWholeWords', 'outletName']) &&
             typeof value.constant === 'boolean' && (value.enabled === undefined || typeof value.enabled === 'boolean') &&
             (value.selective === undefined || typeof value.selective === 'boolean') && positions.includes(value.position) &&
+            (value.selectiveLogic === undefined || [0, 1, 2, 3].some(logic => logic === value.selectiveLogic)) &&
+            (value.caseSensitive == null || typeof value.caseSensitive === 'boolean') &&
+            (value.matchWholeWords == null || typeof value.matchWholeWords === 'boolean') &&
+            (value.outletName === undefined || text(value.outletName, 4096, true)) &&
             Number.isSafeInteger(value.depth) && Number(value.depth) >= 0 && Number.isSafeInteger(value.order) &&
             strings(value.keys) && strings(value.secondaryKeys) && (value.category === undefined || text(value.category, 1024, true));
     }
@@ -1970,7 +1980,17 @@
         return { constant: entry.constant ?? true, enabled: entry.enabled ?? true, selective: entry.selective ?? true,
             position: entry.position ?? 'before_char', depth: entry.depth ?? 4, order: entry.order ?? 100,
             keys: [...(entry.keys ?? [])], secondaryKeys: [...(entry.secondaryKeys ?? entry.secondary_keys ?? [])],
+            // Preserve the shape of legacy packs. Missing switches inherit the same
+            // defaults as native entries, while explicit false and null are distinct.
+            ...(entry.selectiveLogic !== undefined ? { selectiveLogic: entry.selectiveLogic } : {}),
+            ...(entry.caseSensitive !== undefined ? { caseSensitive: entry.caseSensitive } : {}),
+            ...(entry.matchWholeWords !== undefined ? { matchWholeWords: entry.matchWholeWords } : {}),
+            ...(entry.outletName !== undefined ? { outletName: entry.outletName } : {}),
             ...(entry.category !== undefined ? { category: entry.category } : {}) };
+    }
+    function requireOutlet(meta) {
+        if (meta?.position === 'outlet' && !meta.outletName?.trim())
+            fail('缺少出口名', 'outlet');
     }
     function builtins() {
         const createdAt = '2026-01-01T00:00:00.000Z';
@@ -2071,34 +2091,32 @@
         const guards = pairs.filter(p => p.to.includes(p.from)).map(({ to }) => ({ from: to, to }));
         return app.TAWritingReferences.replaceNames(source, [...guards, ...pairs]);
     }
-    function nameResidues(source, names, replacements, limit) {
+    function nameResidues(source, names, replacements, limit = 128) {
         const pairs = mappings(replacements);
         const allowed = new Set(pairs.filter(p => p.from === p.to).map(p => p.from));
-        const rows = names.filter(from => !allowed.has(from)).map(from => ({ from, to: '' }));
+        const rows = [...new Set(names)].filter(from => from && !allowed.has(from)).map(from => ({ from, to: '' }));
         if (!rows.length || !source || limit <= 0)
             return [];
-        // Only shield targets containing their own source. A→B and B→C must
-        // still flag the intermediate B. Keep UTF-16 positions in the source.
+        // Scan the uncut source. A completed target shields only names entirely
+        // inside it, never a longer name that crosses either edge of the target.
         const targets = pairs.filter(p => p.to.includes(p.from)).map(p => p.to);
+        if (!targets.length)
+            return app.TAWritingReferences.scanOldNames(source, rows, limit);
         const hits = [];
-        let offset = 0;
-        function inspect(end) {
-            if (end <= offset)
-                return;
-            for (const { from, start, end: to } of app.TAWritingReferences.scanOldNames(source.slice(offset, end), rows, limit - hits.length))
-                hits.push({ from, start: start + offset, end: to + offset });
-        }
-        if (targets.length) {
-            const pattern = targets.sort((a, b) => b.length - a.length).map(s => s.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')).join('|');
-            for (const match of source.matchAll(new RegExp(pattern, 'gu'))) {
-                inspect(match.index);
-                if (hits.length >= limit)
-                    return hits;
-                offset = match.index + match[0].length;
+        for (const { from } of rows) {
+            if (hits.length >= limit)
+                break;
+            const guards = [];
+            for (const target of targets) {
+                for (let offset = target.indexOf(from); offset >= 0; offset = target.indexOf(from, offset + 1))
+                    guards.push({ target, offset });
+            }
+            for (let start = source.indexOf(from); start >= 0 && hits.length < limit; start = source.indexOf(from, start + 1)) {
+                if (!guards.some(({ target, offset }) => start >= offset && source.startsWith(target, start - offset)))
+                    hits.push({ from, start, end: start + from.length });
             }
         }
-        inspect(source.length);
-        return hits;
+        return hits.sort((a, b) => a.start - b.start || b.end - a.end);
     }
     // Direct callers can pass an unedited preview straight to apply(). Panel
     // edits always supply their current mappings, including an emptied field.
@@ -2128,12 +2146,12 @@
             adaptedKeys: result.adaptedKeys.map(replace), adaptedSecondaryKeys: result.adaptedSecondaryKeys.map(replace) };
         return preview(preset, updated, kind, pairs);
     }
-    function request(preset, options, pairs) {
+    function request(preset, options, pairs, targetField) {
         const { card, book, references } = options;
         if (!card || !card.name?.trim())
             return fail('请先选择目标角色卡。', 'card');
         // Keep local notes, images, file links, private IDs and native metadata off the wire.
-        const { name, category, targetField, entryMeta, content, sourceNames } = preset;
+        const { name, category, entryMeta, content, sourceNames } = preset;
         const targetKind = options.targetKind ?? preset.targetKind;
         return {
             card: { name: card.name, ...Object.fromEntries(fields.filter(key => card[key]).map(key => [key, card[key]])) },
@@ -2149,11 +2167,15 @@
         if (!valid(preset) || !['ai', 'local'].includes(options.mode ?? 'local'))
             return fail(invalid);
         const pairs = mappings(options.replacements ?? []), kind = options.targetKind ?? preset.targetKind;
+        if (!['character_field', 'world_entry'].includes(kind) ||
+            (options.targetField !== undefined && !fields.includes(options.targetField)))
+            return fail(invalid);
+        const targetField = kind === 'character_field' ? options.targetField ?? preset.targetField : undefined;
         const keys = preset.entryMeta?.keys ?? [], secondary = preset.entryMeta?.secondaryKeys ?? [];
         const replace = (s) => replaceNames(s, pairs);
         let result;
         if (options.mode === 'ai') {
-            const input = request(preset, options, pairs);
+            const input = request(preset, options, pairs, targetField);
             // This is deliberately resolved from the chosen destination only. The
             // captured preset, its source names and any reference book own no consent.
             const memory = options.followMemory && options.card
@@ -2167,7 +2189,7 @@
         }
         else
             result = { summary: '', adaptedContent: replace(preset.content), adaptedKeys: keys.map(replace), notes: '' };
-        const copy = { ...result, adaptedName: replace(preset.name), adaptedSecondaryKeys: secondary.map(replace) };
+        const copy = { ...result, ...(targetField ? { targetField } : {}), adaptedName: replace(preset.name), adaptedSecondaryKeys: secondary.map(replace) };
         return preview(preset, copy, kind, pairs);
     }
     // A preset is not a versioned card/book. Save its collection in the same
@@ -2186,6 +2208,7 @@
     async function save(preset, expected) {
         if (!valid(preset) || reserved(preset.id))
             return fail(invalid);
+        requireOutlet(preset.entryMeta);
         const rows = app.TAUI.state.lib.authoringPresets, live = store().byId(rows, preset.id);
         if (expected ? !matches(live, expected) : live)
             return fail(stale, 'stale');
@@ -2217,11 +2240,13 @@
             !['character_field', 'world_entry'].includes(to.targetKind))
             return fail(invalid);
         const lib = app.TAUI.state.lib, isCard = to.targetKind === 'character_field';
-        const kind = isCard ? 'characters' : 'worldBooks', field = to.targetField ?? preset.targetField;
+        const kind = isCard ? 'characters' : 'worldBooks', field = to.targetField ?? result.targetField ?? preset.targetField;
+        if (!isCard)
+            requireOutlet(preset.entryMeta);
         const live = isCard ? store().byId(lib.characters, to.cardId) : store().byId(lib.worldBooks, to.bookId);
         if (!live)
             return fail(isCard ? '请先选择目标角色卡。' : '请先选择目标世界书。', 'target');
-        if (isCard && (!field || !fields.includes(field)))
+        if (isCard && (!field || !fields.includes(field) || (result.targetField && field !== result.targetField)))
             return fail(invalid);
         if (isCard && (app.TAWorkLocks?.locked(live, field) || live.lockedFields?.includes(field)))
             return fail(locked, 'locked');
@@ -2442,12 +2467,17 @@
     const pos=select('position',Object.fromEntries(root.TAFormats.POSITIONS.map(p=>[p.id,p.label])),meta.position);
     const depth=edit('depth',meta.depth),order=edit('order',meta.order),category=edit('entry-category',meta.category);
     depth.type=order.type='number';depth.min='0';
+    const outlet=edit('outlet',meta.outletName),outletField=field('出口名称',outlet);
+    pos.onchange=()=>{outletField.hidden=pos.value!=='outlet';};
+    pos.onchange();
+    if(pos.value==='outlet' && !outlet.value.trim())host.open=true;
     const keys=edit('keys',meta.keys.join('\n'),3),secondary=edit('secondary',meta.secondaryKeys.join('\n'),3);
     host.append(node('summary',t('触发与注入设置')),
       actions(check('常驻',constant),check('启用',enabled),check('选择性',selective)),
-      grid(field('预设注入位置',pos),field('深度',depth),field('顺序',order),field('条目分类',category)),
+      grid(field('预设注入位置',pos),outletField,field('深度',depth),field('顺序',order),field('条目分类',category)),
       grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
-    return {host,read:()=>({constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
+    return {host,read:()=>({...meta,constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
+      ...(outlet.value || meta.outletName!==undefined?{outletName:outlet.value}:{}),
       depth:depth.valueAsNumber,order:order.valueAsNumber,keys:list(keys,meta.keys),secondaryKeys:list(secondary,meta.secondaryKeys),
       ...(category.value || meta.category!==undefined?{category:category.value}:{})})};
   }
@@ -2686,10 +2716,14 @@
       }
       async function run(){
         if(busy)return;
-        const world=kind.value==='world_entry',ai=mode.value==='ai';
+        const targetKind=kind.value,world=targetKind==='world_entry',ai=mode.value==='ai';
+        const fieldId=world?undefined:targetField.value;
         const signal=(controller=new AbortController()).signal;
         try{
           guard();
+          if(world && preset.entryMeta?.position==='outlet' && !preset.entryMeta.outletName?.trim()){
+            saveForm(preset,preset);notice(t('缺少出口名'),true);return;
+          }
           const target=world?chosenBook():chosenCard();
           if(!target)throw Error(world?'请先选择目标世界书。':'请先选择目标角色卡。');
           const expected=structuredClone(target),identity=structuredClone(chosenCard());
@@ -2697,13 +2731,14 @@
           const referenceRows=ai?references.read():[];
           function current(){
             guard();
-            if(!store().sameValue(identity,chosenCard()) || !store().sameValue(expected,world?chosenBook():chosenCard()) ||
+            if(kind.value!==targetKind || (!world && fieldId!==targetField.value) ||
+               !store().sameValue(identity,chosenCard()) || !store().sameValue(expected,world?chosenBook():chosenCard()) ||
                (context && !store().sameValue(context,store().byId(lib().worldBooks,context.id))))throw Error('资料库已变化，请重新打开。');
             if(ai)references.read();
           }
           busy=true;body.disabled=true;stop.hidden=!ai;
           notice(ai?t('正在改配预设…'):'');
-          const result=await core().adapt(preset,{mode:mode.value,targetKind:kind.value,card:identity,book:context,
+          const result=await core().adapt(preset,{mode:mode.value,targetKind,targetField:fieldId,card:identity,book:context,
             references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value,followMemory:ai && memory.checked});
           if(signal.aborted)return;
           current();notice();showDiff(result,expected,current);
@@ -2735,9 +2770,9 @@
         const confirm=button('确认写入',()=>transaction(()=>{
           current();
           return core().apply(preset,read(),{targetKind:kind.value,cardId:card.value,bookId:book.value,expected,
-            targetField:targetField.value,append:write.value==='append',locked:lock.checked,replacements:pairs()});
+            targetField:initial.targetField,append:write.value==='append',locked:lock.checked,replacements:pairs()});
         },'预设已写入。'),'commit','',true);
-        const isLocked=!world && root.TAWorkLocks.locked(expected,targetField.value);
+        const isLocked=!world && root.TAWorkLocks.locked(expected,initial.targetField);
         let draft=initial;
         function read(){
           return {...draft,adaptedContent:exact(input,draft.adaptedContent),adaptedName:name.value,
@@ -2777,9 +2812,9 @@
         if(isLocked)results.append(node('p',t('此栏位已锁定，请先在角色卡中解锁。'),'preset-warning'));
         if(world)results.append(field('新条目名称',name),
           grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
-        else if(expected[targetField.value]){
+        else if(expected[initial.targetField]){
           const before=node('details');
-          before.append(node('summary',t('查看目标栏位当前原文')),authored('pre',expected[targetField.value]));results.append(before);
+          before.append(node('summary',t('查看目标栏位当前原文')),authored('pre',expected[initial.targetField]));results.append(before);
         }
         results.append(comparison,actions(confirm));checkNames();
         results.scrollIntoView({block:'start'});
@@ -2829,12 +2864,17 @@
         requireValue((project.cardId === null || card) && (project.bookId === null || book), stale);
         return { card, book };
     }
+    function triggerSettings({ selectiveLogic = 0, caseSensitive = null, matchWholeWords = null, outletName = '' }) {
+        requireValue([0, 1, 2, 3].includes(selectiveLogic) && text(outletName) &&
+            [caseSensitive, matchWholeWords].every(v => v === null || typeof v === 'boolean'));
+        return { selectiveLogic, caseSensitive, matchWholeWords, outletName };
+    }
     function row(input = {}) {
         return {
             id: input.id ?? store().uid('slot'), selected: input.selected !== false,
             category: input.category ?? '', comment: input.comment ?? '', constant: input.constant === true,
             keys: [...input.keys ?? []], secondaryKeys: [...input.secondaryKeys ?? []],
-            enabled: input.enabled !== false, selective: input.selective === true, outletName: input.outletName ?? '',
+            enabled: input.enabled !== false, selective: input.selective !== false, ...triggerSettings(input),
             position: input.position ?? 'before_char', depth: input.depth ?? 4, order: input.order ?? 100,
             length: input.length ?? 'standard', summary: input.summary ?? '', source: input.source ?? 'ai_write',
             sourceBookId: input.sourceBookId ?? null, sourceEntryId: input.sourceEntryId ?? null,
@@ -2865,10 +2905,10 @@
             materials: app.TAWritingSourceSession.snapshot(input.materials ?? []),
             rows: input.rows?.map(row) ?? skeletons()[0].rows };
     }
-    function metadata(e) {
+    function metadata(e, defaultSelective = false) {
         return { category: e.category ?? '', constant: !!e.constant, position: e.position ?? 'before_char',
             depth: e.depth ?? 4, order: e.order ?? 100, keys: [...e.keys ?? []], secondaryKeys: [...e.secondaryKeys ?? e.secondary_keys ?? []],
-            enabled: e.enabled !== false, selective: !!e.selective, outletName: e.outletName ?? '' };
+            enabled: e.enabled !== false, selective: e.selective ?? defaultSelective, ...triggerSettings(e) };
     }
     function extract(library, bookId) {
         const book = store().byId(library.worldBooks, bookId);
@@ -2881,7 +2921,8 @@
     function attachPreset(slot, preset, card) {
         requireValue(!slot.locked && slot.state !== 'running', locked);
         const sourceNames = [...preset.sourceNames];
-        Object.assign(slot, { ...preset.entryMeta ? metadata(preset.entryMeta) : {}, source: 'preset', presetId: preset.id,
+        // Old presets default to selective, while an unflagged native entry does not.
+        Object.assign(slot, { ...preset.entryMeta ? metadata(preset.entryMeta, true) : {}, source: 'preset', presetId: preset.id,
             comment: slot.comment || preset.name, sourceNames,
             replacements: sourceNames.map(from => ({ from, to: card?.name ?? '' })) });
     }
@@ -2921,11 +2962,14 @@
     function pinFor(p, lib, id) {
         if (!validId(id))
             return;
-        const attached = store().byId(p.materials, id), doc = store().byId(lib.writingReferences, id);
+        // The source ID can outlive its selection on a completed row. Only an
+        // explicit selection can authorize inserting the entire document again.
+        const attached = store().byId(p.materials, id);
         if (!attached)
-            return doc && selectDocument(doc, 'verbatim');
+            return;
         if (app.TAWritingReferences.isPin(attached))
             return attached;
+        const doc = store().byId(lib.writingReferences, id);
         // A row can explicitly promote an ordinary selection. Retain its exact
         // selected passages, and recover spacing only from the same source edition.
         const parts = doc && doc.edition === attached.edition
@@ -3086,8 +3130,9 @@
     function errorMessage(e) {
         return object(e) && filled(e.message) ? e.message : invalid;
     }
-    function authError(e) {
-        return object(e) && (e.code === 'auth-failed' || e.code === 'missing-key' ||
+    const fatalCodes = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'no-model', 'profile-missing']);
+    function connectionError(e) {
+        return object(e) && (e.connectionPreflight === true || (text(e.code) && fatalCodes.has(e.code)) ||
             [e.httpStatus, e.status, e.statusCode, e.code].some(n => n === 401 || n === 403 || n === '401' || n === '403'));
     }
     function queue(p, library, change = () => { }) {
@@ -3193,7 +3238,7 @@
                     else
                         r.error = errorMessage(e);
                 }
-                if (authError(e) || p.owner !== owner())
+                if (connectionError(e) || p.owner !== owner())
                     stop();
             }
             finally {
@@ -3381,6 +3426,7 @@
             current(p, checkpoint.storage);
         const lib = app.TAUI.state.lib, { book, card } = targets(p, lib), selected = p.rows.filter(r => r.selected);
         requireValue(selected.length && selected.every(r => r.state === 'done' && filled(r.comment) && filled(r.content) && validSpec(r)), '请先完成勾选条目的正文和标题。');
+        requireValue(selected.every(r => r.position !== 'outlet' || filled(r.outletName)), '缺少出口名');
         requireValue(!selected.some(r => r.source === 'preset' && residues(r).length), '请先处理预设中残留的旧名。');
         const ids = new Set(book?.entries.map(e => store().idKey(e.id)));
         const entries = selected.map(r => {
@@ -3460,6 +3506,7 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
     ['跳转到蓝图条目','Jump to a blueprint entry','設計図の項目へ移動','Перейти к статье плана','설계도 항목으로 이동','ไปยังรายการในแผนผัง'],
     ['勾选全部条目','Select all entries','全項目を選択','Выбрать все статьи','모든 항목 선택','เลือกทุกรายการ'],
     ['前序成稿或摘要','Earlier entries or summaries','先行項目の本文または要約','Предыдущие статьи или их сводки','앞선 완성본 또는 요약','รายการก่อนหน้าหรือสรุป'],
@@ -4028,6 +4075,7 @@
           button('remove','删除',remove,false,r.locked)));
       const trigger=group('bp-cell',check('constant','常驻',r.constant,on=>{r.constant=on;persist();}),
         keyField(r,'keys','主关键词'),keyField(r,'secondaryKeys','次关键词'),
+        check('selective','按次关键词条件触发',r.selective,on=>{r.selective=on;persist();}),
         field('注入位置',select('position',r.position,root.TAFormats.POSITIONS.map(s=>[s.id,tr(s.label)]),value=>{
           r.position=value;repaint();
         })),actions(numberField(r,'depth','注入深度 @D'),numberField(r,'order','顺序')));

@@ -8,7 +8,7 @@
   const attribution = work => root.TAResourceSource?.clean(work.source) || null;
   function signature(card) {
     const source=attribution(card);
-    return JSON.stringify(stable({ ...Object.fromEntries(cardFields.map((key) => [key, card[key] ?? (['tags', 'alternate_greetings'].includes(key) ? [] : key === 'talkativeness' ? .5 : '')])), ...root.TAFormats.signatureMetadata(card), ...(source ? {source} : {}), embeddedBookId:card.embeddedBookId ?? card.source?.embeddedBookId ?? null }));
+    return JSON.stringify(stable({ ...Object.fromEntries(cardFields.map((key) => [key, card[key] ?? (['tags', 'alternate_greetings'].includes(key) ? [] : key === 'talkativeness' ? .5 : '')])), ...root.TAFormats.signatureMetadata(card), pngAlternate:card.stMetadata?.pngAlternate, ...(source ? {source} : {}), embeddedBookId:card.embeddedBookId ?? card.source?.embeddedBookId ?? null }));
   }
   const stable = (value) => Array.isArray(value) ? value.map(stable) : plainObject(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value;
   function nativeIds(book) {
@@ -19,7 +19,9 @@
   }
   function parseCard(file, bytes) {
     const png = /\.png$/i.test(file.name);
-    const text = png ? root.TAPng.readChara(bytes) : null;
+    const v3 = png && root.TAPng.readChara(bytes,'ccv3');
+    const v2 = png && root.TAPng.readChara(bytes,'chara');
+    const text = v3 || v2;
     if (png && !text) throw new Error('这张图片里没有角色卡数据。');
     const value = png ? JSON.parse(text) : decode(bytes);
     const json = root.TAFormats.singleCard(value);
@@ -28,6 +30,13 @@
     if (!plainObject(data) || !['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example'].some((key) => typeof data[key] === 'string')) throw new Error('这个文件不是角色卡。');
     if (data.entries && !data.character_book && !wrapped.spec?.startsWith?.('chara_card_')) throw new Error('这个文件不是角色卡。');
     const card = root.TAFormats.cardToCharacter(wrapped);
+    if (v3 && v2) {
+      // The gallery can replace the original PNG with a JPEG thumbnail.
+      // Keep the other edition's native metadata with the work, not its pixels.
+      const older = root.TAFormats.cardToCharacter(JSON.parse(v2));
+      card.stMetadata.pngAlternate = {keyword:'chara',...older.stMetadata};
+      if (!card.source && older.source) card.source = older.source;
+    }
     card.name = String(card.name || file.name.replace(/\.(png|json)$/i, '')).trim();
     return { card, png };
   }

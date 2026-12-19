@@ -592,6 +592,8 @@ var TAModelProviders;
         const system = [], turns = [];
         const blocks = (content) => typeof content === 'string' ? [{ type: 'text', text: content }] : content;
         const mark = (text) => {
+            if (!plan?.info)
+                return { type: 'text', text };
             plan.info.breakpoints++;
             return { type: 'text', text, cache_control: { type: 'ephemeral' } };
         };
@@ -623,10 +625,14 @@ var TAModelProviders;
         return { ...(instruction ? { system: plan ? [mark(instruction)] : instruction } : {}), messages: turns };
     }
     TAModelProviders.anthropicInput = anthropicInput;
-    function countBody(messages, config) {
-        if (config.protocol === 'anthropic')
-            return { model: config.model, ...anthropicInput(messages) };
-        const id = geminiModelId(config.model), input = geminiInput(messages);
+    function countBody(messages, config, preserveOrder = false) {
+        if (config.protocol === 'anthropic') {
+            // Keep the same text block boundaries for a long playtest prefix.
+            // Only generation gets cache metadata and emits cache_control.
+            const plan = preserveOrder ? cachePlan(messages, 'anthropic', config, { task: 'playtest' }) : undefined;
+            return { model: config.model, ...anthropicInput(messages, preserveOrder, plan && { anchor: plan.anchor }) };
+        }
+        const id = geminiModelId(config.model), input = geminiInput(messages, preserveOrder);
         if (!id)
             throw fail('no-model');
         if (config.providerId === 'vertexai') {
@@ -1220,6 +1226,12 @@ var TAModelProviders;
             return false;
         };
     }
+    TAModelProviders.isLengthStop = (reason) => /^(?:length|max_(?:output_)?tokens)$/i.test(str(reason));
+    function chatUsage(value, record) {
+        if (value.prompt_eval_count != null || value.eval_count != null)
+            mergeUsage(record, { prompt_tokens: value.prompt_eval_count, completion_tokens: value.eval_count });
+        mergeUsage(record, value.usage);
+    }
     function chatStream(value, record) {
         const choice = obj(list(value.choices)[0]), delta = chatPart(obj(choice.delta));
         append(record, delta.reasoning, true);
@@ -1230,10 +1242,6 @@ var TAModelProviders;
             append(record, piece(value.message) || str(value.response));
             if (value.done && str(value.done_reason))
                 record.stopReason = str(value.done_reason);
-            if (value.done && value.done_reason && value.done_reason !== 'stop')
-                throw incomplete(truncated);
-            if (value.done)
-                mergeUsage(record, { prompt_tokens: value.prompt_eval_count, completion_tokens: value.eval_count });
         }
         if (choice.message) {
             const snapshot = chatPart(obj(choice.message));
@@ -1242,7 +1250,9 @@ var TAModelProviders;
             if (snapshot.reasoning)
                 record.reasoning = snapshot.reasoning;
         }
-        mergeUsage(record, value.usage);
+        chatUsage(value, record);
+        if (value.done && value.done_reason && value.done_reason !== 'stop')
+            throw incomplete(truncated);
         checkCompletion(value, 'chat', record);
         return !!choice.finish_reason || value.done === true;
     }
@@ -1255,7 +1265,7 @@ var TAModelProviders;
         }
         const responses = responseStream(record);
         let finished = false, choiceFinished = false, chatStopped = false, trailerExpired = false;
-        let refusal;
+        let refusal, truncation;
         function receive(raw, type) {
             if (type === 'error' && (!raw || raw === '[DONE]'))
                 throw new Error(tr(notFinished));
@@ -1282,6 +1292,10 @@ var TAModelProviders;
             if (type && isObject(data) && (!data.type || type === 'error'))
                 data.type = type;
             const value = frame(data);
+            if (truncation) {
+                chatUsage(value, record);
+                return;
+            }
             captureStop(value, protocol, record);
             if (refusal) {
                 if (record.stopReason)
@@ -1323,6 +1337,13 @@ var TAModelProviders;
                         finished = responses(value);
                 }
                 catch (error) {
+                    // A length finish still has a billable usage trailer. Freeze the
+                    // answer and stop reason while the usual trailer deadline runs.
+                    if (protocol === 'chat' && obj(error).code === 'incomplete-output' && TAModelProviders.isLengthStop(record.stopReason)) {
+                        truncation = error;
+                        choiceFinished = true;
+                        return;
+                    }
                     // A separate refusal delta may precede the reason. Only wait for
                     // metadata within the normal trailer timeout, never accept more text.
                     if (record.stopReason || obj(error).code !== 'safety-blocked')
@@ -1383,9 +1404,9 @@ var TAModelProviders;
                     endRead();
                 });
             return finished;
-        }, interrupted).catch(error => { throw !activity.signal.aborted && refusal || error; });
-        if (refusal)
-            throw refusal;
+        }, interrupted).catch(error => { throw !activity.signal.aborted && (refusal || truncation) || error; });
+        if (refusal || truncation)
+            throw refusal || truncation;
         if (!finished && !choiceFinished)
             throw incomplete(interrupted);
         return { text: record.output, reasoning: record.reasoning };

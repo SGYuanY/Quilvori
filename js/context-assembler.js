@@ -441,7 +441,7 @@
       clearCount();
       const controller=new AbortController();
       pendingCount=controller;countControls();
-      const measured=await root.NIJANModel.countTokens(core.toModelMessages(result),{signal:controller.signal});
+      const measured=await root.NIJANModel.countTokens(core.toModelMessages(result),{signal:controller.signal,preserveOrder:true});
       if(controller!==pendingCount || !summary.isConnected || root.TAUI.state.lib!==lib)return;
       pendingCount=undefined;countControls();
       if(!measured.ok){countStatus.textContent=measured.message;return;}

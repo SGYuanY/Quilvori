@@ -450,6 +450,7 @@
           button('remove','删除',remove,false,r.locked)));
       const trigger=group('bp-cell',check('constant','常驻',r.constant,on=>{r.constant=on;persist();}),
         keyField(r,'keys','主关键词'),keyField(r,'secondaryKeys','次关键词'),
+        check('selective','按次关键词条件触发',r.selective,on=>{r.selective=on;persist();}),
         field('注入位置',select('position',r.position,root.TAFormats.POSITIONS.map(s=>[s.id,tr(s.label)]),value=>{
           r.position=value;repaint();
         })),actions(numberField(r,'depth','注入深度 @D'),numberField(r,'order','顺序')));

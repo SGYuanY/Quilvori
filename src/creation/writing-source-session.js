@@ -62,11 +62,11 @@
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
-  function fragments(value,ordered,includeMarkers=false){
+  function fragments(value,ordered){
     const found=ordered.filter(item=>value.includes(item.body));
-    if(!found.length && !includeMarkers)return [value];
-    const markers=includeMarkers?value.matchAll(marker):null;
-    let token=markers?.next().value;
+    const markers=value.matchAll(marker);
+    let token=markers.next().value;
+    if(!found.length && !token)return [value];
     const parts=[];let start=0;
     while(start<value.length){
       let next=null,at=value.length;
@@ -77,25 +77,29 @@
       // A short pin such as "1" must not split a returned marker. A longer
       // literal passage can itself contain a quoted marker and wins first.
       while(token && token.index<start)token=markers.next().value;
-      if(token && (token.index<at || token.index===at && token[0].length>next.body.length)){
-        next={body:token[0],placeholder:token[0]};at=token.index;
+      const end=next?at+next.body.length:at;
+      if(token && (token.index<at || token.index<end && token.index+token[0].length>end)){
+        // Only expanded passages have a body. A raw token is still awaiting
+        // expansion, even if the selected manuscript is a single digit.
+        next={placeholder:token[0]};at=token.index;
       }
       if(!next)break;
       if(at>start)parts.push(value.slice(start,at));
-      parts.push(next);start=at+next.body.length;
+      parts.push(next);start=at+(next.body ?? next.placeholder).length;
     }
     if(start<value.length)parts.push(value.slice(start));
     return parts;
   }
   const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
   const marker=/\[\[QV_PIN:\d+\]\]/g;
-  const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part.replace(marker,expand):part.body).join('');
+  const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part:part.body ?? expand(part.placeholder)).join('');
   // A targeted revision cannot add a passage to another field. Keep both
   // the stored operation and its preview expanded, even if the marker is lost.
   function restoreEdits(operations,inputs){
     if(!inputs?.writingSelections?.length)return;
     const ordered=longest(pins(inputs.writingSelections));
     if(!ordered.length)return;
+    const byToken=new Map(ordered.map(item=>[item.placeholder,item]));
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
@@ -104,8 +108,10 @@
       const before=values(op.before),after=values(op.after),restored=after.slice();
       for(let i=0;i<Math.max(before.length,after.length);i++){
         const needed=new Map();
-        for(const item of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
-          if(typeof item==='string')continue;
+        for(const part of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
+          if(typeof part==='string')continue;
+          const item=byToken.get(part.placeholder);
+          if(!item)continue;
           const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
           slot.count++;needed.set(item.placeholder,slot);
         }
@@ -118,7 +124,7 @@
           if(needed.size)throw Error('writing.invalidSelection');
           continue;
         }
-        let value=fragments(after[i],ordered,true).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
+        let value=fragments(after[i],ordered).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
         for(const slot of needed.values()){
           if(slot.used===slot.count)continue;
           // Keep the existing single-passage fallback. Repeated passages
@@ -185,7 +191,7 @@
           const slot={row,field,index,parts:fragments(body,ordered),array,protected:world?position<appendFrom || row.locked===true || locked.has(root.TAStore.idKey(row.id)):
             plan.lockedFields?.includes(field) || work.lockedFields?.includes(field)};
           slots.push(slot);
-          for(const item of slot.parts)if(typeof item!=='string' && allowed(item,field))done.add(item);
+          for(const item of slot.parts)if(typeof item!=='string' && item.body!==undefined && allowed(item,field))done.add(item);
         }
       }
     }

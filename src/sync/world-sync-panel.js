@@ -325,6 +325,6 @@
   root.TAWorldSyncPanel={mount:(toolbar,book)=>mount(toolbar,book,{
     host:'data-world-sync',collection:'worldBooks',selection:'book',session:root.TAWorldSyncSession,
     title:'sync.title',choose:'sync.chooseFile',reader:'worldSyncRead',
-    dirty:(record,work)=>root.TAWorldSync.hasLocalChanges(record.base,work,record.name),
+    dirty:(record,work)=>root.TAWorldSync.hasLocalChanges(record.base,work,record.name,record.stickerPackId),
   })};
 })(globalThis);

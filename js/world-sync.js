@@ -2,7 +2,12 @@
 "use strict";
 // A sync plan compares native World Info fields. File access and persistence belong to its caller.
 (() => {
-    const formats = () => globalThis.TAFormats;
+    const app = globalThis;
+    const formats = () => app.TAFormats;
+    function stickerName(book) {
+        const name = app.TAStore?.byId(app.TAUI?.state?.lib?.stickerPacks, book.stickerPackId)?.name;
+        return typeof name === 'string' && name.trim() ? name : undefined;
+    }
     const clone = globalThis.structuredClone;
     const messages = {
         'sync.format': 'Choose a standalone SillyTavern world-book JSON with an entries dictionary.',
@@ -235,12 +240,16 @@
                 merged.push(row);
         return { ...overlay(without(raw, ['entries']), without(before, ['entries']), without(after, ['entries'])), entries: merged };
     }
-    function project(raw, local, filename, first) {
+    function project(raw, local, filename, first, priorPackId) {
         const imported = read(raw, filename), previous = formats().bookToWorldInfo(imported);
-        const wanted = formats().bookToWorldInfo(local);
-        // The editor writes the pack's display name alongside World Info. Its
-        // local relationship is an ID, not an authored removal of this wire field.
-        if (local.stickerPackId != null && typeof raw.stickerPack === 'string')
+        const wanted = formats().bookToWorldInfo(local), name = stickerName(local);
+        // An imported name can outlive the local pack. Only an explicit change
+        // of binding should remove that fallback, including a deliberate unlink.
+        if (name !== undefined)
+            wanted.stickerPack = name;
+        else if (priorPackId !== undefined && priorPackId !== (app.TAStore?.idKey(local.stickerPackId) ?? null))
+            delete wanted.stickerPack;
+        else if (typeof raw.stickerPack === 'string')
             wanted.stickerPack = raw.stickerPack;
         const result = overlay(without(raw, ['entries', 'originalData']), without(previous, ['entries', 'originalData']), without(wanted, ['entries', 'originalData']));
         const entries = {};
@@ -363,16 +372,16 @@
         }
         return rows;
     }
-    function review(baseInput, library, diskInput, filename = '') {
+    function review(baseInput, library, diskInput, filename = '', priorPackId) {
         const base = baseInput == null ? null : clone(validate(baseInput));
         const disk = clone(validate(diskInput));
         const book = libraryWithUids(library, base, disk);
-        const local = project(base || disk, book, filename, !base);
+        const local = project(base || disk, book, filename, !base, priorPackId);
         return { filename, library: book, local, disk, rows: compare(base, local, disk, filename) };
     }
-    function hasLocalChanges(baseInput, library, filename = '') {
+    function hasLocalChanges(baseInput, library, filename = '', priorPackId) {
         const base = validate(baseInput);
-        return !same(base, project(base, libraryWithUids(library, base, base), filename, false));
+        return !same(base, project(base, libraryWithUids(library, base, base), filename, false, priorPackId));
     }
     function setAt(document, path, value) {
         if (!path.length)
@@ -399,6 +408,12 @@
         const previous = byUid(before), current = byUid(after), authored = byUid(plan.library);
         const ids = new Set(plan.library.entries.map(entry => String(entry.id)));
         const book = overlay(without(plan.library, ['entries']), without(before, ['entries', 'source']), without(after, ['entries', 'source']));
+        // Keep an imported fallback in step. Otherwise a later unlink can
+        // resurrect the old name from stBookFields on the next comparison.
+        if (object(book.stBookFields) && Object.hasOwn(book.stBookFields, 'stickerPack')) {
+            book.stBookFields = { ...book.stBookFields };
+            assign(book.stBookFields, 'stickerPack', document.stickerPack);
+        }
         // The file owns public credit only. A missing credit must not remove the
         // original import URL or fingerprint used to recognize a locally edited copy.
         if (!same(before.source, after.source)) {
@@ -474,7 +489,7 @@
             formats().closeStoryGate(row, false);
         return { document, book: clone(materialize(plan, document)) };
     }
-    Object.assign(globalThis, { TAWorldSync: { review, resolve, validate, hasLocalChanges, same } });
+    Object.assign(globalThis, { TAWorldSync: { review, resolve, validate, hasLocalChanges, same, stickerName } });
 })();
 /* Device-local primitives shared by character and world-book synchronization. */
 (function(root) {
@@ -639,7 +654,9 @@
   }
   function keepReferences(before,next) {
     const state=ui().state;
-    const refs=[...(state.lib.quickReplySets || []).map(set=>set.workSource),state.replyReference];
+    const refs=(state.lib.quickReplySets || []).map(set=>set.workSource);
+    // Automatic scope keeps the previous checkbox selection only for the editor.
+    if(state.replyReference && state.replyReference.scope!=='relevant')refs.push(state.replyReference);
     for(const reference of refs){
       if(!root.TAStore.sameId(reference?.bookId,before.id))continue;
       for(const id of reference.entryIds || []){
@@ -657,6 +674,7 @@
   async function save(before,old,value,updated,reason,fileChanges=[],verifiedDownload) {
     const current=agreed(before), lib=ui().state.lib;
     const record=value ? {...value,stamp:root.TAStore.uid('link')} : null;
+    if(record && updated)record.stickerPackId=root.TAStore.idKey(updated.stickerPackId) ?? null;
     const worldSync={id:current.id,expected:old?.stamp ?? null,next:record,verifiedDownload};
     if(updated && (!core().same(current,updated) || fileChanges.length)){
       keepReferences(current,updated);
@@ -689,6 +707,7 @@
   function context(record,file) {
     return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,...(file.slot?{slot:file.slot}:{}),
       base:record?.base ?? null,hash:record?.hash ?? null,checkedAt:record?.checkedAt ?? null,
+      ...(record?.stickerPackId!==undefined?{stickerPackId:record.stickerPackId}:{}),
       lastWrite:record?.lastWrite ?? null,needsVerify:record?.needsVerify ?? false,nativeFields:record?.nativeFields===true};
   }
   function confirmed(record,file) {
@@ -799,8 +818,8 @@
     let document;
     return exportWork('worldBooks',before,record,options,()=>{
       const data=root.TAFormats.bookToWorldInfo(book);
-      const pack=root.TAStore.byId(ui().state.lib.stickerPacks,book.stickerPackId);
-      if(pack)data.stickerPack=pack.name;
+      const name=core().stickerName(book);
+      if(name!==undefined)data.stickerPack=name;
       document=core().validate(JSON.parse(JSON.stringify(data)));
       return new TextEncoder().encode(JSON.stringify(document,null,2));
     },()=>agreed(before),result=>save(before,record,confirmed(null,{...result,document}),book,'同步世界书前'));
@@ -841,11 +860,12 @@
     agreed(before);
     const verificationMismatch=!!(record?.needsVerify && !base);
     return {before,record,file,message:verificationMismatch?'sync.awaitDownload':message,verificationMismatch,
-      plan:core().review(base,before,file.document,file.name),base};
+      plan:core().review(base,before,file.document,file.name,record?.stickerPackId),base,stickerName:core().stickerName(before)};
   }
   async function apply(view,choices) {
     const {before,record,file,plan}=view;
     agreed(before);
+    if(view.stickerName!==core().stickerName(before))throw fault('sync.staleWork');
     if(record?.needsVerify && (!record.downloadHash || record.downloadHash!==await root.TAFileSync.jsonHash(file.document)))throw fault('sync.awaitDownload');
     const verifiedDownload=record?.needsVerify?record.downloadHash:undefined;
     const result=core().resolve(plan,choices);
@@ -896,7 +916,7 @@
       return {finished:true,message:'sync.restored'};
     }
     let compatible=applied && await workHash(before)===job.expectedWork;
-    if(compatible && !record.nativeFields && usesLegacyAliases(file.document) && core().hasLocalChanges(file.document,job.book,file.name))compatible=false;
+    if(compatible && !record.nativeFields && usesLegacyAliases(file.document) && core().hasLocalChanges(file.document,job.book,file.name,record.stickerPackId))compatible=false;
     if(compatible){
       try {keepReferences(before,job.book);}
       catch(error){if(error.code!=='sync.referenced')throw error;compatible=false;}
@@ -1265,6 +1285,6 @@
   root.TAWorldSyncPanel={mount:(toolbar,book)=>mount(toolbar,book,{
     host:'data-world-sync',collection:'worldBooks',selection:'book',session:root.TAWorldSyncSession,
     title:'sync.title',choose:'sync.chooseFile',reader:'worldSyncRead',
-    dirty:(record,work)=>root.TAWorldSync.hasLocalChanges(record.base,work,record.name),
+    dirty:(record,work)=>root.TAWorldSync.hasLocalChanges(record.base,work,record.name,record.stickerPackId),
   })};
 })(globalThis);

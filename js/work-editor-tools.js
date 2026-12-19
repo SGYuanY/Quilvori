@@ -234,6 +234,10 @@
     return rows.map(([value,label])=>'<option value="'+UI.esc(value)+'"'+(Store.sameId(selected,value)?' selected':'')+
       (raw?' data-no-translate':'')+'>'+UI.esc(raw?label:UI.t(label))+'</option>').join('');
   }
+  function workOptions(rows,selected){
+    const names=root.TAWorkRelations.duplicateNames(rows);
+    return stickerOptions(rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,names)]),Store.byId(rows,selected)?.id,true);
+  }
   function stickerButton(id,label,primary=false){
     return '<button type="button" class="btn btn-small'+(primary?' btn-primary':'')+'" '+id+'>'+UI.esc(UI.t(label))+'</button>';
   }
@@ -349,10 +353,6 @@
     const standard=root.TAStSyncMerge.ST_DEFAULT_EXPRESSIONS;
     const options=standard.map((label,index)=>[label,label+' · '+t(standardHints[index])]);
     const modes=[['sprites','原生立绘差分'],['chat','聊天内嵌表情包'],['both','立绘和聊天同时启用']];
-    const works=(rows,selected)=>{
-      const names=root.TAWorkRelations.duplicateNames(rows);
-      return stickerOptions(rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,names)]),Store.byId(rows,selected)?.id,true);
-    };
     const prior=pack && lib.regexScripts.find(script=>Store.sameId(script.workSource?.stickerPackId,pack.id) &&
       Store.sameId(world?script.workSource?.bookId:script.workSource?.characterId,owner?.id))?.workSource;
     const linked=world && pack?lib.characters.filter(card=>Store.sameId(card.stickerPackId,pack.id) ||
@@ -372,7 +372,7 @@
       stickerButton('data-sticker-delete','删除此图')+'</div></article>';
     host.innerHTML='<section class="paper stack sticker-workshop"><h3>'+esc(t('表情包与差分工坊'))+'</h3>'+
       '<div class="sticker-controls">'+stickerField('使用的一套','<select id="pack-select">'+
-        stickerOptions([['','不使用']])+works(packs,pack?.id)+'</select>')+
+        stickerOptions([['','不使用']])+workOptions(packs,pack?.id)+'</select>')+
       (pack?stickerField('表情模式','<select id="pack-mode">'+stickerOptions(modes,mode)+'</select>'):'')+
       '<div class="row">'+stickerButton('id="pack-new"','新建一套')+stickerButton('id="pack-export"','导出表情文件夹')+'</div>'+
       stickerButton('data-act="image-expressions" aria-haspopup="dialog"','AI 批量生成表情/贴纸',true)+'</div>'+
@@ -383,7 +383,7 @@
         stickerField('仅使用可用表情','<select id="pack-filter">'+unchanged+stickerOptions([['true','启用过滤'],['false','停用过滤']],pack.filterAvailable)+'</select>')+
       '</div><div data-chat-settings><div class="sticker-controls">'+
         stickerField(world?'目标角色':'目标世界书','<select id="pack-target">'+stickerOptions([['','不选用']])+
-          works(world?lib.characters:lib.worldBooks,selected)+'</select>')+
+          workOptions(world?lib.characters:lib.worldBooks,selected)+'</select>')+
         stickerButton('id="pack-generate"','生成/更新配套贴纸规则与显示正则',true)+'</div>'+
         '<p class="help">'+esc(t('添加、改名或删除后，请重新生成贴纸规则。'))+
           (images.length>1?' '+esc(t('多图贴纸需要酒馆默认启用的新版宏引擎。')):'')+'</p></div>'+
@@ -769,7 +769,7 @@
     host.className = 'paper stack ai-toolbar';
     const cards = UI.state.lib.characters || [];
     const books = UI.state.lib.worldBooks || [];
-    host.innerHTML = `<div class="row"><label class="field"><span class="field-label">${UI.t('角色卡')}</span><select data-logic-card>${cards.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,UI.state.sel.character) ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label><label class="field"><span class="field-label">${UI.t('世界书')}</span><select data-logic-book>${books.map((item) => `<option value="${UI.esc(item.id)}"${Store.sameId(item.id,UI.state.sel.book) ? ' selected' : ''}>${UI.esc(item.name || '未命名')}</option>`).join('')}</select></label></div><div class="row"><button type="button" class="btn" data-ai="persona">${UI.t('本地规则检查')}</button><button type="button" class="btn" data-ai="logic">${UI.t('AI 逻辑与人设检查')}</button><button type="button" class="btn" data-ai="gaps">${UI.t(page === 'book' ? 'AI 整理条目' : '整理分栏')}</button></div><p class="model-progress"></p><div class="ai-check-grid" data-ai-out></div>`;
+    host.innerHTML = `<div class="row"><label class="field"><span class="field-label">${UI.t('角色卡')}</span><select data-logic-card data-no-translate>${workOptions(cards,UI.state.sel.character)}</select></label><label class="field"><span class="field-label">${UI.t('世界书')}</span><select data-logic-book data-no-translate>${workOptions(books,UI.state.sel.book)}</select></label></div><div class="row"><button type="button" class="btn" data-ai="persona">${UI.t('本地规则检查')}</button><button type="button" class="btn" data-ai="logic">${UI.t('AI 逻辑与人设检查')}</button><button type="button" class="btn" data-ai="gaps">${UI.t(page === 'book' ? 'AI 整理条目' : '整理分栏')}</button></div><p class="model-progress"></p><div class="ai-check-grid" data-ai-out></div>`;
     const toolbar = stage.querySelector('.toolbar');
     if (toolbar) toolbar.insertAdjacentElement('afterend', host);
     else stage.prepend(host);

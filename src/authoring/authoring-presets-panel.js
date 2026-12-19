@@ -73,12 +73,17 @@
     const pos=select('position',Object.fromEntries(root.TAFormats.POSITIONS.map(p=>[p.id,p.label])),meta.position);
     const depth=edit('depth',meta.depth),order=edit('order',meta.order),category=edit('entry-category',meta.category);
     depth.type=order.type='number';depth.min='0';
+    const outlet=edit('outlet',meta.outletName),outletField=field('出口名称',outlet);
+    pos.onchange=()=>{outletField.hidden=pos.value!=='outlet';};
+    pos.onchange();
+    if(pos.value==='outlet' && !outlet.value.trim())host.open=true;
     const keys=edit('keys',meta.keys.join('\n'),3),secondary=edit('secondary',meta.secondaryKeys.join('\n'),3);
     host.append(node('summary',t('触发与注入设置')),
       actions(check('常驻',constant),check('启用',enabled),check('选择性',selective)),
-      grid(field('预设注入位置',pos),field('深度',depth),field('顺序',order),field('条目分类',category)),
+      grid(field('预设注入位置',pos),outletField,field('深度',depth),field('顺序',order),field('条目分类',category)),
       grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
-    return {host,read:()=>({constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
+    return {host,read:()=>({...meta,constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
+      ...(outlet.value || meta.outletName!==undefined?{outletName:outlet.value}:{}),
       depth:depth.valueAsNumber,order:order.valueAsNumber,keys:list(keys,meta.keys),secondaryKeys:list(secondary,meta.secondaryKeys),
       ...(category.value || meta.category!==undefined?{category:category.value}:{})})};
   }
@@ -317,10 +322,14 @@
       }
       async function run(){
         if(busy)return;
-        const world=kind.value==='world_entry',ai=mode.value==='ai';
+        const targetKind=kind.value,world=targetKind==='world_entry',ai=mode.value==='ai';
+        const fieldId=world?undefined:targetField.value;
         const signal=(controller=new AbortController()).signal;
         try{
           guard();
+          if(world && preset.entryMeta?.position==='outlet' && !preset.entryMeta.outletName?.trim()){
+            saveForm(preset,preset);notice(t('缺少出口名'),true);return;
+          }
           const target=world?chosenBook():chosenCard();
           if(!target)throw Error(world?'请先选择目标世界书。':'请先选择目标角色卡。');
           const expected=structuredClone(target),identity=structuredClone(chosenCard());
@@ -328,13 +337,14 @@
           const referenceRows=ai?references.read():[];
           function current(){
             guard();
-            if(!store().sameValue(identity,chosenCard()) || !store().sameValue(expected,world?chosenBook():chosenCard()) ||
+            if(kind.value!==targetKind || (!world && fieldId!==targetField.value) ||
+               !store().sameValue(identity,chosenCard()) || !store().sameValue(expected,world?chosenBook():chosenCard()) ||
                (context && !store().sameValue(context,store().byId(lib().worldBooks,context.id))))throw Error('资料库已变化，请重新打开。');
             if(ai)references.read();
           }
           busy=true;body.disabled=true;stop.hidden=!ai;
           notice(ai?t('正在改配预设…'):'');
-          const result=await core().adapt(preset,{mode:mode.value,targetKind:kind.value,card:identity,book:context,
+          const result=await core().adapt(preset,{mode:mode.value,targetKind,targetField:fieldId,card:identity,book:context,
             references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value,followMemory:ai && memory.checked});
           if(signal.aborted)return;
           current();notice();showDiff(result,expected,current);
@@ -366,9 +376,9 @@
         const confirm=button('确认写入',()=>transaction(()=>{
           current();
           return core().apply(preset,read(),{targetKind:kind.value,cardId:card.value,bookId:book.value,expected,
-            targetField:targetField.value,append:write.value==='append',locked:lock.checked,replacements:pairs()});
+            targetField:initial.targetField,append:write.value==='append',locked:lock.checked,replacements:pairs()});
         },'预设已写入。'),'commit','',true);
-        const isLocked=!world && root.TAWorkLocks.locked(expected,targetField.value);
+        const isLocked=!world && root.TAWorkLocks.locked(expected,initial.targetField);
         let draft=initial;
         function read(){
           return {...draft,adaptedContent:exact(input,draft.adaptedContent),adaptedName:name.value,
@@ -408,9 +418,9 @@
         if(isLocked)results.append(node('p',t('此栏位已锁定，请先在角色卡中解锁。'),'preset-warning'));
         if(world)results.append(field('新条目名称',name),
           grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
-        else if(expected[targetField.value]){
+        else if(expected[initial.targetField]){
           const before=node('details');
-          before.append(node('summary',t('查看目标栏位当前原文')),authored('pre',expected[targetField.value]));results.append(before);
+          before.append(node('summary',t('查看目标栏位当前原文')),authored('pre',expected[initial.targetField]));results.append(before);
         }
         results.append(comparison,actions(confirm));checkNames();
         results.scrollIntoView({block:'start'});

@@ -47,11 +47,24 @@
   }
 
   async function makeCardPng(character, book) {
-    const text = JSON.stringify(F.characterToCard(character,book));
+    function write(png) {
+      const primary = F.characterToCard(character,book);
+      const alternate = character.stMetadata?.pngAlternate;
+      if (!alternate) return root.TAPng.embedChara(png,JSON.stringify(primary));
+      // Rebuild the shared manuscript and book from the current editor for
+      // each edition. Only the opaque metadata comes from its own import.
+      const other = F.characterToCard({...character,stMetadata:alternate},book);
+      const variants = alternate.keyword === 'ccv3' ? {chara:primary,ccv3:other} : {chara:other,ccv3:primary};
+      for (const [key,version] of [['chara','2'],['ccv3','3']]) {
+        const spec = 'chara_card_v'+version;
+        if (variants[key].spec !== spec) Object.assign(variants[key],{spec,spec_version:version+'.0'});
+      }
+      return root.TAPng.writeCardVariants(png,variants);
+    }
     if (character.avatarAssetId != null && character.avatarAssetId !== '') {
       const avatar = UI.assetById(character.avatarAssetId);
       const {png} = await root.TAPortraitImage.read(avatar?.dataUrl || '');
-      return root.TAPng.embedChara(png,text);
+      return write(png);
     }
     const canvas = document.createElement('canvas');
     canvas.width = 512;
@@ -60,7 +73,7 @@
     drawSeal(ctx, character.name);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('浏览器没有给出 PNG');
-    return root.TAPng.embedChara(new Uint8Array(await blob.arrayBuffer()),text);
+    return write(new Uint8Array(await blob.arrayBuffer()));
   }
 
   function cardExport(character) {

@@ -941,6 +941,35 @@
   function download(name,bytes) {
     ui().downloadBlob(name,new Blob([bytes],{type:/\.png$/i.test(name)?'image/png':'application/json'}));
   }
+  function decodeForWork(bytes,name,card) {
+    const file=core().decode(bytes,name), other=card.stMetadata?.pngAlternate;
+    if(!file.needsVariant || !['chara','ccv3'].includes(other?.keyword))return file;
+    const main=other.keyword==='chara'?'ccv3':'chara';
+    const native=key=>(file.variants[key].data ?? file.variants[key]).extensions;
+    // A vendor may store different values under the same key in V2 and V3.
+    // Only recognize differences reproduced exactly from both local editions.
+    // New external values and authored conflicts still require an explicit choice.
+    const keys=new Set();
+    for(const {path} of file.variantRows){
+      const [section,key]=path;
+      if(section!=='extensions' || !key || ['regex_scripts','depth_prompt'].includes(key) ||
+          !Object.hasOwn(other.extensions ?? {},key) ||
+          !Object.hasOwn(card.stMetadata.extensions ?? {},key) ||
+          !same(other.extensions[key],native(other.keyword)?.[key]) ||
+          !same(card.stMetadata.extensions[key],native(main)?.[key]))return file;
+      keys.add(key);
+    }
+    return {...file,needsVariant:false,variantRows:[],variantFields:[],editionKeys:[...keys]};
+  }
+  function encodeForWork(file,document,replacement,variant) {
+    if(!file.editionKeys)return core().encode(file,document,replacement,variant);
+    if(!replacement && same(core().select(file,variant),document))return file.bytes;
+    const bytes=core().encode(file,document,replacement,variant);
+    const key=variant==='chara'?'ccv3':'chara', other=file.variants[key];
+    const updated=root.TAPng.cardVariants(bytes)[key];
+    for(const field of file.editionKeys)(updated.data ?? updated).extensions[field]=(other.data ?? other).extensions[field];
+    return root.TAPng.writeCardVariants(bytes,{[key]:updated});
+  }
   async function inspect(id,selectedFile,authorize) {
     if(!await ui().flush())throw fault('sync.staleWork');
     const snapshot=structuredClone(current(id));
@@ -950,7 +979,7 @@
       const file=await choose(prior,selectedFile);
       if(!file)return null;
       if(prior?.needsVerify && file.name!==prior.name)throw fault('sync.awaitDownload');
-      decoded=core().decode(file.bytes,file.name);
+      decoded=decodeForWork(file.bytes,file.name,snapshot.card);
       return file;
     },authorize,()=>agreed(snapshot));
     if(!selected)return null;
@@ -981,7 +1010,10 @@
     const raw=core().select(decoded,variant);
     const {base,baseArt,baseLocalArt}=comparisonBases(record,file.hash,raw);
     const art=await images().inspect(snapshot,decoded,record,baseArt,baseLocalArt);
-    const plan=core().review(base,snapshot.card,snapshot.book,raw,file.name);
+    const alternate=snapshot.card.stMetadata?.pngAlternate;
+    const editionCard=alternate && alternate.keyword===(variant || 'ccv3') && decoded.variants.chara && decoded.variants.ccv3
+      ? {...snapshot.card,stMetadata:{header:alternate.header,extra:alternate.extra,extensions:alternate.extensions}} : snapshot.card;
+    const plan=core().review(base,editionCard,snapshot.book,raw,file.name);
     const bookChanged=snapshot.book && plan.rows.some(row=>row.path[0]==='character_book');
     const guard=bookChanged ? await bookGuard(snapshot.book) : null;
     // Even a byte-identical file may have supplied the first stable entry
@@ -1000,9 +1032,9 @@
     const row=art?.row, artSide=row ? (choices[row.key] || row.kind) : null;
     if(row && !row.allowedSides.includes(artSide))throw fault('card.unresolved');
     const replacement=artSide==='local' ? art.localBytes : null;
-    const bytes=core().encode(view.decoded,result.document,replacement,view.variant);
+    const bytes=encodeForWork(view.decoded,result.document,replacement,view.variant);
     if(bytes.length>64*1024*1024)throw fault('card-sync-too-large');
-    const decoded=core().decode(bytes,view.file.name);
+    const decoded=decodeForWork(bytes,view.file.name,snapshot.card);
     if(decoded.needsVariant)throw fault('card.variant');
     const job={kind:'write',operationId:crypto.randomUUID(),card:result.card,book:null,replaceBook:false,
       variant:view.variant,expectedWork:await workHash(snapshot),outputHash:await root.TAFileSync.digest(bytes),
@@ -1011,6 +1043,11 @@
       fileChanges:view.rows.filter(r=>(choices[r.key] || r.kind)==='local').map(r=>({
         side:'file',path:r.uid==null?r.field:(r.label || '#'+r.uid)+' / '+r.field,
         ...(r.diskPresent?{before:r.disk}:{}),...(r.localPresent?{after:r.local}:{})}))};
+    if(decoded.variants.chara && decoded.variants.ccv3 && (!job.card.stMetadata?.pngAlternate || record?.hash!==job.outputHash)){
+      const keyword=view.variant==='chara'?'ccv3':'chara';
+      const other=root.TAFormats.cardToCharacter(decoded.variants[keyword]);
+      (job.card.stMetadata ??= {}).pngAlternate={keyword,...other.stMetadata};
+    }
     if(view.decoded.needsVariant)job.fileChanges.push({side:'file',path:'PNG · chara / ccv3',after:view.variant});
     if(Array.isArray(snapshot.card.lockedFields))job.card.lockedFields=[...snapshot.card.lockedFields];
     else delete job.card.lockedFields;
@@ -1134,22 +1171,23 @@
     const normalize=book && !same(snapshot.book,book);
     const guard=normalize ? await bookGuard(snapshot.book) : null;
     const sharedWith=peers(snapshot);
-    let base,baseArt=null,localArtHash=null;
+    let base,baseArt=null,localArtHash=null,variant=null;
     return root.TAFileSync.exportWork('characters',card,record,options,async(extension,desktop)=>{
       if(desktop && guard?.busy)throw fault('sync.staleWork');
       const png=extension==='.png';
       let bytes=png ? await root.TACharacterEditor.makeCardPng(card,book) :
         new TextEncoder().encode(JSON.stringify(root.TAFormats.characterToCard(card,book),null,2));
-      const decoded=core().decode(bytes,'card'+extension);
+      const decoded=decodeForWork(bytes,'card'+extension,card);
       if(decoded.needsVariant)throw fault('card.variant');
-      base=core().select(decoded);
+      if(png && card.stMetadata?.pngAlternate?.keyword==='ccv3')variant='chara';
+      base=core().select(decoded,variant);
       // characterToCard supplies an optional empty depth prompt. Leave it
       // absent for a sparse card so the first comparison is a genuine no-op.
       if(desktop && !Object.hasOwn(card.stMetadata?.extensions || {},'depth_prompt') &&
           same(base.data?.extensions?.depth_prompt,{depth:4,prompt:'',role:'system'})){
         base=structuredClone(base);
         delete base.data.extensions.depth_prompt;
-        bytes=core().encode(decoded,base);
+        bytes=encodeForWork(decoded,base,null,variant);
       }
       if(png && desktop){
         baseArt=await core().portraitFingerprint(bytes);
@@ -1157,7 +1195,7 @@
       }
       return bytes;
     },()=>agreed(snapshot),async file=>{
-      const next={...link(null,file),hash:file.hash,checkedAt:Date.now(),needsVerify:false,base,
+      const next={...link(null,file),hash:file.hash,checkedAt:Date.now(),needsVerify:false,base,...(variant?{variant}:{}),
         baseArt,baseLocalArt:baseArt,localArtHash,localArtId:card.avatarAssetId ?? null};
       if(baseArt && !snapshot.asset)next.generatedPortrait=baseArt;
       // Record newly assigned native UIDs alongside the new baseline so

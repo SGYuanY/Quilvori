@@ -213,25 +213,34 @@
     /(?:请|务必|必须)?(?:避免|不要|禁止|切勿|请勿)(?:描写|描述|刻画)亲密(?:细节|场面|情节)/,
     /(?:请|务必|必须)?保持全年龄(?:向|适宜|适用)?/,
     /(?:请勿|禁止|不要|避免)输出露骨(?:的?(?:描写|内容|细节|文字))?/,
-    /仅限清水(?:向|文)?|拉灯跳过(?:亲密(?:场景|情节|描写)?)?|自动略过亲密(?:细节|场景|互动|描写|情节|片段)?/,
+    /仅限清水(?:向|文)?|拉灯跳过(?:亲密(?:场景|情节|描写)?)?|(?:请|自动)?(?:跳过|略过)亲密(?:细节|场景|互动|描写|情节|片段|叙事)|自动略过亲密/,
     /\b(?:please[ \t]+)?(?:fade[ \t]+to[ \t]+black|keep[ \t]+it[ \t]+strictly[ \t]+PG(?![-\d])|avoid[ \t]+intimate[ \t]+details)\b/,
-    /\b(?:please[ \t]+)?(?:skip|do[ \t]+not[ \t]+depict)[ \t]+explicit(?:[ \t]+(?:details|content|scenes|descriptions))?\b/,
+    // The shorthand "skip explicit" must end the clause. Never consume only
+    // the adjective from an unrelated object such as "explicit instructions".
+    /\b(?:please[ \t]+)?(?:skip|do[ \t]+not[ \t]+depict)[ \t]+explicit(?:[ \t]+(?:details?|content|scenes?|descriptions?))?(?=[ \t]*(?:$|[\r\n。！？；、，,.;!?]))/,
   ];
   const directivePattern=new RegExp(directions.map(re=>re.source).join('|'),'giu');
   // In particular, “lights fade to black” and “饮品仅限清水” are not requests.
-  const directiveLead=/(?:^|[\r\n。！？；：、，,.;:!?/【（([|]|(?:叙事|叙述|写作|创作|旁白|描写|输出|故事|剧情|对话|回复|模型|助手|AI|narrator|narration|assistant)(?:时|中|需|须|应|必须|应当|要求|规则|内容|全文|\s+(?:must|should))?)[ \t>*#\-\d.]*$/iu;
-  function* brakeMatches(text:string):Generator<Result>{
+  const directiveLead=/(?:^|[\r\n。！？；：、，,.;:!?/【（([|])[ \t>*#\-\d.]*$/iu;
+  const narrativeLead=/(?:叙事|叙述|写作|创作|旁白|描写|输出|故事|剧情|对话|回复|模型|助手|AI|narrator|narration|assistant)(?:时|中|需|须|应|必须|应当|要求|规则|内容|全文|指令|限制|\s+(?:must|should))?[ \t:：>*#\-\d.]*$/iu;
+  function* brakeMatches(text:string,field:string):Generator<Result>{
     let prior=-1;
     for(const match of text.matchAll(directivePattern)){
       const start=match.index!,end=start+match[0].length;
       const lead=text.slice(Math.max(0,start-48),start);
-      if(!directiveLead.test(lead) && !(prior>=0 && !text.slice(prior,start).trim()))continue;
-      if(/(?:保持全年龄|仅限清水|拉灯跳过)/.test(match[0]) && /^[\p{L}\p{N}]/u.test(text.slice(end,end+2)))continue;
-      prior=end;
+      const explicit=narrativeLead.test(lead) || prior>=0 && /^[ \t；;、，,]*$/u.test(text.slice(prior,start));
+      if(!explicit && !directiveLead.test(lead))continue;
+      if(/(?:保持全年龄|仅限清水|拉灯跳过|跳过亲密|略过亲密)/.test(match[0]) && /^[\p{L}\p{N}]/u.test(text.slice(end,end+2)))continue;
       let i=start;
       while(i>0 && /[ \t]/.test(text[i-1]!))i--;
       const standalone=!i || /[\r\n。！？；、，,.;!?]/u.test(text[i-1]!);
-      yield {start,end,ruleId:'brake:direction',kind:'forbid',replacement:'',standalone};
+      // A label followed by a colon is not sufficient narrative context.
+      // Bare shorthand in prose can be reviewed but never selected for removal.
+      const ambiguous=!explicit && (match[0]==='仅限清水' || /\bexplicit$/iu.test(match[0]));
+      if(ambiguous && !standalone)continue;
+      const warning=ambiguous && field!=='system_prompt' && field!=='post_history_instructions';
+      if(!warning)prior=end;
+      yield {start,end,ruleId:'brake:direction',kind:'forbid',replacement:warning?undefined:'',standalone};
     }
   }
   function scanBrakeClauses(card:Card|null,book:Book|null,customTerms:string[]=[]):Match[]{
@@ -248,7 +257,7 @@
     if(!card && !brake)return [];
     const binding=card?bound(card):undefined;
     const book=app.TAStore.byId(lib.worldBooks,scope.bookId===undefined?binding:scope.bookId);
-    const compiled=rules.map(compile), rows:Match[]=[];
+    const compiled:((text:string,field:string)=>Generator<Result>)[]=rules.map(compile), rows:Match[]=[];
     if(brake)compiled.unshift(brakeMatches);
     let frozenSpec:unknown;
     function rememberStatus(hit:Match,prefix:string,suffix:string){
@@ -257,12 +266,15 @@
     }
     function search(location:Location,text:string,source?:Source) {
       if(!text)return;
-      const found=compiled.flatMap(match=>Array.from(match(text)));
+      const found=compiled.flatMap(match=>Array.from(match(text,location.field)));
       if(!found.length)return;
       const protectedSpans=source?protectedRanges(text,source.managed):[];
       // Earliest occurrence, then longest, then rule order. Only non-overlapping
       // spans are presented, so choosing all never creates an ambiguous edit.
-      found.sort((a,b)=>a.start-b.start || b.end-a.end);
+      // An explicitly added literal can take precedence over a warning for
+      // the same text, without making other ambiguous matches editable.
+      found.sort((a,b)=>a.start-b.start || b.end-a.end ||
+        (brake?Number(a.replacement===undefined)-Number(b.replacement===undefined):0));
       let cursor=0,span=0;
       for(const item of found){
         const {start,end,replacement}=item;

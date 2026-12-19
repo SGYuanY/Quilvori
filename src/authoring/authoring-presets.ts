@@ -10,6 +10,7 @@
   type PresetTargetKind = 'character_field' | 'world_entry';
   interface EntryMeta {
     constant:boolean; enabled?:boolean; selective?:boolean;
+    selectiveLogic?:number; caseSensitive?:boolean|null; matchWholeWords?:boolean|null; outletName?:string;
     position:string; depth:number; order:number; keys:string[]; secondaryKeys:string[]; category?:string;
   }
   interface AuthoringPreset {
@@ -30,11 +31,11 @@
   type Hit = {from:string; start:number; end:number};
   type Reference = {name:string; parts:{label:string; text:string}[]};
   type AdaptOptions = {
-    mode?:'local'|'ai'; targetKind?:PresetTargetKind; card?:Card|null; book?:Book|null;
+    mode?:'local'|'ai'; targetKind?:PresetTargetKind; targetField?:PresetCardField; card?:Card|null; book?:Book|null;
     references?:Reference[]; replacements?:Pair[]; profileId?:string; signal?:AbortSignal; instruction?:string; followMemory?:boolean;
   };
   type Adapted = {summary:string; adaptedContent:string; adaptedKeys:string[]; notes:string};
-  type Copy = Adapted & {adaptedName:string; adaptedSecondaryKeys:string[]};
+  type Copy = Adapted & {adaptedName:string; adaptedSecondaryKeys:string[]; targetField?:PresetCardField};
   type Destination = {
     targetKind:PresetTargetKind; targetField?:PresetCardField; append?:boolean; locked?:boolean;
     cardId?:WorkId; bookId?:WorkId; expected:Card|Book; replacements?:Pair[];
@@ -98,9 +99,14 @@
   const timestamp=(value:unknown)=>text(value,64) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
     Number.isFinite(Date.parse(value));
   function validMeta(value:unknown):value is EntryMeta {
-    return record(value,['constant','position','depth','order','keys','secondaryKeys'],['category','enabled','selective']) &&
+    return record(value,['constant','position','depth','order','keys','secondaryKeys'],
+      ['category','enabled','selective','selectiveLogic','caseSensitive','matchWholeWords','outletName']) &&
       typeof value.constant==='boolean' && (value.enabled===undefined || typeof value.enabled==='boolean') &&
       (value.selective===undefined || typeof value.selective==='boolean') && positions.includes(value.position as string) &&
+      (value.selectiveLogic===undefined || [0,1,2,3].some(logic=>logic===value.selectiveLogic)) &&
+      (value.caseSensitive==null || typeof value.caseSensitive==='boolean') &&
+      (value.matchWholeWords==null || typeof value.matchWholeWords==='boolean') &&
+      (value.outletName===undefined || text(value.outletName,4096,true)) &&
       Number.isSafeInteger(value.depth) && Number(value.depth)>=0 && Number.isSafeInteger(value.order) &&
       strings(value.keys) && strings(value.secondaryKeys) && (value.category===undefined || text(value.category,1024,true));
   }
@@ -119,7 +125,16 @@
     return {constant:entry.constant ?? true,enabled:entry.enabled ?? true,selective:entry.selective ?? true,
       position:entry.position ?? 'before_char',depth:entry.depth ?? 4,order:entry.order ?? 100,
       keys:[...(entry.keys ?? [])],secondaryKeys:[...(entry.secondaryKeys ?? entry.secondary_keys ?? [])],
+      // Preserve the shape of legacy packs. Missing switches inherit the same
+      // defaults as native entries, while explicit false and null are distinct.
+      ...(entry.selectiveLogic!==undefined ? {selectiveLogic:entry.selectiveLogic} : {}),
+      ...(entry.caseSensitive!==undefined ? {caseSensitive:entry.caseSensitive} : {}),
+      ...(entry.matchWholeWords!==undefined ? {matchWholeWords:entry.matchWholeWords} : {}),
+      ...(entry.outletName!==undefined ? {outletName:entry.outletName} : {}),
       ...(entry.category!==undefined ? {category:entry.category} : {})};
+  }
+  function requireOutlet(meta?:EntryMeta){
+    if(meta?.position==='outlet' && !meta.outletName?.trim())fail('缺少出口名','outlet');
   }
   function builtins():readonly AuthoringPreset[] {
     const createdAt='2026-01-01T00:00:00.000Z';
@@ -208,31 +223,28 @@
     const guards=pairs.filter(p=>p.to.includes(p.from)).map(({to})=>({from:to,to}));
     return app.TAWritingReferences.replaceNames(source,[...guards,...pairs]);
   }
-  function nameResidues(source:string,names:string[],replacements:Pair[],limit:number){
+  function nameResidues(source:string,names:string[],replacements:Pair[],limit=128){
     const pairs=mappings(replacements);
     const allowed=new Set(pairs.filter(p=>p.from===p.to).map(p=>p.from));
-    const rows=names.filter(from=>!allowed.has(from)).map(from=>({from,to:''}));
+    const rows=[...new Set(names)].filter(from=>from && !allowed.has(from)).map(from=>({from,to:''}));
     if(!rows.length || !source || limit<=0)return [];
-    // Only shield targets containing their own source. A→B and B→C must
-    // still flag the intermediate B. Keep UTF-16 positions in the source.
+    // Scan the uncut source. A completed target shields only names entirely
+    // inside it, never a longer name that crosses either edge of the target.
     const targets=pairs.filter(p=>p.to.includes(p.from)).map(p=>p.to);
+    if(!targets.length)return app.TAWritingReferences.scanOldNames(source,rows,limit);
     const hits:Hit[]=[];
-    let offset=0;
-    function inspect(end:number){
-      if(end<=offset)return;
-      for(const {from,start,end:to} of app.TAWritingReferences.scanOldNames(source.slice(offset,end),rows,limit-hits.length))
-        hits.push({from,start:start+offset,end:to+offset});
-    }
-    if(targets.length){
-      const pattern=targets.sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')).join('|');
-      for(const match of source.matchAll(new RegExp(pattern,'gu'))){
-        inspect(match.index);
-        if(hits.length>=limit)return hits;
-        offset=match.index+match[0].length;
+    for(const {from} of rows){
+      if(hits.length>=limit)break;
+      const guards:{target:string;offset:number}[]=[];
+      for(const target of targets){
+        for(let offset=target.indexOf(from);offset>=0;offset=target.indexOf(from,offset+1))guards.push({target,offset});
+      }
+      for(let start=source.indexOf(from);start>=0 && hits.length<limit;start=source.indexOf(from,start+1)){
+        if(!guards.some(({target,offset})=>start>=offset && source.startsWith(target,start-offset)))
+          hits.push({from,start,end:start+from.length});
       }
     }
-    inspect(source.length);
-    return hits;
+    return hits.sort((a,b)=>a.start-b.start || b.end-a.end);
   }
   // Direct callers can pass an unedited preview straight to apply(). Panel
   // edits always supply their current mappings, including an emptied field.
@@ -261,11 +273,11 @@
       adaptedKeys:result.adaptedKeys.map(replace),adaptedSecondaryKeys:result.adaptedSecondaryKeys.map(replace)};
     return preview(preset,updated,kind,pairs);
   }
-  function request(preset:AuthoringPreset,options:AdaptOptions,pairs:Pair[]) {
+  function request(preset:AuthoringPreset,options:AdaptOptions,pairs:Pair[],targetField?:PresetCardField) {
     const {card,book,references}=options;
     if(!card || !card.name?.trim())return fail('请先选择目标角色卡。','card');
     // Keep local notes, images, file links, private IDs and native metadata off the wire.
-    const {name,category,targetField,entryMeta,content,sourceNames}=preset;
+    const {name,category,entryMeta,content,sourceNames}=preset;
     const targetKind=options.targetKind ?? preset.targetKind;
     return {
       card:{name:card.name,...Object.fromEntries(fields.filter(key=>card[key]).map(key=>[key,card[key]]))},
@@ -280,11 +292,14 @@
     options.signal?.throwIfAborted();
     if(!valid(preset) || !['ai','local'].includes(options.mode ?? 'local'))return fail(invalid);
     const pairs=mappings(options.replacements ?? []),kind=options.targetKind ?? preset.targetKind;
+    if(!['character_field','world_entry'].includes(kind) ||
+       (options.targetField!==undefined && !fields.includes(options.targetField)))return fail(invalid);
+    const targetField=kind==='character_field' ? options.targetField ?? preset.targetField : undefined;
     const keys=preset.entryMeta?.keys ?? [],secondary=preset.entryMeta?.secondaryKeys ?? [];
     const replace=(s:string)=>replaceNames(s,pairs);
     let result:Adapted;
     if(options.mode==='ai'){
-      const input=request(preset,options,pairs);
+      const input=request(preset,options,pairs,targetField);
       // This is deliberately resolved from the chosen destination only. The
       // captured preset, its source names and any reference book own no consent.
       const memory=options.followMemory && options.card
@@ -296,7 +311,7 @@
       result=validate(raw);
       if(!result.adaptedKeys.length && keys.length)result.adaptedKeys=keys.map(replace);
     }else result={summary:'',adaptedContent:replace(preset.content),adaptedKeys:keys.map(replace),notes:''};
-    const copy={...result,adaptedName:replace(preset.name),adaptedSecondaryKeys:secondary.map(replace)};
+    const copy={...result,...(targetField?{targetField}:{}),adaptedName:replace(preset.name),adaptedSecondaryKeys:secondary.map(replace)};
     return preview(preset,copy,kind,pairs);
   }
 
@@ -315,6 +330,7 @@
   }
   async function save(preset:AuthoringPreset,expected?:AuthoringPreset):Promise<Receipt> {
     if(!valid(preset) || reserved(preset.id))return fail(invalid);
+    requireOutlet(preset.entryMeta);
     const rows=app.TAUI.state.lib.authoringPresets,live=store().byId(rows,preset.id);
     if(expected ? !matches(live,expected) : live)return fail(stale,'stale');
     const row=structuredClone(preset);
@@ -340,10 +356,11 @@
     if(!valid(preset) || !text(result.adaptedContent,limits.content) ||
        !['character_field','world_entry'].includes(to.targetKind))return fail(invalid);
     const lib=app.TAUI.state.lib,isCard=to.targetKind==='character_field';
-    const kind=isCard?'characters':'worldBooks',field=to.targetField ?? preset.targetField;
+    const kind=isCard?'characters':'worldBooks',field=to.targetField ?? result.targetField ?? preset.targetField;
+    if(!isCard)requireOutlet(preset.entryMeta);
     const live=isCard?store().byId(lib.characters,to.cardId):store().byId(lib.worldBooks,to.bookId);
     if(!live)return fail(isCard?'请先选择目标角色卡。':'请先选择目标世界书。','target');
-    if(isCard && (!field || !fields.includes(field)))return fail(invalid);
+    if(isCard && (!field || !fields.includes(field) || (result.targetField && field!==result.targetField)))return fail(invalid);
     if(isCard && (app.TAWorkLocks?.locked(live as Card,field!) || (live as Card).lockedFields?.includes(field!)))return fail(locked,'locked');
     if(!matches(live,to.expected))return fail(stale,'stale');
     if(!isCard && (!text(result.adaptedName,1024) || !strings(result.adaptedKeys) || !strings(result.adaptedSecondaryKeys)))return fail(invalid);

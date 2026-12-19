@@ -1413,7 +1413,7 @@
       ],
     });
     if (answer !== 'yes') return;
-    try { await commitLibrary(TAStore.normalize(TAStore.demoLibrary()),[],false,null,{resetWorldEditors:true}); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
+    try { await commitLibrary(TAStore.normalize(TAStore.demoLibrary()),[],false,null,{resetWorldEditors:true,fileBinding:{reset:true}}); } catch(error) { toast(root.TAI18n.t(error.message),{kind:'error'}); return; }
     root.TAIntegrityPanel?.resetUndo();
     toast('已载入听雨楼示例');
     renderStage();

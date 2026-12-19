@@ -128,12 +128,12 @@
     return data;
   }
 
-  function readChara(buffer) {
+  function readChara(buffer, edition = '') {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     const chunks = parseChunks(bytes);
     const texts = chunks.filter((chunk) => chunk.type === 'tEXt' || chunk.type === 'iTXt');
-    const preferred = texts.find((chunk) => keywordOf(chunk).toLowerCase() === 'ccv3')
-      || texts.find((chunk) => keywordOf(chunk).toLowerCase() === 'chara');
+    const find = name => texts.find(chunk => cardKeyword(chunk) === name);
+    const preferred = edition ? find(edition) : find('ccv3') || find('chara');
     if (!preferred) return null;
     const raw = textOf(preferred).trim();
     if (!raw) return null;

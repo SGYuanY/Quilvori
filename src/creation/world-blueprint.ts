@@ -17,6 +17,7 @@
     order:number; length:Size; summary:string};
   type Row = Spec & {
     id:Id; selected:boolean; enabled:boolean; secondaryKeys:string[]; selective:boolean; outletName:string;
+    selectiveLogic:number; caseSensitive:boolean|null; matchWholeWords:boolean|null;
     source:'ai_write'|'verbatim'|'inherit'|'preset'; sourceBookId:Id|null; sourceEntryId:Id|null; referenceId:Id|null;
     presetId:Id|null; adaptMode:'local'|'ai'; replacements:Pair[]; sourceNames:string[];
     modelMode:'default'|'single'|'relay'; profileId:string; polishProfileId:string; instruction:string;
@@ -105,12 +106,17 @@
     requireValue((project.cardId===null || card) && (project.bookId===null || book),stale);
     return {card,book};
   }
+  function triggerSettings({selectiveLogic=0,caseSensitive=null,matchWholeWords=null,outletName=''}:LibraryEntry){
+    requireValue([0,1,2,3].includes(selectiveLogic) && text(outletName) &&
+      [caseSensitive,matchWholeWords].every(v=>v===null || typeof v==='boolean'));
+    return {selectiveLogic,caseSensitive,matchWholeWords,outletName};
+  }
   function row(input:Partial<Row>={}):Row {
     return {
       id:input.id ?? store().uid('slot'),selected:input.selected!==false,
       category:input.category ?? '',comment:input.comment ?? '',constant:input.constant===true,
       keys:[...input.keys ?? []],secondaryKeys:[...input.secondaryKeys ?? []],
-      enabled:input.enabled!==false,selective:input.selective===true,outletName:input.outletName ?? '',
+      enabled:input.enabled!==false,selective:input.selective!==false,...triggerSettings(input),
       position:input.position ?? 'before_char',depth:input.depth ?? 4,order:input.order ?? 100,
       length:input.length ?? 'standard',summary:input.summary ?? '',source:input.source ?? 'ai_write',
       sourceBookId:input.sourceBookId ?? null,sourceEntryId:input.sourceEntryId ?? null,
@@ -141,10 +147,10 @@
       materials:app.TAWritingSourceSession.snapshot(input.materials ?? []),
       rows:input.rows?.map(row) ?? skeletons()[0]!.rows};
   }
-  function metadata(e:LibraryEntry){
+  function metadata(e:LibraryEntry,defaultSelective=false){
     return {category:e.category ?? '',constant:!!e.constant,position:e.position ?? 'before_char',
       depth:e.depth ?? 4,order:e.order ?? 100,keys:[...e.keys ?? []],secondaryKeys:[...e.secondaryKeys ?? e.secondary_keys ?? []],
-      enabled:e.enabled!==false,selective:!!e.selective,outletName:e.outletName ?? ''};
+      enabled:e.enabled!==false,selective:e.selective ?? defaultSelective,...triggerSettings(e)};
   }
   function extract(library:Library,bookId:Id){
     const book=store().byId(library.worldBooks,bookId);
@@ -157,7 +163,8 @@
   function attachPreset(slot:Row,preset:Preset,card?:Card){
     requireValue(!slot.locked && slot.state!=='running',locked);
     const sourceNames=[...preset.sourceNames];
-    Object.assign(slot,{...preset.entryMeta?metadata(preset.entryMeta):{},source:'preset',presetId:preset.id,
+    // Old presets default to selective, while an unflagged native entry does not.
+    Object.assign(slot,{...preset.entryMeta?metadata(preset.entryMeta,true):{},source:'preset',presetId:preset.id,
       comment:slot.comment || preset.name,sourceNames,
       replacements:sourceNames.map(from=>({from,to:card?.name ?? ''}))});
   }
@@ -197,9 +204,12 @@
   }
   function pinFor(p:Project,lib:Library,id:Id|null){
     if(!validId(id))return;
-    const attached=store().byId(p.materials,id),doc=store().byId(lib.writingReferences,id);
-    if(!attached)return doc && selectDocument(doc,'verbatim');
+    // The source ID can outlive its selection on a completed row. Only an
+    // explicit selection can authorize inserting the entire document again.
+    const attached=store().byId(p.materials,id);
+    if(!attached)return;
     if(app.TAWritingReferences.isPin(attached))return attached;
+    const doc=store().byId(lib.writingReferences,id);
     // A row can explicitly promote an ordinary selection. Retain its exact
     // selected passages, and recover spacing only from the same source edition.
     const parts=doc && doc.edition===attached.edition
@@ -349,8 +359,9 @@
   function errorMessage(e:unknown){
     return object(e) && filled(e.message) ? e.message : invalid;
   }
-  function authError(e:unknown){
-    return object(e) && (e.code==='auth-failed' || e.code==='missing-key' ||
+  const fatalCodes=new Set(['auth-failed','missing-key','invalid-key','no-endpoint','no-model','profile-missing']);
+  function connectionError(e:unknown){
+    return object(e) && (e.connectionPreflight===true || (text(e.code) && fatalCodes.has(e.code)) ||
       [e.httpStatus,e.status,e.statusCode,e.code].some(n=>n===401 || n===403 || n==='401' || n==='403'));
   }
   function queue(p:Project,library:()=>Library,change:(r?:Row)=>void=()=>{}){
@@ -441,7 +452,7 @@
           if(usable)r.warning=errorMessage(e);
           else r.error=errorMessage(e);
         }
-        if(authError(e) || p.owner!==owner())stop();
+        if(connectionError(e) || p.owner!==owner())stop();
       }finally{
         change(r);
       }
@@ -598,6 +609,7 @@
     const lib=app.TAUI.state.lib,{book,card}=targets(p,lib),selected=p.rows.filter(r=>r.selected);
     requireValue(selected.length && selected.every(r=>r.state==='done' && filled(r.comment) && filled(r.content) && validSpec(r)),
       '请先完成勾选条目的正文和标题。');
+    requireValue(selected.every(r=>r.position!=='outlet' || filled(r.outletName)),'缺少出口名');
     requireValue(!selected.some(r=>r.source==='preset' && residues(r).length),'请先处理预设中残留的旧名。');
     const ids=new Set(book?.entries.map(e=>store().idKey(e.id)));
     const entries=selected.map(r=>{

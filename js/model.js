@@ -932,7 +932,10 @@
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     checkConnection(expected,true);
-    providers.validateConnection(config);
+    // Distinguish a local configuration failure from the same diagnostic on
+    // an individual response (for example, malformed JSON in a blueprint).
+    try { providers.validateConnection(config); }
+    catch (error) { throw Object.assign(error,{connectionPreflight:true}); }
     const nativeGemini = config.protocol === 'gemini';
     const record = {
       id: root.crypto?.randomUUID?.() || `task_${++sequence}_${Date.now()}`,
@@ -1064,7 +1067,7 @@
       retainRequest(record,messages,opts,filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
-      if (record.errorCode==='incomplete-output' && /^(?:length|max_(?:output_)?tokens)$/i.test(record.stopReason || '')) {
+      if (record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason)) {
         const limit=tr('回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。');
         const action=record.recovery?.round<2 ? tr('可一键续写，或查看本次原稿。') :
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
@@ -1521,7 +1524,7 @@
     return {providerId,provider:providers.providerLabel(providers.getProvider(providerId)),protocol,models,
       selectedModel:protocol==='gemini'?geminiModelId(model):model};
   }
-  async function countTokens(messages, {signal} = {}) {
+  async function countTokens(messages, {signal,preserveOrder=false} = {}) {
     const available = tokenCountAvailability();
     if (!available.ok) return available;
     const config = load(), controller = new AbortController();
@@ -1535,7 +1538,7 @@
       messages=checkedMessages(messages);
       images=messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(part=>part.type==='image'):[]);
       providers.validateConnection(config);
-      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config);
+      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config,preserveOrder);
       if (!body) return {ok:true,tokens:0};
       const response=await providers.request(config,url,{method:'POST',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

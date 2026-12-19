@@ -18,7 +18,9 @@
   }
   function keepReferences(before,next) {
     const state=ui().state;
-    const refs=[...(state.lib.quickReplySets || []).map(set=>set.workSource),state.replyReference];
+    const refs=(state.lib.quickReplySets || []).map(set=>set.workSource);
+    // Automatic scope keeps the previous checkbox selection only for the editor.
+    if(state.replyReference && state.replyReference.scope!=='relevant')refs.push(state.replyReference);
     for(const reference of refs){
       if(!root.TAStore.sameId(reference?.bookId,before.id))continue;
       for(const id of reference.entryIds || []){
@@ -36,6 +38,7 @@
   async function save(before,old,value,updated,reason,fileChanges=[],verifiedDownload) {
     const current=agreed(before), lib=ui().state.lib;
     const record=value ? {...value,stamp:root.TAStore.uid('link')} : null;
+    if(record && updated)record.stickerPackId=root.TAStore.idKey(updated.stickerPackId) ?? null;
     const worldSync={id:current.id,expected:old?.stamp ?? null,next:record,verifiedDownload};
     if(updated && (!core().same(current,updated) || fileChanges.length)){
       keepReferences(current,updated);
@@ -68,6 +71,7 @@
   function context(record,file) {
     return {mode:file.target?'desktop':'web',name:file.name,target:file.target ?? null,...(file.slot?{slot:file.slot}:{}),
       base:record?.base ?? null,hash:record?.hash ?? null,checkedAt:record?.checkedAt ?? null,
+      ...(record?.stickerPackId!==undefined?{stickerPackId:record.stickerPackId}:{}),
       lastWrite:record?.lastWrite ?? null,needsVerify:record?.needsVerify ?? false,nativeFields:record?.nativeFields===true};
   }
   function confirmed(record,file) {
@@ -178,8 +182,8 @@
     let document;
     return exportWork('worldBooks',before,record,options,()=>{
       const data=root.TAFormats.bookToWorldInfo(book);
-      const pack=root.TAStore.byId(ui().state.lib.stickerPacks,book.stickerPackId);
-      if(pack)data.stickerPack=pack.name;
+      const name=core().stickerName(book);
+      if(name!==undefined)data.stickerPack=name;
       document=core().validate(JSON.parse(JSON.stringify(data)));
       return new TextEncoder().encode(JSON.stringify(document,null,2));
     },()=>agreed(before),result=>save(before,record,confirmed(null,{...result,document}),book,'同步世界书前'));
@@ -220,11 +224,12 @@
     agreed(before);
     const verificationMismatch=!!(record?.needsVerify && !base);
     return {before,record,file,message:verificationMismatch?'sync.awaitDownload':message,verificationMismatch,
-      plan:core().review(base,before,file.document,file.name),base};
+      plan:core().review(base,before,file.document,file.name,record?.stickerPackId),base,stickerName:core().stickerName(before)};
   }
   async function apply(view,choices) {
     const {before,record,file,plan}=view;
     agreed(before);
+    if(view.stickerName!==core().stickerName(before))throw fault('sync.staleWork');
     if(record?.needsVerify && (!record.downloadHash || record.downloadHash!==await root.TAFileSync.jsonHash(file.document)))throw fault('sync.awaitDownload');
     const verifiedDownload=record?.needsVerify?record.downloadHash:undefined;
     const result=core().resolve(plan,choices);
@@ -275,7 +280,7 @@
       return {finished:true,message:'sync.restored'};
     }
     let compatible=applied && await workHash(before)===job.expectedWork;
-    if(compatible && !record.nativeFields && usesLegacyAliases(file.document) && core().hasLocalChanges(file.document,job.book,file.name))compatible=false;
+    if(compatible && !record.nativeFields && usesLegacyAliases(file.document) && core().hasLocalChanges(file.document,job.book,file.name,record.stickerPackId))compatible=false;
     if(compatible){
       try {keepReferences(before,job.book);}
       catch(error){if(error.code!=='sync.referenced')throw error;compatible=false;}

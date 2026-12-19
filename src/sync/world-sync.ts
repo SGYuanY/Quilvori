@@ -22,7 +22,16 @@
     hasStoryGate(extensions: Slot): boolean;
     closeStoryGate(row: Obj, embedded: boolean): Obj;
   }
-  const formats = () => (globalThis as unknown as {TAFormats: Formats}).TAFormats;
+  const app = globalThis as unknown as {
+    TAFormats: Formats;
+    TAStore?: {byId(rows: Obj[] | undefined,id: Slot): Obj | null; idKey(id: Slot): string | undefined};
+    TAUI?: {state: {lib: {stickerPacks?: Obj[]}}};
+  };
+  const formats = () => app.TAFormats;
+  function stickerName(book: Book): string | undefined {
+    const name = app.TAStore?.byId(app.TAUI?.state?.lib?.stickerPacks,book.stickerPackId)?.name;
+    return typeof name === 'string' && name.trim() ? name : undefined;
+  }
   const clone = (globalThis as unknown as {structuredClone<T>(value: T): T}).structuredClone;
   const messages = {
     'sync.format': 'Choose a standalone SillyTavern world-book JSON with an entries dictionary.',
@@ -214,12 +223,14 @@
     for (const [uid,row] of current) if (!old.has(uid) && !seen.has(uid)) merged.push(row);
     return {...overlay(without(raw,['entries']),without(before,['entries']),without(after,['entries'])) as Obj,entries:merged};
   }
-  function project(raw: World, local: Book, filename: string, first: boolean): World {
+  function project(raw: World, local: Book, filename: string, first: boolean, priorPackId?: string | null): World {
     const imported = read(raw,filename), previous = formats().bookToWorldInfo(imported);
-    const wanted = formats().bookToWorldInfo(local);
-    // The editor writes the pack's display name alongside World Info. Its
-    // local relationship is an ID, not an authored removal of this wire field.
-    if (local.stickerPackId != null && typeof raw.stickerPack === 'string') wanted.stickerPack = raw.stickerPack;
+    const wanted = formats().bookToWorldInfo(local), name = stickerName(local);
+    // An imported name can outlive the local pack. Only an explicit change
+    // of binding should remove that fallback, including a deliberate unlink.
+    if (name !== undefined) wanted.stickerPack = name;
+    else if (priorPackId !== undefined && priorPackId !== (app.TAStore?.idKey(local.stickerPackId) ?? null)) delete wanted.stickerPack;
+    else if (typeof raw.stickerPack === 'string') wanted.stickerPack = raw.stickerPack;
     const result = overlay(without(raw,['entries','originalData']),without(previous,['entries','originalData']),
       without(wanted,['entries','originalData'])) as Obj;
     const entries: Record<string,Obj> = {};
@@ -331,16 +342,16 @@
     }
     return rows;
   }
-  function review(baseInput: unknown, library: Book, diskInput: unknown, filename = ''): Plan {
+  function review(baseInput: unknown, library: Book, diskInput: unknown, filename = '', priorPackId?: string | null): Plan {
     const base = baseInput == null ? null : clone(validate(baseInput));
     const disk = clone(validate(diskInput));
     const book = libraryWithUids(library,base,disk);
-    const local = project(base || disk,book,filename,!base);
+    const local = project(base || disk,book,filename,!base,priorPackId);
     return {filename,library:book,local,disk,rows:compare(base,local,disk,filename)};
   }
-  function hasLocalChanges(baseInput: unknown, library: Book, filename = ''): boolean {
+  function hasLocalChanges(baseInput: unknown, library: Book, filename = '', priorPackId?: string | null): boolean {
     const base = validate(baseInput);
-    return !same(base,project(base,libraryWithUids(library,base,base),filename,false));
+    return !same(base,project(base,libraryWithUids(library,base,base),filename,false,priorPackId));
   }
   function setAt(document: World, path: Path, value: Slot): void {
     if (!path.length) fail('sync.format');
@@ -361,6 +372,12 @@
     const previous = byUid(before), current = byUid(after), authored = byUid(plan.library);
     const ids = new Set(plan.library.entries.map(entry => String(entry.id)));
     const book = overlay(without(plan.library,['entries']),without(before,['entries','source']),without(after,['entries','source'])) as Obj;
+    // Keep an imported fallback in step. Otherwise a later unlink can
+    // resurrect the old name from stBookFields on the next comparison.
+    if (object(book.stBookFields) && Object.hasOwn(book.stBookFields,'stickerPack')) {
+      book.stBookFields = {...book.stBookFields};
+      assign(book.stBookFields,'stickerPack',document.stickerPack);
+    }
     // The file owns public credit only. A missing credit must not remove the
     // original import URL or fingerprint used to recognize a locally edited copy.
     if (!same(before.source,after.source)) {
@@ -429,5 +446,5 @@
     for (const row of Object.values(document.entries)) formats().closeStoryGate(row,false);
     return {document,book:clone(materialize(plan,document))};
   }
-  Object.assign(globalThis,{TAWorldSync:{review,resolve,validate,hasLocalChanges,same}});
+  Object.assign(globalThis,{TAWorldSync:{review,resolve,validate,hasLocalChanges,same,stickerName}});
 })();
