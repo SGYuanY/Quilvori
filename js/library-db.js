@@ -3,6 +3,7 @@
   'use strict';
   const headKey = 'current', undoKey = 'previous', archiveKey = 'migration', checkpointKey = 'recoveryCheckpoint';
   const format = 'records-v1', records = 'libraryRecords', layoutKey = 'layout';
+  const sessions='creationSessions';
   const liveName='quilvori-library';
   const rehearsalName=name=>typeof name==='string' && /^quilvori-rehearsal-v1-[0-9a-f]{32}$/.test(name);
   const payloadFields = new Map([['assets','dataUrl'],['chats','messages'],['stickerPacks','stickers']]);
@@ -58,10 +59,17 @@
   }
   async function open(name=liveName) {
     // Older clients do not track independent draft/history writes during backup reviews.
-    const req = indexedDB.open(name,6);
+    const req = indexedDB.open(name,7);
     let blocked = false;
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = event => {
       const db = req.result;
+      if(!db.objectStoreNames.contains(sessions)){
+        const table=db.createObjectStore(sessions,{keyPath:'id'});
+        for(const key of ['updatedAt','status','kind'])table.createIndex(key,key);
+      }
+      // A v6 profile already owns all seven original stores. In particular
+      // some legacy file-grant tables deliberately have no target index.
+      if(event.oldVersion>=6)return;
       const control=db.objectStoreNames.contains('library')?req.transaction.objectStore('library'):db.createObjectStore('library');
       // Non-unique indexes also expose colliding grants from previous versions for explicit repair.
       for(const key of ['target','slot'])if(!control.indexNames.contains(key))control.createIndex(key,key);
@@ -501,6 +509,106 @@
     const identity=libraryIdentity;
     return enqueue(()=>operation(head=>head?.seq===currentRevision && headIdentity(head)===identity));
   }
+  // Session drafts never enter the manuscript store. In a legacy browser
+  // where IndexedDB is absent keep just a live-window copy, scoped to its owner.
+  const temporarySessions=new Map();
+  let temporaryOwner;
+  function temporary(){
+    if(root.indexedDB)throw unavailable();
+    const owner=root.TAStore.legacyIdentity?.();
+    if(owner!==temporaryOwner){temporarySessions.clear();temporaryOwner=owner;}
+    return temporarySessions;
+  }
+  function sessionConflict(){
+    return Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+  }
+  function sessionRow(row,owner,summary=false){
+    if(!row)return null;
+    const {localOwner,...value}=row;
+    // A replacement without session data keeps the author's old conversations.
+    // A reused numeric work ID in the new library must not acquire their memory.
+    if(localOwner!=null && localOwner!==owner){
+      value.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
+      if(value.blueprint)value.blueprint={...value.blueprint,cardId:null,bookId:null};
+    }
+    if(!summary)return value;
+    const {id,kind,status,title,brief,pinned,boundWorks,updatedAt}=value;
+    return {id,kind,status,title,brief,pinned,boundWorks,updatedAt};
+  }
+  async function listCreationSessions({summary=false}={}){
+    if(!activeDatabase)return Array.from(temporary().values(),row=>sessionRow(structuredClone(row),null,summary));
+    const owner=libraryIdentity,tx=activeDatabase.transaction(['library',sessions]),rows=[];
+    const [head]=await Promise.all([request(tx.objectStore('library').get(headKey)),
+      eachRecord(tx.objectStore(sessions).index('updatedAt'),null,(_,row)=>rows.push(sessionRow(row,owner,summary)))]);
+    if(headIdentity(head)!==owner || owner!==libraryIdentity)throw conflict();
+    return rows.reverse();
+  }
+  async function getCreationSession(id){
+    const key=root.TAStore.idKey(id);
+    if(key===undefined)return null;
+    if(!activeDatabase)return sessionRow(structuredClone(temporary().get(key)),null);
+    const owner=libraryIdentity,tx=activeDatabase.transaction(['library',sessions]);
+    const [head,row]=await Promise.all([request(tx.objectStore('library').get(headKey)),request(tx.objectStore(sessions).get(key))]);
+    if(headIdentity(head)!==owner || owner!==libraryIdentity)throw conflict();
+    return sessionRow(row,owner);
+  }
+  function changeSession(key,row,expected){
+    const check=before=>{
+      if(expected!==undefined && (before?.updatedAt ?? null)!==expected)throw sessionConflict();
+    };
+    if(!activeDatabase){
+      const table=temporary();
+      if(key===undefined){
+        const ids=Array.from(table.values()).filter(r=>r.status==='adopted').map(r=>r.id);
+        for(const id of ids)table.delete(id);
+        return ids;
+      }
+      check(table.get(key));
+      if(!row)return table.delete(key);
+      table.set(key,structuredClone(row));return row;
+    }
+    return enqueueDraftWrite(valid=>new Promise((resolve,reject)=>{
+      const tx=activeDatabase.transaction(['library',sessions],'readwrite'),table=tx.objectStore(sessions);
+      let failure,result;
+      const abort=error=>{failure=error;tx.abort();};
+      tx.onabort=()=>reject(storageError(failure || tx.error));
+      tx.oncomplete=()=>resolve(result);
+      const head=tx.objectStore('library').get(headKey);
+      head.onsuccess=()=>{
+        if(!valid(head.result)){abort(conflict());return;}
+        const read=key===undefined?table.index('status').getAllKeys('adopted'):table.get(key);
+        read.onsuccess=()=>{
+          try{
+            if(key===undefined){
+              result=read.result;
+              if(!result.length)return;
+              for(const id of result)table.delete(id);
+            }else{
+              check(read.result);
+              if(row){table.put({...row,localOwner:libraryIdentity});result=row;}
+              else{
+                result=!!read.result;
+                if(!result)return;
+                table.delete(key);
+              }
+            }
+            touchWork(tx);
+          }catch(error){abort(error);}
+        };
+      };
+    }));
+  }
+  async function saveCreationSession(value,expectedUpdatedAt){
+    const row=root.TACreationSessions.normalize(value);
+    return changeSession(row.id,row,expectedUpdatedAt);
+  }
+  async function deleteCreationSession(id,expectedUpdatedAt){
+    const key=root.TAStore.idKey(id);
+    return key===undefined?false:changeSession(key,null,expectedUpdatedAt);
+  }
+  async function clearArchivedCreationSessions(){
+    return changeSession(undefined);
+  }
   async function replacementGuard() {
     if(!activeDatabase)throw new Error('完整工作状态需要 IndexedDB');
     // Replacement can repair malformed auxiliary records. Only the commit guards are needed.
@@ -509,23 +617,26 @@
     if((head?.seq??0)!==expected)throw conflict();
     return {token:token??null,state:null};
   }
-  async function workingState(withLibrary=false,allowDetached=false) {
+  async function workingState(withLibrary=false,allowDetached=false,{includeSessions=false}={}) {
     const db=activeDatabase;
     if(!db)throw new Error('完整工作状态需要 IndexedDB');
-    return readWorkingState(db,currentRevision,withLibrary,allowDetached);
+    return readWorkingState(db,currentRevision,withLibrary,allowDetached,withLibrary || allowDetached,includeSessions);
   }
-  async function readWorkingState(db,expected,withLibrary,allowDetached=false,includeFiles=withLibrary || allowDetached) {
+  async function readWorkingState(db,expected,withLibrary,allowDetached=false,includeFiles=withLibrary || allowDetached,includeSessions=false) {
     const names=['library','drafts','creationRecords','versions','versionLimits'];
     if(withLibrary)names.push(records);
+    if(includeSessions)names.push(sessions);
     const tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
-    const [head,token,drafts,versions,model,keys,limits,parts,files]=await Promise.all([
+    const [head,token,drafts,versions,model,keys,limits,parts,files,history]=await Promise.all([
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
       request(policies.getAllKeys()),request(policies.getAll()),withLibrary?request(tx.objectStore(records).getAll()):null,
       includeFiles?syncData(ctrl,false):null,
+      includeSessions?request(tx.objectStore(sessions).getAll()):null,
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
-    const work=root.TAWorkBackup.normalize({drafts,versions,records:model.filter(row=>!row.localRecovery),limits:keys.map((key,i)=>{
+    const work=root.TAWorkBackup.normalize({drafts,versions,records:model.filter(row=>!row.localRecovery),
+      ...(history?{creationSessions:history.map(row=>sessionRow(row,headIdentity(head)))}:{}),limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
     })});
     return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,
@@ -533,7 +644,7 @@
   }
   // The preview worker reads the same committed revision as the window. It
   // never creates, upgrades, migrates or attaches the daily database.
-  async function previewBaseline(expected,includeLibrary,includeWork) {
+  async function previewBaseline(expected,includeLibrary,includeWork,{includeSessions=false}={}) {
     let db=activeDatabase;
     if(!db){
       try{
@@ -544,7 +655,7 @@
     }
     try{
       if(includeWork){
-        try{return await readWorkingState(db,expected,includeLibrary,false,false);}
+        try{return await readWorkingState(db,expected,includeLibrary,false,false,includeSessions);}
         catch{/* A verified library can still be replaced when its old working records are damaged. */}
       }
       const tx=db.transaction(includeLibrary?['library',records]:['library']),control=tx.objectStore('library');
@@ -554,11 +665,16 @@
       return {token:token??null,state:null,library:rows?unpack(rows):null,damagedWork:includeWork};
     }finally{if(db!==activeDatabase)db.close();}
   }
-  function restoreWork(tx,transfer) {
+  function restoreWork(tx,transfer,owner) {
     const history=root.TAHistory, state=transfer.data;
     for(const name of ['drafts','creationRecords',...history.tables])tx.objectStore(name).clear();
     for(const row of state.drafts)tx.objectStore('drafts').add(row);
     for(const row of state.records)tx.objectStore('creationRecords').add(row);
+    if(state.creationSessions!==undefined){
+      const table=tx.objectStore(sessions);
+      table.clear();
+      for(const row of state.creationSessions)table.add({...root.TACreationSessions.normalize(row),localOwner:owner});
+    }
     // Source sequence numbers are device-local. Fresh keys also invalidate previously opened comparisons.
     history.append(tx,state.versions,false);
     for(const row of state.limits)tx.objectStore('versionLimits').put(row.keep,row.key);
@@ -571,6 +687,7 @@
     if (clear || transfer || snapshots.length || importSnapshots.length || options.restore) tables.push(...history.tables);
     if (clear || transfer || draft) tables.push('drafts');
     if (clear || transfer) tables.push('creationRecords');
+    if (clear || transfer?.data.creationSessions!==undefined) tables.push(sessions);
     return new Promise((resolve,reject) => {
       const tx=db.transaction(tables,'readwrite'),control=tx.objectStore('library'),parts=tx.objectStore(records);
       let failure;
@@ -622,14 +739,14 @@
             if(trash?.add)addTrash(control,trash.add);
             else if(trash)removeTrash(control,trash.remove,abort);
             const boundary=batch.full || transfer || clear || draft || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
-            control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,
-              identity:options.identity ?? headIdentity(old) ?? root.TAStore.uid('library')},headKey);
+            const identity=options.identity ?? headIdentity(old) ?? root.TAStore.uid('library');
+            control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,identity},headKey);
             if (archive) control.put(archive,archiveKey);
             if (draft) root.TAStudioDrafts.writeTo(tx.objectStore('drafts'),draft,abort);
-            if (transfer) restoreWork(tx,transfer);
+            if (transfer) restoreWork(tx,transfer,identity);
             if (clear) {
               control.put(epoch,'creationEpoch'); control.delete(archiveKey);
-              for (const name of [...history.tables,'drafts','creationRecords']) tx.objectStore(name).clear();
+              for (const name of [...history.tables,'drafts','creationRecords',sessions]) tx.objectStore(name).clear();
             }
             if (importSnapshots.length) history.appendImported(tx,importSnapshots,snapshots,abort);
             else if (snapshots.length) history.append(tx,snapshots);
@@ -675,7 +792,7 @@
       const transfer=state ? root.TAWorkBackup.transfer({token:null},state,'replace') : null;
       const revision=await commit(db,0,pack(library),{transfer,syncHints,fileBinding:{reset:true},undo:'discard'});
       beforeReadback();
-      return await readWorkingState(db,revision,true);
+      return await readWorkingState(db,revision,true,false,true,state?.creationSessions!==undefined);
     }finally{db.close();}
   }
   async function adapt() {
@@ -906,6 +1023,7 @@
     root.TAUI.mount(views,loaded);
   }
   root.TALibraryDB={start,workingState,readCommittedLibrary,previewBaseline,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
+    listCreationSessions,getCreationSession,saveCreationSession,deleteCreationSession,clearArchivedCreationSessions,
     reviewEdits,replacementGuard,assertCurrent,touchWork,enqueueDraftWrite,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

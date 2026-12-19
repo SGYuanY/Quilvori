@@ -87,7 +87,9 @@
         <nav aria-label="${esc(tr('新手上手指南'))}">${[
           ['studio.html?tool=create-kit','新建一套完整角色卡'],['regex.html?tool=status-builder','搭建花式状态栏'],
           ['characters.html?tool=lore-extractor','长文本一键拆卡'],['characters.html?tool=publish-kit','打包发卡与宣传图'],
-        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}</nav>
+        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}
+          <button type="button" data-collection-image aria-haspopup="dialog">${esc(tr('AI 绘卷与批量表情'))} ${icon('arrow')}</button>
+        </nav>
       </details>
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
@@ -97,6 +99,8 @@
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
     const guide=host.querySelector('[data-starter-guide]');
+    const images=guide.querySelector('[data-collection-image]');
+    images.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener:images});
     guide.ontoggle=()=>{if(guide.isConnected && root.TAI18n.prefs.hideStarterGuide===guide.open)root.TAI18n.save({hideStarterGuide:!guide.open});};
     const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
     syncButton.textContent=tr('overview.title');
@@ -110,7 +114,7 @@
         const character = kind === 'character', name = root.TAIntegrityPanel.displayName(item);
         const imageId=character ? item.avatarAssetId : item.coverAssetId;
         const avatar=imageId!=null && imageId!=='' && assetsById.get(String(imageId));
-        const recent = character && latest?.id === item.id;
+        const recent = character && Store.sameId(latest?.id,item.id);
         const author = root.TAResourceSource.clean(item.source)?.author.name ||
           (typeof item.creator === 'string' ? item.creator.trim() : '');
         const title = esc(name), id = esc(item.id);
@@ -128,6 +132,10 @@
           <div class="collection-caption"><button type="button" class="collection-pin" data-collection-pin="${id}" data-collection-type="${kind}" aria-pressed="${pinned}" aria-label="${pinAction} · ${title}" title="${pinAction}">${icon('pin')}</button><span class="collection-category">${tr(character ? '角色卡' : '世界书')}${recent ? `<span class="collection-recent">${tr('最近编辑')}</span>` : ''}</span><h3 data-no-translate>${title}</h3>${identity ? `<small class="work-page-id" data-no-translate>${esc(identity)}</small>` : ''}<p>${author ? `<span data-no-translate>${esc(author)}</span>` : character ? tr('未署名') : `${(item.entries || []).length} ${tr('条设定')}`}</p>${character && item.tags?.length ? `<div class="collection-tags" data-no-translate>${item.tags.slice(0,2).map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}</div>
         </article>`;
       }).join('') || `<div class="collection-empty"><img src="img/emblem-small.svg" alt=""><h3>${tr(collection.length ? '没有找到这件藏品' : '收藏从这里开始')}</h3><p>${tr(collection.length ? '换个关键词，或看看其他分类。' : '导入角色卡或世界书，也可以写下你的第一份作品。')}</p><div class="row">${collection.length ? `<button type="button" class="btn" data-collection-reset>${tr('清除筛选')}</button>` : `<button type="button" class="btn" data-collection-import="card">${tr('导入角色卡')}</button><button type="button" class="btn" data-collection-import="book">${tr('导入世界书')}</button>`}</div></div>`;
+      grid.querySelectorAll('.collection-caption').forEach((caption,index)=>{
+        const {kind,item}=items[index];
+        root.TACreationSessionsPanel.workLink(caption,kind==='character'?'character':'world',item.id);
+      });
     });
     const paint = (reset = false,reveal) => {
       const term = prefs.query.trim().toLocaleLowerCase();

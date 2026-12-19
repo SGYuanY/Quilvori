@@ -160,9 +160,10 @@
     if(transient.get(s)?.identity!==identity)transient.set(s,{identity,pending:[],patches:new Map(),expanded:new Set(),query:new Map(),pages:new Map(),message:'',filter:'',form:null});
     const local=transient.get(s);
     const docs=()=>ui().state.lib.writingReferences || [];
-    const brief=()=>s.mode==='edit'?s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
+    const brief=()=>s.mode==='pair'?s.pairSelection?.note || s.instruction:[s.brief,s.creationMessage].filter(Boolean).join('\n');
     const selected=id=>root.TAStore.byId(s.writingSelections,id);
-    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:doc.category==='style'?'style':'facts',note:'',parts:[]});
+    const defaults=doc=>({id:doc.id,edition:doc.edition,name:doc.name,use:doc.category==='style'?'style':'facts',note:'',parts:[],
+      ...(doc.priority==='verbatim'?{priority:'verbatim',targetSlot:'card:description'}:{})});
     const changed=(doc,row)=>!!row?.parts.length &&
       (doc.edition!==row.edition || doc.name!==row.name || !core().matchesSelection(doc,row.parts));
     function replace(row){
@@ -303,7 +304,11 @@
         const name=frozen || !changed(doc,row)?doc.name:row.name;
         summary.replaceChildren(authored('strong',name),el('small',tr('writing.count',{count:n})));
         if(!frozen)summary.append(el('small',tr(categories[doc.category || 'other'])));
-        if(n && core().priority(row)!=='normal')summary.append(el('small',tr(priorities[core().priority(row)])));
+        if(n && core().priority(row)!=='normal'){
+          const badge=el('small',tr(priorities[core().priority(row)]));
+          if(core().isPin(row))badge.dataset.verbatimBadge='';
+          summary.append(badge);
+        }
       };
       group.append(summary,inside);paintTitle();
       const get=()=>selected(doc.id) || defaults(doc);
@@ -417,7 +422,15 @@
       const create=btn('新建档案',()=>startForm());create.dataset.writingNew='';create.disabled=!!local.form || !!local.saving;
       const filter=categoryPicker(local.filter,true);filter.dataset.writingFilter='';
       filter.onchange=()=>{local.filter=filter.value;local.message='';redraw();body.querySelector('[data-writing-filter]')?.focus();};
-      bar.append(create,input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'),field('按档案分类筛选',filter));
+      const appearance=btn('从图片拆解外貌与穿搭档案',()=>root.TAVisionCardPanel.openAppearance({opener:appearance,onSaved:doc=>{
+        live();
+        if(!panel.isConnected)return;
+        local.filter='';local.expanded.add(root.TAStore.idKey(doc.id));
+        replace(root.TAWritingSourceSession.select(doc,doc.parts.map(part=>part.key),defaults(doc),brief()));
+        local.message=tr('writing.saved',{count:1});redraw();
+      }}));
+      appearance.dataset.writingAppearance='';appearance.disabled=!!local.reading || !!local.saving || !!s.busy;
+      bar.append(create,appearance,input,pick,auto);body.append(bar,el('p',tr('writing.help'),'help'),field('按档案分类筛选',filter));
       if(local.filter){
         const hidden=s.writingSelections.reduce((n,row)=>n+(visible(root.TAStore.byId(docs(),row.id))?0:row.parts.length),0);
         if(hidden)body.append(el('p',tr('writing.outsideFilter',{count:hidden}),'help'));

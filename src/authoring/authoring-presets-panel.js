@@ -267,10 +267,11 @@
       const destination=grid(field('写入位置',kind),field('目标角色卡',card));
       const mode=select('mode',{local:'本地变量替换',ai:'语义智能改配'},'local');
       const instructions=edit('instruction','',2),referenceBook=workPicker('context-book',lib().worldBooks);
-      const references=appearance();
+      const references=appearance(),memory=checkbox('memory');
       let profileId=options.profileId ?? '';
       const profile=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;reset();}});
       const semantic=group('stack',grid(profile,field('附上参考世界书（可选）',referenceBook)),references.host,
+        check('遵循目标新卡的创作共识记忆',memory),
         field('改配批注（可选）',instructions),node('p',t('模型将收到预设正文、目标角色卡的文本和你选择的参考资料。'),'help'));
       const names=node('div',null,'preset-map');
       const mappings=preset.sourceNames.map((from,i)=>{
@@ -283,7 +284,9 @@
       const pairs=()=>mappings.map(({from,next})=>({from,to:next.value.trim()}));
       const preview=button('生成改配预览',run,'preview','',true),results=node('section',null,'stack');
       const hint=node('p',null,'help');
+      let rescan;
       function reset(){
+        rescan=null;
         results.replaceChildren();results.removeAttribute('data-preset-diff');
         const world=kind.value==='world_entry';
         cardTools.hidden=world;bookTools.hidden=!world;semantic.hidden=mode.value!=='ai';
@@ -294,15 +297,15 @@
       function changedCard(){
         const current=chosenCard();
         if(mappings.length)mappings[0].next.value=current?.name ?? '';
-        referenceBook.value='';
+        referenceBook.value='';memory.checked=false;
         if(!bookManual)book.value=store().idKey(cardBook(current)) ?? '';
         reset();
       }
       card.onchange=changedCard;
       book.onchange=()=>{bookManual=true;reset();};
-      for(const control of [kind,targetField,mode,referenceBook,references.host])control.onchange=reset;
+      for(const control of [kind,targetField,mode,referenceBook,references.host,memory])control.onchange=reset;
       for(const {next} of mappings)next.oninput=()=>{
-        if(!results.querySelector('[data-preset-residues]:not([hidden])'))reset();
+        if(results.querySelector('[data-preset-residues]:not([hidden])'))rescan?.();else reset();
       };
       instructions.oninput=reset;
       reset();
@@ -332,7 +335,7 @@
           busy=true;body.disabled=true;stop.hidden=!ai;
           notice(ai?t('正在改配预设…'):'');
           const result=await core().adapt(preset,{mode:mode.value,targetKind:kind.value,card:identity,book:context,
-            references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value});
+            references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value,followMemory:ai && memory.checked});
           if(signal.aborted)return;
           current();notice();showDiff(result,expected,current);
         }catch(error){if(signal.aborted)notice();else failure(error);}
@@ -363,7 +366,7 @@
         const confirm=button('确认写入',()=>transaction(()=>{
           current();
           return core().apply(preset,read(),{targetKind:kind.value,cardId:card.value,bookId:book.value,expected,
-            targetField:targetField.value,append:write.value==='append',locked:lock.checked});
+            targetField:targetField.value,append:write.value==='append',locked:lock.checked,replacements:pairs()});
         },'预设已写入。'),'commit','',true);
         const isLocked=!world && root.TAWorkLocks.locked(expected,targetField.value);
         let draft=initial;
@@ -376,14 +379,15 @@
             current();
             const rows=pairs(),fallback=rows[0]?.to || chosenCard()?.name || '';
             if(!fallback && !rows.some(row=>row.to))throw Error('请先填写新主角名或昵称。');
-            draft=core().repair(preset,read(),rows.map(({from,to})=>({from,to:to || fallback})),kind.value);
+            for(const {next} of mappings)if(!next.value.trim())next.value=fallback;
+            draft=core().repair(preset,read(),pairs(),kind.value);
             input.value=draft.adaptedContent;name.value=draft.adaptedName;
             keys.value=draft.adaptedKeys.join('\n');secondary.value=draft.adaptedSecondaryKeys.join('\n');
             notice();checkNames();
           }catch(error){failure(error);}
         }
         function checkNames(){
-          const value=read(),hits=core().scan(preset,value,kind.value);
+          const value=read(),hits=core().scan(preset,value,kind.value,pairs());
           highlight();warning.replaceChildren();warning.hidden=!hits.length;
           confirm.disabled=isLocked || !!hits.length || !value.adaptedContent.trim() || world && !value.adaptedName.trim();
           if(!hits.length)return;
@@ -396,6 +400,7 @@
           warning.append(node('strong',t('旧名残留')),node('p',t('仍有旧名，请更正后再写入。')),list,
             actions(button('局部替换为新名',repair,'replace'),button('重新改配',run,'retry')));
         }
+        rescan=checkNames;
         for(const control of [input,name,keys,secondary])control.oninput=checkNames;
         results.append(warning);
         if(initial.summary)results.append(authored('p',initial.summary));

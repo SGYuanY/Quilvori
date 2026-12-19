@@ -84,7 +84,7 @@
         <button type="button" class="btn btn-primary" id="new-entry">${root.TAWorkspace.icon('plus')}新建条目</button>
         <button type="button" class="btn" data-blueprint-expand aria-haspopup="dialog">${UI.esc(UI.t('按蓝图扩写新条目'))}</button>
         <button type="button" class="btn" id="organize-book" data-qc-for="organize-world">${root.TAWorkspace.icon('sections')}AI 整理条目</button>
-        <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 生成封面'))}</button>
+        <button type="button" class="btn btn-primary" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('✦ 生成世界书封面 / 场景壁纸'))}</button>
         <button type="button" class="btn" id="export-book">导出世界书</button>
         <button type="button" class="btn qc-more-trigger" data-qc-more popovertarget="qc-book-more" aria-expanded="false" aria-controls="qc-book-more" aria-label="${UI.esc(UI.t('更多世界书操作'))}" title="${UI.esc(UI.t('更多世界书操作'))}">${root.TAWorkspace.icon('more')}</button>
       </div>
@@ -128,6 +128,7 @@
     const toolbar = stage.querySelector('.toolbar');
     toolbar.querySelector('#qc-book-more').insertBefore(root.TAStoryEditor.kitButton(), toolbar.querySelector('#lore-undo'));
     const bookActions = toolbar.querySelector('.qc-book-actions');
+    root.TACreationSessionsPanel.workLink(bookActions,'world',book.id);
     const opener=bookActions.querySelector('[data-act="image-studio"]');
     opener.onclick=()=>root.TAImageStudioPanel.open({mode:'world',targetId:book.id,opener});
     const moreTrigger = bookActions?.querySelector('.qc-more-trigger');

@@ -589,6 +589,21 @@
     });
   }
 
+  // The studio opens over the current work. It deliberately has no page URL.
+  function mountImageStudio() {
+    const themes=document.querySelector('.nav-list > [data-nav="themes"]');
+    if (!themes || document.querySelector('[data-shell="image-studio"]')) return;
+    const trigger=document.createElement('button');
+    trigger.type='button'; trigger.className='nav-btn nav-image-studio';
+    trigger.dataset.shell='image-studio'; trigger.dataset.shellCaption='✦ AI 绘卷工坊';
+    trigger.dataset.noTranslate=''; trigger.setAttribute('aria-haspopup','dialog');
+    trigger.innerHTML='<svg aria-hidden="true" class="ws-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'+
+      '<path d="M8.5 14.5c2.4-4.6 5.7-8.5 11.7-12a.9.9 0 0 1 1.2 1.2c-3.4 6-7.4 9.4-12 11.8M9.4 15.5c1 1.1.6 3.6-1 4.6-1.6 1-4.1 1.3-6 1 1.6-1.6.9-4.1 2.2-5.6 1.3-1.5 3.4-1.5 4.8 0ZM13 9l2 2"/>'+
+      '</svg><span class="nav-caption"></span>';
+    trigger.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener:trigger});
+    themes.after(trigger);
+  }
+
   function paintChrome() {
     document.body.classList.toggle('collection-page', state.route === 'home');
     applyTheme();
@@ -605,6 +620,7 @@
     search.ariaLabel = search.placeholder;
     const searchNote = document.getElementById('search-note');
     if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
+    mountImageStudio();
     document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
       const route = ROUTES.find((item) => item.id === control.dataset.nav);
       if (route) control.classList.toggle('on', route.id === state.route);

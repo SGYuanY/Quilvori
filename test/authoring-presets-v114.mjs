@@ -156,6 +156,59 @@ test('local adaptation is single-pass, preserves dollar signs and line endings, 
   assert.deepEqual(plain(partial.residues.map(hit=>hit.field)),['content','content','comment','keys.0','secondaryKeys.0']);
 });
 
+test('same-hero and expanded names survive preview, repeated repair and guarded application across every field',async()=>{
+  for(const target of ['林微','林微月','月下林微','林微·林微']){
+    const {lib}=fixture(),row=api.fromEntry({...entry,content:'林微在雾港。',secondaryKeys:['林微']},['林微']);
+    const replacements=[{from:'林微',to:target}],kind='world_entry';
+    const copy=await api.adapt(row,{replacements});
+    assert.deepEqual(plain(copy.residues),[]);
+    assert.equal(copy.adaptedContent,target+'在雾港。');
+    assert.equal(copy.adaptedName,target+'的规矩');
+    const mixed={...copy,adaptedContent:'🌙'+target+'，林微',adaptedKeys:[target,'林微'],adaptedSecondaryKeys:['林微']};
+    const hits=plain(api.scan(row,mixed,kind,replacements));
+    if(target==='林微')assert.deepEqual(hits,[]);
+    else{
+      assert.deepEqual(hits.map(h=>h.field),['content','keys.1','secondaryKeys.0']);
+      assert.equal(hits[0].start,3+target.length);
+      await assert.rejects(api.apply(row,mixed,{targetKind:kind,bookId:0,expected:lib().worldBooks[0],replacements}),{code:'preset.residue'});
+    }
+    const corrected=api.repair(row,mixed,replacements,kind);
+    assert.equal(corrected.adaptedContent,'🌙'+target+'，'+target);
+    assert.deepEqual(plain(corrected.residues),[]);
+    assert.deepEqual(plain(api.repair(row,corrected,replacements,kind)),plain(corrected));
+    await api.apply(row,corrected,{targetKind:kind,bookId:0,expected:lib().worldBooks[0],replacements});
+    assert.deepEqual(plain(lib().worldBooks[0].entries.at(-1).keys),[target,target]);
+    const card=api.fromCard(source,'system_prompt'),result=await api.adapt(card,{replacements});
+    assert.deepEqual(plain(api.scan(card,result)),[]);
+    await api.apply(card,result,{targetKind:'character_field',cardId:'0',expected:lib().characters[0]});
+    assert.equal(lib().characters[0].system_prompt,line.replace('林微',target));
+  }
+  const row=api.fromCard(source,'system_prompt');
+  const repeated='林微月'.repeat(200);
+  const hit=api.scan(row,{adaptedContent:repeated+'林微'},'character_field',[{from:'林微',to:'林微月'}]);
+  assert.deepEqual(plain(hit),[{from:'林微',start:600,end:602,field:'content'}]);
+});
+
+test('semantic adaptation reads only the explicitly requested target memory and never falls back to a source card',async()=>{
+  const row=cardPreset(),reads=[],requests=[],target={id:'0',name:'苏岚'};
+  const memory={toneAndGenre:'雾港',lockedFacts:['港口关闭'],rejectedDirections:[],acceptedSummary:[]};
+  app.TACreationSessions={async exportMemoryDigestFor(kind,id){
+    reads.push([kind,id]);return store.sameId(id,0)?memory:null;
+  }};
+  app.NIJANModel={async runTask(_task,input){
+    requests.push(input);
+    return {summary:'改配完成',adaptedContent:'苏岚沿岸前行。',adaptedKeys:[],notes:''};
+  }};
+  await api.adapt(row,{mode:'local',card:target,followMemory:true});
+  await api.adapt(row,{mode:'ai',card:target});
+  assert.deepEqual(reads,[]);assert.equal(Object.hasOwn(requests[0],'sessionMemoryDigest'),false);
+  await api.adapt(row,{mode:'ai',card:target,followMemory:true});
+  await api.adapt(row,{mode:'ai',card:{id:7,name:'苏岚'},followMemory:true});
+  assert.deepEqual(reads,[['character','0'],['character',7]]);
+  assert.deepEqual(plain(requests[1].sessionMemoryDigest),memory);
+  assert.equal(Object.hasOwn(requests[2],'sessionMemoryDigest'),false);
+});
+
 test('semantic adaptation sends only selected text through the requested Claude profile and caches its stable segment',async()=>{
   const auth={protocol:'chat',model:'global-chat',key:'sample-fixture',baseUrl:'https://example.invalid/v1'};
   const config=JSON.stringify({active:'global',profiles:[{id:'global',name:'Default',config:auth},
@@ -194,6 +247,12 @@ test('semantic adaptation sends only selected text through the requested Claude 
   assert.equal(api.repair(preset,result,pairs).adaptedContent,'🌙小岚喜欢夜色。');
   for(const bad of [{adaptedContent:' '},{summary:null},{notes:undefined},{adaptedKeys:[1]},{unexpected:true}])
     assert.throws(()=>env.NIJANAI.validate('preset:adapt',{...response,...bad}));
+  const fenced=value=>async()=>Response.json({content:[{type:'text',text:'已按要求整理。\n'+
+    '\x60\x60\x60json\n'+JSON.stringify(value)+'\n\x60\x60\x60'}],stop_reason:'end_turn'});
+  const adapt=()=>env.TAAuthoringPresets.adapt(preset,{mode:'ai',profileId:'other',card:{id:0,name:'苏岚'},replacements:pairs});
+  env.fetch=fenced(response);
+  assert.equal((await adapt()).adaptedContent,response.adaptedContent);
+  env.fetch=fenced({...response,adaptedKeys:[1]});await assert.rejects(adapt());
   await assert.rejects(api.adapt(preset,{mode:'ai'}),{code:'preset.card'});
   controller.abort();
   await assert.rejects(api.adapt(preset,{mode:'ai',signal:controller.signal}),{name:'AbortError'});

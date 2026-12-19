@@ -527,6 +527,7 @@
     // Only a reported model capability expands the wire budget. Manual windows are local estimates.
     return root.TAReferenceScope?.effectiveRequestLimit?.(tokenLimit(contextTokens)) ?? 350000;
   }
+  const visionTask=task=>['vision:card','vision:prompt','vision:appearance','vision:consistency'].includes(task);
   const blueprintTask=task=>task==='world-blueprint:outline' || task==='world-blueprint:entry';
   const authoringTask=task=>task==='preset:adapt' || blueprintTask(task);
   function usesStudioBudget(task) {
@@ -679,9 +680,9 @@
   }
   const prefixKeys=new Set(['card','book','reference','writingReferences','pinnedVerbatim','lockedTargets',
     'lockedFields','lockedEntries','lockedCardFields','lockedEntryIds','sessionMemoryDigest','persona','availableCharacters',
-    'targets','journalSource','sourceBook']);
+    'targets','journalSource','sourceBook','authoringPresets']);
   function taskSegments(input,task) {
-    if (!object(input)) return {content:JSON.stringify(input)};
+    if (!object(input) || visionTask(task)) return {content:JSON.stringify(input)};
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
@@ -704,8 +705,16 @@
     // The ordinary Edit path applies a literal field patch and has no pin
     // restoration step. Only draft edits may replace text with placeholders.
     if(task==='edit' && options?.draftId==null)return input;
-    if (task.startsWith('create:') || options?.writingSelections?.length || input.writingReferences?.length || input.pinnedVerbatim?.length)
-      return root.TAWritingSourceSession?.maskPins?.(input,options?.writingSelections) ?? input;
+    if (task.startsWith('create:') || options?.writingSelections?.length || input.writingReferences?.length || input.pinnedVerbatim?.length){
+      const mask=root.TAWritingSourceSession?.maskPins, selected=options?.writingSelections;
+      const projected=mask?.(input,selected) ?? input;
+      if(task==='pair-review' && projected!==input){
+        // A rewrite echoes earlier edits and a selection can include quotes.
+        // Mask those copies by the same rules as the manuscript itself.
+        for(const key of ['rewrite','selectedAdvice'])if(input[key])projected[key]=mask({targets:input[key]},selected).targets;
+      }
+      return projected;
+    }
     return input;
   }
   // Keep the typed task in history and validation. Reuse the existing editing
@@ -1176,7 +1185,7 @@
   }
   function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
-    if (task==='vision:card' || task==='extract:lore' || authoringTask(task)) return parseStrictJson(raw);
+    if (visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1191,6 +1200,7 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
+      'vision:prompt':['看图反推生图提示词'], 'vision:appearance':['精准外貌与穿搭档案拆解'], 'vision:consistency':['图文一致性核对'],
       'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'], 'status:design':['AI 一句话做状态栏成品'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
       'preset:adapt':['预设改配'], 'world-blueprint:outline':['生成目录蓝图'], 'world-blueprint:entry':['按蓝图精写单条'],
@@ -1219,7 +1229,8 @@
         add('世界书',reference.title);
         add('条目目录',reference.directory.length+(reference.retained?.length ?? 0));
         if(reference.existing?.length)add('提供的条目',reference.existing.length);
-        if(reference.priorEntries?.length)add('前序成稿或摘要',reference.priorEntries.length);
+        const prior=input.priorEntries ?? reference.priorEntries;
+        if(prior?.length)add('前序成稿或摘要',prior.length);
         if(current.comment)add('条目名',current.comment);
         if(current.instruction)add('单条批注',current.instruction);
         if(current.stage==='polish')lines.push(tr('润色终稿'));
@@ -1239,8 +1250,8 @@
       lines.push(tr('regexWorkshop.sampleSize',{count:input.sample.length}));
       return lines.join('\n');
     }
-    if(task==='vision:card'){
-      lines.push(input.fields.map(key=>tr(ai.CARD_FIELDS[key])).join(' / '));
+    if(visionTask(task)){
+      if(task==='vision:card')lines.push(input.fields.map(key=>tr(ai.CARD_FIELDS[key])).join(' / '));
       for (const image of images) {
         const bytes=image.data.length/4*3-(image.data.endsWith('==')?2:image.data.endsWith('=')?1:0);
         lines.push(Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height)
@@ -1296,9 +1307,9 @@
       if(blocks.length)throw new Error(tr('pair.outside'));
       root.TAEditorCopilot.checkInput(input);
     }
-    if (task==='vision:card') {
+    if (visionTask(task)) {
       if (!blocks.length) throw new Error(tr(invalidImage));
-      input=root.TAVisionCard.input(input);
+      input=task==='vision:card' ? root.TAVisionCard.input(input) : root.TAVisionCard.toolInput(task,input);
     }
     if (task==='extract:lore') input=root.TALoreExtractor.input(input);
     if (
@@ -1308,7 +1319,7 @@
       throw new Error("先选择要修改的对象、栏位，并写下要求。");
     if (task === "review" && !input.card && !input.book)
       throw new Error("先选择要检查的角色卡或世界书。");
-    if(task==='pair-review' && (!input.card || !input.book))throw new Error(tr('pair.choose'));
+    if(task==='pair-review' && !input.card && !input.book)throw new Error(tr('pair.choose'));
     if (task === "discuss" && !String(input.instruction || "").trim())
       throw new Error("先写下要和 AI 沟通的内容。");
     if (
@@ -1353,7 +1364,7 @@
     const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
-        ...(['vision:card','extract:lore'].includes(task) || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
+        ...(visionTask(task) || task==='extract:lore' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: task.startsWith("create:") || task==='world-blueprint:entry',
         json: options?.json ?? true,
         workRecord: ['create:character','create:world'].includes(task) ? {

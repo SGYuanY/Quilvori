@@ -22,7 +22,8 @@
   type Selection = {page:Page; cardId?:Id|null; bookId?:Id|null; entryId?:Id|null; cardFields:string[]; bookRange:Range; mode:Mode; selectedIds:Id[]};
   type Works = {cardId:Id|null; bookId:Id|null};
   type Guard = Works & {card:string; book:string};
-  type Round = {instruction:string; language:string; clarifications?:Confirmed; previousProposal?:Previous; followUpInstruction?:string};
+  type Memory = {toneAndGenre:string; lockedFacts:string[]; rejectedDirections:string[]; acceptedSummary:string[]; updatedAt?:number|string};
+  type Round = {sessionMemoryDigest?:Memory; instruction:string; language:string; clarifications?:Confirmed; previousProposal?:Previous; followUpInstruction?:string};
   type Input = Round & ReturnType<Review['lockContext']> & {page:Page; cardFields:string[]; bookRange:Range; targets:{target:'entry'; id:Id; name:string; fields:string[]; value:Row}[];
     reference:{card:Row|null; book:Reference|null}};
   type BaseOp = {key:string; id:Id; path:string[]; label:string; index:number; applied?:boolean; rejected?:boolean};
@@ -102,7 +103,12 @@
   function checkInput(input:Input) {
     const review=app.TAPairReview;
     requireValue(object(input) && only(input,['instruction','language','clarifications','previousProposal','followUpInstruction',
-      'page','cardFields','bookRange','targets','reference','lockedCardFields','lockedEntryIds']) && object(input.reference) && only(input.reference,['card','book']));
+      'page','cardFields','bookRange','targets','reference','lockedCardFields','lockedEntryIds','sessionMemoryDigest']) && object(input.reference) && only(input.reference,['card','book']));
+    const memory=input.sessionMemoryDigest;
+    if(memory!==undefined)requireValue(object(memory) && only(memory,['toneAndGenre','lockedFacts','rejectedDirections','acceptedSummary','updatedAt']) &&
+      typeof memory.toneAndGenre==='string' && [memory.lockedFacts,memory.rejectedDirections,memory.acceptedSummary]
+        .every(list=>Array.isArray(list) && list.every(item=>typeof item==='string')) &&
+      (memory.updatedAt===undefined || typeof memory.updatedAt==='string' || Number.isFinite(memory.updatedAt)),'pair.outside');
     const {card,book}=input.reference;
     requireValue((input.page==='character'?!!card:input.page==='world' && !!book) && typeof input.instruction==='string' &&
       text(input.language) && Array.isArray(input.cardFields) && input.cardFields.every(f=>review.fields.character.includes(f)) &&
@@ -247,7 +253,7 @@
   }
   function prompt(task:string) {
     const common='你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'+
-      '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
+      '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。sessionMemoryDigest 是作者勾选的该作品历史共识。若与本轮作者新指令冲突，无条件以本轮最新指令为准，遵守只读锁与可写范围。';
     if(task==='copilot:clarify')return common+' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
     return common+' lockedCardFields 和 lockedEntryIds 标记的栏位、条目只读，可引用以保持一致，禁止修改或删除。 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。'+
       ' quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减。原文不足 15 字时引用完整原文。同一字段的多处修改必须合并为同一条建议，只提交一个完整值，不得拆成多条冲突修改。'+

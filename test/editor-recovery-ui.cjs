@@ -38,6 +38,7 @@ suite('editor-recovery',async({open,run,input,click,wait,win})=>{
 
   for(const [route,selector] of [['quick','#qr-list [data-k=message]'],['regex','#rx-body [data-field=replaceString]']]){
     await run(()=>NIJANStudio.openFor({kind:'character',cardId:0,fields:['description']}));
+    assert.ok(await run(()=>document.querySelector('[data-pair-card]').value==='0' && document.querySelector('[data-precise-editor]').open));
     await input('#ai-original','New source for '+route);await click('#ai-save-manual');
     await wait(v=>TAUI.state.lib.characters[0].description===v&&!!document.querySelector('[data-toast-id=ai-apply] .toast-actions button'),'committed edit','New source for '+route);
     await click('[data-nav='+route+']');await click('[data-toast-id=ai-apply] .toast-actions button');

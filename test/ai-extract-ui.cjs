@@ -38,7 +38,7 @@ suite('ai-extract',async({win,open,run,wait,click,input})=>{
     if (level==='error' && /content.security.policy|violates.*directive/i.test(message)) csp.push(message);
   });
   const x=key=>'.extract-dialog [data-x="'+key+'"]', inside=s=>'.extract-dialog '+s;
-  const vision='[data-act="vision-card"]',lore='[data-act="lore-extractor"]';
+  const vision='[data-avatar-actions] [data-act="vision-card"]',lore='[data-act="lore-extractor"]';
   const choose=(selector,value)=>run((s,v)=>{
     const el=document.querySelector(s);el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));
   },selector,value);

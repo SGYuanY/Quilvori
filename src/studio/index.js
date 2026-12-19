@@ -192,6 +192,7 @@ function createStudioControls(ctx) {
     }
     const s=data(),route=UI().state.route;
     const active=sessionGuard(s);
+    const pending=flushPersist();
     const saved=root.TAStudioDrafts.pending().find(row=>root.TAStore.sameId(row.plan.id,id));
     if(!saved)return false;
     let plan=root.TAStore.byId(s.plans,id);
@@ -202,9 +203,26 @@ function createStudioControls(ctx) {
     const unlock=lockDraftForm();
     ctx.openingDraft=true;
     try{
-      plan=await currentWritingDraft(plan,true);
+      const different=!root.TAStore.sameId(s.creationBatchId,plan.batchId);
+      // A session conflict must not prevent resolving a newer revision of
+      // the same manuscript in the independent drafts table.
+      if((await pending===false && different) || !active())return false;
+      const owner=different && root.TACreationSessions ? (await root.TACreationSessions.list()).find(row=>
+        root.TAStore.sameId(row.drafts?.creationBatchId,plan.batchId)) : null;
+      if(!active() || UI().state.route!==route)return false;
+      // Commit selections only after the destination owns the form.
+      plan=await currentWritingDraft(plan,true,false);
       if(!plan || !active() || ctx.controller || UI().state.route!==route)return false;
-      if(!root.TAStore.sameId(s.creationBatchId,plan.batchId) || !s.brief){
+      if(owner){
+        const restored=sessionState({session:owner});
+        restored.plans=hydratedPlans(restored).filter(row=>!root.TAStore.sameId(row.id,id)).concat(plan);
+        root.TAWritingSourceSession?.attach(restored,plan,true);
+        for(const key of Object.keys(s))delete s[key];
+        Object.assign(s,restored);
+      }else if(different || !s.brief){
+          if(different){
+            s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
+          }
           const input=plan.creationInput || {};
           const modules=root.NIJANCreation.modulesForDraft(plan,s.plans);
           Object.assign(s,{brief:input.brief ?? plan.request ?? '',modules,questions:structuredClone(input.questions || []),
@@ -231,23 +249,248 @@ function createStudioControls(ctx) {
 
 const { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDraftForm, openDraft } = createStudioControls(studioSession);
 
+// The session store owns authored choices and conversations. The independent
+// draft shelf remains the authority for versioned, unadopted manuscripts.
+const SESSION_POINTER='quilvori.creation.active.v1';
+const sameChoice=(a,b)=>root.TAStore.idKey(a)===root.TAStore.idKey(b);
+const sessionSlot=s=>s.mode==='pair' && !s.continuing?'refineProject':'project';
+function hydratedPlans(s){
+  const all=root.TAStudioDrafts.rehydrate(s.plans);
+  if(!s.sessionOnly)return all;
+  const batches=new Set([s.creationBatchId,...s.plans.map(p=>p.batchId)].map(root.TAStore.idKey));
+  return all.filter(p=>!root.TAStudioDrafts.isWork(p) || batches.has(root.TAStore.idKey(p.batchId)));
+}
+function sessionError(ctx,s,meta,error){
+  const options={kind:'warning',id:'session-save'};
+  if(error.code==='session-conflict')options.action={label:UI().t('另起一稿'),onClick:()=>{
+    if(ctx.state!==s || s[sessionSlot(s)]!==meta)return;
+    const copy=root.TACreationSessions.create({kind:meta.kind});
+    Object.assign(meta,{id:copy.id,createdAt:copy.createdAt,updatedAt:copy.updatedAt,stamp:null,explicit:true});
+    ctx.pendingSession=null;persist();refresh();
+  }};
+  UI().toast(UI().t(error.message || '保存当前会话失败，请重试。'),options);
+}
+function sessionMeta(row,saved=true){
+  const {messages,drafts,writingSelections,brief,modelProfileId,...meta}=row;
+  return {...meta,stamp:saved?row.updatedAt:null,renamed:saved && !!row.title};
+}
+function ensureProject(s){
+  const key=sessionSlot(s);
+  if(!s[key]){
+    const kind=key==='refineProject'?'pair-refine':s.modules.includes('world') && !s.modules.includes('character')?'world':'character';
+    s[key]=sessionMeta(root.TACreationSessions.create({kind}),false);
+  }
+  return s[key];
+}
+function sessionGuidance(s){
+  const meta=s[sessionSlot(s)],memory=meta?.memoryDigest;
+  const authoringPresets=(meta?.presetIds || []).flatMap(id=>{
+    const item=root.TAAuthoringPresets.byId(lib(),id);
+    return item?[{name:item.name,category:item.category,content:item.content}]:[];
+  });
+  const digest=memory && (memory.toneAndGenre || memory.lockedFacts.length || memory.rejectedDirections.length || memory.acceptedSummary.length);
+  return {...(digest?{sessionMemoryDigest:AI().copy(memory)}:{}),...(authoringPresets.length?{authoringPresets}:{})};
+}
+function snapshotSession(s,meta){
+  const refine=meta.kind==='pair-refine',p=s.pairSelection;
+  const {stamp,explicit,renamed,...row}=meta;
+  const active=s.mode==='pair',bound=meta.boundWorks;
+  const plans=s.plans.filter(plan=>refine ? plan.task==='pair-review' &&
+    sameChoice(plan.pair.cardId,p?.cardId) && sameChoice(plan.pair.bookId,p?.bookId) :
+    root.TAStore.sameId(plan.batchId,s.creationBatchId) && plan.task.startsWith('create:'));
+  const brief=refine?p?.note || s.instruction:s.brief;
+  if(!meta.renamed && brief?.trim())row.title=Array.from(brief.trim().split('\n')[0]).slice(0,48).join('');
+  if(refine && p)row.boundWorks={...bound,characterId:p.cardId===''?null:p.cardId,bookId:p.bookId===''?null:p.bookId};
+  if(row.status!=='adopted')row.status=plans.length?'draft_ready':'drafting';
+  meta.status=row.status;meta.title=row.title;meta.boundWorks=row.boundWorks;
+  const fields=refine?['pairSelection','instruction','kind','entries','cardFields','entryFields','focus','focusField','manualEdits']:
+    ['modules','questions','ideas','answers','creationReferences','creationRefOptions','creationCast','creationBatchId',
+      'creationMessage','draftRequests','annotations','writingDraftId','writingDraftRevision','writingSelectionEdited','polishProfileId'];
+  const drafts=Object.fromEntries(fields.filter(key=>s[key]!==undefined).map(key=>[key,s[key]]));
+  // A saved card/book is referenced by batch; never persist a stale second copy.
+  drafts.plans=plans.filter(plan=>!root.TAStudioDrafts.isWork(plan) || !plan.draftRevision || plan.draftSaveError);
+  const messages=[...(refine?[]:s.creationHistory),...(refine || s.continuing?s.pairMessages || []:s.continuationMessages || []),
+    ...(refine?s.history.filter(m=>matchesEditScope(m,p)):[])];
+  if(row.status==='adopted' && (active || s.continuing))keepPendingReview(s,messages);
+  return structuredClone({...row,brief:brief || '',modelProfileId:(active?p?.profileId:s.profileId) ?? '',
+    writingSelections:s.writingSelections,messages,drafts:row.status==='adopted'?[]:drafts});
+}
+function queueSession(ctx,s){
+  const meta=s[sessionSlot(s)];
+  if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions)return ctx.pendingSession;
+  const p=s.pairSelection;
+  if(!meta.stamp && !meta.explicit && !meta.blueprint && !meta.presetIds.length &&
+     !s.writingSelections.length && (s.mode==='pair'?!p?.note && !s.instruction:!s.brief && !s.creationMessage && !s.creationBatchId))return ctx.pendingSession;
+  const row=snapshotSession(s,meta),epoch=ctx.historyEpoch;
+  const owner=root.TALibraryDB.identity();
+  // Serialize saves so fast typing, immediate switching and deletion cannot
+  // race a preceding IDB write or resurrect a deleted record.
+  const save=async()=>{
+    if(epoch!==ctx.historyEpoch || owner!==root.TALibraryDB.identity())return false;
+    try{
+      const saved=await root.TACreationSessions.save({...row,updatedAt:meta.updatedAt},meta.stamp);
+      if(epoch!==ctx.historyEpoch)return false;
+      meta.stamp=meta.updatedAt=saved.updatedAt;
+      if(ctx.state===s && s[sessionSlot(s)]===meta){
+        try{
+          localStorage.setItem(SESSION_POINTER,String(meta.id));
+          const receipt=Object.fromEntries(['project','refineProject'].flatMap(key=>
+            s[key]?.stamp?[[key,{id:s[key].id,stamp:s[key].stamp}]]:[]));
+          sessionStorage.setItem(SESSION_POINTER,JSON.stringify(receipt));
+        }catch{}
+        ctx.historyPanel?.refresh(meta);
+      }
+      return true;
+    }catch(error){
+      if(epoch===ctx.historyEpoch)sessionError(ctx,s,meta,error);
+      return false;
+    }
+  };
+  return ctx.pendingSession=Promise.resolve(ctx.pendingSession).then(save);
+}
+function sessionState({session:row,card,book}){
+  const refine=row.kind==='pair-refine',adopted=row.status==='adopted';
+  const s=initial(),form=row.drafts;
+  const meta=sessionMeta(row);
+  s.sessionOnly=true;
+  s[refine?'refineProject':'project']=meta;
+  s.mode=refine || adopted?'pair':'create';
+  s.continuing=adopted && !refine;
+  s.profileId=row.modelProfileId;s.writingSelections=row.writingSelections;
+  s.creationHistory=row.messages.filter(m=>!['pair','pending'].includes(m.kind) && !m.scope).map(m=>typeof m==='string'?{role:'user',text:m}:m);
+  s.pairMessages=row.messages.filter(m=>m.kind==='pair');
+  if(s.continuing)s.continuationMessages=s.pairMessages;
+  s.history=row.messages.filter(m=>m.scope);
+  s.brief=refine?'':row.brief;s.modules=[refine?'character':row.kind];
+  if(!adopted && form && !Array.isArray(form)){
+    for(const key of ['modules','questions','answers','ideas','creationCast','entries','cardFields','entryFields'])
+      if(Array.isArray(form[key]))s[key]=form[key];
+    for(const key of ['creationReferences','creationRefOptions','draftRequests','annotations','manualEdits','pairSelection'])
+      if(form[key] && typeof form[key]==='object' && !Array.isArray(form[key]))s[key]=form[key];
+    for(const key of ['kind','instruction','focus','focusField','creationMessage','creationBatchId','polishProfileId','writingDraftId','writingDraftRevision'])
+      if(['string','number'].includes(typeof form[key]))s[key]=form[key];
+    s.writingSelectionEdited=!!form.writingSelectionEdited;
+    if(Array.isArray(form.plans) && !refine)s.plans=form.plans.filter(plan=>isCreationPreview(plan,s.creationBatchId));
+  }
+  if(s.mode==='pair'){
+    s.cardId=card?.id ?? '';s.bookId=book?.id ?? '';
+    s.pairSelection={entries:null,note:refine?row.brief:'',...s.pairSelection,cardId:s.cardId,bookId:s.bookId,manualBook:true,profileId:row.modelProfileId};
+    if(!book)s.kind='character';
+    if(adopted)restorePendingReview(s,row,card,book);
+    else restoreReviewPlans(s,form?.plans,card,book);
+  }
+  return s;
+}
+async function restoreSessionPointer(ctx,library,saved){
+  if(!root.TACreationSessions)return;
+  if(!saved){
+    const id=localStorage.getItem(SESSION_POINTER);
+    if(id)ctx.restoredSession=await root.TACreationSessions.reopen(id,library);
+    return;
+  }
+  // An IDB commit can finish after the synchronous window snapshot. A small
+  // per-window receipt distinguishes that case from a different writer.
+  let receipts={};
+  try{receipts=JSON.parse(sessionStorage.getItem(SESSION_POINTER) || '{}');}catch{}
+  let adjusted=false;
+  for(const key of ['project','refineProject']){
+    const meta=saved[key];
+    if(!meta)continue;
+    const opened=await root.TACreationSessions.reopen(meta.id,library);
+    const row=opened?.session;
+    if(row && meta.stamp!==row.updatedAt){
+      if(root.TAStore.sameId(receipts[key]?.id,meta.id) && receipts[key].stamp===row.updatedAt){
+        meta.stamp=meta.updatedAt=row.updatedAt;
+      }else if(key===sessionSlot(saved)){
+        // Another window changed the session. Use its current form and
+        // drafts, never grant a stale form the latest write token.
+        for(const field of Object.keys(saved))delete saved[field];
+        Object.assign(saved,sessionState(opened));return true;
+      }else delete saved[key];
+      adjusted=true;
+    }else if(!row && (meta.stamp || root.TAStore.sameId(receipts[key]?.id,meta.id))){
+      delete saved[key];adjusted=true;
+      if(key===sessionSlot(saved))saved.continuing=false;
+    }
+  }
+  return adjusted;
+}
+async function switchSession(ctx,id,kind){
+  if(ctx.controller || ctx.openingDraft)return false;
+  ctx.openingDraft=true;
+  const unlock=lockDraftForm(),current=ctx.state;
+  try{
+    if(await flushPersist()===false || current!==ctx.state)return false;
+    let next;
+    if(kind){
+      next=initial();next.sessionOnly=true;next.mode=kind==='pair-refine'?'pair':'create';
+      next.modules=[kind==='world'?'world':'character'];
+      next.pairSelection={cardId:'',bookId:'',manualBook:true,entries:null,note:''};
+      ensureProject(next).explicit=true;
+    }else{
+      const opened=await root.TACreationSessions.reopen(id,lib());
+      if(!opened || current!==ctx.state)return false;
+      next=sessionState(opened);
+      next.plans=hydratedPlans(next);
+    }
+    ctx.state=next;ctx.revision++;ctx.entering=true;ctx.historyPanel=null;
+    persist();
+    if(UI().state.route==='studio')refresh();else await UI().go('studio');
+    document.querySelector('.creation-main')?.scrollIntoView({block:'start',behavior:'instant'});
+    return true;
+  }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
+  finally{ctx.openingDraft=false;unlock();}
+}
+function mountSessionHistory(stage,s){
+  if(!root.TACreationSessionsPanel || !['create','pair'].includes(s.mode))return;
+  const ctx=studioSession,meta=ensureProject(s);
+  const main=stage.querySelector('.ai-workbench'),wrap=document.createElement('div');
+  wrap.className='creation-workspace';main.classList.add('creation-main');
+  if(ctx.entering)main.classList.add('session-enter');
+  ctx.entering=false;main.before(wrap);wrap.append(main);
+  ctx.historyPanel=root.TACreationSessionsPanel.mount(wrap,{
+    session:meta,busy:s.busy,
+    beforeAction:async()=>s===ctx.state && !ctx.controller && await flushPersist()!==false,
+    onNew:kind=>switchSession(ctx,null,kind),onOpen:id=>switchSession(ctx,id),
+    onChange:patch=>{
+      if(ctx.state!==s)return;
+      Object.assign(meta,patch,{explicit:true});
+      if(patch.title!==undefined)meta.renamed=true;
+      if(patch.memoryDigest)schedulePersist();
+      else{persist();return ctx.pendingSession;}
+    },
+    onDeleted:ids=>{
+      if(ctx.state!==s)return;
+      for(const key of ['project','refineProject'])if(ids.some(id=>root.TAStore.sameId(id,s[key]?.id)))delete s[key];
+      if(ids.some(id=>root.TAStore.sameId(id,meta.id))){
+        try{localStorage.removeItem(SESSION_POINTER);}catch{}
+        ctx.state=initial();ctx.state.mode=s.mode;ctx.entering=true;
+      }
+      persist();refresh();
+    },
+  });
+}
+
 function installStudio(ctx) {
+  root.TACreationSessionsPanel?.setOpener(id=>switchSession(ctx,id));
   function openFor(options) {
     const s = data();
+    flushPersist();
     s.allowClear=false;
     const sameScope = options.kind === 'character'
       ? s.kind === 'character' && root.TAStore.sameId(s.cardId, options.cardId)
       : s.kind === 'world' && root.TAStore.sameId(s.bookId, options.bookId) && s.entries.length === 1 && root.TAStore.sameId(s.entries[0], options.entryId);
     if (!sameScope) s.instruction = '';
-    s.mode = 'edit'; s.kind = options.kind === 'character' ? 'character' : 'world';
+    s.mode='pair';s.preciseOpen=true;s.kind = options.kind === 'character' ? 'character' : 'world';
     s.selection = null; s.sourceLocation = null; s.sourceReport = null; s.targetQuery = '';
     if (s.kind === 'character') {
       s.cardId = root.TAStore.byId(lib().characters,options.cardId)?.id ?? '';
-      if(Object.hasOwn(options,'referenceBookId'))s.bookId=root.TAStore.byId(lib().worldBooks,options.referenceBookId)?.id ?? '';
+      s.bookId=root.TAStore.byId(lib().worldBooks,options.referenceBookId)?.id ?? '';
       s.cardFields = (options.fields || ['description']).filter((field) => Object.hasOwn(AI().CARD_FIELDS, field));
       s.focusField = s.cardFields[0] || 'description'; s.focus = s.focusField;
     } else {
       s.bookId = root.TAStore.byId(lib().worldBooks,options.bookId)?.id ?? '';
+      s.cardId='';
       if (options.useLinkedCard) {
         s.cardId = linkedCard(s.bookId)?.id ?? '';
         s.editReferences = {bookId:s.bookId, mode:'auto', selectedIds:[]};
@@ -257,11 +500,12 @@ function installStudio(ctx) {
       s.entries = entry ? [entry.id] : []; s.focus = entry?.id ?? '';
       s.entryFields = ['content']; s.focusField = 'content';
     }
+    selectPairTarget(s,options.note ?? s.instruction);
     if(!ctx.controller)s.status = '已定位到原文，请写下本次修改要求。';
     persist(); UI().go('studio');
   }
   if (root.addEventListener) {
-    root.addEventListener("pagehide", () => { if (ctx.state) persist(); });
+    root.addEventListener("pagehide", () => { if (ctx.state) flushPersist(); });
     root.addEventListener("nijan-task", event => {
       if(ctx.controller && root.NIJANModel.recordFor?.(ctx.controller.signal)===event.detail)paintStatus();
       paintRecord();
@@ -309,10 +553,11 @@ function installStudio(ctx) {
         if(!active() || !plan)return;
         s.mode='create';
       } else if(task==='pair-review') {
-        plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id);
+        plan=savePairResult(context,result,recovery.batch,recovery.origin ?? record.id,recovery.writingSelections);
         s.mode='pair';
         Object.assign(root.TAPairReviewPanel.selection(s,lib()),{cardId:plan.pair.cardId,bookId:plan.pair.bookId,
-          entries:AI().copy(plan.pair.entryIds),manualBook:true,note:plan.request});
+          entries:AI().copy(plan.pair.entryIds),writeScope:AI().copy(plan.pair.writeScope ?? null),manualBook:true,note:plan.request});
+        syncPairSelection(s,s.pairSelection);
       } else if(task==='edit' && root.TAStore.idKey(recovery.draftId)!==undefined) {
         plan=root.TAStore.byId(s.plans,recovery.draftId);
         const work=plan?.operations.find(op=>op.kind==='add')?.value;
@@ -324,7 +569,8 @@ function installStudio(ctx) {
       } else {
         plan=AI().proposal(lib(),task,result,context);
         if(task==='edit')plan.editBookId=context.bookId;
-        s.mode=task==='edit'?'edit':'create';
+        s.mode=task==='edit'?'pair':'create';
+        if(task==='edit'){s.preciseOpen=true;selectPairTarget(s,context.instruction);}
         rememberPlan(plan,result,'recovery:'+record.id);
       }
       if(!active() || !plan)return;
@@ -406,14 +652,21 @@ function installStudio(ctx) {
         // A works-only restore retains drafts and selections, never a prior
         // permission or a pending read from the previous library.
         ctx.revision++;
-        if(ctx.state){ctx.state.allowClear=false;persist();}
+        if(ctx.state){
+          ctx.state.allowClear=false;ctx.state.continuing=false;
+          delete ctx.state.project;delete ctx.state.refineProject;
+          ctx.historyEpoch=(ctx.historyEpoch || 0)+1;ctx.pendingSession=null;
+          persist();
+        }
         return;
       }
       cancel();root.TAPlaytestPanel?.reset();
+      ctx.historyEpoch=(ctx.historyEpoch || 0)+1;ctx.historyPanel=ctx.pendingSession=ctx.restoredSession=null;
+      try{localStorage.removeItem(SESSION_POINTER);}catch{}
       if (ctx.persistTimer !== null) clearTimeout(ctx.persistTimer);
       ctx.persistTimer=null;ctx.sessionDirty=false;ctx.storageWarning=false;ctx.state=null;
       root.TACreativeRecovery?.clear();
-      try{sessionStorage.removeItem(KEY);}catch(_){}
+      try{sessionStorage.removeItem(KEY);sessionStorage.removeItem(SESSION_POINTER);}catch(_){}
     }, running:()=>!!ctx.controller || !!root.TAPlaytestPanel?.running(),
     entryTitle,
     cardContent,

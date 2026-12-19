@@ -63,7 +63,7 @@
       report.revision=await db().assertCurrent();
       let read,diskSnapshots;
       if(dbMode){
-        read=state?await db().workingState(true):await db().readCommittedLibrary(hints.length>0);
+        read=state?await db().workingState(true,false,{includeSessions:!!state.creationSessions}):await db().readCommittedLibrary(hints.length>0);
         if(snapshots.length){const owner=snapshots[0];diskSnapshots=await root.TAHistory.list(owner.kind,owner.id);}
       }else{
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.

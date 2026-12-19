@@ -152,7 +152,7 @@
     });
   }
 
-  function open({mode='asset',targetId,opener,worldBookId,themeDraft,onAdopt}={}) {
+  function open({mode='asset',targetId,opener,worldBookId,themeDraft,onAdopt,prompt=''}={}) {
     current?.close();
     const ui=root.TAUI, store=root.TAStore, {esc,t}=ui;
     const providers=root.TAImageProviders, client=root.TAImageClient, gallery=root.TAImageGallery, craft=root.TAImagePromptCraft;
@@ -183,6 +183,7 @@
     const title=character?'角色立绘':world?'世界书封面':wallpaper?'AI 生成壁纸':'素材库';
     const assetKinds={avatar:'头像',expression:'表情',background:'背景 / 壁纸'};
     const repeated=wallpaper && root.TAWorkRelations.duplicateNames(ui.state.lib.worldBooks);
+    const cards=ui.state.lib.characters, duplicates=root.TAWorkRelations.duplicateNames(cards);
     dialog.innerHTML=`
       <header class="is-heading">
         <span class="is-mark">${icon('themes')}</span>
@@ -236,6 +237,13 @@
         <div class="is-workspace">
           <section class="is-stack is-compose">
             <h3>${icon('studio')}${label('画面设定')}</h3>
+            <div class="is-row is-vision-tools">
+              ${button('vision-prompt','看图反推生图提示词','btn-small','eye')}
+              ${!character && cards.length?field('目标角色卡','<select data-is="vision-card">'+
+                option('','不选用')+cards.map(card=>option(card.id,root.TAWorkPage.itemLabel(card,duplicates),true)).join('')+'</select>','is-grow'):''}
+              ${button('vision-consistency','图文一致性核对','btn-small')}
+              ${button('expressions','批量表情差分','btn-small')}
+            </div>
             ${wallpaper?field('场景世界书（可选）',`<select data-is="world-book">${option('','自由写词')}${
               ui.state.lib.worldBooks.map(book=>option(book.id,root.TAWorkPage.itemLabel(book,repeated),true)).join('')}</select>`):''}
             <details class="is-sources" data-is="sources">
@@ -315,7 +323,7 @@
     const value=key=>get(key).value.trim(), set=(key,v)=>{get(key).value=v??'';};
     const show=(key,visible)=>{(get(key).closest('label') || get(key)).hidden=!visible;};
     const status=(text='',tone='')=>{get('status').textContent=text; get('status').dataset.tone=tone;};
-    let profile, controller, selected, dismiss, working=false;
+    let profile, controller, selected, dismiss, working=false, pickedDraft;
     let references=[], latest=new Set(), temporary=[];
     const mounted=()=>dialog.open && dialog.isConnected;
     function live() {
@@ -593,6 +601,58 @@
       if (kind) currentTarget();
       if (wallpaper && scene && !store.sameValue(store.byId(ui.state.lib.worldBooks,scene.id),scene)) fail('sync.staleWork');
     }
+    // The vision model gets one visibly previewed image. Keep the image
+    // engine's credentials, workflow and other references inside this sheet.
+    function visionSources(includeCurrent) {
+      const choices=references.map((ref,index)=>({...ref,label:t('参考图')+' '+(index+1)}));
+      if (includeCurrent && oldImage) choices.push({label:world?'当前封面':'用当前头像',name:original.name,dataUrl:oldImage});
+      // An old gallery item is highlighted automatically at startup. Only an
+      // explicit choice or a fresh generation should become a default image.
+      if (selected) choices.push({label:'已选草稿',name:selected.name,dataUrl:selected.dataUrl,
+        manual:!latest.has(selected.id) && !store.sameId(pickedDraft,selected.id)});
+      return choices;
+    }
+    const checkVision=()=>{live();verifySource();};
+    function previewPrompt(positive,negative) {
+      checkVision();
+      set('prompt',positive);
+      if (negative!==undefined) set('negativePrompt',negative);
+      get('config').open=false;
+      get('prompt').scrollIntoView({block:'nearest'});
+      status(t('提示词已提炼，可继续修改。'),'ok');
+    }
+    get('vision-prompt').onclick=()=>run(()=>{
+      checkVision();
+      root.TAVisionCardPanel.openPrompt({opener:get('vision-prompt'),sources:visionSources(true),check:checkVision,
+        providerId:value('provider'),model:value('model'),
+        onApply:result=>previewPrompt(result.positivePrompt,result.negativePrompt)});
+    });
+    const targetPicker=get('vision-card');
+    const visionCard=()=>character?original:targetPicker && store.byId(cards,targetPicker.value);
+    function targetActions() {
+      const enabled=!!visionCard();
+      show('vision-consistency',!!cards.length);
+      get('vision-consistency').disabled=!enabled;
+      show('expressions',!document.querySelector('dialog.expression-panel[open]'));
+      get('expressions').disabled=!enabled && !world;
+      get('expressions').title=enabled || world?'':t('先选定一张卡或一本书');
+    }
+    if (targetPicker) {
+      set('vision-card',store.byId(cards,ui.state.sel.character)?.id ?? cards[0]?.id);
+      targetPicker.onchange=targetActions;
+    }
+    targetActions();
+    get('vision-consistency').onclick=()=>run(()=>{
+      checkVision();
+      root.TAVisionCardPanel.openConsistency({opener:get('vision-consistency'),card:visionCard(),check:checkVision,
+        sources:visionSources(false),onRedraw:correction=>previewPrompt([value('prompt'),correction].filter(Boolean).join('\n'))});
+    });
+    get('expressions').onclick=()=>{
+      if (working || dismiss || !world && !visionCard()) return;
+      const id=visionCard()?.id;
+      root.TAImageExpressionPanel.open({collection:world?'worldBooks':'characters',targetId:world?original.id:id,
+        otherId:world?id:undefined,opener:get('expressions')});
+    };
     get('craft').onclick=()=>run(async signal=>{
       const expectedConnection=consent.capture(),credentials=enteredCredentials();
       verifySource();
@@ -726,7 +786,7 @@
       node.setAttribute('aria-label',t('image.preview',{index,seed:seedText(draft)})+(draft.temporary?' · '+t('未保存的图片'):''));
       node.innerHTML=`<img alt="" loading="lazy"><span data-no-translate>${draft.pinned?icon('pin'):''}${String(index).padStart(2,'0')}</span>`;
       node.querySelector('img').src=draft.dataUrl;
-      node.onclick=()=>{if (!working && !dismiss && node.isConnected) choose(draft);};
+      node.onclick=()=>{if (!working && !dismiss && node.isConnected) {pickedDraft=draft.id;choose(draft);}};
       return node;
     }
     function renderGallery(rows,id,unavailable=false) {
@@ -949,6 +1009,7 @@
       await Promise.all([client.refresh(),root.NIJANModel.ready]); live();
       consent.ready();
       loadProfile(client.active()); get('config').open=!profile;
+      if (prompt) {set('prompt',prompt);get('config').open=false;}
       set('aspectRatio',world || wallpaper?'16:9':character?'2:3':'1:1'); changeSize();
       if (!wallpaper) set('kind',character?'avatar':'background');
       paintReferences(); await paintGallery();

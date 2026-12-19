@@ -166,9 +166,7 @@
       <div class="qv-card-bar-secondary">
         ${!galleryOn ? `<div class="qv-bar-group qv-bar-studio">
           ${character ? `<button type="button" class="btn" data-act="portrait-studio" aria-haspopup="dialog">${UI.esc(UI.t('裁剪与头像预览'))}</button>
-          <button type="button" class="btn" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('AI 生成立绘'))}</button>
-          <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>
-          <button type="button" class="btn" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>` : ''}
+          <button type="button" class="btn" data-act="publish-kit" aria-haspopup="dialog">${UI.esc(UI.t('发卡打包与宣传图'))}</button>` : ''}
           <button type="button" class="btn" data-act="lore-extractor" aria-haspopup="dialog">${UI.esc(UI.t('长文本拆卡'))}</button>
         </div>` : ''}
         <div class="qv-bar-group qv-bar-export">
@@ -267,11 +265,8 @@
     if(!galleryOn){
       root.TAEditorCopilotPanel.mount(toolbar.querySelector('[data-copilot-slot]') || toolbar);
       const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
-      const vision=toolbar.querySelector('[data-act="vision-card"]');
-      vision.onclick=()=>root.TAVisionCardPanel.open(character,vision);
+      root.TACreationSessionsPanel.workLink(toolbar.querySelector('.qv-card-bar-main'),'character',character.id);
       crop.onclick=()=>root.TAPortraitStudioPanel.open(character,crop);
-      const opener=toolbar.querySelector('[data-act="image-studio"]');
-      opener.onclick=()=>root.TAImageStudioPanel.open({mode:'character',targetId:character.id,opener});
       publish.onclick=()=>root.TAPublishKitPanel.open(character,bookOf(),publish,makeCardPng);
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
       root.TAFileSyncPanel.mountQuickExport(toolbar,character,'characters');
@@ -355,11 +350,12 @@
         ${UI.fold('tags', '标签', '<div id="char-tags" class="chips"></div>', '回车添加')}
         ${UI.fold('avatarAssetId', '头像', `<select data-field="avatarAssetId"><option value="">无</option>${avatars.map((asset) => `<option value="${UI.esc(asset.id)}"${Store.sameId(asset.id,character.avatarAssetId) ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select>`, '图片在素材库上传')}
         ${UI.fold('talkativeness', '话多程度', `<input data-field="talkativeness" type="range" min="0" max="1" step="0.05" value="${F.talkativeness(character.talkativeness)}">`, '0 很少开口，1 很爱说话。群聊导出时带上这个数。')}
-        ${UI.fold('description', '描述', UI.area('description', character.description, 6))}
+        ${UI.fold('description', '描述', UI.area('description', character.description, 6) +
+          `<button type="button" class="btn btn-small" data-act="vision-appearance" aria-haspopup="dialog" ${character.description?.trim()?'hidden':''}>${UI.esc(UI.t('精准外貌与穿搭档案拆解'))}</button>`)}
         ${UI.fold('personality', UI.t('workPage.personality'), UI.area('personality', character.personality, 4))}
         ${UI.fold('scenario', '情景', UI.area('scenario', character.scenario, 4))}
         ${UI.fold('first_mes', '开场白', UI.area('first_mes', character.first_mes, 6))}
-        ${UI.fold('greetings', '备用开场', '<div id="greetings"></div>', '点「添加」再写。导出为备用开场白。')}
+        ${UI.fold('greetings', '备用开场', '<div id="greetings" class="greeting-list"></div>', '点「添加」再写。导出为备用开场白。')}
         ${UI.fold('mes_example', '对话示例', UI.area('mes_example', character.mes_example, 5), '可用 {{char}} 与 {{user}}')}
         ${UI.fold('creator_notes', '创作者备注', UI.area('creator_notes', character.creator_notes, 3))}
         ${UI.fold('system_prompt', UI.t('workPage.mainPrompt'), UI.area('system_prompt', character.system_prompt, 3) + '<a class="work-page-link" href="sections.html?part=style">'+UI.esc(UI.t('workPage.studioStyle'))+'</a>', UI.t('workPage.promptHelp'))}
@@ -368,16 +364,31 @@
       <aside class="paper card-preview" id="char-preview"></aside>
     </div>`;
     const preview = body.querySelector('#char-preview');
-    preview.innerHTML = `<div data-preview-face></div><p class="eyebrow">CHARACTER · V2</p>
-        <h2 id="prev-name"></h2>
+    preview.innerHTML = `<div data-preview-face></div>
+        <div class="row" data-avatar-actions>
+          <button type="button" class="btn btn-small btn-primary" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('✦ AI 绘卷生图'))}</button>
+          <button type="button" class="btn btn-small" data-act="image-expressions" aria-haspopup="dialog">${UI.esc(UI.t('批量表情差分'))}</button>
+          <button type="button" class="btn btn-small" data-act="vision-consistency" aria-haspopup="dialog">${UI.esc(UI.t('图文一致性核对'))}</button>
+          <button type="button" class="btn btn-small" data-act="vision-card" aria-haspopup="dialog">${UI.esc(UI.t('立绘反推设定'))}</button>
+        </div><p class="eyebrow">CHARACTER · V2</p>
+        <h2 id="prev-name" data-no-translate></h2>
         <div class="tags" id="prev-tags"></div>
-        <p class="clamp" id="prev-desc"></p>
-        <div class="bubble" id="prev-mes"></div>
+        <p class="clamp" id="prev-desc" data-no-translate></p>
+        <div class="bubble" id="prev-mes" data-no-translate></div>
         <div data-greeting-preview></div>
         <a class="btn btn-small" data-sb-card-link href="${UI.esc(root.TAStatusBuilderPanel.address(character.id))}">${UI.esc(UI.t('搭建状态栏'))}</a>
         <p class="muted" id="prev-meta" data-no-translate></p>
         <div id="card-lesson"></div>
         <div id="card-import"></div>`;
+    const appearance=body.querySelector('[data-act="vision-appearance"]');
+    appearance.onclick=()=>root.TAVisionCardPanel.openAppearance({card:character,opener:appearance});
+    const avatarTools={
+      'image-studio':opener=>root.TAImageStudioPanel.open({mode:'character',targetId:character.id,opener}),
+      'image-expressions':opener=>root.TAImageExpressionPanel.open({collection:'characters',targetId:character.id,opener}),
+      'vision-consistency':opener=>root.TAVisionCardPanel.openConsistency({card:character,opener}),
+      'vision-card':opener=>root.TAVisionCardPanel.open(character,opener),
+    };
+    for(const opener of preview.querySelectorAll('[data-avatar-actions] button'))opener.onclick=()=>avatarTools[opener.dataset.act](opener);
     const macroPreview=root.TAAuthoringPreview.mountEditor(preview.querySelector('[data-greeting-preview]'),{lib,card:character});
     let portrait;
     const paintPreview = () => {
@@ -425,6 +436,7 @@
     if (!UI.state.openFold.char) UI.state.openFold.char = 'description';
     UI.mountFolds(body.querySelector('#char-form'), 'char');
     UI.bindFields(body, character, (key) => {
+      if(key==='description')appearance.hidden=!!character.description?.trim();
       if (key === 'avatarAssetId') {
         character.avatarAssetId = UI.assetById(character.avatarAssetId)?.id ?? null;
         toolbar.querySelector('.card-portrait-recovery')?.remove();
@@ -437,7 +449,12 @@
     mountChips(body.querySelector('#char-tags'), character.tags, '添加标签', paintPreview,['characters',character.id]);
     const greetHost = body.querySelector('#greetings');
     const paintGreetings = () => {
-      greetHost.innerHTML = `${character.alternate_greetings.map((line, index) => `<div class="row"><textarea data-greet="${index}" rows="3">${UI.esc(line)}</textarea><button type="button" class="btn btn-small btn-danger" data-drop-greet="${index}">删除</button></div>`).join('')}<button type="button" class="btn btn-small" id="add-greet">添加备用开场</button>`;
+      greetHost.innerHTML = character.alternate_greetings.map((line,index)=>{
+        const label=UI.esc(UI.t('editor.greetingNumber',{index:index+1}));
+        return `<article class="greeting-card"><div class="greeting-head"><label for="greeting-${index}">${label}</label>
+          <button type="button" class="btn btn-small btn-danger" data-drop-greet="${index}" aria-label="${UI.esc(UI.t('删除'))} · ${label}">${UI.esc(UI.t('删除'))}</button></div>
+          <textarea data-no-translate id="greeting-${index}" data-greet="${index}" rows="3">${UI.esc(line)}</textarea></article>`;
+      }).join('')+`<button type="button" class="btn btn-small" id="add-greet">${UI.esc(UI.t('添加备用开场'))}</button>`;
       greetHost.querySelectorAll('textarea').forEach((area) => {
         area.addEventListener('input', () => {
           character.alternate_greetings[Number(area.dataset.greet)] = area.value;

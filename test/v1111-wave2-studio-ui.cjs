@@ -78,7 +78,8 @@ suite('v1111-wave2-studio',async({win,open,run,wait,click,input,download})=>{
   await input('#ai-instruction','Shorten');await click('#ai-revise');await request('edit');
   assert.deepEqual(await run(()=>[jobs[0].context.targets[0].id,jobs[0].context.allowClear]),[1,false]);
   await resolve({changes:[]});
-  await click('#ai-allow-clear');await click('[data-mode=create]');await click('[data-mode=edit]');
+  await click('#ai-allow-clear');await click('[data-mode=create]');await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});
   assert.equal(await run(()=>q('#ai-allow-clear').checked),false);
 
   // R04/R08. A works-only backup may reuse the same ID for unrelated text.
@@ -136,7 +137,8 @@ suite('v1111-wave2-studio',async({win,open,run,wait,click,input,download})=>{
     };
   });
   await pauseRead();await click('#ai-create');await wait(()=>readPending,'deferred draft read');
-  await click('[data-mode=edit]');
+  await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});
   await run(async()=>{gate.resolve();await new Promise(r=>setTimeout(r,0));});
   assert.deepEqual(await run(()=>[jobs.length,NIJANStudio.running()]),[0,false]);
   await click('[data-mode=create]');

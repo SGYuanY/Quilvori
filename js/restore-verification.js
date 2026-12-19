@@ -373,6 +373,8 @@
             differences.push({ reason: 'missing', target: { kind: 'library' }, field: 'workState' });
         if (state && disk) {
             collection('drafts', state.drafts, disk.drafts, r => r.plan.id, r => ({ kind: 'drafts', id: r.plan.id, name: r.plan.operations[0]?.value.name }));
+            if (state.creationSessions)
+                collection('creationSessions', state.creationSessions, disk.creationSessions ?? [], r => String(r.id), r => ({ kind: 'creationSessions', id: r.id, name: r.title }));
             collection('records', state.records, disk.records, r => String(r.id), r => ({ kind: 'records', id: r.id, name: r.label }));
             collection('limits', state.limits, disk.limits, key, r => ({ kind: r.kind, id: r.id }));
         }
@@ -524,7 +526,7 @@
       report.revision=await db().assertCurrent();
       let read,diskSnapshots;
       if(dbMode){
-        read=state?await db().workingState(true):await db().readCommittedLibrary(hints.length>0);
+        read=state?await db().workingState(true,false,{includeSessions:!!state.creationSessions}):await db().readCommittedLibrary(hints.length>0);
         if(snapshots.length){const owner=snapshots[0];diskSnapshots=await root.TAHistory.list(owner.kind,owner.id);}
       }else{
         // Store.load() resets this window's optimistic save guard. Verification only reads the saved value.
@@ -1249,12 +1251,12 @@
   function workCounts(state){
     return state ? Object.fromEntries(['drafts','versions','limits','records'].map(k=>[k,state[k].length])) : null;
   }
-  async function baseline(source,needWork){
+  async function baseline(source,needWork,includeSessions=false){
     if(!source.indexed){
       if(needWork)throw new Error('完整工作状态需要 IndexedDB');
       return {library:source.local,state:null,token:null};
     }
-    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork);
+    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork,{includeSessions});
     if(source.local)saved.library=source.local;
     return saved;
   }
@@ -1272,7 +1274,7 @@
     const normalized=root.TAStore.verify(incoming);
     const work=()=>({library:normalized,workState,syncHints});
     if(single)return {summary:{},work};
-    const original=await baseline(source,!!workState);
+    const original=await baseline(source,!!workState,!!workState?.creationSessions);
     let plan,mergeError='',copies=[];
     if(original.damagedWork)mergeError='本机工作记录无法读取。可以选择完整替换，或取消恢复。';
     else try{
@@ -1297,6 +1299,7 @@
     const caseOwners=new Set((plan?.incoming.dialogueTests || []).filter(row=>row.bookId!=null).map(row=>String(row.bookId)));
     const summary={mergeError,counts:{characters:normalized.characters.length,worldBooks:normalized.worldBooks.length,personas:normalized.personas.length},
       detached:normalized.dialogueTests.filter(test=>test.bookId===null).length,
+      ...(workState?.creationSessions?{sessionCount:workState.creationSessions.length}:{}),
       workCounts:workCounts(workState),localCounts:workCounts(original.state),
       replaceLoss:root.TABackupCoverage.replaceLoss(omitted,original.library),copies,
       count:conflicts.length,pageSize,firstPage:page(0),

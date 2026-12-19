@@ -1,6 +1,7 @@
 // Build creation requests, extend a world and adopt or undo a batch.
 function createStudioBatches(ctx) {
   async function create() {
+    if(data().project?.status==='adopted')return continueProject(data());
     return generateCreation("");
   }
   function creationPlans(batchId=data().creationBatchId) {
@@ -48,13 +49,13 @@ function createStudioBatches(ctx) {
   }
   function rememberCreation(role, text) {
     data().creationHistory.push({ role, text });
-    data().creationHistory = data().creationHistory.slice(-16);
     persist();
   }
   // Build the next request for both live disclosure and delivery. Each later
   // module is budgeted again once earlier replies have joined the context.
   function creationContext(module,{snapshot,inputs,reference,instruction,virtual,created,previousDrafts,plans}) {
     const task='create:'+module, options=inputs.creationRefOptions;
+    const guidance=snapshot.guidance ?? sessionGuidance(snapshot);
     const profileId=snapshot.profileId ?? data().profileId;
     const project=(context)=>root.TAReferenceScope.requestBook(reference.book,snapshot.brief,[],options,task,context,profileId,snapshot.writingSelections);
     if(module==='status'){
@@ -62,7 +63,7 @@ function createStudioBatches(ctx) {
       const character=created.character ?? previousDrafts.character ?? reference.card;
       const world=created.world ?? previousDrafts.world;
       if(character)settings.character=AI().copy(character);
-      const context={brief:snapshot.brief,instruction,ideas:contextIdeas(snapshot),answers:snapshot.answers,
+      const context={...guidance,brief:snapshot.brief,instruction,ideas:contextIdeas(snapshot),answers:snapshot.answers,
         created:settings,currentDraft:previousDrafts.status ?? null};
       if(snapshot.writingSelections?.some(row=>row.parts.length))
         context.writingReferences=root.TAWritingSourceSession.request(snapshot.writingSelections);
@@ -73,6 +74,7 @@ function createStudioBatches(ctx) {
     const context=root.NIJANCreation.context(snapshot,{
       instruction, previousDrafts, currentDraft:previousDrafts[module], created, reference:{card:reference.card,book:null},
     });
+    Object.assign(context,guidance);
     // Include locks before projecting references so the exact outgoing request
     // (even a combined card + book response) fits the selected model.
     if(module==='character' || module==='world'){
@@ -86,7 +88,7 @@ function createStudioBatches(ctx) {
           locked.has(root.TAStore.idKey(id))?[{id,comment,index}]:[]);
       }
     }
-    context.history=AI().copy(snapshot.creationHistory);
+    context.history=AI().copy(snapshot.creationHistory.slice(-16));
     const peer=(kind,collection)=>plans.find(plan=>plan.task==='create:'+kind)?.operations
       .find(op=>op.kind==='add' && op.path[0]===collection)?.value;
     if(castModules.has(module)){
@@ -133,6 +135,7 @@ function createStudioBatches(ctx) {
     const context=root.NIJANCreation.context(snapshot,{
       instruction,created:actor?root.NIJANCreation.draftResult(actor):{},reference:{card:sources.card,book:null},
     });
+    Object.assign(context,snapshot.guidance);
     context.append={name:draft.name,count,existing:draft.entries.map(({comment,keys,secondaryKeys})=>({comment,keys,secondaryKeys}))};
     context.reference.book=root.TAReferenceScope.requestBook(sources.book,[snapshot.brief,instruction].join('\n'),
       [],inputs.creationRefOptions,'create:world',context,requestProfileId(),inputs.writingSelections);
@@ -280,7 +283,7 @@ function createStudioBatches(ctx) {
     const current=creationGuard(s), refs=archived || s.creationReferences;
     const sources={card:cardContent(root.TAStore.byId(lib().characters,refs.cardId)),
       book:bookContent(root.TAStore.byId(lib().worldBooks,refs.bookId))};
-    const snapshot = {brief,profileId:s.profileId || '',modules:[...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
+    const snapshot = {brief,guidance:archived?{}:sessionGuidance(s),profileId:s.profileId || '',modules:[...selected],answers:AI().copy(archived ? archived.answers || [] : s.answers),
         ideas:AI().copy(archived ? archived.ideas || [] : s.ideas),creationHistory:AI().copy(archived ? [] : s.creationHistory)},
       inputs = {brief,modules:onlyPlan ? root.NIJANCreation.modulesForDraft(onlyPlan,s.plans) : [...selected],
         questions:AI().copy(archived ? archived.questions || [] : s.questions),answers:snapshot.answers,ideas:snapshot.ideas,
@@ -425,6 +428,7 @@ function createStudioBatches(ctx) {
       return;
     }
     if (adjust) {
+      if(s.project?.status==='adopted')return continueProject(s);
       const started = await generateCreation(instruction);
       if (s===ctx.state && !started && note && !s.creationMessage) {
         s.creationMessage = note;
@@ -439,6 +443,8 @@ function createStudioBatches(ctx) {
       instruction: note,
       previousDrafts: creationDrafts(),
     });
+    context.history=context.history.slice(-16);
+    Object.assign(context,sessionGuidance(s));
     modelReference(s.brief,[],'discuss',context);
     s.creationMessage = "";
     rememberCreation("user", note);
@@ -469,7 +475,7 @@ function createStudioBatches(ctx) {
     const dialogue = root.NIJANCreativeDialogue;
     const inputs = root.NIJANCreation.context(s);
     const context = {
-      brief: inputs.brief, modules: inputs.modules, answers: inputs.answers, ideas: inputs.ideas,
+      ...sessionGuidance(s),brief: inputs.brief, modules: inputs.modules, answers: inputs.answers, ideas: inputs.ideas,
       ...(inputs.writingReferences ? {writingReferences:inputs.writingReferences} : {}),
     };
     modelReference(inputs.brief,[],task,context);
@@ -514,7 +520,8 @@ function createStudioBatches(ctx) {
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
         if(drafts.isWork(plan)){delete plan.draftRevision;delete plan.draftSaveError;}
       }
-      s.receipt=receipt;trackSelection(receipt.operations);status('整套草稿已采纳');persist();refresh();
+      s.receipt=receipt;trackSelection(receipt.operations);bindAdoption(s,batchId);
+      status('整套草稿已采纳');persist();refresh();
     }catch(error){UI().toast(UI().t(error.message),{kind:'error'});}
     finally{unlock();}
   }
@@ -574,4 +581,81 @@ const {
   generateCreation, contextIdeas, sendCreation, questionsOrIdeas, adoptBundle, transferBundle, undoBundle,
 } = createStudioBatches(studioSession);
 const creationAuthoringOptions=s=>({cardId:s.creationReferences.cardId,bookId:s.creationReferences.bookId,overview:s.brief,
-  writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId});
+  writingSelections:s.writingSelections,profileId:s.profileId,relayEnabled:s.relayEnabled,polishProfileId:s.polishProfileId,
+  blueprint:s.project?.blueprint ?? null,onBlueprint(project,receipt){
+    if(studioSession.state!==s)return;
+    const meta=ensureProject(s);
+    meta.blueprint=project;meta.explicit=true;
+    if(receipt){
+      meta.status='adopted';meta.kind='world';meta.boundWorks.bookId=receipt.bookId;
+      meta.boundWorks.characterId=receipt.operations.find(op=>op.path[0]==='characters')?.id ?? null;
+      noteAcceptance(meta,root.TAStore.byId(lib().worldBooks,receipt.bookId)?.name);persist();
+    }else if(project && receipt===null && meta.status==='adopted'){
+      meta.status='drafting';meta.boundWorks.bookId=meta.boundWorks.characterId=null;persist();
+    }else schedulePersist();
+  }});
+
+function noteAcceptance(meta,text){
+  const value=text?.trim();
+  if(!value || meta.memoryDigest.acceptedSummary.includes(value))return;
+  meta.memoryDigest=root.TACreationSessions.extractDigestPatch(meta.memoryDigest,{
+    acceptedSummary:[...meta.memoryDigest.acceptedSummary,value],
+  });
+}
+function bindAdoption(s,batchId){
+  if(!s.project || !root.TAStore.sameId(batchId,s.creationBatchId))return;
+  const meta=s.project,plans=creationPlans(batchId);
+  const bound={characterId:null,bookId:null,statusId:null,regexIds:[]};
+  const names=[];
+  for(const plan of plans)for(const op of plan.operations){
+    if(op.kind!=='add' || !op.applied)continue;
+    const item=root.TAStore.byId(lib()[op.path[0]],op.value.id);
+    if(!item)continue;
+    if(op.path[0]==='characters')bound.characterId=item.id;
+    if(op.path[0]==='worldBooks')bound.bookId=item.id;
+    if(op.path[0]==='regexScripts'){
+      if(plan.task==='create:status')bound.statusId=item.id;
+      else bound.regexIds.push(item.id);
+    }
+    if(item.name || item.scriptName)names.push(item.name || item.scriptName);
+  }
+  meta.boundWorks=bound;
+  const ready=bound.characterId!=null || bound.bookId!=null;
+  meta.status=ready && !plans.some(root.TACreationBundle.pending)?'adopted':'draft_ready';
+  if(meta.status==='adopted'){
+    noteAcceptance(meta,names.join(' · '));
+    if(!meta.renamed && names.length){meta.title=names.join(' · ');meta.renamed=true;}
+  }
+}
+function continueProject(s){
+  const meta=s.project,{card,book}=root.TACreationSessions.currentWorks({...meta,writingSelections:s.writingSelections},lib());
+  if(!card && !book){UI().toast(UI().t('目标已不存在，请重新选择。'));return;}
+  flushPersist();
+  s.continuing=true;s.allowClear=false;s.preciseOpen=false;s.mode='pair';s.pairMessages=s.continuationMessages || [];
+  s.pairSelection={cardId:card?.id ?? '',bookId:book?.id ?? '',manualBook:true,entries:null,note:s.creationMessage,profileId:s.profileId};
+  syncPairSelection(s,s.pairSelection);persist();refresh();
+  document.querySelector('[data-pair-note]')?.focus();
+}
+function mountCreationChoices(host,s,paint){
+  const meta=ensureProject(s),group=document.createElement('details'),title=document.createElement('summary');
+  group.dataset.creationPresets='';group.append(title);
+  const heading=()=>{title.textContent=UI().t('全局创作预设')+' · '+meta.presetIds.length;};heading();
+  for(const preset of [...root.TAAuthoringPresets.builtins(),...(lib().authoringPresets || [])]){
+    const label=document.createElement('label'),box=document.createElement('input'),name=document.createElement('span');
+    label.className='check';box.type='checkbox';box.dataset.creationPreset=preset.id;
+    box.checked=hasId(meta.presetIds,preset.id);box.disabled=s.busy;
+    name.dataset.noTranslate='';name.textContent=preset.name;
+    box.onchange=()=>{
+      meta.presetIds=meta.presetIds.filter(id=>!root.TAStore.sameId(id,preset.id));
+      if(box.checked)meta.presetIds.push(preset.id);
+      heading();persist();paint();
+    };
+    label.append(box,name);group.append(label);
+  }
+  host.before(group);
+  if(meta.status==='adopted'){
+    const resume=document.createElement('button');resume.type='button';resume.className='btn btn-primary';
+    resume.dataset.continueProject='';resume.textContent=UI().t('继续精修已入库作品');resume.disabled=s.busy;
+    resume.onclick=()=>continueProject(s);host.closest('.ai-create').prepend(resume);
+  }
+}

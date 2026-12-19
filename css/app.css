@@ -469,6 +469,11 @@ label.stretch input:checked::after { transform: translateX(32px); }
   white-space: pre-wrap;
 }
 .clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.bubble, .clamp, .msg .body, .snippet, .think-body, .ai-finding blockquote {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 .hero { padding: 16px; margin-bottom: 12px; }
 .connect { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; padding: 14px 16px; margin-bottom: 12px; border-color: var(--brass-2); }

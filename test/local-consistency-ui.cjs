@@ -135,7 +135,7 @@ suite('local-consistency',async({open,run,wait,click,key,win,download})=>{
         link.click();return [meta.id,meta.line];
       },target);
       assert.deepEqual(address,[liveId,2]);
-      await wait(()=>!!document.querySelector('#ai-original'),'source opened in edit mode');
+      await wait(()=>!!document.querySelector('[data-precise-editor][open] #ai-original'),'source opened in the pair editor');
       assert.equal(await run(()=>{const a=document.querySelector('#ai-original');return a.value.slice(a.selectionStart,a.selectionEnd);}),quote);
       await click('#ai-return-review');
       await wait(()=>!!document.querySelector('#ai-review-report [data-review-source]:enabled'),'return to saved review');

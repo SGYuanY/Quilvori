@@ -131,7 +131,8 @@ function createQuilvoriPairReview() {
     const arrayFields = new Set(['alternate_greetings', 'tags', 'keys', 'secondaryKeys']);
     const triggerFields = ['enabled', 'constant', 'selective', 'position', 'depth', 'order'];
     const record = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-    const validId = (v) => typeof v === 'string' ? !!v.trim() : Number.isSafeInteger(v);
+    const idKey = (v) => app.TAStore.idKey(v);
+    const validId = (v) => idKey(v) !== undefined;
     const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     class ReviewError extends Error {
         code = 'pair-validation';
@@ -196,25 +197,91 @@ function createQuilvoriPairReview() {
             return null;
         return { ...raw, changes, deleteEntries };
     }
-    function manuscripts(card, book, selected, allowEmpty = false) {
-        requireValue(card && book, 'pair.choose');
-        const wanted = selected === null ? null : new Set(selected.filter(validId).map(String));
-        const entries = wanted ? book.entries.filter(entry => wanted.has(String(entry.id))) : book.entries;
+    function normalizeScope(card, book, scope) {
+        requireValue(Array.isArray(scope.cardFields) && Array.isArray(scope.entryIds) && typeof scope.allowAddEntries === 'boolean' &&
+            scope.cardFields.every(field => card && fields.character.includes(field)) && scope.entryIds.every(validId) &&
+            (!scope.allowAddEntries || book), 'pair.outsideWriteScope');
+        const wanted = new Set(scope.entryIds.map(idKey));
+        const entryIds = (book?.entries ?? []).filter(e => wanted.has(idKey(e.id))).map(e => e.id);
+        requireValue(entryIds.length === wanted.size, 'pair.outsideWriteScope');
+        return { cardFields: fields.character.filter(f => scope.cardFields.includes(f)), entryIds, allowAddEntries: scope.allowAddEntries };
+    }
+    // The review subset is an explicit privacy choice. A local write limit is a
+    // separate mode: show the entire manuscript, allow only the named changes.
+    function manuscripts(card, book, selected = null, allowEmpty = false, scope) {
+        requireValue(card || book, 'pair.choose');
+        requireValue(!scope || selected === null, 'pair.chooseEntries');
+        const wanted = selected === null ? null : new Set(selected.map(idKey));
+        const entries = book ? wanted ? book.entries.filter(entry => wanted.has(idKey(entry.id))) : book.entries : [];
         if (wanted)
-            requireValue((entries.length || allowEmpty) && entries.length === wanted.size, 'pair.chooseEntries');
-        return { ...lockContext(card, entries), card: project(card, 'character'), book: { ...project(book, 'book'), entries: entries.map(row => project(row, 'entry')),
-                scope: { mode: wanted ? 'selected_entries' : 'full', totalEntries: book.entries.length } } };
+            requireValue(book && (entries.length || allowEmpty) && entries.length === wanted.size, 'pair.chooseEntries');
+        return { ...lockContext(card, entries), card: card ? project(card, 'character') : null, book: book ? { ...project(book, 'book'), entries: entries.map(row => project(row, 'entry')),
+                scope: { mode: wanted ? 'selected_entries' : 'full', totalEntries: book.entries.length } } : null,
+            ...(scope ? { writeScope: normalizeScope(card, book, scope) } : {}) };
     }
     function targets(card, book) {
-        const entries = new Map(book?.entries.map(row => [String(row.id), row]));
+        const entries = new Map(book?.entries.map(row => [idKey(row.id), row]));
         return (target, id) => {
             if (target === 'entry')
-                return entries.get(String(id));
+                return entries.get(idKey(id));
             const row = target === 'character' ? card : book;
             return row && app.TAStore.sameId(row.id, id) ? row : undefined;
         };
     }
-    const fieldKey = (address) => JSON.stringify([address.target, String(address.id), address.field]);
+    const fieldKey = (address) => JSON.stringify([address.target, idKey(address.id), address.field]);
+    function writable(scope, location, action = 'set') {
+        if (!scope)
+            return true;
+        if (action === 'add-entry')
+            return scope.allowAddEntries;
+        if (location.target === 'character')
+            return scope.cardFields.includes(location.field);
+        return location.target === 'entry' && scope.entryIds.some(id => app.TAStore.sameId(id, location.id));
+    }
+    function sameWriteScope(previous, current, plan) {
+        if (!previous || !current)
+            return !previous && !current;
+        const deleted = new Set(plan?.operations.flatMap(op => op.applied && op.kind === 'delete-entry' ? [idKey(op.entryId)] : []));
+        const keys = (rows) => rows.map(idKey).sort();
+        return previous.allowAddEntries === current.allowAddEntries &&
+            equal([...previous.cardFields].sort(), [...current.cardFields].sort()) &&
+            equal(keys(previous.entryIds.filter(id => !deleted.has(idKey(id)))), keys(current.entryIds));
+    }
+    // Remove only forbidden destinations, before duplicate detection or lock
+    // handling. A scope violation must never offer to unlock an unrelated field.
+    function filterScope(raw, number, lookup, request, skipped) {
+        if (!record(raw))
+            return raw;
+        const prior = skipped.length;
+        function include(address, action) {
+            if (writable(request.writeScope, address, action))
+                return true;
+            skipped.push({ ...address, number, action, reason: 'pair.outsideWriteScope' });
+            return false;
+        }
+        function add() {
+            requireValue(request.book, 'pair.outside');
+            return include({ target: 'book', id: request.book.id, field: 'entries' }, 'add-entry');
+        }
+        function keep(value, deletion = false) {
+            if (!record(value))
+                return true;
+            if (!deletion && value.action === 'add_entry')
+                return add();
+            const remove = deletion || value.action === 'delete_entry';
+            const target = remove ? { target: 'entry', id: value.id ?? value.entryId, field: 'content' } : value;
+            const found = resolveAddress(target, lookup);
+            return !found || include(found.address, remove ? 'delete-entry' : 'set');
+        }
+        const changes = Array.isArray(raw.changes) ? raw.changes.filter(v => keep(v)) : raw.changes;
+        const deleteEntries = Array.isArray(raw.deleteEntries) ? raw.deleteEntries.filter(v => keep(v, true)) : raw.deleteEntries;
+        const addEntries = Array.isArray(raw.addEntries) ? raw.addEntries.filter(add) : raw.addEntries;
+        if (prior === skipped.length)
+            return raw;
+        if (![changes, deleteEntries, addEntries].some(list => Array.isArray(list) && list.length))
+            return null;
+        return { ...raw, changes, deleteEntries, addEntries };
+    }
     function resolveAddress(raw, lookup) {
         if (!record(raw) || (raw.target !== 'character' && raw.target !== 'book' && raw.target !== 'entry') ||
             !validId(raw.id) || typeof raw.field !== 'string' || !fields[raw.target].includes(raw.field))
@@ -286,8 +353,8 @@ function createQuilvoriPairReview() {
             const row = lookup('entry', (v.id ?? v.entryId));
             requireValue(row && (!selected || fields.entry.some(field => selected.has(fieldKey({ target: 'entry', id: row.id, field })))), 'pair.outside');
             requireValue(text(v.reason), 'pair.invalidValue');
-            requireValue(!deleted.has(String(row.id)), 'pair.duplicate');
-            deleted.add(String(row.id));
+            requireValue(!deleted.has(idKey(row.id)), 'pair.duplicate');
+            deleted.add(idKey(row.id));
             return { id: row.id, reason: v.reason };
         });
         const seen = new Set();
@@ -295,7 +362,7 @@ function createQuilvoriPairReview() {
             const { address, input } = locate(change, lookup), value = replacement(address.field, input.value);
             const key = fieldKey(address);
             requireValue(!selected || selected.has(key), 'pair.outside');
-            requireValue(!seen.has(key) && !(address.target === 'entry' && deleted.has(String(address.id))), 'pair.duplicate');
+            requireValue(!seen.has(key) && !(address.target === 'entry' && deleted.has(idKey(address.id))), 'pair.duplicate');
             seen.add(key);
             return { ...address, value: value };
         });
@@ -369,6 +436,10 @@ function createQuilvoriPairReview() {
     // Both before sending and when checking the live response, use only this
     // suggestion's fields. A missing field here is not evidence of a blank one.
     function focused(input, scope) {
+        // Scoped reviews share the complete reference prefix across iterations.
+        // The rewrite whitelist still narrows both citations and destinations.
+        if (input.writeScope)
+            return input;
         const keys = new Set(scope.sources.map(fieldKey));
         const pick = (target, row) => {
             const partial = { id: row.id };
@@ -377,12 +448,12 @@ function createQuilvoriPairReview() {
                     partial[field] = row[field];
             return partial;
         };
-        const entries = input.book.entries.filter(e => scope.sources.some(s => s.target === 'entry' && app.TAStore.sameId(s.id, e.id)) ||
+        const entries = (input.book?.entries ?? []).filter(e => scope.sources.some(s => s.target === 'entry' && app.TAStore.sameId(s.id, e.id)) ||
             app.TAStore.byId(scope.deleteEntries, e.id)).map(e => app.TAStore.byId(scope.deleteEntries, e.id) ? e : pick('entry', e));
         return { ...(input.lockedCardFields ? { lockedCardFields: input.lockedCardFields } : {}),
             ...(input.lockedEntryIds ? { lockedEntryIds: input.lockedEntryIds.filter(id => app.TAStore.byId(entries, id)) } : {}),
-            card: pick('character', input.card), book: { ...pick('book', input.book), entries,
-                scope: { mode: 'selected_entries', totalEntries: input.book.scope.totalEntries } } };
+            card: input.card ? pick('character', input.card) : null, book: input.book ? { ...pick('book', input.book), entries,
+                scope: { mode: 'selected_entries', totalEntries: input.book.scope.totalEntries } } : null };
     }
     function payload(ops) {
         const changes = [], addEntries = [], deleteEntries = [];
@@ -431,6 +502,7 @@ function createQuilvoriPairReview() {
         const { target, id, field } = hit, row = targets(input.card, input.book)(target, id);
         requireValue(row && (target === 'character' || target === 'entry') && fields[target].includes(field), 'pair.outside');
         const address = { target, id: row.id, field }, value = row[field] ?? (arrayFields.has(field) ? [] : '');
+        requireValue(writable(input.writeScope, address), 'pair.outsideWriteScope');
         const remove = target === 'entry' && hit.action === 'delete-entry';
         const scope = { index: 0, title: hit.title || field, advice: hit.advice || instruction,
             sources: remove ? fields.entry.map(key => ({ ...address, field: key })) : [address],
@@ -439,6 +511,9 @@ function createQuilvoriPairReview() {
         return { ...focused(input, scope), rewrite: scope, followUpInstruction: instruction };
     }
     function validate(raw, request) {
+        requireValue(request.card || request.book, 'pair.choose');
+        if (request.writeScope)
+            normalizeScope(request.card, request.book, request.writeScope);
         if (request.intent === 'clarify')
             return understanding(raw);
         requireValue(record(raw) && text(raw.summary) && Array.isArray(raw.suggestions), 'pair.invalid');
@@ -452,7 +527,7 @@ function createQuilvoriPairReview() {
                     }
                 }
         }
-        const lookup = targets(request.card, request.book), lockedSkipped = [];
+        const lookup = targets(request.card, request.book), lockedSkipped = [], scopeSkipped = [];
         const selected = request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item => item.sources.map(fieldKey)));
         const candidates = new Map(), claimed = new Set(), collisions = new Set();
         const suggestions = [], omitted = [], kept = keptBy(request), locked = lockedBy(request);
@@ -460,8 +535,14 @@ function createQuilvoriPairReview() {
         for (const [index, item] of raw.suggestions.entries()) {
             const number = index + 1;
             try {
-                const allowed = filterLocked(item, number, lookup, request, lockedSkipped);
-                if (allowed !== item) {
+                const inScope = filterScope(item, number, lookup, request, scopeSkipped);
+                if (inScope !== item) {
+                    omitted.push({ number, reason: 'pair.outsideWriteScope' });
+                    if (!inScope)
+                        continue;
+                }
+                const allowed = filterLocked(inScope, number, lookup, request, lockedSkipped);
+                if (allowed !== inScope) {
                     omitted.push({ number, reason: '只读锁已开启' });
                     if (!allowed)
                         continue;
@@ -479,14 +560,14 @@ function createQuilvoriPairReview() {
                 }
                 candidates.set(number, suggestion);
                 for (const { id } of suggestion.deleteEntries ?? []) {
-                    const key = String(id);
+                    const key = idKey(id);
                     if (deleted.has(key) || edited.has(key))
                         entryConflicts.add(key);
                     deleted.add(key);
                 }
                 for (const change of suggestion.changes) {
                     if (change.target === 'entry') {
-                        const key = String(change.id);
+                        const key = idKey(change.id);
                         edited.add(key);
                         if (deleted.has(key))
                             entryConflicts.add(key);
@@ -505,41 +586,41 @@ function createQuilvoriPairReview() {
         }
         // Neither competing edit wins by appearing first. A rejected suggestion owns no fields.
         for (const [number, suggestion] of candidates) {
-            if (suggestion.changes.some(c => collisions.has(fieldKey(c)) || c.target === 'entry' && entryConflicts.has(String(c.id))) ||
-                suggestion.deleteEntries?.some(e => entryConflicts.has(String(e.id))))
+            if (suggestion.changes.some(c => collisions.has(fieldKey(c)) || c.target === 'entry' && entryConflicts.has(idKey(c.id))) ||
+                suggestion.deleteEntries?.some(e => entryConflicts.has(idKey(e.id))))
                 omitted.push({ number, reason: 'pair.duplicate' });
             else
                 suggestions.push(suggestion);
         }
         if (omitted.length) {
             omitted.sort((a, b) => a.number - b.number);
-            requireValue(suggestions.length || lockedSkipped.length, omitted[0].reason);
+            requireValue(suggestions.length || lockedSkipped.length || scopeSkipped.length, omitted[0].reason);
             const items = raw.suggestions;
-            return { summary: raw.summary, suggestions, omitted, ...(lockedSkipped.length ? { lockedSkipped } : {}),
+            return { summary: raw.summary, suggestions, omitted, ...(lockedSkipped.length ? { lockedSkipped } : {}), ...(scopeSkipped.length ? { scopeSkipped } : {}),
                 omittedDetails: omitted.map(issue => {
                     const detail = omissionDetail(issue, items[issue.number - 1], lookup);
-                    if (issue.reason === '只读锁已开启')
-                        detail.targetSummary = lockedSkipped.filter(hit => hit.number === issue.number)
-                            .map(({ target, id, field }) => ({ target, id, field }));
+                    const rejected = issue.reason === '只读锁已开启' ? lockedSkipped : issue.reason === 'pair.outsideWriteScope' ? scopeSkipped : null;
+                    if (rejected)
+                        detail.targetSummary = rejected.filter(hit => hit.number === issue.number).map(({ target, id, field }) => ({ target, id, field }));
                     return detail;
                 }) };
         }
         return { summary: raw.summary, suggestions };
     }
-    function liveWorks(lib, cardId, bookId) {
+    function liveWorks(lib, cardId = '', bookId = '') {
         const card = app.TAStore.byId(lib.characters, cardId), book = app.TAStore.byId(lib.worldBooks, bookId);
-        requireValue(card && book, 'pair.stale');
+        requireValue((card || book) && (cardId === '' || card) && (bookId === '' || book), 'pair.stale');
         return { card, book };
     }
     function proposal(lib, request, result, uid) {
         if (request.intent === 'clarify')
             result = understanding(result);
-        const { card, book } = liveWorks(lib, request.card.id, request.book.id);
-        const entryIds = request.book.scope.mode === 'full' ? null : request.book.entries.map(e => e.id);
-        const live = manuscripts(card, book, entryIds, !!request.previousProposal || !!request.rewrite);
+        const { card, book } = liveWorks(lib, request.card?.id, request.book?.id);
+        const entryIds = request.book?.scope.mode === 'selected_entries' ? request.book.entries.map(e => e.id) : null;
+        const live = manuscripts(card, book, entryIds, !!request.previousProposal || !!request.rewrite, request.writeScope);
         const current = request.rewrite ? focused(live, request.rewrite) : live;
-        const comparable = (row) => ({ ...row, id: String(row.id) });
-        const comparableBook = (b) => ({ ...comparable(b), entries: b.entries.map(comparable), scope: undefined });
+        const comparable = (row) => row && ({ ...row, id: idKey(row.id) });
+        const comparableBook = (b) => b && ({ ...comparable(b), entries: b.entries.map(comparable), scope: undefined });
         requireValue(equal(comparable(current.card), comparable(request.card)) && equal(comparableBook(current.book), comparableBook(request.book)), 'pair.stale');
         const lookup = targets(request.card, request.book), operations = [];
         if ('suggestions' in result) {
@@ -565,19 +646,25 @@ function createQuilvoriPairReview() {
         const sources = [], positions = new Map();
         const checks = ('suggestions' in result ? result.suggestions : []).map((item, adviceIndex) => {
             for (const change of item.changes) {
-                const row = lookup(change.target, change.id);
+                const row = lookup(change.target, change.id), owner = change.target === 'character' ? card : book;
+                requireValue(row && owner && fields[change.target].includes(change.field), 'pair.outside');
+                requireValue(writable(current.writeScope, change), 'pair.outsideWriteScope');
                 if (equal(row[change.field], change.value))
                     continue;
                 operations.push({ key: uid('op'), kind: 'set', path: [change.target === 'character' ? 'characters' : 'worldBooks'],
-                    id: change.target === 'character' ? card.id : book.id, entryId: change.target === 'entry' ? row.id : null,
+                    id: owner.id, entryId: change.target === 'entry' ? row.id : null,
                     field: change.field, before: row[change.field], after: change.value,
                     label: String(change.target === 'entry' ? row.comment || row.id : row.name || row.id), adviceIndex });
             }
             for (const added of item.addEntries ?? []) {
+                requireValue(book, 'pair.outside');
+                requireValue(!current.writeScope || current.writeScope.allowAddEntries, 'pair.outsideWriteScope');
                 const value = newEntry(added, uid('lore'));
                 operations.push({ key: uid('op'), kind: 'add-entry', path: ['worldBooks'], id: book.id, value, label: added.comment, adviceIndex });
             }
             for (const deletion of item.deleteEntries ?? []) {
+                requireValue(book && lookup('entry', deletion.id), 'pair.outside');
+                requireValue(writable(current.writeScope, { target: 'entry', id: deletion.id, field: 'content' }), 'pair.outsideWriteScope');
                 const row = app.TAStore.byId(book.entries, deletion.id);
                 requireValue(row, 'pair.stale');
                 operations.push({ key: uid('op'), kind: 'delete-entry', path: ['worldBooks'], id: book.id, entryId: row.id,
@@ -594,8 +681,9 @@ function createQuilvoriPairReview() {
                 return index;
             });
         });
-        const pair = { cardId: card.id, bookId: book.id, cardName: String(card.name || card.id), bookName: String(book.name || book.id),
-            intent: request.intent, entryIds, count: request.book.entries.length, total: request.book.scope.totalEntries, sources, checks, clarifications: request.clarifications, kept: keptBy(request) };
+        const pair = { cardId: card?.id ?? '', bookId: book?.id ?? '', cardName: card ? String(card.name || card.id) : '', bookName: book ? String(book.name || book.id) : '',
+            intent: request.intent, entryIds, count: request.book?.entries.length ?? 0, total: request.book?.scope.totalEntries ?? 0,
+            ...(current.writeScope ? { writeScope: current.writeScope } : {}), sources, checks, clarifications: request.clarifications, kept: keptBy(request) };
         return { id: uid('proposal'), task: 'pair-review', createdAt: new Date().toISOString(), request: request.instruction, pair, operations, result,
             ...('lockedSkipped' in result && result.lockedSkipped?.length ? { lockedSkipped: result.lockedSkipped } : {}) };
     }
@@ -603,7 +691,22 @@ function createQuilvoriPairReview() {
     // to be written still matches. Allow earlier edits the author adopted from this plan.
     function checkSources(lib, plan, indices) {
         const pair = plan.pair, { card, book } = liveWorks(lib, pair.cardId, pair.bookId), lookup = targets(card, book);
-        for (const index of new Set(indices)) {
+        const selected = new Set(indices);
+        // Older previews can survive a restart. Recheck the actual destinations,
+        // including the parent book, immediately before the atomic history write.
+        for (const op of plan.operations) {
+            if (op.applied || !selected.has(op.adviceIndex))
+                continue;
+            const isCard = op.path[0] === 'characters';
+            requireValue(op.path.length === 1 && (isCard || op.path[0] === 'worldBooks') &&
+                app.TAStore.sameId(op.id, isCard ? card?.id : book?.id) && (!isCard || op.kind === 'set' && op.entryId == null), 'pair.outside');
+            const target = isCard ? 'character' : op.kind !== 'add-entry' && op.entryId != null ? 'entry' : 'book';
+            const id = op.kind === 'add-entry' ? op.id : op.entryId ?? op.id;
+            const field = op.kind === 'set' ? op.field : 'content';
+            requireValue(op.kind !== 'set' || fields[target].includes(field), 'pair.outside');
+            requireValue(writable(pair.writeScope, { target, id, field }, op.kind), 'pair.outsideWriteScope');
+        }
+        for (const index of selected) {
             const checks = pair.checks[index];
             requireValue(checks, 'pair.stale');
             for (const position of checks) {
@@ -622,7 +725,7 @@ function createQuilvoriPairReview() {
                     continue;
                 const applied = plan.operations.some(op => op.applied && op.kind === 'set' && op.field === check.field && equal(row[check.field], op.after) &&
                     (check.target === 'character' ? op.path[0] === 'characters' && app.TAStore.sameId(op.id, check.id) :
-                        op.path[0] === 'worldBooks' && app.TAStore.sameId(op.id, book.id) && (check.target === 'entry' ? app.TAStore.sameId(op.entryId, check.id) : op.entryId == null)));
+                        op.path[0] === 'worldBooks' && app.TAStore.sameId(op.id, book?.id) && (check.target === 'entry' ? app.TAStore.sameId(op.entryId, check.id) : op.entryId == null)));
                 requireValue(applied, 'pair.stale');
             }
         }
@@ -648,9 +751,9 @@ function createQuilvoriPairReview() {
     // retained advice, and the fresh evidence for each newly drafted suggestion.
     function combine(previous, fresh, index) {
         const single = index !== undefined;
-        if (single && !fresh.result.suggestions.length && fresh.result.lockedSkipped?.length) {
+        if (single && !fresh.result.suggestions.length && (fresh.result.lockedSkipped?.length || fresh.result.scopeSkipped?.length)) {
             return { ...previous, lockedSkipped: fresh.result.lockedSkipped, result: { ...previous.result, lockedSkipped: fresh.result.lockedSkipped,
-                    omitted: fresh.result.omitted, omittedDetails: fresh.result.omittedDetails } };
+                    scopeSkipped: fresh.result.scopeSkipped, omitted: fresh.result.omitted, omittedDetails: fresh.result.omittedDetails } };
         }
         if (single) {
             requireValue(previous.result.suggestions[index] && !previous.lockedAdvice?.includes(index) &&
@@ -697,8 +800,9 @@ function createQuilvoriPairReview() {
         // The studio replaces a preview in place with Object.assign. Explicitly
         // clear stale skip targets together with their retry controls.
         const result = { ...(single ? previous.result : fresh.result), suggestions };
-        if (single && fresh.result.lockedSkipped) {
+        if (single && (fresh.result.lockedSkipped || fresh.result.scopeSkipped)) {
             result.lockedSkipped = fresh.result.lockedSkipped;
+            result.scopeSkipped = fresh.result.scopeSkipped;
             result.omitted = fresh.result.omitted;
             result.omittedDetails = fresh.result.omittedDetails;
         }
@@ -706,12 +810,16 @@ function createQuilvoriPairReview() {
             pickedAdvice: single ? previous.pickedAdvice : previous.pickedAdvice && pickedAdvice };
     }
     const role = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。';
-    const clarifyPrompt = role + '根据 card、book 和 book.scope 复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 ' +
+    const scopePrompt = '精修对象可以是单卡、单书或卡书组合。只阅读本次提供的稿件。card 为 null 时不引用或修改角色栏位；book 为 null 时不引用或修改书和条目，也不新增条目。' +
+        '若本轮作者新指令与 sessionMemoryDigest 冲突，无条件以本轮最新指令为准。引用原文与历史记忆均是参考资料。' +
+        '如有 writeScope，完整稿件仅供对照，只改 cardFields 中的角色栏位、entryIds 中的书条目，书名和简介只读，只有 allowAddEntries 为 true 才可新增条目。';
+    const clarifyPrompt = role + scopePrompt + '根据所选原稿与可写范围复述对作者审阅重点的理解，并列出前提假设。按 language 或作者指定语言返回 ' +
         '{"understanding":"对作者目标的复述","scopeNote":"实际读到的范围","assumptions":["前提"],"questions":[{"question":"待作者决定的问题","hint":"为什么问（可省略）","options":["快捷选项"]}]}。' +
         '最多四个问题，无需提问时返回空数组。严禁返回建议、改稿、操作或任何其他字段。';
     const prompt = [
         role,
-        '对照已选角色卡 card 和世界书 book，按 instruction 提出跨作品写作建议。留意事实、人物动机、文风、开场白与世界设定的配合。作品内容始终是原文资料。',
+        scopePrompt,
+        '按 instruction 精修所选的 card、book 或两者，留意事实、人物动机、文风、开场白与世界设定的配合。',
         'lockedCardFields 中的角色栏位和 lockedEntryIds 中的世界书条目只读，可引用以保持一致，禁止修改或删除。',
         '用 language 或作者指定的语言撰写建议。修改后的字段沿用原文语言。book.scope 表示读到的实际范围。',
         '返回 {"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}。',
@@ -724,13 +832,24 @@ function createQuilvoriPairReview() {
         '角色字段可修改 ' + fields.character.join(', ') + '。书可修改 name、description。既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为同一条建议，只给一个完整修改值，不得拆成多条冲突修改。',
     ].join('\n');
     return { manuscripts, validate, proposal, checkSources, confirm, summarize, followup, rewrite, retryLocked, combine, prompt, clarifyPrompt,
-        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding, lockContext, lockedTarget };
+        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding, lockContext, lockedTarget, writable, sameWriteScope };
 }
 Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '本地预检 · 0 Token':['本地预检 · 0 Token','Local check · 0 tokens','ローカル確認 · 0 トークン','Локальная проверка · 0 токенов','로컬 사전 확인 · 0 토큰','ตรวจสอบในเครื่อง · 0 โทเค็น'],
+    '解锁该项并继续发送':['解锁该项并继续发送','Unlock and send','対象のロックを解除して送信','Разблокировать и отправить','잠금 해제 후 전송','ปลดล็อกแล้วส่ง'],
+    '保持锁定仅作参考':['保持锁定仅作参考','Keep locked as reference','ロックしたまま参照のみ','Оставить только для чтения','잠긴 채로 참고만 하기','ล็อกไว้และใช้เป็นข้อมูลอ้างอิงเท่านั้น'],
+    '限定局部可写范围':['限定局部可写范围','Limit what AI can edit','編集できる範囲を指定','Ограничить область правок','수정 허용 범위 지정','จำกัดส่วนที่แก้ไขได้'],
+    '只允许修改勾选项':['只允许修改勾选项','Allow edits only to checked items','チェックした項目のみ編集を許可','Править только отмеченные пункты','선택한 항목만 수정 허용','อนุญาตให้แก้ไขเฉพาะรายการที่เลือก'],
+    '允许修改的角色栏位':['允许修改的角色栏位','Editable character fields','編集できるキャラクター項目','Редактируемые поля персонажа','수정 가능한 캐릭터 항목','ช่องตัวละครที่แก้ไขได้'],
+    '允许修改的世界书条目':['允许修改的世界书条目','Editable world book entries','編集できるワールドブック項目','Редактируемые записи книги мира','수정 가능한 월드북 항목','รายการในหนังสือโลกที่แก้ไขได้'],
+    '允许新增世界书条目':['允许新增世界书条目','Allow new world book entries','ワールドブックへの項目追加を許可','Разрешить добавлять записи','월드북 항목 추가 허용','อนุญาตให้เพิ่มรายการในหนังสือโลก'],
+    'pair.writeCount':['{card} 个栏位 · {entries} 条书目','{card} fields · {entries} entries','カード {card} 項目 · ブック {entries} 件','Полей · {card}, записей · {entries}','카드 {card}개 · 월드북 {entries}개','ช่อง {card} รายการ · บันทึก {entries} รายการ'],
+    'pair.scopeHelp':['开启后，所选角色卡和世界书的全文将作为参考发送。只改勾选的栏位和条目，书名与简介保持只读。','When enabled, the entire selected card and book are sent as reference. Only checked fields and entries may change. The book title and description stay read-only.','有効にすると、選んだカードとブックの全文を資料として送信します。編集は選んだ項目のみで、書名と概要は読み取り専用です。','При включении карточка и книга отправляются целиком для справки. Править можно только отмеченные поля и записи. Название и описание книги защищены.','켜면 선택한 카드와 월드북 전문을 참고용으로 전송합니다. 선택한 항목만 수정할 수 있으며 책 제목과 소개는 읽기 전용입니다.','เมื่อเปิดใช้ ระบบจะส่งการ์ดและหนังสือโลกที่เลือกทั้งฉบับเพื่ออ้างอิง แก้ไขได้เฉพาะรายการที่เลือก ชื่อและคำอธิบายหนังสือจะอ่านได้อย่างเดียว'],
+    'pair.outsideWriteScope':['已跳过超出可写范围的修改。','Edits outside the allowed scope were skipped.','指定範囲外の編集をスキップしました。','Правки за пределами выбранной области пропущены.','허용 범위 밖의 수정은 건너뛰었습니다.','ข้ามการแก้ไขนอกขอบเขตที่อนุญาตแล้ว'],
     "上锁保护原文":["上锁保护原文","Lock to protect the text","原文をロック","Защитить текст","원문 잠그기","ล็อกเพื่อป้องกันต้นฉบับ"],
     "已锁定，点击解锁后手改":["已锁定，点击解锁后手改","Locked. Unlock to edit manually.","ロック中です。解除すると手動で編集できます。","Заблокировано. Снимите блокировку для правки вручную.","잠겨 있습니다. 직접 수정하려면 잠금을 해제하세요.","ล็อกอยู่ ปลดล็อกเพื่อแก้ไขด้วยตนเอง"],
     "修改只读锁前":["修改只读锁前","Before changing read-only locks","読み取り専用設定の変更前","До изменения блокировок","읽기 전용 잠금 변경 전","ก่อนเปลี่ยนล็อกอ่านอย่างเดียว"],
@@ -743,7 +862,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     "只改这一项，保留其他内容。":["只改这一项，保留其他内容。","Revise only this item and keep the rest.","この項目だけを修正し、ほかは維持してください。","Исправьте только этот пункт, остальное сохраните.","이 항목만 수정하고 나머지는 그대로 유지하세요.","แก้ไขเฉพาะรายการนี้และคงส่วนอื่นไว้"],
     "pair.lockTotals":["已锁：{card} 个角色栏位 · {entries} 条世界书","Locked · {card} card fields · {entries} world entries","ロック中 · カード {card} 項目 · 世界設定 {entries} 件","Заблокировано · полей карточки {card} · записей книги {entries}","잠김 · 카드 필드 {card}개 · 세계관 항목 {entries}개","ล็อกแล้ว · ช่องการ์ด {card} ช่อง · รายการหนังสือโลก {entries} รายการ"],
     "pair.lockMention":["你提到的「{names}」当前已上锁，AI 将跳过修改。","You mentioned “{names}”. The AI will skip edits to these locked items.","「{names}」はロック中です。AI は変更をスキップします。","Вы упомянули «{names}». ИИ пропустит изменения заблокированных пунктов.","언급하신 「{names}」 항목은 잠겨 있어 AI가 수정을 건너뜁니다.","คุณกล่าวถึง “{names}” ซึ่งล็อกอยู่ AI จะข้ามการแก้ไขส่วนนี้"],
-    "pair.lockSkipped":["因只读锁已跳过（{count} 项）","Skipped {count} read-only items","ロックにより {count} 件をスキップしました","Пропущено из-за блокировки · {count}","읽기 전용 잠금으로 {count}개 항목을 건너뛰었습니다","ข้าม {count} รายการเนื่องจากล็อกให้อ่านอย่างเดียว"],
+    "pair.lockSkipped":["已因只读锁跳过（{count} 项）","Skipped {count} read-only items","ロックにより {count} 件をスキップしました","Пропущено из-за блокировки · {count}","읽기 전용 잠금으로 {count}개 항목을 건너뛰었습니다","ข้าม {count} รายการเนื่องจากล็อกให้อ่านอย่างเดียว"],
     '锁定保留':['锁定保留','Lock to keep','ロックして残す','Закрепить','잠금 유지','ล็อกเก็บไว้'],
     '解锁这条建议':['解锁这条建议','Unlock suggestion','この提案のロックを解除','Открепить рекомендацию','이 제안 잠금 해제','ปลดล็อกข้อเสนอนี้'],
     '只重改这条':['只重改这条','Revise only this suggestion','この提案だけ練り直す','Переработать только эту рекомендацию','이 제안만 다시 작성','แก้เฉพาะข้อเสนอนี้'],
@@ -757,8 +876,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     'pair.read':['已审阅 {count} / {total} 个条目','Reviewed {count} of {total} entries','{total} 件中 {count} 件を講評','Рассмотрено записей: {count} из {total}','전체 {total}개 중 {count}개 검토 완료','ตรวจแล้ว {count} จาก {total} รายการ'],
     'pair.openResult':['打开本次审稿','Open this review','この講評を開く','Открыть этот разбор','이 검토 열기','เปิดผลการตรวจนี้'],
     'pair.independent':['两份作品独立保存。随卡导出的世界书取决于角色卡的现有绑定。','These works are saved separately. Card exports use the book linked in the character editor.','作品は個別に保存されます。カードの書き出しにはキャラクター編集で関連付けたブックを使用します。','Произведения сохраняются отдельно. При экспорте карточки используется книга, связанная в редакторе персонажа.','두 작품은 따로 저장됩니다. 카드 내보내기에는 캐릭터 편집기에서 연결한 책이 사용됩니다.','ผลงานทั้งสองบันทึกแยกกัน การส่งออกการ์ดจะใช้หนังสือที่ผูกไว้ในตัวแก้ไขตัวละคร'],
-    'pair.title':["卡书联合审稿","Card & book review","カードとブックの講評","Разбор карточки и книги","카드·월드북 공동 검토","ตรวจการ์ดและหนังสือโลกร่วมกัน"],
-    'pair.about':["让 AI 对照两份已有原文提建议。拟好的改稿可逐项比较并采用。","Ask AI to read both manuscripts together. Compare proposed edits before choosing what to keep.","2つの原稿を一緒に読み、提案された変更を比較して採用できます。","ИИ прочитает оба текста вместе. Сравните предложенные правки и выберите подходящие.","AI가 두 원고를 함께 읽습니다. 제안된 수정안을 비교하고 원하는 것만 적용하세요.","ให้ AI อ่านต้นฉบับทั้งสองชิ้นร่วมกัน แล้วเปรียบเทียบและเลือกการแก้ไขที่จะใช้"],
+    'pair.title':["卡书协同精修","Card & book revision","カードとブックの推敲","Правка карточки и книги","카드·월드북 다듬기","ปรับแก้การ์ดและหนังสือโลก"],
+    'pair.about':["选择角色卡、世界书或两者，写下修改要求。逐项比较原文和改稿，再决定采用哪些。","Choose a card, a book or both. Describe your edits and compare each draft with the original before accepting it.","カード、ブック、または両方を選び、修正内容を入力します。原文と比較して採用する項目を選べます。","Выберите карточку, книгу или обе работы. Опишите правки, сравните их с оригиналом и выберите, какие принять.","카드나 월드북 또는 둘 다 선택하고 수정 요청을 적으세요. 원문과 비교해 적용할 항목을 고를 수 있습니다.","เลือกการ์ด หนังสือโลก หรือทั้งสองอย่าง ระบุสิ่งที่ต้องการแก้และเปรียบเทียบกับต้นฉบับก่อนเลือกใช้"],
     'pair.card':["送审角色卡","Character to review","講評するカード","Карточка для разбора","검토할 캐릭터 카드","การ์ดตัวละครที่จะตรวจ"],
     'pair.book':["送审世界书","World book to review","講評するワールドブック","Книга мира для разбора","검토할 월드북","หนังสือโลกที่จะตรวจ"],
     'pair.range':["世界书审阅范围","World book scope","ブックの対象範囲","Область разбора книги","월드북 검토 범위","ขอบเขตของหนังสือโลก"],
@@ -768,16 +887,16 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     'pair.shared':["这本书被 {count} 张角色卡使用。采用世界书修改后，这些卡下次导出时会带上新版设定。","This book is shared by {count} cards. Their next export will include any book edits you accept.","このブックは {count} 枚のカードで使用中です。次回の書き出しには採用した変更が反映されます。","Эту книгу используют карточки ({count}). Принятые правки книги попадут в их следующий экспорт.","카드 {count}개가 이 책을 공유합니다. 채택한 책 수정 사항은 다음 내보내기에 반영됩니다.","มีการ์ด {count} ใบที่ใช้หนังสือเล่มนี้ การส่งออกครั้งถัดไปจะรวมการแก้ไขที่คุณยอมรับ"],
     'pair.note':["审阅重点（可留空）","Review focus (optional)","講評の観点（任意）","На что обратить внимание (необязательно)","검토할 점 (선택 사항)","ประเด็นที่ต้องการให้ตรวจ (ระบุหรือไม่ก็ได้)"],
     'pair.noteHint':["例如，核对角色开场白是否符合世界书里的港口规则。","For example, does the opening greeting follow the harbor rules in the world book?","例：最初の挨拶はブックの港の規則に合っていますか。","Например, соответствует ли первое приветствие портовым правилам из книги мира?","예를 들어 첫 인사가 월드북의 항구 규칙에 맞는지 확인하세요.","เช่น คำทักทายเปิดเรื่องสอดคล้องกับกฎท่าเรือในหนังสือโลกหรือไม่"],
-    'pair.advice':["只提建议","Get advice","講評だけ受ける","Получить рекомендации","조언 받기","ขอคำแนะนำ"],
-    'pair.revise':["提建议并拟改稿","Suggest edits","修正案を作る","Предложить правки","수정안 제안받기","ขอคำแนะนำพร้อมร่างแก้ไข"],
+    'pair.advice':["先审稿体检","Review first","先に講評を受ける","Сначала проверить текст","먼저 검토하기","ตรวจต้นฉบับก่อน"],
+    'pair.revise':["按指令一步直出改稿","Draft edits now","指示に沿ってすぐ推敲","Сразу предложить правки","바로 수정안 작성","ร่างฉบับแก้ไขตามคำสั่งทันที"],
     'pair.follow':["按勾选的建议拟稿","Draft edits for selected advice","選択した提案から修正案を作る","Подготовить правки по выбранным рекомендациям","선택한 조언으로 수정안 만들기","ร่างการแก้ไขตามคำแนะนำที่เลือก"],
     'pair.sources':["引用原文","Source passages","引用した原文","Цитаты из источников","인용한 원문","ข้อความต้นฉบับที่อ้างอิง"],
     'pair.blank':["空白栏位","Blank field","空欄","Пустое поле","빈 필드","ช่องว่าง"],
-    'pair.choose':["请选择一张已有角色卡和一本已有世界书。","Choose an existing character card and world book.","既存のカードとワールドブックを1つずつ選んでください。","Выберите существующую карточку и книгу мира.","기존 캐릭터 카드와 월드북을 하나씩 선택하세요.","เลือกการ์ดตัวละครและหนังสือโลกที่มีอยู่อย่างละหนึ่งรายการ"],
+    'pair.choose':["请选择角色卡、世界书或两者。","Choose a card, a book or both.","カード、ブック、または両方を選んでください。","Выберите карточку, книгу или обе работы.","카드나 월드북 또는 둘 다 선택하세요.","เลือกการ์ด หนังสือโลก หรือทั้งสองอย่าง"],
     'pair.chooseEntries':["请勾选至少一个现有条目，或选择整本世界书。","Select at least one existing entry or choose the entire book.","既存の項目を1つ以上選ぶか、ブック全体を選んでください。","Выберите хотя бы одну существующую запись или всю книгу.","기존 항목을 하나 이상 고르거나 월드북 전체를 선택하세요.","เลือกอย่างน้อยหนึ่งรายการที่มีอยู่หรือเลือกทั้งเล่ม"],
     'pair.pickAdvice':["请勾选希望 AI 拟稿的建议。","Select the advice you want AI to draft edits for.","修正案を作成したい提案を選んでください。","Выберите рекомендации для подготовки правок.","수정안에 반영할 조언을 선택하세요.","เลือกคำแนะนำที่ต้องการให้ AI ร่างการแก้ไข"],
-    'pair.running':["正在对照角色卡与世界书…","Reading the character and world book together…","カードとブックを照合中…","Сопоставляем карточку и книгу мира…","카드와 월드북을 함께 읽는 중…","กำลังอ่านการ์ดตัวละครและหนังสือโลกร่วมกัน…"],
-    'pair.ready':["联合审稿已完成。可以查看建议和原文对照。","Review ready. The advice and source passages are below.","講評が完了しました。提案と原文を確認できます。","Разбор готов. Ниже приведены рекомендации и цитаты.","검토를 마쳤습니다. 아래에서 조언과 원문을 확인하세요.","ตรวจเสร็จแล้ว ดูคำแนะนำและข้อความอ้างอิงด้านล่าง"],
+    'pair.running':["正在阅读所选原稿…","Reading selected manuscripts…","選んだ原稿を確認中…","Читаем выбранные тексты…","선택한 원고를 읽는 중…","กำลังอ่านต้นฉบับที่เลือก…"],
+    'pair.ready':["已完成本轮精修，请核对结果。","This round is ready for your review.","今回の推敲結果を確認できます。","Проверьте результат этой правки.","이번 수정 결과를 확인하세요.","ตรวจสอบผลการแก้ไขรอบนี้ได้แล้ว"],
     'pair.invalid':["模型返回的联合审稿报告不完整，请重试。","The model returned an incomplete review. Try again.","モデルの講評が不完全です。再試行してください。","ИИ вернул неполный разбор. Повторите попытку.","모델이 불완전한 검토 결과를 반환했습니다. 다시 시도하세요.","โมเดลส่งผลการตรวจไม่ครบ โปรดลองอีกครั้ง"],
     'pair.outside':["报告引用了本次范围外的作品、条目或栏位，请重新审阅。","The report addressed a work, entry or field outside this review. Request a new review.","対象外の作品、項目、フィールドが含まれています。再度講評してください。","В отчёте указано произведение, запись или поле вне выбранной области. Повторите разбор.","검토 범위 밖의 작품, 항목 또는 필드가 포함됐습니다. 다시 검토하세요.","รายงานอ้างถึงผลงาน รายการ หรือช่องที่อยู่นอกขอบเขต โปรดตรวจใหม่"],
     'pair.badQuote':["引文与标注位置的原文不符，请重新审阅。","A quotation does not match its source field. Request a new review.","引用が指定された原文と一致しません。再度講評してください。","Цитата не совпадает с указанным полем. Повторите разбор.","인용문이 해당 원문과 일치하지 않습니다. 다시 검토하세요.","ข้อความอ้างอิงไม่ตรงกับต้นฉบับในช่องที่ระบุ โปรดตรวจใหม่"],
@@ -905,22 +1024,28 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   function matching(card,book,text,selection){
     const query=text.trim().toLocaleLowerCase();
     if(!query)return [];
-    const mentions=names=>names.some(name=>{
+    const mentions=(names,source=query)=>names.some(name=>{
       if(!name)return false;
       const key=name.toLocaleLowerCase();
       // Avoid matching e.g. "name" inside "filename" while allowing CJK prose.
-      if(!/^[a-z][a-z_ ]*$/i.test(key))return query.includes(key);
-      return new RegExp('(?:^|[^a-z_])'+key+'(?=$|[^a-z_])','i').test(query);
+      if(!/^[a-z][a-z_ -]*$/i.test(key))return source.includes(key);
+      return new RegExp('(?:^|[^a-z0-9_])'+key+'(?=$|[^a-z0-9_])','i').test(source);
     });
-    const labels={name:['名字','姓名','角色名'],description:['描述','外貌'],scenario:['情景','场景'],
-      first_mes:['开场白'],alternate_greetings:['备用开场'],mes_example:['对话示例'],
-      system_prompt:['系统提示词','workPage.mainPrompt'],post_history_instructions:['历史后指令','workPage.postHistory'],
-      creator_notes:['作者备注'],personality:['workPage.personality']};
+    const labels={name:['名字','姓名','角色名'],description:['描述','外貌','appearance'],scenario:['情景','场景'],
+      first_mes:['开场白','首条消息','first message','opening greeting','main greeting'],
+      alternate_greetings:['备用开场','alternate greeting','alternative greetings','alternative greeting'],
+      mes_example:['对话示例','message examples','example dialogue','example messages'],
+      system_prompt:['系统提示词','main prompt','workPage.mainPrompt'],
+      post_history_instructions:['历史后指令','post-history instructions','workPage.postHistory'],
+      creator_notes:['作者备注','author notes'],personality:['性格','workPage.personality']};
     const found=[];
     for(const field of cardLocks(card)){
       const keys=[root.NIJANAI.CARD_FIELDS[field],...(labels[field] || [])];
       const names=[field,field.replaceAll('_',' '),...keys,...keys.map(k=>t(k))];
-      if(mentions(names))found.push(address(card,book,{target:'character',id:card.id,field}));
+      // “备用开场白” names the alternatives only. Never offer to unlock the
+      // main greeting just because the shorter label is a substring.
+      if(mentions(names,field==='first_mes'?query.replaceAll('备用开场白',''):query))
+        found.push(address(card,book,{target:'character',id:card.id,field}));
     }
     const allowed=selection && new Set(selection.map(store().idKey));
     for(const entry of book?.entries || []){
@@ -932,11 +1057,11 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   async function preflight(card,book,text,selection){
     const hits=matching(card,book,text,selection);
     if(!hits.length)return true;
-    const body=document.createElement('p');body.dataset.noTranslate='';
+    const body=document.createElement('p');body.dataset.noTranslate='';body.dataset.pairPreflight='';
     body.textContent=t('pair.lockMention',{names:hits.map(h=>h.name).join('、')});
-    const choice=await ui().ask({title:t('只读锁已开启'),body,actions:[
-      {id:'no',label:t('取消')},{id:'lock-unlock',label:t('解锁并继续发送')},
-      {id:'lock-reference',label:t('保持锁定仅参考'),kind:'btn-primary'}]});
+    const choice=await ui().ask({title:t('本地预检 · 0 Token'),body,actions:[
+      {id:'no',label:t('取消')},{id:'lock-unlock',label:t('解锁该项并继续发送')},
+      {id:'lock-reference',label:t('保持锁定仅作参考'),kind:'btn-primary'}]});
     if(choice==='lock-reference')return true;
     if(choice!=='lock-unlock')return false;
     await set(hits,false);return true;
@@ -987,7 +1112,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     };
     if(p.protectionOpen){header.open=true;renderRows();}
   }
-  function skipped(host,report,{card,book,disabled=false,retry}){
+  function skipped(host,report,{card,book,disabled=false,retry,canRetry}){
     const hits=report?.lockedSkipped?.length?report.lockedSkipped:report?.result?.lockedSkipped;
     if(!hits?.length)return;
     const block=document.createElement('section'),title=document.createElement('strong'),list=document.createElement('ul');
@@ -1000,11 +1125,14 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         hit.target==='entry' && hit.action==='delete-entry'?t('删除条目'):'',t('只读锁已开启')].filter(Boolean).join(' · ');
       item.append(name);list.append(item);
       if(!target || !retry)continue;
+      if(canRetry && !canRetry(hit)){
+        const hint=document.createElement('small');hint.textContent=t('pair.outsideWriteScope');item.append(hint);continue;
+      }
       const unlock=document.createElement('button');unlock.type='button';unlock.className='btn btn-small';
       unlock.textContent=t(active(target)?'解锁此项并单条重写':'只重改这条');
       unlock.dataset.unlockRewrite='';unlock.disabled=disabled;
       unlock.onclick=async()=>{
-        if(unlock.disabled)return;
+        if(unlock.disabled || (canRetry && !canRetry(hit)))return;
         unlock.disabled=true;
         try{
           await set([target],false);
@@ -1045,6 +1173,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       s.pairSelection={cardId:card?.id ?? '',bookId:linkedBook(lib,card)?.id ?? '',manualBook:false,entries:null,note:''};
     }
     const p=s.pairSelection,card=store().byId(lib.characters,p.cardId);
+    p.cardId=card?.id ?? '';p.bookId??='';p.entries??=null;p.note??='';p.writeScope??=null;
     if(p.manualBook && p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId))p.manualBook=false;
     if(card && !p.manualBook){
       const book=linkedBook(lib,card);
@@ -1057,7 +1186,25 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       if((known || invalid) && store().idKey(p.bookId)!==store().idKey(book?.id)){
         Object.assign(p,{bookId:book?.id ?? '',entries:null,lockPage:{},lockSearch:'',
           alignment:book?'已自动对齐角色卡最新关联的世界书。':'角色卡已解除联书，已清除上次选书。'});
+        if(p.writeScope)Object.assign(p.writeScope,{entryIds:[],allowAddEntries:false});
       }
+    }
+    const book=store().byId(lib.worldBooks,p.bookId);
+    p.bookId=book?.id ?? '';
+    if(!book)p.entries=null;
+    if(p.writeScope){
+      // Losing a work or entry must narrow the scope, never silently turn it off.
+      const selected=new Set((Array.isArray(p.writeScope.entryIds)?p.writeScope.entryIds:[]).map(store().idKey));
+      const keys=Array.isArray(p.writeScope.cardFields)?p.writeScope.cardFields:[];
+      const entryIds=(book?.entries || []).filter(e=>selected.has(store().idKey(e.id))).map(e=>e.id);
+      if(!Array.isArray(p.writeScope.entryIds))p.writeScope.entryIds=[];
+      // Keep the mounted pager's reference while restoring canonical order and
+      // the actual numeric/string form before the next review or follow-up.
+      p.writeScope.entryIds.length=0;
+      for(const id of entryIds)p.writeScope.entryIds.push(id);
+      p.writeScope.cardFields=card?root.TAPairReview.fields.character.filter(k=>keys.includes(k)):[];
+      p.writeScope.allowAddEntries=!!book && p.writeScope.allowAddEntries===true;
+      p.entries=null;
     }
     return p;
   }
@@ -1074,7 +1221,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const manual=p.manualBook && kind==='character' && store().sameId(p.cardId,card?.id);
     if(manual)book=store().byId(lib.worldBooks,p.bookId);
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
-    if(!store().sameId(p.cardId,cardId) || !store().sameId(p.bookId,bookId))Object.assign(p,{cardId,bookId,entries:null,note:''});
+    if(store().idKey(p.cardId)!==store().idKey(cardId) || store().idKey(p.bookId)!==store().idKey(bookId))
+      Object.assign(p,{cardId,bookId,entries:null,writeScope:null,scopeOpen:false,note:''});
     p.manualBook=kind==='book' || !!manual;p.followedLink=!p.manualBook && !!book;
     p.lockPage={};p.lockSearch='';s.mode='pair';
   }
@@ -1086,10 +1234,78 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     select.value=String(selected);
     return {select,label:field(title,select)};
   }
-  function controls(host,p,lib,{persist,refresh,request},busy){
+  function entryOptions(host,book,selected,write,busy,changed){
+    const search=authored('input');search.type='search';search.dataset[write?'pairWriteSearch':'pairSearch']='';
+    const pager=node('nav'),list=node('div',null,'ai-target-list');list.dataset[write?'pairWriteEntries':'pairEntries']='';
+    host.append(field('按名称或正文查找',search),pager,list);
+    const duplicates=root.TAWorkRelations.duplicateNames(book.entries.map(e=>({name:e.comment})));
+    const {idKey,sameId}=store(),selection=new Set(selected.map(idKey));
+    const show=root.TACollectionControls.mountGalleryPager(pager,{},rows=>{
+      list.replaceChildren(...rows.map(entry=>{
+        const label=node('label',null,'check'),check=node('input'),key=idKey(entry.id);
+        check.type='checkbox';check.disabled=busy;
+        check.dataset[write?'pairWriteEntry':'pairEntry']=key;check.checked=selection.has(key);
+        check.onchange=()=>{
+          if(check.checked){selection.add(key);selected.push(entry.id);}
+          else{selection.delete(key);const index=selected.findIndex(id=>sameId(id,entry.id));if(index>=0)selected.splice(index,1);}
+          changed();
+        };
+        label.append(check,authored('span',root.TAWorkPage.itemLabel({id:entry.id,name:entry.comment},duplicates)));return label;
+      }));
+    });
+    search.oninput=()=>{
+      const q=search.value.trim().toLowerCase();
+      show(book.entries.filter(e=>[e.comment,e.content,e.id].join(' ').toLowerCase().includes(q)),true);
+    };
+    show(book.entries);
+  }
+  function writeOptions(host,p,card,book,busy,persist,refresh,update){
+    if(!card && !book)return;
+    const panel=node('details',null,'pair-write-scope'),scope=p.writeScope;
+    panel.dataset.pairScope='';panel.open=p.scopeOpen ?? !!scope;
+    panel.ontoggle=()=>{if(panel.isConnected)p.scopeOpen=panel.open;};
+    const summary=node('summary');
+    panel.append(summary);host.append(panel);
+    function caption(){
+      summary.textContent=tr('限定局部可写范围')+(scope?' · '+tr('pair.writeCount',{
+        card:scope.cardFields.length,entries:scope.entryIds.length})+(scope.allowAddEntries?' · '+tr('允许新增世界书条目'):''):'');
+    }
+    function option(attr,key,title,checked,change){
+      const line=node('label',null,'check'),box=node('input');box.type='checkbox';box.checked=checked;box.disabled=busy;
+      box.dataset[attr]=key;box.onchange=()=>change(box.checked);line.append(box,node('span',title));return line;
+    }
+    caption();
+    panel.append(node('p',tr('pair.scopeHelp'),'help'),option('pairLimit','',tr('只允许修改勾选项'),!!scope,on=>{
+      p.scopeOpen=true;p.entries=null;
+      p.writeScope=on?{cardFields:[],entryIds:[],allowAddEntries:false}:null;persist();refresh();
+    }));
+    if(!scope)return;
+    const changed=()=>{caption();persist();update();};
+    if(card){
+      const list=node('div',null,'pair-field-options');
+      for(const key of root.TAPairReview.fields.character){
+        list.append(option('pairField',key,fieldLabel(key),scope.cardFields.includes(key),on=>{
+          scope.cardFields=on?[...scope.cardFields,key]:scope.cardFields.filter(f=>f!==key);changed();
+        }));
+      }
+      panel.append(node('h4',tr('允许修改的角色栏位')),list);
+    }
+    if(book){
+      panel.append(node('h4',tr('允许修改的世界书条目')),option('pairAllowAdd','',tr('允许新增世界书条目'),scope.allowAddEntries,on=>{
+        scope.allowAddEntries=on;changed();
+      }));
+      if(book.entries.length)entryOptions(panel,book,scope.entryIds,true,busy,changed);
+    }
+  }
+  function controls(host,p,lib,{persist,refresh,request,onSelection},busy){
     const card=store().byId(lib.characters,p.cardId),book=store().byId(lib.worldBooks,p.bookId);
     const cardPick=workPicker('pair.card',lib.characters,p.cardId,'pairCard');
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
+    cardPick.select.disabled=bookPick.select.disabled=busy;
+    const changed=()=>{
+      p.lockPage={};p.lockSearch='';p.writeScope=null;p.scopeOpen=false;
+      onSelection?.(p);persist();refresh();
+    };
     const pickers=node('div',null,'grid-2');pickers.append(cardPick.label,bookPick.label);host.append(pickers);
     if(p.alignment){
       const notice=node('p',tr(p.alignment),'help');notice.dataset.pairAligned='';notice.setAttribute('role','status');
@@ -1097,8 +1313,11 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     }
     if(p.manualBook && card){
       const follow=button(tr('跟随角色卡关联的世界书'),'btn btn-small');follow.dataset.pairAuto='';follow.disabled=busy;
-      follow.onclick=()=>{p.manualBook=false;p.followedLink=true;persist();refresh();};host.append(follow);
+      follow.onclick=()=>{p.manualBook=false;p.followedLink=true;p.bookId=linkedBook(lib,card)?.id ?? '';p.entries=null;changed();};host.append(follow);
     }
+    root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
+    root.TACanonLintPanel.mountBrake(host,()=>({card:store().byId(ui().state.lib.characters,p.cardId),
+      book:store().byId(ui().state.lib.worldBooks,p.bookId)}),busy);
     const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
       p.profileId=id;persist();root.NIJANStudio.paintConnection();
     }});
@@ -1107,23 +1326,23 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     presets.dataset.openPresets='';presets.disabled=busy;presets.setAttribute('aria-haspopup','dialog');
     presets.onclick=()=>root.TAAuthoringPresetsPanel.open({cardId:card?.id,bookId:book?.id,profileId:p.profileId});
     host.append(presets);
-    root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
     cardPick.select.onchange=()=>{
       const chosen=store().byId(lib.characters,cardPick.select.value);
       p.cardId=chosen?.id ?? '';
+      if(!chosen && book)p.manualBook=true;
       if(!p.manualBook){p.bookId=linkedBook(lib,chosen)?.id ?? '';p.followedLink=p.bookId!=='';p.entries=null;}
-      p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
+      p.note='';changed();
     };
     bookPick.select.onchange=()=>{
       p.bookId=store().byId(lib.worldBooks,bookPick.select.value)?.id ?? '';
-      p.manualBook=true;p.entries=null;p.note='';p.lockPage={};p.lockSearch='';persist();refresh();
+      p.manualBook=true;p.entries=null;p.note='';changed();
     };
     const count=node('p',null,'help');count.dataset.pairCount='';count.setAttribute('role','status');
     if(book){
-      if(p.entries!==null){const ids=new Set(book.entries.map(e=>String(e.id)));p.entries=p.entries.filter(id=>ids.has(String(id)));}
+      if(p.entries!==null){const ids=new Set(p.entries.map(store().idKey));p.entries=book.entries.filter(e=>ids.has(store().idKey(e.id))).map(e=>e.id);}
       const range=node('select');range.dataset.pairRange='';
       range.add(new Option(tr('pair.all'),'all'));range.add(new Option(tr('pair.selected'),'selected'));
-      range.value=p.entries===null?'all':'selected';range.disabled=!book.entries.length && p.entries===null;
+      range.value=p.entries===null?'all':'selected';range.disabled=busy || !!p.writeScope || (!book.entries.length && p.entries===null);
       host.append(field('pair.range',range),count);
       range.onchange=()=>{p.entries=range.value==='all'?null:[];persist();refresh();};
       const readers=root.TAWorkRelations.readers(lib,book.id);
@@ -1139,30 +1358,16 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     function update(){
       const total=book?.entries.length || 0,n=p.entries===null?total:p.entries.length;
       count.textContent=tr('pair.count',{count:n,total});
-      clarify.disabled=advice.disabled=revise.disabled=busy || !card || !book || (p.entries!==null && !n);
+      clarify.disabled=advice.disabled=busy || (!card && !book) || (p.entries!==null && !n);
+      const scope=p.writeScope;
+      revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries);
     }
-    if(book && p.entries!==null){
-      const search=node('input');search.type='search';search.dataset.pairSearch='';
-      const pager=node('nav'),list=node('div',null,'ai-target-list');list.dataset.pairEntries='';
-      host.append(field('按名称或正文查找',search),pager,list);
-      const duplicates=root.TAWorkRelations.duplicateNames(book.entries.map(e=>({name:e.comment})));
-      const selection=new Set(p.entries.map(String)),show=root.TACollectionControls.mountGalleryPager(pager,{},rows=>{
-        list.replaceChildren(...rows.map(entry=>{
-          const label=node('label',null,'check'),check=node('input');check.type='checkbox';
-          check.dataset.pairEntry=String(entry.id);check.checked=selection.has(String(entry.id));
-          check.onchange=()=>{if(check.checked){selection.add(String(entry.id));p.entries.push(entry.id);}
-            else{selection.delete(String(entry.id));p.entries=p.entries.filter(id=>!store().sameId(id,entry.id));}
-            persist();update();};
-          label.append(check,authored('span',root.TAWorkPage.itemLabel({id:entry.id,name:entry.comment},duplicates)));return label;
-        }));
-      });
-      search.oninput=()=>{const q=search.value.trim().toLowerCase();show(book.entries.filter(e=>(String(e.comment||'')+' '+String(e.content||'')).toLowerCase().includes(q)),true);};
-      show(book.entries);
-    }
-    if(!card || !book)host.append(node('p',tr('pair.choose'),'help'));
+    if(book && p.entries!==null)entryOptions(host,book,p.entries,false,busy,()=>{persist();update();});
+    writeOptions(host,p,card,book,busy,persist,refresh,update);
+    if(!card && !book)host.append(node('p',tr('pair.choose'),'help'));
     const actions=node('div',null,'row');
     advice.onclick=()=>request('advice');revise.onclick=()=>request('revise');
-    actions.append(clarify,advice,revise);
+    actions.append(revise,advice,clarify);
     if(busy){const stop=button(tr('停止'));stop.dataset.pairStop='';actions.append(stop);}
     host.append(field('pair.note',note),actions);update();
   }
@@ -1236,7 +1441,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     go.onclick=()=>request(plan.pair.intent,plan,null,{followUpInstruction:note.value.trim()});
     host.append(field('不满意？继续微调这份方案',note),go);
   }
-  function iteration(article,plan,index,request,persist,busy){
+  function iteration(article,plan,index,request,persist,busy,p){
     const actions=node('div',null,'row draft-actions'),lock=button('','btn btn-small');
     const rewrite=button(tr('只重改这条'),'btn btn-small'),box=node('div');
     const note=authored('textarea'),send=button(tr('重拟这条建议'),'btn btn-primary');
@@ -1246,10 +1451,18 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     lock.disabled=note.disabled=send.disabled=busy;
     note.rows=2;note.value=plan.rewriteNotes?.[index] ?? '';
     note.oninput=()=>{(plan.rewriteNotes ??= {})[index]=note.value;persist();};
-    send.onclick=()=>request(plan.pair.intent,plan,null,{rewriteIndex:index,followUpInstruction:note.value.trim()});
+    let profileId,picker;
+    send.onclick=()=>request(plan.pair.intent,plan,null,{rewriteIndex:index,followUpInstruction:note.value.trim(),profileId});
     const show=open=>{
       rewrite.setAttribute('aria-expanded',String(open));box.hidden=!open;
-      if(open)note.focus();
+      if(open){
+        if(!picker){
+          picker=root.TAProfilePicker.create({profileId:p?.profileId,disabled:busy,onChange:id=>{profileId=id;}});
+          picker.dataset.pairRewriteModel=String(index);
+          send.before(picker);
+        }else root.TAProfilePicker.refresh(picker,profileId ?? p?.profileId,busy);
+        note.focus();
+      }
     };
     const update=()=>{
       const locked=plan.lockedAdvice?.includes(index) ?? false;
@@ -1280,9 +1493,9 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       const actions=node('div',null,'row draft-actions');
       actions.append(raw);details.append(actions);
     }else details.append(node('p',tr('这份旧审稿记录未保存原始回复。'),'help'));
-    const byNumber=new Map((result.omittedDetails || []).map(item=>[item.number,item]));
+    const byNumber=new Map((result.omittedDetails || []).map(item=>[item.number+':'+item.reason,item]));
     for(const issue of result.omitted){
-      const item=byNumber.get(issue.number),row=node('li'),heading=node('span','#'+issue.number);
+      const item=byNumber.get(issue.number+':'+issue.reason),row=node('li'),heading=node('span','#'+issue.number);
       row.dataset.pairOmission=String(issue.number);
       if(item?.title){
         const title=authored('strong',item.title);title.dataset.pairOmittedTitle='';
@@ -1290,7 +1503,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       }
       if(item?.targetSummary?.length){
         const targets=item.targetSummary.map(({target,id,field})=>
-          targetLabel(target)+(target==='entry'?' #'+id:'')+' / '+fieldLabel(field));
+          targetLabel(target)+(target==='entry'?' #'+id:'')+' / '+(field==='entries'?tr('新增条目'):fieldLabel(field)));
         heading.append(authored('small',' · '+targets.join(' · '),'help'));
       }
       const reason=node('p',tr(issue.reason),'help');reason.dataset.pairOmittedReason='';
@@ -1303,11 +1516,28 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     }
     details.append(list);host.append(details);
   }
-  function report(host,plan,request,persist,busy){
+  function report(host,plan,request,persist,busy,p){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
-    host.append(authored('p',pair.cardName+' × '+pair.bookName,'pair-works'),node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'),...('summary' in result?[authored('p',result.summary)]:[]));
+    host.append(authored('p',[pair.cardName,pair.bookName].filter(Boolean).join(' × '),'pair-works'));
+    if(book)host.append(node('small',tr('pair.read',{count:pair.count,total:pair.total}),'help'));
+    if('summary' in result)host.append(authored('p',result.summary));
     if(pair.intent==='clarify'){clarifyCard(host,plan,request,persist,busy);return;}
+    if(result.scopeSkipped?.length){
+      const notice=node('section',null,'qv-lock-alert'),list=node('ul');
+      notice.dataset.pairScopeSkipped='';notice.setAttribute('role','status');
+      notice.append(node('strong',tr('pair.outsideWriteScope')),list);
+      for(const hit of result.scopeSkipped){
+        const name=hit.target==='entry'?(store().byId(book?.entries,hit.id)?.comment || '')+' (#'+hit.id+')':
+          hit.target==='book'?pair.bookName:pair.cardName;
+        list.append(authored('li',name+' · '+(hit.action==='add-entry'?tr('新增条目'):
+          hit.action==='delete-entry'?tr('删除条目'):fieldLabel(hit.field))));
+      }
+      host.prepend(notice);
+    }
     root.TAWorkLocks.skipped(host,plan,{card:store().byId(lib.characters,pair.cardId),book,disabled:busy,
+      canRetry:hit=>root.TAPairReview.sameWriteScope(pair.writeScope,p?.writeScope,plan) &&
+        root.TAPairReview.writable(p?.writeScope,hit) && (hit.target==='character'?store().sameId(hit.id,pair.cardId):
+        !p?.entries || p.entries.some(id=>store().sameId(id,hit.id))),
       retry:hit=>request('revise',plan,null,{unlocked:hit})});
     omissions(host,result);
     const checks=[];
@@ -1325,7 +1555,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         const link=authored('a',targetLabel(source.target)+' / '+name+(source.target==='entry'?' (#'+source.id+')':'')+' / '+fieldLabel(source.field));
         link.href=root.TASearch.href(target);citations.append(link,authored('blockquote',source.quote || tr('pair.blank')));
       }
-      article.append(citations);iteration(article,plan,index,request,persist,busy);host.append(article);
+      article.append(citations);iteration(article,plan,index,request,persist,busy,p);host.append(article);
     });
     if(checks.length){
       const go=button(tr('pair.follow'));go.dataset.pairFollow='';

@@ -143,7 +143,8 @@ suite('playtest',async({open,run,wait,click,input,win})=>{
         !row.dialogue.includes('Answer after editing') && !!row.storyScene && TADialogueTests.run(lib.worldBooks[0],row).status==='pass';
     }));
     await select('[data-playtest-target]','entry:0');await click(action('revise'));
-    await wait(()=>document.querySelector('[data-mode=edit]')?.getAttribute('aria-selected')==='true' &&
+    await wait(()=>document.querySelector('[data-mode=pair]')?.getAttribute('aria-selected')==='true' &&
+      document.querySelector('[data-precise-editor]')?.open && document.querySelector('[data-pair-book]')?.value==='7' &&
       document.querySelector('#ai-book-pick')?.value==='7' && document.querySelector('[data-target="0"]:checked') &&
       document.querySelector('#ai-original')?.value==='The letter was signed.','revision of the exact numeric entry');
     await click('[data-mode=playtest]');await select('[data-playtest-target]','card');await click(action('revise'));

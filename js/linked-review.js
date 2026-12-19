@@ -885,7 +885,7 @@
         for (const hit of matches) {
             if (hit.protection !== 'locked' || (hit.target !== 'entry' && hit.target !== 'character'))
                 continue;
-            const id = hit.subId ?? hit.workId, key = JSON.stringify([hit.target, String(id), hit.field]);
+            const id = hit.subId ?? hit.workId, key = JSON.stringify([hit.target, app.TAStore.idKey(id), hit.field]);
             if (seen.has(key))
                 continue;
             seen.add(key);
@@ -897,13 +897,55 @@
         const hit = { target: change.target, id: change.subId ?? change.workId, field: change.field, reason: '只读锁已开启', action: 'set' };
         throw Object.assign(new Error(hit.reason), { lockedSkipped: [hit] });
     }
+    // Match complete editorial directions in prose fields. A character trait,
+    // rating word, item name or keyword by itself is never a built-in rule.
+    const narrative = new Set(['description', 'personality', 'scenario', 'first_mes', 'alternate_greetings',
+        'mes_example', 'system_prompt', 'post_history_instructions', 'creator_notes', 'content']);
+    const directions = [
+        /(?:请|务必|必须)?(?:避免|不要|禁止|切勿|请勿)(?:描写|描述|刻画)亲密(?:细节|场面|情节)/,
+        /(?:请|务必|必须)?保持全年龄(?:向|适宜|适用)?/,
+        /(?:请勿|禁止|不要|避免)输出露骨(?:的?(?:描写|内容|细节|文字))?/,
+        /仅限清水(?:向|文)?|拉灯跳过(?:亲密(?:场景|情节|描写)?)?|自动略过亲密(?:细节|场景|互动|描写|情节|片段)?/,
+        /\b(?:please[ \t]+)?(?:fade[ \t]+to[ \t]+black|keep[ \t]+it[ \t]+strictly[ \t]+PG(?![-\d])|avoid[ \t]+intimate[ \t]+details)\b/,
+        /\b(?:please[ \t]+)?(?:skip|do[ \t]+not[ \t]+depict)[ \t]+explicit(?:[ \t]+(?:details|content|scenes|descriptions))?\b/,
+    ];
+    const directivePattern = new RegExp(directions.map(re => re.source).join('|'), 'giu');
+    // In particular, “lights fade to black” and “饮品仅限清水” are not requests.
+    const directiveLead = /(?:^|[\r\n。！？；：、，,.;:!?/【（([|]|(?:叙事|叙述|写作|创作|旁白|描写|输出|故事|剧情|对话|回复|模型|助手|AI|narrator|narration|assistant)(?:时|中|需|须|应|必须|应当|要求|规则|内容|全文|\s+(?:must|should))?)[ \t>*#\-\d.]*$/iu;
+    function* brakeMatches(text) {
+        let prior = -1;
+        for (const match of text.matchAll(directivePattern)) {
+            const start = match.index, end = start + match[0].length;
+            const lead = text.slice(Math.max(0, start - 48), start);
+            if (!directiveLead.test(lead) && !(prior >= 0 && !text.slice(prior, start).trim()))
+                continue;
+            if (/(?:保持全年龄|仅限清水|拉灯跳过)/.test(match[0]) && /^[\p{L}\p{N}]/u.test(text.slice(end, end + 2)))
+                continue;
+            prior = end;
+            let i = start;
+            while (i > 0 && /[ \t]/.test(text[i - 1]))
+                i--;
+            const standalone = !i || /[\r\n。！？；、，,.;!?]/u.test(text[i - 1]);
+            yield { start, end, ruleId: 'brake:direction', kind: 'forbid', replacement: '', standalone };
+        }
+    }
+    function scanBrakeClauses(card, book, customTerms = []) {
+        const unique = new Set(customTerms.filter(validText).map(s => s.trim()).filter(Boolean));
+        const rules = [...unique].map((find, i) => ({ id: 'brake:' + i, kind: 'forbid', find, replace: '' }));
+        return scanFields({ characters: card ? [card] : [], worldBooks: book ? [book] : [] }, { cardId: card?.id, bookId: book?.id ?? null, includeStatusBar: false, includeQuickReplies: false }, rules, true);
+    }
     function scan(lib, scope, rules) {
+        return scanFields(lib, scope, rules, false);
+    }
+    function scanFields(lib, scope, rules, brake) {
         const card = app.TAStore.byId(lib.characters, scope.cardId);
-        if (!card)
+        if (!card && !brake)
             return [];
-        const binding = bound(card);
+        const binding = card ? bound(card) : undefined;
         const book = app.TAStore.byId(lib.worldBooks, scope.bookId === undefined ? binding : scope.bookId);
         const compiled = rules.map(compile), rows = [];
+        if (brake)
+            compiled.unshift(brakeMatches);
         let frozenSpec;
         function rememberStatus(hit, prefix, suffix) {
             frozenSpec ??= structuredClone(card?.statusBar?.spec);
@@ -928,7 +970,7 @@
                 while (span < protectedSpans.length && protectedSpans[span].end <= start)
                     span++;
                 const managed = span < protectedSpans.length && protectedSpans[span].start < end ? protectedSpans[span].kind : undefined;
-                if (managed === 'status' && scope.includeStatusBar === false)
+                if (managed === 'status' && !brake && scope.includeStatusBar === false)
                     continue;
                 const protection = source?.locked ? 'locked' : managed;
                 const matched = text.slice(start, end), { prefix, suffix } = excerpt(text, start, end);
@@ -944,6 +986,8 @@
         }
         function visit(target, workId, row, owner) {
             for (const field of fields[target]) {
+                if (brake && !narrative.has(field))
+                    continue;
                 const value = row[field];
                 if (lists.has(field) ? !Array.isArray(value) || !value.every(v => typeof v === 'string') : typeof value !== 'string')
                     continue;
@@ -956,11 +1000,12 @@
                     search(address, value, source);
             }
         }
-        visit('character', card.id, card);
+        if (card)
+            visit('character', card.id, card);
         if (book)
             for (const entry of book.entries)
                 visit('entry', book.id, entry);
-        if (scope.includeQuickReplies !== false)
+        if (card && scope.includeQuickReplies !== false)
             for (const set of lib.quickReplySets || []) {
                 if (!related(set, book?.id, card.id))
                     continue;
@@ -968,7 +1013,7 @@
                 for (const reply of set.replies)
                     visit('quickReply', set.id, reply, owner);
             }
-        if (scope.includeStatusBar !== false && card.statusBar?.spec != null) {
+        if (scope.includeStatusBar !== false && card?.statusBar?.spec != null) {
             const seen = new Set(), workId = card.id;
             function read(value, field) {
                 if (typeof value === 'string' || typeof value === 'number')
@@ -1034,8 +1079,8 @@
                 (target === 'character' ? subId !== undefined : !id(subId)) ||
                 !checkedValue(before, lists.has(field)) || !checkedValue(after, lists.has(field)))
                 fail();
-            const collection = collections[target], key = JSON.stringify([collection, String(workId)]);
-            const address = JSON.stringify([key, String(subId), field]);
+            const collection = collections[target], key = JSON.stringify([collection, app.TAStore.idKey(workId)]);
+            const address = JSON.stringify([key, app.TAStore.idKey(subId), field]);
             if (touched.has(address))
                 fail('overlap');
             touched.add(address);
@@ -1055,7 +1100,7 @@
                         fail();
                     copy[nested] = work[nested].map(child => {
                         const row = { ...child };
-                        rows.set(String(child.id), row);
+                        rows.set(app.TAStore.idKey(child.id), row);
                         return row;
                     });
                 }
@@ -1068,7 +1113,7 @@
                 const output = next[collection];
                 output[output.indexOf(work)] = copy;
             }
-            const row = rows.get(subId === undefined ? '' : String(subId)) ?? fail();
+            const row = rows.get(subId === undefined ? '' : app.TAStore.idKey(subId)) ?? fail();
             if (readOnly(target, row, field))
                 lockedError(change);
             const managed = managedText(lib, target, row, field, target === 'entry' ? workId : change.selectedBookId);
@@ -1104,28 +1149,34 @@
             if (!checked.has(source)) {
                 checked.add(source);
                 const { address, cardId, bookId, binding } = source;
-                const card = app.TAStore.byId(lib.characters, cardId) ?? fail();
-                const link = bound(card);
-                if ((id(binding) || id(link)) && !equal(binding, link))
+                const card = id(cardId) ? app.TAStore.byId(lib.characters, cardId) ?? fail() : null;
+                if (card) {
+                    const link = bound(card);
+                    if ((id(binding) || id(link)) && !equal(binding, link))
+                        fail();
+                }
+                else if (address.target !== 'entry' || !equal(address.workId, bookId))
                     fail();
-                let row = card;
-                if (address.target !== 'character') {
-                    const key = JSON.stringify([address.target, String(address.workId)]);
+                let row;
+                if (address.target === 'character')
+                    row = card ?? fail();
+                else {
+                    const key = JSON.stringify([address.target, app.TAStore.idKey(address.workId)]);
                     let index = children.get(key);
                     if (!index) {
                         let rows;
                         if (address.target === 'quickReply') {
                             const set = app.TAStore.byId(lib.quickReplySets, address.workId) ?? fail();
-                            if (!related(set, bookId, cardId) || replyOwner(set) !== source.replyOwner)
+                            if (!id(cardId) || !related(set, bookId, cardId) || replyOwner(set) !== source.replyOwner)
                                 fail();
                             rows = set.replies;
                         }
                         else
                             rows = (app.TAStore.byId(lib.worldBooks, address.workId) ?? fail()).entries;
-                        index = new Map(rows.map(item => [String(item.id), item]));
+                        index = new Map(rows.map(item => [app.TAStore.idKey(item.id), item]));
                         children.set(key, index);
                     }
-                    row = index.get(String(address.subId)) ?? fail();
+                    row = index.get(app.TAStore.idKey(address.subId)) ?? fail();
                 }
                 if (managedText(lib, address.target, row, address.field, bookId)?.owner !== source.managed?.owner ||
                     !app.TAStore.sameValue(row[address.field], source.original))
@@ -1157,7 +1208,10 @@
                     if (hit.start < 0 || hit.end <= hit.start || text.slice(hit.start, hit.end) !== hit.matched ||
                         boundary(text, hit.start) || boundary(text, hit.end) || hit.replacement === undefined)
                         fail();
-                    chunks.push(text.slice(hit.end, cursor), hit.replacement);
+                    // Remove a standalone direction's own trailing delimiter. Keep every
+                    // adjacent author-written character, line break and custom literal.
+                    const suffix = text.slice(hit.end, cursor);
+                    chunks.push(hit.standalone ? suffix.replace(/^[。！？；、，,.;!?][ \t]*/u, '') : suffix, hit.replacement);
                     cursor = hit.start;
                 }
                 const value = text.slice(0, cursor) + chunks.reverse().join('');
@@ -1179,13 +1233,24 @@
         return plan(lib, receipt.changes.map(change => ({ ...change, before: change.after, after: change.before })), receipt.count);
     }
     function validate(rule) { compile(rule); }
-    Object.assign(globalThis, { TACanonLint: { scan, apply, undo, context, validate, lockedSkipped } });
+    Object.assign(globalThis, { TACanonLint: { scan, scanBrakeClauses, apply, undo, context, validate, lockedSkipped } });
 })();
 (function(root){
   if(!root.TAI18n?.add)return;
   const locales=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(locales.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['扫描卡内冲突刹车条款','Scan for conflicting narration rules','物語を制限する指示を確認','Проверить ограничения повествования','서술 제한 지시 확인','ตรวจหาข้อจำกัดการเล่าเรื่องที่ขัดกัน'],
+    ['撤销本次清理','Undo this cleanup','今回の削除を取り消す','Отменить эту очистку','이번 정리 실행 취소','เลิกทำการล้างครั้งนี้'],
+    ['添加词条','Add phrase','語句を追加','Добавить фразу','문구 추가','เพิ่มวลี'],
+    ['自定义短语（按原文查找）','Custom phrase (literal text)','追加の語句（文字どおりに検索）','Своя фраза (буквальный поиск)','사용자 문구(문자 그대로 찾기)','วลีกำหนดเอง (ค้นหาตามข้อความ)'],
+    ['全选可清理项','Select all removable matches','削除できる箇所をすべて選択','Выбрать все доступные совпадения','삭제 가능한 항목 모두 선택','เลือกจุดที่ลบได้ทั้งหมด'],
+    ['清理勾选的条款','Remove selected clauses','選んだ指示を削除','Удалить выбранные указания','선택한 지시 삭제','ลบข้อกำหนดที่เลือก'],
+    ['清理前后对照','Preview removals','削除前と削除後を比較','До и после удаления','삭제 전후 비교','เปรียบเทียบก่อนและหลังลบ'],
+    ['清理后为空','Empty after removal','削除後は空欄になります','После удаления будет пусто','삭제 후 비어 있음','ว่างเปล่าหลังลบ'],
+    ['无法保存本地词表。','Could not save the local phrase list.','ローカルの語句リストを保存できませんでした。','Не удалось сохранить локальный список фраз.','로컬 문구 목록을 저장할 수 없습니다.','บันทึกรายการวลีในเครื่องไม่ได้'],
+    ['清理冲突条款前','Before removing conflicting clauses','競合する指示の削除前','До удаления противоречивых указаний','충돌 지시 삭제 전','ก่อนลบข้อกำหนดที่ขัดกัน'],
+    ['撤销条款清理前','Before undoing clause removal','指示の削除を取り消す前','До отмены удаления указаний','지시 삭제 취소 전','ก่อนเลิกทำการลบข้อกำหนด'],
     ['剧情分支使用了此角色名，请先核对说话人。','A story branch uses this name. Check its speaker before renaming the character.',
       'この名前は物語の分岐で使われています。改名前に話者を確認してください。','Это имя используется в сюжетной ветке. Перед переименованием проверьте говорящего.',
       '이 이름을 사용하는 이야기 분기가 있습니다. 이름을 바꾸기 전에 화자를 확인하세요.','เนื้อเรื่องบางสาขาใช้ชื่อนี้ โปรดตรวจสอบผู้พูดก่อนเปลี่ยนชื่อตัวละคร'],
@@ -1228,6 +1293,9 @@
     ['撤销记录仅在当前页面有效，刷新后将失效。','Undo is available only until you reload this page.','このページを再読み込みすると変更を取り消せなくなります。','Отмена доступна только до перезагрузки страницы.','페이지를 새로 고치기 전까지만 실행을 취소할 수 있습니다.','เลิกทำได้จนกว่าจะโหลดหน้านี้ใหม่เท่านั้น'],
   ];
   const templates={
+    'canon.brakeHelp':['本机扫描 · 0 Token。检查所选卡和书中的叙事限制指令。自定义词表仅保存在本机，勾选后请先核对原文。','Local scan · 0 tokens. Search the selected works for instructions that restrict narration. Custom phrases stay on this device. Review each match before removing it.','ローカル確認 · 0 トークン。選んだ原稿から物語を制限する指示を探します。追加の語句はこの端末にのみ保存されます。削除前に原文を確認してください。','Локальная проверка · 0 токенов. Найдите указания, ограничивающие повествование. Свои фразы хранятся только на этом устройстве. Сверьте текст перед удалением.','로컬 검사 · 0 토큰. 선택한 작품에서 서술을 제한하는 지시를 찾습니다. 추가한 문구는 이 기기에만 저장됩니다. 삭제 전에 원문을 확인하세요.','สแกนในเครื่อง · 0 โทเค็น ค้นหาคำสั่งที่จำกัดการเล่าเรื่องในงานที่เลือก วลีที่เพิ่มจะเก็บไว้ในอุปกรณ์นี้เท่านั้น โปรดตรวจต้นฉบับก่อนลบ'],
+    'canon.brakeSummary':['发现 {total} 处，已跳过 {locked} 处只读内容。','Found {total} matches. Skipped {locked} locked passages.','{total} 件を検出し、ロック中の {locked} 件をスキップしました。','Найдено совпадений — {total}. Пропущено заблокированных — {locked}.','{total}곳을 찾았고 잠긴 {locked}곳은 건너뛰었습니다.','พบ {total} จุด ข้ามส่วนที่ล็อกไว้ {locked} จุด'],
+    'canon.brakeApplied':['已清理 {count} 处。','Removed {count} matches.','{count} 件を削除しました。','Удалено совпадений — {count}.','{count}곳을 정리했습니다.','ลบแล้ว {count} จุด'],
     'canon.invalid':['请填入查找内容和新称呼，或填写标签和正确的数字。','Enter the text and a new name, or a label and a valid number.','検索語と新しい呼び名、またはラベルと正しい数値を入力してください。','Укажите искомый текст и новое имя либо метку и корректное число.','찾을 내용과 새 이름 또는 레이블과 올바른 숫자를 입력하세요.','กรอกข้อความและชื่อใหม่ หรือป้ายกำกับและตัวเลขที่ถูกต้อง'],
     'canon.stale':['原文或关联已变化。未写入任何替换，请重新巡检。','The text or a link changed. No replacements were saved. Run the check again.','原文または関連付けが変わったため、置換は保存されていません。再度チェックしてください。','Текст или связь изменились. Замены не сохранены. Повторите проверку.','원문이나 연결이 바뀌어 저장하지 않았습니다. 다시 검사하세요.','ข้อความหรือการเชื่อมโยงเปลี่ยนไป จึงไม่ได้บันทึกการแทนที่ โปรดตรวจใหม่'],
     'canon.overlap':['替换范围重叠，请重新巡检。','Replacements overlap. Run the check again.','置換範囲が重なっています。再度チェックしてください。','Области замены пересекаются. Повторите проверку.','바꿀 범위가 겹칩니다. 다시 검사하세요.','ช่วงแทนที่ซ้อนกัน โปรดตรวจใหม่'],
@@ -1244,35 +1312,41 @@
   const ui=()=>root.TAUI, store=()=>root.TAStore, core=()=>root.TACanonLint;
   const t=(key,vars)=>ui().t(key,vars), esc=value=>ui().esc(value), label=key=>esc(t(key));
   const identity=()=>root.TALibraryDB.identity();
-  const undoKey='quilvori.canon-lint.undo.v1';
+  const {remember,lastUndo}=undoStore('quilvori.canon-lint.undo.v1');
+  const brakeUndo=undoStore('quilvori.canon-lint.brake-undo.v1');
+  const brakeTermsKey='quilvori.canon-lint.brake-terms.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
   const protectedLabels={locked:'只读锁已开启',speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
-  let saved, draft, generation=0;
+  let draft, generation=0;
 
   function clear(){
     generation++;
     draft=undefined;
-    remember(null);
+    remember(null);brakeUndo.remember(null);
   }
 
-  function remember(value){
-    saved=value;
-    try{
-      if(value)root.sessionStorage.setItem(undoKey,JSON.stringify(value));
-      else root.sessionStorage.removeItem(undoKey);
-      return true;
-    }catch{
-      try{root.sessionStorage.removeItem(undoKey);}catch{ /* Session storage is unavailable. */ }
-      return false;
+  function undoStore(undoKey){
+    let saved;
+    function remember(value){
+      saved=value;
+      try{
+        if(value)root.sessionStorage.setItem(undoKey,JSON.stringify(value));
+        else root.sessionStorage.removeItem(undoKey);
+        return true;
+      }catch{
+        try{root.sessionStorage.removeItem(undoKey);}catch{ /* Session storage is unavailable. */ }
+        return false;
+      }
     }
-  }
-  function lastUndo(){
-    if(saved===undefined){
-      try{saved=JSON.parse(root.sessionStorage.getItem(undoKey) || 'null');}
-      catch{saved=null;}
+    function lastUndo(){
+      if(saved===undefined){
+        try{saved=JSON.parse(root.sessionStorage.getItem(undoKey) || 'null');}
+        catch{saved=null;}
+      }
+      if(saved && (saved.library!==identity() || !Array.isArray(saved.receipt?.changes)))remember(null);
+      return saved;
     }
-    if(saved && (saved.library!==identity() || !Array.isArray(saved.receipt?.changes)))remember(null);
-    return saved;
+    return {remember,lastUndo};
   }
   function sourceKey({card,book}){return JSON.stringify([identity(),store().idKey(card?.id),store().idKey(book?.id)]);}
   function appearances(select){
@@ -1517,5 +1591,158 @@
     status.textContent=card?state.notice:t('还没有角色卡可检查');state.notice='';
     if(state.retry){at('quick').checked=state.retry.quick;at('bar').checked=state.retry.bar;scan.onclick();}
   }
-  root.TACanonLintPanel={mount,clear};
+  // Only the literal word list is kept as a preference. Matches, previews and
+  // their original offsets belong to this view of the selected manuscripts.
+  function readTerms(){
+    try{
+      const terms=JSON.parse(root.localStorage.getItem(brakeTermsKey) || '[]');
+      if(Array.isArray(terms))return terms.filter(term=>typeof term==='string' && term.trim());
+    }catch{ /* A disabled or corrupted preference leaves built-in rules usable. */ }
+    return [];
+  }
+  function mountBrake(host,selection,disabled=false){
+    const key=sourceKey(selection()),previous=brakeUndo.lastUndo(),library=identity(),epoch=generation;
+    function node(tag,text,cls){
+      const el=document.createElement(tag);
+      if(cls)el.className=cls;
+      if(text!=null)el.textContent=text;
+      return el;
+    }
+    function authored(tag,text){const el=node(tag,text);el.dataset.noTranslate='';return el;}
+    function action(key,attr,cls='btn btn-small'){
+      const el=node('button',t(key),cls);el.type='button';el.dataset[attr]='';return el;
+    }
+    const area=node('section',null,'brake-scan stack'),top=node('div',null,'row'),body=node('div',null,'stack');
+    const scan=action('扫描卡内冲突刹车条款','brakeScan'),undo=action('撤销本次清理','brakeUndo');
+    const {card,book}=selection();
+    scan.disabled=disabled || (!card && !book);undo.disabled=disabled;undo.hidden=previous?.key!==key;
+    body.hidden=true;body.dataset.brakeBody='';scan.setAttribute('aria-expanded','false');
+    top.append(scan,undo);area.append(top,body);host.append(area);
+    const terms=node('div',null,'row'),edit=node('div',null,'row'),input=authored('input','');
+    const add=action('添加词条','brakeAdd');
+    input.type='text';input.dataset.brakeTerm='';input.placeholder=t('自定义短语（按原文查找）');input.setAttribute('aria-label',input.placeholder);
+    edit.append(input,add);
+    const status=node('p',null,'help'),results=node('div',null,'stack'),all=node('label',null,'check');
+    const toggle=node('input'),count=node('output'),review=node('div',null,'row');
+    const preview=node('section',null,'brake-diff stack'),apply=action('清理勾选的条款','brakeApply','btn btn-primary');
+    toggle.type='checkbox';toggle.dataset.brakeSelectAll='';all.append(toggle,node('span',t('全选可清理项')));review.append(all,count);
+    status.setAttribute('role','status');status.dataset.brakeStatus='';preview.dataset.brakePreview='';
+    body.append(node('p',t('canon.brakeHelp'),'help'),edit,terms,status,review,results,preview,apply);
+    const chosen=new Set();
+    let words=readTerms(),matches=[],editable=[],receipt,busy=false;
+    const current=()=>epoch===generation && area.isConnected && sourceKey(selection())===key;
+    function location({target,subId,field,index}){
+      const {card,book}=selection();
+      const entry=target==='entry' && store().byId(book?.entries,subId);
+      const owner=target==='entry'?[t('世界书条目'),book?.name,(entry?.comment || t('未命名'))+' (#'+subId+')']:[t('角色卡'),card?.name];
+      return [...owner,t(root.NIJANAI.CARD_FIELDS[field] || root.NIJANAI.ENTRY_FIELDS[field] || field)]
+        .filter(Boolean).join(' · ')+(index==null?'':' #'+(index+1));
+    }
+    function previewChanges(){
+      receipt=null;preview.replaceChildren();preview.hidden=!chosen.size;apply.disabled=true;
+      toggle.checked=chosen.size>0 && chosen.size===editable.length;
+      toggle.indeterminate=chosen.size>0 && !toggle.checked;
+      count.textContent=t('canon.chosen',{chosen:chosen.size,total:editable.length});
+      if(!chosen.size || !current())return;
+      try{
+        const change=core().apply(ui().state.lib,matches,chosen);
+        preview.append(node('h4',t('清理前后对照')));
+        // A single field can have many selected occurrences. Show the exact
+        // combined result, not independent edits against the same original.
+        for(const item of change.receipt.changes){
+          function diff(before,after,index){
+            if(before===after)return;
+            const old=node('pre'),fresh=node('pre');
+            old.append(authored('del',before));fresh.append(after?authored('ins',after):node('small',t('清理后为空')));
+            preview.append(authored('strong',location({...item,index})),node('small',t('修改前')),old,node('small',t('修改后')),fresh);
+          }
+          if(Array.isArray(item.before))item.before.forEach((before,index)=>diff(before,item.after[index],index));
+          else diff(item.before,item.after);
+        }
+        receipt=change.receipt;apply.disabled=!receipt.changes.length;
+      }catch(error){status.textContent=t(error.message);}
+    }
+    function runScan(){
+      if(!current())return;
+      const {card,book}=selection();
+      chosen.clear();results.replaceChildren();
+      matches=core().scanBrakeClauses(card,book,words);
+      editable=matches.filter(hit=>hit.editable);
+      status.textContent=t('canon.brakeSummary',{total:matches.length,locked:matches.filter(hit=>hit.protection==='locked').length});
+      review.hidden=apply.hidden=!editable.length;
+      const more=action('显示更多','brakeMore');
+      let offset=0;
+      function append(){
+        more.remove();
+        const fragment=document.createDocumentFragment();
+        for(const hit of matches.slice(offset,offset+50)){
+          const row=node('article',null,'brake-hit'),label=node('label',null,'check'),box=node('input');
+          box.type='checkbox';box.dataset.brakeMatch=hit.matchId;box.checked=chosen.has(hit.matchId);box.disabled=!hit.editable;
+          box.onchange=()=>{
+            if(!hit.editable)return;
+            if(box.checked)chosen.add(hit.matchId);else chosen.delete(hit.matchId);previewChanges();
+          };
+          label.append(box,authored('strong',location(hit)));row.append(label);
+          if(!hit.editable){
+            const skip=node('small',t(protectedLabels[hit.protection] || '仅告警'),'help');
+            skip.dataset.brakeSkipped=hit.protection || '';row.append(skip);
+          }
+          const {prefix,suffix}=core().context(hit),quote=authored('blockquote','');
+          quote.append(prefix,node('mark',hit.matched),suffix);row.append(quote);fragment.append(row);
+        }
+        offset+=50;results.append(fragment);if(offset<matches.length)results.append(more);
+      }
+      more.onclick=append;append();previewChanges();
+    }
+    function paintTerms(){
+      terms.replaceChildren();
+      words.forEach((word,index)=>{
+        const line=node('span',null,'row'),remove=action('删除规则','brakeRemove');
+        remove.dataset.brakeRemove=String(index);remove.onclick=()=>setTerms(words.filter((_,i)=>i!==index));
+        line.append(authored('span',word),remove);terms.append(line);
+      });
+    }
+    function setTerms(next){
+      try{root.localStorage.setItem(brakeTermsKey,JSON.stringify(next));}
+      catch{status.textContent=t('无法保存本地词表。');return;}
+      words=next;input.value='';paintTerms();runScan();input.focus();
+    }
+    add.onclick=()=>{
+      const word=input.value.trim();
+      if(word && !words.some(w=>w.toLowerCase()===word.toLowerCase()))setTerms([...words,word]);
+    };
+    input.onkeydown=event=>{if(event.key==='Enter' && !event.isComposing){event.preventDefault();add.click();}};
+    toggle.onchange=()=>{
+      chosen.clear();if(toggle.checked)for(const hit of editable)chosen.add(hit.matchId);
+      for(const box of results.querySelectorAll('[data-brake-match]'))box.checked=chosen.has(box.dataset.brakeMatch);
+      previewChanges();
+    };
+    scan.onclick=()=>{
+      body.hidden=!body.hidden;scan.setAttribute('aria-expanded',String(!body.hidden));
+      if(!body.hidden){words=readTerms();paintTerms();runScan();}
+    };
+    async function save(revert){
+      if(disabled || busy || !current())return;
+      busy=area.inert=true;
+      try{
+        if(!await ui().flush())throw Error('canon.stale');
+        await root.TALibraryDB.assertCurrent();
+        if(!current() || (revert && (previous!==brakeUndo.lastUndo() || previous?.key!==key)))throw Error('canon.stale');
+        const lib=ui().state.lib;
+        const change=revert?core().undo(lib,previous.receipt):core().apply(lib,matches,chosen);
+        if(!change.scopes.length || (!revert && !store().sameValue(receipt,change.receipt)))throw Error('canon.stale');
+        await root.TAHistory.commitWorks(change.next,change.targets,{
+          reason:t(revert?'撤销条款清理前':'清理冲突条款前'),scopes:change.scopes,recordChanges:true,
+        });
+        if(epoch!==generation || library!==identity())return;
+        const kept=brakeUndo.remember(revert?null:{key,library,receipt:change.receipt});
+        let notice=t(revert?'已撤销本次批量修改。':'canon.brakeApplied',{count:change.receipt.count});
+        if(!revert && !kept)notice+=' '+t('撤销记录仅在当前页面有效，刷新后将失效。');
+        ui().toast(notice);if(current())ui().renderStage();
+      }catch(error){ui().toast(t(error.message),{kind:'warning'});}
+      finally{busy=area.inert=false;}
+    }
+    undo.onclick=()=>save(true);apply.onclick=()=>save(false);
+  }
+  root.TACanonLintPanel={mount,mountBrake,clear};
 })(globalThis);

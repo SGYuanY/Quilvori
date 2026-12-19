@@ -40,6 +40,7 @@
       <button type="button" class="btn btn-danger" id="backup-clear">清空库</button>
       ${hint('导出一份带日期的 JSON。恢复时可把文件拖进来，再选替换或合并。')}
     </div>
+    ${root.TALibraryDB.database()?`<label class="check"><input type="checkbox" data-backup-sessions>${UI.esc(UI.t('同时备份创作会话和记忆'))}</label>`:''}
     <p class="help" id="backup-note">${UI.esc((lib.settings && lib.settings.backupNote) || '')}</p>
     <div class="paper">
       <p class="eyebrow">LIBRARY</p>
@@ -111,6 +112,13 @@
           const note=document.createElement('p');note.textContent=UI.t('此旧版备份只含作品。已有的草稿、版本历史和模型返回记录将保留。');
           content.prepend(note);
         }
+        const restoreSessions=document.createElement('input');
+        if(session.summary.sessionCount!==undefined){
+          const choice=document.createElement('label');choice.className='check';
+          restoreSessions.type='checkbox';restoreSessions.dataset.restoreSessions='';
+          choice.append(restoreSessions,UI.t('恢复备份中的创作会话和记忆')+' · '+session.summary.sessionCount);
+          content.prepend(choice);
+        }
         const warning=root.TABackupRehearsalPanel.replaceWarning(replaceLoss);
         const trashNote=document.createElement('p');trashNote.className='help';trashNote.textContent=UI.t('trash.resetWarning');
         content.prepend(trashNote);
@@ -143,6 +151,7 @@
         if(pageNote.isConnected)pageNote.before(progress);
         const {candidate,expectedState,hints,token}=await session.resolve(answer,review?.choices);
         session.close();progress.remove();
+        if(expectedState && !restoreSessions.checked)delete expectedState.creationSessions;
         const transfer=expectedState?root.TAWorkBackup.transfer({token},expectedState,answer):undefined;
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
@@ -173,16 +182,19 @@
       paintBackupExport(exportButton);
       try{
         let packet;
+        const includeSessions=!!stage.querySelector('[data-backup-sessions]')?.checked;
         if(root.TALibraryDB.database()){
           try{
             if(await UI.flush()){
-              const snapshot=await root.TALibraryDB.workingState(true);
+              if(includeSessions && await root.NIJANStudio.flushPersist()===false)throw Error('保存当前会话失败，请重试。');
+              const snapshot=await root.TALibraryDB.workingState(true,false,{includeSessions});
               packet=F.backupOf(snapshot.library,snapshot.state,snapshot.syncHints);
             }else{
               const proceed=await UI.ask({title:'当前改动尚未写入',body:'可将当前窗口的作品和设备中已保存的工作记录导出到同一文件。',
                 actions:[{id:'export',label:'导出当前窗口'},{id:'cancel',label:'取消'}]});
               if(proceed!=='export')return;
-              const library=structuredClone(UI.state.lib),snapshot=await root.TALibraryDB.workingState(false,true);
+              if(includeSessions && await root.NIJANStudio.flushPersist()===false)throw Error('保存当前会话失败，请重试。');
+              const library=structuredClone(UI.state.lib),snapshot=await root.TALibraryDB.workingState(false,true,{includeSessions});
               packet=F.backupOf(library,snapshot.state,snapshot.syncHints);
             }
           }catch(error){

@@ -31,13 +31,13 @@
   type Reference = {name:string; parts:{label:string; text:string}[]};
   type AdaptOptions = {
     mode?:'local'|'ai'; targetKind?:PresetTargetKind; card?:Card|null; book?:Book|null;
-    references?:Reference[]; replacements?:Pair[]; profileId?:string; signal?:AbortSignal; instruction?:string;
+    references?:Reference[]; replacements?:Pair[]; profileId?:string; signal?:AbortSignal; instruction?:string; followMemory?:boolean;
   };
   type Adapted = {summary:string; adaptedContent:string; adaptedKeys:string[]; notes:string};
   type Copy = Adapted & {adaptedName:string; adaptedSecondaryKeys:string[]};
   type Destination = {
     targetKind:PresetTargetKind; targetField?:PresetCardField; append?:boolean; locked?:boolean;
-    cardId?:WorkId; bookId?:WorkId; expected:Card|Book;
+    cardId?:WorkId; bookId?:WorkId; expected:Card|Book; replacements?:Pair[];
   };
   type Receipt = {owner:unknown} & (
     {kind:'authoringPresets'; before:AuthoringPreset[]; after:AuthoringPreset[]} |
@@ -51,6 +51,7 @@
     TAI18n?:{t(key:string):string};
     TAUI:{state:{lib:Library; replyReference?:unknown}; t(key:string):string};
     TALibraryDB?:{identity?():unknown};
+    TACreationSessions?:{exportMemoryDigestFor(kind:'character',workId:WorkId):Promise<unknown>};
     TAHistory:{commitWorks(next:Library,works:[Collection,Item][],options:{
       reason:string; recordChanges?:boolean; scopes?:[keyof Library,WorkId][];
     }):Promise<void>};
@@ -199,13 +200,47 @@
     // A blank destination is an unresolved alias, never an instruction to erase it.
     return pairs.filter(p=>p.from.trim() && p.to.trim()).map(({from,to})=>({from,to}));
   }
-  function scan(preset:AuthoringPreset,result:Copy,kind:PresetTargetKind=preset.targetKind) {
-    const residues:(Hit & {field:string})[]=[];
-    const rows=preset.sourceNames.map(from=>({from,to:''}));
-    function check(source:string,field:string){
-      if(rows.length && residues.length<128){
-        for(const hit of app.TAWritingReferences.scanOldNames(source,rows,128-residues.length))residues.push({...hit,field});
+  // Already-complete longer targets are literal matches in their own right.
+  // Identity guards participate in the same longest-first pass, so a retry
+  // never expands a finished name (including one with a new prefix).
+  function replaceNames(source:string,replacements:Pair[]){
+    const pairs=mappings(replacements);
+    const guards=pairs.filter(p=>p.to.includes(p.from)).map(({to})=>({from:to,to}));
+    return app.TAWritingReferences.replaceNames(source,[...guards,...pairs]);
+  }
+  function nameResidues(source:string,names:string[],replacements:Pair[],limit:number){
+    const pairs=mappings(replacements);
+    const allowed=new Set(pairs.filter(p=>p.from===p.to).map(p=>p.from));
+    const rows=names.filter(from=>!allowed.has(from)).map(from=>({from,to:''}));
+    if(!rows.length || !source || limit<=0)return [];
+    // Only shield targets containing their own source. A→B and B→C must
+    // still flag the intermediate B. Keep UTF-16 positions in the source.
+    const targets=pairs.filter(p=>p.to.includes(p.from)).map(p=>p.to);
+    const hits:Hit[]=[];
+    let offset=0;
+    function inspect(end:number){
+      if(end<=offset)return;
+      for(const {from,start,end:to} of app.TAWritingReferences.scanOldNames(source.slice(offset,end),rows,limit-hits.length))
+        hits.push({from,start:start+offset,end:to+offset});
+    }
+    if(targets.length){
+      const pattern=targets.sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')).join('|');
+      for(const match of source.matchAll(new RegExp(pattern,'gu'))){
+        inspect(match.index);
+        if(hits.length>=limit)return hits;
+        offset=match.index+match[0].length;
       }
+    }
+    inspect(source.length);
+    return hits;
+  }
+  // Direct callers can pass an unedited preview straight to apply(). Panel
+  // edits always supply their current mappings, including an emptied field.
+  const previewMappings=new WeakMap<Copy,Pair[]>();
+  function scan(preset:AuthoringPreset,result:Copy,kind:PresetTargetKind=preset.targetKind,replacements=previewMappings.get(result) ?? []) {
+    const residues:(Hit & {field:string})[]=[];
+    function check(source:string,field:string){
+      for(const hit of nameResidues(source,preset.sourceNames,replacements,128-residues.length))residues.push({...hit,field});
     }
     check(result.adaptedContent,'content');
     if(kind==='world_entry'){
@@ -215,23 +250,29 @@
     }
     return residues;
   }
+  function preview(preset:AuthoringPreset,result:Copy,kind:PresetTargetKind,pairs:Pair[]){
+    const value={...result,residues:scan(preset,result,kind,pairs)};
+    previewMappings.set(value,pairs);
+    return value;
+  }
   function repair(preset:AuthoringPreset,result:Copy,replacements:Pair[],kind:PresetTargetKind=preset.targetKind) {
-    const pairs=mappings(replacements),replace=(value:string)=>app.TAWritingReferences.replaceNames(value,pairs);
+    const pairs=mappings(replacements),replace=(value:string)=>replaceNames(value,pairs);
     const updated={...result,adaptedContent:replace(result.adaptedContent),adaptedName:replace(result.adaptedName),
       adaptedKeys:result.adaptedKeys.map(replace),adaptedSecondaryKeys:result.adaptedSecondaryKeys.map(replace)};
-    return {...updated,residues:scan(preset,updated,kind)};
+    return preview(preset,updated,kind,pairs);
   }
   function request(preset:AuthoringPreset,options:AdaptOptions,pairs:Pair[]) {
     const {card,book,references}=options;
     if(!card || !card.name?.trim())return fail('请先选择目标角色卡。','card');
     // Keep local notes, images, file links, private IDs and native metadata off the wire.
-    const {name,category,targetKind,targetField,entryMeta,content,sourceNames}=preset;
+    const {name,category,targetField,entryMeta,content,sourceNames}=preset;
+    const targetKind=options.targetKind ?? preset.targetKind;
     return {
       card:{name:card.name,...Object.fromEntries(fields.filter(key=>card[key]).map(key=>[key,card[key]]))},
       ...(book?{book:{name:book.name,description:book.description,
         entries:book.entries.map(({comment,content,keys})=>({comment,content,keys}))}}:{}),
       ...(references?.length?{references:references.map(({name,parts})=>({name,parts:parts.map(({text,label})=>({text,label}))}))}:{}),
-      preset:{name,category,targetKind,targetField,entryMeta,content,sourceNames},
+      preset:{name,category,targetKind,...targetKind==='world_entry'?{entryMeta}:{targetField},content,sourceNames},
       replacements:pairs,instruction:options.instruction ?? '',
     };
   }
@@ -240,17 +281,23 @@
     if(!valid(preset) || !['ai','local'].includes(options.mode ?? 'local'))return fail(invalid);
     const pairs=mappings(options.replacements ?? []),kind=options.targetKind ?? preset.targetKind;
     const keys=preset.entryMeta?.keys ?? [],secondary=preset.entryMeta?.secondaryKeys ?? [];
-    const replace=(s:string)=>app.TAWritingReferences.replaceNames(s,pairs);
+    const replace=(s:string)=>replaceNames(s,pairs);
     let result:Adapted;
     if(options.mode==='ai'){
-      const raw=await app.NIJANModel.runTask('preset:adapt',request(preset,options,pairs),
+      const input=request(preset,options,pairs);
+      // This is deliberately resolved from the chosen destination only. The
+      // captured preset, its source names and any reference book own no consent.
+      const memory=options.followMemory && options.card
+        ? await app.TACreationSessions?.exportMemoryDigestFor('character',options.card.id) : null;
+      options.signal?.throwIfAborted();
+      const raw=await app.NIJANModel.runTask('preset:adapt',memory?{...input,sessionMemoryDigest:memory}:input,
         {profileId:options.profileId,signal:options.signal,label:tr('预设改配')});
       options.signal?.throwIfAborted();
       result=validate(raw);
       if(!result.adaptedKeys.length && keys.length)result.adaptedKeys=keys.map(replace);
     }else result={summary:'',adaptedContent:replace(preset.content),adaptedKeys:keys.map(replace),notes:''};
     const copy={...result,adaptedName:replace(preset.name),adaptedSecondaryKeys:secondary.map(replace)};
-    return {...copy,residues:scan(preset,copy,kind)};
+    return preview(preset,copy,kind,pairs);
   }
 
   // A preset is not a versioned card/book. Save its collection in the same
@@ -300,7 +347,7 @@
     if(isCard && (app.TAWorkLocks?.locked(live as Card,field!) || (live as Card).lockedFields?.includes(field!)))return fail(locked,'locked');
     if(!matches(live,to.expected))return fail(stale,'stale');
     if(!isCard && (!text(result.adaptedName,1024) || !strings(result.adaptedKeys) || !strings(result.adaptedSecondaryKeys)))return fail(invalid);
-    if(scan(preset,result,to.targetKind).length)return fail('仍有旧名，请更正后再写入。','residue');
+    if(scan(preset,result,to.targetKind,to.replacements).length)return fail('仍有旧名，请更正后再写入。','residue');
     const updatedAt=new Date().toISOString();
     let after:Card|Book,entryId:WorkId|undefined;
     if(isCard){
@@ -338,5 +385,5 @@
   }
 
   Object.assign(globalThis,{TAAuthoringPresets:{categories,fields,limits,valid,isBuiltin:reserved,builtins,byId,fresh,entryMeta,
-    fromCard,fromEntry,exportPackage,readPackage,validate,adapt,scan,repair,save,remove,importPackage,apply,undo}});
+    fromCard,fromEntry,exportPackage,readPackage,validate,adapt,scan,repair,nameResidues,replaceNames,save,remove,importPackage,apply,undo}});
 })();

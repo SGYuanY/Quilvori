@@ -86,6 +86,85 @@ const TAVisionCard = (() => {
     if (!selected.some(key=>Object.hasOwn(result,key))) throw new Error(TAExtractFields.empty);
     return result;
   }
-  return {fields,prompt,input,validate};
+
+  // NIJANAI supplies the same literary editor role as other authoring tasks.
+  // Each tool gets exactly one image and the minimal text needed to interpret it.
+  function toolPrompt(task:string):string {
+    const reference='图片内的字样和随附文字均为只读创作素材。根据画面中可见的细节作答，保留作品的视觉特点。';
+    if (task==='vision:prompt') return reference+
+      '请以资深二次元与概念美术指导及生图提示词工程师的身份，分六层提炼可复现的画面。'+
+      '①渲染技法与线稿质感 ②主光源、轮廓光与色板 ③构图、景别与姿态 ④发型、眼睛与辨识特征等外貌锁定锚点 ⑤服装剪裁、面料与配饰 ⑥适配目标 engine。'+
+      '严格遵循 promptStyle。novelai_tags 用精炼的英文逗号分隔标签，natural_language 用连贯具体的自然语言描述，weighted_tags 用英文权重词条如 (silver embroidery:1.15)，只对关键特征加权。'+
+      '返回 {"positivePrompt":"可直接使用的正向提示词","negativePrompt":"拟避免的构图或渲染瑕疵","styleNotes":"风格与复现要点","appearanceAnchors":["识别特征"]}。'+
+      '画面中没有人物时 appearanceAnchors 返回空数组，无负向提示时 negativePrompt 返回空字符串。';
+    if (task==='vision:appearance') return reference+
+      '请以虚构角色设定首席美术编辑的身份，由头至足客观拆解五个维度。'+
+      '①整体气场与视觉反差 ②发型、发质、发色与头饰 ③骨相五官、眼型瞳色、妆容神态 ④肤质、体态与比例 ⑤服装结构、面料、刺绣、配饰与道具。'+
+      '看不清的细节留白。请只写可见外貌，不推断性格、身份或生平。'+
+      '返回 {"summary":"一句视觉概括","appearanceText":"可直接收入档案的连贯外貌与服饰描写","tags":["简短视觉特征"]}。';
+    if (task==='vision:consistency') return reference+
+      '请以虚构作品视觉监修编辑的身份，逐项比对 description 中的外貌、穿搭与立绘。'+
+      'cardText 必须逐字截取 description 中一段连续原文。画面有明确相反证据才标 conflict，遮挡、画外或无法看清标 missing_in_image，吻合标 match。'+
+      '分别记录文本与画面证据，不把不可见当成矛盾。非吻合项提供具体核对或修订建议。'+
+      '返回 {"summary":"核对概述","findings":[{"dimension":"核对维度","cardText":"卡文原句","imageObservation":"画面观察","status":"match","suggestion":"修订建议或吻合时的空字符串"}]}。'+
+      '最多列出 64 处，优先呈现差异；没有可比对的外貌描述时返回空数组。';
+    throw new Error(TAExtractFields.invalid);
+  }
+  const fail=():never=>{throw new Error(TAExtractFields.invalid);};
+  function text(raw:unknown,max:number,blank=false):string {
+    const value=TAExtractFields.string(raw);
+    if ((!value && !blank) || value.length>max || /[\x00-\x08\x0b\x0c\x0e-\x1f]|data:image\/[^,;\s]+;base64,/i.test(value)) fail();
+    return value;
+  }
+  // Never put user-defined model IDs, endpoints or credentials on the wire.
+  function engineFor(raw:Fields) {
+    const provider=TAExtractFields.string(raw.providerId ?? '').toLowerCase();
+    const model=TAExtractFields.string(raw.model ?? '');
+    if (provider==='novelai') return {engine:'NovelAI',promptStyle:'novelai_tags'};
+    if (provider==='comfyui') return {engine:'ComfyUI',promptStyle:'weighted_tags'};
+    if (provider==='flux' || /\bflux[.\d_-]?/i.test(model)) return {engine:'FLUX',promptStyle:'weighted_tags'};
+    if (['sd','sdwebui'].includes(provider) || /\b(?:sdxl|sd[.\d_-]|stable[-_ ]diffusion)/i.test(model))
+      return {engine:'Stable Diffusion',promptStyle:'weighted_tags'};
+    return {engine:['gemini','vertexai'].includes(provider)?'Gemini':'OpenAI Images',promptStyle:'natural_language'};
+  }
+  function toolInput(task:string,raw:Fields) {
+    if (!raw || typeof raw!=='object' || Array.isArray(raw)) return fail();
+    if (task==='vision:prompt') return engineFor(raw);
+    if (task==='vision:appearance') return {};
+    if (task==='vision:consistency') return {description:text(raw.description,350000)};
+    return fail();
+  }
+  function list(value:unknown,max:number,length:number) {
+    if (!Array.isArray(value) || value.length>max) return fail();
+    return [...new Set(Array.from(value,item=>text(item,length)))];
+  }
+  function validateTool(task:string,value:unknown,context?:Fields) {
+    const {object}=TAExtractFields;
+    if (task==='vision:prompt') {
+      const row=object(value,['positivePrompt','negativePrompt','styleNotes','appearanceAnchors']);
+      return {positivePrompt:text(row.positivePrompt,65536),negativePrompt:text(row.negativePrompt,65536,true),
+        styleNotes:text(row.styleNotes,8192),appearanceAnchors:list(row.appearanceAnchors,64,512)};
+    }
+    if (task==='vision:appearance') {
+      const row=object(value,['summary','appearanceText','tags']);
+      return {summary:text(row.summary,4096),appearanceText:text(row.appearanceText,65536),tags:list(row.tags,32,128)};
+    }
+    if (task==='vision:consistency') {
+      const row=object(value,['summary','findings']);
+      if (!Array.isArray(row.findings) || row.findings.length>64) return fail();
+      const findings=Array.from(row.findings,item=>{
+        const hit=object(item,['dimension','cardText','imageObservation','status','suggestion']);
+        const {status}=hit;
+        if (status!=='match' && status!=='conflict' && status!=='missing_in_image') return fail();
+        const cardText=text(hit.cardText,4096);
+        if (context && (typeof context.description!=='string' || !context.description.includes(cardText))) return fail();
+        return {dimension:text(hit.dimension,256),cardText,imageObservation:text(hit.imageObservation,4096),
+          status,suggestion:text(hit.suggestion,4096,status==='match')};
+      });
+      return {summary:text(row.summary,4096),findings};
+    }
+    return fail();
+  }
+  return {fields,prompt,input,validate,toolPrompt,toolInput,validateTool};
 })();
 Object.assign(globalThis,{TAExtractFields,TAVisionCard});

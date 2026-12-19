@@ -186,6 +186,7 @@ suite('v190-iterative-review',async({win,open,run,wait,click,input,file})=>{
       document.querySelector('[data-pair-report]').textContent.includes('Quieter') && !document.querySelector('[data-operation]')));
 
     await run(()=>NIJANStudio.openFor({kind:'character',cardId:'0',fields:['tags']}));
+    assert.ok(await run(()=>document.querySelector('[data-pair-card]').value==='0' && document.querySelector('[data-precise-editor]').open));
     await input('#ai-instruction','Suggest a tag.');await click('#ai-revise');
     answer(await next(),{changes:[{target:'character',id:0,fields:{tags:['morning']}}]});await idle();
     await click(edit);await input('[data-op-field=tags]','tea, house');await click('[data-add-op-item=tags]');
@@ -316,7 +317,8 @@ suite('v190-iterative-review',async({win,open,run,wait,click,input,file})=>{
     await click('#modal-root [data-act=replace]');
     await wait(()=>!document.querySelector('#app').inert && !document.querySelector('#modal-root [data-act=replace]') &&
       [...document.querySelectorAll('.toast-message')].some(el=>/还原|合并|替换/.test(el.textContent)),'portable backup restored');
-    await run(()=>TAUI.go('studio'));await visible(card+'[data-lock-field=first_mes][aria-pressed=true]');await visible(world+'[data-lock-entry="0"][aria-pressed=true]');
+    await run(()=>TAUI.go('studio'));await click('[data-mode=create]');
+    await visible(card+'[data-lock-field=first_mes][aria-pressed=true]');await visible(world+'[data-lock-entry="0"][aria-pressed=true]');
     assert.deepEqual((await draft('character')).lockedFields,['first_mes']);
     assert.deepEqual((await draft('world')).lockedEntryIds.map(String),['0']);
     assert.deepEqual(work(await draft('world')),finished);

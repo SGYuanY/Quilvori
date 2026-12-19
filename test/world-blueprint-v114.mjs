@@ -141,8 +141,9 @@ test('a regular reference selected for local insertion is masked in subsequent A
       return {summary:'ok',adaptedContent:'林微 in port',adaptedKeys:['苏岚'],notes:''};
     }
     assert.equal(input.reference.references.length,0);
-    assert.equal(input.reference.priorEntries[0].content,undefined);
-    assert.ok(input.reference.priorEntries[0].summary.length<201);
+    assert.equal(Object.hasOwn(input.reference,'priorEntries'),false);
+    assert.equal(input.priorEntries[0].content,undefined);
+    assert.ok(input.priorEntries[0].summary.length<201);
     return {content:'Next entry.'};
   };
   await bp.queue(p,()=>lib).run();
@@ -152,7 +153,40 @@ test('a regular reference selected for local insertion is masked in subsequent A
   await assert.rejects(bp.commit(p),/旧名/);
 });
 
-test('an actual mocked Claude request keeps final manuscripts in the static block and only one row in the tail',async()=>{
+test('same-hero and expanded names stay clean after repeated blueprint repairs, local checks and commit',async()=>{
+  for(const target of ['林微','林微月']){
+    const {app,bp,lib,live,commits}=setup();
+    lib.characters[0].name=target;
+    const preset=app.TAAuthoringPresets.fromEntry({comment:'林微的路标',category:'林微',content:'林微在雾港。',
+      keys:['林微'],secondaryKeys:['林微']},['林微']);
+    lib.authoringPresets=[preset];
+    const slot=bp.row();bp.attachPreset(slot,preset,lib.characters[0]);
+    const p=bp.project({title:'雾港',rows:[slot]});
+    await bp.queue(p,()=>lib).run();
+    const r=p.rows[0];
+    assert.equal(r.content,target+'在雾港。');
+    assert.deepEqual(plain(bp.residues(r)),[]);assert.deepEqual(plain(bp.health(p,lib).warnings),[]);
+    r.content+='林微归来。';
+    if(target!=='林微'){
+      assert.equal(bp.residues(r)[0].start,7);
+      await assert.rejects(bp.commit(p),/旧名/);assert.equal(commits.length,0);
+    }
+    bp.repair(r);
+    const fixed=structuredClone(r);bp.repair(r);
+    assert.deepEqual(plain(r),plain(fixed));
+    assert.equal(r.content,target+'在雾港。'+target+'归来。');
+    assert.equal(r.comment,target+'的路标');assert.deepEqual(plain(r.secondaryKeys),[target]);
+    p.rows.push(bp.row(ready('邻近条目',target+'再次归来。')));
+    assert.deepEqual(plain(bp.health(p,lib).warnings),[]);
+    if(target!=='林微'){
+      p.rows[1].content='林微再次归来。';assert.equal(bp.health(p,lib).warnings.length,1);
+      p.rows[1].content=target+'再次归来。';
+    }
+    await bp.commit(p);assert.equal(live().worldBooks.at(-1).entries[0].content,r.content);
+  }
+});
+
+test('an actual mocked Claude request keeps a byte-identical stable block and grows only the dynamic tail',async()=>{
   const {app,bp,lib,storage}=setup();
   const old=storage.get('nijan-model'),p=bp.project({title:'Harbor',overview:'海'.repeat(1600),cast:'苏岚',cardId:'0',
     rows:[ready('Earlier','Finished original.'),{...spec('Arrival'),instruction:'Show the gulls.'},spec('Departure')]});
@@ -164,21 +198,63 @@ test('an actual mocked Claude request keeps final manuscripts in the static bloc
   await bp.queue(p,()=>lib).run();
   assert.deepEqual(plain(p.rows.map(r=>r.content)),['Finished original.','Manuscript 1','Manuscript 2']);
   assert.equal(requests.length,2);
+  const [req0Stable,req1Stable]=requests.map(request=>request.messages[0].content[0].text);
+  assert.equal(req0Stable,req1Stable);
   for(const [i,request] of requests.entries()){
     const [stable,dynamic]=request.messages[0].content;
     assert.deepEqual(stable.cache_control,{type:'ephemeral'});
     assert.equal(dynamic.cache_control,undefined);
     const {card,reference}=JSON.parse(stable.text);
     assert.equal(card.id,0);assert.equal(reference.directory.length,3);
-    assert.equal(reference.priorEntries[0].content,'Finished original.');
-    if(i)assert.equal(reference.priorEntries[1].content,'Manuscript 1');
-    assert.doesNotMatch(stable.text,/Show the gulls|not-for-the-wire|profileId/);
+    assert.doesNotMatch(stable.text,/priorEntries|Finished original|Manuscript 1|Show the gulls|not-for-the-wire|profileId/);
     const tail=JSON.parse(dynamic.text);
-    assert.deepEqual(Object.keys(tail),['current']);assert.equal(tail.current.slot,i+2);
+    assert.deepEqual(Object.keys(tail),['priorEntries','current']);assert.equal(tail.current.slot,i+2);
+    assert.equal(tail.priorEntries.length,i+1);
+    assert.equal(tail.priorEntries[0].content,'Finished original.');
+    if(i)assert.equal(tail.priorEntries[1].content,'Manuscript 1');
     assert.equal(tail.current.instruction,i?'':'Show the gulls.');
   }
   assert.equal(storage.get('nijan-model'),old);
   assert.equal(app.NIJANModel.history().at(-1).cacheMetadata.scene,'world-blueprint');
+});
+
+test('a card preset becomes a world entry without changing the serial prefix when local names change',async()=>{
+  const {app,bp,lib}=setup(),calls=[];
+  const preset=app.TAAuthoringPresets.fromCard({id:1,name:'林微',description:'林微在雾港。'},'description');
+  lib.authoringPresets=[preset];
+  const r=bp.row({comment:'林微的路标',adaptMode:'ai'});bp.attachPreset(r,preset,lib.characters[0]);
+  const p=bp.project({cardId:0,rows:[spec('甲'),r,spec('乙')]});
+  app.NIJANModel.runTask=async(task,input)=>{
+    calls.push([task,plain(input)]);
+    if(task==='preset:adapt')return {summary:'改配完成',adaptedKeys:['苏岚'],adaptedContent:'苏岚在雾港。',notes:''};
+    return {content:input.current.comment};
+  };
+  await bp.queue(p,()=>lib).run();
+  assert.deepEqual(calls.map(([name])=>name),['world-blueprint:entry','preset:adapt','world-blueprint:entry']);
+  assert.equal(calls[1][1].preset.targetKind,'world_entry');
+  assert.equal(Object.hasOwn(calls[1][1].preset,'targetField'),false);
+  assert.equal(p.rows[1].comment,'苏岚的路标');assert.equal(calls[2][1].priorEntries[1].comment,'苏岚的路标');
+  assert.deepEqual(calls[0][1].reference,calls[2][1].reference);
+});
+
+test('a short preamble before fenced JSON is recoverable but invalid entry fields cannot pass validation',async()=>{
+  const {app,bp,lib}=setup(),p=bp.project({rows:[spec('雾港'),spec('渡口')]});
+  const replies=[{content:'雾港起风。'},{content:'格式无效。',keys:['不允许']}];
+  app.fetch=async()=>Response.json({content:[{type:'text',text:'已经写好。\n\x60\x60\x60json\n'+
+    JSON.stringify(replies.shift())+'\n\x60\x60\x60'}],stop_reason:'end_turn'});
+  await bp.queue(p,()=>lib).run();
+  assert.deepEqual(plain(p.rows.map(row=>[row.state,row.content])),[['done','雾港起风。'],['error','']]);
+});
+
+test('missing credentials and preflight authorization failures stop a long queue after the first request',async()=>{
+  for(const code of ['missing-key','auth-failed']){
+    const {app,bp,lib}=setup(),p=bp.project({rows:aiRows(30)});
+    let calls=0;
+    app.NIJANModel.runTask=async()=>{calls++;throw Object.assign(Error(code),{code});};
+    const q=bp.queue(p,()=>lib);await q.run();
+    assert.equal(calls,1);assert.equal(q.running,false);assert.equal(p.rows[0].state,'error');
+    assert.ok(p.rows.slice(1).every(r=>r.state==='idle'));
+  }
 });
 
 test('serial queue isolates invalid output, timeouts, network and safety failures, stops on auth, and never overlaps rewrites',async()=>{
@@ -253,8 +329,8 @@ test('relay keeps both switchable texts, a failed polish keeps the draft, and co
   const calls=[];
   app.NIJANModel.capabilities=()=>({context:7000});
   app.NIJANModel.runTask=async(_task,input,options)=>{
-    const {current,reference}=input;
-    assert.equal(reference.priorEntries[0].content,undefined);assert.equal(reference.priorEntries[0].summary,'How ships enter.');
+    const {current,priorEntries}=input;
+    assert.equal(priorEntries[0].content,undefined);assert.equal(priorEntries[0].summary,'How ships enter.');
     calls.push([options.profileId,current.stage]);
     if(current.stage==='polish'){
       assert.equal(current.draft,current.comment+' draft');
@@ -322,6 +398,23 @@ test('local check reports dead entries, normalized keyword collisions, permanent
   assert.ok(bp.health(p,lib).collisions.some(c=>c.key==='风向'));
 });
 
+test('independent studio checkpoints preserve editor recovery and never replace another session',()=>{
+  const {bp}=setup();
+  const editor=bp.project({title:'雾港'});bp.save(editor);
+  const a=bp.project({title:'林微',rows:[{...spec('未完成'),state:'running'}]});
+  let saved;
+  const releaseA=bp.sessionCheckpoint(null,value=>{saved=value;});
+  assert.equal(bp.load(),null);bp.save(a);
+  assert.equal(bp.load().title,'林微');a.title='稍后手改';assert.equal(saved.title,'林微');releaseA();
+  const releaseB=bp.sessionCheckpoint(null,()=>{});
+  assert.equal(bp.load(),null);bp.save(bp.project({title:'苏岚'}));assert.equal(bp.load().title,'苏岚');releaseB();
+  const reopenA=bp.sessionCheckpoint(saved,value=>{saved=value;});
+  const restored=bp.load();
+  assert.equal(restored.title,'林微');assert.equal(restored.rows[0].state,'idle');
+  bp.clear(restored);assert.equal(saved,null);assert.equal(bp.load(),null);
+  reopenA();assert.equal(bp.load().title,'雾港');
+});
+
 test('save and bind use a single history commit, preserve binding zero on demand and safely undo the exact change',async()=>{
   const {bp,store,lib,commits,live}=setup();
   const p=bp.project({title:'New',cardId:'0',overview:'A harbor',rows:[
@@ -385,7 +478,7 @@ test('a small window keeps the full directory and the most recent summaries with
   };
   await bp.queue(p,()=>lib).run();
   assert.equal(observed.reference.directory.length,37);
-  const previous=observed.reference.priorEntries;
+  const previous=observed.priorEntries;
   assert.ok(previous.length>0 && previous.length<36);
   assert.equal(previous.at(-1).comment,'History 35');
   assert.ok(previous.every((e,i)=>!e.content && e.summary==='史'.repeat(220) && (!i || previous[i-1].slot<e.slot)));
@@ -424,6 +517,7 @@ test('Gemini and Chat keep the current slot separate and scope output budgets to
     await bp.queue(p,()=>lib).run();
     assert.deepEqual(plain(p.rows.map(r=>r.state)),['done','done','done']);
     assert.deepEqual(requests.map(b=>b.generationConfig?.maxOutputTokens ?? b.max_completion_tokens),[4096,8192,16384]);
+    let first;
     for(const [i,body] of requests.entries()){
       const user=body.messages?.[1].content;
       const blocks=body.contents?.[0].parts;
@@ -431,8 +525,11 @@ test('Gemini and Chat keep the current slot separate and scope output budgets to
       const tail=JSON.parse(user ?? blocks[1].text);
       assert.doesNotMatch(prefix,/current only|cache_control/);
       assert.match(prefix,/"directory"/);
+      first??=prefix;assert.equal(prefix,first);
+      assert.doesNotMatch(prefix,/"priorEntries"/);
+      assert.equal(tail.priorEntries.length,i);
       assert.equal(tail.current.instruction,'current only');assert.equal(tail.current.slot,i+1);
-      if(blocks)assert.deepEqual(Object.keys(tail),['current']);
+      if(blocks)assert.deepEqual(Object.keys(tail),['priorEntries','current']);
     }
   }
 });

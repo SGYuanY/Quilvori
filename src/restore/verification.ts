@@ -14,7 +14,7 @@
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
   interface Archive {id: Id; label?: string;}
-  interface WorkState {drafts: Draft[]; versions: Snapshot[]; limits: Key[]; records: Archive[];}
+  interface WorkState {creationSessions?: Item[]; drafts: Draft[]; versions: Snapshot[]; limits: Key[]; records: Archive[];}
   interface Options {
     scope?: Key[];
     state?: WorkState | null;
@@ -329,6 +329,7 @@
     if(state && !disk)differences.push({reason:'missing',target:{kind:'library'},field:'workState'});
     if(state && disk){
       collection('drafts',state.drafts,disk.drafts,r=>r.plan.id,r=>({kind:'drafts',id:r.plan.id,name:r.plan.operations[0]?.value.name}));
+      if(state.creationSessions)collection('creationSessions',state.creationSessions,disk.creationSessions ?? [],r=>String(r.id),r=>({kind:'creationSessions',id:r.id,name:r.title}));
       collection('records',state.records,disk.records,r=>String(r.id),r=>({kind:'records',id:r.id,name:r.label}));
       collection('limits',state.limits,disk.limits,key,r=>({kind:r.kind,id:r.id}));
     }

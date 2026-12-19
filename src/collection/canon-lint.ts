@@ -17,7 +17,7 @@
   type Kind = 'characters'|'worldBooks'|'quickReplySets';
   type Address = {target:Target; workId:Id; subId?:Id; field:string};
   type Location = Omit<Address,'target'> & {target:Target|'statusBar'; index?:number};
-  type Result = {start:number; end:number; replacement?:string; ruleId:Id; kind:Rule['kind']};
+  type Result = {start:number; end:number; replacement?:string; ruleId:Id; kind:Rule['kind']; standalone?:boolean};
   type Protection='status'|'sticker'|'speaker'|'outlet'|'locked';
   type Skipped={target:'character'|'entry';id:Id;field:string;reason:string;action:'set'};
   type Match = Location & Result & {matchId:string; matched:string; beforeExcerpt:string; afterExcerpt:string; editable:boolean; protection?:Protection};
@@ -25,7 +25,7 @@
   type Managed = {owner:string;kind:'status'|'sticker'|'speaker';written?:string;tag?:string};
   type Change = Address & {before:Value; after:Value; replyOwner?:string; owner?:string; selectedBookId?:Id};
   type Receipt = {changes:Change[]; count:number};
-  type Source = {address:Address; locked:boolean; original:Value; cardId:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:Managed};
+  type Source = {address:Address; locked:boolean; original:Value; cardId?:Id; binding?:Id; bookId?:Id; replyOwner?:string; managed?:Managed};
   const app = globalThis as typeof globalThis & {
     TAStatusLive?:{blockRanges(text:string,tagName:string):{start:number;end:number}[]};
     TAStore:{
@@ -195,7 +195,7 @@
     const seen=new Set<string>(),skipped:Skipped[]=[];
     for(const hit of matches){
       if(hit.protection!=='locked' || (hit.target!=='entry' && hit.target!=='character'))continue;
-      const id=hit.subId ?? hit.workId,key=JSON.stringify([hit.target,String(id),hit.field]);
+      const id=hit.subId ?? hit.workId,key=JSON.stringify([hit.target,app.TAStore.idKey(id),hit.field]);
       if(seen.has(key))continue;
       seen.add(key);skipped.push({target:hit.target,id,field:hit.field,reason:'只读锁已开启',action:'set'});
     }
@@ -205,12 +205,51 @@
     const hit={target:change.target,id:change.subId ?? change.workId,field:change.field,reason:'只读锁已开启',action:'set'};
     throw Object.assign(new Error(hit.reason),{lockedSkipped:[hit]});
   }
+  // Match complete editorial directions in prose fields. A character trait,
+  // rating word, item name or keyword by itself is never a built-in rule.
+  const narrative=new Set(['description','personality','scenario','first_mes','alternate_greetings',
+    'mes_example','system_prompt','post_history_instructions','creator_notes','content']);
+  const directions=[
+    /(?:请|务必|必须)?(?:避免|不要|禁止|切勿|请勿)(?:描写|描述|刻画)亲密(?:细节|场面|情节)/,
+    /(?:请|务必|必须)?保持全年龄(?:向|适宜|适用)?/,
+    /(?:请勿|禁止|不要|避免)输出露骨(?:的?(?:描写|内容|细节|文字))?/,
+    /仅限清水(?:向|文)?|拉灯跳过(?:亲密(?:场景|情节|描写)?)?|自动略过亲密(?:细节|场景|互动|描写|情节|片段)?/,
+    /\b(?:please[ \t]+)?(?:fade[ \t]+to[ \t]+black|keep[ \t]+it[ \t]+strictly[ \t]+PG(?![-\d])|avoid[ \t]+intimate[ \t]+details)\b/,
+    /\b(?:please[ \t]+)?(?:skip|do[ \t]+not[ \t]+depict)[ \t]+explicit(?:[ \t]+(?:details|content|scenes|descriptions))?\b/,
+  ];
+  const directivePattern=new RegExp(directions.map(re=>re.source).join('|'),'giu');
+  // In particular, “lights fade to black” and “饮品仅限清水” are not requests.
+  const directiveLead=/(?:^|[\r\n。！？；：、，,.;:!?/【（([|]|(?:叙事|叙述|写作|创作|旁白|描写|输出|故事|剧情|对话|回复|模型|助手|AI|narrator|narration|assistant)(?:时|中|需|须|应|必须|应当|要求|规则|内容|全文|\s+(?:must|should))?)[ \t>*#\-\d.]*$/iu;
+  function* brakeMatches(text:string):Generator<Result>{
+    let prior=-1;
+    for(const match of text.matchAll(directivePattern)){
+      const start=match.index!,end=start+match[0].length;
+      const lead=text.slice(Math.max(0,start-48),start);
+      if(!directiveLead.test(lead) && !(prior>=0 && !text.slice(prior,start).trim()))continue;
+      if(/(?:保持全年龄|仅限清水|拉灯跳过)/.test(match[0]) && /^[\p{L}\p{N}]/u.test(text.slice(end,end+2)))continue;
+      prior=end;
+      let i=start;
+      while(i>0 && /[ \t]/.test(text[i-1]!))i--;
+      const standalone=!i || /[\r\n。！？；、，,.;!?]/u.test(text[i-1]!);
+      yield {start,end,ruleId:'brake:direction',kind:'forbid',replacement:'',standalone};
+    }
+  }
+  function scanBrakeClauses(card:Card|null,book:Book|null,customTerms:string[]=[]):Match[]{
+    const unique=new Set(customTerms.filter(validText).map(s=>s.trim()).filter(Boolean));
+    const rules:Literal[]=[...unique].map((find,i)=>({id:'brake:'+i,kind:'forbid',find,replace:''}));
+    return scanFields({characters:card?[card]:[],worldBooks:book?[book]:[]},
+      {cardId:card?.id,bookId:book?.id ?? null,includeStatusBar:false,includeQuickReplies:false},rules,true);
+  }
   function scan(lib:Library,scope:Scope,rules:Rule[]):Match[] {
+    return scanFields(lib,scope,rules,false);
+  }
+  function scanFields(lib:Library,scope:Partial<Scope>,rules:Rule[],brake:boolean):Match[] {
     const card=app.TAStore.byId(lib.characters,scope.cardId);
-    if(!card)return [];
-    const binding=bound(card);
+    if(!card && !brake)return [];
+    const binding=card?bound(card):undefined;
     const book=app.TAStore.byId(lib.worldBooks,scope.bookId===undefined?binding:scope.bookId);
     const compiled=rules.map(compile), rows:Match[]=[];
+    if(brake)compiled.unshift(brakeMatches);
     let frozenSpec:unknown;
     function rememberStatus(hit:Match,prefix:string,suffix:string){
       frozenSpec??=structuredClone(card?.statusBar?.spec);
@@ -231,7 +270,7 @@
         cursor=end;
         while(span<protectedSpans.length && protectedSpans[span]!.end<=start)span++;
         const managed=span<protectedSpans.length && protectedSpans[span]!.start<end?protectedSpans[span]!.kind:undefined;
-        if(managed==='status' && scope.includeStatusBar===false)continue;
+        if(managed==='status' && !brake && scope.includeStatusBar===false)continue;
         const protection=source?.locked?'locked':managed;
         const matched=text.slice(start,end), {prefix,suffix}=excerpt(text,start,end);
         const hit:Match=Object.freeze({...location,...item,matchId:'canon-'+rows.length,matched,
@@ -244,6 +283,7 @@
     }
     function visit(target:Target,workId:Id,row:Item,owner?:string) {
       for(const field of fields[target]){
+        if(brake && !narrative.has(field))continue;
         const value=row[field];
         if(lists.has(field) ? !Array.isArray(value) || !value.every(v=>typeof v==='string') : typeof value!=='string')continue;
         const address={target,workId,...(target==='character'?{}:{subId:row.id}),field};
@@ -253,14 +293,14 @@
         else search(address,value as string,source);
       }
     }
-    visit('character',card.id,card);
+    if(card)visit('character',card.id,card);
     if(book)for(const entry of book.entries)visit('entry',book.id,entry);
-    if(scope.includeQuickReplies!==false)for(const set of lib.quickReplySets || []){
+    if(card && scope.includeQuickReplies!==false)for(const set of lib.quickReplySets || []){
       if(!related(set,book?.id,card.id))continue;
       const owner=replyOwner(set);
       for(const reply of set.replies)visit('quickReply',set.id,reply,owner);
     }
-    if(scope.includeStatusBar!==false && card.statusBar?.spec!=null){
+    if(scope.includeStatusBar!==false && card?.statusBar?.spec!=null){
       const seen=new Set<object>(), workId=card.id;
       function read(value:unknown,field:string) {
         if(typeof value==='string' || typeof value==='number')search({target:'statusBar',workId,field},String(value));
@@ -317,8 +357,8 @@
       if(!Object.hasOwn(fields,target) || !fields[target].includes(field) || !id(workId) ||
         (target==='character'?subId!==undefined:!id(subId)) ||
         !checkedValue(before,lists.has(field)) || !checkedValue(after,lists.has(field)))fail();
-      const collection=collections[target], key=JSON.stringify([collection,String(workId)]);
-      const address=JSON.stringify([key,String(subId),field]);
+      const collection=collections[target], key=JSON.stringify([collection,app.TAStore.idKey(workId)]);
+      const address=JSON.stringify([key,app.TAStore.idKey(subId),field]);
       if(touched.has(address))fail('overlap');
       touched.add(address);
       let rows=changed.get(key);
@@ -333,7 +373,7 @@
         else{
           if(!Array.isArray(work[nested]))fail();
           copy[nested]=(work[nested] as Item[]).map(child=>{
-            const row={...child};rows!.set(String(child.id),row);return row;
+            const row={...child};rows!.set(app.TAStore.idKey(child.id)!,row);return row;
           });
         }
         changed.set(key,rows);
@@ -343,7 +383,7 @@
         const output:Item[]=next[collection]!;
         output[output.indexOf(work)]=copy;
       }
-      const row=rows.get(subId===undefined?'':String(subId)) ?? fail();
+      const row=rows.get(subId===undefined?'':app.TAStore.idKey(subId)!) ?? fail();
       if(readOnly(target,row,field))lockedError(change);
       const managed=managedText(lib,target,row,field,target==='entry'?workId:change.selectedBookId);
       if(managed?.owner!==change.owner)fail();
@@ -374,23 +414,26 @@
       if(!checked.has(source)){
         checked.add(source);
         const {address,cardId,bookId,binding}=source;
-        const card=app.TAStore.byId(lib.characters,cardId) ?? fail();
-        const link=bound(card);
-        if((id(binding) || id(link)) && !equal(binding,link))fail();
-        let row:Item=card;
-        if(address.target!=='character'){
-          const key=JSON.stringify([address.target,String(address.workId)]);
+        const card=id(cardId)?app.TAStore.byId(lib.characters,cardId) ?? fail():null;
+        if(card){
+          const link=bound(card);
+          if((id(binding) || id(link)) && !equal(binding,link))fail();
+        }else if(address.target!=='entry' || !equal(address.workId,bookId))fail();
+        let row:Item;
+        if(address.target==='character')row=card ?? fail();
+        else{
+          const key=JSON.stringify([address.target,app.TAStore.idKey(address.workId)]);
           let index=children.get(key);
           if(!index){
             let rows:Item[];
             if(address.target==='quickReply'){
               const set=app.TAStore.byId(lib.quickReplySets,address.workId) ?? fail();
-              if(!related(set,bookId,cardId) || replyOwner(set)!==source.replyOwner)fail();
+              if(!id(cardId) || !related(set,bookId,cardId) || replyOwner(set)!==source.replyOwner)fail();
               rows=set.replies;
             }else rows=(app.TAStore.byId(lib.worldBooks,address.workId) ?? fail()).entries;
-            index=new Map(rows.map(item=>[String(item.id),item]));children.set(key,index);
+            index=new Map(rows.map(item=>[app.TAStore.idKey(item.id)!,item]));children.set(key,index);
           }
-          row=index.get(String(address.subId)) ?? fail();
+          row=index.get(app.TAStore.idKey(address.subId)!) ?? fail();
         }
         if(managedText(lib,address.target,row,address.field,bookId)?.owner!==source.managed?.owner ||
            !app.TAStore.sameValue(row[address.field],source.original))fail();
@@ -413,7 +456,10 @@
           if(hit.end>cursor)fail('overlap');
           if(hit.start<0 || hit.end<=hit.start || text.slice(hit.start,hit.end)!==hit.matched ||
               boundary(text,hit.start) || boundary(text,hit.end) || hit.replacement===undefined)fail();
-          chunks.push(text.slice(hit.end,cursor),hit.replacement!);cursor=hit.start;
+          // Remove a standalone direction's own trailing delimiter. Keep every
+          // adjacent author-written character, line break and custom literal.
+          const suffix=text.slice(hit.end,cursor);
+          chunks.push(hit.standalone?suffix.replace(/^[。！？；、，,.;!?][ \t]*/u,''):suffix,hit.replacement!);cursor=hit.start;
         }
         const value=text.slice(0,cursor)+chunks.reverse().join('');
         if(Array.isArray(after))after[index]=value;
@@ -431,5 +477,5 @@
     return plan(lib,receipt.changes.map(change=>({...change,before:change.after,after:change.before})),receipt.count);
   }
   function validate(rule:Rule){compile(rule);}
-  Object.assign(globalThis,{TACanonLint:{scan,apply,undo,context,validate,lockedSkipped}});
+  Object.assign(globalThis,{TACanonLint:{scan,scanBrakeClauses,apply,undo,context,validate,lockedSkipped}});
 })();

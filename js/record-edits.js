@@ -28,6 +28,428 @@
     Object.assign(globalThis, { TARecordEdits: { compare, apply } });
 })();
 "use strict";
+// Session snapshots hold authoring state only. The live library remains the
+// single source of truth for a manuscript after adoption.
+(() => {
+    const app = globalThis;
+    const store = () => app.TAStore;
+    const db = () => app.TALibraryDB;
+    const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+    const text = (value) => typeof value === 'string';
+    const texts = (value) => Array.isArray(value) && value.every(text);
+    const id = (value) => store().idKey(value) !== undefined;
+    const ids = (value) => Array.isArray(value) && value.every(id) &&
+        new Set(value.map(store().idKey)).size === value.length;
+    const timestamp = (value) => text(value) && /^\d{4}-\d\d-\d\dT/.test(value) && Number.isFinite(Date.parse(value));
+    function ensure(condition, key = '创作会话格式无效。') {
+        if (!condition)
+            throw Object.assign(new Error(key), { code: 'invalid-session' });
+    }
+    // Walk every field, including authored messages and nested plan metadata.
+    // Only detached JSON goes to IndexedDB or into the portable backup.
+    const image = /data\s*:\s*image\s*\/[^,]*?;\s*base64\s*,/i;
+    function copy(value) {
+        return JSON.parse(JSON.stringify(value, (key, item) => {
+            ensure(!image.test(key) && !(text(item) && image.test(item)), '创作会话只保存图片资源 ID，请移除内嵌图片。');
+            ensure(!['__proto__', 'prototype', 'constructor'].includes(key));
+            if (/^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|private[_-]?key|credentials)$/i.test(key))
+                return;
+            ensure(item == null || text(item) || typeof item === 'boolean' || Number.isFinite(item) || Array.isArray(item) ||
+                Object.prototype.toString.call(item) === '[object Object]');
+            return item;
+        }));
+    }
+    const nextTime = (old) => new Date(Math.max(Date.now(), old ? Date.parse(old) + 1 : 0)).toISOString();
+    function emptyDigest(now) {
+        return { toneAndGenre: '', lockedFacts: [], rejectedDirections: [], acceptedSummary: [], updatedAt: now };
+    }
+    function digest(input) {
+        ensure(object(input));
+        const { toneAndGenre, lockedFacts, rejectedDirections, acceptedSummary, updatedAt } = input;
+        ensure(text(toneAndGenre) && texts(lockedFacts) && texts(rejectedDirections) && texts(acceptedSummary) && timestamp(updatedAt));
+        return { toneAndGenre, lockedFacts, rejectedDirections, acceptedSummary, updatedAt };
+    }
+    function extractDigestPatch(current = emptyDigest(nextTime()), patch = {}) {
+        const result = digest(copy(current));
+        if (patch.toneAndGenre !== undefined) {
+            ensure(text(patch.toneAndGenre));
+            result.toneAndGenre = patch.toneAndGenre;
+        }
+        for (const key of ['lockedFacts', 'rejectedDirections', 'acceptedSummary']) {
+            const op = patch[key];
+            if (op === undefined)
+                continue;
+            if (texts(op))
+                result[key] = [...op];
+            else {
+                ensure(object(op) && texts(op.add ?? []) && texts(op.remove ?? []));
+                const removed = new Set(op.remove);
+                result[key] = [...new Set([...result[key].filter(line => !removed.has(line)), ...op.add ?? []])];
+            }
+        }
+        result.updatedAt = nextTime(result.updatedAt);
+        return copy(result);
+    }
+    function normalize(input) {
+        ensure(object(input));
+        const row = copy(input.status === 'adopted' ? { ...input, drafts: [] } : input);
+        const { kind, status, title, pinned, brief, blueprint, writingSelections, presetIds, modelProfileId, boundWorks, drafts, messages, createdAt, updatedAt } = row;
+        const key = store().idKey(row.id);
+        ensure(key !== undefined && (kind === 'character' || kind === 'world' || kind === 'pair-refine') &&
+            (status === 'drafting' || status === 'draft_ready' || status === 'adopted') &&
+            text(title) && typeof pinned === 'boolean' && text(brief) && (blueprint === null || object(blueprint)) &&
+            Array.isArray(writingSelections) && writingSelections.every(object) &&
+            (!app.TAWritingSourceSession || app.TAWritingSourceSession.valid(writingSelections)) &&
+            ids(presetIds) && text(modelProfileId) && object(boundWorks) &&
+            (object(drafts) || Array.isArray(drafts)) && Array.isArray(messages) && messages.every(m => text(m) || object(m)) &&
+            timestamp(createdAt) && timestamp(updatedAt));
+        const { characterId, bookId, statusId, regexIds } = boundWorks;
+        ensure((characterId === null || id(characterId)) && (bookId === null || id(bookId)) &&
+            (statusId === null || id(statusId)) && ids(regexIds));
+        return { id: key, kind, status, title, pinned, brief, blueprint, writingSelections, presetIds, modelProfileId,
+            boundWorks: { characterId, bookId, statusId, regexIds }, drafts, messages, memoryDigest: digest(row.memoryDigest), createdAt, updatedAt };
+    }
+    const fresh = new WeakSet();
+    function create(seed = {}) {
+        const now = nextTime();
+        const session = normalize({ kind: 'character', status: 'drafting', title: '', pinned: false, brief: '', blueprint: null,
+            writingSelections: [], presetIds: [], modelProfileId: '', drafts: [], messages: [], createdAt: now, updatedAt: now,
+            ...seed, id: seed.id ?? store().uid('session'),
+            boundWorks: { characterId: null, bookId: null, statusId: null, regexIds: [], ...seed.boundWorks },
+            memoryDigest: { ...emptyDigest(now), ...seed.memoryDigest } });
+        fresh.add(session);
+        return session;
+    }
+    const recent = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    async function list() { return (await db().listCreationSessions()).sort(recent); }
+    async function summaries() { return (await db().listCreationSessions({ summary: true })).sort(recent); }
+    async function get(key) { return db().getCreationSession(key); }
+    async function save(session, expectedUpdatedAt = fresh.has(session) ? null : session.updatedAt) {
+        ensure(timestamp(session.updatedAt));
+        const row = { ...session, updatedAt: nextTime(session.updatedAt) };
+        // The DB normalizes at its write boundary as well as on backup import.
+        const saved = await db().saveCreationSession(row, expectedUpdatedAt);
+        fresh.delete(session);
+        return saved;
+    }
+    async function remove(key, expectedUpdatedAt) { return db().deleteCreationSession(key, expectedUpdatedAt); }
+    async function clearArchived() { return db().clearArchivedCreationSessions(); }
+    // A collection of work links shares one cursor walk. Keep only the small
+    // index during that read, never an in-memory cache of every manuscript.
+    let pending;
+    function sharedSummaries() {
+        pending ??= summaries().finally(() => { pending = undefined; });
+        return pending;
+    }
+    const binding = (kind) => kind === 'character' || kind === 'characters' ? 'characterId' :
+        kind === 'world' || kind === 'worldBooks' ? 'bookId' : null;
+    async function linkFor(kind, workId) {
+        const field = binding(kind);
+        if (!field || !id(workId))
+            return null;
+        const rows = (await sharedSummaries()).filter(row => store().sameId(row.boundWorks[field], workId));
+        const origins = rows.filter(row => row.status === 'adopted' && row.kind !== 'pair-refine');
+        const direct = origins.find(row => row.kind === (field === 'characterId' ? 'character' : 'world'));
+        return (direct ?? origins[0] ?? rows[0])?.id ?? null;
+    }
+    async function findByWork(kind, workId) {
+        const field = binding(kind), key = await linkFor(kind, workId);
+        if (key === null || !field)
+            return null;
+        const row = await get(key);
+        return row && store().sameId(row.boundWorks[field], workId) ? row : null;
+    }
+    async function exportMemoryDigestFor(kind, workId) {
+        const row = await findByWork(kind, workId);
+        if (!row)
+            return null;
+        const value = digest(row.memoryDigest);
+        return value.toneAndGenre.trim() || value.lockedFacts.length || value.rejectedDirections.length || value.acceptedSummary.length
+            ? copy(value) : null;
+    }
+    function currentWorks(session, library = app.TAUI.state.lib) {
+        const { characterId, bookId, statusId, regexIds } = session.boundWorks;
+        return { card: store().byId(library.characters, characterId), book: store().byId(library.worldBooks, bookId),
+            status: store().byId(library.regexScripts, statusId),
+            regex: regexIds.flatMap(key => store().byId(library.regexScripts, key) ?? []),
+            writingSelections: copy(session.writingSelections), memoryDigest: copy(session.memoryDigest) };
+    }
+    async function reopen(key, library) {
+        const session = await get(key);
+        if (!session)
+            return null;
+        if (session.blueprint)
+            session.blueprint.owner = db().identity?.() ?? '';
+        return { session, ...currentWorks(session, library) };
+    }
+    Object.assign(globalThis, { TACreationSessions: { create, normalize, save, list, summaries, get, remove, clearArchived,
+            currentWorks, reopen, linkFor, findByWork, exportMemoryDigestFor, extractDigestPatch } });
+})();
+(function(root){
+  'use strict';
+  if(!root.TAI18n?.add)return;
+  const languages=['zh','en','ja','ru','ko','th'];
+  const rows=[
+    ['创作历史','Writing history','創作履歴','История работы','창작 기록','ประวัติการเขียน'],
+    ['+ 开新卡','+ New card','＋ 新規カード','+ Карточка','+ 새 카드','+ สร้างการ์ด'],
+    ['+ 开新书','+ New book','＋ 新規ブック','+ Книга','+ 새 세계관 책','+ สร้างหนังสือ'],
+    ['+ 新精修','+ New revision','＋ 新規推敲','+ Правка','+ 새 퇴고','+ เริ่มขัดเกลา'],
+    ['新角色卡','New character card','新しいキャラクターカード','Новая карточка персонажа','새 캐릭터 카드','การ์ดตัวละครใหม่'],
+    ['新世界书','New world book','新しいワールドブック','Новая книга мира','새 세계관 책','หนังสือโลกใหม่'],
+    ['新精修','New revision','新しい推敲','Новая правка','새 퇴고','การขัดเกลาใหม่'],
+    ['搜索创作会话','Search writing sessions','創作セッションを検索','Поиск по сеансам','창작 세션 검색','ค้นหาเซสชันการเขียน'],
+    ['会话状态','Session status','セッションの状態','Состояние сеанса','세션 상태','สถานะเซสชัน'],
+    ['草稿未入库','Unpublished draft','未登録の下書き','Черновик вне библиотеки','보관함에 넣기 전','ฉบับร่างที่ยังไม่เข้าคลัง'],
+    ['草稿待采纳','Draft ready for review','採用待ちの下書き','Черновик на проверке','채택 대기 중인 초안','ฉบับร่างรอยืนยัน'],
+    ['已入库·可续改','In library · editable','登録済み・編集可','В библиотеке · можно править','보관함에 저장됨 · 수정 가능','เข้าคลังแล้ว · แก้ไขต่อได้'],
+    ['没有匹配的会话。','No matching sessions.','一致するセッションはありません。','Подходящих сеансов нет.','일치하는 세션이 없습니다.','ไม่พบเซสชันที่ตรงกัน'],
+    ['还没有创作会话。','No writing sessions yet.','創作セッションはまだありません。','Пока нет сеансов работы.','아직 창작 세션이 없습니다.','ยังไม่มีเซสชันการเขียน'],
+    ['回到原创作会话','Return to writing session','元の創作セッションに戻る','Вернуться к исходному сеансу','원래 창작 세션으로 돌아가기','กลับไปยังเซสชันการเขียนเดิม'],
+    ['置顶','Pin','固定','Закрепить','고정','ปักหมุด'],
+    ['取消置顶','Unpin','固定を解除','Открепить','고정 해제','เลิกปักหมุด'],
+    ['重命名','Rename','名前を変更','Переименовать','이름 변경','เปลี่ยนชื่อ'],
+    ['会话名称','Session name','セッション名','Название сеанса','세션 이름','ชื่อเซสชัน'],
+    ['输入新的会话名称。','Enter a new session name.','新しいセッション名を入力してください。','Введите новое название сеанса.','새 세션 이름을 입력하세요.','ป้อนชื่อเซสชันใหม่'],
+    ['删除会话','Delete session','セッションを削除','Удалить сеанс','세션 삭제','ลบเซสชัน'],
+    ['只删除这条会话和记忆，资料库中的作品会保留。','Delete this session and its notes? The works in your library will stay.','このセッションとメモを削除しますか？ライブラリの作品は残ります。','Удалить этот сеанс и его заметки? Работы в библиотеке сохранятся.','이 세션과 메모를 삭제할까요? 보관함의 작품은 유지됩니다.','ลบเซสชันนี้และบันทึกหรือไม่ ผลงานในคลังจะยังอยู่'],
+    ['清理已入库会话','Clear archived sessions','登録済みセッションを整理','Очистить архив сеансов','보관된 세션 정리','ล้างเซสชันที่เข้าคลังแล้ว'],
+    ['只删除已入库会话和记忆，资料库中的作品会保留。','Delete all archived sessions and their notes? Your works will stay in the library.','登録済みの全セッションとメモを削除しますか？ライブラリの作品は残ります。','Удалить все архивные сеансы и их заметки? Работы в библиотеке сохранятся.','보관된 세션과 메모를 모두 삭제할까요? 보관함의 작품은 유지됩니다.','ลบเซสชันที่เข้าคลังแล้วทั้งหมดพร้อมบันทึกหรือไม่ ผลงานในคลังจะยังอยู่'],
+    ['创作共识记忆卡','Agreed writing notes','創作の合意メモ','Творческие договорённости','창작 합의 메모','บันทึกข้อตกลงในการเขียน'],
+    ['本轮新指令永远优先于历史记忆。','Your latest instructions always take priority over earlier notes.','今回の指示は常に過去のメモより優先されます。','Новые указания всегда важнее прежних заметок.','이번 지시가 이전 메모보다 항상 우선합니다.','คำสั่งรอบนี้มีความสำคัญกว่าบันทึกก่อนหน้าเสมอ'],
+    ['每行一条。删除整行即可移除该条记忆。','Use one item per line. Delete a line to remove that note.','1 行に 1 件ずつ記入します。行を消すとそのメモを削除できます。','По одной заметке в строке. Удалите строку, чтобы убрать заметку.','한 줄에 하나씩 적으세요. 줄을 지우면 해당 메모도 삭제됩니다.','บันทึกหนึ่งข้อต่อบรรทัด ลบทั้งบรรทัดเพื่อนำบันทึกข้อนั้นออก'],
+    ['题材基调','Genre and tone','ジャンルと基調','Жанр и тон','장르와 분위기','แนวเรื่องและน้ำเสียง'],
+    ['已锁定事实','Established facts','確定した事実','Закреплённые факты','확정된 사실','ข้อเท็จจริงที่ยืนยันแล้ว'],
+    ['已否决方向','Rejected directions','採用しない方針','Отклонённые идеи','제외한 방향','แนวทางที่ปฏิเสธแล้ว'],
+    ['已采纳内容摘要','Summary of accepted changes','採用内容の要約','Кратко о принятых правках','채택한 내용 요약','สรุปเนื้อหาที่ยอมรับแล้ว'],
+    ['遵循目标新卡的创作共识记忆','Use the target card’s agreed writing notes','適用先カードの創作合意メモを参照','Учесть договорённости для целевой карточки','대상 카드의 창작 합의 메모 따르기','ใช้บันทึกข้อตกลงของการ์ดปลายทาง'],
+    ['本机存储不可用，会话仅在当前窗口中保留。','Local storage is unavailable. Sessions will last only in this window.','端末のストレージを使えません。セッションはこのウィンドウにのみ保持されます。','Локальное хранилище недоступно. Сеансы останутся только в этом окне.','로컬 저장소를 사용할 수 없어 현재 창에서만 세션이 유지됩니다.','ใช้พื้นที่เก็บข้อมูลในเครื่องไม่ได้ เซสชันจะอยู่ในหน้าต่างนี้เท่านั้น'],
+    ['创作会话只保存图片资源 ID，请移除内嵌图片。','Sessions store image asset IDs only. Remove embedded images.','セッションに保存できるのは画像の素材 ID のみです。埋め込み画像を削除してください。','В сеансах сохраняются только идентификаторы изображений. Удалите встроенные изображения.','세션에는 이미지 리소스 ID만 저장됩니다. 삽입된 이미지를 제거하세요.','เซสชันเก็บได้เฉพาะรหัสทรัพยากรรูปภาพ โปรดนำรูปที่ฝังอยู่ออก'],
+    ['创作会话格式无效。','Invalid writing session format.','創作セッションの形式が正しくありません。','Неверный формат сеанса работы.','창작 세션 형식이 잘못되었습니다.','รูปแบบเซสชันการเขียนไม่ถูกต้อง'],
+    ['选段与逐栏编辑','Select passages and edit fields','範囲選択と項目別編集','Выбор фрагментов и правка полей','구간 선택 및 항목별 편집','เลือกข้อความและแก้ไขทีละช่อง'],
+    ['可在精修台的逐栏编辑区选择条目，再来分批检查。','Select entries in the revision workspace’s field editor, then return to check them in batches.','推敲画面の項目別編集で項目を選択し、ここに戻って数回に分けて確認できます。','Выберите записи в редакторе полей на вкладке правки, затем вернитесь для проверки по частям.','퇴고 화면의 항목별 편집에서 항목을 선택한 뒤 돌아와 나누어 검사하세요.','เลือกรายการในส่วนแก้ไขทีละช่องของหน้าขัดเกลา แล้วกลับมาตรวจทีละชุด'],
+    ['全局创作预设','Global writing presets','共通の創作プリセット','Общие пресеты для работы','공통 창작 프리셋','ค่ากำหนดการเขียนส่วนกลาง'],
+    ['按批注集中二次修改','Revise all annotated passages','注釈に沿ってまとめて再編集','Исправить всё по замечаниям','주석에 따라 한 번에 다시 수정','แก้ไขรอบสองตามหมายเหตุทั้งหมด'],
+    ['局部批注','Passage note','個別の注釈','Замечание к фрагменту','부분 주석','หมายเหตุเฉพาะส่วน'],
+    ['同时备份创作会话和记忆','Include writing sessions and notes in the backup','創作セッションとメモもバックアップする','Включить в копию сеансы работы и заметки','창작 세션과 메모도 백업','สำรองเซสชันการเขียนและบันทึกด้วย'],
+    ['恢复备份中的创作会话和记忆','Restore writing sessions and notes from the backup','バックアップ内の創作セッションとメモを復元','Восстановить сеансы работы и заметки из копии','백업에서 창작 세션과 메모 복원','กู้คืนเซสชันการเขียนและบันทึกจากสำเนาสำรอง'],
+    ['创作会话已在别处更新，请重新打开。','This session changed elsewhere. Reopen it to continue.','別の場所で更新されました。セッションを開き直してください。','Этот сеанс изменён в другом окне. Откройте его заново.','다른 곳에서 세션이 변경되었습니다. 다시 열어 주세요.','เซสชันนี้ถูกแก้ไขในอีกหน้าต่าง โปรดเปิดใหม่'],
+    ['继续精修已入库作品','Continue revising the saved work','登録した作品の推敲を続ける','Продолжить правку сохранённой работы','저장한 작품 계속 다듬기','ขัดเกลาผลงานที่เข้าคลังต่อ'],
+    ['当前作品没有创作共识记忆。','This work has no agreed writing notes yet.','この作品には創作の合意メモがまだありません。','У этой работы пока нет творческих договорённостей.','이 작품에는 아직 창작 합의 메모가 없습니다.','ผลงานนี้ยังไม่มีบันทึกข้อตกลงในการเขียน'],
+    ['本次发送的创作记忆','Writing notes sent this time','今回送る創作メモ','Заметки для этого запроса','이번에 전송할 창작 메모','บันทึกการเขียนที่จะส่งรอบนี้'],
+    ['创作会话记录','Writing session log','創作セッションの記録','Журнал сеанса работы','창작 세션 내역','ประวัติเซสชันการเขียน'],
+    ['保存当前会话失败，请重试。','Could not save this session. Try again.','セッションを保存できませんでした。もう一度お試しください。','Не удалось сохранить сеанс. Повторите попытку.','세션을 저장하지 못했습니다. 다시 시도하세요.','บันทึกเซสชันนี้ไม่สำเร็จ โปรดลองอีกครั้ง'],
+  ];
+  root.TAI18n.add(Object.fromEntries(rows.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+})(globalThis);
+/* Session list and editable consensus notes. Keep the main editor alive
+   during a list refresh, including while a note has IME composition focus. */
+(function(root){
+  'use strict';
+  const ui=()=>root.TAUI,core=()=>root.TACreationSessions;
+  const tr=key=>ui().t(key),same=(a,b)=>root.TAStore.sameId(a,b);
+  const owner=()=>root.TALibraryDB?.identity?.();
+  const kinds={character:'新角色卡',world:'新世界书','pair-refine':'新精修'};
+  const stages={drafting:'草稿未入库',draft_ready:'草稿待采纳',adopted:'已入库·可续改'};
+  const title=row=>row.title?.trim() || row.brief?.trim().split(/\r?\n/)[0].slice(0,60) || tr(kinds[row.kind]);
+  const failure=error=>ui().toast(tr(error?.message || '保存当前会话失败，请重试。'),{kind:'error'});
+  function node(tag,cls,text){
+    const element=document.createElement(tag);
+    if(cls)element.className=cls;
+    if(text!=null)element.textContent=text;
+    return element;
+  }
+  function authored(tag,cls,text){
+    const element=node(tag,cls,text);
+    element.dataset.noTranslate='';
+    return element;
+  }
+  function button(key,data,value,click,primary=false){
+    const control=node('button','btn btn-small'+(primary?' btn-primary':''),tr(key));
+    control.type='button';control.dataset[data]=value;
+    control.onclick=click;
+    return control;
+  }
+  let opener;
+  function setOpener(fn){opener=fn;}
+  function open(id){return opener?.(id);}
+  async function workLink(host,kind,id,onOpen=open){
+    if(!host || root.TAStore.idKey(id)===undefined)return;
+    const identity=owner();
+    try{
+      const key=await core().linkFor(kind,id);
+      if(identity!==owner() || key===null || host.querySelector('[data-session-link]'))return;
+      const link=button('回到原创作会话','sessionLink',key,async()=>{
+        try{if(identity===owner())await onOpen(key);}catch(e){failure(e);}
+      });
+      host.append(link);
+      return link;
+    }catch{/* A missing history link must not interrupt a manuscript editor. */}
+  }
+  function notes(initial,change){
+    const panel=node('details','session-memory');
+    panel.append(node('summary',null,tr('创作共识记忆卡')),
+      node('p','help',tr('本轮新指令永远优先于历史记忆。')),
+      node('p','help',tr('每行一条。删除整行即可移除该条记忆。')));
+    const controls=new Map();
+    let digest=initial ?? core().create().memoryDigest;
+    function read(){
+      const data={};
+      for(const [key,control] of controls){
+        data[key]=key==='toneAndGenre'?control.value:control.value.split(/\r?\n/).filter(line=>line.trim());
+      }
+      return data;
+    }
+    for(const [key,label] of Object.entries({toneAndGenre:'题材基调',lockedFacts:'已锁定事实',
+      rejectedDirections:'已否决方向',acceptedSummary:'已采纳内容摘要'})){
+      const field=node('label','field'),control=authored('textarea');
+      control.dataset.digest=key;control.rows=key==='toneAndGenre'?2:3;
+      control.value=key==='toneAndGenre'?digest[key]:digest[key].join('\n');
+      controls.set(key,control);
+      control.oninput=()=>{
+        try{
+          digest=core().extractDigestPatch(digest,read());
+          change({memoryDigest:digest});
+        }catch(e){failure(e);}
+      };
+      field.append(node('span','field-label',tr(label)),control);panel.append(field);
+    }
+    return {panel,readDigest:()=>structuredClone(digest)};
+  }
+  let view={};
+  function mount(host,options={}){
+    let session=options.session,rows=[],revision=0,acting=false,loaded=false;
+    const identity=owner(),current=row=>same(session?.id,row.id);
+    if(identity!==view.owner)view={owner:identity};
+    const sidebar=node('details','creation-sessions'),body=node('div','session-body');
+    const top=node('div','session-actions'),filters=node('div','session-filters'),list=node('div','session-list');
+    const busy=()=>acting || (typeof options.busy==='function'?options.busy():options.busy);
+    const valid=()=>identity===owner() && sidebar.parentNode===host && host.isConnected;
+    sidebar.open=view.open ?? true;
+    sidebar.ontoggle=()=>{if(valid())view.open=sidebar.open;};
+    sidebar.dataset.sessionId=session?.id ?? '';
+    sidebar.append(node('summary',null,tr('创作历史')),body);
+    host.querySelector(':scope > .creation-sessions')?.remove();
+    host.prepend(sidebar);
+    const search=authored('input'),filter=node('select');
+    search.type='search';search.dataset.sessionSearch='';search.placeholder=tr('搜索创作会话');
+    search.setAttribute('aria-label',search.placeholder);search.value=view.query ?? '';
+    filter.dataset.sessionFilter='';filter.setAttribute('aria-label',tr('会话状态'));
+    for(const [value,key] of [['all','全部'],['draft','草稿未入库'],['adopted','已入库·可续改']]){
+      const option=node('option',null,tr(key));
+      option.value=value;filter.append(option);
+    }
+    filter.value=view.filter ?? 'all';
+    filter.onchange=()=>{view.filter=filter.value;paint();};
+    search.oninput=()=>{view.query=search.value;paint();};
+    filters.append(search,filter);
+    const memory=notes(session?.memoryDigest,patch=>{
+      if(!valid())return;
+      Promise.resolve(options.onChange?.(patch)).catch(failure);
+    });
+    memory.panel.open=view.notes ?? false;
+    memory.panel.ontoggle=()=>{if(valid())view.notes=memory.panel.open;};
+    const action=fn=>async()=>{
+      if(!valid() || busy())return;
+      acting=true;
+      try{
+        if(await options.beforeAction?.()===false || !valid())return;
+        await fn();
+      }catch(e){failure(e);}
+      finally{acting=false;}
+    };
+    for(const [kind,key] of [['character','+ 开新卡'],['world','+ 开新书'],['pair-refine','+ 新精修']]){
+      top.append(button(key,'sessionNew',kind,action(()=>options.onNew?.(kind)),kind==='character'));
+    }
+    const clear=button('清理已入库会话','sessionClear','',action(async()=>{
+      if(!await confirm('清理已入库会话','只删除已入库会话和记忆，资料库中的作品会保留。'))return;
+      const ids=await core().clearArchived();
+      if(valid()){await options.onDeleted?.(ids);await refresh();}
+    }));
+    if(!root.TALibraryDB?.database?.())body.append(node('p','help',tr('本机存储不可用，会话仅在当前窗口中保留。')));
+    body.append(top,memory.panel,filters,list,clear);
+    if(busy())for(const el of body.querySelectorAll('button,textarea'))el.disabled=true;
+    async function confirm(key,detail,content){
+      const answer=await ui().ask({title:tr(key),body:tr(detail),content,
+        actions:[{id:'cancel',label:tr('取消')},{id:'yes',label:tr(key),kind:'btn-primary'}]});
+      return answer==='yes' && valid();
+    }
+    async function patch(row,changes){
+      if(current(row))await options.onChange?.(changes);
+      else{
+        const live=await core().get(row.id);
+        if(live?.updatedAt!==row.updatedAt)throw Error('创作会话已在别处更新，请重新打开。');
+        await core().save({...live,...changes});
+      }
+      if(valid())await refresh();
+    }
+    async function rename(row){
+      const field=node('label','field'),input=authored('input');
+      input.value=title(row);input.dataset.sessionTitle='';
+      field.append(node('span','field-label',tr('会话名称')),input);
+      if(await confirm('重命名','输入新的会话名称。',field) && input.value.trim())await patch(row,{title:input.value.trim()});
+    }
+    async function remove(row){
+      const content=node('div');content.append(authored('strong',null,title(row)));
+      if(!await confirm('删除会话','只删除这条会话和记忆，资料库中的作品会保留。',content))return;
+      const expected=current(row)?session.updatedAt:row.updatedAt;
+      await core().remove(row.id,expected);
+      if(valid()){await options.onDeleted?.([row.id]);await refresh();}
+    }
+    function item(row){
+      const selected=current(row);
+      const card=node('article','session-item'+(selected?' is-current':''));
+      const openButton=button('回到原创作会话','sessionOpen',row.id,action(()=>options.onOpen?.(row.id)));
+      openButton.classList.add('session-title');
+      const name=authored('strong',null,title(row));
+      openButton.replaceChildren(name,node('small',null,tr(stages[row.status])));
+      if(selected){card.setAttribute('aria-current','true');openButton.setAttribute('aria-current','true');}
+      const tools=node('div','session-actions');
+      const pin=button(row.pinned?'取消置顶':'置顶','sessionPin',row.id,action(()=>patch(row,{pinned:!row.pinned})));
+      pin.setAttribute('aria-pressed',String(row.pinned));
+      tools.append(pin,button('重命名','sessionRename',row.id,action(()=>rename(row))),
+        button('删除','sessionDelete',row.id,action(()=>remove(row))));
+      card.append(openButton,tools);
+      if(typeof options.busy==='function'?options.busy():options.busy)
+        for(const control of card.querySelectorAll('button'))control.disabled=true;
+      return card;
+    }
+    function paint(){
+      const q=search.value.trim().toLocaleLowerCase(),filterValue=filter.value;
+      const matches=rows.filter(row=>(filterValue==='all' || (filterValue==='adopted')===(row.status==='adopted'))
+        && (!q || title(row).toLocaleLowerCase().includes(q) || row.brief?.toLocaleLowerCase().includes(q)));
+      matches.sort((a,b)=>Number(b.pinned)-Number(a.pinned) || Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+      const previous=list.scrollTop;
+      list.replaceChildren(...matches.map(item));
+      if(!matches.length)list.append(node('p','help',tr(rows.length?'没有匹配的会话。':'还没有创作会话。')));
+      list.scrollTop=previous;
+      clear.hidden=!rows.some(row=>row.status==='adopted');
+    }
+    async function refresh(latest){
+      if(!valid())return;
+      if(latest && (!session || same(session.id,latest.id)))session=latest;
+      const generation=++revision;
+      try{
+        // Frequent keystroke saves already carry the updated metadata. Avoid
+        // walking all large manuscripts on every edit to the active session.
+        if(!latest || !loaded){
+          const saved=await core().summaries();
+          if(!valid() || generation!==revision)return;
+          rows=saved;loaded=true;
+        }
+        if(session && session.stamp!==null){
+          const index=rows.findIndex(current);
+          if(index<0)rows.unshift(session);
+          else if(session.updatedAt>=rows[index].updatedAt)rows[index]={...rows[index],...session};
+        }
+        paint();
+      }catch(e){if(valid() && generation===revision)failure(e);}
+    }
+    void refresh();
+    return {refresh,readDigest:memory.readDigest};
+  }
+  root.TACreationSessionsPanel={mount,workLink,setOpener,open};
+})(globalThis);
+"use strict";
 // Invert only the world-book edit the author made. Other entries can change
 // between an edit and its undo, including via an import or a SillyTavern sync.
 (() => {

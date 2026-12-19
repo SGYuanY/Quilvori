@@ -152,6 +152,14 @@
       batches.get(batch).push(row?.plan);
     }
     const state={drafts:input.drafts.map(row=>draft(row,batches.get(row?.plan?.batchId))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
+    if(own(input,'creationSessions')){
+      if(!Array.isArray(input.creationSessions))fail('creationSessions');
+      state.creationSessions=input.creationSessions.map(row=>{
+        try{return root.TACreationSessions.normalize(row);}
+        catch{fail('creationSessions');}
+      });
+      unique(state.creationSessions,row=>root.TAStore.idKey(row.id),'creationSessions.id');
+    }
     unique(state.drafts,d=>groupKey(d.plan),'draft.batch');unique(state.drafts,d=>d.plan.id,'draft.id');
     unique(state.drafts,d=>entity(collections[d.plan.task],String(d.plan.operations[0].value.id)),'draft.work.id');
     unique(state.limits,row=>entity(row.kind,root.TAStore.idKey(row.id)),'limits');unique(state.records,r=>r.id,'records');
@@ -267,7 +275,7 @@
     remapStatus(row,kind,ref,entryById);
   }
   function merge(local,incoming,library,maps=new Map(),isolateStatus) {
-    const out=structuredClone(local), copies=[], batchMap=new Map();
+    const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
     for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences']){
@@ -420,11 +428,75 @@
       batchMap.set(batch,selected[0].plan.batchId);
       for(let i=0;i<selected.length;i++){
         const row=selected[i],p=row.plan;
+        planMap.set(idKey(group[i].plan.id),p.id);
         if(byKey.has(groupKey(p)))continue;
         if(p.batchId!==batch || p.id!==group[i].plan.id || p.operations[0].value.id!==group[i].plan.operations[0].value.id)copies.push(p.operations[0].value.name||p.id);
         out.drafts.push(row);byKey.set(groupKey(p),row);
       }
     }
+
+    if(incoming.creationSessions){
+      const sessions=out.creationSessions ??= [];
+      const taken=new Set(sessions.map(row=>idKey(row.id)));
+      const remap=(target,key,kind)=>{if(id(target?.[key]))target[key]=incomingId(kind,target[key]);};
+      const array=value=>Array.isArray(value)?value:[];
+      // A review may have been left open when the backup was captured. Move
+      // its evidence and write targets together, leaving entry IDs book-local.
+      function alignPreview(plan){
+        if(!object(plan))return;
+        if(batchMap.has(plan.batchId))plan.batchId=batchMap.get(plan.batchId);
+        if(plan.task!=='pair-review' || !object(plan.pair))return;
+        const {pair,result}=plan;
+        remap(pair,'cardId','characters');remap(pair,'bookId','worldBooks');
+        for(const op of array(plan.operations)){
+          const kind=op?.path?.[0];
+          if(kind==='characters' || kind==='worldBooks')remap(op,'id',kind);
+        }
+        function addresses(list){
+          for(const item of array(list)){
+            if(item?.target==='character')remap(item,'id','characters');
+            if(item?.target==='book')remap(item,'id','worldBooks');
+          }
+        }
+        for(const list of [pair.sources,pair.kept,plan.lockedSkipped,result?.lockedSkipped,result?.scopeSkipped])addresses(list);
+        for(const item of array(result?.suggestions)){addresses(item?.sources);addresses(item?.changes);}
+        for(const item of array(result?.omittedDetails))addresses(item?.targetSummary);
+        if(text(plan.scope) && plan.scope.startsWith('["pair-review",'))
+          plan.scope=JSON.stringify(['pair-review',pair.cardId,pair.bookId,pair.intent,pair.entryIds,pair.writeScope ?? null]);
+      }
+      for(const source of incoming.creationSessions){
+        const row=structuredClone(source),bound=row.boundWorks,form=row.drafts;
+        for(const [key,kind] of [['characterId','characters'],['bookId','worldBooks']])remap(bound,key,kind);
+        bound.regexIds=bound.regexIds.map(key=>incomingId('regexScripts',key));
+        remap(bound,'statusId','regexScripts');
+        for(const item of row.writingSelections)remap(item,'id','writingReferences');
+        row.presetIds=row.presetIds.map(key=>incomingId('authoringPresets',key));
+        const project=row.blueprint;
+        for(const target of [project,form?.creationReferences,form?.pairSelection]){
+          remap(target,'cardId','characters');remap(target,'bookId','worldBooks');
+        }
+        remap(form?.creationRefOptions,'bookId','worldBooks');
+        if(Array.isArray(form?.creationCast))form.creationCast=form.creationCast.map(key=>incomingId('characters',key));
+        if(batchMap.has(form?.creationBatchId))form.creationBatchId=batchMap.get(form.creationBatchId);
+        if(planMap.has(idKey(form?.writingDraftId)))form.writingDraftId=planMap.get(idKey(form.writingDraftId));
+        for(const key of ['annotations','draftRequests'])if(object(form?.[key])){
+          form[key]=Object.fromEntries(Object.entries(form[key]).map(([old,value])=>[planMap.get(idKey(old)) ?? old,value]));
+        }
+        for(const plan of array(form?.plans))alignPreview(plan);
+        for(const message of row.messages)if(message.kind==='pending')for(const plan of array(message.plans))alignPreview(plan);
+        for(const item of array(project?.materials))remap(item,'id','writingReferences');
+        for(const item of array(project?.rows)){
+          remap(item,'sourceBookId','worldBooks');remap(item,'referenceId','writingReferences');remap(item,'presetId','authoringPresets');
+        }
+        // Reimporting the same session must not create a third copy if its
+        // original ID belongs to a different local draft.
+        const key=idKey(row.id);
+        if(sessions.some(existing=>(sameId(existing.id,row.id) || idKey(existing.id).startsWith(key+'~backup')) &&
+          equal(existing,{...row,id:existing.id})))continue;
+        if(taken.has(key)){row.id=available(row.id,taken);copies.push(row.title);}
+        taken.add(idKey(row.id));sessions.push(row);
+      }
+    }else delete out.creationSessions;
 
     const byRecord=new Map(out.records.map(r=>[r.id,r]));
     for(const source of incoming.records) {
@@ -481,6 +553,7 @@
       versions:state.versions.map(v=>({...v,entity:entity(v.kind,v.id)})),
       limits:state.limits.map(v=>({key:entity(v.kind,v.id),keep:v.keep})),
       records:state.records,
+      ...(state.creationSessions ? {creationSessions:state.creationSessions.map(row=>root.TACreationSessions.normalize(row))} : {}),
     };
   }
   function transfer(baseline,state,mode){

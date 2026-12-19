@@ -71,7 +71,7 @@
     return {...s,cardId:cardPage?s.id:s.peer,bookId:cardPage?s.peer:s.id};
   }
   function round(s){
-    const extra={};
+    const extra=s.useMemory && s.memory ? {sessionMemoryDigest:structuredClone(s.memory)} : {};
     if(s.confirmation){
       const p=s.confirmation;
       extra.clarifications=root.TAPairReview.confirm(p.result,p.answers || [],p.correction || '');
@@ -143,7 +143,7 @@
     const details=get('[data-ref-included]');details.hidden=!book;
     get('[data-ref-notice]').textContent=prepared.overLimit?tr('ref.limit',{count:stats.fitEntries}):
       s.mode==='auto' && stats.omitted?tr('ref.omitted',{count:stats.omitted}):book && !stats.omitted?tr('完整参考'):'';
-    const busy=!!s.controller || s.saving;
+    const busy=!!s.controller || s.saving || !!s.memoryRead;
     for(const el of drawer.querySelectorAll('[data-copilot-action],[data-pair-confirm],[data-copilot-refine]')){
       const revise=el.dataset.copilotAction!=='clarify';
       el.disabled=busy || prepared.overLimit || revise && s.page==='character' && !s.cardFields.length && s.bookRange==='none' ||
@@ -212,7 +212,12 @@
       el.dataset.refIncluded!==undefined?'[data-ref-included]':null).filter(Boolean);
     const scroll=body.scrollTop,focus=document.activeElement;
     const attribute=body.contains(focus) && Array.from(focus.attributes).find(a=>/^data-(copilot-|ref-book-mode|ref-entry)/.test(a.name));
-    body.innerHTML='<fieldset data-copilot-options>'+options(s,book)+'</fieldset>'+
+    body.innerHTML='<fieldset data-copilot-options>'+options(s,book)+
+      '<label class="check"><input type="checkbox" data-copilot-memory '+(s.useMemory?'checked':'')+'>'+label('遵循该作品创作共识记忆')+'</label>'+
+      (s.useMemory && !s.memoryRead ? s.memory ?
+        '<details data-copilot-digest><summary>'+label('本次发送的创作记忆')+'</summary><pre data-no-translate>'+
+          esc([s.memory.toneAndGenre,...s.memory.lockedFacts,...s.memory.rejectedDirections,...s.memory.acceptedSummary].filter(Boolean).join('\n'))+'</pre></details>' :
+        '<p class="help" role="status">'+label('当前作品没有创作共识记忆。')+'</p>' : '')+'</fieldset>'+
       '<section data-copilot-scope><h3>'+label('本次发给 AI 的参考资料')+'</h3><p data-ref-card></p>'+scopeControls(s,book)+
       '<p data-ref-count></p><p data-ref-targets></p><details data-ref-included><summary>'+label('查看本次包含的参考条目')+
       '</summary><ul></ul></details><p data-ref-notice role="status"></p></section>'+
@@ -235,7 +240,7 @@
   }
   async function send(intent,only){
     const s=session;
-    if(!drawer || s.controller || s.saving)return;
+    if(!drawer || s.controller || s.saving || s.memoryRead)return;
     const {input,overLimit}=prepare(s,only);
     if(overLimit){paintScope();return;}
     const task='copilot:'+intent,guard=core().capture(lib(),core().works(input)),controller=new AbortController();
@@ -296,8 +301,24 @@
     else if(el.matches('[data-copilot-apply-checked]'))write(false,s.plan.operations.filter(o=>!o.rejected && !o.applied && !s.unchecked.has(o.key)).map(o=>o.key));
     else if(el.matches('[data-copilot-undo]'))write(true);
   }
-  function handleChange(event){
+  async function handleChange(event){
     const el=event.target,s=session;
+    if(el.matches('[data-copilot-memory]')){
+      invalidate(s);
+      s.useMemory=el.checked;s.memory=null;s.memoryRead=null;
+      if(!s.useMemory){render();return;}
+      const read=s.memoryRead=root.TACreationSessions.exportMemoryDigestFor(s.page,s.id);
+      paintScope();
+      try{
+        const digest=await read;
+        if(session===s && read===s.memoryRead)s.memory=digest;
+      }catch(error){
+        if(session===s && read===s.memoryRead){s.useMemory=false;showError(s,error);}
+      }finally{
+        if(session===s && read===s.memoryRead){s.memoryRead=null;render();}
+      }
+      return;
+    }
     if(el.matches('[data-copilot-check]')){
       const key=el.closest('article').dataset.copilotOperation;
       if(el.checked)s.unchecked.delete(key);else s.unchecked.add(key);
@@ -355,7 +376,8 @@
   function close(restore=true){
     if(!drawer)return;
     const panel=drawer,wasHeader=opener?.closest('.ws-editor-heading');
-    session?.controller?.abort();if(session)session.controller=null;
+    session?.controller?.abort();
+    if(session){session.controller=null;session.useMemory=false;session.memory=null;session.memoryRead=null;}
     drawer=null;observer?.disconnect();cancelAnimationFrame(scopeFrame);scopeFrame=0;
     document.removeEventListener('keydown',escape);document.removeEventListener('input',leftInput);document.removeEventListener('change',leftInput);
     panel.parentElement.classList.remove('copilot-open');panel.inert=true;panel.removeAttribute('id');panel.removeAttribute('data-copilot-drawer');panel.dataset.closing='';

@@ -13,6 +13,7 @@ suite('editor-guidance', async ({open,run,click,wait,input,win,download}) => {
     library.worldBooks[0].entries[31].content+='x'.repeat(100000)+' unique archive passage';
     await TAUI.commitLibrary(TAStore.verify(library));
     TAUI.state.sel.book='chart';TAUI.state.sel.character=0;TAUI.go('studio');
+    document.querySelector('[data-precise-editor]').open=true;
     const select=document.querySelector('#ai-book-pick');
     select.value='chart';select.dispatchEvent(new Event('change',{bubbles:true}));
   });
@@ -24,7 +25,7 @@ suite('editor-guidance', async ({open,run,click,wait,input,win,download}) => {
       await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     },lang,scale);
     const bounds=await run(()=>{
-      const list=document.querySelector('.ai-target-list'),rows=[...list.querySelectorAll('.ai-target-row')];
+      const list=document.querySelector('.ai-editor-grid .ai-target-list'),rows=[...list.querySelectorAll('.ai-target-row')];
       let wrapped=false;
       const clipped=rows.filter(row=>{
         const title=row.querySelector('label span'),text=title.getBoundingClientRect(),box=row.getBoundingClientRect();
@@ -40,12 +41,12 @@ suite('editor-guidance', async ({open,run,click,wait,input,win,download}) => {
     const button=document.querySelector('[data-focus="entry-23"]'),list=button.closest('.ai-target-list');
     button.scrollIntoView({block:'center'});button.focus({preventScroll:true});
     const top=list.scrollTop;button.click();
-    return {top,after:document.querySelector('.ai-target-list').scrollTop,id:document.activeElement.dataset.focus};
+    return {top,after:document.querySelector('.ai-editor-grid .ai-target-list').scrollTop,id:document.activeElement.dataset.focus};
   });
-  assert.ok(focus.top>0 && Math.abs(focus.after-focus.top)<=1,'inspecting a scrolled row preserves the list position');
+  assert.ok(focus.top>0 && Math.abs(focus.after-focus.top)<=1,'inspecting a scrolled row preserves the list position '+JSON.stringify(focus));
   assert.equal(focus.id,'entry-23');
   assert.ok(await run(()=>{
-    const list=document.querySelector('.ai-target-list');
+    const list=document.querySelector('.ai-editor-grid .ai-target-list');
     return !list.querySelector('[data-search]') && !list.innerHTML.includes('unique archive passage');
   }),'world book bodies stay out of target list markup');
   await input('#ai-target-search','UNIQUE ARCHIVE PASSAGE');

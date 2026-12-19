@@ -32,6 +32,7 @@
     "src/creation/world-blueprint.ts",
     "src/collection/work-page.ts",
     "src/storage/record-edits.ts",
+    "src/storage/creation-sessions.ts",
     "src/storage/entry-undo.ts",
     "src/restore/work-restore.ts",
     "src/restore/verification.ts",

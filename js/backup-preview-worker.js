@@ -1,7 +1,7 @@
 /* Prepare comparisons in a disposable worker. The active library is read-only here. */
 'use strict';
 importScripts('resource-source.js','png.js','prompt-presets.js','formats.js','writing-references.js','store.js','entry-impact.js','work-outcomes.js',
-  'ai-tasks.js','creation.js','creation-records.js','work-backup.js','library-db.js','backup-review.js','restore-verification.js');
+  'ai-tasks.js','creation.js','creation-records.js','record-edits.js','work-backup.js','library-db.js','backup-review.js','restore-verification.js');
 let session;
 self.onmessage=async({data:{id,method,args}})=>{
   try{

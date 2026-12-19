@@ -179,7 +179,8 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.ok(await run(()=>document.querySelector('.bp-queue-item[data-state=error] [role=alert]')?.textContent.length>0));
     const log=await run(()=>wire.slice(2));
     assert.deepEqual(log.map(row=>row.data.current.comment),['雪岭总纲','路标颜色','夜宿']);
-    assert.equal(log[2].data.reference.priorEntries[0].content,initial[0][1]);
+    assert.equal(log[2].data.priorEntries[0].content,initial[0][1]);
+    assert.equal(Object.hasOwn(log[2].data.reference,'priorEntries'),false);
     assert.doesNotMatch(JSON.stringify(log),/最后一行只留在本机/);
     await click(item(1)+'[data-bp=lock]');
     assert.ok(await run(()=>document.querySelector('.bp-queue-item [data-bp-field=content]').readOnly &&

@@ -200,7 +200,8 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
     await click(doc+' [data-writing-part]');await click(doc+' [data-writing-anchor]');
     const note='[data-writing-document="'+imported.id+'"]';
     await expand(note);await available(note+' [data-writing-part]');await click(note+' [data-writing-part]');
-    await click('[data-mode=edit]');
+    await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});
     await click('[data-kind=character]');await select('#ai-card-pick','0');
     if(!await checked('[data-target=description]'))await click('[data-target=description]');
     await expand(panel);await expand(doc);

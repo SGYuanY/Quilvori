@@ -59,8 +59,8 @@
   }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
-      const {cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview}=getOptions();
-      open({cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview});
+      const {cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint}=getOptions();
+      open({cardId,writingSelections,profileId,relayEnabled,polishProfileId,overview,blueprint,onBlueprint});
     },true,busy);
     const presets=button('presets','规则与人设预设库',()=>{
       const {cardId,bookId,writingSelections,profileId}=getOptions();
@@ -85,8 +85,12 @@
     const close=button('close','关闭',requestClose);
     dialog.append(group('bp-header',heading,close),nav,status,storageNotice,body,footer);
     let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    const release=options.onBlueprint && core().sessionCheckpoint(options.blueprint,
+      next=>options.onBlueprint(next,receipt ?? null));
     let sourceBookId=null,checkpointBlocked=false;
     const slots=new Map(),progress=node('p','bp-muted');
+    const fill=node('span'),meter=group('bp-progress',fill);
+    meter.setAttribute('aria-hidden','true');
     progress.setAttribute('role','status');
     const running=()=>queue?.running || !!outlineRequest || saving;
     const chosenCard=()=>find(lib().characters,p.cardId);
@@ -119,7 +123,7 @@
     }
     dialog.oncancel=event=>{event.preventDefault();void requestClose();};
     dialog.onclose=()=>{
-      outlineRequest?.abort();queue?.stop();dialog.remove();
+      outlineRequest?.abort();queue?.stop();release?.();dialog.remove();
       if(committed)app().renderStage();
       if(opener?.isConnected)opener.focus({preventScroll:true});
     };
@@ -472,7 +476,9 @@
     function table(){
       const controls=actions(button('add','新增槽位',()=>{
         const next=core().row({order:100+p.rows.length*10});p.rows.push(next);repaint();
-        body.querySelector('.bp-row:last-child [data-bp-field="comment"]')?.focus();
+        const added=slots.get(next);
+        added?.classList.add('is-new');
+        added?.querySelector('[data-bp-field="comment"]')?.focus();
       }),button('outline','生成目录蓝图',generateOutline));
       body.append(controls,scope(),group('bp-table',...p.rows.map(tableRow)));
       directoryJump(p.rows);
@@ -537,10 +543,7 @@
         const pairs=r.replacements.filter(pair=>pair.from && pair.to);
         if(pairs.length && core().residues(r).length)row.append(button('repair','替换残留旧名',()=>{
           if(r.locked || r.state==='running')return;
-          const replace=value=>root.TAWritingReferences.replaceNames(value,pairs);
-          core().edit(r,replace(r.content));
-          r.comment=replace(r.comment);r.category=replace(r.category);
-          r.keys=r.keys.map(replace);r.secondaryKeys=r.secondaryKeys.map(replace);changed(r);
+          try{core().repair(r);changed(r);}catch(e){report(e);}
         },false,r.locked || busy));
       }else row.append(content);
       const options=group('bp-grid');
@@ -556,8 +559,9 @@
       slots.set(r,row);return row;
     }
     function progressText(){
-      const list=selected();
-      progress.textContent=tr('bp.progress',{count:list.filter(r=>r.state==='done').length,total:list.length,
+      const list=selected(),count=list.filter(r=>r.state==='done').length;
+      fill.style.width=(list.length?100*count/list.length:0)+'%';
+      progress.textContent=tr('bp.progress',{count,total:list.length,
         failed:list.filter(r=>r.state==='error').length});
     }
     function queueFooter(){
@@ -573,7 +577,7 @@
     function drawQueue(){
       progressText();
       const list=selected();
-      body.append(progress,scope(),...list.map(queueItem));
+      body.append(progress,meter,scope(),...list.map(queueItem));
       directoryJump(list);
       queueFooter();
     }

@@ -202,6 +202,7 @@ suite('studio-model-ready', async ({open, run, wait, click, input, win}) => {
     await click('[data-shell=settings]');
     assert.ok(await run(()=>document.querySelectorAll('#settings-model-panel [data-provider]:disabled').length===6));
     await click('#set-close');
+    await click('[data-precise-editor] > summary');
     await input('#ai-instruction', 'Keep this edit');
     await run(() => {
       window.fixtureEditor = document.activeElement;

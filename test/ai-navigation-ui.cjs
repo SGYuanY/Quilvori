@@ -81,6 +81,8 @@ async function test(){
   reply(group,{group:{name:'Fixture cast',members:[{characterId:'bravo',talkativeness:.5}]}});
   await check(()=>!NIJANStudio.running() && document.querySelector('.ai-previews').textContent.includes('Fixture cast'),'selected group available for adoption');
   await evaluate(()=>NIJANStudio.openFor({kind:'character',cardId:'alpha',fields:['description']}));
+  assert.ok(await evaluate(()=>document.querySelector('[data-mode=pair][aria-selected=true]') &&
+    document.querySelector('[data-pair-card]').value==='alpha' && document.querySelector('[data-precise-editor]').open));
   const reviseLabel=await evaluate(()=>document.querySelector('#ai-revise').textContent);
   await evaluate(()=>{
     const send=NIJANModel.runTask;

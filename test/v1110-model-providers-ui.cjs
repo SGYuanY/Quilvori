@@ -333,6 +333,7 @@ app.whenReady().then(async()=>{
     lib.worldBooks=[{id:0,name:'Port',entries:[{id:0,content:'Harbor',comment:'Harbor',keys:['Harbor']}]}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
     NIJANStudio.openFor({kind:'character',cardId:'0',referenceBookId:0,fields:['description']});
+    if(!document.querySelector('[data-precise-editor][open]') || document.querySelector('[data-pair-card]').value!=='0')throw Error('Missing targeted editor');
     const field=document.querySelector('#ai-instruction');
     field.value='Harbor';field.dispatchEvent(new Event('input',{bubbles:true}));
     NIJANStudio.flushPersist();

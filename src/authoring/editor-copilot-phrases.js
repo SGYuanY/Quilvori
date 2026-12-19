@@ -2,6 +2,7 @@
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['遵循该作品创作共识记忆','Use this work’s creation memory','この作品の創作メモに従う','Учитывать договорённости по этому произведению','이 작품의 창작 합의 기억 따르기','ใช้ข้อตกลงการสร้างสรรค์ของผลงานนี้'],
     ['AI 写作助手','AI writing assistant','AI 執筆アシスタント','ИИ-помощник автора','AI 글쓰기 도우미','ผู้ช่วยเขียน AI'],
     ['全选常用栏位','Select all writing fields','執筆欄をすべて選択','Выбрать все поля текста','일반 작성 필드 모두 선택','เลือกช่องงานเขียนทั้งหมด'],
     ['允许同时修改世界书','Allow edits to the reference book','参考ブックの編集も許可','Разрешить правки справочной книги','참고 월드북도 수정 허용','อนุญาตให้แก้หนังสือโลกอ้างอิงด้วย'],
@@ -23,6 +24,7 @@
     ['不选用','None','使用しない','Не выбрано','선택 안 함','ไม่เลือก'],
   ];
   root.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'editor.greetingNumber':row(['备用开场 #{index}','Alternate greeting #{index}','別の挨拶 #{index}','Другой вариант приветствия №{index}','대체 첫 인사 #{index}','คำทักทายสำรอง #{index}']),
     'copilot.limit':row(['超过单次 350,000 字符上限，请缩小发送范围。','The request exceeds 350,000 characters. Reduce the sending scope.','1 回の上限 350,000 文字を超えています。送信範囲を縮めてください。','Превышен предел в 350 000 символов. Уменьшите объём отправки.','요청 한도인 350,000자를 초과했습니다. 전송 범위를 줄이세요.','เกินขีดจำกัด 350,000 อักขระต่อคำขอ โปรดลดขอบเขตการส่ง']),
     'copilot.fieldCount':row(['可修改栏位 · {count} 个','Editable fields · {count}','編集可能な欄 · {count} 件','Доступно полей для правки · {count}','수정 가능 필드 · {count}개','ช่องที่แก้ได้ · {count} ช่อง']),
   });

@@ -109,22 +109,28 @@
   function matching(card,book,text,selection){
     const query=text.trim().toLocaleLowerCase();
     if(!query)return [];
-    const mentions=names=>names.some(name=>{
+    const mentions=(names,source=query)=>names.some(name=>{
       if(!name)return false;
       const key=name.toLocaleLowerCase();
       // Avoid matching e.g. "name" inside "filename" while allowing CJK prose.
-      if(!/^[a-z][a-z_ ]*$/i.test(key))return query.includes(key);
-      return new RegExp('(?:^|[^a-z_])'+key+'(?=$|[^a-z_])','i').test(query);
+      if(!/^[a-z][a-z_ -]*$/i.test(key))return source.includes(key);
+      return new RegExp('(?:^|[^a-z0-9_])'+key+'(?=$|[^a-z0-9_])','i').test(source);
     });
-    const labels={name:['名字','姓名','角色名'],description:['描述','外貌'],scenario:['情景','场景'],
-      first_mes:['开场白'],alternate_greetings:['备用开场'],mes_example:['对话示例'],
-      system_prompt:['系统提示词','workPage.mainPrompt'],post_history_instructions:['历史后指令','workPage.postHistory'],
-      creator_notes:['作者备注'],personality:['workPage.personality']};
+    const labels={name:['名字','姓名','角色名'],description:['描述','外貌','appearance'],scenario:['情景','场景'],
+      first_mes:['开场白','首条消息','first message','opening greeting','main greeting'],
+      alternate_greetings:['备用开场','alternate greeting','alternative greetings','alternative greeting'],
+      mes_example:['对话示例','message examples','example dialogue','example messages'],
+      system_prompt:['系统提示词','main prompt','workPage.mainPrompt'],
+      post_history_instructions:['历史后指令','post-history instructions','workPage.postHistory'],
+      creator_notes:['作者备注','author notes'],personality:['性格','workPage.personality']};
     const found=[];
     for(const field of cardLocks(card)){
       const keys=[root.NIJANAI.CARD_FIELDS[field],...(labels[field] || [])];
       const names=[field,field.replaceAll('_',' '),...keys,...keys.map(k=>t(k))];
-      if(mentions(names))found.push(address(card,book,{target:'character',id:card.id,field}));
+      // “备用开场白” names the alternatives only. Never offer to unlock the
+      // main greeting just because the shorter label is a substring.
+      if(mentions(names,field==='first_mes'?query.replaceAll('备用开场白',''):query))
+        found.push(address(card,book,{target:'character',id:card.id,field}));
     }
     const allowed=selection && new Set(selection.map(store().idKey));
     for(const entry of book?.entries || []){
@@ -136,11 +142,11 @@
   async function preflight(card,book,text,selection){
     const hits=matching(card,book,text,selection);
     if(!hits.length)return true;
-    const body=document.createElement('p');body.dataset.noTranslate='';
+    const body=document.createElement('p');body.dataset.noTranslate='';body.dataset.pairPreflight='';
     body.textContent=t('pair.lockMention',{names:hits.map(h=>h.name).join('、')});
-    const choice=await ui().ask({title:t('只读锁已开启'),body,actions:[
-      {id:'no',label:t('取消')},{id:'lock-unlock',label:t('解锁并继续发送')},
-      {id:'lock-reference',label:t('保持锁定仅参考'),kind:'btn-primary'}]});
+    const choice=await ui().ask({title:t('本地预检 · 0 Token'),body,actions:[
+      {id:'no',label:t('取消')},{id:'lock-unlock',label:t('解锁该项并继续发送')},
+      {id:'lock-reference',label:t('保持锁定仅作参考'),kind:'btn-primary'}]});
     if(choice==='lock-reference')return true;
     if(choice!=='lock-unlock')return false;
     await set(hits,false);return true;
@@ -191,7 +197,7 @@
     };
     if(p.protectionOpen){header.open=true;renderRows();}
   }
-  function skipped(host,report,{card,book,disabled=false,retry}){
+  function skipped(host,report,{card,book,disabled=false,retry,canRetry}){
     const hits=report?.lockedSkipped?.length?report.lockedSkipped:report?.result?.lockedSkipped;
     if(!hits?.length)return;
     const block=document.createElement('section'),title=document.createElement('strong'),list=document.createElement('ul');
@@ -204,11 +210,14 @@
         hit.target==='entry' && hit.action==='delete-entry'?t('删除条目'):'',t('只读锁已开启')].filter(Boolean).join(' · ');
       item.append(name);list.append(item);
       if(!target || !retry)continue;
+      if(canRetry && !canRetry(hit)){
+        const hint=document.createElement('small');hint.textContent=t('pair.outsideWriteScope');item.append(hint);continue;
+      }
       const unlock=document.createElement('button');unlock.type='button';unlock.className='btn btn-small';
       unlock.textContent=t(active(target)?'解锁此项并单条重写':'只重改这条');
       unlock.dataset.unlockRewrite='';unlock.disabled=disabled;
       unlock.onclick=async()=>{
-        if(unlock.disabled)return;
+        if(unlock.disabled || (canRetry && !canRetry(hit)))return;
         unlock.disabled=true;
         try{
           await set([target],false);

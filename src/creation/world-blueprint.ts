@@ -68,14 +68,14 @@
       pinParts(doc:Document,parts:Passage[]):Passage[];
       pinText(material:Selection):string;
       pinSummary(text:string,note?:string):string;
-      replaceNames(text:string,pairs:Pair[]):string;
-      scanOldNames(text:string,pairs:Pair[],limit:number):{from:string;start:number;end:number}[];
       validOptions(options:{replacements:Pair[]}):boolean;
     };
     TAAuthoringPresets:{
+      replaceNames(text:string,pairs:Pair[]):string;
+      nameResidues(text:string,names:string[],pairs:Pair[],limit:number):{from:string;start:number;end:number}[];
       byId(lib:Library,id:Id):Preset|undefined;
       fromEntry(entry:Entry,sourceNames:string[]):Preset;
-      adapt(preset:Preset,options:{mode:'local'|'ai';replacements:Pair[];card?:Card;book?:Book;references:Material[];
+      adapt(preset:Preset,options:{mode:'local'|'ai';targetKind:'world_entry';replacements:Pair[];card?:Card;book?:Book;references:Material[];
         profileId:string;signal:AbortSignal;instruction:string}):Promise<{
           adaptedContent:string; adaptedKeys:string[]; adaptedSecondaryKeys:string[];
         }>;
@@ -223,18 +223,23 @@
     const {id,name,description,personality,scenario,first_mes,mes_example,system_prompt,post_history_instructions}=card;
     return {id,name,description,personality,scenario,first_mes,mes_example,system_prompt,post_history_instructions};
   }
-  function prefix(p:Project,lib:Library,slots:Row[],index:number,profileId:string,current?:unknown){
+  // Freeze a pass's directory before its first generation. Local preset and
+  // inheritance rows may subsequently change their own names and keys.
+  function prefix(p:Project,lib:Library,slots:Row[]){
     const {card,book}=targets(p,lib);
-    const existing=(book?.entries ?? []).map(e=>({category:e.category,comment:e.comment,keys:e.keys,
+    const existing=(book?.entries ?? []).map(e=>({category:e.category,comment:e.comment,keys:e.keys?.slice(),
       constant:!!e.constant,position:e.position,depth:e.depth,order:e.order,enabled:e.enabled!==false}));
     const list=materials(p,lib),included=new Set(slots);
     const retained=p.rows.flatMap((r,i)=>r.selected && !included.has(r)?[slotSpec(r,i+1)]:[]);
     const reference={title:p.title,overview:p.overview,cast:p.cast,existing,retained,directory:slots.map((r,i)=>slotSpec(r,i+1)),
-      references:references(list),priorEntries:[] as {slot:number;comment:string;content?:string;summary?:string}[]};
-    const input={...card?{card:cardText(card)}:{},reference};
+      references:references(list)};
+    return {stable:app.TAWritingSourceSession.maskPins({...card?{card:cardText(card)}:{},reference},list),list};
+  }
+  function entryInput(fixed:ReturnType<typeof prefix>,slots:Row[],index:number,profileId:string,current:unknown){
+    type Prior = {slot:number;comment:string;content?:string;summary?:string};
     const tokenWindow=app.NIJANModel.capabilities?.(profileId)?.context;
     const ceiling=app.NIJANModel.requestLimit?.(undefined,profileId) ?? 350000;
-    const used=JSON.stringify({...input,current});
+    const used=JSON.stringify({...fixed.stable,priorEntries:[],current});
     let budget=Math.max(0,Math.floor((ceiling-used.length)*0.7));
     if(tokenWindow && tokenWindow>0){
       const output=slots[index]?.length==='deep'?6144:4096;
@@ -252,7 +257,7 @@
     // Keep the whole directory above even when an unusually small profile
     // cannot also fit all the summaries. Favor the nearest finished entries.
     const cost=(value:unknown)=>JSON.stringify(value).length+1;
-    const chosen=new Map<number,typeof reference.priorEntries[number]>();
+    const chosen=new Map<number,Prior>();
     for(let i=compact.length-1;i>=0;i--){
       const summary=compact[i]!,size=cost(summary);
       if(size>budget)continue;
@@ -266,13 +271,15 @@
       const full={slot,comment:r.comment,content:r.content},size=cost(full);
       if(size<=available){chosen.set(i,full);budget=available-size;}
     }
-    reference.priorEntries=[...chosen.values()].reverse();
-    return app.TAWritingSourceSession.maskPins(input,list);
+    // Use a projected reference for pin masking only. Both dynamic fields
+    // remain outside the cacheable reference in the actual request.
+    const tail={priorEntries:[...chosen.values()].reverse(),current};
+    return {...fixed.stable,...app.TAWritingSourceSession.maskPins({reference:tail},fixed.list).reference};
   }
   async function outline(p:Project,lib:Library,signal=new AbortController().signal){
     const slots=p.rows.filter(r=>r.selected && r.source==='ai_write' && r.state!=='done' && !r.locked);
     requireValue(slots.length,'先启用至少一个待写的 AI 槽位。');
-    const fixed=prefix(p,lib,slots,0,p.profileId),changes:Spec[]=[],before=JSON.stringify(p);
+    const fixed=prefix(p,lib,slots).stable,changes:Spec[]=[],before=JSON.stringify(p);
     for(let offset=0;offset<slots.length;offset+=12){
       signal.throwIfAborted();
       const current={stage:'outline',offset,count:Math.min(12,slots.length-offset)};
@@ -303,21 +310,30 @@
       const entry=book && store().byId(book.entries,r.sourceEntryId);
       requireValue(entry && filled(entry.content),missing);
       const pairs=r.replacements.filter(pair=>pair.to);
-      const replace=(value:string)=>refs.replaceNames(value,pairs);
+      const replace=(value:string)=>app.TAAuthoringPresets.replaceNames(value,pairs);
       return {content:replace(entry.content),sourceNames:r.sourceNames,keys:r.keys.map(replace),
         comment:replace(r.comment),category:replace(r.category),secondaryKeys:r.secondaryKeys.map(replace)};
     }
     const item=pinFor(p,lib,r.referenceId);
     requireValue(item,missing);
     const content=refs.pinText(item);
-    return {content,sourceNames:(item.replacements ?? []).map(m=>m.from)};
+    const replacements=(item.replacements ?? []).map(({from,to})=>({from,to}));
+    return {content,sourceNames:replacements.map(m=>m.from),replacements};
   }
-  function residues(r:Row,names=r.sourceNames){
-    const mappings=[...names,...r.replacements.map(pair=>pair.from)].map(from=>({from,to:''}));
+  function residues(r:Row,names=r.sourceNames,replacements=r.replacements){
+    const sources=[...new Set([...names,...r.replacements.map(pair=>pair.from)])];
     const fields={comment:r.comment,category:r.category,keys:r.keys.join('\n'),
       secondaryKeys:r.secondaryKeys.join('\n'),content:r.content};
     return Object.entries(fields).flatMap(([field,body])=>
-      app.TAWritingReferences.scanOldNames(body,mappings,100).map(hit=>({...hit,field})));
+      app.TAAuthoringPresets.nameResidues(body,sources,replacements,100).map(hit=>({...hit,field})));
+  }
+  function repair(r:Row){
+    requireValue(!app.TAWorkLocks.locked(r) && r.state!=='running',locked);
+    const replace=(value:string)=>app.TAAuthoringPresets.replaceNames(value,r.replacements);
+    const fields={comment:replace(r.comment),category:replace(r.category),
+      keys:r.keys.map(replace),secondaryKeys:r.secondaryKeys.map(replace)};
+    edit(r,replace(r.content));
+    Object.assign(r,fields);
   }
   function edit(r:Row,content:string,version:Row['version']='manual'){
     requireValue(!app.TAWorkLocks.locked(r) && r.state!=='running',locked);
@@ -331,10 +347,12 @@
     return object(e) && filled(e.message) ? e.message : invalid;
   }
   function authError(e:unknown){
-    return object(e) && [e.httpStatus,e.status,e.statusCode,e.code].some(n=>n===401 || n===403 || n==='401' || n==='403');
+    return object(e) && (e.code==='auth-failed' || e.code==='missing-key' ||
+      [e.httpStatus,e.status,e.statusCode,e.code].some(n=>n===401 || n===403 || n==='401' || n==='403'));
   }
   function queue(p:Project,library:()=>Library,change:(r?:Row)=>void=()=>{}){
     let controller:AbortController|null=null,paused=false,wake:(()=>void)|undefined;
+    let fixed:ReturnType<typeof prefix>|undefined;
     const requests:Row[]=[];
     function resume(){
       paused=false;wake?.();wake=undefined;
@@ -362,12 +380,12 @@
         const preset=presetFor(lib,r);
         requireValue(preset,missing);
         const {adaptedContent,adaptedKeys,adaptedSecondaryKeys}=await app.TAAuthoringPresets.adapt(preset,{
-          mode:r.adaptMode,replacements:r.replacements.filter(pair=>pair.from && pair.to),
+          mode:r.adaptMode,targetKind:'world_entry',replacements:r.replacements.filter(pair=>pair.from && pair.to),
           card:masked.card ?? undefined,book:masked.book ?? undefined,references:masked.reference,
           profileId,signal,instruction:r.instruction,
         });
         requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
-        const replace=(text:string)=>app.TAWritingReferences.replaceNames(text,r.replacements.filter(pair=>pair.to));
+        const replace=(text:string)=>app.TAAuthoringPresets.replaceNames(text,r.replacements);
         return {content:adaptedContent,sourceNames:preset.sourceNames.slice(),
           comment:replace(r.comment),category:replace(r.category),
           keys:adaptedKeys.length ? adaptedKeys : r.keys.map(replace),
@@ -379,7 +397,8 @@
       const write=async(id:string,draft?:string)=>{
         guard();
         const tail={...current,stage:draft?'polish':'draft',...(draft?{draft}:{})};
-        const input={...prefix(p,lib,slots,index,id,tail),current:tail};
+        fixed??=prefix(p,lib,slots);
+        const input=entryInput(fixed,slots,index,id,tail);
         const raw=await app.NIJANModel.runTask('world-blueprint:entry',input,
           {signal,profileId:id,label:tr('按蓝图精写单条')});
         guard();
@@ -438,7 +457,7 @@
           if(requested || only || r.state==='idle')await process(r,signal);
         }
       }finally{
-        resume();controller=null;
+        resume();controller=null;fixed=undefined;
         // A stop or auth failure also releases rows waiting for a manual
         // rewrite. Their controls must leave the pending state immediately.
         for(const cancelled of requests.splice(0))change(cancelled);
@@ -460,7 +479,21 @@
   }
 
   const key='quilvori.world-blueprint.v1';
-  const revisions=new WeakMap<Project,{revision:string;storage:Storage}>();
+  type Checkpoint = Pick<Storage,'getItem'|'setItem'|'removeItem'>;
+  const revisions=new WeakMap<Project,{revision:string;storage:Checkpoint}>();
+  let active:Checkpoint|undefined;
+  // One modal can own the checkpoint at a time. Studio sessions take a
+  // detached snapshot instead of overwriting the editor's global checkpoint.
+  function sessionCheckpoint(initial:Project|null,change:(next:Project|null)=>void){
+    let value=initial ? JSON.stringify({version:1,revision:store().uid('checkpoint'),project:initial}) : null;
+    const scoped:Checkpoint={
+      getItem:()=>value,
+      setItem:(_key,next)=>{change(JSON.parse(next).project);value=next;},
+      removeItem:()=>{change(null);value=null;},
+    };
+    active=scoped;
+    return ()=>{if(active===scoped)active=undefined;};
+  }
   const checkpointError='无法恢复蓝图断点，请清空后重新开始。';
   function checkProject(value:unknown):asserts value is Project{
     requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled==='boolean' &&
@@ -482,7 +515,7 @@
       seen.add(String(r.id));
     }
   }
-  function saved(storage:Storage){
+  function saved(storage:Checkpoint){
     const raw=storage.getItem(key);
     if(raw===null)return null;
     let data:unknown;
@@ -490,7 +523,7 @@
     requireValue(object(data) && data.version===1 && filled(data.revision) && object(data.project),checkpointError);
     return {revision:data.revision,project:data.project};
   }
-  function load(storage=localStorage){
+  function load(storage:Checkpoint=active ?? localStorage){
     const data=saved(storage);
     if(!data || data.project.owner!==owner())return null;
     checkProject(data.project);
@@ -499,13 +532,13 @@
     revisions.set(p,{revision:data.revision,storage});
     return p;
   }
-  function current(p:Project,storage:Storage){
+  function current(p:Project,storage:Checkpoint){
     checkOwner(p);
     const data=saved(storage);
     const revision=data?.project.owner===p.owner ? data.revision : undefined;
     requireValue(revision===revisions.get(p)?.revision,'另一窗口已更新蓝图，请重新打开。');
   }
-  function save(p:Project,storage=localStorage){
+  function save(p:Project,storage:Checkpoint=active ?? localStorage){
     current(p,storage);
     const value=project(p);
     checkProject(value);
@@ -515,14 +548,24 @@
     storage.setItem(key,data);
     revisions.set(p,{revision,storage});
   }
-  function clear(p?:Project,storage=localStorage){
+  function clear(p?:Project,storage:Checkpoint=active ?? localStorage){
     if(p){current(p,storage);revisions.delete(p);}
     storage.removeItem(key);
   }
   function health(p:Project,lib:Library){
     const {book}=targets(p,lib),selected=p.rows.filter(r=>r.selected);
     const names=[...new Set(selected.flatMap(r=>r.sourceNames.concat(r.replacements.map(pair=>pair.from))))];
-    const warnings=selected.flatMap(r=>residues(r,names).map(hit=>({...hit,id:r.id,comment:r.comment})));
+    // A generated neighbouring row can use the agreed longer name too.
+    // Never infer a mapping when two slots disagree or the row has its own.
+    const shared=new Map<string,string>();
+    for(const {from,to} of selected.flatMap(r=>r.replacements))if(from)
+      shared.set(from,shared.has(from) && shared.get(from)!==to?'':to);
+    const approved=[...shared].filter(([from,to])=>to.includes(from)).map(([from,to])=>({from,to}));
+    const warnings=selected.flatMap(r=>{
+      const own=new Set(r.replacements.map(pair=>pair.from));
+      const pairs=r.replacements.concat(approved.filter(pair=>!own.has(pair.from))).slice(0,128);
+      return residues(r,names,pairs).map(hit=>({...hit,id:r.id,comment:r.comment}));
+    });
     const orphans:string[]=[],words=new Map<string,string[]>();
     let chars=0,tokens=0,constants=0;
     for(const entry of [...(book?.entries ?? []),...selected]){
@@ -616,5 +659,5 @@
     await app.TAHistory.commitWorks(next,works,{reason:tr('撤销蓝图入库'),recordChanges:true});
   }
   Object.assign(globalThis,{TAWorldBlueprint:{project,row,skeletons,extract,attachPreset,selectDocument,presetFor,
-    validate,outline,queue,edit,version,residues,health,commit,undo,key,save,load,clear}});
+    validate,outline,queue,edit,version,residues,repair,health,commit,undo,key,sessionCheckpoint,save,load,clear}});
 })();

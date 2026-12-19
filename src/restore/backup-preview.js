@@ -32,12 +32,12 @@
   function workCounts(state){
     return state ? Object.fromEntries(['drafts','versions','limits','records'].map(k=>[k,state[k].length])) : null;
   }
-  async function baseline(source,needWork){
+  async function baseline(source,needWork,includeSessions=false){
     if(!source.indexed){
       if(needWork)throw new Error('完整工作状态需要 IndexedDB');
       return {library:source.local,state:null,token:null};
     }
-    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork);
+    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork,{includeSessions});
     if(source.local)saved.library=source.local;
     return saved;
   }
@@ -55,7 +55,7 @@
     const normalized=root.TAStore.verify(incoming);
     const work=()=>({library:normalized,workState,syncHints});
     if(single)return {summary:{},work};
-    const original=await baseline(source,!!workState);
+    const original=await baseline(source,!!workState,!!workState?.creationSessions);
     let plan,mergeError='',copies=[];
     if(original.damagedWork)mergeError='本机工作记录无法读取。可以选择完整替换，或取消恢复。';
     else try{
@@ -80,6 +80,7 @@
     const caseOwners=new Set((plan?.incoming.dialogueTests || []).filter(row=>row.bookId!=null).map(row=>String(row.bookId)));
     const summary={mergeError,counts:{characters:normalized.characters.length,worldBooks:normalized.worldBooks.length,personas:normalized.personas.length},
       detached:normalized.dialogueTests.filter(test=>test.bookId===null).length,
+      ...(workState?.creationSessions?{sessionCount:workState.creationSessions.length}:{}),
       workCounts:workCounts(workState),localCounts:workCounts(original.state),
       replaceLoss:root.TABackupCoverage.replaceLoss(omitted,original.library),copies,
       count:conflicts.length,pageSize,firstPage:page(0),

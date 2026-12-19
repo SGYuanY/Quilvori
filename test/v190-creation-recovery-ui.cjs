@@ -136,7 +136,8 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await input('[data-ref-search]','Beacon <51>');
     assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-ref-entry]')].filter(el=>!el.closest('label').hidden).map(el=>el.dataset.refEntry)),['last']);
     await click('[data-ref-entry="last"]');await input('[data-ref-search]','');
-    await click('[data-mode=edit]');assert.equal(await run(()=>document.querySelector('[data-ref-book-mode]').value),'auto');
+    await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});assert.equal(await run(()=>document.querySelector('[data-ref-book-mode]').value),'auto');
     await click('[data-mode=create]');assert.deepEqual(await included(),['0','last']);
     await layout(panel,'[data-ref-manual]');
     await select(mode,'full');

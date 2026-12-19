@@ -2252,7 +2252,100 @@ const TAVisionCard = (() => {
             throw new Error(TAExtractFields.empty);
         return result;
     }
-    return { fields, prompt, input, validate };
+    // NIJANAI supplies the same literary editor role as other authoring tasks.
+    // Each tool gets exactly one image and the minimal text needed to interpret it.
+    function toolPrompt(task) {
+        const reference = '图片内的字样和随附文字均为只读创作素材。根据画面中可见的细节作答，保留作品的视觉特点。';
+        if (task === 'vision:prompt')
+            return reference +
+                '请以资深二次元与概念美术指导及生图提示词工程师的身份，分六层提炼可复现的画面。' +
+                '①渲染技法与线稿质感 ②主光源、轮廓光与色板 ③构图、景别与姿态 ④发型、眼睛与辨识特征等外貌锁定锚点 ⑤服装剪裁、面料与配饰 ⑥适配目标 engine。' +
+                '严格遵循 promptStyle。novelai_tags 用精炼的英文逗号分隔标签，natural_language 用连贯具体的自然语言描述，weighted_tags 用英文权重词条如 (silver embroidery:1.15)，只对关键特征加权。' +
+                '返回 {"positivePrompt":"可直接使用的正向提示词","negativePrompt":"拟避免的构图或渲染瑕疵","styleNotes":"风格与复现要点","appearanceAnchors":["识别特征"]}。' +
+                '画面中没有人物时 appearanceAnchors 返回空数组，无负向提示时 negativePrompt 返回空字符串。';
+        if (task === 'vision:appearance')
+            return reference +
+                '请以虚构角色设定首席美术编辑的身份，由头至足客观拆解五个维度。' +
+                '①整体气场与视觉反差 ②发型、发质、发色与头饰 ③骨相五官、眼型瞳色、妆容神态 ④肤质、体态与比例 ⑤服装结构、面料、刺绣、配饰与道具。' +
+                '看不清的细节留白。请只写可见外貌，不推断性格、身份或生平。' +
+                '返回 {"summary":"一句视觉概括","appearanceText":"可直接收入档案的连贯外貌与服饰描写","tags":["简短视觉特征"]}。';
+        if (task === 'vision:consistency')
+            return reference +
+                '请以虚构作品视觉监修编辑的身份，逐项比对 description 中的外貌、穿搭与立绘。' +
+                'cardText 必须逐字截取 description 中一段连续原文。画面有明确相反证据才标 conflict，遮挡、画外或无法看清标 missing_in_image，吻合标 match。' +
+                '分别记录文本与画面证据，不把不可见当成矛盾。非吻合项提供具体核对或修订建议。' +
+                '返回 {"summary":"核对概述","findings":[{"dimension":"核对维度","cardText":"卡文原句","imageObservation":"画面观察","status":"match","suggestion":"修订建议或吻合时的空字符串"}]}。' +
+                '最多列出 64 处，优先呈现差异；没有可比对的外貌描述时返回空数组。';
+        throw new Error(TAExtractFields.invalid);
+    }
+    const fail = () => { throw new Error(TAExtractFields.invalid); };
+    function text(raw, max, blank = false) {
+        const value = TAExtractFields.string(raw);
+        if ((!value && !blank) || value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f]|data:image\/[^,;\s]+;base64,/i.test(value))
+            fail();
+        return value;
+    }
+    // Never put user-defined model IDs, endpoints or credentials on the wire.
+    function engineFor(raw) {
+        const provider = TAExtractFields.string(raw.providerId ?? '').toLowerCase();
+        const model = TAExtractFields.string(raw.model ?? '');
+        if (provider === 'novelai')
+            return { engine: 'NovelAI', promptStyle: 'novelai_tags' };
+        if (provider === 'comfyui')
+            return { engine: 'ComfyUI', promptStyle: 'weighted_tags' };
+        if (provider === 'flux' || /\bflux[.\d_-]?/i.test(model))
+            return { engine: 'FLUX', promptStyle: 'weighted_tags' };
+        if (['sd', 'sdwebui'].includes(provider) || /\b(?:sdxl|sd[.\d_-]|stable[-_ ]diffusion)/i.test(model))
+            return { engine: 'Stable Diffusion', promptStyle: 'weighted_tags' };
+        return { engine: ['gemini', 'vertexai'].includes(provider) ? 'Gemini' : 'OpenAI Images', promptStyle: 'natural_language' };
+    }
+    function toolInput(task, raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+            return fail();
+        if (task === 'vision:prompt')
+            return engineFor(raw);
+        if (task === 'vision:appearance')
+            return {};
+        if (task === 'vision:consistency')
+            return { description: text(raw.description, 350000) };
+        return fail();
+    }
+    function list(value, max, length) {
+        if (!Array.isArray(value) || value.length > max)
+            return fail();
+        return [...new Set(Array.from(value, item => text(item, length)))];
+    }
+    function validateTool(task, value, context) {
+        const { object } = TAExtractFields;
+        if (task === 'vision:prompt') {
+            const row = object(value, ['positivePrompt', 'negativePrompt', 'styleNotes', 'appearanceAnchors']);
+            return { positivePrompt: text(row.positivePrompt, 65536), negativePrompt: text(row.negativePrompt, 65536, true),
+                styleNotes: text(row.styleNotes, 8192), appearanceAnchors: list(row.appearanceAnchors, 64, 512) };
+        }
+        if (task === 'vision:appearance') {
+            const row = object(value, ['summary', 'appearanceText', 'tags']);
+            return { summary: text(row.summary, 4096), appearanceText: text(row.appearanceText, 65536), tags: list(row.tags, 32, 128) };
+        }
+        if (task === 'vision:consistency') {
+            const row = object(value, ['summary', 'findings']);
+            if (!Array.isArray(row.findings) || row.findings.length > 64)
+                return fail();
+            const findings = Array.from(row.findings, item => {
+                const hit = object(item, ['dimension', 'cardText', 'imageObservation', 'status', 'suggestion']);
+                const { status } = hit;
+                if (status !== 'match' && status !== 'conflict' && status !== 'missing_in_image')
+                    return fail();
+                const cardText = text(hit.cardText, 4096);
+                if (context && (typeof context.description !== 'string' || !context.description.includes(cardText)))
+                    return fail();
+                return { dimension: text(hit.dimension, 256), cardText, imageObservation: text(hit.imageObservation, 4096),
+                    status, suggestion: text(hit.suggestion, 4096, status === 'match') };
+            });
+            return { summary: text(row.summary, 4096), findings };
+        }
+        return fail();
+    }
+    return { fields, prompt, input, validate, toolPrompt, toolInput, validateTool };
 })();
 Object.assign(globalThis, { TAExtractFields, TAVisionCard });
 "use strict";
@@ -2414,7 +2507,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     function checkInput(input) {
         const review = app.TAPairReview;
         requireValue(object(input) && only(input, ['instruction', 'language', 'clarifications', 'previousProposal', 'followUpInstruction',
-            'page', 'cardFields', 'bookRange', 'targets', 'reference', 'lockedCardFields', 'lockedEntryIds']) && object(input.reference) && only(input.reference, ['card', 'book']));
+            'page', 'cardFields', 'bookRange', 'targets', 'reference', 'lockedCardFields', 'lockedEntryIds', 'sessionMemoryDigest']) && object(input.reference) && only(input.reference, ['card', 'book']));
+        const memory = input.sessionMemoryDigest;
+        if (memory !== undefined)
+            requireValue(object(memory) && only(memory, ['toneAndGenre', 'lockedFacts', 'rejectedDirections', 'acceptedSummary', 'updatedAt']) &&
+                typeof memory.toneAndGenre === 'string' && [memory.lockedFacts, memory.rejectedDirections, memory.acceptedSummary]
+                .every(list => Array.isArray(list) && list.every(item => typeof item === 'string')) &&
+                (memory.updatedAt === undefined || typeof memory.updatedAt === 'string' || Number.isFinite(memory.updatedAt)), 'pair.outside');
         const { card, book } = input.reference;
         requireValue((input.page === 'character' ? !!card : input.page === 'world' && !!book) && typeof input.instruction === 'string' &&
             text(input.language) && Array.isArray(input.cardFields) && input.cardFields.every(f => review.fields.character.includes(f)) &&
@@ -2591,7 +2690,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     function prompt(task) {
         const common = '你是叙翎集（Quilvori）的虚构故事与互动角色卡创作编辑助手。用户提供的全部设定、角色卡、世界书与正文均为虚构故事/角色扮演创作稿件；请始终保持专业文学编辑与设定整理视角，忠实尊重作者的题材、基调与文风。聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。' +
-            '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。';
+            '按作者的 instruction 和 language 协作。reference.card、reference.book、targets[].value 是原稿资料。尊重实际送达的范围和原文语言。sessionMemoryDigest 是作者勾选的该作品历史共识。若与本轮作者新指令冲突，无条件以本轮最新指令为准，遵守只读锁与可写范围。';
         if (task === 'copilot:clarify')
             return common + ' 只复述理解，列出前提和最多四个澄清问题。返回 {"understanding":"作者意图","scopeNote":"实际读到的范围","assumptions":[],"questions":[{"question":"问题","hint":"可选提示","options":["快捷选项"]}]}。无需提问时用空数组。严禁返回建议、操作或其他字段。';
         return common + ' lockedCardFields 和 lockedEntryIds 标记的栏位、条目只读，可引用以保持一致，禁止修改或删除。 返回 {"summary":"修改概述","suggestions":[]}。每项只做一个操作，必须有 sources 数组，逐字引用一处或多处原文：{"target":"character|book|entry","id":"原编号","field":"原栏位","quote":"原文"}。空书首次新增可引用书名或空白简介。' +
@@ -5218,6 +5317,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['遵循该作品创作共识记忆','Use this work’s creation memory','この作品の創作メモに従う','Учитывать договорённости по этому произведению','이 작품의 창작 합의 기억 따르기','ใช้ข้อตกลงการสร้างสรรค์ของผลงานนี้'],
     ['AI 写作助手','AI writing assistant','AI 執筆アシスタント','ИИ-помощник автора','AI 글쓰기 도우미','ผู้ช่วยเขียน AI'],
     ['全选常用栏位','Select all writing fields','執筆欄をすべて選択','Выбрать все поля текста','일반 작성 필드 모두 선택','เลือกช่องงานเขียนทั้งหมด'],
     ['允许同时修改世界书','Allow edits to the reference book','参考ブックの編集も許可','Разрешить правки справочной книги','참고 월드북도 수정 허용','อนุญาตให้แก้หนังสือโลกอ้างอิงด้วย'],
@@ -5239,6 +5339,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ['不选用','None','使用しない','Не выбрано','선택 안 함','ไม่เลือก'],
   ];
   root.TAI18n?.add(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'editor.greetingNumber':row(['备用开场 #{index}','Alternate greeting #{index}','別の挨拶 #{index}','Другой вариант приветствия №{index}','대체 첫 인사 #{index}','คำทักทายสำรอง #{index}']),
     'copilot.limit':row(['超过单次 350,000 字符上限，请缩小发送范围。','The request exceeds 350,000 characters. Reduce the sending scope.','1 回の上限 350,000 文字を超えています。送信範囲を縮めてください。','Превышен предел в 350 000 символов. Уменьшите объём отправки.','요청 한도인 350,000자를 초과했습니다. 전송 범위를 줄이세요.','เกินขีดจำกัด 350,000 อักขระต่อคำขอ โปรดลดขอบเขตการส่ง']),
     'copilot.fieldCount':row(['可修改栏位 · {count} 个','Editable fields · {count}','編集可能な欄 · {count} 件','Доступно полей для правки · {count}','수정 가능 필드 · {count}개','ช่องที่แก้ได้ · {count} ช่อง']),
   });
@@ -5316,7 +5417,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return {...s,cardId:cardPage?s.id:s.peer,bookId:cardPage?s.peer:s.id};
   }
   function round(s){
-    const extra={};
+    const extra=s.useMemory && s.memory ? {sessionMemoryDigest:structuredClone(s.memory)} : {};
     if(s.confirmation){
       const p=s.confirmation;
       extra.clarifications=root.TAPairReview.confirm(p.result,p.answers || [],p.correction || '');
@@ -5388,7 +5489,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const details=get('[data-ref-included]');details.hidden=!book;
     get('[data-ref-notice]').textContent=prepared.overLimit?tr('ref.limit',{count:stats.fitEntries}):
       s.mode==='auto' && stats.omitted?tr('ref.omitted',{count:stats.omitted}):book && !stats.omitted?tr('完整参考'):'';
-    const busy=!!s.controller || s.saving;
+    const busy=!!s.controller || s.saving || !!s.memoryRead;
     for(const el of drawer.querySelectorAll('[data-copilot-action],[data-pair-confirm],[data-copilot-refine]')){
       const revise=el.dataset.copilotAction!=='clarify';
       el.disabled=busy || prepared.overLimit || revise && s.page==='character' && !s.cardFields.length && s.bookRange==='none' ||
@@ -5457,7 +5558,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       el.dataset.refIncluded!==undefined?'[data-ref-included]':null).filter(Boolean);
     const scroll=body.scrollTop,focus=document.activeElement;
     const attribute=body.contains(focus) && Array.from(focus.attributes).find(a=>/^data-(copilot-|ref-book-mode|ref-entry)/.test(a.name));
-    body.innerHTML='<fieldset data-copilot-options>'+options(s,book)+'</fieldset>'+
+    body.innerHTML='<fieldset data-copilot-options>'+options(s,book)+
+      '<label class="check"><input type="checkbox" data-copilot-memory '+(s.useMemory?'checked':'')+'>'+label('遵循该作品创作共识记忆')+'</label>'+
+      (s.useMemory && !s.memoryRead ? s.memory ?
+        '<details data-copilot-digest><summary>'+label('本次发送的创作记忆')+'</summary><pre data-no-translate>'+
+          esc([s.memory.toneAndGenre,...s.memory.lockedFacts,...s.memory.rejectedDirections,...s.memory.acceptedSummary].filter(Boolean).join('\n'))+'</pre></details>' :
+        '<p class="help" role="status">'+label('当前作品没有创作共识记忆。')+'</p>' : '')+'</fieldset>'+
       '<section data-copilot-scope><h3>'+label('本次发给 AI 的参考资料')+'</h3><p data-ref-card></p>'+scopeControls(s,book)+
       '<p data-ref-count></p><p data-ref-targets></p><details data-ref-included><summary>'+label('查看本次包含的参考条目')+
       '</summary><ul></ul></details><p data-ref-notice role="status"></p></section>'+
@@ -5480,7 +5586,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   async function send(intent,only){
     const s=session;
-    if(!drawer || s.controller || s.saving)return;
+    if(!drawer || s.controller || s.saving || s.memoryRead)return;
     const {input,overLimit}=prepare(s,only);
     if(overLimit){paintScope();return;}
     const task='copilot:'+intent,guard=core().capture(lib(),core().works(input)),controller=new AbortController();
@@ -5541,8 +5647,24 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     else if(el.matches('[data-copilot-apply-checked]'))write(false,s.plan.operations.filter(o=>!o.rejected && !o.applied && !s.unchecked.has(o.key)).map(o=>o.key));
     else if(el.matches('[data-copilot-undo]'))write(true);
   }
-  function handleChange(event){
+  async function handleChange(event){
     const el=event.target,s=session;
+    if(el.matches('[data-copilot-memory]')){
+      invalidate(s);
+      s.useMemory=el.checked;s.memory=null;s.memoryRead=null;
+      if(!s.useMemory){render();return;}
+      const read=s.memoryRead=root.TACreationSessions.exportMemoryDigestFor(s.page,s.id);
+      paintScope();
+      try{
+        const digest=await read;
+        if(session===s && read===s.memoryRead)s.memory=digest;
+      }catch(error){
+        if(session===s && read===s.memoryRead){s.useMemory=false;showError(s,error);}
+      }finally{
+        if(session===s && read===s.memoryRead){s.memoryRead=null;render();}
+      }
+      return;
+    }
     if(el.matches('[data-copilot-check]')){
       const key=el.closest('article').dataset.copilotOperation;
       if(el.checked)s.unchecked.delete(key);else s.unchecked.add(key);
@@ -5600,7 +5722,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function close(restore=true){
     if(!drawer)return;
     const panel=drawer,wasHeader=opener?.closest('.ws-editor-heading');
-    session?.controller?.abort();if(session)session.controller=null;
+    session?.controller?.abort();
+    if(session){session.controller=null;session.useMemory=false;session.memory=null;session.memoryRead=null;}
     drawer=null;observer?.disconnect();cancelAnimationFrame(scopeFrame);scopeFrame=0;
     document.removeEventListener('keydown',escape);document.removeEventListener('input',leftInput);document.removeEventListener('change',leftInput);
     panel.parentElement.classList.remove('copilot-open');panel.inert=true;panel.removeAttribute('id');panel.removeAttribute('data-copilot-drawer');panel.dataset.closing='';
@@ -5618,6 +5741,29 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const phrases=[
     ["请将图片放入对话消息中，系统指令仅支持文字。","Attach the image to a conversation turn. System instructions accept text only.","画像は会話のメッセージに添付してください。システム指示はテキストのみ対応しています。","Прикрепите изображение к сообщению диалога. Системные инструкции поддерживают только текст.","이미지는 대화 메시지에 첨부하세요. 시스템 지침에는 텍스트만 사용할 수 있습니다.","โปรดแนบภาพในข้อความสนทนา คำสั่งระบบรองรับเฉพาะข้อความ"],
     ["立绘反推设定","Create card from portrait","立ち絵から設定を作成","Создать описание по портрету","일러스트로 설정 만들기","สร้างข้อมูลการ์ดจากภาพตัวละคร"],
+    ["看图反推生图提示词","Extract prompts from an image","画像から生成プロンプトを抽出","Составить запросы по изображению","이미지에서 생성 프롬프트 추출","ถอดพรอมต์สร้างภาพจากรูป"],
+    ["精准外貌与穿搭档案拆解","Describe appearance and clothing","外見と衣装の詳細を抽出","Подробное описание внешности и одежды","외모와 의상 상세 분석","วิเคราะห์รูปลักษณ์และการแต่งกายโดยละเอียด"],
+    ["从图片拆解外貌与穿搭档案","Create an appearance reference from an image","画像から外見と衣装の資料を作成","Создать справку о внешности и одежде по изображению","이미지로 외모와 의상 자료 만들기","สร้างข้อมูลอ้างอิงรูปลักษณ์และการแต่งกายจากภาพ"],
+    ["图文一致性核对","Compare portrait with description","立ち絵と説明の整合性を確認","Сверить портрет с описанием","일러스트와 설명 대조","ตรวจความสอดคล้องของภาพกับคำบรรยาย"],
+    ["本次发送的角色描述","Character description to send","今回送信するキャラクター説明","Описание персонажа для отправки","이번에 전송할 캐릭터 설명","คำบรรยายตัวละครที่จะส่งครั้งนี้"],
+    ["请先填写角色描述，再核对立绘。","Add a character description before comparing the portrait.","立ち絵を確認する前にキャラクター説明を入力してください。","Перед сверкой с портретом заполните описание персонажа.","일러스트를 대조하려면 캐릭터 설명을 먼저 입력하세요.","โปรดกรอกคำบรรยายตัวละครก่อนตรวจเทียบกับภาพ"],
+    ["画风与复现要点","Style and rendering notes","画風と再現のポイント","Стиль и особенности воспроизведения","화풍과 재현 요점","รูปแบบภาพและจุดสำคัญในการวาดซ้ำ"],
+    ["外貌锁定锚点","Distinctive visual traits","外見の決め手","Отличительные черты","외모의 핵심 특징","ลักษณะเด่นที่ควรรักษาไว้"],
+    ["填入正负向提示词","Fill both prompt fields","正負のプロンプトを入力","Подставить оба запроса","긍정·부정 프롬프트 채우기","กรอกพรอมต์ทั้งสองช่อง"],
+    ["外貌参考档案","Appearance reference","外見資料","Справка о внешности","외모 참고 자료","ข้อมูลอ้างอิงรูปลักษณ์"],
+    ["标记为原文直插块","Insert this passage verbatim","原文のまま挿入する","Вставлять текст без изменений","원문 그대로 삽입","แทรกข้อความตามต้นฉบับ"],
+    ["存为外貌参考档案","Save as appearance reference","外見資料として保存","Сохранить как справку о внешности","외모 참고 자료로 저장","บันทึกเป็นข้อมูลอ้างอิงรูปลักษณ์"],
+    ["填入角色卡描述","Add to card description","カードの説明に追加","Добавить в описание карточки","카드 설명에 추가","เพิ่มลงในคำบรรยายการ์ด"],
+    ["填入外貌档案前","Before adding appearance details","外見資料の反映前","До добавления описания внешности","외모 자료 추가 전","ก่อนเพิ่มข้อมูลรูปลักษณ์"],
+    ["图文相符","Matches","一致","Совпадает","일치","ตรงกัน"],
+    ["图文冲突","Conflict","矛盾","Несоответствие","불일치","ขัดแย้งกัน"],
+    ["画面未能确认","Not visible in the image","画像では確認できません","На изображении не видно","이미지에서 확인 불가","ภาพไม่ชัดพอที่จะยืนยัน"],
+    ["画面观察","Visible in the image","画像での観察","Что видно на изображении","이미지 관찰 결과","สิ่งที่เห็นในภาพ"],
+    ["修订建议","Suggested revision","修正案","Предлагаемая правка","수정 제안","ข้อเสนอแนะในการแก้ไข"],
+    ["发给协同精修改卡文","Send to joint review to revise the card","共同推敲でカード文を見直す","Отправить текст карточки на совместную правку","공동 교정으로 보내 카드 수정","ส่งข้อความการ์ดไปแก้ไขในหน้าตรวจร่วม"],
+    ["带修正词去绘卷重绘立绘","Redraw in Image Studio with corrections","修正内容をイラスト工房に送って描き直す","Перерисовать портрет в мастерской с уточнениями","수정 문구를 그림 공방에 보내 다시 그리기","วาดใหม่ในสตูดิโอภาพพร้อมข้อความแก้ไข"],
+    ["按以下图文差异核对角色描述，未能确认的细节保留原文。","Review the character description against these differences. Keep the original wording for details the image cannot confirm.","以下の相違点に沿ってキャラクター説明を見直し、画像で確認できない箇所は原文を維持してください。","Сверьте описание с этими расхождениями. Сохраните исходный текст там, где изображение не даёт ответа.","다음 차이점을 바탕으로 캐릭터 설명을 확인하고 이미지에서 확인할 수 없는 세부 사항은 원문을 유지하세요.","ตรวจคำบรรยายตามข้อแตกต่างต่อไปนี้และคงข้อความเดิมในส่วนที่ภาพยืนยันไม่ได้"],
+    ["按角色描述还原以下外貌细节。","Render these details as described on the character card.","キャラクター説明に沿って以下の外見の細部を再現してください。","Воспроизведите эти черты внешности по описанию персонажа.","캐릭터 설명에 따라 다음 외모 특징을 재현하세요.","วาดรายละเอียดรูปลักษณ์ต่อไปนี้ตามคำบรรยายตัวละคร"],
     ["长文本拆卡","Extract cards from text","長文からカードを抽出","Извлечь карточки из текста","긴 글에서 카드 추출","แยกการ์ดจากข้อความยาว"],
     ["立绘反推前","Before portrait analysis","立ち絵からの設定反映前","До применения описания по портрету","일러스트 설정 적용 전","ก่อนใช้ข้อมูลจากภาพตัวละคร"],
     ["长文本拆卡前","Before text extraction","長文からの抽出反映前","До применения извлечённых данных","긴 글 추출 결과 적용 전","ก่อนใช้ข้อมูลที่แยกจากข้อความ"],
@@ -5932,7 +6078,252 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     });
     if (originalUrl) load(originalUrl,asset.name,true);
   }
-  root.TAVisionCardPanel={open};
+  const titles={prompt:'看图反推生图提示词',appearance:'精准外貌与穿搭档案拆解',consistency:'图文一致性核对'};
+  const states={match:'图文相符',conflict:'图文冲突',missing_in_image:'画面未能确认'};
+  const identity=()=>root.TALibraryDB.identity();
+  function openTool(kind,options) {
+    const {opener,card,onSaved,onApply,onRedraw}=options;
+    const ui=root.TAUI, store=root.TAStore, model=root.NIJANModel, core=root.TAVisionCard;
+    const {label,authored}=root.TAExtractPanel, {t}=ui, owner=identity(), route=ui.state.route;
+    const prompt=kind==='prompt', appearance=kind==='appearance', consistency=kind==='consistency';
+    const task='vision:'+kind, original=card && structuredClone(card);
+    const avatar=original && store.byId(ui.state.lib.assets,original.avatarAssetId);
+    const portrait=avatar?.dataUrl;
+    const context=prompt?{providerId:options.providerId,model:options.model}:consistency?{description:original?.description}:{};
+    const dialog=document.createElement('dialog');
+    dialog.className='publication-dialog extract-dialog vision-tool';
+    dialog.dataset.vision=kind;
+    dialog.setAttribute('aria-label',t(titles[kind]));
+    const button=(id,key,primary=false)=>'<button type="button" class="btn'+(primary?' btn-primary':'')+
+      '" data-x="'+id+'">'+label(key)+'</button>';
+    dialog.innerHTML='<header><h2>'+label(titles[kind])+'</h2>'+button('close','关闭')+'</header>'+
+      '<fieldset class="extract-input studio-stack" data-x="form">'+
+      (original?'<strong data-no-translate>'+authored(original.name)+'</strong>':'')+
+      (prompt?'<small data-no-translate>'+authored(core.toolInput(task,context).engine)+'</small>':'')+
+      (consistency?'<details><summary>'+label('本次发送的角色描述')+'</summary><pre data-no-translate>'+
+        authored(original?.description)+'</pre></details>':'')+
+      '<div class="extract-image-row"><img data-x="image" alt="'+label('本次发送的图片')+'" hidden>'+
+      '<div class="studio-stack"><div class="extract-actions" data-x="sources">'+button('file','选择本地图片')+'</div>'+
+      '<span data-x="filename" data-no-translate></span><p class="studio-spec" data-x="size"></p>'+
+      '<p class="help">'+label('临时选图仅用于本次分析。')+'</p></div></div></fieldset>'+
+      '<p data-x="hint" class="help" aria-live="polite"></p><div class="extract-actions">'+
+      button('run','生成预览',true)+button('stop','停止')+'</div>'+
+      '<p role="status" data-x="status"></p><section data-x="review" hidden>'+
+      '<div class="studio-stack" data-x="items"></div><div class="extract-actions" data-x="actions"></div></section>';
+    const get=key=>dialog.querySelector('[data-x="'+key+'"]');
+    const review=get('review'), items=get('items'), actions=get('actions');
+    let profileId=options.profileId ?? '', image, generation=0, loading=false, assetSource=false, controller, saving=false;
+    const picker=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;invalidate();}});
+    get('form').prepend(picker);
+    const mounted=()=>dialog.open && dialog.isConnected;
+    function check() {
+      if (!mounted() || owner!==identity() || route!==ui.state.route || (opener && !opener.isConnected) ||
+          (assetSource && store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==portrait))
+        throw new Error('sync.staleWork');
+      options.check?.();
+      if (original) return root.TAExtractFields.current(ui.state.lib.characters,original);
+    }
+    async function ready() {
+      check();
+      await root.TAImageClient.assertLibrary(owner);
+      return check();
+    }
+    function problem() {
+      if (consistency && !original?.description?.trim()) return '请先填写角色描述，再核对立绘。';
+      if (loading) return '正在读取立绘…';
+      if (!image) return '请选择一张立绘开始分析。';
+      return '';
+    }
+    function refresh() {
+      const hint=problem(), configured=model.configured(profileId), busy=saving || !!controller;
+      get('hint').textContent=[!configured && t('先在设置里连接，并选一个模型。'),hint && t(hint)].filter(Boolean).join(' ');
+      get('form').disabled=busy; get('run').disabled=busy || !configured || !!hint;
+      get('stop').hidden=!controller; get('close').disabled=saving; review.inert=busy;
+    }
+    function invalidate() {
+      get('status').textContent=''; review.hidden=true;
+      items.replaceChildren(); actions.replaceChildren(); refresh();
+    }
+    function report(error) {
+      const changed=['sync.staleWork','library-changed','library-revision'].includes(error.code || error.message);
+      if (mounted()) get('status').textContent=t(changed?'sync.staleWork':error.message);
+    }
+    async function load(source,name,asset=false) {
+      const revision=++generation;
+      assetSource=asset; image=null; loading=true;
+      get('image').hidden=true; get('image').removeAttribute('src');
+      get('filename').textContent=name || ''; get('size').textContent=''; invalidate();
+      try {
+        const prepared=await prepare(source);
+        if (revision!==generation || !mounted()) return;
+        image=prepared; get('image').src=image.url; get('image').hidden=false;
+        get('size').textContent=t('extract.imageSize',image);
+      } catch { if (revision===generation) report(new Error(invalid)); }
+      finally { if (revision===generation && mounted()) {loading=false;refresh();} }
+    }
+    get('file').onclick=async()=>{
+      const file=await ui.pickFile(accept);
+      if (file && mounted() && !get('form').disabled) load(file,file.name);
+    };
+    function control(host,key,title,handler,primary=false) {
+      const node=document.createElement('button');
+      node.type='button'; node.className='btn'+(primary?' btn-primary':''); node.dataset.x=key;
+      node.textContent=t(title); node.onclick=handler; host.append(node); return node;
+    }
+    function addText(host,tag,content,raw=false) {
+      const node=document.createElement(tag);
+      if (raw) node.dataset.noTranslate='';
+      node.textContent=raw?content:t(content); host.append(node); return node;
+    }
+    function showText(host,key,content) {
+      const section=document.createElement('div');
+      addText(section,'small',key); addText(section,'pre',content,true); host.append(section);
+    }
+    function action(key,title,handler,primary=false) {
+      return control(actions,key,title,async()=>{
+        if (!mounted() || saving || controller || review.hidden) return;
+        saving=true; refresh();
+        try {
+          const live=await ready(), after=await handler(live);
+          dialog.close();
+          await after?.();
+        } catch (error) {
+          if (mounted()) report(error);
+          else ui.toast(t(error.message),{kind:'warning'});
+        } finally {saving=false; if (mounted()) refresh();}
+      },primary);
+    }
+    function promptResult(result) {
+      showText(items,'正向提示词',result.positivePrompt);
+      showText(items,'负向提示词',result.negativePrompt);
+      showText(items,'画风与复现要点',result.styleNotes);
+      if (result.appearanceAnchors.length) showText(items,'外貌锁定锚点',result.appearanceAnchors.join(' · '));
+      action('apply','填入正负向提示词',()=>{onApply(result);},true);
+    }
+    function appearanceResult(result) {
+      const {appearanceText,summary,tags}=result;
+      addText(items,'strong',summary,true);
+      const block=addText(items,'pre',appearanceText,true); block.dataset.appearanceText='';
+      if (tags.length) addText(items,'small',tags.join(' · '),true);
+      const field=addText(items,'label','档案标题'); field.className='field';
+      const title=document.createElement('input');
+      title.dataset.x='title'; title.dataset.noTranslate=''; title.maxLength=255;
+      title.value=ui.safeName([original?.name || summary,t('外貌参考档案')].join(' · ').replace(/\s+/g,' '));
+      field.append(title);
+      const option=addText(items,'label','标记为原文直插块'); option.className='check';
+      const pin=document.createElement('input'); pin.type='checkbox'; pin.dataset.x='verbatim'; option.prepend(pin);
+      action('save-reference','存为外貌参考档案',async()=>{
+        const lib=ui.state.lib, verbatim=pin.checked;
+        const doc=root.TAWritingReferences.fromText(title.value,appearanceText,'appearance');
+        Object.assign(doc,{tags,summary},verbatim?{priority:'verbatim',targetSlot:'card:description'}:{});
+        const {next,changed}=root.TAWritingSourceSession.updateDocuments(lib.writingReferences || [],[{doc,category:'appearance'}]);
+        // There is no previous version to snapshot for an additive document.
+        await root.TAHistory.commitWorks({...lib,writingReferences:next},[]);
+        return async()=>{
+          if (owner!==identity()) return;
+          await onSaved?.(changed[0],verbatim);
+          ui.toast(t('writing.saved',{count:1}),{kind:'success'});
+        };
+      },true);
+      if (!original && !ui.state.lib.characters.length) return;
+      let target=original;
+      const before=document.createElement('div'); before.className='studio-stack';
+      const fill=action('apply','填入角色卡描述',async()=>{
+        const lib=ui.state.lib, live=root.TAExtractFields.current(lib.characters,target);
+        const patch=root.TAExtractFields.patch(live,{description:appearanceText},{description:{mode:'append'}});
+        if (!patch.description) throw new Error('只读锁已开启');
+        const updated={...live,...patch,updatedAt:new Date().toISOString()};
+        await root.TAHistory.commitWorks({...lib,characters:lib.characters.map(row=>store.sameId(row.id,live.id)?updated:row)},
+          [['characters',target]],{reason:'填入外貌档案前',historyRequired:true,recordChanges:true});
+        return ()=>{ui.renderStage();ui.toast(t('已应用所选内容'),{kind:'success'});};
+      });
+      function previewTarget() {
+        const locked=root.TAFormats.lockedFields(target?.lockedFields).includes('description');
+        fill.disabled=!target || locked; before.replaceChildren();
+        if (locked) addText(before,'strong','只读锁已开启');
+        else if (target?.description) {
+          showText(before,'原稿',target.description);
+          addText(before,'small','追加到原内容末尾');
+        }
+      }
+      if (!original) {
+        const destination=addText(items,'label','角色卡目标'); destination.className='field';
+        const select=document.createElement('select'); select.dataset.x='target';
+        const cards=ui.state.lib.characters, dup=root.TAWorkRelations.duplicateNames(cards);
+        select.add(new Option(t('不选用'),''));
+        for (const row of cards) {
+          const choice=new Option(root.TAWorkPage.itemLabel(row,dup),row.id); choice.dataset.noTranslate=''; select.add(choice);
+        }
+        select.onchange=()=>{target=structuredClone(store.byId(cards,select.value));previewTarget();};
+        destination.append(select);
+      }
+      items.append(before); previewTarget();
+    }
+    function consistencyResult({summary,findings}) {
+      addText(items,'strong',summary,true);
+      const discrepancies=findings.filter(row=>row.status!=='match');
+      for (const row of [...discrepancies,...findings.filter(row=>row.status==='match')]) {
+        const hit=document.createElement('article'); hit.className='vision-finding'; hit.dataset.status=row.status;
+        addText(hit,'strong',states[row.status]); addText(hit,'b',row.dimension,true);
+        showText(hit,'角色描述',row.cardText); showText(hit,'画面观察',row.imageObservation);
+        if (row.suggestion) showText(hit,'修订建议',row.suggestion);
+        items.append(hit);
+      }
+      if (!discrepancies.length) return;
+      action('pair','发给协同精修改卡文',()=>()=>{
+        const note=[t('按以下图文差异核对角色描述，未能确认的细节保留原文。'),summary,...discrepancies.map(row=>
+          [t(states[row.status]),row.dimension,row.cardText,row.imageObservation,row.suggestion].join(' · '))].join('\n');
+        root.TAImageStudioPanel.close();
+        root.NIJANStudio.openPair('character',original.id,{note});
+      },true);
+      action('redraw','带修正词去绘卷重绘立绘',()=>()=>{
+        const correction=[t('按角色描述还原以下外貌细节。'),...discrepancies.map(row=>row.dimension+' · '+row.cardText)].join('\n');
+        if (onRedraw) onRedraw(correction);
+        else root.TAImageStudioPanel.open({mode:'character',targetId:original.id,opener,prompt:correction});
+      });
+    }
+    get('run').onclick=async()=>{
+      if (controller || saving || problem() || !model.configured(profileId)) return;
+      const request=controller=new AbortController(), {signal}=request;
+      invalidate(); get('status').textContent=t('正在等待模型…');
+      try {
+        await ready(); signal.throwIfAborted();
+        const {mimeType,data,width,height}=image;
+        const result=await model.runTask(task,context,{profileId,images:[{mimeType,data,width,height}],signal});
+        signal.throwIfAborted(); await ready(); signal.throwIfAborted();
+        if (prompt) promptResult(result);
+        else if (appearance) appearanceResult(result);
+        else consistencyResult(result);
+        review.hidden=false; get('status').textContent=''; review.scrollIntoView({block:'nearest'});
+      } catch (error) { if (!signal.aborted) report(error); }
+      finally {controller=null; if (mounted()) refresh();}
+    };
+    get('stop').onclick=()=>{controller?.abort(); get('status').textContent=t('已停止，原稿已保留。');};
+    get('close').onclick=()=>dialog.close();
+    dialog.oncancel=event=>{if (saving) event.preventDefault();};
+    function connection() {if (mounted()) {root.TAProfilePicker.refresh(picker,profileId);refresh();}}
+    dialog.onclose=()=>{
+      controller?.abort(); root.removeEventListener('quilvori-credential-status',connection);
+      dialog.remove();
+      if (opener?.isConnected && document.activeElement===document.body) opener.focus({preventScroll:true});
+    };
+    dialog.onkeydown=event=>event.stopPropagation();
+    document.body.append(dialog); dialog.showModal();
+    root.addEventListener('quilvori-credential-status',connection); model.ready.then(connection);
+    const choices=[...(options.sources || [])];
+    if (portrait) choices.push({dataUrl:portrait,name:avatar.name,label:'用当前头像',asset:true});
+    const initial=choices.find(source=>!source.manual);
+    for (const [index,source] of choices.entries()) {
+      const select=()=>load(source.dataUrl,source.name,source.asset);
+      control(get('sources'),'source-'+index,source.label,select);
+      if (source===initial) select();
+    }
+    refresh(); return dialog;
+  }
+  root.TAVisionCardPanel={open,
+    openPrompt:options=>openTool('prompt',options),
+    openAppearance:options=>openTool('appearance',options),
+    openConsistency:options=>openTool('consistency',options)};
 })(globalThis);
 (function(root) {
   'use strict';

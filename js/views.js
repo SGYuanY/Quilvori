@@ -89,7 +89,9 @@
         <nav aria-label="${esc(tr('新手上手指南'))}">${[
           ['studio.html?tool=create-kit','新建一套完整角色卡'],['regex.html?tool=status-builder','搭建花式状态栏'],
           ['characters.html?tool=lore-extractor','长文本一键拆卡'],['characters.html?tool=publish-kit','打包发卡与宣传图'],
-        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}</nav>
+        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}
+          <button type="button" data-collection-image aria-haspopup="dialog">${esc(tr('AI 绘卷与批量表情'))} ${icon('arrow')}</button>
+        </nav>
       </details>
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
@@ -99,6 +101,8 @@
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
     const guide=host.querySelector('[data-starter-guide]');
+    const images=guide.querySelector('[data-collection-image]');
+    images.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener:images});
     guide.ontoggle=()=>{if(guide.isConnected && root.TAI18n.prefs.hideStarterGuide===guide.open)root.TAI18n.save({hideStarterGuide:!guide.open});};
     const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
     syncButton.textContent=tr('overview.title');
@@ -112,7 +116,7 @@
         const character = kind === 'character', name = root.TAIntegrityPanel.displayName(item);
         const imageId=character ? item.avatarAssetId : item.coverAssetId;
         const avatar=imageId!=null && imageId!=='' && assetsById.get(String(imageId));
-        const recent = character && latest?.id === item.id;
+        const recent = character && Store.sameId(latest?.id,item.id);
         const author = root.TAResourceSource.clean(item.source)?.author.name ||
           (typeof item.creator === 'string' ? item.creator.trim() : '');
         const title = esc(name), id = esc(item.id);
@@ -130,6 +134,10 @@
           <div class="collection-caption"><button type="button" class="collection-pin" data-collection-pin="${id}" data-collection-type="${kind}" aria-pressed="${pinned}" aria-label="${pinAction} · ${title}" title="${pinAction}">${icon('pin')}</button><span class="collection-category">${tr(character ? '角色卡' : '世界书')}${recent ? `<span class="collection-recent">${tr('最近编辑')}</span>` : ''}</span><h3 data-no-translate>${title}</h3>${identity ? `<small class="work-page-id" data-no-translate>${esc(identity)}</small>` : ''}<p>${author ? `<span data-no-translate>${esc(author)}</span>` : character ? tr('未署名') : `${(item.entries || []).length} ${tr('条设定')}`}</p>${character && item.tags?.length ? `<div class="collection-tags" data-no-translate>${item.tags.slice(0,2).map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}</div>
         </article>`;
       }).join('') || `<div class="collection-empty"><img src="img/emblem-small.svg" alt=""><h3>${tr(collection.length ? '没有找到这件藏品' : '收藏从这里开始')}</h3><p>${tr(collection.length ? '换个关键词，或看看其他分类。' : '导入角色卡或世界书，也可以写下你的第一份作品。')}</p><div class="row">${collection.length ? `<button type="button" class="btn" data-collection-reset>${tr('清除筛选')}</button>` : `<button type="button" class="btn" data-collection-import="card">${tr('导入角色卡')}</button><button type="button" class="btn" data-collection-import="book">${tr('导入世界书')}</button>`}</div></div>`;
+      grid.querySelectorAll('.collection-caption').forEach((caption,index)=>{
+        const {kind,item}=items[index];
+        root.TACreationSessionsPanel.workLink(caption,kind==='character'?'character':'world',item.id);
+      });
     });
     const paint = (reset = false,reveal) => {
       const term = prefs.query.trim().toLocaleLowerCase();
@@ -1541,6 +1549,7 @@
       <button type="button" class="btn btn-danger" id="backup-clear">清空库</button>
       ${hint('导出一份带日期的 JSON。恢复时可把文件拖进来，再选替换或合并。')}
     </div>
+    ${root.TALibraryDB.database()?`<label class="check"><input type="checkbox" data-backup-sessions>${UI.esc(UI.t('同时备份创作会话和记忆'))}</label>`:''}
     <p class="help" id="backup-note">${UI.esc((lib.settings && lib.settings.backupNote) || '')}</p>
     <div class="paper">
       <p class="eyebrow">LIBRARY</p>
@@ -1612,6 +1621,13 @@
           const note=document.createElement('p');note.textContent=UI.t('此旧版备份只含作品。已有的草稿、版本历史和模型返回记录将保留。');
           content.prepend(note);
         }
+        const restoreSessions=document.createElement('input');
+        if(session.summary.sessionCount!==undefined){
+          const choice=document.createElement('label');choice.className='check';
+          restoreSessions.type='checkbox';restoreSessions.dataset.restoreSessions='';
+          choice.append(restoreSessions,UI.t('恢复备份中的创作会话和记忆')+' · '+session.summary.sessionCount);
+          content.prepend(choice);
+        }
         const warning=root.TABackupRehearsalPanel.replaceWarning(replaceLoss);
         const trashNote=document.createElement('p');trashNote.className='help';trashNote.textContent=UI.t('trash.resetWarning');
         content.prepend(trashNote);
@@ -1644,6 +1660,7 @@
         if(pageNote.isConnected)pageNote.before(progress);
         const {candidate,expectedState,hints,token}=await session.resolve(answer,review?.choices);
         session.close();progress.remove();
+        if(expectedState && !restoreSessions.checked)delete expectedState.creationSessions;
         const transfer=expectedState?root.TAWorkBackup.transfer({token},expectedState,answer):undefined;
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});
@@ -1674,16 +1691,19 @@
       paintBackupExport(exportButton);
       try{
         let packet;
+        const includeSessions=!!stage.querySelector('[data-backup-sessions]')?.checked;
         if(root.TALibraryDB.database()){
           try{
             if(await UI.flush()){
-              const snapshot=await root.TALibraryDB.workingState(true);
+              if(includeSessions && await root.NIJANStudio.flushPersist()===false)throw Error('保存当前会话失败，请重试。');
+              const snapshot=await root.TALibraryDB.workingState(true,false,{includeSessions});
               packet=F.backupOf(snapshot.library,snapshot.state,snapshot.syncHints);
             }else{
               const proceed=await UI.ask({title:'当前改动尚未写入',body:'可将当前窗口的作品和设备中已保存的工作记录导出到同一文件。',
                 actions:[{id:'export',label:'导出当前窗口'},{id:'cancel',label:'取消'}]});
               if(proceed!=='export')return;
-              const library=structuredClone(UI.state.lib),snapshot=await root.TALibraryDB.workingState(false,true);
+              if(includeSessions && await root.NIJANStudio.flushPersist()===false)throw Error('保存当前会话失败，请重试。');
+              const library=structuredClone(UI.state.lib),snapshot=await root.TALibraryDB.workingState(false,true,{includeSessions});
               packet=F.backupOf(library,snapshot.state,snapshot.syncHints);
             }
           }catch(error){

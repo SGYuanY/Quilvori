@@ -69,7 +69,6 @@ function createStudioRenderer(ctx) {
     const pairMode=s.mode==="pair", panel=s.mode==="context"?'assembler':s.mode==="playtest"?'playtest':'';
     return `<header class="ws-studio-heading"><div><h2>${UI().t(panel ? panel+'.tab' : pairMode ? 'pair.title' : s.mode === 'create' ? '先写个大概 💭' : s.mode === 'review' ? '查查有没有矛盾 🔎' : '想改哪儿？')}</h2><p>${UI().t(panel ? panel+'.about' : pairMode ? 'pair.about' : s.mode === 'create' ? '人物、背景，或者一段还没成形的想法，都可以。' : s.mode === 'review' ? '对照你选的卡和世界书，把说不通的地方找出来。' : '左边选内容，右边说要求。改完先看稿，再决定用不用。')}</p></div></header>
       <div class="ai-panel-heading"><div class="ai-mode-tabs" role="tablist" aria-label="AI 工作模式">${[
-        ["edit", "修改已有"],
         ["pair", UI().t("pair.title")],
         ["create", "新建创作"],
         ["review", "检查逻辑"],
@@ -89,8 +88,9 @@ function createStudioRenderer(ctx) {
     stage.querySelectorAll("[data-mode]").forEach(
       (button) =>
         (button.onclick = () => {
-          s.allowClear = false;
+          flushPersist();s.allowClear = false;
           s.mode = button.dataset.mode;
+          if(s.mode==='pair' && s.project?.status==='adopted' && !s.continuing && !s.refineProject && !ctx.controller)return continueProject(s);
           if(s.mode==='pair' && !ctx.controller)s.status='';
           persist();
           refresh();
@@ -154,13 +154,13 @@ function createStudioRenderer(ctx) {
       return;
     }
     const logWasOpen=stage.querySelector('.ai-task-log')?.open || false;
-    const oldTargets=stage.querySelector('.ai-target-list');
+    const oldTargets=stage.querySelector('.ai-editor-grid .ai-target-list');
     const targetScroll=oldTargets?.scrollTop || 0;
     const targetControl=oldTargets?.contains(document.activeElement) ? document.activeElement : null;
     const pairMode=s.mode==="pair",
-      pairSelection=pairMode ? root.TAPairReviewPanel.selection(s,lib()) : null,
+      pairSelection=pairMode ? currentPair(s) : null,
       shownPlans=previewPlans(),
-      currentItem = pairMode ? null : current(),
+      currentItem = current(),
       allFields = s.kind === "character" ? AI().CARD_FIELDS : AI().ENTRY_FIELDS;
     if (!Object.prototype.hasOwnProperty.call(allFields, s.focusField))
       s.focusField = s.kind === "character" ? "description" : "content";
@@ -171,8 +171,7 @@ function createStudioRenderer(ctx) {
     const failedRecord=s.status && s.failedRecordId && root.NIJANModel.history().find(row=>row.id===s.failedRecordId);
     const refs=s.mode==='create'?s.creationReferences:s;
     const referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
-    const list = pairMode ? [] :
-      s.kind === "world"
+    const list = s.kind === "world"
         ? (book() && book().entries) || []
         : Object.entries(AI().CARD_FIELDS).map(([key, label]) => ({
             id: key,
@@ -183,16 +182,17 @@ function createStudioRenderer(ctx) {
     const contextChips = `<div class="ws-context"><small>${UI().t('这次只改')}</small>${selectedTargets.slice(0, 6).map((item) => `<button type="button" class="ws-context-chip" data-context-remove="${esc(item.id)}" aria-label="${esc(UI().t('移出本次范围'))}: ${esc(item.comment)}"><span data-no-translate>${esc(item.comment)}</span>${root.TAWorkspace.icon('close')}</button>`).join('')}${selectedTargets.length > 6 ? `<span class="ws-context-empty">+${selectedTargets.length - 6}</span>` : ''}${!selectedTargets.length ? `<span class="ws-context-empty">${UI().t('先在左侧选择修改范围')}</span>` : ''}</div>`;
     stage.innerHTML = `<div class="ai-workbench mode-${s.mode}" data-busy="${s.busy}">${studioHeading(s)}
       <p id="ai-model-details" class="help" data-no-translate hidden></p>
-      <div class="ai-reference-grid" ${pairMode ? "hidden" : ""}>${pairMode ? "" : choice("ai-card-pick", s.mode === "edit" && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${pairMode ? "" : choice("ai-book-pick", s.mode === "edit" && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
-      ${s.mode === "edit" || s.mode === "create" ? '<section class="paper qv-ref-panel" data-ref-scope-panel></section>' : !pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
+      ${pairMode ? '<section class="paper stack ai-pair-panel" data-pair-panel></section>' : ""}
+      <div class="ai-reference-grid">${choice("ai-card-pick", pairMode && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${choice("ai-book-pick", pairMode && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
+      ${pairMode || s.mode === "create" ? '<section class="paper qv-ref-panel" data-ref-scope-panel></section>' : !pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
       <p class="ai-task-status" role="status" id="ai-status">${esc(statusText(s))}</p>${s.sourceLocation ? `<div class="review-location-notice"><span>原文地址：${esc(s.sourceLocation.label)}</span>${s.sourceReport ? '<button type="button" class="btn btn-small" id="ai-return-review">返回检查报告</button>' : ""}</div>` : ""}
       ${failedRecord ? `<div data-failed-recovery></div><button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}
       ${legacyDraft() ? '<div class="row"><p class="help">上个版本的创作草稿已保留，可先导出备份。</p><button class="btn btn-small" type="button" id="ai-export-legacy">导出旧版草稿</button></div>' : ""}
       ${
-        s.mode === "edit"
+        pairMode
           ? `<div class="ai-editor-grid">
         <aside class="paper ai-target-panel"><div class="row"><button type="button" class="btn btn-small ${s.kind === "world" ? "btn-primary" : ""}" data-kind="world">世界书条目</button><button type="button" class="btn btn-small ${s.kind === "character" ? "btn-primary" : ""}" data-kind="character">角色卡栏位</button></div><label class="field"><span class="field-label">查找${s.kind === "world" ? "条目" : "栏位"}</span><input id="ai-target-search" type="search" value="${esc(s.targetQuery)}" placeholder="按名称或正文查找"></label><p class="help">已选 ${checked.length} ${s.kind === "world" ? "条" : "栏"}，可多选。</p><div class="ai-target-list" data-scope="${esc(JSON.stringify([s.kind,s.kind==='world'?s.bookId:s.cardId]))}">${targetRows(list,checked,s.targetQuery)}</div></aside>
-        <section class="paper ai-source-panel"><div class="ai-panel-heading"><h3>${esc(currentItem ? currentItem.item.name || currentItem.item.comment : "原文")}</h3><span class="tag">${s.kind === "world" ? "世界书" : "角色卡"}</span></div><label class="field"><span class="field-label">查看栏位</span><select id="ai-field-pick">${Object.entries(
+        <section class="paper ai-source-panel"><div class="ai-panel-heading"><h3 data-no-translate>${esc(currentItem ? currentItem.item.name || currentItem.item.comment : UI().t("原文"))}</h3><span class="tag">${s.kind === "world" ? "世界书" : "角色卡"}</span></div><label class="field"><span class="field-label">查看栏位</span><select id="ai-field-pick">${Object.entries(
           allFields,
         )
           .map(
@@ -213,12 +213,12 @@ function createStudioRenderer(ctx) {
                 .join("")}</fieldset>`
             : '<p class="help">左侧勾选的栏位允许修改；可选栏位可以留白。</p>'
         }</section>
-        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.busy ? "disabled" : ""} ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise" ${s.busy ? "disabled" : ""}>${esc(UI().t("请 AI 改一版"))}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
+        <section class="paper ai-chat-panel"><h3>${root.TAWorkspace.icon('studio')}和 AI 商量</h3>${contextChips}<p class="help">${s.kind === "world" ? `只改选中的 ${s.entries.length} 条世界书条目` : `只改选中的 ${s.cardFields.length} 个角色卡栏位`}。其他内容用于参考。</p><label class="field"><span class="field-label">这次怎么改</span><textarea id="ai-instruction" data-no-translate rows="5" placeholder="例如：把选中人物的年级改为大三，保留其余经历。">${esc(s.instruction)}</textarea></label><div class="ws-quick-instructions">${[['说自然点', '让表达更自然，保留原意。'], ['补点细节', '补充具体细节，保持设定一致。'], ['删掉重复', '精简重复内容，保留关键信息。']].map(([label, text]) => `<button type="button" data-quick-instruction="${esc(UI().t(text))}">${esc(UI().t(label))}</button>`).join('')}</div><label class="check"><input id="ai-allow-clear" type="checkbox" ${s.busy ? "disabled" : ""} ${s.allowClear ? "checked" : ""}>允许按本次要求清空选中栏位</label><button type="button" class="btn btn-primary" id="ai-revise" ${s.busy ? "disabled" : ""}>${esc(UI().t("请 AI 改一版"))}</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}<div class="ai-conversation">${s.history
           .filter((item) => item.scope === scopeKey())
           .slice(-6)
           .map(
             (item) =>
-              `<div class="ai-conversation-item"><b>${item.role === "user" ? "我的要求" : "任务反馈"}</b><p>${esc(item.text)}</p></div>`,
+              `<div class="ai-conversation-item"><b>${item.role === "user" ? "我的要求" : "任务反馈"}</b><p data-no-translate>${esc(item.text)}</p></div>`,
           )
           .join("")}</div></section>
       </div>`
@@ -226,7 +226,7 @@ function createStudioRenderer(ctx) {
       }
       ${
         s.mode === "create"
-          ? `<div class="ai-creation-grid"><section class="paper ai-create"><label class="field"><span class="field-label">想写什么？</span><textarea id="ai-brief" rows="5" placeholder="人物是谁，故事在哪儿发生？写几句就行，细节可以边聊边补。">${esc(s.brief)}</textarea></label><a class="work-page-link" href="sections.html?part=style">${esc(UI().t("workPage.studioStyle"))}</a><fieldset class="ai-module-choices"><legend>这次写哪些</legend>${Object.entries(
+          ? `<div class="ai-creation-grid"><section class="paper ai-create"><label class="field"><span class="field-label">想写什么？</span><textarea id="ai-brief" data-no-translate rows="5" placeholder="人物是谁，故事在哪儿发生？写几句就行，细节可以边聊边补。">${esc(s.brief)}</textarea></label><a class="work-page-link" href="sections.html?part=style">${esc(UI().t("workPage.studioStyle"))}</a><fieldset class="ai-module-choices"><legend>这次写哪些</legend>${Object.entries(
               AI().MODULES,
             )
               .map(
@@ -235,20 +235,19 @@ function createStudioRenderer(ctx) {
               )
               .join(
                 "",
-              )}</fieldset><p class="help">勾上需要的就好。写完先看稿，喜欢了再收进资料库。</p><div class="row"><button type="button" class="btn" id="ai-questions" ${s.busy ? "disabled" : ""}>先问我几个问题</button><button type="button" class="btn" id="ai-ideas" ${s.busy ? "disabled" : ""}>来点灵感 💡</button><button type="button" class="btn btn-primary" id="ai-create" ${s.busy ? "disabled" : ""}>开始写</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}</div><p id="creation-feedback" class="help" aria-live="polite">${esc(statusText(s))}</p>${s.questions.map((question, index) => `<label class="field"><span class="field-label"><span data-no-translate>${esc(question)}</span>${s.answers[index]?.local ? ` <small class="muted">${esc(UI().t("本地提问"))}</small>` : ""}</span><input data-answer="${index}" value="${esc((s.answers[index] && s.answers[index].answer) || "")}"></label>`).join("")}<fieldset class="ai-idea-options"><legend>生成的灵感（勾选即采用）</legend>${s.ideas.map((idea, index) => `<label class="check"><input type="checkbox" data-idea="${index}" ${idea.accepted ? "checked" : ""}><span data-no-translate>${esc(idea.text)}</span>${idea.local ? ` <small class="muted">${esc(UI().t("本地灵感"))}</small>` : ""}</label>`).join("") || '<p class="help">没想好？点一下“来点灵感”，也许就有头绪了。</p>'}</fieldset><div class="ai-adopted-ideas" id="ai-adopted-ideas"><strong>${UI().t("creation.adopted", { count: contextIdeas(s).length })}</strong>${contextIdeas(
+              )}</fieldset><p class="help">勾上需要的就好。写完先看稿，喜欢了再收进资料库。</p><div class="row"><button type="button" class="btn" id="ai-questions" ${s.busy ? "disabled" : ""}>先问我几个问题</button><button type="button" class="btn" id="ai-ideas" ${s.busy ? "disabled" : ""}>来点灵感 💡</button><button type="button" class="btn btn-primary" id="ai-create" ${s.busy ? "disabled" : ""}>开始写</button>${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}</div><p id="creation-feedback" class="help" aria-live="polite">${esc(statusText(s))}</p>${s.questions.map((question, index) => `<label class="field"><span class="field-label"><span data-no-translate>${esc(question)}</span>${s.answers[index]?.local ? ` <small class="muted">${esc(UI().t("本地提问"))}</small>` : ""}</span><input data-answer="${index}" data-no-translate value="${esc((s.answers[index] && s.answers[index].answer) || "")}"></label>`).join("")}<fieldset class="ai-idea-options"><legend>生成的灵感（勾选即采用）</legend>${s.ideas.map((idea, index) => `<label class="check"><input type="checkbox" data-idea="${index}" ${idea.accepted ? "checked" : ""}><span data-no-translate>${esc(idea.text)}</span>${idea.local ? ` <small class="muted">${esc(UI().t("本地灵感"))}</small>` : ""}</label>`).join("") || '<p class="help">没想好？点一下“来点灵感”，也许就有头绪了。</p>'}</fieldset><div class="ai-adopted-ideas" id="ai-adopted-ideas"><strong>${UI().t("creation.adopted", { count: contextIdeas(s).length })}</strong>${contextIdeas(
               s,
             )
-              .map((idea) => `<p>${esc(idea)}</p>`)
+              .map((idea) => `<p data-no-translate>${esc(idea)}</p>`)
               .join("")}</div></section>
-        <section class="paper ai-create-dialog"><h3>边聊边改</h3><p class="help">${esc(UI().t(s.busy ? '可以先写下下一条想法，本轮完成后再发送。' : '讨论或修改时，会参考当前稿件和已选灵感。'))}</p><div class="ai-creation-conversation" aria-live="polite">${s.creationHistory.map((item) => `<article class="ai-conversation-item"><b>${item.role === "user" ? "我" : item.kind === "discussion" ? "AI" : "AI／任务反馈"}</b><p>${esc(item.text)}</p></article>`).join("") || `<p class="help">${esc(UI().t("有想法就直接说，边聊边把稿子改顺。"))}</p>`}</div><label class="field"><span class="field-label">还有什么想补充的？</span><textarea id="ai-creation-message" rows="3" placeholder="例如：人物不要一开始就认识主角，先从借书相识；先和我讨论这样安排是否合理。">${esc(s.creationMessage)}</textarea></label><div class="row"><button type="button" class="btn" id="ai-discuss" ${s.busy ? "disabled" : ""}>聊一聊</button><button type="button" class="btn btn-primary" id="ai-create-adjust" ${s.busy ? "disabled" : ""}>${esc(UI().t(!s.creationMessage.trim() && root.NIJANCreativeDialogue.lastDiscussion(s.creationHistory, s.status) ? "按最近讨论改稿" : "按输入改稿"))}</button>${s.busy ? '<button type="button" class="btn" id="ai-discuss-stop">停止</button>' : ""}<button type="button" class="btn btn-small" id="ai-create-new" ${s.busy ? "disabled" : ""}>另起一稿</button></div></section></div>`
+        <section class="paper ai-create-dialog"><h3>边聊边改</h3><p class="help">${esc(UI().t(s.busy ? '可以先写下下一条想法，本轮完成后再发送。' : '讨论或修改时，会参考当前稿件和已选灵感。'))}</p><div class="ai-creation-conversation" aria-live="polite">${s.creationHistory.map((item) => `<article class="ai-conversation-item"><b>${item.role === "user" ? "我" : item.kind === "discussion" ? "AI" : "AI／任务反馈"}</b><p data-no-translate>${esc(item.text)}</p></article>`).join("") || `<p class="help">${esc(UI().t("有想法就直接说，边聊边把稿子改顺。"))}</p>`}</div><label class="field"><span class="field-label">还有什么想补充的？</span><textarea id="ai-creation-message" data-no-translate rows="3" placeholder="例如：人物不要一开始就认识主角，先从借书相识；先和我讨论这样安排是否合理。">${esc(s.creationMessage)}</textarea></label><div class="row"><button type="button" class="btn" id="ai-discuss" ${s.busy ? "disabled" : ""}>聊一聊</button><button type="button" class="btn btn-primary" id="ai-create-adjust" ${s.busy ? "disabled" : ""}>${esc(UI().t(!s.creationMessage.trim() && root.NIJANCreativeDialogue.lastDiscussion(s.creationHistory, s.status) ? "按最近讨论改稿" : "按输入改稿"))}</button>${s.busy ? '<button type="button" class="btn" id="ai-discuss-stop">停止</button>' : ""}<button type="button" class="btn btn-small" id="ai-create-new" ${s.busy ? "disabled" : ""}>另起一稿</button></div></section></div>`
           : ""
       }
-      ${pairMode ? '<section class="paper stack ai-pair-panel" data-pair-panel></section>' : ""}
-      ${s.mode === "review" ? `<section class="paper ai-review"><div class="ai-panel-heading"><h3>逻辑与人设检查</h3><button class="btn btn-primary" id="ai-review" type="button" ${s.busy ? "disabled" : ""}>对照原文检查</button></div><p class="help">检查所选角色卡和世界书，展示原文证据、位置和原因。可选空栏不算错误。</p>${book() && s.entries.length ? `<label class="check"><input type="checkbox" id="ai-review-all" ${s.reviewAll ? "checked" : ""}>检查整本世界书（${book().entries.length} 条）</label><p class="help">${s.reviewAll ? "本次检查整本书。" : `本次只检查已选的 ${s.entries.length} 条，报告不会代表整本书。`}</p>` : '<p class="help">大书可以先在“修改已有”勾选条目，再回这里分批检查。</p>'}${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}${findings()}</section>` : ""}
+      ${s.mode === "review" ? `<section class="paper ai-review"><div class="ai-panel-heading"><h3>逻辑与人设检查</h3><button class="btn btn-primary" id="ai-review" type="button" ${s.busy ? "disabled" : ""}>对照原文检查</button></div><p class="help">检查所选角色卡和世界书，展示原文证据、位置和原因。可选空栏不算错误。</p>${book() && s.entries.length ? `<label class="check"><input type="checkbox" id="ai-review-all" ${s.reviewAll ? "checked" : ""}>检查整本世界书（${book().entries.length} 条）</label><p class="help">${s.reviewAll ? "本次检查整本书。" : `本次只检查已选的 ${s.entries.length} 条，报告不会代表整本书。`}</p>` : '<p class="help">'+esc(UI().t('可在精修台的逐栏编辑区选择条目，再来分批检查。'))+'</p>'}${s.busy ? '<button class="btn" type="button" id="ai-stop">停止</button>' : ""}${findings()}</section>` : ""}
       <section class="ai-previews"><div class="ai-panel-heading"><h3>看看这一版</h3><button class="btn btn-small" id="ai-undo" type="button" ${s.receipt && !s.busy && (!pairMode || root.TAStore.byId(shownPlans,s.receipt.proposalId)) ? "" : "disabled"}>撤销上一次应用</button></div>${batchPreviews(shownPlans,s) || '<p class="help">写好会放在这里。对照着看，合适的再留下。</p>'}</section>
       <details class="paper ai-task-log" ${logWasOpen ? 'open' : ''}><summary>任务记录与模型返回</summary><div id="ai-task-record"></div><div data-task-paste></div></details>
     </div>`;
-    if(!pairMode)mountProfiles(stage,s);
+    if(!pairMode)mountProfiles(stage,s);else mountPreciseEditor(stage,s);
     const paintReferences=mountReferencePanel(stage,s);
     mountCreationIssues(stage,s);
     mountDestinations(stage,shownPlans,s);
@@ -272,10 +271,10 @@ function createStudioRenderer(ctx) {
       root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),failedRecord,s.busy);
     }
     if(pairMode){
-      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair},s.busy);
+      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p)},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
         const plan=root.TAStore.byId(shownPlans,el.closest('[data-plan]').dataset.plan);
-        root.TAPairReviewPanel.report(el,plan,requestPair,schedulePersist,s.busy);
+        root.TAPairReviewPanel.report(el,plan,requestPair,schedulePersist,s.busy,pairSelection);
         const footer=el.closest('[data-plan]').querySelector('.pair-followup');
         if(footer)root.TAPairReviewPanel.followup(footer,plan,requestPair,schedulePersist,s.busy);
       }
@@ -383,7 +382,7 @@ function createStudioRenderer(ctx) {
       persist();
       refresh();
     });
-    if(editKey && s.mode==='edit'){
+    if(editKey && pairMode){
       // Assign the value directly too: HTML parsing strips a leading newline.
       const area=stage.querySelector('#ai-original');
       area.value=manualText;
@@ -449,7 +448,7 @@ function createStudioRenderer(ctx) {
       s.brief = event.target.value;
       schedulePersist();
     });
-    const sourceAnchor=s.mode==='edit'?stage.querySelector('[data-ref-scope-panel]'):stage.querySelector('#ai-brief')?.closest('label');
+    const sourceAnchor=pairMode?stage.querySelector('[data-pair-panel]'):stage.querySelector('#ai-brief')?.closest('label');
     if(sourceAnchor)root.TAWritingSourcePanel?.mount(sourceAnchor,s,()=>{
       root.TAWritingSourceSession.edited(s,root.TAStore.byId(s.plans,s.writingDraftId));
       schedulePersist();paintReferences();
@@ -462,6 +461,7 @@ function createStudioRenderer(ctx) {
       if(plan?.task.startsWith('create:') && !plan.operations.some(op=>op.applied)){
         root.TAStudioDrafts.controls(preview,plan,{busy:s.busy,update:updateDraft,rerun:generateCreation,paint,
           rewrite:rewriteDraft,append:(p,{topic,count})=>generateCreation(topic,p,count)});
+        mountAnnotations(preview,plan,s);
       }
       if(!plan || !['create:character','create:world'].includes(plan.task) ||
          (!plan.writingReport && !plan.creationInput?.writingSelections?.length && !lib().writingReferences?.length))continue;
@@ -481,6 +481,7 @@ function createStudioRenderer(ctx) {
     }
     const moduleChoices=stage.querySelector('.ai-module-choices');
     if(moduleChoices){
+      mountCreationChoices(moduleChoices,s,paintReferences);
       const hint=moduleChoices.nextElementSibling,cast=document.createElement('details'),title=document.createElement('summary');
       title.textContent=UI().t('可供模型引用的角色');cast.append(title);hint.after(cast);
       cast.ontoggle=()=>{if(cast.open && !cast.querySelector('fieldset'))root.TACreationAssist.castFields(cast,'studio',s.creationCast,ids=>{s.creationCast=ids;persist();paintReferences();});};
@@ -519,7 +520,7 @@ function createStudioRenderer(ctx) {
             adopted.innerHTML = `<strong>${UI().t("creation.adopted", { count: contextIdeas(s).length })}</strong>${contextIdeas(
               s,
             )
-              .map((idea) => `<p>${esc(idea)}</p>`)
+              .map((idea) => `<p data-no-translate>${esc(idea)}</p>`)
               .join("")}`;
         }),
     );
@@ -535,6 +536,7 @@ function createStudioRenderer(ctx) {
     bind("#ai-discuss", "click", () => sendCreation(false));
     bind("#ai-create-adjust", "click", () => sendCreation(true));
     bind("#ai-create-new", "click", () => {
+      flushPersist();s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
       s.creationBatchId = "";
       s.creationHistory = [];
       s.questions=[]; s.answers=[]; s.ideas=[];
@@ -660,8 +662,9 @@ function createStudioRenderer(ctx) {
     const workbench=stage.querySelector('.ai-workbench');
     workbench.addEventListener('change',flushPersist);
     workbench.addEventListener('click',event=>{if(event.target.closest('button'))flushPersist();});
+    mountSessionHistory(stage,s);
     if (root.TAWorkspace) root.TAWorkspace.enhance(stage);
-    const newTargets=stage.querySelector('.ai-target-list');
+    const newTargets=stage.querySelector('.ai-editor-grid .ai-target-list');
     if(oldTargets && newTargets && oldTargets.dataset.scope===newTargets.dataset.scope){
       newTargets.scrollTop=targetScroll;
       if(targetControl){

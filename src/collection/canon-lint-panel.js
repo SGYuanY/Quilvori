@@ -4,35 +4,41 @@
   const ui=()=>root.TAUI, store=()=>root.TAStore, core=()=>root.TACanonLint;
   const t=(key,vars)=>ui().t(key,vars), esc=value=>ui().esc(value), label=key=>esc(t(key));
   const identity=()=>root.TALibraryDB.identity();
-  const undoKey='quilvori.canon-lint.undo.v1';
+  const {remember,lastUndo}=undoStore('quilvori.canon-lint.undo.v1');
+  const brakeUndo=undoStore('quilvori.canon-lint.brake-undo.v1');
+  const brakeTermsKey='quilvori.canon-lint.brake-terms.v1';
   const kinds={rename:'残留旧名',forbid:'违禁或冲突词',numeric:'数值一致'};
   const protectedLabels={locked:'只读锁已开启',speaker:'剧情分支使用了此角色名，请先核对说话人。',sticker:'贴纸指令只读',outlet:'出口宏只读'};
-  let saved, draft, generation=0;
+  let draft, generation=0;
 
   function clear(){
     generation++;
     draft=undefined;
-    remember(null);
+    remember(null);brakeUndo.remember(null);
   }
 
-  function remember(value){
-    saved=value;
-    try{
-      if(value)root.sessionStorage.setItem(undoKey,JSON.stringify(value));
-      else root.sessionStorage.removeItem(undoKey);
-      return true;
-    }catch{
-      try{root.sessionStorage.removeItem(undoKey);}catch{ /* Session storage is unavailable. */ }
-      return false;
+  function undoStore(undoKey){
+    let saved;
+    function remember(value){
+      saved=value;
+      try{
+        if(value)root.sessionStorage.setItem(undoKey,JSON.stringify(value));
+        else root.sessionStorage.removeItem(undoKey);
+        return true;
+      }catch{
+        try{root.sessionStorage.removeItem(undoKey);}catch{ /* Session storage is unavailable. */ }
+        return false;
+      }
     }
-  }
-  function lastUndo(){
-    if(saved===undefined){
-      try{saved=JSON.parse(root.sessionStorage.getItem(undoKey) || 'null');}
-      catch{saved=null;}
+    function lastUndo(){
+      if(saved===undefined){
+        try{saved=JSON.parse(root.sessionStorage.getItem(undoKey) || 'null');}
+        catch{saved=null;}
+      }
+      if(saved && (saved.library!==identity() || !Array.isArray(saved.receipt?.changes)))remember(null);
+      return saved;
     }
-    if(saved && (saved.library!==identity() || !Array.isArray(saved.receipt?.changes)))remember(null);
-    return saved;
+    return {remember,lastUndo};
   }
   function sourceKey({card,book}){return JSON.stringify([identity(),store().idKey(card?.id),store().idKey(book?.id)]);}
   function appearances(select){
@@ -277,5 +283,158 @@
     status.textContent=card?state.notice:t('还没有角色卡可检查');state.notice='';
     if(state.retry){at('quick').checked=state.retry.quick;at('bar').checked=state.retry.bar;scan.onclick();}
   }
-  root.TACanonLintPanel={mount,clear};
+  // Only the literal word list is kept as a preference. Matches, previews and
+  // their original offsets belong to this view of the selected manuscripts.
+  function readTerms(){
+    try{
+      const terms=JSON.parse(root.localStorage.getItem(brakeTermsKey) || '[]');
+      if(Array.isArray(terms))return terms.filter(term=>typeof term==='string' && term.trim());
+    }catch{ /* A disabled or corrupted preference leaves built-in rules usable. */ }
+    return [];
+  }
+  function mountBrake(host,selection,disabled=false){
+    const key=sourceKey(selection()),previous=brakeUndo.lastUndo(),library=identity(),epoch=generation;
+    function node(tag,text,cls){
+      const el=document.createElement(tag);
+      if(cls)el.className=cls;
+      if(text!=null)el.textContent=text;
+      return el;
+    }
+    function authored(tag,text){const el=node(tag,text);el.dataset.noTranslate='';return el;}
+    function action(key,attr,cls='btn btn-small'){
+      const el=node('button',t(key),cls);el.type='button';el.dataset[attr]='';return el;
+    }
+    const area=node('section',null,'brake-scan stack'),top=node('div',null,'row'),body=node('div',null,'stack');
+    const scan=action('扫描卡内冲突刹车条款','brakeScan'),undo=action('撤销本次清理','brakeUndo');
+    const {card,book}=selection();
+    scan.disabled=disabled || (!card && !book);undo.disabled=disabled;undo.hidden=previous?.key!==key;
+    body.hidden=true;body.dataset.brakeBody='';scan.setAttribute('aria-expanded','false');
+    top.append(scan,undo);area.append(top,body);host.append(area);
+    const terms=node('div',null,'row'),edit=node('div',null,'row'),input=authored('input','');
+    const add=action('添加词条','brakeAdd');
+    input.type='text';input.dataset.brakeTerm='';input.placeholder=t('自定义短语（按原文查找）');input.setAttribute('aria-label',input.placeholder);
+    edit.append(input,add);
+    const status=node('p',null,'help'),results=node('div',null,'stack'),all=node('label',null,'check');
+    const toggle=node('input'),count=node('output'),review=node('div',null,'row');
+    const preview=node('section',null,'brake-diff stack'),apply=action('清理勾选的条款','brakeApply','btn btn-primary');
+    toggle.type='checkbox';toggle.dataset.brakeSelectAll='';all.append(toggle,node('span',t('全选可清理项')));review.append(all,count);
+    status.setAttribute('role','status');status.dataset.brakeStatus='';preview.dataset.brakePreview='';
+    body.append(node('p',t('canon.brakeHelp'),'help'),edit,terms,status,review,results,preview,apply);
+    const chosen=new Set();
+    let words=readTerms(),matches=[],editable=[],receipt,busy=false;
+    const current=()=>epoch===generation && area.isConnected && sourceKey(selection())===key;
+    function location({target,subId,field,index}){
+      const {card,book}=selection();
+      const entry=target==='entry' && store().byId(book?.entries,subId);
+      const owner=target==='entry'?[t('世界书条目'),book?.name,(entry?.comment || t('未命名'))+' (#'+subId+')']:[t('角色卡'),card?.name];
+      return [...owner,t(root.NIJANAI.CARD_FIELDS[field] || root.NIJANAI.ENTRY_FIELDS[field] || field)]
+        .filter(Boolean).join(' · ')+(index==null?'':' #'+(index+1));
+    }
+    function previewChanges(){
+      receipt=null;preview.replaceChildren();preview.hidden=!chosen.size;apply.disabled=true;
+      toggle.checked=chosen.size>0 && chosen.size===editable.length;
+      toggle.indeterminate=chosen.size>0 && !toggle.checked;
+      count.textContent=t('canon.chosen',{chosen:chosen.size,total:editable.length});
+      if(!chosen.size || !current())return;
+      try{
+        const change=core().apply(ui().state.lib,matches,chosen);
+        preview.append(node('h4',t('清理前后对照')));
+        // A single field can have many selected occurrences. Show the exact
+        // combined result, not independent edits against the same original.
+        for(const item of change.receipt.changes){
+          function diff(before,after,index){
+            if(before===after)return;
+            const old=node('pre'),fresh=node('pre');
+            old.append(authored('del',before));fresh.append(after?authored('ins',after):node('small',t('清理后为空')));
+            preview.append(authored('strong',location({...item,index})),node('small',t('修改前')),old,node('small',t('修改后')),fresh);
+          }
+          if(Array.isArray(item.before))item.before.forEach((before,index)=>diff(before,item.after[index],index));
+          else diff(item.before,item.after);
+        }
+        receipt=change.receipt;apply.disabled=!receipt.changes.length;
+      }catch(error){status.textContent=t(error.message);}
+    }
+    function runScan(){
+      if(!current())return;
+      const {card,book}=selection();
+      chosen.clear();results.replaceChildren();
+      matches=core().scanBrakeClauses(card,book,words);
+      editable=matches.filter(hit=>hit.editable);
+      status.textContent=t('canon.brakeSummary',{total:matches.length,locked:matches.filter(hit=>hit.protection==='locked').length});
+      review.hidden=apply.hidden=!editable.length;
+      const more=action('显示更多','brakeMore');
+      let offset=0;
+      function append(){
+        more.remove();
+        const fragment=document.createDocumentFragment();
+        for(const hit of matches.slice(offset,offset+50)){
+          const row=node('article',null,'brake-hit'),label=node('label',null,'check'),box=node('input');
+          box.type='checkbox';box.dataset.brakeMatch=hit.matchId;box.checked=chosen.has(hit.matchId);box.disabled=!hit.editable;
+          box.onchange=()=>{
+            if(!hit.editable)return;
+            if(box.checked)chosen.add(hit.matchId);else chosen.delete(hit.matchId);previewChanges();
+          };
+          label.append(box,authored('strong',location(hit)));row.append(label);
+          if(!hit.editable){
+            const skip=node('small',t(protectedLabels[hit.protection] || '仅告警'),'help');
+            skip.dataset.brakeSkipped=hit.protection || '';row.append(skip);
+          }
+          const {prefix,suffix}=core().context(hit),quote=authored('blockquote','');
+          quote.append(prefix,node('mark',hit.matched),suffix);row.append(quote);fragment.append(row);
+        }
+        offset+=50;results.append(fragment);if(offset<matches.length)results.append(more);
+      }
+      more.onclick=append;append();previewChanges();
+    }
+    function paintTerms(){
+      terms.replaceChildren();
+      words.forEach((word,index)=>{
+        const line=node('span',null,'row'),remove=action('删除规则','brakeRemove');
+        remove.dataset.brakeRemove=String(index);remove.onclick=()=>setTerms(words.filter((_,i)=>i!==index));
+        line.append(authored('span',word),remove);terms.append(line);
+      });
+    }
+    function setTerms(next){
+      try{root.localStorage.setItem(brakeTermsKey,JSON.stringify(next));}
+      catch{status.textContent=t('无法保存本地词表。');return;}
+      words=next;input.value='';paintTerms();runScan();input.focus();
+    }
+    add.onclick=()=>{
+      const word=input.value.trim();
+      if(word && !words.some(w=>w.toLowerCase()===word.toLowerCase()))setTerms([...words,word]);
+    };
+    input.onkeydown=event=>{if(event.key==='Enter' && !event.isComposing){event.preventDefault();add.click();}};
+    toggle.onchange=()=>{
+      chosen.clear();if(toggle.checked)for(const hit of editable)chosen.add(hit.matchId);
+      for(const box of results.querySelectorAll('[data-brake-match]'))box.checked=chosen.has(box.dataset.brakeMatch);
+      previewChanges();
+    };
+    scan.onclick=()=>{
+      body.hidden=!body.hidden;scan.setAttribute('aria-expanded',String(!body.hidden));
+      if(!body.hidden){words=readTerms();paintTerms();runScan();}
+    };
+    async function save(revert){
+      if(disabled || busy || !current())return;
+      busy=area.inert=true;
+      try{
+        if(!await ui().flush())throw Error('canon.stale');
+        await root.TALibraryDB.assertCurrent();
+        if(!current() || (revert && (previous!==brakeUndo.lastUndo() || previous?.key!==key)))throw Error('canon.stale');
+        const lib=ui().state.lib;
+        const change=revert?core().undo(lib,previous.receipt):core().apply(lib,matches,chosen);
+        if(!change.scopes.length || (!revert && !store().sameValue(receipt,change.receipt)))throw Error('canon.stale');
+        await root.TAHistory.commitWorks(change.next,change.targets,{
+          reason:t(revert?'撤销条款清理前':'清理冲突条款前'),scopes:change.scopes,recordChanges:true,
+        });
+        if(epoch!==generation || library!==identity())return;
+        const kept=brakeUndo.remember(revert?null:{key,library,receipt:change.receipt});
+        let notice=t(revert?'已撤销本次批量修改。':'canon.brakeApplied',{count:change.receipt.count});
+        if(!revert && !kept)notice+=' '+t('撤销记录仅在当前页面有效，刷新后将失效。');
+        ui().toast(notice);if(current())ui().renderStage();
+      }catch(error){ui().toast(t(error.message),{kind:'warning'});}
+      finally{busy=area.inert=false;}
+    }
+    undo.onclick=()=>save(true);apply.onclick=()=>save(false);
+  }
+  root.TACanonLintPanel={mount,mountBrake,clear};
 })(globalThis);

@@ -39,7 +39,7 @@ suite(legacy?'sync-ownership-legacy':'sync-ownership',async({open,run,wait,click
     }));
   }
   await open('index');
-  assert.deepEqual(await run(()=>{const db=TALibraryDB.database();return [db.version,db.transaction('library').objectStore('library').indexNames.contains('target')];}),[6,!legacy]);
+  assert.deepEqual(await run(()=>{const db=TALibraryDB.database();return [db.version,db.transaction('library').objectStore('library').indexNames.contains('target')];}),[7,!legacy]);
   await run(async raw=>{
     TAI18n.save({lang:'en'});const lib=TAStore.emptyLibrary();
     lib.characters=[0,7,12].map(id=>({...TAFormats.cardToCharacter(raw),id,name:'Rin',description:id===0?'Edition A':'Edition '+id}));

@@ -134,7 +134,8 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
   const pickWork=(selector,id)=>run((s,value)=>{
     const el=document.querySelector(s);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));
   },selector,id);
-  await click('[data-mode=edit]');await pickWork('#ai-card-pick','edit-card');await pickWork('#ai-book-pick','edit-book');
+  await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});await pickWork('#ai-card-pick','edit-card');await pickWork('#ai-book-pick','edit-book');
   await click('[data-mode=create]');
   await click('#ai-create-new');await input('#ai-brief','全新的角色。');
   const noFiles=await respond('#ai-create',{character:{name:'新领航员'}});
@@ -335,7 +336,8 @@ suite('writing-sources',async({open,run,click,input,wait,file,win})=>{
   await input('#ai-brief','在港口重逢。');await adopt(cast('绿','蓝'));
   assert.deepEqual(await badges(),[['绿',roleLabel]]);
   wire(await respond('#ai-questions',{questions:['谁先到达？']}),'绿');
-  await click('[data-mode=edit]');await click('[data-kind=character]');await pickWork('#ai-card-pick','0');
+  await click('[data-mode=pair]');
+    await run(()=>{document.querySelector('[data-precise-editor]').open=true;});await click('[data-kind=character]');await pickWork('#ai-card-pick','0');
   if(!await run(()=>document.querySelector('[data-target=description]').checked))await click('[data-target=description]');
   await input('#ai-instruction',lead);await adopt(cast('红','绿'));
   assert.deepEqual(await badges(),[['红',roleLabel]]);

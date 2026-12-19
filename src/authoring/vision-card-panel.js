@@ -96,5 +96,250 @@
     });
     if (originalUrl) load(originalUrl,asset.name,true);
   }
-  root.TAVisionCardPanel={open};
+  const titles={prompt:'看图反推生图提示词',appearance:'精准外貌与穿搭档案拆解',consistency:'图文一致性核对'};
+  const states={match:'图文相符',conflict:'图文冲突',missing_in_image:'画面未能确认'};
+  const identity=()=>root.TALibraryDB.identity();
+  function openTool(kind,options) {
+    const {opener,card,onSaved,onApply,onRedraw}=options;
+    const ui=root.TAUI, store=root.TAStore, model=root.NIJANModel, core=root.TAVisionCard;
+    const {label,authored}=root.TAExtractPanel, {t}=ui, owner=identity(), route=ui.state.route;
+    const prompt=kind==='prompt', appearance=kind==='appearance', consistency=kind==='consistency';
+    const task='vision:'+kind, original=card && structuredClone(card);
+    const avatar=original && store.byId(ui.state.lib.assets,original.avatarAssetId);
+    const portrait=avatar?.dataUrl;
+    const context=prompt?{providerId:options.providerId,model:options.model}:consistency?{description:original?.description}:{};
+    const dialog=document.createElement('dialog');
+    dialog.className='publication-dialog extract-dialog vision-tool';
+    dialog.dataset.vision=kind;
+    dialog.setAttribute('aria-label',t(titles[kind]));
+    const button=(id,key,primary=false)=>'<button type="button" class="btn'+(primary?' btn-primary':'')+
+      '" data-x="'+id+'">'+label(key)+'</button>';
+    dialog.innerHTML='<header><h2>'+label(titles[kind])+'</h2>'+button('close','关闭')+'</header>'+
+      '<fieldset class="extract-input studio-stack" data-x="form">'+
+      (original?'<strong data-no-translate>'+authored(original.name)+'</strong>':'')+
+      (prompt?'<small data-no-translate>'+authored(core.toolInput(task,context).engine)+'</small>':'')+
+      (consistency?'<details><summary>'+label('本次发送的角色描述')+'</summary><pre data-no-translate>'+
+        authored(original?.description)+'</pre></details>':'')+
+      '<div class="extract-image-row"><img data-x="image" alt="'+label('本次发送的图片')+'" hidden>'+
+      '<div class="studio-stack"><div class="extract-actions" data-x="sources">'+button('file','选择本地图片')+'</div>'+
+      '<span data-x="filename" data-no-translate></span><p class="studio-spec" data-x="size"></p>'+
+      '<p class="help">'+label('临时选图仅用于本次分析。')+'</p></div></div></fieldset>'+
+      '<p data-x="hint" class="help" aria-live="polite"></p><div class="extract-actions">'+
+      button('run','生成预览',true)+button('stop','停止')+'</div>'+
+      '<p role="status" data-x="status"></p><section data-x="review" hidden>'+
+      '<div class="studio-stack" data-x="items"></div><div class="extract-actions" data-x="actions"></div></section>';
+    const get=key=>dialog.querySelector('[data-x="'+key+'"]');
+    const review=get('review'), items=get('items'), actions=get('actions');
+    let profileId=options.profileId ?? '', image, generation=0, loading=false, assetSource=false, controller, saving=false;
+    const picker=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;invalidate();}});
+    get('form').prepend(picker);
+    const mounted=()=>dialog.open && dialog.isConnected;
+    function check() {
+      if (!mounted() || owner!==identity() || route!==ui.state.route || (opener && !opener.isConnected) ||
+          (assetSource && store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==portrait))
+        throw new Error('sync.staleWork');
+      options.check?.();
+      if (original) return root.TAExtractFields.current(ui.state.lib.characters,original);
+    }
+    async function ready() {
+      check();
+      await root.TAImageClient.assertLibrary(owner);
+      return check();
+    }
+    function problem() {
+      if (consistency && !original?.description?.trim()) return '请先填写角色描述，再核对立绘。';
+      if (loading) return '正在读取立绘…';
+      if (!image) return '请选择一张立绘开始分析。';
+      return '';
+    }
+    function refresh() {
+      const hint=problem(), configured=model.configured(profileId), busy=saving || !!controller;
+      get('hint').textContent=[!configured && t('先在设置里连接，并选一个模型。'),hint && t(hint)].filter(Boolean).join(' ');
+      get('form').disabled=busy; get('run').disabled=busy || !configured || !!hint;
+      get('stop').hidden=!controller; get('close').disabled=saving; review.inert=busy;
+    }
+    function invalidate() {
+      get('status').textContent=''; review.hidden=true;
+      items.replaceChildren(); actions.replaceChildren(); refresh();
+    }
+    function report(error) {
+      const changed=['sync.staleWork','library-changed','library-revision'].includes(error.code || error.message);
+      if (mounted()) get('status').textContent=t(changed?'sync.staleWork':error.message);
+    }
+    async function load(source,name,asset=false) {
+      const revision=++generation;
+      assetSource=asset; image=null; loading=true;
+      get('image').hidden=true; get('image').removeAttribute('src');
+      get('filename').textContent=name || ''; get('size').textContent=''; invalidate();
+      try {
+        const prepared=await prepare(source);
+        if (revision!==generation || !mounted()) return;
+        image=prepared; get('image').src=image.url; get('image').hidden=false;
+        get('size').textContent=t('extract.imageSize',image);
+      } catch { if (revision===generation) report(new Error(invalid)); }
+      finally { if (revision===generation && mounted()) {loading=false;refresh();} }
+    }
+    get('file').onclick=async()=>{
+      const file=await ui.pickFile(accept);
+      if (file && mounted() && !get('form').disabled) load(file,file.name);
+    };
+    function control(host,key,title,handler,primary=false) {
+      const node=document.createElement('button');
+      node.type='button'; node.className='btn'+(primary?' btn-primary':''); node.dataset.x=key;
+      node.textContent=t(title); node.onclick=handler; host.append(node); return node;
+    }
+    function addText(host,tag,content,raw=false) {
+      const node=document.createElement(tag);
+      if (raw) node.dataset.noTranslate='';
+      node.textContent=raw?content:t(content); host.append(node); return node;
+    }
+    function showText(host,key,content) {
+      const section=document.createElement('div');
+      addText(section,'small',key); addText(section,'pre',content,true); host.append(section);
+    }
+    function action(key,title,handler,primary=false) {
+      return control(actions,key,title,async()=>{
+        if (!mounted() || saving || controller || review.hidden) return;
+        saving=true; refresh();
+        try {
+          const live=await ready(), after=await handler(live);
+          dialog.close();
+          await after?.();
+        } catch (error) {
+          if (mounted()) report(error);
+          else ui.toast(t(error.message),{kind:'warning'});
+        } finally {saving=false; if (mounted()) refresh();}
+      },primary);
+    }
+    function promptResult(result) {
+      showText(items,'正向提示词',result.positivePrompt);
+      showText(items,'负向提示词',result.negativePrompt);
+      showText(items,'画风与复现要点',result.styleNotes);
+      if (result.appearanceAnchors.length) showText(items,'外貌锁定锚点',result.appearanceAnchors.join(' · '));
+      action('apply','填入正负向提示词',()=>{onApply(result);},true);
+    }
+    function appearanceResult(result) {
+      const {appearanceText,summary,tags}=result;
+      addText(items,'strong',summary,true);
+      const block=addText(items,'pre',appearanceText,true); block.dataset.appearanceText='';
+      if (tags.length) addText(items,'small',tags.join(' · '),true);
+      const field=addText(items,'label','档案标题'); field.className='field';
+      const title=document.createElement('input');
+      title.dataset.x='title'; title.dataset.noTranslate=''; title.maxLength=255;
+      title.value=ui.safeName([original?.name || summary,t('外貌参考档案')].join(' · ').replace(/\s+/g,' '));
+      field.append(title);
+      const option=addText(items,'label','标记为原文直插块'); option.className='check';
+      const pin=document.createElement('input'); pin.type='checkbox'; pin.dataset.x='verbatim'; option.prepend(pin);
+      action('save-reference','存为外貌参考档案',async()=>{
+        const lib=ui.state.lib, verbatim=pin.checked;
+        const doc=root.TAWritingReferences.fromText(title.value,appearanceText,'appearance');
+        Object.assign(doc,{tags,summary},verbatim?{priority:'verbatim',targetSlot:'card:description'}:{});
+        const {next,changed}=root.TAWritingSourceSession.updateDocuments(lib.writingReferences || [],[{doc,category:'appearance'}]);
+        // There is no previous version to snapshot for an additive document.
+        await root.TAHistory.commitWorks({...lib,writingReferences:next},[]);
+        return async()=>{
+          if (owner!==identity()) return;
+          await onSaved?.(changed[0],verbatim);
+          ui.toast(t('writing.saved',{count:1}),{kind:'success'});
+        };
+      },true);
+      if (!original && !ui.state.lib.characters.length) return;
+      let target=original;
+      const before=document.createElement('div'); before.className='studio-stack';
+      const fill=action('apply','填入角色卡描述',async()=>{
+        const lib=ui.state.lib, live=root.TAExtractFields.current(lib.characters,target);
+        const patch=root.TAExtractFields.patch(live,{description:appearanceText},{description:{mode:'append'}});
+        if (!patch.description) throw new Error('只读锁已开启');
+        const updated={...live,...patch,updatedAt:new Date().toISOString()};
+        await root.TAHistory.commitWorks({...lib,characters:lib.characters.map(row=>store.sameId(row.id,live.id)?updated:row)},
+          [['characters',target]],{reason:'填入外貌档案前',historyRequired:true,recordChanges:true});
+        return ()=>{ui.renderStage();ui.toast(t('已应用所选内容'),{kind:'success'});};
+      });
+      function previewTarget() {
+        const locked=root.TAFormats.lockedFields(target?.lockedFields).includes('description');
+        fill.disabled=!target || locked; before.replaceChildren();
+        if (locked) addText(before,'strong','只读锁已开启');
+        else if (target?.description) {
+          showText(before,'原稿',target.description);
+          addText(before,'small','追加到原内容末尾');
+        }
+      }
+      if (!original) {
+        const destination=addText(items,'label','角色卡目标'); destination.className='field';
+        const select=document.createElement('select'); select.dataset.x='target';
+        const cards=ui.state.lib.characters, dup=root.TAWorkRelations.duplicateNames(cards);
+        select.add(new Option(t('不选用'),''));
+        for (const row of cards) {
+          const choice=new Option(root.TAWorkPage.itemLabel(row,dup),row.id); choice.dataset.noTranslate=''; select.add(choice);
+        }
+        select.onchange=()=>{target=structuredClone(store.byId(cards,select.value));previewTarget();};
+        destination.append(select);
+      }
+      items.append(before); previewTarget();
+    }
+    function consistencyResult({summary,findings}) {
+      addText(items,'strong',summary,true);
+      const discrepancies=findings.filter(row=>row.status!=='match');
+      for (const row of [...discrepancies,...findings.filter(row=>row.status==='match')]) {
+        const hit=document.createElement('article'); hit.className='vision-finding'; hit.dataset.status=row.status;
+        addText(hit,'strong',states[row.status]); addText(hit,'b',row.dimension,true);
+        showText(hit,'角色描述',row.cardText); showText(hit,'画面观察',row.imageObservation);
+        if (row.suggestion) showText(hit,'修订建议',row.suggestion);
+        items.append(hit);
+      }
+      if (!discrepancies.length) return;
+      action('pair','发给协同精修改卡文',()=>()=>{
+        const note=[t('按以下图文差异核对角色描述，未能确认的细节保留原文。'),summary,...discrepancies.map(row=>
+          [t(states[row.status]),row.dimension,row.cardText,row.imageObservation,row.suggestion].join(' · '))].join('\n');
+        root.TAImageStudioPanel.close();
+        root.NIJANStudio.openPair('character',original.id,{note});
+      },true);
+      action('redraw','带修正词去绘卷重绘立绘',()=>()=>{
+        const correction=[t('按角色描述还原以下外貌细节。'),...discrepancies.map(row=>row.dimension+' · '+row.cardText)].join('\n');
+        if (onRedraw) onRedraw(correction);
+        else root.TAImageStudioPanel.open({mode:'character',targetId:original.id,opener,prompt:correction});
+      });
+    }
+    get('run').onclick=async()=>{
+      if (controller || saving || problem() || !model.configured(profileId)) return;
+      const request=controller=new AbortController(), {signal}=request;
+      invalidate(); get('status').textContent=t('正在等待模型…');
+      try {
+        await ready(); signal.throwIfAborted();
+        const {mimeType,data,width,height}=image;
+        const result=await model.runTask(task,context,{profileId,images:[{mimeType,data,width,height}],signal});
+        signal.throwIfAborted(); await ready(); signal.throwIfAborted();
+        if (prompt) promptResult(result);
+        else if (appearance) appearanceResult(result);
+        else consistencyResult(result);
+        review.hidden=false; get('status').textContent=''; review.scrollIntoView({block:'nearest'});
+      } catch (error) { if (!signal.aborted) report(error); }
+      finally {controller=null; if (mounted()) refresh();}
+    };
+    get('stop').onclick=()=>{controller?.abort(); get('status').textContent=t('已停止，原稿已保留。');};
+    get('close').onclick=()=>dialog.close();
+    dialog.oncancel=event=>{if (saving) event.preventDefault();};
+    function connection() {if (mounted()) {root.TAProfilePicker.refresh(picker,profileId);refresh();}}
+    dialog.onclose=()=>{
+      controller?.abort(); root.removeEventListener('quilvori-credential-status',connection);
+      dialog.remove();
+      if (opener?.isConnected && document.activeElement===document.body) opener.focus({preventScroll:true});
+    };
+    dialog.onkeydown=event=>event.stopPropagation();
+    document.body.append(dialog); dialog.showModal();
+    root.addEventListener('quilvori-credential-status',connection); model.ready.then(connection);
+    const choices=[...(options.sources || [])];
+    if (portrait) choices.push({dataUrl:portrait,name:avatar.name,label:'用当前头像',asset:true});
+    const initial=choices.find(source=>!source.manual);
+    for (const [index,source] of choices.entries()) {
+      const select=()=>load(source.dataUrl,source.name,source.asset);
+      control(get('sources'),'source-'+index,source.label,select);
+      if (source===initial) select();
+    }
+    refresh(); return dialog;
+  }
+  root.TAVisionCardPanel={open,
+    openPrompt:options=>openTool('prompt',options),
+    openAppearance:options=>openTool('appearance',options),
+    openConsistency:options=>openTool('consistency',options)};
 })(globalThis);
