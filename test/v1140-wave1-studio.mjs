@@ -404,3 +404,67 @@ test('Q22 initial linked book and explicit manual book zero are identical in bot
   studio.ctx.state=null;await env.NIJANStudio.migrateSessionDrafts(ui.state.lib);
   const again=studio.data();assert.equal(studio.currentPair(again).bookId,'0');assert.equal(again.bookId,'0');
 });
+
+test('Q08 fresh pair tab inherits an independent clone from an unadopted create tab without leaking adopted sessions',async()=>{
+  const {studio,pin}=fixture();
+  const s=studio.data();
+  // Studio starts in Pair mode with an untouched refineProject, then visits Create.
+  studio.currentPair(s);await studio.persist();
+  s.mode='create';await studio.persist();
+  s.writingSelections=[pin('林微.txt',0)];await studio.persist();
+  s.mode='pair';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections.map(row=>row.name)),['林微.txt']);
+  s.writingSelections=[pin('苏岚.txt',1)];await studio.persist();
+  s.mode='create';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections.map(row=>row.name)),['林微.txt']);
+  s.mode='pair';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections.map(row=>row.name)),['苏岚.txt']);
+  // Explicitly clearing Pair selections must not be overwritten on the next tab switch.
+  s.writingSelections=[];s.writingSelectionEdited=true;await studio.persist();
+  s.mode='create';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections.map(row=>row.name)),['林微.txt']);
+  s.mode='pair';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections),[]);
+});
+
+test('Q08 clearing inherited excerpts before the first Pair save keeps the tab empty',async()=>{
+  const {env,studio,pin}=fixture();
+  await studio.start('character');
+  const s=studio.data();
+  s.writingSelections=[pin('林微.txt',0)];await studio.persist();
+  s.mode='pair';await studio.persist();
+  studio.currentPair(s);studio.ensureProject(s);
+  assert.equal(s.refineProject.stamp,null);
+  const source=s.inactiveWriting.writingSelections;
+  assert.equal(s.writingSelections[0].name,'林微.txt');
+  assert.notStrictEqual(s.writingSelections,source);
+  assert.notStrictEqual(s.writingSelections[0].parts[0],source[0].parts[0]);
+  // Match the panel's clear-file callback while there is no draft to compare against.
+  s.writingSelections=[];
+  env.TAWritingSourceSession.edited(s,env.TAStore.byId(s.plans,s.writingDraftId));
+  await studio.persist();
+  s.mode='create';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections.map(row=>row.name)),['林微.txt']);
+  s.mode='pair';await studio.persist();
+  assert.deepEqual(asJSON(s.writingSelections),[]);
+});
+
+test('Output recovery stays busy until the continued preview is acknowledged',async()=>{
+  const {env,studio,model}=fixture();
+  const api=env.NIJANStudio;
+  api.openFor({kind:'character',cardId:0,fields:['description']});
+  const record={id:'part',task:'edit',recovery:{context:api.editContext('补全描写。')}};
+  env.TACreationRecords={isWork:()=>false};
+  model.history=()=>[record];
+  const saved=Promise.withResolvers(),ack=Promise.withResolvers();
+  model.continueOutput=async()=>({
+    record:{id:'continued'},result:{changes:[{target:'character',id:0,fields:{description:'雾港起风了。'}}]},
+    finishContinuation:delivered=>{saved.resolve(delivered);return ack.promise;},
+  });
+  const pending=api.recoverOutput(record,'continue');
+  assert.equal(await Promise.race([saved.promise,pending]),true);
+  assert.equal(studio.data().plans.length,1);
+  assert.equal(api.running(),true);
+  ack.resolve();await pending;
+  assert.equal(api.running(),false);
+});

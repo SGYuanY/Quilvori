@@ -4054,7 +4054,7 @@ function installStudio(ctx) {
       root.TACreativeRecovery?.clear();
       try{sessionStorage.removeItem(KEY);sessionStorage.removeItem(SESSION_POINTER);}catch(_){}
       if(ctx.state)saveSession(ctx.state);
-    }, running:()=>!!ctx.controller || !!root.TAPlaytestPanel?.running(),
+    }, running:()=>!!ctx.controller || recovering || !!root.TAPlaytestPanel?.running(),
     entryTitle,
     cardContent,
     bookContent,

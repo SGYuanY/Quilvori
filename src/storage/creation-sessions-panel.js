@@ -94,11 +94,27 @@
     const prior=s.inactiveWriting;
     if(s.writingSlot){
       const {writingSelections,writingDraftId,writingDraftRevision,writingSelectionEdited}=s;
-      s.inactiveWriting={slot:s.writingSlot,writingSelections,writingDraftId,writingDraftRevision,writingSelectionEdited};
-      s.writingSelections=prior?.slot===slot?prior.writingSelections:[];
-      s.writingDraftId=prior?.slot===slot?prior.writingDraftId:null;
-      s.writingDraftRevision=prior?.slot===slot?prior.writingDraftRevision:null;
-      s.writingSelectionEdited=prior?.slot===slot && prior.writingSelectionEdited;
+      s.inactiveWriting={slot:s.writingSlot,writingSelections:structuredClone(writingSelections),
+        writingDraftId,writingDraftRevision,writingSelectionEdited};
+      // Carrying freshly checked archives from an unadopted Create tab into an
+      // untouched Pair tab keeps single-pass authoring intact while isolating both arrays.
+      const priorEmpty=!prior || prior.slot!==slot ||
+        (!prior.writingSelections?.length && prior.writingDraftId==null && !prior.writingSelectionEdited);
+      const inherit=slot==='refineProject' && s.writingSlot==='project' && !s.continuing &&
+        s.project?.status!=='adopted' && !s.refineProject?.stamp && !s.refineProject?.explicit &&
+        !s.pairMessages?.length && priorEmpty && writingSelections.length>0;
+      if(inherit){
+        s.writingSelections=structuredClone(writingSelections);
+        // The copy counts as a Pair choice even if cleared before its first save.
+        s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=true;
+      }else if(prior?.slot===slot){
+        s.writingSelections=prior.writingSelections;
+        s.writingDraftId=prior.writingDraftId;
+        s.writingDraftRevision=prior.writingDraftRevision;
+        s.writingSelectionEdited=prior.writingSelectionEdited;
+      }else{
+        s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
+      }
     }
     s.writingSlot=slot;
   }
