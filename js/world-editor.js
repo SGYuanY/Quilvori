@@ -132,7 +132,9 @@
     const opener=bookActions.querySelector('[data-act="image-studio"]');
     opener.onclick=()=>root.TAImageStudioPanel.open({mode:'world',targetId:book.id,opener});
     const moreTrigger = bookActions?.querySelector('.qc-more-trigger');
-    bookActions.querySelector('[data-blueprint-expand]').onclick=()=>root.TAWorldBlueprintPanel.open({bookId:book.id});
+    const expand=bookActions.querySelector('[data-blueprint-expand]');
+    root.TAWorldBlueprintPanel.setupEntry(expand);
+    expand.onclick=()=>root.TAWorldBlueprintPanel.open({bookId:book.id});
     mountPresets(bookActions);
     mountExtractor(bookActions);
     const copilotTrigger = root.TAEditorCopilotPanel.mount(bookActions);

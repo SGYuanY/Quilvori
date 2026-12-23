@@ -220,6 +220,12 @@
     const work=root.TAWorkPage?.readAddress(route,url);
     const tool=url?.searchParams.get('tool');
     if(route==='studio' && tool==='create-kit')root.NIJANStudio.selectKit();
+    if(route==='studio' && ['first-card-sample','first-card-idea','first-card-resume'].includes(tool)){
+      root.TAFirstCardPanel?.queueEntry(tool,url.searchParams.get('session'));
+      // The entry is a one-shot action. Reload the active session from now on.
+      history.replaceState(history.state,'','#/studio');
+      lastAddress=location.href;
+    }
     const cardTool=route==='characters' && ['lore-extractor','publish-kit'].includes(tool);
     if(cardTool)state.cardView='edit';
     show(route,work);

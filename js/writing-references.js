@@ -3441,8 +3441,11 @@
             references: references(list) };
         return { stable: app.TAWritingSourceSession.maskPins({ ...card ? { card: cardText(card) } : {}, reference }, list), list };
     }
+    function pauseBudget(report) {
+        throw Object.assign(Error(tr(report.reason)), { code: report.uncertainWindow ? 'budget-uncertain' : 'budget-exceeded' });
+    }
     function entryInput(fixed, slots, index, profileId, current) {
-        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
+        const info = app.NIJANModel.capabilities?.(profileId), tokenWindow = info?.manual || info?.context;
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
@@ -3485,22 +3488,50 @@
         }
         // Use a projected reference for pin masking only. Both dynamic fields
         // remain outside the cacheable reference in the actual request.
-        const tail = { priorEntries: [...chosen.values()].reverse(), current };
-        return { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        let priorEntries = [...chosen.values()].reverse();
+        for (;;) {
+            const tail = { priorEntries, current };
+            const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+            const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:entry', input, { profileId });
+            if (!report || report.fits)
+                return input;
+            if (!priorEntries.length)
+                pauseBudget(report);
+            if (priorEntries.some(item => item.content)) {
+                const included = new Set(priorEntries.map(item => item.slot));
+                priorEntries = compact.filter(item => included.has(item.slot));
+            }
+            else
+                priorEntries = TAModelProviders.fewerPriorEntries(priorEntries);
+        }
     }
     async function outline(p, lib, signal = new AbortController().signal) {
         const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
         const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
-        for (let offset = 0; offset < slots.length; offset += 12) {
+        for (let offset = 0; offset < slots.length;) {
             signal.throwIfAborted();
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
+            for (;;) {
+                const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:outline', input, { profileId: p.profileId });
+                if (!report)
+                    break;
+                if (report.uncertainWindow && current.count > 3)
+                    current.count = TAModelProviders.outlineBatch(current.count, true);
+                else if (report.fits)
+                    break;
+                else if (current.count === 1)
+                    pauseBudget(report);
+                else
+                    current.count = TAModelProviders.outlineBatch(current.count);
+            }
             const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
             signal.throwIfAborted();
             const parsed = validate('world-blueprint:outline', raw, input);
             requireValue('rows' in parsed);
             changes.push(...parsed.rows);
+            offset += current.count;
         }
         checkOwner(p);
         requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
@@ -3671,7 +3702,8 @@
                     else
                         r.error = errorMessage(e);
                 }
-                if (connectionError(e) || p.owner !== owner())
+                if (connectionError(e) || p.owner !== owner() || object(e) &&
+                    (e.code === 'budget-exceeded' || e.code === 'budget-uncertain' || e.outcomeUnknown === true))
                     stop();
             }
             finally {
@@ -3939,6 +3971,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['暂未开放（重构中）','Temporarily unavailable (under revision)','一時停止中（改修中）','Временно недоступно (идёт доработка)','일시 중단 (개편 중)','ปิดชั่วคราว (กำลังปรับปรุง)'],
+    ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは現在改修中です。今後のバージョンで再開します。','Режим планирования дорабатывается и вернётся в одной из следующих версий.','설계도 모드를 개편 중입니다. 이후 버전에서 다시 제공할 예정입니다.','กำลังปรับปรุงโหมดแผนผัง และจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
     ['跳转到蓝图条目','Jump to a blueprint entry','設計図の項目へ移動','Перейти к статье плана','설계도 항목으로 이동','ไปยังรายการในแผนผัง'],
     ['勾选全部条目','Select all entries','全項目を選択','Выбрать все статьи','모든 항목 선택','เลือกทุกรายการ'],
@@ -4115,6 +4149,20 @@
       document.body.append(dialog);dialog.showModal();
     });
   }
+  let testEnabled=false;
+  const entries=new WeakMap();
+  function setupEntry(control){
+    if(!entries.has(control))entries.set(control,{label:control.textContent,busy:control.disabled});
+    const {label,busy}=entries.get(control);
+    control.disabled=busy || !testEnabled;
+    control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
+    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
+  }
+  // Document-local opt-in for the legacy UI suites, never persisted.
+  function setTestEnabled(enabled){
+    testEnabled=enabled===true;
+    document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
+  }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
       const {bookId,...options}=getOptions();
@@ -4125,10 +4173,11 @@
       root.TAAuthoringPresetsPanel.open({cardId,bookId,writingSelections,profileId});
     },false,busy);
     for(const control of [create,presets])control.setAttribute('aria-haspopup','dialog');
+    setupEntry(create);
     create.dataset.blueprintNew='';presets.dataset.openPresets='';host.append(create,presets);
   }
   function open(options={}){
-    if(document.querySelector('dialog.world-blueprint[open]'))return;
+    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
@@ -4782,5 +4831,5 @@
     if(restorable)offerRecovery();else start();
     return dialog;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio};
+  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
 })(globalThis);

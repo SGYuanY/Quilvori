@@ -10,7 +10,8 @@
   const fail=path=>{throw new Error((root.TAI18n?.t('工作状态备份内容无效') || '工作状态备份内容无效')+' ('+path+')');};
   const only=(value,keys)=>Object.fromEntries(keys.filter(key=>own(value,key)).map(key=>[key,structuredClone(value[key])]));
   const entity=(kind,id)=>JSON.stringify([kind,id]);
-  const groupKey=p=>p.batchId+'|'+p.task;
+  const batchKey=p=>root.TAStore.idKey(p?.batchId);
+  const groupKey=p=>batchKey(p)+'|'+p.task;
   const stable=x=>Array.isArray(x)?x.map(stable):object(x)?Object.fromEntries(Object.keys(x).sort().map(key=>[key,stable(x[key])])):x;
   const signature=x=>JSON.stringify(stable(x));
   const equal=(a,b)=>signature(a)===signature(b);
@@ -41,7 +42,7 @@
   function draft(raw,plans) {
     if(!object(raw)||!object(raw.plan)||!Number.isFinite(raw.time))fail('drafts');
     const p=raw.plan,kind=collections[p.task],op=p.operations?.[0];
-    if(!own(collections,p.task)||!text(p.id)||!p.id||!text(p.batchId)||!p.batchId||
+    if(!own(collections,p.task)||!text(p.id)||!p.id||batchKey(p)===undefined||
       !Array.isArray(p.operations)||p.operations.length!==1||op?.kind!=='add'||op.applied||
       !Array.isArray(op.path)||op.path.length!==1||op.path[0]!==kind||!text(op.key)||!op.key)fail('draft.plan');
     const work=item(kind,op.value,'draft.work'),module=p.task.slice(7);
@@ -136,7 +137,8 @@
     if(!object(raw)||!own(collections,raw.task)||!text(raw.id)||!raw.id||!text(raw.output)||!text(raw.startedAt))fail('records');
     if(!raw.output && (!['error','cancelled'].includes(raw.status)||!['empty','reasoning'].includes(raw.emptyReason)))fail('record.output');
     const row=root.TACreationRecords.portable(raw);
-    for(const k of ['label','model','finishedAt','status','error','errorCode','sourceKey','workOrigin','workBatch','workRun','workBrief','reasoningEffort']){
+    if(row.workBatch!=null && !text(row.workBatch) && !Number.isSafeInteger(row.workBatch))fail('record.workBatch');
+    for(const k of ['label','model','finishedAt','status','error','errorCode','sourceKey','workOrigin','workRun','workBrief','reasoningEffort']){
       if(row[k]!=null&&!text(row[k]))fail('record.'+k);
     }
     for(const key of ['workKinds','workSelection','failedDraftKinds']){
@@ -149,11 +151,11 @@
     if(!object(input)||!all.every(key=>Array.isArray(input[key])))fail('workState');
     const batches=new Map();
     for(const row of input.drafts){
-      const batch=row?.plan?.batchId;
+      const batch=batchKey(row?.plan);
       if(!batches.has(batch))batches.set(batch,[]);
       batches.get(batch).push(row?.plan);
     }
-    const state={drafts:input.drafts.map(row=>draft(row,batches.get(row?.plan?.batchId))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
+    const state={drafts:input.drafts.map(row=>draft(row,batches.get(batchKey(row?.plan)))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
     if(own(input,'creationSessions')){
       if(!Array.isArray(input.creationSessions))fail('creationSessions');
       state.creationSessions=input.creationSessions.map(row=>{
@@ -268,7 +270,7 @@
     }
     if(kind==='characters'){
       prop(row,'embeddedBookId','worldBooks');prop(row.source,'embeddedBookId','worldBooks');prop(row,'avatarAssetId','assets');
-      if(Array.isArray(row.expressionAssetIds))row.expressionAssetIds=row.expressionAssetIds.map(v=>ref('assets',v));
+      if(Array.isArray(row.expressionAssetIds))row.expressionAssetIds=row.expressionAssetIds.map(v=>ref('assets',v)).filter(id);
     }else{
       prop(row,'coverAssetId','assets');
       for(const entry of row.entries || [])sticker(entry.workSource);
@@ -276,7 +278,7 @@
     prop(row,'stickerPackId','stickerPacks');
     remapStatus(row,kind,ref,entryById);
   }
-  function merge(local,incoming,library,maps=new Map(),isolateStatus) {
+  function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds) {
     const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
@@ -296,6 +298,58 @@
     }
     const localId=(kind,id)=>owners.get(entity(kind,idKey(id))) ?? id;
     const incomingId=(kind,id)=>maps.get(kind)?.get(idKey(id)) ?? localId(kind,id);
+    // A historical version can have an owner even after deletion. An active
+    // authoring reference, unlike a version, must still exist at the source.
+    const missing=(kind,value)=>!!sourceIds && id(value) && !maps.get(kind)?.has(idKey(value)) &&
+      !sourceIds[kind]?.has(idKey(value)) && !(kind==='authoringPresets' && root.TAAuthoringPresets?.isBuiltin?.(value));
+    const reference=(kind,value)=>missing(kind,value)?null:incomingId(kind,value);
+    const array=value=>Array.isArray(value)?value:[];
+    function remap(target,key,kind,empty=null){
+      if(!id(target?.[key]))return false;
+      const value=reference(kind,target[key]);
+      target[key]=value ?? empty;
+      return value===null;
+    }
+    function references(kind,list){
+      const ids=new Map();
+      for(const key of list){
+        const value=reference(kind,key);
+        if(id(value))ids.set(idKey(value),value);
+      }
+      return [...ids.values()];
+    }
+    function excerpts(list){
+      for(const item of array(list)){
+        if(!id(item?.id))continue;
+        const value=reference('writingReferences',item.id);
+        if(value!==null){item.id=value;continue;}
+        // Even a real document named like a snapshot cannot capture the pin.
+        let name='snapshot:missing:'+idKey(item.id);
+        while(owners.has(entity('writingReferences',name)) || list.some(other=>other!==item && sameId(other?.id,name)))name+='~';
+        item.id=name;
+      }
+    }
+    function alignInput(input,refs=input,cast='castIds',presetMissing=false){
+      if(!object(input))return;
+      const detached=new Set(array(input.detachedReferences));
+      if(remap(refs,'cardId','characters',''))detached.add('card');
+      const lostBook=remap(refs,'bookId','worldBooks','');
+      if(lostBook)detached.add('book');
+      const options=input.creationRefOptions;
+      if(remap(options,'bookId','worldBooks','') || lostBook && options){
+        detached.add('book');input.creationRefOptions={bookId:'',mode:'auto',selectedIds:[]};
+      }else if(id(options?.bookId) && Array.isArray(options.selectedIds)){
+        options.selectedIds=options.selectedIds.map(key=>entryById(options.bookId,key)?.id ?? key);
+      }
+      if(Array.isArray(input[cast])){
+        const ids=references('characters',input[cast]);
+        if(ids.length<input[cast].length)detached.add('cast');
+        input[cast]=ids;
+      }
+      if(presetMissing)detached.add('preset');
+      if(detached.size)input.detachedReferences=[...detached];
+      excerpts(input.writingSelections);
+    }
     const entryIndexes=new Map();
     function entryById(bookId,id){
       const entries=bookEntries.get(bookId);
@@ -352,15 +406,15 @@
       let n=0;while(used.has(String(keyName(id,n))))n++;
       return keyName(id,n);
     }
-    function alignRelay(plan,kind,oldId,imported){
+    function alignRelay(plan,kind,oldId,resolve){
       const other=plan.relay?.other;
       if(!other)return;
       const work=other.operations[0].value;
       work.id=plan.operations[0].value.id;
       for(const op of other.draftDiff || [])if(sameId(op.id,oldId))op.id=work.id;
-      if(imported){
-        remapWork(work,kind,incomingId,entryById);
-        for(const source of other.writingReport?.writingSelections || [])source.id=incomingId('writingReferences',source.id);
+      if(resolve){
+        remapWork(work,kind,resolve,entryById);
+        excerpts(other.writingReport?.writingSelections);
       }
     }
     // A published work added by the incoming library must not make an existing pending draft disappear.
@@ -378,18 +432,28 @@
     // stored contents before deciding whether to reuse its slot or allocate a new one.
     const groups=new Map(),draftWorks=new Map();
     const draftKey=(batch,kind,work)=>JSON.stringify([idKey(batch),kind,idKey(work)]);
+    // A peer in this same batch is not yet a library work. Explicit
+    // references always require a real source, even with an equal peer ID.
+    function peerResolver(input,batch,peers){
+      const explicit={characters:input?.cardId,worldBooks:input?.bookId};
+      return (kind,value)=>sameId(explicit[kind],value)?reference(kind,value):
+        peers.get(draftKey(batch,kind,value)) ?? reference(kind,value);
+    }
     for(const d of incoming.drafts){
-      if(!groups.has(d.plan.batchId))groups.set(d.plan.batchId,[]);
-      groups.get(d.plan.batchId).push(d);
+      const key=batchKey(d.plan);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(d);
     }
     const byKey=new Map(out.drafts.map(d=>[groupKey(d.plan),d]));
-    for(const [batch,group] of groups){
+    for(const [key,group] of groups){
+      // Compare by canonical key, but keep the original ID type on an unsplit batch.
+      const batch=group[0].plan.batchId;
       function project(name) {
-        const projected=[];
+        const projected=[],peers=new Map();
         for(const source of group) {
           const d=structuredClone(source),p=d.plan,kind=collections[p.task],w=p.operations[0].value;
           p.batchId=name;
-          if(p.scope==='create:'+batch+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
+          if(p.scope==='create:'+key+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
           const old=byKey.get(groupKey(p));
           const others=[...out.drafts.filter(x=>x!==old),...projected];
           p.id=available(p.id,new Set(others.map(x=>x.plan.id)));
@@ -397,28 +461,24 @@
           const occupied=new Set(library[kind].map(x=>String(x.id)));
           for(const row of others)if(collections[row.plan.task]===kind)occupied.add(String(row.plan.operations[0].value.id));
           const initial=w.id;
-          w.id=available(w.id,occupied);remapWork(w,kind,incomingId,entryById);
-          alignRelay(p,kind,initial,true);
+          w.id=available(w.id,occupied);
+          peers.set(draftKey(batch,kind,initial),w.id);
           if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
-          if(p.creationInput)for(const [k,bucket] of [['cardId','characters'],['bookId','worldBooks']]){
-            const value=p.creationInput[k];if(value!=null)p.creationInput[k]=incomingId(bucket,value);
-          }
-          const options=p.creationInput?.creationRefOptions;
-          if(options && id(options.bookId)){
-            options.bookId=p.creationInput.bookId;
-            const entries=bookEntries.get(options.bookId);
-            options.selectedIds=options.selectedIds.map(key=>root.TAStore.byId(entries,key)?.id ?? key);
-          }
-          if(p.creationInput?.castIds)p.creationInput.castIds=p.creationInput.castIds.map(id=>incomingId('characters',id));
-          if(p.creationInput?.writingSelections)for(const source of p.creationInput.writingSelections)source.id=incomingId('writingReferences',source.id);
-          if(p.writingReport?.writingSelections)for(const source of p.writingReport.writingSelections)source.id=incomingId('writingReferences',source.id);
           projected.push(d);
+        }
+        // Resolve after allocating both IDs, independently of draft order.
+        for(const [i,{plan:p}] of projected.entries()){
+          const kind=collections[p.task],resolve=sourceIds?peerResolver(p.creationInput,batch,peers):incomingId;
+          remapWork(p.operations[0].value,kind,resolve,entryById);
+          alignRelay(p,kind,group[i].plan.operations[0].value.id,resolve);
+          alignInput(p.creationInput);
+          excerpts(p.writingReport?.writingSelections);
         }
         return projected;
       }
-      const occupiedBatches=new Set(out.drafts.map(row=>row.plan.batchId));
+      const occupiedBatches=new Map(out.drafts.map(row=>[batchKey(row.plan),row.plan.batchId]));
       // Prefer a matching existing import even when its original slot was subsequently vacated.
-      const aliases=[batch,...[...occupiedBatches].filter(name=>name.startsWith(batch+'~backup'))];
+      const aliases=[occupiedBatches.get(key) ?? batch,...[...occupiedBatches.keys()].filter(name=>name.startsWith(key+'~backup'))];
       let selected;
       for(const name of aliases) {
         const next=project(name),known=next.map(d=>byKey.get(groupKey(d.plan)));
@@ -428,13 +488,13 @@
         const next=project(batch);
         selected=next.every(d=>!byKey.has(groupKey(d.plan))) ? next : project(available(batch,occupiedBatches));
       }
-      batchMap.set(batch,selected[0].plan.batchId);
+      batchMap.set(key,selected[0].plan.batchId);
       for(let i=0;i<selected.length;i++){
         const row=selected[i],p=row.plan;
         planMap.set(idKey(group[i].plan.id),p.id);
         draftWorks.set(draftKey(batch,collections[p.task],group[i].plan.operations[0].value.id),p.operations[0].value.id);
         if(byKey.has(groupKey(p)))continue;
-        if(p.batchId!==batch || p.id!==group[i].plan.id || p.operations[0].value.id!==group[i].plan.operations[0].value.id)copies.push(p.operations[0].value.name||p.id);
+        if(!sameId(p.batchId,batch) || p.id!==group[i].plan.id || !sameId(p.operations[0].value.id,group[i].plan.operations[0].value.id))copies.push(p.operations[0].value.name||p.id);
         out.drafts.push(row);byKey.set(groupKey(p),row);
       }
     }
@@ -442,36 +502,29 @@
     if(incoming.creationSessions){
       const sessions=out.creationSessions ??= [];
       const taken=new Set(sessions.map(row=>idKey(row.id)));
-      const remap=(target,key,kind)=>{if(id(target?.[key]))target[key]=incomingId(kind,target[key]);};
-      const array=value=>Array.isArray(value)?value:[];
       function alignEdit(target){
         if(!object(target))return;
-        remap(target.editReferences,'bookId','worldBooks');
-        remap(target,'editBookId','worldBooks');
-        if(target.kind==='character' || target.editKind==='character')remap(target.selection,'id','characters');
-        if(!text(target.scope))return;
+        if(remap(target.editReferences,'bookId','worldBooks',''))target.editReferences.selectedIds=[];
+        const lostBook=remap(target,'editBookId','worldBooks','');
+        const lostSelection=(target.kind==='character' || target.editKind==='character') && remap(target.selection,'id','characters');
+        if(lostSelection){delete target.selection;delete target.selectionSource;}
+        if(!text(target.scope))return lostBook || lostSelection;
         let scope;
         try{scope=JSON.parse(target.scope);}catch{return;}
-        if(!Array.isArray(scope) || !['character','world'].includes(scope[0]))return;
-        remap(scope,1,'characters');remap(scope,2,'worldBooks');
+        if(!Array.isArray(scope) || !['character','world','pair-review'].includes(scope[0]))return;
+        const card=remap(scope,1,'characters'),book=remap(scope,2,'worldBooks');
         if(scope[0]==='character'){
           remap(scope[6],'id','characters');remap(target.editSelection,'id','characters');
         }
+        if(card || book || lostSelection || lostBook){target.scope='detached';return true;}
         target.scope=JSON.stringify(scope);
       }
       function alignCreation(plan,batch){
         const input=plan.creationInput;
-        const explicit={characters:input?.cardId,worldBooks:input?.bookId};
-        const ref=(kind,value)=>sameId(explicit[kind],value)?incomingId(kind,value):
-          draftWorks.get(draftKey(batch,kind,value)) ?? incomingId(kind,value);
-        // Explicit references refer to library works. Only peer links may
-        // refer to a new work that has not yet reached the library.
-        remap(input,'cardId','characters');remap(input,'bookId','worldBooks');
-        remap(input?.creationRefOptions,'bookId','worldBooks');
-        if(Array.isArray(input?.castIds))input.castIds=input.castIds.map(key=>incomingId('characters',key));
-        for(const list of [input?.writingSelections,plan.writingReport?.writingSelections])
-          for(const item of array(list))remap(item,'id','writingReferences');
-        if(plan.scope==='create:'+batch+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
+        const ref=peerResolver(input,batch,draftWorks);
+        alignInput(input);
+        excerpts(plan.writingReport?.writingSelections);
+        if(plan.scope==='create:'+idKey(batch)+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
         if(array(plan.operations).some(op=>op?.kind==='add' && !op.applied) && planMap.has(idKey(plan.id)))
           plan.id=planMap.get(idKey(plan.id));
         for(const op of array(plan.operations)){
@@ -481,7 +534,7 @@
           // Already delivered works use the selected library copy. Pending
           // manuscripts use their projected draft IDs within this batch.
           const projected=draftWorks.get(draftKey(batch,kind,old));
-          if(op.applied)value.id=incomingId(kind,old);
+          if(op.applied)value.id=reference(kind,old);
           else if(projected!==undefined)value.id=projected;
           else if(Array.isArray(library[kind]) && root.TAStore.byId(library[kind],old))
             value.id=available(old,new Set(library[kind].map(item=>idKey(item.id))));
@@ -491,14 +544,15 @@
             const source=value.workSource;
             for(const [key,collection] of [['characterId','characters'],['bookId','worldBooks']])
               if(id(source[key]))source[key]=ref(collection,source[key]);
+            if(source.bookId===null)source.entryIds=[];
           }
           if(kind==='groups')for(const member of array(value.members))
             if(id(member?.characterId))member.characterId=ref('characters',member.characterId);
           if(kind==='scripts')for(const beat of array(value.beats))
-            if(id(beat?.speaker) && beat.speaker!=='narrator')beat.speaker=String(ref('characters',beat.speaker));
+            if(id(beat?.speaker) && beat.speaker!=='narrator')beat.speaker=String(ref('characters',beat.speaker) ?? '');
           if(kind==='graph' && id(value.characterId))value.characterId=ref('characters',value.characterId);
           for(const change of array(plan.draftDiff))if(sameId(change?.id,old))change.id=value.id;
-          if(plan.relay?.other?.operations?.[0]?.value)alignRelay(plan,kind,old,true);
+          if(plan.relay?.other?.operations?.[0]?.value)alignRelay(plan,kind,old,ref);
         }
       }
       // A review may have been left open when the backup was captured. Move
@@ -511,55 +565,78 @@
         if(text(plan.task) && plan.task.startsWith('create:'))return alignCreation(plan,batch);
         if(plan.task!=='edit' && (plan.task!=='pair-review' || !object(plan.pair)))return;
         const {pair,result}=plan;
-        remap(pair,'cardId','characters');remap(pair,'bookId','worldBooks');
+        let detached=remap(pair,'cardId','characters');
+        if(remap(pair,'bookId','worldBooks'))detached=true;
         for(const op of array(plan.operations)){
           const kind=op?.path?.[0];
-          if(kind==='characters' || kind==='worldBooks')remap(op,'id',kind);
+          if((kind==='characters' || kind==='worldBooks') && remap(op,'id',kind))detached=true;
         }
         function addresses(list){
           for(const item of array(list)){
-            if(item?.target==='character')remap(item,'id','characters');
-            if(item?.target==='book')remap(item,'id','worldBooks');
+            if(item?.target==='character' && remap(item,'id','characters'))detached=true;
+            if(item?.target==='book' && remap(item,'id','worldBooks'))detached=true;
           }
         }
         if(plan.task==='edit'){
-          alignEdit(plan);addresses(plan.lockedSkipped);addresses(result?.changes);
-          return;
+          if(alignEdit(plan))detached=true;
+          addresses(plan.lockedSkipped);addresses(result?.changes);
+        }else{
+          for(const list of [pair.sources,pair.kept,plan.lockedSkipped,result?.lockedSkipped,result?.scopeSkipped])addresses(list);
+          for(const item of array(result?.suggestions)){addresses(item?.sources);addresses(item?.changes);}
+          for(const item of array(result?.omittedDetails))addresses(item?.targetSummary);
+          if(text(plan.scope) && plan.scope.startsWith('["pair-review",'))
+            plan.scope=JSON.stringify(['pair-review',pair.cardId,pair.bookId,pair.intent,pair.entryIds,pair.writeScope ?? null]);
         }
-        for(const list of [pair.sources,pair.kept,plan.lockedSkipped,result?.lockedSkipped,result?.scopeSkipped])addresses(list);
-        for(const item of array(result?.suggestions)){addresses(item?.sources);addresses(item?.changes);}
-        for(const item of array(result?.omittedDetails))addresses(item?.targetSummary);
-        if(text(plan.scope) && plan.scope.startsWith('["pair-review",'))
-          plan.scope=JSON.stringify(['pair-review',pair.cardId,pair.bookId,pair.intent,pair.entryIds,pair.writeScope ?? null]);
+        if(detached){
+          // Keep the authored proposal for inspection, never a playable write.
+          plan.detached=true;plan.scope='detached';plan.operations=[];delete plan.pair;
+        }
       }
       for(const source of incoming.creationSessions){
         const row=structuredClone(source),bound=row.boundWorks,form=row.drafts;
-        for(const [key,kind] of [['characterId','characters'],['bookId','worldBooks']])remap(bound,key,kind);
-        bound.regexIds=bound.regexIds.map(key=>incomingId('regexScripts',key));
+        const lostCard=remap(bound,'characterId','characters'),lostBook=remap(bound,'bookId','worldBooks');
+        if(row.firstCard && (lostCard || lostBook))row.firstCard=root.TAFirstCard.detach(row.firstCard,lostCard);
+        bound.regexIds=references('regexScripts',bound.regexIds);
         remap(bound,'statusId','regexScripts');
-        for(const item of row.writingSelections)remap(item,'id','writingReferences');
-        row.presetIds=row.presetIds.map(key=>incomingId('authoringPresets',key));
+        excerpts(row.writingSelections);
+        row.presetIds=references('authoringPresets',row.presetIds);
         const project=row.blueprint;
-        for(const target of [project,form?.creationReferences,form?.pairSelection]){
-          remap(target,'cardId','characters');remap(target,'bookId','worldBooks');
+        remap(project,'cardId','characters');remap(project,'bookId','worldBooks');
+        alignInput(form,form?.creationReferences,'creationCast',row.presetIds.length<source.presetIds.length);
+        const pair=form?.pairSelection;
+        const missingCard=remap(pair,'cardId','characters',''),missingBook=remap(pair,'bookId','worldBooks','');
+        if(missingCard || missingBook || object(form) && row.kind==='pair-refine' && (lostCard || lostBook)){
+          form.detachedTarget=true;
+          if(pair){pair.entries=null;delete pair.writeScope;}
         }
-        remap(form?.creationRefOptions,'bookId','worldBooks');
-        if(Array.isArray(form?.creationCast))form.creationCast=form.creationCast.map(key=>incomingId('characters',key));
         const batch=batchMap.get(idKey(form?.creationBatchId)),planId=planMap.get(idKey(form?.writingDraftId));
         if(batch!==undefined && !sameId(batch,form.creationBatchId))form.creationBatchId=batch;
         if(planId!==undefined && !sameId(planId,form.writingDraftId))form.writingDraftId=planId;
         for(const key of ['annotations','draftRequests'])if(object(form?.[key])){
           form[key]=Object.fromEntries(Object.entries(form[key]).map(([old,value])=>[planMap.get(idKey(old)) ?? old,value]));
         }
-        alignEdit(form);
+        function editor(target){
+          alignEdit(target);
+          if(object(target) && (lostCard || lostBook || missingCard || missingBook)){
+            for(const key of ['selection','selectionSource','manualEdits','writeScope','entries','editEntries'])delete target[key];
+          }
+        }
+        editor(form);
         for(const plan of array(form?.plans))alignPreview(plan);
         for(const message of row.messages){
-          alignEdit(message);
-          if(message.kind==='pending')for(const plan of array(message.plans))alignPreview(plan);
+          if(message.kind==='pending'){
+            editor(message);
+            for(const plan of array(message.plans))alignPreview(plan);
+          }else alignEdit(message);
         }
-        for(const item of array(project?.materials))remap(item,'id','writingReferences');
+        excerpts(project?.materials);
         for(const item of array(project?.rows)){
-          remap(item,'sourceBookId','worldBooks');remap(item,'referenceId','writingReferences');remap(item,'presetId','authoringPresets');
+          const book=remap(item,'sourceBookId','worldBooks'),doc=remap(item,'referenceId','writingReferences'),
+            preset=remap(item,'presetId','authoringPresets');
+          if(book)item.sourceEntryId=null;
+          if((book || doc || preset) && item.state!=='done' && item.source!=='ai_write'){
+            item.state='idle';item.error='找不到这行的来源，请重新选择。';
+          }
         }
         // Reimporting the same session must not create a third copy if its
         // original ID belongs to a different local draft.
@@ -574,8 +651,9 @@
     const byRecord=new Map(out.records.map(r=>[r.id,r]));
     for(const source of incoming.records) {
       const row=structuredClone(source);
-      if(batchMap.has(row.workBatch))row.workBatch=batchMap.get(row.workBatch);
-      for(const document of row.writingSelections || [])document.id=incomingId('writingReferences',document.id);
+      const batch=batchMap.get(idKey(row.workBatch));
+      if(batch!==undefined)row.workBatch=batch;
+      excerpts(row.writingSelections);
       const asId=id=>id===row.id ? row : {...row,id,workOrigin:row.workOrigin || row.id};
       const sameAt=id=>{
         const known=byRecord.get(id);

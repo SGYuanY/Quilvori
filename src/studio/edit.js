@@ -290,8 +290,8 @@ function createStudioEdits(ctx) {
       status(result.items.length ? 'studio.reviewFindings' : '检查完成，未发现有原文证据支持的冲突。',{count:result.items.length});
     });
   }
-  function trackSelection(operations, reverse = false) {
-    const s=data(), selection=s.selection;
+  function trackSelection(operations, reverse = false, s=data()) {
+    const selection=s.selection;
     if (!selection) return;
     const op = operations.find(
       (item) =>
@@ -305,7 +305,7 @@ function createStudioEdits(ctx) {
     const before = reverse ? op.after : op.before,
       after = reverse ? op.before : op.after;
     if (typeof before !== "string" || typeof after !== "string") {
-      data().selection = null;
+      s.selection = null;
       return;
     }
     const prefix = before.slice(0, selection.start),
@@ -315,12 +315,12 @@ function createStudioEdits(ctx) {
       !after.startsWith(prefix) ||
       !after.endsWith(suffix)
     ) {
-      data().selection = null;
+      s.selection = null;
       return;
     }
     const end = after.length - suffix.length;
     s.selectionSource=after;
-    data().selection =
+    s.selection =
       end > selection.start
         ? Object.assign({}, selection, {
             end,
@@ -328,24 +328,32 @@ function createStudioEdits(ctx) {
           })
         : null;
   }
-  async function apply(plan, keys, reason, propagateError=false) {
-    flushPersist();
+  async function apply(plan, keys, reason, propagateError=false, {manual,external=false}={}) {
+    const s=data(),unlock=lockDraftForm();
+    let change;
     try {
+      if(!external)change=await ctx.beginCommit(s,manual);
       const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
       // A single reply set cannot use the bundle's pending or skipped sources.
       if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
         throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
-      const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
-      if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(data().receipt?.proposalId,plan.id))
-        receipt.previous=data().receipt;
-      data().receipt=receipt;
+      const receipt=await root.TAHistory.apply(plan,selectedKeys,reason,{
+        session:change && ((next,receipt)=>change.prepare(next,receipt,[plan])),
+      });
+      if(external)receipt.external=true;
+      else if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(s.receipt?.proposalId,plan.id))
+        receipt.previous=s.receipt;
+      s.receipt=receipt;
       const work=root.TAStudioDrafts.libraryItem(plan);
       if(plan.task.startsWith('create:')){
         // The preview may be dismissed before the author chooses Undo.
         const {operations,...draft}=plan;
         receipt.draft=draft;
       }
-      trackSelection(receipt.operations);
+      if(!change && !external){
+        trackSelection(receipt.operations);
+        if(manual && s.manualEdits[manual.key]===manual.value)delete s.manualEdits[manual.key];
+      }
       const adds = plan.operations.filter(
         (op) => op.applied && op.kind === "add",
       );
@@ -353,14 +361,10 @@ function createStudioEdits(ctx) {
         if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
         if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
       });
-      if(plan.task.startsWith('create:'))bindAdoption(data(),plan.batchId);
-      if(plan.task==='pair-review'){
-        const s=data(),meta=s[sessionSlot(s)],summary=plan.result.summary;
-        if(meta && !meta.memoryDigest.acceptedSummary.includes(summary))receipt.sessionNote={id:meta.id,summary};
-        if(s.continuing && meta)noteAcceptance(meta,summary);else markRefined(s,plan);
-      }
-      status(UI().state.save==='error' ? '内容已应用，但本地存储保存失败，请先导出备份。' : 'studio.editsApplied',{count:receipt.operations.length});
-      persist();
+      // An independent page owns the result. Cache its undo receipt in this
+      // window without scheduling a save of the open Studio session.
+      if(external)saveSession(s);
+      else finishCommit(s,change,UI().state.save==='error' ? '内容已应用，但本地存储保存失败，请先导出备份。' : 'studio.editsApplied',{count:receipt.operations.length});
       refresh();
       if(work){
         UI().toast(work.name,{id:'ai-apply',kind:'success',title:UI().t('已收入作品库'),action:{label:UI().t('打开已收录作品'),onClick:()=>root.TAStudioDrafts.openWork(plan)}});
@@ -368,53 +372,49 @@ function createStudioEdits(ctx) {
         if (data().receipt === receipt) undo();
         else UI().toast(UI().t('请使用当前预览中的撤销按钮。'));
       } } });
-      return data().receipt;
+      return receipt;
     } catch (error) {
-      if(error.lockedSkipped?.length){plan.lockedSkipped=error.lockedSkipped;persist();refresh();}
+      if(!external && error.lockedSkipped?.length){plan.lockedSkipped=error.lockedSkipped;persist();refresh();}
+      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
       if(propagateError)throw error;
-      UI().toast(UI().t(error.message));
+      if(error.code!=='session-conflict')UI().toast(UI().t(error.message));
       return null;
-    }
+    }finally{unlock();}
   }
 
   async function undo() {
-    flushPersist();
+    const s=data(),receipt=s.receipt,unlock=lockDraftForm();
+    let change;
     try {
-      const s = data();
-      if(!s.receipt)return;
-      const adopted=s.receipt.bundle?.batchId ?? s.receipt.draft?.batchId;
-      if(s.receipt.bundle)await undoBundle(s);
+      if(!receipt?.external)change=await ctx.beginCommit(s);
+      if(!receipt || receipt!==s.receipt)return;
+      if(receipt.sessionBefore && !change)throw Error('资料库已变化，请重新打开。');
+      if(receipt.bundle)await undoBundle(s,change);
       else{
         const next = AI().copy(lib()), plan = root.TAStore.byId(s.plans,s.receipt.proposalId);
         const copy = plan ? AI().copy(plan) : s.receipt.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
         AI().undo(next,s.receipt,copy);
         const draft=root.TAStudioDrafts.onUndo(copy);
-        await UI().commitLibrary(next,[],false,draft);
+        if(draft)copy.draftRevision=draft.row.revision;
+        const pending=plan?s.plans.map(p=>p===plan?copy:p):copy?[...s.plans,copy]:s.plans;
+        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending)});
         if (copy) {
-          if(draft)copy.draftRevision=draft.row.revision;
           if(plan)Object.assign(plan,copy);
           else s.plans.push(copy);
         }
       }
-      if(root.TAStore.sameId(s.creationBatchId,adopted))bindAdoption(s,adopted);
-      const meta=s[sessionSlot(s)],note=s.receipt.sessionNote;
-      if(meta && root.TAStore.sameId(note?.id,meta.id)){
-        meta.memoryDigest=root.TACreationSessions.extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:[note.summary]}});
-      }
-      if(meta?.kind==='pair-refine' && !s.plans.some(p=>p.task==='pair-review' &&
-        sameChoice(p.pair.cardId,s.pairSelection.cardId) && sameChoice(p.pair.bookId,s.pairSelection.bookId) &&
-        p.operations.some(op=>op.applied)))meta.status='draft_ready';
-      trackSelection(s.receipt.operations, true);
+      if(!change && !receipt.external)trackSelection(receipt.operations,true);
       s.receipt = s.receipt.previous ?? null;
-      status("已撤销上一次应用。");
-      persist();
+      if(receipt.external)saveSession(s);
+      else finishCommit(s,change,"已撤销上一次应用。");
       // The Undo toast follows the author across pages. Rebind the visible editor
       // to the committed records before it accepts another edit.
       if(UI().state.route==='studio')refresh();
       else UI().renderStage();
     } catch (error) {
-      UI().toast(UI().t(error.message));
-    }
+      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
+      else UI().toast(UI().t(error.message));
+    }finally{unlock();}
   }
   function manualKey(s,selected) {
     const key=root.TAStore.idKey;
@@ -477,10 +477,7 @@ function createStudioEdits(ctx) {
         return;
       }
       rememberPlan(plan, result, scopeKey());
-      const saved=await apply(plan, undefined, "手工改稿前");
-      if(saved && ctx.state===s && s.manualEdits[key]===value){
-        delete s.manualEdits[key];persist();
-      }
+      await apply(plan,undefined,"手工改稿前",false,{manual:{key,value}});
     } catch (error) {
       UI().toast(UI().t(error.message));
     }

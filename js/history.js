@@ -243,10 +243,11 @@
     const receipt=root.NIJANAI.commit(next,structuredClone(plan),keys);
     return {next,works,scoped,receipt};
   }
-  async function apply(plan, keys, reason = 'AI 改稿前') {
+  async function apply(plan, keys, reason = 'AI 改稿前', {session} = {}) {
     const {next,works,scoped,receipt}=preview(plan,keys);
     const draft=root.TAStudioDrafts?.onAdopt(plan,receipt);
     await commitWorks(next,works,{reason,historyRequired:true,recordChanges:true,draft,
+      session:typeof session==='function'?session(next,receipt):session,
       scopes:scoped ? works.map(([kind,item])=>[kind,item.id]) : undefined});
     if(draft){delete plan.draftRevision;delete plan.draftSaveError;}
     if(receipt.guard)plan.guard=receipt.guard;
