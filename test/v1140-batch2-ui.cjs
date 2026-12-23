@@ -58,7 +58,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     lib.writingReferences=[{id:0,edition:'one',...TAWritingReferences.fromText('前站手记（示例）',pin,'world')}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
     await NIJANModel.ready;
-    const settings={baseUrl:'https://qv.invalid/v1',key:'writer-fixture',protocol:'chat',model:'writer'};
+    const settings={baseUrl:'https://qv.invalid/v1',key:'writer-fixture',protocol:'chat',model:'writer',contextWindow:32768};
     NIJANModel.save(settings);
     const writer=NIJANModel.profiles().find(row=>row.active).id;
     NIJANModel.newProfile('精修（示例）');NIJANModel.save({...settings,key:'polish-fixture',model:'polish'});

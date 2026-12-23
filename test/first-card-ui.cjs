@@ -115,6 +115,20 @@ suite('first-card',async({open,run,wait,click,input,download,win})=>{
       document.activeElement.value.includes('梅花印'),'exact linked entry');
     await sealed('[data-blueprint-expand]');
     await findDelivery();
+    for(const enabled of [false,true]){
+      await click(action('edit-place-0'));
+      await wait(()=>document.activeElement?.matches('#lore-editor [data-field=content]') &&
+        document.activeElement.value.includes('红线'),'first location editor');
+      await click('#lore-editor [data-field=enabled]');await run(()=>TAUI.flush());
+      await findDelivery();
+      const [checklist,preview]=await run(()=>[
+        Array.from(document.querySelectorAll('[data-first-hit]'),el=>el.dataset.firstHit),
+        document.querySelector('[data-first-passage="entries[0].content"] small').textContent,
+      ]);
+      assert.deepEqual(checklist,[String(enabled),'true']);
+      assert.equal(preview.includes('命中关键词'),enabled);
+      assert.match(preview,/芦花渡口/);
+    }
     const second=await run(async()=>{
       const row=await TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
       const lib=structuredClone(TAUI.state.lib),{card,book}=TACreationSessions.currentWorks(row,lib);
@@ -215,6 +229,22 @@ suite('first-card',async({open,run,wait,click,input,download,win})=>{
   await state(true,true);
   assert.equal(await run(()=>!!document.querySelector('[data-first-modified]')),false);
   assert.notEqual((await saved()).firstCard.openings[1].revision,prior.firstCard.openings[1].revision);
+  await click(verify);await state(true,true,true);
+  // A later library edit must bring a completed project back to the home
+  // page. Re-exporting the new text requires a new ST confirmation.
+  await click(action('edit-opening-0'));
+  await wait(()=>document.activeElement?.matches('#char-form [data-field=first_mes]'),'main greeting editor');
+  const main='芦花渡口的灯又亮了。';
+  await input('#char-form [data-field=first_mes]',main);await run(()=>TAUI.flush());
+  await open('index');await show(resume);
+  assert.equal(await run(q=>document.querySelector(q).textContent,resume),'继续导出首卡');
+  await run(()=>{window.nijanDesktop={waitForBundleDownload:async()=>'completed'};});
+  await click(resume);await show('[data-first-modified]');
+  assert.equal((await saved()).id,prior.id);
+  assert.equal(png((await capture('png')).bytes).data.first_mes,main);
+  await state(true,true);
+  assert.equal(await run(()=>!!document.querySelector('[data-first-modified]')),false);
+  await findDelivery();
   await click(verify);await state(true,true,true);
   const snapshot=id=>run(async id=>{
     const row=await TACreationSessions.get(id);

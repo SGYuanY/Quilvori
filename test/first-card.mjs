@@ -99,6 +99,7 @@ test('a library fork preserves hand edits and lock ownership by ID, not by entry
   firstCard.brief.locations[0].entryId='0';
   const [a,b]=book.entries;
   a.id=0;a.locked=true;
+  card.statusBar={version:1,scriptId:0,bookId:book.id,worldEntryId:a.id,spec:{title:'旧状态栏'}};
   firstCard.lockedQuotes=[{slot:'entries[0].content',text:a.content}];
   const extra={...b,id:'extra',comment:'新增条目',locked:true};
   book.entries=[b,extra,a];
@@ -111,6 +112,7 @@ test('a library fork preserves hand edits and lock ownership by ID, not by entry
   assert.deepEqual(plain(fork.firstCard.delivery),{generated:true,adopted:false,exported:false,stVerified:false});
   assert.notEqual(actor.id,card.id);assert.notEqual(world.id,book.id);
   assert.equal(actor.embeddedBookId,undefined);assert.deepEqual(plain(actor.source),{opaque:{value:1}});
+  assert.equal(actor.statusBar,undefined);
   assert.deepEqual(plain(actor.stMetadata),plain(card.stMetadata));
   assert.deepEqual(plain(actor.alternate_greetings),plain(card.alternate_greetings));
   assert.deepEqual(plain(actor.lockedFields),['description']);
@@ -127,6 +129,57 @@ test('a library fork preserves hand edits and lock ownership by ID, not by entry
   book.entries=[extra,a];
   const fewer=env.TAFirstCardDelivery.copy(s,lib);
   assert.equal(env.TAStore.byId(items(fewer)[1].entries,fewer.firstCard.brief.locations[1].entryId),null);
+});
+
+function adoptedSample(env){
+  const lib=env.TAStore.emptyLibrary(),draft=env.TAFirstCardSample.create(lib,'',fixed);
+  const {next}=env.TACreationBundle.prepare(lib,draft.plans,draft.batchId,env.TAUI.t);
+  const [card]=next.characters,[book]=next.worldBooks;
+  const boundWorks={characterId:card.id,bookId:book.id,statusId:null,regexIds:[]};
+  const firstCard=env.TAFirstCard.bind(draft.firstCard,boundWorks,next,true);
+  return {lib:next,card,book,session:{project:{firstCard,boundWorks,memoryDigest:{}},brief:'',writingSelections:[]}};
+}
+
+test('library forks discard only quotes missing from their original slots and remain editable and adoptable',()=>{
+  const env=runtime(),{lib,card,book,session}=adoptedSample(env),{firstCard}=session.project;
+  const [pier,shop]=book.entries;
+  pier.id=0;firstCard.brief.locations[0].entryId='0';
+  const keep=[{slot:'personality',text:card.personality},{slot:'scenario',text:card.scenario},
+    {slot:'alternate_greetings[0]',text:'印泥'},{slot:'entries[0].content',text:pier.content}];
+  firstCard.lockedQuotes=[...keep,{slot:'description',text:card.description},{slot:'first_mes',text:card.first_mes},
+    {slot:'entries[1].content',text:shop.content}];
+  // The deleted quotes still occur elsewhere. A match across slots must not count.
+  card.scenario+='\n'+card.first_mes+'\n'+card.description;
+  card.first_mes='芦花渡口，夜雨初歇。';card.description='库中重写的背景。';
+  book.entries=[{...shop,id:'replacement'},pier];
+  const before=plain({session,lib});
+  const fork=env.TAFirstCardDelivery.copy(session,lib),[actor]=items(fork);
+  assert.deepEqual(plain(fork.firstCard.lockedQuotes),plain(keep));
+  assert.equal(actor.first_mes,card.first_mes);assert.equal(actor.description,card.description);
+  assert.throws(()=>env.TAFirstCard.revise(fork,targetOf(fork),{text:'删掉仍受保护的词。'}),{code:'locked'});
+  const changed=env.TAFirstCard.revise(fork,{field:'description',revision:env.TAFirstCard.revision(actor.description)},
+    {text:'可以继续修改的背景。'});
+  const {next}=env.TACreationBundle.prepare(lib,changed.plans,changed.batchId,env.TAUI.t);
+  assert.equal(env.TAStore.byId(next.characters,actor.id).description,'可以继续修改的背景。');
+  assert.deepEqual(plain({session,lib}),before);
+  actor.alternate_greetings[0]='绕过编辑器删去原句。';
+  assert.throws(()=>env.TAFirstCard.saveAs(lib,fork),{code:'locked'});
+});
+
+test('only a fresh iteration from an adopted work renews the request budget',()=>{
+  const env=runtime(),{lib,session}=adoptedSample(env),core=env.TAFirstCard;
+  for(const [maxRequests,usedRequests,outcomeUnknown] of [[3,3,true],[5,5,false],[4,1,true]]){
+    const budget={maxRequests,usedRequests,outcomeUnknown};
+    session.project.firstCard.budget={...budget};
+    const fork=env.TAFirstCardDelivery.copy(session,lib);
+    assert.deepEqual(plain(fork.firstCard.budget),{maxRequests,usedRequests:0,outcomeUnknown:false});
+    assert.equal(core.requests().begin(fork.firstCard,'first-card:revise').state.budget.usedRequests,1);
+    assert.deepEqual(plain(session.project.firstCard.budget),budget);
+    fork.firstCard.budget={...budget};
+    const pending=core.saveAs(lib,fork);
+    assert.deepEqual(plain(pending.firstCard.budget),budget);
+    assert.throws(()=>core.requests().begin(pending.firstCard,'first-card:revise'),{code:outcomeUnknown?'outcome-unknown':'budget'});
+  }
 });
 
 test('the optional portable state is closed, image-free, versioned and independent of library IDs',async()=>{

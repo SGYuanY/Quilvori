@@ -699,6 +699,27 @@ function unitTests(){
     await root.TAFirstCardPanel.resumeLink({isConnected:true,append(){}});
     assert.deepEqual(links.map(a=>a.href.split('session=')[1]),['draft','0','verify']);
     assert.deepEqual(links.map(a=>a.textContent),['继续上次首卡','继续导出首卡','继续导出首卡']);
+    const finished=row('checked',true,true,true),card=lib.characters[0];
+    card.first_mes='渡口';card.alternate_greetings=['药铺'];
+    const revisions=()=>[card.first_mes,...card.alternate_greetings].map(text=>({revision:root.TAFirstCard.revision(text)}));
+    finished.firstCard.openings=revisions();
+    root.TACreationSessions.list=async()=>[finished];
+    const resume=async()=>{
+      links.length=0;
+      await root.TAFirstCardPanel.resumeLink({isConnected:true,append(){}});
+      return links.map(a=>a.textContent);
+    };
+    assert.deepEqual(await resume(),[]);
+    card.alternate_greetings[0]='药铺新稿';
+    assert.deepEqual(await resume(),['继续导出首卡']);
+    assert.match(links[0].href,/session=checked$/);
+    finished.firstCard.openings=revisions();
+    finished.firstCard.delivery.stVerified=false;
+    assert.deepEqual(await resume(),['继续导出首卡']);
+    finished.firstCard.delivery.stVerified=true;
+    assert.deepEqual(await resume(),[]);
+    card.first_mes='渡口新稿';
+    assert.deepEqual(await resume(),['继续导出首卡']);
   });
   const spec=(comment,i)=>({comment,category:'places',keys:['river'],constant:false,position:'before_char',
     depth:4,order:100+i,length:'standard',summary:'A small port.'});

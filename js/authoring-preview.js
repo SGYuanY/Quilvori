@@ -3270,14 +3270,33 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const store=()=>root.TAStore,core=()=>root.TAFirstCard;
   const works=(s,lib)=>root.TACreationSessions.currentWorks({...s.project,writingSelections:s.writingSelections},lib);
-  const greetings=card=>[card.first_mes,...card.alternate_greetings ?? []];
+  const greeting=(card,i)=>i?card.alternate_greetings?.[i-1]:card.first_mes;
   const missing='目标已不存在，请重新选择。';
   const stale='作品已有新修改，建议重新导出。';
+
+  function openingsChanged(state,card){
+    return state.openings?.some(({revision},i)=>revision!==core().revision(greeting(card,i) ?? '')) ?? false;
+  }
+  function keywordPreview(entry,text){
+    const opening=(text ?? '').toLowerCase();
+    const keys=(entry?.keys ?? []).map(k=>String(k ?? '').trim()).filter(Boolean);
+    const hits=entry?.enabled===false?[]:keys.filter(k=>opening.includes(k.toLowerCase()));
+    return {keys,hits};
+  }
 
   function copy(s,lib){
     const {card,book}=works(s,lib);
     if(!card || !book || !s.project.firstCard.delivery.adopted)throw Error(missing);
     const firstCard=core().detach(s.project.firstCard,false);
+    // A new iteration starts from the author's live text. Keep a quote
+    // only in its original slot, even if the book was reordered.
+    const values=new Map(['description','personality','scenario'].map(field=>[field,card[field]]));
+    firstCard.openings.forEach(({slot},i)=>values.set(slot,greeting(card,i)));
+    firstCard.brief.locations.forEach(({entryId},i)=>{
+      values.set('entries['+i+'].content',store().byId(book.entries,entryId)?.content);
+    });
+    firstCard.lockedQuotes=firstCard.lockedQuotes.filter(q=>values.get(q.slot)?.includes(q.text));
+    firstCard.budget={maxRequests:firstCard.budget.maxRequests,usedRequests:0,outcomeUnknown:false};
     const creationInput={brief:s.brief,modules:['character','world'],
       questions:firstCard.clarifications.map(q=>q.question),
       answers:firstCard.clarifications.map(q=>({question:q.question,answer:q.skipped?q.recommendation:q.answer}))};
@@ -3290,6 +3309,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       for(let i=2;lib[collection].some(row=>row.name===value.name);i++)value.name=base+' '+i;
       if(kind==='character'){
         delete value.embeddedBookId;
+        delete value.statusBar;
         if(value.source)delete value.source.embeddedBookId;
       }
       const op={kind:'add',path:[collection],label:value.name,value};
@@ -3331,8 +3351,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
 
   function mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions){
-    const state=s.project.firstCard,{card,book}=live,texts=greetings(card);
-    const modified=state.openings.some(({revision},i)=>revision!==core().revision(texts[i] ?? ''));
+    const state=s.project.firstCard,{card,book}=live,texts=state.openings.map((_,i)=>greeting(card,i));
+    const modified=openingsChanged(state,card);
     const complete=state.openings.every((_,i)=>texts[i]?.trim());
     const desktop=!!root.nijanDesktop?.waitForBundleDownload;
     const reviewed=structuredClone({card,book});
@@ -3395,8 +3415,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       button(line,'修改这里','edit-opening-'+i,()=>root.TASearch.open({kind:'character',id:card.id,
         field:i?'alternate_greetings':'first_mes',...(i?{index:0}:{})}));
       const location=bar(world),entry=store().byId(book.entries,place.entryId);
-      const hits=entry?.enabled===false?[]:(entry?.keys ?? []).map(k=>String(k ?? '').trim())
-        .filter(k=>k && text.toLowerCase().includes(k.toLowerCase()));
+      const {hits}=keywordPreview(entry,text);
       location.dataset.firstHit=String(!!hits.length);
       location.append(original('span',entry?.comment || place.name),node('small',tr(hits.length?'命中关键词':'请复查条目与对应开场的关键词。')));
       if(hits.length)location.append(original('small',hits.join(' / ')));
@@ -3436,7 +3455,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     label.append(box,node('span',tr('已在 ST 验证')));
     panel.append(label);host.append(panel);
   }
-  root.TAFirstCardDelivery={progress,mount,copy};
+  root.TAFirstCardDelivery={progress,mount,copy,openingsChanged,keywordPreview};
 })(globalThis);
 /* One wizard per Studio session. Only the portable firstCard state and
    normal Studio drafts are saved. Requests and previews stay in memory. */
@@ -3469,9 +3488,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         if(!r.firstCard || (r.libraryIdentity && r.libraryIdentity!==owner))return false;
         const {adopted,exported,stVerified}=r.firstCard.delivery;
         if(!adopted)return r.status!=='adopted';
-        if(exported && stVerified)return false;
         const {card,book}=root.TACreationSessions.currentWorks(r);
-        return card && book;
+        if(!card || !book)return false;
+        return !exported || !stVerified || root.TAFirstCardDelivery.openingsChanged(r.firstCard,card);
       });
       if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
       const more=pending.length>1?fold('其他未完成的首卡'):null;
@@ -3508,9 +3527,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     draft.firstCard.brief.locations.forEach(({entryId},i)=>{
       const entry=store().byId(entries,entryId);
       if(!entry)return;
-      const {id,content,comment,keys,locked}=entry;
+      const {id,content,comment,keys,enabled,locked}=entry;
       result.push({
-        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
+        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,enabled,primary:true,openingIndex:i,
         locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
         target:{entryId:id,revision:core().revision(content)},
       });
@@ -4069,7 +4088,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         state.brief.locations.flatMap((place,i)=>{
           const row=store().byId(book.entries,place.entryId);
           return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys,
-            primary:true,openingIndex:i}]:[];
+            enabled:row.enabled,primary:true,openingIndex:i}]:[];
         }),['description','personality','scenario'].map(slot=>({slot,label:root.NIJANAI.CARD_FIELDS[slot],text:card[slot]})))
         : passages(draft);
       for(const item of items){
@@ -4080,9 +4099,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         if(item.locked)line.append(node('span',tr('只读锁已开启'),'tag'));
         piece.append(original('p',item.text || ''));
         if(item.openingIndex!==undefined){
-          const opening=(greetings[item.openingIndex] ?? '').toLowerCase();
-          const keys=(item.keys ?? []).map(k=>String(k ?? '').trim()).filter(Boolean);
-          const hits=keys.filter(k=>opening.includes(k.toLowerCase()));
+          const {keys,hits}=root.TAFirstCardDelivery.keywordPreview(item,greetings[item.openingIndex]);
           const label=tr(hits.length?'命中关键词':'主关键词未命中');
           piece.append(original('small',keys.length?label+' · '+(hits.length?hits:keys).join(' / '):label));
         }

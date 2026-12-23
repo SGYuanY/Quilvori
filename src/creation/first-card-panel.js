@@ -29,9 +29,9 @@
         if(!r.firstCard || (r.libraryIdentity && r.libraryIdentity!==owner))return false;
         const {adopted,exported,stVerified}=r.firstCard.delivery;
         if(!adopted)return r.status!=='adopted';
-        if(exported && stVerified)return false;
         const {card,book}=root.TACreationSessions.currentWorks(r);
-        return card && book;
+        if(!card || !book)return false;
+        return !exported || !stVerified || root.TAFirstCardDelivery.openingsChanged(r.firstCard,card);
       });
       if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
       const more=pending.length>1?fold('其他未完成的首卡'):null;
@@ -68,9 +68,9 @@
     draft.firstCard.brief.locations.forEach(({entryId},i)=>{
       const entry=store().byId(entries,entryId);
       if(!entry)return;
-      const {id,content,comment,keys,locked}=entry;
+      const {id,content,comment,keys,enabled,locked}=entry;
       result.push({
-        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
+        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,enabled,primary:true,openingIndex:i,
         locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
         target:{entryId:id,revision:core().revision(content)},
       });
@@ -629,7 +629,7 @@
         state.brief.locations.flatMap((place,i)=>{
           const row=store().byId(book.entries,place.entryId);
           return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys,
-            primary:true,openingIndex:i}]:[];
+            enabled:row.enabled,primary:true,openingIndex:i}]:[];
         }),['description','personality','scenario'].map(slot=>({slot,label:root.NIJANAI.CARD_FIELDS[slot],text:card[slot]})))
         : passages(draft);
       for(const item of items){
@@ -640,9 +640,7 @@
         if(item.locked)line.append(node('span',tr('只读锁已开启'),'tag'));
         piece.append(original('p',item.text || ''));
         if(item.openingIndex!==undefined){
-          const opening=(greetings[item.openingIndex] ?? '').toLowerCase();
-          const keys=(item.keys ?? []).map(k=>String(k ?? '').trim()).filter(Boolean);
-          const hits=keys.filter(k=>opening.includes(k.toLowerCase()));
+          const {keys,hits}=root.TAFirstCardDelivery.keywordPreview(item,greetings[item.openingIndex]);
           const label=tr(hits.length?'命中关键词':'主关键词未命中');
           piece.append(original('small',keys.length?label+' · '+(hits.length?hits:keys).join(' / '):label));
         }
