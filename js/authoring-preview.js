@@ -3168,6 +3168,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const row=([zh,en,ja,ru,ko,th])=>({zh,en,ja,ru,ko,th});
   const phrases=[
+    ["返回想法","Back to your idea","アイデアに戻る","Вернуться к замыслу","아이디어로 돌아가기","กลับไปที่ไอเดีย"],
+    ["首卡草稿已断开关联，此处仅保留创作记录。","This first card is no longer linked to its drafts. You can still read the creation history here.","最初のカードと下書きの連携が解除されました。ここでは作成履歴の閲覧のみ可能です。","Связь с черновиками первой карточки утрачена. Здесь можно только просмотреть историю создания.","첫 카드와 초안의 연결이 끊어졌습니다. 여기서는 창작 기록만 볼 수 있습니다.","การ์ดใบแรกไม่ได้เชื่อมกับฉบับร่างแล้ว คุณยังอ่านประวัติการสร้างได้ที่นี่"],
+    ["已跳过此问题","Question skipped","この質問はスキップしました","Вопрос пропущен","건너뛴 질문입니다","ข้ามคำถามนี้แล้ว"],
     ["其他未完成的首卡","Other unfinished first cards","作業中の他のカード","Другие незавершённые карточки","완료하지 않은 다른 첫 카드","การ์ดใบแรกอื่น ๆ ที่ยังไม่เสร็จ"],
     ["确认下载结果","Confirm download","ダウンロード結果の確認","Проверка загрузки","다운로드 결과 확인","ยืนยันผลการดาวน์โหลด"],
     ["请检查浏览器下载记录。文件已保存后再确认。","Check your browser downloads. Confirm only once the file has been saved.","ブラウザーのダウンロード履歴を確認し、保存が完了してから確定してください。","Проверьте загрузки в браузере. Подтвердите только после сохранения файла.","브라우저 다운로드 기록을 확인하세요. 파일이 저장된 후에만 확인을 누르세요.","ตรวจสอบประวัติการดาวน์โหลดของเบราว์เซอร์ แล้วยืนยันเมื่อบันทึกไฟล์แล้วเท่านั้น"],
@@ -3311,6 +3314,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         delete value.embeddedBookId;
         delete value.statusBar;
         if(value.source)delete value.source.embeddedBookId;
+      }else{
+        for(const entry of value.entries || []){
+          const owner=entry.workSource;
+          if(owner?.statusBar!==true)continue;
+          delete owner.statusBar;
+          delete owner.characterId;
+          delete owner.bookId;
+          if(!Object.keys(owner).length)delete entry.workSource;
+        }
       }
       const op={kind:'add',path:[collection],label:value.name,value};
       const plan={task:'create:'+kind,operations:[op],request:s.brief,creationInput:structuredClone(creationInput)};
@@ -3479,6 +3491,25 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if(!ok)throw Object.assign(Error(message),{code});
   }
   function queueEntry(tool,id){entry={tool,id};}
+  function canResume(state,form,lookup=false){
+    if(!state.delivery.generated)return true;
+    if(Array.isArray(state.openings) && state.openings.some(o=>o.revision===null))return false;
+    if(!form)return true;
+    const batch=form.creationBatchId,shelf=root.TAStudioDrafts;
+    if(store().idKey(batch)===undefined)return false;
+    // The home page reads the saved shelf. Studio has already rehydrated it
+    // alongside any session-only previews.
+    const saved=lookup && root.TALibraryDB?.database?.()?shelf:null;
+    const plans=Array.isArray(form.plans)?form.plans:[];
+    return ['character','world'].every(kind=>{
+      const task='create:'+kind;
+      const plan=saved?.findSaved?.(batch,kind) ??
+        plans.find(p=>p?.task===task && same(p.batchId,batch));
+      const op=plan?.operations?.[0];
+      return plan?.task===task && same(plan.batchId,batch) && plan.operations?.length===1 &&
+        op?.kind==='add' && op.value && !op.applied && !shelf?.libraryItem?.(plan);
+    });
+  }
   async function resumeLink(host){
     if(!host || !root.TACreationSessions)return;
     const owner=root.TALibraryDB?.identity?.();
@@ -3487,7 +3518,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const pending=rows.filter(r=>{
         if(!r.firstCard || (r.libraryIdentity && r.libraryIdentity!==owner))return false;
         const {adopted,exported,stVerified}=r.firstCard.delivery;
-        if(!adopted)return r.status!=='adopted';
+        if(!adopted)return r.status!=='adopted' && canResume(r.firstCard,r.drafts,true);
         const {card,book}=root.TACreationSessions.currentWorks(r);
         if(!card || !book)return false;
         return !exported || !stVerified || root.TAFirstCardDelivery.openingsChanged(r.firstCard,card);
@@ -3546,7 +3577,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const en=sampleLanguage() || (!!idea.trim() && !/\p{Script=Han}/u.test(idea));
     const {brief,candidate}=root.TAFirstCardSample.ferry(en);
     const source=idea.trim()?'idea':'sample';
-    const next=core().project(brief,{batchId,idea,source,firstCard:state});
+    // Use the sample's places and keywords without discarding the author's
+    // answers or limitations the model identified beyond local detection.
+    const next=core().project({...brief,limitations:state.brief.limitations},{batchId,idea,source,firstCard:state});
+    next.clarifications=state.clarifications;
     if(idea.trim())candidate.character.scenario=idea;
     for(const {slot,text} of next.lockedQuotes){
       const {character,world}=candidate;
@@ -3555,7 +3589,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const key=entry?'content':dest===character?slot:0;
       if(!dest[key].includes(text))dest[key]+='\n'+text;
     }
-    return core().build(lib,next,candidate,{batchId,idea});
+    return core().build(lib,core().normalize(next),candidate,{batchId,idea});
   }
   function initial(s){
     const batchId=s.creationBatchId=store().uid('first');
@@ -3569,8 +3603,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   // both writes in the same transaction, then publish the new view together.
   async function publish(s,h,draft,guard){
     const meta=s.project,expected=meta.stamp,libraryIdentity=root.TALibraryDB.identity();
-    const batch=draft.batchId,changes=[];
+    // The builder uses string keys for local IDs. Keep the original batch
+    // type when publishing into an existing session, including numeric zero.
+    const batch=same(s.creationBatchId,draft.batchId)?s.creationBatchId:draft.batchId,changes=[];
     const plans=draft.plans.map(plan=>{
+      if(plan.batchId!==batch && same(plan.batchId,batch))plan={...plan,batchId:batch};
       const prior=store().byId(s.plans,plan.id);
       if(prior && store().sameValue(prior,plan))return prior;
       const change=root.TAStudioDrafts.onUndo(plan);
@@ -3599,6 +3636,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   function session(s,h){
     const meta=s.project,active=h.sessionGuard(s);
+    // Full replacement removes the old batch. Only ungenerated ideas can
+    // start a fresh one here. Generated history must stay detached.
+    if(!meta.firstCard.delivery.generated && store().idKey(s.creationBatchId)===undefined)
+      s.creationBatchId=store().uid('first');
     const view={notice:'',editor:null,diff:null,undo:null};
     const current=()=>active() && s.mode==='create' && s.project===meta && !meta.conflict;
     const draft=()=>{
@@ -3843,8 +3884,24 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const top=bar(host);
     top.append(node('h2',tr('我的第一张角色卡')));
     button(top,'普通创作','leave',()=>h.open(null,'character'));
-    const nav=node('ol','','qv-first-steps');
     const adopted=state.delivery.adopted;
+    if(!adopted && !canResume(state,s)){
+      const history=node('section','','paper stack');
+      history.dataset.firstHistory='';
+      history.append(node('strong',tr('首卡草稿已断开关联，此处仅保留创作记录。')));
+      if(s.brief)history.append(node('h3',tr('一句话想法')),original('p',s.brief));
+      summary(history);
+      for(const q of state.clarifications){
+        history.append(original('strong',q.question),original('small',tr('推荐')+' · '+q.recommendation));
+        if(q.answer)history.append(original('p',q.answer));
+        if(q.skipped)history.append(node('small',tr('已跳过此问题')));
+      }
+      for(const q of state.lockedQuotes)history.append(node('strong',tr('锁定原句')),original('p',q.text));
+      launchers(bar(history),false);
+      host.append(history);
+      return;
+    }
+    const nav=node('ol','','qv-first-steps');
     const step=adopted?(state.step==='playtest'?4:5):state.delivery.generated?3:steps.indexOf(state.step);
     labels.forEach((label,i)=>{
       const li=node('li',tr(label));
@@ -3975,21 +4032,25 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       }
       parent.append(section);
     }
+    function offlineActions(card){
+      card.append(node('p',tr('离线小样沿用「渡口与药铺」，把想法放进情景。'),'help'));
+      const actions=bar(card);
+      button(actions,'离线制作小样','offline',view.sample,budget.usedRequests>=budget.maxRequests);
+      return actions;
+    }
     function brief(){
       const card=node('section','','paper stack');
+      const prior=state.source==='blank'?[]:state.brief.limitations;
       field(card,'一句话想法',s.brief,value=>{
         s.brief=value;
         const detected=core().project(root.TAFirstCardSample.ferry(sampleLanguage()).brief,
           {batchId:s.creationBatchId,idea:value});
-        state.brief.limitations=detected.brief.limitations;
+        state.brief.limitations=[...new Set([...prior,...detected.brief.limitations])];
         status.textContent=state.brief.limitations.length?tr(warning):'';
         status.hidden=!status.textContent;update();
       },'idea');
       quotes(card);references(card);
-      card.append(node('p',tr('离线小样沿用「渡口与药铺」，把想法放进情景。'),'help'));
-      const actions=bar(card);
-      button(actions,'试用样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
-      button(actions,'离线制作小样','offline',()=>view.sample());
+      button(offlineActions(card),'试用样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
       requestPanel(card,'first-card:brief','整理首卡想法');
       host.append(card);
     }
@@ -4008,20 +4069,25 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         state.step='draft';return h.persist();
       };
       const actions=bar(card);
+      button(actions,'返回想法','back',()=>{state.step='brief';return h.persist();});
       button(actions,'全部跳过','skip',()=>proceed('skip'));
       button(actions,'按推荐继续','recommend',()=>proceed('recommended'));
       button(actions,'使用我的回答','answers',()=>proceed('custom'),true);
+      offlineActions(card);
       host.append(card);
     }
-    function confirm(){
-      const card=node('section','','paper stack'),b=state.brief;
+    function summary(card){
+      const b=state.brief;
       card.append(original('strong',[b.genre,b.tone,b.player].join(' · ')));
       for(const p of b.characters)card.append(original('p',[p.name,p.role].join(' · ')));
-      for(const p of b.locations)card.append(original('p',[p.name,...p.keywords].join(' · ')));
+      for(const p of b.locations)card.append(original('p',[...new Set([p.name,...p.keywords])].join(' · ')));
+    }
+    function confirm(){
+      const card=node('section','','paper stack');
+      summary(card);
       host.append(card);
-      const actions=bar(card);
-      button(actions,'返回修改','back',()=>{state.step=state.clarifications.length?'clarify':'brief';return h.persist();});
-      button(actions,'另开离线样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
+      button(bar(card),'返回修改','back',()=>{state.step=state.clarifications.length?'clarify':'brief';return h.persist();});
+      button(offlineActions(card),'另开离线样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
       quotes(card);requestPanel(card,'first-card:draft','写首卡草稿');
     }
     function revision(parent){
@@ -4064,13 +4130,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(adopted){
         actions.append(node('strong',tr('整套草稿已采纳')));
         if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
-          button(actions,'整组撤销','undo',async()=>{
-            await h.undo();
-            const restored=s.project.firstCard;
-            if(!restored.delivery.adopted && restored.step!=='revise'){
-              restored.step='revise';await h.persist();
-            }
-          });
+          button(actions,'整组撤销','undo',()=>h.undo());
         root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions);
       }else{
         button(actions,'另存新副本','copy',view.copy);
@@ -4144,7 +4204,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         root.TAUI.toast(tr(error.message),{kind:'warning'});h.refresh();
       });
     }
-    if(s.mode!=='create' || !s.project?.firstCard)return false;
+    const state=s.project?.firstCard;
+    if(!state)return false;
+    // History opens archived projects in pair mode even after replacement
+    // removed their bindings. Never offer a new target for a detached card.
+    const detached=s.mode==='pair' && s.continuing && !state.delivery.adopted && !canResume(state,s);
+    if(s.mode!=='create' && !detached)return false;
     let view=sessions.get(s);
     if(!view || view.project!==s.project || !view.active()){
       view=session(s,h);
@@ -4156,6 +4221,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     stage.replaceChildren(host);
     render(host,s,h,view);
     h.mountSessionHistory(stage,s);
+    if(host.querySelector('[data-first-history]')){
+      for(const field of stage.querySelectorAll('.creation-sessions [data-digest]'))field.readOnly=true;
+    }
     return true;
   }
   root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,

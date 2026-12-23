@@ -380,16 +380,20 @@
     const owners=await fileOwners(kind,id,record);
     if(owners.length)throw ownershipError('sync.otherOwner',owners);
   }
+  function walkRecords(table,range,visit,done,fail) {
+    const walk=table.openCursor(range);
+    walk.onerror=()=>fail(walk.error);
+    walk.onsuccess=()=>{
+      const cursor=walk.result;
+      try{
+        if(!cursor){done();return;}
+        visit(cursor.key,cursor.value);
+        cursor.continue();
+      }catch(error){fail(error);}
+    };
+  }
   function eachRecord(table,range,visit) {
-    return new Promise((resolve,reject)=>{
-      const walk=table.openCursor(range);
-      walk.onerror=()=>reject(walk.error);
-      walk.onsuccess=()=>{
-        const cursor=walk.result;
-        if(!cursor){resolve();return;}
-        try{visit(cursor.key,cursor.value);cursor.continue();}catch(error){reject(error);}
-      };
-    });
+    return new Promise((resolve,reject)=>walkRecords(table,range,visit,resolve,reject));
   }
   // Older device bindings can supply locators too. During backup, only keep the
   // basename and last observed file hash as each potentially large base passes.
@@ -700,21 +704,32 @@
     tx.objectStore('library').put(transfer.epoch,'creationEpoch');
   }
   function detachLocalSessions(tx,owner,keepDrafts,abort){
-    const table=tx.objectStore(sessions);
+    const table=tx.objectStore(sessions),kept=new Map();
     let touched=!keepDrafts; // A full transfer publishes its own token.
     function noteChange(){if(!touched){touchWork(tx);touched=true;}}
-    eachRecord(table,null,(_,row)=>{
-      if(!Number.isFinite(Date.parse(row.updatedAt)))return;
-      root.TACreationSessions.detach(row,owner,keepDrafts);
-      table.put({...row,localOwner:owner});noteChange();
-    }).catch(abort);
-    if(!keepDrafts)return;
+    function detachSessions(){
+      walkRecords(table,null,(_,row)=>{
+        if(!Number.isFinite(Date.parse(row.updatedAt)))return;
+        const batch=root.TAStore.idKey(row.drafts?.creationBatchId);
+        root.TACreationSessions.detach(row,owner,keepDrafts,kept.get(batch) ?? []);
+        table.put({...row,localOwner:owner});noteChange();
+      },()=>{},abort);
+    }
+    if(!keepDrafts)return detachSessions();
+    // Start the session cursor in the final draft cursor callback, while this
+    // transaction is still active. Saved plans exist only on the draft shelf.
     const shelf=tx.objectStore('drafts');
-    eachRecord(shelf,null,(_,row)=>{
-      if(!row.plan?.creationInput)return;
-      root.TACreationSessions.detachDraft(row.plan,owner);
-      shelf.put(row);noteChange();
-    }).catch(abort);
+    walkRecords(shelf,null,(_,row)=>{
+      const {plan}=row,batch=root.TAStore.idKey(plan?.batchId);
+      if(batch!==undefined){
+        if(!kept.has(batch))kept.set(batch,[]);
+        kept.get(batch).push(plan);
+      }
+      if(plan?.creationInput){
+        root.TACreationSessions.detachDraft(plan,owner);
+        shelf.put(row);noteChange();
+      }
+    },detachSessions,abort);
   }
   function commit(db,expected,batch,options={}) {
     const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer,session}=options;

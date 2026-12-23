@@ -29,7 +29,7 @@ function inspectCard(doc,second){
   inspectWorld(data.character_book);
 }
 
-suite('first-card',async({open,run,wait,click,input,download,win})=>{
+suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})=>{
   const show=q=>wait(q=>!!document.querySelector(q),'show '+q,q);
   const go=route=>run(route=>TAUI.go(route),route);
   const language=lang=>run(lang=>{
@@ -295,4 +295,186 @@ suite('first-card',async({open,run,wait,click,input,download,win})=>{
     assert.deepEqual(await snapshot(prior.id),original);
   }finally{peer.destroy();}
   console.log('Cold resume, hand edits, re-export, explicit ST verification, fork, undo and two-window save conflict passed.');
+
+  // Start a separate recovery scenario in the disposable test profile.
+  await open('index');
+  await run(()=>TAUI.commitLibrary(TAStore.emptyLibrary(),[],true));
+  await go('backup');
+  async function backup(){
+    await click('[data-backup-sessions]');
+    return JSON.parse((await download('#save-backup')).bytes);
+  }
+  async function replace(packet,restoreSessions=false){
+    await go('backup');
+    const owner=await run(()=>TALibraryDB.identity());
+    if(packet){
+      await pickFile(packet);await click('#load-backup');await show('[data-restore-sessions]');
+      assert.equal(await run(()=>document.querySelector('[data-restore-sessions]').checked),false);
+      if(restoreSessions)await click('[data-restore-sessions]');
+      await click('#modal-root [data-act=replace]');
+    }else{
+      await click('#backup-demo');await show('#modal-root [data-act=yes]');await click('#modal-root [data-act=yes]');
+    }
+    await wait(old=>!document.querySelector('#app').inert && TALibraryDB.identity()!==old,'library replaced',owner);
+    if(packet)await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),
+      'complete restore readback');
+    await go('home');
+  }
+  const link=id=>'[data-first-start] a[href*="session='+id+'"]';
+  const history='[data-first-history]';
+  async function openHistory(id){
+    await go('studio');
+    const button='[data-session-open="'+id+'"]';
+    await show(button);await click(button);
+    await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId===id &&
+      !!document.querySelector('[data-first-history]'),'detached session in history',id);
+    assert.equal(await run(()=>!!document.querySelector('[data-first-passage],[data-first-field],[data-pair-card]')),false);
+    assert.equal(await run(()=>document.querySelector('.creation-sessions [data-digest]').readOnly),true);
+  }
+  async function edit(slot,text){
+    const piece='[data-first-passage="'+slot+'"]';
+    await click(piece+' button');await show('[data-first-field=manual]');
+    await input('[data-first-field=manual]',text);await click(action('compare'));await show(action('apply'));
+    assert.equal(await run(()=>document.querySelector('[data-first-diff=after] p').textContent),text);
+    await click(action('apply'));
+    await wait((q,value)=>document.querySelector(q+' p')?.textContent===value,'applied '+slot,piece,text);
+  }
+  const empty=await backup();
+  assert.deepEqual(empty.workState.drafts,[]);
+  await go('home');await click('[data-first-start] a[href*="first-card-idea"]');await show('[data-first-field=idea]');
+  const idea='给渡口捎一封信。',quote='信封上画着半个月亮。';
+  await input('[data-first-field=idea]',idea);await input('[data-first-field=quote]',quote);
+  await click(action('add-quote'));await show(action('unlock-quote'));
+  await click(action('offline'));await show(action('adopt'));
+  const draft=await saved(),batch=draft.drafts.creationBatchId;
+  await go('backup');
+  await run(async id=>{
+    const row=await TACreationSessions.get(id);
+    row.firstCard.clarifications=[{question:'何时送达？',recommendation:'傍晚',answer:'黎明',skipped:false},
+      {question:'船是谁的？',recommendation:'船夫',answer:'',skipped:true}];
+    await TACreationSessions.save(row,row.updatedAt);
+  },draft.id);
+  const complete=await backup();
+  assert.equal(complete.workState.drafts.length,2);
+  async function detached(packet){
+    await replace(packet);
+    const row=await run(id=>TACreationSessions.get(id),draft.id);
+    assert.equal(row.drafts.creationBatchId,undefined);assert.deepEqual(row.drafts.plans,[]);
+    assert.ok(row.firstCard.delivery.generated && row.firstCard.openings.every(o=>o.revision===null));
+    // Wait for an independent list read after the home page's asynchronous lookup.
+    await run(()=>TACreationSessions.list());
+    assert.equal(await run(q=>!!document.querySelector(q),link(draft.id)),false);
+    return row;
+  }
+  const retained=await detached(complete);
+  assert.ok(await run(batch=>['character','world'].every(k=>TAStudioDrafts.findSaved(batch,k)),batch));
+  await openHistory(draft.id);await languageCheck(history);
+  const lines=await run(()=>Array.from(document.querySelectorAll('[data-first-history] [data-no-translate]'),el=>el.textContent));
+  for(const text of [idea,quote,'何时送达？','黎明','傍晚','船是谁的？','芦花渡口'])assert.ok(lines.some(line=>line.includes(text)),text);
+  assert.ok(lines.includes('芦花渡口'),'an identical location name and keyword appear only once in the summary');
+  assert.match(await run(()=>document.querySelector('[data-first-history]').textContent),/已跳过此问题/);
+  await click(history+' button:last-child');await show('[data-first-field=idea]');
+  const fresh=await saved();
+  assert.notEqual(fresh.id,draft.id);assert.notEqual(fresh.drafts.creationBatchId,batch);
+  assert.deepEqual(await run(id=>TACreationSessions.get(id),draft.id),retained);
+  await detached(empty);
+  assert.equal(await run(batch=>!!TAStudioDrafts.findSaved(batch,'character'),batch),false);
+  await show(link(fresh.id));await click(link(fresh.id));await show('[data-first-field=idea]');
+  await input('[data-first-field=idea]','另起一封信');await click(action('offline'));await show(action('adopt'));
+  const restarted=await saved();
+  assert.equal(restarted.id,fresh.id);assert.ok(restarted.drafts.creationBatchId);
+  assert.notEqual(restarted.drafts.creationBatchId,fresh.drafts.creationBatchId);
+  await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+id),draft.id);
+  await show(history);
+  assert.equal((await saved()).id,draft.id);
+
+  await replace(complete,true);
+  await show(link(draft.id));await click(link(draft.id));await show(action('adopt'));
+  assert.deepEqual((await saved()).firstCard.openings,draft.firstCard.openings);
+  await edit('first_mes','芦花渡口 · '+quote);await edit('alternate_greetings[0]','听雨药铺 · 备份');
+  const edited=await saved();
+  await replace();
+  await show(link(draft.id));await click(link(draft.id));await show(action('adopt'));
+  assert.deepEqual((await saved()).firstCard.openings,edited.firstCard.openings);
+  const first='清晨的芦花渡口 · '+quote,last='听雨药铺 · 黎明';
+  await edit('first_mes',first);await edit('alternate_greetings[0]',last);
+  await edit('entries[0].content','渡口石阶');await edit('entries[1].content','药铺木窗');
+  await click(action('adopt'));await show(action('png'));await state(true);
+  const adopted=await snapshot(draft.id);
+  assert.equal(adopted.card.first_mes,first);assert.deepEqual(adopted.card.alternate_greetings,[last]);
+  assert.deepEqual(adopted.book.entries.map(e=>e.content),['渡口石阶','药铺木窗']);
+  const active='[data-session-open="'+draft.id+'"]';
+  await show(active);await click(active);await show('[data-pair-card]');
+  assert.equal(await run(()=>document.querySelector('[data-pair-card]').value),adopted.card.id);
+  console.log('Complete and empty restores kept detached history read-only. Explicit session restore and works-only replacement preserved editable drafts.');
+
+  await run(async id=>{
+    const lib=TAUI.state.lib,card=TAStore.byId(lib.characters,id),spec=TAStatusBuilder.createLivePreset('mystery',TAUI.t);
+    await TAStatusLiveEditor.save(lib,card,{spec,world:true},TAStatusBuilder.compileStatusBar(spec,TAUI.t));
+  },adopted.card.id);
+  await findDelivery();
+  const source=await snapshot(draft.id),rule=source.book.entries.find(e=>e.workSource?.statusBar);
+  assert.equal(rule.id,source.card.statusBar.worldEntryId);assert.equal(rule.enabled,true);
+  await click(action('copy'));await show(action('adopt'));
+  const copied=await saved();
+  function independent(entries){
+    const entry=entries.find(e=>e.content===rule.content);
+    assert.notEqual(entry.id,rule.id);assert.equal(entry.workSource,undefined);assert.equal(entry.enabled,true);
+  }
+  independent(await run(batch=>TAStudioDrafts.findSaved(batch,'world').operations[0].value.entries,copied.drafts.creationBatchId));
+  await click(action('adopt'));await show(action('png'));await state(true);
+  const bound=await snapshot(copied.id);
+  assert.equal(bound.card.statusBar,undefined);independent(bound.book.entries);
+  assert.deepEqual(await snapshot(draft.id),source);
+  const exported=png((await download(action('png'))).bytes);
+  assert.ok(exported.data.character_book.entries.some(e=>e.content===rule.content && e.enabled));
+  await show('#modal-root [data-act=first-saved]');await click('#modal-root [data-act=first-saved]');await state(true,true);
+  await undoWhileRenaming(copied.id);
+  await state(false);
+  assert.deepEqual(await snapshot(draft.id),source);
+  await replace(empty);await openHistory(draft.id);
+  console.log('Live status rule copied independently and exported enabled. After one undo transaction a peer rename survived without a second write.');
+
+  async function undoWhileRenaming(id){
+    // Pause after the actual durable commit. A fresh window then reads that
+    // revision and saves a title before the original click handler returns.
+    await run(()=>{
+      const db=TALibraryDB.database(),transaction=db.transaction,commit=TAUI.commitLibrary;
+      window.undoWrites=[];
+      db.transaction=function(...args){
+        const tx=transaction.apply(this,args);
+        if(tx.mode==='readwrite' && tx.objectStoreNames.contains('creationSessions'))undoWrites.push([...tx.objectStoreNames]);
+        return tx;
+      };
+      TAUI.commitLibrary=async(...args)=>{
+        const result=await commit(...args);
+        await new Promise(resolve=>{window.releaseUndo=resolve;});
+        return result;
+      };
+      window.undoDone=document.querySelector('[data-first-action=undo]').onclick().finally(()=>{
+        delete db.transaction;TAUI.commitLibrary=commit;
+      });
+    });
+    await wait(()=>!!window.releaseUndo,'durable undo');
+    const second=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,contextIsolation:true,nodeIntegration:false}});
+    const read=(fn,...args)=>second.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    let renamed;
+    try{
+      await second.loadFile(path.join(__dirname,'..','index.html'));await waitForWorkbench(read,'index');
+      renamed=await read(async id=>{
+        const row=await TACreationSessions.get(id);
+        return TACreationSessions.save({...row,title:'撤销后的新标题'},row.updatedAt);
+      },id);
+    }finally{
+      second.destroy();
+      await run(async()=>{window.releaseUndo();await window.undoDone;});
+    }
+    const {writes,local,conflict}=await run(()=>({writes:window.undoWrites,
+      local:JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).project.firstCard,
+      conflict:!document.querySelector('[data-session-conflict]').hidden}));
+    assert.equal(writes.length,1);assert.ok(writes[0].includes('drafts') && writes[0].includes('libraryRecords'));
+    assert.equal(conflict,false);assert.equal(local.step,'revise');assert.deepEqual(local,renamed.firstCard);
+    assert.deepEqual(local.delivery,{generated:true,adopted:false,exported:false,stVerified:false});
+    assert.deepEqual(await run(id=>TACreationSessions.get(id),id),renamed);
+  }
 });

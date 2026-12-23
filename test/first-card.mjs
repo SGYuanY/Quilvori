@@ -140,6 +140,47 @@ function adoptedSample(env){
   return {lib:next,card,book,session:{project:{firstCard,boundWorks,memoryDigest:{}},brief:'',writingSelections:[]}};
 }
 
+test('a fork keeps status rules as independent text through adoption, PNG and backup merges with or without the owner',async()=>{
+  const env=runtime(),{lib,card,book,session}=adoptedSample(env);
+  const binding={statusBar:true,characterId:card.id,bookId:book.id};
+  const rule={...book.entries[0],id:0,comment:'状态规则',content:'每轮记录时间。',constant:true,keys:[],
+    enabled:true,locked:true,workSource:{...binding,custom:0},stExtensions:{foreign:{keep:true}}};
+  card.statusBar={version:1,writeWorldEntry:true,bookId:book.id,worldEntryId:'0'};
+  book.entries.push(rule,{...rule,id:'disabled',enabled:false,workSource:{...binding}});
+  book.entries[1].workSource={characterId:0,custom:true};
+  const before=plain(lib),fork=env.TAFirstCardDelivery.copy(session,lib),[actor,world]=items(fork);
+  function check(copy){
+    const [,ordinary,active,inactive]=copy.entries;
+    assert.deepEqual(plain(ordinary.workSource),{characterId:0,custom:true});
+    assert.deepEqual(plain(active.workSource),{custom:0});assert.equal(inactive.workSource,undefined);
+    assert.equal(active.enabled,true);assert.equal(inactive.enabled,false);
+    assert.equal(active.content,rule.content);assert.equal(active.locked,true);
+    assert.deepEqual(plain(active.stExtensions),rule.stExtensions);
+  }
+  check(world);
+  const {next}=env.TACreationBundle.prepare(lib,fork.plans,fork.batchId,env.TAUI.t);
+  const saved=env.TAStore.byId(next.worldBooks,world.id),owner=env.TAStore.byId(next.characters,actor.id);
+  check(saved);check(env.TAFormats.statusBook(owner,saved));
+  const png=await env.TACharacterEditor.makeCardPng(owner,saved);
+  const embedded=JSON.parse(env.TAPng.readChara(png)).data.character_book.entries[2];
+  assert.equal(embedded.enabled,true);assert.equal(embedded.content,rule.content);
+  assert.deepEqual(plain(embedded.extensions.foreign),rule.stExtensions.foreign);
+  assert.ok(!Object.hasOwn(embedded,'locked'));
+  const report=env.TARecoveryVerification.compare(next,next);
+  assert.deepEqual(plain(report.attention.filter(row=>row.target.id===saved.id)),[]);
+  for(const withOwner of [true,false]){
+    const source=copy(lib);
+    if(!withOwner)source.characters=[];
+    const {read}=await mergeFile(await device().open(),source,{...empty(),drafts:fork.plans.map(plan=>({plan,time:1}))});
+    check(read.state.drafts.find(d=>d.plan.task==='create:world').plan.operations[0].value);
+    const library=copy(next);
+    if(!withOwner)library.characters=library.characters.filter(c=>!env.TAStore.sameId(c.id,card.id));
+    const restored=await mergeFile(await device().open(),library,empty());
+    check(env.TAStore.byId(restored.read.library.worldBooks,world.id));
+  }
+  assert.deepEqual(plain(lib),before);
+});
+
 test('library forks discard only quotes missing from their original slots and remain editable and adoptable',()=>{
   const env=runtime(),{lib,card,book,session}=adoptedSample(env),{firstCard}=session.project;
   const [pier,shop]=book.entries;
@@ -437,6 +478,72 @@ test('bundle adoption drains queued edits, writes once, reopens live work and re
   const cold=await disk.open();
   assert.equal(cold.editor.data().plans.length,2);
   assert.equal(cold.editor.data().project.firstCard.delivery.adopted,false);
+});
+
+test('works-only replacement checks the retained shelf in the same transaction before preserving opening revisions',async()=>{
+  const {disk,env,meta}=await prepareStudio(),api=env.TACreationSessions;
+  const before=await api.get(meta.id),count=disk.writes.length;
+  assert.deepEqual(plain(before.drafts.plans),[]);
+  await env.TAUI.commitLibrary(env.TAStore.emptyLibrary(),[],false,null,{resetWorldEditors:true});
+  assert.equal(disk.writes.length,count+1);
+  const row=await api.get(meta.id),{state}=await readAll(env);
+  assert.notEqual(row.libraryIdentity,before.libraryIdentity);
+  assert.deepEqual(plain(row.firstCard.openings),plain(before.firstCard.openings));
+  const draft={batchId:row.drafts.creationBatchId,firstCard:row.firstCard,plans:state.drafts.map(d=>d.plan)};
+  const revised=env.TAFirstCard.revise(draft,targetOf(draft),{text:'听雨药铺新稿'});
+  assert.equal(items(revised)[0].alternate_greetings[0],'听雨药铺新稿');
+  await assert.rejects(api.save(before),{code:'library-revision'});
+});
+
+test('detachment trusts only both pending plans of the same batch and exact non-null revisions',()=>{
+  const env=runtime(),api=env.TACreationSessions,draft=env.TAFirstCardSample.create(env.TAStore.emptyLibrary(),'',fixed);
+  const row=()=>api.create({status:'draft_ready',firstCard:draft.firstCard,presetIds:[0],boundWorks:{bookId:0},
+    drafts:{creationBatchId:0,plans:draft.plans}});
+  const local=api.detach(row(),'next',true);
+  assert.deepEqual(plain(local.firstCard.openings),plain(draft.firstCard.openings));
+  assert.equal(local.boundWorks.bookId,null);assert.deepEqual(plain(local.presetIds),[]);
+  const kept=copy(draft.plans);
+  kept[0].batchId=0;
+  assert.deepEqual(plain(api.detach(row(),'next',true,kept).firstCard.openings),plain(draft.firstCard.openings));
+  for(const alter of [
+    plans=>plans.pop(),plans=>plans.shift(),plans=>plans[1].batchId='other',
+    plans=>plans.splice(0),plans=>plans[0].operations.push(null),plans=>plans[1].operations[0].kind='set',
+    plans=>plans[0].operations[0].applied=true,plans=>plans[1].operations[0].applied=true,
+    plans=>plans[0].operations[0].value.first_mes+='!',
+    plans=>plans[0].operations[0].value.alternate_greetings[0]+='!',
+    (_,r)=>r.firstCard.openings[0].revision=null,(_,r)=>r.firstCard.delivery.adopted=true,
+    (_,r)=>delete r.drafts.creationBatchId,
+  ]){
+    const session=row(),shelf=copy(draft.plans);
+    alter(shelf,session);api.detach(session,'next',true,shelf);
+    assert.ok(session.firstCard.openings.every(o=>o.revision===null),String(alter));
+    assert.equal(session.firstCard.delivery.adopted,false);
+    assert.throws(()=>env.TAFirstCard.revise({...draft,firstCard:session.firstCard},targetOf(draft),{text:'过期'}),{code:'stale'});
+  }
+  const full=api.detach(row(),'next',false,draft.plans);
+  assert.equal(full.drafts.creationBatchId,undefined);
+  assert.ok(full.firstCard.delivery.generated && full.firstCard.openings.every(o=>o.revision===null));
+});
+
+test('undo after export or playtest restores the step in the single durable write, including legacy receipts',async()=>{
+  for(const step of ['delivery','playtest'])for(const receipt of ['current','no-step','no-checkpoint']){
+    const {disk,editor,env,s,meta}=await prepareStudio();
+    await editor.adoptBundle(0);
+    if(receipt==='current')assert.equal(s.receipt.sessionBefore.firstCard.step,'revise');
+    if(receipt==='no-step')delete s.receipt.sessionBefore.firstCard.step;
+    if(receipt==='no-checkpoint')delete s.receipt.sessionBefore;
+    meta.firstCard.step=step;
+    if(step==='delivery')meta.firstCard.delivery.exported=true;
+    await editor.persist();
+    const count=disk.writes.length;
+    await editor.undo();
+    const row=await env.TACreationSessions.get(meta.id);
+    assert.equal(disk.writes.length,count+1);
+    assert.ok(['drafts','creationSessions','libraryRecords'].every(table=>disk.writes.at(-1).includes(table)));
+    assert.equal(row.firstCard.step,'revise',step+' '+receipt);
+    assert.deepEqual(plain(row.firstCard.delivery),{generated:true,adopted:false,exported:false,stVerified:false});
+    assert.deepEqual(plain(row.firstCard),plain(meta.firstCard));
+  }
 });
 
 test('single-work adoption and undo preserve earlier bindings and keep a later manual edit on reopen',async()=>{
@@ -912,6 +1019,23 @@ test('a rejected fork restores the conflicted owner before reporting the error',
   await assert.rejects(attempt(),/snapshot failed/);
   assert.deepEqual(plain(meta),before);assert.deepEqual(rendered,before);assert.equal(s.receipt,receipt);
   assert.equal(disk.tables.creationSessions.size,1);
+});
+
+test('non-overlapping zero batches keep the first ID type and replay either single-work backup without copies',()=>{
+  const env=runtime(),lib=env.TAStore.emptyLibrary(),backup=env.TAWorkBackup;
+  for(const [first,other] of [[0,'0'],['0',0]]){
+    const parts=env.TAFirstCardSample.create(lib,'',fixed).plans.map((plan,i)=>{
+      plan.batchId=i?other:first;
+      return backup.normalize({...empty(),drafts:[{time:1,plan}]});
+    });
+    let state=parts[0];
+    for(const input of [parts[1],...parts]){
+      const result=backup.merge(state,input,lib);
+      assert.deepEqual([...result.copies],[]);
+      state=result.state;
+      assert.deepEqual(Array.from(state.drafts,d=>d.plan.batchId),[first,first]);
+    }
+  }
 });
 
 test('an unsplit numeric batch keeps its ID, and equivalent spellings neither duplicate nor bypass draft validation',()=>{

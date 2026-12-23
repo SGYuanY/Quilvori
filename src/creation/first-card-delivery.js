@@ -44,6 +44,15 @@
         delete value.embeddedBookId;
         delete value.statusBar;
         if(value.source)delete value.source.embeddedBookId;
+      }else{
+        for(const entry of value.entries || []){
+          const owner=entry.workSource;
+          if(owner?.statusBar!==true)continue;
+          delete owner.statusBar;
+          delete owner.characterId;
+          delete owner.bookId;
+          if(!Object.keys(owner).length)delete entry.workSource;
+        }
       }
       const op={kind:'add',path:[collection],label:value.name,value};
       const plan={task:'create:'+kind,operations:[op],request:s.brief,creationInput:structuredClone(creationInput)};

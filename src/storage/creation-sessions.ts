@@ -62,7 +62,11 @@
       clearArchivedCreationSessions():Promise<string[]>;
     };
     TAUI:{state:{lib:Library}};
-    TAFirstCard:{normalize(value:unknown):FirstCardState;detach(state:FirstCardState):FirstCardState};
+    TAFirstCard:{
+      normalize(value:unknown):FirstCardState;
+      detach(state:FirstCardState,lostCard?:boolean):FirstCardState;
+      revision(value:string):string;
+    };
     TAWritingSourceSession?:{valid(list:unknown):boolean};
   };
   const store=()=>app.TAStore;
@@ -186,13 +190,30 @@
     for(const key of ['selection','editReferences','selectionSource','manualEdits','entries','writeScope','pairSelection'])
       delete form[key];
   }
+  function retainedFirstCard(state:FirstCardState,form:CreationSession['drafts'],keptDrafts?:Fields[]){
+    if(!state.delivery.generated || state.delivery.adopted || !object(form) || !id(form.creationBatchId))return false;
+    // A supplied shelf (even an empty one) wins over any cached previews.
+    const batch=form.creationBatchId,plans=keptDrafts ?? fields(form.plans);
+    function pending(task:string){
+      const plan=plans.find(p=>p.task===task && store().sameId(p.batchId,batch));
+      if(!Array.isArray(plan?.operations) || plan.operations.length!==1)return null;
+      const op=plan.operations[0];
+      return object(op) && op.kind==='add' && !op.applied && object(op.value) ? op.value : null;
+    }
+    const card=pending('create:character');
+    if(!card || !pending('create:world') || !Array.isArray(card.alternate_greetings))return false;
+    const alternates=card.alternate_greetings;
+    return state.openings.every(({revision},i)=>{
+      const greeting=i===0?card.first_mes:alternates[i-1];
+      return revision!==null && text(greeting) && revision===app.TAFirstCard.revision(greeting);
+    });
+  }
   // Called on IndexedDB's detached copy. Advancing the token deterministically
   // also covers old rows first read after an earlier client replaced the library.
-  function detach(session:CreationSession,owner:string,keepDrafts=false){
+  function detach(session:CreationSession,owner:string,keepDrafts=false,keptDrafts?:Fields[]){
     session.libraryIdentity=owner;
     session.updatedAt=new Date(Date.parse(session.updatedAt)+1).toISOString();
     session.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
-    if(session.firstCard)session.firstCard=app.TAFirstCard.detach(session.firstCard);
     const form=session.drafts;
     if(object(form)){
       if(session.kind==='pair-refine')form.detachedTarget=true;
@@ -217,6 +238,10 @@
         detachDraft(plan,owner);
         return true;
       });
+    }
+    if(session.firstCard){
+      const retained=keepDrafts && retainedFirstCard(session.firstCard,form,keptDrafts);
+      session.firstCard=app.TAFirstCard.detach(session.firstCard,!retained);
     }
     for(const message of fields(session.messages)){
       if(message.kind==='pending'){detachReview(message);message.plans=[];}

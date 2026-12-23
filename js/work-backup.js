@@ -485,7 +485,7 @@
         if(known.some(Boolean) && known.every((row,i)=>!row || equal(row,next[i]))) {selected=next;break;}
       }
       if(!selected){
-        const next=project(batch);
+        const next=project(occupiedBatches.get(key) ?? batch);
         selected=next.every(d=>!byKey.has(groupKey(d.plan))) ? next : project(available(batch,occupiedBatches));
       }
       batchMap.set(key,selected[0].plan.batchId);

@@ -17,10 +17,14 @@ else if(process.argv.includes('--ui')){
   const env={...process.env,QUILVORI_TEST_PROFILE:profile,QUILVORI_TEST_PHASE:'first-card',QUILVORI_STRICT_UI:'1'};
   delete env.ELECTRON_RUN_AS_NODE;
   try{
-    const result=spawnSync(require('electron'),['--user-data-dir='+profile,'--disable-gpu',require.resolve('./ui-runner.cjs'),
-      fileURLToPath(import.meta.url)],{env,stdio:'inherit',windowsHide:true});
-    if(result.error)throw result.error;
-    process.exitCode=result.status ?? 1;
+    for(const phase of ['first-card','first-card-budget-restart']){
+      env.QUILVORI_TEST_PHASE=phase;
+      const result=spawnSync(require('electron'),['--user-data-dir='+profile,'--disable-gpu',require.resolve('./ui-runner.cjs'),
+        fileURLToPath(import.meta.url)],{env,stdio:'inherit',windowsHide:true});
+      if(result.error)throw result.error;
+      process.exitCode=result.status ?? 1;
+      if(process.exitCode)break;
+    }
   }finally{
     if(path.dirname(profile)===path.resolve(tmpdir()) && path.basename(profile).startsWith('quilvori-ui-'))
       rmSync(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200});
@@ -33,8 +37,83 @@ function desktop(){
     const passage='[data-first-passage="alternate_greetings[0]"]';
     const shown=(selector,label=selector)=>wait(q=>!!document.querySelector(q),label,selector);
     const ready=()=>shown(action('adopt'));
+    const ideas=['渡口的来信','渡口的回信','渡口的信使'];
+    const saved=()=>run(async()=>{
+      await NIJANStudio.flushPersist();
+      return TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
+    });
+    async function exhaust(idea,auto){
+      await run(async auto=>{
+        await TAUI.go('home');
+        NIJANModel.save({protocol:auto?'auto':'chat',model:'budget-test',contextWindow:32768,
+          baseUrl:'https://budget.invalid/v1',key:'fixture'});
+        await NIJANModel.flushCredentials();
+        window.calls=[];
+        window.fetch=async(url,{body})=>{
+          calls.push([new URL(url).pathname,!!JSON.parse(body).response_format]);
+          if(auto && calls.length===1)return Response.json({error:{message:'unsupported endpoint'}},{status:404});
+          if(auto && calls.length===2)return Response.json({error:{message:'response_format unsupported'}},{status:400});
+          const result=auto || calls.length===1?{...TAFirstCardSample.ferry(false).brief,limitations:['staging'],
+            clarifications:[{question:'几点出发？',recommendation:'日出'}]}:{};
+          return Response.json({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]});
+        };
+      },auto);
+      await click('[data-first-start] a[href*="first-card-idea"]');await shown('[data-first-field=idea]');
+      await input('[data-first-field=idea]',idea);
+      await input('[data-first-field=quote]','别忘了回信。');await click(action('add-quote'));await shown(action('unlock-quote'));
+      const start=await saved();
+      await click(action('send'));await shown(action('answers'));
+      await input('[data-first-field=answer-0]','清晨');
+      if(auto){
+        assert.deepEqual(await run(()=>window.calls),[['/v1/responses',false],['/v1/chat/completions',true],['/v1/chat/completions',false]]);
+      }else{
+        await click(action('skip'));await shown(action('send'));
+        for(const attempt of [2,3]){
+          await click(action('send'));
+          await wait(n=>window.calls.length===n && !!document.querySelector('[data-first-action=send]'),'rejected draft '+attempt,attempt);
+        }
+        assert.equal(await run(()=>document.querySelector('[data-first-action=send]').disabled),true);
+      }
+      const row=await saved();
+      assert.equal(row.id,start.id);assert.equal(row.drafts.creationBatchId,start.drafts.creationBatchId);
+      assert.equal(row.firstCard.step,auto?'clarify':'draft');
+      assert.deepEqual(row.firstCard.budget,{maxRequests:3,usedRequests:3,outcomeUnknown:false});
+      assert.equal(row.firstCard.delivery.generated,false);
+      assert.equal(await run(()=>window.calls.length),3);
+    }
+    async function resumeExhausted(){
+      await run(()=>{window.calls=[];window.fetch=async url=>{calls.push(url);throw Error('Unexpected retry');};});
+      for(const [i,idea] of ideas.entries()){
+        await run(()=>TAUI.go('home'));
+        const prior=await run(async idea=>(await TACreationSessions.list()).find(r=>r.brief===idea),idea);
+        const link='[data-first-start] a[href*="session='+prior.id+'"]';
+        await shown(link);await click(link);await shown(i===0?action('answers'):action('send'));
+        if(i===2){
+          await click(action('back'));await shown(action('answers'));
+          await click(action('back'));await shown('[data-first-field=idea]');
+          assert.equal(await run(()=>document.querySelector('[data-first-field=idea]').value),idea);
+        }
+        await click(action('offline'));await ready();
+        await click(passage+' button');await input('[data-first-field=manual]','听雨药铺 · 离线手稿');
+        await click(action('compare'));await shown(action('apply'));await click(action('apply'));
+        await wait(q=>document.querySelector(q)?.textContent.includes('离线手稿'),'offline edit',passage);
+        const row=await saved();
+        assert.equal(row.id,prior.id);assert.equal(row.brief,idea);assert.equal(row.firstCard.step,'revise');
+        assert.equal(row.drafts.creationBatchId,prior.drafts.creationBatchId);
+        assert.deepEqual(row.firstCard.budget,{maxRequests:3,usedRequests:3,outcomeUnknown:false});
+        assert.deepEqual(row.firstCard.clarifications,[{question:'几点出发？',recommendation:'日出',answer:'清晨',skipped:i!==0}]);
+        assert.deepEqual(row.firstCard.brief.limitations,['staging']);
+        assert.deepEqual(row.firstCard.lockedQuotes,[{slot:'first_mes',text:'别忘了回信。'}]);
+        assert.deepEqual(await run(batch=>{
+          const card=TAStudioDrafts.findSaved(batch,'character').operations[0].value;
+          return [card.scenario,card.first_mes.includes('别忘了回信。'),card.alternate_greetings[0],window.calls];
+        },row.drafts.creationBatchId),[idea,true,'听雨药铺 · 离线手稿',[]]);
+      }
+      console.log('Cold restart at 3/3: clarification, failed draft and back to idea all edited offline in place with zero new requests.');
+    }
     try{
       await open('index');
+      if(process.env.QUILVORI_TEST_PHASE==='first-card-budget-restart')return await resumeExhausted();
       assert.equal(await run(()=>NIJANModel.configured()),false);
       await click('[data-first-start] a[href*="first-card-sample"]');
       await ready();
@@ -221,6 +300,9 @@ function desktop(){
         assert.ok(await run(q=>!document.querySelector(q).textContent.includes('药铺里的回信'),passage));
       }finally{other.destroy();}
       console.log('Mock brief, clarification reload, draft, one-off profile and real two-window stale write protection passed.');
+      await click('[data-session-reload]');await shown('#modal-root [data-act=yes]');await click('#modal-root [data-act=yes]');
+      await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===true,'reload after peer update');
+      for(const [i,idea] of ideas.entries())await exhaust(idea,i===0);
     }catch(error){
       console.error(await run(()=>({route:TAUI.state.route,toast:document.querySelector('#toasts')?.innerText,
         stage:document.querySelector('#stage')?.innerText.slice(0,1300),modal:document.querySelector('#modal-root.show')?.innerText})));
@@ -614,6 +696,66 @@ function unitTests(){
     assert.match(root.TAFirstCard.notice(s.project.firstCard),/库存/);
   });
 
+  test('an offline draft keeps model-only limitations, skipped answers, quotes and even an unknown final request',async()=>{
+    const f=fixture(),{root}=f,idea='渡口的骰子',quote={slot:'description',text:'林秋怕雷声。'};
+    const {brief}=root.TAFirstCardSample.ferry(false);
+    const state=root.TAFirstCard.project({...brief,limitations:['staging'],
+      clarifications:[{question:'何时？',recommendation:'夜里'},{question:'天气？',recommendation:'小雨'}]},
+      {batchId:'test',lockedQuotes:[quote]});
+    state.clarifications[0].answer='黎明';state.clarifications[1].skipped=true;
+    state.budget={maxRequests:3,usedRequests:3,outcomeUnknown:true};
+    const before=plain(state),{s,view}=wizard(f,{firstCard:state,batchId:'test',plans:[]});
+    s.brief=idea;
+    await view.sample();
+    assert.equal(s.creationBatchId,'test');assert.equal(s.project.id,'0');
+    assert.equal(s.project.firstCard.step,'revise');
+    for(const key of ['budget','clarifications','lockedQuotes'])assert.deepEqual(plain(s.project.firstCard[key]),before[key]);
+    assert.deepEqual([...s.project.firstCard.brief.limitations].sort(),['dice','staging']);
+    for(const {creationInput} of s.plans){
+      assert.equal(creationInput.brief,idea);
+      assert.deepEqual([...creationInput.questions],['何时？','天气？']);
+      assert.deepEqual(plain(creationInput.answers),[{question:'何时？',answer:'黎明'},{question:'天气？',answer:'小雨'}]);
+    }
+    assert.ok(card(s).description.includes(quote.text));
+    edit(view);view.editor.manual=changed;view.previewManual();await view.apply();
+    assert.equal(card(s).alternate_greetings[0],changed);
+    assert.deepEqual(plain(s.project.firstCard.budget),before.budget);
+    assert.deepEqual(plain(state),before);
+  });
+
+  test('a retained idea without a batch gets a fresh local batch before offline or model creation',async()=>{
+    for(const task of ['offline','first-card:brief','first-card:draft']){
+      const f=fixture(),{root}=f,{brief,candidate}=root.TAFirstCardSample.ferry(false);
+      const state=root.TAFirstCard.project(brief,{batchId:'old'});
+      state.step=task==='first-card:draft'?'draft':'brief';
+      const {s,view}=wizard(f,{batchId:'',firstCard:state,plans:[]});
+      s.brief='渡口等人';
+      if(task==='offline')await view.sample();
+      else{
+        root.fetch=async()=>reply(task==='first-card:brief'?brief:candidate);
+        await view.request(task,()=>{});
+      }
+      assert.match(s.creationBatchId,/^first_/);
+      assert.ok(s.plans.every(plan=>plan.batchId===s.creationBatchId));
+      assert.equal(s.project.id,'0');
+    }
+  });
+
+  test('returning to an existing idea keeps the original zero batch on both offline drafts and edits',async()=>{
+    for(const batchId of [0,'0']){
+      const f=fixture(null),{root}=f;
+      const firstCard=root.TAFirstCard.project(root.TAFirstCardSample.ferry(false).brief,{batchId});
+      firstCard.budget.usedRequests=3;
+      const {s,view}=wizard(f,{batchId,firstCard,plans:[]});
+      s.brief='渡口';
+      await view.sample();
+      assert.equal(s.creationBatchId,batchId);
+      edit(view);view.editor.manual=changed;view.previewManual();await view.apply();
+      assert.equal(s.creationBatchId,batchId);
+      assert.deepEqual(Array.from(s.plans,p=>p.batchId),[batchId,batchId]);
+    }
+  });
+
   test('locked quotes validate before saving and roll back on both a conflict and a write exception',async()=>{
     const {view,h,s,saved}=wizard(fixture(null));
     const state=s.project.firstCard,original=state.lockedQuotes;
@@ -721,6 +863,30 @@ function unitTests(){
     card.first_mes='渡口新稿';
     assert.deepEqual(await resume(),['继续导出首卡']);
   });
+  test('home omits detached or incomplete drafts without linking another batch or a live library item',async()=>{
+    const f=fixture(null),{root,lib}=f,{firstCard,plans}=sample(f),[actor,book]=plans;
+    root.TALibraryDB.database=()=>true;
+    let shelf=[actor,book],row;
+    root.TAStudioDrafts.findSaved=(batch,kind)=>shelf.find(p=>root.TAStore.sameId(batch,p.batchId) && p.task==='create:'+kind);
+    root.TACreationSessions.list=async()=>[row];
+    root.document={createElement:()=>({})};
+    async function visible(drafts,expected,state=firstCard){
+      row={id:'pending',status:'draft_ready',firstCard:state,drafts};
+      const links=[];
+      await root.TAFirstCardPanel.resumeLink({isConnected:true,append:a=>links.push(a.href)});
+      assert.equal(links.length,expected?1:0);
+    }
+    const form={creationBatchId:0,plans:[]};
+    await visible(form,true);
+    await visible({plans:[]},false);
+    await visible(form,false,root.TAFirstCard.detach(firstCard));
+    await visible({plans:[]},true,root.TAFirstCard.project(root.TAFirstCardSample.ferry(false).brief));
+    lib.worldBooks.push(world({plans}));await visible(form,false);lib.worldBooks.pop();
+    shelf=[actor];await visible(form,false);
+    await visible({...form,plans:[book]},true);
+    await visible({...form,plans:[{...book,batchId:'other'}]},false);
+    shelf=[actor,book];book.operations[0].applied=true;await visible(form,false);
+  });
   const spec=(comment,i)=>({comment,category:'places',keys:['river'],constant:false,position:'before_char',
     depth:4,order:100+i,length:'standard',summary:'A small port.'});
   test('a five-row blueprint uses one request only with sufficient known context',async()=>{
@@ -820,6 +986,7 @@ function unitTests(){
     for(const name of ['model-providers','authoring-preview','record-edits','playtest'])vm.runInContext(source(name),context);
     for(const key of ['试用样例','用我的想法开始','继续上次首卡','整组撤销','只换这里','first.requests','first.tokens',
       '继续导出首卡','交付与导出','已生成','已入库','已导出','已在 ST 验证','first.enabled','first.copyName',
+      '返回想法','首卡草稿已断开关联，此处仅保留创作记录。','已跳过此问题',
       '整理首卡想法','写首卡草稿','局部修改首卡','为什么出现这段','本次没加载哪些内容','playtest.entryCost'])assert.ok(rows[key],key);
     const variables=text=>text.match(/\{\w+\}/g)?.sort() || [];
     for(const [key,row] of Object.entries(rows))for(const language of ['zh','en','ja','ru','ko','th']){

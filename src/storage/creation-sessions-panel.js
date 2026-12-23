@@ -241,7 +241,7 @@
     function checkpoint(){
       const {id,status,boundWorks,title,renamed,firstCard}=meta;
       const prior={id,libraryIdentity,status,boundWorks,title,renamed};
-      if(firstCard)prior.firstCard={openings:firstCard.openings,delivery:firstCard.delivery};
+      if(firstCard)prior.firstCard={step:firstCard.step,openings:firstCard.openings,delivery:firstCard.delivery};
       return structuredClone(prior);
     }
     function prepare(next,receipt,members,restored){
@@ -278,6 +278,11 @@
             root.TAStore.idKey(p.pair?.bookId)===root.TAStore.idKey(s.pairSelection?.bookId) && p.operations.some(op=>op.applied)))
             updated.status='draft_ready';
         }
+        // Older receipts omit the wizard step. Restore it before snapshotting
+        // the session, so undo never needs a second, separately guarded write.
+        const state=updated.firstCard;
+        if(!before?.firstCard?.step && state && !state.delivery.adopted && ['delivery','playtest'].includes(state.step))
+          updated.firstCard={...state,step:'revise'};
       }else{
         const plan=members[0];
         if(plan.task.startsWith('create:') && slot==='project')bind(projected,plan.batchId,next);

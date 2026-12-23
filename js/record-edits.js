@@ -499,14 +499,33 @@
         for (const key of ['selection', 'editReferences', 'selectionSource', 'manualEdits', 'entries', 'writeScope', 'pairSelection'])
             delete form[key];
     }
+    function retainedFirstCard(state, form, keptDrafts) {
+        if (!state.delivery.generated || state.delivery.adopted || !object(form) || !id(form.creationBatchId))
+            return false;
+        // A supplied shelf (even an empty one) wins over any cached previews.
+        const batch = form.creationBatchId, plans = keptDrafts ?? fields(form.plans);
+        function pending(task) {
+            const plan = plans.find(p => p.task === task && store().sameId(p.batchId, batch));
+            if (!Array.isArray(plan?.operations) || plan.operations.length !== 1)
+                return null;
+            const op = plan.operations[0];
+            return object(op) && op.kind === 'add' && !op.applied && object(op.value) ? op.value : null;
+        }
+        const card = pending('create:character');
+        if (!card || !pending('create:world') || !Array.isArray(card.alternate_greetings))
+            return false;
+        const alternates = card.alternate_greetings;
+        return state.openings.every(({ revision }, i) => {
+            const greeting = i === 0 ? card.first_mes : alternates[i - 1];
+            return revision !== null && text(greeting) && revision === app.TAFirstCard.revision(greeting);
+        });
+    }
     // Called on IndexedDB's detached copy. Advancing the token deterministically
     // also covers old rows first read after an earlier client replaced the library.
-    function detach(session, owner, keepDrafts = false) {
+    function detach(session, owner, keepDrafts = false, keptDrafts) {
         session.libraryIdentity = owner;
         session.updatedAt = new Date(Date.parse(session.updatedAt) + 1).toISOString();
         session.boundWorks = { characterId: null, bookId: null, statusId: null, regexIds: [] };
-        if (session.firstCard)
-            session.firstCard = app.TAFirstCard.detach(session.firstCard);
         const form = session.drafts;
         if (object(form)) {
             if (session.kind === 'pair-refine')
@@ -539,6 +558,10 @@
                     detachDraft(plan, owner);
                     return true;
                 });
+        }
+        if (session.firstCard) {
+            const retained = keepDrafts && retainedFirstCard(session.firstCard, form, keptDrafts);
+            session.firstCard = app.TAFirstCard.detach(session.firstCard, !retained);
         }
         for (const message of fields(session.messages)) {
             if (message.kind === 'pending') {
@@ -949,7 +972,7 @@
     function checkpoint(){
       const {id,status,boundWorks,title,renamed,firstCard}=meta;
       const prior={id,libraryIdentity,status,boundWorks,title,renamed};
-      if(firstCard)prior.firstCard={openings:firstCard.openings,delivery:firstCard.delivery};
+      if(firstCard)prior.firstCard={step:firstCard.step,openings:firstCard.openings,delivery:firstCard.delivery};
       return structuredClone(prior);
     }
     function prepare(next,receipt,members,restored){
@@ -986,6 +1009,11 @@
             root.TAStore.idKey(p.pair?.bookId)===root.TAStore.idKey(s.pairSelection?.bookId) && p.operations.some(op=>op.applied)))
             updated.status='draft_ready';
         }
+        // Older receipts omit the wizard step. Restore it before snapshotting
+        // the session, so undo never needs a second, separately guarded write.
+        const state=updated.firstCard;
+        if(!before?.firstCard?.step && state && !state.delivery.adopted && ['delivery','playtest'].includes(state.step))
+          updated.firstCard={...state,step:'revise'};
       }else{
         const plan=members[0];
         if(plan.task.startsWith('create:') && slot==='project')bind(projected,plan.batchId,next);
