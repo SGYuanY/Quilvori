@@ -1344,8 +1344,18 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
+function mountFirstCard(stage,s){
+  return root.TAFirstCardPanel?.mount(stage,s,{
+    data,lib,refresh,persist,schedulePersist,flushPersist,sessionGuard,creationPlans,
+    saveSession,snapshotSession,adoptBundle,undo,mountSessionHistory,ctx:studioSession,
+    open:(id,kind)=>switchSession(studioSession,id,kind),
+    remember:next=>sessions().remember(SESSION_POINTER,next,next.project),
+    conflict:error=>sessionError(studioSession,s,s.project,error),
+  });
+}
 function mountCreationChoices(host,s,paint){
   const meta=ensureProject(s),group=document.createElement('details'),title=document.createElement('summary');
+  root.TAFirstCardPanel?.launchers(host.closest('.ai-create'),s.busy);
   group.dataset.creationPresets='';group.append(title);
   const heading=()=>{title.textContent=UI().t('全局创作预设')+' · '+meta.presetIds.length;};heading();
   for(const preset of [...root.TAAuthoringPresets.builtins(),...(lib().authoringPresets || [])]){
@@ -2860,6 +2870,7 @@ function createStudioRenderer(ctx) {
   function render(stage) {
     UI().bindWork?.();
     const s = data();
+    if(mountFirstCard(stage,s))return;
     if (s.mode === "playtest") {
       stage.innerHTML = `<div class="ai-workbench mode-playtest">${studioHeading(s)}<section class="paper assembler-panel playtest-panel" data-playtest-panel></section></div>`;
       bindModeTabs(stage,s);

@@ -68,8 +68,10 @@
     const fields = ['description', 'personality', 'scenario'];
     const slot = (index) => index === 0 ? 'first_mes' : 'alternate_greetings[' + (index - 1) + ']';
     const limits = {
-        variables: /变量|變量|变数|變數|\b(?:variables?|mvu)\b/i, inventory: /库存|背包|物品栏|庫存|物品欄|\binventory\b/i,
-        dice: /掷骰|擲骰|骰子|投骰|\b(?:dice|roll a die|d20)\b/i, staging: /演出|立绘|立繪|分镜|分鏡|\b(?:cg|galgame|staging|stage effects)\b/i,
+        variables: /变量|變量|变数|變數|変数|переменн|변수|ตัวแปร|\b(?:variables?|mvu)\b/i,
+        inventory: /库存|背包|物品栏|庫存|物品欄|所持品|インベントリ|инвентар|인벤토리|소지품|คลังสิ่งของ|\binventory\b/i,
+        dice: /掷骰|擲骰|骰子|投骰|ダイス|サイコロ|бросок кубик|броски кубик|주사위|ลูกเต๋า|\b(?:dice|roll a die|d20)\b/i,
+        staging: /演出|立绘|立繪|分镜|分鏡|立ち絵|сценическ|무대 효과|연출|เอฟเฟกต์ฉาก|\b(?:cg|galgame|staging|stage effects)\b/i,
     };
     function projection(v, saved) {
         return filled(v.genre) && filled(v.tone) && filled(v.player) &&

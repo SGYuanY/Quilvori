@@ -216,12 +216,42 @@
     function inspect(built) {
         const { byCategory, totalTokens, contextWindow, overLimit, simulation } = built.assembled;
         const verify = new Map(simulation.verifyInST.map(row => [row.entry, row.reasons]));
-        const row = ({ entry, reason, hits, secondary, activation }, active) => ({
+        const unused = new Set(built.assembled.outlets.filter(outlet => !outlet.references.length).map(outlet => outlet.name));
+        const omitted = new Map(built.assembled.blocks.filter(b => !b.included && b.source.field === 'entry')
+            .map(b => [app.TAStore.idKey(b.source.itemId), b.omittedReason]));
+        const row = ({ entry, reason, hits, secondary, activation, cost }, active) => ({
             id: entry.id, name: entry.comment || String(entry.id), kind: active ? (entry.constant ? 'constant' : 'triggered') : 'skipped',
-            reason: reason || activation || '', hits: [...(hits || []), ...(secondary || [])], verify: verify.get(entry) || [],
+            reason: reason || activation || (!active ? '规则未满足' : entry.constant ? '常驻生效' : '命中关键词'),
+            hits: [...(hits || []), ...(secondary || [])], verify: verify.get(entry) || [], tokens: cost,
         });
-        return { modelMessages: built.modelMessages, byCategory, totalTokens, contextWindow, overLimit, budgetUsed: simulation.budgetUsed, limit: simulation.limit,
-            entries: [...simulation.selected.map(hit => row(hit, true)), ...simulation.skipped.map(hit => row(hit, false))] };
+        // A trigger may consume budget without adding text to the final messages.
+        const selected = simulation.selected.map(hit => {
+            const entry = hit.entry;
+            const reason = entry.position === 'outlet' && entry.outletName && unused.has(entry.outletName)
+                ? 'assembler.unused' : omitted.get(app.TAStore.idKey(entry.id));
+            return reason ? row({ ...hit, reason }, false) : row(hit, true);
+        });
+        return { bookId: built.bookId, modelMessages: built.modelMessages, byCategory, totalTokens, contextWindow, overLimit, budgetUsed: simulation.budgetUsed, limit: simulation.limit,
+            entries: [...selected, ...simulation.skipped.map(hit => row(hit, false))] };
+    }
+    // Keep original greeting indices, including blanks, and the book actually
+    // used by a saved turn even when the next turn selects another book.
+    function editTarget(session, choice, inspection) {
+        if (choice.startsWith('entry:')) {
+            const parentId = inspection?.bookId ?? session.bookId;
+            if (validId(parentId))
+                return { kind: 'entry', parentId, id: choice.slice(6), field: 'content' };
+        }
+        else if (validId(session.cardId)) {
+            const id = session.cardId;
+            if (choice === 'opening')
+                return session.greetingIndex
+                    ? { kind: 'character', id, field: 'alternate_greetings', index: session.greetingIndex - 1 }
+                    : { kind: 'character', id, field: 'first_mes' };
+            if (['description', 'personality', 'scenario'].includes(choice))
+                return { kind: 'character', id, field: choice };
+        }
+        throw Error('playtest.missing');
     }
     function finishTurn(session, built, text, reasoning = '', inspection = inspect(built)) {
         if (!text.trim() || built.inputCount !== session.messages.length)
@@ -338,11 +368,13 @@
             Array.isArray(v.events) && v.events.every(e => object(e) && integer(e.index) && isMarker(e.marker));
     }
     function isInspection(v) {
-        return object(v) && [v.totalTokens, v.contextWindow, v.budgetUsed, v.limit].every(integer) && typeof v.overLimit === 'boolean' &&
+        return object(v) && (v.bookId == null || validId(v.bookId)) &&
+            [v.totalTokens, v.contextWindow, v.budgetUsed, v.limit].every(integer) && typeof v.overLimit === 'boolean' &&
             Array.isArray(v.modelMessages) && v.modelMessages.every(message) && object(v.byCategory) &&
             Object.values(v.byCategory).every(s => object(s) && integer(s.tokens) && typeof s.share === 'number' && Number.isFinite(s.share)) &&
             Array.isArray(v.entries) && v.entries.every(e => object(e) && validId(e.id) && typeof e.name === 'string' &&
-            ['constant', 'triggered', 'skipped'].includes(String(e.kind)) && typeof e.reason === 'string' && textList(e.hits) && textList(e.verify));
+            (e.tokens === undefined || integer(e.tokens)) && ['constant', 'triggered', 'skipped'].includes(String(e.kind)) &&
+            typeof e.reason === 'string' && textList(e.hits) && textList(e.verify));
     }
     function isTurn(t, count) {
         return object(t) && controlValues(t) && (t.bookId === null || validId(t.bookId)) &&
@@ -392,13 +424,19 @@
             validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
     }
     Object.assign(globalThis, { TAPlaytest: { safeExpression, expressionRows, expressionMatcher, stickerScript, stickerBranches, stickerDocument,
-            greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, finishTurn,
+            greetingsOf, createSession, appendUser, branches, chooseStory, buildTurn, inspect, editTarget, finishTurn,
             regenerateState, addSwipe, selectSwipe, markCaseSaved, previewExample, appendExample, editMessage, toDialogueTest, validSession } });
 })();
 (function(root){
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '为什么出现这段':['Why this passage appeared','この文章が出た理由','Почему появился этот текст','이 문단이 나온 이유','ทำไมข้อความนี้จึงปรากฏ'],
+    '本次没加载哪些内容':['What was left out this turn','今回読み込まれなかった内容','Что не вошло в этот ход','이번에 불러오지 않은 내용','เนื้อหาที่ไม่ได้โหลดในรอบนี้'],
+    '常驻生效':['Always active','常時有効','Действует постоянно','항상 활성화','ทำงานเสมอ'],
+    '规则未满足':['Rule conditions not met','ルールの条件が未達成','Условия правила не выполнены','규칙 조건 미충족','ไม่เป็นไปตามเงื่อนไขของกฎ'],
+    '世界书预算不足，标为超出预算的条目未加入本次消息。':['The world book budget ran out. Entries marked over budget were omitted from this message.','ワールドブックの予算が足りず、予算超過と表示された項目は今回のメッセージに入りません。','Лимит книги мира исчерпан. Отмеченные превышением записи не вошли в сообщение.','세계관 예산이 부족해 예산 초과로 표시된 항목은 이번 메시지에 포함되지 않았습니다.','งบหนังสือโลกไม่พอ รายการที่ระบุว่าเกินงบไม่ได้รวมในข้อความนี้'],
+    '正则、宏、概率和黏性等效果需在酒馆实际试聊确认。':['Test regex, macros, probability and sticky effects in SillyTavern to confirm their behavior.','正規表現、マクロ、確率、持続効果などは SillyTavern の実際の会話で確認してください。','Проверьте регулярные выражения, макросы, вероятность и длительность действия в чате SillyTavern.','정규식, 매크로, 확률 및 지속 효과는 SillyTavern에서 직접 대화하며 확인하세요.','โปรดทดลองแชตใน SillyTavern เพื่อยืนยันผลของนิพจน์ปกติ แมโคร ความน่าจะเป็น และการคงผล'],
     '活状态栏调试器':['Live status debugger','ライブステータス欄のデバッグ','Отладчик динамической панели статуса','실시간 상태창 디버거','ตัวตรวจสอบแผงสถานะแบบสด'],
     '检测到角色回复中的状态块后，这里会显示变量和变化。':['Variables and changes will appear once a character reply contains a status block.','キャラクターの返信からステータスブロックが見つかると、ここに変数と変化が表示されます。','Здесь появятся переменные и их изменения, когда в ответе персонажа будет блок статуса.','캐릭터 답변에서 상태 블록이 감지되면 여기에 변수와 변화가 표시됩니다.','เมื่อตรวจพบบล็อกสถานะในคำตอบของตัวละคร ตัวแปรและการเปลี่ยนแปลงจะแสดงที่นี่'],
     '角色卡规格':['Card schema','カードの定義','Схема из карточки','캐릭터 카드 설정','โครงสร้างจากการ์ดตัวละคร'],
@@ -443,6 +481,7 @@
     '已收进角色卡的对话示例，可在角色卡历史中撤销。':['Added to the card’s dialogue examples. Undo from the card’s history.','キャラクターカードの会話例に追加しました。カードの履歴から元に戻せます。','Пример диалога добавлен в карточку. Отменить действие можно в истории карточки.','캐릭터 카드의 대화 예시에 추가했습니다. 카드 기록에서 취소할 수 있습니다.','เพิ่มตัวอย่างบทสนทนาลงในการ์ดตัวละครแล้ว ย้อนกลับได้จากประวัติการ์ด'],
   };
   const rows={
+    entryCost:['约 {count} Token','About {count} tokens','約 {count} トークン','Около {count} токенов','약 {count}토큰','ประมาณ {count} โทเคน'],
     statusTurn:['第 {n} 轮','Turn {n}','第 {n} ターン','Ход {n}','{n}턴','ตาที่ {n}'],
     exampleSplit:['示例解析后会改变发言人或内容。请编辑下方的示例副本，确认预览中只有用户和角色各一条消息。','The example changes speakers or text when parsed. Edit this copy until the preview shows one user message and one character reply.','会話例を読み込むと話者や本文が変わります。プレビューにユーザーとキャラクターの発言が1件ずつ表示されるよう、このコピーを編集してください。','При разборе примера меняется автор или текст реплики. Отредактируйте копию так, чтобы в предпросмотре остались одна реплика пользователя и один ответ персонажа.','예시를 읽으면 화자나 내용이 달라집니다. 미리 보기에 사용자 메시지와 캐릭터 답변이 하나씩 표시되도록 이 사본을 편집하세요.','เมื่ออ่านตัวอย่างแล้ว ผู้พูดหรือข้อความจะเปลี่ยนไป โปรดแก้ไขสำเนานี้จนกว่าตัวอย่างจะแสดงข้อความของผู้ใช้และคำตอบของตัวละครอย่างละหนึ่งข้อความ'],
     hits:['命中 {n} 条正则','Regex scripts matched · {n}','一致した正規表現 · {n} 件','Сработало выражений · {n}','일치한 정규식 {n}개','นิพจน์ปกติที่ตรงกัน {n} รายการ'],
@@ -1328,18 +1367,33 @@
     const activation=details(tr('assembler.triggers'),true),items=el('div');activation.append(items);
     const story=el('section',null,'playtest-story'),caseButton=action('save-case',t('saveCase'),saveCase);
     const target=el('select');target.dataset.playtestTarget='';target.setAttribute('aria-label',t('target'));
-    if(card)opt(target,'card',tr('角色卡')+' · '+card.name,true);
+    if(card){
+      opt(target,'card',tr('角色卡')+' · '+card.name,true);
+      opt(target,'opening',session.greetingIndex?tr('assembler.alternate',{n:session.greetingIndex}):tr('开场白'));
+      for(const key of ['description','personality','scenario'])opt(target,key,tr(root.NIJANAI.CARD_FIELDS[key]));
+    }
     if(book){
       opt(target,'book',tr('世界书')+' · '+book.name,true);
       for(const entry of book.entries)opt(target,'entry:'+entry.id,entry.comment || String(entry.id),true);
     }
-    const revise=action('revise',t('revise'),()=>{
+    function returnTo(choice,inspection){
       if(job || saving)return;
+      persist();
+      return root.TASearch.open(core.editTarget(session,choice,inspection));
+    }
+    const revise=action('revise',tr('返回修改'),()=>{
+      if(job || saving)return;
+      if(['opening','description','personality','scenario'].includes(target.value))return returnTo(target.value);
       if(target.value==='card')root.NIJANStudio.openFor({kind:'character',cardId:card.id,referenceBookId:book?.id ?? null,fields:['description']});
       else if(book){const entry=target.value.startsWith('entry:')?byId(book.entries,target.value.slice(6)):null;
         root.NIJANStudio.openFor({kind:'world',bookId:book.id,entryId:entry?.id ?? null,referenceCardId:card?.id ?? null});}
     });
     const footer=el('div',null,'row playtest-footer');footer.append(caseButton,target,revise);
+    if(card){
+      const opening=action('return-opening',tr('返回修改')+' · '+
+        (session.greetingIndex?tr('assembler.alternate',{n:session.greetingIndex}):tr('开场白')),()=>returnTo('opening'));
+      opening.disabled=!!job || saving;left.append(opening);
+    }
     const positionNote=el('small',tr('assembler.position9'),'help');positionNote.hidden=byId(lib.personas,session.personaId)?.position!==9;
     const status=root.TAPlaytestStatusPanel.create({card,messages:session.messages,busy:!!job || saving || editing!==null,
       commit(edit){
@@ -1391,21 +1445,39 @@
     function drawEntries(){
       items.replaceChildren();if(!activation.open || !displayed)return;
       items.append(el('p',tr('assembler.budgetUsed',{used:displayed.budgetUsed,limit:displayed.limit}),'help'));
-      const rows=displayed.entries;let index=0;
-      const more=action('more',tr('assembler.more'),next);
-      function next(){
-        more.remove();const end=Math.min(rows.length,index+32);
-        while(index<end){
-          const item=rows[index++],line=el('div',null,'playtest-hit');line.dataset.playtestHit=String(item.id);line.dataset.kind=item.kind;
-          line.append(authored('strong',item.name),el('span',item.kind==='constant'?tr('恒定'):item.kind==='triggered'?t('triggered'):tr('未注入')));
-          if(item.reason)line.append(el('small',tr(item.reason)));if(item.hits.length)line.append(authored('small',item.hits.join(', ')));
-          if(item.verify.length)line.append(el('small',tr('需在 SillyTavern 验证')+' · '+item.verify.map(v=>tr(v)).join(', ')));
-          items.append(line);
+      const rows=displayed.entries,sourceBook={bookId:displayed.bookId ?? (view==='sent'?session.turns.at(-1)?.bookId:session.bookId)};
+      function group(key,title,list){
+        const section=el('section');section.dataset.playtestGroup=key;
+        section.append(el('h4',tr(title)+' · '+list.length));items.append(section);
+        if(key==='verify')section.append(el('p',tr('正则、宏、概率和黏性等效果需在酒馆实际试聊确认。'),'help'));
+        if(key==='skipped' && list.some(item=>item.reason==='超出预算'))
+          section.append(el('p',tr('世界书预算不足，标为超出预算的条目未加入本次消息。'),'help'));
+        let index=0;
+        const more=action('more',tr('assembler.more'),next);
+        function next(){
+          more.remove();const end=Math.min(list.length,index+32);
+          while(index<end){
+            const item=list[index++],line=el('div',null,'playtest-hit');
+            line.append(authored('strong',item.name));
+            if(key!=='verify'){
+              line.dataset.playtestHit=String(item.id);line.dataset.kind=item.kind;
+              line.append(el('span',item.kind==='constant'?tr('恒定'):item.kind==='triggered'?t('triggered'):tr('未注入')));
+              if(item.reason)line.append(el('small',tr(item.reason)));
+              if(item.hits.length)line.append(authored('small',item.hits.join(', ')));
+              if(item.tokens!==undefined)line.append(el('small',t('entryCost',{count:item.tokens})));
+            }
+            if(item.verify.length)line.append(el('small',tr('需在 SillyTavern 验证')+' · '+item.verify.map(v=>tr(v)).join(', ')));
+            const edit=action('return-entry',tr('返回修改'),()=>returnTo('entry:'+item.id,sourceBook));
+            edit.disabled=!!job || saving;line.append(edit);section.append(line);
+          }
+          if(index<list.length)section.append(more);
         }
-        if(index<rows.length)items.append(more);
+        next();
       }
       if(!rows.length)items.append(el('p',tr('本次本地模拟未选中条目。'),'help'));
-      next();
+      group('active','为什么出现这段',rows.filter(item=>item.kind!=='skipped'));
+      group('skipped','本次没加载哪些内容',rows.filter(item=>item.kind==='skipped'));
+      group('verify','需在 SillyTavern 验证',rows.filter(item=>item.verify.length));
     }
     function drawInspection(){
       let error='';

@@ -1413,6 +1413,78 @@ var TAModelProviders;
     }
     TAModelProviders.streamResult = streamResult;
 })(TAModelProviders || (TAModelProviders = {}));
+"use strict";
+// Pure calculations shared by the wire transport and the authoring previews.
+var TAModelProviders;
+(function (TAModelProviders) {
+    // TAContext.balanced, also available in the provider-only VM.
+    function estimatePayload(payload) {
+        let units = 0;
+        for (const ch of payload) {
+            if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u.test(ch))
+                units += 1.4;
+            else if (/\p{Extended_Pictographic}/u.test(ch))
+                units += 2;
+            else if (/[\p{L}\p{N}_]/u.test(ch))
+                units += ch.charCodeAt(0) > 127 ? .55 : .25;
+            else
+                units += /\s/u.test(ch) ? .23 : .65;
+        }
+        return Math.ceil(units);
+    }
+    const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    function outlineBatch(count, unknown = false) {
+        return unknown ? Math.min(count, 3) : Math.floor(count / 2);
+    }
+    TAModelProviders.outlineBatch = outlineBatch;
+    function fewerPriorEntries(entries) {
+        return entries.slice(Math.ceil(entries.length / 2));
+    }
+    TAModelProviders.fewerPriorEntries = fewerPriorEntries;
+    function checkRequestBudget(request) {
+        const { body, protocol, task = '', config, capabilities = {}, measuredInputTokens, previousOutputCap } = request;
+        const measured = Number.isSafeInteger(measuredInputTokens) && Number(measuredInputTokens) >= 0;
+        // A measurement covers the entire input. The fallback counts the complete
+        // serialized envelope exactly once, including escaping and system prompts.
+        const inputTokens = measured ? measuredInputTokens : estimatePayload(request.payload ?? JSON.stringify(body));
+        const generation = body.generationConfig;
+        const outputCap = positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
+            body.max_completion_tokens ?? body.max_tokens);
+        const scoped = task.startsWith('first-card:') || task.startsWith('world-blueprint:');
+        const outputCapOmitted = !outputCap && (scoped || !!previousOutputCap);
+        const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
+        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
+        const thinking = protocol === 'anthropic' ? positive(body.thinking?.budget_tokens) :
+            reserves[effort] ?? (scoped ? 1024 : 512);
+        const minimum = task === 'first-card:draft' || task === 'world-blueprint:entry' ? 4096 :
+            task === 'first-card:brief' || task === 'world-blueprint:outline' ? 1536 : task === 'test' ? 256 : 1024;
+        // A provider's explicit completion cap covers reasoning too. After a
+        // downgrade keep at least the original allowance and the task minimum.
+        const reservedTokens = outputCap || Math.max(positive(previousOutputCap), minimum + thinking);
+        const thinkingTokens = protocol === 'anthropic' || !outputCap
+            ? Math.min(thinking, reservedTokens) : Math.min(thinking, Math.floor(outputCap / 2));
+        const outputTokens = reservedTokens - thinkingTokens;
+        const safetyTokens = Math.max(128, Math.ceil(inputTokens * .05));
+        const totalTokens = inputTokens + reservedTokens + safetyTokens;
+        const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
+        const uncertainWindow = !contextWindow;
+        // Retain the general transport's large-document path for existing tools.
+        // A new wizard or blueprint with no window report starts with a small sample.
+        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : 131072);
+        const remainingTokens = windowTokens - totalTokens;
+        const uncertainCap = outputCapOmitted && uncertainWindow && (scoped || !positive(capabilities.maxTokens));
+        const fits = remainingTokens >= 0 && !uncertainCap;
+        const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
+            !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';
+        const reason = !fits && outputCapOmitted ? '接口移除了回复上限，无法确认剩余空间，已暂停。' :
+            !fits && uncertainWindow ? '模型窗口未知，请减少资料或填写模型窗口后重试。' :
+                !fits ? '请求和预留回复超过可用空间，请减少资料或换用更大窗口。' :
+                    uncertainWindow ? '模型窗口未知，按小样估算，实际可能放不下。' : '预计可容纳本次请求和回复。';
+        return { fits, status, reason, measured, inputTokens, outputTokens, thinkingTokens, reservedTokens, outputCap,
+            outputCapOmitted, safetyTokens, totalTokens, contextWindow, windowTokens, remainingTokens, uncertainWindow };
+    }
+    TAModelProviders.checkRequestBudget = checkRequestBudget;
+})(TAModelProviders || (TAModelProviders = {}));
 globalThis.TAModelProviders = Object.freeze(TAModelProviders);
 })();
 /* Settings labels are translated. Provider names, deployment names and model IDs are literal. */
@@ -1421,6 +1493,17 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['模型窗口未知，请减少资料或填写模型窗口后重试。','Window size unknown. Reduce the input or set the model window and try again.','ウィンドウの大きさが不明です。資料を減らすか、サイズを設定して再試行してください。','Размер окна неизвестен. Сократите материалы или укажите размер окна и повторите запрос.','창 크기를 알 수 없습니다. 자료를 줄이거나 모델 창 크기를 설정한 후 다시 시도하세요.','ไม่ทราบขนาดหน้าต่าง โปรดลดข้อมูลหรือกำหนดขนาดหน้าต่างโมเดลแล้วลองอีกครั้ง'],
+    ['整理首卡想法','Plan my first card','最初のカードの構想を整理','Замысел первой карточки','첫 카드 구상 정리','วางแผนการ์ดใบแรก'],
+    ['写首卡草稿','Draft my first card','最初のカードを下書き','Черновик первой карточки','첫 카드 초안 쓰기','ร่างการ์ดใบแรก'],
+    ['局部修改首卡','Revise one passage','選択箇所を修正','Правка одного фрагмента','선택한 부분 수정','แก้เฉพาะส่วนที่เลือก'],
+    ['只发送角色名、基调、选中段落、相关原句和修改要求。','Only the name, tone, selected passage, its locked quotes and edit request are sent.','名前、雰囲気、選択箇所、関連する固定文と修正指示のみ送信します。','Отправляются только имя, тон, выбранный фрагмент, его закреплённые цитаты и просьба о правке.','이름, 분위기, 선택한 단락, 관련 고정 문장과 수정 요청만 전송합니다.','ส่งเฉพาะชื่อ โทน ข้อความที่เลือก ประโยคที่ล็อกในส่วนนั้น และคำขอแก้ไข'],
+    ['只发送想法和选中的参考片段。','Only the idea and selected excerpts are sent.','アイデアと選択した参考文のみ送信します。','Отправляются только идея и выбранные отрывки.','아이디어와 선택한 참고 문구만 전송합니다.','ส่งเฉพาะแนวคิดและข้อความอ้างอิงที่เลือก'],
+    ['只发送想法、参考片段、简报、回答和锁定原句。','Only the idea, excerpts, outline, answers and locked quotes are sent.','アイデア、参考文、概要、回答、固定文のみ送信します。','Отправляются только идея, отрывки, план, ответы и закреплённые цитаты.','아이디어, 참고 문구, 개요, 답변과 고정 문장만 전송합니다.','ส่งเฉพาะแนวคิด ข้อความอ้างอิง โครงเรื่อง คำตอบ และประโยคที่ล็อก'],
+    ['接口移除了回复上限，无法确认剩余空间，已暂停。','Paused because the service dropped the reply limit and there may be too little space.','応答上限が外れ、空き容量を確認できないため一時停止しました。','Сервис снял лимит ответа. Запрос приостановлен, так как места может не хватить.','서비스가 응답 한도를 제거해 여유 공간을 확인할 수 없어 일시 중지했습니다.','หยุดชั่วคราวเพราะบริการยกเลิกขีดจำกัดคำตอบและยืนยันพื้นที่ว่างไม่ได้'],
+    ['请求和预留回复超过可用空间，请减少资料或换用更大窗口。','The request and reply need more space. Reduce the material or use a larger window.','リクエストと応答に必要な容量が足りません。資料を減らすか、より大きなウィンドウを選んでください。','Запрос и ответ не помещаются. Сократите материалы или выберите большее окно.','요청과 응답에 필요한 공간이 부족합니다. 자료를 줄이거나 더 큰 창을 사용하세요.','พื้นที่ไม่พอสำหรับคำขอและคำตอบ โปรดลดข้อมูลหรือเลือกหน้าต่างที่ใหญ่ขึ้น'],
+    ['模型窗口未知，按小样估算，实际可能放不下。','Unknown window size. Even this small sample may not fit.','ウィンドウの大きさが不明です。少量でも収まらない場合があります。','Размер окна неизвестен. Даже небольшой пример может не поместиться.','모델 창 크기를 알 수 없어 작은 예시도 들어가지 않을 수 있습니다.','ไม่ทราบขนาดหน้าต่างของโมเดล แม้แต่ตัวอย่างสั้นก็อาจเกินได้'],
+    ['预计可容纳本次请求和回复。','The request and reply should fit.','リクエストと応答は収まる見込みです。','По оценке, запрос и ответ поместятся.','요청과 응답이 들어갈 것으로 예상됩니다.','คาดว่าพื้นที่พอสำหรับคำขอและคำตอบ'],
     ['本次模型','Model for this request','今回のモデル','Модель для этого запроса','이번 요청의 모델','โมเดลสำหรับคำขอนี้'],
     ['跟随全局配置','Use global profile','全体設定に従う','Использовать глобальный профиль','전역 설정 사용','ใช้โปรไฟล์ส่วนกลาง'],
     ['未就绪','Not ready','未設定','Не настроено','준비 안 됨','ยังไม่พร้อม'],

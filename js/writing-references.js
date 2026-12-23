@@ -3441,8 +3441,11 @@
             references: references(list) };
         return { stable: app.TAWritingSourceSession.maskPins({ ...card ? { card: cardText(card) } : {}, reference }, list), list };
     }
+    function pauseBudget(report) {
+        throw Object.assign(Error(tr(report.reason)), { code: report.uncertainWindow ? 'budget-uncertain' : 'budget-exceeded' });
+    }
     function entryInput(fixed, slots, index, profileId, current) {
-        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
+        const info = app.NIJANModel.capabilities?.(profileId), tokenWindow = info?.manual || info?.context;
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
@@ -3485,22 +3488,50 @@
         }
         // Use a projected reference for pin masking only. Both dynamic fields
         // remain outside the cacheable reference in the actual request.
-        const tail = { priorEntries: [...chosen.values()].reverse(), current };
-        return { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        let priorEntries = [...chosen.values()].reverse();
+        for (;;) {
+            const tail = { priorEntries, current };
+            const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+            const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:entry', input, { profileId });
+            if (!report || report.fits)
+                return input;
+            if (!priorEntries.length)
+                pauseBudget(report);
+            if (priorEntries.some(item => item.content)) {
+                const included = new Set(priorEntries.map(item => item.slot));
+                priorEntries = compact.filter(item => included.has(item.slot));
+            }
+            else
+                priorEntries = TAModelProviders.fewerPriorEntries(priorEntries);
+        }
     }
     async function outline(p, lib, signal = new AbortController().signal) {
         const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
         const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
-        for (let offset = 0; offset < slots.length; offset += 12) {
+        for (let offset = 0; offset < slots.length;) {
             signal.throwIfAborted();
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
+            for (;;) {
+                const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:outline', input, { profileId: p.profileId });
+                if (!report)
+                    break;
+                if (report.uncertainWindow && current.count > 3)
+                    current.count = TAModelProviders.outlineBatch(current.count, true);
+                else if (report.fits)
+                    break;
+                else if (current.count === 1)
+                    pauseBudget(report);
+                else
+                    current.count = TAModelProviders.outlineBatch(current.count);
+            }
             const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
             signal.throwIfAborted();
             const parsed = validate('world-blueprint:outline', raw, input);
             requireValue('rows' in parsed);
             changes.push(...parsed.rows);
+            offset += current.count;
         }
         checkOwner(p);
         requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
@@ -3671,7 +3702,8 @@
                     else
                         r.error = errorMessage(e);
                 }
-                if (connectionError(e) || p.owner !== owner())
+                if (connectionError(e) || p.owner !== owner() || object(e) &&
+                    (e.code === 'budget-exceeded' || e.code === 'budget-uncertain' || e.outcomeUnknown === true))
                     stop();
             }
             finally {

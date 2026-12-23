@@ -3163,6 +3163,723 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   root.TAFirstCardSample={create,ferry};
 })(globalThis);
+/* First-card wizard translations. */
+(function(root){
+  'use strict';
+  const row=([zh,en,ja,ru,ko,th])=>({zh,en,ja,ru,ko,th});
+  const phrases=[
+    ["继续上次首卡","Resume my first card","前回のカードを続ける","Продолжить первую карточку","첫 카드 이어 쓰기","สร้างการ์ดใบแรกต่อ"],
+    ["试用样例","Try the sample","サンプルを試す","Попробовать пример","예시 체험","ลองตัวอย่าง"],
+    ["用我的想法开始","Start with my idea","自分のアイデアから始める","Начать со своей идеи","내 아이디어로 시작","เริ่มจากแนวคิดของฉัน"],
+    ["第二段开场","Second greeting","2 番目の導入文","Второе приветствие","두 번째 인사말","คำทักทายที่สอง"],
+    ["主开场","Main greeting","メインの導入文","Основное приветствие","기본 인사말","คำทักทายหลัก"],
+    ["第二处地点","Second location","2 番目の場所","Второе место","두 번째 장소","สถานที่ที่สอง"],
+    ["第一处地点","First location","最初の場所","Первое место","첫 번째 장소","สถานที่แรก"],
+    ["一句话想法","Idea in one sentence","一文でアイデアを入力","Идея в одном предложении","한 줄 아이디어","แนวคิดในหนึ่งประโยค"],
+    ["补充细节","Add details","詳細を補う","Добавить детали","세부 내용 추가","เพิ่มรายละเอียด"],
+    ["确认简报","Review the outline","概要を確認","Проверить план","개요 확인","ตรวจโครงเรื่อง"],
+    ["修改草稿","Edit the draft","下書きを編集","Правка черновика","초안 수정","แก้ร่าง"],
+    ["人物背景","Character background","人物の背景","Предыстория персонажа","인물 배경","ภูมิหลังตัวละคร"],
+    ["我的第一张角色卡","My first character card","はじめてのキャラクターカード","Моя первая карточка персонажа","내 첫 캐릭터 카드","การ์ดตัวละครใบแรกของฉัน"],
+    ["普通创作","Standard workspace","通常の創作画面","Обычная мастерская","일반 작업실","พื้นที่เขียนทั่วไป"],
+    ["正在等待模型回复。","Waiting for the model to reply.","モデルの応答を待っています。","Ожидание ответа модели.","모델 응답을 기다리고 있습니다.","กำลังรอโมเดลตอบกลับ"],
+    ["离线模式。可试用样例或手改，连接并解锁模型后可继续。","Offline. Try the sample or edit by hand. Connect and unlock a model to continue with AI.","オフラインです。サンプルと手動編集が使えます。モデルに接続し、ロックを解除すると AI で続けられます。","Автономный режим. Доступны пример и ручная правка. Для работы с ИИ подключите и разблокируйте модель.","오프라인입니다. 예시나 수동 편집을 사용할 수 있습니다. 모델을 연결하고 잠금을 해제하면 AI로 계속할 수 있습니다.","ออฟไลน์อยู่ ลองตัวอย่างหรือแก้เองได้ เชื่อมต่อและปลดล็อกโมเดลเพื่อใช้ AI ต่อ"],
+    ["刷新模型状态","Refresh model status","モデルの状態を更新","Обновить статус модели","모델 상태 새로 고침","รีเฟรชสถานะโมเดล"],
+    ["我知道可能已计费，允许再次请求","I understand I may have been charged. Allow another request","課金の可能性を理解し、再リクエストを許可する","Возможное списание учтено. Разрешить ещё один запрос","이미 과금됐을 수 있음을 이해하고 다시 요청 허용","ฉันเข้าใจว่าอาจถูกเรียกเก็บเงินแล้ว อนุญาตให้ขออีกครั้ง"],
+    ["查看本次发送的原文","Review text to be sent","送信する原文を確認","Проверить отправляемый текст","전송할 원문 보기","ดูข้อความที่จะส่ง"],
+    ["锁定原句","Lock exact wording","原文を固定","Закрепить цитату","원문 고정","ล็อกประโยคเดิม"],
+    ["解锁原句","Unlock quote","原文の固定を解除","Открепить цитату","원문 고정 해제","ปลดล็อกประโยค"],
+    ["放入位置","Place in","挿入先","Куда вставить","삽입 위치","ตำแหน่งที่ใส่"],
+    ["逐字保留的原句","Text to keep word for word","そのまま残す原文","Текст для дословного сохранения","그대로 유지할 원문","ข้อความที่ต้องคงไว้ทุกคำ"],
+    ["请填写原句，改稿时原句必须在选中段落内。","Enter the exact quote. When editing, it must occur in the selected passage.","原文を入力してください。編集時は選択箇所にある文を指定します。","Введите точную цитату. При правке она должна быть в выбранном фрагменте.","원문을 입력하세요. 수정 시 선택한 단락 안에 있는 문장이어야 합니다.","ป้อนประโยคเดิม เมื่อแก้ร่างต้องเป็นประโยคในส่วนที่เลือก"],
+    ["选择参考片段","Choose excerpts","参考箇所を選択","Выбрать отрывки","참고 문구 선택","เลือกข้อความอ้างอิง"],
+    ["离线小样沿用「渡口与药铺」，把想法放进情景。","The offline draft uses The Ferry and the Pharmacy and puts your idea in the scenario.","オフラインでは「渡し場と薬屋」を使い、アイデアをシナリオに入れます。","В автономном режиме ваша идея войдёт в сценарий образца «Переправа и аптека».","오프라인 초안은 ‘나루터와 약방’의 상황에 아이디어를 넣습니다.","ร่างออฟไลน์ใช้ตัวอย่าง “ท่าเรือกับร้านยา” โดยใส่แนวคิดของคุณในสถานการณ์"],
+    ["离线制作小样","Make an offline draft","オフラインで下書き","Создать черновик офлайн","오프라인 초안 만들기","สร้างร่างออฟไลน์"],
+    ["推荐","Suggestion","おすすめ","Подсказка","추천","คำแนะนำ"],
+    ["全部跳过","Skip all","すべてスキップ","Пропустить всё","모두 건너뛰기","ข้ามทั้งหมด"],
+    ["按推荐继续","Use suggestions","おすすめで続行","Принять подсказки","추천대로 진행","ใช้คำแนะนำ"],
+    ["使用我的回答","Use my answers","自分の回答を使う","Использовать мои ответы","내 답변 사용","ใช้คำตอบของฉัน"],
+    ["返回修改","Return to edit","編集に戻る","Вернуться к правке","수정하러 돌아가기","กลับไปแก้ไข"],
+    ["另开离线样例","Open a separate offline sample","別のオフライン例を開く","Открыть отдельный пример офлайн","별도 오프라인 예시 열기","เปิดตัวอย่างออฟไลน์แยกต่างหาก"],
+    ["保留","Keep original","元のまま残す","Оставить исходный текст","원문 유지","เก็บต้นฉบับ"],
+    ["只换这里","Replace only this passage","ここだけ差し替える","Заменить только здесь","여기만 교체","แทนที่เฉพาะส่วนนี้"],
+    ["手动修改","Edit by hand","手動で編集","Править вручную","직접 수정","แก้ไขเอง"],
+    ["对照修改","Compare changes","変更を比較","Сравнить изменения","변경 비교","เปรียบเทียบการแก้ไข"],
+    ["只改这里的要求","How should this passage change?","この箇所の修正指示","Как изменить этот фрагмент?","이 부분의 수정 요청","ต้องการแก้ส่วนนี้อย่างไร"],
+    ["解锁背景","Unlock background","背景をロック解除","Разблокировать предысторию","배경 잠금 해제","ปลดล็อกภูมิหลัง"],
+    ["锁定背景","Lock background","背景をロック","Заблокировать предысторию","배경 잠금","ล็อกภูมิหลัง"],
+    ["整组撤销","Undo this group","まとめて元に戻す","Отменить всю группу","그룹 실행 취소","เลิกทำทั้งชุด"],
+    ["另存新副本","Save a separate copy","別のコピーを保存","Сохранить отдельную копию","새 사본 저장","บันทึกสำเนาแยก"],
+    ["整套采纳","Accept the set","セットで採用","Принять весь комплект","세트 전체 채택","รับทั้งชุด"],
+    ["查看原文和关键词触发预览","View text and keyword triggers","原文とキーワードの発動を確認","Текст и срабатывание ключевых слов","원문 및 키워드 발동 보기","ดูต้นฉบับและการเรียกด้วยคำสำคัญ"],
+    ["修改这里","Edit this passage","ここを編集","Править здесь","여기 수정","แก้ส่วนนี้"],
+    ["命中关键词","Matched keywords","一致したキーワード","Совпавшие ключевые слова","일치한 키워드","คำสำคัญที่ตรงกัน"],
+    ["渡口与药铺","The Ferry and the Pharmacy","渡し場と薬屋","Переправа и аптека","나루터와 약방","ท่าเรือกับร้านยา"],
+    ["从一句话开始，或试试「渡口与药铺」。","Start with a sentence or try The Ferry and the Pharmacy.","一文から始めるか、「渡し場と薬屋」を試してみましょう。","Начните с одной фразы или попробуйте «Переправу и аптеку».","한 문장으로 시작하거나 ‘나루터와 약방’을 체험하세요.","เริ่มจากหนึ่งประโยคหรือลอง “ท่าเรือกับร้านยา”"],
+  ];
+  root.TAI18n?.add?.(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'first.requests':row(['本轮请求 {used} / {max}','Requests {used} / {max}','今回のリクエスト {used} / {max}','Запросы {used} / {max}','이번 요청 {used} / {max}','คำขอรอบนี้ {used} / {max}']),
+    'first.tokens':row([
+      '预计输入 {input} · 回复 {reply} · 思考 {thinking} · 安全余量 {safety} · 剩余 {left} Token',
+      'Estimated tokens · Input {input} · Reply {reply} · Thinking {thinking} · Margin {safety} · Left {left}',
+      '推定トークン · 入力 {input} · 応答 {reply} · 思考 {thinking} · 余裕 {safety} · 残り {left}',
+      'Оценка в токенах · Ввод {input} · Ответ {reply} · Размышления {thinking} · Запас {safety} · Осталось {left}',
+      '예상 토큰 · 입력 {input} · 응답 {reply} · 추론 {thinking} · 여유 {safety} · 남음 {left}',
+      'โทเคนโดยประมาณ · ข้อมูลเข้า {input} · คำตอบ {reply} · คิด {thinking} · สำรอง {safety} · เหลือ {left}',
+    ]),
+  });
+})(globalThis);
+/* One wizard per Studio session. Only the portable firstCard state and
+   normal Studio drafts are saved. Requests and previews stay in memory. */
+(function(root){
+  'use strict';
+  const tr=(key,vars)=>root.TAUI?.t?.(key,vars) ?? root.TAI18n?.t?.(key,vars) ?? key;
+  const store=()=>root.TAStore, core=()=>root.TAFirstCard;
+  const same=(a,b)=>store().sameId(a,b);
+  const clone=value=>root.structuredClone(value);
+  const work=plan=>plan.operations[0].value;
+  const warning='目前只能生成故事草稿，变量、库存、掷骰和演出不会自动运行。';
+  const stale='原稿在预览后发生了变化，请重新生成建议。';
+  const unknown='上次请求结果未知，已暂停自动重试。';
+  const exhausted='本轮请求次数已用完，可以继续手动编辑。';
+  const missing='目标已不存在，请重新选择。';
+  const conflict='创作会话已在别处更新，请重新打开。';
+  const sampleLanguage=()=>root.TAI18n?.prefs?.lang==='en';
+  const sessions=new WeakMap();
+  let entry;
+  function check(ok,message=stale,code='stale'){
+    if(!ok)throw Object.assign(Error(message),{code});
+  }
+  function queueEntry(tool,id){entry={tool,id};}
+  async function resumeLink(host){
+    if(!host || !root.TACreationSessions)return;
+    const owner=root.TALibraryDB?.identity?.();
+    try{
+      const rows=await root.TACreationSessions.list();
+      const row=rows.find(r=>r.firstCard && !r.firstCard.delivery.adopted && r.status!=='adopted' &&
+        (!r.libraryIdentity || r.libraryIdentity===owner));
+      if(!row || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
+      const link=node('a',tr('继续上次首卡'),'btn');
+      link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
+      host.append(link);
+    }catch{/* History remains optional on a device without session storage. */}
+  }
+  function launchers(host,busy){
+    if(!host)return;
+    const bar=node('div','','row');
+    for(const [tool,label] of [['sample','试用样例'],['idea','用我的想法开始']]){
+      const button=node('button',tr(label),'btn btn-small');
+      button.type='button';button.disabled=busy;
+      button.onclick=()=>root.TAUI.openAddress('studio.html?tool=first-card-'+tool);
+      bar.append(button);
+    }
+    host.prepend(bar);
+  }
+
+  // Slot identifiers and revisions only travel to the local validator.
+  function passages(draft){
+    const [actor,book]=draft.plans,card=work(actor),entries=work(book).entries;
+    const locked=field=>actor.locked || actor.lockedFields?.includes(field) || card.lockedFields?.includes(field);
+    const result=draft.firstCard.openings.map(({id,slot},i)=>{
+      const text=i?card.alternate_greetings[i-1]:card.first_mes;
+      return {slot,label:i?'第二段开场':'主开场',text,locked:locked(i?'alternate_greetings':'first_mes'),
+        target:{openingId:id,revision:core().revision(text)}};
+    });
+    entries.forEach(({id,content,comment,keys,locked},i)=>result.push({
+      slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,
+      locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
+      target:{entryId:id,revision:core().revision(content)},
+    }));
+    for(const field of ['description','personality','scenario']){
+      const text=card[field];
+      result.push({slot:field,label:root.NIJANAI.CARD_FIELDS[field],text,locked:locked(field),
+        target:{field,revision:core().revision(text)}});
+    }
+    return result;
+  }
+  const backgroundLocked=plan=>plan.lockedFields?.includes('description') || work(plan).lockedFields?.includes('description');
+  function offline(lib,idea,state,batchId){
+    const en=sampleLanguage() || (!!idea.trim() && !/\p{Script=Han}/u.test(idea));
+    const {brief,candidate}=root.TAFirstCardSample.ferry(en);
+    const source=idea.trim()?'idea':'sample';
+    const next=core().project(brief,{batchId,idea,source,firstCard:state});
+    if(idea.trim())candidate.character.scenario=idea;
+    for(const {slot,text} of next.lockedQuotes){
+      const {character,world}=candidate;
+      const entry=world.entries.find((_,i)=>slot==='entries['+i+'].content');
+      const dest=entry || (slot==='alternate_greetings[0]' ? character.alternate_greetings : character);
+      const key=entry?'content':dest===character?slot:0;
+      if(!dest[key].includes(text))dest[key]+='\n'+text;
+    }
+    return core().build(lib,next,candidate,{batchId,idea});
+  }
+  function initial(s){
+    const batchId=s.creationBatchId=store().uid('first');
+    const state=core().project(root.TAFirstCardSample.ferry(sampleLanguage()).brief,{batchId,source:'blank'});
+    state.step='brief';
+    s.project.firstCard=state;
+    s.modules=['character','world'];
+  }
+
+  // The draft shelf and session have separate optimistic revisions. Stage
+  // both writes in the same transaction, then publish the new view together.
+  async function publish(s,h,draft,guard){
+    const meta=s.project,expected=meta.stamp,libraryIdentity=root.TALibraryDB.identity();
+    const batch=draft.batchId,changes=[];
+    const plans=draft.plans.map(plan=>{
+      const prior=store().byId(s.plans,plan.id);
+      if(prior && store().sameValue(prior,plan))return prior;
+      const change=root.TAStudioDrafts.onUndo(plan);
+      if(!change)return plan;
+      change.expected=prior?.draftRevision ?? null;
+      changes.push(change);
+      return clone(change.row.plan);
+    });
+    const projected={...s,project:{...meta,firstCard:draft.firstCard},creationBatchId:batch,
+      plans:s.plans.filter(p=>!same(p.batchId,batch)).concat(plans)};
+    const row=h.snapshotSession(projected,projected.project);
+    if(changes.length){
+      row.libraryIdentity=libraryIdentity;
+      row.updatedAt=root.TACreationSessions.nextTime(meta.updatedAt);
+      const valid=()=>guard() && meta.stamp===expected && !meta.conflict;
+      check(valid());
+      await root.TAUI.commitLibrary(h.lib(),[],false,changes,{session:{row,expected,libraryIdentity,guard:valid}});
+      projected.project.updatedAt=projected.project.stamp=row.updatedAt;
+    }
+    check(h.data()===s && s.project===meta);
+    Object.assign(meta,projected.project);
+    s.plans=projected.plans;s.creationBatchId=batch;
+    if(changes.length){
+      h.saveSession(s);h.remember(s);h.ctx.historyPanel?.refresh(meta);
+    }else await h.persist();
+  }
+  function session(s,h){
+    const meta=s.project,active=h.sessionGuard(s);
+    const view={notice:'',editor:null,diff:null,undo:null};
+    const current=()=>active() && s.mode==='create' && s.project===meta && !meta.conflict;
+    const draft=()=>{
+      const plans=h.creationPlans(s.creationBatchId,s);
+      check(plans.length===2 && plans[0].task==='create:character' && plans[1].task==='create:world',missing);
+      return {batchId:s.creationBatchId,firstCard:meta.firstCard,plans};
+    };
+    const fingerprint=()=>core().revision(JSON.stringify([s.creationBatchId,s.brief,s.writingSelections,
+      {...meta.firstCard,budget:null},h.creationPlans(s.creationBatchId,s)]));
+    async function fresh(stamp){
+      check(current() && stamp===fingerprint());
+      const saved=await h.flushPersist();
+      check(saved!==false && current(),conflict,'session-conflict');
+      if(meta.stamp && root.TALibraryDB.database()){
+        const live=await root.TACreationSessions.get(meta.id);
+        check(live && live.updatedAt===meta.stamp,conflict,'session-conflict');
+        if(meta.firstCard.delivery.generated && !meta.firstCard.delivery.adopted){
+          for(const plan of draft().plans){
+            const row=await root.TAStudioDrafts.readCurrent(plan);
+            check((row?.revision ?? null)===(plan.draftRevision ?? null),'草稿已在另一窗口更新，请重新打开。');
+          }
+        }
+      }
+      check(current() && stamp===fingerprint());
+    }
+    async function commit(next,stamp,remember=false){
+      await fresh(stamp);
+      const before=remember && clone(draft());
+      next.firstCard.budget=clone(meta.firstCard.budget);
+      await publish(s,h,next,()=>current() && stamp===fingerprint());
+      view.undo=before?{before,stamp:fingerprint()}:null;
+      view.diff=view.editor=null;
+    }
+    function edit(slot){
+      const item=passages(draft()).find(p=>p.slot===slot);
+      check(item && !item.locked,'只读锁已开启','locked');
+      view.diff=null;
+      view.editor={...item,stamp:fingerprint(),instruction:'',manual:item.text};
+    }
+    function preview(result,editor=view.editor){
+      check(editor && editor===view.editor && editor.stamp===fingerprint());
+      const after=passages(result).find(p=>p.slot===editor.slot);
+      view.diff={before:editor.text,after:after.text,stamp:editor.stamp,target:editor.target};
+    }
+    function material(task){
+      const {brief,lockedQuotes,clarifications}=meta.firstCard;
+      if(task==='first-card:revise'){
+        const {slot,text,instruction}=view.editor;
+        return {name:work(draft().plans[0]).name,tone:brief.tone,slot,text,instruction,
+          lockedQuotes:lockedQuotes.filter(q=>q.slot===slot)};
+      }
+      const references=s.writingSelections.flatMap(r=>root.TAWritingReferences.isPin(r)?[]:
+        r.parts.map(p=>({name:r.name,text:p.text})));
+      const source={idea:s.brief,references};
+      if(task==='first-card:brief')return source;
+      const answers=clarifications.filter(q=>!q.skipped).map(q=>({question:q.question,answer:q.answer || q.recommendation}));
+      return {...source,brief,answers,lockedQuotes};
+    }
+    const inspect=task=>root.NIJANModel.inspectRequestBudget(task,material(task),{profileId:s.profileId});
+    async function request(task,paint){
+      const editor=view.editor,stamp=fingerprint(),state=meta.firstCard,budget=state.budget;
+      check(!h.ctx.controller && !s.busy && !meta.conflict);
+      check(!budget.outcomeUnknown,unknown,'outcome-unknown');
+      check(budget.usedRequests<budget.maxRequests,exhausted,'budget');
+      if(task==='first-card:revise')check(editor && editor.stamp===stamp && editor.instruction.trim());
+      const local={firstCard:clone(state),batchId:s.creationBatchId,idea:s.brief,source:'idea',library:h.lib()};
+      if(editor)Object.assign(local,{draft:clone(draft()),target:editor.target});
+      const profileId=s.profileId,controller=h.ctx.controller=new AbortController(),signal=controller.signal;
+      s.busy=true;
+      const valid=()=>!signal.aborted && h.ctx.controller===controller && current() && s.profileId===profileId && stamp===fingerprint();
+      let sent=false;
+      try{
+        paint();
+        await fresh(stamp);
+        check(valid());
+        const result=await root.NIJANModel.runTask(task,material(task),{signal,profileId,
+          validateContext:local,maxAttempts:budget.maxRequests-budget.usedRequests,
+          async onAttempt(){
+            check(valid());
+            check(budget.usedRequests<budget.maxRequests,exhausted,'budget');
+            // Reserve against the session revision before each POST. Even
+            // simultaneous clicks in two windows must share the last slot.
+            budget.usedRequests++;
+            budget.outcomeUnknown=true;
+            try{
+              paint();
+              check(await h.persist()!==false,conflict,'session-conflict');
+              signal.throwIfAborted();
+              check(valid());
+              sent=true;
+            }catch(error){
+              budget.usedRequests--;budget.outcomeUnknown=false;
+              if(current())await h.persist();
+              throw error;
+            }
+          }});
+        signal.throwIfAborted();
+        check(valid());
+        await fresh(stamp);
+        check(valid());
+        budget.outcomeUnknown=false;
+        if(task==='first-card:brief'){
+          result.budget=budget;
+          for(const q of result.clarifications)q.answer=q.recommendation;
+          meta.firstCard=result;
+        }else if(task==='first-card:draft'){
+          await publish(s,h,{...result,firstCard:{...result.firstCard,budget}},valid);
+        }else preview(result,editor);
+      }catch(error){
+        if(sent)budget.outcomeUnknown=!!error.outcomeUnknown;
+        throw error;
+      }finally{
+        if(h.ctx.controller===controller){
+          h.ctx.controller=null;s.busy=false;
+          if(current() && sent)await h.persist();
+        }
+      }
+    }
+    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,
+      stop:()=>h.ctx.controller?.abort(),
+      async sample(){await commit(offline(h.lib(),s.brief,meta.firstCard,s.creationBatchId),fingerprint());},
+      previewManual(){
+        const editor=view.editor;
+        preview(core().revise(draft(),editor.target,{text:editor.manual}));
+      },
+      keep(){view.diff=view.editor=null;},
+      async apply(){
+        const {stamp,target,after}=view.diff;
+        await commit(core().revise(draft(),target,{text:after}),stamp,true);
+      },
+      async lockBackground(){
+        const next=clone(draft()),actor=next.plans[0],locked=backgroundLocked(actor);
+        // The ordinary draft editor reads the plan lock. The adopted card
+        // reads the field lock on the work itself.
+        for(const row of [actor,work(actor)]){
+          const fields=new Set(row.lockedFields);
+          if(locked)fields.delete('description');else fields.add('description');
+          row.lockedFields=[...fields];
+        }
+        await commit(next,fingerprint());
+      },
+      async revert(){
+        const {before,stamp}=view.undo;
+        before.plans.forEach((plan,i)=>{plan.draftRevision=draft().plans[i].draftRevision;});
+        await commit(before,stamp);
+      },
+      async copy(){
+        const stamp=fingerprint();
+        await fresh(stamp);
+        const copy=core().saveAs(h.lib(),draft()),brief=s.brief,refs=clone(s.writingSelections);
+        if(!await h.open(null,'character'))return;
+        const next=h.data();
+        next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
+        await h.flushPersist();
+        await publish(next,h,copy,h.sessionGuard(next));
+      },
+    });
+  }
+
+  function node(tag,text='',className=''){
+    const el=document.createElement(tag);
+    el.textContent=text;
+    if(className)el.className=className;
+    return el;
+  }
+  function original(tag,text){
+    const el=node(tag,text);el.dataset.noTranslate='';return el;
+  }
+  function fold(title){
+    const el=node('details');el.append(node('summary',tr(title)));return el;
+  }
+  function field(host,title,value,change,key,rows=3){
+    const label=node('label','','field'),area=original('textarea','');
+    label.append(node('span',tr(title),'field-label'),area);host.append(label);
+    area.rows=rows;area.value=value;area.dataset.firstField=key;area.oninput=()=>change(area.value);
+    return area;
+  }
+  function describe(input){
+    const lines=[];
+    function visit(value){
+      if(typeof value==='string' && value)lines.push(value);
+      else if(typeof value==='object' && value)Object.values(value).forEach(visit);
+    }
+    visit(input);
+    return lines.join('\n');
+  }
+  const steps=['brief','clarify','draft','revise','playtest'];
+  const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊'];
+  const slots=['first_mes','alternate_greetings[0]','entries[0].content','entries[1].content','description','personality','scenario'];
+  const slotNames=['主开场','第二段开场','第一处地点','第二处地点','人物背景','性格','情景'];
+  function render(host,s,h,view){
+    const state=s.project.firstCard,budget=state.budget;
+    const paint=()=>{if(host.isConnected && h.data()===s)render(host,s,h,view);};
+    const update=()=>{h.schedulePersist();estimate?.();};
+    let estimate;
+    async function act(fn){
+      if(view.saving || s.busy || h.data()!==s)return;
+      view.saving=true;view.notice='';
+      try{await fn();}
+      catch(error){
+        if(error.code==='session-conflict' && !s.project.conflict)h.conflict(error);
+        view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
+      }finally{
+        view.saving=false;
+        if(h.data()!==s)h.refresh();
+        else paint();
+      }
+    }
+    function button(parent,label,key,fn,primary=false){
+      const el=node('button',tr(label),'btn'+(primary?' btn-primary':''));
+      el.type='button';el.dataset.firstAction=key;el.onclick=()=>act(fn);
+      parent.append(el);return el;
+    }
+    function bar(parent){
+      const row=node('div','','row');parent.append(row);return row;
+    }
+    host.replaceChildren();
+    const top=bar(host);
+    top.append(node('h2',tr('我的第一张角色卡')));
+    button(top,'普通创作','leave',()=>h.open(null,'character'));
+    const nav=node('ol','','qv-first-steps');
+    const adopted=state.delivery.adopted;
+    const step=adopted?4:state.delivery.generated?3:steps.indexOf(state.step);
+    labels.forEach((label,i)=>{
+      const li=node('li',tr(label));
+      if(i===step)li.setAttribute('aria-current','step');
+      nav.append(li);
+    });
+    host.append(nav);
+    const status=node('p','','help');status.setAttribute('role','status');
+    status.dataset.firstStatus='';status.dataset.noTranslate='';
+    status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
+    status.hidden=!status.textContent;host.append(status);
+    if(!adopted){
+      const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
+        onChange:id=>{s.profileId=id;h.persist();paint();}});
+      connection.append(picker);
+      const usage=node('strong',tr('first.requests',{used:budget.usedRequests,max:budget.maxRequests}));
+      usage.dataset.firstRequests='';connection.append(usage);
+      if(s.busy){
+        const stop=button(connection,'停止','stop',()=>{});
+        stop.onclick=()=>{view.stop();stop.disabled=true;};
+        host.append(node('p',tr('正在等待模型回复。'),'help'));
+        for(const el of host.querySelectorAll('button'))if(el!==stop)el.disabled=true;
+        return;
+      }
+      if(!root.NIJANModel.configured(s.profileId)){
+        connection.append(node('span',tr('离线模式。可试用样例或手改，连接并解锁模型后可继续。'),'help'));
+        button(connection,'模型配置','settings',()=>root.TAUI.openSettings());
+        button(connection,'刷新模型状态','refresh',()=>{});
+      }
+      if(budget.outcomeUnknown){
+        const paused=bar(host);paused.append(node('strong',tr(unknown)));
+        if(budget.usedRequests<budget.maxRequests)button(paused,'我知道可能已计费，允许再次请求','acknowledge',async()=>{
+          await view.fresh(view.fingerprint());budget.outcomeUnknown=false;await h.persist();
+        });
+      }
+      if(budget.usedRequests>=budget.maxRequests)host.append(node('strong',tr(exhausted)));
+    }
+
+    function requestPanel(parent,task,label){
+      if(!root.NIJANModel.configured(s.profileId))return;
+      const panel=node('section','','qv-first-budget'),scope=original('p',''),counts=node('p','','help');
+      panel.dataset.firstBudget='';
+      const details=fold('查看本次发送的原文'),body=original('p','');
+      details.append(body);panel.append(scope,counts,details);
+      const send=button(panel,label,'send',()=>view.request(task,paint),true);
+      estimate=()=>{
+        send.disabled=true;
+        try{
+          const info=view.inspect(task);
+          if(!info)throw Error('模型配置已失效');
+          scope.textContent=info.model+' · '+info.scope;
+          counts.textContent=tr(info.reason)+' '+tr('first.tokens',{input:info.inputTokens,reply:info.outputTokens,
+            thinking:info.thinkingTokens,safety:info.safetyTokens,left:Math.max(0,info.remainingTokens)});
+          body.textContent=describe(info.input);
+          send.disabled=!info.fits || budget.outcomeUnknown || budget.usedRequests>=budget.maxRequests ||
+            (task==='first-card:brief' && !s.brief.trim()) || (task==='first-card:revise' && !view.editor?.instruction.trim());
+        }catch(error){scope.textContent=tr(error.message);counts.textContent=body.textContent='';}
+      };
+      estimate();parent.append(panel);
+    }
+    function quotes(parent,passage){
+      const section=fold('锁定原句'),list=state.lockedQuotes;
+      for(const q of list){
+        if(passage && q.slot!==passage.slot)continue;
+        const row=bar(section);
+        row.append(node('strong',tr(slotNames[slots.indexOf(q.slot)])),original('span',q.text));
+        button(row,'解锁原句','unlock-quote',async()=>{
+          await view.fresh(view.fingerprint());
+          list.splice(list.indexOf(q),1);view.keep();await h.persist();
+        });
+      }
+      const place=node('select');place.setAttribute('aria-label',tr('放入位置'));place.dataset.firstSlot='';
+      if(!passage){
+        slots.forEach((slot,i)=>{
+          const option=node('option',tr(slotNames[i]));option.value=slot;place.append(option);
+        });
+        section.append(place);
+      }
+      const area=field(section,'逐字保留的原句','',()=>{},'quote',2);
+      button(section,'锁定原句','add-quote',async()=>{
+        const text=area.value,slot=passage?.slot ?? place.value;
+        check(text.trim() && (!passage || passage.text.includes(text)),'请填写原句，改稿时原句必须在选中段落内。');
+        await view.fresh(view.fingerprint());
+        if(!list.some(q=>q.slot===slot && q.text===text))list.push({slot,text});
+        view.keep();await h.persist();
+      });
+      parent.append(section);
+    }
+    function references(parent){
+      const docs=h.lib().writingReferences || [];
+      if(!docs.length && !s.writingSelections.length)return;
+      const section=fold('选择参考片段');
+      const selected=bar(section);
+      for(const row of s.writingSelections){
+        selected.append(original('span',row.name));
+        button(selected,'移除','remove-source',()=>{
+          s.writingSelections=s.writingSelections.filter(r=>r!==row);return h.persist();
+        });
+      }
+      for(const doc of docs){
+        const group=node('details');group.append(original('summary',doc.name));
+        for(const part of doc.parts){
+          const label=node('label','','check'),box=node('input');
+          box.type='checkbox';box.dataset.firstSource=part.key;
+          const attached=()=>store().byId(s.writingSelections,doc.id);
+          box.checked=!!attached()?.parts.some(p=>p.key===part.key);
+          box.onchange=()=>act(async()=>{
+            const old=attached(),keys=new Set(old?.parts.map(p=>p.key));
+            if(box.checked)keys.add(part.key);else keys.delete(part.key);
+            const next=keys.size && root.TAWritingSourceSession.select(doc,[...keys],undefined,s.brief);
+            s.writingSelections=s.writingSelections.filter(r=>r!==old);
+            if(next)s.writingSelections.push(next);
+            await h.persist();
+          });
+          label.append(box,original('span',part.label+' · '+part.text.slice(0,100)));group.append(label);
+        }
+        section.append(group);
+      }
+      parent.append(section);
+    }
+    function brief(){
+      const card=node('section','','paper stack');
+      field(card,'一句话想法',s.brief,value=>{
+        s.brief=value;
+        const detected=core().project(root.TAFirstCardSample.ferry(sampleLanguage()).brief,
+          {batchId:s.creationBatchId,idea:value});
+        state.brief.limitations=detected.brief.limitations;
+        status.textContent=state.brief.limitations.length?tr(warning):'';
+        status.hidden=!status.textContent;update();
+      },'idea');
+      quotes(card);references(card);
+      card.append(node('p',tr('离线小样沿用「渡口与药铺」，把想法放进情景。'),'help'));
+      const actions=bar(card);
+      button(actions,'试用样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
+      button(actions,'离线制作小样','offline',()=>view.sample());
+      requestPanel(card,'first-card:brief','整理首卡想法');
+      host.append(card);
+    }
+    function clarify(){
+      const card=node('section','','paper stack');
+      state.clarifications.forEach((q,i)=>{
+        card.append(original('strong',q.question),original('small',tr('推荐')+' · '+q.recommendation));
+        field(card,'我的回答',q.answer,value=>{q.answer=value;q.skipped=false;update();},'answer-'+i,2);
+      });
+      const proceed=choice=>{
+        for(const q of state.clarifications){
+          q.skipped=choice==='skip';
+          if(choice==='recommended')q.answer=q.recommendation;
+          if(choice==='custom' && !q.answer.trim())q.skipped=true;
+        }
+        state.step='draft';return h.persist();
+      };
+      const actions=bar(card);
+      button(actions,'全部跳过','skip',()=>proceed('skip'));
+      button(actions,'按推荐继续','recommend',()=>proceed('recommended'));
+      button(actions,'使用我的回答','answers',()=>proceed('custom'),true);
+      host.append(card);
+    }
+    function confirm(){
+      const card=node('section','','paper stack'),b=state.brief;
+      card.append(original('strong',[b.genre,b.tone,b.player].join(' · ')));
+      for(const p of b.characters)card.append(original('p',[p.name,p.role].join(' · ')));
+      for(const p of b.locations)card.append(original('p',[p.name,...p.keywords].join(' · ')));
+      host.append(card);
+      const actions=bar(card);
+      button(actions,'返回修改','back',()=>{state.step=state.clarifications.length?'clarify':'brief';return h.persist();});
+      button(actions,'另开离线样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
+      quotes(card);requestPanel(card,'first-card:draft','写首卡草稿');
+    }
+    function revision(parent){
+      const editor=view.editor;
+      const panel=node('section','','qv-first-edit paper stack');panel.dataset.firstEditor=editor.slot;
+      panel.append(node('h3',tr(editor.label)));
+      if(view.diff){
+        const pair=node('div','','qv-first-pair');
+        for(const [key,label] of [['before','修改前'],['after','修改后']]){
+          const part=node('article');part.dataset.firstDiff=key;
+          part.append(node('strong',tr(label)),original('p',view.diff[key]));pair.append(part);
+        }
+        panel.append(pair);
+        const controls=bar(panel);
+        button(controls,'保留','keep',view.keep);
+        button(controls,'只换这里','apply',view.apply,true);
+      }else{
+        field(panel,'手动修改',editor.manual,value=>{editor.manual=value;},'manual',5);
+        const controls=bar(panel);
+        button(controls,'取消','cancel',view.keep);
+        button(controls,'对照修改','compare',view.previewManual,true);
+        quotes(panel,editor);
+        if(root.NIJANModel.configured(s.profileId)){
+          field(panel,'只改这里的要求',editor.instruction,value=>{editor.instruction=value;estimate?.();},'instruction',2);
+          requestPanel(panel,'first-card:revise','局部修改首卡');
+        }
+      }
+      parent.append(panel);
+      panel.scrollIntoView?.({block:'nearest'});
+    }
+    function manuscript(){
+      const live=adopted && root.TACreationSessions.currentWorks({...s.project,writingSelections:s.writingSelections},h.lib());
+      const draft=!adopted && view.draft();
+      const card=adopted?live.card:work(draft.plans[0]),book=adopted?live.book:work(draft.plans[1]);
+      check(card && book,missing);
+      const summary=node('section','','paper stack');
+      const heading=bar(summary);
+      heading.append(original('h3',card.name),original('span',[state.brief.genre,state.brief.tone].join(' · ')));
+      if(!adopted)button(heading,backgroundLocked(draft.plans[0])?'解锁背景':'锁定背景','background',view.lockBackground);
+      summary.append(original('p',card.description));
+      host.append(summary);
+      const actions=bar(summary);
+      if(adopted){
+        actions.append(node('strong',tr('整套草稿已采纳')));
+        if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
+          button(actions,'整组撤销','undo',h.undo);
+        button(actions,'去沙盒试聊','playtest',async()=>{
+          state.step='playtest';
+          if(await h.persist()!==false)root.NIJANStudio.openPlaytest({kind:'character',id:card.id});
+        },true);
+      }else{
+        button(actions,'另存新副本','copy',view.copy);
+        if(view.undo)button(actions,'整组撤销','undo',view.revert);
+        button(actions,'整套采纳','adopt',async()=>{
+          await view.fresh(view.fingerprint());
+          await h.adoptBundle(s.creationBatchId);
+          if(s.project.firstCard.delivery.adopted){view.keep();view.undo=null;}
+        },true).disabled=!!view.diff;
+      }
+      if(view.editor && !adopted)revision(host);
+      const grid=node('section','','qv-first-pair'),details=fold('查看原文和关键词触发预览');
+      const items=adopted ? state.openings.map((o,i)=>({slot:o.slot,label:slotNames[i],
+        text:i?card.alternate_greetings?.[i-1]:card.first_mes})).concat(
+        state.brief.locations.flatMap((place,i)=>{
+          const row=store().byId(book.entries,place.entryId);
+          return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys}]:[];
+        }),['description','personality','scenario'].map(slot=>({slot,label:root.NIJANAI.CARD_FIELDS[slot],text:card[slot]})))
+        : passages(draft);
+      for(const [i,item] of items.entries()){
+        const piece=node('article','','paper');piece.dataset.firstPassage=item.slot;
+        const line=bar(piece);line.append(node('strong',tr(item.label)));
+        if(item.comment)line.append(original('b',item.comment));
+        if(!adopted && !item.locked)button(line,'修改这里','edit',()=>view.edit(item.slot));
+        if(item.locked)line.append(node('span',tr('只读锁已开启'),'tag'));
+        piece.append(original('p',item.text || ''));
+        if(item.keys){
+          const hits=item.keys.filter(k=>items[i-2].text?.toLowerCase().includes(k.trim().toLowerCase()));
+          piece.append(original('small',tr(hits.length?'命中关键词':'主关键词未命中')+' · '+(hits.length?hits:item.keys).join(' / ')));
+        }
+        (i<4?grid:details).append(piece);
+      }
+      details.append(original('p',s.brief));
+      for(const q of state.lockedQuotes)details.append(original('p',tr('锁定原句')+' · '+q.text));
+      host.append(grid,details);
+    }
+    try{
+      if(adopted || state.delivery.generated)manuscript();
+      else if(state.step==='clarify')clarify();
+      else if(state.step==='draft')confirm();
+      else brief();
+    }catch(error){
+      status.textContent=tr(error.message);status.hidden=false;
+    }
+  }
+  async function enter(next,h){
+    if(next.tool==='first-card-resume'){
+      check(store().idKey(next.id)!==undefined,missing);
+      if(!await h.open(next.id))return;
+      const s=h.data();
+      check(s.project?.firstCard,missing);
+      s.mode='create';s.continuing=false;
+      h.saveSession(s);
+    }else{
+      if(!await h.open(null,'character'))return;
+      const s=h.data();
+      initial(s);
+      if(next.tool==='first-card-sample'){
+        s.project.title=tr('渡口与药铺');s.project.renamed=true;
+        await session(s,h).sample();
+      }else await h.persist();
+    }
+    h.refresh();
+  }
+  function mount(stage,s,h){
+    if(entry){
+      const next=entry;entry=null;
+      Promise.resolve().then(()=>enter(next,h)).catch(error=>{
+        root.TAUI.toast(tr(error.message),{kind:'warning'});h.refresh();
+      });
+    }
+    if(s.mode!=='create' || !s.project?.firstCard)return false;
+    let view=sessions.get(s);
+    if(!view || view.project!==s.project || !view.active()){
+      view=session(s,h);
+      view.active=h.sessionGuard(s);view.project=s.project;
+      sessions.set(s,view);
+    }
+    const host=node('section','','ai-workbench mode-create qv-first-card');
+    host.dataset.firstCard='';
+    stage.replaceChildren(host);
+    render(host,s,h,view);
+    h.mountSessionHistory(stage,s);
+    return true;
+  }
+  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages};
+})(globalThis);
 (function(root) {
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
