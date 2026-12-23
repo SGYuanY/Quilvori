@@ -617,3 +617,223 @@ test('a pending embedded book follows its projected draft in either order and a 
     }
   }
 });
+
+test('numeric and string zero batches share one alias across drafts, scope, session and model records, even on replay',async()=>{
+  for(const [localId,sourceId] of [[0,0],['0',0],[0,'0']]){
+    const disk=device(),env=await disk.open(),lib=env.TAStore.emptyLibrary();
+    const local=env.TAFirstCardSample.create(lib,'本机手稿',fixed).plans[0];
+    local.batchId=localId;
+    const {plans}=env.TAFirstCardSample.create(lib,'导入的手稿',fixed);
+    plans[0].batchId=sourceId;plans[1].batchId=sourceId===0?'0':0;
+    for(const plan of plans)delete plan.creationInput.modules;
+    const session=env.TACreationSessions.create({id:'incoming',status:'draft_ready',
+      drafts:{creationBatchId:sourceId,plans,writingDraftId:plans[0].id}});
+    const incoming={...empty(),drafts:plans.map(plan=>({plan,time:1})),creationSessions:[session],
+      records:[{id:'reply',task:'create:character',startedAt:fixed.createdAt,output:'{}',workBatch:sourceId}]};
+    const alias='0~backup';
+    const merged=env.TAWorkBackup.merge({...empty(),drafts:[{plan:local,time:1}]},incoming,lib).state;
+    assert.equal(merged.creationSessions[0].drafts.creationBatchId,alias);
+    assert.equal(merged.records[0].workBatch,alias);
+    await env.TAStudioDrafts.keep(local,true);
+    for(let pass=0;pass<2;pass++){
+      const {read,summary}=await mergeFile(env,lib,incoming),state=read.state;
+      if(pass)assert.deepEqual([...summary.copies],[]);
+      assert.equal(state.drafts.length,3);
+      assert.equal(state.creationSessions.length,1);assert.equal(state.records.length,1);
+      assert.equal(state.records[0].workBatch,alias);
+      const form=state.creationSessions[0].drafts;
+      assert.equal(form.creationBatchId,alias);
+      const imported=state.drafts.map(d=>d.plan).filter(p=>p.batchId===alias);
+      assert.equal(imported.length,2);
+      for(const p of imported){
+        assert.deepEqual([...p.creationInput.modules],['character','world']);
+        const preview=form.plans.find(item=>item.task===p.task);
+        assert.equal(preview.batchId,alias);assert.equal(preview.id,p.id);
+        assert.equal(p.scope,'create:'+alias+':'+p.task.slice(7));assert.equal(preview.scope,p.scope);
+      }
+      assert.equal(env.TAStudioDrafts.findSaved(0,'character').operations[0].value.scenario,'本机手稿');
+      assert.equal(env.TAStudioDrafts.findSaved(form.creationBatchId,'character').operations[0].value.scenario,'导入的手稿');
+    }
+  }
+});
+
+test('a deleted script speaker stays blank and blocks adoption even if the receiving library has a literal null ID',async()=>{
+  const disk=device(),env=await disk.open(),lib=env.TAStore.emptyLibrary();
+  lib.characters.push({id:'0',name:'本机角色'},{id:'null',name:'也不能绑定'});
+  await env.TAUI.commitLibrary(lib);
+  const result={script:{name:'旧剧本',beats:[{speaker:'0',line:'等一等。'},{speaker:'narrator',line:'雨停了。'}]}};
+  const plan={...env.NIJANAI.proposal(lib,'create:script',result),batchId:0,result};
+  plan.operations[0].value.beats[0].speaker=0;
+  const row=env.TACreationSessions.create({status:'draft_ready',drafts:{creationBatchId:'0',plans:[plan]}});
+  const {read}=await mergeFile(env,env.TAStore.emptyLibrary(),{...empty(),creationSessions:[row]});
+  const pending=read.state.creationSessions[0].drafts.plans[0];
+  assert.deepEqual(Array.from(pending.operations[0].value.beats,b=>b.speaker),['','narrator']);
+  assert.throws(()=>env.NIJANAI.commit(read.library,pending),/请先应用剧本引用/);
+  assert.equal(read.library.scripts.length,0);
+});
+
+test('English first-card keys match both the brief and the intended greeting case-insensitively',()=>{
+  const env=runtime(),lib=env.TAStore.emptyLibrary(),{brief,candidate}=env.TAFirstCardSample.ferry(true);
+  brief.locations[0].keywords=['reed ferry'];
+  candidate.world.entries[0].keys=['reed ferry'];
+  candidate.world.entries[1].keys=['rainbell pharmacy'];
+  const firstCard=env.NIJANAI.validate('first-card:brief',brief,fixed);
+  const {batchId,plans}=env.NIJANAI.validate('first-card:draft',candidate,{...fixed,firstCard,library:lib});
+  const {next}=env.TACreationBundle.prepare(lib,plans,batchId,env.TAUI.t);
+  const [card]=next.characters,[book]=next.worldBooks;
+  for(const greetingIndex of [0,1]){
+    const session=env.TAPlaytest.createSession({cardId:card.id,bookId:book.id,greetingIndex,
+      scanDepth:1,budget:500,contextWindow:8192,recursion:false},card);
+    const {assembled}=env.TAPlaytest.buildTurn(session,next);
+    assert.deepEqual(Array.from(assembled.simulation.selected,r=>r.entry.id),[book.entries[greetingIndex].id]);
+  }
+  candidate.character.first_mes+=' RAINBELL PHARMACY';
+  assert.throws(()=>env.NIJANAI.validate('first-card:draft',candidate,{firstCard}),{code:'invalid-result'});
+});
+
+test('a stale two-opening snapshot cannot drop a third opening when revising the second',()=>{
+  const env=runtime(),draft=env.TAFirstCardSample.create(env.TAStore.emptyLibrary());
+  const firstCard=copy(draft.firstCard),target=targetOf(draft),third='桥头的灯亮了。';
+  draft.firstCard.openings.push({id:0,slot:'alternate_greetings[1]',label:'桥头',revision:env.TAFirstCard.revision(third)});
+  items(draft)[0].alternate_greetings.push(third);
+  draft.plans[0].result.character.alternate_greetings.push(third);
+  const original=plain(draft),revise=state=>env.NIJANAI.validate('first-card:revise',{text:'听雨药铺亮着灯。'},{draft,firstCard:state,target});
+  assert.throws(()=>revise(firstCard),{code:'stale'});
+  assert.deepEqual(plain(draft),original);
+  const updated=revise(draft.firstCard);
+  assert.equal(items(updated)[0].alternate_greetings[1],third);
+  assert.deepEqual(plain(updated.firstCard.openings[2]),original.firstCard.openings[2]);
+});
+
+async function changeFromPeer(disk,id){
+  const peer=(await disk.open()).TACreationSessions;
+  return peer.save({...await peer.get(id),title:'来自另一窗口'});
+}
+
+test('external adoption and undo never read or write the unrelated create or pair session revision',async()=>{
+  for(const mode of ['create','pair'])for(const stale of [true,false]){
+    const {disk,env,editor,s}=await prepareStudio();
+    s.mode=mode;
+    if(mode==='pair')s.pairSelection={cardId:'',bookId:'',entries:null,note:'单独的精修'};
+    const meta=editor.ensureProject(s);
+    await editor.persist();
+    if(stale)await changeFromPeer(disk,meta.id);
+    const before=copy(disk.tables.creationSessions),original=plain(meta),count=disk.writes.length;
+    env.TAUI.state.route='regex';
+    const plan=env.NIJANAI.proposal(env.TAUI.state.lib,'create:regex',{
+      regex:{scriptName:'独立页面正则',findRegex:'/river/g',replaceString:'ferry'}});
+    const receipt=await env.NIJANStudio.applyExternal(plan);
+    await env.NIJANStudio.flushPersist();
+    assert.equal(receipt.external,true);assert.equal(receipt.sessionBefore,undefined);
+    assert.equal((await readAll(env)).library.regexScripts[0].scriptName,'独立页面正则');
+    assert.deepEqual(disk.tables.creationSessions,before);assert.deepEqual(plain(meta),original);
+    await editor.undo();await env.NIJANStudio.flushPersist();
+    assert.equal((await readAll(env)).library.regexScripts.length,0);assert.equal(s.receipt,null);
+    assert.deepEqual(disk.tables.creationSessions,before);assert.deepEqual(plain(meta),original);
+    assert.equal(disk.writes.length-count,2);
+    assert.ok(disk.writes.slice(count).every(tables=>!tables.includes('creationSessions')));
+    assert.ok(!env.notes.some(note=>note.id==='session-save'));
+  }
+});
+
+test('both a debounced and an existing conflict produce exactly one recovery action on apply, bundle adoption and undo',async()=>{
+  for(const single of [true,false])for(const undo of [false,true]){
+    const {env,disk,editor,s,meta}=await prepareStudio();
+    const adopt=()=>single?editor.apply(s.plans[0],undefined,undefined,true):editor.adoptBundle(0);
+    if(undo){await adopt();assert.ok(s.receipt);}
+    await changeFromPeer(disk,meta.id);
+    const before=copy(disk.tables),receipt=s.receipt,plans=plain(s.plans);
+    s.brief='防抖保存还没完成';editor.schedulePersist();
+    for(let click=0;click<2;click++){
+      env.notes.length=0;
+      if(undo)await editor.undo();
+      else if(single)await assert.rejects(adopt(),{code:'session-conflict'});
+      else await adopt();
+      assert.equal(meta.conflict,true);assert.equal(s.receipt,receipt);assert.deepEqual(plain(s.plans),plans);
+      assert.deepEqual(disk.tables,before);
+      assert.deepEqual(env.notes.map(n=>n.message),['创作会话已在别处更新，请重新打开。']);
+      assert.equal(env.notes[0].kind,'warning');assert.equal(env.notes[0].action.label,'另存为新会话');
+    }
+  }
+});
+
+test('forking after an adoption conflict allows a fresh adoption and undo without changing the original session',async()=>{
+  const {disk,env,editor,s,meta}=await prepareStudio();
+  const original=await changeFromPeer(disk,meta.id);
+  await editor.adoptBundle(0);
+  assert.equal(meta.conflict,true);
+  assert.equal(await env.notes.at(-1).action.onClick(),true);
+  assert.notEqual(meta.id,original.id);
+  await editor.adoptBundle(0);
+  assert.equal(s.receipt.sessionBefore.id,meta.id);assert.equal(meta.status,'adopted');
+  await editor.undo();
+  assert.equal(s.receipt,null);assert.equal(meta.status,'draft_ready');
+  const {state,library}=await readAll(env);
+  assert.equal(state.drafts.length,2);assert.equal(library.characters.length,0);assert.equal(library.worldBooks.length,0);
+  assert.deepEqual(plain(await env.TACreationSessions.get(original.id)),plain(original));
+});
+
+test('forking after an undo conflict clears only the old session receipt chain, including the window cache',async()=>{
+  for(const chain of ['direct','previous','unrelated']){
+    const {disk,env,editor,s,meta}=await prepareStudio();
+    await editor.adoptBundle(0);
+    const prior=await changeFromPeer(disk,meta.id);
+    await editor.undo();
+    assert.equal(meta.conflict,true);assert.equal(s.receipt.sessionBefore.id,prior.id);
+    if(chain==='previous')s.receipt={proposalId:'later',previous:s.receipt};
+    if(chain==='unrelated')s.receipt={proposalId:'external',external:true};
+    const retained=chain==='unrelated'?s.receipt:null;
+    assert.equal(await env.notes.at(-1).action.onClick(),true);
+    assert.notEqual(meta.id,prior.id);assert.equal(s.receipt,retained);
+    const cached=JSON.parse(env.sessionStorage.getItem('realmweave-studio.v2'));
+    assert.equal(cached.project.id,meta.id);assert.deepEqual(cached.receipt,plain(retained));
+    const current=await env.TACreationSessions.get(meta.id);
+    assert.equal(current.status,'adopted');assert.deepEqual(plain(current.boundWorks),plain(prior.boundWorks));
+    assert.deepEqual(plain(await env.TACreationSessions.get(prior.id)),plain(prior));
+    if(!retained)await editor.undo();
+    assert.equal((await readAll(env)).library.characters.length,1);
+  }
+});
+
+test('a failed session fork restores metadata and leaves its undo receipt available for another try',async()=>{
+  const {disk,env,editor,s,meta}=await prepareStudio();
+  await editor.adoptBundle(0);await changeFromPeer(disk,meta.id);await editor.undo();
+  const before=plain(meta),receipt=s.receipt,fork=env.notes.at(-1).action.onClick;
+  disk.db.failSession=true;
+  assert.equal(await fork(),false);
+  assert.deepEqual(plain(meta),before);assert.equal(s.receipt,receipt);
+  const cached=JSON.parse(env.sessionStorage.getItem('realmweave-studio.v2'));
+  assert.deepEqual(cached.project,before);assert.deepEqual(cached.receipt,plain(receipt));
+  assert.equal(disk.tables.creationSessions.size,1);
+  disk.db.failSession=false;
+  assert.equal(await fork(),true);assert.equal(s.receipt,null);
+});
+
+test('a rejected fork restores the conflicted owner before reporting the error',async()=>{
+  const {disk,env,editor,s,meta}=await prepareStudio();
+  await editor.adoptBundle(0);await changeFromPeer(disk,meta.id);await editor.undo();
+  const before=plain(meta),receipt=s.receipt;
+  let rendered;
+  const attempt=()=>env.TACreationSessionsPanel.fork(editor.ctx,s,meta,
+    async()=>{throw Error('snapshot failed');},()=>{rendered=plain(meta);});
+  await assert.rejects(attempt(),/snapshot failed/);
+  assert.deepEqual(plain(meta),before);assert.deepEqual(rendered,before);assert.equal(s.receipt,receipt);
+  assert.equal(disk.tables.creationSessions.size,1);
+});
+
+test('an unsplit numeric batch keeps its ID, and equivalent spellings neither duplicate nor bypass draft validation',()=>{
+  const env=runtime(),lib=env.TAStore.emptyLibrary(),backup=env.TAWorkBackup;
+  const [card]=env.TAFirstCardSample.create(lib,'',fixed).plans;
+  card.batchId=0;
+  const state=backup.normalize({...empty(),drafts:[{time:1,plan:card}]});
+  const merged=backup.merge(empty(),state,lib).state;
+  assert.equal(merged.drafts[0].plan.batchId,0);
+  const replay=copy(state);
+  replay.drafts[0].plan.batchId='0';
+  const again=backup.merge(merged,replay,lib);
+  assert.equal(again.state.drafts.length,1);assert.deepEqual([...again.copies],[]);
+  assert.throws(()=>backup.normalize({...empty(),drafts:[...state.drafts,...replay.drafts]}),/draft.batch/);
+  for(const batchId of [null,'',false,1.5,{}]){
+    assert.throws(()=>backup.normalize({...empty(),drafts:[{time:1,plan:{...card,batchId}}]}),/draft.plan/);
+  }
+});

@@ -10,7 +10,8 @@
   const fail=path=>{throw new Error((root.TAI18n?.t('工作状态备份内容无效') || '工作状态备份内容无效')+' ('+path+')');};
   const only=(value,keys)=>Object.fromEntries(keys.filter(key=>own(value,key)).map(key=>[key,structuredClone(value[key])]));
   const entity=(kind,id)=>JSON.stringify([kind,id]);
-  const groupKey=p=>p.batchId+'|'+p.task;
+  const batchKey=p=>root.TAStore.idKey(p?.batchId);
+  const groupKey=p=>batchKey(p)+'|'+p.task;
   const stable=x=>Array.isArray(x)?x.map(stable):object(x)?Object.fromEntries(Object.keys(x).sort().map(key=>[key,stable(x[key])])):x;
   const signature=x=>JSON.stringify(stable(x));
   const equal=(a,b)=>signature(a)===signature(b);
@@ -41,7 +42,7 @@
   function draft(raw,plans) {
     if(!object(raw)||!object(raw.plan)||!Number.isFinite(raw.time))fail('drafts');
     const p=raw.plan,kind=collections[p.task],op=p.operations?.[0];
-    if(!own(collections,p.task)||!text(p.id)||!p.id||!text(p.batchId)||!p.batchId||
+    if(!own(collections,p.task)||!text(p.id)||!p.id||batchKey(p)===undefined||
       !Array.isArray(p.operations)||p.operations.length!==1||op?.kind!=='add'||op.applied||
       !Array.isArray(op.path)||op.path.length!==1||op.path[0]!==kind||!text(op.key)||!op.key)fail('draft.plan');
     const work=item(kind,op.value,'draft.work'),module=p.task.slice(7);
@@ -136,7 +137,8 @@
     if(!object(raw)||!own(collections,raw.task)||!text(raw.id)||!raw.id||!text(raw.output)||!text(raw.startedAt))fail('records');
     if(!raw.output && (!['error','cancelled'].includes(raw.status)||!['empty','reasoning'].includes(raw.emptyReason)))fail('record.output');
     const row=root.TACreationRecords.portable(raw);
-    for(const k of ['label','model','finishedAt','status','error','errorCode','sourceKey','workOrigin','workBatch','workRun','workBrief','reasoningEffort']){
+    if(row.workBatch!=null && !text(row.workBatch) && !Number.isSafeInteger(row.workBatch))fail('record.workBatch');
+    for(const k of ['label','model','finishedAt','status','error','errorCode','sourceKey','workOrigin','workRun','workBrief','reasoningEffort']){
       if(row[k]!=null&&!text(row[k]))fail('record.'+k);
     }
     for(const key of ['workKinds','workSelection','failedDraftKinds']){
@@ -149,11 +151,11 @@
     if(!object(input)||!all.every(key=>Array.isArray(input[key])))fail('workState');
     const batches=new Map();
     for(const row of input.drafts){
-      const batch=row?.plan?.batchId;
+      const batch=batchKey(row?.plan);
       if(!batches.has(batch))batches.set(batch,[]);
       batches.get(batch).push(row?.plan);
     }
-    const state={drafts:input.drafts.map(row=>draft(row,batches.get(row?.plan?.batchId))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
+    const state={drafts:input.drafts.map(row=>draft(row,batches.get(batchKey(row?.plan)))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
     if(own(input,'creationSessions')){
       if(!Array.isArray(input.creationSessions))fail('creationSessions');
       state.creationSessions=input.creationSessions.map(row=>{
@@ -438,17 +440,20 @@
         peers.get(draftKey(batch,kind,value)) ?? reference(kind,value);
     }
     for(const d of incoming.drafts){
-      if(!groups.has(d.plan.batchId))groups.set(d.plan.batchId,[]);
-      groups.get(d.plan.batchId).push(d);
+      const key=batchKey(d.plan);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(d);
     }
     const byKey=new Map(out.drafts.map(d=>[groupKey(d.plan),d]));
-    for(const [batch,group] of groups){
+    for(const [key,group] of groups){
+      // Compare by canonical key, but keep the original ID type on an unsplit batch.
+      const batch=group[0].plan.batchId;
       function project(name) {
         const projected=[],peers=new Map();
         for(const source of group) {
           const d=structuredClone(source),p=d.plan,kind=collections[p.task],w=p.operations[0].value;
           p.batchId=name;
-          if(p.scope==='create:'+batch+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
+          if(p.scope==='create:'+key+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
           const old=byKey.get(groupKey(p));
           const others=[...out.drafts.filter(x=>x!==old),...projected];
           p.id=available(p.id,new Set(others.map(x=>x.plan.id)));
@@ -471,9 +476,9 @@
         }
         return projected;
       }
-      const occupiedBatches=new Set(out.drafts.map(row=>row.plan.batchId));
+      const occupiedBatches=new Map(out.drafts.map(row=>[batchKey(row.plan),row.plan.batchId]));
       // Prefer a matching existing import even when its original slot was subsequently vacated.
-      const aliases=[batch,...[...occupiedBatches].filter(name=>name.startsWith(batch+'~backup'))];
+      const aliases=[occupiedBatches.get(key) ?? batch,...[...occupiedBatches.keys()].filter(name=>name.startsWith(key+'~backup'))];
       let selected;
       for(const name of aliases) {
         const next=project(name),known=next.map(d=>byKey.get(groupKey(d.plan)));
@@ -483,13 +488,13 @@
         const next=project(batch);
         selected=next.every(d=>!byKey.has(groupKey(d.plan))) ? next : project(available(batch,occupiedBatches));
       }
-      batchMap.set(batch,selected[0].plan.batchId);
+      batchMap.set(key,selected[0].plan.batchId);
       for(let i=0;i<selected.length;i++){
         const row=selected[i],p=row.plan;
         planMap.set(idKey(group[i].plan.id),p.id);
         draftWorks.set(draftKey(batch,collections[p.task],group[i].plan.operations[0].value.id),p.operations[0].value.id);
         if(byKey.has(groupKey(p)))continue;
-        if(p.batchId!==batch || p.id!==group[i].plan.id || p.operations[0].value.id!==group[i].plan.operations[0].value.id)copies.push(p.operations[0].value.name||p.id);
+        if(!sameId(p.batchId,batch) || p.id!==group[i].plan.id || !sameId(p.operations[0].value.id,group[i].plan.operations[0].value.id))copies.push(p.operations[0].value.name||p.id);
         out.drafts.push(row);byKey.set(groupKey(p),row);
       }
     }
@@ -519,7 +524,7 @@
         const ref=peerResolver(input,batch,draftWorks);
         alignInput(input);
         excerpts(plan.writingReport?.writingSelections);
-        if(plan.scope==='create:'+batch+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
+        if(plan.scope==='create:'+idKey(batch)+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
         if(array(plan.operations).some(op=>op?.kind==='add' && !op.applied) && planMap.has(idKey(plan.id)))
           plan.id=planMap.get(idKey(plan.id));
         for(const op of array(plan.operations)){
@@ -544,7 +549,7 @@
           if(kind==='groups')for(const member of array(value.members))
             if(id(member?.characterId))member.characterId=ref('characters',member.characterId);
           if(kind==='scripts')for(const beat of array(value.beats))
-            if(id(beat?.speaker) && beat.speaker!=='narrator')beat.speaker=String(ref('characters',beat.speaker));
+            if(id(beat?.speaker) && beat.speaker!=='narrator')beat.speaker=String(ref('characters',beat.speaker) ?? '');
           if(kind==='graph' && id(value.characterId))value.characterId=ref('characters',value.characterId);
           for(const change of array(plan.draftDiff))if(sameId(change?.id,old))change.id=value.id;
           if(plan.relay?.other?.operations?.[0]?.value)alignRelay(plan,kind,old,ref);
@@ -646,7 +651,8 @@
     const byRecord=new Map(out.records.map(r=>[r.id,r]));
     for(const source of incoming.records) {
       const row=structuredClone(source);
-      if(batchMap.has(row.workBatch))row.workBatch=batchMap.get(row.workBatch);
+      const batch=batchMap.get(idKey(row.workBatch));
+      if(batch!==undefined)row.workBatch=batch;
       excerpts(row.writingSelections);
       const asId=id=>id===row.id ? row : {...row,id,workOrigin:row.workOrigin || row.id};
       const sameAt=id=>{

@@ -256,10 +256,15 @@ const sameChoice=(a,b)=>root.TAStore.idKey(a)===root.TAStore.idKey(b);
 const sessionSlot=s=>s.mode==='pair' && !s.continuing?'refineProject':'project';
 studioSession.beginCommit=async function(s,manual){
   const ctx=studioSession,active=sessionGuard(s),slot=sessionSlot(s),meta=s[slot],epoch=ctx.historyEpoch;
+  const conflict=notified=>Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict',meta,notified});
+  if(meta?.conflict)throw conflict(false);
   const pending=flushPersist();
   const guard=()=>active() && epoch===ctx.historyEpoch && pending===ctx.pendingSession && !ctx.persistTimer &&
     sessionSlot(s)===slot && s[slot]===meta && !meta?.conflict && sessions().inLibrary(s);
-  if(await pending===false || !guard())throw Error('保存当前会话失败，请重试。');
+  const saved=await pending;
+  // A queued write reports its own conflict before resolving false.
+  if(meta?.conflict)throw conflict(true);
+  if(saved===false || !guard())throw Error('保存当前会话失败，请重试。');
   if(!meta || !['create','pair'].includes(s.mode))return;
   return sessions().transaction(s,slot,guard,{snapshot:snapshotSession,bind:bindAdoption,track:trackSelection,manual,
     refine:(view,plan)=>view.continuing?noteAcceptance(view.project,plan.result.summary):markRefined(view,plan)});
@@ -279,8 +284,9 @@ function hydratedPlans(s){
   return all.filter(p=>!root.TAStudioDrafts.isWork(p) || batches.has(root.TAStore.idKey(p.batchId)));
 }
 function sessionError(ctx,s,meta,error){
+  if(error.notified)return;
   const options={kind:'warning',id:'session-save'};
-  if(error.code==='session-conflict'){
+  if(error.code==='session-conflict' && meta){
     meta.conflict=true;
     if(ctx.state===s){
       saveSession(s);ctx.historyPanel?.refresh(meta);
@@ -290,7 +296,7 @@ function sessionError(ctx,s,meta,error){
   UI().toast(UI().t(error.message || '保存当前会话失败，请重试。'),options);
 }
 function forkSession(s,meta){
-  return s[sessionSlot(s)]===meta && sessions().fork(studioSession,s,meta,persist,refresh);
+  return s[sessionSlot(s)]===meta && sessions().fork(studioSession,s,meta,persist,()=>{saveSession(s);refresh();});
 }
 function sessionMeta(row,saved=true){
   const {messages,drafts,writingSelections,brief,modelProfileId,...meta}=row;
@@ -673,7 +679,7 @@ function installStudio(ctx) {
       const first=!root.TAStore.byId(data().plans,plan.id);
       if(first)data().plans.push(plan);
       try{
-        return await apply(plan,undefined,undefined,true);
+        return await apply(plan,undefined,undefined,true,{external:true});
       }catch(error){
         if(first)data().plans=data().plans.filter(row=>row!==plan);
         throw error;

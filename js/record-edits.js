@@ -172,12 +172,13 @@
         check(filled(card.name) && fields.every(field => filled(card[field])) && filled(card.first_mes) &&
             array(card.alternate_greetings) && card.alternate_greetings.length === 1 && card.alternate_greetings.every(filled) &&
             array(world.entries) && world.entries.length === 2 && state.openings.length === 2);
-        const greetings = [card.first_mes, ...card.alternate_greetings];
+        const greetings = [card.first_mes, ...card.alternate_greetings].map(text => text.toLowerCase());
         world.entries.forEach((e, i) => {
             check(shape(e, 'comment content keys') && filled(e.comment) && filled(e.content) &&
-                array(e.keys) && e.keys.length > 0 && e.keys.every(filled) &&
-                e.keys.every(k => state.brief.locations[i].keywords.includes(k) && !greetings[1 - i].toLowerCase().includes(k.toLowerCase())) &&
-                e.keys.some(k => greetings[i].includes(k)));
+                array(e.keys) && e.keys.length > 0 && e.keys.every(filled));
+            const fold = (key) => key.trim().toLowerCase();
+            const allowed = new Set(state.brief.locations[i].keywords.map(fold)), keys = e.keys.map(fold);
+            check(keys.every(k => allowed.has(k) && !greetings[1 - i].includes(k)) && keys.some(k => greetings[i].includes(k)));
         });
         locks(state, card, world.entries);
     }
@@ -297,8 +298,9 @@
         check(task === 'first-card:revise' && context.draft && context.target);
         const { draft, firstCard } = context;
         if (firstCard)
-            check(firstCard.openings.every((o, i) => store().sameId(o.id, draft.firstCard.openings[i]?.id) &&
-                o.revision === draft.firstCard.openings[i]?.revision), 'stale');
+            check(firstCard.openings.length === draft.firstCard.openings.length &&
+                firstCard.openings.every((o, i) => store().sameId(o.id, draft.firstCard.openings[i]?.id) &&
+                    o.revision === draft.firstCard.openings[i]?.revision), 'stale');
         return revise(firstCard ? { ...draft, firstCard } : draft, context.target, result);
     }
     // One local request slot per wizard. Its identity is deliberately never
@@ -902,11 +904,25 @@
     ctx.historyEpoch=(ctx.historyEpoch || 0)+1;
     ctx.pendingSession=null;
     Object.assign(meta,{id,createdAt,updatedAt,stamp:null,explicit:true,conflict:false});
-    const ok=await save();
-    if(ctx.state!==s || !inLibrary(s))return false;
-    if(!ok)Object.assign(meta,original);
-    render();
-    return !!ok;
+    let ok=false;
+    try{
+      ok=await save();
+      if(!ok || ctx.state!==s || !inLibrary(s))return false;
+      // A fork cannot undo work still bound to the original session. A
+      // previous receipt may otherwise bring that action back after Undo.
+      for(let item=s.receipt;item;item=item.previous){
+        if(same(item.sessionBefore?.id,original.id) || same(item.sessionNote?.id,original.id)){
+          s.receipt=null;break;
+        }
+      }
+      return true;
+    }finally{
+      if(!ok){
+        if(!Object.hasOwn(original,'explicit'))delete meta.explicit;
+        Object.assign(meta,original);
+      }
+      if(ctx.state===s && inLibrary(s))render();
+    }
   }
   function captureReview(s){
     s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});

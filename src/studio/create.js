@@ -532,7 +532,7 @@ function createStudioBatches(ctx) {
       else{trackSelection(receipt.operations);bindAdoption(s,batchId);status('整套草稿已采纳');}
       refresh();
     }catch(error){
-      if(error.code==='session-conflict')sessionError(ctx,s,change.meta,error);
+      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
       else UI().toast(UI().t(error.message),{kind:'error'});
     }
     finally{unlock();}

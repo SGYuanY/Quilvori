@@ -208,11 +208,25 @@
     ctx.historyEpoch=(ctx.historyEpoch || 0)+1;
     ctx.pendingSession=null;
     Object.assign(meta,{id,createdAt,updatedAt,stamp:null,explicit:true,conflict:false});
-    const ok=await save();
-    if(ctx.state!==s || !inLibrary(s))return false;
-    if(!ok)Object.assign(meta,original);
-    render();
-    return !!ok;
+    let ok=false;
+    try{
+      ok=await save();
+      if(!ok || ctx.state!==s || !inLibrary(s))return false;
+      // A fork cannot undo work still bound to the original session. A
+      // previous receipt may otherwise bring that action back after Undo.
+      for(let item=s.receipt;item;item=item.previous){
+        if(same(item.sessionBefore?.id,original.id) || same(item.sessionNote?.id,original.id)){
+          s.receipt=null;break;
+        }
+      }
+      return true;
+    }finally{
+      if(!ok){
+        if(!Object.hasOwn(original,'explicit'))delete meta.explicit;
+        Object.assign(meta,original);
+      }
+      if(ctx.state===s && inLibrary(s))render();
+    }
   }
   function captureReview(s){
     s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});
