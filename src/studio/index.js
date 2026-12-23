@@ -255,7 +255,7 @@ const { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDra
 const SESSION_POINTER='quilvori.creation.active.v1';
 const sameChoice=(a,b)=>root.TAStore.idKey(a)===root.TAStore.idKey(b);
 const sessionSlot=s=>s.mode==='pair' && !s.continuing?'refineProject':'project';
-studioSession.beginCommit=async function(s,manual){
+studioSession.beginCommit=async function(s,manual,{bundle=false}={}){
   const ctx=studioSession,active=sessionGuard(s),slot=sessionSlot(s),meta=s[slot],epoch=ctx.historyEpoch;
   const conflict=notified=>Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict',meta,notified});
   if(meta?.conflict)throw conflict(false);
@@ -267,7 +267,7 @@ studioSession.beginCommit=async function(s,manual){
   if(meta?.conflict)throw conflict(true);
   if(saved===false || !guard())throw Error('保存当前会话失败，请重试。');
   if(!meta || !['create','pair'].includes(s.mode))return;
-  return sessions().transaction(s,slot,guard,{snapshot:snapshotSession,bind:bindAdoption,track:trackSelection,manual,
+  return sessions().transaction(s,slot,guard,{snapshot:snapshotSession,bind:bindAdoption,track:trackSelection,manual,bundle,
     refine:(view,plan)=>view.continuing?noteAcceptance(view.project,plan.result.summary):markRefined(view,plan)});
 };
 function finishCommit(s,change,message,vars){
@@ -291,13 +291,15 @@ function sessionError(ctx,s,meta,error){
     meta.conflict=true;
     if(ctx.state===s){
       saveSession(s);ctx.historyPanel?.refresh(meta);
-      options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
+      if(meta!==s.project || !root.TAFirstCardPanel?.readOnly(s))
+        options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
     }
   }
   UI().toast(UI().t(error.message || '保存当前会话失败，请重试。'),options);
 }
 function forkSession(s,meta){
-  return s[sessionSlot(s)]===meta && sessions().fork(studioSession,s,meta,persist,()=>{saveSession(s);refresh();});
+  return s[sessionSlot(s)]===meta && (meta!==s.project || !root.TAFirstCardPanel?.readOnly(s)) &&
+    sessions().fork(studioSession,s,meta,persist,()=>{saveSession(s);refresh();},snapshotSession,SESSION_POINTER);
 }
 function sessionMeta(row,saved=true){
   const {messages,drafts,writingSelections,brief,modelProfileId,...meta}=row;
@@ -350,6 +352,7 @@ function snapshotSession(s,meta){
 function queueSession(ctx,s){
   const meta=s[sessionSlot(s)];
   if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions)return ctx.pendingSession;
+  if(meta===s.project && root.TAFirstCardPanel?.readOnly(s))return ctx.pendingSession;
   const p=s.pairSelection;
   if(!meta.stamp && !meta.explicit && !meta.blueprint && !meta.presetIds.length &&
      !s.writingSelections.length && (s.mode==='pair'?!p?.note && !s.instruction:!s.brief && !s.creationMessage && !s.creationBatchId))return ctx.pendingSession;
@@ -447,7 +450,7 @@ async function switchSession(ctx,id,kind,target){
   }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
   finally{read.finish();unlock();}
 }
-function mountSessionHistory(stage,s){
+function mountSessionHistory(stage,s,{readOnly=false}={}){
   if(!root.TACreationSessionsPanel || !['create','pair'].includes(s.mode))return;
   const ctx=studioSession,meta=ensureProject(s);
   const main=stage.querySelector('.ai-workbench'),wrap=document.createElement('div');
@@ -455,12 +458,14 @@ function mountSessionHistory(stage,s){
   if(ctx.entering)main.classList.add('session-enter');
   ctx.entering=false;main.before(wrap);wrap.append(main);
   ctx.historyPanel=root.TACreationSessionsPanel.mount(wrap,{
-    session:meta,busy:s.busy,
+    session:meta,busy:s.busy,readOnly,
     beforeAction:async()=>s===ctx.state && !ctx.controller && !meta.conflict && await flushPersist()!==false,
     onFork:()=>forkSession(s,meta),
     onNew:kind=>switchSession(ctx,null,kind),onOpen:id=>switchSession(ctx,id),
     onChange:patch=>{
       if(ctx.state!==s)return;
+      if(readOnly)return sessions().patchHistory(ctx,s,meta,patch,SESSION_POINTER,saveSession)
+        .catch(error=>sessionError(ctx,s,meta,error));
       Object.assign(meta,patch,{explicit:true});
       if(patch.title!==undefined)meta.renamed=true;
       if(patch.memoryDigest)schedulePersist();

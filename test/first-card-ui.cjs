@@ -89,6 +89,40 @@ suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})
     await wait(()=>!window.oldPanel.isConnected,'download settled '+kind);
     return file;
   };
+  async function renameSession(id,title){
+    const q='[data-session-rename="'+id+'"]';
+    await show(q);await click(q);await show('[data-session-title]');
+    await input('[data-session-title]',title);await click('#modal-root [data-act=yes]');
+    await wait(async(id,title)=>(await TACreationSessions.get(id))?.title===title,'saved name',id,title);
+  }
+  async function togglePin(id){
+    const q='[data-session-pin="'+id+'"]';
+    await show(q);
+    const before=await run(q=>document.querySelector(q).getAttribute('aria-pressed'),q);
+    await click(q);
+    await wait((q,before)=>document.querySelector(q)?.getAttribute('aria-pressed')===String(before!=='true'),'pin changed',q,before);
+  }
+  const historical=id=>run(id=>TACreationSessions.get(id),id);
+  function unchangedHistory(row,prior){
+    for(const key of ['messages','boundWorks','firstCard','memoryDigest','status','drafts'])
+      assert.deepEqual(row[key],prior[key],key);
+  }
+  const coldId='cold-first-history';
+  async function seedHistory(){
+    await run(async id=>{
+      const firstCard=TAFirstCardSample.create(TAUI.state.lib).firstCard;
+      const row=TACreationSessions.create({id,firstCard,status:'adopted',title:'昨日手稿',messages:[
+        {role:'user',text:'手稿原文',scope:'["character",0,"0"]'},{role:'assistant',text:'修订',scope:'["character",0,"0"]'},
+        {role:'user',text:'',kind:'pending',instruction:'下次再改',plans:[]}]});
+      await TACreationSessions.save(TACreationSessions.detach(row,TALibraryDB.identity()),null);
+    },coldId);
+    const initial=await historical(coldId);
+    await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+id),coldId);
+    await show('[data-first-history]');
+    await togglePin(coldId);await renameSession(coldId,'冷重开待核对');
+    unchangedHistory(await saved(),initial);
+    await go('home');
+  }
   await open('index');await language('zh');
   if(process.env.QUILVORI_TEST_PHASE==='first-card'){
     await run(()=>{NIJANStudio.selectKit();return TAUI.go('studio');});
@@ -98,6 +132,7 @@ suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})
     await wait(()=>!document.querySelector('dialog.authoring-presets'),'presets closed');
     await go('home');
     assert.equal(await run(()=>NIJANModel.configured()),false);
+    await seedHistory();
     await click('[data-first-start] a[href*="first-card-sample"]');
     await show(action('adopt'));await state(false);
     await click(action('background'));
@@ -209,6 +244,9 @@ suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})
     return;
   }
 
+  const coldRow=await historical(coldId);
+  assert.equal(coldRow.title,'冷重开待核对');assert.equal(coldRow.pinned,true);
+  assert.deepEqual(coldRow.messages.map(m=>m.scope ?? m.instruction),['detached','detached','下次再改']);
   await show(resume);await click(resume);await show(action('png'));await state(true,true);
   const prior=await saved();
   assert.equal(prior.firstCard.step,'delivery');assert.deepEqual(prior.drafts,[]);
@@ -386,6 +424,9 @@ suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})
   assert.notEqual(restarted.drafts.creationBatchId,fresh.drafts.creationBatchId);
   await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+id),draft.id);
   await show(history);
+  const oldDraft=await saved();
+  await renameSession(draft.id,'未采纳的历史');await togglePin(draft.id);
+  unchangedHistory(await saved(),oldDraft);assert.equal((await saved()).status,'draft_ready');
   assert.equal((await saved()).id,draft.id);
 
   await replace(complete,true);
@@ -434,6 +475,247 @@ suite('first-card',async({open,run,wait,click,input,download,win,file:pickFile})
   assert.deepEqual(await snapshot(draft.id),source);
   await replace(empty);await openHistory(draft.id);
   console.log('Live status rule copied independently and exported enabled. After one undo transaction a peer rename survived without a second write.');
+
+  async function peerRename(id,title){
+    const second=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,contextIsolation:true,nodeIntegration:false}});
+    const read=(fn,...args)=>second.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    try{
+      await second.loadFile(path.join(__dirname,'..','index.html'));await waitForWorkbench(read,'index');
+      return await read(async(id,title)=>{
+        const row=await TACreationSessions.get(id);
+        return TACreationSessions.save({...row,title},row.updatedAt);
+      },id,title);
+    }finally{second.destroy();}
+  }
+  const reset=async()=>{
+    await open('index');await language('zh');await run(()=>TAUI.commitLibrary(TAStore.emptyLibrary(),[],true));
+    await go('home');await show('[data-first-start]');
+  };
+  const startIdea='[data-first-start] a[href*="first-card-idea"]',ideaField='[data-first-field=idea]';
+  async function lock(text){
+    await input('[data-first-field=quote]',text);
+    await click(action('add-quote'));await show(action('unlock-quote'));
+  }
+  async function resumeById(id,selector){
+    await go('home');
+    const anchor='[data-first-start] a[href$="session='+id+'"]';
+    await show(anchor);await click(anchor);
+    await wait((id,q)=>document.querySelector('.creation-sessions')?.dataset.sessionId===id && !!document.querySelector(q),'resume '+id,id,selector);
+  }
+  async function withSessions(){
+    await go('backup');
+    if(!await run(()=>document.querySelector('[data-backup-sessions]').checked))await click('[data-backup-sessions]');
+    return JSON.parse((await download('#save-backup')).bytes);
+  }
+  async function merge(packet){
+    await go('backup');await pickFile(packet);await click('#load-backup');await show('[data-restore-sessions]');
+    await click('[data-restore-sessions]');await click('#modal-root [data-act=merge]');
+    await wait(()=>!document.querySelector('#app').inert && document.querySelector('[data-verification-status]')?.textContent===
+      TAUI.t('verifyRestore.match'),'merged session readback');
+    await go('home');
+  }
+  const readState=()=>run(async()=>(await TALibraryDB.workingState(true,false,{includeSessions:true})).state);
+  async function historyChecks(){
+    for(const count of [1,3]){
+      await reset();await click('[data-first-start] a[href*="first-card-sample"]');await show(action('adopt'));
+      await click(action('adopt'));await show(action('png'));
+      const id=(await saved()).id,openButton='[data-session-open="'+id+'"]';
+      await show(openButton);await click(openButton);await show('[data-pair-card]');
+      await run(()=>{document.querySelector('[data-precise-editor]').open=true;});
+      await input('#ai-instruction','船夫的铜铃是祖父留下的。');
+      const review=await saved();
+      assert.equal(review.messages.at(-1).instruction,'船夫的铜铃是祖父留下的。');
+      await go('backup');
+      if(count===3)await run(async id=>{
+        const row=await TACreationSessions.get(id);
+        const scope=JSON.stringify(['character',row.boundWorks.characterId,row.boundWorks.bookId]);
+        row.messages.unshift({role:'user',scope,text:'补上原文'},{role:'assistant',scope,text:'建议'});
+        await TACreationSessions.save(row);
+      },id);
+      await replace(count===3?empty:null);
+      const prior=await historical(id);
+      assert.equal(prior.messages.length,count);assert.equal(prior.boundWorks.characterId,null);
+      if(count===3)assert.equal(prior.messages[0].scope,'detached');
+      await openHistory(id);
+      await run(()=>{
+        const field=document.querySelector('[data-digest]');
+        field.value='应忽略';field.dispatchEvent(new Event('input',{bubbles:true}));
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      await renameSession(id,'仅改标题');await togglePin(id);
+      unchangedHistory(await saved(),prior);
+      await click('[data-session-new=character]');
+      await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId!==id,'other active',id);
+      await togglePin(id);await renameSession(id,'非当前项');
+      unchangedHistory(await historical(id),prior);
+      await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+id),id);
+      await show(history);await togglePin(id);await renameSession(id,'旧链接');
+      unchangedHistory(await saved(),prior);
+      await go('home');await run(()=>TACreationSessions.list());
+      assert.equal(await run(q=>!!document.querySelector(q),link(id)),false);
+      const packet=await withSessions();
+      unchangedHistory(packet.workState.creationSessions.find(row=>row.id===id),prior);
+      await replace(packet,true);
+      unchangedHistory(await historical(id),prior);
+      await openHistory(id);
+      const peer=await peerRename(id,'次窗已改名');
+      await click('[data-session-pin="'+id+'"]');
+      await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===false,'stale metadata rejected');
+      assert.equal(await run(()=>!!document.querySelector('[data-session-fork]')),false);
+      await show('[data-session-reload]');assert.deepEqual(await historical(id),peer);
+    }
+    console.log('Detached current and inactive titles and pins kept one or three messages through backup and reimport. Stale writes were rejected.');
+  }
+
+  async function independentBatches(){
+    for(const mode of ['ideas','rename','reserved','conflict']){
+      await reset();await click(startIdea);await show(ideaField);
+      const original='渡口送信，船上有两只猫。',local='药铺问诊，药柜里藏着一幅画。',locked='铜铃响了三声。';
+      await input(ideaField,original);await lock(locked);
+      const first=await saved(),id=first.id;
+      let packet;
+      if(mode==='ideas'){
+        packet=await withSessions();await resumeById(id,ideaField);
+        await click(action('unlock-quote'));await wait(()=>!document.querySelector('[data-first-action=unlock-quote]'),'unlocked');
+        await input(ideaField,local);assert.equal((await saved()).brief,local);
+      }else{
+        const ideaOnly=mode==='reserved'?await withSessions():null;
+        if(ideaOnly)await resumeById(id,ideaField);
+        await click(action('offline'));await show(action('adopt'));
+        if(mode==='conflict'){
+          await peerRename(id,'次窗原稿');await click(action('adopt'));
+          await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===false,'conflict shown');
+          await click('[data-session-fork]');
+          await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId!==id &&
+            !!document.querySelector('[data-first-action=adopt]'),'independent conflict copy',id);
+        }else{
+          packet=await withSessions();
+          if(ideaOnly)await replace(ideaOnly,true);
+          else{await resumeById(id,action('adopt'));await renameSession(id,'本机原稿');}
+        }
+      }
+      if(packet){
+        await merge(packet);
+        const initial=await readState();
+        await merge(packet);
+        assert.deepEqual((await readState()).drafts,initial.drafts);
+      }
+      const result=await readState(),sessions=result.creationSessions;
+      assert.equal(sessions.length,2,mode);
+      const a=sessions.find(row=>row.id!==id),b=sessions.find(row=>row.id===id);
+      assert.notEqual(a.drafts.creationBatchId,b.drafts.creationBatchId);
+      assert.equal(result.drafts.length,mode==='ideas'?0:mode==='reserved'?2:4);
+      if(mode==='ideas'){
+        await resumeById(a.id,ideaField);await click(action('offline'));await show(action('adopt'));
+      }
+      if(['ideas','reserved'].includes(mode)){
+        await resumeById(id,ideaField);await click(action('offline'));await show(action('adopt'));
+      }
+      const both=await readState();
+      assert.equal(both.drafts.length,4,mode);
+      const originalPair=both.drafts.filter(d=>d.plan.batchId===b.drafts.creationBatchId);
+      await resumeById(a.id,action('adopt'));
+      assert.equal(await run(()=>document.querySelector('[data-first-passage=scenario] p').textContent),original);
+      assert.ok(await run(text=>document.querySelector('[data-first-passage=first_mes] p').textContent.includes(text),locked));
+      await edit('alternate_greetings[0]','听雨药铺 · 仅在独立稿');
+      await click(action('adopt'));await show(action('png'));
+      assert.deepEqual((await readState()).drafts,originalPair);
+      await resumeById(id,action('adopt'));
+      assert.ok(!await run(q=>document.querySelector(q).textContent.includes('仅在独立稿'),alternate));
+      if(mode==='ideas')assert.equal(await run(()=>document.querySelector('[data-first-passage=scenario] p').textContent),local);
+      await edit('alternate_greetings[0]','听雨药铺 · 只在原稿');
+      await click(action('adopt'));await show(action('png'));
+      const [adoptA,adoptB]=[await snapshot(a.id),await snapshot(id)];
+      assert.notEqual(adoptA.card.id,adoptB.card.id);
+      assert.ok(adoptA.card.first_mes.includes(locked));assert.equal(adoptA.card.scenario,original);
+      assert.deepEqual(adoptA.card.alternate_greetings,['听雨药铺 · 仅在独立稿']);
+      assert.deepEqual(adoptB.card.alternate_greetings,['听雨药铺 · 只在原稿']);
+      assert.equal((await readState()).drafts.length,0);
+      console.log('Both manuscripts adopted independently:',mode);
+    }
+    console.log('Empty, identical, reserved and conflict batches stayed independent through editing and adopting both sets.');
+  }
+
+  async function legacyBatches(){
+    for(const issue of ['shared','quote','revision','empty']){
+      const packet=structuredClone(complete),row=packet.workState.creationSessions[0];
+      const batchId=row.drafts.creationBatchId;
+      if(issue==='quote')row.firstCard.lockedQuotes=[{slot:'description',text:'缺失的原句'}];
+      if(issue==='revision')row.firstCard.openings[1].revision='0-x-y';
+      if(issue==='shared' || issue==='empty')packet.workState.creationSessions.push({...structuredClone(row),id:'peer'});
+      if(issue==='empty'){
+        row.firstCard.delivery.generated=false;row.firstCard.step='brief';
+        packet.workState.drafts=[];
+      }
+      await replace(packet,true);
+      const before=await readState(),peer=await historical('peer');
+      await resumeById(row.id,action('separate'));
+      assert.equal(await run(()=>!!document.querySelector('[data-first-action=adopt],[data-first-passage],[data-first-action=offline]')),false);
+      if(issue==='shared')await languageCheck(history);
+      assert.deepEqual(await readState(),before);
+      await click(action('separate'));await show(issue==='shared'?action('adopt'):ideaField);
+      const after=await saved();
+      assert.equal(after.id,row.id);assert.notEqual(after.drafts.creationBatchId,batchId);
+      for(const key of ['lockedQuotes','budget','clarifications'])assert.deepEqual(after.firstCard[key],row.firstCard[key]);
+      assert.deepEqual(await historical('peer'),peer);
+      if(issue!=='shared'){await click(action('offline'));await show(action('adopt'));}
+      assert.deepEqual((await readState()).drafts.filter(d=>d.plan.batchId===batchId),before.drafts);
+      await click(action('adopt'));await show(action('png'));
+      assert.deepEqual((await readState()).drafts,before.drafts);
+      assert.deepEqual(await historical('peer'),peer);
+    }
+    console.log('Legacy shared, unmatched and empty sessions were blocked until explicit separation. Original shelf and peer preserved.');
+  }
+
+  async function keywordChecks(){
+    await reset();win.setContentSize(320,820);
+    for(const lang of ['zh','en','ja','ru','ko','th']){
+      const en=lang!=='zh',name=en?'Rainbell Pharmacy':'听雨药铺';
+      const problem=en?'Rainbell Pharmacy counter shutters':'听雨药铺的柜台和印泥';
+      for(const text of [en?'Were you at Rainbell Pharmacy today?':'你今天去过听雨药铺吗？',problem]){
+        await go('home');await language(lang);
+        await click(startIdea);await show(ideaField);
+        await input(ideaField,en?'A courier brings a parcel.':'夜班送信人要去药铺。');await lock(text);
+        const initial=await saved(),before=await readState();
+        await click(action('offline'));
+        if(text===problem){
+          await show(action('move-quotes'));
+          const evidence=await run(async()=>{
+            await document.fonts.ready;
+            const panel=document.querySelector('[data-first-keyword-conflict]');
+            return {text:panel.innerText,fallback:TAUI.t('模型没有返回有效的结果对象。'),
+              overflow:document.documentElement.scrollWidth>innerWidth+1 || [...panel.querySelectorAll('button')].some(el=>{
+                const r=el.getBoundingClientRect();return r.right>innerWidth+1||r.left< -1;
+              }),slot:TAUI.t('主开场'),move:TAUI.t('第二段开场')};
+          });
+          assert.equal(evidence.overflow,false,lang);
+          for(const label of [name,text,evidence.slot,evidence.move])assert.ok(evidence.text.includes(label),lang+' '+label);
+          assert.doesNotMatch(evidence.text,/first\.|\{\w+\}|模型没有/);
+          if(en)assert.doesNotMatch(evidence.text+evidence.fallback,/原句|开场|模型没有|改锁到|请更换/);
+          if(en && lang!=='ja')assert.doesNotMatch(evidence.text+evidence.fallback,/\p{Script=Han}/u);
+          assert.deepEqual((await readState()).drafts,before.drafts);
+          assert.deepEqual(await saved(),initial);
+          await click(action('move-quotes'));await wait(()=>!document.querySelector('[data-first-keyword-conflict]'),'lock moved');
+          await click(action('offline'));
+        }
+        await show(action('adopt'));
+        const current=await saved();
+        assert.equal(current.id,initial.id);assert.equal(current.firstCard.budget.usedRequests,0);
+        assert.equal((await readState()).drafts.length,before.drafts.length+2);
+        const slot=text===problem?'alternate_greetings[0]':'first_mes';
+        assert.deepEqual(current.firstCard.lockedQuotes,[{slot,text}]);
+        assert.ok(await run((slot,text)=>document.querySelector('[data-first-passage="'+slot+'"] p').textContent.includes(text),slot,text));
+        assert.deepEqual(current.firstCard.brief.locations[1].keywords,[text===problem?name:en?'counter':'柜台']);
+      }
+    }
+    win.setContentSize(1280,900);await language('zh');
+    console.log('Six locales at 320px with motion disabled: default conflict fallback, localized full collision, explicit quote moves and zero requests passed.');
+  }
+
+  await historyChecks();
+  await independentBatches();
+  await legacyBatches();
+  await keywordChecks();
 
   async function undoWhileRenaming(id){
     // Pause after the actual durable commit. A fresh window then reads that

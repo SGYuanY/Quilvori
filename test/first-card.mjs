@@ -13,7 +13,8 @@ const modules=['resource-source','prompt-presets','story-rules','story-turn','fo
   .map(name=>new vm.Script(source(name),{filename:name+'.js'}));
 // Exercise the actual handlers without adding public Studio test hooks.
 const studioScript=new vm.Script(source('studio').replace('installStudio(studioSession);',
-  'installStudio(studioSession); root.editor={data,persist,schedulePersist,ensureProject,adoptBundle,apply,undo,manualSave,manualKey,current,ctx:studioSession};'));
+  'installStudio(studioSession); root.editor={data,persist,schedulePersist,ensureProject,adoptBundle,apply,undo,manualSave,manualKey,current,ctx:studioSession,'+
+  'saveSession,sessionState,snapshotSession,matchesEditScope,forkSession};'));
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
 const empty=()=>({drafts:[],versions:[],limits:[],records:[]});
 function storage(){
@@ -960,16 +961,24 @@ test('both a debounced and an existing conflict produce exactly one recovery act
 test('forking after an adoption conflict allows a fresh adoption and undo without changing the original session',async()=>{
   const {disk,env,editor,s,meta}=await prepareStudio();
   const original=await changeFromPeer(disk,meta.id);
+  const prior=plain((await readAll(env)).state.drafts);
   await editor.adoptBundle(0);
   assert.equal(meta.conflict,true);
   assert.equal(await env.notes.at(-1).action.onClick(),true);
   assert.notEqual(meta.id,original.id);
-  await editor.adoptBundle(0);
+  const batch=s.creationBatchId;
+  assert.ok(!env.TAStore.sameId(batch,0));
+  assert.equal((await readAll(env)).state.drafts.length,4);
+  await editor.adoptBundle(batch);
   assert.equal(s.receipt.sessionBefore.id,meta.id);assert.equal(meta.status,'adopted');
+  assert.deepEqual(plain((await readAll(env)).state.drafts),prior);
   await editor.undo();
   assert.equal(s.receipt,null);assert.equal(meta.status,'draft_ready');
   const {state,library}=await readAll(env);
-  assert.equal(state.drafts.length,2);assert.equal(library.characters.length,0);assert.equal(library.worldBooks.length,0);
+  assert.equal(state.drafts.length,4);
+  assert.deepEqual(plain(state.drafts.filter(d=>env.TAStore.sameId(d.plan.batchId,0))),prior);
+  assert.equal(state.drafts.filter(d=>d.plan.batchId===batch).length,2);
+  assert.equal(library.characters.length,0);assert.equal(library.worldBooks.length,0);
   assert.deepEqual(plain(await env.TACreationSessions.get(original.id)),plain(original));
 });
 
@@ -1052,5 +1061,283 @@ test('an unsplit numeric batch keeps its ID, and equivalent spellings neither du
   assert.throws(()=>backup.normalize({...empty(),drafts:[...state.drafts,...replay.drafts]}),/draft.batch/);
   for(const batchId of [null,'',false,1.5,{}]){
     assert.throws(()=>backup.normalize({...empty(),drafts:[{time:1,plan:{...card,batchId}}]}),/draft.plan/);
+  }
+});
+
+test('detached history metadata keeps pending instructions, scoped messages and the draft status across saves',async()=>{
+  for(const adopted of [false,true])for(const count of [1,3]){
+    const disk=device(),env=await disk.open(),{TACreationSessions:api,TACreationSessionsPanel:panel}=env;
+    const ctx=env.editor.ctx,first=env.TAFirstCardSample.create(env.TAStore.emptyLibrary(),'',fixed).firstCard;
+    const messages=[{kind:'pending',role:'user',instruction:'下次补上船夫的来信。',text:'',plans:[]}];
+    if(count===3)messages.unshift(...['user','assistant'].map(role=>({role,text:'精修消息',scope:'["character",0,"0"]'})));
+    const row=api.create({id:0,title:'历史',firstCard:first,status:adopted?'adopted':'draft_ready',
+      drafts:{creationBatchId:0},messages,boundWorks:{characterId:0,bookId:'0'}});
+    await api.save(api.detach(row,env.TALibraryDB.identity()),null);
+    const prior=await api.get(0),s=ctx.state=env.editor.sessionState(await api.reopen('0')),meta=s.project;
+    assert.equal(env.TAFirstCardPanel.readOnly(s),true);
+    const pointer='quilvori.creation.active.v1';
+    for(const patch of [{title:'改名',messages:[],status:'drafting'},{pinned:true}]){
+      assert.ok(await panel.patchHistory(ctx,s,meta,patch,pointer,env.editor.saveSession));
+      await env.editor.persist();
+      const saved=await api.get('0');
+      assert.equal(meta.stamp,saved.updatedAt);assert.equal(meta.updatedAt,saved.updatedAt);
+      assert.equal(meta.renamed,true);assert.equal(saved.title,'改名');
+      assert.equal(JSON.parse(env.sessionStorage.getItem('realmweave-studio.v2')).project.stamp,saved.updatedAt);
+      assert.equal(JSON.parse(env.sessionStorage.getItem(pointer)).project.stamp,saved.updatedAt);
+      assert.equal(env.localStorage.getItem(pointer),'0');
+      assert.deepEqual(plain(saved),plain({...prior,title:'改名',updatedAt:saved.updatedAt,pinned:!!patch.pinned}));
+    }
+    const {library,state}=await readAll(env);
+    const file=await env.TAFormats.backupBlob(env.TAFormats.backupOf(library,state));
+    const restored=(await env.TAFormats.readBackupFile(file)).workState.creationSessions[0];
+    for(const field of ['messages','firstCard','status','boundWorks','drafts'])assert.deepEqual(plain(restored[field]),plain(prior[field]));
+    const peer=await changeFromPeer(disk,'0');
+    await assert.rejects(panel.patchHistory(ctx,s,meta,{title:'过期'},pointer,env.editor.saveSession),{code:'session-conflict'});
+    assert.deepEqual(plain(await api.get(0)),plain(peer));
+  }
+});
+
+test('ordinary detached reviews keep messages without a live target, never with ID zero',async()=>{
+  const disk=device(),env=await disk.open(),{editor,TACreationSessions:api}=env;
+  const messages=[{role:'user',scope:'detached',text:'改稿'},{role:'assistant',scope:'detached',text:'留存'},
+    {kind:'pending',role:'user',text:'',instruction:'未发送'}];
+  const saved=await api.save(api.create({status:'adopted',messages}));
+  const s=editor.ctx.state=editor.sessionState(await api.reopen(saved.id));
+  assert.equal(s.instruction,'未发送');await editor.persist();
+  const row=await api.get(saved.id);
+  assert.deepEqual(Array.from(row.messages,m=>m.text),['改稿','留存','']);
+  assert.equal(row.messages[2].instruction,'未发送');
+  for(const id of [0,'0'])for(const field of ['cardId','bookId'])
+    assert.equal(editor.matchesEditScope(messages[0],{[field]:id}),false);
+});
+
+test('session merge reserves empty batches, splits matching manuscripts and replays the same import exactly once',async()=>{
+  for(const localDraft of [false,true])for(const incomingDraft of [false,true])for(const id of ['0',0]){
+    const disk=device(),env=await disk.open(),lib=env.TAStore.emptyLibrary(),api=env.TACreationSessions;
+    const incomingId=id===0?'0':0;
+    const draft=env.TAFirstCardSample.create(lib,'渡口来信',fixed);
+    const [actor,book]=items(draft),[cardPlan,bookPlan]=draft.plans;
+    actor.embeddedBookId=book.id;book.entries[0].workSource={statusBar:true,bookId:book.id,characterId:actor.id};
+    cardPlan.draftDiff=[{id:actor.id,kind:'set',field:'name'}];
+    cardPlan.relay={selected:'draft',other:{operations:copy(cardPlan.operations),result:copy(cardPlan.result)}};
+    bookPlan.lockedEntryIds=[book.entries[1].id];
+    const seed=(ready,batch,title)=>{
+      const firstCard=ready?copy(draft.firstCard):env.TAFirstCard.project(env.TAFirstCardSample.ferry(false).brief,{batchId:batch});
+      firstCard.budget={maxRequests:3,usedRequests:2,outcomeUnknown:true};
+      firstCard.lockedQuotes=[{slot:'first_mes',text:'铜铃'}];
+      firstCard.clarifications=[{question:'何时',recommendation:'夜',answer:'黎明',skipped:false}];
+      const plans=ready?copy(draft.plans):[];
+      for(const p of plans)p.batchId=batch;
+      return api.create({id:0,title,status:ready?'draft_ready':'drafting',firstCard,
+        drafts:{creationBatchId:batch,plans,writingDraftId:plans[0]?.id,annotations:{[cardPlan.id]:'批注'},draftRequests:{[cardPlan.id]:'改稿'}}});
+    };
+    if(localDraft)for(const plan of copy(draft.plans)){plan.batchId=id;await env.TAStudioDrafts.keep(plan,true);}
+    const local=seed(localDraft,id,'本机');
+    await api.save(local);
+    const source=seed(incomingDraft,incomingId,'备份');
+    const {state:before}=await readAll(env);
+    const drafts=incomingDraft?(localDraft?copy(before.drafts):draft.plans.map(plan=>({time:5,plan:copy(plan)}))):[];
+    for(const d of drafts)d.plan.batchId=incomingId;
+    const incoming={...empty(),drafts,creationSessions:[source],
+      records:[{id:'reply',task:'create:character',startedAt:fixed.createdAt,workBatch:incomingId,output:'{}'}]};
+    for(let i=0;i<3;i++){
+      const {read:{state},summary}=await mergeFile(env,lib,incoming);
+      const label=JSON.stringify({i,localDraft,incomingDraft,id});
+      if(i)assert.deepEqual([...summary.copies],[],label);
+      assert.equal(state.creationSessions.length,2,label);
+      assert.equal(state.drafts.length,(Number(localDraft)+Number(incomingDraft))*2,label);
+      assert.equal(state.records.length,1,label);assert.equal(state.records[0].workBatch,'0~backup',label);
+      const one=env.TAStore.byId(state.creationSessions,0),two=env.TAStore.byId(state.creationSessions,'0~backup');
+      assert.equal(one.drafts.creationBatchId,id);assert.equal(two.drafts.creationBatchId,'0~backup');
+      assert.deepEqual(plain(two.firstCard),plain(source.firstCard));
+      const group=batch=>state.drafts.filter(d=>env.TAStore.sameId(d.plan.batchId,batch));
+      assert.deepEqual(plain(group(id)),plain(before.drafts));
+      if(!incomingDraft)continue;
+      const plans=group('0~backup').map(d=>d.plan),form=two.drafts;
+      assert.ok(env.TAFirstCard.verifyDraft(two.firstCard,plans));
+      const [a,b]=plans.map(p=>p.operations[0].value);
+      assert.equal(a.embeddedBookId,b.id);assert.equal(b.entries[0].workSource.characterId,a.id);
+      assert.equal(b.entries[0].workSource.bookId,b.id);
+      assert.equal(plans[0].draftDiff[0].id,a.id);assert.equal(plans[0].relay.other.operations[0].value.id,a.id);
+      assert.equal(form.writingDraftId,plans[0].id);assert.equal(form.annotations[plans[0].id],'批注');
+      assert.equal(form.draftRequests[plans[0].id],'改稿');
+      for(const [n,plan] of plans.entries()){
+        assert.equal(form.plans[n].id,plan.id);assert.equal(form.plans[n].scope,'create:0~backup:'+plan.task.slice(7));
+        assert.equal(form.plans[n].operations[0].key,plan.operations[0].key);
+        // Even a local idea without drafts will need these deterministic IDs.
+        assert.notEqual(plan.id,draft.plans[n].id);
+        assert.notEqual(plan.operations[0].key,draft.plans[n].operations[0].key);
+        assert.notEqual(plan.operations[0].value.id,items(draft)[n].id);
+      }
+    }
+    if(!localDraft && incomingDraft){
+      for(const plan of draft.plans)await env.TAStudioDrafts.keep(plan,true);
+      assert.equal((await readAll(env)).state.drafts.length,4);
+    }
+  }
+});
+
+test('conflict copies save a new batch and its pending drafts in one write or leave the old view untouched',async()=>{
+  for(const first of [true,false])for(const generated of [true,false]){
+    const {env,disk,editor,s,meta}=await prepareStudio();
+    if(!first)delete meta.firstCard;
+    else{
+      meta.firstCard.budget={usedRequests:3,maxRequests:3,outcomeUnknown:true};
+      meta.firstCard.lockedQuotes=[{slot:'first_mes',text:'铜铃'}];
+      meta.firstCard.clarifications=[{question:'几点？',recommendation:'清晨',answer:'午后',skipped:false}];
+    }
+    if(!generated){
+      for(const p of s.plans)await env.TAStudioDrafts.discard(p);
+      s.plans=[];
+      if(first){
+        meta.firstCard=env.TAFirstCard.detach(meta.firstCard);
+        meta.firstCard.step='clarify';meta.firstCard.delivery.generated=false;
+      }
+    }else{
+      const [actor,book]=items(s);
+      actor.embeddedBookId=book.id;
+      book.entries[0].workSource={characterId:actor.id,bookId:book.id,statusBar:true};
+      s.plans[1].lockedEntryIds=[book.entries[0].id];
+      s.plans[0].lockedFields=['description'];
+      s.annotations={[s.plans[0].id]:'批注'};
+      s.writingDraftId=s.plans[0].id;
+      for(const p of s.plans)await env.TAStudioDrafts.keep(p,true);
+    }
+    await editor.persist();const original=await changeFromPeer(disk,meta.id);
+    s.receipt={sessionBefore:{id:meta.id}};meta.conflict=true;
+    const prior=plain(s),before=copy(disk.tables),count=disk.writes.length;
+    disk.db.failSession=true;
+    assert.equal(await editor.forkSession(s,meta),false);
+    assert.deepEqual(plain(s),prior);assert.deepEqual(disk.tables,before);
+    disk.db.failSession=false;
+    assert.equal(await editor.forkSession(s,meta),true,JSON.stringify(env.notes));
+    assert.equal(disk.writes.length,count+1);
+    assert.equal(disk.writes.at(-1).includes('drafts'),generated);assert.ok(disk.writes.at(-1).includes('creationSessions'));
+    const cold=await disk.open(),{state}=await readAll(cold);
+    assert.equal(state.creationSessions.length,2);
+    assert.equal(state.drafts.length,generated?4:0);
+    assert.deepEqual(plain(await cold.TACreationSessions.get(original.id)),plain(original));
+    const row=await cold.TACreationSessions.get(meta.id),batch=row.drafts.creationBatchId;
+    assert.ok(batch && !env.TAStore.sameId(batch,original.drafts.creationBatchId));assert.equal(batch,s.creationBatchId);
+    assert.equal(s.receipt,null);assert.equal(meta.stamp,row.updatedAt);
+    if(first)for(const key of ['budget','lockedQuotes','clarifications'])
+      assert.deepEqual(plain(row.firstCard[key]),prior.project.firstCard[key]);
+    if(!generated)continue;
+    const pair=state.drafts.filter(d=>d.plan.batchId===batch).map(d=>d.plan);
+    assert.equal(pair.length,2);
+    assert.equal(row.drafts.writingDraftId,pair[0].id);assert.equal(row.drafts.annotations[pair[0].id],'批注');
+    assert.deepEqual([...pair[0].lockedFields],['description']);
+    const [actor,book]=items({plans:pair});
+    assert.equal(actor.embeddedBookId,book.id);assert.equal(book.entries[0].workSource.characterId,actor.id);
+    assert.equal(book.entries[0].workSource.bookId,book.id);
+    assert.deepEqual([...pair[1].lockedEntryIds],[book.entries[0].id]);
+    if(first){
+      assert.ok(env.TAFirstCard.verifyDraft(row.firstCard,pair));
+      assert.notEqual(row.firstCard.openings[0].id,original.firstCard.openings[0].id);
+      assert.notEqual(book.entries[0].id,original.firstCard.brief.locations[0].entryId);
+    }
+    for(const [n,p] of pair.entries()){
+      const old=prior.plans[n];assert.notEqual(p.id,old.id);
+      assert.notEqual(p.operations[0].value.id,old.operations[0].value.id);
+      assert.notEqual(p.operations[0].key,old.operations[0].key);
+    }
+  }
+});
+
+test('verifyDraft fails closed on mismatched openings, missing locations, missing quotes or a non-pair',async()=>{
+  const {env,s,meta}=await prepareStudio();
+  const verify=plans=>env.TAFirstCard.verifyDraft(meta.firstCard,plans);
+  assert.ok(verify([...s.plans].reverse()));assert.throws(()=>verify([s.plans[0],s.plans[0]]));
+  for(const mutate of [
+    ([a])=>{a.operations[0].applied=true;},([,b])=>{b.batchId='another';},
+    ([a])=>{a.operations[0].value.first_mes+='！';},([,b])=>{b.operations[0].value.entries.pop();},
+  ]){
+    const plans=copy(s.plans);mutate(plans);assert.throws(()=>verify(plans),{code:'stale'});
+  }
+  meta.firstCard.lockedQuotes=[{slot:'scenario',text:'未在原文的字句'}];
+  assert.throws(()=>verify(s.plans),{code:'locked'});
+  meta.firstCard.openings[1].revision=null;
+  assert.throws(()=>verify(s.plans),{code:'stale'});
+});
+
+test('legacy shared and mismatched pairs cannot be adopted, isolation clones only verified drafts and never changes the peer',async()=>{
+  for(const cause of ['shared','fingerprint','quote','entry','empty']){
+    const {env,disk,editor,s,meta}=await prepareStudio(),api=env.TACreationSessions;
+    meta.firstCard.budget={usedRequests:3,maxRequests:3,outcomeUnknown:true};
+    meta.firstCard.lockedQuotes=[{slot:'description',text:cause==='quote'?'不属于这份稿':'林秋'}];
+    if(cause==='fingerprint')meta.firstCard.openings[0].revision=env.TAFirstCard.revision('旧稿');
+    if(cause==='entry')meta.firstCard.brief.locations[0].entryId='missing';
+    if(cause==='empty'){meta.firstCard.delivery.generated=false;meta.firstCard.step='brief';}
+    await editor.persist();
+    const peer=await api.get(meta.id);
+    if(['shared','empty'].includes(cause))await api.save({...peer,id:'peer',drafts:{...peer.drafts,creationBatchId:0}},null);
+    const before=copy(disk.tables),prior=plain(s);
+    assert.equal(await api.sharedBatch('0',meta.id),['shared','empty'].includes(cause));
+    await editor.adoptBundle(0);
+    assert.deepEqual(disk.tables,before,cause);assert.deepEqual(plain(s),prior,cause);
+    assert.ok(env.notes.length,cause);
+    const isolate=()=>env.TACreationSessionsPanel.separate(editor.ctx,s,meta,editor.snapshotSession);
+    disk.db.failSession=true;
+    await assert.rejects(isolate(),/session put failed/);
+    assert.deepEqual(disk.tables,before);assert.deepEqual(plain(s),prior);
+    disk.db.failSession=false;assert.equal(await isolate(),true);
+    for(const [key,value] of before.drafts)assert.deepEqual(disk.tables.drafts.get(key),value);
+    assert.deepEqual(disk.tables.creationSessions.get('peer'),before.creationSessions.get('peer'));
+    const cold=await disk.open(),row=await cold.TACreationSessions.get(meta.id);
+    assert.ok(row.drafts.creationBatchId && !env.TAStore.sameId(row.drafts.creationBatchId,0));
+    assert.deepEqual(plain(row.firstCard.budget),prior.project.firstCard.budget);
+    assert.deepEqual(plain(row.firstCard.lockedQuotes),prior.project.firstCard.lockedQuotes);
+    assert.equal(row.firstCard.delivery.generated,cause==='shared');
+    assert.equal(disk.tables.drafts.size,cause==='shared'?4:2);
+    if(cause==='shared'){
+      assert.ok(env.TAFirstCard.verifyDraft(row.firstCard,s.plans));
+      await editor.adoptBundle(s.creationBatchId);
+      assert.equal(disk.tables.drafts.size,2);
+      assert.equal(meta.firstCard.delivery.adopted,true);
+    }else{
+      assert.equal(row.status,'drafting');assert.equal(row.firstCard.step,'brief');
+      assert.equal(s.plans.length,0);
+    }
+  }
+});
+
+test('a second batch owner appearing during proposal preparation aborts the entire adoption',async()=>{
+  const {disk,env,s,editor,meta}=await prepareStudio();
+  const assemble=env.TACreationBundle.prepareForAdoption;
+  let atDecision;
+  env.TACreationBundle.prepareForAdoption=async(...args)=>{
+    const proposal=await assemble(...args);
+    const peer=(await disk.open()).TACreationSessions;
+    const current=await peer.get(meta.id);
+    await peer.save({...current,id:'other',drafts:{...current.drafts,creationBatchId:0}},null);
+    atDecision=copy(disk.tables);
+    return proposal;
+  };
+  await editor.adoptBundle('0');
+  assert.ok(atDecision);assert.deepEqual(disk.tables,atDecision);
+  assert.match(env.notes.at(-1).message,/另一个会话/);
+  assert.equal(meta.firstCard.delivery.adopted,false);assert.equal(s.receipt,null);
+});
+
+test('merging a legacy shared batch repeatedly preserves both owners and its original request history',()=>{
+  const env=runtime(),lib=env.TAStore.emptyLibrary(),api=env.TACreationSessions,backup=env.TAWorkBackup;
+  const {plans,firstCard}=env.TAFirstCardSample.create(lib,'',fixed);
+  const source=backup.normalize({...empty(),drafts:plans.map(plan=>({time:1,plan})),
+    records:[{id:'record',task:'create:character',startedAt:fixed.createdAt,workBatch:0,output:'{}'}],
+    creationSessions:['old','copy'].map((id,i)=>api.create({id,status:'draft_ready',firstCard,
+      drafts:{creationBatchId:i?'0':0,plans,writingDraftId:plans[0].id}}))});
+  const first=backup.merge(empty(),source,lib).state;
+  assert.equal(first.creationSessions.length,2);assert.equal(first.drafts.length,4);
+  assert.equal(first.records.length,1);assert.ok(env.TAStore.sameId(first.records[0].workBatch,0));
+  for(const row of first.creationSessions){
+    const own=first.drafts.filter(d=>env.TAStore.sameId(d.plan.batchId,row.drafts.creationBatchId));
+    assert.equal(own.length,2);
+    assert.equal(row.drafts.writingDraftId,own[0].plan.id);
+    assert.ok(env.TAFirstCard.verifyDraft(row.firstCard,own.map(d=>d.plan)));
+  }
+  for(const order of [source, {...source,creationSessions:source.creationSessions.slice().reverse()}]){
+    const replay=backup.merge(first,order,lib);
+    assert.deepEqual([...replay.copies],[]);
+    assert.deepEqual(plain(replay.state),plain(first));
   }
 });

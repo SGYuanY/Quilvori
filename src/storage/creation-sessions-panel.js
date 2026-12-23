@@ -202,8 +202,140 @@
       actions:[{id:'cancel',label:tr('取消')},{id:'yes',label:tr('重新读取最新会话'),kind:'btn-primary'}]});
     return answer==='yes';
   }
-  async function fork(ctx,s,meta,save,render){
+  // A conflict copy is a new owner even when there is no manuscript yet.
+  // Keep the old view intact until both the shelf and session commit.
+  function copyPlans(plans,batch){
+    const copies=structuredClone(plans);
+    for(const plan of copies){
+      plan.batchId=batch;plan.id=root.TAStore.uid('plan');
+      plan.scope='create:'+batch+':'+plan.task.slice(7);
+      delete plan.draftRevision;delete plan.draftSaveError;
+      for(const op of plan.operations){
+        if(op.kind!=='add' || op.applied)continue;
+        op.key=root.TAStore.uid('add');
+        op.value.id=root.TAStore.uid(plan.task.slice(7));
+      }
+    }
+    return copies;
+  }
+  function relinkCopies(previous,copies){
+    const ids=new Map(),entries=new Map(),key=root.TAStore.idKey;
+    for(const [index,plan] of copies.entries()){
+      const before=previous[index];
+      for(const [i,op] of plan.operations.entries()){
+        if(op.kind!=='add' || op.applied)continue;
+        const old=before.operations[i].value;
+        ids.set(JSON.stringify([op.path[0],key(old.id)]),op.value.id);
+        if(op.path[0]==='worldBooks')for(const [n,entry] of op.value.entries.entries())
+          entries.set(key(old.entries[n].id),entry.id);
+        const other=plan.relay?.other?.operations?.[0];
+        if(other){other.value.id=op.value.id;other.key=op.key;}
+        for(const change of [...plan.draftDiff ?? [],...plan.relay?.other?.draftDiff ?? []]){
+          if(same(change.id,old.id))change.id=op.value.id;
+          if(entries.has(key(change.entryId)))change.entryId=entries.get(key(change.entryId));
+        }
+      }
+    }
+    for(const plan of copies){
+      const ref=(obj,field,kind)=>{
+        const id=obj?.[field],explicit=plan.creationInput?.[kind==='characters'?'cardId':'bookId'];
+        const mapped=ids.get(JSON.stringify([kind,key(id)]));
+        if(mapped!==undefined && !same(explicit,id))obj[field]=mapped;
+      };
+      for(const op of [...plan.operations,...plan.relay?.other?.operations ?? []]){
+        if(op.kind!=='add' || op.applied)continue;
+        const value=op.value;
+        ref(value,'embeddedBookId','worldBooks');ref(value.source,'embeddedBookId','worldBooks');
+        ref(value.statusBar,'bookId','worldBooks');
+        const bar=value.statusBar;
+        if(bar && entries.has(key(bar.worldEntryId)))bar.worldEntryId=entries.get(key(bar.worldEntryId));
+        for(const row of [value,...value.entries ?? []]){
+          ref(row.workSource,'characterId','characters');ref(row.workSource,'bookId','worldBooks');
+          if(Array.isArray(row.workSource?.entryIds))
+            row.workSource.entryIds=row.workSource.entryIds.map(id=>entries.get(key(id)) ?? id);
+        }
+        if(op.path[0]==='groups')for(const member of value.members ?? [])ref(member,'characterId','characters');
+        if(op.path[0]==='scripts')for(const beat of value.beats ?? [])ref(beat,'speaker','characters');
+      }
+    }
+  }
+  async function separate(ctx,s,meta,snapshot,asNew=false){
+    const identity=owner(),stamp=meta.stamp,revision=ctx.revision,epoch=ctx.historyEpoch;
+    const originalBatch=s.creationBatchId,originalPlans=s.plans;
+    const guard=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) && identity===owner() &&
+      s.creationBatchId===originalBatch && s.plans===originalPlans &&
+      ctx.revision===revision && epoch===ctx.historyEpoch && meta.stamp===stamp && !!meta.conflict===asNew;
+    if(!guard())throw Error('资料库已变化，请重新打开。');
+    const project={...meta,explicit:true,conflict:false};
+    if(asNew){
+      const {id,createdAt,updatedAt}=core().create({kind:meta.kind});
+      Object.assign(project,{id,createdAt,updatedAt,stamp:null});
+    }
+    const pending=p=>same(p.batchId,s.creationBatchId) && p.task.startsWith('create:');
+    const previous=s.plans.filter(pending);
+    let batch,plans;
+    if(meta.firstCard){
+      if(previous[0]?.task==='create:world')previous.reverse();
+      let valid=false;
+      if(meta.firstCard.delivery.generated && previous.length===2){
+        try{valid=root.TAFirstCard.verifyDraft(meta.firstCard,previous);}
+        catch(error){if(asNew)throw error;}
+      }
+      if(valid){
+        const copy=root.TAFirstCard.saveAs(ui().state.lib,{firstCard:meta.firstCard,plans:previous});
+        batch=copy.batchId;plans=copy.plans;project.firstCard=copy.firstCard;
+      }else{
+        if(asNew && meta.firstCard.delivery.generated)throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        batch=root.TAStore.uid('first');plans=[];
+        const state=project.firstCard=root.TAFirstCard.detach(meta.firstCard);
+        if(state.delivery.generated){state.delivery.generated=false;state.step='brief';}
+      }
+    }else{
+      batch=root.TAStore.uid('batch');plans=copyPlans(previous,batch);
+    }
+    relinkCopies(previous,plans);
+    const changes=[],ids=new Map(),key=root.TAStore.idKey;
+    for(const [index,plan] of plans.entries()){
+      ids.set(key(previous[index].id),plan.id);
+      const change=root.TAStudioDrafts.onUndo(plan);
+      if(change && !plan.operations[0].applied){
+        changes.push(change);plan.draftRevision=change.row.revision;
+      }
+    }
+    const next={creationBatchId:batch,plans:s.plans.filter(p=>!pending(p)).concat(plans)};
+    for(const field of ['draftRequests','annotations'])if(s[field])
+      next[field]=Object.fromEntries(Object.entries(s[field]).map(([id,value])=>[ids.get(id) ?? id,value]));
+    const writing=ids.get(key(s.writingDraftId));
+    next.writingDraftId=writing ?? null;
+    next.writingDraftRevision=root.TAStore.byId(plans,writing)?.draftRevision ?? null;
+    const row=snapshot({...s,...next,project},project),expected=project.stamp;
+    row.libraryIdentity=identity;
+    if(!asNew){
+      const live=await core().get(meta.id);
+      if(!live || live.updatedAt!==stamp)throw Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+      row.messages=live.messages;
+    }
+    if(!guard())throw Error('资料库已变化，请重新打开。');
+    if(changes.length){
+      row.updatedAt=core().nextTime(project.updatedAt);
+      await ui().commitLibrary(ui().state.lib,[],false,changes,{session:{row,expected,libraryIdentity:identity,guard}});
+    }else row.updatedAt=(await core().save(row,expected)).updatedAt;
+    if(!guard())return false;
+    Object.assign(meta,project,{stamp:row.updatedAt,updatedAt:row.updatedAt});
+    Object.assign(s,next,{receipt:s.receipt?.external?s.receipt:null});
+    ctx.revision++;ctx.pendingSession=null;
+    return true;
+  }
+  async function fork(ctx,s,meta,save,render,snapshot,pointer){
     if(ctx.state!==s || ctx.controller || !inLibrary(s) || !meta?.conflict)return false;
+    if(meta.kind!=='pair-refine' && meta.status!=='adopted'){
+      try{
+        if(!await separate(ctx,s,meta,snapshot,true))return false;
+        remember(pointer,s,meta);
+        return true;
+      }catch(error){failure(error);return false;}
+      finally{if(ctx.state===s && inLibrary(s))render();}
+    }
     const original={...meta},{id,createdAt,updatedAt}=core().create({kind:meta.kind});
     ctx.historyEpoch=(ctx.historyEpoch || 0)+1;
     ctx.pendingSession=null;
@@ -234,9 +366,14 @@
   }
   // Build the post-commit view without changing the editor. Only the receipt
   // owns the inverse metadata. Later edits to unrelated notes must survive Undo.
-  function transaction(s,slot,guard,{snapshot,bind,refine,track,manual}){
+  async function transaction(s,slot,guard,{snapshot,bind,refine,track,manual,bundle}){
     const meta=s[slot],expected=meta.stamp,libraryIdentity=owner();
     const durable=!!root.TALibraryDB.database();
+    const first=slot==='project' && meta.firstCard && !meta.firstCard.delivery.adopted;
+    const shared=()=>first && durable && core().sharedBatch(s.creationBatchId,meta.id);
+    // A single-work commit calls prepare synchronously. Bundle assembly can
+    // await an author decision, so read its owners after that decision.
+    const occupied=!bundle && await shared();
     let projected,row;
     function checkpoint(){
       const {id,status,boundWorks,title,renamed,firstCard}=meta;
@@ -244,8 +381,24 @@
       if(firstCard)prior.firstCard={step:firstCard.step,openings:firstCard.openings,delivery:firstCard.delivery};
       return structuredClone(prior);
     }
-    function prepare(next,receipt,members,restored){
+    function prepare(next,receipt,members,restored,otherOwner=occupied){
       if(!guard())throw Error('资料库已变化，请重新打开。');
+      if(first && !restored && members[0]?.task.startsWith('create:')){
+        if(otherOwner)throw Error('另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。');
+        if(members.some(p=>!same(p.batchId,s.creationBatchId) || !s.plans.includes(p)))
+          throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        // A single-work acceptance may follow the other half. In that case
+        // validate the previously accepted half against its live binding.
+        const pair=s.plans.filter(p=>same(p.batchId,s.creationBatchId) && p.task.startsWith('create:')).map(p=>{
+          const op=p.operations[0];
+          if(!op?.applied || receipt.bundle)return p;
+          const id=p.task==='create:character'?meta.boundWorks.characterId:meta.boundWorks.bookId;
+          const value=same(id,op.value.id) && root.TAStore.byId(ui().state.lib[op.path[0]],id);
+          if(!value)throw Error('资料库已变化，请重新打开。');
+          return {...p,operations:[{...op,value,applied:false}]};
+        });
+        root.TAFirstCard.verifyDraft(meta.firstCard,pair);
+      }
       const updated={...meta};
       const applied=new Set(receipt.operations.map(op=>op.key));
       const plans=restored ?? s.plans.map(plan=>{
@@ -302,7 +455,8 @@
       for(const key of ['selection','selectionSource','continuationForm','continuationMessages','manualEdits'])
         if(Object.hasOwn(projected,key))s[key]=projected[key];
     }
-    return {prepare,finish,durable,meta};
+    const prepareBundle=async(next,receipt,members)=>prepare(next,receipt,members,undefined,await shared());
+    return {prepare:bundle && first?prepareBundle:prepare,finish,durable,meta};
   }
   function resultMatches(s,target){
     if(!target)return true;
@@ -348,7 +502,29 @@
       return link;
     }catch{/* A missing history link must not interrupt a manuscript editor. */}
   }
-  function notes(initial,change){
+  // A detached editor has no live manuscript to reconstruct its history from.
+  // Update the stored row under the revision that this window actually opened.
+  async function patchHistory(ctx,s,meta,changes,pointer,cache){
+    const identity=owner(),stamp=meta.stamp;
+    const current=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) &&
+      identity===owner() && !meta.conflict && meta.stamp===stamp;
+    if(!current() || !stamp)return false;
+    const patch={};
+    if(typeof changes.title==='string' && changes.title.trim())patch.title=changes.title.trim();
+    if(typeof changes.pinned==='boolean')patch.pinned=changes.pinned;
+    if(!Object.keys(patch).length)return false;
+    const live=await core().get(meta.id);
+    if(!current())return false;
+    if(!belongs(live) || live?.updatedAt!==stamp)
+      throw Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+    const saved=await core().save({...live,...patch},stamp);
+    if(!current())return false;
+    Object.assign(meta,patch,{stamp:saved.updatedAt,updatedAt:saved.updatedAt});
+    if(patch.title!==undefined)meta.renamed=true;
+    cache(s);remember(pointer,s,meta);
+    return true;
+  }
+  function notes(initial,change,readOnly){
     const panel=node('details','session-memory');
     panel.append(node('summary',null,tr('创作共识记忆卡')),
       node('p','help',tr('本轮新指令永远优先于历史记忆。')),
@@ -368,7 +544,8 @@
       control.dataset.digest=key;control.rows=key==='toneAndGenre'?2:3;
       control.value=key==='toneAndGenre'?digest[key]:digest[key].join('\n');
       controls.set(key,control);
-      control.oninput=()=>{
+      control.readOnly=!!readOnly;
+      if(!readOnly)control.oninput=()=>{
         try{
           digest=core().extractDigestPatch(digest,read());
           change({memoryDigest:digest});
@@ -408,7 +585,7 @@
     const memory=notes(session?.memoryDigest,patch=>{
       if(!valid())return;
       Promise.resolve(options.onChange?.(patch)).catch(failure);
-    });
+    },options.readOnly);
     memory.panel.open=view.notes ?? false;
     memory.panel.ontoggle=()=>{if(valid())view.notes=memory.panel.open;};
     const action=(fn,resolve=false)=>async()=>{
@@ -431,7 +608,7 @@
     if(!root.TALibraryDB?.database?.())body.append(node('p','help',tr('本机存储不可用，会话仅在当前窗口中保留。')));
     const warning=node('div','session-actions'),fork=button('另存为新会话','sessionFork','',action(()=>options.onFork?.(),true));
     warning.dataset.sessionConflict='';warning.setAttribute('role','alert');warning.hidden=!session?.conflict;
-    warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),fork,
+    warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),...(options.readOnly?[]:[fork]),
       button('重新读取最新会话','sessionReload','',action(()=>options.onOpen?.(session.id),true)));
     body.append(top,warning,memory.panel,filters,list,clear);
     if(busy())for(const el of body.querySelectorAll('button,textarea'))el.disabled=true;
@@ -515,7 +692,7 @@
     void refresh();
     return {refresh,readDigest:memory.readDigest};
   }
-  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,
+  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
-    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,captureReview,resultMatches,transaction};
+    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,transaction};
 })(globalThis);

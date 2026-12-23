@@ -3153,6 +3153,23 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return {brief,candidate:{character,world}};
   }
 
+  // Only use words present in the original greeting. Author quotes may now
+  // mention the other location, but must never activate its lore as well.
+  function chooseKeywords(en,state,{character,world}){
+    const choices=en?[['Reed Ferry','brass bell','lantern'],['Rainbell Pharmacy','counter','shutters']]:
+      [['芦花渡口','缆绳','河面'],['听雨药铺','柜台','印泥']];
+    const greetings=[character.first_mes,character.alternate_greetings[0]].map(text=>text.toLowerCase());
+    choices.forEach((words,i)=>{
+      const key=words.find(word=>greetings[i].includes(word.toLowerCase()) && !greetings[1-i].includes(word.toLowerCase()));
+      if(!key){
+        const from=state.openings[1-i].slot,to=state.openings[i].slot;
+        const quotes=state.lockedQuotes.filter(q=>q.slot===from && words.some(word=>q.text.toLowerCase().includes(word.toLowerCase())));
+        throw Object.assign(Error('first.keywordConflict'),{code:'offline-keywords',from,to,words,quotes});
+      }
+      state.brief.locations[i].keywords=[key];
+      world.entries[i].keys=[key];
+    });
+  }
   function create(library,idea='',options={}){
     const en=options.language==='en' || (!options.language && !!idea.trim() && !/\p{Script=Han}/u.test(idea));
     const {brief,candidate}=ferry(en);
@@ -3161,13 +3178,18 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const firstCard=root.TAFirstCard.project(brief,settings);
     return root.TAFirstCard.build(library,firstCard,candidate,settings);
   }
-  root.TAFirstCardSample={create,ferry};
+  root.TAFirstCardSample={create,ferry,chooseKeywords};
 })(globalThis);
 /* First-card wizard translations. */
 (function(root){
   'use strict';
   const row=([zh,en,ja,ru,ko,th])=>({zh,en,ja,ru,ko,th});
   const phrases=[
+    ["模型没有返回有效的结果对象。","The model did not return a valid result object.","モデルから有効な結果オブジェクトが返されませんでした。","Модель не вернула допустимый объект результата.","모델이 올바른 결과 객체를 반환하지 않았습니다.","โมเดลไม่ได้ส่งออบเจ็กต์ผลลัพธ์ที่ถูกต้องกลับมา"],
+    ["返回调整原句","Go back and edit the quotes","戻って原文を調整","Вернуться и исправить цитаты","돌아가서 원문 수정","กลับไปแก้ไขข้อความที่ล็อก"],
+    ["原稿与这份首卡记录不符。可以保留想法和锁定原句，重新起稿。","The drafts do not match this session. Start over with your idea and locked quotes.","下書きがこの記録と一致しません。アイデアと固定した原文を残して書き直せます。","Черновики не совпадают с записью сеанса. Можно начать заново, сохранив замысел и закреплённые цитаты.","초안이 이 세션의 기록과 일치하지 않습니다. 아이디어와 잠근 원문을 유지하고 다시 시작할 수 있습니다.","ฉบับร่างไม่ตรงกับบันทึกนี้ คุณเริ่มร่างใหม่โดยเก็บไอเดียและข้อความที่ล็อกไว้ได้"],
+    ["另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。","Another session uses this batch. Separate the drafts first to keep both versions.","別のセッションもこの下書きを使用しています。上書きを防ぐため先に分離してください。","Эти черновики используются в другом сеансе. Сначала отделите их, чтобы сохранить обе версии.","다른 세션에서도 이 초안을 사용하고 있습니다. 덮어쓰지 않도록 먼저 분리하세요.","เซสชันอื่นกำลังใช้ร่างชุดนี้อยู่ กรุณาแยกร่างก่อนเพื่อเก็บทั้งสองฉบับ"],
+    ["分离为独立草稿","Separate into independent drafts","独立した下書きに分離","Отделить черновики","독립 초안으로 분리","แยกเป็นฉบับร่างอิสระ"],
     ["返回想法","Back to your idea","アイデアに戻る","Вернуться к замыслу","아이디어로 돌아가기","กลับไปที่ไอเดีย"],
     ["首卡草稿已断开关联，此处仅保留创作记录。","This first card is no longer linked to its drafts. You can still read the creation history here.","最初のカードと下書きの連携が解除されました。ここでは作成履歴の閲覧のみ可能です。","Связь с черновиками первой карточки утрачена. Здесь можно только просмотреть историю создания.","첫 카드와 초안의 연결이 끊어졌습니다. 여기서는 창작 기록만 볼 수 있습니다.","การ์ดใบแรกไม่ได้เชื่อมกับฉบับร่างแล้ว คุณยังอ่านประวัติการสร้างได้ที่นี่"],
     ["已跳过此问题","Question skipped","この質問はスキップしました","Вопрос пропущен","건너뛴 질문입니다","ข้ามคำถามนี้แล้ว"],
@@ -3255,6 +3277,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ["从一句话开始，或试试「渡口与药铺」。","Start with a sentence or try The Ferry and the Pharmacy.","一文から始めるか、「渡し場と薬屋」を試してみましょう。","Начните с одной фразы или попробуйте «Переправу и аптеку».","한 문장으로 시작하거나 ‘나루터와 약방’을 체험하세요.","เริ่มจากหนึ่งประโยคหรือลอง “ท่าเรือกับร้านยา”"],
   ];
   root.TAI18n?.add?.(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'first.keywordConflict':row([
+      '「{slot}」中的锁定原句包含另一处地点的全部关键词（{words}）。请更换锁定位置或调整原句。',
+      'The quotes locked in “{slot}” contain all keywords for the other location ({words}). Move them or edit the quotes.',
+      '「{slot}」に固定した原文に、もう一方の場所のキーワード（{words}）がすべて含まれています。固定先か原文を変更してください。',
+      'В цитатах раздела «{slot}» встречаются все ключевые слова другого места ({words}). Перенесите цитаты или измените их.',
+      '‘{slot}’에 잠근 원문에 다른 장소의 키워드({words})가 모두 있습니다. 잠금 위치를 옮기거나 원문을 수정하세요.',
+      'ข้อความที่ล็อกใน “{slot}” มีคำสำคัญของอีกสถานที่ครบทุกคำ ({words}) โปรดย้ายตำแหน่งล็อกหรือแก้ไขข้อความ',
+    ]),
+    'first.moveQuotes':row(['改锁到{slot}','Lock these quotes in “{slot}”','「{slot}」に移して固定','Закрепить цитаты в разделе «{slot}»','‘{slot}’에 옮겨 잠그기','ย้ายไปล็อกที่ “{slot}”']),
     'first.copyName':row(['{name}（副本）','{name} (copy)','{name}（コピー）','{name} (копия)','{name} (복사본)','{name} (สำเนา)']),
     'first.enabled':row(['已启用 {count} 条','{count} enabled','有効な項目 {count} 件','Включено статей — {count}','항목 {count}개 활성화','เปิดใช้งาน {count} รายการ']),
     'first.requests':row(['本轮请求 {used} / {max}','Requests {used} / {max}','今回のリクエスト {used} / {max}','Запросы {used} / {max}','이번 요청 {used} / {max}','คำขอรอบนี้ {used} / {max}']),
@@ -3484,6 +3515,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const exhausted='本轮请求次数已用完，可以继续手动编辑。';
   const missing='目标已不存在，请重新选择。';
   const conflict='创作会话已在别处更新，请重新打开。';
+  const shared='另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。';
+  const mismatch='原稿与这份首卡记录不符。可以保留想法和锁定原句，重新起稿。';
   const sampleLanguage=()=>root.TAI18n?.prefs?.lang==='en';
   const sessions=new WeakMap();
   let entry;
@@ -3509,6 +3542,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       return plan?.task===task && same(plan.batchId,batch) && plan.operations?.length===1 &&
         op?.kind==='add' && op.value && !op.applied && !shelf?.libraryItem?.(plan);
     });
+  }
+  function readOnly(s){
+    const state=s.project?.firstCard;
+    if(!state || state.delivery.adopted)return false;
+    const {characterId,bookId}=s.project.boundWorks ?? {};
+    // A partially applied pair still has a live target and an undo receipt.
+    return !!sessions.get(s)?.blocked || (characterId==null && bookId==null && !canResume(state,s));
   }
   async function resumeLink(host){
     if(!host || !root.TACreationSessions)return;
@@ -3589,6 +3629,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const key=entry?'content':dest===character?slot:0;
       if(!dest[key].includes(text))dest[key]+='\n'+text;
     }
+    root.TAFirstCardSample.chooseKeywords(en,next,candidate);
     return core().build(lib,core().normalize(next),candidate,{batchId,idea});
   }
   function initial(s){
@@ -3649,6 +3690,25 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     };
     const fingerprint=()=>core().revision(JSON.stringify([s.creationBatchId,s.brief,s.writingSelections,
       {...meta.firstCard,budget:null},h.creationPlans(s.creationBatchId,s)]));
+    function validPair(){
+      const plans=h.creationPlans(s.creationBatchId,s);
+      if(!meta.firstCard.delivery.generated)return !plans.length;
+      try{return core().verifyDraft(meta.firstCard,plans);}
+      catch{return false;}
+    }
+    async function checkOwnership(){
+      if(meta.firstCard.delivery.adopted)return;
+      const occupied=meta.stamp && root.TALibraryDB.database() &&
+        await root.TACreationSessions.sharedBatch(s.creationBatchId,meta.id);
+      view.blocked=!validPair()?mismatch:occupied?shared:null;
+    }
+    async function separate(){
+      if(!current() || !view.blocked)return;
+      const saved=await root.TACreationSessionsPanel.separate(h.ctx,s,meta,h.snapshotSession);
+      if(saved){
+        sessions.delete(s);h.saveSession(s);h.remember(s);h.refresh();
+      }
+    }
     async function fresh(stamp){
       check(current() && stamp===fingerprint());
       const saved=await h.flushPersist();
@@ -3656,6 +3716,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(meta.stamp && root.TALibraryDB.database()){
         const live=await root.TACreationSessions.get(meta.id);
         check(live && live.updatedAt===meta.stamp,conflict,'session-conflict');
+        await checkOwnership();
+        check(!view.blocked,view.blocked);
         if(meta.firstCard.delivery.adopted)await root.TALibraryDB.assertCurrent();
         if(meta.firstCard.delivery.generated && !meta.firstCard.delivery.adopted){
           for(const plan of draft().plans){
@@ -3777,7 +3839,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         }
       }
     }
-    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,setQuotes,
+    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,setQuotes,checkOwnership,validPair,separate,
       stop:()=>h.ctx.controller?.abort(),
       async sample(){await commit(offline(h.lib(),s.brief,meta.firstCard,s.creationBatchId),fingerprint());},
       previewManual(){
@@ -3860,19 +3922,21 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     let estimate;
     async function act(fn){
       if(view.saving || s.busy || h.data()!==s)return;
-      view.saving=true;view.notice='';
+      const blocked=view.blocked;
+      view.saving=true;view.notice='';view.keywordConflict=null;
       try{await fn();}
       catch(error){
         if(error.code==='session-conflict' && !s.project.conflict)h.conflict(error);
-        view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
+        if(error.code==='offline-keywords')view.keywordConflict=error;
+        else view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
       }finally{
         view.saving=false;
-        if(h.data()!==s)h.refresh();
+        if(h.data()!==s || !blocked && view.blocked)h.refresh();
         else paint();
       }
     }
-    function button(parent,label,key,fn,primary=false){
-      const el=node('button',tr(label),'btn'+(primary?' btn-primary':''));
+    function button(parent,label,key,fn,primary=false,vars){
+      const el=node('button',tr(label,vars),'btn'+(primary?' btn-primary':''));
       el.type='button';el.dataset.firstAction=key;el.onclick=()=>act(fn);
       parent.append(el);return el;
     }
@@ -3885,10 +3949,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     top.append(node('h2',tr('我的第一张角色卡')));
     button(top,'普通创作','leave',()=>h.open(null,'character'));
     const adopted=state.delivery.adopted;
-    if(!adopted && !canResume(state,s)){
+    if(view.blocked || !adopted && !canResume(state,s)){
       const history=node('section','','paper stack');
       history.dataset.firstHistory='';
-      history.append(node('strong',tr('首卡草稿已断开关联，此处仅保留创作记录。')));
+      history.append(node('strong',tr(view.blocked || '首卡草稿已断开关联，此处仅保留创作记录。')));
+      if(view.blocked){
+        if(view.notice && view.notice!==tr(view.blocked))history.append(node('p',view.notice));
+        button(bar(history),'分离为独立草稿','separate',view.separate,true).disabled=!!s.project.conflict;
+      }
       if(s.brief)history.append(node('h3',tr('一句话想法')),original('p',s.brief));
       summary(history);
       for(const q of state.clarifications){
@@ -3914,6 +3982,22 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     status.dataset.firstStatus='';status.dataset.noTranslate='';
     status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
     status.hidden=!status.textContent;host.append(status);
+    if(view.keywordConflict){
+      const {from,to,words,quotes}=view.keywordConflict;
+      const panel=node('section','','paper stack'),label=slot=>tr(slotNames[slots.indexOf(slot)]);
+      panel.dataset.firstKeywordConflict='';panel.setAttribute('role','alert');
+      panel.append(original('p',tr('first.keywordConflict',{slot:label(from),words:words.join(' / ')})));
+      for(const quote of quotes)panel.append(original('p',quote.text));
+      const actions=bar(panel);
+      button(actions,'first.moveQuotes','move-quotes',async()=>{
+        const next=state.lockedQuotes.map(q=>q.slot===from && quotes.some(item=>item.text===q.text)?{...q,slot:to}:q);
+        await view.setQuotes(next);
+      },true,{slot:label(to)});
+      button(actions,'返回调整原句','adjust-quotes',async()=>{
+        state.step='brief';view.expandQuotes=true;await h.persist();
+      });
+      host.append(panel);
+    }
     if(!adopted){
       const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
         onChange:id=>{s.profileId=id;h.persist();host.paintConnection?.();}});
@@ -4050,6 +4134,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         status.hidden=!status.textContent;update();
       },'idea');
       quotes(card);references(card);
+      if(view.expandQuotes){
+        card.querySelector('[data-first-field=quote]').closest('details').open=true;
+        view.expandQuotes=false;
+      }
       button(offlineActions(card),'试用样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
       requestPanel(card,'first-card:brief','整理首卡想法');
       host.append(card);
@@ -4137,6 +4225,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         if(view.undo)button(actions,'整组撤销','undo',view.revert);
         button(actions,'整套采纳','adopt',async()=>{
           await view.fresh(view.fingerprint());
+          core().verifyDraft(state,view.draft().plans);
           await h.adoptBundle(s.creationBatchId);
           if(s.project.firstCard.delivery.adopted){view.keep();view.undo=null;}
         },true).disabled=!!view.diff;
@@ -4200,9 +4289,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function mount(stage,s,h){
     if(entry){
       const next=entry;entry=null;
+      // The previous session may still be active until switchSession finishes.
+      // Do not expose its actions while resolving the requested link.
+      const pending=node('section','','ai-workbench');
+      pending.setAttribute('aria-busy','true');stage.replaceChildren(pending);
       Promise.resolve().then(()=>enter(next,h)).catch(error=>{
-        root.TAUI.toast(tr(error.message),{kind:'warning'});h.refresh();
-      });
+        root.TAUI.toast(tr(error.message),{kind:'warning'});
+      }).finally(()=>{if(pending.isConnected)h.refresh();});
+      return true;
     }
     const state=s.project?.firstCard;
     if(!state)return false;
@@ -4219,14 +4313,28 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const host=node('section','','ai-workbench mode-create qv-first-card');
     host.dataset.firstCard='';
     stage.replaceChildren(host);
-    render(host,s,h,view);
-    h.mountSessionHistory(stage,s);
-    if(host.querySelector('[data-first-history]')){
-      for(const field of stage.querySelectorAll('.creation-sessions [data-digest]'))field.readOnly=true;
+    const show=()=>{
+      render(host,s,h,view);
+      h.mountSessionHistory(stage,s,{readOnly:readOnly(s)});
+    };
+    // Never flash another owner's text while checking a legacy batch. A full
+    // restore with no batch remains an archive, not a new draft.
+    const batch=store().idKey(s.creationBatchId);
+    if(batch!==undefined && !state.delivery.adopted && view.checkedBatch!==batch){
+      host.setAttribute('aria-busy','true');
+      view.checkOwnership().then(()=>{
+        if(!host.isConnected || !view.active())return;
+        host.removeAttribute('aria-busy');view.checkedBatch=batch;show();
+      }).catch(error=>{if(host.isConnected)host.textContent=tr(error.message);});
+    }else{
+      // Undo replaces the array but not its owner. Validate its new contents
+      // synchronously so the sidebar stays available when the commit returns.
+      if(batch!==undefined && !state.delivery.adopted && !view.validPair())view.blocked=mismatch;
+      show();
     }
     return true;
   }
-  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,
+  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,readOnly,
     paintConnection:()=>root.document?.querySelector?.('[data-first-card]')?.paintConnection?.()};
 })(globalThis);
 (function(root) {

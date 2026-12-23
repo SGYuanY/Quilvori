@@ -412,6 +412,7 @@
       const work=other.operations[0].value;
       work.id=plan.operations[0].value.id;
       for(const op of other.draftDiff || [])if(sameId(op.id,oldId))op.id=work.id;
+      if(!sameId(oldId,work.id))other.operations[0].key=plan.operations[0].key;
       if(resolve){
         remapWork(work,kind,resolve,entryById);
         excerpts(other.writingReport?.writingSelections);
@@ -445,58 +446,85 @@
       groups.get(key).push(d);
     }
     const byKey=new Map(out.drafts.map(d=>[groupKey(d.plan),d]));
-    for(const [key,group] of groups){
-      // Compare by canonical key, but keep the original ID type on an unsplit batch.
-      const batch=group[0].plan.batchId;
-      function project(name) {
-        const projected=[],peers=new Map();
-        for(const source of group) {
-          const d=structuredClone(source),p=d.plan,kind=collections[p.task],w=p.operations[0].value;
-          p.batchId=name;
-          if(p.scope==='create:'+key+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
-          const old=byKey.get(groupKey(p));
-          const others=[...out.drafts.filter(x=>x!==old),...projected];
-          p.id=available(p.id,new Set(others.map(x=>x.plan.id)));
-          p.operations[0].key=available(p.operations[0].key,new Set(others.map(x=>x.plan.operations[0].key)));
-          const occupied=new Set(library[kind].map(x=>String(x.id)));
-          for(const row of others)if(collections[row.plan.task]===kind)occupied.add(String(row.plan.operations[0].value.id));
-          const initial=w.id;
-          w.id=available(w.id,occupied);
-          peers.set(draftKey(batch,kind,initial),w.id);
-          if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
-          projected.push(d);
-        }
-        // Resolve after allocating both IDs, independently of draft order.
-        for(const [i,{plan:p}] of projected.entries()){
-          const kind=collections[p.task],resolve=sourceIds?peerResolver(p.creationInput,batch,peers):incomingId;
-          remapWork(p.operations[0].value,kind,resolve,entryById);
-          alignRelay(p,kind,group[i].plan.operations[0].value.id,resolve);
-          alignInput(p.creationInput);
-          excerpts(p.writingReport?.writingSelections);
-        }
-        return projected;
+    const pendingBatch=row=>row.status!=='adopted' && row.kind!=='pair-refine' ? idKey(row.drafts?.creationBatchId) : undefined;
+    const claimed=new Set(array(out.creationSessions).map(pendingBatch).filter(key=>key!==undefined));
+    const occupiedBatches=new Map(out.drafts.map(row=>[batchKey(row.plan),row.plan.batchId]));
+    // An idea can own a batch before the shelf has a single draft.
+    const reserved=new Set([...claimed].filter(key=>!occupiedBatches.has(key)));
+    const usedBatches=new Set([...claimed,...occupiedBatches.keys(),...groups.keys()]);
+    const operationKeys=new Map(),primary=new Map();
+    function project(key,name){
+      const group=groups.get(key) ?? [];
+      function allocate(id,used){
+        // A reserved idea will generate plan, operation and work IDs from
+        // the original batch later. Leave all three namespaces available.
+        if(!sameId(key,name))used.add(idKey(id));
+        return available(id,used);
       }
-      const occupiedBatches=new Map(out.drafts.map(row=>[batchKey(row.plan),row.plan.batchId]));
-      // Prefer a matching existing import even when its original slot was subsequently vacated.
+      const projected=[],peers=new Map();
+      for(const source of group) {
+        const d=structuredClone(source),p=d.plan,kind=collections[p.task],w=p.operations[0].value;
+        p.batchId=name;
+        if(p.scope==='create:'+key+':'+p.task.slice(7))p.scope='create:'+name+':'+p.task.slice(7);
+        const old=byKey.get(groupKey(p));
+        const others=[...out.drafts.filter(x=>x!==old),...projected];
+        p.id=allocate(p.id,new Set(others.map(x=>idKey(x.plan.id))));
+        p.operations[0].key=allocate(p.operations[0].key,new Set(others.map(x=>x.plan.operations[0].key)));
+        const occupied=new Set(library[kind].map(x=>String(x.id)));
+        for(const row of others)if(collections[row.plan.task]===kind)occupied.add(String(row.plan.operations[0].value.id));
+        const initial=w.id;
+        w.id=allocate(w.id,occupied);
+        peers.set(draftKey(key,kind,initial),w.id);
+        if(w.id!==initial && p.draftDiff)for(const diff of p.draftDiff)if(sameId(diff.id,initial))diff.id=w.id;
+        projected.push(d);
+      }
+      // Resolve after allocating both IDs, independently of draft order.
+      for(const [i,{plan:p}] of projected.entries()){
+        const kind=collections[p.task],resolve=peerResolver(p.creationInput,key,peers);
+        remapWork(p.operations[0].value,kind,resolve,entryById);
+        alignRelay(p,kind,group[i].plan.operations[0].value.id,resolve);
+        alignInput(p.creationInput);
+        excerpts(p.writingReport?.writingSelections);
+      }
+      return projected;
+    }
+    function route(key,batch,rows){
+      batchMap.set(key,batch);
+      const group=groups.get(key) ?? [];
+      for(const [i,{plan}] of rows.entries()){
+        const source=group[i].plan,op=source.operations[0];
+        planMap.set(idKey(source.id),plan.id);
+        operationKeys.set(idKey(source.id),plan.operations[0].key);
+        draftWorks.set(draftKey(key,collections[plan.task],op.value.id),plan.operations[0].value.id);
+      }
+    }
+    function install(key,rows){
+      for(const [i,row] of rows.entries()){
+        const p=row.plan,original=groups.get(key)[i].plan;
+        if(byKey.has(groupKey(p)))continue;
+        if(!sameId(p.batchId,original.batchId) || p.id!==original.id || !sameId(p.operations[0].value.id,original.operations[0].value.id))
+          copies.push(p.operations[0].value.name||p.id);
+        out.drafts.push(row);byKey.set(groupKey(p),row);
+        occupiedBatches.set(batchKey(p),p.batchId);usedBatches.add(batchKey(p));
+      }
+    }
+    for(const [key,group] of groups){
+      const batch=group[0].plan.batchId;
+      // Compare by canonical key, but keep the original ID type on an unsplit batch.
       const aliases=[occupiedBatches.get(key) ?? batch,...[...occupiedBatches.keys()].filter(name=>name.startsWith(key+'~backup'))];
       let selected;
-      for(const name of aliases) {
-        const next=project(name),known=next.map(d=>byKey.get(groupKey(d.plan)));
-        if(known.some(Boolean) && known.every((row,i)=>!row || equal(row,next[i]))) {selected=next;break;}
+      for(const name of aliases){
+        if(reserved.has(idKey(name)))continue;
+        const next=project(key,name),known=next.map(d=>byKey.get(groupKey(d.plan)));
+        if(known.some(Boolean) && known.every((row,i)=>row?equal(row,next[i]):!claimed.has(idKey(name)))){selected=next;break;}
       }
       if(!selected){
-        const next=project(occupiedBatches.get(key) ?? batch);
-        selected=next.every(d=>!byKey.has(groupKey(d.plan))) ? next : project(available(batch,occupiedBatches));
+        const next=project(key,occupiedBatches.get(key) ?? batch);
+        selected=!claimed.has(key) && next.every(d=>!byKey.has(groupKey(d.plan))) ? next : project(key,available(batch,usedBatches));
       }
-      batchMap.set(key,selected[0].plan.batchId);
-      for(let i=0;i<selected.length;i++){
-        const row=selected[i],p=row.plan;
-        planMap.set(idKey(group[i].plan.id),p.id);
-        draftWorks.set(draftKey(batch,collections[p.task],group[i].plan.operations[0].value.id),p.operations[0].value.id);
-        if(byKey.has(groupKey(p)))continue;
-        if(!sameId(p.batchId,batch) || p.id!==group[i].plan.id || !sameId(p.operations[0].value.id,group[i].plan.operations[0].value.id))copies.push(p.operations[0].value.name||p.id);
-        out.drafts.push(row);byKey.set(groupKey(p),row);
-      }
+      primary.set(key,selected);
+      route(key,selected[0].plan.batchId,selected);
+      install(key,selected);
     }
 
     if(incoming.creationSessions){
@@ -525,8 +553,10 @@
         alignInput(input);
         excerpts(plan.writingReport?.writingSelections);
         if(plan.scope==='create:'+idKey(batch)+':'+plan.task.slice(7))plan.scope='create:'+plan.batchId+':'+plan.task.slice(7);
-        if(array(plan.operations).some(op=>op?.kind==='add' && !op.applied) && planMap.has(idKey(plan.id)))
+        if(array(plan.operations).some(op=>op?.kind==='add' && !op.applied) && planMap.has(idKey(plan.id))){
+          if(plan.operations.length===1)plan.operations[0].key=operationKeys.get(idKey(plan.id));
           plan.id=planMap.get(idKey(plan.id));
+        }
         for(const op of array(plan.operations)){
           const kind=op?.path?.[0],value=op?.value;
           if(!kind || op.kind!=='add' || !object(value) || !id(value.id))continue;
@@ -592,7 +622,7 @@
           plan.detached=true;plan.scope='detached';plan.operations=[];delete plan.pair;
         }
       }
-      for(const source of incoming.creationSessions){
+      function projectSession(source){
         const row=structuredClone(source),bound=row.boundWorks,form=row.drafts;
         const lostCard=remap(bound,'characterId','characters'),lostBook=remap(bound,'bookId','worldBooks');
         if(row.firstCard && (lostCard || lostBook))row.firstCard=root.TAFirstCard.detach(row.firstCard,lostCard);
@@ -638,14 +668,48 @@
             item.state='idle';item.error='找不到这行的来源，请重新选择。';
           }
         }
-        // Reimporting the same session must not create a third copy if its
-        // original ID belongs to a different local draft.
-        const key=idKey(row.id);
-        if(sessions.some(existing=>(sameId(existing.id,row.id) || idKey(existing.id).startsWith(key+'~backup')) &&
-          sameSession(existing,{...row,id:existing.id})))continue;
-        if(taken.has(key)){row.id=available(row.id,taken);copies.push(row.title);}
+        return row;
+      }
+      // A legacy backup may itself have more than one owner. Project every
+      // session from the same primary group, never the previous row's alias.
+      const recordsByBatch=new Map();
+      for(const source of incoming.creationSessions){
+        const key=pendingBatch(source),id=idKey(source.id);
+        const related=sessions.filter(row=>sameId(row.id,source.id) || idKey(row.id).startsWith(id+'~backup'));
+        const matches=row=>related.some(existing=>sameSession(existing,{...row,id:existing.id}));
+        let row=projectSession(source),reused=matches(row);
+        if(key!==undefined){
+          const batch=row.drafts.creationBatchId,base=primary.get(key);
+          const occupied=claimed.has(idKey(batch)) || (!base && occupiedBatches.has(idKey(batch)));
+          const aliases=related.map(pendingBatch).filter(name=>name?.startsWith(key+'~backup') && !sameId(name,batch));
+          if(!reused && (occupied || aliases.length)){
+            // Reuse only when both projected metadata and manuscripts match.
+            for(const name of aliases){
+              const rows=project(key,name);
+              if(!rows.every(d=>equal(byKey.get(groupKey(d.plan)),d)))continue;
+              route(key,name,rows);
+              const candidate=projectSession(source);
+              if(matches(candidate)){row=candidate;reused=true;break;}
+            }
+            if(!reused && occupied){
+              const name=available(batch,usedBatches),rows=project(key,name);
+              route(key,name,rows);
+              row=projectSession(source);
+              install(key,rows);
+            }
+            if(base)route(key,base[0].plan.batchId,base);
+            else batchMap.delete(key);
+          }
+          const assigned=row.drafts.creationBatchId;
+          claimed.add(idKey(assigned));usedBatches.add(idKey(assigned));
+          if(sameId(assigned,batch))recordsByBatch.set(key,batchMap.get(key) ?? assigned);
+          else if(!recordsByBatch.has(key))recordsByBatch.set(key,assigned);
+        }
+        if(reused)continue;
+        if(taken.has(id)){row.id=available(row.id,taken);copies.push(row.title);}
         taken.add(idKey(row.id));sessions.push(row);
       }
+      for(const [key,name] of recordsByBatch)batchMap.set(key,name);
     }else delete out.creationSessions;
 
     const byRecord=new Map(out.records.map(r=>[r.id,r]));

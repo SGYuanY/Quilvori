@@ -514,14 +514,14 @@ function createStudioBatches(ctx) {
     const unlock=lockDraftForm();
     let change;
     try{
-      change=await ctx.beginCommit?.(s);
+      change=await ctx.beginCommit?.(s,undefined,{bundle:true});
       const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
       const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
       const {next,targets,draftWorks,receipt,members}=proposal;
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
-        recordChanges:true,draft:changes.length?changes:null,session:change?.prepare(next,receipt,members)});
+        recordChanges:true,draft:changes.length?changes:null,session:await change?.prepare(next,receipt,members)});
       const applied=new Set(receipt.operations.map(op=>op.key));
       for(const plan of members){
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;

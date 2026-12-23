@@ -38,6 +38,7 @@ function desktop(){
     const shown=(selector,label=selector)=>wait(q=>!!document.querySelector(q),label,selector);
     const ready=()=>shown(action('adopt'));
     const ideas=['渡口的来信','渡口的回信','渡口的信使'];
+    const locationQuote='你今天去过听雨药铺吗？',collision='听雨药铺的柜台和印泥';
     const saved=()=>run(async()=>{
       await NIJANStudio.flushPersist();
       return TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
@@ -61,6 +62,8 @@ function desktop(){
       await click('[data-first-start] a[href*="first-card-idea"]');await shown('[data-first-field=idea]');
       await input('[data-first-field=idea]',idea);
       await input('[data-first-field=quote]','别忘了回信。');await click(action('add-quote'));await shown(action('unlock-quote'));
+      await input('[data-first-field=quote]',locationQuote);await click(action('add-quote'));
+      await wait(()=>document.querySelectorAll('[data-first-action=unlock-quote]').length===2,'second quote saved');
       const start=await saved();
       await click(action('send'));await shown(action('answers'));
       await input('[data-first-field=answer-0]','清晨');
@@ -80,12 +83,71 @@ function desktop(){
       assert.deepEqual(row.firstCard.budget,{maxRequests:3,usedRequests:3,outcomeUnknown:false});
       assert.equal(row.firstCard.delivery.generated,false);
       assert.equal(await run(()=>window.calls.length),3);
+      // Keep a separate exhausted session for a collision with every alternative.
+      await run(async({row,collision})=>{
+        const fresh=TACreationSessions.create();
+        await TACreationSessions.save({...row,id:fresh.id,title:'冲突 '+row.brief,
+          drafts:{...row.drafts,creationBatchId:TAStore.uid('first')},
+          firstCard:{...row.firstCard,lockedQuotes:[{slot:'first_mes',text:collision}]}},null);
+      },{row,collision});
+    }
+    async function seedTranslatedSteps(){
+      await run(async()=>{
+        for(const lang of ['en','ja','ru','ko','th'])for(const step of ['brief','clarify','draft']){
+          for(const full of [false,true]){
+            const id=['offline',lang,step,full].join('-'),batchId=TAStore.uid('first');
+            const text=full?'Rainbell Pharmacy counter shutters':'Were you at Rainbell Pharmacy today?';
+            const firstCard=TAFirstCard.project({...TAFirstCardSample.ferry(true).brief,
+              clarifications:[{question:'When?',recommendation:'Tonight'}]},
+              {batchId,lockedQuotes:[{slot:'first_mes',text}]});
+            firstCard.step=step;firstCard.budget.usedRequests=3;
+            await TACreationSessions.save(TACreationSessions.create({id,firstCard,title:id,brief:'A courier at the pier.',
+              drafts:{creationBatchId:batchId,plans:[]}}));
+          }
+        }
+      });
+    }
+    async function translatedSteps(){
+      for(const lang of ['en','ja','ru','ko','th']){
+        await run(lang=>{TAI18n.save({lang,motion:'off'});TAI18n.apply();},lang);
+        for(const step of ['brief','clarify','draft'])for(const full of [false,true]){
+          const id=['offline',lang,step,full].join('-');
+          await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+id),id);
+          await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId===id &&
+            !!document.querySelector('[data-first-action=offline]'),'reopened '+id,id);
+          const prior=await saved(),batch=prior.drafts.creationBatchId;
+          assert.equal(prior.firstCard.step,step);assert.equal(prior.firstCard.budget.usedRequests,3);
+          await click(action('offline'));
+          if(full){
+            await shown(action('move-quotes'));
+            const message=await run(()=>document.querySelector('[data-first-keyword-conflict]').textContent);
+            assert.match(message,/Rainbell Pharmacy/);assert.doesNotMatch(message,/原句|模型没有|改锁到|first\./);
+            assert.deepEqual(await saved(),prior);
+            assert.equal(await run(batch=>['world','character'].some(k=>!!TAStudioDrafts.findSaved(batch,k)),batch),false);
+            await click(action('move-quotes'));
+            await wait(()=>!document.querySelector('[data-first-keyword-conflict]'),'quote moved '+id);
+            await click(action('offline'));
+          }
+          await ready();
+          const row=await saved(),slot=full?'alternate_greetings[0]':'first_mes';
+          assert.deepEqual(row.firstCard.budget,prior.firstCard.budget);
+          assert.deepEqual(row.firstCard.lockedQuotes,[{slot,text:prior.firstCard.lockedQuotes[0].text}]);
+          assert.deepEqual(row.firstCard.brief.locations[1].keywords,[full?'Rainbell Pharmacy':'counter']);
+          assert.ok(await run((slot,text)=>document.querySelector('[data-first-passage="'+slot+'"] p').textContent.includes(text),
+            slot,prior.firstCard.lockedQuotes[0].text));
+          assert.deepEqual(await run(()=>window.calls),[]);
+        }
+      }
+      console.log('Five additional locales at 3/3: 30 cold-start cases covered default fallback and full conflicts in all three steps.');
     }
     async function resumeExhausted(){
-      await run(()=>{window.calls=[];window.fetch=async url=>{calls.push(url);throw Error('Unexpected retry');};});
+      await run(()=>{
+        TAI18n.save({lang:'zh',motion:'off'});TAI18n.apply();TAUI.renderStage();
+        window.calls=[];window.fetch=async url=>{calls.push(url);throw Error('Unexpected retry');};
+      });
       for(const [i,idea] of ideas.entries()){
         await run(()=>TAUI.go('home'));
-        const prior=await run(async idea=>(await TACreationSessions.list()).find(r=>r.brief===idea),idea);
+        const prior=await run(async idea=>(await TACreationSessions.list()).find(r=>r.brief===idea && !r.title.startsWith('冲突 ')),idea);
         const link='[data-first-start] a[href*="session='+prior.id+'"]';
         await shown(link);await click(link);await shown(i===0?action('answers'):action('send'));
         if(i===2){
@@ -94,6 +156,11 @@ function desktop(){
           assert.equal(await run(()=>document.querySelector('[data-first-field=idea]').value),idea);
         }
         await click(action('offline'));await ready();
+        assert.deepEqual(await run(batch=>{
+          const card=TAStudioDrafts.findSaved(batch,'character').operations[0].value;
+          const book=TAStudioDrafts.findSaved(batch,'world').operations[0].value;
+          return [card.first_mes.includes('你今天去过听雨药铺吗？'),book.entries[1].keys,window.calls];
+        },prior.drafts.creationBatchId),[true,['柜台'],[]]);
         await click(passage+' button');await input('[data-first-field=manual]','听雨药铺 · 离线手稿');
         await click(action('compare'));await shown(action('apply'));await click(action('apply'));
         await wait(q=>document.querySelector(q)?.textContent.includes('离线手稿'),'offline edit',passage);
@@ -103,13 +170,40 @@ function desktop(){
         assert.deepEqual(row.firstCard.budget,{maxRequests:3,usedRequests:3,outcomeUnknown:false});
         assert.deepEqual(row.firstCard.clarifications,[{question:'几点出发？',recommendation:'日出',answer:'清晨',skipped:i!==0}]);
         assert.deepEqual(row.firstCard.brief.limitations,['staging']);
-        assert.deepEqual(row.firstCard.lockedQuotes,[{slot:'first_mes',text:'别忘了回信。'}]);
+        assert.deepEqual(row.firstCard.lockedQuotes,[{slot:'first_mes',text:'别忘了回信。'},{slot:'first_mes',text:locationQuote}]);
         assert.deepEqual(await run(batch=>{
           const card=TAStudioDrafts.findSaved(batch,'character').operations[0].value;
           return [card.scenario,card.first_mes.includes('别忘了回信。'),card.alternate_greetings[0],window.calls];
         },row.drafts.creationBatchId),[idea,true,'听雨药铺 · 离线手稿',[]]);
+        await run(()=>TAUI.go('home'));
+        const copy=await run(async idea=>(await TACreationSessions.list()).find(r=>r.title==='冲突 '+idea),idea);
+        const next='[data-first-start] a[href$="session='+copy.id+'"]';
+        await shown(next);await click(next);await shown(i===0?action('answers'):action('send'));
+        if(i===2){
+          await click(action('back'));await shown(action('answers'));
+          await click(action('back'));await shown('[data-first-field=idea]');
+        }
+        const start=await saved();
+        await click(action('offline'));await shown(action('move-quotes'));
+        assert.deepEqual(await saved(),start);
+        assert.equal(await run(batch=>!!TAStudioDrafts.findSaved(batch,'character'),copy.drafts.creationBatchId),false);
+        if(i===0){
+          await click(action('adjust-quotes'));await shown('[data-first-field=idea]');
+          assert.ok(await run(()=>document.querySelector('[data-first-field=quote]').closest('details').open));
+          assert.deepEqual((await saved()).firstCard.lockedQuotes,start.firstCard.lockedQuotes);
+          await click(action('offline'));await shown(action('move-quotes'));
+        }
+        await click(action('move-quotes'));
+        await wait(()=>!document.querySelector('[data-first-keyword-conflict]'),'author confirmed new slot');
+        await click(action('offline'));await ready();
+        const moved=await saved();
+        assert.deepEqual(moved.firstCard.lockedQuotes,[{slot:'alternate_greetings[0]',text:collision}]);
+        assert.equal(moved.id,copy.id);assert.deepEqual(moved.firstCard.budget,start.firstCard.budget);
+        assert.ok(await run((q,text)=>document.querySelector(q+' p').textContent.includes(text),passage,collision));
+        assert.deepEqual(await run(()=>window.calls),[]);
       }
-      console.log('Cold restart at 3/3: clarification, failed draft and back to idea all edited offline in place with zero new requests.');
+      await translatedSteps();
+      console.log('Cold restart at 3/3: clarification, failed draft and back to idea all edited offline in place with zero new requests. Keyword fallback and confirmed conflicts passed.');
     }
     try{
       await open('index');
@@ -303,6 +397,7 @@ function desktop(){
       await click('[data-session-reload]');await shown('#modal-root [data-act=yes]');await click('#modal-root [data-act=yes]');
       await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===true,'reload after peer update');
       for(const [i,idea] of ideas.entries())await exhaust(idea,i===0);
+      await seedTranslatedSteps();
     }catch(error){
       console.error(await run(()=>({route:TAUI.state.route,toast:document.querySelector('#toasts')?.innerText,
         stage:document.querySelector('#stage')?.innerText.slice(0,1300),modal:document.querySelector('#modal-root.show')?.innerText})));
@@ -723,6 +818,54 @@ function unitTests(){
     assert.deepEqual(plain(state),before);
   });
 
+  test('offline samples choose native, mutually exclusive lore triggers without editing locked quotes or using a request',async()=>{
+    for(const lang of ['zh','en','ja','ru','ko','th'])for(const step of ['brief','clarify','draft']){
+      const f=fixture(null),{root,lib}=f,en=lang!=='zh';
+      const quote=en?'Were you at RAINBELL Pharmacy today?':'你今天去过听雨药铺吗？';
+      const brief=root.TAFirstCardSample.ferry(en).brief;
+      const state=root.TAFirstCard.project(brief,{batchId:0,lockedQuotes:[{slot:'first_mes',text:quote}]});
+      state.step=step;state.budget.usedRequests=step==='brief'?0:3;
+      const {s,view}=wizard(f,{batchId:0,firstCard:state,plans:[]});
+      s.brief=en?'A courier brings a parcel.':'渡口来信。';
+      await view.sample();
+      assert.ok(root.TAFirstCard.verifyDraft(s.project.firstCard,s.plans));
+      assert.deepEqual(plain(s.project.firstCard.lockedQuotes),plain(state.lockedQuotes));
+      assert.deepEqual(plain(s.project.firstCard.budget),plain(state.budget));
+      assert.ok(card(s).first_mes.includes(quote));
+      const keys=en?[['Reed Ferry'],['counter']]:[['芦花渡口'],['柜台']];
+      assert.deepEqual(plain(s.project.firstCard.brief.locations.map(p=>p.keywords)),keys);
+      assert.deepEqual(plain(world(s).entries.map(e=>e.keys)),keys);
+      const {next}=root.TACreationBundle.prepare(lib,s.plans,0,root.TAUI.t);
+      const [actor]=next.characters,[book]=next.worldBooks;
+      for(const greetingIndex of [0,1]){
+        const session=root.TAPlaytest.createSession({cardId:actor.id,bookId:book.id,greetingIndex,
+          scanDepth:1,budget:500,contextWindow:8192,recursion:false},actor);
+        const {assembled}=root.TAPlaytest.buildTurn(session,next);
+        assert.deepEqual(Array.from(assembled.simulation.selected,r=>r.entry.id),[book.entries[greetingIndex].id]);
+      }
+    }
+  });
+
+  test('all fallback words occupied requires confirmation on either side, with no partial save or lost lock',async()=>{
+    for(const en of [true,false])for(const reverse of [false,true]){
+      const f=fixture(null),{root}=f,brief=root.TAFirstCardSample.ferry(en).brief;
+      const text=reverse?(en?'REED FERRY brass bell lantern':'芦花渡口的缆绳落在河面上'):
+        (en?'Rainbell Pharmacy COUNTER shutters':'听雨药铺的柜台和印泥');
+      const from=reverse?second:'first_mes',to=reverse?'first_mes':second;
+      const state=root.TAFirstCard.project(brief,{lockedQuotes:[{slot:from,text}]});
+      state.budget={maxRequests:3,usedRequests:3,outcomeUnknown:true};
+      const {view,s,saved}=wizard(f,{batchId:'test',firstCard:state,plans:[]});
+      s.brief=en?'Courier.':'送信人';
+      const before=plain(s);
+      await assert.rejects(view.sample(),{code:'offline-keywords',from,to});
+      assert.deepEqual(plain(s),before);assert.deepEqual(saved,[]);
+      await view.setQuotes([{slot:to,text}]);await view.sample();
+      assert.ok(root.TAFirstCard.verifyDraft(s.project.firstCard,s.plans));
+      assert.deepEqual(plain(s.project.firstCard.budget),before.project.firstCard.budget);
+      assert.ok((reverse?card(s).first_mes:card(s).alternate_greetings[0]).includes(text));
+    }
+  });
+
   test('a retained idea without a batch gets a fresh local batch before offline or model creation',async()=>{
     for(const task of ['offline','first-card:brief','first-card:draft']){
       const f=fixture(),{root}=f,{brief,candidate}=root.TAFirstCardSample.ferry(false);
@@ -987,6 +1130,8 @@ function unitTests(){
     for(const key of ['试用样例','用我的想法开始','继续上次首卡','整组撤销','只换这里','first.requests','first.tokens',
       '继续导出首卡','交付与导出','已生成','已入库','已导出','已在 ST 验证','first.enabled','first.copyName',
       '返回想法','首卡草稿已断开关联，此处仅保留创作记录。','已跳过此问题',
+      '模型没有返回有效的结果对象。','first.keywordConflict','first.moveQuotes','返回调整原句','分离为独立草稿',
+      '另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。','原稿与这份首卡记录不符。可以保留想法和锁定原句，重新起稿。',
       '整理首卡想法','写首卡草稿','局部修改首卡','为什么出现这段','本次没加载哪些内容','playtest.entryCost'])assert.ok(rows[key],key);
     const variables=text=>text.match(/\{\w+\}/g)?.sort() || [];
     for(const [key,row] of Object.entries(rows))for(const language of ['zh','en','ja','ru','ko','th']){

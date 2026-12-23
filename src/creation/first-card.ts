@@ -32,7 +32,7 @@ interface FirstCardState {
   type Library={characters:(Work & Partial<Card>)[];worldBooks:(Work & Partial<Book>)[]};
   type Plan<T>={id:string;batchId:string;task:string;scope:string;createdAt:string;locked?:boolean;
     draftRevision?:string;draftSaveError?:string;lockedFields?:string[];lockedEntryIds?:Id[];
-    operations:[{key:string;value:T & Work;applied?:boolean}]};
+    operations:[{key:string;kind:string;path:string[];value:T & Work;applied?:boolean;rejected?:boolean}]};
   type Draft={batchId:string;firstCard:FirstCardState;plans:[
     Plan<Card> & {result:{character:Card}},Plan<Book> & {result:{world:Candidate['world']}}]};
   type Options={batchId?:Id;source?:FirstCardState['source'];idea?:string;maxRequests?:number;
@@ -182,6 +182,27 @@ interface FirstCardState {
       if(entry)values.set('entries['+i+'].content',entry.content);
     });
     for(const quote of state.lockedQuotes)check(values.get(quote.slot)?.includes(quote.text),'locked');
+  }
+  // Verify the add operations, not the cached model reply. A manual edit
+  // can change a keyword, so only generation uses candidate().
+  function verifyDraft(value:FirstCardState,plans:Draft['plans']){
+    const state=normalize(value);
+    check(state.delivery.generated && !state.delivery.adopted && plans.length===2,'stale');
+    const actor=plans.find(p=>p.task==='create:character'),world=plans.find(p=>p.task==='create:world');
+    check(actor && world && store().sameId(actor.batchId,world.batchId),'stale');
+    for(const plan of [actor,world]){
+      const op=plan.operations?.[0];
+      check(plan.operations?.length===1 && op?.kind==='add' && !op.applied && !op.rejected &&
+        op.path?.[0]===(plan===actor?'characters':'worldBooks') && key(op.value?.id),'stale');
+    }
+    const card=actor.operations[0].value as Card,book=world.operations[0].value as Book;
+    check(Array.isArray(card.alternate_greetings) && Array.isArray(book.entries),'stale');
+    const greetings=[card.first_mes,...card.alternate_greetings];
+    check(state.openings.every((o,i)=>o.revision!==null && filled(greetings[i]) &&
+      revision(greetings[i]!)===o.revision),'stale');
+    check(state.brief.locations.every(p=>store().byId(book.entries,p.entryId)),'stale');
+    locks(state,card,book);
+    return true;
   }
   function candidate(value:unknown,state:FirstCardState):asserts value is Candidate{
     check(shape(value,'character world') && shape(value.character,'name description personality scenario first_mes alternate_greetings') &&
@@ -342,5 +363,5 @@ interface FirstCardState {
     };
   }
   const notice=(state:FirstCardState)=>state.brief.limitations.length?root.TAI18n?.t(warning) ?? warning:'';
-  Object.assign(globalThis,{TAFirstCard:{normalize,project,build,saveAs,revise,validate,requests,revision,notice,detach,bind}});
+  Object.assign(globalThis,{TAFirstCard:{normalize,project,build,saveAs,verifyDraft,revise,validate,requests,revision,notice,detach,bind}});
 })();

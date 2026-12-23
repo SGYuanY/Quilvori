@@ -33,6 +33,23 @@
     return {brief,candidate:{character,world}};
   }
 
+  // Only use words present in the original greeting. Author quotes may now
+  // mention the other location, but must never activate its lore as well.
+  function chooseKeywords(en,state,{character,world}){
+    const choices=en?[['Reed Ferry','brass bell','lantern'],['Rainbell Pharmacy','counter','shutters']]:
+      [['芦花渡口','缆绳','河面'],['听雨药铺','柜台','印泥']];
+    const greetings=[character.first_mes,character.alternate_greetings[0]].map(text=>text.toLowerCase());
+    choices.forEach((words,i)=>{
+      const key=words.find(word=>greetings[i].includes(word.toLowerCase()) && !greetings[1-i].includes(word.toLowerCase()));
+      if(!key){
+        const from=state.openings[1-i].slot,to=state.openings[i].slot;
+        const quotes=state.lockedQuotes.filter(q=>q.slot===from && words.some(word=>q.text.toLowerCase().includes(word.toLowerCase())));
+        throw Object.assign(Error('first.keywordConflict'),{code:'offline-keywords',from,to,words,quotes});
+      }
+      state.brief.locations[i].keywords=[key];
+      world.entries[i].keys=[key];
+    });
+  }
   function create(library,idea='',options={}){
     const en=options.language==='en' || (!options.language && !!idea.trim() && !/\p{Script=Han}/u.test(idea));
     const {brief,candidate}=ferry(en);
@@ -41,5 +58,5 @@
     const firstCard=root.TAFirstCard.project(brief,settings);
     return root.TAFirstCard.build(library,firstCard,candidate,settings);
   }
-  root.TAFirstCardSample={create,ferry};
+  root.TAFirstCardSample={create,ferry,chooseKeywords};
 })(globalThis);

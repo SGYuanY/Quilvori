@@ -54,6 +54,12 @@
     };
     TALibraryDB:{
       identity?():string;
+      database?():{transaction(table:string):{
+        objectStore(table:string):{openCursor():{
+          result:{value:CreationSession;continue():void}|null;onsuccess:()=>void;
+        }};
+        error?:Error;onabort:()=>void;oncomplete:()=>void;
+      }}|null;
       listCreationSessions(options?:{summary?:false}):Promise<CreationSession[]>;
       listCreationSessions(options:{summary:true}):Promise<Summary[]>;
       getCreationSession(id:Id):Promise<CreationSession|null>;
@@ -274,6 +280,28 @@
   }
   const recent=(a:Summary,b:Summary)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt);
   async function list(){return (await db().listCreationSessions()).sort(recent);}
+  // Summaries omit drafts. Stop on the first other owner without retaining
+  // the history of every session in memory.
+  async function sharedBatch(batch:Id,sessionId:Id):Promise<boolean>{
+    if(!id(batch))return false;
+    const owner=identity(),database=db()?.database?.();
+    const other=(row:CreationSession & {localOwner?:string})=>row.status!=='adopted' && row.kind!=='pair-refine' &&
+      (row.localOwner===undefined || row.localOwner===owner) && current(row) && !store().sameId(row.id,sessionId) &&
+      object(row.drafts) && store().sameId(row.drafts.creationBatchId,batch);
+    if(!database)return (await list()).some(other);
+    return new Promise((resolve,reject)=>{
+      const tx=database.transaction('creationSessions'),read=tx.objectStore('creationSessions').openCursor();
+      let found=false;
+      read.onsuccess=()=>{
+        const cursor=read.result;
+        if(!cursor)return;
+        if(other(cursor.value))found=true;
+        else cursor.continue();
+      };
+      tx.onabort=()=>reject(tx.error ?? Error('资料库已变化，请重新打开。'));
+      tx.oncomplete=()=>owner===identity()?resolve(found):reject(Error('资料库已变化，请重新打开。'));
+    });
+  }
   async function summaries(){return (await db().listCreationSessions({summary:true})).sort(recent);}
   async function get(key:Id){return db().getCreationSession(key);}
   async function save(session:CreationSession,expectedUpdatedAt:string|null=fresh.has(session)?null:session.updatedAt){
@@ -337,5 +365,5 @@
     return {session,...currentWorks(session,library)};
   }
   Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,nextTime,save,list,summaries,get,remove,clearArchived,
-    currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch}});
+    currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch,sharedBatch}});
 })();

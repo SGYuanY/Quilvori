@@ -13,6 +13,8 @@
   const exhausted='本轮请求次数已用完，可以继续手动编辑。';
   const missing='目标已不存在，请重新选择。';
   const conflict='创作会话已在别处更新，请重新打开。';
+  const shared='另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。';
+  const mismatch='原稿与这份首卡记录不符。可以保留想法和锁定原句，重新起稿。';
   const sampleLanguage=()=>root.TAI18n?.prefs?.lang==='en';
   const sessions=new WeakMap();
   let entry;
@@ -38,6 +40,13 @@
       return plan?.task===task && same(plan.batchId,batch) && plan.operations?.length===1 &&
         op?.kind==='add' && op.value && !op.applied && !shelf?.libraryItem?.(plan);
     });
+  }
+  function readOnly(s){
+    const state=s.project?.firstCard;
+    if(!state || state.delivery.adopted)return false;
+    const {characterId,bookId}=s.project.boundWorks ?? {};
+    // A partially applied pair still has a live target and an undo receipt.
+    return !!sessions.get(s)?.blocked || (characterId==null && bookId==null && !canResume(state,s));
   }
   async function resumeLink(host){
     if(!host || !root.TACreationSessions)return;
@@ -118,6 +127,7 @@
       const key=entry?'content':dest===character?slot:0;
       if(!dest[key].includes(text))dest[key]+='\n'+text;
     }
+    root.TAFirstCardSample.chooseKeywords(en,next,candidate);
     return core().build(lib,core().normalize(next),candidate,{batchId,idea});
   }
   function initial(s){
@@ -178,6 +188,25 @@
     };
     const fingerprint=()=>core().revision(JSON.stringify([s.creationBatchId,s.brief,s.writingSelections,
       {...meta.firstCard,budget:null},h.creationPlans(s.creationBatchId,s)]));
+    function validPair(){
+      const plans=h.creationPlans(s.creationBatchId,s);
+      if(!meta.firstCard.delivery.generated)return !plans.length;
+      try{return core().verifyDraft(meta.firstCard,plans);}
+      catch{return false;}
+    }
+    async function checkOwnership(){
+      if(meta.firstCard.delivery.adopted)return;
+      const occupied=meta.stamp && root.TALibraryDB.database() &&
+        await root.TACreationSessions.sharedBatch(s.creationBatchId,meta.id);
+      view.blocked=!validPair()?mismatch:occupied?shared:null;
+    }
+    async function separate(){
+      if(!current() || !view.blocked)return;
+      const saved=await root.TACreationSessionsPanel.separate(h.ctx,s,meta,h.snapshotSession);
+      if(saved){
+        sessions.delete(s);h.saveSession(s);h.remember(s);h.refresh();
+      }
+    }
     async function fresh(stamp){
       check(current() && stamp===fingerprint());
       const saved=await h.flushPersist();
@@ -185,6 +214,8 @@
       if(meta.stamp && root.TALibraryDB.database()){
         const live=await root.TACreationSessions.get(meta.id);
         check(live && live.updatedAt===meta.stamp,conflict,'session-conflict');
+        await checkOwnership();
+        check(!view.blocked,view.blocked);
         if(meta.firstCard.delivery.adopted)await root.TALibraryDB.assertCurrent();
         if(meta.firstCard.delivery.generated && !meta.firstCard.delivery.adopted){
           for(const plan of draft().plans){
@@ -306,7 +337,7 @@
         }
       }
     }
-    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,setQuotes,
+    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,setQuotes,checkOwnership,validPair,separate,
       stop:()=>h.ctx.controller?.abort(),
       async sample(){await commit(offline(h.lib(),s.brief,meta.firstCard,s.creationBatchId),fingerprint());},
       previewManual(){
@@ -389,19 +420,21 @@
     let estimate;
     async function act(fn){
       if(view.saving || s.busy || h.data()!==s)return;
-      view.saving=true;view.notice='';
+      const blocked=view.blocked;
+      view.saving=true;view.notice='';view.keywordConflict=null;
       try{await fn();}
       catch(error){
         if(error.code==='session-conflict' && !s.project.conflict)h.conflict(error);
-        view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
+        if(error.code==='offline-keywords')view.keywordConflict=error;
+        else view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
       }finally{
         view.saving=false;
-        if(h.data()!==s)h.refresh();
+        if(h.data()!==s || !blocked && view.blocked)h.refresh();
         else paint();
       }
     }
-    function button(parent,label,key,fn,primary=false){
-      const el=node('button',tr(label),'btn'+(primary?' btn-primary':''));
+    function button(parent,label,key,fn,primary=false,vars){
+      const el=node('button',tr(label,vars),'btn'+(primary?' btn-primary':''));
       el.type='button';el.dataset.firstAction=key;el.onclick=()=>act(fn);
       parent.append(el);return el;
     }
@@ -414,10 +447,14 @@
     top.append(node('h2',tr('我的第一张角色卡')));
     button(top,'普通创作','leave',()=>h.open(null,'character'));
     const adopted=state.delivery.adopted;
-    if(!adopted && !canResume(state,s)){
+    if(view.blocked || !adopted && !canResume(state,s)){
       const history=node('section','','paper stack');
       history.dataset.firstHistory='';
-      history.append(node('strong',tr('首卡草稿已断开关联，此处仅保留创作记录。')));
+      history.append(node('strong',tr(view.blocked || '首卡草稿已断开关联，此处仅保留创作记录。')));
+      if(view.blocked){
+        if(view.notice && view.notice!==tr(view.blocked))history.append(node('p',view.notice));
+        button(bar(history),'分离为独立草稿','separate',view.separate,true).disabled=!!s.project.conflict;
+      }
       if(s.brief)history.append(node('h3',tr('一句话想法')),original('p',s.brief));
       summary(history);
       for(const q of state.clarifications){
@@ -443,6 +480,22 @@
     status.dataset.firstStatus='';status.dataset.noTranslate='';
     status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
     status.hidden=!status.textContent;host.append(status);
+    if(view.keywordConflict){
+      const {from,to,words,quotes}=view.keywordConflict;
+      const panel=node('section','','paper stack'),label=slot=>tr(slotNames[slots.indexOf(slot)]);
+      panel.dataset.firstKeywordConflict='';panel.setAttribute('role','alert');
+      panel.append(original('p',tr('first.keywordConflict',{slot:label(from),words:words.join(' / ')})));
+      for(const quote of quotes)panel.append(original('p',quote.text));
+      const actions=bar(panel);
+      button(actions,'first.moveQuotes','move-quotes',async()=>{
+        const next=state.lockedQuotes.map(q=>q.slot===from && quotes.some(item=>item.text===q.text)?{...q,slot:to}:q);
+        await view.setQuotes(next);
+      },true,{slot:label(to)});
+      button(actions,'返回调整原句','adjust-quotes',async()=>{
+        state.step='brief';view.expandQuotes=true;await h.persist();
+      });
+      host.append(panel);
+    }
     if(!adopted){
       const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
         onChange:id=>{s.profileId=id;h.persist();host.paintConnection?.();}});
@@ -579,6 +632,10 @@
         status.hidden=!status.textContent;update();
       },'idea');
       quotes(card);references(card);
+      if(view.expandQuotes){
+        card.querySelector('[data-first-field=quote]').closest('details').open=true;
+        view.expandQuotes=false;
+      }
       button(offlineActions(card),'试用样例','sample',()=>root.TAUI.openAddress('studio.html?tool=first-card-sample'));
       requestPanel(card,'first-card:brief','整理首卡想法');
       host.append(card);
@@ -666,6 +723,7 @@
         if(view.undo)button(actions,'整组撤销','undo',view.revert);
         button(actions,'整套采纳','adopt',async()=>{
           await view.fresh(view.fingerprint());
+          core().verifyDraft(state,view.draft().plans);
           await h.adoptBundle(s.creationBatchId);
           if(s.project.firstCard.delivery.adopted){view.keep();view.undo=null;}
         },true).disabled=!!view.diff;
@@ -729,9 +787,14 @@
   function mount(stage,s,h){
     if(entry){
       const next=entry;entry=null;
+      // The previous session may still be active until switchSession finishes.
+      // Do not expose its actions while resolving the requested link.
+      const pending=node('section','','ai-workbench');
+      pending.setAttribute('aria-busy','true');stage.replaceChildren(pending);
       Promise.resolve().then(()=>enter(next,h)).catch(error=>{
-        root.TAUI.toast(tr(error.message),{kind:'warning'});h.refresh();
-      });
+        root.TAUI.toast(tr(error.message),{kind:'warning'});
+      }).finally(()=>{if(pending.isConnected)h.refresh();});
+      return true;
     }
     const state=s.project?.firstCard;
     if(!state)return false;
@@ -748,13 +811,27 @@
     const host=node('section','','ai-workbench mode-create qv-first-card');
     host.dataset.firstCard='';
     stage.replaceChildren(host);
-    render(host,s,h,view);
-    h.mountSessionHistory(stage,s);
-    if(host.querySelector('[data-first-history]')){
-      for(const field of stage.querySelectorAll('.creation-sessions [data-digest]'))field.readOnly=true;
+    const show=()=>{
+      render(host,s,h,view);
+      h.mountSessionHistory(stage,s,{readOnly:readOnly(s)});
+    };
+    // Never flash another owner's text while checking a legacy batch. A full
+    // restore with no batch remains an archive, not a new draft.
+    const batch=store().idKey(s.creationBatchId);
+    if(batch!==undefined && !state.delivery.adopted && view.checkedBatch!==batch){
+      host.setAttribute('aria-busy','true');
+      view.checkOwnership().then(()=>{
+        if(!host.isConnected || !view.active())return;
+        host.removeAttribute('aria-busy');view.checkedBatch=batch;show();
+      }).catch(error=>{if(host.isConnected)host.textContent=tr(error.message);});
+    }else{
+      // Undo replaces the array but not its owner. Validate its new contents
+      // synchronously so the sidebar stays available when the commit returns.
+      if(batch!==undefined && !state.delivery.adopted && !view.validPair())view.blocked=mismatch;
+      show();
     }
     return true;
   }
-  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,
+  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,readOnly,
     paintConnection:()=>root.document?.querySelector?.('[data-first-card]')?.paintConnection?.()};
 })(globalThis);
