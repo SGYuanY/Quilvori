@@ -4,9 +4,9 @@ function createStudioBatches(ctx) {
     if(data().project?.status==='adopted')return continueProject(data());
     return generateCreation("");
   }
-  function creationPlans(batchId=data().creationBatchId) {
+  function creationPlans(batchId=data().creationBatchId,s=data()) {
     const order = Object.keys(AI().MODULES);
-    return data()
+    return s
       .plans.filter(
         (plan) =>
           root.TAStore.sameId(plan.batchId,batchId) &&
@@ -512,22 +512,29 @@ function createStudioBatches(ctx) {
     const s=data(),bundle=root.TACreationBundle,drafts=root.TAStudioDrafts;
     if(s.busy)return;
     const unlock=lockDraftForm();
+    let change;
     try{
+      change=await ctx.beginCommit?.(s);
       const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
       const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
       const {next,targets,draftWorks,receipt,members}=proposal;
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
-        recordChanges:true,draft:changes.length?changes:null});
+        recordChanges:true,draft:changes.length?changes:null,session:change?.prepare(next,receipt,members)});
       const applied=new Set(receipt.operations.map(op=>op.key));
       for(const plan of members){
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
         if(drafts.isWork(plan)){delete plan.draftRevision;delete plan.draftSaveError;}
       }
-      s.receipt=receipt;trackSelection(receipt.operations);bindAdoption(s,batchId);
-      status('整套草稿已采纳');persist();refresh();
-    }catch(error){UI().toast(UI().t(error.message),{kind:'error'});}
+      s.receipt=receipt;
+      if(change)finishCommit(s,change,'整套草稿已采纳');
+      else{trackSelection(receipt.operations);bindAdoption(s,batchId);status('整套草稿已采纳');}
+      refresh();
+    }catch(error){
+      if(error.code==='session-conflict')sessionError(ctx,s,change.meta,error);
+      else UI().toast(UI().t(error.message),{kind:'error'});
+    }
     finally{unlock();}
   }
   async function transferBundle(button){
@@ -558,7 +565,7 @@ function createStudioBatches(ctx) {
     }
     finally{button.disabled=false;}
   }
-  async function undoBundle(s){
+  async function undoBundle(s,change){
     const receipt=s.receipt,next=structuredClone(lib()),plans=structuredClone(receipt.bundle.plans);
     AI().undo(next,receipt);
     const changes=[];
@@ -566,11 +573,12 @@ function createStudioBatches(ctx) {
       const draft=root.TAStudioDrafts.onUndo(plan);
       if(draft){changes.push(draft);plan.draftRevision=draft.row.revision;}
     }
-    await UI().commitLibrary(next,[],false,changes.length?changes:null);
     const restored=new Map(plans.map(plan=>[root.TAStore.idKey(plan.id),plan]));
-    s.plans=s.plans.map(plan=>{
+    const pending=s.plans.map(plan=>{
       const key=root.TAStore.idKey(plan.id),copy=restored.get(key);restored.delete(key);return copy || plan;
     }).concat([...restored.values()]);
+    await UI().commitLibrary(next,[],false,changes.length?changes:null,{session:change?.prepare(next,receipt,[],pending)});
+    s.plans=pending;
   }
 
   return {
@@ -622,10 +630,11 @@ function noteAcceptance(meta,text){
     acceptedSummary:[...meta.memoryDigest.acceptedSummary,value],
   });
 }
-function bindAdoption(s,batchId){
+function bindAdoption(s,batchId,library=lib()){
   if(!s.project || !root.TAStore.sameId(batchId,s.creationBatchId))return;
-  const meta=s.project,{bound,names,status}=root.TACreationBundle.adoptions(lib(),creationPlans(batchId),meta.boundWorks);
+  const meta=s.project,{bound,names,status}=root.TACreationBundle.adoptions(library,creationPlans(batchId,s),meta.boundWorks);
   meta.boundWorks=bound;meta.status=status;
+  if(meta.firstCard)meta.firstCard=root.TAFirstCard.bind(meta.firstCard,bound,library,status==='adopted');
   if(meta.status==='adopted'){
     noteAcceptance(meta,names.join(' · '));
     if(!meta.renamed && names.length){meta.title=names.join(' · ');meta.renamed=true;}

@@ -254,6 +254,24 @@ const { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDra
 const SESSION_POINTER='quilvori.creation.active.v1';
 const sameChoice=(a,b)=>root.TAStore.idKey(a)===root.TAStore.idKey(b);
 const sessionSlot=s=>s.mode==='pair' && !s.continuing?'refineProject':'project';
+studioSession.beginCommit=async function(s,manual){
+  const ctx=studioSession,active=sessionGuard(s),slot=sessionSlot(s),meta=s[slot],epoch=ctx.historyEpoch;
+  const pending=flushPersist();
+  const guard=()=>active() && epoch===ctx.historyEpoch && pending===ctx.pendingSession && !ctx.persistTimer &&
+    sessionSlot(s)===slot && s[slot]===meta && !meta?.conflict && sessions().inLibrary(s);
+  if(await pending===false || !guard())throw Error('保存当前会话失败，请重试。');
+  if(!meta || !['create','pair'].includes(s.mode))return;
+  return sessions().transaction(s,slot,guard,{snapshot:snapshotSession,bind:bindAdoption,track:trackSelection,manual,
+    refine:(view,plan)=>view.continuing?noteAcceptance(view.project,plan.result.summary):markRefined(view,plan)});
+};
+function finishCommit(s,change,message,vars){
+  change?.finish();
+  if(!change?.durable)return status(message,vars);
+  s.status=message;s.statusVars=vars;delete s.failedRecordId;
+  saveSession(s);paintStatus();
+  sessions().remember(SESSION_POINTER,s,change.meta);
+  studioSession.historyPanel?.refresh(change.meta);
+}
 function hydratedPlans(s){
   const all=root.TAStudioDrafts.rehydrate(s.plans);
   if(!s.sessionOnly)return all;

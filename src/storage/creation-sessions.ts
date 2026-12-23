@@ -24,6 +24,7 @@
     id:string;
     libraryIdentity?:string;
     kind:Kind;
+    firstCard?:FirstCardState;
     status:Status;
     title:string;
     pinned:boolean;
@@ -61,6 +62,7 @@
       clearArchivedCreationSessions():Promise<string[]>;
     };
     TAUI:{state:{lib:Library}};
+    TAFirstCard:{normalize(value:unknown):FirstCardState;detach(state:FirstCardState):FirstCardState};
     TAWritingSourceSession?:{valid(list:unknown):boolean};
   };
   const store=()=>app.TAStore;
@@ -136,8 +138,10 @@
     const {characterId,bookId,statusId,regexIds}=boundWorks;
     ensure((characterId===null || id(characterId)) && (bookId===null || id(bookId)) &&
       (statusId===null || id(statusId)) && ids(regexIds));
+    ensure(row.firstCard===undefined || kind==='character');
+    const firstCard=row.firstCard===undefined?{}:{firstCard:app.TAFirstCard.normalize(row.firstCard)};
     return {id:key,...(libraryIdentity===undefined?{}:{libraryIdentity}),kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,
-      boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
+      ...firstCard,boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
   }
   // Detached excerpts retain their authored text, but never resolve a new
   // document just because its numeric ID or edition happens to match.
@@ -188,6 +192,7 @@
     session.libraryIdentity=owner;
     session.updatedAt=new Date(Date.parse(session.updatedAt)+1).toISOString();
     session.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
+    if(session.firstCard)session.firstCard=app.TAFirstCard.detach(session.firstCard);
     const form=session.drafts;
     if(object(form)){
       if(session.kind==='pair-refine')form.detachedTarget=true;
@@ -306,6 +311,6 @@
     if(session.blueprint)session.blueprint.owner=db().identity?.() ?? '';
     return {session,...currentWorks(session,library)};
   }
-  Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,save,list,summaries,get,remove,clearArchived,
+  Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,nextTime,save,list,summaries,get,remove,clearArchived,
     currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch}});
 })();

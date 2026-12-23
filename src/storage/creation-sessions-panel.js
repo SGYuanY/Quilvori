@@ -218,6 +218,73 @@
     s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});
     s.continuationMessages=s.pairMessages;
   }
+  // Build the post-commit view without changing the editor. Only the receipt
+  // owns the inverse metadata. Later edits to unrelated notes must survive Undo.
+  function transaction(s,slot,guard,{snapshot,bind,refine,track,manual}){
+    const meta=s[slot],expected=meta.stamp,libraryIdentity=owner();
+    const durable=!!root.TALibraryDB.database();
+    let projected,row;
+    function checkpoint(){
+      const {id,status,boundWorks,title,renamed,firstCard}=meta;
+      const prior={id,libraryIdentity,status,boundWorks,title,renamed};
+      if(firstCard)prior.firstCard={openings:firstCard.openings,delivery:firstCard.delivery};
+      return structuredClone(prior);
+    }
+    function prepare(next,receipt,members,restored){
+      if(!guard())throw Error('资料库已变化，请重新打开。');
+      const updated={...meta};
+      const applied=new Set(receipt.operations.map(op=>op.key));
+      const plans=restored ?? s.plans.map(plan=>{
+        if(!members.includes(plan))return plan;
+        const copy={...plan,operations:plan.operations.map(op=>applied.has(op.key)?{...op,applied:true}:op)};
+        if(root.TAStudioDrafts.isWork(plan)){delete copy.draftRevision;delete copy.draftSaveError;}
+        return copy;
+      });
+      projected={...s,[slot]:updated,plans};
+      if(manual && s.manualEdits[manual.key]===manual.value){
+        projected.manualEdits={...s.manualEdits};
+        delete projected.manualEdits[manual.key];
+      }
+      track(receipt.operations,!!restored,projected);
+      if(restored){
+        const before=receipt.sessionBefore;
+        if(before){
+          if(!same(before.id,meta.id) || before.libraryIdentity!==libraryIdentity)throw Error('资料库已变化，请重新打开。');
+          const {added,firstCard,...fields}=before;
+          Object.assign(updated,fields);
+          if(firstCard && updated.firstCard)updated.firstCard={...updated.firstCard,...firstCard};
+          if(added.length)updated.memoryDigest=core().extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:added}});
+        }else{
+          // Receipts saved by earlier versions contain only the affected note.
+          if(slot==='project')bind(projected,receipt.bundle?.batchId ?? receipt.draft?.batchId,next);
+          const note=receipt.sessionNote;
+          if(same(note?.id,meta.id))updated.memoryDigest=core().extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:[note.summary]}});
+          if(meta.kind==='pair-refine' && !plans.some(p=>p.task==='pair-review' &&
+            root.TAStore.idKey(p.pair?.cardId)===root.TAStore.idKey(s.pairSelection?.cardId) &&
+            root.TAStore.idKey(p.pair?.bookId)===root.TAStore.idKey(s.pairSelection?.bookId) && p.operations.some(op=>op.applied)))
+            updated.status='draft_ready';
+        }
+      }else{
+        const plan=members[0];
+        if(plan.task.startsWith('create:') && slot==='project')bind(projected,plan.batchId,next);
+        if(plan.task==='pair-review')refine(projected,plan);
+        if(updated.firstCard && s.continuing && ['edit','pair-review'].includes(plan.task))
+          updated.firstCard=root.TAFirstCard.bind(updated.firstCard,updated.boundWorks,next,true);
+        receipt.sessionBefore={...checkpoint(),added:updated.memoryDigest.acceptedSummary.filter(line=>!meta.memoryDigest.acceptedSummary.includes(line))};
+      }
+      row=snapshot(projected,updated);
+      if(!durable)return;
+      row.updatedAt=core().nextTime(meta.updatedAt);
+      return {row,expected,libraryIdentity,guard};
+    }
+    function finish(){
+      Object.assign(meta,projected[slot]);
+      if(durable)meta.stamp=meta.updatedAt=row.updatedAt;
+      for(const key of ['selection','selectionSource','continuationForm','continuationMessages','manualEdits'])
+        if(Object.hasOwn(projected,key))s[key]=projected[key];
+    }
+    return {prepare,finish,durable,meta};
+  }
   function resultMatches(s,target){
     if(!target)return true;
     const found=root.TAStore.byId(s.plans,target.planId),key=root.TAStore.idKey;
@@ -431,5 +498,5 @@
   }
   root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
-    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,captureReview,resultMatches};
+    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,captureReview,resultMatches,transaction};
 })(globalThis);
