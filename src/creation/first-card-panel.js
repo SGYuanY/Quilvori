@@ -51,11 +51,11 @@
     const locked=field=>actor.locked || actor.lockedFields?.includes(field) || card.lockedFields?.includes(field);
     const result=draft.firstCard.openings.map(({id,slot},i)=>{
       const text=i?card.alternate_greetings[i-1]:card.first_mes;
-      return {slot,label:i?'第二段开场':'主开场',text,locked:locked(i?'alternate_greetings':'first_mes'),
+      return {slot,label:i?'第二段开场':'主开场',text,primary:true,locked:locked(i?'alternate_greetings':'first_mes'),
         target:{openingId:id,revision:core().revision(text)}};
     });
     entries.forEach(({id,content,comment,keys,locked},i)=>result.push({
-      slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,
+      slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
       locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
       target:{entryId:id,revision:core().revision(content)},
     }));
@@ -157,6 +157,24 @@
       view.undo=before?{before,stamp:fingerprint()}:null;
       view.diff=view.editor=null;
     }
+    async function setQuotes(lockedQuotes){
+      const state=meta.firstCard,previous=state.lockedQuotes;
+      const next=core().normalize({...state,lockedQuotes}).lockedQuotes;
+      await fresh(fingerprint());
+      check(state===meta.firstCard && state.lockedQuotes===previous);
+      // persist snapshots the live session into the tab cache before its
+      // revision-checked database write. Roll both back on a failed save.
+      state.lockedQuotes=next;
+      try{
+        check(await h.persist()!==false,conflict,'session-conflict');
+      }catch(error){
+        state.lockedQuotes=previous;
+        if(h.data()===s)h.saveSession?.(s);
+        throw error;
+      }
+      view.undo=null;
+      view.keep();
+    }
     function edit(slot){
       const item=passages(draft()).find(p=>p.slot===slot);
       check(item && !item.locked,'只读锁已开启','locked');
@@ -242,7 +260,7 @@
         }
       }
     }
-    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,
+    return Object.assign(view,{draft,edit,material,inspect,request,fresh,fingerprint,setQuotes,
       stop:()=>h.ctx.controller?.abort(),
       async sample(){await commit(offline(h.lib(),s.brief,meta.firstCard,s.creationBatchId),fingerprint());},
       previewManual(){
@@ -340,6 +358,7 @@
     function bar(parent){
       const row=node('div','','row');parent.append(row);return row;
     }
+    host.paintConnection=null;
     host.replaceChildren();
     const top=bar(host);
     top.append(node('h2',tr('我的第一张角色卡')));
@@ -359,7 +378,7 @@
     status.hidden=!status.textContent;host.append(status);
     if(!adopted){
       const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
-        onChange:id=>{s.profileId=id;h.persist();paint();}});
+        onChange:id=>{s.profileId=id;h.persist();host.paintConnection?.();}});
       connection.append(picker);
       const usage=node('strong',tr('first.requests',{used:budget.usedRequests,max:budget.maxRequests}));
       usage.dataset.firstRequests='';connection.append(usage);
@@ -370,11 +389,20 @@
         for(const el of host.querySelectorAll('button'))if(el!==stop)el.disabled=true;
         return;
       }
-      if(!root.NIJANModel.configured(s.profileId)){
-        connection.append(node('span',tr('离线模式。可试用样例或手改，连接并解锁模型后可继续。'),'help'));
-        button(connection,'模型配置','settings',()=>root.TAUI.openSettings());
-        button(connection,'刷新模型状态','refresh',()=>{});
-      }
+      const offline=node('div','','row');
+      offline.append(node('span',tr('离线模式。可试用样例或手改，连接并解锁模型后可继续。'),'help'));
+      button(offline,'模型配置','settings',()=>root.TAUI.openSettings());
+      button(offline,'刷新模型状态','refresh',()=>{});
+      // Only update model controls. Replacing the wizard here would discard
+      // focus, selections and uncommitted quote text on credential events.
+      host.paintConnection=()=>{
+        if(!host.isConnected || s.busy || h.data()!==s)return;
+        root.TAProfilePicker.refresh(picker,s.profileId);
+        if(root.NIJANModel.configured(s.profileId))offline.remove();
+        else if(!offline.parentNode)connection.append(offline);
+        estimate?.();
+      };
+      host.paintConnection();
       if(budget.outcomeUnknown){
         const paused=bar(host);paused.append(node('strong',tr(unknown)));
         if(budget.usedRequests<budget.maxRequests)button(paused,'我知道可能已计费，允许再次请求','acknowledge',async()=>{
@@ -385,14 +413,19 @@
     }
 
     function requestPanel(parent,task,label){
-      if(!root.NIJANModel.configured(s.profileId))return;
       const panel=node('section','','qv-first-budget'),scope=original('p',''),counts=node('p','','help');
       panel.dataset.firstBudget='';
+      if(task==='first-card:revise'){
+        const editor=view.editor;
+        field(panel,'只改这里的要求',editor.instruction,value=>{editor.instruction=value;estimate?.();},'instruction',2);
+      }
       const details=fold('查看本次发送的原文'),body=original('p','');
       details.append(body);panel.append(scope,counts,details);
       const send=button(panel,label,'send',()=>view.request(task,paint),true);
       estimate=()=>{
         send.disabled=true;
+        if(!root.NIJANModel.configured(s.profileId)){panel.remove();return;}
+        if(!panel.parentNode)parent.append(panel);
         try{
           const info=view.inspect(task);
           if(!info)throw Error('模型配置已失效');
@@ -404,7 +437,7 @@
             (task==='first-card:brief' && !s.brief.trim()) || (task==='first-card:revise' && !view.editor?.instruction.trim());
         }catch(error){scope.textContent=tr(error.message);counts.textContent=body.textContent='';}
       };
-      estimate();parent.append(panel);
+      estimate();
     }
     function quotes(parent,passage){
       const section=fold('锁定原句'),list=state.lockedQuotes;
@@ -412,10 +445,7 @@
         if(passage && q.slot!==passage.slot)continue;
         const row=bar(section);
         row.append(node('strong',tr(slotNames[slots.indexOf(q.slot)])),original('span',q.text));
-        button(row,'解锁原句','unlock-quote',async()=>{
-          await view.fresh(view.fingerprint());
-          list.splice(list.indexOf(q),1);view.keep();await h.persist();
-        });
+        button(row,'解锁原句','unlock-quote',()=>view.setQuotes(list.filter(item=>item!==q)));
       }
       const place=node('select');place.setAttribute('aria-label',tr('放入位置'));place.dataset.firstSlot='';
       if(!passage){
@@ -428,9 +458,7 @@
       button(section,'锁定原句','add-quote',async()=>{
         const text=area.value,slot=passage?.slot ?? place.value;
         check(text.trim() && (!passage || passage.text.includes(text)),'请填写原句，改稿时原句必须在选中段落内。');
-        await view.fresh(view.fingerprint());
-        if(!list.some(q=>q.slot===slot && q.text===text))list.push({slot,text});
-        view.keep();await h.persist();
+        if(!list.some(q=>q.slot===slot && q.text===text))await view.setQuotes([...list,{slot,text}]);
       });
       parent.append(section);
     }
@@ -535,10 +563,7 @@
         button(controls,'取消','cancel',view.keep);
         button(controls,'对照修改','compare',view.previewManual,true);
         quotes(panel,editor);
-        if(root.NIJANModel.configured(s.profileId)){
-          field(panel,'只改这里的要求',editor.instruction,value=>{editor.instruction=value;estimate?.();},'instruction',2);
-          requestPanel(panel,'first-card:revise','局部修改首卡');
-        }
+        requestPanel(panel,'first-card:revise','局部修改首卡');
       }
       parent.append(panel);
       panel.scrollIntoView?.({block:'nearest'});
@@ -574,25 +599,29 @@
       }
       if(view.editor && !adopted)revision(host);
       const grid=node('section','','qv-first-pair'),details=fold('查看原文和关键词触发预览');
-      const items=adopted ? state.openings.map((o,i)=>({slot:o.slot,label:slotNames[i],
-        text:i?card.alternate_greetings?.[i-1]:card.first_mes})).concat(
+      const greetings=[card.first_mes,...card.alternate_greetings ?? []];
+      const items=adopted ? state.openings.map((o,i)=>({slot:o.slot,label:slotNames[i],primary:true,text:greetings[i]})).concat(
         state.brief.locations.flatMap((place,i)=>{
           const row=store().byId(book.entries,place.entryId);
-          return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys}]:[];
+          return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys,
+            primary:true,openingIndex:i}]:[];
         }),['description','personality','scenario'].map(slot=>({slot,label:root.NIJANAI.CARD_FIELDS[slot],text:card[slot]})))
         : passages(draft);
-      for(const [i,item] of items.entries()){
+      for(const item of items){
         const piece=node('article','','paper');piece.dataset.firstPassage=item.slot;
         const line=bar(piece);line.append(node('strong',tr(item.label)));
         if(item.comment)line.append(original('b',item.comment));
         if(!adopted && !item.locked)button(line,'修改这里','edit',()=>view.edit(item.slot));
         if(item.locked)line.append(node('span',tr('只读锁已开启'),'tag'));
         piece.append(original('p',item.text || ''));
-        if(item.keys){
-          const hits=item.keys.filter(k=>items[i-2].text?.toLowerCase().includes(k.trim().toLowerCase()));
-          piece.append(original('small',tr(hits.length?'命中关键词':'主关键词未命中')+' · '+(hits.length?hits:item.keys).join(' / ')));
+        if(item.openingIndex!==undefined){
+          const opening=(greetings[item.openingIndex] ?? '').toLowerCase();
+          const keys=(item.keys ?? []).map(k=>String(k ?? '').trim()).filter(Boolean);
+          const hits=keys.filter(k=>opening.includes(k.toLowerCase()));
+          const label=tr(hits.length?'命中关键词':'主关键词未命中');
+          piece.append(original('small',keys.length?label+' · '+(hits.length?hits:keys).join(' / '):label));
         }
-        (i<4?grid:details).append(piece);
+        (item.primary?grid:details).append(piece);
       }
       details.append(original('p',s.brief));
       for(const q of state.lockedQuotes)details.append(original('p',tr('锁定原句')+' · '+q.text));
@@ -647,5 +676,6 @@
     h.mountSessionHistory(stage,s);
     return true;
   }
-  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages};
+  root.TAFirstCardPanel={queueEntry,resumeLink,launchers,mount,session,passages,
+    paintConnection:()=>root.document?.querySelector?.('[data-first-card]')?.paintConnection?.()};
 })(globalThis);

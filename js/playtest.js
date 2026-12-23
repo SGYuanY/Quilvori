@@ -1376,10 +1376,14 @@
       opt(target,'book',tr('世界书')+' · '+book.name,true);
       for(const entry of book.entries)opt(target,'entry:'+entry.id,entry.comment || String(entry.id),true);
     }
-    function returnTo(choice,inspection){
+    async function returnTo(choice,inspection){
       if(job || saving)return;
-      persist();
-      return root.TASearch.open(core.editTarget(session,choice,inspection));
+      try{
+        if(!session)throw Error('playtest.missing');
+        const target=core.editTarget(session,choice,inspection);
+        persist();
+        await root.TASearch.open(target);
+      }catch(error){errorToast(error);}
     }
     const revise=action('revise',tr('返回修改'),()=>{
       if(job || saving)return;
@@ -1443,7 +1447,7 @@
       }
     }
     function drawEntries(){
-      items.replaceChildren();if(!activation.open || !displayed)return;
+      items.replaceChildren();if(!activation.open || !displayed || !session)return;
       items.append(el('p',tr('assembler.budgetUsed',{used:displayed.budgetUsed,limit:displayed.limit}),'help'));
       const rows=displayed.entries,sourceBook={bookId:displayed.bookId ?? (view==='sent'?session.turns.at(-1)?.bookId:session.bookId)};
       function group(key,title,list){
@@ -1468,7 +1472,7 @@
             }
             if(item.verify.length)line.append(el('small',tr('需在 SillyTavern 验证')+' · '+item.verify.map(v=>tr(v)).join(', ')));
             const edit=action('return-entry',tr('返回修改'),()=>returnTo('entry:'+item.id,sourceBook));
-            edit.disabled=!!job || saving;line.append(edit);section.append(line);
+            edit.disabled=!!job || saving || sourceBook.bookId==null;line.append(edit);section.append(line);
           }
           if(index<list.length)section.append(more);
         }

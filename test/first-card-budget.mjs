@@ -45,6 +45,13 @@ function desktop(){
       await input('[data-first-field="manual"]','Rainbell Pharmacy · 手改第二段');
       await click(action('compare'));await shown(action('apply'));await click(action('apply'));
       await wait(q=>document.querySelector(q)?.innerText.includes('手改第二段'),'manual greeting',passage);
+      await shown(action('undo'));
+      await click(passage+' button');await input('[data-first-field="quote"]','手改第二段');
+      await click(action('add-quote'));
+      await wait(()=>!document.querySelector('[data-first-editor]'),'quote saved');
+      assert.equal(await run(()=>!!document.querySelector('[data-first-action="undo"]')),false);
+      await click(passage+' button');await click(action('unlock-quote'));
+      await wait(()=>!document.querySelector('[data-first-editor]'),'quote removed');
       await click(action('copy'));
       await wait(id=>document.querySelector('[data-first-action="adopt"]') &&
         document.querySelector('.creation-sessions').dataset.sessionId!==id,'independent copy',before);
@@ -57,6 +64,20 @@ function desktop(){
       await click(action('adopt'));await shown(action('playtest'));
       assert.ok(await run(()=>TAUI.state.lib.characters.some(c=>c.alternate_greetings?.[0]?.includes('手改第二段') &&
         TAStore.byId(TAUI.state.lib.worldBooks,c.embeddedBookId)?.entries.length===2)));
+      const preview=await run(()=>{
+        const lib=TAUI.state.lib,card=lib.characters.find(c=>c.alternate_greetings?.[0]?.includes('手改第二段'));
+        const book=TAStore.byId(lib.worldBooks,card.embeddedBookId),original=book.entries;
+        const inspect=keys=>{
+          book.entries=[{...original[1],keys}];TAUI.renderStage();
+          const place=document.querySelector('[data-first-passage="entries[1].content"]');
+          const background=document.querySelector('[data-first-passage="description"]');
+          return [place.querySelector('small').textContent.startsWith(TAUI.t('命中关键词')),
+            !!place.closest('.qv-first-pair'),!!background.closest('details')];
+        };
+        try{return [inspect(['  手改第二段 ']),inspect(['','   ','missing'])];}
+        finally{book.entries=original;TAUI.renderStage();}
+      });
+      assert.deepEqual(preview,[[true,true,true],[false,true,true]]);
       await click(action('undo'));await ready();
       assert.ok(await run(()=>!TAUI.state.lib.characters.some(c=>c.alternate_greetings?.[0]?.includes('手改第二段'))));
       await click(action('adopt'));await shown(action('playtest'));await click(action('playtest'));
@@ -73,6 +94,29 @@ function desktop(){
       const entryId=await run(()=>document.querySelector('[data-playtest-group="skipped"] [data-playtest-hit]').dataset.playtestHit);
       await click('[data-playtest-group="skipped"] [data-playtest-action="return-entry"]');
       await wait(id=>TAUI.state.route==='lore' && TAStore.sameId(TAUI.state.sel.entry,id),'skipped entry',entryId);
+      const returns=await run(async()=>{
+        const lib=TAUI.state.lib,card=lib.characters.find(c=>c.alternate_greetings?.[0]?.includes('手改第二段'));
+        const base=TAPlaytest.appendUser(TAPlaytest.createSession({bookId:card.embeddedBookId},card),'Hello');
+        const cached=TAPlaytest.finishTurn(base,TAPlaytest.buildTurn(base,lib),'Reply');
+        delete cached.lastInspection.bookId;
+        cached.bookId=cached.turns[0].bookId=null;
+        TAPlaytestPanel.reset();
+        sessionStorage.setItem('quilvori-playtest.v1',JSON.stringify({session:cached}));
+        const toast=TAUI.toast,validate=TAPlaytest.validSession,notes=[];
+        let live;
+        try{
+          TAPlaytest.validSession=s=>{live=s;return validate(s);};
+          TAUI.go('studio');
+          const entry=document.querySelector('[data-playtest-action="return-entry"]');
+          const greeting=document.querySelector('[data-playtest-action="return-opening"]');
+          TAUI.toast=(text,options)=>notes.push([text===TAUI.t('playtest.missing'),options.kind]);
+          // A queued handler can still run after its target disappears.
+          live.cardId=null;
+          await entry.onclick();await greeting.onclick();
+          return [entry.disabled,notes];
+        }finally{TAPlaytest.validSession=validate;TAUI.toast=toast;TAPlaytestPanel.reset();}
+      });
+      assert.deepEqual(returns,[true,[[true,'error'],[true,'error']]]);
       console.log('Offline home sample, scoped edit, copy, resume, bundle adoption/undo and exact playtest returns passed.');
 
       const install=()=>run(async()=>{
@@ -80,6 +124,9 @@ function desktop(){
         window.calls=[];
         window.fetch=async(url,{body})=>{
           if(url!=='https://first-card.invalid/v1/chat/completions')throw Error('Unexpected request');
+          const stop=document.querySelector('[data-first-action="stop"]');
+          window.dispatchEvent(new Event('quilvori-credential-status'));
+          if(!stop?.isConnected || stop.disabled)throw Error('Connection event replaced the running request');
           const {model,messages}=JSON.parse(body),data=JSON.parse(messages[1].content);
           calls.push({model,data});
           const {brief,candidate}=TAFirstCardSample.ferry(false);
@@ -106,6 +153,23 @@ function desktop(){
       await shown('[data-first-field="idea"]');
       await input('[data-first-field="idea"]','想写渡口与药铺，加入掷骰');
       assert.ok(await run(()=>document.querySelector('[data-first-status]').innerText.includes(TAUI.t('目前只能生成故事草稿，变量、库存、掷骰和演出不会自动运行。'))));
+      const budgets=await run(async()=>{
+        const idea=document.querySelector('[data-first-field="idea"]');
+        idea.focus();idea.setSelectionRange(2,5);
+        const disabled=()=>document.querySelector('[data-first-action="send"]')?.disabled;
+        NIJANModel.save({contextWindow:1024});NIJANStudio.paintConnection();
+        const small=disabled(),budget=document.querySelector('[data-first-budget]');
+        const prior=budget.textContent;
+        NIJANModel.save({model:'updated-model',contextWindow:32768});window.dispatchEvent(new Event('quilvori-credential-status'));
+        const large=disabled(),updated=prior!==budget.textContent && budget.textContent.includes('updated-model') &&
+          document.querySelector('[data-first-card] [data-profile-id]').textContent.includes('updated-model');
+        NIJANModel.save({model:''});NIJANStudio.paintConnection();
+        const offline=!!document.querySelector('[data-first-action="settings"]') && disabled()===undefined;
+        NIJANModel.save({model:'alpha',contextWindow:32768});await NIJANModel.flushCredentials();
+        window.dispatchEvent(new Event('quilvori-credential-status'));
+        return [small,large,updated,offline,disabled(),idea===document.activeElement,idea.value,idea.selectionStart,idea.selectionEnd];
+      });
+      assert.deepEqual(budgets,[true,false,true,true,false,true,'想写渡口与药铺，加入掷骰',2,5]);
       await click('[data-first-source]');await shown(action('remove-source'));
       await run(()=>{document.querySelector('[data-first-slot]').value='description';});
       await input('[data-first-field="quote"]','林秋在河街');
@@ -122,6 +186,16 @@ function desktop(){
       assert.equal(await run(()=>calls[0].data.answers[0].answer),'午夜');
       assert.deepEqual(await run(()=>calls[0].data.lockedQuotes),[{slot:'description',text:'林秋在河街'}]);
       await click(passage+' button');await input('[data-first-field="instruction"]','只改这一段');
+      await input('[data-first-field="manual"]','尚未采纳的手改');
+      assert.deepEqual(await run(()=>{
+        const field=key=>document.querySelector('[data-first-field="'+key+'"]');
+        const manual=field('manual');manual.focus();
+        NIJANModel.save({contextWindow:1024});NIJANStudio.paintConnection();
+        const disabled=document.querySelector('[data-first-action="send"]').disabled;
+        NIJANModel.save({contextWindow:32768});NIJANStudio.paintConnection();
+        return [disabled,document.querySelector('[data-first-action="send"]').disabled,manual===document.activeElement,
+          field('manual').value,field('instruction').value];
+      }),[true,false,true,'尚未采纳的手改','只改这一段']);
       await run(id=>{
         const field=document.querySelector('[data-first-card] [data-profile-id]');
         field.value=id;field.dispatchEvent(new Event('change',{bubbles:true}));
@@ -160,7 +234,7 @@ function source(name){return readFileSync(new URL('../js/'+name+'.js',import.met
 function unitTests(){
   const scripts=['prompt-presets','formats','store','context-tools','story-rules','story-turn','png','st-bundle','st-sync-merge',
     'personas','context-assembler','playtest','entry-impact','library-actions','creation','creation-output','writing-references',
-    'work-outcomes','creative-batch','record-edits','pair-review','authoring-preview','ai-tasks','studio-drafts','model-providers','model']
+    'work-outcomes','creative-batch','record-edits','pair-review','authoring-preview','organize','ai-tasks','studio-drafts','model-providers','model']
     .map(name=>new vm.Script(source(name),{filename:name+'.js'}));
   const plain=value=>JSON.parse(JSON.stringify(value));
   const json=(value,status=200)=>Response.json(value,{status});
@@ -217,6 +291,103 @@ function unitTests(){
     assert.ok(report.fits && report.uncertainWindow);assert.equal(report.status,'uncertain');
     assert.equal(p.outlineBatch(12,true),3);
     assert.equal(p.checkRequestBudget({body:{text:'江'.repeat(9000),max_completion_tokens:2048},protocol:'chat',task:'first-card:brief'}).fits,false);
+  });
+
+  function nativeReply(protocol,text){
+    if(protocol==='responses')return json({status:'completed',output_text:text});
+    if(protocol==='gemini')return json({candidates:[{content:{parts:[{text}]},finishReason:'STOP'}]});
+    if(protocol==='anthropic')return json({content:[{type:'text',text}],stop_reason:'end_turn'});
+    return json({choices:[{message:{content:text},finish_reason:'stop'}]});
+  }
+  const png=size=>{
+    const bytes=Buffer.alloc(size,17);
+    bytes.write('89504e470d0a1a0a',0,'hex');
+    return {type:'image',mimeType:'image/png',data:bytes.toString('base64')};
+  };
+  for(const protocol of ['chat','responses','gemini','anthropic']){
+    test(protocol+' budgets images once per block without counting Base64 or dropping real text',async()=>{
+      const config={...known,protocol,contextWindow:128000};
+      const {root,model,provider}=fixture(config),image=png(450*1024);
+      const messages=(pic,text='Describe')=>[{role:'user',content:[pic,{type:'text',text}]}];
+      const inspect=pic=>{
+        const body=provider.transportBody(protocol,messages(pic),model.load(),{task:'vision:prompt',reasoningEffort:'auto'});
+        const payload=JSON.stringify(body);
+        const report=provider.checkRequestBudget({protocol,body,payload,capabilities:{context:128000}});
+        assert.equal(JSON.stringify(body),payload);
+        assert.equal(provider.checkRequestBudget({protocol,body,measuredInputTokens:77}).inputTokens,77);
+        return report;
+      };
+      const tiny=inspect(png(24)),large=inspect(image);
+      assert.ok(large.fits && large.inputTokens>=1600 && large.inputTokens<2200);
+      assert.equal(large.inputTokens,tiny.inputTokens);
+      const authored='data:image/png;base64,'+image.data;
+      const textBody=provider.transportBody(protocol,[{role:'user',content:authored}],model.load(),
+        {task:'vision:prompt',reasoningEffort:'auto'});
+      assert.equal(provider.checkRequestBudget({protocol,body:textBody,capabilities:{context:128000}}).fits,false);
+      const sent=[];
+      root.fetch=async(_url,{body})=>{
+        sent.push(body);
+        return nativeReply(protocol,'{"description":"A blue coat"}');
+      };
+      for(const contextWindow of [128000,0]){
+        model.save({contextWindow});
+        let report;
+        const opts={onAttempt:(_,budget)=>{report=budget;}};
+        await model.complete(messages(image),{...opts,task:'vision:prompt'});
+        assert.equal(report.inputTokens,large.inputTokens);
+        assert.equal(report.uncertainWindow,!contextWindow);
+        const result=await model.runTask('vision:card',{fields:['description']},{...opts,images:[image,image]});
+        assert.equal(result.description,'A blue coat');
+        assert.ok(report.inputTokens>=3200 && report.inputTokens<6000);
+        assert.ok(sent.at(-1).includes(image.data));
+      }
+      model.save({contextWindow:128000});
+      await assert.rejects(model.complete(messages(image,'字'.repeat(95000)),{task:'vision:prompt'}),{code:'budget-exceeded'});
+      assert.equal(sent.length,4);
+    });
+  }
+
+  test('unknown legacy windows preserve the wire limit while known windows and downgraded requests still pause',async()=>{
+    const {model,root,provider}=fixture({...known,contextWindow:0});
+    const sourceText='港'.repeat(95000),card={id:0,name:'Mara',description:sourceText};
+    const pair={...root.TAPairReview.manuscripts(card,{id:0,name:'Port',entries:[]},null),intent:'advice'};
+    let calls=0;
+    for(const [task,input,result] of [
+      ['pair-review',pair,{summary:'OK',suggestions:[]}],
+      ['extract:lore',{sourceText,character:false,world:true},{entries:[{comment:'Port',content:'Harbor',keys:['port']}]}],
+    ]){
+      root.fetch=async(_url,{body})=>{calls++;assert.ok(body.includes(sourceText));return reply(result);};
+      model.save({contextWindow:0});
+      const report=model.inspectRequestBudget(task,input);
+      assert.ok(report.fits && report.uncertainWindow && report.inputTokens>131072);
+      assert.equal(report.status,'uncertain');
+      await model.runTask(task,input);
+      if(task==='pair-review')await assert.rejects(model.runTask(task,{...pair,instruction:'"'.repeat(140000)}),/pair.tooLarge/);
+      model.save({contextWindow:64000});
+      await assert.rejects(model.runTask(task,input),{code:'budget-exceeded'});
+    }
+    assert.equal(calls,2);
+    for(const task of ['first-card:brief','world-blueprint:outline','pair-review']){
+      const body={text:sourceText,...task==='pair-review'?{}:{max_completion_tokens:1024}};
+      const report=provider.checkRequestBudget({task,protocol:'chat',body,previousOutputCap:1024});
+      assert.equal(report.fits,false);
+      assert.equal(report.outputCapOmitted,task==='pair-review');
+    }
+  });
+
+  test('a 4096-token connection test can run at high effort without relaxing ordinary task checks',async()=>{
+    for(const protocol of ['chat','responses','gemini','anthropic']){
+      const {model,root}=fixture({...known,protocol,reasoningEffort:'xhigh',contextWindow:4096});
+      let calls=0;
+      root.fetch=async(_url,{body})=>{
+        calls++;
+        if(protocol==='anthropic')assert.ok(JSON.parse(body).max_tokens<4096);
+        return nativeReply(protocol,'OK');
+      };
+      assert.equal(await model.testMessage('Ping'),'OK');
+      await assert.rejects(model.complete([{role:'user',content:'Ping'}],{task:'edit'}),{code:'budget-exceeded'});
+      assert.equal(calls,1);
+    }
   });
 
   test('final wire payload matches inspection, profile switching is local, and only the reviewed second greeting changes',async()=>{
@@ -441,6 +612,40 @@ function unitTests(){
     assert.equal(calls[1].lockedQuotes[0].text,'三年药');
     assert.doesNotMatch(JSON.stringify(calls),/entryId|firstCard|library|budget|delivery|draftrev/);
     assert.match(root.TAFirstCard.notice(s.project.firstCard),/库存/);
+  });
+
+  test('locked quotes validate before saving and roll back on both a conflict and a write exception',async()=>{
+    const {view,h,s,saved}=wizard(fixture(null));
+    const state=s.project.firstCard,original=state.lockedQuotes;
+    const slot='description',valid={slot,text:card(view.draft()).description};
+    for(const text of ['data:image/png;base64,abc','a\u0000b','\ufffd']){
+      await assert.rejects(view.setQuotes([{slot,text}]),{code:'invalid-session'});
+      assert.equal(state.lockedQuotes,original);assert.equal(original.length,0);
+    }
+    assert.equal(saved.length,0);
+    await view.setQuotes([valid]);assert.deepEqual(plain(state.lockedQuotes),[valid]);
+    const prior=state.lockedQuotes;
+    let cached;
+    h.saveSession=state=>{cached=plain(state.project.firstCard.lockedQuotes);};
+    for(const failure of [()=>false,()=>{throw Error('storage');}]){
+      h.persist=()=>{h.saveSession(s);return failure();};
+      await assert.rejects(view.setQuotes([]));
+      assert.equal(state.lockedQuotes,prior);assert.deepEqual(cached,[valid]);
+    }
+  });
+
+  test('changing a quote clears the old group undo only after a successful save',async()=>{
+    const {view,h}=wizard(fixture(null));
+    const save=h.persist;
+    for(const list of [[{slot:'description',text:card(view.draft()).description}],[]]){
+      edit(view);view.editor.manual+=changed;view.previewManual();await view.apply();
+      const undo=view.undo;assert.ok(undo);
+      h.persist=()=>false;
+      await assert.rejects(view.setQuotes(list));assert.equal(view.undo,undo);
+      h.persist=save;
+      await view.setQuotes(list);
+      assert.equal(view.undo,null);assert.deepEqual(plain(view.draft().firstCard.lockedQuotes),list);
+    }
   });
 
   test('offline home sample and manual copy remain independent, including session ID zero',async()=>{

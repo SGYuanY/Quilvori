@@ -978,7 +978,12 @@
         item.every(kind=>kind==='character' || kind==='world');
       workRecord[key]=kinds ? [...item] : safeMetadata(item);
     }
-    const info=capabilities(profile.id), outputLimit=tokenLimit(info.maxTokens);
+    const info=capabilities(profile.id),windowSize=info.manual || info.context;
+    let outputLimit=tokenLimit(info.maxTokens);
+    // Claude requires an explicit cap even for a connection probe. Keep its
+    // actual completion (including thinking) inside a small known window.
+    if(config.protocol==='anthropic' && (opts.task || 'test')==='test' && windowSize)
+      outputLimit=Math.min(outputLimit || Infinity,Math.max(1,Math.floor(windowSize/2)));
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     checkConnection(expected,true);

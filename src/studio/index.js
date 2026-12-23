@@ -3,6 +3,7 @@ function createStudioControls(ctx) {
   const referencePanels = new WeakMap();
   function paintConnection() {
     root.TAPlaytestPanel?.paintConnection();
+    root.TAFirstCardPanel?.paintConnection?.();
     const select = document.getElementById("studio-profile");
     if (!select) return;
     const api = root.NIJANModel, status = api.credentialStatus();

@@ -1432,6 +1432,43 @@ var TAModelProviders;
         }
         return Math.ceil(units);
     }
+    // Only replace native image blocks, never a similar-looking string in
+    // authored text. The wire object and the payload sent to the provider stay intact.
+    function estimateInput({ body, payload, protocol }) {
+        const turns = protocol === 'gemini' ? body.contents : protocol === 'responses' ? body.input : body.messages;
+        const images = new Map();
+        if (Array.isArray(turns))
+            for (const turn of turns) {
+                const parts = protocol === 'gemini' ? turn?.parts : turn?.content;
+                if (!Array.isArray(parts))
+                    continue;
+                for (const part of parts) {
+                    if (protocol === 'gemini' && part?.inlineData?.mimeType?.startsWith('image/')) {
+                        images.set(part, { ...part, inlineData: { ...part.inlineData, data: '' } });
+                    }
+                    else if (protocol === 'anthropic' && part?.type === 'image' && part.source?.type === 'base64') {
+                        images.set(part, { ...part, source: { ...part.source, data: '' } });
+                    }
+                    else if (part?.type === 'image_url' || part?.type === 'input_image') {
+                        const url = part.type === 'input_image' ? part.image_url : part.image_url?.url;
+                        const prefix = typeof url === 'string' && /^data:image\/[\w.+-]+;base64,/i.exec(url)?.[0];
+                        if (prefix)
+                            images.set(part, { ...part, image_url: part.type === 'input_image' ? prefix : { ...part.image_url, url: prefix } });
+                    }
+                }
+            }
+        if (!images.size)
+            return estimatePayload(payload ?? JSON.stringify(body));
+        let count = 0;
+        const envelope = JSON.stringify(body, (_key, value) => {
+            const image = typeof value === 'object' && images.get(value);
+            if (!image)
+                return value;
+            count++;
+            return image;
+        });
+        return estimatePayload(envelope) + count * 1600;
+    }
     const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
     function outlineBatch(count, unknown = false) {
         return unknown ? Math.min(count, 3) : Math.floor(count / 2);
@@ -1446,7 +1483,7 @@ var TAModelProviders;
         const measured = Number.isSafeInteger(measuredInputTokens) && Number(measuredInputTokens) >= 0;
         // A measurement covers the entire input. The fallback counts the complete
         // serialized envelope exactly once, including escaping and system prompts.
-        const inputTokens = measured ? measuredInputTokens : estimatePayload(request.payload ?? JSON.stringify(body));
+        const inputTokens = measured ? measuredInputTokens : estimateInput(request);
         const generation = body.generationConfig;
         const outputCap = positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
             body.max_completion_tokens ?? body.max_tokens);
@@ -1454,8 +1491,9 @@ var TAModelProviders;
         const outputCapOmitted = !outputCap && (scoped || !!previousOutputCap);
         const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
         const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
+        const effortReserve = reserves[effort] ?? (scoped ? 1024 : 512);
         const thinking = protocol === 'anthropic' ? positive(body.thinking?.budget_tokens) :
-            reserves[effort] ?? (scoped ? 1024 : 512);
+            task === 'test' ? Math.min(effortReserve, 512) : effortReserve;
         const minimum = task === 'first-card:draft' || task === 'world-blueprint:entry' ? 4096 :
             task === 'first-card:brief' || task === 'world-blueprint:outline' ? 1536 : task === 'test' ? 256 : 1024;
         // A provider's explicit completion cap covers reasoning too. After a
@@ -1468,12 +1506,12 @@ var TAModelProviders;
         const totalTokens = inputTokens + reservedTokens + safetyTokens;
         const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
         const uncertainWindow = !contextWindow;
-        // Retain the general transport's large-document path for existing tools.
-        // A new wizard or blueprint with no window report starts with a small sample.
-        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : 131072);
-        const remainingTokens = windowTokens - totalTokens;
+        // Legacy requests with no reported window still obey the transport's
+        // character guard. Keep the conservative ceiling for samples and retries.
+        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : outputCapOmitted ? 131072 : null);
+        const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
         const uncertainCap = outputCapOmitted && uncertainWindow && (scoped || !positive(capabilities.maxTokens));
-        const fits = remainingTokens >= 0 && !uncertainCap;
+        const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
         const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
             !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';
         const reason = !fits && outputCapOmitted ? '接口移除了回复上限，无法确认剩余空间，已暂停。' :
