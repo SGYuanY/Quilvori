@@ -677,8 +677,45 @@ function unitTests(){
     }
   });
 
+  test('home resumes each unfinished project in this library, skipping completed or broken bindings',async()=>{
+    const {root,lib}=fixture(null);
+    lib.characters.push({id:0});lib.worldBooks.push({id:'0'});
+    const row=(id,adopted,exported=false,stVerified=false)=>({
+      id,title:'作品 '+id,libraryIdentity:'test',status:adopted?'adopted':'draft_ready',
+      firstCard:{delivery:{generated:true,adopted,exported,stVerified}},
+      boundWorks:{characterId:'0',bookId:0,statusId:null,regexIds:[]},writingSelections:[],memoryDigest:{},
+    });
+    root.TACreationSessions.list=async()=>[
+      row('finished',true,true,true),{...row('different',true),libraryIdentity:'other'},
+      {...row('deleted',true),boundWorks:{characterId:0,bookId:'missing',regexIds:[]}},
+      row('draft',false),row(0,true),row('verify',true,true),
+    ];
+    const links=[];
+    root.document={createElement:tag=>{
+      const el={dataset:{},append(){}};
+      if(tag==='a')links.push(el);
+      return el;
+    }};
+    await root.TAFirstCardPanel.resumeLink({isConnected:true,append(){}});
+    assert.deepEqual(links.map(a=>a.href.split('session=')[1]),['draft','0','verify']);
+    assert.deepEqual(links.map(a=>a.textContent),['继续上次首卡','继续导出首卡','继续导出首卡']);
+  });
   const spec=(comment,i)=>({comment,category:'places',keys:['river'],constant:false,position:'before_char',
     depth:4,order:100+i,length:'standard',summary:'A small port.'});
+  test('a five-row blueprint uses one request only with sufficient known context',async()=>{
+    for(const contextWindow of [0,32768]){
+      const {bp,root,lib}=fixture({...known,contextWindow});
+      const p=bp.project({rows:Array.from({length:5},(_,i)=>spec('place '+i,i))}),counts=[];
+      root.fetch=async(_url,{body})=>{
+        const {current}=JSON.parse(JSON.parse(body).messages[1].content);
+        counts.push(current.count);
+        return reply({rows:Array.from({length:current.count},(_,i)=>spec('written '+(current.offset+i),i))});
+      };
+      await bp.outline(p,lib);
+      assert.deepEqual(counts,contextWindow?[5]:[3,2]);
+      assert.equal(p.rows[4].comment,'written 4');
+    }
+  });
   test('blueprints shrink the real outline request, reduce unknown batches, and pause before losing a finished row',async()=>{
     for(const contextWindow of [0,6000,1024]){
       const {bp,root,lib}=fixture({...known,contextWindow});
@@ -761,6 +798,7 @@ function unitTests(){
     const context=vm.createContext({TAI18n:{add:(phrases,templates)=>Object.assign(rows,phrases,templates)}});
     for(const name of ['model-providers','authoring-preview','record-edits','playtest'])vm.runInContext(source(name),context);
     for(const key of ['试用样例','用我的想法开始','继续上次首卡','整组撤销','只换这里','first.requests','first.tokens',
+      '继续导出首卡','交付与导出','已生成','已入库','已导出','已在 ST 验证','first.enabled','first.copyName',
       '整理首卡想法','写首卡草稿','局部修改首卡','为什么出现这段','本次没加载哪些内容','playtest.entryCost'])assert.ok(rows[key],key);
     const variables=text=>text.match(/\{\w+\}/g)?.sort() || [];
     for(const [key,row] of Object.entries(rows))for(const language of ['zh','en','ja','ru','ko','th']){

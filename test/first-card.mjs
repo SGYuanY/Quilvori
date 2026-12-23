@@ -89,6 +89,46 @@ test('offline sample and one-line ideas survive native PNG import and trigger th
   }
 });
 
+test('a library fork preserves hand edits and lock ownership by ID, not by entry position',()=>{
+  const env=runtime(),lib=env.TAStore.emptyLibrary(),draft=env.TAFirstCardSample.create(lib,'',fixed);
+  const [card,book]=items(draft),{firstCard}=draft;
+  card.id=0;book.id='0';card.embeddedBookId=0;card.source={embeddedBookId:'0',opaque:{value:1}};
+  card.stMetadata={extensions:{custom:{keep:true}}};
+  card.alternate_greetings=['手改后不再命中原词。','保留第三段'];
+  card.lockedFields=['description'];
+  firstCard.brief.locations[0].entryId='0';
+  const [a,b]=book.entries;
+  a.id=0;a.locked=true;
+  firstCard.lockedQuotes=[{slot:'entries[0].content',text:a.content}];
+  const extra={...b,id:'extra',comment:'新增条目',locked:true};
+  book.entries=[b,extra,a];
+  lib.characters.push(card);lib.worldBooks.push(book);
+  const boundWorks={characterId:'0',bookId:0,statusId:null,regexIds:[]};
+  Object.assign(firstCard.delivery,{adopted:true,exported:true,stVerified:true});
+  const s={project:{firstCard,boundWorks,memoryDigest:{}},brief:'初稿',writingSelections:[]},before=plain({s,lib});
+  const fork=env.TAFirstCardDelivery.copy(s,lib),[actor,world]=items(fork);
+  assert.deepEqual(plain({s,lib}),before);
+  assert.deepEqual(plain(fork.firstCard.delivery),{generated:true,adopted:false,exported:false,stVerified:false});
+  assert.notEqual(actor.id,card.id);assert.notEqual(world.id,book.id);
+  assert.equal(actor.embeddedBookId,undefined);assert.deepEqual(plain(actor.source),{opaque:{value:1}});
+  assert.deepEqual(plain(actor.stMetadata),plain(card.stMetadata));
+  assert.deepEqual(plain(actor.alternate_greetings),plain(card.alternate_greetings));
+  assert.deepEqual(plain(actor.lockedFields),['description']);
+  assert.deepEqual(plain(world.entries.map(e=>e.comment)),[b.comment,extra.comment,a.comment]);
+  assert.ok(world.entries.every(e=>!env.TAStore.byId(book.entries,e.id)));
+  assert.deepEqual(plain(fork.plans[1].lockedEntryIds),[world.entries[1].id,world.entries[2].id]);
+  assert.deepEqual(plain(fork.firstCard.brief.locations.map(p=>p.entryId)),[world.entries[2].id,world.entries[0].id]);
+  const pieces=env.TAFirstCardPanel.passages(fork);
+  assert.ok(pieces[2].locked);assert.equal(pieces[2].text,a.content);assert.equal(pieces[3].text,b.content);
+  const edit=env.TAFirstCard.revise(fork,targetOf(fork),{text:'再改第二段'});
+  const {next}=env.TACreationBundle.prepare(lib,edit.plans,edit.batchId,env.TAUI.t);
+  assert.equal(env.TAStore.byId(next.characters,actor.id).embeddedBookId,world.id);
+  assert.equal(env.TAStore.byId(next.characters,0).embeddedBookId,0);
+  book.entries=[extra,a];
+  const fewer=env.TAFirstCardDelivery.copy(s,lib);
+  assert.equal(env.TAStore.byId(items(fewer)[1].entries,fewer.firstCard.brief.locations[1].entryId),null);
+});
+
 test('the optional portable state is closed, image-free, versioned and independent of library IDs',async()=>{
   const {TAFirstCardSample:sample,TAStore:store,TACreationSessions:api,TAFormats:formats,TAFirstCard:core}=runtime();
   const lib=store.emptyLibrary(),legacy=api.create({id:0});

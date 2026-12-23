@@ -14,6 +14,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     done({cancel:remote});
   });
   await open('index');
+  await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
   const has=q=>wait(s=>!!document.querySelector(s),q,q);
   const visible=q=>wait(s=>!!document.querySelector(s)?.getClientRects().length,'visible '+q,q);
   const enabled=q=>wait(s=>document.querySelector(s)?.matches(':enabled') && !!document.querySelector(s).getClientRects().length,'enabled '+q,q);
@@ -215,6 +216,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.deepEqual(await state(),complete);
     const reload=once(win.webContents,'did-finish-load');
     win.webContents.reload();await reload;await waitForWorkbench(run,'studio');
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await run(()=>{window.fetch=async()=>{throw Error('No model requests expected after recovery');};});
     await openStudio();await click('[data-blueprint-new]');await enabled(bp('restore'));await click(bp('restore'));
     await enabled(bp('check'));assert.deepEqual(await state(),complete);

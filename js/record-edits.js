@@ -159,11 +159,15 @@
         next.delivery.adopted = !!(adopted && card && book && next.delivery.generated && next.openings.every(o => o.revision));
         return next;
     }
-    function locks(state, card, entries) {
+    function locks(state, card, source) {
         const values = new Map(fields.map(field => [field, card[field]]));
         values.set(slot(0), card.first_mes);
         card.alternate_greetings.forEach((v, i) => values.set(slot(i + 1), v));
-        entries.forEach((entry, i) => values.set('entries[' + i + '].content', entry.content));
+        state.brief.locations.forEach(({ entryId }, i) => {
+            const entry = Array.isArray(source) ? source[i] : store().byId(source.entries, entryId);
+            if (entry)
+                values.set('entries[' + i + '].content', entry.content);
+        });
         for (const quote of state.lockedQuotes)
             check(values.get(quote.slot)?.includes(quote.text), 'locked');
     }
@@ -184,7 +188,7 @@
         });
         locks(state, card, world.entries);
     }
-    function identify(library, draft, createdAt) {
+    function identify(library, draft, createdAt, entryIds) {
         const { batchId, firstCard, plans } = draft;
         plans.forEach((plan, i) => {
             const kind = i ? 'world' : 'character';
@@ -193,13 +197,15 @@
             work.id = prefix + ':work';
             op.key = prefix + ':add';
             check(!store().byId(i ? library.worldBooks : library.characters, work.id), 'stale');
-            if ('entries' in work)
+            if ('entries' in work) {
                 work.entries.forEach((entry, n) => {
-                    const id = firstCard.brief.locations[n].entryId;
-                    if (plan.lockedEntryIds)
-                        plan.lockedEntryIds = plan.lockedEntryIds.map(old => store().sameId(old, entry.id) ? id : old);
-                    entry.id = id;
+                    const key = store().idKey(entry.id);
+                    entry.id = entryIds ? entryIds.get(key) ?? store().uid('entry') : firstCard.brief.locations[n].entryId;
+                    entryIds?.set(key, entry.id);
                 });
+                if (entryIds && plan.lockedEntryIds)
+                    plan.lockedEntryIds = plan.lockedEntryIds.map(id => entryIds.get(store().idKey(id)) ?? id);
+            }
             else
                 work.createdAt = work.updatedAt = createdAt;
             Object.assign(plan, { id: prefix + ':plan', batchId, createdAt, scope: 'create:' + batchId + ':' + kind });
@@ -230,8 +236,7 @@
         const next = root.structuredClone(draft), state = next.firstCard = normalize(next.firstCard);
         check(!state.delivery.adopted && next.plans.every(p => !p.operations[0].applied), 'stale');
         const [actor, book] = next.plans;
-        check(book.operations[0].value.entries.length === state.brief.locations.length);
-        locks(state, actor.operations[0].value, book.operations[0].value.entries);
+        locks(state, actor.operations[0].value, book.operations[0].value);
         next.batchId = store().uid('first');
         for (const plan of next.plans) {
             delete plan.draftRevision;
@@ -239,13 +244,18 @@
         }
         for (const person of state.brief.characters)
             person.id = store().uid('person');
+        // Library edits may have reordered, removed or added entries. Only the
+        // original location IDs carry the two opening/quote associations.
+        const entryIds = new Map();
         for (const place of state.brief.locations) {
+            const id = store().uid('entry');
+            entryIds.set(store().idKey(place.entryId), id);
             place.id = store().uid('place');
-            place.entryId = store().uid('entry');
+            place.entryId = id;
         }
         for (const opening of state.openings)
             opening.id = store().uid('opening');
-        return identify(library, next, new Date().toISOString());
+        return identify(library, next, new Date().toISOString(), entryIds);
     }
     function revise(draft, target, value) {
         check(shape(value, 'text') && filled(value.text) && target && typeof target === 'object' && 'revision' in target);
@@ -287,7 +297,7 @@
             current(card[field]);
             actor.result.character[field] = card[field] = value.text;
         }
-        locks(state, card, world.entries);
+        locks(state, card, world);
         return next;
     }
     function validate(task, result, context = {}) {

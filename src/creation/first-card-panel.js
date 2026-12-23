@@ -25,12 +25,23 @@
     const owner=root.TALibraryDB?.identity?.();
     try{
       const rows=await root.TACreationSessions.list();
-      const row=rows.find(r=>r.firstCard && !r.firstCard.delivery.adopted && r.status!=='adopted' &&
-        (!r.libraryIdentity || r.libraryIdentity===owner));
-      if(!row || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
-      const link=node('a',tr('继续上次首卡'),'btn');
-      link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
-      host.append(link);
+      const pending=rows.filter(r=>{
+        if(!r.firstCard || (r.libraryIdentity && r.libraryIdentity!==owner))return false;
+        const {adopted,exported,stVerified}=r.firstCard.delivery;
+        if(!adopted)return r.status!=='adopted';
+        if(exported && stVerified)return false;
+        const {card,book}=root.TACreationSessions.currentWorks(r);
+        return card && book;
+      });
+      if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
+      const more=pending.length>1?fold('其他未完成的首卡'):null;
+      pending.forEach((row,index)=>{
+        const link=node('a',tr(row.firstCard.delivery.adopted?'继续导出首卡':'继续上次首卡'),'btn');
+        link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
+        if(more && row.title)link.append(original('span',' · '+row.title));
+        (index?more:host).append(link);
+      });
+      if(more)host.append(more);
     }catch{/* History remains optional on a device without session storage. */}
   }
   function launchers(host,busy){
@@ -54,11 +65,16 @@
       return {slot,label:i?'第二段开场':'主开场',text,primary:true,locked:locked(i?'alternate_greetings':'first_mes'),
         target:{openingId:id,revision:core().revision(text)}};
     });
-    entries.forEach(({id,content,comment,keys,locked},i)=>result.push({
-      slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
-      locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
-      target:{entryId:id,revision:core().revision(content)},
-    }));
+    draft.firstCard.brief.locations.forEach(({entryId},i)=>{
+      const entry=store().byId(entries,entryId);
+      if(!entry)return;
+      const {id,content,comment,keys,locked}=entry;
+      result.push({
+        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
+        locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
+        target:{entryId:id,revision:core().revision(content)},
+      });
+    });
     for(const field of ['description','personality','scenario']){
       const text=card[field];
       result.push({slot:field,label:root.NIJANAI.CARD_FIELDS[field],text,locked:locked(field),
@@ -140,6 +156,7 @@
       if(meta.stamp && root.TALibraryDB.database()){
         const live=await root.TACreationSessions.get(meta.id);
         check(live && live.updatedAt===meta.stamp,conflict,'session-conflict');
+        if(meta.firstCard.delivery.adopted)await root.TALibraryDB.assertCurrent();
         if(meta.firstCard.delivery.generated && !meta.firstCard.delivery.adopted){
           for(const plan of draft().plans){
             const row=await root.TAStudioDrafts.readCurrent(plan);
@@ -291,11 +308,15 @@
       async copy(){
         const stamp=fingerprint();
         await fresh(stamp);
-        const copy=core().saveAs(h.lib(),draft()),brief=s.brief,refs=clone(s.writingSelections);
+        const brief=s.brief,refs=clone(s.writingSelections);
+        const copy=meta.firstCard.delivery.adopted ? root.TAFirstCardDelivery.copy(s,h.lib()) : core().saveAs(h.lib(),draft());
         if(!await h.open(null,'character'))return;
         const next=h.data();
         next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
-        await h.flushPersist();
+        if(meta.firstCard.delivery.adopted){
+          next.project.title=work(copy.plans[0]).name;next.project.renamed=true;
+        }
+        check(await h.flushPersist()!==false,conflict,'session-conflict');
         await publish(next,h,copy,h.sessionGuard(next));
       },
     });
@@ -328,8 +349,8 @@
     visit(input);
     return lines.join('\n');
   }
-  const steps=['brief','clarify','draft','revise','playtest'];
-  const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊'];
+  const steps=['brief','clarify','draft','revise','playtest','delivery'];
+  const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊','交付与导出'];
   const slots=['first_mes','alternate_greetings[0]','entries[0].content','entries[1].content','description','personality','scenario'];
   const slotNames=['主开场','第二段开场','第一处地点','第二处地点','人物背景','性格','情景'];
   function render(host,s,h,view){
@@ -365,13 +386,14 @@
     button(top,'普通创作','leave',()=>h.open(null,'character'));
     const nav=node('ol','','qv-first-steps');
     const adopted=state.delivery.adopted;
-    const step=adopted?4:state.delivery.generated?3:steps.indexOf(state.step);
+    const step=adopted?(state.step==='playtest'?4:5):state.delivery.generated?3:steps.indexOf(state.step);
     labels.forEach((label,i)=>{
       const li=node('li',tr(label));
       if(i===step)li.setAttribute('aria-current','step');
       nav.append(li);
     });
     host.append(nav);
+    root.TAFirstCardDelivery.progress(host,state,{node,tr});
     const status=node('p','','help');status.setAttribute('role','status');
     status.dataset.firstStatus='';status.dataset.noTranslate='';
     status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
@@ -583,11 +605,14 @@
       if(adopted){
         actions.append(node('strong',tr('整套草稿已采纳')));
         if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
-          button(actions,'整组撤销','undo',h.undo);
-        button(actions,'去沙盒试聊','playtest',async()=>{
-          state.step='playtest';
-          if(await h.persist()!==false)root.NIJANStudio.openPlaytest({kind:'character',id:card.id});
-        },true);
+          button(actions,'整组撤销','undo',async()=>{
+            await h.undo();
+            const restored=s.project.firstCard;
+            if(!restored.delivery.adopted && restored.step!=='revise'){
+              restored.step='revise';await h.persist();
+            }
+          });
+        root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions);
       }else{
         button(actions,'另存新副本','copy',view.copy);
         if(view.undo)button(actions,'整组撤销','undo',view.revert);

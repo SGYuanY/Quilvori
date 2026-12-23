@@ -41,6 +41,7 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
     await press('[data-writing-part]');await choose('[data-writing-priority]','verbatim');
   };
   await open('index');
+  await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
   try{
     await run(async()=>{
       TAI18n.save({lang:'en',hideStarterGuide:true,motion:'off'});TAI18n.apply();

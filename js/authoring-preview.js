@@ -3168,6 +3168,40 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const row=([zh,en,ja,ru,ko,th])=>({zh,en,ja,ru,ko,th});
   const phrases=[
+    ["其他未完成的首卡","Other unfinished first cards","作業中の他のカード","Другие незавершённые карточки","완료하지 않은 다른 첫 카드","การ์ดใบแรกอื่น ๆ ที่ยังไม่เสร็จ"],
+    ["确认下载结果","Confirm download","ダウンロード結果の確認","Проверка загрузки","다운로드 결과 확인","ยืนยันผลการดาวน์โหลด"],
+    ["请检查浏览器下载记录。文件已保存后再确认。","Check your browser downloads. Confirm only once the file has been saved.","ブラウザーのダウンロード履歴を確認し、保存が完了してから確定してください。","Проверьте загрузки в браузере. Подтвердите только после сохранения файла.","브라우저 다운로드 기록을 확인하세요. 파일이 저장된 후에만 확인을 누르세요.","ตรวจสอบประวัติการดาวน์โหลดของเบราว์เซอร์ แล้วยืนยันเมื่อบันทึกไฟล์แล้วเท่านั้น"],
+    ["文件已保存","File saved","保存を確認しました","Файл сохранён","파일 저장 완료","บันทึกไฟล์แล้ว"],
+    ["继续导出首卡","Resume first card delivery","最初のカードの書き出しを再開","Продолжить экспорт первой карточки","첫 카드 내보내기 계속","ส่งออกการ์ดใบแรกต่อ"],
+    ["交付与导出","Delivery and export","仕上げと書き出し","Подготовка и экспорт","전달 및 내보내기","ตรวจงานและส่งออก"],
+    ["已生成","Generated","生成済み","Создано","생성됨","สร้างแล้ว"],
+    ["已入库","Saved to library","ライブラリに保存済み","В библиотеке","라이브러리에 저장됨","บันทึกลงคลังแล้ว"],
+    ["已导出","Exported","書き出し済み","Экспортировано","내보냄","ส่งออกแล้ว"],
+    ["已在 ST 验证","Verified in ST","ST で確認済み","Проверено в ST","ST에서 확인함","ตรวจสอบใน ST แล้ว"],
+    ["已完成","Complete","完了","Готово","완료","เสร็จแล้ว"],
+    ["未完成","Incomplete","未完了","Не завершено","미완료","ยังไม่เสร็จ"],
+    ["作品已有新修改，建议重新导出。","The work has changed. Export it again to include the changes.","作品に変更があります。もう一度書き出してください。","В работе есть изменения. Рекомендуем повторить экспорт.","작품이 수정되었습니다. 다시 내보내세요.","มีการแก้ไขงาน แนะนำให้ส่งออกอีกครั้ง"],
+    ["基于当前库稿另存新副本继续改稿","Edit a new copy of the library version","ライブラリの最新版を複製して編集","Продолжить правку в копии текущей версии из библиотеки","라이브러리의 현재 버전을 복사해 계속 수정","ทำสำเนาฉบับปัจจุบันในคลังเพื่อแก้ไขต่อ"],
+    ["使用角色封面","Character portrait","キャラクターの表紙を使用","С обложкой персонажа","캐릭터 표지 사용","ใช้ภาพปกตัวละคร"],
+    ["使用默认印章","Default seal","標準の印章を使用","Со стандартной печатью","기본 인장 사용","ใช้ตราประทับเริ่มต้น"],
+    ["内嵌世界书","Embedded world book","埋め込みワールドブック","Встроенная книга мира","내장 월드북","สมุดโลกที่ฝังไว้"],
+    ["已填写","Present","入力済み","Заполнено","입력됨","กรอกแล้ว"],
+    ["开场为空，请先补全。","Add the missing greeting first.","空の導入文を入力してください。","Сначала заполните приветствие.","빈 인사말을 먼저 작성하세요.","กรุณาเติมคำทักทายที่ว่างอยู่ก่อน"],
+    ["请复查条目与对应开场的关键词。","Check the entry and its keywords against this greeting.","項目と対応する導入文のキーワードを確認してください。","Сверьте ключевые слова статьи с приветствием.","항목과 해당 인사말의 키워드를 확인하세요.","ตรวจสอบรายการและคำสำคัญในคำทักทายที่ตรงกัน"],
+    ["导出嵌入世界书的 PNG","Export PNG with embedded world book","ワールドブックを埋め込んだ PNG を書き出す","Экспорт PNG со встроенной книгой мира","월드북을 포함한 PNG 내보내기","ส่งออก PNG ที่ฝังสมุดโลก"],
+    ["其他导出方式","Other export options","その他の書き出し方法","Другие способы экспорта","다른 내보내기 방식","วิธีส่งออกอื่น ๆ"],
+    ["导出角色卡 JSON（含世界书）","Export card JSON with world book","ワールドブック付きカード JSON を書き出す","Экспорт JSON карточки с книгой мира","월드북을 포함한 카드 JSON 내보내기","ส่งออกการ์ด JSON พร้อมสมุดโลก"],
+    ["仅导出关联世界书 JSON","Export linked world book JSON only","関連ワールドブックの JSON のみ書き出す","Экспорт только связанной книги мира в JSON","연결된 월드북 JSON만 내보내기","ส่งออกเฉพาะสมุดโลกที่เชื่อมโยงเป็น JSON"],
+    ["导出 ZIP 资源包","Export ZIP bundle","ZIP パックを書き出す","Экспорт архива ZIP","ZIP 자료 패키지 내보내기","ส่งออกชุดทรัพยากร ZIP"],
+    ["导出 .quilvori-st.json（需伴侣扩展）","Export .quilvori-st.json (requires the companion extension)",".quilvori-st.json を書き出す（連携拡張機能が必要）","Экспорт .quilvori-st.json (нужно расширение-компаньон)",".quilvori-st.json 내보내기 (연동 확장 필요)","ส่งออก .quilvori-st.json (ต้องใช้ส่วนขยายคู่หู)"],
+    ["前往角色卡页授权同步","Authorize sync on the character page","カード画面で同期を許可","Разрешить синхронизацию на странице персонажа","캐릭터 카드에서 동기화 승인","ไปที่หน้าการ์ดเพื่ออนุญาตการซิงค์"],
+    ["网页版请手动下载，并在浏览器中确认文件已保存。","On the web, download manually and check that your browser saved the file.","ウェブ版では手動でダウンロードし、ブラウザーで保存結果を確認してください。","В веб-версии скачайте файл вручную и проверьте, что браузер его сохранил.","웹에서는 직접 다운로드한 뒤 브라우저에서 파일 저장 여부를 확인하세요.","ในเว็บให้ดาวน์โหลดด้วยตนเองและตรวจสอบในเบราว์เซอร์ว่าบันทึกไฟล์แล้ว"],
+    ["在 SillyTavern 中试跑（无需扩展）","Test in SillyTavern (no extension needed)","SillyTavern で試す（拡張機能不要）","Проверка в SillyTavern (без расширений)","SillyTavern에서 테스트 (확장 필요 없음)","ทดลองใน SillyTavern (ไม่ต้องใช้ส่วนขยาย)"],
+    ["在角色页导入 PNG，打开角色并按提示导入内嵌世界书。","Import the PNG on the characters page. Open the character and accept the prompt to import the embedded world book.","キャラクター画面で PNG を読み込み、キャラクターを開いて案内に従い埋め込みワールドブックを取り込みます。","Импортируйте PNG на странице персонажей. Откройте персонажа и подтвердите импорт встроенной книги мира.","캐릭터 화면에서 PNG를 가져오고 캐릭터를 연 뒤 안내에 따라 내장 월드북을 가져오세요.","นำเข้า PNG ที่หน้าตัวละคร เปิดตัวละครแล้วทำตามคำแนะนำเพื่อนำเข้าสมุดโลกที่ฝังไว้"],
+    ["新建聊天，切换并核对主开场与第二段开场。","Start a new chat and switch between the main and second greetings to check both.","新規チャットでメインと 2 番目の導入文を切り替え、両方を確認します。","Создайте чат и переключитесь между основным и вторым приветствиями, чтобы проверить оба.","새 채팅에서 기본 인사말과 두 번째 인사말을 전환하며 둘 다 확인하세요.","เริ่มแชตใหม่แล้วสลับตรวจคำทักทายหลักและคำทักทายที่สอง"],
+    ["分别试聊两处地点，确认对应的世界书条目生效。","Try each location in chat and check that its world book entry activates.","両方の場所で会話を試し、対応するワールドブックの項目が有効になるか確認します。","Попробуйте чат в каждой локации и проверьте, что срабатывает нужная статья книги мира.","두 장소에서 각각 대화하며 해당 월드북 항목이 활성화되는지 확인하세요.","ลองแชตทั้งสองสถานที่และตรวจว่ารายการสมุดโลกของแต่ละแห่งทำงาน"],
+    ["回到此处勾选验证结果，或继续修改。","Return here to mark the test complete or keep editing.","ここに戻って確認済みにチェックを入れるか、編集を続けます。","Вернитесь сюда и отметьте результат проверки или продолжите правку.","여기로 돌아와 확인란을 선택하거나 계속 수정하세요.","กลับมาที่นี่เพื่อทำเครื่องหมายยืนยันผลหรือแก้ไขต่อ"],
+    ["导出或同步文件后，仍需在 SillyTavern 浏览器中实际试跑。","After export or sync, test the card in SillyTavern in your browser before checking this box.","書き出しや同期の後、ブラウザーの SillyTavern で実際に試してからチェックしてください。","После экспорта или синхронизации проверьте карточку в SillyTavern в браузере, прежде чем ставить отметку.","파일 내보내기나 동기화 후 브라우저에서 SillyTavern을 실행해 직접 테스트한 뒤 체크하세요.","หลังส่งออกหรือซิงค์ไฟล์ ให้ทดลองใช้การ์ดจริงใน SillyTavern ผ่านเบราว์เซอร์ก่อนทำเครื่องหมาย"],
     ["继续上次首卡","Resume my first card","前回のカードを続ける","Продолжить первую карточку","첫 카드 이어 쓰기","สร้างการ์ดใบแรกต่อ"],
     ["试用样例","Try the sample","サンプルを試す","Попробовать пример","예시 체험","ลองตัวอย่าง"],
     ["用我的想法开始","Start with my idea","自分のアイデアから始める","Начать со своей идеи","내 아이디어로 시작","เริ่มจากแนวคิดของฉัน"],
@@ -3218,6 +3252,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     ["从一句话开始，或试试「渡口与药铺」。","Start with a sentence or try The Ferry and the Pharmacy.","一文から始めるか、「渡し場と薬屋」を試してみましょう。","Начните с одной фразы или попробуйте «Переправу и аптеку».","한 문장으로 시작하거나 ‘나루터와 약방’을 체험하세요.","เริ่มจากหนึ่งประโยคหรือลอง “ท่าเรือกับร้านยา”"],
   ];
   root.TAI18n?.add?.(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),{
+    'first.copyName':row(['{name}（副本）','{name} (copy)','{name}（コピー）','{name} (копия)','{name} (복사본)','{name} (สำเนา)']),
+    'first.enabled':row(['已启用 {count} 条','{count} enabled','有効な項目 {count} 件','Включено статей — {count}','항목 {count}개 활성화','เปิดใช้งาน {count} รายการ']),
     'first.requests':row(['本轮请求 {used} / {max}','Requests {used} / {max}','今回のリクエスト {used} / {max}','Запросы {used} / {max}','이번 요청 {used} / {max}','คำขอรอบนี้ {used} / {max}']),
     'first.tokens':row([
       '预计输入 {input} · 回复 {reply} · 思考 {thinking} · 安全余量 {safety} · 剩余 {left} Token',
@@ -3228,6 +3264,179 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       'โทเคนโดยประมาณ · ข้อมูลเข้า {input} · คำตอบ {reply} · คิด {thinking} · สำรอง {safety} · เหลือ {left}',
     ]),
   });
+})(globalThis);
+/* Delivery always starts from the bound library works, never the adopted plans. */
+(function(root){
+  'use strict';
+  const store=()=>root.TAStore,core=()=>root.TAFirstCard;
+  const works=(s,lib)=>root.TACreationSessions.currentWorks({...s.project,writingSelections:s.writingSelections},lib);
+  const greetings=card=>[card.first_mes,...card.alternate_greetings ?? []];
+  const missing='目标已不存在，请重新选择。';
+  const stale='作品已有新修改，建议重新导出。';
+
+  function copy(s,lib){
+    const {card,book}=works(s,lib);
+    if(!card || !book || !s.project.firstCard.delivery.adopted)throw Error(missing);
+    const firstCard=core().detach(s.project.firstCard,false);
+    const creationInput={brief:s.brief,modules:['character','world'],
+      questions:firstCard.clarifications.map(q=>q.question),
+      answers:firstCard.clarifications.map(q=>({question:q.question,answer:q.skipped?q.recommendation:q.answer}))};
+    // A hand-edited library work may contain additional entries, greetings and
+    // opaque import data. Keep them on the add operation, outside model input.
+    function plan(kind,collection,source){
+      const value=structuredClone(source);
+      const base=root.TAUI.t('first.copyName',{name:source.name});
+      value.name=base;
+      for(let i=2;lib[collection].some(row=>row.name===value.name);i++)value.name=base+' '+i;
+      if(kind==='character'){
+        delete value.embeddedBookId;
+        if(value.source)delete value.source.embeddedBookId;
+      }
+      const op={kind:'add',path:[collection],label:value.name,value};
+      const plan={task:'create:'+kind,operations:[op],request:s.brief,creationInput:structuredClone(creationInput)};
+      if(value.lockedFields)plan.lockedFields=value.lockedFields.slice();
+      if(kind==='world')plan.lockedEntryIds=value.entries.filter(e=>e.locked).map(e=>e.id);
+      plan.result=root.NIJANCreation.draftResult(plan);
+      return plan;
+    }
+    return core().saveAs(lib,{firstCard,plans:[plan('character','characters',card),plan('world','worldBooks',book)]});
+  }
+
+  async function download(kind,lib,card,book){
+    const ui=root.TAUI,bundle=root.TAStBundle,editor=root.TACharacterEditor;
+    if(kind==='png')return editor.exportPng(card,book,{waitForSave:true});
+    const world=kind==='world',item=world?book:card;
+    const transaction=root.TASystemMessagePanel?.beginExport({kind:world?'book':'character',id:item.id,name:item.name});
+    const options={transaction,waitForSave:true};
+    if(world || kind==='json'){
+      const doc=world?root.TAFormats.bookToWorldInfo(book):root.TAFormats.characterToCard(card,book);
+      return ui.downloadJson(ui.safeName(item.name)+'.json',doc,options);
+    }
+    const name=bundle.portableStem(card.name,'character');
+    const records=bundle.plan(lib,card,book,{name,worldFile:true,packs:[],expressions:[],quickReplies:[],regexScripts:[],promptPresets:[]});
+    const files=await bundle.materialize(records,editor.makeCardPng);
+    if(kind==='zip')return ui.downloadBlob(name+'.zip',bundle.zip(files),options);
+    return root.TAStPack.download(name,{files,regex:[],presets:[]},{transaction});
+  }
+
+  function progress(host,state,{node,tr}){
+    const list=node('ul','','qv-first-progress');
+    for(const [key,label] of [['generated','已生成'],['adopted','已入库'],['exported','已导出'],['stVerified','已在 ST 验证']]){
+      const done=state.delivery[key],li=node('li',(done?'✓ ':'○ ')+tr(label));
+      li.dataset.firstMilestone=key;li.dataset.done=String(done);
+      li.setAttribute('aria-label',tr(label)+' · '+tr(done?'已完成':'未完成'));
+      list.append(li);
+    }
+    host.append(list);
+  }
+
+  function mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions){
+    const state=s.project.firstCard,{card,book}=live,texts=greetings(card);
+    const modified=state.openings.some(({revision},i)=>revision!==core().revision(texts[i] ?? ''));
+    const complete=state.openings.every((_,i)=>texts[i]?.trim());
+    const desktop=!!root.nijanDesktop?.waitForBundleDownload;
+    const reviewed=structuredClone({card,book});
+    async function fresh(stamp){
+      await view.fresh(stamp);
+      const current=works(s,h.lib());
+      check(state===s.project.firstCard && store().sameValue(reviewed,{card:current.card,book:current.book}),stale);
+    }
+    async function save(next,stamp){
+      await fresh(stamp);
+      s.project.firstCard=core().normalize(next);
+      try{
+        check(await h.persist()!==false,'创作会话已在别处更新，请重新打开。','session-conflict');
+      }catch(error){
+        s.project.firstCard=state;
+        if(h.data()===s)h.saveSession(s);
+        throw error;
+      }
+    }
+    async function deliver(kind){
+      const stamp=view.fingerprint();
+      await fresh(stamp);
+      await download(kind,h.lib(),reviewed.card,reviewed.book);
+      // A standalone world file cannot attest to either greeting.
+      if(kind==='world')return;
+      // Browsers report a download request, but cannot tell us whether the
+      // user kept the file. Do not advance the checklist on dispatch alone.
+      if(!desktop){
+        const result=await root.TAUI.ask({title:tr('确认下载结果'),body:tr('请检查浏览器下载记录。文件已保存后再确认。'),
+          actions:[{id:'cancel',label:tr('取消')},{id:'first-saved',label:tr('文件已保存'),kind:'btn-primary'}]});
+        if(result!=='first-saved')return;
+      }
+      const next=structuredClone(state);
+      next.step='delivery';next.delivery.exported=true;
+      if(modified)next.delivery.stVerified=false;
+      next.openings.forEach((o,i)=>{o.revision=core().revision(texts[i]);});
+      await save(next,stamp);
+    }
+    button(actions,'去沙盒试聊','playtest',async()=>{
+      await save({...state,step:'playtest'},view.fingerprint());
+      root.NIJANStudio.openPlaytest({kind:'character',id:card.id});
+    });
+    button(actions,'基于当前库稿另存新副本继续改稿','copy',view.copy).disabled=!complete;
+
+    const panel=node('section','','paper stack qv-first-delivery');
+    panel.dataset.firstDelivery='';panel.append(node('h3',tr('交付与导出')));
+    const pair=node('div','','qv-first-pair');
+    const actor=node('div'),world=node('div');
+    pair.append(actor,world);panel.append(pair);
+    function title(parent,label,item,note){
+      const line=bar(parent);
+      line.append(node('strong',tr(label)),original('b',item.name),node('small',note));
+    }
+    const avatar=store().idKey(card.avatarAssetId)!==undefined;
+    title(actor,'角色卡',card,tr(avatar?'使用角色封面':'使用默认印章'));
+    title(world,'内嵌世界书',book,tr('first.enabled',{count:book.entries.filter(e=>e.enabled!==false).length}));
+    state.brief.locations.forEach((place,i)=>{
+      const line=bar(actor),text=texts[i] ?? '',label=i?'第二段开场':'主开场';
+      line.append(node('span',tr(label)),node('small',tr(text.trim()?'已填写':'开场为空，请先补全。')));
+      button(line,'修改这里','edit-opening-'+i,()=>root.TASearch.open({kind:'character',id:card.id,
+        field:i?'alternate_greetings':'first_mes',...(i?{index:0}:{})}));
+      const location=bar(world),entry=store().byId(book.entries,place.entryId);
+      const hits=entry?.enabled===false?[]:(entry?.keys ?? []).map(k=>String(k ?? '').trim())
+        .filter(k=>k && text.toLowerCase().includes(k.toLowerCase()));
+      location.dataset.firstHit=String(!!hits.length);
+      location.append(original('span',entry?.comment || place.name),node('small',tr(hits.length?'命中关键词':'请复查条目与对应开场的关键词。')));
+      if(hits.length)location.append(original('small',hits.join(' / ')));
+      button(location,'修改这里','edit-place-'+i,()=>root.TASearch.open(entry?
+        {kind:'entry',parentId:book.id,id:entry.id,field:'content'}:{kind:'book',id:book.id,field:'name'}));
+    });
+    if(modified){
+      const note=node('p',tr(stale),'banner');note.dataset.firstModified='';panel.append(note);
+    }
+    const primary=bar(panel);
+    button(primary,'导出嵌入世界书的 PNG','png',()=>deliver('png'),true).disabled=!complete;
+    const extras=fold('其他导出方式');
+    const more=bar(extras);
+    for(const [kind,label] of [['json','导出角色卡 JSON（含世界书）'],['world','仅导出关联世界书 JSON'],
+      ['zip','导出 ZIP 资源包'],['pack','导出 .quilvori-st.json（需伴侣扩展）']]){
+      button(more,label,kind,()=>deliver(kind)).disabled=kind!=='world' && !complete;
+    }
+    if(desktop)button(more,'前往角色卡页授权同步','sync',async()=>{
+      await root.TASearch.open({kind:'character',id:card.id,field:'name',selectOnly:true});
+      document.querySelector('[data-card-sync]')?.scrollIntoView({block:'center'});
+    });
+    else panel.append(node('small',tr('网页版请手动下载，并在浏览器中确认文件已保存。')));
+    panel.append(extras,node('strong',tr('在 SillyTavern 中试跑（无需扩展）')));
+    const guide=node('ol');
+    for(const key of ['在角色页导入 PNG，打开角色并按提示导入内嵌世界书。','新建聊天，切换并核对主开场与第二段开场。',
+      '分别试聊两处地点，确认对应的世界书条目生效。','回到此处勾选验证结果，或继续修改。'])guide.append(node('li',tr(key)));
+    panel.append(guide,node('small',tr('导出或同步文件后，仍需在 SillyTavern 浏览器中实际试跑。')));
+    const label=node('label','','row'),box=node('input');
+    box.type='checkbox';box.dataset.firstVerify='';box.checked=state.delivery.stVerified;
+    box.disabled=!state.delivery.exported || (modified && !box.checked);
+    box.onchange=()=>{
+      const stVerified=box.checked;
+      box.checked=state.delivery.stVerified;
+      if(!state.delivery.exported || (modified && stVerified))return;
+      act(()=>save({...state,step:'delivery',delivery:{...state.delivery,stVerified}},view.fingerprint()));
+    };
+    label.append(box,node('span',tr('已在 ST 验证')));
+    panel.append(label);host.append(panel);
+  }
+  root.TAFirstCardDelivery={progress,mount,copy};
 })(globalThis);
 /* One wizard per Studio session. Only the portable firstCard state and
    normal Studio drafts are saved. Requests and previews stay in memory. */
@@ -3256,12 +3465,23 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const owner=root.TALibraryDB?.identity?.();
     try{
       const rows=await root.TACreationSessions.list();
-      const row=rows.find(r=>r.firstCard && !r.firstCard.delivery.adopted && r.status!=='adopted' &&
-        (!r.libraryIdentity || r.libraryIdentity===owner));
-      if(!row || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
-      const link=node('a',tr('继续上次首卡'),'btn');
-      link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
-      host.append(link);
+      const pending=rows.filter(r=>{
+        if(!r.firstCard || (r.libraryIdentity && r.libraryIdentity!==owner))return false;
+        const {adopted,exported,stVerified}=r.firstCard.delivery;
+        if(!adopted)return r.status!=='adopted';
+        if(exported && stVerified)return false;
+        const {card,book}=root.TACreationSessions.currentWorks(r);
+        return card && book;
+      });
+      if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
+      const more=pending.length>1?fold('其他未完成的首卡'):null;
+      pending.forEach((row,index)=>{
+        const link=node('a',tr(row.firstCard.delivery.adopted?'继续导出首卡':'继续上次首卡'),'btn');
+        link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
+        if(more && row.title)link.append(original('span',' · '+row.title));
+        (index?more:host).append(link);
+      });
+      if(more)host.append(more);
     }catch{/* History remains optional on a device without session storage. */}
   }
   function launchers(host,busy){
@@ -3285,11 +3505,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       return {slot,label:i?'第二段开场':'主开场',text,primary:true,locked:locked(i?'alternate_greetings':'first_mes'),
         target:{openingId:id,revision:core().revision(text)}};
     });
-    entries.forEach(({id,content,comment,keys,locked},i)=>result.push({
-      slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
-      locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
-      target:{entryId:id,revision:core().revision(content)},
-    }));
+    draft.firstCard.brief.locations.forEach(({entryId},i)=>{
+      const entry=store().byId(entries,entryId);
+      if(!entry)return;
+      const {id,content,comment,keys,locked}=entry;
+      result.push({
+        slot:'entries['+i+'].content',label:i?'第二处地点':'第一处地点',text:content,comment,keys,primary:true,openingIndex:i,
+        locked:book.locked || locked || book.lockedEntryIds?.some(key=>same(key,id)),
+        target:{entryId:id,revision:core().revision(content)},
+      });
+    });
     for(const field of ['description','personality','scenario']){
       const text=card[field];
       result.push({slot:field,label:root.NIJANAI.CARD_FIELDS[field],text,locked:locked(field),
@@ -3371,6 +3596,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(meta.stamp && root.TALibraryDB.database()){
         const live=await root.TACreationSessions.get(meta.id);
         check(live && live.updatedAt===meta.stamp,conflict,'session-conflict');
+        if(meta.firstCard.delivery.adopted)await root.TALibraryDB.assertCurrent();
         if(meta.firstCard.delivery.generated && !meta.firstCard.delivery.adopted){
           for(const plan of draft().plans){
             const row=await root.TAStudioDrafts.readCurrent(plan);
@@ -3522,11 +3748,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       async copy(){
         const stamp=fingerprint();
         await fresh(stamp);
-        const copy=core().saveAs(h.lib(),draft()),brief=s.brief,refs=clone(s.writingSelections);
+        const brief=s.brief,refs=clone(s.writingSelections);
+        const copy=meta.firstCard.delivery.adopted ? root.TAFirstCardDelivery.copy(s,h.lib()) : core().saveAs(h.lib(),draft());
         if(!await h.open(null,'character'))return;
         const next=h.data();
         next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
-        await h.flushPersist();
+        if(meta.firstCard.delivery.adopted){
+          next.project.title=work(copy.plans[0]).name;next.project.renamed=true;
+        }
+        check(await h.flushPersist()!==false,conflict,'session-conflict');
         await publish(next,h,copy,h.sessionGuard(next));
       },
     });
@@ -3559,8 +3789,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     visit(input);
     return lines.join('\n');
   }
-  const steps=['brief','clarify','draft','revise','playtest'];
-  const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊'];
+  const steps=['brief','clarify','draft','revise','playtest','delivery'];
+  const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊','交付与导出'];
   const slots=['first_mes','alternate_greetings[0]','entries[0].content','entries[1].content','description','personality','scenario'];
   const slotNames=['主开场','第二段开场','第一处地点','第二处地点','人物背景','性格','情景'];
   function render(host,s,h,view){
@@ -3596,13 +3826,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     button(top,'普通创作','leave',()=>h.open(null,'character'));
     const nav=node('ol','','qv-first-steps');
     const adopted=state.delivery.adopted;
-    const step=adopted?4:state.delivery.generated?3:steps.indexOf(state.step);
+    const step=adopted?(state.step==='playtest'?4:5):state.delivery.generated?3:steps.indexOf(state.step);
     labels.forEach((label,i)=>{
       const li=node('li',tr(label));
       if(i===step)li.setAttribute('aria-current','step');
       nav.append(li);
     });
     host.append(nav);
+    root.TAFirstCardDelivery.progress(host,state,{node,tr});
     const status=node('p','','help');status.setAttribute('role','status');
     status.dataset.firstStatus='';status.dataset.noTranslate='';
     status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
@@ -3814,11 +4045,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(adopted){
         actions.append(node('strong',tr('整套草稿已采纳')));
         if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
-          button(actions,'整组撤销','undo',h.undo);
-        button(actions,'去沙盒试聊','playtest',async()=>{
-          state.step='playtest';
-          if(await h.persist()!==false)root.NIJANStudio.openPlaytest({kind:'character',id:card.id});
-        },true);
+          button(actions,'整组撤销','undo',async()=>{
+            await h.undo();
+            const restored=s.project.firstCard;
+            if(!restored.delivery.adopted && restored.step!=='revise'){
+              restored.step='revise';await h.persist();
+            }
+          });
+        root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions);
       }else{
         button(actions,'另存新副本','copy',view.copy);
         if(view.undo)button(actions,'整组撤销','undo',view.revert);

@@ -375,7 +375,10 @@ dialog.vision-tool .btn-primary::after { content:none; }
 }
 .qv-first-start > div { display:grid; gap:.3rem; flex:1 1 14rem; }
 .qv-first-start small,.qv-first-card small { color:var(--ink-soft); }
-.qv-first-start a { text-decoration:none; }
+.qv-first-start a { text-decoration:none; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.qv-first-start details { flex-basis:100%; min-width:0; }
+.qv-first-start summary { cursor:pointer; }
+.qv-first-start details a { margin:.5rem .5rem 0 0; }
 .qv-first-card { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:1rem; }
 .qv-first-card .row { flex-wrap:wrap; gap:.65rem; }
 .qv-first-card :is(h2,h3,.row strong:first-child) { margin:0 auto 0 0; }
@@ -391,6 +394,17 @@ dialog.vision-tool .btn-primary::after { content:none; }
 }
 .qv-first-steps li { padding:.5rem .85rem; }
 .qv-first-steps [aria-current] { color:var(--accent); border-bottom:2px solid currentColor; }
+.qv-first-progress {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));
+  gap:.5rem; margin:0; padding:0; list-style:none;
+}
+.qv-first-progress li { padding:.5rem .75rem; color:var(--ink-soft); border:1px solid var(--line); border-radius:var(--radius); }
+.qv-first-progress [data-done="true"] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent-line); }
+.qv-first-delivery .qv-first-pair > div { min-width:0; display:grid; align-content:start; gap:.65rem; }
+.qv-first-delivery .btn { white-space:normal; overflow-wrap:anywhere; }
+.qv-first-delivery [data-first-hit="false"] small { color:var(--accent); }
+.qv-first-delivery ol { margin:0; padding-inline-start:1.5rem; line-height:1.7; }
+.qv-first-delivery input[type="checkbox"] { width:auto; }
 .qv-first-pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap:1rem; }
 .qv-first-pair > article { min-width:0; }
 .qv-first-budget,.qv-first-edit,[data-first-diff="after"] { border:1px solid var(--accent-line); background:var(--accent-soft); border-radius:var(--radius); }
