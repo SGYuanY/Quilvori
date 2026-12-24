@@ -2728,7 +2728,7 @@ function createStudioRenderer(ctx) {
     for(const issue of issues){
       const row=document.createElement('li'),kind=issue.kind;
       let record=records.get(issue.recordId);
-      for(let i=0;i<2 && record?.recovery?.nextId;i++){
+      for(let i=0;i<8 && record?.recovery?.nextId;i++){
         const next=records.get(record.recovery.nextId);
         if(next?.status!=='error')break;
         record=next;
@@ -3953,7 +3953,7 @@ function installStudio(ctx) {
         const kind=task.slice(7),hash=source.sourceKey || await root.TACreationRecords.sourceKey(source.output);
         if(!active())return;
         const original=root.NIJANModel.history().find(row=>row.id===recovery.origin);
-        plan=await recoverWork(kind,result,hash,source,creationInput,original);
+        plan=await recoverWork(kind,result,hash,source,creationInput,original,recovery.preview);
       } else if(task.startsWith('create:')) {
         plan=await deliverRecoveredModule(record,result);
         if(!active() || !plan)return;
@@ -3967,11 +3967,15 @@ function installStudio(ctx) {
       } else if(task==='edit' && root.TAStore.idKey(recovery.draftId)!==undefined) {
         plan=root.TAStore.byId(s.plans,recovery.draftId);
         const work=plan?.operations.find(op=>op.kind==='add')?.value;
-        if(!work || root.NIJANCreation.fixed(plan) || context.targets.some(target=>{
-          const current=target.target==='character' ? work : root.TAStore.byId(work.entries,target.id);
-          return !AI().same(current,target.value);
-        }))throw Error('样稿已变化，请重新提出修改要求。');
-        plan=await applyRefinement(plan,result,context,creationInput,active);
+        const current=target=>target.target==='character' ? work : root.TAStore.byId(work.entries,target.id);
+        // A prior offline salvage has already updated this draft. Accept only
+        // that exact saved revision, without changing the original model input.
+        const prior=recovery.preview?.revision;
+        if(!work || root.NIJANCreation.fixed(plan) || (prior ? prior!==plan.draftRevision || plan.draftSaveError :
+          context.targets.some(target=>!AI().same(current(target),target.value))))
+          throw Error('样稿已变化，请重新提出修改要求。');
+        const local=prior ? {...context,targets:context.targets.map(t=>({...t,value:AI().copy(current(t))}))} : context;
+        plan=await applyRefinement(plan,result,local,creationInput,active);
       } else {
         plan=AI().proposal(lib(),task,result,context);
         if(task==='edit')plan.editBookId=context.bookId;
@@ -3990,11 +3994,21 @@ function installStudio(ctx) {
       }
       if(salvage){
         recovery.salvaged=true;
+        if(plan.draftRevision && !plan.draftSaveError)recovery.preview={id:plan.id,revision:plan.draftRevision};
+        if(task==='pair-review' && !recovery.batch?.unlocked && !Object.hasOwn(plan.pair,'recoveredFrom')){
+          // Preserve the old guard for any other proposals, including accepted edits.
+          const stamp={planId:plan.id,revision:plan.pair.revision ?? plan.id,
+            states:plan.operations.map(op=>op.applied?'applied':op.rejected?'rejected':'pending')};
+          const retained=recovery.batch?.initial?.filter(row=>root.TAStore.byId(s.plans,row.planId));
+          recovery.batch=retained ? {initial:[...retained,stamp]} : stamp;
+        }
         await root.TACreationRecords.save(record);
         if(!active())return;
       }
       ctx.taskRecordId=source.id;
       status(feedback);
+      if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS)
+        s.failedRecordId=record.id;
       if(root.TACreationRecords.isWork(record) || root.TAStore.idKey(recovery.draftId)!==undefined)await openDraft(plan.id);
       else {
         await UI().go('studio');
@@ -4008,7 +4022,7 @@ function installStudio(ctx) {
     }
   }
 
-  async function recoverWork(kind,result,sourceKey,record,creationInput,generation=record) {
+  async function recoverWork(kind,result,sourceKey,record,creationInput,generation=record,preview) {
     if(ctx.controller)throw new Error('已有任务正在运行，可先打开其他栏目。');
     const active=sessionGuard();
     flushPersist();
@@ -4020,16 +4034,22 @@ function installStudio(ctx) {
       lib()[kind==='world'?'worldBooks':'characters'].some(work=>work.creationRecordKeys?.includes(origin))))
       throw Error('已有这份草稿或作品');
     const preferred=root.TAStore.idKey(peer?.plan.batchId) ?? root.TAStore.idKey(record?.workBatch) ?? fallback;
-    const batchId=shelf.findSaved(preferred,kind) ? fallback : preferred;
-    if(shelf.findSaved(batchId,kind))throw new Error('草稿已在另一窗口更新，请重新打开。');
+    // Only the unmodified preview from this chain may be updated in place.
+    const previous=preview && shelf.pending().find(({plan})=>root.TAStore.sameId(plan.id,preview.id))?.plan;
+    if(previous && (previous.draftRevision!==preview.revision || previous.task!=='create:'+kind ||
+      root.NIJANCreation.fixed(previous)))throw Error('样稿已变化，请重新提出修改要求。');
+    const batchId=previous?.batchId ?? (shelf.findSaved(preferred,kind) ? fallback : preferred);
+    if(!previous && shelf.findSaved(batchId,kind))throw new Error('草稿已在另一窗口更新，请重新打开。');
     const inputs=creationInput ? AI().copy(creationInput) : {brief:record?.workBrief || '',modules:record?.workKinds || [kind]};
     const selections=root.TACreationRecords.writingSnapshot(record);
     if(selections)inputs.writingSelections=selections;
     const recordId=record?.workOrigin || record?.id;
     const peerKeys=generation ? root.TAWorkOutcomes.peerRecordKeys(generation,root.NIJANModel.history()) : [];
-    const plan=root.TACreativeBatch.plan(structuredClone(lib()),kind,result,{brief:inputs.brief},{batchId,inputs,sourceKey,recordId,peerKeys});
+    const plan=root.TACreativeBatch.plan(structuredClone(lib()),kind,result,{brief:inputs.brief},{batchId,inputs,sourceKey,recordId,peerKeys,previous});
+    if(previous)plan.id=previous.id;
     await root.TAStudioDrafts.keep(plan,true,draftGuard(active));
     if(!active())throw Error('资料库已变化，请重新打开。');
+    if(previous)data().plans=data().plans.filter(old=>!root.TAStore.sameId(old.id,previous.id));
     if(origin)data().plans=data().plans.filter(old=>!(old.task===plan.task && old.draftSaveError && old.operations.some(op=>
       Array.isArray(op.value?.creationRecordKeys) && op.value.creationRecordKeys.includes(origin))));
     rememberPlan(plan,plan.result,'create:'+batchId+':'+kind);

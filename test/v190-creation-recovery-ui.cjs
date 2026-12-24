@@ -81,7 +81,8 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await idle();
     const record=await run(()=>{const {id,output,status}=NIJANModel.history().at(-1);return {id,output,status};});
     assert.equal(record.status,'error');
-    assert.equal(record.output,raw);
+    if(typeof raw==='string')assert.equal(record.output,raw);
+    else assert.deepEqual(JSON.parse(record.output),raw);
     assert.ok(await run((s,a,b,limit)=>document.querySelector(s+b+':enabled')?.offsetWidth>0 &&
       document.querySelector(s+a+(limit?':disabled':':enabled'))?.offsetWidth>0,failure,more,rescue,exhausted));
     return record.id;
@@ -129,7 +130,17 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await click('#ai-connection');
     const info=await run(()=>document.querySelector('#model-info').textContent);
     for(const limit of [1048576,32768,1200000])assert.ok(info.includes(String(limit)),info);
+    assert.deepEqual(await run(()=>{
+      const field=document.querySelector('#model-max-output');
+      return [field.value,field.min,field.max,field.closest('label').textContent.trim()];
+    }),['','1024','131072','单次最大输出（手动，token）']);
+    await input('#model-max-output','42000');await click('#set-close');
+    await wait(()=>!document.querySelector('#modal-root.show') && NIJANModel.effectiveOutputLimit()===42000,'manual output saved');
+    await click('#ai-connection');
+    assert.equal(await run(()=>document.querySelector('#model-max-output').value),'42000');
+    await input('#model-max-output','');
     await click('#set-close');await wait(()=>!document.querySelector('#modal-root.show'),'closed settings');
+    assert.equal(await run(()=>NIJANModel.effectiveOutputLimit()),32768);
     await select(mode,'selected');await click('[data-ref-all]');assert.equal((await included()).length,52);
     await click('[data-ref-clear]');assert.deepEqual(await included(),[]);
     await click('[data-ref-constant]');assert.deepEqual(await included(),['0']);
@@ -196,6 +207,36 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     assert.equal(revised.result.character.description,'Both logs mention dawn.');
     assert.deepEqual(revised.creationInput.creationRefOptions,{bookId:0,mode:'selected',selectedIds:[0,'last']});
 
+    // After offline salvage, a resumed draft edit still uses the original request.
+    await click('[data-draft-editor] summary');await click('[data-draft-field=scenario]');
+    await input('[data-draft-instruction]','Change both description and scenario.');await click('[data-refine-draft]');
+    const request=await next(),draftTarget=context(request).targets[0];
+    assert.ok(draftTarget.fields.includes('scenario'));
+    const savedEdit={target:'character',id:draftTarget.id,fields:{description:'A keeper on the pier.'}};
+    const cutEdit='{"changes":['+JSON.stringify(savedEdit)+',{"target":"character","fields":{"scenario":"cut';
+    reply(request,cutEdit,'length');
+    const editId=await interrupted(cutEdit);
+    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.changes',{count:1,discarded:1})),failure));
+    await click(failure+rescue);
+    await wait(id=>NIJANModel.history().find(row=>row.id===id)?.recovery.salvaged &&
+      TAStudioDrafts.pending().some(row=>row.plan.result.character?.description==='A keeper on the pier.'),'offline edit preview',editId);
+    assert.equal(requests.length,received);
+    await wait((id,selector)=>NIJANModel.history().find(row=>row.id===id)?.archiveRevision &&
+      document.querySelector(selector)?.dataset.continueOutput===id && !NIJANStudio.running(),
+      'saved edit receipt and immediate continuation',editId,failure+more);
+    await archived(editId);
+    await click(details+more);
+    const remaining=await next();
+    assert.deepEqual(remaining.body.messages.slice(0,2),request.body.messages);
+    assert.equal(remaining.body.response_format.type,'json_object');
+    assert.match(remaining.body.messages[2].content,/description/);
+    reply(remaining,{changes:[{...savedEdit,fields:{description:'overwrite',scenario:'Fog.'}}]});
+    await wait(()=>TAStudioDrafts.pending().some(row=>row.plan.result.character?.scenario==='Fog.'),'resumed draft edit');
+    const finalEdit=await draft('character','Mira');
+    assert.equal(finalEdit.result.character.description,savedEdit.fields.description);
+    assert.equal(finalEdit.id,revised.id);
+    assert.equal(await run(()=>TAUI.state.lib.characters[0].description),'An old keeper.');
+
     await click('#ai-create-new');await modules('world');
     await input('#ai-brief','Continue the lighthouse log.');
     await select(mode,'selected');await click('[data-ref-clear]');await click('[data-ref-constant]');await click('[data-ref-entry="last"]');
@@ -211,10 +252,11 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await click(failure+more);
     const continuation=await next(),messages=continuation.body.messages;
     assert.deepEqual(messages.slice(0,2),original.body.messages);
-    assert.deepEqual(messages.slice(2).map(m=>m.role),['assistant','user']);
-    assert.equal(messages[2].content,prefix);
-    assert.equal(continuation.body.response_format,undefined);
-    reply(continuation,anchor+' the harbor."}]}}');
+    assert.deepEqual(messages.slice(2).map(m=>m.role),['user']);
+    assert.match(messages[2].content,/Harbor/);
+    assert.ok(!messages[2].content.includes(anchor) && !messages[2].content.includes(complete.content));
+    assert.deepEqual(continuation.body.response_format,{type:'json_object'});
+    reply(continuation,{world:{name:'Night',entries:[{comment:'Tower',content:anchor+' the harbor.'}]}});
     const resumed=await draft('world','Night');
     assert.deepEqual(resumed.result.world.entries.map(e=>e.content),[complete.content,anchor+' the harbor.']);
     assert.equal(resumed.creationInput.creationRefOptions.mode,'selected');
@@ -244,27 +286,33 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     assert.equal(requests.length,before,'offline salvage must never bill another request');
     assert.equal(await run(()=>TAStudioDrafts.pending().length),3);
 
-    // A provider may signal stop even when the last field is cut off. Each continuation
-    // receives the accumulated prefix, then the UI must stop after two billed attempts.
+    // A provider may signal stop even when the last field is cut off. Keep new
+    // fields locally and follow all six attempts from the original failed module.
     await click('#ai-create-new');await modules('character');
     await input('#ai-brief','Write a second keeper.');await click('#ai-create');
     const halfCard='{"character":{"name":"Sam","description":"Entire first field.","personality":"unfin';
     reply(await next(),halfCard,'stop');await interrupted(halfCard);
-    await click(failure+more);
-    const firstPart=await next();
-    assert.equal(firstPart.body.messages[2].content,halfCard);
-    reply(firstPart,'ished thought','length');
-    const longer=halfCard+'ished thought';
-    await interrupted(longer);
-    await click(failure+more);
-    const secondPart=await next();
-    assert.equal(secondPart.body.messages[2].content,longer);
-    reply(secondPart,' and more','length');
-    await interrupted(longer+' and more',true);
-    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.fields',{count:2,discarded:1})),failure));
+    const tags=[];
+    for(let round=1;round<=6;round++){
+      assert.ok(await run((s,round)=>document.querySelector(s).textContent.includes(
+        TAUI.t('recovery.semantic',{count:round===1?2:3,round,max:6})),failure,round));
+      await click(failure+more);
+      const part=await next();
+      assert.deepEqual(part.body.messages.map(m=>m.role),['system','user','user']);
+      assert.equal(part.body.response_format.type,'json_object');
+      assert.match(part.body.messages[2].content,/description/);
+      assert.doesNotMatch(part.body.messages[2].content,/Entire first field|unfin/);
+      tags.push('watch '+round);
+      reply(part,'{"character":{"tags":["watch '+round+'"],"personality":"unfin','length');
+      const latest=await interrupted({character:{name:'Sam',description:'Entire first field.',tags}},round===6);
+      assert.equal(await run(()=>document.querySelector('[data-batch-issue=character] [data-continue-output]')?.dataset.continueOutput),latest);
+    }
+    assert.ok(await run(s=>document.querySelector(s).textContent.includes(TAUI.t('recovery.fields',{count:3,discarded:1})) &&
+      document.querySelector(s).textContent.includes(TAUI.t('recovery.limit',{round:6,max:6})),failure));
     await click(failure+rescue);
     const partial=await draft('character','Sam');
     assert.equal(partial.result.character.description,'Entire first field.');
+    assert.deepEqual(partial.result.character.tags,tags);
     assert.equal(partial.result.character.personality,undefined);
     assert.equal(requests.length,received);
 
@@ -285,6 +333,16 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await click(failure+rescue);
     await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-plan] [data-pair-kind=set]'),'rescued paired suggestion');
     assert.equal(await run(()=>document.querySelectorAll('[data-plan] [data-pair-kind]').length),1);
+    await click(failure+more);
+    const nextPair=await next();
+    assert.deepEqual(nextPair.body.messages.slice(0,2),pair.body.messages);
+    assert.match(nextPair.body.messages[2].content,/character:0:description/);
+    assert.doesNotMatch(nextPair.body.messages[2].content,/An old keeper on watch/);
+    reply(nextPair,{summary:'Rest',suggestions:[{...suggestion,title:'Evening watch',
+      changes:[...suggestion.changes,{target:'character',id:'0',field:'scenario',value:'The bell rings.'}]}]});
+    await wait(()=>!NIJANStudio.running() && document.querySelectorAll('[data-plan] [data-pair-kind=set]').length===2,
+      'one merged pair preview with two different fields');
+    assert.equal(await run(()=>document.querySelectorAll('[data-plan]:has([data-pair-kind=set])').length),1);
     assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.characters,'0').description),'An old keeper.');
     assert.deepEqual(await run(()=>TAStore.byId(TAUI.state.lib.worldBooks,'0')),book);
     assert.deepEqual(await run(()=>[TAUI.state.lib.characters.length,TAUI.state.lib.worldBooks.length]),[1,1]);
@@ -304,6 +362,7 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     await archived(id);
     assert.equal(await run(()=>document.querySelector('[data-task-output]').textContent),cut);
     assert.ok(await run(s=>!document.querySelector(s+':enabled'),details+rescue),'salvaged output must not create duplicate drafts after a refresh');
+    assert.ok(await run(s=>!!document.querySelector(s+':enabled'),details+more),'offline preview keeps semantic continuation available after reload');
     assert.equal(await run(()=>TAStudioDrafts.pending().length),4);
 
     // A newly written book does not replace the explicit external references for quick replies.
@@ -438,7 +497,43 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
         return [row.recovery.delivered,!!row.recovery.nextId,window.sent];
       },nextId),[true,false,0]);
       assert.equal(requests.length-startCount,2,'only the owner issued the two continuation requests');
+
+      // The same claim protects a semantic request after an offline preview.
+      await archived(id);await click(details+more);
+      const semantic=await next();
+      await blocked(id);
+      assert.equal(semantic.body.response_format.type,'json_object');
+      assert.deepEqual(semantic.body.messages.map(m=>m.role),['system','user','user']);
+      reply(semantic,{world:{name:'Dawn',entries:[{comment:'Lost',content:'Last bell.'}]}});
+      await wait(id=>!NIJANStudio.running() && !!NIJANModel.history().find(row=>row.id===id).recovery.nextId,
+        'semantic handoff',id);
+      await blocked(id);
+      assert.deepEqual(await run(async id=>{
+        const rows=NIJANModel.history(),child=rows.find(row=>row.id===rows.find(r=>r.id===id).recovery.nextId);
+        const plan=TAStudioDrafts.pending().find(row=>row.plan.sourceKey===child.sourceKey)?.plan;
+        return [child.sourceKey===await TACreationRecords.sourceKey(child.output),plan?.result.world.entries.map(e=>e.comment),
+          plan?.id,plan?.operations[0].value.entries[0].id,TAStudioDrafts.pending().filter(r=>r.plan.result.world?.name==='Dawn').length];
+      },id),[true,['Harbor','Pier','Lost'],salvaged.id,salvaged.operations[0].value.entries[0].id,1]);
     }finally{peerWindow.destroy();}
+
+    // Ordinary edit recovery is a selectable preview until the author opts in.
+    await run(()=>NIJANStudio.openFor({kind:'character',cardId:'0',fields:['description','scenario']}));
+    await input('#ai-instruction','Update the watch and scene.');await click('#ai-revise');
+    const selected=await next();
+    const amendment={target:'character',id:'0',fields:{description:'New watch.'}};
+    const cutAmendment='{"changes":['+JSON.stringify(amendment)+',{"id":';
+    reply(selected,cutAmendment,'length');await interrupted(cutAmendment);
+    await click(failure+rescue);
+    await wait(()=>[...document.querySelectorAll('[data-plan]')].some(el=>el.textContent.includes('New watch.') &&
+      el.querySelector('[data-operation]:checked:enabled') && el.querySelector('[data-apply]:enabled')),'selectable edit preview');
+    await click(failure+more);
+    const rest=await next();
+    assert.deepEqual(rest.body.messages.slice(0,2),selected.body.messages);
+    reply(rest,{changes:[{...amendment,fields:{scenario:'Past midnight.'}}]});
+    await wait(()=>!NIJANStudio.running() && [...document.querySelectorAll('[data-plan]')].some(el=>
+      el.textContent.includes('New watch.') && el.textContent.includes('Past midnight.') &&
+      el.querySelectorAll('[data-operation]:checked:enabled').length===2),'completed edit preview');
+    assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.characters,0).description),'An old keeper.');
     assert.equal(requests.length,received);assert.deepEqual(unexpected,[]);assert.deepEqual(external,[]);assert.deepEqual(violations,[]);
     console.log('Creation recovery: 52 full references, quick and edit, JSON fallback and repair, continued and offline drafts. 430/1280px. External requests: 0. CSP errors: 0.');
   } finally {

@@ -12,7 +12,7 @@ namespace TAModelProviders {
   export type CustomHeader = {name: string; value: string};
   export interface Config {
     providerId: string; baseUrl: string; key: string; protocol: Protocol; model: string;
-    temperature: number; allowEmptyKey: boolean; useDesktopProxy: boolean;
+    temperature: number; maxOutputTokens?: number; allowEmptyKey: boolean; useDesktopProxy: boolean;
     customHeaders: readonly CustomHeader[];
     vertexAuthMode: VertexMode; vertexRegion: string; vertexProjectId: string;
     vertexServiceAccount: string; vertexProxyUrl: string; vertexProxyKey: string;
