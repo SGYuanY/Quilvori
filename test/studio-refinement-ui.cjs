@@ -160,7 +160,7 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
     await input(module('world')+' [data-rerun-instruction]','Use two bells.');
     const rerolled=structuredClone(world);rerolled.world.entries[0].content='Two bells.';
     const [single]=await send(module('world')+' [data-start-module-rerun]',rerolled);
-    assert.deepEqual(single.context.modules,['world']);assert.match(single.system,/为世界书创作/);
+    assert.deepEqual(single.context.modules,['world']);assert.match(single.system,/创作世界书（create:world）/);
     assert.equal(single.context.created.character.description,'Manual keeper text');assert.equal(single.context.previousDrafts.backup.note,backup.backup.note);
     assert.deepEqual(await draft('character'),locked);
     assert.equal((await draft('world')).operations[0].value.id,worldBefore.operations[0].value.id);
@@ -181,13 +181,13 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
     assert.equal(saved.entries[1].content,'Keep it lit.');
     await input('#ai-creation-message','Keep a second copy.');const amended={backup:{note:'Make a second copy.'}};
     const [adjust]=await send('#ai-create-adjust',amended);
-    assert.match(adjust.system,/为备份说明创作/);assert.equal(adjust.context.instruction,'Keep a second copy.');
+    assert.match(adjust.system,/创作备份说明（create:backup）/);assert.equal(adjust.context.instruction,'Keep a second copy.');
     await input('#ai-creation-message','Where should we keep it?');
     const [discussion]=await send('#ai-discuss',{reply:'Keep it in the tower.'});
     assert.equal(discussion.context.previousDrafts.world.entries[0].content,'Handwritten final ringing.');
     const [recent]=await send('#ai-create-adjust',amended);
-    assert.match(recent.context.instruction,/Keep it in the tower/);assert.match(recent.system,/为备份说明创作/);
-    const [ordinary]=await send('#ai-create',amended);assert.match(ordinary.system,/为备份说明创作/);
+    assert.match(recent.context.instruction,/Keep it in the tower/);assert.match(recent.system,/创作备份说明（create:backup）/);
+    const [ordinary]=await send('#ai-create',amended);assert.match(ordinary.system,/创作备份说明（create:backup）/);
     for(const request of [adjust,recent,ordinary]){
       assert.equal(request.context.created.character.description,'Manual keeper text');
       assert.equal(request.context.created.world.entries[0].content,'Handwritten final ringing.');
