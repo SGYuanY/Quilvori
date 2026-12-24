@@ -1020,10 +1020,12 @@
           throw new Error('读取期间更改了文件夹。请重新读取所选文件夹。');
         }
       }
-      const scanOptions = { makeAvatar: root.TAFolderImport.makeAvatar, avatarBudget: TAStore.backend === 'indexedDB' ? Infinity : 750000, ...options };
+      const scanOptions = { externalChanges:'review', makeAvatar: root.TAFolderImport.makeAvatar, avatarBudget: TAStore.backend === 'indexedDB' ? Infinity : 750000, ...options };
       if (watched.length) scanOptions.onProgress = report => { checkSelection(); options.onProgress?.(report); };
       const result = await root.TAFolderImport.importAll(original, sourcePaths, options.adapter || root.nijanDesktop, scanOptions);
-      const commit = async () => {
+      // Keep the last version check and the synchronous claim in commitLibrary
+      // in one turn, even after a dialog or an avatar-free quota retry.
+      const withCurrent = async action => {
         if (watched.length) {
           let choice, current;
           do {
@@ -1036,11 +1038,22 @@
         if (state.lib !== original || editVersion !== expectedVersion || replacing) {
           throw new Error('读取期间稿子有变化。请再点一次读取，当前改动已保留。');
         }
+        return action();
+      };
+      const report=result.report;
+      if(report.pendingChanges?.length){
+        const decisions=await withCurrent(()=>root.TAFolderImport.reviewExternalChanges(report.pendingChanges,root.TAUI));
+        await withCurrent(()=>root.TAFolderImport.applyExternalChanges(result.library,result.pending,decisions,{
+          report,remainingAvatarBudget:result.remainingAvatarBudget}));
+      }
+      const commit = () => withCurrent(() => {
+        if(report.pendingChanges?.length && !(report.cards || report.books || report.chats) &&
+            TAStore.sameValue(original,result.library))return;
         const saving = commitLibrary(result.library);
         // The commit claims its version synchronously, including when a quota error requires an avatar-free retry.
         expectedVersion = editVersion;
         return saving;
-      };
+      });
       try { await commit(); }
       catch (error) {
         if (error.name !== 'QuotaExceededError' && error.code !== 22 && error.code !== 'quota') throw error;
@@ -1057,22 +1070,31 @@
         });
         await commit();
       }
-      const report = result.report;
       const tChat = () => root.TAI18n?.t('聊天') || '聊天';
       for (const [key,id] of [['character',report.firstCardId],['checkChar',report.firstCardId],['book',report.firstBookId]]) {
         if (TAStore.idKey(state.sel[key])===undefined && TAStore.idKey(id)!==undefined) state.sel[key]=id;
       }
       const message = (root.TAI18n ? root.TAI18n.t('folder.readResult', report) : `已导入 ${report.cards} 张角色卡、${report.books} 本世界书；${report.unchanged} 个文件已读过。`);
-      toast(message + (sourcePaths.chats ? ' · '+report.chats+' '+tChat() : ''), {
+      const skipped=report.skippedChanges?' · '+root.TAUI.t('folder.skipped',{count:report.skippedChanges}):'';
+      const targets=report.syncTargets || [];
+      const open=target=>root.TASearch.open({kind:target.kind==='cards'?'character':'book',id:target.id,field:'name',selectOnly:true});
+      toast(message + (sourcePaths.chats ? ' · '+report.chats+' '+tChat() : '') + skipped, {
         id:'folder-import', category:'storage', event:'资料导入', kind:report.failed.length ? 'warning' : 'success', duration:10000,
-        action:TAStore.idKey(report.updatedCardId)!==undefined && {label:root.TAUI.t('查看新版角色卡'), onClick:()=>
+        action:targets.length ? {label:root.TAUI.t('去同步对比'),onClick:()=>open(targets[0])} :
+          TAStore.idKey(report.updatedCardId)!==undefined && {label:root.TAUI.t('查看新版角色卡'), onClick:()=>
           root.TASearch.open({kind:'character',id:report.updatedCardId,field:'name',selectOnly:true})},
       });
       renderStage();
-      if (report.failed.length || report.avatarsOmitted) {
+      if (report.failed.length || report.avatarsOmitted || targets.length) {
         const info = document.createElement('details'); info.className = 'paper folder-import-report';
-        const summary = document.createElement('summary'); summary.textContent = state.lib.characters.length ? '文件夹读取详情' : '有些文件没能读进来'; info.append(summary);
+        const summary = document.createElement('summary'); summary.textContent = root.TAUI.t(targets.length || state.lib.characters.length ? '文件夹读取详情' : '有些文件没能读进来'); info.append(summary);
         if (report.avatarsOmitted) { const note = document.createElement('p'); note.textContent = '为节省空间，较大的头像没有收进来，角色卡文字已保留。'; info.append(note); }
+        for(const target of targets){
+          const link=document.createElement('button');
+          link.type='button';link.className='btn btn-small';link.dataset.noTranslate='';
+          link.textContent=root.TAUI.t('去同步对比')+' · '+target.name+' (#'+target.id+')';
+          link.onclick=()=>open(target);info.append(link);
+        }
         report.failed.forEach((failure) => {
           const reason = failure.reason.endsWith(folderSizeError) ? folderSizeError : failure.reason;
           const line = document.createElement('p'); line.dataset.noTranslate = '';

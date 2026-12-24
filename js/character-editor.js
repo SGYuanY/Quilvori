@@ -21,7 +21,12 @@
   async function importCharacterFile(file) {
     if (!file) return;
     try {
-      const {card,book,avatarOmitted} = await root.TAFolderImport.importDocument('character',file);
+      const {card,book,avatarOmitted,cancelled,reused}=await root.TAFolderImport.importDocument('character',file);
+      if(cancelled)return;
+      if(reused){
+        await root.TASearch.open({kind:'character',id:card.id,field:'name',selectOnly:true});
+        UI.toast(UI.t('已打开库中已有作品'),{kind:'success'});return;
+      }
       UI.state.cardImportId = UI.state.sel.character = card.id;
       if (book) UI.state.bookImportId = book.id;
       UI.renderStage();

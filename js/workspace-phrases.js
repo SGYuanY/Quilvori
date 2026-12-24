@@ -1,6 +1,28 @@
 /* Additional workspace labels. Authored stories are never translated. */
 (function (root) {
   const rows = {
+    '库中已有相同内容':["This work is already in your library","同じ内容の作品がライブラリにあります","Эта работа уже есть в библиотеке","라이브러리에 같은 내용의 작품이 있어요","มีผลงานเนื้อหาเดียวกันในคลังแล้ว"],
+    '库中已有同名作品':["A different work has the same name","同名の別の作品があります","Есть другая работа с таким же названием","같은 이름의 다른 작품이 있어요","มีผลงานอื่นชื่อเดียวกันในคลัง"],
+    '本机作品':["Local work","端末の作品","На устройстве","로컬 작품","ผลงานในเครื่อง"],
+    '文件中的作品':["Work in file","ファイル内の作品","В файле","파일 속 작품","ผลงานในไฟล์"],
+    '打开已有作品（推荐）':["Open existing work (recommended)","既存の作品を開く（推奨）","Открыть имеющуюся работу (рекомендуется)","기존 작품 열기(권장)","เปิดผลงานเดิม (แนะนำ)"],
+    '打开已有作品':["Open existing work","既存の作品を開く","Открыть имеющуюся работу","기존 작품 열기","เปิดผลงานเดิม"],
+    '仍另存副本':["Save a copy anyway","別のコピーを保存","Всё равно сохранить копию","그래도 사본 저장","ยังคงบันทึกสำเนา"],
+    '导入为新副本':["Import as a new copy","新しいコピーとして読み込む","Импортировать как новую копию","새 사본으로 가져오기","นำเข้าเป็นสำเนาใหม่"],
+    '已打开库中已有作品':["Opened the existing work","既存の作品を開きました","Открыта работа из библиотеки","라이브러리의 기존 작품을 열었어요","เปิดผลงานเดิมในคลังแล้ว"],
+    '外部新版':["External revision","外部の新版","Внешняя версия","외부 새 버전","ฉบับใหม่จากภายนอก"],
+    '跳过并保留本机稿':["Skip and keep local draft","スキップして端末の原稿を保持","Пропустить и оставить местный вариант","건너뛰고 로컬 원고 유지","ข้ามและเก็บต้นฉบับในเครื่อง"],
+    '另存外部新版':["Save external version as a copy","外部の新版を別途保存","Сохранить внешнюю версию отдельно","외부 버전을 사본으로 저장","บันทึกฉบับภายนอกแยกไว้"],
+    '去同步对比':["Open for sync comparison","同期の比較画面へ","Перейти к сравнению версий","동기화 비교로 이동","ไปเปรียบเทียบก่อนซิงค์"],
+    '角色卡内容有变化':["Card text changed","カードの内容が変わりました","Содержимое карточки изменено","카드 내용이 바뀌었어요","เนื้อหาการ์ดเปลี่ยนไป"],
+    '立绘有变化':["Portrait changed","立ち絵が変わりました","Портрет изменён","초상화가 바뀌었어요","ภาพตัวละครเปลี่ยนไป"],
+    '内嵌世界书有变化':["Embedded world book changed","埋め込みワールドブックが変わりました","Встроенная книга мира изменена","내장 월드북이 바뀌었어요","สมุดโลกที่ฝังไว้เปลี่ยนไป"],
+    '世界书内容有变化':["World book changed","ワールドブックが変わりました","Книга мира изменена","월드북 내용이 바뀌었어요","เนื้อหาสมุดโลกเปลี่ยนไป"],
+    '全部选择':["Apply to all","すべてに適用","Применить ко всем","모두 적용","ใช้กับทั้งหมด"],
+    '本机稿也有修改':["Local draft also changed","端末の原稿にも変更があります","Местный вариант тоже изменён","로컬 원고도 바뀌었어요","ต้นฉบับในเครื่องก็มีการแก้ไข"],
+    '处理方式':["Action","処理方法","Действие","처리 방법","วิธีจัดการ"],
+    '默认保留本机稿。关闭时跳过这些变更，其他新文件照常导入。':["Local drafts are kept by default. Closing skips these changes and still imports other new files.","既定では端末の原稿を保持します。閉じるとこれらの変更をスキップし、他の新しいファイルは読み込みます。","По умолчанию сохраняются местные версии. При закрытии эти изменения будут пропущены, а остальные новые файлы импортированы.","기본값은 로컬 원고 유지예요. 창을 닫으면 이 변경 사항을 건너뛰고 다른 새 파일은 가져옵니다.","ค่าเริ่มต้นจะเก็บต้นฉบับในเครื่องไว้ เมื่อปิดจะข้ามการเปลี่ยนแปลงเหล่านี้และยังนำเข้าไฟล์ใหม่อื่น ๆ"],
+    '确认选择':["Confirm choices","選択を確定","Подтвердить выбор","선택 확인","ยืนยันตัวเลือก"],
     '正在导出整库…':['Exporting library…','ライブラリを書き出しています…','Экспорт библиотеки…','라이브러리 내보내는 중…','กำลังส่งออกคลัง…'],
     '还没有群': ['No groups yet', 'グループはまだありません', 'Пока нет групп', '아직 그룹이 없어요', 'ยังไม่มีกลุ่ม'],
     '把库里的角色排成一场夜话。': ['Create a group with characters from your library.', 'ライブラリのキャラクターでグループを作れます。', 'Создайте группу из персонажей своей библиотеки.', '라이브러리의 캐릭터로 그룹을 만들어 보세요.', 'สร้างกลุ่มจากตัวละครในคลังของคุณ'],
@@ -645,6 +667,10 @@
     '去沙盒试聊': ['Open sandbox chat', 'サンドボックスで試しにチャット', 'Открыть пробный чат в песочнице', '샌드박스에서 대화 테스트', 'เปิดแชตทดลองในแซนด์บ็อกซ์'],
   });
   const templates = {
+    'folder.cardSummary':{zh:"描述 {count} 字",en:"Description · {count} characters",ja:"説明 {count} 文字",ru:"Описание · знаков {count}",ko:"설명 {count}자",th:"คำอธิบาย {count} ตัวอักษร"},
+    'folder.bookSummary':{zh:"{count} 个条目",en:"Entries · {count}",ja:"項目 {count} 件",ru:"Записей · {count}",ko:"항목 {count}개",th:"{count} รายการ"},
+    'folder.changes':{zh:"核对 {count} 项外部变更",en:"Review external changes ({count})",ja:"外部の変更を確認（{count} 件）",ru:"Проверить внешние изменения ({count})",ko:"외부 변경 {count}건 확인",th:"ตรวจสอบการเปลี่ยนแปลงภายนอก {count} รายการ"},
+    'folder.skipped':{zh:"已跳过 {count} 项外部变更",en:"Skipped external changes ({count})",ja:"外部の変更を {count} 件スキップしました",ru:"Пропущено внешних изменений · {count}",ko:"외부 변경 {count}건을 건너뛰었어요",th:"ข้ามการเปลี่ยนแปลงภายนอก {count} รายการแล้ว"},
     'tutorial.stFiles': {
       zh:'角色卡 JSON 请在酒馆的「角色管理」中导入。含角色数据的 PNG 也可以直接放进当前用户的 characters/。世界书 JSON 可在「世界信息」中导入，或放进 worlds/。正则和快捷回复分别在 Regex 和 Quick Reply 扩展中导入。表情默认从 characters/角色名/ 读取。若沿用 expressions 子目录，请在酒馆的表情面板将文件夹覆盖设为「角色名/expressions」。',
       en:'Import character JSON through Character Management in SillyTavern. A PNG with embedded character data can also go directly in your profile’s characters/ folder. Import world book JSON in World Info or place it in worlds/. Use the Regex and Quick Reply extensions for their respective files. Expressions are read from characters/CharacterName/ by default. For an existing expressions subfolder, set the folder override in Character Expressions to CharacterName/expressions.',

@@ -52,6 +52,7 @@
     mountPageAssist(stage, 'backup');
     stage.querySelector('[data-trash-open]').onclick=root.TAIntegrityPanel.openTrash;
     root.TAIntegrityPanel.detachedCases(stage,lib);
+    root.TAIntegrityPanel.duplicateWorks?.(stage,lib);
     root.TAIntegrityPanel.alternatives(stage,lib);
     root.TAHistoryPanel.mountOverview(stage);
     root.TARestoreVerificationPanel.mount(stage);

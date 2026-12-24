@@ -471,5 +471,87 @@
       }catch(error){ui().toast(tr(error.message),{kind:'error'});}
     };
   }
-  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference,openTrash,restoreTrash};
+  function findDuplicateWorks(lib) {
+    const {signature,bookContentSignature,normalizedName}=root.TAFolderImport;
+    const {byId,idKey,sameId}=root.TAStore,groups=[];
+    const lookup=id=>byId(lib.worldBooks,id);
+    for(const collection of ['characters','worldBooks']){
+      const cards=collection==='characters',kind=cards?'character':'book';
+      const names=new Map();
+      for(const work of lib[collection]){
+        const name=normalizedName(work.name);
+        if(!names.has(name))names.set(name,[]);
+        names.get(name).push(work);
+      }
+      function describe(work){
+        const refs=root.TALibraryActions.dependencies(lib,collection,work.id);
+        const readers=cards?0:lib.characters.filter(c=>sameId(c.embeddedBookId ?? c.source?.embeddedBookId,work.id)).length;
+        const referenceCount=readers+refs.filter(ref=>ref.active && ref.type!=='embedded').length;
+        return {work,id:work.id,name:work.name,referenceCount,readers,linked:referenceCount>0};
+      }
+      function group(type,items){
+        const linkedCount=items.filter(row=>row.linked).length;
+        groups.push({type,kind,collection,items,linkedCount,orphanCount:items.length-linkedCount});
+      }
+      // Names are part of both signatures. Avoid serializing every manuscript
+      // or walking dependencies for the common case of a unique name.
+      for(const [name,works] of names){
+        if(works.length<2)continue;
+        const editions=new Map();
+        for(const work of works){
+          let key;
+          if(cards){
+            const avatar=byId(lib.assets,work.avatarAssetId);
+            const portrait=(!avatar?.folderPortraitPreview && avatar?.dataUrl) ||
+              work.folderPortraitHash || avatar?.dataUrl || idKey(work.avatarAssetId);
+            key=JSON.stringify([signature(work,lookup),portrait]);
+          }else key=bookContentSignature(work);
+          if(!editions.has(key))editions.set(key,[]);
+          editions.get(key).push(describe(work));
+        }
+        for(const items of editions.values())if(items.length>1)group('exact',items);
+        if(name && editions.size>1)group('same-name',[...editions.values()].map(items=>items[0]));
+      }
+    }
+    return groups;
+  }
+  async function markBinding(row,collection,id) {
+    const db=root.TALibraryDB;
+    try{
+      const binding=collection==='worldBooks' && db?.worldBinding ?
+        await db.worldBinding(id) : await db?.workBinding?.(collection,id);
+      if(binding && row.isConnected){
+        const badge=element('span',tr('已绑定同步文件'),'chip');
+        badge.dataset.duplicateBound='';row.append(badge);
+      }
+    }catch{ /* A missing local binding store must not disable trash recovery. */ }
+  }
+  function duplicateWorks(stage,lib){
+    const groups=findDuplicateWorks(lib);
+    if(!groups.length)return;
+    const panel=element('details',undefined,'paper stack');
+    panel.dataset.duplicateWorks='';
+    panel.append(element('summary',tr('重复作品排查')+' · '+groups.length),
+      element('p',tr('请先核对内容和关联。移入回收站后可以撤销。'),'help'));
+    for(const {type,kind,collection,items} of groups){
+      const section=element('section',undefined,'stack');section.dataset.duplicateGroup=type;
+      section.append(element('h3',tr(kind==='character'?'角色卡':'世界书')+' · '+
+        tr(type==='exact'?'内容完全相同':'同名异文')));
+      for(const {work,id,name,linked,referenceCount} of items){
+        const row=element('article',undefined,'row');
+        row.dataset.duplicateWork=String(id);row.dataset.duplicateKind=kind;
+        row.append(original(element('strong',numbered(name,id))),
+          element('span',root.TAFolderImport.summary(kind==='character'?'cards':'worlds',work),'help'),
+          element('span',linked?tr('backup.duplicateLinks',{count:referenceCount}):tr('无引用副本'),'help'),
+          trashButton('打开查看','duplicateOpen',()=>root.TASearch.open({kind,id,field:'name',selectOnly:true}),'btn btn-small'),
+          trashButton('移入回收站','duplicateRemove',()=>root.TAIntegrityPanel.remove(collection,work),'btn btn-small btn-danger'));
+        section.append(row);
+        markBinding(row,collection,id);
+      }
+      panel.append(section);
+    }
+    stage.append(panel);
+  }
+  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference,openTrash,restoreTrash,
+    findDuplicateWorks,duplicateWorks};
 })(globalThis);

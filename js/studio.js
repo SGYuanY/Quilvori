@@ -1850,14 +1850,12 @@ function createStudioEdits(ctx) {
   }
   async function importFile(kind) {
     const creating=data().mode==='create';
-    const file = await UI().pickFile(
-      kind === "character"
-        ? ".json,.png,application/json,image/png"
-        : ".json,application/json",
-    );
+    const file = await UI().pickFile(kind === "character"
+      ? ".json,.png,application/json,image/png" : ".json,application/json");
     if (!file) return;
     try {
-      const {card,book,avatarOmitted} = await root.TAFolderImport.importDocument(kind,file);
+      const {card,book,avatarOmitted,cancelled,reused}=await root.TAFolderImport.importDocument(kind,file);
+      if(cancelled)return;
       if (card) {
         if(creating)data().creationReferences.cardId=card.id;
         else {data().cardId = card.id; data().kind = "character"; data().focusField = "description";}
@@ -1871,7 +1869,7 @@ function createStudioEdits(ctx) {
         }
       }
       if(!creating)changeScope();
-      status("已导入本地库，请选择要修改的内容。");refresh();
+      status(reused?'已打开库中已有作品':'已导入本地库，请选择要修改的内容。');refresh();
     } catch (error) {
       UI().toast(UI().t(error.message));
     }
