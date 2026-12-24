@@ -97,9 +97,10 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
   api.attach('1.3');
   try{
     await has('#char-form');
-    assert.equal(await run(()=>document.querySelectorAll('#char-form [data-save-preset]').length),8);
-    await click('[data-fold=system_prompt] .fold-name');await visible('[data-save-preset=system_prompt]');
-    await click('[data-save-preset=system_prompt]');await visible('[data-preset-content]');
+    assert.equal(await run(()=>document.querySelectorAll('[data-save-preset],[data-open-presets]').length),0);
+    await click('[data-fold=system_prompt] .fold-name');
+    await run(()=>{TAAuthoringPresetsPanel.saveCard(TAStore.byId(TAUI.state.lib.characters,0),'system_prompt');});
+    await visible('[data-preset-content]');
     assert.deepEqual(await run(()=>['field','source-names','content'].map(k=>document.querySelector('[data-preset-'+k+']').value)),
       ['system_prompt','林微',source.replace('\r\n','\n')]);
     await input('[data-preset-name]','问路规则');await input('[data-preset-source-names]','林微\n小微');
@@ -136,8 +137,11 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.equal(await run(()=>document.querySelector('[data-preset-adapted]').value),'苏岚把地图交给来客。');
     assert.equal(await run(()=>wire[0].model),'polish');
     await closeLibrary();
-    await run(()=>TAUI.go('lore'));await visible('[data-save-preset=entry]');
-    await click('[data-save-preset=entry]');await visible('[data-preset-source-names]');
+    await run(()=>TAUI.go('lore'));await visible('#book-select');
+    assert.equal(await run(()=>!!document.querySelector('[data-save-preset],[data-open-presets]')),false);
+    await run(()=>{const book=TAStore.byId(TAUI.state.lib.worldBooks,TAUI.state.sel.book);
+      TAAuthoringPresetsPanel.saveEntry(book,TAStore.byId(book.entries,TAUI.state.sel.entry));});
+    await visible('[data-preset-source-names]');
     assert.equal(await run(()=>document.querySelector('[data-preset-source-names]').value),'林微');
     await input('[data-preset-source-names]','林微\n小微');await click('[data-preset-save]');await enabled('[data-preset-undo]');
     const world=await run(()=>TAUI.state.lib.authoringPresets[0]);
@@ -150,10 +154,10 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     await click('[data-preset-undo]');await wait(()=>TAUI.state.lib.worldBooks[0].entries.length===1,'new entry undone');
     await closeLibrary();
     console.log('Preset capture, package round trip, local and model adaptation, locked writes, history and undo passed.');
-    await run(()=>NIJANStudio.openPair('character',0));await enabled('[data-pair-panel] [data-open-presets]');
-    await click('[data-pair-panel] [data-open-presets]');await visible('[data-preset-search]');await closeLibrary();
+    await run(()=>NIJANStudio.openPair('character',0));await visible('[data-pair-panel]');
+    assert.equal(await run(()=>!!document.querySelector('[data-pair-panel] [data-open-presets]')),false);
     await openStudio();
-    await click('.ai-create [data-open-presets]');await visible('[data-preset-search]');await closeLibrary();
+    assert.equal(await run(()=>!!document.querySelector('[data-open-presets],[data-creation-presets]')),false);
     await input('#ai-brief','一支测绘队走过雪岭，留下路标。');
     await click('[data-blueprint-new]');await visible(fld('title'));
     await input(fld('title'),'雪岭手记（示例）');await choose(fld('cardId'),0);

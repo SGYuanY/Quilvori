@@ -706,26 +706,21 @@ test("graph edges cannot be applied without their endpoints", () => {
   assert.throws(() => A.commit(library, plan, [edge.key]), /人物/);
   assert.equal(JSON.stringify(library), before);
 });
-test("local checks treat optional blanks as notes", () => {
+test("local checks ignore optional blanks", () => {
   const library = Store.emptyLibrary();
   library.characters.push({ id: "optional", name: "只填名字", tags: [] });
-  assert.equal(
-    context.TAFormats.checkConsistency(library, "optional").filter(
-      (item) => item.severity === "error",
-    ).length,
-    0,
-  );
+  assert.equal(context.TAFormats.checkConsistency(library, "optional").length, 0);
 });
 test("local checks resolve numeric character and book IDs and keep leading zeros distinct", () => {
   const library = Store.emptyLibrary();
   library.characters.push({ id: 0, name: "守门人", first_mes: "他喝了一杯酒。" });
   library.worldBooks.push(
-    { id: 0, entries: [{ id: 1, constant: true, content: "禁止饮酒。" }] },
+    { id: 0, entries: [{ id: 1, constant: true, content: "禁止饮酒。", position: "outlet", outletName: " " }] },
     { id: "00", entries: [] },
   );
   const errors = (cardId, bookId) => native(context.TAFormats.checkConsistency(library, cardId, bookId))
     .filter(item => item.severity === "error").map(item => item.title);
-  assert.deepEqual(errors("0", 0), ["规矩不许饮酒，正文却在喝酒"]);
+  assert.deepEqual(errors("0", 0), ["世界书出口条目缺少出口名"]);
   assert.deepEqual(errors(0, "0"), errors("0", 0));
   assert.deepEqual(errors("0", "00"), []);
 });

@@ -53,6 +53,11 @@ const loaded = ()=>wait(()=>!!document.querySelector('#stage > *'),'initial page
 const load = async (file='index.html')=>{await win.loadFile(path.join(root,file));await loaded();};
 const menu = ()=>click('[data-shell=settings]');
 const shelfEntries = kind => run(k=>[...document.querySelectorAll('[data-draft-shelf="'+k+'"] .draft-shelf-list strong')].map(x=>x.textContent),kind);
+async function expandDrafts(){
+  assert.equal(await run(()=>document.querySelector('[data-draft-shelf]').open),false);
+  await click('[data-draft-shelf] > summary');
+  assert.equal(await run(()=>document.querySelector('[data-draft-shelf]').open),true);
+}
 const pairNames = ['Night Courier','Coastal Almanac'];
 async function verifyLegacyPreview(){
   await load();
@@ -70,6 +75,7 @@ async function verifyLegacyPreview(){
   const row='[data-open-draft="'+ids.plan+'"]', adopt='[data-plan="'+ids.plan+'"] [data-apply]', open='[data-open-delivery="'+ids.plan+'"]';
   assert.ok(await run(sel=>!!document.querySelector(sel),row),'old window preview should migrate directly onto the home shelf');
   async function adoptFromShelf(){
+    await expandDrafts();
     await click(row);
     await wait(sel=>TAUI.state.route==='studio' && document.querySelector(sel)?.disabled===false,'reopened migrated draft',adopt);
     await click(adopt);
@@ -117,6 +123,7 @@ async function adoptRestartedPair(){
     const route=kind==='character'?'characters':'lore';
     await load(route+'.html');assert.deepEqual(await shelfEntries(kind),[pairNames[index]]);
     const id=await run(()=>document.querySelector('[data-open-draft]').dataset.openDraft);
+    await expandDrafts();
     await click('[data-open-draft]');await wait(()=>TAUI.state.route==='studio'&&!!document.querySelector('.draft-delivery'),'resumed preview');
     const selector='[data-plan="'+id+'"] ';
     await click(selector+'[data-apply]');

@@ -5,7 +5,7 @@
   const Store = root.TAStore;
   const cardImportTip='更新酒馆已有角色时，打开该角色，选「更多 → 替换 / 更新 → 从文件替换」。新角色可在「角色管理」导入 PNG 或 JSON。';
   const {mountGalleryPager}=root.TACollectionControls;
-  const {showReading,mountChips,mountSticker,exportStickerFiles,mountJson,mountAiBar}=root.TAWorkEditorTools;
+  const {showReading,mountChips,mountSticker,exportStickerFiles,mountJson}=root.TAWorkEditorTools;
 
   function stamp() { return new Date().toISOString(); }
 
@@ -173,8 +173,6 @@
           <button type="button" class="btn" data-act="dup" ${character ? '' : 'disabled'}>复制</button>
           <button type="button" class="btn btn-danger" data-act="del" ${character ? '' : 'disabled'}>删除</button>
         </div>
-        ${!galleryOn ? `<button type="button" class="btn" data-open-presets aria-haspopup="dialog">${UI.esc(UI.t('规则与人设预设库'))}</button>` : ''}
-        ${character && !galleryOn ? '<div class="qv-copilot-slot" data-copilot-slot></div>' : ''}
       </div>
       <div class="qv-card-bar-secondary">
         ${!galleryOn ? `<div class="qv-bar-group qv-bar-studio">
@@ -192,22 +190,12 @@
     </div>
     <div id="char-body"></div>
     <section class="qv-aux-dock" id="char-aux-dock">
-      <div id="card-ai"></div>
       <div class="dropwell"><div><strong>把角色卡拖到这里</strong><span>JSON，或带 chara 数据的 PNG。</span></div><button type="button" class="btn btn-primary" id="card-drop-btn">选择文件</button></div>
       <div id="sticker-host"></div><div id="json-host"></div>
     </section>`;
     const cardLinkButton = document.createElement('button'); cardLinkButton.type = 'button'; cardLinkButton.className = 'btn'; cardLinkButton.dataset.cardLinkImport = ''; cardLinkButton.textContent = UI.t('链接导入');
     cardLinkButton.onclick = () => root.TALinkImportPanel.open({ kind: 'character' }); stage.querySelector('[data-act="import"]').insertAdjacentElement('afterend', cardLinkButton);
-    mountAiBar(stage.querySelector('#card-ai') || stage, 'card');
-    const checks = stage.querySelector('#card-ai');
-    if (checks) {
-      const details = document.createElement('details'); details.className = 'ws-assist-details';
-      details.innerHTML = `<summary>${root.TAWorkspace.icon('check')}${UI.esc(UI.t('逻辑检查与栏位整理'))}</summary>`;
-      checks.parentNode.insertBefore(details, checks); details.appendChild(checks);
-    }
     const body = stage.querySelector('#char-body');
-    const presets=stage.querySelector('[data-open-presets]');
-    if(presets)presets.onclick=()=>root.TAAuthoringPresetsPanel.open({cardId:character?.id,targetKind:'character_field'});
     const extract=stage.querySelector('[data-act="lore-extractor"]');
     if (extract) extract.onclick=()=>root.TALoreExtractorPanel.open({route:'characters',card:character,
       book:Store.byId(UI.state.lib.worldBooks,character?.embeddedBookId ?? character?.source?.embeddedBookId)},extract);
@@ -276,7 +264,6 @@
     root.TAHistoryPanel.mount(toolbar,'characters',character);
     let workLinks;
     if(!galleryOn){
-      root.TAEditorCopilotPanel.mount(toolbar.querySelector('[data-copilot-slot]') || toolbar);
       const crop=toolbar.querySelector('[data-act="portrait-studio"]'), publish=toolbar.querySelector('[data-act="publish-kit"]');
       root.TACreationSessionsPanel.workLink(toolbar.querySelector('.qv-card-bar-main'),'character',character.id);
       crop.onclick=()=>root.TAPortraitStudioPanel.open(character,crop);
@@ -494,27 +481,11 @@
     paintGreetings();
     const form=body.querySelector('#char-form');
     root.TAWorkLocks.mountCard(form,character);
-    for(const field of root.TAAuthoringPresets.fields){
-      const save=document.createElement('button');
-      save.type='button';save.className='btn btn-small';save.dataset.savePreset=field;
-      save.textContent=UI.t('存为预设');save.setAttribute('aria-haspopup','dialog');
-      save.setAttribute('aria-label',save.textContent+' · '+UI.t(root.NIJANAI.CARD_FIELDS[field]));
-      save.onclick=()=>root.TAAuthoringPresetsPanel.saveCard(character,field);
-      form.querySelector('[data-fold="'+field+'"] .fold-body').append(save);
-    }
     UI.mountLengths(body);
     root.TAContextPanel.mountCharacter(body,character);
     const charCtx = body.querySelector(':scope > .ctx-panel');
     if (charCtx && charAux) charAux.insertBefore(charCtx, charAux.querySelector('.dropwell'));
     const studio=toolbar.querySelector('.qv-bar-studio');
-    const canon=document.createElement('a');
-    canon.dataset.canonLink='';canon.className='btn';canon.textContent=UI.t('跨作品铁律巡检');
-    canon.href='check.html?tab=canon&cardId='+encodeURIComponent(character.id);
-    canon.onclick=event=>{
-      if(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
-      event.preventDefault();UI.openAddress(canon.href);
-    };
-    studio.append(canon);
     root.TAAbPlaytestPanel.mountEditorSplit(stage,{toolbar:studio,
       getCard:()=>Store.byId(UI.state.lib.characters,character.id),getBook:bookOf});
   }

@@ -29,35 +29,41 @@ suite('v1140-hotfix',async({win,open,run,wait,click,input,download})=>{
   const go=page=>run(page=>TAUI.go(page),page);
   const saved=()=>wait(()=>!document.querySelector('#app').inert && TAUI.state.save==='saved','library saved');
   const rows=()=>run(async()=>(await TALibraryDB.readCommittedLibrary()).library.authoringPresets);
-  const library='[data-open-section-presets]',undo='[data-preset-undo]';
+  // Exercise the retained data controller directly, without restoring a UI entry.
+  const saveSection=field=>run(async key=>{await TASections.render(document.getElementById('stage')).savePresets(key);},field);
+  const openLibrary=()=>run(()=>{TAAuthoringPresetsPanel.open();});
+  const noPresetActions=async()=>assert.equal(await run(()=>!!document.querySelector(
+    '[data-save-section-preset],[data-save-all-section-presets],[data-open-section-presets]')),false);
+  const undo='[data-preset-undo]';
   const closeLibrary=async()=>{
     await press('[data-preset-close]');
     await wait(()=>!document.querySelector('dialog.authoring-presets'),'presets closed');
   };
 
   async function receipts(){
-    const single='[data-save-section-preset=style]',style='[data-live=style]';
+    const single='style',style='[data-live=style]';
+    await noPresetActions();
     const snapshot=()=>run(async()=>{
       const {library}=await TALibraryDB.readCommittedLibrary();
       return {card:TAStore.byId(library.characters,'0'),history:await TAHistory.list('characters',0)};
     });
     await press('[data-sec=style]');
-    await input(style,'初稿 A');await press(single);
+    await input(style,'初稿 A');await saveSection(single);
     await wait(()=>TAUI.state.lib.authoringPresets.length===1,'saved section A');
     const [a]=await rows();
-    await press(library);await press('[data-preset-apply="'+a.id+'"]');
+    await openLibrary();await press('[data-preset-apply="'+a.id+'"]');
     await choose('[data-preset-card]',0);await choose('[data-preset-write]','append');
     await press('[data-preset-preview]');await press('[data-preset-commit]');await ready(undo);
     const applied=await snapshot();
     assert.equal(applied.card.system_prompt,'旧底稿\n\n初稿 A');
     assert.deepEqual(applied.history.map(row=>row.value.system_prompt),['旧底稿']);
     await closeLibrary();
-    for(const [save,text] of [[single,'新稿 B'],['[data-save-all-section-presets]','新稿 C']]){
-      await input(style,text);await press(save);
+    for(const [save,text] of [[single,'新稿 B'],[null,'新稿 C']]){
+      await input(style,text);await saveSection(save);
       await wait(()=>TAUI.state.lib.authoringPresets.length===2,'saved '+text);
       assert.deepEqual((await rows()).map(row=>row.content),[text,a.content]);
-      if(save!==single)await press(save); // A skipped duplicate must retain the batch receipt.
-      await press(library);await press(undo);
+      if(save!==single)await saveSection(save); // A skipped duplicate must retain the batch receipt.
+      await openLibrary();await press(undo);
       await wait(()=>!document.querySelector('[data-preset-undo]'),'receipt consumed');
       assert.deepEqual(await rows(),[a]);
       assert.deepEqual(await snapshot(),applied);
@@ -71,7 +77,7 @@ suite('v1140-hotfix',async({win,open,run,wait,click,input,download})=>{
   }
 
   async function aliases(){
-    await press(library);await press('[data-preset-new]');
+    await openLibrary();await press('[data-preset-new]');
     await input('[data-preset-name]','风铃');await input('[data-preset-content]','森林有风。');
     await input('[data-preset-source-names]','星河\n');await press('[data-preset-save]');
     await wait(()=>!document.querySelector('.preset-body:disabled'),'alias request settled');
@@ -84,7 +90,7 @@ suite('v1140-hotfix',async({win,open,run,wait,click,input,download})=>{
 
   async function imports(){
     const before=await rows();
-    await press(library);
+    await openLibrary();
     const reject=async(data,reason)=>{
       // Pass raw JSON through unchanged when testing the file's UID order.
       await run(body=>{

@@ -691,7 +691,6 @@
       const heading = document.createElement('header'); heading.className = 'ws-form-heading'; heading.innerHTML = `<div><span class="ws-kicker">${tr('角色卡')}</span><h3>${tr('人物设定')}</h3></div><div class="row"><button type="button" class="btn btn-small" data-card-organize>${icon('sections')}${tr('整理分栏')}</button><button type="button" class="btn btn-small" data-card-collaborate>${icon('studio')}${tr('让 AI 帮忙改')}</button></div>`;
       heading.querySelector('[data-card-collaborate]').onclick = () => editWithAI({ kind: 'character', id: UI().state.sel.character });
       heading.querySelector('[data-card-organize]').onclick = () => root.NIJANOrganizePanel.open({ kind: 'character', cardId: UI().state.sel.character });
-      if (root.TAEditorCopilotPanel?.mount) root.TAEditorCopilotPanel.mount(heading.querySelector('.row'), true);
       form.prepend(heading);
     }
     stage.querySelectorAll('[data-quick-instruction]').forEach((button) => {

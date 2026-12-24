@@ -143,11 +143,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
       document.querySelector('[data-pair-note]').value,JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).mode]),[false,'0','记录雾港的雨季。','pair']);
     const original=await start('character');
     await input('#ai-brief','写一位给雾港绘图的旅人。');
-    await expand('.session-memory');
-    await input('[data-digest=toneAndGenre]','安静的海岸游记');
-    await input('[data-digest=lockedFacts]','灯塔在东岸\n海图每月更新');
-    await input('[data-digest=rejectedDirections]','不设时空跳跃');
-    await expand('[data-creation-presets]');await click('[data-creation-preset="'+presetId+'"]');
+    assert.equal(await run(()=>!!document.querySelector('.session-memory,[data-digest],[data-creation-presets],[data-creation-preset]')),false);
     await expand('[data-writing-references]');await expand('[data-writing-document="0"]');
     await visible('[data-writing-part]');await click('[data-writing-part]');
     await choose('[data-writing-priority]','verbatim');
@@ -158,8 +154,15 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     await input('[data-session-title]','林微与雾港 · 示例');await click('#modal-root [data-act=yes]');
     await wait(k=>document.querySelector('[data-session-open="'+k+'"]')?.textContent.includes('林微与雾港'),'rename session',original);
     const bookSession=await start('world');
-    assert.deepEqual(await run(()=>[document.querySelector('#ai-brief').value,document.querySelector('[data-digest=toneAndGenre]').value,
-      document.querySelector('[data-module=world]').checked,document.querySelector('[data-module=character]').checked]),['','',true,false]);
+    assert.deepEqual(await run(()=>[document.querySelector('#ai-brief').value,
+      document.querySelector('[data-module=world]').checked,document.querySelector('[data-module=character]').checked]),['',true,false]);
+    assert.equal((await saved()).memoryDigest.toneAndGenre,'');
+    // Import the metadata of a legacy session while the other project is active.
+    await run(async(id,preset)=>{
+      const row=await TACreationSessions.get(id);
+      Object.assign(row.memoryDigest,{toneAndGenre:'安静的海岸游记',lockedFacts:['灯塔在东岸','海图每月更新'],rejectedDirections:['不设时空跳跃']});
+      await TACreationSessions.save({...row,presetIds:[preset]});
+    },original,presetId);
     await input('#ai-brief','雾港的水文与灯塔。');
     await click('[data-blueprint-new]');await enabled('[data-bp-field=title]');
     await input('[data-bp-field=title]','雾港气象志');await click('[data-bp=close]');
@@ -170,7 +173,8 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     assert.deepEqual([first.title,first.brief,first.pinned,first.presetIds,first.modelProfileId,first.writingSelections[0].priority,first.blueprint],
       ['林微与雾港 · 示例','写一位给雾港绘图的旅人。',true,[presetId],second,'verbatim',null]);
     assert.deepEqual(first.memoryDigest.lockedFacts,['灯塔在东岸','海图每月更新']);
-    assert.equal(await run(()=>document.querySelector('[data-digest=rejectedDirections]').value),'不设时空跳跃');
+    assert.deepEqual(first.memoryDigest.rejectedDirections,['不设时空跳跃']);
+    assert.equal(await run(()=>!!document.querySelector('.session-memory,[data-digest],[data-creation-presets]')),false);
     await fits('session and creation form');
     await run(()=>document.querySelector('.creation-main').scrollIntoView({block:'start'}));await shot('creation');
     await run(async()=>{
@@ -279,7 +283,10 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
           boundWorks:{characterId:id},memoryDigest:{toneAndGenre:tone}}));
       }
     });
-    await cardPage('1');await click('.toolbar [data-act=editor-copilot]');await visible('[data-copilot-memory]');
+    await cardPage('1');
+    assert.equal(await run(()=>!!document.querySelector('[data-act=editor-copilot],[data-open-presets]')),false);
+    await run(()=>{TAEditorCopilotPanel.mount(document.querySelector('.toolbar'));});
+    await click('.toolbar [data-act=editor-copilot]');await visible('[data-copilot-memory]');
     assert.equal(await run(()=>document.querySelector('[data-copilot-memory]').checked),false);
     await input('[data-copilot-instruction]','写出衣袖细节。');
     const advice={summary:'暂时保留。',suggestions:[]};
@@ -290,7 +297,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     assert.equal(marked.data.sessionMemoryDigest.toneAndGenre,'目的卡独有风格');
     assert.doesNotMatch(JSON.stringify(marked.data),/母卡单独保留/);
     await enabled('[data-copilot-close]');await click('[data-copilot-close]');
-    await enabled('[data-open-presets]');await click('[data-open-presets]');
+    await run(()=>{TAAuthoringPresetsPanel.open({cardId:TAUI.state.sel.character});});
     await enabled('[data-preset-apply="'+presetId+'"]');await click('[data-preset-apply="'+presetId+'"]');
     await choose('[data-preset-card]',1);await choose('[data-preset-mode]','ai');
     assert.equal(await run(()=>document.querySelector('[data-preset-memory]').checked),false);

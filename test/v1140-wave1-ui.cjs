@@ -242,13 +242,16 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     await release();
     const resultButton='[data-toast-id=pair-review-result] .toast-action';
     await ready(resultButton);
-    await input('[data-pair-note]','只修改石桥。');await expand('.session-memory');
-    await input('[data-digest=toneAndGenre]','只保留石桥的记忆。');
+    await input('[data-pair-note]','只修改石桥。');
+    assert.equal(await run(()=>!!document.querySelector('.session-memory,[data-digest]')),false);
     const second=await saved();
     assert.notEqual(first,second.id);assert.equal(String(second.boundWorks.characterId),'1');
     await press(resultButton);
     await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId===id,'original result session',first);
     assert.deepEqual(await targets(),['0','0','1','1']);await ready('[data-apply-one]');
+    // Seed a pre-2A digest while this second session is inactive.
+    second.memoryDigest.toneAndGenre='只保留石桥的记忆。';
+    await run(row=>TACreationSessions.save(row),second);
     await resume(second.id);const back=await saved();
     assert.deepEqual([back.boundWorks,back.memoryDigest,back.brief,back.drafts.plans],
       [second.boundWorks,second.memoryDigest,second.brief,second.drafts.plans]);
@@ -427,9 +430,23 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
           memoryDigest:{toneAndGenre:tone}}));
     });
     await cardPage();await ready('#char-form [data-field=description]');
+    assert.equal(await run(()=>!!document.querySelector('#card-ai,[data-logic-card],[data-act=editor-copilot]')),false);
+    await run(()=>TAWorkEditorTools.mountAiBar(document.querySelector('#stage'),'card'));
     await choose('[data-logic-card]',1);await choose('[data-logic-book]',1);await press('[data-ai=persona]');
     assert.deepEqual(await run(()=>[String(TAUI.state.sel.character),String(TAUI.state.sel.book),
       document.querySelector('#char-form [data-field=description]').value]),['0','0','雾港有灯。']);
+    // Keep the legacy drawer tests independent of the retired editor controls.
+    await run(()=>{
+      const panel=TAEditorCopilotPanel, sync=panel.sync;
+      window.originalSync=sync;
+      panel.sync=()=>{
+        const host=document.querySelector('#stage .toolbar');
+        if(host && document.querySelector('#char-form') &&
+          !document.querySelector('#stage [data-act=editor-copilot]'))panel.mount(host,true);
+        sync();
+      };
+      panel.sync();
+    });
     const openCopilot='.toolbar [data-act=editor-copilot]',assistant='[data-copilot-action=revise]';
     await press(openCopilot);await press('[data-copilot-memory]');await ready('[data-copilot-digest]');
     await input('[data-copilot-instruction]','补写灯光。');
@@ -456,6 +473,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     assert.equal(clean.data.reference.card.description,'新海岸。');assert.equal(clean.data.sessionMemoryDigest,undefined);
     assert.doesNotMatch(JSON.stringify(clean.data),/雾港旧记忆|石桥旧记忆/);
     await ready('[data-copilot-live][data-running=false]');await press('[data-copilot-close]');
+    await run(()=>{TAEditorCopilotPanel.sync=window.originalSync;});
     console.log('Q07/Q14 logic targets were local, copilot applied to the displayed ID and cleared memory on replacement.');
 
     // Q18. Both occurrences must reach the wire as pins and return intact.
@@ -576,7 +594,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     // A world-only draft must still expose the detached cast picker without
     // requiring the author to enable an unrelated creation module.
     await choose('#ai-card-pick',0);await choose('#ai-book-pick','0');
-    await expand('[data-creation-presets]');await press('[data-creation-preset="0"]');
+    assert.equal(await run(()=>!!document.querySelector('[data-creation-presets],[data-creation-preset]')),false);
     assert.equal(await run(()=>{
       const cast=[...document.querySelectorAll('.ai-create summary')].find(el=>el.textContent===TAUI.t('可供模型引用的角色'));
       if(!cast?.getClientRects().length)return false;
@@ -585,7 +603,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     await press('[data-cast-character="0"]');
     const reselected=await send('#ai-create',{world:{name:'海岸志',entries:[{comment:'航标',keys:['航标'],content:'沿岸灯塔。'}]}});
     assert.deepEqual([reselected.data.reference.card.name,reselected.data.reference.book.name,
-      reselected.data.authoringPresets[0].name],['苏岚','新海图','新预设']);
+      reselected.data.authoringPresets],['苏岚','新海图',undefined]);
     await resume('old-card');await saved();
     await withPeer(async other=>{
       await other(replaceWorks);
@@ -593,7 +611,8 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
       const state=await other(async()=>{
         const el=document.querySelector('[data-pair-note]');el.value='冷启动后首次修改。';el.dispatchEvent(new Event('input',{bubbles:true}));
         await NIJANStudio.flushPersist();
-        return [document.querySelector('[data-digest=toneAndGenre]').value,await TACreationSessions.exportMemoryDigestFor('character',0)];
+        const session=await TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
+        return [session.memoryDigest.toneAndGenre,await TACreationSessions.exportMemoryDigestFor('character',0)];
       });
       assert.deepEqual(state,['',null]);
     });

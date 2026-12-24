@@ -1243,52 +1243,11 @@ async function backupBlob(packet) {
     return {library,workState:null};
   }
 
-  function isHan(char) {
-    return !!char && char >= '\u4e00' && char <= '\u9fff';
-  }
-
-  function levenshtein(a, b) {
-    const row = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i += 1) {
-      let prev = i - 1;
-      row[0] = i;
-      for (let j = 1; j <= b.length; j += 1) {
-        const temp = row[j];
-        row[j] = a[i - 1] === b[j - 1] ? prev : Math.min(prev, row[j], row[j - 1]) + 1;
-        prev = temp;
-      }
-    }
-    return row[b.length];
-  }
-
   function snippetAt(text, index, length) {
     const start = Math.max(0, index - 18);
     const end = Math.min(text.length, index + length + 18);
     const slice = text.slice(start, end).replace(/\s+/g, ' ');
     return `${start > 0 ? '…' : ''}${slice}${end < text.length ? '…' : ''}`;
-  }
-
-  function findNameTypos(text, name) {
-    const hits = [];
-    const size = name.length;
-    if (size < 2 || size > 4) return hits;
-    if (![...name].every(isHan)) return hits;
-    for (let i = 0; i <= text.length - size; i += 1) {
-      const word = text.slice(i, i + size);
-      if (word === name || word[0] !== name[0]) continue;
-      if (![...word].every(isHan)) continue;
-      if (levenshtein(word, name) !== 1) continue;
-      const prev = i === 0 ? '' : text[i - 1];
-      const next = text[i + size] || '';
-      const prevOk = !isHan(prev) || '对跟和与让把给向问叫是将由从被替'.includes(prev);
-      const nextOk = !isHan(next) || '说道问答笑看望给让与和的把在将'.includes(next);
-      if (prevOk && nextOk) hits.push({ word, index: i });
-    }
-    const unique = [];
-    hits.forEach((hit) => {
-      if (!unique.some((item) => item.word === hit.word)) unique.push(hit);
-    });
-    return unique;
   }
 
   function collectAttr(text, regex) {
@@ -1304,10 +1263,6 @@ async function backupBlob(packet) {
     return found;
   }
 
-  function sentences(text) {
-    return String(text || '').split(/(?<=[。！？\n])/).map((part) => part.trim()).filter(Boolean);
-  }
-
   function checkConsistency(library, characterId, bookId) {
     const character = root.TAStore.byId(library.characters, characterId);
     if (!character) return [];
@@ -1315,78 +1270,54 @@ async function backupBlob(packet) {
     const add = (severity, title, detail, snippet, highlight) => {
       findings.push({ severity, title, detail, snippet: snippet || '', highlight: highlight || '' });
     };
-    const required = [
-      ['name', '名字'],
-      ['description', '描述'],
-      ['personality', '性格'],
-      ['scenario', '情景'],
-      ['first_mes', '开场白'],
-    ];
-    required.forEach(([key, label]) => {
-      if (!String(character[key] || '').trim()) {
-        add(key === 'name' ? 'error' : 'info', key === 'name' ? `缺少${label}` : `${label}留白（可选）`, key === 'name' ? '角色卡需要一个名字。' : '这个栏位可以留白，请按用途决定是否填写。', '', '');
-      }
-    });
-    if (!(character.tags || []).length) add('info', '没有标签', '标签方便在酒馆里筛选，不写也能导入。', '', '');
-    if (String(character.mes_example || '').trim() && !/{{char}}|{{user}}/.test(character.mes_example) && !character.mes_example.includes(character.name)) {
-      add('warn', '对话示例没有 {{char}}', '示例里既没有角色名，也没有 {{char}} / {{user}}。', snippetAt(character.mes_example, 0, 24), '');
+    const name = String(character.name || '').trim();
+    const example = String(character.mes_example || '');
+    if (!name) add('error', '缺少名字', '角色卡需要一个名字。');
+    if (example.trim() && !example.includes('{{char}}') && !example.includes('{{user}}') && !(name && example.includes(name))) {
+      add('warn', '对话示例没有 {{char}}', '示例里既没有角色名，也没有 {{char}} / {{user}}。', snippetAt(example, 0, 24));
     }
 
-    const spoken = [character.first_mes, character.scenario, ...(character.alternate_greetings || [])].filter(Boolean).join('\n');
-    const canon = [character.description, character.personality].filter(Boolean).join('\n');
-    (library.characters || []).map((item) => item.name).filter(Boolean).forEach((name) => {
-      findNameTypos(spoken, name).forEach((hit) => {
-        add('warn', '可能的名字笔误', t('check.typo', { word: hit.word, name }), snippetAt(spoken, hit.index, hit.word.length), hit.word);
-      });
-    });
-
-    const hair = /([黑白金银红棕褐青蓝灰墨紫])(?:色)?(?:长|短|及腰|微卷|蓬松)?发/g;
-    const eyes = /([黑蓝金灰褐绿赤棕墨紫])(?:色)?(?:的)?(?:眼|瞳|眸)/g;
-    const canonHair = new Set(collectAttr(canon, hair).map((item) => item.value));
-    const spokenHair = collectAttr(spoken, hair);
-    if (canonHair.size && spokenHair.length && spokenHair.every((item) => !canonHair.has(item.value))) {
-      add('warn', '发色对不上', t('check.hair', { canon: [...canonHair].join('、'), spoken: spokenHair[0].value }), snippetAt(spoken, spokenHair[0].index, spokenHair[0].raw.length), spokenHair[0].raw);
-    }
-    const canonEyes = new Set(collectAttr(canon, eyes).map((item) => item.value));
-    const spokenEyes = collectAttr(spoken, eyes);
-    if (canonEyes.size && spokenEyes.length && spokenEyes.every((item) => !canonEyes.has(item.value))) {
-      add('warn', '瞳色对不上', t('check.eyes', { canon: [...canonEyes].join('、'), spoken: spokenEyes[0].value }), snippetAt(spoken, spokenEyes[0].index, spokenEyes[0].raw.length), spokenEyes[0].raw);
-    }
-
-    const books = bookId!=null && bookId!=='' ? (library.worldBooks || []).filter((book) => root.TAStore.sameId(book.id, bookId)) : (library.worldBooks || []);
-    books.forEach((book) => {
-      (book.entries || []).filter((entry) => entry.constant && entry.enabled !== false).forEach((entry) => {
-        const content = entry.content || '';
-        sentences(spoken).forEach((sentence) => {
-          if (/烧毁|焚毁|烧成/.test(sentence) && /并未烧毁|不曾烧毁|没有烧毁|并未被烧/.test(content)) {
-            add('error', '楼还在，正文却写它毁了', t('check.burn', { name: entry.comment || '未命名' }), sentence, '烧毁');
-          }
-          const drinkBanned = /不许[^。\n]{0,8}酒|不准[^。\n]{0,8}酒|禁止[^。\n]{0,8}酒|不能[^。\n]{0,8}酒|从不[^。\n]{0,8}酒|不饮酒|禁酒/.test(content);
-          const drinks = /[饮喝干醉斟倒][^。！？\n]{0,8}酒|桂花酒|烈酒|酒杯|一饮而尽/.test(sentence);
-          if (drinkBanned && drinks && !/[不没别禁]/.test(sentence)) {
-            add('error', '规矩不许饮酒，正文却在喝酒', t('check.drink', { name: entry.comment || '未命名' }), sentence, '酒');
-          }
-        });
-        const negated = content.matchAll(/(?:从不|绝不会|不许|不准|禁止|不能)([^，。；、\n]{2,8})/g);
-        for (const match of negated) {
-          const phrase = match[1].replace(/(了|着|过|的)$/g, '');
-          if (phrase.length < 2) continue;
-          const at = spoken.indexOf(phrase);
-          if (at < 0) continue;
-          const sentence = sentences(spoken).find((item) => item.includes(phrase)) || phrase;
-          if (/[不没别禁]/.test(sentence)) continue;
-          add('warn', '恒定条目被正文反过来说', t('check.contra', { name: entry.comment || '条目', rule: match[0], phrase }), sentence, phrase);
+    // Keep nested macros balanced within a single field. Report the first
+    // unmatched delimiter of each kind so a damaged import stays readable.
+    function checkMacros(value, location) {
+      const text = String(value || ''), openings = [];
+      let extra = -1;
+      for (let i = 0; i < text.length - 1; i++) {
+        if (text.startsWith('{{', i)) openings.push(i++);
+        else if (text.startsWith('}}', i)) {
+          if (openings.length) openings.pop();
+          else if (extra < 0) extra = i;
+          i++;
         }
-      });
-    });
+      }
+      for (const offset of [extra, openings[0]]) {
+        if (offset >= 0) add('warn', '宏语法未闭合', location + ' · #' + (offset + 1),
+          snippetAt(text, offset, 2), text.slice(offset, offset + 2));
+      }
+    }
+    const fields = { description:'描述', personality:'性格', scenario:'情景', first_mes:'开场白',
+      mes_example:'对话示例', system_prompt:'系统提示', post_history_instructions:'历史后指令' };
+    for (const [key, label] of Object.entries(fields)) checkMacros(character[key], t(label));
+    (character.alternate_greetings || []).forEach((text, index) => checkMacros(text, t('备用开场') + ' ' + (index + 1)));
 
-    const seen = new Set();
-    return findings.filter((item) => {
-      const key = `${item.severity}|${item.title}|${item.snippet}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    for (const book of library.worldBooks || []) {
+      if (bookId != null && bookId !== '' && !root.TAStore.sameId(book.id, bookId)) continue;
+      (book.entries || []).forEach((entry, index) => {
+        if (entry.enabled === false) return;
+        const location = [book.name || t('未命名'), '#' + (index + 1), entry.comment].filter(Boolean).join(' · ');
+        if (!String(entry.content || '').trim()) add('error', '世界书条目缺少正文', location);
+        if (entry.position === 'outlet' && !String(entry.outletName || '').trim()) {
+          add('error', '世界书出口条目缺少出口名', location);
+        }
+        checkMacros(entry.content, location);
+        if (entry.constant) return;
+        const keys = (entry.keys || []).map(key => String(key ?? '').trim()).filter(Boolean);
+        if (!keys.length) add('warn', '非常驻条目缺少主关键词', location);
+        const short = keys.find(key => Array.from(key).length === 1);
+        if (short) add('warn', '触发关键词过短，易跨场景误触发', location, short, short);
+      });
+    }
+    return findings;
   }
 
   function createRegexEngine(t, resolveSticker = null) {

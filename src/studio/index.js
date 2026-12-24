@@ -68,7 +68,13 @@ function createStudioControls(ctx) {
     const linked = sourceBook && !sourceCard && linkedCard(sourceBook.id);
     const label = key => esc(t(key));
     const names = {auto:creating?'自动按相关性精简':'自动（8 万字内全发）', full:'尽量发送全书', selected:'手动挑选参考条目'};
-    panel.innerHTML = `<h3>${label('本次发给 AI 的参考资料')}</h3>
+    const compact=creating && !sourceCard && !sourceBook;
+    panel.classList.toggle('qv-ref-compact',compact);
+    if(compact)panel.dataset.refEmpty='true';
+    else delete panel.dataset.refEmpty;
+    const heading=`<h3>${label('本次发给 AI 的参考资料')}</h3>`;
+    panel.innerHTML = compact ? `${heading}<span>${label('当前未选参考（可在上方选入参考角色卡或世界书）')}</span>
+      <p data-ref-notice role="status" hidden></p>` : `${heading}
       <div class="qv-ref-grid"><section data-ref-card data-state="${sourceCard ? 'complete' : 'missing'}">
         <h4>${label('参考角色卡')}</h4>${sourceCard ? '<strong data-no-translate>'+esc(sourceCard.name)+'</strong> <span data-ref-card-tokens></span>' : '<strong>'+label('未选参考角色卡')+'</strong>'}
         ${linked ? '<button type="button" class="btn btn-small" data-ref-pick-linked-card>'+label('选上关联角色卡')+' · <span data-no-translate>'+esc(linked.name)+'</span></button>' : ''}
@@ -94,11 +100,13 @@ function createStudioControls(ctx) {
     };
     const select = get('[data-ref-book-mode]'), manual = get('[data-ref-manual]');
     function paint() {
+      const notice=get('[data-ref-notice]');
       let preview;
       try{preview=creating ? creationPreview(s) : {context:editContext(s.instruction.trim()),task:'edit'};}
       catch(error){
         if(!creating || !String(error.message).startsWith('writing.'))throw error;
-        get('[data-ref-notice]').textContent=t(error.message);
+        notice.textContent=t(error.message);
+        notice.hidden=false;
         panel.dataset.overLimit='true';
         for(const submit of stage.querySelectorAll('#ai-create,#ai-create-adjust,#ai-questions,#ai-ideas,#ai-discuss'))submit.disabled=true;
         return;
@@ -107,16 +115,17 @@ function createStudioControls(ctx) {
       const {context,task,projected}=preview;
       const info=AI().describeReference(projected || context.reference);
       const {book:scope} = info, limited = requestTooLarge(context,task);
-      const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), notice = get('[data-ref-notice]');
+      const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), book = get('[data-ref-book]');
       const cardTokens = get('[data-ref-card-tokens]');
       if (cardTokens) cardTokens.textContent = t('ref.tokens', info.card);
-      count.textContent = scope.selected ? t('ref.count', scope) : '';
-      targets.textContent = scope.targets ? t('ref.targets', {count:scope.targets}) : '';
+      if(count)count.textContent = scope.selected ? t('ref.count', scope) : '';
+      if(targets)targets.textContent = scope.targets ? t('ref.targets', {count:scope.targets}) : '';
       const state = limited || scope.omitted ? 'omitted' : !scope.selected ? 'missing' : 'complete';
-      get('[data-ref-book]').dataset.state = state;
+      if(book)book.dataset.state = state;
       notice.textContent = limited ? t('ref.limit', {count:scope.fitEntries}) :
         scope.omitted ? t(options.mode==='auto'?'ref.omitted':'ref.manualOmitted', {count:scope.omitted}) :
         scope.selected ? t('完整参考') : '';
+      notice.hidden=!notice.textContent;
       panel.dataset.overLimit = String(limited);
       for(const editor of stage.querySelectorAll('[data-draft-editor][open]')){
         paintRefinement(editor,root.TAStore.byId(s.plans,editor.dataset.draftEditor));

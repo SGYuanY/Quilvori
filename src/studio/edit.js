@@ -331,11 +331,24 @@ function createStudioEdits(ctx) {
   async function apply(plan, keys, reason, propagateError=false) {
     flushPersist();
     try {
-      const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      let selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      const bundle=root.TACreationBundle,s=data();
+      let review=null;
+      if(plan.task==='create:sections'){
+        const ops=plan.operations.filter(op=>!op.applied && !op.rejected && selectedKeys.includes(op.key));
+        review=await bundle.resolveSectionConflicts(lib(),ops,UI().t,[plan]);
+        if(!review || s!==data() || !s.plans.includes(plan))return null;
+        selectedKeys=ops.filter(op=>!review.excludedKeys.has(op.key)).map(op=>op.key);
+        if(!selectedKeys.length && review.excludedKeys.size){
+          bundle.markSkipped([plan],review.skipped);
+          status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return null;
+        }
+      }
       // A single reply set cannot use the bundle's pending or skipped sources.
       if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
         throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
       const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
+      if(review)bundle.markSkipped([plan],review.skipped);
       if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(data().receipt?.proposalId,plan.id))
         receipt.previous=data().receipt;
       data().receipt=receipt;
@@ -346,13 +359,11 @@ function createStudioEdits(ctx) {
         receipt.draft=draft;
       }
       trackSelection(receipt.operations);
-      const adds = plan.operations.filter(
-        (op) => op.applied && op.kind === "add",
-      );
-      adds.forEach((op) => {
-        if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
-        if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
-      });
+      for(const op of plan.operations){
+        if(!op.applied || op.kind!=='add')continue;
+        if(op.path[0]==='characters')UI().state.sel.character=op.value.id;
+        if(op.path[0]==='worldBooks')UI().state.sel.book=op.value.id;
+      }
       if(plan.task.startsWith('create:'))bindAdoption(data(),plan.batchId);
       if(plan.task==='pair-review'){
         const s=data(),meta=s[sessionSlot(s)],summary=plan.result.summary;

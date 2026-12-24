@@ -184,6 +184,19 @@
     ui().showExport(filename,tr('persona.restoreHelp'));
   }
 
+  async function createPersona(profile) {
+    const lib = ui().state.lib;
+    const row = core().create(profile,store().uid);
+    row.name = tr('persona.untitled');
+    await ui().commitLibrary({...lib,personas:[...lib.personas,row]});
+    if (ui().state.route === 'personas' && state.profile === profile) {
+      state.query = '';
+      openRow(row);
+      const field = document.querySelector('#persona-form [data-field=name]');
+      field?.focus();field?.select();
+    }
+  }
+
   function mountLibrary(pane, header, shelf, profile, rows, selected) {
     const title = element('div',null,'persona-intro');
     title.append(element('p',tr('persona.intro')));
@@ -203,18 +216,7 @@
     header.append(title,tools);
 
     const shelfHead = element('div',null,'persona-shelf-heading');
-    const add = action('persona.new','personaNew',async () => {
-      const lib = ui().state.lib;
-      const row = core().create(profile,store().uid);
-      row.name = tr('persona.untitled');
-      await ui().commitLibrary({...lib,personas:[...lib.personas,row]});
-      if (ui().state.route === 'personas' && state.profile === profile) {
-        state.query = '';
-        openRow(row);
-        const field = document.querySelector('#persona-form [data-field=name]');
-        field?.focus();field?.select();
-      }
-    },true);
+    const add = action('persona.new','personaNew',() => createPersona(profile),true);
     shelfHead.append(element('h2',tr('persona.identities')),add);
     const search = element('input');
     search.type = 'search';search.autocomplete = 'off';
@@ -459,8 +461,19 @@
     const refresh = mountLibrary(pane,heading,shelf,profile,rows,row);
     if (row) mountEditor(editor,row,refresh);
     else {
+      pane.dataset.personaEmpty = 'true';
+      desk.classList.add('is-empty');
       const empty = element('section',null,'paper persona-start');
-      empty.append(element('h2',tr('persona.start')),element('p',tr('persona.startHelp'),'help'));
+      const crest = element('div',null,'persona-crest');
+      crest.append(authored('span','✦ EX LIBRIS · PERSONA ✦'),authored('span',profile,'persona-profile-badge'));
+      const features = element('div',null,'row persona-features');
+      for (const key of ['persona.avatarCard','persona.linkBook','persona.jsonExchange']) {
+        features.append(element('span',tr(key)));
+      }
+      const actions = element('div',null,'row persona-start-actions');
+      actions.append(action('persona.new','personaStartNew',() => createPersona(profile),true),
+        action('persona.import','personaStartImport',() => importBackup(pane,profile)));
+      empty.append(crest,element('h2',tr('persona.start')),element('p',tr('persona.startHelp'),'help'),features,actions);
       editor.append(empty);
     }
   }

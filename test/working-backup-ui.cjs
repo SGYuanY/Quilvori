@@ -286,6 +286,8 @@ async function main(){
   let round=await dest.dump();assert.deepEqual(round.workState,file.workState);
   assert.equal(round.library.characters[0].description,'source current');
   await dest.run(()=>TAUI.go('home'));
+  assert.equal(await dest.run(()=>document.querySelector('[data-draft-shelf]').open),false);
+  await dest.click('[data-draft-shelf] > summary');
   await dest.click('[data-open-draft="shared-plan"]');await dest.wait(()=>!!document.querySelector('[data-plan="shared-plan"] [data-apply]'),'opened imported draft');
   await dest.click('[data-plan="shared-plan"] [data-apply]');
   await dest.wait(()=>TAUI.state.lib.characters.some(c=>c.id==='pending-work'&&c.description==='source draft body'),'applied imported draft');

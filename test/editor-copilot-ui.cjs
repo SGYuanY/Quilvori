@@ -78,7 +78,23 @@ suite('editor-copilot',async({win,open,run,wait,click,input,key})=>{
     await click('[data-workspace=settings]');assert.equal(await run(()=>document.querySelector('[data-settings-version]').textContent),'Quilvori v1.14.0');
     await click('#set-close');
     await run(()=>{TAUI.state.sel.book='0';TAUI.state.sel.entry='1';TAUI.go('lore');});
-    await openDrawer('.ws-editor-heading [data-act=editor-copilot]');
+    assert.equal(await run(()=>!!document.querySelector('[data-act=editor-copilot],#lore-ai,[data-open-presets],[data-save-preset]')),false);
+    assert.ok(await run(()=>!!document.querySelector('#lore-aux-dock #book-import')));
+    await run(()=>{TAUI.state.cardView='edit';TAUI.go('characters');});
+    assert.equal(await run(()=>!!document.querySelector('[data-act=editor-copilot],#card-ai,[data-canon-link]')),false);
+    await run(()=>TAUI.go('lore'));
+    // Keep the legacy drawer tests independent of the retired editor controls.
+    await run(()=>{
+      const panel=TAEditorCopilotPanel, sync=panel.sync;
+      panel.sync=()=>{
+        const host=document.querySelector('#stage .ws-editor-heading .row') || document.querySelector('#stage .toolbar');
+        if(host && (TAUI.state.route==='lore' || document.querySelector('#char-form')) &&
+          !document.querySelector('#stage [data-act=editor-copilot]'))panel.mount(host,true);
+        sync();
+      };
+      panel.sync();
+    });
+    await openDrawer('[data-act=editor-copilot]');
     assert.ok(await run(()=>document.querySelector('#lore-ai-edit') && document.querySelector('[data-act=ai-edit-entry]') &&
       document.querySelector('[data-ref-card]').textContent===TAUI.t('仅世界书模式')));
     await select('[data-copilot-range]','book');

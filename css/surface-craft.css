@@ -1594,6 +1594,162 @@ body.room-theme:not(.st-imported-theme) .btn:disabled:active {
   }
 }
 
+/* Draft shelves, reference scope and the empty persona desk use the same
+   theme-derived ink, paper and brass as the surrounding workspace. */
+body.room-theme:not(.st-imported-theme) .studio-draft-shelf.qv-draft-capsule {
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  margin-block: .5rem;
+  padding: 0;
+  border: 1px solid var(--sc-gold-line);
+  border-radius: 2rem;
+  background: linear-gradient(115deg, var(--sc-plate-hi), var(--sc-plate-mid));
+  box-shadow: inset 0 1px var(--sc-ridge), var(--sc-btn-shadow-sm);
+}
+body.room-theme:not(.st-imported-theme) .qv-draft-capsule > summary {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .39rem .85rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  border-radius: inherit;
+}
+body.room-theme:not(.st-imported-theme) .qv-draft-capsule > summary::after {
+  content: "";
+  flex: none;
+  width: .42rem;
+  height: .42rem;
+  border: solid var(--ink-soft);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+body.room-theme:not(.st-imported-theme) .qv-draft-dot {
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: var(--sc-gold);
+  box-shadow: 0 0 8px var(--sc-gold);
+}
+body.room-theme:not(.st-imported-theme) :is(.qv-draft-badge, .persona-profile-badge, .persona-features > span) {
+  min-width: 1.6rem;
+  max-width: 100%;
+  padding: .05em .55em;
+  border-radius: 2rem;
+  text-align: center;
+  font-size: .85em;
+  color: var(--ink);
+  border: 1px solid var(--sc-gold-line);
+  background: var(--sc-arc-gold);
+  overflow-wrap: anywhere;
+}
+body.room-theme:not(.st-imported-theme) .studio-draft-shelf.qv-draft-capsule[open] {
+  width: min(100%, 44rem);
+  border-radius: var(--radius, 14px);
+}
+body.room-theme:not(.st-imported-theme) .qv-draft-capsule[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+body.room-theme:not(.st-imported-theme) .qv-draft-capsule .draft-shelf-list {
+  padding: .35rem .85rem .65rem;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+body.room-theme:not(.st-imported-theme) .qv-ref-panel.qv-ref-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .8rem;
+  padding: .6rem .9rem;
+  color: var(--ink-soft);
+  font-size: .9em;
+}
+body.room-theme:not(.st-imported-theme) .qv-ref-compact h3 { font-size: 1.05em; }
+body.room-theme:not(.st-imported-theme) .qv-ref-compact [data-ref-notice] {
+  flex-basis: 100%;
+  color: var(--ink);
+  margin: .35rem 0 0;
+  border-inline-start: 3px solid var(--sc-gold);
+  padding-inline-start: .55rem;
+}
+body.room-theme:not(.st-imported-theme) .qv-section-review section { min-width: 0; }
+body.room-theme:not(.st-imported-theme) .qv-section-review .grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  margin-bottom: .65rem;
+  overflow-wrap: anywhere;
+}
+body.room-theme:not(.st-imported-theme) .qv-section-review p {
+  white-space: pre-wrap;
+  padding: .6rem;
+  border-radius: .5rem;
+  background: var(--sc-well);
+}
+body.room-theme:not(.st-imported-theme) .persona-manager[data-persona-empty="true"] .persona-shelf {
+  min-height: 0;
+  position: static;
+}
+body.room-theme:not(.st-imported-theme) .persona-desk.is-empty .persona-list { min-height: 0; }
+body.room-theme:not(.st-imported-theme) .persona-desk.is-empty .persona-start {
+  min-width: 0;
+  min-height: clamp(21rem, 46vh, 32rem);
+  padding: clamp(1.2rem, 4vw, 3.6rem);
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 1.1rem;
+  overflow-wrap: anywhere;
+  border-color: var(--sc-gold-line);
+}
+body.room-theme:not(.st-imported-theme) .persona-crest {
+  display: grid;
+  justify-items: center;
+  gap: .8rem;
+  max-width: 100%;
+  font: 600 .8em/1.6 var(--font-display-zh, serif);
+}
+body.room-theme:not(.st-imported-theme) .persona-crest > :first-child {
+  letter-spacing: .16em;
+  color: var(--sc-gold-hi);
+}
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .persona-crest > :first-child { color: var(--ink-soft); }
+body.room-theme:not(.st-imported-theme) .persona-crest .persona-profile-badge { font: 500 1.1em/1.65 var(--sans); }
+body.room-theme:not(.st-imported-theme) .persona-desk.is-empty .persona-start h2 {
+  font-size: clamp(1.5rem, 2.2vw, 2rem);
+  line-height: 1.3;
+}
+body.room-theme:not(.st-imported-theme) .persona-start .help { max-width: 34em; color: var(--ink-soft); }
+body.room-theme:not(.st-imported-theme) .persona-start .row { justify-content: center; flex-wrap: wrap; }
+body.room-theme:not(.st-imported-theme) .persona-features > span { padding: .3em .8em; }
+body.room-theme:not(.st-imported-theme) .persona-start-actions { margin-top: .45rem; }
+@container workspace (max-width: 760px) {
+  body.room-theme:not(.st-imported-theme) .persona-desk.is-empty .persona-editor { grid-row: 1; }
+  body.room-theme:not(.st-imported-theme) .persona-desk.is-empty .persona-start { gap: .8rem; min-height: 0; }
+  body.room-theme:not(.st-imported-theme) .persona-manager[data-persona-empty="true"] :is(.btn, select, .field) {
+    max-width: 100%;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+@keyframes qv-draft-pulse { 50% { opacity: .62; box-shadow: 0 0 3px var(--sc-gold); } }
+@keyframes qv-shelf-reveal { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="full"] body.room-theme:not(.st-imported-theme) .qv-draft-dot {
+    animation: qv-draft-pulse 3.2s ease-in-out infinite;
+  }
+  html[data-motion="full"] body.room-theme:not(.st-imported-theme) :is(.qv-draft-capsule[open] .draft-shelf-list, .qv-ref-grid) {
+    animation: qv-shelf-reveal .24s var(--sc-ease);
+  }
+  html[data-motion="gentle"] body.room-theme:not(.st-imported-theme) :is(.qv-draft-capsule[open] .draft-shelf-list, .qv-ref-grid) {
+    animation: qv-shelf-reveal .12s ease-out;
+  }
+}
+
+
 /* ==========================================================================
    6. Strict Motion Tier Guards (gentle / off / prefers-reduced-motion)
    ========================================================================== */

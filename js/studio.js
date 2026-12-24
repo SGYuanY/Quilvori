@@ -1207,10 +1207,15 @@ function createStudioBatches(ctx) {
       const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
       const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
-      const {next,targets,draftWorks,receipt,members}=proposal;
+      const {next,targets,draftWorks,receipt,members,skipped}=proposal;
+      if(!receipt){
+        bundle.markSkipped(members,skipped);
+        status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return;
+      }
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
         recordChanges:true,draft:changes.length?changes:null});
+      bundle.markSkipped(members,skipped);
       const applied=new Set(receipt.operations.map(op=>op.key));
       for(const plan of members){
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
@@ -1335,23 +1340,8 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
-function mountCreationChoices(host,s,paint){
-  const meta=ensureProject(s),group=document.createElement('details'),title=document.createElement('summary');
-  group.dataset.creationPresets='';group.append(title);
-  const heading=()=>{title.textContent=UI().t('全局创作预设')+' · '+meta.presetIds.length;};heading();
-  for(const preset of [...root.TAAuthoringPresets.builtins(),...(lib().authoringPresets || [])]){
-    const label=document.createElement('label'),box=document.createElement('input'),name=document.createElement('span');
-    label.className='check';box.type='checkbox';box.dataset.creationPreset=preset.id;
-    box.checked=hasId(meta.presetIds,preset.id);box.disabled=s.busy;
-    name.dataset.noTranslate='';name.textContent=preset.name;
-    box.onchange=()=>{
-      meta.presetIds=meta.presetIds.filter(id=>!root.TAStore.sameId(id,preset.id));
-      if(box.checked)meta.presetIds.push(preset.id);
-      heading();persist();paint();
-    };
-    label.append(box,name);group.append(label);
-  }
-  host.before(group);
+function mountCreationChoices(host,s){
+  const meta=ensureProject(s);
   if(meta.status==='adopted'){
     const resume=document.createElement('button');resume.type='button';resume.className='btn btn-primary';
     resume.dataset.continueProject='';resume.textContent=UI().t('继续精修已入库作品');resume.disabled=s.busy;
@@ -1692,11 +1682,24 @@ function createStudioEdits(ctx) {
   async function apply(plan, keys, reason, propagateError=false) {
     flushPersist();
     try {
-      const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      let selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      const bundle=root.TACreationBundle,s=data();
+      let review=null;
+      if(plan.task==='create:sections'){
+        const ops=plan.operations.filter(op=>!op.applied && !op.rejected && selectedKeys.includes(op.key));
+        review=await bundle.resolveSectionConflicts(lib(),ops,UI().t,[plan]);
+        if(!review || s!==data() || !s.plans.includes(plan))return null;
+        selectedKeys=ops.filter(op=>!review.excludedKeys.has(op.key)).map(op=>op.key);
+        if(!selectedKeys.length && review.excludedKeys.size){
+          bundle.markSkipped([plan],review.skipped);
+          status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return null;
+        }
+      }
       // A single reply set cannot use the bundle's pending or skipped sources.
       if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
         throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
       const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
+      if(review)bundle.markSkipped([plan],review.skipped);
       if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(data().receipt?.proposalId,plan.id))
         receipt.previous=data().receipt;
       data().receipt=receipt;
@@ -1707,13 +1710,11 @@ function createStudioEdits(ctx) {
         receipt.draft=draft;
       }
       trackSelection(receipt.operations);
-      const adds = plan.operations.filter(
-        (op) => op.applied && op.kind === "add",
-      );
-      adds.forEach((op) => {
-        if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
-        if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
-      });
+      for(const op of plan.operations){
+        if(!op.applied || op.kind!=='add')continue;
+        if(op.path[0]==='characters')UI().state.sel.character=op.value.id;
+        if(op.path[0]==='worldBooks')UI().state.sel.book=op.value.id;
+      }
       if(plan.task.startsWith('create:'))bindAdoption(data(),plan.batchId);
       if(plan.task==='pair-review'){
         const s=data(),meta=s[sessionSlot(s)],summary=plan.result.summary;
@@ -3480,7 +3481,13 @@ function createStudioControls(ctx) {
     const linked = sourceBook && !sourceCard && linkedCard(sourceBook.id);
     const label = key => esc(t(key));
     const names = {auto:creating?'自动按相关性精简':'自动（8 万字内全发）', full:'尽量发送全书', selected:'手动挑选参考条目'};
-    panel.innerHTML = `<h3>${label('本次发给 AI 的参考资料')}</h3>
+    const compact=creating && !sourceCard && !sourceBook;
+    panel.classList.toggle('qv-ref-compact',compact);
+    if(compact)panel.dataset.refEmpty='true';
+    else delete panel.dataset.refEmpty;
+    const heading=`<h3>${label('本次发给 AI 的参考资料')}</h3>`;
+    panel.innerHTML = compact ? `${heading}<span>${label('当前未选参考（可在上方选入参考角色卡或世界书）')}</span>
+      <p data-ref-notice role="status" hidden></p>` : `${heading}
       <div class="qv-ref-grid"><section data-ref-card data-state="${sourceCard ? 'complete' : 'missing'}">
         <h4>${label('参考角色卡')}</h4>${sourceCard ? '<strong data-no-translate>'+esc(sourceCard.name)+'</strong> <span data-ref-card-tokens></span>' : '<strong>'+label('未选参考角色卡')+'</strong>'}
         ${linked ? '<button type="button" class="btn btn-small" data-ref-pick-linked-card>'+label('选上关联角色卡')+' · <span data-no-translate>'+esc(linked.name)+'</span></button>' : ''}
@@ -3506,11 +3513,13 @@ function createStudioControls(ctx) {
     };
     const select = get('[data-ref-book-mode]'), manual = get('[data-ref-manual]');
     function paint() {
+      const notice=get('[data-ref-notice]');
       let preview;
       try{preview=creating ? creationPreview(s) : {context:editContext(s.instruction.trim()),task:'edit'};}
       catch(error){
         if(!creating || !String(error.message).startsWith('writing.'))throw error;
-        get('[data-ref-notice]').textContent=t(error.message);
+        notice.textContent=t(error.message);
+        notice.hidden=false;
         panel.dataset.overLimit='true';
         for(const submit of stage.querySelectorAll('#ai-create,#ai-create-adjust,#ai-questions,#ai-ideas,#ai-discuss'))submit.disabled=true;
         return;
@@ -3519,16 +3528,17 @@ function createStudioControls(ctx) {
       const {context,task,projected}=preview;
       const info=AI().describeReference(projected || context.reference);
       const {book:scope} = info, limited = requestTooLarge(context,task);
-      const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), notice = get('[data-ref-notice]');
+      const count = get('[data-ref-count]'), targets = get('[data-ref-targets]'), book = get('[data-ref-book]');
       const cardTokens = get('[data-ref-card-tokens]');
       if (cardTokens) cardTokens.textContent = t('ref.tokens', info.card);
-      count.textContent = scope.selected ? t('ref.count', scope) : '';
-      targets.textContent = scope.targets ? t('ref.targets', {count:scope.targets}) : '';
+      if(count)count.textContent = scope.selected ? t('ref.count', scope) : '';
+      if(targets)targets.textContent = scope.targets ? t('ref.targets', {count:scope.targets}) : '';
       const state = limited || scope.omitted ? 'omitted' : !scope.selected ? 'missing' : 'complete';
-      get('[data-ref-book]').dataset.state = state;
+      if(book)book.dataset.state = state;
       notice.textContent = limited ? t('ref.limit', {count:scope.fitEntries}) :
         scope.omitted ? t(options.mode==='auto'?'ref.omitted':'ref.manualOmitted', {count:scope.omitted}) :
         scope.selected ? t('完整参考') : '';
+      notice.hidden=!notice.textContent;
       panel.dataset.overLimit = String(limited);
       for(const editor of stage.querySelectorAll('[data-draft-editor][open]')){
         paintRefinement(editor,root.TAStore.byId(s.plans,editor.dataset.draftEditor));

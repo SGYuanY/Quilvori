@@ -193,6 +193,9 @@
     "persona.untitled": ["新玩家人设","New player persona","新しいペルソナ","Новая персона","새 플레이어 페르소나","ตัวตนผู้เล่นใหม่"],
     "persona.search": ["搜索姓名、称号或描述","Search names, titles or descriptions","名前・肩書き・説明を検索","Поиск по имени, титулу или описанию","이름, 칭호 또는 설명 검색","ค้นหาชื่อ ฉายา หรือคำอธิบาย"],
     "persona.empty": ["此档案还没有人设。","This profile has no personas yet.","このプロファイルにはまだペルソナがありません。","В профиле пока нет персон.","이 프로필에는 아직 페르소나가 없습니다.","โปรไฟล์นี้ยังไม่มีตัวตน"],
+    "persona.avatarCard": ["头像名片","Avatar card","アバター名刺","Визитка с аватаром","아바타 명함","นามบัตรอวาตาร์"],
+    "persona.linkBook": ["关联世界书","Link a lorebook","世界書を関連付け","Связь с книгой мира","세계관 책 연결","เชื่อมโยงหนังสือโลก"],
+    "persona.jsonExchange": ["酒馆 JSON 互导","SillyTavern JSON import and export","SillyTavern JSON 入出力","Обмен JSON с SillyTavern","SillyTavern JSON 가져오기 및 내보내기","นำเข้าและส่งออก JSON ของ SillyTavern"],
     "persona.start": ["从一个身份开始","Start with a persona","ペルソナから始める","Начните с персоны","페르소나로 시작하기","เริ่มสร้างตัวตน"],
     "persona.startHelp": ["点击「新建人设」写下自己的身份，或在酒馆的「玩家人设管理」中备份人设，再把 JSON 导入这里。","Choose New persona to write your identity, or export a backup from SillyTavern’s Persona Management and import the JSON here.","「ペルソナを作成」で人物を書き始めるか、SillyTavern のペルソナ管理でバックアップした JSON をここに読み込みます。","Создайте персону или сделайте резервную копию в разделе управления персонами SillyTavern и импортируйте сюда JSON.","새 페르소나를 만들거나 SillyTavern의 페르소나 관리에서 백업한 JSON을 여기에 가져오세요.","เลือกสร้างตัวตน หรือสำรองตัวตนจากเมนูจัดการตัวตนใน SillyTavern แล้วนำเข้า JSON ที่นี่"],
     "persona.asPlayer": ["你在对话中的身份 · {{user}}","Your identity in chat · {{user}}","チャットでのあなた · {{user}}","Ваша роль в чате · {{user}}","대화 속 나의 역할 · {{user}}","ตัวตนของคุณในแชต · {{user}}"],
@@ -746,6 +749,19 @@
     ui().showExport(filename,tr('persona.restoreHelp'));
   }
 
+  async function createPersona(profile) {
+    const lib = ui().state.lib;
+    const row = core().create(profile,store().uid);
+    row.name = tr('persona.untitled');
+    await ui().commitLibrary({...lib,personas:[...lib.personas,row]});
+    if (ui().state.route === 'personas' && state.profile === profile) {
+      state.query = '';
+      openRow(row);
+      const field = document.querySelector('#persona-form [data-field=name]');
+      field?.focus();field?.select();
+    }
+  }
+
   function mountLibrary(pane, header, shelf, profile, rows, selected) {
     const title = element('div',null,'persona-intro');
     title.append(element('p',tr('persona.intro')));
@@ -765,18 +781,7 @@
     header.append(title,tools);
 
     const shelfHead = element('div',null,'persona-shelf-heading');
-    const add = action('persona.new','personaNew',async () => {
-      const lib = ui().state.lib;
-      const row = core().create(profile,store().uid);
-      row.name = tr('persona.untitled');
-      await ui().commitLibrary({...lib,personas:[...lib.personas,row]});
-      if (ui().state.route === 'personas' && state.profile === profile) {
-        state.query = '';
-        openRow(row);
-        const field = document.querySelector('#persona-form [data-field=name]');
-        field?.focus();field?.select();
-      }
-    },true);
+    const add = action('persona.new','personaNew',() => createPersona(profile),true);
     shelfHead.append(element('h2',tr('persona.identities')),add);
     const search = element('input');
     search.type = 'search';search.autocomplete = 'off';
@@ -1021,8 +1026,19 @@
     const refresh = mountLibrary(pane,heading,shelf,profile,rows,row);
     if (row) mountEditor(editor,row,refresh);
     else {
+      pane.dataset.personaEmpty = 'true';
+      desk.classList.add('is-empty');
       const empty = element('section',null,'paper persona-start');
-      empty.append(element('h2',tr('persona.start')),element('p',tr('persona.startHelp'),'help'));
+      const crest = element('div',null,'persona-crest');
+      crest.append(authored('span','✦ EX LIBRIS · PERSONA ✦'),authored('span',profile,'persona-profile-badge'));
+      const features = element('div',null,'row persona-features');
+      for (const key of ['persona.avatarCard','persona.linkBook','persona.jsonExchange']) {
+        features.append(element('span',tr(key)));
+      }
+      const actions = element('div',null,'row persona-start-actions');
+      actions.append(action('persona.new','personaStartNew',() => createPersona(profile),true),
+        action('persona.import','personaStartImport',() => importBackup(pane,profile)));
+      empty.append(crest,element('h2',tr('persona.start')),element('p',tr('persona.startHelp'),'help'),features,actions);
       editor.append(empty);
     }
   }

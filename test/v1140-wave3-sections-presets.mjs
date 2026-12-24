@@ -5,7 +5,6 @@ import vm from 'node:vm';
 
 const sources=['i18n','ui-phrases','locales-ru-ko-th','ui','store','history','writing-references','sections']
   .map(name=>new vm.Script(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),{filename:name+'.js'}));
-const all='[data-save-all-section-presets]',single=key=>'[data-save-section-preset="'+key+'"]';
 const languages=['zh','en','ja','ru','ko','th'];
 // Bind the real section handlers, preset validator and history transaction.
 // Only the mounted controls and the final persistence boundary are stand-ins.
@@ -36,22 +35,22 @@ function workshop(lang='zh'){
   ui.markDirty=()=>{};
   ui.toast=(value,options)=>notices.push({value,kind:options?.kind});
   ui.commitLibrary=async next=>{writes.push(next);ui.state.lib=next;};
-  ui.renderStage=()=>{nodes.clear();stage.scrollTop=0;app.TASections.render(stage);};
-  return {app,ui,stage,find,render:ui.renderStage,click:selector=>find(selector).onclick(),
+  let controller;
+  ui.renderStage=()=>{nodes.clear();stage.scrollTop=0;controller=app.TASections.render(stage);};
+  return {app,ui,stage,find,render:ui.renderStage,save:key=>controller.savePresets(key),
     sections:ui.state.lib.sections,presets:()=>ui.state.lib.authoringPresets,notice:()=>notices.at(-1),writes};
 }
 
-test('each card and the toolbar expose translated actions, preserve author text and open the library from the button',()=>{
-  const {app,stage,find,click,render,writes}=workshop();
-  let opened;
-  app.TAAuthoringPresetsPanel.open=options=>{opened=options.opener;};
+test('the section toolbar and all cards omit preset actions in six languages and preserve author text',()=>{
+  const {app,stage,render,writes}=workshop();
   const labels=new Set(),catalog=app.TAI18n.catalog().templates;
   for(const lang of languages){
     app.TAI18n.save({lang});render();
     const caption=app.TAI18n.t('sections.saveAllPresets');
     labels.add(caption);
-    assert.ok(stage.innerHTML.includes(caption));
-    assert.equal(stage.innerHTML.match(/data-save-section-preset="/g).length,7);
+    assert.ok(!stage.innerHTML.includes(caption));
+    assert.doesNotMatch(stage.innerHTML,/data-(?:save-section-preset|save-all-section-presets|open-section-presets)/);
+    assert.equal(stage.innerHTML.match(/data-section-group="/g).length,7);
     assert.match(stage.innerHTML,/data-live="style" data-no-translate/);
     assert.match(stage.innerHTML,/data-custom="style" data-no-translate/);
     for(const key of ['savePreset','saveAllPresets','openPresets','emptyPreset','noEnabled','emptyEnabled',
@@ -60,27 +59,26 @@ test('each card and the toolbar expose translated actions, preserve author text 
       assert.ok(text.trim(),lang+' '+key);
       assert.deepEqual((text.match(/\{[^{}]+\}/g)||[]).sort(),key==='presetsSaved'?['{saved}','{skipped}']:[]);
     }
-    click('[data-open-section-presets]');assert.equal(opened,find('[data-open-section-presets]'));
   }
   assert.equal(labels.size,6);assert.equal(writes.length,0);
 });
 
 test('single saves retain exact custom text, prefer it to text, and keep earlier versions as independent presets',async()=>{
-  const {app,sections,render,find,click,notice,presets,writes,stage}=workshop();
+  const {app,sections,render,find,save,notice,presets,writes,stage}=workshop();
   const original='  雾港 <灯塔> $&\r\n  风停了。  ';
   Object.assign(sections.style,{text:'后备正文',custom:original});
   render();stage.scrollTop=184;assert.ok(stage.innerHTML.includes('&lt;灯塔&gt;'));
-  await click(single('style'));
+  await save('style');
   assert.equal(notice().value,'已保存到预设库。');
   assert.equal(presets()[0].content,original);
   assert.equal(sections.style.on,false);
-  assert.equal(stage.scrollTop,184);assert.equal(app.document.activeElement,find(single('style')));
+  assert.equal(stage.scrollTop,184);assert.equal(app.document.activeElement,find('[data-live="style"]'));
   const editor=find('[data-live="style"]');
   editor.focus();editor.value=original.trim();editor.oninput();
   assert.equal(sections.style.custom,original.trim(),'the very next edit must reach the current library');
-  await click(single('style'));
+  await save('style');
   assert.equal(notice().value,'预设库中已有相同内容。');assert.equal(writes.length,1);
-  sections.style.custom=' \t ';render();await click(single('style'));
+  sections.style.custom=' \t ';render();await save('style');
   const [newer,earlier]=presets();
   assert.equal(newer.content,'后备正文');assert.equal(earlier.content,original);
   assert.ok(!app.TAStore.sameId(newer.id,earlier.id));assert.notEqual(newer.name,earlier.name);
@@ -88,13 +86,13 @@ test('single saves retain exact custom text, prefer it to text, and keep earlier
 });
 
 test('all seven mappings are saved atomically using the shown manuscript and the native localized world triggers',async()=>{
-  const {app,sections,render,find,click,presets,notice,writes}=workshop('en');
+  const {app,sections,render,find,save,presets,notice,writes}=workshop('en');
   for(const group of Object.values(sections))Object.assign(group,{on:true,templateLanguage:'zh'});
   sections.safe.word='  雾灯  ';sections.nsfw.preset='after';
   const before=structuredClone(sections);
   render();
   const text=Object.fromEntries(Object.keys(sections).map(key=>[key,find('[data-live="'+key+'"]').value]));
-  await click(all);
+  await save();
   assert.equal(writes.length,1,notice().value);assert.equal(presets().length,7);
   assert.equal(notice().value,app.TAI18n.t('sections.presetsSaved',{saved:7,skipped:0}));
   assert.deepEqual(structuredClone(sections),before);
@@ -110,12 +108,12 @@ test('all seven mappings are saved atomically using the shown manuscript and the
     assert.deepEqual([category,targetKind],[key==='safe'?'world_axiom':'narrative_law','world_entry']);
     assert.deepEqual([meta.constant,[...meta.keys],meta.position,meta.order],[key==='safe',keys,position,order]);
   }
-  render();await click(all);
+  render();await save();
   assert.equal(notice().value,app.TAI18n.t('sections.allExist'));assert.equal(writes.length,1);
 });
 
 test('batch ignores disabled and blank sections, deduplicates same destinations, and preserves zero IDs',async()=>{
-  const {app,sections,render,click,find,notice,presets,writes}=workshop();
+  const {app,sections,render,save,find,notice,presets,writes}=workshop();
   const existing={...app.TAAuthoringPresets.fresh(),id:0,name:'雾港',content:'  旧稿\n',sourceNames:[],
     targetKind:'character_field',targetField:'description',category:'other'};
   presets().push(existing);
@@ -125,7 +123,7 @@ test('batch ignores disabled and blank sections, deduplicates same destinations,
   sections.r18.custom='未启用';
   render();
   const field=find('[data-live="safe"]');app.document.activeElement=field;field.value=' ';field.oninput();
-  await click(all);
+  await save();
   assert.equal(notice().value,'已保存 2 条（跳过 2 条已有内容）');
   assert.equal(writes.length,1);assert.equal(presets().length,3);
   assert.equal(app.TAStore.byId(presets(),'0'),existing);
@@ -134,17 +132,17 @@ test('batch ignores disabled and blank sections, deduplicates same destinations,
 });
 
 test('empty controls do not write, failed writes can be retried, and repeated clicks submit once',async()=>{
-  const {app,ui,sections,render,find,click,notice,writes}=workshop();
-  render();await click(all);assert.equal(notice().value,'请先启用要保存的段落。');
+  const {app,ui,sections,render,find,save,notice,writes}=workshop();
+  render();await save();assert.equal(notice().value,'请先启用要保存的段落。');
   sections.style.on=true;render();
   const field=find('[data-live="style"]');app.document.activeElement=field;field.value='';field.oninput();
-  await click(single('style'));assert.equal(notice().value,'请先填写段落正文。');
-  await click(all);assert.equal(notice().value,'已启用的段落没有正文。');assert.equal(writes.length,0);
+  await save('style');assert.equal(notice().value,'请先填写段落正文。');
+  await save();assert.equal(notice().value,'已启用的段落没有正文。');assert.equal(writes.length,0);
   field.value='灯亮了。';field.oninput();
   const commit=ui.commitLibrary;
   ui.commitLibrary=async()=>{throw Error('资料库已变化，请重新打开。');};
-  await click(single('style'));assert.equal(notice().kind,'error');assert.equal(writes.length,0);
+  await save('style');assert.equal(notice().kind,'error');assert.equal(writes.length,0);
   ui.commitLibrary=commit;
-  await Promise.all([click(single('style')),click(all)]);
+  await Promise.all([save('style'),save()]);
   assert.equal(writes.length,1);assert.equal(writes[0].authoringPresets[0].content,'灯亮了。');
 });

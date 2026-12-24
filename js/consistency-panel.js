@@ -71,7 +71,15 @@
     const status=at("check-local-status"),scope=at("check-local-scope"),time=at("check-local-time"),items=at("check-local-items");
     const run=at("run-check"),exportButton=at("export-check"),aiButton=at("semantic-check"),model=at("model-check");
     const lesson=at("check-lesson");
-    ui().fillLesson(lesson.lastElementChild,['check.empty','check.names','check.colors','check.rules'].map(key=>t(key)));
+    ui().fillLesson(lesson.lastElementChild,[
+      '检查角色名是否为空。',
+      '检查非空对话示例是否包含角色名、{{char}} 或 {{user}}。',
+      '检查角色卡各栏、备用开场和启用条目正文中的双花括号是否成对。',
+      '检查启用条目的正文和出口名，以及非常驻条目的主关键词是否缺失或过短。',
+    ].map(key=>t(key)));
+    const note=document.createElement('p');
+    note.textContent=t('人物设定与剧情逻辑矛盾交由「AI 逻辑与人设检查」审阅。');
+    lesson.lastElementChild.append(note);
     let localReport=null,aiReport=null,aiError=false,timer;
     function selection(){
       return {card:root.TAStore.byId(state.lib.characters,cards.value),book:root.TAStore.byId(state.lib.worldBooks,books.value)};
@@ -125,8 +133,9 @@
         try{
           const scopeParts=[t('check.scopeCard',{card:name(card)})];
           if(book){
-            const count=(book.entries ?? []).filter(row=>row.constant && row.enabled!==false).length;
-            scopeParts.push(t('check.scopeBook',{book:name(book)}),t('check.constantEntries',{count}));
+            const enabled=(book.entries ?? []).filter(row=>row.enabled!==false);
+            scopeParts.push(t('check.scopeBook',{book:name(book)}),t('check.enabledEntries',{count:enabled.length}),
+              t('check.constantEntries',{count:enabled.filter(row=>row.constant).length}));
           }else scopeParts.push(t('不对照'));
           scope.textContent=scopeParts.join(' · ');
           const findings=root.TAFormats.checkConsistency({characters:state.lib.characters,worldBooks:book?[book]:[]},card.id,book?.id)

@@ -7,12 +7,12 @@ suite('local-consistency',async({open,run,wait,click,key,win,download})=>{
   await run(async()=>{
     TAI18n.save({lang:'zh'});
     const lib=TAStore.emptyLibrary(),base={description:'蓝瞳。',personality:'细心。',scenario:'港口。',tags:['海港']};
-    lib.characters=[{...base,id:0,name:'Harbor <A&B> · {book} 夜班记录员',first_mes:'灰瞳的我喝了一杯酒。'},
+    lib.characters=[{...base,id:0,name:'Harbor <A&B> · {book} 夜班记录员',first_mes:'灰瞳的我喝了一杯酒。{{char'},
       {...base,id:'clean',name:'巡岸员',first_mes:'今晚小潮。'}];
     lib.worldBooks=[{id:0,name:'值班世界书 {count} · '+('沿海观测'.repeat(5)),entries:[
-      {id:'rule',comment:'码头纪律',content:'不许喝酒。',constant:true,enabled:true},
-      {id:'off',comment:'旧规',content:'不许喝酒。',constant:true,enabled:false},
-      {id:'conditional',comment:'临时指令',content:'禁止出海。',constant:false,enabled:true},
+      {id:'rule',comment:'码头纪律',content:' ',constant:true,enabled:true},
+      {id:'off',comment:'旧规',content:'}}',constant:true,enabled:false},
+      {id:'conditional',comment:'临时指令',content:'禁止出海。',keys:['出海'],constant:false,enabled:true},
     ]}];
     lib.settings.aiReviews=[{id:'prior',cardId:0,bookId:0,createdAt:'2026-01-01T00:00:00Z',
       items:Array.from({length:12},(_,i)=>({kind:'logic',severity:'warn',title:'旧报告 '+i,detail:'核实这句。',place:'card.description',evidence:['蓝瞳。']}))}];
@@ -38,13 +38,17 @@ suite('local-consistency',async({open,run,wait,click,key,win,download})=>{
   const first=await report();
   assert.equal(first.count,2);assert.match(first.status,/冲突 1/);assert.match(first.status,/存疑 1/);
   assert.ok(first.scope.includes(first.card) && first.scope.includes(first.book));
-  assert.match(first.scope,/常驻条目 1 条/);
+  assert.match(first.scope,/启用 2 条/);assert.match(first.scope,/常驻条目 1 条/);
+  assert.deepEqual(await run(()=>[document.querySelector('#check-local-items mark').textContent,
+    document.querySelectorAll('#check-lesson li').length,document.querySelector('#check-lesson p').textContent]),
+    ['{{',4,'人物设定与剧情逻辑矛盾交由「AI 逻辑与人设检查」审阅。']);
   assert.ok(await run(()=>{
     const rect=document.querySelector('#check-local-status').getBoundingClientRect();
     return document.querySelector('#check-ai-panel').hidden && rect.top>=0 && rect.bottom<=innerHeight;
   }),'local results appear in the viewport with a long saved AI report');
   const initial=JSON.parse((await download('#export-check')).bytes);
   assert.equal(initial.localFindings.length,2);assert.equal(initial.aiReview.items.length,12);
+  assert.deepEqual(initial.localFindings.map(item=>item.title),['宏语法未闭合','世界书条目缺少正文']);
   await change('check-book','');assert.equal((await report()).count,1);
   await change('check-char','clean');await click('#run-check');
   await wait(()=>document.activeElement?.id==='check-local-status','the zero-result report');

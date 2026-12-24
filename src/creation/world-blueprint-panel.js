@@ -62,12 +62,8 @@
       const {bookId,...options}=getOptions();
       open(options);
     },true,busy);
-    const presets=button('presets','规则与人设预设库',()=>{
-      const {cardId,bookId,writingSelections,profileId}=getOptions();
-      root.TAAuthoringPresetsPanel.open({cardId,bookId,writingSelections,profileId});
-    },false,busy);
-    for(const control of [create,presets])control.setAttribute('aria-haspopup','dialog');
-    create.dataset.blueprintNew='';presets.dataset.openPresets='';host.append(create,presets);
+    create.setAttribute('aria-haspopup','dialog');
+    create.dataset.blueprintNew='';host.append(create);
   }
   function open(options={}){
     if(document.querySelector('dialog.world-blueprint[open]'))return;

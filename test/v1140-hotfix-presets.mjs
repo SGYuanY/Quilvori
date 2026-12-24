@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const scripts=['i18n','ui-phrases','ui','prompt-presets','formats','story-rules','context-tools',
   'store','history','writing-references','sections'].map(name=>new vm.Script(
     readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),{filename:name+'.js'}));
-const single='[data-save-section-preset="style"]',batch='[data-save-all-section-presets]';
+const single='style',batch=null;
 
 // Use the actual section handlers, dialog, history and importers. Only the
 // mounted controls and the IndexedDB commit boundary are replaced.
@@ -36,7 +36,8 @@ function fixture(){
   },querySelectorAll(q){
     return q==='[data-sec]'?['style','pov'].map(sec=>({dataset:{sec}})):[];
   }};
-  ui.renderStage=()=>{elements.clear();app.TASections.render(stage);};
+  let controller;
+  ui.renderStage=()=>{elements.clear();controller=app.TASections.render(stage);};
   ui.toast=(value,options)=>notices.push({value,kind:options?.kind});
   ui.commitLibrary=async(next,versions)=>{history.push(...versions);writes.push(next);ui.state.lib=next;};
   const control=(key,value='')=>{
@@ -46,14 +47,14 @@ function fixture(){
     return found;
   };
   const inspect=file=>app.TAAuthoringPresets.inspectImport(JSON.stringify(file),'雾港.json',lib().authoringPresets);
-  return {app,ui,lib,history,writes,notices,inspect,control,stage,click:q=>stage.querySelector(q).onclick()};
+  return {app,ui,lib,history,writes,notices,inspect,control,stage,save:key=>controller.savePresets(key)};
 }
 
 for(const action of [single,batch])test('R01 undo targets the last successful section save '+action,async()=>{
-  const {ui,lib,history,writes,notices,control,stage,click}=fixture();
+  const {app,ui,lib,history,writes,notices,control,stage,save}=fixture();
   const render=text=>{Object.assign(lib().sections.style,{on:true,text});ui.renderStage();};
-  const open=()=>click('[data-open-section-presets]');
-  render('初稿 A');await click(single);open();
+  const open=()=>app.TAAuthoringPresetsPanel.open();
+  render('初稿 A');await save(single);open();
   control('apply',lib().authoringPresets[0].id).onclick();
   control('card').value='0';control('card').onchange();
   await control('preview').onclick();await control('commit').onclick();
@@ -62,14 +63,14 @@ for(const action of [single,batch])test('R01 undo targets the last successful se
   assert.equal(history.length,1);
   const before=structuredClone({cards:lib().characters,history,rows:lib().authoringPresets});
   if(action===batch)Object.assign(lib().sections.pov,{on:true,text:'新稿 C'});
-  render('新稿 B');await click(action);
+  render('新稿 B');await save(action);
   assert.deepEqual(Array.from(lib().authoringPresets,row=>row.content),
     action===batch?['新稿 B','新稿 C','初稿 A']:['新稿 B','初稿 A']);
-  await click(action); // duplicate
-  stage.querySelector('[data-live="style"]').value=' ';await click(single);
+  await save(action); // duplicate
+  stage.querySelector('[data-live="style"]').value=' ';await save(single);
   const commit=ui.commitLibrary;
   ui.commitLibrary=async()=>{throw Error('保存失败');};
-  render('未保存的草稿');await click(action);ui.commitLibrary=commit;
+  render('未保存的草稿');await save(action);ui.commitLibrary=commit;
   assert.equal(notices.at(-1).kind,'error');assert.equal(writes.length,3);
   open();await control('undo').onclick();
   assert.deepEqual(structuredClone({cards:lib().characters,history,rows:lib().authoringPresets}),before);

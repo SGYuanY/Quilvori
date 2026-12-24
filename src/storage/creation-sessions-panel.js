@@ -1,5 +1,4 @@
-/* Session list and editable consensus notes. Keep the main editor alive
-   during a list refresh, including while a note has IME composition focus. */
+/* Keep legacy consensus notes in the session without editing them in the sidebar. */
 (function(root){
   'use strict';
   const ui=()=>root.TAUI,core=()=>root.TACreationSessions;
@@ -188,7 +187,6 @@
       card:['参考角色卡',byId(lib.characters,s.creationReferences.cardId)],
       book:['参考世界书',byId(lib.worldBooks,s.creationReferences.bookId)],
       cast:['群像参考角色',s.creationCast.some(id=>byId(lib.characters,id))],
-      preset:['全局创作预设',s.project?.presetIds.some(id=>root.TAAuthoringPresets.byId(lib,id))],
     };
     const missing=keys.filter(key=>Object.hasOwn(options,key) && !options[key][1]);
     if(missing.length){
@@ -262,36 +260,6 @@
       return link;
     }catch{/* A missing history link must not interrupt a manuscript editor. */}
   }
-  function notes(initial,change){
-    const panel=node('details','session-memory');
-    panel.append(node('summary',null,tr('创作共识记忆卡')),
-      node('p','help',tr('本轮新指令永远优先于历史记忆。')),
-      node('p','help',tr('每行一条。删除整行即可移除该条记忆。')));
-    const controls=new Map();
-    let digest=initial ?? core().create().memoryDigest;
-    function read(){
-      const data={};
-      for(const [key,control] of controls){
-        data[key]=key==='toneAndGenre'?control.value:control.value.split(/\r?\n/).filter(line=>line.trim());
-      }
-      return data;
-    }
-    for(const [key,label] of Object.entries({toneAndGenre:'题材基调',lockedFacts:'已锁定事实',
-      rejectedDirections:'已否决方向',acceptedSummary:'已采纳内容摘要'})){
-      const field=node('label','field'),control=authored('textarea');
-      control.dataset.digest=key;control.rows=key==='toneAndGenre'?2:3;
-      control.value=key==='toneAndGenre'?digest[key]:digest[key].join('\n');
-      controls.set(key,control);
-      control.oninput=()=>{
-        try{
-          digest=core().extractDigestPatch(digest,read());
-          change({memoryDigest:digest});
-        }catch(e){failure(e);}
-      };
-      field.append(node('span','field-label',tr(label)),control);panel.append(field);
-    }
-    return {panel,readDigest:()=>structuredClone(digest)};
-  }
   let view={};
   function mount(host,options={}){
     let session=options.session,rows=[],revision=0,acting=false,loaded=false;
@@ -319,12 +287,6 @@
     filter.onchange=()=>{view.filter=filter.value;paint();};
     search.oninput=()=>{view.query=search.value;paint();};
     filters.append(search,filter);
-    const memory=notes(session?.memoryDigest,patch=>{
-      if(!valid())return;
-      Promise.resolve(options.onChange?.(patch)).catch(failure);
-    });
-    memory.panel.open=view.notes ?? false;
-    memory.panel.ontoggle=()=>{if(valid())view.notes=memory.panel.open;};
     const action=(fn,resolve=false)=>async()=>{
       if(!valid() || busy())return;
       acting=true;
@@ -347,7 +309,7 @@
     warning.dataset.sessionConflict='';warning.setAttribute('role','alert');warning.hidden=!session?.conflict;
     warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),fork,
       button('重新读取最新会话','sessionReload','',action(()=>options.onOpen?.(session.id),true)));
-    body.append(top,warning,memory.panel,filters,list,clear);
+    body.append(top,warning,filters,list,clear);
     if(busy())for(const el of body.querySelectorAll('button,textarea'))el.disabled=true;
     async function confirm(key,detail,content){
       const answer=await ui().ask({title:tr(key),body:tr(detail),content,
@@ -427,7 +389,7 @@
       }catch(e){if(valid() && generation===revision)failure(e);}
     }
     void refresh();
-    return {refresh,readDigest:memory.readDigest};
+    return {refresh,readDigest:()=>structuredClone(session?.memoryDigest ?? core().create().memoryDigest)};
   }
   root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,

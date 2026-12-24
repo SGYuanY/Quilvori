@@ -449,7 +449,7 @@
         if(UI.state.route==='sections'){
           UI.renderStage();
           stage.scrollTop=scroll;
-          stage.querySelector(single?'[data-save-section-preset="'+single+'"]':'[data-save-all-section-presets]')?.focus({preventScroll:true});
+          stage.querySelector(single?'[data-live="'+single+'"]':'[data-sec]')?.focus({preventScroll:true});
         }
         UI.toast(UI.t(single?'sections.presetSaved':'sections.presetsSaved',{saved:rows.length,skipped}),{kind:'success'});
       }catch(error){UI.toast(UI.t(error.message),{kind:'error'});}
@@ -481,22 +481,14 @@
         <span class="section-toggle-state">${label(group.on?'sections.enabled':'sections.disabled')}</span></header>
         <p class="help">${label(help)}</p>${controls}
         <footer class="section-outputs"><strong>${label('sections.outputs')}</strong><div class="row" data-section-outputs="${key}"></div>
-        <button type="button" class="btn btn-small" data-save-section-preset="${key}">${label('sections.savePreset')}</button>
         <button type="button" class="btn btn-small" data-review-section="${key}">${label('sections.review')}</button></footer></section>`;
     }
     stage.innerHTML=`<div class="stack section-workshop"><p class="section-intro">${label('blurb.sections')}</p>
-      <div class="row" style="grid-column:1/-1">
-        <button type="button" class="btn btn-primary" style="white-space:normal;overflow-wrap:anywhere" data-save-all-section-presets>${label('sections.saveAllPresets')}</button>
-        <button type="button" class="btn" style="white-space:normal;overflow-wrap:anywhere" data-open-section-presets>${label('sections.openPresets')}</button>
-      </div>
       ${Object.entries(groups).map(([key,definition])=>groupCard(key,definition)).join('')}
       <details class="section-transfer"><summary>${label('sections.transfer')}</summary>
       <button type="button" class="btn" data-st-pack="sections">${label('下载酒馆单文件包')}</button>
       ${root.nijanDesktop?.stSyncInspect?'<button type="button" class="btn btn-primary" id="st-sync-sections">'+label('一键同步到本机酒馆')+'</button>':''}
       <ul>${['sections.stPrompt','sections.stWorld','sections.stRegex','sections.stQuick'].map(key=>'<li>'+label(key)+'</li>').join('')}</ul></details></div>`;
-    stage.querySelector('[data-save-all-section-presets]').onclick=()=>savePresets();
-    const opener=stage.querySelector('[data-open-section-presets]');
-    opener.onclick=()=>root.TAAuthoringPresetsPanel.open({opener});
     const transfer=stage.querySelector('#st-sync-sections');
     if(transfer)transfer.onclick=()=>transferSections(false);
     stage.querySelector('[data-st-pack]').onclick=()=>transferSections(true);
@@ -539,7 +531,6 @@
     }
     stage.querySelectorAll('[data-sec]').forEach(box=>{
       const key=box.dataset.sec;
-      stage.querySelector('[data-save-section-preset="'+key+'"]').onclick=()=>savePresets(key);
       stage.querySelector('[data-review-section="'+key+'"]').onclick=()=>review(key);
       outputs(key);refresh(key);
       box.onchange=()=>update(key,group=>{
@@ -584,6 +575,7 @@
     stage.querySelectorAll('[data-custom]').forEach(area=>{
       area.oninput=()=>update(area.dataset.custom,group=>{group.custom=area.value;});
     });
+    return {savePresets};
   }
   root.TASections={render,syncPackage};
 })(globalThis);
