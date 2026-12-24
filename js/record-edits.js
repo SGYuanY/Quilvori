@@ -976,9 +976,23 @@
       actions:[{id:'cancel',label:tr('取消')},{id:'yes',label:tr('重新读取最新会话'),kind:'btn-primary'}]});
     return answer==='yes';
   }
+  const manuscript=p=>p.task==='create:character' || p.task==='create:world';
+  // Verify an applied half against its live binding, never the cached preview.
+  // Only the verification copy treats that work as a pending add.
+  function verifyFirstPair(meta,pair){
+    const lib=ui().state.lib;
+    const checked=pair.map(plan=>{
+      const op=plan.operations?.[0],card=plan.task==='create:character';
+      const id=card?meta.boundWorks.characterId:meta.boundWorks.bookId;
+      if(!op?.applied && id==null)return plan;
+      const value=op?.applied && same(id,op.value?.id) && root.TAStore.byId(card?lib.characters:lib.worldBooks,id);
+      if(!value || plan.operations.length!==1)throw Error('资料库已变化，请重新打开。');
+      return {...plan,operations:[{...op,value,applied:false}]};
+    });
+    return root.TAFirstCard.verifyDraft(meta.firstCard,checked);
+  }
   // A conflict copy is a new owner even when there is no manuscript yet.
   // Keep the old view intact until both the shelf and session commit.
-  const manuscript=p=>p.task==='create:character' || p.task==='create:world';
   function copyPlans(plans,batch){
     const copies=structuredClone(plans);
     for(const plan of copies){
@@ -1049,12 +1063,21 @@
     const pending=p=>same(p.batchId,s.creationBatchId) && p.task.startsWith('create:');
     let previous=s.plans.filter(pending);
     let batch,plans;
-    if(meta.firstCard){
-      const pair=previous.filter(manuscript);
+    const pair=meta.firstCard && previous.filter(manuscript),bound=meta.boundWorks;
+    if(!meta.firstCard){
+      batch=root.TAStore.uid('batch');plans=copyPlans(previous,batch);
+    }else if(bound.characterId!=null || bound.bookId!=null || pair.some(p=>p.operations?.[0]?.applied)){
+      // Never fall back to an empty brief once a work belongs to the library.
+      // Keep the original slots and entry IDs, forking only the pending adds.
+      verifyFirstPair(meta,pair);
+      batch=root.TAStore.uid('first');
+      project.firstCard=structuredClone(meta.firstCard);
+      plans=copyPlans(previous,batch);
+    }else{
       if(pair[0]?.task==='create:world')pair.reverse();
       let valid=false;
       if(meta.firstCard.delivery.generated && pair.length===2){
-        try{valid=root.TAFirstCard.verifyDraft(meta.firstCard,pair);}
+        try{valid=verifyFirstPair(meta,pair);}
         catch(error){if(asNew)throw error;}
       }
       if(valid){
@@ -1070,15 +1093,14 @@
         const state=project.firstCard=root.TAFirstCard.detach(meta.firstCard);
         if(state.delivery.generated){state.delivery.generated=false;state.step='brief';}
       }
-    }else{
-      batch=root.TAStore.uid('batch');plans=copyPlans(previous,batch);
     }
     relinkCopies(previous,plans);
     const changes=[],ids=new Map(),key=root.TAStore.idKey;
     for(const [index,plan] of plans.entries()){
       ids.set(key(previous[index].id),plan.id);
+      if(plan.operations[0]?.applied)continue;
       const change=root.TAStudioDrafts.onUndo(plan);
-      if(change && !plan.operations[0].applied){
+      if(change){
         changes.push(change);plan.draftRevision=change.row.revision;
       }
     }
@@ -1185,17 +1207,7 @@
       if(creating && !restored && !first.delivery.adopted){
         if(members.some(p=>!same(p.batchId,s.creationBatchId) || !s.plans.includes(p)))
           throw Error('原稿在预览后发生了变化，请重新生成建议。');
-        // Both single and bundle acceptance may follow a partial adoption.
-        // Verify the already accepted half against its live binding.
-        const pair=s.plans.filter(p=>same(p.batchId,s.creationBatchId) && manuscript(p)).map(p=>{
-          const op=p.operations[0];
-          if(!op?.applied)return p;
-          const id=p.task==='create:character'?meta.boundWorks.characterId:meta.boundWorks.bookId;
-          const value=same(id,op.value.id) && root.TAStore.byId(ui().state.lib[op.path[0]],id);
-          if(!value)throw Error('资料库已变化，请重新打开。');
-          return {...p,operations:[{...op,value,applied:false}]};
-        });
-        root.TAFirstCard.verifyDraft(meta.firstCard,pair);
+        verifyFirstPair(meta,s.plans.filter(p=>same(p.batchId,s.creationBatchId) && manuscript(p)));
       }
       const updated={...meta};
       const applied=new Set(receipt.operations.map(op=>op.key));

@@ -113,9 +113,16 @@ async function test(){
   await check(()=>TAUI.state.lib.characters.find(c=>c.id==='alpha').description==='Quiet with an atlas.','apply original target');
   assert.equal(await evaluate(()=>window.savedOnApply),'Retain the next edit while adopting this one.');
   assert.equal(await evaluate(()=>TAUI.state.lib.characters.find(c=>c.id==='bravo').description),'Walks past the market.');
+  // Extensions may still opt into the review toolbar on each editor mount.
+  async function mountCardReview(){
+    assert.equal(await evaluate(()=>!!document.querySelector('#card-ai,[data-ai=logic]')),false);
+    await evaluate(()=>TAWorkEditorTools.mountAiBar(document.querySelector('#stage'),'card'));
+  }
   await navigate('characters');await evaluate(()=>{TAUI.state.sel.character='alpha';TAUI.renderStage();});
+  await mountCardReview();
   await click('[data-ai=logic]');const toolbarReview=await received();await navigate('home');reply(toolbarReview,{items:[]});
   await check(()=>!TATaskActivity.pending(),'editor review completion');await navigate('characters');
+  await mountCardReview();
   assert.ok(await evaluate(()=>document.querySelector('[data-ai-out]').textContent.trim().length>0));
   await click('[data-card-organize]');
   await click('[data-organize-generate]');const org=await received();await click('[data-organize-close]');await navigate('lore');

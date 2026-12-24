@@ -1035,6 +1035,130 @@ test('an F3 conflict copy keeps the extra section preview and the isolated first
   assert.deepEqual(plain(await env.TACreationSessions.get(original.id)),plain(original));
 });
 
+async function partialStudio(remaining,asNew){
+  const fixture=await prepareStudio(),{disk,env,editor,s,meta}=fixture,api=env.TACreationSessions;
+  const [card,book]=s.plans;
+  meta.firstCard.lockedQuotes=[{slot:'description',text:'林秋'},{slot:'entries[0].content',text:'红线'}];
+  book.lockedEntryIds=[meta.firstCard.brief.locations[0].entryId];
+  await env.TAStudioDrafts.keep(book,true);
+  if(remaining==='sections'){
+    const result={sections:{pov:'第二人称'}};
+    s.plans.push({...env.NIJANAI.proposal(env.TAUI.state.lib,'create:sections',result),batchId:0,result});
+  }
+  for(const plan of [card,book])if(plan.task!=='create:'+remaining)await editor.apply(plan,undefined,undefined,true);
+  assert.equal(meta.status,'draft_ready');assert.equal(meta.firstCard.delivery.adopted,false);
+  assert.equal(meta.boundWorks.characterId,remaining==='character'?null:0);
+  assert.equal(meta.boundWorks.bookId,remaining==='world'?null:'0');
+  const pending=s.plans.find(p=>p.task==='create:'+remaining);
+  if(asNew){
+    await changeFromPeer(disk,meta.id);
+    await assert.rejects(editor.apply(pending,undefined,undefined,true),{code:'session-conflict'});
+    const {action}=env.notes.at(-1);
+    assert.equal(action.label,'另存为新会话');
+    return {...fixture,pending,peer:meta.id,separate:action.onClick};
+  }
+  const current=await api.get(meta.id);
+  await api.save({...current,id:'peer',drafts:{...current.drafts,creationBatchId:0}},null);
+  assert.ok(await api.sharedBatch('0',meta.id));
+  return {...fixture,pending,peer:'peer',separate:()=>env.TACreationSessionsPanel.separate(editor.ctx,s,meta,editor.snapshotSession)};
+}
+
+for(const [remaining,asNew] of [['world',true],['character',true],['sections',true],['world',false]]){
+  test('partial first card '+(asNew?'conflict fork':'shared batch separation')+' keeps bindings and can adopt and undo '+remaining,async()=>{
+    const {disk,env,s,meta,pending,peer,separate}=await partialStudio(remaining,asNew);
+    const original=plain(meta),before=copy(disk.tables),count=disk.writes.length,work=remaining!=='sections';
+    const intact=()=>{
+      assert.deepEqual(disk.tables.creationSessions.get(peer),before.creationSessions.get(peer));
+      for(const [key,row] of before.drafts)assert.deepEqual(disk.tables.drafts.get(key),row);
+    };
+    assert.equal(await separate(),true,env.notes.at(-1)?.message);
+    assert.equal(disk.writes.length,count+1);assert.ok(disk.writes.at(-1).includes('creationSessions'));
+    assert.equal(disk.writes.at(-1).includes('drafts'),work);
+    assert.equal(disk.tables.creationSessions.size,2);assert.equal(disk.tables.drafts.size,work?2:0);
+    assert.equal(env.TAStore.sameId(meta.id,original.id),!asNew);
+    assert.equal(meta.conflict,false);assert.equal(s.receipt,null);
+    const batch=s.creationBatchId;
+    assert.ok(batch && !env.TAStore.sameId(batch,0));
+    assert.deepEqual(plain(meta.firstCard),original.firstCard);assert.deepEqual(plain(meta.boundWorks),original.boundWorks);
+    intact();
+
+    // A fresh window must reconstruct the applied half and only its own pending preview.
+    const cold=await disk.open(),next=cold.editor.data(),row=await cold.TACreationSessions.get(meta.id);
+    assert.equal(next.project.id,meta.id);assert.equal(row.drafts.creationBatchId,batch);
+    assert.equal(row.status,'draft_ready');assert.deepEqual(plain(row.firstCard),original.firstCard);
+    assert.deepEqual(plain(row.boundWorks),original.boundWorks);
+    assert.ok(next.plans.every(p=>p.batchId===batch));
+    const waiting=next.plans.filter(cold.TACreationBundle.pending);
+    assert.equal(waiting.length,1);
+    const [plan]=waiting;
+    assert.equal(plan.task,pending.task);assert.notEqual(plan.id,pending.id);
+    if(work){
+      assert.ok(!cold.TAStore.sameId(plan.operations[0].value.id,pending.operations[0].value.id));
+      assert.notEqual(plan.operations[0].key,pending.operations[0].key);
+      assert.equal(plan.draftRevision,cold.TAStudioDrafts.findSaved(batch,remaining).draftRevision);
+    }
+    if(remaining==='world'){
+      assert.deepEqual(plain(plan.operations[0].value.entries),plain(pending.operations[0].value.entries));
+      assert.deepEqual([...plan.lockedEntryIds],[row.firstCard.brief.locations[0].entryId]);
+    }
+    const lib=plain(cold.TAUI.state.lib);
+    await cold.editor.apply(plan,undefined,undefined,true);
+    const adopted=await cold.TACreationSessions.get(meta.id);
+    assert.equal(adopted.status,'adopted');assert.equal(adopted.firstCard.delivery.adopted,true);
+    const {characters,worldBooks,sections}=cold.TAUI.state.lib;
+    assert.equal(characters.length,1);assert.equal(worldBooks.length,1);
+    assert.equal(adopted.boundWorks.characterId,characters[0].id);assert.equal(adopted.boundWorks.bookId,worldBooks[0].id);
+    if(!work)assert.equal(sections.pov.text,'第二人称');
+    assert.deepEqual(disk.tables.drafts,before.drafts);intact();
+    await cold.editor.undo();
+    const restored=await cold.TACreationSessions.get(meta.id);
+    for(const k of ['characters','worldBooks','sections'])assert.deepEqual(plain(cold.TAUI.state.lib[k]),lib[k]);
+    for(const k of ['status','firstCard','boundWorks'])assert.deepEqual(plain(restored[k]),plain(row[k]));
+    assert.ok(cold.TACreationBundle.pending(plan));assert.equal(next.receipt,null);
+    assert.equal(disk.tables.drafts.size,work?2:0);intact();
+    if(work)assert.equal(cold.TAStudioDrafts.findSaved(batch,remaining).draftRevision,plan.draftRevision);
+    else assert.deepEqual(plain(restored.drafts.plans.find(p=>p.task===plan.task).result),plain(pending.result));
+  });
+}
+
+test('failed partial first card copies roll back the new session and shelf and allow a retry',async()=>{
+  for(const [remaining,asNew] of [['world',true],['sections',true],['world',false]]){
+    const {disk,env,s,separate}=await partialStudio(remaining,asNew);
+    const before=copy(disk.tables),prior=plain(s),count=disk.writes.length;
+    disk.db.failSession=true;
+    if(asNew){
+      assert.equal(await separate(),false);
+      assert.match(env.notes.at(-1).message,/session put failed/);
+    }else await assert.rejects(separate(),/session put failed/);
+    assert.deepEqual(plain(s),prior);assert.deepEqual(disk.tables,before);assert.equal(disk.writes.length,count);
+    disk.db.failSession=false;
+    assert.equal(await separate(),true);assert.equal(disk.writes.length,count+1);
+  }
+});
+
+test('partial first card refuses damaged live bindings without clearing the remaining manuscript or writing a session',async()=>{
+  for(const asNew of [true,false])for(const damage of ['deleted','opening','quote','entry','missing-plan','wrong-id','lost-flag','pending-entry']){
+    const {disk,env,s,meta,separate}=await partialStudio(damage==='entry'?'character':'world',asNew);
+    const lib=copy(env.TAUI.state.lib);
+    if(damage==='deleted')lib.characters=[];
+    if(damage==='opening')lib.characters[0].first_mes+='！';
+    if(damage==='quote')lib.characters[0].description='锁定原句已丢失';
+    if(damage==='entry')lib.worldBooks[0].entries.pop();
+    if(damage==='missing-plan')s.plans.shift();
+    if(damage==='wrong-id')meta.boundWorks.characterId='another';
+    if(damage==='lost-flag')s.plans[0].operations[0].applied=false;
+    if(damage==='pending-entry')s.plans[1].operations[0].value.entries.pop();
+    await env.TAUI.commitLibrary(lib);
+    const before=copy(disk.tables),prior=plain(s),count=disk.writes.length;
+    if(asNew){
+      assert.equal(await separate(),false,damage);
+      assert.equal(env.notes.at(-1).kind,'error');
+    }else await assert.rejects(separate(),/资料库已变化|原稿在预览后发生了变化|只读锁已开启/,damage);
+    assert.deepEqual(disk.tables,before,damage);assert.equal(disk.writes.length,count);
+    assert.deepEqual(plain(s),prior,damage);
+  }
+});
+
 test('forking after an undo conflict clears only the old session receipt chain, including the window cache',async()=>{
   for(const chain of ['direct','previous','unrelated']){
     const {disk,env,editor,s,meta}=await prepareStudio();
