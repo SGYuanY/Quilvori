@@ -53,12 +53,12 @@
     const companion=exported.book && formats.worldInfoToBook(exported.book,'',true);
     const matches=()=>signature(exported,()=>companion)===key;
     if(matches())return true;
-    // Desktop quick export removes the generated empty prompt from both
-    // blocks. Never discard a prompt supplied by either original edition.
-    if(!alternate || Object.hasOwn(card.stMetadata.extensions || {},'depth_prompt') ||
-        Object.hasOwn(alternate.extensions || {},'depth_prompt'))return false;
+    // Desktop quick export omits the generated empty prompt in JSON and
+    // single- or dual-block PNGs. Keep any explicitly supplied prompt.
+    if(Object.hasOwn(card.stMetadata?.extensions || {},'depth_prompt') ||
+        Object.hasOwn(alternate?.extensions || {},'depth_prompt'))return false;
     delete exported.stMetadata.extensions.depth_prompt;
-    delete exported.stMetadata.pngAlternate.extensions.depth_prompt;
+    if(alternate)delete exported.stMetadata.pngAlternate.extensions.depth_prompt;
     return matches();
   }
   function matchesBookExport(local,key,standalone=null) {
