@@ -12,28 +12,30 @@ suite('card-world-editors',async ({open,run,wait,input,file,click,download})=>{
   await wait(()=>TAUI.state.lib.worldBooks[0]?.id==='harbor' && !document.querySelector('#app').inert,'old backup restored');
   await run(()=>TAI18n.save({lang:'en',jsonMode:true}));
   const history=()=>run(()=>TAHistory.list('worldBooks','harbor'));
-  async function checkAssistHeading(panel) {
-    const headings=await run(panel=>{
-      const key='逻辑检查与栏位整理', localize=TAI18n.localize, originalLang=TAI18n.prefs.lang;
+  async function checkEditorControls(page) {
+    const results=await run(page=>{
+      const originalLang=TAI18n.prefs.lang;
+      const retired='#lore-ai,#card-ai,[data-act="editor-copilot"],[data-open-presets],[data-save-preset],[data-canon-link]';
+      const required=page==='lore'?['#lore-editor [data-field=content]','#lore-aux-dock #book-import']:['#char-form [data-field=description]'];
       try {
-        TAI18n.localize=()=>{}; // Observe the editor output before the DOM translation pass.
         return ['zh','en','ja','ru','ko','th'].map(lang=>{
           TAI18n.save({lang});TAUI.renderStage();
-          const details=document.querySelector(panel).closest('.ws-assist-details');
-          return {lang,expected:TAUI.t(key),actual:details.querySelector(':scope > summary').textContent.trim()};
+          return {lang,active:TAI18n.prefs.lang,retired:document.querySelectorAll(retired).length,
+            missing:required.filter(selector=>!document.querySelector(selector))};
         });
       } finally {
-        TAI18n.localize=localize;TAI18n.save({lang:originalLang});TAUI.renderStage();
+        TAI18n.save({lang:originalLang});TAUI.renderStage();
       }
-    },panel);
-    for (const {lang,actual,expected} of headings) {
-      if (lang!=='zh') assert.notEqual(expected,'逻辑检查与栏位整理',lang);
-      assert.equal(actual,expected,lang);
+    },page);
+    for (const {lang,active,retired,missing} of results) {
+      assert.equal(active,lang,page);
+      assert.equal(retired,0,page+' '+lang);
+      assert.deepEqual(missing,[],page+' '+lang);
     }
   }
 
   await open('lore'); await click('.entry[data-id="0"]');
-  await checkAssistHeading('#lore-ai');
+  await checkEditorControls('lore');
   const native=JSON.parse((await download('#export-book')).bytes);
   assert.equal(native.entries[37].content,'Low tide.');
   assert.equal(native.entries[37].depth,0);
@@ -61,7 +63,7 @@ suite('card-world-editors',async ({open,run,wait,input,file,click,download})=>{
   assert.deepEqual(await run(()=>TAUI.state.lib.quickReplySets[0].workSource.entryIds),[0]);
 
   await open('characters'); await click('[data-act=view-edit]');
-  await checkAssistHeading('#card-ai');
+  await checkEditorControls('characters');
   assert.equal(await run(()=>document.querySelector('#prev-meta').textContent),'Unsigned · No version · Talkativeness 0.00');
   const card=JSON.parse((await download('[data-act=json]')).bytes);
   assert.equal(card.spec,'chara_card_v3');

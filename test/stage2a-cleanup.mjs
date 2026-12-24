@@ -140,6 +140,51 @@ test('F3 mixed choices never mark skips before commit, and untouched blanks need
   assert.match(read('src/studio/render.js'),/bind\("#ai-undo", "click", undo\)/);
 });
 
+for(const mode of ['plan','bundle']){
+  test('F3 '+mode+' skipping the last section conflicts completes an already bound project',async()=>{
+    const {app,lib,plan,state,control,writes,notices}=fixture();
+    let saved;
+    app.TALibraryDB.saveCreationSession=async row=>saved=app.TACreationSessions.normalize(row);
+    state.project=app.TACreationSessions.create();
+    lib().sections.style.custom='旧文风';
+    lib().sections.pov.text='旧视角';
+    const before=structuredClone(lib().sections);
+    const card=plan('character',{name:'记录员',description:'整理旧海图。'});
+    card.operations[0].value.id=0;
+    const first=plan('sections',{style:'新文风'});
+    if(mode==='bundle')plan('sections',{pov:'新视角'});
+    const receipt=await app.actions.apply(card,undefined,undefined,true);
+    await app.actions.studioSession.pendingSession;
+    assert.equal(saved.status,'draft_ready');
+    assert.equal(saved.boundWorks.characterId,0);
+    const adopt=()=>mode==='bundle'?app.actions.adoptBundle('0'):app.actions.apply(first,undefined,undefined,true);
+    await adopt(); // Keeping the existing value leaves the proposal available for review.
+    assert.equal(state.project.status,'draft_ready');
+    control.choices={style:'skip',pov:'skip'};
+    await adopt();
+    await app.actions.studioSession.pendingSession;
+    assert.deepEqual(notices,['记录员']);
+    assert.equal(state.project.status,'adopted');
+    assert.equal(saved.status,'adopted');
+    assert.equal(saved.boundWorks.characterId,0);
+    assert.ok(state.plans.slice(1).every(p=>p.operations.every(op=>op.rejected && !op.applied)));
+    assert.equal(state.receipt,receipt);
+    assert.equal(writes.length,1);
+    assert.deepEqual(structuredClone(lib().sections),before);
+  });
+}
+test('F3 one pending draft cannot open a batch conflict dialog',async()=>{
+  const {app,lib,plan,state,dialogs,writes}=fixture();
+  lib().sections.style.custom='旧文风';
+  const section=plan('sections',{style:'新文风'});
+  plan('character',{name:'已跳过'}).operations[0].rejected=true;
+  plan('character',{name:'另一批'}).batchId='00';
+  await assert.rejects(app.TACreationBundle.prepareForAdoption(lib(),state.plans,'0',app.TAUI.t),
+    /至少需要两份同批待采纳草稿/);
+  assert.equal(dialogs.length,0);
+  assert.equal(writes.length,0);
+  assert.ok(app.TACreationBundle.pending(section));
+});
 test('F3 a batch consisting entirely of excluded sections records only explicit skips',async()=>{
   const {app,lib,plan,state,control,writes}=fixture();
   Object.assign(lib().sections.style,{custom:'旧文风'});
