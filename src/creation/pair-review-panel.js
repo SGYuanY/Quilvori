@@ -210,8 +210,9 @@
       const scope=p.writeScope;
       revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries);
     }
-    if(book && p.entries!==null)entryOptions(host,book,p.entries,false,busy,()=>{persist();update();});
-    writeOptions(host,p,card,book,busy,persist,refresh,update);
+    const updateRange=()=>{update();refreshRetries();};
+    if(book && p.entries!==null)entryOptions(host,book,p.entries,false,busy,()=>{persist();updateRange();});
+    writeOptions(host,p,card,book,busy,persist,refresh,updateRange);
     if(!card && !book)host.append(node('p',tr('pair.choose'),'help'));
     const actions=node('div',null,'row');
     advice.onclick=()=>request('advice');revise.onclick=()=>request('revise');
@@ -323,25 +324,80 @@
       const locks=new Set(plan.lockedAdvice);
       if(locks.has(index))locks.delete(index);else locks.add(index);
       plan.lockedAdvice=[...locks];plan.pair.revision=store().uid('review');
-      update();persist();
+      update();persist();refreshRetries();
     };
     rewrite.onclick=()=>show(box.hidden);
     actions.append(lock,rewrite);box.append(field('这条建议的修改要求（可留空）',note),send);
     article.append(actions,box);show(false);update();
   }
-  function omissions(host,result){
+  function rawReply(details,result,kind){
+    if(!result?.recordId || !result.rawReply || typeof result.rawReply!=='string')return false;
+    const raw=button(tr('查看完整原始回复（系统消息中心）'),'btn btn-small');
+    raw.dataset[kind+'Raw']='';
+    raw.onclick=()=>root.TASystemMessagePanel.open({taskId:result.recordId,output:result.rawReply});
+    const actions=node('div',null,'row draft-actions');
+    actions.append(raw);details.append(actions);
+    return true;
+  }
+  function retryButton(row,label,kind,number,busy,send){
+    const go=button(tr(label),'btn btn-small');
+    go.dataset[kind+'RetryOmitted']=String(number);
+    go.disabled=busy;
+    go.onclick=async()=>{
+      if(go.disabled)return;
+      go.disabled=true;
+      try{await send();}
+      catch(error){ui().toast(tr(error.message),{kind:'warning'});}
+      finally{go.disabled=busy;}
+    };
+    row.append(go);
+  }
+  function editOmissions(host,plan,{book,disabled,retry}){
+    if(!plan.omitted?.length)return;
+    const details=node('details'),list=node('ul',null,'work-outcomes');
+    details.dataset.editOmitted='';
+    details.append(node('summary',tr('pair.editOmitted',{count:plan.omitted.length})));
+    rawReply(details,plan.result,'edit');
+    for(const [index,item] of plan.omitted.entries()){
+      const {target,id,field,reason=''}=item,row=node('li'),number=index+1;
+      const owner=target==='character'?store().byId(ui().state.lib.characters,id):store().byId(book?.entries,id);
+      const label=target==='character'||target==='entry'?targetLabel(target):target;
+      const dictionary=target==='character'?root.NIJANAI.CARD_FIELDS:root.NIJANAI.ENTRY_FIELDS;
+      const known=Object.hasOwn(dictionary,field);
+      row.dataset.editOmission=String(number);
+      row.append(authored('strong',[label,item.name ?? owner?.name ?? owner?.comment,
+        store().idKey(id)!==undefined?'#'+id:'',known?fieldLabel(field):field].filter(Boolean).join(' · ') || '#'+number));
+      const message=known && reason===dictionary[field]+'的格式不正确。' ? tr('work.invalidField',{field:fieldLabel(field)}) :
+        String(reason).startsWith('模型返回了不支持的字段：') ? tr('模型返回了不支持的栏位。') : tr(reason);
+      row.append(node('p',message,'help'));
+      if(retry && known){
+        try{
+          root.NIJANAI.retryEditOmission(ui().state.lib,plan,item);
+          retryButton(row,'只补写这一项','edit',number,disabled,()=>retry(item));
+        }catch(error){
+          if(error.message!=='pair.outside')row.append(node('small',tr(error.message),'help'));
+        }
+      }
+      list.append(row);
+    }
+    details.append(list);
+    const request=host.querySelector('.ai-plan-request');
+    if(request)request.after(details);else host.append(details);
+  }
+  // Scope checkboxes and suggestion locks update in place, without a Studio repaint.
+  const retryPanels=new WeakMap();
+  function refreshRetries(){
+    for(const panel of document.querySelectorAll('[data-pair-omitted]'))retryPanels.get(panel)?.();
+  }
+  function omissions(host,plan,request,busy,p){
+    const result=plan.result ?? plan;
     if(!result.omitted?.length)return;
     const details=node('details'),list=node('ul',null,'work-outcomes');
     details.dataset.pairOmitted='';
     details.append(node('summary',tr('pair.omitted',{count:result.omitted.length})),
       node('p',tr('以下建议仅供参考，不会写入作品。'),'help'));
-    if(result.recordId && typeof result.rawReply==='string' && result.rawReply){
-      const raw=button(tr('查看完整原始回复（系统消息中心）'),'btn btn-small');
-      raw.dataset.pairRaw='';
-      raw.onclick=()=>root.TASystemMessagePanel.open({taskId:result.recordId,output:result.rawReply});
-      const actions=node('div',null,'row draft-actions');
-      actions.append(raw);details.append(actions);
-    }else details.append(node('p',tr('这份旧审稿记录未保存原始回复。'),'help'));
+    if(!rawReply(details,result,'pair'))details.append(node('p',tr('这份旧审稿记录未保存原始回复。'),'help'));
+    const core=root.TAPairReview,candidates=[];
     const byNumber=new Map((result.omittedDetails || []).map(item=>[item.number+':'+item.reason,item]));
     for(const issue of result.omitted){
       const item=byNumber.get(issue.number+':'+issue.reason),row=node('li'),heading=node('span','#'+issue.number);
@@ -357,13 +413,34 @@
       }
       const reason=node('p',tr(issue.reason),'help');reason.dataset.pairOmittedReason='';
       row.append(heading,reason);
+      if(item?.failedDetail){
+        const location=authored('small',item.failedDetail,'help');location.dataset.pairFailedDetail='';
+        row.append(location);
+      }
       if(item?.advice){
         const advice=authored('blockquote',item.advice,'ai-model-thought help');
         advice.dataset.pairOmittedAdvice='';row.append(advice);
       }
+      if(item?.retry && p && request)candidates.push({row,item});
       list.append(row);
     }
     details.append(list);host.append(details);
+    if(!candidates.length)return;
+    const refresh=()=>{
+      const lib=ui().state.lib;
+      for(const button of details.querySelectorAll('[data-pair-retry-omitted]'))button.remove();
+      let input;
+      try{
+        input=core.manuscripts(store().byId(lib.characters,p.cardId),store().byId(lib.worldBooks,p.bookId),
+          p.entries,true,p.writeScope);
+      }catch{return;} // A missing selection invalidates retry, but keeps the diagnostic visible.
+      for(const {row,item} of candidates){
+        try{core.retryOmitted(plan,item,'',input);}
+        catch{continue;} // Already applied, locked or outside this selection.
+        retryButton(row,'只重拟这条','pair',item.number,busy,()=>request(plan.pair.intent,plan,null,{retryOmitted:item}));
+      }
+    };
+    retryPanels.set(details,refresh);refresh();
   }
   function report(host,plan,request,persist,busy,p){
     const {pair,result}=plan,lib=ui().state.lib,book=store().byId(lib.worldBooks,pair.bookId);
@@ -388,7 +465,7 @@
         root.TAPairReview.writable(p?.writeScope,hit) && (hit.target==='character'?store().sameId(hit.id,pair.cardId):
         !p?.entries || p.entries.some(id=>store().sameId(id,hit.id))),
       retry:hit=>request('revise',plan,null,{unlocked:hit})});
-    omissions(host,result);
+    omissions(host,plan,request,busy,p);
     const checks=[];
     result.suggestions.forEach((item,index)=>{
       const article=node('article',null,'pair-advice');
@@ -415,5 +492,5 @@
       go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,report,followup,opLabel,operationPreview,clarifyCard};
+  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,report,followup,opLabel,operationPreview,clarifyCard,editOmissions};
 })(globalThis);

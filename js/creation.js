@@ -239,7 +239,8 @@
       root.TAWritingSourceSession.restoreEdits(changes.operations,inputs);
       changes.operations=changes.operations.filter(op=>!AI.same(op.before,op.after));
     }
-    if (!changes.operations.length) return { plan: copy(plan), count: 0 };
+    const omissions=changes.omitted?.length ? {omitted:changes.omitted} : {};
+    if (!changes.operations.length) return { plan: copy(plan), count: 0, ...omissions };
     if(changes.operations.some(op=>isLocked(plan,module==='character'?op.field:op.entryId)))throw Error(unlockFirst);
     AI.commit(virtual, changes);
     const updated = root.TAStore.byId(at(virtual, source.path),source.value.id),
@@ -248,7 +249,7 @@
     next.result=draftResult({...next,result:undefined});
     next.draftDiff = copy(changes.operations);
     next.request = context.instruction;
-    return { plan: next, count: changes.operations.length };
+    return { plan: next, count: changes.operations.length, ...omissions };
   }
   // Older restored drafts can contain a materialized work in place of model output.
   // Keep IDs and opaque metadata on the operation, outside editable/request data.

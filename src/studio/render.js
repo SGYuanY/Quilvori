@@ -285,6 +285,8 @@ function createStudioRenderer(ctx) {
       if(!plan || (plan.task!=='pair-review' && plan.task!=='edit'))continue;
       if(plan.task==='edit')root.TAWorkLocks.skipped(parent,plan,{
         book:root.TAStore.byId(lib().worldBooks,plan.editBookId),disabled:s.busy,retry:hit=>rewriteUnlocked(plan,hit)});
+      if(plan.task==='edit')root.TAPairReviewPanel.editOmissions(parent,plan,{
+        book:root.TAStore.byId(lib().worldBooks,plan.editBookId),disabled:s.busy,retry:item=>retryEditOmission(plan,item)});
       const refreshTests=root.TADialogueTestPanel.mountProposal(parent,plan);
       const boxes=[...parent.querySelectorAll('[data-operation]:not(:disabled)')],accept=parent.querySelector('[data-apply]');
       const update=()=>{accept.disabled=s.busy || !!parent.querySelector('[data-operation-editor]') || !boxes.some(box=>box.checked);};

@@ -19,8 +19,9 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const {messages}=JSON.parse(Buffer.concat(chunks).toString());
     requests.push({context:JSON.parse(messages.at(-1).content),system:messages[0].content});
+    const response=await responses.shift();
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(responses.shift())}}]}));
+    res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(response)}}]}));
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const origin='http://127.0.0.1:'+server.address().port;
@@ -206,7 +207,103 @@ suite('studio-refinement',async({win,open,run,wait,click,input})=>{
     assert.equal(older.context.brief,'');assert.deepEqual(older.context.modules,['world']);
     assert.deepEqual(older.context.currentDraft,recovered.world);assert.deepEqual(Object.keys(older.context.previousDrafts),['world']);
     assert.deepEqual(older.context.history,[]);assert.deepEqual(await draft('character'),locked);
+
+    // Use a separate card so no earlier preview can satisfy a retry assertion.
+    await run(async()=>{
+      const lib=structuredClone(TAUI.state.lib);
+      lib.characters.push({id:'00',name:'Keeper',description:'The old watch.',scenario:'On the pier.'});
+      await TAUI.commitLibrary(lib);NIJANStudio.openPair('character','00');
+    });
+    const originalCard=()=>run(()=>{const c=TAStore.byId(TAUI.state.lib.characters,'00');return [c.description,c.scenario];});
+    const cardBefore=await originalCard();
+    const suggest=(field,quote,value)=>({title:'Change '+field,advice:'Retain the watch.',
+      sources:[{target:'character',id:'00',field,quote}],changes:[{target:'character',id:'00',field,value}]});
+    await input('[data-pair-note]','Align the watch and location.');
+    await send('[data-pair-action=revise]',{summary:'Two details.',suggestions:[
+      suggest('description','old watch','First draft.'),suggest('scenario','missing pier','Discard this body.')]});
+    await click('[data-pair-omitted] > summary');
+    const [reviewId,reviewKey]=await run(()=>{
+      const p=document.querySelector('[data-pair-omitted]').closest('[data-plan]');
+      return [p.dataset.plan,p.querySelector('[data-operation]').dataset.operation];
+    });
+    const preview='[data-plan="'+reviewId+'"]';
+    assert.ok(await run(()=>document.querySelector('[data-pair-failed-detail]')?.textContent.includes('missing pier') &&
+      !!document.querySelector('[data-pair-raw]') && document.querySelectorAll('[data-pair-retry-omitted]').length===1));
+    await click('[data-pair-limit]');
+    assert.equal(await run(()=>!!document.querySelector('[data-pair-retry-omitted]')),false);
+    await click('[data-pair-limit]');
+    await click(preview+' [data-pair-omitted] > summary');
+    await click(preview+' [data-operation]');await click(preview+' [data-pair-lock="0"]');
+    const [retry]=await send(preview+' [data-pair-retry-omitted="2"]',{summary:'Fixed.',
+      suggestions:[suggest('scenario','On the pier.','At the lighthouse.')]});
+    assert.deepEqual(retry.context.card,{id:'00',scenario:'On the pier.'});
+    assert.equal(retry.context.rewrite.retry.reason,'pair.badQuote');
+    assert.doesNotMatch(JSON.stringify(retry.context),/Discard this body|old watch|First draft/);
+    assert.deepEqual(await run(s=>{
+      const p=document.querySelector(s),ops=p.querySelectorAll('[data-operation]');
+      return [!!p.querySelector('[data-pair-omitted]'),p.querySelectorAll('[data-pair-index]').length,
+        p.querySelector('[data-pair-lock="0"]').getAttribute('aria-pressed'),ops.length,
+        ops[0].dataset.operation,ops[0].checked,ops[1]?.checked,p.textContent.includes('At the lighthouse.')];
+    },preview),[false,2,'true',2,reviewKey,false,true,true]);
+    assert.deepEqual(await originalCard(),cardBefore);
+
+    await run(()=>NIJANStudio.openFor({kind:'character',cardId:'00',fields:['description','scenario']}));
+    await input('#ai-instruction','Update only these fields.');
+    const revise=fields=>({changes:[{target:'character',id:'00',fields}]});
+    await send('#ai-revise',revise({description:'A new watch.',scenario:{bad:'Rejected scene.'}}));
+    await click('[data-edit-omitted] > summary');
+    const [editId,editKey]=await run(()=>{
+      const p=document.querySelector('[data-edit-omitted]').closest('[data-plan]');
+      return [p.dataset.plan,p.querySelector('[data-operation]').dataset.operation];
+    });
+    const editing='[data-plan="'+editId+'"]';
+    assert.ok(await run(s=>{
+      const p=document.querySelector(s),note=p.querySelector('[data-edit-omission]');
+      return p.querySelectorAll('[data-operation]').length===1 && p.textContent.includes('A new watch.') &&
+        note.textContent.includes('#00') && note.textContent.includes('Keeper') &&
+        !!p.querySelector('[data-edit-raw]') && !!note.querySelector('[data-edit-retry-omitted]');
+    },editing));
+    const [repair]=await send(editing+' [data-edit-retry-omitted]',revise({scenario:'At dawn.'}));
+    assert.deepEqual(repair.context.targets,[{target:'character',id:'00',fields:['scenario'],value:{id:'00',scenario:'On the pier.'}}]);
+    assert.doesNotMatch(JSON.stringify(repair.context),/Rejected scene|old watch|new watch/);
+    assert.deepEqual(await run(s=>{
+      const p=document.querySelector(s),ops=p.querySelectorAll('[data-operation]:enabled:checked');
+      return [!!p.querySelector('[data-edit-omitted]'),ops.length,ops[0].dataset.operation,p.textContent.includes('At dawn.')];
+    },editing),[false,2,editKey,true]);
+    assert.deepEqual(await originalCard(),cardBefore);
+    await click(editing+' [data-apply]');
+    await wait(()=>TAStore.byId(TAUI.state.lib.characters,'00').scenario==='At dawn.','adopt repaired fields');
+    assert.deepEqual(await originalCard(),['A new watch.','At dawn.']);
+    await click('#ai-undo');
+    await wait(()=>TAStore.byId(TAUI.state.lib.characters,'00').description==='The old watch.','undo both repaired fields');
+    assert.deepEqual(await originalCard(),cardBefore);
+
+    // Resolve the loopback request only after a concurrent manuscript edit.
+    await send('#ai-revise',revise({description:'A different watch.',scenario:42}));
+    const staleId=await run(()=>document.querySelector('[data-edit-omitted]').closest('[data-plan]').dataset.plan);
+    const stale='[data-plan="'+staleId+'"]';
+    await click(stale+' [data-edit-omitted] > summary');
+    const start=requests.length;
+    let respond;
+    responses.push(new Promise(resolve=>{respond=resolve;}));
+    try{
+      await click(stale+' [data-edit-retry-omitted]');
+      await poll(()=>requests.length===start+1,'delayed repair request');
+      await run(async()=>{
+        const lib=structuredClone(TAUI.state.lib);
+        TAStore.byId(lib.characters,'00').scenario='Handwritten scene.';
+        await TAUI.commitLibrary(lib);
+      });
+    }finally{respond(revise({scenario:'Stale replacement.'}));}
+    await wait(()=>!NIJANStudio.running(),'stale repair refused');
+    assert.deepEqual(await originalCard(),['The old watch.','Handwritten scene.']);
+    assert.ok(await run(s=>{
+      const p=document.querySelector(s);
+      return p.querySelectorAll('[data-operation]').length===1 && p.textContent.includes('A different watch.') &&
+        !p.textContent.includes('Stale replacement.') && !p.querySelector('[data-edit-retry-omitted]') &&
+        p.querySelector('[data-edit-omitted]').textContent.includes(TAUI.t('请求期间原稿已改变，请重新生成建议。'));
+    },stale));
     assert.deepEqual(external,[]);assert.deepEqual(violations,[]);
-    console.log('Studio refinement: '+requests.length+' loopback requests, verified entry snapshots and undo, locked peers, saved handwritten drafts, 430px, light/dark and reduced motion. External requests: 0. CSP errors: 0.');
+    console.log('Studio refinement: '+requests.length+' loopback requests, verified entry snapshots and undo, locked peers, saved handwritten drafts, isolated repairs and stale responses, 430px, light/dark and reduced motion. External requests: 0. CSP errors: 0.');
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });

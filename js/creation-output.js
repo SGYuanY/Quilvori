@@ -268,8 +268,8 @@
     if(task==='edit' && Array.isArray(value.changes)){
       value={...value,changes:value.changes.map(change=>{
         if(!object(change) || !object(change.fields))return change;
-        const fields={};
-        for(const [field,item] of Object.entries(change.fields))fields[field]=normalizeArrayField(field,item);
+        const fields=Object.fromEntries(Object.entries(change.fields).map(([field,item])=>
+          [field,normalizeArrayField(field,item)]));
         return {...change,fields};
       })};
     } else if(task==='pair-review'){
@@ -599,6 +599,7 @@
     });
     // Validate before grouping so conflicts within the new reply are still errors.
     const result=root.NIJANAI.validate('edit',{changes:[...base.changes,...extra]},context);
+    if(result.omitted?.length)fail(result.omitted[0].reason);
     const grouped=new Map();
     for(const change of result.changes){
       const key=targetKey(change),previous=grouped.get(key);
