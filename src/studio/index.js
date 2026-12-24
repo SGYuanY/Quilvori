@@ -270,18 +270,20 @@ function hydratedPlans(s){
   return all.filter(p=>!root.TAStudioDrafts.isWork(p) || batches.has(root.TAStore.idKey(p.batchId)));
 }
 function sessionError(ctx,s,meta,error){
+  if(error.notified)return;
   const options={kind:'warning',id:'session-save'};
-  if(error.code==='session-conflict'){
+  if(error.code==='session-conflict' && meta){
     meta.conflict=true;
     if(ctx.state===s){
       saveSession(s);ctx.historyPanel?.refresh(meta);
-      options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
+      if(meta!==s.project || !sessions().readOnly(s))options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
     }
   }
   UI().toast(UI().t(error.message || '保存当前会话失败，请重试。'),options);
 }
 function forkSession(s,meta){
-  return s[sessionSlot(s)]===meta && sessions().fork(studioSession,s,meta,persist,refresh);
+  return s[sessionSlot(s)]===meta && (meta!==s.project || !sessions().readOnly(s)) &&
+    sessions().fork(studioSession,s,meta,persist,()=>{saveSession(s);refresh();},snapshotSession,SESSION_POINTER);
 }
 function sessionMeta(row,saved=true){
   const {messages,drafts,writingSelections,brief,modelProfileId,...meta}=row;
@@ -333,7 +335,7 @@ function snapshotSession(s,meta){
 }
 function queueSession(ctx,s){
   const meta=s[sessionSlot(s)];
-  if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions)return ctx.pendingSession;
+  if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions || meta===s.project && sessions().readOnly(s))return ctx.pendingSession;
   const p=s.pairSelection;
   if(!meta.stamp && !meta.explicit && !meta.blueprint && !meta.presetIds.length &&
      !s.writingSelections.length && (s.mode==='pair'?!p?.note && !s.instruction:!s.brief && !s.creationMessage && !s.creationBatchId))return ctx.pendingSession;
@@ -433,18 +435,20 @@ async function switchSession(ctx,id,kind,target){
 }
 function mountSessionHistory(stage,s){
   if(!root.TACreationSessionsPanel || !['create','pair'].includes(s.mode))return;
-  const ctx=studioSession,meta=ensureProject(s);
+  const ctx=studioSession,meta=ensureProject(s),readOnly=meta===s.project && sessions().readOnly(s);
   const main=stage.querySelector('.ai-workbench'),wrap=document.createElement('div');
   wrap.className='creation-workspace';main.classList.add('creation-main');
   if(ctx.entering)main.classList.add('session-enter');
   ctx.entering=false;main.before(wrap);wrap.append(main);
   ctx.historyPanel=root.TACreationSessionsPanel.mount(wrap,{
-    session:meta,busy:s.busy,
+    session:meta,busy:s.busy,readOnly,
     beforeAction:async()=>s===ctx.state && !ctx.controller && !meta.conflict && await flushPersist()!==false,
     onFork:()=>forkSession(s,meta),
     onNew:kind=>switchSession(ctx,null,kind),onOpen:id=>switchSession(ctx,id),
     onChange:patch=>{
       if(ctx.state!==s)return;
+      if(readOnly)return sessions().patchHistory(ctx,s,meta,patch,SESSION_POINTER,saveSession)
+        .catch(error=>sessionError(ctx,s,meta,error));
       Object.assign(meta,patch,{explicit:true});
       if(patch.title!==undefined)meta.renamed=true;
       if(patch.memoryDigest)schedulePersist();
@@ -684,7 +688,7 @@ function installStudio(ctx) {
       const first=!root.TAStore.byId(data().plans,plan.id);
       if(first)data().plans.push(plan);
       try{
-        return await apply(plan,undefined,undefined,true);
+        return await apply(plan,undefined,undefined,true,{external:true});
       }catch(error){
         if(first)data().plans=data().plans.filter(row=>row!==plan);
         throw error;
@@ -692,5 +696,4 @@ function installStudio(ctx) {
     },
   };
 }
-
 installStudio(studioSession);

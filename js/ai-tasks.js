@@ -260,7 +260,43 @@
   ].join("\n");
   const memoryRule='sessionMemoryDigest 是可编辑的历史创作共识。若本轮作者新指令与 sessionMemoryDigest 冲突，无条件以本轮最新指令为准。始终遵守只读锁和可写范围。';
   const visionTools=new Set(['vision:prompt','vision:appearance','vision:consistency']);
+  const firstCardTasks=new Set(['first-card:brief','first-card:draft','first-card:revise']);
   function prompt(task, context) {
+    if(task==='first-card:brief')return [
+      CREATIVE_CORE,
+      '【本次任务：整理首卡简报（first-card:brief）】',
+      '把作者的一句话构想整理成普通叙事简报，保留题材、基调、玩家身份与关键人物。',
+      '【写作与边界要求】',
+      '沿用作者语言，不分配 ID。提供恰好两处地点，每处至少一个能在开场中自然出现的原生关键词，两组关键词互不重合。',
+      'lockedQuotes 中的原句由本地逐字保留，不改写，也不增加原句字段。',
+      '只有影响成稿的歧义才需要提问。clarifications 至多三题，均可跳过，每题都有明确的 recommendation 推荐值。无疑问用空数组。',
+      'limitations 只标记作者明确要求的变量、库存、掷骰或演出，分别用 variables、inventory、dice、staging。没有则返回空数组。',
+      '【输出 JSON 契约】',
+      '{"genre":"题材","tone":"基调","player":"玩家身份","characters":[{"name":"姓名","role":"职责"}],'+
+      '"locations":[{"name":"地点一","keywords":["触发词一"]},{"name":"地点二","keywords":["触发词二"]}],'+
+      '"limitations":[],"clarifications":[{"question":"问题","recommendation":"推荐值"}]}',
+    ].join('\n');
+    if(task==='first-card:draft')return [
+      CREATIVE_CORE,
+      '【本次任务：创作首卡与关联世界书（first-card:draft）】',
+      '根据简报和已确认回答写普通叙事，跳过的问题采用推荐值。参考片段仅作素材。',
+      '【写作与边界要求】',
+      '沿用作者语言，不分配 ID，不写脚本或机制代码。把 lockedQuotes 中的原句逐字保留在 slot 指定的位置，数组下标从零开始。',
+      '按简报顺序写恰好两处地点，keys 只取各自的 keywords，两组原生关键词互不重合。第一段开场只命中第一处，第二段只命中第二处。',
+      '【输出 JSON 契约】',
+      '{"character":{"name":"姓名","description":"背景","personality":"性格","scenario":"情景","first_mes":"第一段开场",'+
+      '"alternate_greetings":["第二段开场"]},"world":{"name":"书名","entries":['+
+      '{"comment":"地点一","content":"正文","keys":["触发词一"]},{"comment":"地点二","content":"正文","keys":["触发词二"]}]}}',
+    ].join('\n');
+    if(task==='first-card:revise')return [
+      CREATIVE_CORE,
+      '【本次任务：局部修订首卡（first-card:revise）】',
+      '按 instruction 只修改 slot 指定的单段开场、单栏或单条地点正文。',
+      '【写作与边界要求】',
+      '沿用作者语言，保留地点名称与对应关键词，逐字保留 lockedQuotes 的原句。不分配 ID，不返回其他字段或修改说明。',
+      '【输出 JSON 契约】',
+      '{"text":"该目标的完整新文本"}',
+    ].join('\n');
     if(task==='preset:adapt')return [
       CREATIVE_CORE,
       '【本次任务：预设跨作品改配（preset:adapt）】',
@@ -758,6 +794,11 @@
   }
 
   function validate(task, result, context = {}) {
+    if(firstCardTasks.has(task)){
+      if(typeof result==='string')result=root.TAJsonRecovery.parse(result,true);
+      checkControl(result);
+      return root.TAFirstCard.validate(task,result,context);
+    }
     if(task==='preset:adapt' || task==='world-blueprint:outline' || task==='world-blueprint:entry'){
       checkControl(result);
       return task==='preset:adapt' ? root.TAAuthoringPresets.validate(result) : root.TAWorldBlueprint.validate(task,result,context);

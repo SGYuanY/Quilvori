@@ -380,16 +380,20 @@
     const owners=await fileOwners(kind,id,record);
     if(owners.length)throw ownershipError('sync.otherOwner',owners);
   }
+  function walkRecords(table,range,visit,done,fail) {
+    const walk=table.openCursor(range);
+    walk.onerror=()=>fail(walk.error);
+    walk.onsuccess=()=>{
+      const cursor=walk.result;
+      try{
+        if(!cursor){done();return;}
+        visit(cursor.key,cursor.value);
+        cursor.continue();
+      }catch(error){fail(error);}
+    };
+  }
   function eachRecord(table,range,visit) {
-    return new Promise((resolve,reject)=>{
-      const walk=table.openCursor(range);
-      walk.onerror=()=>reject(walk.error);
-      walk.onsuccess=()=>{
-        const cursor=walk.result;
-        if(!cursor){resolve();return;}
-        try{visit(cursor.key,cursor.value);cursor.continue();}catch(error){reject(error);}
-      };
-    });
+    return new Promise((resolve,reject)=>walkRecords(table,range,visit,resolve,reject));
   }
   // Older device bindings can supply locators too. During backup, only keep the
   // basename and last observed file hash as each potentially large base passes.
@@ -604,6 +608,31 @@
     row.libraryIdentity=owner;
     return changeSession(row.id,row,expectedUpdatedAt);
   }
+  // A draft and its owning session have independent revision clocks. Check
+  // both inside the manuscript transaction, including on the inverse write.
+  function commitSession(tx,identity,session,guard,abort){
+    const row=root.TACreationSessions.normalize(session.row);
+    if(identity!==session.libraryIdentity || row.libraryIdentity!==identity)throw staleRevision();
+    const table=tx.objectStore(sessions),read=table.get(row.id);
+    function write(){
+      if((guard && !guard()) || !session.guard())throw conflict();
+      table.put({...row,localOwner:identity});
+    }
+    read.onsuccess=()=>{
+      try{
+        const before=sessionRow(read.result,identity);
+        if((before?.updatedAt ?? null)!==session.expected ||
+           before && Date.parse(row.updatedAt)<=Date.parse(before.updatedAt))throw sessionConflict();
+        if(session.exclusiveBatch===undefined)return write();
+        // Another session can claim this batch without advancing the library head.
+        // Check in the same write transaction that removes or restores its drafts.
+        walkRecords(table,null,(_,peer)=>{
+          if(root.TACreationSessions.otherBatchOwner(peer,session.exclusiveBatch,row.id,identity))
+            throw Error('另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。');
+        },write,abort);
+      }catch(error){abort(error);}
+    };
+  }
   async function deleteCreationSession(id,expectedUpdatedAt){
     const key=root.TAStore.idKey(id);
     return key===undefined?false:changeSession(key,null,expectedUpdatedAt);
@@ -684,31 +713,42 @@
     tx.objectStore('library').put(transfer.epoch,'creationEpoch');
   }
   function detachLocalSessions(tx,owner,keepDrafts,abort){
-    const table=tx.objectStore(sessions);
+    const table=tx.objectStore(sessions),kept=new Map();
     let touched=!keepDrafts; // A full transfer publishes its own token.
     function noteChange(){if(!touched){touchWork(tx);touched=true;}}
-    eachRecord(table,null,(_,row)=>{
-      if(!Number.isFinite(Date.parse(row.updatedAt)))return;
-      root.TACreationSessions.detach(row,owner,keepDrafts);
-      table.put({...row,localOwner:owner});noteChange();
-    }).catch(abort);
-    if(!keepDrafts)return;
+    function detachSessions(){
+      walkRecords(table,null,(_,row)=>{
+        if(!Number.isFinite(Date.parse(row.updatedAt)))return;
+        const batch=root.TAStore.idKey(row.drafts?.creationBatchId);
+        root.TACreationSessions.detach(row,owner,keepDrafts,kept.get(batch) ?? []);
+        table.put({...row,localOwner:owner});noteChange();
+      },()=>{},abort);
+    }
+    if(!keepDrafts)return detachSessions();
+    // Start the session cursor in the final draft cursor callback, while this
+    // transaction is still active. Saved plans exist only on the draft shelf.
     const shelf=tx.objectStore('drafts');
-    eachRecord(shelf,null,(_,row)=>{
-      if(!row.plan?.creationInput)return;
-      root.TACreationSessions.detachDraft(row.plan,owner);
-      shelf.put(row);noteChange();
-    }).catch(abort);
+    walkRecords(shelf,null,(_,row)=>{
+      const {plan}=row,batch=root.TAStore.idKey(plan?.batchId);
+      if(batch!==undefined){
+        if(!kept.has(batch))kept.set(batch,[]);
+        kept.get(batch).push(plan);
+      }
+      if(plan?.creationInput){
+        root.TACreationSessions.detachDraft(plan,owner);
+        shelf.put(row);noteChange();
+      }
+    },detachSessions,abort);
   }
   function commit(db,expected,batch,options={}) {
-    const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer}=options;
+    const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer,session}=options;
     const detach=options.identity && !clear && transfer?.data.creationSessions===undefined && db.objectStoreNames?.contains(sessions);
     const history=root.TAHistory,trash=options.trash;
     const tables=['library',records];
     if (clear || transfer || snapshots.length || importSnapshots.length || options.restore) tables.push(...history.tables);
     if (clear || transfer || draft || detach) tables.push('drafts');
     if (clear || transfer) tables.push('creationRecords');
-    if (clear || transfer?.data.creationSessions!==undefined || detach) tables.push(sessions);
+    if (clear || transfer?.data.creationSessions!==undefined || detach || session) tables.push(sessions);
     return new Promise((resolve,reject) => {
       const tx=db.transaction(tables,'readwrite'),control=tx.objectStore('library'),parts=tx.objectStore(records);
       let failure;
@@ -759,11 +799,12 @@
             }
             if(trash?.add)addTrash(control,trash.add);
             else if(trash)removeTrash(control,trash.remove,abort);
-            const boundary=batch.full || transfer || clear || draft || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
+            const boundary=batch.full || transfer || clear || draft || session || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
             const identity=options.identity ?? headIdentity(old) ?? root.TAStore.uid('library');
             control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,identity},headKey);
             if (archive) control.put(archive,archiveKey);
             if (draft) root.TAStudioDrafts.writeTo(tx.objectStore('drafts'),draft,abort);
+            if (session) commitSession(tx,headIdentity(old),session,guard,abort);
             if (transfer) restoreWork(tx,transfer,identity);
             if (detach) detachLocalSessions(tx,identity,!transfer,abort);
             if (clear) {
@@ -772,7 +813,7 @@
             }
             if (importSnapshots.length) history.appendImported(tx,importSnapshots,snapshots,abort);
             else if (snapshots.length) history.append(tx,snapshots);
-            if (clear || transfer || draft || snapshots.length || importSnapshots.length) touchWork(tx,transfer?.epoch);
+            if (clear || transfer || draft || session || snapshots.length || importSnapshots.length) touchWork(tx,transfer?.epoch);
           } catch (error) { abort(error); }
         }
         if (batch.full) {
@@ -956,10 +997,10 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation,session)=>{
       if (locked) throw new Error('请先恢复资料库。');
       const trash=store.trashChange(trashMutation);
-      if(trash && (replacement || transfer?.mode==='replace'))throw conflict();
+      if(trash && (replacement || transfer?.mode==='replace') || session && (replacement || transfer))throw conflict();
       let batch;
       const promote=scopes?.some(([field])=>flatCollections.has(field));
       if (!trash && !replacement && !promote && scopes?.length && scopes.every(([field,,mode])=>!payloadFields.has(field) || mode==='metadata')) batch=changes(library,scopes);
@@ -972,7 +1013,7 @@
         const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
         if(replacement || transfer?.mode==='replace')await root.TARestorePoints?.beforeChange();
         await persist(batch,{guard,undo:trash?.add || replacement || transfer?.mode==='replace'?'current':'keep',
-          snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,
+          snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,session,
           identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
         if(transfer)clearEpoch=transfer.epoch;
       });

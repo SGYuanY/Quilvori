@@ -6,6 +6,7 @@
   const owner=()=>root.TALibraryDB?.identity?.();
   const languages=['zh','en','ja','ru','ko','th'];
   const labels=[
+    ["另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。","Another session uses this batch. Separate the drafts first to keep both versions.","別のセッションもこの下書きを使用しています。上書きを防ぐため先に分離してください。","Эти черновики используются в другом сеансе. Сначала отделите их, чтобы сохранить обе версии.","다른 세션에서도 이 초안을 사용하고 있습니다. 덮어쓰지 않도록 먼저 분리하세요.","เซสชันอื่นกำลังใช้ร่างชุดนี้อยู่ กรุณาแยกร่างก่อนเพื่อเก็บทั้งสองฉบับ"],
     ['另存为新会话','Save as a new session','新しいセッションとして保存','Сохранить как новый сеанс','새 세션으로 저장','บันทึกเป็นเซสชันใหม่'],
     ['重新读取最新会话','Reload the latest session','最新のセッションを再読み込み','Загрузить последнюю версию сеанса','최신 세션 다시 불러오기','โหลดเซสชันล่าสุดอีกครั้ง'],
     ['放弃此窗口未保存的修改并重新读取？','Discard unsaved changes in this window and reload?','このウィンドウの未保存の変更を破棄して再読み込みしますか？','Отменить несохранённые изменения в этом окне и перезагрузить сеанс?','이 창의 저장하지 않은 변경 사항을 버리고 다시 불러올까요?','ทิ้งการแก้ไขที่ยังไม่ได้บันทึกในหน้าต่างนี้แล้วโหลดใหม่หรือไม่'],
@@ -200,21 +201,287 @@
       actions:[{id:'cancel',label:tr('取消')},{id:'yes',label:tr('重新读取最新会话'),kind:'btn-primary'}]});
     return answer==='yes';
   }
-  async function fork(ctx,s,meta,save,render){
+  // A conflict copy is a new owner even when there is no manuscript yet.
+  // Keep the old view intact until both the shelf and session commit.
+  const manuscript=p=>p.task==='create:character' || p.task==='create:world';
+  function copyPlans(plans,batch){
+    const copies=structuredClone(plans);
+    for(const plan of copies){
+      plan.batchId=batch;plan.id=root.TAStore.uid('plan');
+      plan.scope='create:'+batch+':'+plan.task.slice(7);
+      delete plan.draftRevision;delete plan.draftSaveError;
+      for(const op of plan.operations){
+        if(op.kind!=='add' || op.applied)continue;
+        op.key=root.TAStore.uid('add');
+        op.value.id=root.TAStore.uid(plan.task.slice(7));
+      }
+    }
+    return copies;
+  }
+  function relinkCopies(previous,copies){
+    const ids=new Map(),entries=new Map(),key=root.TAStore.idKey;
+    for(const [index,plan] of copies.entries()){
+      const before=previous[index];
+      for(const [i,op] of plan.operations.entries()){
+        if(op.kind!=='add' || op.applied)continue;
+        const old=before.operations[i].value;
+        ids.set(JSON.stringify([op.path[0],key(old.id)]),op.value.id);
+        if(op.path[0]==='worldBooks')for(const [n,entry] of op.value.entries.entries())
+          entries.set(key(old.entries[n].id),entry.id);
+        const other=plan.relay?.other?.operations?.[0];
+        if(other){other.value.id=op.value.id;other.key=op.key;}
+        for(const change of [...plan.draftDiff ?? [],...plan.relay?.other?.draftDiff ?? []]){
+          if(same(change.id,old.id))change.id=op.value.id;
+          if(entries.has(key(change.entryId)))change.entryId=entries.get(key(change.entryId));
+        }
+      }
+    }
+    for(const plan of copies){
+      const ref=(obj,field,kind)=>{
+        const id=obj?.[field],explicit=plan.creationInput?.[kind==='characters'?'cardId':'bookId'];
+        const mapped=ids.get(JSON.stringify([kind,key(id)]));
+        if(mapped!==undefined && !same(explicit,id))obj[field]=mapped;
+      };
+      for(const op of [...plan.operations,...plan.relay?.other?.operations ?? []]){
+        if(op.kind!=='add' || op.applied)continue;
+        const value=op.value;
+        ref(value,'embeddedBookId','worldBooks');ref(value.source,'embeddedBookId','worldBooks');
+        ref(value.statusBar,'bookId','worldBooks');
+        const bar=value.statusBar;
+        if(bar && entries.has(key(bar.worldEntryId)))bar.worldEntryId=entries.get(key(bar.worldEntryId));
+        for(const row of [value,...value.entries ?? []]){
+          ref(row.workSource,'characterId','characters');ref(row.workSource,'bookId','worldBooks');
+          if(Array.isArray(row.workSource?.entryIds))
+            row.workSource.entryIds=row.workSource.entryIds.map(id=>entries.get(key(id)) ?? id);
+        }
+        if(op.path[0]==='groups')for(const member of value.members ?? [])ref(member,'characterId','characters');
+        if(op.path[0]==='scripts')for(const beat of value.beats ?? [])ref(beat,'speaker','characters');
+      }
+    }
+  }
+  async function separate(ctx,s,meta,snapshot,asNew=false){
+    const identity=owner(),stamp=meta.stamp,revision=ctx.revision,epoch=ctx.historyEpoch;
+    const originalBatch=s.creationBatchId,originalPlans=s.plans;
+    const guard=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) && identity===owner() &&
+      root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(originalBatch) && s.plans===originalPlans &&
+      ctx.revision===revision && epoch===ctx.historyEpoch && meta.stamp===stamp && !!meta.conflict===asNew;
+    if(!guard())throw Error('资料库已变化，请重新打开。');
+    const project={...meta,explicit:true,conflict:false};
+    if(asNew){
+      const {id,createdAt,updatedAt}=core().create({kind:meta.kind});
+      Object.assign(project,{id,createdAt,updatedAt,stamp:null});
+    }
+    const pending=p=>same(p.batchId,s.creationBatchId) && p.task.startsWith('create:');
+    let previous=s.plans.filter(pending);
+    let batch,plans;
+    if(meta.firstCard){
+      const pair=previous.filter(manuscript);
+      if(pair[0]?.task==='create:world')pair.reverse();
+      let valid=false;
+      if(meta.firstCard.delivery.generated && pair.length===2){
+        try{valid=root.TAFirstCard.verifyDraft(meta.firstCard,pair);}
+        catch(error){if(asNew)throw error;}
+      }
+      if(valid){
+        const copy=root.TAFirstCard.saveAs(ui().state.lib,{firstCard:meta.firstCard,plans:pair});
+        batch=copy.batchId;project.firstCard=copy.firstCard;
+        // Other previews, including F3 sections, belong to the same batch.
+        const extra=previous.filter(p=>!manuscript(p));
+        previous=pair.concat(extra);
+        plans=copy.plans.concat(copyPlans(extra,batch));
+      }else{
+        if(asNew && meta.firstCard.delivery.generated)throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        batch=root.TAStore.uid('first');plans=[];
+        const state=project.firstCard=root.TAFirstCard.detach(meta.firstCard);
+        if(state.delivery.generated){state.delivery.generated=false;state.step='brief';}
+      }
+    }else{
+      batch=root.TAStore.uid('batch');plans=copyPlans(previous,batch);
+    }
+    relinkCopies(previous,plans);
+    const changes=[],ids=new Map(),key=root.TAStore.idKey;
+    for(const [index,plan] of plans.entries()){
+      ids.set(key(previous[index].id),plan.id);
+      const change=root.TAStudioDrafts.onUndo(plan);
+      if(change && !plan.operations[0].applied){
+        changes.push(change);plan.draftRevision=change.row.revision;
+      }
+    }
+    const next={creationBatchId:batch,plans:s.plans.filter(p=>!pending(p)).concat(plans)};
+    for(const field of ['draftRequests','annotations'])if(s[field])
+      next[field]=Object.fromEntries(Object.entries(s[field]).map(([id,value])=>[ids.get(id) ?? id,value]));
+    const writing=ids.get(key(s.writingDraftId));
+    next.writingDraftId=writing ?? null;
+    next.writingDraftRevision=root.TAStore.byId(plans,writing)?.draftRevision ?? null;
+    const row=snapshot({...s,...next,project},project),expected=project.stamp;
+    row.libraryIdentity=identity;
+    if(!asNew){
+      const live=await core().get(meta.id);
+      if(!live || live.updatedAt!==stamp)throw Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+      row.messages=live.messages;
+    }
+    if(!guard())throw Error('资料库已变化，请重新打开。');
+    if(changes.length){
+      row.updatedAt=core().nextTime(project.updatedAt);
+      await ui().commitLibrary(ui().state.lib,[],false,changes,{session:{row,expected,libraryIdentity:identity,guard}});
+    }else row.updatedAt=(await core().save(row,expected)).updatedAt;
+    if(!guard())return false;
+    Object.assign(meta,project,{stamp:row.updatedAt,updatedAt:row.updatedAt});
+    Object.assign(s,next,{receipt:s.receipt?.external?s.receipt:null});
+    ctx.revision++;ctx.pendingSession=null;
+    return true;
+  }
+  async function fork(ctx,s,meta,save,render,snapshot,pointer){
     if(ctx.state!==s || ctx.controller || !inLibrary(s) || !meta?.conflict)return false;
+    if(meta.kind!=='pair-refine' && meta.status!=='adopted'){
+      try{
+        if(!await separate(ctx,s,meta,snapshot,true))return false;
+        remember(pointer,s,meta);
+        return true;
+      }catch(error){failure(error);return false;}
+      finally{if(ctx.state===s && inLibrary(s))render();}
+    }
     const original={...meta},{id,createdAt,updatedAt}=core().create({kind:meta.kind});
     ctx.historyEpoch=(ctx.historyEpoch || 0)+1;
     ctx.pendingSession=null;
     Object.assign(meta,{id,createdAt,updatedAt,stamp:null,explicit:true,conflict:false});
-    const ok=await save();
-    if(ctx.state!==s || !inLibrary(s))return false;
-    if(!ok)Object.assign(meta,original);
-    render();
-    return !!ok;
+    let ok=false;
+    try{
+      ok=await save();
+      if(!ok || ctx.state!==s || !inLibrary(s))return false;
+      // A fork cannot undo work still bound to the original session. A
+      // previous receipt may otherwise bring that action back after Undo.
+      for(let item=s.receipt;item;item=item.previous){
+        if(same(item.sessionBefore?.id,original.id) || same(item.sessionNote?.id,original.id)){
+          s.receipt=null;break;
+        }
+      }
+      return true;
+    }finally{
+      if(!ok){
+        if(!Object.hasOwn(original,'explicit'))delete meta.explicit;
+        Object.assign(meta,original);
+      }
+      if(ctx.state===s && inLibrary(s))render();
+    }
   }
   function captureReview(s){
     s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});
     s.continuationMessages=s.pairMessages;
+  }
+  function readOnly(s){
+    const project=s.project,state=project?.firstCard;
+    if(!state?.delivery.generated || state.delivery.adopted)return false;
+    const {characterId,bookId}=project.boundWorks;
+    if(characterId!=null || bookId!=null)return false;
+    return state.openings.some(o=>o.revision===null) ||
+      !['create:character','create:world'].every(task=>s.plans.some(p=>
+        p.task===task && same(p.batchId,s.creationBatchId) && root.TACreationBundle.pending(p)));
+  }
+  async function beginCommit(ctx,s,{slotOf,active,flush,...options}){
+    const slot=slotOf(s),meta=s[slot],epoch=ctx.historyEpoch;
+    const conflict=notified=>Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict',meta,notified});
+    if(meta?.conflict)throw conflict(false);
+    const pending=flush();
+    const guard=()=>active() && epoch===ctx.historyEpoch && pending===ctx.pendingSession && !ctx.persistTimer &&
+      slotOf(s)===slot && s[slot]===meta && !meta?.conflict && inLibrary(s);
+    const saved=await pending;
+    if(meta?.conflict)throw conflict(true); // The queued write already reported this conflict.
+    if(saved===false || !guard())throw Error('保存当前会话失败，请重试。');
+    if(!meta || !['create','pair'].includes(s.mode))return;
+    return transaction(s,slot,guard,options);
+  }
+  // Build the post-commit view without changing the editor. Only the receipt
+  // owns the inverse metadata. Later edits to unrelated notes must survive Undo.
+  function transaction(s,slot,guard,{snapshot,bind,refine,track,manual}){
+    const meta=s[slot],expected=meta.stamp,libraryIdentity=owner();
+    const durable=!!root.TALibraryDB?.database?.()?.transaction;
+    const first=slot==='project' && meta.firstCard;
+    let projected,row;
+    function checkpoint(){
+      const {id,status,boundWorks,title,renamed,firstCard}=meta;
+      const prior={id,libraryIdentity,status,boundWorks,title,renamed};
+      if(firstCard)prior.firstCard={step:firstCard.step,openings:firstCard.openings,delivery:firstCard.delivery};
+      return structuredClone(prior);
+    }
+    function prepare(next,receipt,members,restored,skipped){
+      if(!guard())throw Error('资料库已变化，请重新打开。');
+      const creating=first && (restored ? !!(receipt.bundle || receipt.draft) : members[0]?.task.startsWith('create:'));
+      if(creating && !restored && !first.delivery.adopted){
+        if(members.some(p=>!same(p.batchId,s.creationBatchId) || !s.plans.includes(p)))
+          throw Error('原稿在预览后发生了变化，请重新生成建议。');
+        // Both single and bundle acceptance may follow a partial adoption.
+        // Verify the already accepted half against its live binding.
+        const pair=s.plans.filter(p=>same(p.batchId,s.creationBatchId) && manuscript(p)).map(p=>{
+          const op=p.operations[0];
+          if(!op?.applied)return p;
+          const id=p.task==='create:character'?meta.boundWorks.characterId:meta.boundWorks.bookId;
+          const value=same(id,op.value.id) && root.TAStore.byId(ui().state.lib[op.path[0]],id);
+          if(!value)throw Error('资料库已变化，请重新打开。');
+          return {...p,operations:[{...op,value,applied:false}]};
+        });
+        root.TAFirstCard.verifyDraft(meta.firstCard,pair);
+      }
+      const updated={...meta};
+      const applied=new Set(receipt.operations.map(op=>op.key));
+      const plans=restored ?? s.plans.map(plan=>{
+        if(!members.includes(plan))return plan;
+        const copy={...plan,operations:plan.operations.map(op=>({...op,...(applied.has(op.key) && {applied:true})}))};
+        // Explicit skips are final for this projection. Publish them in the editor only after commit.
+        root.TACreationBundle.markSkipped([copy],skipped);
+        if(root.TAStudioDrafts.isWork(plan)){delete copy.draftRevision;delete copy.draftSaveError;}
+        return copy;
+      });
+      projected={...s,[slot]:updated,plans};
+      if(manual && s.manualEdits[manual.key]===manual.value){
+        projected.manualEdits={...s.manualEdits};
+        delete projected.manualEdits[manual.key];
+      }
+      track(receipt.operations,!!restored,projected);
+      if(restored){
+        const before=receipt.sessionBefore;
+        if(before){
+          if(!same(before.id,meta.id) || before.libraryIdentity!==libraryIdentity)throw Error('资料库已变化，请重新打开。');
+          const {added,firstCard,...fields}=before;
+          Object.assign(updated,fields);
+          if(firstCard && updated.firstCard)updated.firstCard={...updated.firstCard,...firstCard};
+          if(added.length)updated.memoryDigest=core().extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:added}});
+        }else{
+          // Receipts saved by earlier versions contain only the affected note.
+          if(slot==='project')bind(projected,receipt.bundle?.batchId ?? receipt.draft?.batchId,next);
+          const note=receipt.sessionNote;
+          if(same(note?.id,meta.id))updated.memoryDigest=core().extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:[note.summary]}});
+          if(meta.kind==='pair-refine' && !plans.some(p=>p.task==='pair-review' &&
+            root.TAStore.idKey(p.pair?.cardId)===root.TAStore.idKey(s.pairSelection?.cardId) &&
+            root.TAStore.idKey(p.pair?.bookId)===root.TAStore.idKey(s.pairSelection?.bookId) && p.operations.some(op=>op.applied)))
+            updated.status='draft_ready';
+        }
+        // Older receipts omit the wizard step. Restore it before snapshotting
+        // the session, so undo never needs a second, separately guarded write.
+        const state=updated.firstCard;
+        if(!before?.firstCard?.step && state && !state.delivery.adopted && ['delivery','playtest'].includes(state.step))
+          updated.firstCard={...state,step:'revise'};
+      }else{
+        const plan=members[0];
+        if(plan.task.startsWith('create:') && slot==='project')bind(projected,plan.batchId,next);
+        if(plan.task==='pair-review')refine(projected,plan);
+        if(updated.firstCard && s.continuing && ['edit','pair-review'].includes(plan.task))
+          updated.firstCard=root.TAFirstCard.bind(updated.firstCard,updated.boundWorks,next,true);
+        receipt.sessionBefore={...checkpoint(),added:updated.memoryDigest.acceptedSummary.filter(line=>!meta.memoryDigest.acceptedSummary.includes(line))};
+      }
+      row=snapshot(projected,updated);
+      if(!durable)return;
+      row.updatedAt=core().nextTime(meta.updatedAt);
+      const exclusiveBatch=creating ? receipt.bundle?.batchId ?? receipt.draft?.batchId ?? s.creationBatchId : undefined;
+      return {row,expected,libraryIdentity,guard,exclusiveBatch};
+    }
+    function finish(){
+      Object.assign(meta,projected[slot]);
+      if(durable)meta.stamp=meta.updatedAt=row.updatedAt;
+      for(const key of ['selection','selectionSource','continuationForm','continuationMessages','manualEdits'])
+        if(Object.hasOwn(projected,key))s[key]=projected[key];
+    }
+    return {prepare,finish,durable,meta};
   }
   function resultMatches(s,target){
     if(!target)return true;
@@ -259,6 +526,28 @@
       host.append(link);
       return link;
     }catch{/* A missing history link must not interrupt a manuscript editor. */}
+  }
+  // A detached editor has no live manuscript to reconstruct its history from.
+  // Update the stored row under the revision that this window actually opened.
+  async function patchHistory(ctx,s,meta,changes,pointer,cache){
+    const identity=owner(),stamp=meta.stamp;
+    const current=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) &&
+      identity===owner() && !meta.conflict && meta.stamp===stamp;
+    if(!current() || !stamp)return false;
+    const patch={};
+    if(typeof changes.title==='string' && changes.title.trim())patch.title=changes.title.trim();
+    if(typeof changes.pinned==='boolean')patch.pinned=changes.pinned;
+    if(!Object.keys(patch).length)return false;
+    const live=await core().get(meta.id);
+    if(!current())return false;
+    if(!belongs(live) || live?.updatedAt!==stamp)
+      throw Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+    const saved=await core().save({...live,...patch},stamp);
+    if(!current())return false;
+    Object.assign(meta,patch,{stamp:saved.updatedAt,updatedAt:saved.updatedAt});
+    if(patch.title!==undefined)meta.renamed=true;
+    cache(s);remember(pointer,s,meta);
+    return true;
   }
   let view={};
   function mount(host,options={}){
@@ -307,7 +596,7 @@
     if(!root.TALibraryDB?.database?.())body.append(node('p','help',tr('本机存储不可用，会话仅在当前窗口中保留。')));
     const warning=node('div','session-actions'),fork=button('另存为新会话','sessionFork','',action(()=>options.onFork?.(),true));
     warning.dataset.sessionConflict='';warning.setAttribute('role','alert');warning.hidden=!session?.conflict;
-    warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),fork,
+    warning.append(node('p',null,tr('创作会话已在别处更新，请重新打开。')),...(options.readOnly?[]:[fork]),
       button('重新读取最新会话','sessionReload','',action(()=>options.onOpen?.(session.id),true)));
     body.append(top,warning,filters,list,clear);
     if(busy())for(const el of body.querySelectorAll('button,textarea'))el.disabled=true;
@@ -391,7 +680,8 @@
     void refresh();
     return {refresh,readDigest:()=>structuredClone(session?.memoryDigest ?? core().create().memoryDigest)};
   }
-  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,
+  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
-    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,captureReview,resultMatches};
+    editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,
+    readOnly,beginCommit,transaction};
 })(globalThis);

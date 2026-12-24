@@ -442,21 +442,21 @@
     replacing = true; app.inert = true; clearTimeout(state.timer);
     state.save = 'saving'; paintSave();
     try {
-      const guard = () => version===editVersion;
+      const guard = () => version===editVersion && (!options.session || options.session.guard());
       const scopes=options.scopes && !dirtyWholeLibrary && (prior==='saved' || dirtyScopes.size) ?
         [...dirtyScopes.values(),...options.scopes] : undefined;
       const transfer=options.transfer;
       const replacement=clearVersions || options.resetWorldEditors===true || transfer?.mode==='replace';
       const oldOwner=replacement?root.TALibraryDB?.identity?.():undefined;
       const fileBinding=options.fileBinding ?? options.worldSync;
-      if((transfer || options.importSnapshots?.length || fileBinding?.id!=null) && !root.TALibraryDB?.database())throw new Error('完整工作状态需要 IndexedDB');
+      if((transfer || options.session || options.importSnapshots?.length || fileBinding?.id!=null) && !root.TALibraryDB?.database())throw new Error('完整工作状态需要 IndexedDB');
       if((transfer || (replacement && !clearVersions)) &&
           (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running())) {
         throw new Error('请先结束正在运行的任务，再恢复工作状态。');
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
       const warning = clearVersions ? await TAStore.erase(candidate,guard) : root.TALibraryDB?.database() ?
-        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement,options.trash) :
+        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement,options.trash,options.session) :
         await TAStore.save(candidate,{replacement,trash:options.trash,guard});
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
       const beforeBooks=state.lib?.worldBooks;

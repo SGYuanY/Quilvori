@@ -1287,12 +1287,13 @@
   function workCounts(state){
     return state ? Object.fromEntries(['drafts','versions','limits','records'].map(k=>[k,state[k].length])) : null;
   }
-  async function baseline(source,needWork,includeSessions=false){
+  async function baseline(source,needWork){
     if(!source.indexed){
       if(needWork)throw new Error('完整工作状态需要 IndexedDB');
       return {library:source.local,state:null,token:null};
     }
-    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork,{includeSessions});
+    // Even backups without sessions must avoid the batch IDs of local ideas.
+    const saved=await root.TALibraryDB.previewBaseline(source.revision,!source.local,needWork,{includeSessions:needWork});
     if(source.local)saved.library=source.local;
     return saved;
   }
@@ -1310,14 +1311,19 @@
     const normalized=root.TAStore.verify(incoming);
     const work=()=>({library:normalized,workState,syncHints});
     if(single)return {summary:{},work};
-    const original=await baseline(source,!!workState,!!workState?.creationSessions);
+    const original=await baseline(source,!!workState);
+    // The merged library cannot tell whether a referenced work was already
+    // absent in the backup. Use the very same source index for both passes.
+    const sourceIds=workState && Object.fromEntries(root.TAStore.collections.map(kind=>[
+      kind,new Set(normalized[kind].map(item=>root.TAStore.idKey(item.id))),
+    ]));
     let plan,mergeError='',copies=[];
     if(original.damagedWork)mergeError='本机工作记录无法读取。可以选择完整替换，或取消恢复。';
     else try{
       plan=root.TABackupReview.plan(original.library,incoming);
       if(workState){
         const lite=state=>({...state,versions:[],limits:[]});
-        copies=root.TAWorkBackup.merge(lite(original.state),lite(workState),plan.proposed).copies;
+        copies=root.TAWorkBackup.merge(lite(original.state),lite(workState),plan.proposed,undefined,undefined,sourceIds).copies;
       }
     }catch(error){plan=null;mergeError=error.message;}
     const conflicts=plan?.conflicts || [];
@@ -1354,7 +1360,7 @@
         if(latest && discardsRecentEdit(backupContent(original.library),backupContent(live),backupContent(candidate)))throw changed();
       }
       const isolate=maps.has('characters') ? root.TAWorkBackup.isolateStatusCopies(candidate,live,maps) : undefined;
-      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate).state);
+      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate,sourceIds).state);
       const hints=root.TAFileHints.forRestore(syncHints,candidate,maps,answer==='merge'?live:undefined);
       return {candidate,expectedState,hints,token:original.token};
     }

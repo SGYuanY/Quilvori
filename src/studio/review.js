@@ -1,5 +1,7 @@
 // Review draft sources, refine proposals and navigate findings and task records.
 function matchesEditScope(message,selection){
+  if(message.scope==='detached')
+    return [selection?.cardId,selection?.bookId].every(id=>root.TAStore.idKey(id)===undefined);
   try{
     const [,cardId,bookId]=JSON.parse(message.scope);
     return sameChoice(cardId,selection?.cardId) && sameChoice(bookId,selection?.bookId);
@@ -25,6 +27,7 @@ function restorePendingReview(s,row,card,book){
   if(!draft)return;
   const p=s.pairSelection;
   if(typeof draft.text==='string')p.note=draft.text;
+  if(typeof draft.instruction==='string')s.instruction=draft.instruction;
   if(!card && !book)return;
   if(Array.isArray(draft.entries) && book)p.entries=draft.entries;
   if(draft.writeScope && Array.isArray(draft.writeScope.cardFields) && Array.isArray(draft.writeScope.entryIds))
