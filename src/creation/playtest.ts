@@ -146,21 +146,19 @@
   type Scene = {version:1;speaker:string;lengths:number[];events:{index:number;marker:Marker}[]};
   type Controls = {budget:number;scanDepth:number;recursion:boolean;contextWindow:number};
   type Selection = Controls & {cardId:Id|null;bookId:Id|null;personaId:Id|null;presetId:Id|null;greetingIndex:number;manualBook:boolean};
-  type Hit = {entry:Entry;reason?:string;hits?:string[];secondary?:string[];activation?:string;cost:number};
+  type Hit = {entry:Entry;reason?:string;hits?:string[];secondary?:string[];activation?:string};
   type Size = {tokens:number;share:number};
   type Assembly = {byCategory:Record<string,Size>;totalTokens:number;contextWindow:number;overLimit:boolean;
-    blocks:{included:boolean;text:string;role:Role;slot:string;source:{field:string;itemId?:Id};omittedReason:string}[];
-    outlets:{name:string;references:string[]}[];
+    blocks:{included:boolean;text:string;role:Role;slot:string}[];
     simulation:{selected:Hit[];skipped:Hit[];verifyInST:{entry:Entry;reasons:string[]}[];budgetUsed:number;limit:number}};
   type Expectation = {id:Id;name:string;active:boolean};
-  type Evidence = {id:Id;name:string;kind:'constant'|'triggered'|'skipped';reason:string;hits:string[];verify:string[];tokens?:number};
-  type Inspection = {bookId?:Id|null;modelMessages:WireMessage[];byCategory:Record<string,Size>;totalTokens:number;contextWindow:number;
+  type Evidence = {id:Id;name:string;kind:'constant'|'triggered'|'skipped';reason:string;hits:string[];verify:string[]};
+  type Inspection = {modelMessages:WireMessage[];byCategory:Record<string,Size>;totalTokens:number;contextWindow:number;
     overLimit:boolean;budgetUsed:number;limit:number;entries:Evidence[]};
   type Turn = Controls & {bookId:Id|null;inputCount:number;storyScene?:Scene;expectations:Expectation[];savedId?:Id};
   type Session = Selection & {version:1;storyChoices:StoryChoice[];messages:Message[];turns:Turn[];lastInspection?:Inspection};
   const app=globalThis as typeof globalThis & {
-    TAStore:{byId<T extends {id:Id}>(rows:readonly T[],id:unknown):T|null;idKey(id:unknown):string|undefined;
-      sameId(a:unknown,b:unknown):boolean;sameValue(a:unknown,b:unknown):boolean};
+    TAStore:{byId<T extends {id:Id}>(rows:readonly T[],id:unknown):T|null;sameId(a:unknown,b:unknown):boolean;sameValue(a:unknown,b:unknown):boolean};
     TAStoryRules?:{rule(e:Entry):Rule|null;authoredEnabled(e:Entry):boolean;marker(r:Rule,c:Choice,text:string):Marker|null;
       decision(r:Rule,m:unknown[],speaker:string):{status:string}};
     TAStoryTurn:{captureScene(trace:{speaker:string;messages:{mes:string;is_user:boolean;extra?:{quilvori_story_event:Marker}}[]}):Scene};
@@ -245,38 +243,12 @@
   function inspect(built:Built):Inspection {
     const {byCategory,totalTokens,contextWindow,overLimit,simulation}=built.assembled;
     const verify=new Map(simulation.verifyInST.map(row=>[row.entry,row.reasons]));
-    const unused=new Set(built.assembled.outlets.filter(outlet=>!outlet.references.length).map(outlet=>outlet.name));
-    const omitted=new Map(built.assembled.blocks.filter(b=>!b.included && b.source.field==='entry')
-      .map(b=>[app.TAStore.idKey(b.source.itemId),b.omittedReason]));
-    const row=({entry,reason,hits,secondary,activation,cost}:Hit,active:boolean):Evidence=>({
+    const row=({entry,reason,hits,secondary,activation}:Hit,active:boolean):Evidence=>({
       id:entry.id,name:entry.comment || String(entry.id),kind:active?(entry.constant?'constant':'triggered'):'skipped',
-      reason:reason || activation || (!active?'规则未满足':entry.constant?'常驻生效':'命中关键词'),
-      hits:[...(hits || []),...(secondary || [])],verify:verify.get(entry) || [],tokens:cost,
+      reason:reason || activation || '',hits:[...(hits || []),...(secondary || [])],verify:verify.get(entry) || [],
     });
-    // A trigger may consume budget without adding text to the final messages.
-    const selected=simulation.selected.map(hit=>{
-      const entry=hit.entry;
-      const reason=entry.position==='outlet' && entry.outletName && unused.has(entry.outletName)
-        ? 'assembler.unused' : omitted.get(app.TAStore.idKey(entry.id));
-      return reason ? row({...hit,reason},false) : row(hit,true);
-    });
-    return {bookId:built.bookId,modelMessages:built.modelMessages,byCategory,totalTokens,contextWindow,overLimit,budgetUsed:simulation.budgetUsed,limit:simulation.limit,
-      entries:[...selected,...simulation.skipped.map(hit=>row(hit,false))]};
-  }
-  // Keep original greeting indices, including blanks, and the book actually
-  // used by a saved turn even when the next turn selects another book.
-  function editTarget(session:Session,choice:string,inspection?:Inspection){
-    if(choice.startsWith('entry:')){
-      const parentId=inspection?.bookId ?? session.bookId;
-      if(validId(parentId))return {kind:'entry',parentId,id:choice.slice(6),field:'content'};
-    }else if(validId(session.cardId)){
-      const id=session.cardId;
-      if(choice==='opening')return session.greetingIndex
-        ? {kind:'character',id,field:'alternate_greetings',index:session.greetingIndex-1}
-        : {kind:'character',id,field:'first_mes'};
-      if(['description','personality','scenario'].includes(choice))return {kind:'character',id,field:choice};
-    }
-    throw Error('playtest.missing');
+    return {modelMessages:built.modelMessages,byCategory,totalTokens,contextWindow,overLimit,budgetUsed:simulation.budgetUsed,limit:simulation.limit,
+      entries:[...simulation.selected.map(hit=>row(hit,true)),...simulation.skipped.map(hit=>row(hit,false))]};
   }
   function finishTurn(session:Session,built:Built,text:string,reasoning='',inspection=inspect(built)):Session {
     if(!text.trim() || built.inputCount!==session.messages.length)throw Error('playtest.stale');
@@ -380,13 +352,11 @@
       Array.isArray(v.events) && v.events.every(e=>object(e) && integer(e.index) && isMarker(e.marker));
   }
   function isInspection(v:unknown) {
-    return object(v) && (v.bookId==null || validId(v.bookId)) &&
-      [v.totalTokens,v.contextWindow,v.budgetUsed,v.limit].every(integer) && typeof v.overLimit==='boolean' &&
+    return object(v) && [v.totalTokens,v.contextWindow,v.budgetUsed,v.limit].every(integer) && typeof v.overLimit==='boolean' &&
       Array.isArray(v.modelMessages) && v.modelMessages.every(message) && object(v.byCategory) &&
       Object.values(v.byCategory).every(s=>object(s) && integer(s.tokens) && typeof s.share==='number' && Number.isFinite(s.share)) &&
       Array.isArray(v.entries) && v.entries.every(e=>object(e) && validId(e.id) && typeof e.name==='string' &&
-        (e.tokens===undefined || integer(e.tokens)) && ['constant','triggered','skipped'].includes(String(e.kind)) &&
-        typeof e.reason==='string' && textList(e.hits) && textList(e.verify));
+        ['constant','triggered','skipped'].includes(String(e.kind)) && typeof e.reason==='string' && textList(e.hits) && textList(e.verify));
   }
   function isTurn(t:unknown,count:number):t is Turn {
     return object(t) && controlValues(t) && (t.bookId===null || validId(t.bookId)) &&
@@ -429,6 +399,6 @@
         validId(c.bookId) && validId(c.entryId) && isMarker(c.marker));
   }
   Object.assign(globalThis,{TAPlaytest:{safeExpression,expressionRows,expressionMatcher,stickerScript,stickerBranches,stickerDocument,
-    greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,editTarget,finishTurn,
+    greetingsOf,createSession,appendUser,branches,chooseStory,buildTurn,inspect,finishTurn,
     regenerateState,addSwipe,selectSwipe,markCaseSaved,previewExample,appendExample,editMessage,toDialogueTest,validSession}});
 })();

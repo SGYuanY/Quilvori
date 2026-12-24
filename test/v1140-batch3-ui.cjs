@@ -52,7 +52,6 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     await wait(k=>document.querySelector('.creation-sessions')?.dataset.sessionId===k,'resume session',key);
   };
   const installModel=()=>run(async()=>{
-    TAWorldBlueprintPanel.setTestEnabled(true);
     await NIJANModel.ready;
     window.sent=[];window.answers=[];window.unexpected=[];
     const localFetch=window.fetch.bind(window);

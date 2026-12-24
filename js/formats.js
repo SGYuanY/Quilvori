@@ -2075,7 +2075,7 @@ async function backupBlob(packet) {
     const invalid = () => { throw new SyntaxError('JSON'); };
     function thoughts(raw) {
         let text = raw, reasoning = '', match;
-        while ((match = /^\s*<(think|thinking|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i.exec(text))) {
+        while ((match = /^\s*<(think|thinking|thought|reasoning|analysis)>([\s\S]*?)(?:<\/\1>|$)\s*/i.exec(text))) {
             reasoning = [reasoning, match[2].trim()].filter(Boolean).join('\n');
             text = text.slice(match[0].length);
         }
@@ -2123,7 +2123,7 @@ async function backupBlob(packet) {
         return text.replace(/\[([^\[\]{}"]+)\]/g, (group, note) => /^[\p{L}]/u.test(note.trim()) && !/^(?:true|false|null)\b/.test(note.trim()) ? ' '.repeat(group.length) : group);
     }
     function prose(text) {
-        if (/<\/?(?:think|thinking|analysis)\b|\x60{3}|~{3}/i.test(text))
+        if (/<\/?(?:think|thinking|thought|reasoning|analysis)\b|\x60{3}|~{3}/i.test(text))
             return false;
         const rest = maskNotes(text).trim();
         return !/[{}\[\]]/.test(rest) && !/^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|".*"|[,;:\\]+)$/.test(rest);
@@ -2150,7 +2150,7 @@ async function backupBlob(packet) {
             return invalid();
         // Still require a recognizable separator. A bare inline prefix can be
         // part of a malformed response, even when a valid object follows it.
-        if (before.trim() && !/[:：\n][^\S\n]*$|\[|<\/?\p{L}[^<>]*>/u.test(before))
+        if (before.trim() && !/(?:[:：\n]|[。.!！][ \t]+)[^\S\n]*$|\[|<\/?\p{L}[^<>]*>/u.test(before))
             return invalid();
         return text.slice(start, end);
     }

@@ -83,7 +83,6 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     TAUI.go('studio');TAUI.renderStage();
   });
   const install=()=>run(async()=>{
-    TAWorldBlueprintPanel.setTestEnabled(true);
     await NIJANModel.ready;
     window.calls=[];window.answers=[];window.unexpected=[];
     window.fetch=async(url,options)=>{
@@ -136,7 +135,6 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
       document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),'verified '+mode,mode);
   }
   await open('index');
-  await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
   try{
     if(process.env.QUILVORI_TEST_PHASE==='v1140-wave1-restart'){
       assert.equal(await run(()=>sessionStorage.getItem('realmweave-studio.v2')),null);
@@ -683,7 +681,6 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
         await press('#modal-root [data-act=continue]');
       }
       await recovered;await waitForWorkbench(run,'backup');
-      await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
       await wait(()=>document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),
         'startup readback across reload');
       const [rows,choice,count,confirmation]=await run(async()=>[(await TACreationSessions.list()).map(r=>r.memoryDigest.toneAndGenre),

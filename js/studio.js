@@ -695,9 +695,9 @@ function createStudioBatches(ctx) {
     if(data().project?.status==='adopted')return continueProject(data());
     return generateCreation("");
   }
-  function creationPlans(batchId=data().creationBatchId,s=data()) {
+  function creationPlans(batchId=data().creationBatchId) {
     const order = Object.keys(AI().MODULES);
-    return s
+    return data()
       .plans.filter(
         (plan) =>
           root.TAStore.sameId(plan.batchId,batchId) &&
@@ -1203,29 +1203,22 @@ function createStudioBatches(ctx) {
     const s=data(),bundle=root.TACreationBundle,drafts=root.TAStudioDrafts;
     if(s.busy)return;
     const unlock=lockDraftForm();
-    let change;
     try{
-      change=await ctx.beginCommit?.(s,undefined,{bundle:true});
       const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
       const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
       const {next,targets,draftWorks,receipt,members}=proposal;
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
-        recordChanges:true,draft:changes.length?changes:null,session:await change?.prepare(next,receipt,members)});
+        recordChanges:true,draft:changes.length?changes:null});
       const applied=new Set(receipt.operations.map(op=>op.key));
       for(const plan of members){
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
         if(drafts.isWork(plan)){delete plan.draftRevision;delete plan.draftSaveError;}
       }
-      s.receipt=receipt;
-      if(change)finishCommit(s,change,'整套草稿已采纳');
-      else{trackSelection(receipt.operations);bindAdoption(s,batchId);status('整套草稿已采纳');}
-      refresh();
-    }catch(error){
-      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
-      else UI().toast(UI().t(error.message),{kind:'error'});
-    }
+      s.receipt=receipt;trackSelection(receipt.operations);bindAdoption(s,batchId);
+      status('整套草稿已采纳');persist();refresh();
+    }catch(error){UI().toast(UI().t(error.message),{kind:'error'});}
     finally{unlock();}
   }
   async function transferBundle(button){
@@ -1256,7 +1249,7 @@ function createStudioBatches(ctx) {
     }
     finally{button.disabled=false;}
   }
-  async function undoBundle(s,change){
+  async function undoBundle(s){
     const receipt=s.receipt,next=structuredClone(lib()),plans=structuredClone(receipt.bundle.plans);
     AI().undo(next,receipt);
     const changes=[];
@@ -1264,12 +1257,11 @@ function createStudioBatches(ctx) {
       const draft=root.TAStudioDrafts.onUndo(plan);
       if(draft){changes.push(draft);plan.draftRevision=draft.row.revision;}
     }
+    await UI().commitLibrary(next,[],false,changes.length?changes:null);
     const restored=new Map(plans.map(plan=>[root.TAStore.idKey(plan.id),plan]));
-    const pending=s.plans.map(plan=>{
+    s.plans=s.plans.map(plan=>{
       const key=root.TAStore.idKey(plan.id),copy=restored.get(key);restored.delete(key);return copy || plan;
     }).concat([...restored.values()]);
-    await UI().commitLibrary(next,[],false,changes.length?changes:null,{session:change?.prepare(next,receipt,[],pending)});
-    s.plans=pending;
   }
 
   return {
@@ -1321,11 +1313,10 @@ function noteAcceptance(meta,text){
     acceptedSummary:[...meta.memoryDigest.acceptedSummary,value],
   });
 }
-function bindAdoption(s,batchId,library=lib()){
+function bindAdoption(s,batchId){
   if(!s.project || !root.TAStore.sameId(batchId,s.creationBatchId))return;
-  const meta=s.project,{bound,names,status}=root.TACreationBundle.adoptions(library,creationPlans(batchId,s),meta.boundWorks);
+  const meta=s.project,{bound,names,status}=root.TACreationBundle.adoptions(lib(),creationPlans(batchId),meta.boundWorks);
   meta.boundWorks=bound;meta.status=status;
-  if(meta.firstCard)meta.firstCard=root.TAFirstCard.bind(meta.firstCard,bound,library,status==='adopted');
   if(meta.status==='adopted'){
     noteAcceptance(meta,names.join(' · '));
     if(!meta.renamed && names.length){meta.title=names.join(' · ');meta.renamed=true;}
@@ -1344,18 +1335,8 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
-function mountFirstCard(stage,s){
-  return root.TAFirstCardPanel?.mount(stage,s,{
-    data,lib,refresh,persist,schedulePersist,flushPersist,sessionGuard,creationPlans,
-    saveSession,snapshotSession,adoptBundle,undo,mountSessionHistory,ctx:studioSession,
-    open:(id,kind)=>switchSession(studioSession,id,kind),
-    remember:next=>sessions().remember(SESSION_POINTER,next,next.project),
-    conflict:error=>sessionError(studioSession,s,s.project,error),
-  });
-}
 function mountCreationChoices(host,s,paint){
   const meta=ensureProject(s),group=document.createElement('details'),title=document.createElement('summary');
-  root.TAFirstCardPanel?.launchers(host.closest('.ai-create'),s.busy);
   group.dataset.creationPresets='';group.append(title);
   const heading=()=>{title.textContent=UI().t('全局创作预设')+' · '+meta.presetIds.length;};heading();
   for(const preset of [...root.TAAuthoringPresets.builtins(),...(lib().authoringPresets || [])]){
@@ -1670,8 +1651,8 @@ function createStudioEdits(ctx) {
       status(result.items.length ? 'studio.reviewFindings' : '检查完成，未发现有原文证据支持的冲突。',{count:result.items.length});
     });
   }
-  function trackSelection(operations, reverse = false, s=data()) {
-    const selection=s.selection;
+  function trackSelection(operations, reverse = false) {
+    const s=data(), selection=s.selection;
     if (!selection) return;
     const op = operations.find(
       (item) =>
@@ -1685,7 +1666,7 @@ function createStudioEdits(ctx) {
     const before = reverse ? op.after : op.before,
       after = reverse ? op.before : op.after;
     if (typeof before !== "string" || typeof after !== "string") {
-      s.selection = null;
+      data().selection = null;
       return;
     }
     const prefix = before.slice(0, selection.start),
@@ -1695,12 +1676,12 @@ function createStudioEdits(ctx) {
       !after.startsWith(prefix) ||
       !after.endsWith(suffix)
     ) {
-      s.selection = null;
+      data().selection = null;
       return;
     }
     const end = after.length - suffix.length;
     s.selectionSource=after;
-    s.selection =
+    data().selection =
       end > selection.start
         ? Object.assign({}, selection, {
             end,
@@ -1708,32 +1689,24 @@ function createStudioEdits(ctx) {
           })
         : null;
   }
-  async function apply(plan, keys, reason, propagateError=false, {manual,external=false}={}) {
-    const s=data(),unlock=lockDraftForm();
-    let change;
+  async function apply(plan, keys, reason, propagateError=false) {
+    flushPersist();
     try {
-      if(!external)change=await ctx.beginCommit(s,manual);
       const selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
       // A single reply set cannot use the bundle's pending or skipped sources.
       if(plan.task==='create:quick' && selectedKeys.length && !root.TACreationAssist.quickSourcesAvailable(plan))
         throw new Error('参考作品或条目已移除。请重新选择参考资料，再生成这套回复。');
-      const receipt=await root.TAHistory.apply(plan,selectedKeys,reason,{
-        session:change && ((next,receipt)=>change.prepare(next,receipt,[plan])),
-      });
-      if(external)receipt.external=true;
-      else if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(s.receipt?.proposalId,plan.id))
-        receipt.previous=s.receipt;
-      s.receipt=receipt;
+      const receipt=await root.TAHistory.apply(plan, selectedKeys, reason);
+      if(['edit','pair-review'].includes(plan.task) && root.TAStore.sameId(data().receipt?.proposalId,plan.id))
+        receipt.previous=data().receipt;
+      data().receipt=receipt;
       const work=root.TAStudioDrafts.libraryItem(plan);
       if(plan.task.startsWith('create:')){
         // The preview may be dismissed before the author chooses Undo.
         const {operations,...draft}=plan;
         receipt.draft=draft;
       }
-      if(!change && !external){
-        trackSelection(receipt.operations);
-        if(manual && s.manualEdits[manual.key]===manual.value)delete s.manualEdits[manual.key];
-      }
+      trackSelection(receipt.operations);
       const adds = plan.operations.filter(
         (op) => op.applied && op.kind === "add",
       );
@@ -1741,10 +1714,14 @@ function createStudioEdits(ctx) {
         if (op.path[0] === "characters") UI().state.sel.character = op.value.id;
         if (op.path[0] === "worldBooks") UI().state.sel.book = op.value.id;
       });
-      // An independent page owns the result. Cache its undo receipt in this
-      // window without scheduling a save of the open Studio session.
-      if(external)saveSession(s);
-      else finishCommit(s,change,UI().state.save==='error' ? '内容已应用，但本地存储保存失败，请先导出备份。' : 'studio.editsApplied',{count:receipt.operations.length});
+      if(plan.task.startsWith('create:'))bindAdoption(data(),plan.batchId);
+      if(plan.task==='pair-review'){
+        const s=data(),meta=s[sessionSlot(s)],summary=plan.result.summary;
+        if(meta && !meta.memoryDigest.acceptedSummary.includes(summary))receipt.sessionNote={id:meta.id,summary};
+        if(s.continuing && meta)noteAcceptance(meta,summary);else markRefined(s,plan);
+      }
+      status(UI().state.save==='error' ? '内容已应用，但本地存储保存失败，请先导出备份。' : 'studio.editsApplied',{count:receipt.operations.length});
+      persist();
       refresh();
       if(work){
         UI().toast(work.name,{id:'ai-apply',kind:'success',title:UI().t('已收入作品库'),action:{label:UI().t('打开已收录作品'),onClick:()=>root.TAStudioDrafts.openWork(plan)}});
@@ -1752,49 +1729,53 @@ function createStudioEdits(ctx) {
         if (data().receipt === receipt) undo();
         else UI().toast(UI().t('请使用当前预览中的撤销按钮。'));
       } } });
-      return receipt;
+      return data().receipt;
     } catch (error) {
-      if(!external && error.lockedSkipped?.length){plan.lockedSkipped=error.lockedSkipped;persist();refresh();}
-      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
+      if(error.lockedSkipped?.length){plan.lockedSkipped=error.lockedSkipped;persist();refresh();}
       if(propagateError)throw error;
-      if(error.code!=='session-conflict')UI().toast(UI().t(error.message));
+      UI().toast(UI().t(error.message));
       return null;
-    }finally{unlock();}
+    }
   }
 
   async function undo() {
-    const s=data(),receipt=s.receipt,unlock=lockDraftForm();
-    let change;
+    flushPersist();
     try {
-      if(!receipt?.external)change=await ctx.beginCommit(s);
-      if(!receipt || receipt!==s.receipt)return;
-      if(receipt.sessionBefore && !change)throw Error('资料库已变化，请重新打开。');
-      if(receipt.bundle)await undoBundle(s,change);
+      const s = data();
+      if(!s.receipt)return;
+      const adopted=s.receipt.bundle?.batchId ?? s.receipt.draft?.batchId;
+      if(s.receipt.bundle)await undoBundle(s);
       else{
         const next = AI().copy(lib()), plan = root.TAStore.byId(s.plans,s.receipt.proposalId);
         const copy = plan ? AI().copy(plan) : s.receipt.draft && {...s.receipt.draft,operations:AI().copy(s.receipt.operations)};
         AI().undo(next,s.receipt,copy);
         const draft=root.TAStudioDrafts.onUndo(copy);
-        if(draft)copy.draftRevision=draft.row.revision;
-        const pending=plan?s.plans.map(p=>p===plan?copy:p):copy?[...s.plans,copy]:s.plans;
-        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending)});
+        await UI().commitLibrary(next,[],false,draft);
         if (copy) {
+          if(draft)copy.draftRevision=draft.row.revision;
           if(plan)Object.assign(plan,copy);
           else s.plans.push(copy);
         }
       }
-      if(!change && !receipt.external)trackSelection(receipt.operations,true);
+      if(root.TAStore.sameId(s.creationBatchId,adopted))bindAdoption(s,adopted);
+      const meta=s[sessionSlot(s)],note=s.receipt.sessionNote;
+      if(meta && root.TAStore.sameId(note?.id,meta.id)){
+        meta.memoryDigest=root.TACreationSessions.extractDigestPatch(meta.memoryDigest,{acceptedSummary:{remove:[note.summary]}});
+      }
+      if(meta?.kind==='pair-refine' && !s.plans.some(p=>p.task==='pair-review' &&
+        sameChoice(p.pair.cardId,s.pairSelection.cardId) && sameChoice(p.pair.bookId,s.pairSelection.bookId) &&
+        p.operations.some(op=>op.applied)))meta.status='draft_ready';
+      trackSelection(s.receipt.operations, true);
       s.receipt = s.receipt.previous ?? null;
-      if(receipt.external)saveSession(s);
-      else finishCommit(s,change,"已撤销上一次应用。");
+      status("已撤销上一次应用。");
+      persist();
       // The Undo toast follows the author across pages. Rebind the visible editor
       // to the committed records before it accepts another edit.
       if(UI().state.route==='studio')refresh();
       else UI().renderStage();
     } catch (error) {
-      if(error.code==='session-conflict')sessionError(ctx,s,change?.meta ?? error.meta,error);
-      else UI().toast(UI().t(error.message));
-    }finally{unlock();}
+      UI().toast(UI().t(error.message));
+    }
   }
   function manualKey(s,selected) {
     const key=root.TAStore.idKey;
@@ -1857,7 +1838,10 @@ function createStudioEdits(ctx) {
         return;
       }
       rememberPlan(plan, result, scopeKey());
-      await apply(plan,undefined,"手工改稿前",false,{manual:{key,value}});
+      const saved=await apply(plan, undefined, "手工改稿前");
+      if(saved && ctx.state===s && s.manualEdits[key]===value){
+        delete s.manualEdits[key];persist();
+      }
     } catch (error) {
       UI().toast(UI().t(error.message));
     }
@@ -2067,8 +2051,6 @@ const {
 
 // Review draft sources, refine proposals and navigate findings and task records.
 function matchesEditScope(message,selection){
-  if(message.scope==='detached')
-    return [selection?.cardId,selection?.bookId].every(id=>root.TAStore.idKey(id)===undefined);
   try{
     const [,cardId,bookId]=JSON.parse(message.scope);
     return sameChoice(cardId,selection?.cardId) && sameChoice(bookId,selection?.bookId);
@@ -2093,7 +2075,6 @@ function restorePendingReview(s,row,card,book){
   if(!draft)return;
   const p=s.pairSelection;
   if(typeof draft.text==='string')p.note=draft.text;
-  if(typeof draft.instruction==='string')s.instruction=draft.instruction;
   if(!card && !book)return;
   if(Array.isArray(draft.entries) && book)p.entries=draft.entries;
   if(draft.writeScope && Array.isArray(draft.writeScope.cardFields) && Array.isArray(draft.writeScope.entryIds))
@@ -2873,7 +2854,6 @@ function createStudioRenderer(ctx) {
   function render(stage) {
     UI().bindWork?.();
     const s = data();
-    if(mountFirstCard(stage,s))return;
     if (s.mode === "playtest") {
       stage.innerHTML = `<div class="ai-workbench mode-playtest">${studioHeading(s)}<section class="paper assembler-panel playtest-panel" data-playtest-panel></section></div>`;
       bindModeTabs(stage,s);
@@ -3435,7 +3415,6 @@ function createStudioControls(ctx) {
   const referencePanels = new WeakMap();
   function paintConnection() {
     root.TAPlaytestPanel?.paintConnection();
-    root.TAFirstCardPanel?.paintConnection?.();
     const select = document.getElementById("studio-profile");
     if (!select) return;
     const api = root.NIJANModel, status = api.credentialStatus();
@@ -3687,29 +3666,6 @@ const { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDra
 const SESSION_POINTER='quilvori.creation.active.v1';
 const sameChoice=(a,b)=>root.TAStore.idKey(a)===root.TAStore.idKey(b);
 const sessionSlot=s=>s.mode==='pair' && !s.continuing?'refineProject':'project';
-studioSession.beginCommit=async function(s,manual,{bundle=false}={}){
-  const ctx=studioSession,active=sessionGuard(s),slot=sessionSlot(s),meta=s[slot],epoch=ctx.historyEpoch;
-  const conflict=notified=>Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict',meta,notified});
-  if(meta?.conflict)throw conflict(false);
-  const pending=flushPersist();
-  const guard=()=>active() && epoch===ctx.historyEpoch && pending===ctx.pendingSession && !ctx.persistTimer &&
-    sessionSlot(s)===slot && s[slot]===meta && !meta?.conflict && sessions().inLibrary(s);
-  const saved=await pending;
-  // A queued write reports its own conflict before resolving false.
-  if(meta?.conflict)throw conflict(true);
-  if(saved===false || !guard())throw Error('保存当前会话失败，请重试。');
-  if(!meta || !['create','pair'].includes(s.mode))return;
-  return sessions().transaction(s,slot,guard,{snapshot:snapshotSession,bind:bindAdoption,track:trackSelection,manual,bundle,
-    refine:(view,plan)=>view.continuing?noteAcceptance(view.project,plan.result.summary):markRefined(view,plan)});
-};
-function finishCommit(s,change,message,vars){
-  change?.finish();
-  if(!change?.durable)return status(message,vars);
-  s.status=message;s.statusVars=vars;delete s.failedRecordId;
-  saveSession(s);paintStatus();
-  sessions().remember(SESSION_POINTER,s,change.meta);
-  studioSession.historyPanel?.refresh(change.meta);
-}
 function hydratedPlans(s){
   const all=root.TAStudioDrafts.rehydrate(s.plans);
   if(!s.sessionOnly)return all;
@@ -3717,21 +3673,18 @@ function hydratedPlans(s){
   return all.filter(p=>!root.TAStudioDrafts.isWork(p) || batches.has(root.TAStore.idKey(p.batchId)));
 }
 function sessionError(ctx,s,meta,error){
-  if(error.notified)return;
   const options={kind:'warning',id:'session-save'};
-  if(error.code==='session-conflict' && meta){
+  if(error.code==='session-conflict'){
     meta.conflict=true;
     if(ctx.state===s){
       saveSession(s);ctx.historyPanel?.refresh(meta);
-      if(meta!==s.project || !root.TAFirstCardPanel?.readOnly(s))
-        options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
+      options.action={label:UI().t('另存为新会话'),onClick:()=>forkSession(s,meta)};
     }
   }
   UI().toast(UI().t(error.message || '保存当前会话失败，请重试。'),options);
 }
 function forkSession(s,meta){
-  return s[sessionSlot(s)]===meta && (meta!==s.project || !root.TAFirstCardPanel?.readOnly(s)) &&
-    sessions().fork(studioSession,s,meta,persist,()=>{saveSession(s);refresh();},snapshotSession,SESSION_POINTER);
+  return s[sessionSlot(s)]===meta && sessions().fork(studioSession,s,meta,persist,refresh);
 }
 function sessionMeta(row,saved=true){
   const {messages,drafts,writingSelections,brief,modelProfileId,...meta}=row;
@@ -3784,7 +3737,6 @@ function snapshotSession(s,meta){
 function queueSession(ctx,s){
   const meta=s[sessionSlot(s)];
   if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions)return ctx.pendingSession;
-  if(meta===s.project && root.TAFirstCardPanel?.readOnly(s))return ctx.pendingSession;
   const p=s.pairSelection;
   if(!meta.stamp && !meta.explicit && !meta.blueprint && !meta.presetIds.length &&
      !s.writingSelections.length && (s.mode==='pair'?!p?.note && !s.instruction:!s.brief && !s.creationMessage && !s.creationBatchId))return ctx.pendingSession;
@@ -3882,7 +3834,7 @@ async function switchSession(ctx,id,kind,target){
   }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
   finally{read.finish();unlock();}
 }
-function mountSessionHistory(stage,s,{readOnly=false}={}){
+function mountSessionHistory(stage,s){
   if(!root.TACreationSessionsPanel || !['create','pair'].includes(s.mode))return;
   const ctx=studioSession,meta=ensureProject(s);
   const main=stage.querySelector('.ai-workbench'),wrap=document.createElement('div');
@@ -3890,14 +3842,12 @@ function mountSessionHistory(stage,s,{readOnly=false}={}){
   if(ctx.entering)main.classList.add('session-enter');
   ctx.entering=false;main.before(wrap);wrap.append(main);
   ctx.historyPanel=root.TACreationSessionsPanel.mount(wrap,{
-    session:meta,busy:s.busy,readOnly,
+    session:meta,busy:s.busy,
     beforeAction:async()=>s===ctx.state && !ctx.controller && !meta.conflict && await flushPersist()!==false,
     onFork:()=>forkSession(s,meta),
     onNew:kind=>switchSession(ctx,null,kind),onOpen:id=>switchSession(ctx,id),
     onChange:patch=>{
       if(ctx.state!==s)return;
-      if(readOnly)return sessions().patchHistory(ctx,s,meta,patch,SESSION_POINTER,saveSession)
-        .catch(error=>sessionError(ctx,s,meta,error));
       Object.assign(meta,patch,{explicit:true});
       if(patch.title!==undefined)meta.renamed=true;
       if(patch.memoryDigest)schedulePersist();
@@ -4117,7 +4067,7 @@ function installStudio(ctx) {
       const first=!root.TAStore.byId(data().plans,plan.id);
       if(first)data().plans.push(plan);
       try{
-        return await apply(plan,undefined,undefined,true,{external:true});
+        return await apply(plan,undefined,undefined,true);
       }catch(error){
         if(first)data().plans=data().plans.filter(row=>row!==plan);
         throw error;

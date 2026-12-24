@@ -14,7 +14,6 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     done({cancel:remote});
   });
   await open('index');
-  await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
   const has=q=>wait(s=>!!document.querySelector(s),q,q);
   const visible=q=>wait(s=>!!document.querySelector(s)?.getClientRects().length,'visible '+q,q);
   const enabled=q=>wait(s=>document.querySelector(s)?.matches(':enabled') && !!document.querySelector(s).getClientRects().length,'enabled '+q,q);
@@ -58,7 +57,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     lib.writingReferences=[{id:0,edition:'one',...TAWritingReferences.fromText('前站手记（示例）',pin,'world')}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
     await NIJANModel.ready;
-    const settings={baseUrl:'https://qv.invalid/v1',key:'writer-fixture',protocol:'chat',model:'writer',contextWindow:32768};
+    const settings={baseUrl:'https://qv.invalid/v1',key:'writer-fixture',protocol:'chat',model:'writer'};
     NIJANModel.save(settings);
     const writer=NIJANModel.profiles().find(row=>row.active).id;
     NIJANModel.newProfile('精修（示例）');NIJANModel.save({...settings,key:'polish-fixture',model:'polish'});
@@ -216,7 +215,6 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.deepEqual(await state(),complete);
     const reload=once(win.webContents,'did-finish-load');
     win.webContents.reload();await reload;await waitForWorkbench(run,'studio');
-    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await run(()=>{window.fetch=async()=>{throw Error('No model requests expected after recovery');};});
     await openStudio();await click('[data-blueprint-new]');await enabled(bp('restore'));await click(bp('restore'));
     await enabled(bp('check'));assert.deepEqual(await state(),complete);

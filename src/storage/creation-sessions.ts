@@ -24,7 +24,6 @@
     id:string;
     libraryIdentity?:string;
     kind:Kind;
-    firstCard?:FirstCardState;
     status:Status;
     title:string;
     pinned:boolean;
@@ -54,12 +53,6 @@
     };
     TALibraryDB:{
       identity?():string;
-      database?():{transaction(table:string):{
-        objectStore(table:string):{openCursor():{
-          result:{value:CreationSession;continue():void}|null;onsuccess:()=>void;
-        }};
-        error?:Error;onabort:()=>void;oncomplete:()=>void;
-      }}|null;
       listCreationSessions(options?:{summary?:false}):Promise<CreationSession[]>;
       listCreationSessions(options:{summary:true}):Promise<Summary[]>;
       getCreationSession(id:Id):Promise<CreationSession|null>;
@@ -68,11 +61,6 @@
       clearArchivedCreationSessions():Promise<string[]>;
     };
     TAUI:{state:{lib:Library}};
-    TAFirstCard:{
-      normalize(value:unknown):FirstCardState;
-      detach(state:FirstCardState,lostCard?:boolean):FirstCardState;
-      revision(value:string):string;
-    };
     TAWritingSourceSession?:{valid(list:unknown):boolean};
   };
   const store=()=>app.TAStore;
@@ -148,10 +136,8 @@
     const {characterId,bookId,statusId,regexIds}=boundWorks;
     ensure((characterId===null || id(characterId)) && (bookId===null || id(bookId)) &&
       (statusId===null || id(statusId)) && ids(regexIds));
-    ensure(row.firstCard===undefined || kind==='character');
-    const firstCard=row.firstCard===undefined?{}:{firstCard:app.TAFirstCard.normalize(row.firstCard)};
     return {id:key,...(libraryIdentity===undefined?{}:{libraryIdentity}),kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,
-      ...firstCard,boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
+      boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
   }
   // Detached excerpts retain their authored text, but never resolve a new
   // document just because its numeric ID or edition happens to match.
@@ -196,27 +182,9 @@
     for(const key of ['selection','editReferences','selectionSource','manualEdits','entries','writeScope','pairSelection'])
       delete form[key];
   }
-  function retainedFirstCard(state:FirstCardState,form:CreationSession['drafts'],keptDrafts?:Fields[]){
-    if(!state.delivery.generated || state.delivery.adopted || !object(form) || !id(form.creationBatchId))return false;
-    // A supplied shelf (even an empty one) wins over any cached previews.
-    const batch=form.creationBatchId,plans=keptDrafts ?? fields(form.plans);
-    function pending(task:string){
-      const plan=plans.find(p=>p.task===task && store().sameId(p.batchId,batch));
-      if(!Array.isArray(plan?.operations) || plan.operations.length!==1)return null;
-      const op=plan.operations[0];
-      return object(op) && op.kind==='add' && !op.applied && object(op.value) ? op.value : null;
-    }
-    const card=pending('create:character');
-    if(!card || !pending('create:world') || !Array.isArray(card.alternate_greetings))return false;
-    const alternates=card.alternate_greetings;
-    return state.openings.every(({revision},i)=>{
-      const greeting=i===0?card.first_mes:alternates[i-1];
-      return revision!==null && text(greeting) && revision===app.TAFirstCard.revision(greeting);
-    });
-  }
   // Called on IndexedDB's detached copy. Advancing the token deterministically
   // also covers old rows first read after an earlier client replaced the library.
-  function detach(session:CreationSession,owner:string,keepDrafts=false,keptDrafts?:Fields[]){
+  function detach(session:CreationSession,owner:string,keepDrafts=false){
     session.libraryIdentity=owner;
     session.updatedAt=new Date(Date.parse(session.updatedAt)+1).toISOString();
     session.boundWorks={characterId:null,bookId:null,statusId:null,regexIds:[]};
@@ -244,10 +212,6 @@
         detachDraft(plan,owner);
         return true;
       });
-    }
-    if(session.firstCard){
-      const retained=keepDrafts && retainedFirstCard(session.firstCard,form,keptDrafts);
-      session.firstCard=app.TAFirstCard.detach(session.firstCard,!retained);
     }
     for(const message of fields(session.messages)){
       if(message.kind==='pending'){detachReview(message);message.plans=[];}
@@ -280,28 +244,6 @@
   }
   const recent=(a:Summary,b:Summary)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt);
   async function list(){return (await db().listCreationSessions()).sort(recent);}
-  // Summaries omit drafts. Stop on the first other owner without retaining
-  // the history of every session in memory.
-  async function sharedBatch(batch:Id,sessionId:Id):Promise<boolean>{
-    if(!id(batch))return false;
-    const owner=identity(),database=db()?.database?.();
-    const other=(row:CreationSession & {localOwner?:string})=>row.status!=='adopted' && row.kind!=='pair-refine' &&
-      (row.localOwner===undefined || row.localOwner===owner) && current(row) && !store().sameId(row.id,sessionId) &&
-      object(row.drafts) && store().sameId(row.drafts.creationBatchId,batch);
-    if(!database)return (await list()).some(other);
-    return new Promise((resolve,reject)=>{
-      const tx=database.transaction('creationSessions'),read=tx.objectStore('creationSessions').openCursor();
-      let found=false;
-      read.onsuccess=()=>{
-        const cursor=read.result;
-        if(!cursor)return;
-        if(other(cursor.value))found=true;
-        else cursor.continue();
-      };
-      tx.onabort=()=>reject(tx.error ?? Error('资料库已变化，请重新打开。'));
-      tx.oncomplete=()=>owner===identity()?resolve(found):reject(Error('资料库已变化，请重新打开。'));
-    });
-  }
   async function summaries(){return (await db().listCreationSessions({summary:true})).sort(recent);}
   async function get(key:Id){return db().getCreationSession(key);}
   async function save(session:CreationSession,expectedUpdatedAt:string|null=fresh.has(session)?null:session.updatedAt){
@@ -364,6 +306,6 @@
     if(session.blueprint)session.blueprint.owner=db().identity?.() ?? '';
     return {session,...currentWorks(session,library)};
   }
-  Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,nextTime,save,list,summaries,get,remove,clearArchived,
-    currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch,sharedBatch}});
+  Object.assign(globalThis,{TACreationSessions:{create,normalize,detach,detachDraft,save,list,summaries,get,remove,clearArchived,
+    currentWorks,reopen,linkFor,findByWork,exportMemoryDigestFor,extractDigestPatch}});
 })();

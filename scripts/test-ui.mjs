@@ -10,7 +10,6 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
-    'first-card':'first-card-ui.cjs',
     'v1140-hotfix':'v1140-hotfix-ui.cjs',
     'v1140-wave3':'v1140-wave3-ui.cjs',
     'v1140-wave2':'v1140-wave2-ui.cjs',
@@ -126,10 +125,8 @@ try {
   const runs=Object.entries(phases).filter(([phase])=>!selected.length || selected.includes(phase));
   // Start a fresh Electron process on the same isolated profile to verify
   // recovery without any renderer/sessionStorage state from the first run.
-  for(const name of ['first-card','v1140-wave1']){
-    const index=runs.findIndex(([phase])=>phase===name);
-    if(index!==-1)runs.splice(index+1,0,[name+'-restart',phases[name]]);
-  }
+  const wave=runs.findIndex(([phase])=>phase==='v1140-wave1');
+  if(wave!==-1)runs.splice(wave+1,0,['v1140-wave1-restart',phases['v1140-wave1']]);
   for (const [phase,test] of runs) {
     const entry = fileURLToPath(new URL('../test/'+test,import.meta.url));
     const flags = ['--user-data-dir='+sandbox,'--disable-gpu',...(args.includes(reduced)?[reduced]:[]),runner,entry];

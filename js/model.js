@@ -529,11 +529,9 @@
   }
   const visionTask=task=>['vision:card','vision:prompt','vision:appearance','vision:consistency'].includes(task);
   const blueprintTask=task=>task==='world-blueprint:outline' || task==='world-blueprint:entry';
-  const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
-  const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry'].includes(task);
   const authoringTask=task=>task==='preset:adapt' || blueprintTask(task);
   function usesStudioBudget(task) {
-    return firstCardTask(task) || authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
+    return authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
   }
   function tooLarge(task, message = tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。')) {
     // A local projection may be too large for just one module. No HTTP
@@ -613,8 +611,13 @@
       }
       const prefs = (root.TAI18n && root.TAI18n.prefs) || {};
       if (!allowsAdult(profileId) || !prefs.adult)
-        text += "\n不生成色情或露骨的性内容。";
-      else text += "\n亲密设定仅涉及成年人和明确同意，尊重用户指定的边界。";
+        text += "\n【内容基调】本稿件定位为常规出版级虚构文学与互动故事，请聚焦人物塑造、世界观质感、情感张力与剧情冲突，保持克制优雅的文学表达。";
+      else
+        text += "\n【内容基调】本稿件为成年人向虚构文学与互动叙事手稿；所有登场人物均设定为虚构成年角色。请以成熟文学编辑视角忠实呈现作者指定的情感张力、亲密氛围与创作边界，不回避合法的成人向文艺描写，也不进行说教。";
+    } else if (mode && !mode.startsWith("organize") && mode !== "test") {
+      const prefs = (root.TAI18n && root.TAI18n.prefs) || {};
+      if (allowsAdult(profileId) && prefs.adult)
+        text += "\n【内容基调】本稿件为成年人向虚构文学与互动叙事手稿；所有登场人物均设定为虚构成年角色。请以成熟文学编辑视角忠实呈现作者指定的情感张力、亲密氛围与创作边界，不回避合法的成人向文艺描写，也不进行说教。";
     }
     return text;
   }
@@ -699,27 +702,7 @@
     const content=dynamicPart==='{}' ? staticPart : staticPart.slice(0,-1)+',\n\n'+dynamicPart.slice(1);
     return {content,prefix:{staticPart,dynamicPart:dynamicPart==='{}' ? '' : dynamicPart}};
   }
-  // Project again at the transport boundary. A caller cannot accidentally
-  // include a manuscript, library, validation target or an unrelated quote.
-  function firstCardInput(task,input){
-    const literal=value=>typeof value==='string'?value:'';
-    const list=value=>Array.isArray(value)?value:[];
-    const lockedQuotes=list(input.lockedQuotes).map(q=>({slot:literal(q.slot),text:literal(q.text)}));
-    if(task==='first-card:revise'){
-      const slot=literal(input.slot);
-      return {name:literal(input.name),tone:literal(input.tone),slot,text:literal(input.text),
-        lockedQuotes:lockedQuotes.filter(q=>q.slot===slot),instruction:literal(input.instruction)};
-    }
-    const source={idea:literal(input.idea),references:list(input.references).map(r=>({name:literal(r.name),text:literal(r.text)}))};
-    if(task==='first-card:brief')return source;
-    const {genre,tone,player,characters,locations}=input.brief || {};
-    return {...source,brief:{genre:literal(genre),tone:literal(tone),player:literal(player),
-      characters:list(characters).map(p=>({name:literal(p.name),role:literal(p.role)})),
-      locations:list(locations).map(p=>({name:literal(p.name),keywords:list(p.keywords).map(literal)}))},
-      answers:list(input.answers).map(q=>({question:literal(q.question),answer:literal(q.answer)})),lockedQuotes};
-  }
   function outgoingInput(task,input,options) {
-    if(firstCardTask(task))return firstCardInput(task,input);
     if (task==='edit' || task==='organize' || task.startsWith('organize:')) {
       const locks=root.NIJANAI.lockContext?.(input.card ?? input.reference?.card,input.book ?? input.reference?.book,input);
       if (locks && Object.keys(locks).length) input={...input,...locks};
@@ -742,14 +725,12 @@
   // Keep the typed task in history and validation. Reuse the existing editing
   // and world-book cache scenes only on the wire, including for size estimates.
   function authoringBudget(task,input) {
-    if(task==='first-card:draft')return 6144;
-    if(firstCardTask(task))return 2048;
-    if(task==='world-blueprint:outline')return 512+640*Math.min(12,input.current?.count || 12);
+    if(task==='world-blueprint:outline')return 8192;
     if(task==='world-blueprint:entry')return input.current?.length==='deep'?16384:input.current?.length==='short'?4096:8192;
     if(task==='preset:adapt')return 16384;
   }
   function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget) {
-    if(!budget || !(authoringTask(record.task) || firstCardTask(record.task)))
+    if(!budget || !authoringTask(record.task))
       return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation);
     const scene={task:blueprintTask(record.task)?'world-blueprint':'edit',reasoningEffort:record.reasoningEffort};
     const cap=Math.min(limit || budget,budget);
@@ -779,35 +760,11 @@
     // Callers add the escaped length of their unsegmented source. Include the
     // exact protocol overhead of native blocks and optional cache breakpoints.
     return Math.max(...protocols.map(protocol => JSON.stringify(requestBody(protocol, messages, config,
-      {task,reasoningEffort:effort},creativeTask(task),
+      {task,reasoningEffort:effort},task.startsWith('create:') || task==='world-blueprint:entry',
       outputLimit,true,prefix,false,authoringBudget(task,input))).length))
       - (JSON.stringify(JSON.stringify(context)).length-2);
   }
   const tr = (text,vars) => root.TAI18n ? root.TAI18n.t(text,vars) : text;
-
-  function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap){
-    // Legacy creation uses the catalog for large-document requests. Its
-    // manual estimate must not revoke a previously supported catalog limit.
-    const capabilities=record.task.startsWith('create:') && info.context ? {...info,manual:0} : info;
-    return providers.checkRequestBudget({body,payload,protocol,config,capabilities,task:record.task,
-      reasoningEffort:record.reasoningEffort,measuredInputTokens,previousOutputCap});
-  }
-  function inspectRequestBudget(task,context,options={}){
-    const row=profileRow(registry(),options.profileId);
-    if(!row)return; // Missing profiles are rejected by requestProfile before dispatch.
-    const config=configOf(row.config),info=root.NIJANModel.capabilities(row.id);
-    const input=outgoingInput(task,context,options),{content,prefix}=taskSegments(input,task);
-    const messages=[{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,row.id)},{role:'user',content}];
-    const protocol=config.protocol==='auto'?'responses':config.protocol;
-    const record={task,reasoningEffort:config.reasoningEffort || 'auto'};
-    const body=requestBody(protocol,messages,config,record,creativeTask(task),tokenLimit(info.maxTokens),
-      options.json ?? true,prefix,false,authoringBudget(task,input));
-    const payload=JSON.stringify(body);
-    const report=wireBudget(body,payload,protocol,config,record,info,options.measuredInputTokens);
-    if(usesStudioBudget(task) && payload.length>requestLimit(info.context))
-      Object.assign(report,{fits:false,status:'pause',reason:'本次请求超过字符上限，请减少参考内容或分批处理。'});
-    return {...report,model:listProfiles().find(p=>p.id===row.id)?.model,scope:describeScope(task,options.label,input),input};
-  }
 
   function usageLabel(value) {
     if (typeof value==='string') {
@@ -842,17 +799,15 @@
     return {
       signal: controller.signal,
       get timeoutCode() { return timeoutCode; },
-      begin(deferred=false) {
+      begin() {
         controller.signal.throwIfAborted();
-        clearTimeout(timer);
         clearProgress();
         bytesThisAttempt = 0;
         record.phase = 'waiting';
         record.httpStatus = null;
-        if(!deferred)renew();
+        renew();
         notify(record);
       },
-      startTimer:renew,
       headers(status) { record.httpStatus = status; notify(record); },
       receive(size) {
         if (!bytesThisAttempt) notifiedAt = 0;
@@ -978,12 +933,7 @@
         item.every(kind=>kind==='character' || kind==='world');
       workRecord[key]=kinds ? [...item] : safeMetadata(item);
     }
-    const info=capabilities(profile.id),windowSize=info.manual || info.context;
-    let outputLimit=tokenLimit(info.maxTokens);
-    // Claude requires an explicit cap even for a connection probe. Keep its
-    // actual completion (including thinking) inside a small known window.
-    if(config.protocol==='anthropic' && (opts.task || 'test')==='test' && windowSize)
-      outputLimit=Math.min(outputLimit || Infinity,Math.max(1,Math.floor(windowSize/2)));
+    const info=capabilities(profile.id), outputLimit=tokenLimit(info.maxTokens);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     checkConnection(expected,true);
@@ -1037,7 +987,7 @@
     const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
     // A desktop Vertex request can be awaiting OAuth inside the transport.
     // Abort its signal immediately on a recipient change, before its POST.
-    let changed=false,dispatched=false,attempts=0;
+    let changed=false;
     const onConnection=()=>{
       try{checkConnection(expected,true);}
       catch{changed=true;activity.close();}
@@ -1053,38 +1003,17 @@
         const build = turns => requestBody(protocol,turns,config,record,opts.creative,outputLimit,
           opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget);
         const body = opts.continuation ? continuationBody(build,messages,wireLimit,record) : build(messages);
-        let previousOutputCap;
         const request = async () => {
           const payload = JSON.stringify(body);
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (payload.length > wireLimit) throw tooLarge(opts.task);
-          const budget=wireBudget(body,payload,protocol,config,record,info,
-            attempts===0 ? opts.measuredInputTokens : undefined,previousOutputCap);
-          previousOutputCap ||= budget.outputCap;
-          if(!budget.fits)throw Object.assign(Error(tr(budget.reason)),{
-            code:budget.outputCapOmitted || budget.uncertainWindow?'budget-uncertain':'budget-exceeded'});
-          if(attempts>=opts.maxAttempts)throw Object.assign(Error(tr('本轮请求次数已用完，可以继续手动编辑。')),{code:'budget'});
-          // A revision-checked local reservation may wait for IndexedDB.
-          // Start the provider's first-byte clock only after that write.
-          activity.begin(!!opts.onAttempt);
+          activity.begin();
           if(expected!==undefined)opts.beforeSend?.();
           checkConnection(expected,true);
-          activity.signal.throwIfAborted();
-          attempts++;
-          const reservation=opts.onAttempt?.(attempts,budget);
-          if(reservation?.then){
-            await reservation;
-            activity.signal.throwIfAborted();
-            checkConnection(expected,true);
-          }
-          if(opts.onAttempt)activity.startTimer();
-          const pending=providers.request(config,url,{
+          const response = await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
           });
-          dispatched=true;
-          const response=await pending;
-          if(!response.ok)dispatched=false;
           activity.headers(response.status);
           return response;
         };
@@ -1116,12 +1045,22 @@
         }
         streamRecord={...record};
         await streamResult(response,protocol,streamRecord,activity);
-        dispatched=false;
         result=publishProgress(true,true);
         break;
       }
       if(result.echo)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
-      if (!result.text.trim()) throw Object.assign(new Error(tr(record.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
+      if (!result.text.trim()) {
+        const reasoningOnly = !!record.reasoning.trim();
+        record.emptyReason = reasoningOnly ? 'reasoning' : 'empty';
+        const message = reasoningOnly
+          ? tr('接口只返回了推理，没有写作正文。') + ' ' + tr('建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。')
+          : tr('模型没有返回正文，原稿已保留。');
+        throw Object.assign(new Error(message), {
+          code: 'empty-output',
+          emptyReason: record.emptyReason,
+          ...(reasoningOnly ? {suggestLowerEffort: true} : {}),
+        });
+      }
       record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
       notify(record);
@@ -1157,9 +1096,8 @@
       wrapped.recordId = record.id;
       if(record.httpStatus>=400)wrapped.httpStatus=record.httpStatus;
       if(error.interrupted)wrapped.interrupted=true;
-      if(dispatched && !changed && record.status!=='cancelled' && (timeout || error.interrupted ||
-        ['network','cors','timeout','request-failed','ECONNRESET','ENETDOWN'].includes(error.code) ||
-        error.name==='TypeError'))wrapped.outcomeUnknown=true;
+      if(record.emptyReason)wrapped.emptyReason=record.emptyReason;
+      if(error.suggestLowerEffort)wrapped.suggestLowerEffort=true;
       wrapped.name = timeout ? 'TimeoutError' : record.status === 'cancelled' ? 'AbortError' : 'Error';
       throw wrapped;
     } finally {
@@ -1268,7 +1206,7 @@
   }
   function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
-    if (firstCardTask(task) || visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
+    if (visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1283,7 +1221,6 @@
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
     const taskNames={
-      'first-card:brief':['整理首卡想法'],'first-card:draft':['写首卡草稿'],'first-card:revise':['局部修改首卡'],
       'vision:prompt':['看图反推生图提示词'], 'vision:appearance':['精准外貌与穿搭档案拆解'], 'vision:consistency':['图文一致性核对'],
       'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'], 'status:design':['AI 一句话做状态栏成品'],
       'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
@@ -1301,11 +1238,6 @@
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
-    if(firstCardTask(task)){
-      lines.push(tr(task==='first-card:revise'?'只发送角色名、基调、选中段落、相关原句和修改要求。':
-        task==='first-card:brief'?'只发送想法和选中的参考片段。':'只发送想法、参考片段、简报、回答和锁定原句。'));
-      return lines.join('\n');
-    }
     for(const source of input.writingReferences || [])add('writing.title',source.file+' · '+tr('writing.'+source.use)+' · '+source.excerpts.map(p=>p.location).join(' / '));
     if(authoringTask(task)){
       if(input.card)add('参考角色卡',input.card.name);
@@ -1391,7 +1323,6 @@
     const images = options?.images ?? [];
     if (!Array.isArray(images)) throw new Error(tr(invalidImage));
     const blocks = images.map(imageBlock);
-    if(firstCardTask(task) && (blocks.length || options?.continuation))throw new Error(tr('pair.outside'));
     let input = context || {};
     if(isCopilot(task)){
       if(blocks.length)throw new Error(tr('pair.outside'));
@@ -1430,7 +1361,7 @@
     const serialized=JSON.stringify(input);
     // Snapshot before awaiting the network, even if the editor mutates its
     // original draft while the response is streaming.
-    const localContext=original===input || firstCardTask(task) ? serialized : JSON.stringify(original);
+    const localContext=original===input ? serialized : JSON.stringify(original);
     if(isCopilot(task) && editEnvelopeSize(input,task,selectedProfile.id)+root.TAReferenceScope.escapedLength(serialized)>root.TAReferenceScope.requestLimit)
       throw new Error(tr('copilot.limit'));
     const inputLimit=usesStudioBudget(task) ? requestLimit(undefined,selectedProfile.id) : 350000;
@@ -1454,8 +1385,8 @@
     const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
-        ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
-        creative: creativeTask(task),
+        ...(visionTask(task) || task==='extract:lore' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
+        creative: task.startsWith("create:") || task==='world-blueprint:entry',
         json: options?.json ?? true,
         workRecord: ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:String(options?.workBatch ?? ''),workBrief:input.brief || '',
@@ -1511,13 +1442,16 @@
         return report.results[kind];
       }
       let parsed=taskOutput(task,response.text);
-      if (!options?.collectWorks && root.NIJANCreationOutput?.normalizeModule &&
-          (task.startsWith('create:') || task==='status:design' || task==='regex:revise')) {
-        const normalized=root.NIJANCreationOutput.normalizeModule(task,parsed,input);
-        parsed=normalized.result;
-        recordIgnored(response.record,normalized.ignored,filter);
+      if (!options?.collectWorks && root.NIJANCreationOutput) {
+        const normalize=root.NIJANCreationOutput.normalizeTask ||
+          ((task.startsWith('create:') || task==='status:design' || task==='regex:revise') ? root.NIJANCreationOutput.normalizeModule : null);
+        if (normalize) {
+          const normalized=normalize(task,parsed,input);
+          parsed=normalized.result;
+          recordIgnored(response.record,normalized.ignored,filter);
+        }
       }
-      result = root.NIJANAI.validate(task,parsed,options?.validateContext ?? input);
+      result = root.NIJANAI.validate(task,parsed,input);
       if (task==='regex:revise') {
         const runner=root.TARegexRunner.createRunner(), signal=options?.signal;
         signal?.throwIfAborted();
@@ -1660,7 +1594,12 @@
         scopeSummary:options.scopeSummary,expectedConnection:options.expectedConnection,beforeSend:options.beforeSend},
     );
     try {
-      const result = parseJson(response.text);
+      let result = parseJson(response.text);
+      if (root.NIJANCreationOutput?.unwrapEnvelope) {
+        const unwrapped = root.NIJANCreationOutput.unwrapEnvelope(result);
+        result = unwrapped.result;
+        recordIgnored(response.record, unwrapped.ignored, response.filter);
+      }
       if(result?.unsure || result?.status==='needs_input'){
         throw Object.assign(new Error(result.question || "模型需要补充信息。"),{code:"needs-input"});
       }
@@ -1714,7 +1653,7 @@
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
-    runTask, taskLabel, continueOutput, inspectRequestBudget,
+    runTask, taskLabel, continueOutput,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

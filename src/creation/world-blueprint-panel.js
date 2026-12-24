@@ -57,20 +57,6 @@
       document.body.append(dialog);dialog.showModal();
     });
   }
-  let testEnabled=false;
-  const entries=new WeakMap();
-  function setupEntry(control){
-    if(!entries.has(control))entries.set(control,{label:control.textContent,busy:control.disabled});
-    const {label,busy}=entries.get(control);
-    control.disabled=busy || !testEnabled;
-    control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
-    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
-  }
-  // Document-local opt-in for the legacy UI suites, never persisted.
-  function setTestEnabled(enabled){
-    testEnabled=enabled===true;
-    document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
-  }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
       const {bookId,...options}=getOptions();
@@ -81,11 +67,10 @@
       root.TAAuthoringPresetsPanel.open({cardId,bookId,writingSelections,profileId});
     },false,busy);
     for(const control of [create,presets])control.setAttribute('aria-haspopup','dialog');
-    setupEntry(create);
     create.dataset.blueprintNew='';presets.dataset.openPresets='';host.append(create,presets);
   }
   function open(options={}){
-    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
+    if(document.querySelector('dialog.world-blueprint[open]'))return;
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
@@ -739,5 +724,5 @@
     if(restorable)offerRecovery();else start();
     return dialog;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
+  root.TAWorldBlueprintPanel={open,mountStudio};
 })(globalThis);

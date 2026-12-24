@@ -56,8 +56,7 @@
     NIJANModel:{
       runTask(task:string,input:unknown,options:{signal:AbortSignal; profileId:string; label:string}):Promise<unknown>;
       requestLimit?(context?:number,profileId?:string):number;
-      capabilities?(id:string):{context?:number;manual?:number};
-      inspectRequestBudget?(task:Task,input:unknown,options:{profileId:string}):Budget|undefined;
+      capabilities?(id:string):{context?:number};
     };
     TAWritingSourceSession:{
       snapshot(list:Selection[]):Selection[];
@@ -182,19 +181,33 @@
       && size(v.length) && text(v.summary);
   }
   function validate(task:Task,raw:unknown,input?:Context):Result {
-    requireValue(object(raw) && Object.keys(raw).length===1);
+    requireValue(object(raw),invalid+'（收到非对象）');
+    const topKeys=Object.keys(raw);
     if(task==='world-blueprint:entry'){
-      requireValue(filled(raw.content));
+      requireValue(topKeys.length===1 && topKeys[0]==='content',invalid+'（顶层只允许 content 字段）');
+      requireValue(filled(raw.content),invalid+'（content 不能为空）');
       return {content:raw.content};
     }
     const count=input?.current?.count;
-    requireValue(task==='world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length>0 &&
-      raw.rows.length<=12 && (count===undefined || raw.rows.length===count));
-    const rows=raw.rows.map((v:unknown)=>{
-      requireValue(object(v) && Object.keys(v).every(key=>specFields.includes(key)) && validSpec(v) &&
-        filled(v.comment) && v.comment.length<=256 && filled(v.category) && v.category.length<=256 &&
-        filled(v.summary) && v.summary.length<=1000 && strings(v.keys) && v.keys.length<=32 &&
-        v.keys.every(k=>filled(k) && k.length<=256));
+    requireValue(task==='world-blueprint:outline' && topKeys.length===1 && topKeys[0]==='rows',invalid+'（顶层只允许 rows 字段）');
+    requireValue(Array.isArray(raw.rows) && raw.rows.length>0 && raw.rows.length<=12 &&
+      (count===undefined || raw.rows.length===count),invalid+'（rows 数量不符合要求）');
+    const rows=raw.rows.map((v:unknown,index:number)=>{
+      const where=`第 ${index+1} 行`;
+      requireValue(object(v),`${invalid}（${where}不是对象）`);
+      const extra=Object.keys(v).filter(key=>!specFields.includes(key));
+      requireValue(!extra.length,`${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+      const bad:string[]=[];
+      if(!filled(v.category) || v.category.length>256)bad.push('category');
+      if(!filled(v.comment) || v.comment.length>256)bad.push('comment');
+      if(typeof v.constant!=='boolean')bad.push('constant');
+      if(!strings(v.keys) || v.keys.length>32 || !v.keys.every(k=>filled(k) && k.length<=256))bad.push('keys');
+      if(!position(v.position))bad.push('position');
+      if(!Number.isSafeInteger(v.depth) || Number(v.depth)<0)bad.push('depth');
+      if(!Number.isSafeInteger(v.order))bad.push('order');
+      if(!size(v.length))bad.push('length');
+      if(!filled(v.summary) || v.summary.length>1000)bad.push('summary');
+      requireValue(!bad.length,`${invalid}（${where}字段无效：${bad.join('、')}）`);
       return v as Spec;
     });
     return {rows};
@@ -247,13 +260,9 @@
       references:references(list)};
     return {stable:app.TAWritingSourceSession.maskPins({...card?{card:cardText(card)}:{},reference},list),list};
   }
-  type Budget={fits:boolean;uncertainWindow:boolean;reason:string};
-  function pauseBudget(report:Budget):never{
-    throw Object.assign(Error(tr(report.reason)),{code:report.uncertainWindow?'budget-uncertain':'budget-exceeded'});
-  }
   function entryInput(fixed:ReturnType<typeof prefix>,slots:Row[],index:number,profileId:string,current:unknown){
     type Prior = {slot:number;comment:string;content?:string;summary?:string};
-    const info=app.NIJANModel.capabilities?.(profileId),tokenWindow=info?.manual || info?.context;
+    const tokenWindow=app.NIJANModel.capabilities?.(profileId)?.context;
     const ceiling=app.NIJANModel.requestLimit?.(undefined,profileId) ?? 350000;
     const used=JSON.stringify({...fixed.stable,priorEntries:[],current});
     let budget=Math.max(0,Math.floor((ceiling-used.length)*0.7));
@@ -289,42 +298,23 @@
     }
     // Use a projected reference for pin masking only. Both dynamic fields
     // remain outside the cacheable reference in the actual request.
-    let priorEntries=[...chosen.values()].reverse();
-    for(;;){
-      const tail={priorEntries,current};
-      const input={...fixed.stable,...app.TAWritingSourceSession.maskPins({reference:tail},fixed.list).reference};
-      const report=app.NIJANModel.inspectRequestBudget?.('world-blueprint:entry',input,{profileId});
-      if(!report || report.fits)return input;
-      if(!priorEntries.length)pauseBudget(report);
-      if(priorEntries.some(item=>item.content)){
-        const included=new Set(priorEntries.map(item=>item.slot));
-        priorEntries=compact.filter(item=>included.has(item.slot));
-      }else priorEntries=TAModelProviders.fewerPriorEntries(priorEntries);
-    }
+    const tail={priorEntries:[...chosen.values()].reverse(),current};
+    return {...fixed.stable,...app.TAWritingSourceSession.maskPins({reference:tail},fixed.list).reference};
   }
   async function outline(p:Project,lib:Library,signal=new AbortController().signal){
     const slots=p.rows.filter(r=>r.selected && r.source==='ai_write' && r.state!=='done' && !r.locked);
     requireValue(slots.length,'先启用至少一个待写的 AI 槽位。');
     const fixed=prefix(p,lib,slots).stable,changes:Spec[]=[],before=JSON.stringify(p);
-    for(let offset=0;offset<slots.length;){
+    for(let offset=0;offset<slots.length;offset+=12){
       signal.throwIfAborted();
       const current={stage:'outline',offset,count:Math.min(12,slots.length-offset)};
       const input={...fixed,current};
-      for(;;){
-        const report=app.NIJANModel.inspectRequestBudget?.('world-blueprint:outline',input,{profileId:p.profileId});
-        if(!report)break;
-        if(report.uncertainWindow && current.count>3)current.count=TAModelProviders.outlineBatch(current.count,true);
-        else if(report.fits)break;
-        else if(current.count===1)pauseBudget(report);
-        else current.count=TAModelProviders.outlineBatch(current.count);
-      }
       const raw=await app.NIJANModel.runTask('world-blueprint:outline',input,
         {signal,profileId:p.profileId,label:tr('生成目录蓝图')});
       signal.throwIfAborted();
       const parsed=validate('world-blueprint:outline',raw,input);
       requireValue('rows' in parsed);
       changes.push(...parsed.rows);
-      offset+=current.count;
     }
     checkOwner(p);
     requireValue(before===JSON.stringify(p) && slots.every(r=>p.rows.includes(r) && !r.locked && r.state!=='done'),stale);
@@ -476,8 +466,7 @@
           if(usable)r.warning=errorMessage(e);
           else r.error=errorMessage(e);
         }
-        if(connectionError(e) || p.owner!==owner() || object(e) &&
-          (e.code==='budget-exceeded' || e.code==='budget-uncertain' || e.outcomeUnknown===true))stop();
+        if(connectionError(e) || p.owner!==owner())stop();
       }finally{
         change(r);
       }

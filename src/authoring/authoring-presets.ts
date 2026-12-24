@@ -453,10 +453,20 @@
   }
 
   function validate(value:unknown):Adapted {
-    if(!record(value,['summary','adaptedContent','adaptedKeys','notes']) || !text(value.summary,65536) ||
-        !text(value.adaptedContent,limits.content) || !strings(value.adaptedKeys) || !text(value.notes,65536,true))
-      return fail('模型返回的预设改配结果不完整，请重新改配。','output');
-    return {summary:value.summary,adaptedContent:value.adaptedContent,adaptedKeys:value.adaptedKeys.slice(),notes:value.notes};
+    const allowed=['summary','adaptedContent','adaptedKeys','notes'];
+    if(!value || typeof value!=='object' || Array.isArray(value))
+      return fail('模型返回的预设改配结果不完整，请重新改配（收到非对象）。','output');
+    const row=value as Record<string,unknown>;
+    const extra=Object.keys(row).filter(key=>!allowed.includes(key));
+    if(extra.length)return fail('模型返回的预设改配结果不完整，请重新改配（不支持字段：'+extra.join('、')+'）。','output');
+    const bad:string[]=[];
+    if(!text(row.summary,65536))bad.push('summary');
+    if(!text(row.adaptedContent,limits.content))bad.push('adaptedContent');
+    if(!strings(row.adaptedKeys))bad.push('adaptedKeys');
+    if(!text(row.notes,65536,true))bad.push('notes');
+    if(bad.length)return fail('模型返回的预设改配结果不完整，请重新改配（字段无效：'+bad.join('、')+'）。','output');
+    return {summary:row.summary as string,adaptedContent:row.adaptedContent as string,
+      adaptedKeys:(row.adaptedKeys as string[]).slice(),notes:row.notes as string};
   }
   function mappings(pairs:Pair[]):Pair[] {
     if(!Array.isArray(pairs) || pairs.length>limits.names || !pairs.every(p=>p && text(p.from,256,true) && text(p.to,256,true)))

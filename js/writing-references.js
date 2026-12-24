@@ -1293,7 +1293,16 @@
   'use strict';
   const tr=k=>root.TAUI.t(k);
   const fields=['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes'];
-  const prompt='核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。遵守每个片段所属文件的用途与作者 note。逐项返回 {"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}。只列有两处原文支持的差异，没有则返回空 findings。';
+  const prompt=[
+    '【本次任务：草稿与参考源一致性核对（source-review）】',
+    '核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。',
+    '【核对与边界要求】',
+    '- facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。',
+    '- 遵守每个片段所属文件的用途与作者 note；只列有两处原文支持的差异。',
+    '【输出 JSON 契约】',
+    '只返回：{"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}',
+    '没有差异时返回空 findings。',
+  ].join('\n');
   function context(card,selections){
     const values={};
     for(const field of fields){
@@ -2368,10 +2377,26 @@
         return { kind: 'world', presets: worldCandidates(importBook(file), input) };
     }
     function validate(value) {
-        if (!record(value, ['summary', 'adaptedContent', 'adaptedKeys', 'notes']) || !text(value.summary, 65536) ||
-            !text(value.adaptedContent, limits.content) || !strings(value.adaptedKeys) || !text(value.notes, 65536, true))
-            return fail('模型返回的预设改配结果不完整，请重新改配。', 'output');
-        return { summary: value.summary, adaptedContent: value.adaptedContent, adaptedKeys: value.adaptedKeys.slice(), notes: value.notes };
+        const allowed = ['summary', 'adaptedContent', 'adaptedKeys', 'notes'];
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+            return fail('模型返回的预设改配结果不完整，请重新改配（收到非对象）。', 'output');
+        const row = value;
+        const extra = Object.keys(row).filter(key => !allowed.includes(key));
+        if (extra.length)
+            return fail('模型返回的预设改配结果不完整，请重新改配（不支持字段：' + extra.join('、') + '）。', 'output');
+        const bad = [];
+        if (!text(row.summary, 65536))
+            bad.push('summary');
+        if (!text(row.adaptedContent, limits.content))
+            bad.push('adaptedContent');
+        if (!strings(row.adaptedKeys))
+            bad.push('adaptedKeys');
+        if (!text(row.notes, 65536, true))
+            bad.push('notes');
+        if (bad.length)
+            return fail('模型返回的预设改配结果不完整，请重新改配（字段无效：' + bad.join('、') + '）。', 'output');
+        return { summary: row.summary, adaptedContent: row.adaptedContent,
+            adaptedKeys: row.adaptedKeys.slice(), notes: row.notes };
     }
     function mappings(pairs) {
         if (!Array.isArray(pairs) || pairs.length > limits.names || !pairs.every(p => p && text(p.from, 256, true) && text(p.to, 256, true)))
@@ -3371,19 +3396,42 @@
             && size(v.length) && text(v.summary);
     }
     function validate(task, raw, input) {
-        requireValue(object(raw) && Object.keys(raw).length === 1);
+        requireValue(object(raw), invalid + '（收到非对象）');
+        const topKeys = Object.keys(raw);
         if (task === 'world-blueprint:entry') {
-            requireValue(filled(raw.content));
+            requireValue(topKeys.length === 1 && topKeys[0] === 'content', invalid + '（顶层只允许 content 字段）');
+            requireValue(filled(raw.content), invalid + '（content 不能为空）');
             return { content: raw.content };
         }
         const count = input?.current?.count;
-        requireValue(task === 'world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length > 0 &&
-            raw.rows.length <= 12 && (count === undefined || raw.rows.length === count));
-        const rows = raw.rows.map((v) => {
-            requireValue(object(v) && Object.keys(v).every(key => specFields.includes(key)) && validSpec(v) &&
-                filled(v.comment) && v.comment.length <= 256 && filled(v.category) && v.category.length <= 256 &&
-                filled(v.summary) && v.summary.length <= 1000 && strings(v.keys) && v.keys.length <= 32 &&
-                v.keys.every(k => filled(k) && k.length <= 256));
+        requireValue(task === 'world-blueprint:outline' && topKeys.length === 1 && topKeys[0] === 'rows', invalid + '（顶层只允许 rows 字段）');
+        requireValue(Array.isArray(raw.rows) && raw.rows.length > 0 && raw.rows.length <= 12 &&
+            (count === undefined || raw.rows.length === count), invalid + '（rows 数量不符合要求）');
+        const rows = raw.rows.map((v, index) => {
+            const where = `第 ${index + 1} 行`;
+            requireValue(object(v), `${invalid}（${where}不是对象）`);
+            const extra = Object.keys(v).filter(key => !specFields.includes(key));
+            requireValue(!extra.length, `${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+            const bad = [];
+            if (!filled(v.category) || v.category.length > 256)
+                bad.push('category');
+            if (!filled(v.comment) || v.comment.length > 256)
+                bad.push('comment');
+            if (typeof v.constant !== 'boolean')
+                bad.push('constant');
+            if (!strings(v.keys) || v.keys.length > 32 || !v.keys.every(k => filled(k) && k.length <= 256))
+                bad.push('keys');
+            if (!position(v.position))
+                bad.push('position');
+            if (!Number.isSafeInteger(v.depth) || Number(v.depth) < 0)
+                bad.push('depth');
+            if (!Number.isSafeInteger(v.order))
+                bad.push('order');
+            if (!size(v.length))
+                bad.push('length');
+            if (!filled(v.summary) || v.summary.length > 1000)
+                bad.push('summary');
+            requireValue(!bad.length, `${invalid}（${where}字段无效：${bad.join('、')}）`);
             return v;
         });
         return { rows };
@@ -3441,11 +3489,8 @@
             references: references(list) };
         return { stable: app.TAWritingSourceSession.maskPins({ ...card ? { card: cardText(card) } : {}, reference }, list), list };
     }
-    function pauseBudget(report) {
-        throw Object.assign(Error(tr(report.reason)), { code: report.uncertainWindow ? 'budget-uncertain' : 'budget-exceeded' });
-    }
     function entryInput(fixed, slots, index, profileId, current) {
-        const info = app.NIJANModel.capabilities?.(profileId), tokenWindow = info?.manual || info?.context;
+        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
@@ -3488,50 +3533,22 @@
         }
         // Use a projected reference for pin masking only. Both dynamic fields
         // remain outside the cacheable reference in the actual request.
-        let priorEntries = [...chosen.values()].reverse();
-        for (;;) {
-            const tail = { priorEntries, current };
-            const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
-            const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:entry', input, { profileId });
-            if (!report || report.fits)
-                return input;
-            if (!priorEntries.length)
-                pauseBudget(report);
-            if (priorEntries.some(item => item.content)) {
-                const included = new Set(priorEntries.map(item => item.slot));
-                priorEntries = compact.filter(item => included.has(item.slot));
-            }
-            else
-                priorEntries = TAModelProviders.fewerPriorEntries(priorEntries);
-        }
+        const tail = { priorEntries: [...chosen.values()].reverse(), current };
+        return { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
     }
     async function outline(p, lib, signal = new AbortController().signal) {
         const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
         const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
-        for (let offset = 0; offset < slots.length;) {
+        for (let offset = 0; offset < slots.length; offset += 12) {
             signal.throwIfAborted();
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
-            for (;;) {
-                const report = app.NIJANModel.inspectRequestBudget?.('world-blueprint:outline', input, { profileId: p.profileId });
-                if (!report)
-                    break;
-                if (report.uncertainWindow && current.count > 3)
-                    current.count = TAModelProviders.outlineBatch(current.count, true);
-                else if (report.fits)
-                    break;
-                else if (current.count === 1)
-                    pauseBudget(report);
-                else
-                    current.count = TAModelProviders.outlineBatch(current.count);
-            }
             const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
             signal.throwIfAborted();
             const parsed = validate('world-blueprint:outline', raw, input);
             requireValue('rows' in parsed);
             changes.push(...parsed.rows);
-            offset += current.count;
         }
         checkOwner(p);
         requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
@@ -3702,8 +3719,7 @@
                     else
                         r.error = errorMessage(e);
                 }
-                if (connectionError(e) || p.owner !== owner() || object(e) &&
-                    (e.code === 'budget-exceeded' || e.code === 'budget-uncertain' || e.outcomeUnknown === true))
+                if (connectionError(e) || p.owner !== owner())
                     stop();
             }
             finally {
@@ -3971,8 +3987,6 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
-    ['暂未开放（重构中）','Temporarily unavailable (under revision)','一時停止中（改修中）','Временно недоступно (идёт доработка)','일시 중단 (개편 중)','ปิดชั่วคราว (กำลังปรับปรุง)'],
-    ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは現在改修中です。今後のバージョンで再開します。','Режим планирования дорабатывается и вернётся в одной из следующих версий.','설계도 모드를 개편 중입니다. 이후 버전에서 다시 제공할 예정입니다.','กำลังปรับปรุงโหมดแผนผัง และจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
     ['跳转到蓝图条目','Jump to a blueprint entry','設計図の項目へ移動','Перейти к статье плана','설계도 항목으로 이동','ไปยังรายการในแผนผัง'],
     ['勾选全部条目','Select all entries','全項目を選択','Выбрать все статьи','모든 항목 선택','เลือกทุกรายการ'],
@@ -4149,20 +4163,6 @@
       document.body.append(dialog);dialog.showModal();
     });
   }
-  let testEnabled=false;
-  const entries=new WeakMap();
-  function setupEntry(control){
-    if(!entries.has(control))entries.set(control,{label:control.textContent,busy:control.disabled});
-    const {label,busy}=entries.get(control);
-    control.disabled=busy || !testEnabled;
-    control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
-    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
-  }
-  // Document-local opt-in for the legacy UI suites, never persisted.
-  function setTestEnabled(enabled){
-    testEnabled=enabled===true;
-    document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
-  }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
       const {bookId,...options}=getOptions();
@@ -4173,11 +4173,10 @@
       root.TAAuthoringPresetsPanel.open({cardId,bookId,writingSelections,profileId});
     },false,busy);
     for(const control of [create,presets])control.setAttribute('aria-haspopup','dialog');
-    setupEntry(create);
     create.dataset.blueprintNew='';presets.dataset.openPresets='';host.append(create,presets);
   }
   function open(options={}){
-    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
+    if(document.querySelector('dialog.world-blueprint[open]'))return;
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
@@ -4831,5 +4830,5 @@
     if(restorable)offerRecovery();else start();
     return dialog;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
+  root.TAWorldBlueprintPanel={open,mountStudio};
 })(globalThis);

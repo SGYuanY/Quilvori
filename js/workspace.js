@@ -514,11 +514,13 @@
     }
 
     const textInputSel = 'input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select, [contenteditable=""], [contenteditable="true"]';
-    const interactiveSel = '.btn:not(:disabled), .nav-btn, .ws-icon-button, .ws-command-trigger, .qc-current-card, .pick, .entry, .persona-item, .theme-card, .collection-open, .gallery-open, .toast-action, .ws-settings-tabs > button, summary';
-    const spotlightSel = '.btn:not(:disabled), .paper, .toolbar, .qc-current-card, .persona-item, .theme-card, .entry, .qv-settings-card';
+    const interactiveSel = '.btn:not(:disabled), .nav-btn, .ws-icon-button, .ws-command-trigger, .qc-current-card, .pick, .entry, .persona-item, .persona-pick, .theme-card, .collection-open, .gallery-open, .toast-action, .ws-settings-tabs > button, .work-page-item, .trash-inspect, .file-overview-work, summary';
+    const spotlightSel = '.btn:not(:disabled), .paper, .toolbar, .qc-current-card, .pick, .entry, .persona-item, .persona-pick, .theme-card, .qv-settings-card, .check-tabs button, .ws-settings-tabs > button, .work-page-item, .trash-inspect, .file-overview-work, .ws-quick-instructions button, .qv-palette-card';
+    const rippleSel = '.btn:not(:disabled), .nav-btn, .pick, .entry, .persona-pick, .theme-card, .toast-action, .check-tabs button, .ws-settings-tabs > button, .fold-name, .qv-palette-card, .rail-char, .collection-filters button, .work-page-item, .ws-quick-instructions button, .ws-icon-button';
     const palette = ['#ffd479', '#ff9ec4', '#c79cff', '#70e0d2'];
 
     let tx = -200, ty = -200, cx = -200, cy = -200, cursorRaf = 0, cursorSeen = false, lastMote = 0;
+    let spotEl = null, spotX = 0, spotY = 0, spotRaf = 0;
     const isGentle = () => document.documentElement.dataset.motion === 'gentle';
 
     const tickCursor = () => {
@@ -529,6 +531,16 @@
       cursorHalo.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0)`;
       if (Math.abs(tx - cx) > 0.35 || Math.abs(ty - cy) > 0.35) {
         cursorRaf = requestAnimationFrame(tickCursor);
+      }
+    };
+
+    const flushSpot = () => {
+      spotRaf = 0;
+      if (!spotEl || !spotEl.isConnected || isMotionDisabled()) return;
+      const r = spotEl.getBoundingClientRect();
+      if (r.width && r.height) {
+        spotEl.style.setProperty('--qv-bx', `${(spotX - r.left).toFixed(0)}px`);
+        spotEl.style.setProperty('--qv-by', `${(spotY - r.top).toFixed(0)}px`);
       }
     };
 
@@ -549,11 +561,10 @@
 
       const spot = event.target?.closest?.(spotlightSel);
       if (spot) {
-        const r = spot.getBoundingClientRect();
-        if (r.width && r.height) {
-          spot.style.setProperty('--qv-bx', `${(event.clientX - r.left).toFixed(0)}px`);
-          spot.style.setProperty('--qv-by', `${(event.clientY - r.top).toFixed(0)}px`);
-        }
+        spotEl = spot;
+        spotX = event.clientX;
+        spotY = event.clientY;
+        if (!spotRaf) spotRaf = requestAnimationFrame(flushSpot);
       }
 
       if (!overText && !isGentle() && fxLayer.childElementCount < 28) {
@@ -574,7 +585,7 @@
       }
     }, { passive: true });
 
-    document.addEventListener('pointerleave', () => cursorHalo.classList.remove('is-visible'));
+    document.addEventListener('pointerleave', () => { cursorHalo.classList.remove('is-visible'); spotEl = null; });
 
     document.addEventListener('pointerdown', (event) => {
       if (!event.isTrusted || event.button !== 0 || isMotionDisabled()) return;
@@ -608,10 +619,12 @@
         }
       }
 
-      const target = event.target.closest('.btn:not(:disabled), .nav-btn, .pick, .toast-action, .check-tabs button, .ws-settings-tabs > button, .fold-name, .qv-palette-card, .rail-char');
+      const target = event.target?.closest?.(rippleSel);
       if (!target || target.disabled) return;
       const rect = target.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
+      target.style.setProperty('--qv-bx', `${(event.clientX - rect.left).toFixed(0)}px`);
+      target.style.setProperty('--qv-by', `${(event.clientY - rect.top).toFixed(0)}px`);
       const size = Math.max(rect.width, rect.height) * 1.45;
       const ripple = document.createElement('span');
       ripple.className = 'qv-ripple';
@@ -624,6 +637,14 @@
       const cleanup = () => ripple.remove();
       ripple.addEventListener('animationend', cleanup, { once: true });
       setTimeout(cleanup, 620);
+      if (!isGentle() && target.matches('.btn-primary, .qv-copilot-trigger')) {
+        target.classList.remove('qv-btn-echo');
+        void target.offsetWidth;
+        target.classList.add('qv-btn-echo');
+        const clearEcho = () => target.classList.remove('qv-btn-echo');
+        target.addEventListener('animationend', clearEcho, { once: true });
+        setTimeout(clearEcho, 520);
+      }
     }, { passive: true });
   }
 
