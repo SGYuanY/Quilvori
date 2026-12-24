@@ -367,12 +367,17 @@
       const file = given || await UI.pickFile('.json,application/json');
       if (!file) return;
       try {
-        const {book:created} = await root.TAFolderImport.importDocument('world',file);
+        const {book:created,cancelled,reused}=await root.TAFolderImport.importDocument('world',file);
+        if(cancelled)return;
+        if(reused){
+          await root.TASearch.open({kind:'book',id:created.id,field:'name',selectOnly:true});
+          UI.toast(UI.t('已打开库中已有作品'),{kind:'success'});return;
+        }
         UI.state.sel.book = UI.state.bookImportId = created.id;
         UI.toast(UI.t('世界书')+' · '+created.entries.length+' '+UI.t('条'),{kind:'success'});
         UI.renderStage();
       } catch (error) {
-        UI.toast(error.message);
+        UI.toast(UI.t(error.message));
       }
     }
   }
