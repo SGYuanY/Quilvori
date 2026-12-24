@@ -363,6 +363,44 @@ test('Stage 0: validation errors report exact failing field details instead of o
   assert.throws(() => env.TAWorldBlueprint.validate('world-blueprint:outline', {
     rows: [{category: '组', comment: '名', constant: false, keys: ['词'], position: 'bad_pos', depth: 4, order: 100, length: 'standard', summary: '提要'}],
   }), /第 1 行字段无效：position/);
+
+  // Localized UI collection maps detailed validation diagnostics back to their 6-language base phrases.
+  const localizedEnv = {
+    TAI18n: {
+      t(key) {
+        return {
+          '世界书条目缺少条目名或正文。': 'A world book entry is missing its title or text.',
+          '世界书含有无法识别的字段。': 'The world book contains an unrecognized field.',
+          '模型返回了该模块不支持的字段。': 'The response contains a field this module does not support.',
+          '世界书': 'World book',
+        }[key] || key;
+      },
+    },
+    TAFormats: env.TAFormats,
+    TAJsonRecovery: env.TAJsonRecovery,
+    NIJANAI: env.NIJANAI,
+  };
+  vm.runInNewContext(read('js/creation-output.js'), localizedEnv);
+  const brokenEntry = localizedEnv.NIJANCreationOutput.collect(
+    JSON.stringify({world: {name: 'Broken', entries: [{comment: 'Missing text'}]}}),
+    'world',
+  );
+  assert.equal(brokenEntry.errors.world, 'A world book entry is missing its title or text.');
+  // Also verify zh fallback maps detailed diagnostic to canonical base phrase.
+  const zhEnv = {
+    TAI18n: {t: (key) => key},
+    TAFormats: env.TAFormats,
+    TAJsonRecovery: env.TAJsonRecovery,
+    NIJANAI: env.NIJANAI,
+  };
+  vm.runInNewContext(read('js/creation-output.js'), zhEnv);
+  assert.equal(
+    zhEnv.NIJANCreationOutput.collect(
+      JSON.stringify({world: {name: 'Broken', entries: [{comment: 'Missing text'}]}}),
+      'world',
+    ).errors.world,
+    '世界书条目缺少条目名或正文。',
+  );
 });
 
 test('Stage 0: non-negotiable safety and data integrity guardrails remain strictly enforced', async () => {

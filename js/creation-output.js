@@ -10,6 +10,12 @@
     const fields={...root.NIJANAI.CARD_FIELDS,...root.NIJANAI.ENTRY_FIELDS};
     const label=Object.values(fields).find(value=>error.message===value+'的格式不正确。');
     if(label && root.TAI18n)return root.TAI18n.t('work.invalidField',{field:tr(label)});
+    const known=[
+      '世界书条目缺少条目名或正文。',
+      '世界书含有无法识别的字段。',
+      '模型返回了该模块不支持的字段。',
+    ].find(key=>error.message===key || error.message.startsWith(key.slice(0,-1)+'（') || error.message.startsWith(key.slice(0,-1)+'：'));
+    if(known)return tr(known);
     return tr(error.message);
   }
 
