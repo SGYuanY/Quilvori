@@ -96,6 +96,135 @@ test('single retry transmits only the live permitted fields and revalidates scop
   assert.throws(()=>retry(selected,selected.result.omittedDetails[0],manuscripts(null,['00'])),/pair.stale/);
 });
 
+test('add-only retry sends the cited entry without granting edits or deletions to it',async()=>{
+  const {core,ai,lib,plan,retry,manuscripts,model,calls,replies,book}=setup();
+  const onlyAdd={cardFields:[],entryIds:[],allowAddEntries:true};
+  const draft=suggestion('New bell',{addEntries:[{comment:'Bell',content:''}]});
+  const p=plan(report(suggestion('Keep'),draft),manuscripts(onlyAdd)),[d]=p.result.omittedDetails;
+  assert.equal(d.reason,'pair.invalidValue');assert.equal(d.retry?.allowAddEntries,true);
+  assert.deepEqual(plain(d.retry.sources),[{...entry,id:0}]);
+  const narrow=retry(p,d,manuscripts(onlyAdd));
+  const corrected={...draft,addEntries:[{comment:'Bell',content:'Ring at low tide.'}]};
+  replies.push(report(corrected));
+  const result=await model.runTask('pair-review',narrow);
+  const sent=JSON.parse(calls[0].messages.at(-1).content);
+  assert.deepEqual(sent.writeScope,onlyAdd);assert.deepEqual(sent.card,{id:0});
+  assert.deepEqual(sent.book.entries,[{id:0,content:'Low tide.'}]);
+  assert.deepEqual(sent.rewrite.changes,[]);assert.deepEqual(sent.rewrite.deleteEntries,[]);
+  assert.doesNotMatch(JSON.stringify(sent),/Private|Unrelated|day shift/);
+  const forbidden={...corrected,changes:fixed.changes,deleteEntries:[{id:'0',reason:'Remove'}]};
+  const skipped=core.mergeOmitted(p,plan(report(forbidden),narrow),d);
+  assert.deepEqual(plain(skipped.result.scopeSkipped.map(hit=>hit.action)),['set','delete-entry']);
+  assert.equal(skipped.operations.length,0);assert.equal(skipped.result.omittedDetails[0],d);
+  const merged=core.mergeOmitted(p,plan(result,narrow),d);
+  assert.equal(merged.result.omitted.length,0);assert.equal(merged.operations.length,1);
+  assert.equal(merged.operations[0].kind,'add-entry');
+  const before=plain(book),receipt=ai.commit(lib,merged);
+  assert.equal(book.entries.at(-1).comment,'Bell');ai.undo(lib,receipt,merged);assert.deepEqual(plain(book),before);
+});
+
+test('a card-only retry preserves read-only book and entry evidence and detects stale sources',()=>{
+  const {core,plan,retry,manuscripts,book,dock,lib,ai}=setup();
+  book.description='Harbor rules.';
+  const onlyCard={cardFields:['description'],entryIds:[],allowAddEntries:false};
+  const header={target:'book',id:0,field:'description',quote:'Harbor rules'};
+  const corrected={...good,sources:[quote,header]};
+  const p=plan(report(suggestion('Keep'),{...good,sources:[...bad.sources,header]}),manuscripts(onlyCard));
+  const [d]=p.result.omittedDetails,narrow=retry(p,d,manuscripts(onlyCard));
+  assert.deepEqual(plain(d.retry.sources),[{...entry,id:0},{target:'book',id:'0',field:'description'}]);
+  assert.deepEqual(plain(narrow.writeScope),onlyCard);
+  assert.deepEqual(plain(narrow.book.entries),[{id:0,content:dock.content}]);
+  assert.equal(narrow.book.description,book.description);assert.equal(narrow.book.name,undefined);
+  assert.deepEqual(plain(narrow.rewrite.changes.map(c=>c.target)),['character']);
+  const blocked=plan(report({...corrected,changes:[...fixed.changes,{...header,value:'Other'}]}),narrow);
+  assert.equal(blocked.operations.length,0);assert.equal(blocked.result.scopeSkipped.length,2);
+  const merged=core.mergeOmitted(p,plan(report(corrected),narrow),d);
+  assert.equal(merged.result.omitted.length,0);assert.equal(merged.operations[0].after,'Evening shift.');
+  book.description='Handwritten';
+  assert.throws(()=>plan(report(corrected),narrow),/pair.stale/);
+  assert.throws(()=>ai.commit(lib,merged),/pair.stale/);
+  book.description=narrow.book.description;book.entries.shift();
+  assert.throws(()=>plan(report(corrected),narrow),/pair.stale/);
+  assert.equal(p.operations.length,0);
+});
+
+test('locked sources remain citable for advice and revisions, including locks added after review',()=>{
+  const {actor,dock,core,plan,manuscripts,retry}=setup();
+  actor.lockedFields=['description','tags'];dock.locked=true;
+  const sources=[...good.sources,quote],broken=[{...card,quote:'Missing'},quote];
+  const p=plan(report(suggestion('Keep'),suggestion('Check',{sources:broken})),{...manuscripts(),intent:'advice'});
+  const [d]=p.result.omittedDetails;
+  assert.ok(d.retry);
+  const narrow=retry(p,d);
+  assert.deepEqual(plain(narrow.lockedCardFields),['description']);assert.deepEqual(plain(narrow.lockedEntryIds),[0]);
+  assert.deepEqual(plain(narrow.card),{id:0,description:actor.description});
+  assert.deepEqual(plain(narrow.book.entries),[{id:0,content:dock.content}]);
+  const merged=core.mergeOmitted(p,plan(report(suggestion('Cited',{sources})),narrow),d);
+  assert.equal(merged.result.omitted.length,0);assert.equal(merged.operations.length,0);
+  assert.throws(()=>plan(report(good),narrow),/pair.adviceOnly/);
+
+  delete actor.lockedFields;delete dock.locked;
+  const onlyEntry={cardFields:[],entryIds:['0'],allowAddEntries:false};
+  const revision=plan(report(suggestion('Keep'),{...fixed,sources:broken}),manuscripts(onlyEntry));
+  const [failure]=revision.result.omittedDetails;
+  actor.lockedFields=['description'];
+  const request=retry(revision,failure,manuscripts(onlyEntry));
+  assert.deepEqual(plain(request.lockedCardFields),['description']);
+  assert.deepEqual(plain(request.writeScope),{...onlyEntry,entryIds:[0]});
+  assert.equal(request.card.description,actor.description);
+  const next=core.mergeOmitted(revision,plan(report({...fixed,sources}),request),failure);
+  assert.equal(next.operations[0].entryId,0);assert.equal(next.result.omitted.length,0);
+  actor.description='Later edit';
+  assert.throws(()=>plan(report({...fixed,sources}),request),/pair.stale/);
+});
+
+test('read-only citations stay inside the selected advice, reviewed entries and rewrite sources',()=>{
+  const {plan,core,manuscripts,retry,actor}=setup();
+  actor.lockedFields=['description'];
+  const change={...card,field:'scenario',value:'Rain'};
+  const item=suggestion('Weather',{sources:[{...card,quote:'Missing'},quote,{...quote,id:'00'}],changes:[change]});
+  const context={...manuscripts(null,[0]),selectedAdvice:[{sources:[...good.sources,change]}]};
+  const p=plan(report(suggestion('Keep'),item),context),[d]=p.result.omittedDetails;
+  assert.deepEqual(plain(d.retry.sources),[{...card,id:0}]);
+  const narrow=retry(p,d);
+  assert.deepEqual(plain(narrow.book.entries),[]);
+  const blocked=plan(report({...good,sources:good.sources}),narrow);
+  assert.equal(blocked.result.lockedSkipped[0].field,'description');
+  assert.equal(core.mergeOmitted(p,blocked,d).operations.length,0);
+  assert.throws(()=>plan(report({...item,sources:[quote]}),narrow),/pair.outside/);
+  const allowed=plan(report({...item,sources:good.sources}),narrow);
+  assert.equal(core.mergeOmitted(p,allowed,d).operations[0].field,'scenario');
+});
+
+test('a locked suggestion permits citing its field to revise another field or add an entry',()=>{
+  const {plan,core,retry}=setup();
+  const change={...card,field:'scenario',value:'Rain'};
+  for(const ops of [{changes:[change]},{addEntries:[{comment:'Signal',content:'Change at dusk.'}]}]){
+    const item=suggestion('Next',{sources:[{...card,quote:'Wrong shift'}],...ops});
+    const p=plan(report(good,item)),[d]=p.result.omittedDetails;
+    p.lockedAdvice=[0];
+    const narrow=retry(p,d);
+    assert.equal(narrow.card.description,'A day shift.');
+    assert.deepEqual(plain(narrow.rewrite.changes.map(c=>c.field)),ops.changes?['scenario']:[]);
+    assert.throws(()=>plan(report(good),narrow),/pair.outside/);
+    const fresh=plan(report({...item,sources:good.sources}),narrow);
+    const merged=core.mergeOmitted(p,fresh,d);
+    assert.equal(merged.result.omitted.length,0);assert.equal(merged.operations[0],p.operations[0]);
+    assert.equal(merged.lockedAdvice,p.lockedAdvice);assert.equal(merged.operations[1].adviceIndex,1);
+    assert.equal(merged.operations[1].kind,ops.changes?'set':'add-entry');
+  }
+});
+
+test('locked advice still excludes a competing topic or a direct write to the reserved field',()=>{
+  const {plan,manuscripts,retry}=setup();
+  for(const intent of ['advice','revise']){
+    const changes=intent==='advice'?[]:good.changes;
+    const p=plan(report({...good,changes},{...good,changes,sources:[{...card,quote:'Missing'}]}),{...manuscripts(),intent});
+    p.lockedAdvice=[0];
+    assert.throws(()=>retry(p,p.result.omittedDetails[0]),/锁定的建议受到保护/);
+  }
+});
+
 test('pair merge appends operations and citations, preserves earlier keys, choices and both undo receipts',()=>{
   const {lib,ai,core,plan,retry,actor,dock,manuscripts}=setup();
   const p=plan(report(good,bad,suggestion('Bad name',{changes:[{...card,field:'name',value:3}]})),manuscripts(null,['0']));
@@ -346,6 +475,27 @@ test('edit retry checks current text, deletion, lock, selection and explicit cle
   dock.locked=true;reject(/只读锁/);delete dock.locked;
   dock.content='Manual';reject(/原稿已改变/);dock.content='Low tide.';
   book.entries.shift();reject(/原稿已改变/);
+});
+
+test('edit omissions show the selection error once and keep new lock or stale warnings separate',()=>{
+  const {env,ai,lib,actor,edit}=setup();
+  env.TAUI={state:{lib},t:key=>key};
+  env.document={createElement:tag=>({tag,dataset:{},children:[],append(...items){this.children.push(...items);}})};
+  const selection={id:'0',field:'description',start:2,end:5,text:'day'};
+  const p=ai.proposal(lib,'edit',{changes:[cardEdit({description:'A dusk shift.',scenario:'Rain'})]},{...edit(),selection});
+  const messages=plan=>{
+    const host=env.document.createElement('section');host.querySelector=()=>null;
+    env.TAPairReviewPanel.editOmissions(host,plan,{retry(){}});
+    const row=host.children[0].children.find(el=>el.tag==='ul').children[0];
+    return row.children.filter(el=>el.tag!=='strong').map(el=>[el.tag,el.textContent]);
+  };
+  assert.deepEqual(messages(p),[['p','模型修改了选中文字以外的栏位。']]);
+  const partial=ai.proposal(lib,'edit',{changes:[cardEdit({description:'A dusk shift.',scenario:''})]},edit());
+  const original=['p',partial.omitted[0].reason];
+  actor.lockedFields=['scenario'];
+  assert.deepEqual(messages(partial),[original,['small','只读锁已开启']]);
+  delete actor.lockedFields;actor.scenario='Handwritten';
+  assert.deepEqual(messages(partial),[original,['small','请求期间原稿已改变，请重新生成建议。']]);
 });
 
 test('semantic continuation still rejects bad edit deltas and draft refinement reports excluded fields',()=>{

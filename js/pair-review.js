@@ -417,8 +417,6 @@ function createQuilvoriPairReview() {
         const item = record(raw) ? raw : {}, targetSummary = [];
         const allowed = new Map(), edits = new Map(), deletes = new Map();
         const scope = request?.rewrite;
-        const canUse = (a) => request && writable(request.writeScope, a) && !lockedTarget(request, a) &&
-            (!scope || scope.sources.some(s => fieldKey(s) === fieldKey(a)));
         function describe(a) {
             if (targetSummary.length < 4 && !targetSummary.some(other => fieldKey(other) === fieldKey(a)))
                 targetSummary.push(a);
@@ -446,14 +444,15 @@ function createQuilvoriPairReview() {
                 if (!address)
                     continue;
                 describe(address);
-                if (!canUse(address))
-                    continue;
                 const id = fieldKey(address);
+                if (!request || (scope && !scope.sources.some(s => fieldKey(s) === id)))
+                    continue;
+                // A retry may cite visible evidence even when it cannot change that field.
                 if (key === 'sources') {
                     if (!selected || selected.has(id))
                         allowed.set(id, address);
                 }
-                else if (request?.intent === 'revise') {
+                else if (request.intent === 'revise' && writable(request.writeScope, address) && !lockedTarget(request, address)) {
                     if (remove) {
                         if (scope && !app.TAStore.byId(scope.deleteEntries, address.id))
                             continue;
@@ -609,30 +608,36 @@ function createQuilvoriPairReview() {
         const used = [...prior.kept, ...prior.suggestions.flatMap(s => s.operations)];
         const blocked = (a, list, remove = false) => list.some(op => op.target === a.target &&
             app.TAStore.sameId(a.id, op.id) && (remove || op.kind !== 'set' || op.field === a.field));
-        function address(a) {
+        function readable(a) {
             const hit = resolveAddress(a, lookup);
             requireValue(hit && (a.target !== 'entry' || pair.entryIds === null ||
                 pair.entryIds.some(id => app.TAStore.sameId(id, a.id))), 'pair.stale');
+            return hit;
+        }
+        function writableAddress(a) {
+            const hit = readable(a);
             requireValue(writable(input.writeScope, a) && !lockedTarget(input, a), 'pair.outside');
             return hit;
         }
         const sources = new Map();
         const include = (a) => sources.set(fieldKey(a), a);
+        // As in conflictsWithLock, citations identify the topic only for advice without writes.
+        const hasWrites = retry.changes.length > 0 || retry.deleteEntryIds.length > 0 || retry.allowAddEntries;
         for (const raw of retry.sources) {
-            const hit = address(raw);
-            if (!blocked(hit.address, locked))
+            const hit = readable(raw);
+            if (hasWrites || !blocked(hit.address, locked))
                 include(hit.address);
         }
         const canCite = sources.size > 0;
         const changes = retry.changes.map(raw => {
-            const hit = address(raw), a = hit.address;
+            const hit = writableAddress(raw), a = hit.address;
             requireValue(!blocked(a, locked), '锁定的建议受到保护');
             requireValue(!blocked(a, used), 'pair.outside');
             include(a);
             return { ...a, value: app.structuredClone(hit.row[a.field] ?? (arrayFields.has(a.field) ? [] : '')) };
         });
         const deleteEntries = retry.deleteEntryIds.map(id => {
-            const a = address({ target: 'entry', id, field: 'content' }).address;
+            const a = writableAddress({ target: 'entry', id, field: 'content' }).address;
             requireValue(!blocked(a, locked, true), '锁定的建议受到保护');
             requireValue(!blocked(a, used, true), 'pair.outside');
             for (const field of fields.entry)
@@ -642,8 +647,7 @@ function createQuilvoriPairReview() {
         const additions = retry.allowAddEntries && canCite && input.book && (!input.writeScope || input.writeScope.allowAddEntries)
             ? retry.addCount : 0;
         requireValue(sources.size, locked.length ? '锁定的建议受到保护' : 'pair.outside');
-        requireValue(pair.intent === 'advice' || changes.length || deleteEntries.length || additions ||
-            (!retry.changes.length && !retry.deleteEntryIds.length && !retry.allowAddEntries), 'pair.outside');
+        requireValue(pair.intent === 'advice' || changes.length || deleteEntries.length || additions || !hasWrites, 'pair.outside');
         const scope = { index: plan.result.suggestions.length, title: detail.title, advice: detail.advice,
             sources: [...sources.values()], changes, deleteEntries, addEntries: Array.from({ length: additions }, (_, i) => ({ slot: i + 1 })),
             retry: { number: detail.number, reason: detail.reason } };
@@ -1767,7 +1771,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
           root.NIJANAI.retryEditOmission(ui().state.lib,plan,item);
           retryButton(row,'只补写这一项','edit',number,disabled,()=>retry(item));
         }catch(error){
-          if(error.message!=='pair.outside')row.append(node('small',tr(error.message),'help'));
+          if(error.message!=='pair.outside' && error.message!==reason)row.append(node('small',tr(error.message),'help'));
         }
       }
       list.append(row);

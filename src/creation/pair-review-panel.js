@@ -375,7 +375,7 @@
           root.NIJANAI.retryEditOmission(ui().state.lib,plan,item);
           retryButton(row,'只补写这一项','edit',number,disabled,()=>retry(item));
         }catch(error){
-          if(error.message!=='pair.outside')row.append(node('small',tr(error.message),'help'));
+          if(error.message!=='pair.outside' && error.message!==reason)row.append(node('small',tr(error.message),'help'));
         }
       }
       list.append(row);
