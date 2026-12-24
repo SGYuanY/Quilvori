@@ -30,11 +30,36 @@
   }
   // Our exporters fill optional native defaults. Compare their actual output
   // instead of ignoring any of the incoming author's metadata or extensions.
-  function exportedCardSignature(card,lookup) {
+  function matchesCardExport(card,lookup,key,png=false) {
     const formats=root.TAFormats,book=lookup(bookId(card));
-    const exported=formats.cardToCharacter(formats.characterToCard(card,book));
+    if(png && card.stMetadata?.pngAlternate?.keyword==='ccv3'){
+      // Sync can select V2 and patch the original file without adding defaults.
+      // Restore the reader's V3-first order before checking either wire form.
+      const {pngAlternate,...v2}=card.stMetadata;
+      card={...card,stMetadata:{...pngAlternate,pngAlternate:{keyword:'chara',...v2}}};
+      if(signature(card,lookup)===key)return true;
+    }
+    const primary=formats.characterToCard(card,book),alternate=png && card.stMetadata?.pngAlternate;
+    let exported;
+    if(alternate){
+      // Mirror makeCardPng with the same draft and each edition's own metadata.
+      const v2=formats.characterToCard({...card,stMetadata:alternate},book);
+      for(const [data,version] of [[v2,'2'],[primary,'3']]){
+        const spec='chara_card_v'+version;
+        if(data.spec!==spec)Object.assign(data,{spec,spec_version:version+'.0'});
+      }
+      exported=readCardEditions(primary,formats.cardToCharacter(v2));
+    }else exported=formats.cardToCharacter(primary);
     const companion=exported.book && formats.worldInfoToBook(exported.book,'',true);
-    return signature(exported,()=>companion);
+    const matches=()=>signature(exported,()=>companion)===key;
+    if(matches())return true;
+    // Desktop quick export removes the generated empty prompt from both
+    // blocks. Never discard a prompt supplied by either original edition.
+    if(!alternate || Object.hasOwn(card.stMetadata.extensions || {},'depth_prompt') ||
+        Object.hasOwn(alternate.extensions || {},'depth_prompt'))return false;
+    delete exported.stMetadata.extensions.depth_prompt;
+    delete exported.stMetadata.pngAlternate.extensions.depth_prompt;
+    return matches();
   }
   function matchesBookExport(local,key,standalone=null) {
     const formats=root.TAFormats;
@@ -82,7 +107,15 @@
     const label=tr(key,{count});
     return label===key ? String(count) : label;
   }
-  function parseCard(file, bytes) {
+  function readCardEditions(primary,older) {
+    const card=root.TAFormats.cardToCharacter(primary);
+    if(older){
+      card.stMetadata.pngAlternate={keyword:'chara',...older.stMetadata};
+      if(!card.source && older.source)card.source=older.source;
+    }
+    return card;
+  }
+  function parseCard(file, bytes, includeOlder=false) {
     const png = /\.png$/i.test(file.name);
     const v3 = png && root.TAPng.readChara(bytes,'ccv3');
     const v2 = png && root.TAPng.readChara(bytes,'chara');
@@ -94,16 +127,34 @@
     const data = plainObject(wrapped?.data) ? wrapped.data : wrapped;
     if (!plainObject(data) || !['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example'].some((key) => typeof data[key] === 'string')) throw new Error('这个文件不是角色卡。');
     if (data.entries && !data.character_book && !wrapped.spec?.startsWith?.('chara_card_')) throw new Error('这个文件不是角色卡。');
-    const card = root.TAFormats.cardToCharacter(wrapped);
-    if (v3 && v2) {
-      // The gallery can replace the original PNG with a JPEG thumbnail.
-      // Keep the other edition's native metadata with the work, not its pixels.
-      const older = root.TAFormats.cardToCharacter(JSON.parse(v2));
-      card.stMetadata.pngAlternate = {keyword:'chara',...older.stMetadata};
-      if (!card.source && older.source) card.source = older.source;
-    }
+    const older=v3 && v2 ? root.TAFormats.cardToCharacter(JSON.parse(v2)) : null;
+    const card=readCardEditions(wrapped,older);
     card.name = String(card.name || file.name.replace(/\.(png|json)$/i, '')).trim();
-    return { card, png };
+    return includeOlder ? {card,png,older} : {card,png};
+  }
+  async function parseImportCard(file,bytes) {
+    const {card,png,older}=parseCard(file,bytes,true);
+    if(older){
+      // The editor writes the same manuscript into both blocks. A V2-only
+      // edit is absent from stMetadata, so fingerprint just the differences
+      // without retaining a second manuscript or changing aligned legacy keys.
+      const differences={};
+      for(const key of [...cardFields,'source']){
+        if(!root.TAStore.sameValue(card[key],older[key]))differences[key]=older[key] ?? null;
+      }
+      if(!root.TAStore.sameValue(card.book,older.book)){
+        // Compare companion content with the same ID rules as the primary.
+        const content=book=>book && bookContentSignature(root.TAFormats.worldInfoToBook(book,'',true));
+        try{
+          const other=content(older.book);
+          if(other!==content(card.book))differences.book=other;
+        }catch{differences.book=older.book;} // A malformed companion must not mask the readable card.
+      }
+      if(Object.keys(differences).length){
+        card.stMetadata.pngAlternate.contentHash=await textDigest(JSON.stringify(stable(differences)));
+      }
+    }
+    return {card,png};
   }
   function makeBook(spec, fallback, fromCharacterBook=false) {
     if (!spec || typeof spec !== 'object') throw new Error('这个文件没有世界书条目。');
@@ -161,7 +212,7 @@
       const ui=root.TAUI,store=root.TAStore,bytes=new Uint8Array(await file.arrayBuffer());
       let card,book,portraitHash,avatarOmitted=false;
       if(kind==='character'){
-        const parsed=parseCard(file,bytes);
+        const parsed=await parseImportCard(file,bytes);
         card=newCard(parsed.card);
         if(card.book)book=embeddedFrom(card,ui.state.lib);
         delete card.book;
@@ -186,7 +237,7 @@
         for(const row of lib[collection]){
           if(name && !namesake && name===normalizedName(row.name))namesake=row;
           if(row.name!==incoming.name)continue;
-          const matches=card ? signature(row,lookup)===key || exportedCardSignature(row,lookup)===key :
+          const matches=card ? signature(row,lookup)===key || matchesCardExport(row,lookup,key,!!portraitHash) :
             bookContentSignature(row)===key || matchesBookExport(row,key,book) || matchesBookExport(row,key);
           if(!matches)continue;
           if(portraitHash && !await matchesPortrait(row,store.byId(lib.assets,row.avatarAssetId),portraitHash,thumb))continue;
@@ -375,7 +426,7 @@
         return previous;
       }
 
-      const {card:partial}=parseCard(file,bytes);
+      const {card:partial}=await parseImportCard(file,bytes);
       let embedded;
       if(partial.book!=null){
         try{embedded=embeddedFrom(partial,library);}
@@ -404,7 +455,7 @@
       const priorText=priorCard && hashes.has(previous.textHash);
       const exportMatches=new Set();
       for(const candidate of byName.get(partial.name) || []){
-        if(!candidates.has(candidate) && exportedCardSignature(candidate,lookup)===textKey){
+        if(!candidates.has(candidate) && matchesCardExport(candidate,lookup,textKey,png)){
           candidates.add(candidate);exportMatches.add(candidate);
         }
       }
@@ -421,12 +472,13 @@
       }else card=candidates.has(priorCard)?priorCard:candidates.values().next().value;
 
       const receipt={hash,textHash,kind:'cards',...(png && {portraitHash})};
-      if(!card && review && priorCard && !sameFile){
+      if(!card && review && priorCard){
         const current=await textDigest(signature(priorCard,lookup));
         const baseline=previous.localHash || previous.textHash || priorCard.folderTextHash;
-        const edited=!!baseline && baseline!==current && baseline!==await textDigest(legacyCardSignature(priorCard));
+        // A byte-identical legacy PNG reaches review only if the local portrait no longer matches.
+        const edited=sameFile || !!baseline && baseline!==current && baseline!==await textDigest(legacyCardSignature(priorCard));
         const bookChanged=!!embedded!==!!priorBook || !!embedded && bookContentSignature(embedded)!==bookContentSignature(priorBook);
-        const changeKind=png && (priorText || candidates.has(priorCard))?'portrait':bookChanged?'book':'content';
+        const changeKind=png && (sameFile || priorText || candidates.has(priorCard))?'portrait':bookChanged?'book':'content';
         queueChange(pending,report,file,priorCard,changeKind,edited,
           {card:partial,book:embedded,receipt,avatar:png?await prepareAvatar():null});
         return null;

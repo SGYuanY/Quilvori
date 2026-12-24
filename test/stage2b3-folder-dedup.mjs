@@ -122,6 +122,140 @@ test('native exports scanned at new paths match local works without ignoring met
   assert.equal(split.library.worldBooks.length,1);
 });
 
+async function dualPng(keyword='chara'){
+  const f=fixture(),{env,scan,store,ui,png}=f,key='cards/pilot.png';
+  const versions={chara:card(),ccv3:{...card(),spec:'chara_card_v3'}};
+  versions.chara.data.extensions.quilvori_source=source('Pilot');
+  versions.chara.data.extensions.vendor.title='V2';
+  versions.ccv3.data.extensions.vendor.title='V3';
+  const original=env.TAPng.writeCardVariants(png(card(),true),versions);
+  const {library}=await scan(store.emptyLibrary(),{[key]:original});
+  const [actor]=library.characters,[book]=library.worldBooks;
+  if(keyword==='ccv3'){
+    // Selecting V2 in sync makes the V3 block the alternate edition.
+    const {pngAlternate, ...v3}=actor.stMetadata;
+    const {keyword:ignored, ...v2}=pngAlternate;
+    actor.stMetadata={...v2,pngAlternate:{keyword,...v3}};
+    delete actor.stMetadata.pngAlternate.header.spec;
+  }
+  actor.description='Edited locally';
+  book.entries[0].content='Changed harbor';
+  ui.state.lib=library;
+  ui.assetById=id=>store.byId(library.assets,id);
+  env.TAWorkEditorTools={};env.TACollectionControls={};
+  env.TAPortraitImage={read:async url=>({png:Uint8Array.from(Buffer.from(url.split(',')[1],'base64'))})};
+  vm.runInContext(read('js/character-editor.js'),env,{filename:'character-editor'});
+  const exported=await env.TACharacterEditor.makeCardPng(actor,book);
+  return {...f,key,library,actor,book,exported};
+}
+
+for(const keyword of ['chara','ccv3'])test('editor dual PNG with '+keyword+' alternate matches both import paths after local edits',async()=>{
+  const {api,env,scan,library,key,exported,actor,book,formats,prompts,saves}=await dualPng(keyword);
+  const versions=env.TAPng.cardVariants(exported);
+  assert.equal(versions.chara.data.extensions.vendor.title,'V2');
+  assert.equal(versions.ccv3.data.extensions.vendor.title,'V3');
+  assert.equal(versions.ccv3.data.character_book.entries[0].content,'Changed harbor');
+  assert.equal(actor.source.author.name,'Pilot');
+  const before=plain(library);
+  for(const options of [reviewed,{}]){
+    const {report,library:next}=await scan(library,{[key]:exported},options);
+    assert.deepEqual([report.unchanged,report.pendingChanges.length,report.cards,report.books,report.failed.length],[1,0,0,0,0]);
+    const receipt=next.settings.folderImports[key];
+    assert.equal(receipt.id,actor.id);assert.equal(receipt.hash,createHash('sha256').update(exported).digest('hex'));
+    assert.deepEqual(plain(next.characters),before.characters);assert.deepEqual(plain(next.worldBooks),before.worldBooks);
+  }
+  const existing=await api.importDocument('character',file(exported,'pilot.png'));
+  assert.equal(existing.reused,true);assert.equal(existing.card.id,actor.id);
+  assert.equal(prompts.at(-1).title,'库中已有相同内容');
+  await api.importDocument('character',file(formats.characterToCard(actor,book)));
+  assert.equal(prompts.at(-1).title,'库中已有相同内容');
+  assert.equal(saves.length,0);assert.deepEqual(plain(library),before);
+});
+
+test('in-place V2 sync matches a sparse dual PNG without adding editor export defaults',async()=>{
+  const {api,env,store,scan,png,ui,prompts,formats}=fixture(),key='cards/pilot.png';
+  for(const name of ['world-sync','card-sync'])vm.runInContext(read('js/'+name+'.js'),env,{filename:name});
+  const chara=card('Original',null),ccv3={...card('Original',null),spec:'chara_card_v3'};
+  ccv3.data.nickname='V3 only';
+  const original=env.TAPng.writeCardVariants(png(card(),true),{chara,ccv3});
+  const {library}=await scan(store.emptyLibrary(),{[key]:original});
+  const [actor]=library.characters;
+  actor.description='Synced';
+  const disk=env.TACardSync.decode(original,'pilot.png');
+  const updated=env.TAPng.cardVariants(original).chara;
+  updated.data.description=actor.description;
+  const bytes=env.TACardSync.encode(disk,updated,null,'chara');
+  const versions=env.TAPng.cardVariants(bytes);
+  assert.equal(versions.ccv3.data.description,'Synced');
+  assert.equal(versions.ccv3.data.extensions.depth_prompt,undefined);
+  actor.stMetadata=formats.cardToCharacter(versions.chara).stMetadata;
+  actor.stMetadata.pngAlternate={keyword:'ccv3',...formats.cardToCharacter(versions.ccv3).stMetadata};
+  const {report}=await scan(library,{[key]:bytes});
+  assert.deepEqual([report.unchanged,report.pendingChanges.length,report.failed.length],[1,0,0]);
+  ui.state.lib=library;
+  await api.importDocument('character',file(bytes,'pilot.png'));
+  assert.equal(prompts.at(-1).title,'库中已有相同内容');
+});
+
+test('desktop dual PNG quick export omits only an implicit depth prompt and still matches the local draft',async()=>{
+  for(const keyword of ['chara','ccv3']){
+    const {api,env,ui,scan,actor,key,prompts}=await dualPng(keyword);
+    for(const name of ['world-sync','card-sync'])vm.runInContext(read('js/'+name+'.js'),env,{filename:name});
+    ui.flush=async()=>true;ui.safeName=name=>name;
+    env.TALibraryDB={database:()=>true,workBinding:async()=>null,worldBinding:async()=>null};
+    let output;
+    env.nijanDesktop={cardSyncQuickExport:async(name,extension,bytes)=>{
+      output=bytes;
+      return {name:name+extension,target:'fixture',hash:await env.TAFileSync.digest(bytes)};
+    }};
+    await env.TACardSyncSession.quickExport(actor.id);
+    const variants=env.TAPng.cardVariants(output);
+    for(const version of Object.values(variants))assert.equal(version.data.extensions.depth_prompt,undefined);
+    const {report}=await scan(ui.state.lib,{[key]:output});
+    assert.deepEqual([report.unchanged,report.pendingChanges.length,report.failed.length],[1,0,0]);
+    await api.importDocument('character',file(output,'pilot.png'));
+    assert.equal(prompts.at(-1).title,'库中已有相同内容');
+    variants.chara.data.extensions.depth_prompt={depth:4,prompt:'New prompt',role:'system'};
+    const changed=env.TAPng.writeCardVariants(output,variants);
+    assert.equal((await scan(ui.state.lib,{[key]:changed})).report.pendingChanges.length,1);
+  }
+});
+
+test('dual PNG comparison ignores embedded entry numbering but detects differing V2 book data',async()=>{
+  const {api,env,scan,library,key,exported,prompts}=await dualPng();
+  const {chara}=env.TAPng.cardVariants(exported);
+  const entry=chara.data.character_book.entries[0];
+  entry.id=71;
+  const renumbered=env.TAPng.writeCardVariants(exported,{chara});
+  const saved=await scan(library,{[key]:renumbered});
+  assert.equal(saved.report.unchanged,1);
+  await api.importDocument('character',file(renumbered,'pilot.png'));
+  assert.equal(prompts.at(-1).title,'库中已有相同内容');
+  entry.extensions.vendor.flag=true;
+  const changed=env.TAPng.writeCardVariants(exported,{chara});
+  const staged=await scan(saved.library,{[key]:changed});
+  assert.equal(staged.report.pendingChanges.length,1);
+  assert.equal(staged.library.worldBooks.length,1);
+});
+
+test('a real edit to either PNG block still needs review even when the other block matches a local export',async()=>{
+  const {api,env,scan,library,key,exported,prompts,saves}=await dualPng();
+  const saved=await scan(library,{[key]:exported});
+  for(const keyword of ['chara','ccv3'])for(const field of ['vendor','description','book']){
+    const version=env.TAPng.cardVariants(exported)[keyword];
+    if(field==='vendor')version.data.extensions.vendor.title='External';
+    if(field==='description')version.data.description='External';
+    if(field==='book')version.data.character_book.entries[0].content='External';
+    const changed=env.TAPng.writeCardVariants(exported,{[keyword]:version});
+    const staged=await scan(saved.library,{[key]:changed});
+    assert.equal(staged.report.pendingChanges.length,1,keyword+' '+field);
+    assert.deepEqual(plain(staged.library),plain(saved.library));
+    await api.importDocument('character',file(changed,'pilot.png'));
+    assert.equal(prompts.at(-1).title,'库中已有同名作品',keyword+' '+field);
+  }
+  assert.equal(saves.length,0);
+});
+
 test('review stages external versions without library payloads, receipt writes or orphan books',async()=>{
   const {scan,store,apply}=fixture();
   const initial=await scan(store.emptyLibrary(),{[cardKey]:card(),[worldKey]:world()});
@@ -188,6 +322,28 @@ test('portrait changes require a choice, whereas a missing thumbnail retries wit
   assert.ok(retry.library.characters[1].avatarAssetId);assert.equal(retry.library.assets.length,2);
   const same=await scan(store.emptyLibrary(),{[cardKey]:card(),[key]:png(card())});
   assert.equal(same.library.characters.length,1);assert.equal(same.library.assets.length,1);
+});
+
+test('a legacy whole-file receipt and a replaced local portrait require review even with identical disk bytes',async()=>{
+  const {scan,store,png,apply}=fixture(),key='cards/legacy.png',disk=png(card());
+  const {library}=await scan(store.emptyLibrary(),{[key]:disk});
+  const [actor]=library.characters,imports=library.settings.folderImports;
+  actor.id=0;delete actor.folderPortraitHash;delete actor.folderTextHash;
+  imports[key]={id:'0',kind:'cards',hash:imports[key].hash};
+  library.assets[0].dataUrl='data:image/png;base64,'+Buffer.from(png(card(),true)).toString('base64');
+  const before=plain(library);
+  const staged=await scan(library,{[key]:disk});
+  assert.deepEqual([staged.report.cards,staged.report.books,staged.pending.length],[0,0,1]);
+  const [change]=staged.report.pendingChanges;
+  assert.equal(change.existingId,0);assert.equal(change.changeKind,'portrait');assert.equal(change.hasLocalEdits,true);
+  assert.deepEqual(plain(staged.library),before);
+  const skipped=await apply(staged,{});
+  assert.equal(skipped.report.skippedChanges,1);assert.deepEqual(plain(skipped.library),before);
+  const copied=await apply(await scan(library,{[key]:disk}),{[key]:'copy'});
+  assert.equal(copied.report.cards,1);assert.equal(copied.library.assets.length,2);
+  assert.equal(copied.library.settings.folderImports[key].id,copied.report.updatedCardId);
+  assert.equal(copied.library.assets[0].dataUrl,before.assets[0].dataUrl);
+  assert.equal((await scan(library,{[key]:disk},{})).report.cards,1);
 });
 
 test('copying a revised book and its cards together shares one renamed companion, including after a rescan',async()=>{
