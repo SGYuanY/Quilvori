@@ -10,9 +10,10 @@ function matchesEditScope(message,selection){
 function keepPendingReview(s,messages){
   const p=s.pairSelection;
   if(!p)return;
-  const plans=s.plans.filter(plan=>sessions().editFor(plan,p)?plan.operations.some(op=>!op.applied && !op.rejected):
+  const pending=plan=>plan.operations.some(op=>!op.applied && !op.rejected);
+  const plans=s.plans.filter(plan=>sessions().editFor(plan,p)?pending(plan) || plan.editBefore?.length:
     plan.task==='pair-review' && sameChoice(plan.pair.cardId,p.cardId) &&
-    sameChoice(plan.pair.bookId,p.bookId) && (plan.operations.some(op=>!op.applied && !op.rejected) ||
+    sameChoice(plan.pair.bookId,p.bookId) && (pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
       !plan.operations.length && (plan.result.suggestions?.length || plan.result.lockedSkipped?.length || plan.pair.intent==='clarify')));
   if(!plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
   messages.push({...sessions().editForm(s),kind:'pending',editKind:s.kind,editEntries:s.entries,
@@ -362,6 +363,25 @@ function createStudioReview(ctx) {
     },plan.batchId);
     return completed && revised;
   }
+  async function retryEditOmission(plan,item){
+    const s=data(),profileId=requestProfileId(s);
+    if(s.busy || !s.plans.includes(plan))return;
+    let context;
+    try{context=AI().retryEditOmission(lib(),plan,item);}
+    catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
+    const before=AI().copy(plan.operations);
+    const completed=await execute('正在阅读选中内容，生成修改建议…',async(signal,active)=>{
+      const result=await root.NIJANModel.runTask('edit',context,{signal,profileId,label:'定向改稿'});
+      if(!active())return;
+      if(!s.plans.includes(plan) || !AI().same(before,plan.operations))throw Error('pair.stale');
+      Object.assign(plan,AI().mergeEditOmission(lib(),plan,item,result));
+      status('studio.editsReady',{count:1});
+    },s.creationBatchId,profileId);
+    if(completed && UI().state.route==='studio'){
+      const op=plan.operations.at(-1);
+      document.querySelector('[data-operation="'+CSS.escape(op.key)+'"]')?.focus();
+    }
+  }
   async function applyRefinement(plan,result,context,creationInput,active){
       const virtual = AI().copy(lib()),
         ordered = data()
@@ -395,12 +415,14 @@ function createStudioReview(ctx) {
         root.TAStore.sameId(row.id,plan.id) ? refined.plan : row,
       );
       if(root.TAStore.sameId(data().writingDraftId,plan.id))root.TAWritingSourceSession?.attach(data(),refined.plan,true);
-      const feedback=refined.count ? 'studio.draftFieldsReady' : '没有实际变化，保留当前样稿。';
+      const feedback=refined.omitted?.length ? 'pair.draftPartial' :
+        refined.count ? 'studio.draftFieldsReady' : '没有实际变化，保留当前样稿。';
+      const vars={count:refined.count,omitted:refined.omitted?.length};
       if(root.TAStore.sameId(data().creationBatchId,plan.batchId)){
         rememberCreation('user',UI().t('studio.draftInstruction',{module:UI().t(AI().MODULES[plan.task.slice(7)]),instruction:context.instruction}));
-        rememberCreation('assistant',UI().t(feedback,{count:refined.count}));
+        rememberCreation('assistant',UI().t(feedback,vars));
       }
-      status(feedback,{count:refined.count});
+      status(feedback,vars);
       return refined.plan;
   }
   function previewPlans() {
@@ -649,13 +671,13 @@ function createStudioReview(ctx) {
 
   return {
     draftRequest, draftEditor, retryDraftReport, checkDraftSources, useWritingFinding, paintRefinement,
-    refineDraft, applyRefinement, previewPlans, batchPreviews, worldTestPlans, findings,
+    refineDraft, applyRefinement, retryEditOmission, previewPlans, batchPreviews, worldTestPlans, findings,
     openSource, returnToReview, progressLabel, openTaskReply, paintRecord,
   };
 }
 
 const {
   draftRequest, draftEditor, retryDraftReport, checkDraftSources, useWritingFinding, paintRefinement,
-  refineDraft, applyRefinement, previewPlans, batchPreviews, worldTestPlans, findings,
+  refineDraft, applyRefinement, retryEditOmission, previewPlans, batchPreviews, worldTestPlans, findings,
   openSource, returnToReview, progressLabel, openTaskReply, paintRecord,
 } = createStudioReview(studioSession);

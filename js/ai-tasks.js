@@ -679,6 +679,84 @@
     return "warn";
   }
 
+  const editOmissions=new WeakMap();
+  const sameTarget=(a,b)=>a.target===b.target && root.TAStore.sameId(a.id,b.id);
+  const editFieldKey=(item,field)=>JSON.stringify([item.target,root.TAStore.idKey(item.id),field]);
+  function checkEditField(target,field,value,context){
+    checkFields({[field]:value},target.target==='character'?CARD_FIELDS:ENTRY_FIELDS);
+    need(!damagedText(value),'pair.invalidValue');
+    need(target.fields.includes(field),'模型尝试修改未选中的栏位，原稿已保留。');
+    const old=target.value[field],selection=context.selection;
+    need(!blank(value) || blank(old) || context.allowClear===true,'模型尝试清空已有内容；如需清空，请先勾选允许清空。');
+    if(!selection)return;
+    need(root.TAStore.sameId(target.id,selection.id) && field===selection.field &&
+      typeof old==='string' && typeof value==='string','模型修改了选中文字以外的栏位。');
+    need(old.slice(selection.start,selection.end)===selection.text &&
+      value.startsWith(old.slice(0,selection.start)) && value.endsWith(old.slice(selection.end)) &&
+      value.length>=selection.start+old.length-selection.end,'模型修改了选区外的原文，建议未写入。');
+  }
+  function validateEdits(result,context){
+    checkControl(result);
+    need(Array.isArray(result.changes),'模型没有返回修改清单，原稿已保留。');
+    const locks=lockContext(context.card ?? context.reference?.card,context.book ?? context.reference?.book,context);
+    // Only diagnostics generated here can survive the second validation in proposal().
+    const trusted=editOmissions.get(result),omitted=copy(trusted || []),skipped=[...(localSkips.get(result) || [])];
+    const seen=new Map(),changes=[];
+    for(const change of result.changes){
+      const target=object(change) && context.targets?.find(item=>sameTarget(item,change));
+      const omit=(reason,field='')=>{
+        const address=target || change;
+        const name=target?.name ?? target?.value?.name ?? target?.value?.comment;
+        const issue={target:typeof address?.target==='string'?address.target.slice(0,64):'',
+          id:root.TAStore.idKey(address?.id)===undefined?'':address.id,field,reason,...(text(name) && {name})};
+        omitted.push(issue);
+        return issue;
+      };
+      if(!object(change)){omit('修改项格式不正确。');continue;}
+      if(!target){omit('模型尝试修改未选中的对象，原稿已保留。');continue;}
+      if(['delete-entry','delete_entry','delete'].includes(change.action ?? change.kind)){
+        const hit=target.target==='entry' && lockedTarget(locks,'entry',target.id,'content','delete-entry');
+        if(hit)skipped.push(hit);
+        else omit('模型尝试修改未选中的对象，原稿已保留。');
+        continue;
+      }
+      if(!object(change.fields)){omit('模型返回的字段必须是对象。');continue;}
+      const fields={};
+      for(const [field,value] of Object.entries(change.fields)){
+        const hit=lockedTarget(locks,target.target,target.id,field);
+        if(hit){skipped.push(hit);continue;}
+        const key=editFieldKey(target,field),earlier=seen.get(key);
+        if(earlier){
+          // One field has one repair action, even if a contender was itself invalid.
+          const reason='同一个栏位出现了多份修改。';
+          delete earlier.fields[field];
+          if(earlier.issue)earlier.issue.reason=reason;
+          else earlier.issue=omit(reason,field);
+          continue;
+        }
+        const candidate={fields};
+        seen.set(key,candidate);
+        try{checkEditField(target,field,value,context);}
+        catch(error){
+          if(error.code!=='invalid-result')throw error;
+          candidate.issue=omit(error.message,field);continue;
+        }
+        fields[field]=copy(value);
+      }
+      changes.push({target:target.target,id:target.id,fields});
+    }
+    const checked=reportLocked({changes:changes.filter(c=>Object.keys(c.fields).length)},skipped);
+    if(omitted.length){
+      need(checked.changes.length || skipped.length,omitted[0].reason);
+      checked.omitted=omitted;
+      editOmissions.set(checked,copy(omitted));
+      if(trusted && text(result.recordId) && text(result.rawReply)){
+        checked.recordId=result.recordId;checked.rawReply=result.rawReply;
+      }
+    }
+    return checked;
+  }
+
   function validate(task, result, context = {}) {
     if(task==='preset:adapt' || task==='world-blueprint:outline' || task==='world-blueprint:entry'){
       checkControl(result);
@@ -716,68 +794,15 @@
         if(previous?.[key])checked[key]=[...copy(previous[key]),...(checked[key] || [])];
         if(checked[key]?.length)saved[key]=copy(checked[key]);
       }
+      if(previous?.omitted && text(result.recordId) && text(result.rawReply)){
+        checked.recordId=result.recordId;checked.rawReply=result.rawReply;
+      }
       if(Object.keys(saved).length)pairOmissions.set(checked,saved);
       return checked;
     }
     if (task === 'linked-review') return root.TALinkedReview.validate(result,context);
     if (task === "edit") {
-      need(Array.isArray(result.changes), "模型没有返回修改清单，原稿已保留。");
-      const seen = new Set(),skipped=[...(localSkips.get(result) || [])];
-      const locks=lockContext(context.card ?? context.reference?.card,context.book ?? context.reference?.book,context);
-      const changes = result.changes.map((change) => {
-        need(object(change), "修改项格式不正确。");
-        const target = (context.targets || []).find(
-          (item) => item.target === change.target && root.TAStore.sameId(item.id, change.id),
-        );
-        need(target, "模型尝试修改未选中的对象，原稿已保留。");
-        if(change.target==='entry' && ['delete-entry','delete_entry','delete'].includes(change.action ?? change.kind)){
-          const hit=lockedTarget(locks,'entry',target.id,'content','delete-entry');
-          if(hit){skipped.push(hit);return null;}
-          throw fail('模型尝试修改未选中的对象，原稿已保留。');
-        }
-        need(object(change.fields),'模型返回的字段必须是对象。');
-        const fields=Object.fromEntries(Object.entries(change.fields).filter(([field])=>{
-          const hit=lockedTarget(locks,change.target,target.id,field);
-          if(hit)skipped.push(hit);
-          return !hit;
-        }));
-        checkFields(fields,change.target === "character" ? CARD_FIELDS : ENTRY_FIELDS);
-        Object.entries(fields).forEach(([field, value]) => {
-          need(!damagedText(value), "pair.invalidValue");
-          need(
-            target.fields.includes(field),
-            "模型尝试修改未选中的栏位，原稿已保留。",
-          );
-          const key = `${change.target}/${target.id}/${field}`;
-          need(!seen.has(key), "同一个栏位出现了多份修改。");
-          seen.add(key);
-          const old = target.value[field];
-          need(
-            !blank(value) || blank(old) || context.allowClear === true,
-            "模型尝试清空已有内容；如需清空，请先勾选允许清空。",
-          );
-          if (context.selection) {
-            const selection = context.selection;
-            need(
-              root.TAStore.sameId(target.id, selection.id) &&
-                field === selection.field &&
-                typeof old === "string" &&
-                typeof value === "string",
-              "模型修改了选中文字以外的栏位。",
-            );
-            need(
-              old.slice(selection.start, selection.end) === selection.text &&
-                value.startsWith(old.slice(0, selection.start)) &&
-                value.endsWith(old.slice(selection.end)) &&
-                value.length >= selection.start + old.length - selection.end,
-              "模型修改了选区外的原文，建议未写入。",
-            );
-          }
-        });
-        return Object.keys(fields).length ? { ...change, fields, id: target.id } : null;
-      }).filter(Boolean);
-      const {lockedSkipped:_ignored,...safe}=result;
-      return reportLocked(copy({ ...safe, changes }),skipped);
+      return validateEdits(result,context);
     } else if (task === "review") {
       need(
         Array.isArray(result.items),
@@ -1545,10 +1570,59 @@
       task,
       operations,
       ...(lockedSkipped.length?{lockedSkipped}:{}),
-      ...(task==='edit' && {allowClear:context.allowClear===true,editSelection:copy(context.selection)}),
+      ...(task==='edit' && {allowClear:context.allowClear===true,editSelection:copy(context.selection),
+        ...editRetryInfo(result,context)}),
       request: String(context.instruction || context.brief || ""),
       createdAt: new Date().toISOString(),
     };
+  }
+
+  function editRetryInfo(result,context){
+    if(!result.omitted?.length)return {};
+    const editTargets=context.targets.map(({target,id,fields})=>({target,id,fields:[...fields]}));
+    // Keep only the original values of fields eligible for repair. Never
+    // persist the complete reference book or a rejected replacement here.
+    const editBefore=[];
+    for(const item of result.omitted){
+      const target=context.targets.find(t=>sameTarget(t,item));
+      if(target?.fields.includes(item.field) && own(target.target==='character'?CARD_FIELDS:ENTRY_FIELDS,item.field))
+        editBefore.push({target:target.target,id:target.id,field:item.field,before:copy(target.value[item.field])});
+    }
+    return {editTargets,editBefore,editBookId:context.bookId,omitted:copy(result.omitted),result:copy(result)};
+  }
+  function retryEditOmission(lib,plan,item){
+    need(plan.task==='edit' && plan.omitted?.includes(item),'pair.stale');
+    const {target,id,field}=item,card=target==='character';
+    const allowed=plan.editTargets?.find(t=>sameTarget(t,item));
+    const original=plan.editBefore?.find(t=>sameTarget(t,item) && t.field===field);
+    need(original && allowed?.fields.includes(field) && (card || target==='entry') &&
+      own(card?CARD_FIELDS:ENTRY_FIELDS,field),'pair.outside');
+    if(plan.editSelection)need(root.TAStore.sameId(plan.editSelection.id,id) &&
+      field===plan.editSelection.field,'模型修改了选中文字以外的栏位。');
+    const book=card?null:root.TAStore.byId(lib.worldBooks,plan.editBookId);
+    const row=root.TAStore.byId(card?lib.characters:book?.entries,id);
+    need(row && same(row[field],original.before),'请求期间原稿已改变，请重新生成建议。');
+    if(plan.editSelection){
+      const {start,end,text}=plan.editSelection;
+      need(typeof row[field]==='string' && row[field].slice(start,end)===text,'请求期间原稿已改变，请重新生成建议。');
+    }
+    need(!(card?row.lockedFields?.includes(field):row.locked===true),'只读锁已开启');
+    need(!plan.operations.some(op=>op.field===field && (card?op.path[0]==='characters' && root.TAStore.sameId(op.id,id):
+      op.path[0]==='worldBooks' && root.TAStore.sameId(op.id,book.id) && root.TAStore.sameId(op.entryId,id))),'pair.duplicate');
+    return {instruction:[plan.request,'只补写这一处修改，返回该栏位的完整值。上次校验未通过。',item.reason].filter(Boolean).join('\n'),
+      targets:[{target,id:row.id,fields:[field],value:{id:row.id,[field]:copy(row[field])}}],
+      bookId:book?.id,allowClear:plan.allowClear===true,selection:copy(plan.editSelection)};
+  }
+  function mergeEditOmission(lib,plan,item,result){
+    const context=retryEditOmission(lib,plan,item);
+    const fresh=proposal(lib,'edit',result,context);
+    need(!fresh.omitted?.length && !fresh.lockedSkipped?.length && fresh.operations.length===1,'pair.invalidValue');
+    const omitted=plan.omitted.filter(issue=>issue!==item);
+    const next={...plan.result,changes:[...plan.result.changes,{target:item.target,id:context.targets[0].id,
+      fields:{[item.field]:copy(fresh.operations[0].after)}}],omitted};
+    if(!omitted.length){delete next.rawReply;delete next.recordId;}
+    return {...plan,result:next,omitted,operations:[...plan.operations,...fresh.operations],
+      editBefore:plan.editBefore.filter(t=>!sameTarget(t,item) || t.field!==item.field)};
   }
 
   // Preserve the operation identity, source guard and original value for Undo.
@@ -1836,6 +1910,7 @@
     prompt,
     validate,
     proposal,
+    retryEditOmission,mergeEditOmission,
     editOperation,
     commit,
     undo,

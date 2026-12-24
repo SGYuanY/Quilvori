@@ -715,6 +715,11 @@
     const content=dynamicPart==='{}' ? staticPart : staticPart.slice(0,-1)+',\n\n'+dynamicPart.slice(1);
     return {content,prefix:{staticPart,dynamicPart:dynamicPart==='{}' ? '' : dynamicPart}};
   }
+  // Local diagnostics and the raw reply belong only to the original preview.
+  function editHistory(task,input){
+    return task==='edit' && input.previousProposal?.changes
+      ? {...input,previousProposal:{changes:input.previousProposal.changes}} : input;
+  }
   function outgoingInput(task,input,options) {
     if (task==='edit' || task==='organize' || task.startsWith('organize:')) {
       const locks=root.NIJANAI.lockContext?.(input.card ?? input.reference?.card,input.book ?? input.reference?.book,input);
@@ -762,7 +767,7 @@
   function editEnvelopeSize(context, task='edit', profileId) {
     const config=profileRow(registry(),profileId)?.config ?? defaults;
     const protocols=config.protocol==='auto' ? ['responses','chat'] : [config.protocol];
-    const input=outgoingInput(task,context), {content,prefix}=taskSegments(input,task);
+    const input=outgoingInput(task,editHistory(task,context)), {content,prefix}=taskSegments(input,task);
     const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,profileId)}, {role:'user',content}];
     // Legacy choices must not interrupt rendering. Only estimate with a supported
     // effort here. Sending still validates the original setting and reports it.
@@ -1402,8 +1407,8 @@
     }
     if (unlocking) await ready;
     const selectedProfile=requestProfile(options?.profileId);
-    const original=input;
-    input=outgoingInput(task,input,options);
+    const original=editHistory(task,input);
+    input=outgoingInput(task,original,options);
     const serialized=JSON.stringify(input);
     // Snapshot before awaiting the network, even if the editor mutates its
     // original draft while the response is streaming.
@@ -1515,11 +1520,12 @@
           signal?.throwIfAborted();
         } finally { signal?.removeEventListener('abort',runner.cancel); }
       }
-      if(task==='pair-review' && result.omitted?.length){
+      const incompleteReview=(task==='pair-review' || task==='edit') && result.omitted?.length;
+      if(incompleteReview){
         result.recordId=response.record.id;
         result.rawReply=filter.strict(response.text);
       }
-      const partial=result.lockedSkipped?.length || (task==='pair-review' && result.omitted?.length) ||
+      const partial=result.lockedSkipped?.length || incompleteReview ||
         (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
