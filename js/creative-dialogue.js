@@ -102,7 +102,14 @@
     root.NIJANAI.checkControl(value);
     if (draftObject(value)) return [];
     const field = lists[task].find(key => Object.hasOwn(value, key));
-    if (field) return suggestions(task, value[field], true, depth + 1);
+    if (field) {
+      const items = suggestions(task, value[field], true, depth + 1);
+      if (task === "questions" && items.length === 1 && typeof value.recommendation === "string" && value.recommendation.trim()) {
+        const rec = value.recommendation.trim();
+        if (!items[0].includes(rec)) return [items[0] + "（" + rec + "）"];
+      }
+      return items;
+    }
     if (task === "ideas" && typeof value.title === "string") {
       const detail = [value.description, value.text, value.content].find(part => typeof part === "string" && part.trim());
       const idea = detail && detail.trim() !== value.title.trim() ? value.title.trim() + " — " + detail.trim() : value.title;

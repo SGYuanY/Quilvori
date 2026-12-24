@@ -3,7 +3,16 @@
   'use strict';
   const tr=k=>root.TAUI.t(k);
   const fields=['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes'];
-  const prompt='核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。遵守每个片段所属文件的用途与作者 note。逐项返回 {"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}。只列有两处原文支持的差异，没有则返回空 findings。';
+  const prompt=[
+    '【本次任务：草稿与参考源一致性核对（source-review）】',
+    '核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。',
+    '【核对与边界要求】',
+    '- facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。',
+    '- 遵守每个片段所属文件的用途与作者 note；只列有两处原文支持的差异。',
+    '【输出 JSON 契约】',
+    '只返回：{"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}',
+    '没有差异时返回空 findings。',
+  ].join('\n');
   function context(card,selections){
     const values={};
     for(const field of fields){

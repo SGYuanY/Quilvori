@@ -611,8 +611,13 @@
       }
       const prefs = (root.TAI18n && root.TAI18n.prefs) || {};
       if (!allowsAdult(profileId) || !prefs.adult)
-        text += "\n不生成色情或露骨的性内容。";
-      else text += "\n亲密设定仅涉及成年人和明确同意，尊重用户指定的边界。";
+        text += "\n【内容基调】本稿件定位为常规出版级虚构文学与互动故事，请聚焦人物塑造、世界观质感、情感张力与剧情冲突，保持克制优雅的文学表达。";
+      else
+        text += "\n【内容基调】本稿件为成年人向虚构文学与互动叙事手稿；所有登场人物均设定为虚构成年角色。请以成熟文学编辑视角忠实呈现作者指定的情感张力、亲密氛围与创作边界，不回避合法的成人向文艺描写，也不进行说教。";
+    } else if (mode && !mode.startsWith("organize") && mode !== "test") {
+      const prefs = (root.TAI18n && root.TAI18n.prefs) || {};
+      if (allowsAdult(profileId) && prefs.adult)
+        text += "\n【内容基调】本稿件为成年人向虚构文学与互动叙事手稿；所有登场人物均设定为虚构成年角色。请以成熟文学编辑视角忠实呈现作者指定的情感张力、亲密氛围与创作边界，不回避合法的成人向文艺描写，也不进行说教。";
     }
     return text;
   }
@@ -1044,7 +1049,18 @@
         break;
       }
       if(result.echo)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
-      if (!result.text.trim()) throw Object.assign(new Error(tr(record.reasoning ? '接口只返回了推理，没有写作正文。' : '模型没有返回正文，原稿已保留。')),{code:'empty-output'});
+      if (!result.text.trim()) {
+        const reasoningOnly = !!record.reasoning.trim();
+        record.emptyReason = reasoningOnly ? 'reasoning' : 'empty';
+        const message = reasoningOnly
+          ? tr('接口只返回了推理，没有写作正文。') + ' ' + tr('建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。')
+          : tr('模型没有返回正文，原稿已保留。');
+        throw Object.assign(new Error(message), {
+          code: 'empty-output',
+          emptyReason: record.emptyReason,
+          ...(reasoningOnly ? {suggestLowerEffort: true} : {}),
+        });
+      }
       record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
       notify(record);
@@ -1080,6 +1096,8 @@
       wrapped.recordId = record.id;
       if(record.httpStatus>=400)wrapped.httpStatus=record.httpStatus;
       if(error.interrupted)wrapped.interrupted=true;
+      if(record.emptyReason)wrapped.emptyReason=record.emptyReason;
+      if(error.suggestLowerEffort)wrapped.suggestLowerEffort=true;
       wrapped.name = timeout ? 'TimeoutError' : record.status === 'cancelled' ? 'AbortError' : 'Error';
       throw wrapped;
     } finally {
@@ -1424,11 +1442,14 @@
         return report.results[kind];
       }
       let parsed=taskOutput(task,response.text);
-      if (!options?.collectWorks && root.NIJANCreationOutput?.normalizeModule &&
-          (task.startsWith('create:') || task==='status:design' || task==='regex:revise')) {
-        const normalized=root.NIJANCreationOutput.normalizeModule(task,parsed,input);
-        parsed=normalized.result;
-        recordIgnored(response.record,normalized.ignored,filter);
+      if (!options?.collectWorks && root.NIJANCreationOutput) {
+        const normalize=root.NIJANCreationOutput.normalizeTask ||
+          ((task.startsWith('create:') || task==='status:design' || task==='regex:revise') ? root.NIJANCreationOutput.normalizeModule : null);
+        if (normalize) {
+          const normalized=normalize(task,parsed,input);
+          parsed=normalized.result;
+          recordIgnored(response.record,normalized.ignored,filter);
+        }
       }
       result = root.NIJANAI.validate(task,parsed,input);
       if (task==='regex:revise') {
@@ -1573,7 +1594,12 @@
         scopeSummary:options.scopeSummary,expectedConnection:options.expectedConnection,beforeSend:options.beforeSend},
     );
     try {
-      const result = parseJson(response.text);
+      let result = parseJson(response.text);
+      if (root.NIJANCreationOutput?.unwrapEnvelope) {
+        const unwrapped = root.NIJANCreationOutput.unwrapEnvelope(result);
+        result = unwrapped.result;
+        recordIgnored(response.record, unwrapped.ignored, response.filter);
+      }
       if(result?.unsure || result?.status==='needs_input'){
         throw Object.assign(new Error(result.question || "模型需要补充信息。"),{code:"needs-input"});
       }

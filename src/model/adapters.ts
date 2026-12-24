@@ -479,25 +479,48 @@ namespace TAModelProviders {
   export const thinkingFallback='当前模型无法使用扩展思考，已关闭思考继续。';
   export const claudeTemperature=(config:Config)=>Math.max(0,Math.min(1,config.temperature));
   const budgetTable=new Map(Object.entries({minimal:1024,low:1024,medium:2048,high:4096,xhigh:4096,max:4096}));
+  const geminiLiterarySafety=[
+    {category:'HARM_CATEGORY_HARASSMENT',threshold:'BLOCK_ONLY_HIGH'},
+    {category:'HARM_CATEGORY_HATE_SPEECH',threshold:'BLOCK_ONLY_HIGH'},
+    {category:'HARM_CATEGORY_SEXUALLY_EXPLICIT',threshold:'BLOCK_ONLY_HIGH'},
+    {category:'HARM_CATEGORY_DANGEROUS_CONTENT',threshold:'BLOCK_ONLY_HIGH'},
+  ];
+  function structuredFloor(task:string, effort:string, outputLimit:number):number {
+    if (!task || task==='test' || task==='playtest') return 0;
+    const long=isLongTask(task);
+    if (long && outputLimit>0) return outputLimit;
+    const thinking=effort!=='none';
+    const floor=task==='create:character' || task==='create:world' || task==='pair-review' || task==='extract:lore'
+      ? (thinking ? 16384 : 8192)
+      : long || task==='review' || task==='linked-review' || task==='status:design' || task==='copilot:revise' ||
+        task.startsWith('organize') || task.startsWith('vision:')
+        ? (thinking ? 8192 : 4096)
+        : 4096;
+    return outputLimit>0 ? Math.min(floor,outputLimit) : floor;
+  }
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
                                 record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false):Dict {
-    const effort=record.reasoningEffort, long=isLongTask(record.task), limit=long && outputLimit;
+    const effort=record.reasoningEffort, long=isLongTask(record.task);
+    const limit=structuredFloor(record.task,effort,outputLimit);
     const playtest=record.task==='playtest';
     const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
     if (protocol==='gemini') {
       if (effort==='max') throw new Error(tr(unsupportedEffort));
       const thinkingConfig:Dict=effort==='none' ? {thinkingBudget:0} : {includeThoughts:true};
       if (effort!=='auto' && effort!=='none') thinkingConfig.thinkingLevel=effort.toUpperCase();
-      return {...geminiInput(messages,playtest,prefix),generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
+      return {...geminiInput(messages,playtest,prefix),
+        ...(record.task && record.task!=='test' ? {safetySettings:geminiLiterarySafety.map(item=>({...item}))} : {}),
+        generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
         ...(limit?{maxOutputTokens:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
     }
     if (protocol==='anthropic') {
       const budget=budgetTable.get(effort) || 0;
-      const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget+1024);
+      const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget ? budget+4096 : 4096);
       const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(target,outputLimit) : target;
       const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
-      const room=long ? Math.floor(maxTokens/4) : Math.max(1024,maxTokens-1024);
+      const reserve=maxTokens>=budget+2048 ? 2048 : 1024;
+      const room=long ? Math.floor(maxTokens/4) : Math.max(1024,maxTokens-reserve);
       if (budget && maxTokens>1024 && room>=1024) body.thinking={type:'enabled',budget_tokens:Math.min(budget,room)};
       else {
         body.temperature=claudeTemperature(config);
@@ -551,9 +574,14 @@ namespace TAModelProviders {
       }
       const maxField=native?'maxOutputTokens':protocol==='responses'?'max_output_tokens':
         protocol==='cohere'?'max_tokens':'max_completion_tokens';
-      if (Object.hasOwn(parameters,maxField) && detail.includes(maxField)) {
+      if (Object.hasOwn(parameters,maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
         delete parameters[maxField];
         record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
+        return true;
+      }
+      if (native && Array.isArray(body.safetySettings) && /safety[\s_-]*settings?|harm[\s_-]*category|threshold/i.test(detail)) {
+        delete body.safetySettings;
+        record.transportNote ||= '接口不支持安全阈值参数，已移除此参数重试。';
         return true;
       }
     }
@@ -768,8 +796,9 @@ namespace TAModelProviders {
   const interrupted='连接在输出完成前中断，原稿已保留。';
   const notFinished='模型输出未完成，原稿已保留。';
   const noOutput='模型没有返回正文，原稿已保留。';
+  const safetyBlocked='模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。';
   const invalidJson=()=>fail('protocol-error',tr('接口未返回完整的 JSON 响应。'));
-  const blocked=(message=truncated)=>Object.assign(new Error(tr(message)),{code:'safety-blocked'});
+  const blocked=(message=safetyBlocked)=>Object.assign(new Error(tr(message)),{code:'safety-blocked'});
   function parseJson(text:string):unknown {
     try { return JSON.parse(text); } catch { throw invalidJson(); }
   }
@@ -801,7 +830,7 @@ namespace TAModelProviders {
   function chatPart(message:Dict) {
     const content=message.content;
     const refusal=list(content).map(obj).find(part=>part.type==='refusal');
-    if (message.refusal || refusal) throw blocked(piece(message.refusal || refusal?.refusal) || noOutput);
+    if (message.refusal || refusal) throw blocked(piece(message.refusal || refusal?.refusal) || safetyBlocked);
     const hidden=list(content).filter(part=>/^(reasoning|thinking)/.test(str(obj(part).type)));
     const visible=hidden.length ? list(content).filter(part=>!hidden.includes(part)) : content;
     return {text:piece(visible),reasoning:piece(message.reasoning_content) || piece(message.reasoning) ||
@@ -811,7 +840,7 @@ namespace TAModelProviders {
     const output=list(data.output).map(obj);
     const messages=output.filter(item=>item.type==='message' && (!item.role || item.role==='assistant'));
     const refusal=messages.flatMap(item=>list(item.content)).map(obj).find(part=>part.type==='refusal');
-    if (refusal) throw blocked(str(refusal.refusal) || noOutput);
+    if (refusal) throw blocked(str(refusal.refusal) || safetyBlocked);
     return {
       text:piece(data.output_text) || messages.map(item=>piece(list(item.content).filter(part=>
         obj(part).type==='output_text' || obj(part).type==='text'))).join('\n'),
@@ -837,9 +866,11 @@ namespace TAModelProviders {
     const candidate=obj(list(data.candidates)[0]), finish=str(candidate.finishReason);
     if (finish) record.stopReason=finish;
     mergeUsage(record,data.usageMetadata);
-    const block=obj(data.promptFeedback).blockReason;
-    if ((block && block!=='BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish))
+    const block=str(obj(data.promptFeedback).blockReason);
+    if ((block && block!=='BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish)) {
+      if (block && !record.stopReason) record.stopReason=block;
       throw blocked('Gemini 已因内容限制拦截本次请求，原稿已保留。');
+    }
     const parts:unknown=obj(candidate.content).parts ?? [];
     if (!Array.isArray(parts)) throw invalidJson();
     for (const part of parts.map(obj)) append(record,str(part.text),part.thought===true);
@@ -915,7 +946,7 @@ namespace TAModelProviders {
     return (value:Dict)=>{
       const type=str(value.type), item=obj(value.item);
       if (type==='response.refusal.delta' || type==='response.refusal.done')
-        throw blocked(str(value.delta) || str(value.refusal) || noOutput);
+        throw blocked(str(value.delta) || str(value.refusal) || safetyBlocked);
       if (type==='response.reasoning_summary_text.delta' || type==='response.reasoning_text.delta')
         append(record,str(value.delta),true);
       if (type==='response.output_text.delta' || type==='response.output_text.done') {
@@ -925,7 +956,7 @@ namespace TAModelProviders {
         if (value.item && (item.type!=='message' || (item.role && item.role!=='assistant'))) return false;
         const parts=item.content ? list(item.content) : [value.part];
         parts.map(obj).forEach((part,index)=>{
-          if (part.type==='refusal') throw blocked(str(part.refusal) || noOutput);
+          if (part.type==='refusal') throw blocked(str(part.refusal) || safetyBlocked);
           if (part.type==='output_text' || part.type==='text')
             update(value.output_index,value.item?index:value.content_index,part.text);
         });

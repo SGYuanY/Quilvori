@@ -181,19 +181,33 @@
       && size(v.length) && text(v.summary);
   }
   function validate(task:Task,raw:unknown,input?:Context):Result {
-    requireValue(object(raw) && Object.keys(raw).length===1);
+    requireValue(object(raw),invalid+'（收到非对象）');
+    const topKeys=Object.keys(raw);
     if(task==='world-blueprint:entry'){
-      requireValue(filled(raw.content));
+      requireValue(topKeys.length===1 && topKeys[0]==='content',invalid+'（顶层只允许 content 字段）');
+      requireValue(filled(raw.content),invalid+'（content 不能为空）');
       return {content:raw.content};
     }
     const count=input?.current?.count;
-    requireValue(task==='world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length>0 &&
-      raw.rows.length<=12 && (count===undefined || raw.rows.length===count));
-    const rows=raw.rows.map((v:unknown)=>{
-      requireValue(object(v) && Object.keys(v).every(key=>specFields.includes(key)) && validSpec(v) &&
-        filled(v.comment) && v.comment.length<=256 && filled(v.category) && v.category.length<=256 &&
-        filled(v.summary) && v.summary.length<=1000 && strings(v.keys) && v.keys.length<=32 &&
-        v.keys.every(k=>filled(k) && k.length<=256));
+    requireValue(task==='world-blueprint:outline' && topKeys.length===1 && topKeys[0]==='rows',invalid+'（顶层只允许 rows 字段）');
+    requireValue(Array.isArray(raw.rows) && raw.rows.length>0 && raw.rows.length<=12 &&
+      (count===undefined || raw.rows.length===count),invalid+'（rows 数量不符合要求）');
+    const rows=raw.rows.map((v:unknown,index:number)=>{
+      const where=`第 ${index+1} 行`;
+      requireValue(object(v),`${invalid}（${where}不是对象）`);
+      const extra=Object.keys(v).filter(key=>!specFields.includes(key));
+      requireValue(!extra.length,`${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+      const bad:string[]=[];
+      if(!filled(v.category) || v.category.length>256)bad.push('category');
+      if(!filled(v.comment) || v.comment.length>256)bad.push('comment');
+      if(typeof v.constant!=='boolean')bad.push('constant');
+      if(!strings(v.keys) || v.keys.length>32 || !v.keys.every(k=>filled(k) && k.length<=256))bad.push('keys');
+      if(!position(v.position))bad.push('position');
+      if(!Number.isSafeInteger(v.depth) || Number(v.depth)<0)bad.push('depth');
+      if(!Number.isSafeInteger(v.order))bad.push('order');
+      if(!size(v.length))bad.push('length');
+      if(!filled(v.summary) || v.summary.length>1000)bad.push('summary');
+      requireValue(!bad.length,`${invalid}（${where}字段无效：${bad.join('、')}）`);
       return v as Spec;
     });
     return {rows};
