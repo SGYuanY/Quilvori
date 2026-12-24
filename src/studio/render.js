@@ -141,6 +141,7 @@ function createStudioRenderer(ctx) {
   function render(stage) {
     UI().bindWork?.();
     const s = data();
+    if(mountFirstCard(stage,s))return;
     if (s.mode === "playtest") {
       stage.innerHTML = `<div class="ai-workbench mode-playtest">${studioHeading(s)}<section class="paper assembler-panel playtest-panel" data-playtest-panel></section></div>`;
       bindModeTabs(stage,s);
@@ -693,8 +694,6 @@ function createStudioRenderer(ctx) {
       }
     }
   }
-
   return { render };
 }
-
 const { render } = createStudioRenderer(studioSession);

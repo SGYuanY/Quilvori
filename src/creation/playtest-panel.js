@@ -578,18 +578,38 @@
     const activation=details(tr('assembler.triggers'),true),items=el('div');activation.append(items);
     const story=el('section',null,'playtest-story'),caseButton=action('save-case',t('saveCase'),saveCase);
     const target=el('select');target.dataset.playtestTarget='';target.setAttribute('aria-label',t('target'));
-    if(card)opt(target,'card',tr('角色卡')+' · '+card.name,true);
+    if(card){
+      opt(target,'card',tr('角色卡')+' · '+card.name,true);
+      opt(target,'opening',session.greetingIndex?tr('assembler.alternate',{n:session.greetingIndex}):tr('开场白'));
+      for(const key of ['description','personality','scenario'])opt(target,key,tr(root.NIJANAI.CARD_FIELDS[key]));
+    }
     if(book){
       opt(target,'book',tr('世界书')+' · '+book.name,true);
       for(const entry of book.entries)opt(target,'entry:'+entry.id,entry.comment || String(entry.id),true);
     }
+    async function returnTo(choice,inspection){
+      if(job || saving)return;
+      try{
+        if(!session)throw Error('playtest.missing');
+        persist();
+        await root.TASearch.open(core.editTarget(session,choice,inspection));
+      }catch(error){errorToast(error);}
+    }
+    const editTarget=action('return',tr('返回修改'),()=>returnTo(target.value));
     const revise=action('revise',t('revise'),()=>{
       if(job || saving)return;
+      persist();
       if(target.value==='card')root.NIJANStudio.openFor({kind:'character',cardId:card.id,referenceBookId:book?.id ?? null,fields:['description']});
       else if(book){const entry=target.value.startsWith('entry:')?byId(book.entries,target.value.slice(6)):null;
         root.NIJANStudio.openFor({kind:'world',bookId:book.id,entryId:entry?.id ?? null,referenceCardId:card?.id ?? null});}
     });
-    const footer=el('div',null,'row playtest-footer');footer.append(caseButton,target,revise);
+    const footer=el('div',null,'row playtest-footer');footer.append(caseButton,target,editTarget,revise);
+    target.onchange=()=>{revise.hidden=['opening','description','personality','scenario'].includes(target.value);};
+    if(card){
+      const opening=action('return-opening',tr('返回修改')+' · '+
+        (session.greetingIndex?tr('assembler.alternate',{n:session.greetingIndex}):tr('开场白')),()=>returnTo('opening'));
+      opening.dataset.playtestReturnOpening='';opening.disabled=!!job || saving;left.append(opening);
+    }
     const positionNote=el('small',tr('assembler.position9'),'help');positionNote.hidden=byId(lib.personas,session.personaId)?.position!==9;
     const status=root.TAPlaytestStatusPanel.create({card,messages:session.messages,busy:!!job || saving || editing!==null,
       commit(edit){
@@ -630,7 +650,7 @@
       lens.disabled=!!job;lens.options[1].disabled=!job && !session.lastInspection;
       const sent=session.turns.at(-1),sentBook=byId(lib.worldBooks,sent?.bookId);
       caseButton.disabled=busy || view!=='sent' || !session.lastInspection || !sentBook || !!byId(lib.dialogueTests,sent?.savedId);
-      target.disabled=revise.disabled=busy || (!card && !book);
+      target.disabled=editTarget.disabled=revise.disabled=busy || (!card && !book);
     };
     function drawMessages(){
       sourceList.replaceChildren();if(!source.open || !displayed)return;
@@ -639,23 +659,42 @@
       }
     }
     function drawEntries(){
-      items.replaceChildren();if(!activation.open || !displayed)return;
+      items.replaceChildren();if(!activation.open || !displayed || !session)return;
       items.append(el('p',tr('assembler.budgetUsed',{used:displayed.budgetUsed,limit:displayed.limit}),'help'));
-      const rows=displayed.entries;let index=0;
-      const more=action('more',tr('assembler.more'),next);
-      function next(){
-        more.remove();const end=Math.min(rows.length,index+32);
-        while(index<end){
-          const item=rows[index++],line=el('div',null,'playtest-hit');line.dataset.playtestHit=String(item.id);line.dataset.kind=item.kind;
-          line.append(authored('strong',item.name),el('span',item.kind==='constant'?tr('恒定'):item.kind==='triggered'?t('triggered'):tr('未注入')));
-          if(item.reason)line.append(el('small',tr(item.reason)));if(item.hits.length)line.append(authored('small',item.hits.join(', ')));
-          if(item.verify.length)line.append(el('small',tr('需在 SillyTavern 验证')+' · '+item.verify.map(v=>tr(v)).join(', ')));
-          items.append(line);
+      const rows=displayed.entries,sourceBook={bookId:displayed.bookId ?? (view==='sent'?session.turns.at(-1)?.bookId:session.bookId)};
+      function group(key,title,list){
+        const section=el('section');section.dataset.playtestGroup=key;
+        section.append(el('h4',tr(title)+' · '+list.length));items.append(section);
+        if(key==='verify')section.append(el('p',tr('正则、宏、概率和黏性等效果需在酒馆实际试聊确认。'),'help'));
+        if(key==='skipped' && list.some(item=>item.reason==='超出预算'))
+          section.append(el('p',tr('世界书预算不足，标为超出预算的条目未加入本次消息。'),'help'));
+        let index=0;
+        const more=action('more',tr('assembler.more'),next);
+        function next(){
+          more.remove();const end=Math.min(list.length,index+32);
+          while(index<end){
+            const item=list[index++],line=el('div',null,'playtest-hit');
+            line.append(authored('strong',item.name));
+            if(key!=='verify'){
+              line.dataset.playtestHit=String(item.id);line.dataset.kind=item.kind;
+              line.append(el('span',item.kind==='constant'?tr('恒定'):item.kind==='triggered'?t('triggered'):tr('未注入')));
+              if(item.reason)line.append(el('small',tr(item.reason)));
+              if(item.hits.length)line.append(authored('small',item.hits.join(', ')));
+              if(item.tokens!==undefined)line.append(el('small',t('entryCost',{count:item.tokens})));
+            }
+            if(item.verify.length)line.append(el('small',tr('需在 SillyTavern 验证')+' · '+item.verify.map(v=>tr(v)).join(', ')));
+            const edit=action('return-entry',tr('返回修改'),()=>returnTo('entry:'+item.id,sourceBook));
+            edit.dataset.playtestReturnEntry=String(item.id);
+            edit.disabled=!!job || saving || sourceBook.bookId==null;line.append(edit);section.append(line);
+          }
+          if(index<list.length)section.append(more);
         }
-        if(index<rows.length)items.append(more);
+        next();
       }
       if(!rows.length)items.append(el('p',tr('本次本地模拟未选中条目。'),'help'));
-      next();
+      group('active','为什么出现这段',rows.filter(item=>item.kind!=='skipped'));
+      group('skipped','本次没加载哪些内容',rows.filter(item=>item.kind==='skipped'));
+      group('verify','需在 SillyTavern 验证',rows.filter(item=>item.verify.length));
     }
     function drawInspection(){
       let error='';

@@ -666,8 +666,16 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
+function mountFirstCard(stage,s){
+  return root.TAFirstCardPanel?.mount(stage,s,{data,lib,refresh,persist,schedulePersist,flushPersist,sessionGuard,creationPlans,
+    saveSession,snapshotSession,adoptBundle,undo,mountSessionHistory,ctx:studioSession,
+    open:(id,kind)=>switchSession(studioSession,id,kind),
+    remember:next=>sessions().remember(SESSION_POINTER,next,next.project),
+    conflict:error=>sessionError(studioSession,s,s.project,error)});
+}
 function mountCreationChoices(host,s){
   const meta=ensureProject(s);
+  root.TAFirstCardPanel?.launchers(host.closest('.ai-create'),s.busy,s);
   if(meta.status==='adopted'){
     const resume=document.createElement('button');resume.type='button';resume.className='btn btn-primary';
     resume.dataset.continueProject='';resume.textContent=UI().t('继续精修已入库作品');resume.disabled=s.busy;

@@ -1357,8 +1357,16 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
+function mountFirstCard(stage,s){
+  return root.TAFirstCardPanel?.mount(stage,s,{data,lib,refresh,persist,schedulePersist,flushPersist,sessionGuard,creationPlans,
+    saveSession,snapshotSession,adoptBundle,undo,mountSessionHistory,ctx:studioSession,
+    open:(id,kind)=>switchSession(studioSession,id,kind),
+    remember:next=>sessions().remember(SESSION_POINTER,next,next.project),
+    conflict:error=>sessionError(studioSession,s,s.project,error)});
+}
 function mountCreationChoices(host,s){
   const meta=ensureProject(s);
+  root.TAFirstCardPanel?.launchers(host.closest('.ai-create'),s.busy,s);
   if(meta.status==='adopted'){
     const resume=document.createElement('button');resume.type='button';resume.className='btn btn-primary';
     resume.dataset.continueProject='';resume.textContent=UI().t('继续精修已入库作品');resume.disabled=s.busy;
@@ -2894,6 +2902,7 @@ function createStudioRenderer(ctx) {
   function render(stage) {
     UI().bindWork?.();
     const s = data();
+    if(mountFirstCard(stage,s))return;
     if (s.mode === "playtest") {
       stage.innerHTML = `<div class="ai-workbench mode-playtest">${studioHeading(s)}<section class="paper assembler-panel playtest-panel" data-playtest-panel></section></div>`;
       bindModeTabs(stage,s);
@@ -3446,10 +3455,8 @@ function createStudioRenderer(ctx) {
       }
     }
   }
-
   return { render };
 }
-
 const { render } = createStudioRenderer(studioSession);
 
 // Prepare reference controls and draft navigation before installing public callbacks.
@@ -3457,6 +3464,7 @@ function createStudioControls(ctx) {
   const referencePanels = new WeakMap();
   function paintConnection() {
     root.TAPlaytestPanel?.paintConnection();
+    root.TAFirstCardPanel?.paintConnection?.();
     const select = document.getElementById("studio-profile");
     if (!select) return;
     const api = root.NIJANModel, status = api.credentialStatus();
@@ -3470,7 +3478,6 @@ function createStudioControls(ctx) {
     const active = profiles.find(row => row.active);
     if (active) select.value = active.id;
     select.disabled = !available || data().busy;
-
     const s=data(),profileId=requestProfileId(s);
     for(const picker of document.querySelectorAll('[data-studio-request],[data-polish-picker]'))
       root.TAProfilePicker.refresh(picker,picker.hasAttribute('data-polish-picker')?s.polishProfileId:profileId,!available || s.busy);
@@ -3632,7 +3639,6 @@ function createStudioControls(ctx) {
     referencePanels.set(panel,paint);
     return paint;
   }
-
   // While IndexedDB resolves the destination, the visible controls still belong to the previous draft.
   function lockDraftForm(){
     const form=document.querySelector('#stage .ai-workbench');
@@ -3706,12 +3712,9 @@ function createStudioControls(ctx) {
     node.querySelector("[data-apply]")?.focus({preventScroll:true});
     return true;
   }
-
   return { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDraftForm, openDraft };
 }
-
 const { paintConnection, targetMatches, targetRows, mountReferencePanel, lockDraftForm, openDraft } = createStudioControls(studioSession);
-
 // The session store owns authored choices and conversations. The independent
 // draft shelf remains the authority for versioned, unadopted manuscripts.
 const SESSION_POINTER='quilvori.creation.active.v1';
@@ -3887,9 +3890,9 @@ async function switchSession(ctx,id,kind,target){
   }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
   finally{read.finish();unlock();}
 }
-function mountSessionHistory(stage,s){
+function mountSessionHistory(stage,s,{readOnly:historyOnly=false}={}){
   if(!root.TACreationSessionsPanel || !['create','pair'].includes(s.mode))return;
-  const ctx=studioSession,meta=ensureProject(s),readOnly=meta===s.project && sessions().readOnly(s);
+  const ctx=studioSession,meta=ensureProject(s),readOnly=meta===s.project && (historyOnly || sessions().readOnly(s));
   const main=stage.querySelector('.ai-workbench'),wrap=document.createElement('div');
   wrap.className='creation-workspace';main.classList.add('creation-main');
   if(ctx.entering)main.classList.add('session-enter');
@@ -3919,7 +3922,6 @@ function mountSessionHistory(stage,s){
     },
   });
 }
-
 function installStudio(ctx) {
   root.TACreationSessionsPanel?.setOpener(id=>switchSession(ctx,id));
   function openFor(options) {
@@ -4065,7 +4067,6 @@ function installStudio(ctx) {
       finally { recovering=false; }
     }
   }
-
   async function recoverWork(kind,result,sourceKey,record,creationInput,generation=record,preview) {
     if(ctx.controller)throw new Error('已有任务正在运行，可先打开其他栏目。');
     const active=sessionGuard();

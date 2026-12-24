@@ -115,6 +115,15 @@ interface FirstCardState {
     }
     return [value.length,a>>>0,b>>>0].map(n=>n.toString(36)).join('-');
   }
+  function openingsChanged(state:FirstCardState,card:Partial<Card>){
+    const greetings=[card.first_mes,...card.alternate_greetings ?? []];
+    return state.openings.length!==greetings.length || state.openings.some((o,i)=>o.revision!==revision(greetings[i] ?? ''));
+  }
+  function keywordPreview(entry:Partial<Entry> & {enabled?:boolean},text=''){
+    const opening=text.toLowerCase();
+    const keys=(entry.keys ?? []).map(k=>k.trim()).filter(Boolean);
+    return {keys,hits:entry.enabled===false?[]:keys.filter(k=>opening.includes(k.toLowerCase()))};
+  }
   function normalize(value:unknown):FirstCardState{
     const invalid='invalid-session';
     check(shape(value,'version step source brief lockedQuotes clarifications openings budget delivery') &&
@@ -364,5 +373,6 @@ interface FirstCardState {
     };
   }
   const notice=(state:FirstCardState)=>state.brief.limitations.length?root.TAI18n?.t(warning) ?? warning:'';
-  Object.assign(globalThis,{TAFirstCard:{normalize,project,build,saveAs,verifyDraft,revise,validate,requests,revision,notice,detach,bind}});
+  Object.assign(globalThis,{TAFirstCard:{normalize,project,build,saveAs,verifyDraft,revise,validate,requests,revision,notice,detach,bind,
+    keywordPreview,openingsChanged}});
 })();

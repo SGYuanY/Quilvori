@@ -98,6 +98,15 @@
         }
         return [value.length, a >>> 0, b >>> 0].map(n => n.toString(36)).join('-');
     }
+    function openingsChanged(state, card) {
+        const greetings = [card.first_mes, ...card.alternate_greetings ?? []];
+        return state.openings.length !== greetings.length || state.openings.some((o, i) => o.revision !== revision(greetings[i] ?? ''));
+    }
+    function keywordPreview(entry, text = '') {
+        const opening = text.toLowerCase();
+        const keys = (entry.keys ?? []).map(k => k.trim()).filter(Boolean);
+        return { keys, hits: entry.enabled === false ? [] : keys.filter(k => opening.includes(k.toLowerCase())) };
+    }
     function normalize(value) {
         const invalid = 'invalid-session';
         check(shape(value, 'version step source brief lockedQuotes clarifications openings budget delivery') &&
@@ -372,7 +381,8 @@
         };
     }
     const notice = (state) => state.brief.limitations.length ? root.TAI18n?.t(warning) ?? warning : '';
-    Object.assign(globalThis, { TAFirstCard: { normalize, project, build, saveAs, verifyDraft, revise, validate, requests, revision, notice, detach, bind } });
+    Object.assign(globalThis, { TAFirstCard: { normalize, project, build, saveAs, verifyDraft, revise, validate, requests, revision, notice, detach, bind,
+            keywordPreview, openingsChanged } });
 })();
 "use strict";
 // Session snapshots hold authoring state only. The live library remains the
@@ -1171,6 +1181,7 @@
     if(!state?.delivery.generated || state.delivery.adopted)return false;
     const {characterId,bookId}=project.boundWorks;
     if(characterId!=null || bookId!=null)return false;
+    if(root.TAFirstCardPanel?.readOnly?.(s))return true;
     return state.openings.some(o=>o.revision===null) ||
       !['create:character','create:world'].every(task=>s.plans.some(p=>
         p.task===task && same(p.batchId,s.creationBatchId) && root.TACreationBundle.pending(p)));
@@ -1470,7 +1481,7 @@
   root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
     editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,
-    readOnly,beginCommit,transaction};
+    readOnly,verifyFirstPair,beginCommit,transaction};
 })(globalThis);
 "use strict";
 // Invert only the world-book edit the author made. Other entries can change

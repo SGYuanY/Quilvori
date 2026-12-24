@@ -396,6 +396,7 @@
     if(!state?.delivery.generated || state.delivery.adopted)return false;
     const {characterId,bookId}=project.boundWorks;
     if(characterId!=null || bookId!=null)return false;
+    if(root.TAFirstCardPanel?.readOnly?.(s))return true;
     return state.openings.some(o=>o.revision===null) ||
       !['create:character','create:world'].every(task=>s.plans.some(p=>
         p.task===task && same(p.batchId,s.creationBatchId) && root.TACreationBundle.pending(p)));
@@ -695,5 +696,5 @@
   root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
     editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,
-    readOnly,beginCommit,transaction};
+    readOnly,verifyFirstPair,beginCommit,transaction};
 })(globalThis);

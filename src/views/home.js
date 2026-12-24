@@ -81,6 +81,11 @@
         </div>
         <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
       </header>
+      <nav class="qv-first-start" data-first-start aria-label="${esc(tr('我的第一张角色卡'))}">
+        <div><strong>${esc(tr('我的第一张角色卡'))}</strong><small>${esc(tr('从一句话开始，或试试「渡口与药铺」。'))}</small></div>
+        <a class="btn" href="studio.html?tool=first-card-sample">${esc(tr('试用样例'))}</a>
+        <a class="btn btn-primary" href="studio.html?tool=first-card-idea">${esc(tr('用我的想法开始'))} ${icon('arrow')}</a>
+      </nav>
       ${resumeMarkup}
       <details class="starter-guide" data-starter-guide ${root.TAI18n.prefs.hideStarterGuide?'':'open'}>
         <summary>${esc(tr('新手上手指南'))}</summary>
@@ -98,6 +103,7 @@
       <footer class="collection-foot"><span data-collection-count role="status" aria-live="polite"></span><span class="collection-foot-mark" aria-hidden="true">QUILVORI <i>✦</i> EX LIBRIS</span></footer>
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
+    root.TAFirstCardPanel?.resumeLink(host.querySelector('[data-first-start]'));
     const guide=host.querySelector('[data-starter-guide]');
     const images=guide.querySelector('[data-collection-image]');
     images.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener:images});

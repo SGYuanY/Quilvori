@@ -352,7 +352,7 @@ namespace TAModelProviders {
   type Image = {type:'image'; mimeType:string; data:string};
   type Text = {type:'text'; text:string};
   type Message = {role:string; content:string | (Image | Text)[]};
-  export interface Config {prefixCache?:boolean}
+  export interface Config {prefixCache?:boolean;contextWindow?:number}
   type Prefix = {staticPart:string; dynamicPart:string};
   type CacheInfo = {scene:string; enabled:boolean; estimatedPrefixTokens:number; breakpoints:number};
   interface Task {task:string; reasoningEffort:string; transportNote?:string; cacheMetadata?:CacheInfo}
@@ -485,7 +485,9 @@ namespace TAModelProviders {
     {category:'HARM_CATEGORY_SEXUALLY_EXPLICIT',threshold:'BLOCK_ONLY_HIGH'},
     {category:'HARM_CATEGORY_DANGEROUS_CONTENT',threshold:'BLOCK_ONLY_HIGH'},
   ];
-  function structuredFloor(task:string, effort:string, outputLimit:number):number {
+  const implicitLimit=(floor:number,windowSize:number)=>
+    windowSize ? Math.min(floor,Math.max(1024,Math.floor(windowSize/2))) : floor;
+  function structuredFloor(task:string, effort:string, outputLimit:number, windowSize:number):number {
     if (!task || task==='test' || task==='playtest') return 0;
     const long=isLongTask(task);
     if (long && outputLimit>0) return outputLimit;
@@ -496,12 +498,14 @@ namespace TAModelProviders {
         task.startsWith('organize') || task.startsWith('vision:')
         ? (thinking ? 8192 : 4096)
         : 4096;
-    return outputLimit>0 ? Math.min(floor,outputLimit) : floor;
+    if(outputLimit>0)return Math.min(floor,outputLimit);
+    return implicitLimit(floor,windowSize);
   }
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
-                                record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false):Dict {
+                                record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false,
+                                windowSize=config.contextWindow || 0):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task);
-    const limit=structuredFloor(record.task,effort,outputLimit);
+    const limit=structuredFloor(record.task,effort,outputLimit,windowSize);
     const playtest=record.task==='playtest';
     const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
     if (protocol==='gemini') {
@@ -516,7 +520,8 @@ namespace TAModelProviders {
     if (protocol==='anthropic') {
       const budget=budgetTable.get(effort) || 0;
       const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget ? budget+4096 : 4096);
-      const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) : target;
+      const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
+        limit ? implicitLimit(target,windowSize) : target;
       const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
       const reserve=maxTokens>=budget+2048 ? 2048 : 1024;
@@ -609,7 +614,10 @@ namespace TAModelProviders {
     return false;
   }
 
-  interface RequestOptions {signal:AbortSignal; method:'GET'|'POST'; body?:string; headers?:Record<string,string>}
+  interface RequestOptions {
+    signal:AbortSignal; method:'GET'|'POST'; body?:string; headers?:Record<string,string>;
+    onDispatch?:()=>void;
+  }
   export function usingDesktop(config:Config) {
     return !!app.nijanDesktop?.modelRequest && (isFull(config) || config.useDesktopProxy);
   }
@@ -649,6 +657,7 @@ namespace TAModelProviders {
         } else if (event.type==='chunk' && stream) stream.enqueue(new Uint8Array(event.bytes));
         else cancel();
       });
+      init.onDispatch?.();
       void pending.then(result=>stop(result.ok?undefined:bridgeFailure(result.code)),()=>stop(fail('network')));
     });
   }
@@ -659,8 +668,12 @@ namespace TAModelProviders {
     const desktop=app.nijanDesktop;
     if (isFull(config) && !usingDesktop(config)) throw fail('desktop-required');
     try {
-      if (!desktop || !usingDesktop(config))
-        return await fetch(url,{...init,headers,redirect:'error'});
+      if (!desktop || !usingDesktop(config)){
+        const {onDispatch,...options}=init;
+        const pending=fetch(url,{...options,headers,redirect:'error'});
+        onDispatch?.();
+        return await pending;
+      }
       const requestId=crypto.randomUUID();
       if (isFull(config)) {
         // Neither the service account nor the short-lived bearer ever goes to a proxy.

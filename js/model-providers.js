@@ -661,7 +661,8 @@ var TAModelProviders;
         { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
         { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
     ];
-    function structuredFloor(task, effort, outputLimit) {
+    const implicitLimit = (floor, windowSize) => windowSize ? Math.min(floor, Math.max(1024, Math.floor(windowSize / 2))) : floor;
+    function structuredFloor(task, effort, outputLimit, windowSize) {
         if (!task || task === 'test' || task === 'playtest')
             return 0;
         const long = isLongTask(task);
@@ -674,11 +675,13 @@ var TAModelProviders;
                 task.startsWith('organize') || task.startsWith('vision:')
                 ? (thinking ? 8192 : 4096)
                 : 4096;
-        return outputLimit > 0 ? Math.min(floor, outputLimit) : floor;
+        if (outputLimit > 0)
+            return Math.min(floor, outputLimit);
+        return implicitLimit(floor, windowSize);
     }
-    function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false) {
+    function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0) {
         const effort = record.reasoningEffort, long = isLongTask(record.task);
-        const limit = structuredFloor(record.task, effort, outputLimit);
+        const limit = structuredFloor(record.task, effort, outputLimit, windowSize);
         const playtest = record.task === 'playtest';
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
         if (protocol === 'gemini') {
@@ -695,7 +698,8 @@ var TAModelProviders;
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
             const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget ? budget + 4096 : 4096);
-            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) : target;
+            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
+                limit ? implicitLimit(target, windowSize) : target;
             const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
             const reserve = maxTokens >= budget + 2048 ? 2048 : 1024;
@@ -853,6 +857,7 @@ var TAModelProviders;
                 else
                     cancel();
             });
+            init.onDispatch?.();
             void pending.then(result => stop(result.ok ? undefined : bridgeFailure(result.code)), () => stop(fail('network')));
         });
     }
@@ -864,8 +869,12 @@ var TAModelProviders;
         if (isFull(config) && !usingDesktop(config))
             throw fail('desktop-required');
         try {
-            if (!desktop || !usingDesktop(config))
-                return await fetch(url, { ...init, headers, redirect: 'error' });
+            if (!desktop || !usingDesktop(config)) {
+                const { onDispatch, ...options } = init;
+                const pending = fetch(url, { ...options, headers, redirect: 'error' });
+                onDispatch?.();
+                return await pending;
+            }
             const requestId = crypto.randomUUID();
             if (isFull(config)) {
                 // Neither the service account nor the short-lived bearer ever goes to a proxy.
@@ -1447,6 +1456,116 @@ var TAModelProviders;
     }
     TAModelProviders.streamResult = streamResult;
 })(TAModelProviders || (TAModelProviders = {}));
+"use strict";
+// Pure calculations shared by the wire transport and the authoring previews.
+var TAModelProviders;
+(function (TAModelProviders) {
+    // TAContext.balanced, also available in the provider-only VM.
+    function estimatePayload(payload) {
+        let units = 0;
+        for (const ch of payload) {
+            if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u.test(ch))
+                units += 1.4;
+            else if (/\p{Extended_Pictographic}/u.test(ch))
+                units += 2;
+            else if (/[\p{L}\p{N}_]/u.test(ch))
+                units += ch.charCodeAt(0) > 127 ? .55 : .25;
+            else
+                units += /\s/u.test(ch) ? .23 : .65;
+        }
+        return Math.ceil(units);
+    }
+    // Only replace native image blocks, never a similar-looking string in
+    // authored text. The wire object and the payload sent to the provider stay intact.
+    function estimateInput({ body, payload, protocol }) {
+        const turns = protocol === 'gemini' ? body.contents : protocol === 'responses' ? body.input : body.messages;
+        const images = new Map();
+        if (Array.isArray(turns))
+            for (const turn of turns) {
+                const parts = protocol === 'gemini' ? turn?.parts : turn?.content;
+                if (!Array.isArray(parts))
+                    continue;
+                for (const part of parts) {
+                    if (protocol === 'gemini' && part?.inlineData?.mimeType?.startsWith('image/')) {
+                        images.set(part, { ...part, inlineData: { ...part.inlineData, data: '' } });
+                    }
+                    else if (protocol === 'anthropic' && part?.type === 'image' && part.source?.type === 'base64') {
+                        images.set(part, { ...part, source: { ...part.source, data: '' } });
+                    }
+                    else if ((protocol === 'chat' && part?.type === 'image_url') || (protocol === 'responses' && part?.type === 'input_image')) {
+                        const url = part.type === 'input_image' ? part.image_url : part.image_url?.url;
+                        const prefix = typeof url === 'string' && (/^data:image\/[\w.+-]+;base64,/i.exec(url)?.[0] || url);
+                        if (prefix)
+                            images.set(part, { ...part, image_url: part.type === 'input_image' ? prefix : { ...part.image_url, url: prefix } });
+                    }
+                }
+            }
+        if (!images.size)
+            return estimatePayload(payload ?? JSON.stringify(body));
+        let count = 0;
+        const envelope = JSON.stringify(body, (_key, value) => {
+            const image = typeof value === 'object' && images.get(value);
+            if (!image)
+                return value;
+            count++;
+            return image;
+        });
+        return estimatePayload(envelope) + count * 1600;
+    }
+    const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    function outlineBatch(count, unknown = false) {
+        return unknown ? Math.min(count, 3) : Math.floor(count / 2);
+    }
+    TAModelProviders.outlineBatch = outlineBatch;
+    function fewerPriorEntries(entries) {
+        return entries.slice(Math.ceil(entries.length / 2));
+    }
+    TAModelProviders.fewerPriorEntries = fewerPriorEntries;
+    function checkRequestBudget(request) {
+        const { body, protocol, task = '', config, capabilities = {}, measuredInputTokens, previousOutputCap } = request;
+        const measured = Number.isSafeInteger(measuredInputTokens) && Number(measuredInputTokens) >= 0;
+        // A measurement covers the entire input. The fallback counts the complete
+        // serialized envelope exactly once, including escaping and system prompts.
+        const inputTokens = measured ? measuredInputTokens : estimateInput(request);
+        const generation = body.generationConfig;
+        const outputCap = positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
+            body.max_completion_tokens ?? body.max_tokens);
+        const scoped = task.startsWith('first-card:') || task.startsWith('world-blueprint:');
+        const outputCapOmitted = !outputCap && (scoped || !!previousOutputCap);
+        const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
+        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
+        const effortReserve = reserves[effort] ?? (scoped ? 1024 : 512);
+        const thinking = protocol === 'anthropic' ? positive(body.thinking?.budget_tokens) :
+            task === 'test' ? Math.min(effortReserve, 512) : effortReserve;
+        const minimum = task === 'first-card:draft' || task === 'world-blueprint:entry' ? 4096 :
+            task === 'first-card:brief' || task === 'world-blueprint:outline' ? 1536 : task === 'test' ? 256 : 1024;
+        // A provider's explicit completion cap covers reasoning too. After a
+        // downgrade keep at least the original allowance and the task minimum.
+        const reservedTokens = outputCap || Math.max(positive(previousOutputCap), minimum + thinking);
+        const thinkingTokens = protocol === 'anthropic' || !outputCap
+            ? Math.min(thinking, reservedTokens) : Math.min(thinking, Math.floor(outputCap / 2));
+        const outputTokens = reservedTokens - thinkingTokens;
+        const safetyTokens = Math.max(128, Math.ceil(inputTokens * .05));
+        const totalTokens = inputTokens + reservedTokens + safetyTokens;
+        const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
+        const uncertainWindow = !contextWindow;
+        // Legacy requests with no reported window still obey the transport's
+        // character guard. Keep the conservative ceiling for samples and retries.
+        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : outputCapOmitted ? 131072 : null);
+        const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
+        const uncertainCap = outputCapOmitted && uncertainWindow && (scoped || !positive(capabilities.maxTokens));
+        const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
+        const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
+            !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';
+        const reason = !fits && outputCapOmitted ? '接口移除了回复上限，无法确认剩余空间，已暂停。' :
+            !fits && uncertainWindow ? '模型窗口未知，请减少资料或填写模型窗口后重试。' :
+                !fits ? '请求和预留回复超过可用空间，请减少资料或换用更大窗口。' :
+                    uncertainWindow ? '模型窗口未知，按小样估算，实际可能放不下。' : '预计可容纳本次请求和回复。';
+        return { fits, status, reason, measured, inputTokens, outputTokens, thinkingTokens, reservedTokens, outputCap,
+            outputCapOmitted, safetyTokens, totalTokens, contextWindow, windowTokens, remainingTokens, uncertainWindow };
+    }
+    TAModelProviders.checkRequestBudget = checkRequestBudget;
+})(TAModelProviders || (TAModelProviders = {}));
 globalThis.TAModelProviders = Object.freeze(TAModelProviders);
 })();
 /* Settings labels are translated. Provider names, deployment names and model IDs are literal. */
@@ -1455,6 +1574,17 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['模型窗口未知，请减少资料或填写模型窗口后重试。','Window size unknown. Reduce the input or set the model window and try again.','ウィンドウの大きさが不明です。資料を減らすか、サイズを設定して再試行してください。','Размер окна неизвестен. Сократите материалы или укажите размер окна и повторите запрос.','창 크기를 알 수 없습니다. 자료를 줄이거나 모델 창 크기를 설정한 후 다시 시도하세요.','ไม่ทราบขนาดหน้าต่าง โปรดลดข้อมูลหรือกำหนดขนาดหน้าต่างโมเดลแล้วลองอีกครั้ง'],
+    ['整理首卡想法','Plan my first card','最初のカードの構想を整理','Замысел первой карточки','첫 카드 구상 정리','วางแผนการ์ดใบแรก'],
+    ['写首卡草稿','Draft my first card','最初のカードを下書き','Черновик первой карточки','첫 카드 초안 쓰기','ร่างการ์ดใบแรก'],
+    ['局部修改首卡','Revise one passage','選択箇所を修正','Правка одного фрагмента','선택한 부분 수정','แก้เฉพาะส่วนที่เลือก'],
+    ['只发送角色名、基调、选中段落、相关原句和修改要求。','Only the name, tone, selected passage, its locked quotes and edit request are sent.','名前、雰囲気、選択箇所、関連する固定文と修正指示のみ送信します。','Отправляются только имя, тон, выбранный фрагмент, его закреплённые цитаты и просьба о правке.','이름, 분위기, 선택한 단락, 관련 고정 문장과 수정 요청만 전송합니다.','ส่งเฉพาะชื่อ โทน ข้อความที่เลือก ประโยคที่ล็อกในส่วนนั้น และคำขอแก้ไข'],
+    ['只发送想法和选中的参考片段。','Only the idea and selected excerpts are sent.','アイデアと選択した参考文のみ送信します。','Отправляются только идея и выбранные отрывки.','아이디어와 선택한 참고 문구만 전송합니다.','ส่งเฉพาะแนวคิดและข้อความอ้างอิงที่เลือก'],
+    ['只发送想法、参考片段、简报、回答和锁定原句。','Only the idea, excerpts, outline, answers and locked quotes are sent.','アイデア、参考文、概要、回答、固定文のみ送信します。','Отправляются только идея, отрывки, план, ответы и закреплённые цитаты.','아이디어, 참고 문구, 개요, 답변과 고정 문장만 전송합니다.','ส่งเฉพาะแนวคิด ข้อความอ้างอิง โครงเรื่อง คำตอบ และประโยคที่ล็อก'],
+    ['接口移除了回复上限，无法确认剩余空间，已暂停。','Paused because the service dropped the reply limit and there may be too little space.','応答上限が外れ、空き容量を確認できないため一時停止しました。','Сервис снял лимит ответа. Запрос приостановлен, так как места может не хватить.','서비스가 응답 한도를 제거해 여유 공간을 확인할 수 없어 일시 중지했습니다.','หยุดชั่วคราวเพราะบริการยกเลิกขีดจำกัดคำตอบและยืนยันพื้นที่ว่างไม่ได้'],
+    ['请求和预留回复超过可用空间，请减少资料或换用更大窗口。','The request and reply need more space. Reduce the material or use a larger window.','リクエストと応答に必要な容量が足りません。資料を減らすか、より大きなウィンドウを選んでください。','Запрос и ответ не помещаются. Сократите материалы или выберите большее окно.','요청과 응답에 필요한 공간이 부족합니다. 자료를 줄이거나 더 큰 창을 사용하세요.','พื้นที่ไม่พอสำหรับคำขอและคำตอบ โปรดลดข้อมูลหรือเลือกหน้าต่างที่ใหญ่ขึ้น'],
+    ['模型窗口未知，按小样估算，实际可能放不下。','Unknown window size. Even this small sample may not fit.','ウィンドウの大きさが不明です。少量でも収まらない場合があります。','Размер окна неизвестен. Даже небольшой пример может не поместиться.','모델 창 크기를 알 수 없어 작은 예시도 들어가지 않을 수 있습니다.','ไม่ทราบขนาดหน้าต่างของโมเดล แม้แต่ตัวอย่างสั้นก็อาจเกินได้'],
+    ['预计可容纳本次请求和回复。','The request and reply should fit.','リクエストと応答は収まる見込みです。','По оценке, запрос и ответ поместятся.','요청과 응답이 들어갈 것으로 예상됩니다.','คาดว่าพื้นที่พอสำหรับคำขอและคำตอบ'],
     ['单次最大输出（手动，token）','Maximum output per request (manual, tokens)','1 回の最大出力（手動、トークン）','Максимальный вывод за запрос (вручную, токены)','요청당 최대 출력 (수동, 토큰)','ผลลัพธ์สูงสุดต่อคำขอ (กำหนดเองเป็นโทเค็น)'],
     ['留空跟随接口','Leave blank to use the API limit','空欄なら API の上限を使用','Оставьте пустым для лимита API','비워 두면 API 한도 사용','เว้นว่างเพื่อใช้ขีดจำกัดของ API'],
     ['本次模型','Model for this request','今回のモデル','Модель для этого запроса','이번 요청의 모델','โมเดลสำหรับคำขอนี้'],
