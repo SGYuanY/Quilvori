@@ -114,10 +114,15 @@
   function markSkipped(plans,skipped){
     if(skipped?.size)for(const plan of plans)for(const op of plan.operations)if(skipped.has(op.key))op.rejected=true;
   }
+  function pendingMembers(batch,forExport=false){
+    const members=batch.filter(pending);
+    if(!forExport && members.length<2)throw Error('至少需要两份同批待采纳草稿。');
+    return members;
+  }
   async function prepareForAdoption(lib,plans,batchId,t,bound){
     checkBindings(lib,plans,batchId,bound);
     const selected=()=>plans.filter(p=>root.TAStore.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
-    const batch=selected(),ops=batch.flatMap(plan=>plan.operations);
+    const batch=selected(),ops=pendingMembers(batch).flatMap(plan=>plan.operations);
     const review=await resolveSectionConflicts(lib,ops,t,batch);
     if(!review)return null;
     const current=selected();
@@ -156,8 +161,7 @@
   function assemble(lib,plans,batchId,t,forExport,choice='migrate',{excludedKeys,skipped}={}){
     const ai=root.NIJANAI,store=root.TAStore;
     const batch=plans.filter(p=>store.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
-    const members=batch.filter(pending);
-    if(!forExport && members.length<2)throw Error('至少需要两份同批待采纳草稿。');
+    const members=pendingMembers(batch,forExport);
     // Count the original batch above even if only one manuscript survives review.
     const operations=members.flatMap(p=>structuredClone(p.operations.filter(op=>eligible(op) && !excludedKeys?.has(op.key))));
     if(!forExport && !operations.length)return {members,skipped,receipt:null};

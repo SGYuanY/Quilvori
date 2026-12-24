@@ -46,6 +46,8 @@ function fixture(){
       if(model.hold){model.started.resolve();await model.hold.promise;}
       if(task==='edit')return {changes:[{target:'character',id:'0',fields:{description:'林云在雾港'}}]};
       if(task==='create:character')return {present:['character'],results:{character:{character:{name:'林微月',description:'新稿。'}}},errors:{}};
+      if(task==='create:world')return {present:['world'],results:{world:{world:{name:'雾港规则',
+        entries:[{comment:'渡口',keys:['渡口'],content:'天亮开渡。'}]}}},errors:{}};
       const {id,description}=context.card;
       return env.NIJANAI.validate(task,{summary:'核对雾港细节。',suggestions:[{
         title:'补充天气',advice:'加上天气。',sources:[{target:'character',id,field:'description',quote:description}],
@@ -134,17 +136,32 @@ test('Q03 a works-only replacement revokes cold prefetch even when an earlier re
   }
 });
 
-test('Q04 an old creation form requires a valid new selection in each detached category',async()=>{
-  const {env,studio,open,keep,notes,calls}=fixture();
-  const row=await keep({kind:'world',brief:'整理雾港规则。',drafts:{modules:['world'],detachedReferences:['card','book','cast','preset']}});
+test('Q04 detached card, book and cast require reselection, but a retired preset never blocks or rebinds',async()=>{
+  const {env,studio,open,api,db,ui,notes,calls,flush}=fixture();
+  const old=api.create({kind:'world',brief:'整理雾港规则。',presetIds:[0],
+    drafts:{modules:['world'],creationReferences:{cardId:0,bookId:'0'},creationCast:[1]}});
+  db.owner='library-B';
+  const row=await api.save(api.detach(old,db.owner));
+  ui.state.lib.authoringPresets=[{...env.TAAuthoringPresets.fromCard({name:'新库',system_prompt:'同号预设不可带入'},'system_prompt'),id:'0'}];
+  assert.equal(env.TAAuthoringPresets.byId(ui.state.lib,0).content,'同号预设不可带入');
   await open(row.id);const s=studio.data();
-  for(const update of [()=>{s.creationReferences.cardId='0';},()=>{s.creationReferences.bookId=0;},
-    ()=>{s.creationCast=['1'];},()=>{s.project.presetIds=[env.TAAuthoringPresets.builtins()[0].id];}]){
+  assert.deepEqual(asJSON(s.detachedReferences),['card','book','cast','preset']);
+  for(const update of [()=>{s.creationReferences.cardId='0';},()=>{s.creationReferences.bookId=0;},()=>{s.creationCast=['1'];}]){
+    const before=notes.length;
     assert.equal(await studio.generateCreation(''),false);
+    assert.equal(notes.length,before+1);
     assert.match(notes.at(-1).message,/资料库已更换/);assert.equal(calls.length,0);update();
   }
   assert.equal(env.TACreationSessionsPanel.checkReferences(s),true);
   assert.equal(s.detachedReferences,undefined);
+  assert.deepEqual(asJSON(s.project.presetIds),[]);
+  assert.equal(await studio.generateCreation(''),true);
+  await flush();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].task,'create:world');
+  assert.equal(calls[0].context.authoringPresets,undefined);
+  assert.doesNotMatch(JSON.stringify(calls[0].context),/同号预设不可带入/);
+  assert.equal(s.plans[0].result.world.name,'雾港规则');
 });
 
 test('Q05 historical drafts align the revision before the first edit and preserve explicit removal of a pin',async()=>{

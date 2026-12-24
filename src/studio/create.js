@@ -519,6 +519,7 @@ function createStudioBatches(ctx) {
       const {next,targets,draftWorks,receipt,members,skipped}=proposal;
       if(!receipt){
         bundle.markSkipped(members,skipped);
+        if(skipped?.size)bindAdoption(s,batchId);
         status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return;
       }
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);

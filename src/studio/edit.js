@@ -331,9 +331,8 @@ function createStudioEdits(ctx) {
   async function apply(plan, keys, reason, propagateError=false) {
     flushPersist();
     try {
-      let selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
+      let review, selectedKeys = keys || plan.operations.filter((op) => !op.applied && !op.rejected).map((op) => op.key);
       const bundle=root.TACreationBundle,s=data();
-      let review=null;
       if(plan.task==='create:sections'){
         const ops=plan.operations.filter(op=>!op.applied && !op.rejected && selectedKeys.includes(op.key));
         review=await bundle.resolveSectionConflicts(lib(),ops,UI().t,[plan]);
@@ -341,6 +340,7 @@ function createStudioEdits(ctx) {
         selectedKeys=ops.filter(op=>!review.excludedKeys.has(op.key)).map(op=>op.key);
         if(!selectedKeys.length && review.excludedKeys.size){
           bundle.markSkipped([plan],review.skipped);
+          if(review.skipped.size)bindAdoption(s,plan.batchId);
           status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return null;
         }
       }
