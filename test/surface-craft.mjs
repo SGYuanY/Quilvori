@@ -64,6 +64,59 @@ test('surface-craft.css delivers 5-layer optical craft, honors imported themes a
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
+test('surface-craft.css fixes light-scheme tinted legibility, frosted dialog headers, session input padding, and mode-tab specificity', async () => {
+  const css = read('css/surface-craft.css');
+  const roomThemeMod = await import('../js/room-theme.js');
+  const presets = roomThemeMod.presets || roomThemeMod.default?.presets;
+
+  // 1. Built-in light presets avoid near-black default ink on white while preserving high contrast
+  const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const lum = hex => {
+    const [r, g, b] = hexRgb(hex).map(c => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const id of ['ivory-frost', 'porcelain-sky']) {
+    const preset = presets.find(item => item.id === id);
+    assert.ok(preset, `light preset ${id} exists`);
+    const [r, g, b] = hexRgb(preset.vars.ink);
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    assert.ok(chroma >= 40, `${id} uses visibly tinted literary ink rather than harsh black (${preset.vars.ink})`);
+    assert.ok(contrast(preset.vars.paper, preset.vars.ink) >= 7, `${id} ink/paper contrast >= 7:1`);
+    assert.ok(contrast(preset.vars.lacquer, preset.vars.ink) >= 6, `${id} ink/sidebar contrast >= 6:1`);
+  }
+
+  // 2. Light scheme defines harmonized tinted ink tokens and explicit sidebar/folders/settings legibility
+  const lightBlock = css.match(/body\.room-theme\[data-page-scheme="light"\]:not\(\.st-imported-theme\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(lightBlock, 'light-scheme token block exists');
+  assert.match(lightBlock[1], /--ink:\s*color-mix\(in srgb,\s*var\(--brass/);
+  assert.match(lightBlock[1], /--ink-soft:\s*color-mix\(in srgb,\s*var\(--brass/);
+  assert.match(lightBlock[1], /--muted:\s*color-mix\(in srgb,\s*var\(--brass/);
+  assert.match(css, /body\.room-theme\[data-page-scheme="light"\]:not\(\.st-imported-theme\)\s+\.nav\s+\.nav-import\s+\.btn/);
+  assert.match(css, /body\.room-theme\[data-page-scheme="light"\]:not\(\.st-imported-theme\)\s+\.nav\s+\.nav-foot\s*>\s*\[data-shell="settings"\]/);
+  assert.match(css, /body\.room-theme\[data-page-scheme="light"\]:not\(\.st-imported-theme\)\s+\.workspace-folders\s*>\s*summary/);
+  assert.match(css, /body\.room-theme\[data-page-scheme="light"\]:not\(\.st-imported-theme\)\s+#ai-connection/);
+  assert.match(css, /\.ai-workbench\s+\.field-label/);
+
+  // 3. Session search input keeps interior padding so placeholder text never collides with borders
+  assert.match(css, /\.creation-sessions\s+input:not\(\[type="color"\][^{]*\{[^}]*padding:\s*7px 11px;/);
+
+  // 4. Native dialog .preset-head uses frosted translucent plate instead of a flat opaque bar
+  assert.match(css, /body\.room-theme:not\(\.st-imported-theme\)\s+\.preset-head\s*\{[^}]*backdrop-filter:\s*blur\(14px\)/);
+  assert.match(css, /border-inline-start:\s*3px solid/);
+
+  // 5. Generic 3D keycap button exclusions live inside :where() so segmented .ai-mode-tabs stay clean
+  assert.match(css, /\.btn:where\(:not\(\.qv-copilot-trigger\):not\(\[data-playtest-action="quick-reply"\]\):not\(\.btn-danger\):not\(\.btn-primary\)\)/);
+  assert.match(css, /body\.room-theme:not\(\.st-imported-theme\)\s+\.ai-mode-tabs\s*\{[^}]*border-radius:\s*13px;/);
+  assert.match(css, /body\.room-theme:not\(\.st-imported-theme\)\s+\.ai-mode-tabs\s+\.btn,\s*\r?\nbody\.room-theme:not\(\.st-imported-theme\)\s+\.ai-mode-tabs\s+\.btn\.btn-primary\s*\{\s*border-radius:\s*9px;/);
+});
+
 test('workspace.js tracks rAF pointer spotlight, coordinate ripple and primary echo without changing TAWorkspace API', () => {
   const ws = read('js/workspace.js');
   assert.match(ws, /const spotlightSel =/);

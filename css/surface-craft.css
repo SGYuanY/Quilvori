@@ -22,6 +22,11 @@ body.room-theme:not(.st-imported-theme) {
   --sc-dock: color-mix(in srgb, var(--lacquer, #0c1122) 66%, var(--paper));
   --sc-dock-deep: color-mix(in srgb, var(--lacquer, #090d1a) 84%, var(--paper));
   --sc-sill: color-mix(in srgb, var(--lacquer, #090c16) 86%, #000000);
+  --sc-btn-shadow: 0 6px 14px rgba(3, 5, 16, 0.24);
+  --sc-btn-shadow-hover: 0 11px 22px color-mix(in srgb, var(--brass) 22%, rgba(3, 5, 16, 0.34));
+  --sc-btn-shadow-sm: 0 4px 10px rgba(3, 5, 16, 0.2);
+  --sc-btn-shadow-sm-hover: 0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.28));
+  --sc-btn-inset-lo: rgba(0, 0, 0, 0.14);
   --sc-shadow-plate: 0 18px 40px -14px rgba(3, 5, 16, 0.56), 0 4px 12px rgba(3, 5, 16, 0.24);
   --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
   --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 232, 180, 0.14);
@@ -42,36 +47,47 @@ body.room-theme:not(.st-imported-theme) {
 }
 
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
-  --sc-gold: color-mix(in srgb, var(--brass, #9a6c27) 82%, #b78532);
-  --sc-gold-hi: color-mix(in srgb, var(--brass, #9a6c27) 64%, #e2b862);
-  --sc-gold-line: color-mix(in srgb, var(--sc-gold) 34%, var(--line));
+  /* Theme-tinted deep literary ink hierarchy: never harsh black on white, never washed-out grey */
+  --ink: color-mix(in srgb, var(--brass, #6d47c2) 58%, #28243a);
+  --foam: var(--ink);
+  --ink-soft: color-mix(in srgb, var(--brass, #6d47c2) 52%, #433d5a);
+  --muted: color-mix(in srgb, var(--brass, #6d47c2) 46%, #5f5976);
+  --line: color-mix(in srgb, var(--brass, #6d47c2) 15%, rgba(64, 52, 92, 0.11));
+  --sc-gold: color-mix(in srgb, var(--brass, #6d47c2) 70%, #b88834);
+  --sc-gold-hi: color-mix(in srgb, var(--brass, #6d47c2) 52%, #deb664);
+  --sc-gold-line: color-mix(in srgb, var(--brass, #6d47c2) 28%, var(--line));
   --sc-accent-2: color-mix(in srgb, var(--brass, #6d47c2) 72%, #b999f0);
-  --sc-ridge: rgba(255, 255, 255, 0.94);
-  --sc-ridge-soft: rgba(255, 255, 255, 0.76);
-  --sc-plate-hi: color-mix(in srgb, var(--paper, #ffffff) 96%, #ffffff);
-  --sc-plate-mid: color-mix(in srgb, var(--paper, #faf6ed) 98%, var(--bg));
-  --sc-plate-lo: color-mix(in srgb, var(--paper, #faf6ed) 91%, var(--bg));
-  --sc-well: color-mix(in srgb, var(--bg, #ede5d6) 62%, var(--paper, #ffffff));
-  --sc-well-deep: color-mix(in srgb, var(--bg, #e6dccb) 82%, var(--paper));
-  --sc-dock: color-mix(in srgb, var(--bg, #ede5d6) 54%, var(--paper));
-  --sc-dock-deep: color-mix(in srgb, var(--bg, #e3d9c8) 74%, var(--paper));
-  --sc-sill: color-mix(in srgb, var(--ink, #241e28) 22%, var(--bg, #d9d0c2));
-  --sc-shadow-plate: 0 14px 32px -12px rgba(42, 34, 58, 0.16), 0 2px 6px rgba(42, 34, 58, 0.06);
-  --sc-shadow-well: inset 0 2px 7px rgba(48, 36, 20, 0.13), inset 0 -1px 0 rgba(255, 255, 255, 0.9);
-  --sc-shadow-dock: inset 0 6px 14px -10px rgba(48, 36, 20, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --sc-ridge: rgba(255, 255, 255, 0.96);
+  --sc-ridge-soft: rgba(255, 255, 255, 0.84);
+  --sc-plate-hi: #ffffff;
+  --sc-plate-mid: color-mix(in srgb, var(--paper, #ffffff) 96%, var(--bg));
+  --sc-plate-lo: color-mix(in srgb, var(--paper, #ffffff) 88%, var(--bg));
+  --sc-well: color-mix(in srgb, var(--bg, #f3eff9) 46%, #ffffff);
+  --sc-well-deep: color-mix(in srgb, var(--bg, #f3eff9) 64%, #ffffff);
+  --sc-dock: color-mix(in srgb, var(--bg, #f3eff9) 48%, #ffffff);
+  --sc-dock-deep: color-mix(in srgb, var(--bg, #f3eff9) 68%, #ffffff);
+  --sc-sill: color-mix(in srgb, var(--brass, #6d47c2) 26%, var(--bg, #e4ddf2));
+  --sc-btn-shadow: 0 4px 12px color-mix(in srgb, var(--brass, #6d47c2) 12%, rgba(42, 34, 68, 0.08));
+  --sc-btn-shadow-hover: 0 8px 18px color-mix(in srgb, var(--brass, #6d47c2) 20%, rgba(42, 34, 68, 0.12));
+  --sc-btn-shadow-sm: 0 3px 9px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(42, 34, 68, 0.07));
+  --sc-btn-shadow-sm-hover: 0 6px 14px color-mix(in srgb, var(--brass, #6d47c2) 18%, rgba(42, 34, 68, 0.10));
+  --sc-btn-inset-lo: rgba(64, 48, 108, 0.06);
+  --sc-shadow-plate: 0 14px 32px -12px color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(42, 34, 68, 0.12)), 0 2px 6px rgba(42, 34, 68, 0.05);
+  --sc-shadow-well: inset 0 2px 6px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(42, 34, 68, 0.08)), inset 0 -1px 0 rgba(255, 255, 255, 0.94);
+  --sc-shadow-dock: inset 0 5px 12px -9px color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(42, 34, 68, 0.10)), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --sc-mat-outer: color-mix(in srgb, var(--sc-gold) 4.5%, transparent);
   --sc-mat-line: color-mix(in srgb, var(--sc-gold) 18%, transparent);
   --sc-lattice-a: color-mix(in srgb, var(--sc-gold) 4.2%, transparent);
   --sc-lattice-b: color-mix(in srgb, var(--brass, #6d47c2) 3%, transparent);
-  --sc-grid-line: color-mix(in srgb, var(--sc-gold) 7%, transparent);
-  --sc-arc-gold: color-mix(in srgb, var(--sc-gold) 14%, transparent);
+  --sc-grid-line: color-mix(in srgb, var(--sc-gold) 6.5%, transparent);
+  --sc-arc-gold: color-mix(in srgb, var(--sc-gold) 13%, transparent);
   --sc-arc-accent: color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
   --sc-arc-aqua: color-mix(in srgb, #157d72 10%, transparent);
-  --sc-vignette: rgba(58, 44, 24, 0.08);
-  --sc-corner-opacity: 0.58;
-  --sc-crest-opacity: 0.68;
+  --sc-vignette: rgba(58, 44, 84, 0.06);
+  --sc-corner-opacity: 0.56;
+  --sc-crest-opacity: 0.66;
   --sc-watermark-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOWE2YzI3IiBzdHJva2Utd2lkdGg9IjEuMiIgb3BhY2l0eT0iMC4xNSI+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNSIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjQxIiBvcGFjaXR5PSIwLjU4Ii8+PHBhdGggZD0iTTY0IDE1IEw2OCAyNyBMNjQgMzMgTDYwIDI3IFoiIGZpbGw9IiM5YTZjMjciIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik00MCA4NCBDNTQgNjggNzIgNTIgODggMzggTTUyIDU0IEw2MiA1NiBNNDYgNjYgTDU4IDY4IE03MiA0NCBMODAgNDIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yNCA2NCBIMzggTTkwIDY0IEgxMDQgTTY0IDkyIFYxMDYiIG9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==");
-  --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMyOTI0M2QiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
+  --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM0NTUwNzMiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
 }
 
 /* ==========================================================================
@@ -138,7 +154,227 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme):not(.collectio
   background:
     radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--brass, #6d47c2) 12%, transparent), transparent 72%),
     linear-gradient(172deg, color-mix(in srgb, var(--paper) 64%, var(--lacquer)), var(--lacquer) 72%);
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.8), 6px 0 24px rgba(38, 30, 56, 0.08);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.86), 6px 0 24px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(38, 30, 56, 0.06));
+}
+
+/* Instant color sync across shell surfaces so switching dark <-> light never flashes stale white-on-white text */
+body.room-theme:not(.st-imported-theme) :is(.nav, .main, .top, .nav-btn, .workspace-folders > summary) {
+  transition-property: background-color, border-color, box-shadow, transform;
+}
+
+/* Light-Scheme Sidebar, Navigation, Cast Rail, Footer & Local Folders Crisp Tinted Legibility */
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-section-label {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 64%, #4b4468);
+  opacity: 0.94;
+  font-weight: 650;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav :is(.nav-btn, .nav-tools > summary) {
+  color: var(--ink-soft);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-btn .ws-icon,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-tools > summary .ws-icon {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 74%, var(--ink-soft));
+  opacity: 0.92;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-list .nav-caption > small {
+  color: var(--muted);
+  opacity: 0.94;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-btn:hover:not(.on),
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-tools > summary:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(255, 255, 255, 0.72));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-btn.on {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 84%, #2a1d52);
+  font-weight: 600;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-btn.on .ws-icon,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-btn.on .nav-caption > small {
+  color: var(--brass);
+  opacity: 1;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .qv-nav-pill {
+  background: linear-gradient(
+    112deg,
+    color-mix(in srgb, var(--brass, #6d47c2) 15%, #ffffff),
+    color-mix(in srgb, var(--brass, #6d47c2) 7%, #ffffff)
+  );
+  border: 1px solid color-mix(in srgb, var(--brass, #6d47c2) 34%, transparent);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 4px 14px color-mix(in srgb, var(--brass, #6d47c2) 14%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-import .btn {
+  color: var(--ink);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 26%, var(--line));
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(110px circle at var(--qv-bx, 50%) var(--qv-by, 50%), color-mix(in srgb, var(--brass, #6d47c2) 16%, transparent), transparent 68%),
+    linear-gradient(168deg, #ffffff, color-mix(in srgb, var(--brass, #6d47c2) 8%, #ffffff));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 2px 0 color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--bg)),
+    0 4px 10px color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-import .btn:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 86%, #2a1d52);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 48%, var(--line));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 3px 0 color-mix(in srgb, var(--brass, #6d47c2) 28%, var(--bg)),
+    0 7px 14px color-mix(in srgb, var(--brass, #6d47c2) 18%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .qc-people-toggle {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--line));
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88), color-mix(in srgb, var(--brass, #6d47c2) 8%, #ffffff));
+  box-shadow: inset 0 1px 0 #ffffff;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .qc-people-toggle small {
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass, #6d47c2) 12%, #ffffff);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 28%, transparent);
+  box-shadow: none;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .rail-cast {
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 20%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 56%, #ffffff), rgba(255, 255, 255, 0.72));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .rail-char {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.84);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 14%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .rail-char:hover {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 84%, #2a1d52);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 38%, transparent);
+  background: #ffffff;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--brass, #6d47c2) 14%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot {
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 22%, var(--line));
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.84), color-mix(in srgb, var(--bg) 54%, #ffffff));
+  box-shadow: inset 0 1px 0 #ffffff, 0 6px 18px color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot > [data-shell="settings"] {
+  color: var(--ink);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 26%, var(--line));
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(110px circle at var(--qv-bx, 50%) var(--qv-by, 50%), color-mix(in srgb, var(--brass, #6d47c2) 16%, transparent), transparent 68%),
+    linear-gradient(168deg, #ffffff, color-mix(in srgb, var(--brass, #6d47c2) 7%, #ffffff));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 2px 0 color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--bg)),
+    0 4px 10px color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot > [data-shell="settings"]:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 86%, #2a1d52);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 48%, var(--line));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 3px 0 color-mix(in srgb, var(--brass, #6d47c2) 28%, var(--bg)),
+    0 7px 14px color-mix(in srgb, var(--brass, #6d47c2) 18%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-library > summary {
+  color: var(--ink-soft);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 20%, var(--line));
+  background: color-mix(in srgb, #ffffff 78%, var(--bg));
+  box-shadow: inset 0 1px 0 #ffffff;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-library > summary:hover,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-library[open] > summary {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 40%, var(--line));
+  background: #ffffff;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-local {
+  color: #1c6b50;
+  border-color: color-mix(in srgb, #1f7a52 28%, transparent);
+  background: color-mix(in srgb, #1f7a52 9%, #ffffff);
+  opacity: 1;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .workspace-folders > summary {
+  color: var(--ink-soft);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--line));
+  background: color-mix(in srgb, #ffffff 82%, var(--bg));
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 8px color-mix(in srgb, var(--brass, #6d47c2) 9%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .workspace-folders > summary:hover {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 44%, var(--line));
+  background: #ffffff;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .workspace-folders > summary .nav-caption > small {
+  color: var(--muted);
+  opacity: 0.94;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 0.88;
+}
+
+/* Override dark-mode hardcoded hexes from workspace.css so light mode stays uniformly crisp and tinted */
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #ai-connection {
+  color: var(--ink-soft);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 30%, var(--line));
+  background: linear-gradient(155deg, #ffffff, color-mix(in srgb, var(--brass, #6d47c2) 8%, #ffffff));
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 8px color-mix(in srgb, var(--brass, #6d47c2) 10%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #ai-connection:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 50%, var(--line));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(
+  .ai-workbench .field-label,
+  .ai-task-status,
+  .ai-field-scope legend,
+  .ai-inspect,
+  .len,
+  .card-preview .eyebrow,
+  .ws-character-tags span
+) {
+  color: var(--muted);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .ai-workbench[data-busy="true"] .ai-task-status {
+  color: var(--ink);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(
+  .ws-character-info strong,
+  .ws-book-info strong
+) {
+  color: var(--ink);
 }
 
 body.room-theme:not(.st-imported-theme) .top {
@@ -582,6 +818,22 @@ body.room-theme:not(.st-imported-theme) :is(
   transition: border-color 160ms ease, box-shadow 180ms ease, background-color 160ms ease;
 }
 
+/* Comfortable interior spacing for standalone session rail inputs & selects */
+body.room-theme:not(.st-imported-theme) .creation-sessions input:not([type="color"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]) {
+  padding: 7px 11px;
+  min-height: 34px;
+  border-radius: 9px;
+  box-sizing: border-box;
+}
+
+body.room-theme:not(.st-imported-theme) .creation-sessions select {
+  padding-block: 7px;
+  padding-inline-start: 11px;
+  min-height: 34px;
+  border-radius: 9px;
+  box-sizing: border-box;
+}
+
 /* Native <select>: beat room-themes.css (0,5,2) cleanly to preserve crisp SVG chevron over carved well */
 html body.room-theme:not(.st-imported-theme):not(.qv-raw-select) select:not([data-raw]):not([aria-hidden="true"]) {
   background-color: var(--sc-well);
@@ -684,6 +936,11 @@ body.room-theme:not(.st-imported-theme) .modal.ws-settings {
   --sc-dock: rgba(11, 9, 20, 0.72);
   --sc-dock-deep: rgba(7, 5, 14, 0.88);
   --sc-sill: #07050e;
+  --sc-btn-shadow: 0 6px 14px rgba(3, 5, 16, 0.28);
+  --sc-btn-shadow-hover: 0 11px 22px color-mix(in srgb, var(--brass) 24%, rgba(3, 5, 16, 0.36));
+  --sc-btn-shadow-sm: 0 4px 10px rgba(3, 5, 16, 0.24);
+  --sc-btn-shadow-sm-hover: 0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.32));
+  --sc-btn-inset-lo: rgba(0, 0, 0, 0.16);
   --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.44), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
   --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 232, 180, 0.12);
   --sc-mat-outer: rgba(8, 6, 16, 0.36);
@@ -720,10 +977,23 @@ body.room-theme:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([d
   border: 1px solid color-mix(in srgb, var(--sc-gold) 34%, var(--line));
   box-shadow:
     inset 0 1px 0 var(--sc-ridge),
-    inset 0 0 0 4px var(--sc-mat-outer),
-    inset 0 0 0 5px var(--sc-mat-line),
-    0 28px 80px -12px rgba(3, 5, 16, 0.66);
+    0 28px 80px -12px rgba(3, 5, 16, 0.64);
   backdrop-filter: blur(18px);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) dialog:is(
+  .publication-dialog,
+  .authoring-presets,
+  .world-blueprint,
+  .bp-confirm,
+  .vision-tool,
+  .qc-card-dialog,
+  .extract-dialog
+),
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([data-message-center]):not(.ws-settings) {
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 24px 64px -14px color-mix(in srgb, var(--brass, #6d47c2) 22%, rgba(36, 28, 64, 0.24));
 }
 
 body.room-theme:not(.st-imported-theme) dialog:is(
@@ -760,7 +1030,62 @@ body.room-theme:not(.st-imported-theme) :is(
   .qc-card-dialog > header,
   .ws-settings-head
 ) {
-  border-bottom: 1px solid color-mix(in srgb, var(--sc-gold) 24%, var(--line));
+  border-bottom: 1px solid color-mix(in srgb, var(--sc-gold) 26%, var(--line));
+}
+
+/* Integrated frosted-glass header bar for native dialogs (replaces flat opaque var(--paper) bar) */
+body.room-theme:not(.st-imported-theme) .preset-head {
+  top: 0;
+  margin: 0 0 4px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--sc-gold) 26%, var(--line));
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--sc-gold) 10%, transparent),
+      transparent 48%,
+      color-mix(in srgb, var(--brass, #7da6ff) 8%, transparent)
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--sc-plate-hi) 92%, transparent),
+      color-mix(in srgb, var(--sc-plate-mid) 88%, transparent)
+    );
+  box-shadow:
+    inset 0 1px 0 var(--sc-ridge),
+    0 10px 24px -14px rgba(3, 5, 16, 0.44);
+  backdrop-filter: blur(14px);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .preset-head {
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--line));
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--brass, #6d47c2) 7%, transparent),
+      transparent 52%,
+      color-mix(in srgb, var(--sc-gold) 6%, transparent)
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94), color-mix(in srgb, var(--bg) 38%, #ffffff));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 8px 20px -12px color-mix(in srgb, var(--brass, #6d47c2) 18%, rgba(36, 28, 64, 0.12));
+}
+
+body.room-theme:not(.st-imported-theme) :is(.vision-tool > header, .bp-jump) {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sc-plate-hi) 92%, transparent),
+    color-mix(in srgb, var(--sc-plate-mid) 88%, transparent)
+  );
+  backdrop-filter: blur(14px);
+}
+
+body.room-theme:not(.st-imported-theme) :is(.preset-head, .bp-header, .publication-dialog > header, .vision-tool > header) > h2 {
+  padding-inline-start: 11px;
+  border-inline-start: 3px solid color-mix(in srgb, var(--sc-gold) 82%, var(--brass));
+  line-height: 1.3;
 }
 
 body.room-theme:not(.st-imported-theme) :is(
@@ -881,12 +1206,43 @@ body.room-theme:not(.st-imported-theme) :is(.ai-mode-tabs, .check-tabs, .ws-sett
   box-shadow: var(--sc-shadow-well);
 }
 
+body.room-theme:not(.st-imported-theme) .ai-mode-tabs {
+  border-radius: 13px;
+  padding: 4px;
+  gap: 4px;
+}
+
+@container workspace (max-width: 560px) {
+  body.room-theme:not(.st-imported-theme) .ai-mode-tabs {
+    width: 100%;
+  }
+  body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  body.room-theme:not(.st-imported-theme) .ai-mode-tabs {
+    width: 100%;
+  }
+  body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+    padding: 6px 10px;
+  }
+}
+
 /* ==========================================================================
    5. Layer L3 — Restrained Focus Aura & Stress-Relief 3D Keycap Button Physics
    ========================================================================== */
 
-/* 5A. Standard Tactile 3D Keycap Buttons (live --qv-bx/--qv-by spotlight layered ON TOP!) */
-body.room-theme:not(.st-imported-theme) .btn:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary) {
+/* 5A. Standard Tactile 3D Keycap Buttons (live --qv-bx/--qv-by spotlight layered ON TOP!)
+       Exclusions wrapped in :where() keep specificity at (0,3,1) so segmented rail pills override cleanly. */
+body.room-theme:not(.st-imported-theme) .btn:where(:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary)) {
   position: relative;
   overflow: hidden;
   border-radius: 10px;
@@ -898,18 +1254,17 @@ body.room-theme:not(.st-imported-theme) .btn:not(.qv-copilot-trigger):not([data-
     linear-gradient(168deg, var(--sc-plate-hi), color-mix(in srgb, var(--paper) 94%, var(--lacquer) 6%));
   box-shadow:
     inset 0 1px 0 var(--sc-ridge),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.14),
+    inset 0 -1px 0 var(--sc-btn-inset-lo),
     0 3px 0 var(--sc-sill),
-    0 6px 14px rgba(3, 5, 16, 0.24);
+    var(--sc-btn-shadow);
   transition:
     transform calc(245ms * var(--qv-speed-mult, 1)) var(--sc-spring),
     box-shadow 170ms ease,
     border-color 160ms ease,
-    color 150ms ease,
     filter 150ms ease;
 }
 
-body.room-theme:not(.st-imported-theme) .btn:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary):hover:not(:disabled) {
+body.room-theme:not(.st-imported-theme) .btn:where(:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary)):hover:not(:disabled) {
   transform: translateY(-2px);
   color: var(--ink);
   border-color: color-mix(in srgb, var(--sc-gold-hi) 60%, var(--line));
@@ -918,16 +1273,16 @@ body.room-theme:not(.st-imported-theme) .btn:not(.qv-copilot-trigger):not([data-
     linear-gradient(162deg, color-mix(in srgb, var(--sc-gold) 14%, var(--sc-plate-hi)), color-mix(in srgb, var(--brass) 10%, var(--paper)));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.14),
+    inset 0 -1px 0 var(--sc-btn-inset-lo),
     0 5px 0 var(--sc-sill),
-    0 11px 22px color-mix(in srgb, var(--brass) 22%, rgba(3, 5, 16, 0.34));
+    var(--sc-btn-shadow-hover);
 }
 
-body.room-theme:not(.st-imported-theme) .btn:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary):active:not(:disabled) {
+body.room-theme:not(.st-imported-theme) .btn:where(:not(.qv-copilot-trigger):not([data-playtest-action="quick-reply"]):not(.btn-danger):not(.btn-primary)):active:not(:disabled) {
   transform: translateY(2px) scale(0.974);
   transition-duration: 55ms;
   box-shadow:
-    inset 0 2px 5px rgba(0, 0, 0, 0.34),
+    inset 0 2px 5px rgba(0, 0, 0, 0.28),
     0 0.5px 0 var(--sc-sill);
 }
 
@@ -965,19 +1320,20 @@ body.room-theme:not(.st-imported-theme) #export-book {
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(.btn-primary, .paper .btn-primary, .toolbar .btn-primary, .qc-book-actions > .btn-primary),
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #new-book,
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #export-book {
-  border-color: color-mix(in srgb, var(--brass) 82%, #241748);
+  color: #fdfbff;
+  border-color: color-mix(in srgb, var(--brass) 78%, #3c227a);
   background-image:
     radial-gradient(125px circle at var(--qv-bx, 50%) var(--qv-by, 50%), rgba(255, 255, 255, 0.34), transparent 64%),
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--brass) 88%, #3c227a) 0%,
+      color-mix(in srgb, var(--brass) 86%, #4c2d9a) 0%,
       var(--brass) 56%,
-      color-mix(in srgb, var(--brass) 84%, #185e78) 100%
+      color-mix(in srgb, var(--brass) 82%, #1d6482) 100%
     );
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 3px 0 color-mix(in srgb, var(--brass) 54%, #1a1226),
-    0 8px 20px color-mix(in srgb, var(--brass) 28%, transparent);
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 3px 0 color-mix(in srgb, var(--brass) 62%, #2c1e54),
+    0 8px 18px color-mix(in srgb, var(--brass) 26%, transparent);
 }
 
 body.room-theme:not(.st-imported-theme) :is(.btn-primary, .paper .btn-primary, .toolbar .btn-primary, .qc-book-actions > .btn-primary):hover:not(:disabled),
@@ -1071,7 +1427,12 @@ body.room-theme:not(.st-imported-theme) :is(
 
 body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn,
 body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn.btn-primary {
-  border-radius: 999px;
+  border-radius: 9px;
+}
+
+body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn.btn-primary::before,
+body.room-theme:not(.st-imported-theme) .ai-mode-tabs .btn.btn-primary::after {
+  display: none;
 }
 
 body.room-theme:not(.st-imported-theme) :is(
@@ -1101,22 +1462,56 @@ body.room-theme:not(.st-imported-theme) :is(
   font-weight: 650;
   filter: none;
   transform: none;
-  border: 1px solid color-mix(in srgb, var(--sc-gold) 56%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--sc-gold-hi) 64%, var(--brass));
   background-image:
-    radial-gradient(110px circle at var(--qv-bx, 50%) var(--qv-by, 50%), color-mix(in srgb, var(--sc-gold-hi) 26%, transparent), transparent 68%),
-    linear-gradient(135deg, color-mix(in srgb, var(--sc-gold) 24%, var(--sc-plate-hi)), color-mix(in srgb, var(--brass) 18%, var(--paper)));
+    radial-gradient(120px circle at var(--qv-bx, 50%) var(--qv-by, 50%), color-mix(in srgb, var(--sc-gold-hi) 30%, transparent), transparent 68%),
+    linear-gradient(135deg, color-mix(in srgb, var(--sc-gold) 30%, var(--sc-plate-hi)), color-mix(in srgb, var(--brass) 26%, var(--sc-plate-mid)));
   box-shadow:
-    inset 0 1px 0 var(--sc-ridge),
-    0 4px 14px color-mix(in srgb, var(--sc-gold) 24%, rgba(3, 5, 16, 0.24));
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 4px 14px color-mix(in srgb, var(--brass) 28%, rgba(3, 5, 16, 0.34));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(
+  .ai-mode-tabs .btn.btn-primary,
+  .qv-view-switch .btn.btn-primary,
+  .ai-target-panel > .row .btn.btn-primary,
+  .qv-asset-filters .btn.btn-primary
+),
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(
+  .ai-mode-tabs .btn.btn-primary,
+  .qv-view-switch .btn.btn-primary,
+  .ai-target-panel > .row .btn.btn-primary,
+  .qv-asset-filters .btn.btn-primary
+):hover:not(:disabled) {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 86%, #281c52);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 42%, var(--line));
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(120px circle at var(--qv-bx, 50%) var(--qv-by, 50%), color-mix(in srgb, var(--brass, #6d47c2) 14%, transparent), transparent 68%),
+    linear-gradient(160deg, #ffffff, color-mix(in srgb, var(--brass, #6d47c2) 10%, #ffffff));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 3px 10px color-mix(in srgb, var(--brass, #6d47c2) 16%, transparent);
 }
 
 body.room-theme:not(.st-imported-theme) :is(
-  .ai-mode-tabs .btn,
-  .qv-view-switch .btn,
-  .ai-target-panel > .row .btn,
-  .qv-asset-filters .btn,
+  .ai-mode-tabs .btn:not(.btn-primary),
+  .qv-view-switch .btn:not(.btn-primary),
+  .ai-target-panel > .row .btn:not(.btn-primary),
+  .qv-asset-filters .btn:not(.btn-primary),
   .check-tabs button,
   .ws-settings-tabs > button
+):active:not(:disabled) {
+  transform: scale(0.968);
+  transition-duration: 55ms;
+  box-shadow: none;
+}
+
+body.room-theme:not(.st-imported-theme) :is(
+  .ai-mode-tabs .btn.btn-primary,
+  .qv-view-switch .btn.btn-primary,
+  .ai-target-panel > .row .btn.btn-primary,
+  .qv-asset-filters .btn.btn-primary
 ):active:not(:disabled) {
   transform: scale(0.968);
   transition-duration: 55ms;
@@ -1127,25 +1522,30 @@ body.room-theme [data-playtest-action="quick-reply"] {
   border-radius: 999px;
 }
 
-body.room-theme:not(.st-imported-theme) .btn-small:not(.btn-primary):not(.btn-danger) {
+body.room-theme:not(.st-imported-theme) .btn-small:where(:not(.btn-primary):not(.btn-danger)) {
   box-shadow:
     inset 0 1px 0 var(--sc-ridge),
     0 2px 0 var(--sc-sill),
-    0 4px 10px rgba(3, 5, 16, 0.2);
+    var(--sc-btn-shadow-sm);
 }
 
-body.room-theme:not(.st-imported-theme) .btn-small:not(.btn-primary):not(.btn-danger):hover:not(:disabled) {
+body.room-theme:not(.st-imported-theme) .btn-small:where(:not(.btn-primary):not(.btn-danger)):hover:not(:disabled) {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.26),
     0 3.5px 0 var(--sc-sill),
-    0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.28));
+    var(--sc-btn-shadow-sm-hover);
 }
 
 body.room-theme:not(.st-imported-theme) .btn:disabled,
 body.room-theme:not(.st-imported-theme) .btn:disabled:hover,
 body.room-theme:not(.st-imported-theme) .btn:disabled:active {
+  opacity: 0.54;
   transform: none;
   filter: none;
+  background-image: none;
+  background-color: color-mix(in srgb, var(--paper) 64%, transparent);
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
+  color: var(--muted);
   box-shadow: none;
 }
 

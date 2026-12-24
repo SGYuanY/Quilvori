@@ -16,11 +16,11 @@
   const presets = [
     { id: 'room-auto', label: '分区流彩', useRooms: true, swatches: ['#171630', '#193734', '#f79ec0', '#72e0bf'] },
     { id: 'starlight-amethyst', label: '星夜紫金', useRooms: false, vars: { bg: '#161530', lacquer: '#100f25', paper: '#222146', ink: '#f4f0ff', accent: '#cfaaff' } },
-    { id: 'ivory-frost', label: '月白霜雪', useRooms: false, vars: { bg: '#f3eff9', lacquer: '#e8e1f4', paper: '#ffffff', ink: '#1f1d2e', accent: '#6d47c2' } },
+    { id: 'ivory-frost', label: '月白霜雪', useRooms: false, vars: { bg: '#f3eff9', lacquer: '#e8e1f4', paper: '#ffffff', ink: '#463278', accent: '#6d47c2' } },
     { id: 'jade-mist', label: '翡玉秘境', useRooms: false, vars: { bg: '#0f2321', lacquer: '#0a1918', paper: '#183633', ink: '#e8fbf4', accent: '#6ce0bc' } },
     { id: 'sakura-dusk', label: '绯樱暮霞', useRooms: false, vars: { bg: '#251526', lacquer: '#1b0f1c', paper: '#351f37', ink: '#fcf0f6', accent: '#f79ec0' } },
     { id: 'obsidian-amber', label: '曜石琥珀', useRooms: false, vars: { bg: '#221a13', lacquer: '#19130d', paper: '#33271c', ink: '#faf1e4', accent: '#f0c272' } },
-    { id: 'porcelain-sky', label: '天青瓷白', useRooms: false, vars: { bg: '#eaf2fb', lacquer: '#dce8f6', paper: '#fbfdff', ink: '#172536', accent: '#286eb0' } },
+    { id: 'porcelain-sky', label: '天青瓷白', useRooms: false, vars: { bg: '#eaf2fb', lacquer: '#dce8f6', paper: '#fbfdff', ink: '#224973', accent: '#286eb0' } },
     { id: 'abyss-sapphire', label: '苍穹海盐', useRooms: false, vars: { bg: '#101b32', lacquer: '#0b1426', paper: '#1a2a4b', ink: '#edf4ff', accent: '#82beff' } },
   ];
   const rooms = {
