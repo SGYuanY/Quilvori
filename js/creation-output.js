@@ -66,17 +66,38 @@
   }
   const envelopes=['result','output','data','结果'];
   const checkControl=value=>root.NIJANAI.checkControl(value);
-  const annotations=new Set(['note','notes','comment','description','summary','explanation','reason','说明','备注']);
-  function withoutNotes(value,kind,ignored){
+  const annotations=new Set(['note','notes','comment','description','summary','explanation','reason','limitations','caveats','说明','备注','提示','附注']);
+  const safeExtraNotes=new Set(['note','notes','explanation','limitations','caveats','说明','备注','提示','附注']);
+  const isNoteValue=item=>typeof item==='string' || (Array.isArray(item) && item.every(v=>typeof v==='string'));
+  function withoutNotes(value,kind,ignored,preserve=new Set()){
     const draft={...value};
     for(const [key,item] of Object.entries(value)){
+      if(preserve.has(key))continue;
       if((kind==='backup' && key==='note') || (kind==='timeline' && key==='notes'))continue;
-      if(annotations.has(key) && (typeof item==='string' || (Array.isArray(item) && item.every(v=>typeof v==='string')))){
+      if(annotations.has(key) && isNoteValue(item)){
         delete draft[key];
         ignored?.add(key);
       }
     }
     return draft;
+  }
+  function unwrapEnvelope(parsed,keepKeys=[]){
+    const ignored=new Set();
+    let value=parsed;
+    while(object(value)){
+      checkControl(value);
+      const keys=Object.keys(value);
+      if(keepKeys.some(k=>own(value,k)))break;
+      const nested=matches(value,envelopes).filter(key=>object(value[key]));
+      if(nested.length!==1)break;
+      const take=nested[0];
+      const others=keys.filter(key=>key!==take);
+      if(others.some(key=>!annotations.has(key) || !isNoteValue(value[key])))break;
+      for(const key of others)ignored.add(key);
+      value=value[take];
+    }
+    if(object(value))checkControl(value);
+    return {result:value,ignored:[...ignored]};
   }
   function aliases(value,groups){
     if(!object(value))return value;
@@ -180,7 +201,127 @@
       }
     }else if(kind==='memory')module=memorySpec(draft);
     else if(kind==='quick' || kind==='prompt')module=listSpec(draft,kind==='quick');
+    else if(kind==='graph' && Array.isArray(draft.nodes) && draft.edges===undefined)module={...draft,edges:[]};
     return {result:{[kind]:module},ignored:[...ignored]};
+  }
+  function normalizeArrayField(field,value){
+    if(field==='alternate_greetings')return typeof value==='string' && value.trim() ? [value] : value;
+    if(['tags','keys','secondaryKeys'].includes(field) && typeof value==='string'){
+      if(!value.trim())return value;
+      return words(value);
+    }
+    return value;
+  }
+  function normalizeTask(task,parsed,context={}){
+    if(!object(parsed))return {result:parsed,ignored:[]};
+    if(task==='status:design' || task==='regex:revise' || task.startsWith('create:'))
+      return normalizeModule(task,parsed,context);
+    const ignored=new Set();
+    const primaryKeys={
+      edit:['changes'],
+      review:['items'],
+      'linked-review':['items'],
+      'source-review':['findings'],
+      organize:['fields'],
+      'organize:character':['moves'],
+      'organize:world':['entries'],
+      'persona-revise':['changes'],
+      'preset:adapt':['adaptedContent','summary'],
+      'world-blueprint:outline':['rows'],
+      'world-blueprint:entry':['content'],
+      'copilot:clarify':['understanding','scopeNote'],
+      'copilot:revise':['summary','suggestions'],
+      'pair-review':context?.intent==='clarify'?['understanding','scopeNote']:['summary','suggestions'],
+      'verbatim-patch':['patches','summary'],
+      'vision:card':['description','personality','tags'],
+      'vision:prompt':['positivePrompt','negativePrompt','styleNotes','appearanceAnchors'],
+      'vision:appearance':['summary','appearanceText','tags'],
+      'vision:consistency':['summary','findings'],
+      'extract:lore':['character','worldBookName','entries'],
+    }[task];
+    if(!primaryKeys)return {result:parsed,ignored:[]};
+    const unwrapped=unwrapEnvelope(parsed,primaryKeys);
+    for(const key of unwrapped.ignored)ignored.add(key);
+    let value=unwrapped.result;
+    if(!object(value))return {result:value,ignored:[...ignored]};
+    const strictSchema=task.startsWith('vision:') || task==='extract:lore';
+    if(strictSchema){
+      const draft={...value};
+      for(const [key,item] of Object.entries(value)){
+        if(safeExtraNotes.has(key) && isNoteValue(item)){
+          delete draft[key];
+          ignored.add(key);
+        }
+      }
+      return {result:draft,ignored:[...ignored]};
+    }
+    const preserve=new Set();
+    if(['pair-review','copilot:revise','preset:adapt','verbatim-patch'].includes(task))preserve.add('summary');
+    if(task==='preset:adapt')preserve.add('notes');
+    value=withoutNotes(value,task,ignored,preserve);
+    if(task==='edit' && Array.isArray(value.changes)){
+      value={...value,changes:value.changes.map(change=>{
+        if(!object(change) || !object(change.fields))return change;
+        const fields={};
+        for(const [field,item] of Object.entries(change.fields))fields[field]=normalizeArrayField(field,item);
+        return {...change,fields};
+      })};
+    } else if(task==='pair-review'){
+      if(context?.intent==='clarify'){
+        if(value.assumptions===undefined)value={...value,assumptions:[]};
+        if(value.questions===undefined)value={...value,questions:[]};
+      } else {
+        if(value.suggestions===undefined && text(value.summary))value={...value,suggestions:[]};
+        if(Array.isArray(value.suggestions))value={...value,suggestions:value.suggestions.map(item=>{
+          if(!object(item))return item;
+          const next={...item};
+          if(Array.isArray(item.changes))next.changes=item.changes.map(ch=>
+            object(ch) && typeof ch.field==='string' ? {...ch,value:normalizeArrayField(ch.field,ch.value)} : ch);
+          if(Array.isArray(item.addEntries))next.addEntries=item.addEntries.map(entry=>{
+            if(!object(entry))return entry;
+            const copyEntry={...entry};
+            for(const k of ['keys','secondaryKeys']){
+              if(typeof copyEntry[k]==='string')copyEntry[k]=words(copyEntry[k]);
+            }
+            return copyEntry;
+          });
+          return next;
+        })};
+      }
+    } else if(task==='copilot:clarify'){
+      if(value.assumptions===undefined)value={...value,assumptions:[]};
+      if(value.questions===undefined)value={...value,questions:[]};
+    } else if(task==='review' && Array.isArray(value.items)){
+      value={...value,items:value.items.map(item=>
+        object(item) && typeof item.evidence==='string' && item.evidence.trim() ? {...item,evidence:[item.evidence]} : item)};
+    } else if(task==='organize:world' && Array.isArray(value.entries)){
+      value={...value,entries:value.entries.map(row=>
+        object(row) && typeof row.keys==='string' && row.keys.trim() ? {...row,keys:words(row.keys)} : row)};
+    } else if(task==='preset:adapt'){
+      const draft={...value};
+      if(draft.adaptedKeys===undefined)draft.adaptedKeys=[];
+      else if(typeof draft.adaptedKeys==='string')draft.adaptedKeys=words(draft.adaptedKeys);
+      if(draft.notes===undefined)draft.notes='';
+      value=draft;
+    } else if(task==='world-blueprint:outline' && Array.isArray(value.rows)){
+      value={...value,rows:value.rows.map(row=>{
+        if(!object(row))return row;
+        const draft=withoutNotes(row,'world-blueprint:outline',ignored,new Set(['comment','summary']));
+        if(draft.keys===undefined)draft.keys=[];
+        else if(typeof draft.keys==='string')draft.keys=words(draft.keys);
+        if(draft.constant===undefined)draft.constant=false;
+        for(const numKey of ['depth','order']){
+          if(typeof draft[numKey]==='string' && /^-?\d+$/.test(draft[numKey].trim()))draft[numKey]=Number(draft[numKey].trim());
+        }
+        return draft;
+      })};
+    } else if(task==='verbatim-patch'){
+      const draft={...value};
+      if(draft.patches===undefined)draft.patches=[];
+      if(draft.summary===undefined)draft.summary='';
+      value=draft;
+    }
+    return {result:value,ignored:[...ignored]};
   }
   function words(value) {
     if(typeof value==='string') return value.split(/[,，、;\n；]/u).map(word=>word.trim()).filter(Boolean);
@@ -202,7 +343,7 @@
     for(const [field,aliases] of Object.entries(cardFields)){
       let value=read(data,aliases);
       if(value===undefined && wrapped) value=read(input,aliases);
-      if(value===undefined)continue;
+      if(value===undefined || (value===null && ['tags','alternate_greetings'].includes(field)))continue;
       if(field==='tags') value=words(value);
       else if(field==='alternate_greetings' && typeof value==='string') value=[value];
       else if(['description','personality','scenario','mes_example'].includes(field) && (object(value)||Array.isArray(value)))value=written(value);
@@ -318,6 +459,10 @@
         checkControl(value);
         for(const key of cards)addCard(value[key]);
         for(const key of books)mark('world',value[key]);
+        for(const [extraKey,extraVal] of Object.entries(value)){
+          if(!cards.includes(extraKey) && !books.includes(extraKey) && safeExtraNotes.has(extraKey) && isNoteValue(extraVal))
+            ignored.add(extraKey);
+        }
         // Some services append a companion to a bare ST-compatible character instead of wrapping both.
         if(!cards.length && matches(value,names).length && hasCardContent(value))addCard(value,false);
         return;
@@ -385,5 +530,5 @@
       return count ? {result,count,discarded} : null;
     } catch {return null;}
   }
-  root.NIJANCreationOutput={collect,normalizeModule,salvage};
+  root.NIJANCreationOutput={collect,normalizeModule,normalizeTask,unwrapEnvelope,salvage};
 })(globalThis);

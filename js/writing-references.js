@@ -1293,7 +1293,16 @@
   'use strict';
   const tr=k=>root.TAUI.t(k);
   const fields=['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes'];
-  const prompt='核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。遵守每个片段所属文件的用途与作者 note。逐项返回 {"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}。只列有两处原文支持的差异，没有则返回空 findings。';
+  const prompt=[
+    '【本次任务：草稿与参考源一致性核对（source-review）】',
+    '核对 fields 中的角色草稿与 writingReferences 中明确选取的片段。',
+    '【核对与边界要求】',
+    '- facts 核对角色归属和设定；style 仅检查语气节奏，不把其中人物或事件当事实。',
+    '- 遵守每个片段所属文件的用途与作者 note；只列有两处原文支持的差异。',
+    '【输出 JSON 契约】',
+    '只返回：{"findings":[{"source":0,"excerpt":0,"sourceQuote":"参考片段中连续原文","field":"description","draftQuote":"草稿该栏位中连续原文","note":"解释差异与修改建议"}]}',
+    '没有差异时返回空 findings。',
+  ].join('\n');
   function context(card,selections){
     const values={};
     for(const field of fields){
@@ -2368,10 +2377,26 @@
         return { kind: 'world', presets: worldCandidates(importBook(file), input) };
     }
     function validate(value) {
-        if (!record(value, ['summary', 'adaptedContent', 'adaptedKeys', 'notes']) || !text(value.summary, 65536) ||
-            !text(value.adaptedContent, limits.content) || !strings(value.adaptedKeys) || !text(value.notes, 65536, true))
-            return fail('模型返回的预设改配结果不完整，请重新改配。', 'output');
-        return { summary: value.summary, adaptedContent: value.adaptedContent, adaptedKeys: value.adaptedKeys.slice(), notes: value.notes };
+        const allowed = ['summary', 'adaptedContent', 'adaptedKeys', 'notes'];
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+            return fail('模型返回的预设改配结果不完整，请重新改配（收到非对象）。', 'output');
+        const row = value;
+        const extra = Object.keys(row).filter(key => !allowed.includes(key));
+        if (extra.length)
+            return fail('模型返回的预设改配结果不完整，请重新改配（不支持字段：' + extra.join('、') + '）。', 'output');
+        const bad = [];
+        if (!text(row.summary, 65536))
+            bad.push('summary');
+        if (!text(row.adaptedContent, limits.content))
+            bad.push('adaptedContent');
+        if (!strings(row.adaptedKeys))
+            bad.push('adaptedKeys');
+        if (!text(row.notes, 65536, true))
+            bad.push('notes');
+        if (bad.length)
+            return fail('模型返回的预设改配结果不完整，请重新改配（字段无效：' + bad.join('、') + '）。', 'output');
+        return { summary: row.summary, adaptedContent: row.adaptedContent,
+            adaptedKeys: row.adaptedKeys.slice(), notes: row.notes };
     }
     function mappings(pairs) {
         if (!Array.isArray(pairs) || pairs.length > limits.names || !pairs.every(p => p && text(p.from, 256, true) && text(p.to, 256, true)))
@@ -3371,19 +3396,42 @@
             && size(v.length) && text(v.summary);
     }
     function validate(task, raw, input) {
-        requireValue(object(raw) && Object.keys(raw).length === 1);
+        requireValue(object(raw), invalid + '（收到非对象）');
+        const topKeys = Object.keys(raw);
         if (task === 'world-blueprint:entry') {
-            requireValue(filled(raw.content));
+            requireValue(topKeys.length === 1 && topKeys[0] === 'content', invalid + '（顶层只允许 content 字段）');
+            requireValue(filled(raw.content), invalid + '（content 不能为空）');
             return { content: raw.content };
         }
         const count = input?.current?.count;
-        requireValue(task === 'world-blueprint:outline' && Array.isArray(raw.rows) && raw.rows.length > 0 &&
-            raw.rows.length <= 12 && (count === undefined || raw.rows.length === count));
-        const rows = raw.rows.map((v) => {
-            requireValue(object(v) && Object.keys(v).every(key => specFields.includes(key)) && validSpec(v) &&
-                filled(v.comment) && v.comment.length <= 256 && filled(v.category) && v.category.length <= 256 &&
-                filled(v.summary) && v.summary.length <= 1000 && strings(v.keys) && v.keys.length <= 32 &&
-                v.keys.every(k => filled(k) && k.length <= 256));
+        requireValue(task === 'world-blueprint:outline' && topKeys.length === 1 && topKeys[0] === 'rows', invalid + '（顶层只允许 rows 字段）');
+        requireValue(Array.isArray(raw.rows) && raw.rows.length > 0 && raw.rows.length <= 12 &&
+            (count === undefined || raw.rows.length === count), invalid + '（rows 数量不符合要求）');
+        const rows = raw.rows.map((v, index) => {
+            const where = `第 ${index + 1} 行`;
+            requireValue(object(v), `${invalid}（${where}不是对象）`);
+            const extra = Object.keys(v).filter(key => !specFields.includes(key));
+            requireValue(!extra.length, `${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+            const bad = [];
+            if (!filled(v.category) || v.category.length > 256)
+                bad.push('category');
+            if (!filled(v.comment) || v.comment.length > 256)
+                bad.push('comment');
+            if (typeof v.constant !== 'boolean')
+                bad.push('constant');
+            if (!strings(v.keys) || v.keys.length > 32 || !v.keys.every(k => filled(k) && k.length <= 256))
+                bad.push('keys');
+            if (!position(v.position))
+                bad.push('position');
+            if (!Number.isSafeInteger(v.depth) || Number(v.depth) < 0)
+                bad.push('depth');
+            if (!Number.isSafeInteger(v.order))
+                bad.push('order');
+            if (!size(v.length))
+                bad.push('length');
+            if (!filled(v.summary) || v.summary.length > 1000)
+                bad.push('summary');
+            requireValue(!bad.length, `${invalid}（${where}字段无效：${bad.join('、')}）`);
             return v;
         });
         return { rows };

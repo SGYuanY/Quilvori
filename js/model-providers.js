@@ -655,8 +655,30 @@ var TAModelProviders;
     TAModelProviders.thinkingFallback = '当前模型无法使用扩展思考，已关闭思考继续。';
     TAModelProviders.claudeTemperature = (config) => Math.max(0, Math.min(1, config.temperature));
     const budgetTable = new Map(Object.entries({ minimal: 1024, low: 1024, medium: 2048, high: 4096, xhigh: 4096, max: 4096 }));
+    const geminiLiterarySafety = [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+    ];
+    function structuredFloor(task, effort, outputLimit) {
+        if (!task || task === 'test' || task === 'playtest')
+            return 0;
+        const long = isLongTask(task);
+        if (long && outputLimit > 0)
+            return outputLimit;
+        const thinking = effort !== 'none';
+        const floor = task === 'create:character' || task === 'create:world' || task === 'pair-review' || task === 'extract:lore'
+            ? (thinking ? 16384 : 8192)
+            : long || task === 'review' || task === 'linked-review' || task === 'status:design' || task === 'copilot:revise' ||
+                task.startsWith('organize') || task.startsWith('vision:')
+                ? (thinking ? 8192 : 4096)
+                : 4096;
+        return outputLimit > 0 ? Math.min(floor, outputLimit) : floor;
+    }
     function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false) {
-        const effort = record.reasoningEffort, long = isLongTask(record.task), limit = long && outputLimit;
+        const effort = record.reasoningEffort, long = isLongTask(record.task);
+        const limit = structuredFloor(record.task, effort, outputLimit);
         const playtest = record.task === 'playtest';
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
         if (protocol === 'gemini') {
@@ -665,16 +687,19 @@ var TAModelProviders;
             const thinkingConfig = effort === 'none' ? { thinkingBudget: 0 } : { includeThoughts: true };
             if (effort !== 'auto' && effort !== 'none')
                 thinkingConfig.thinkingLevel = effort.toUpperCase();
-            return { ...geminiInput(messages, playtest, prefix), generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
+            return { ...geminiInput(messages, playtest, prefix),
+                ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety.map(item => ({ ...item })) } : {}),
+                generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
                     ...(limit ? { maxOutputTokens: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
         }
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
-            const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget + 1024);
+            const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget ? budget + 4096 : 4096);
             const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(target, outputLimit) : target;
             const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
-            const room = long ? Math.floor(maxTokens / 4) : Math.max(1024, maxTokens - 1024);
+            const reserve = maxTokens >= budget + 2048 ? 2048 : 1024;
+            const room = long ? Math.floor(maxTokens / 4) : Math.max(1024, maxTokens - reserve);
             if (budget && maxTokens > 1024 && room >= 1024)
                 body.thinking = { type: 'enabled', budget_tokens: Math.min(budget, room) };
             else {
@@ -739,9 +764,14 @@ var TAModelProviders;
             }
             const maxField = native ? 'maxOutputTokens' : protocol === 'responses' ? 'max_output_tokens' :
                 protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens';
-            if (Object.hasOwn(parameters, maxField) && detail.includes(maxField)) {
+            if (Object.hasOwn(parameters, maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
                 delete parameters[maxField];
                 record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
+                return true;
+            }
+            if (native && Array.isArray(body.safetySettings) && /safety[\s_-]*settings?|harm[\s_-]*category|threshold/i.test(detail)) {
+                delete body.safetySettings;
+                record.transportNote ||= '接口不支持安全阈值参数，已移除此参数重试。';
                 return true;
             }
         }
@@ -996,8 +1026,9 @@ var TAModelProviders;
     const interrupted = '连接在输出完成前中断，原稿已保留。';
     const notFinished = '模型输出未完成，原稿已保留。';
     const noOutput = '模型没有返回正文，原稿已保留。';
+    const safetyBlocked = '模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。';
     const invalidJson = () => fail('protocol-error', tr('接口未返回完整的 JSON 响应。'));
-    const blocked = (message = truncated) => Object.assign(new Error(tr(message)), { code: 'safety-blocked' });
+    const blocked = (message = safetyBlocked) => Object.assign(new Error(tr(message)), { code: 'safety-blocked' });
     function parseJson(text) {
         try {
             return JSON.parse(text);
@@ -1041,7 +1072,7 @@ var TAModelProviders;
         const content = message.content;
         const refusal = list(content).map(obj).find(part => part.type === 'refusal');
         if (message.refusal || refusal)
-            throw blocked(piece(message.refusal || refusal?.refusal) || noOutput);
+            throw blocked(piece(message.refusal || refusal?.refusal) || safetyBlocked);
         const hidden = list(content).filter(part => /^(reasoning|thinking)/.test(str(obj(part).type)));
         const visible = hidden.length ? list(content).filter(part => !hidden.includes(part)) : content;
         return { text: piece(visible), reasoning: piece(message.reasoning_content) || piece(message.reasoning) ||
@@ -1052,7 +1083,7 @@ var TAModelProviders;
         const messages = output.filter(item => item.type === 'message' && (!item.role || item.role === 'assistant'));
         const refusal = messages.flatMap(item => list(item.content)).map(obj).find(part => part.type === 'refusal');
         if (refusal)
-            throw blocked(str(refusal.refusal) || noOutput);
+            throw blocked(str(refusal.refusal) || safetyBlocked);
         return {
             text: piece(data.output_text) || messages.map(item => piece(list(item.content).filter(part => obj(part).type === 'output_text' || obj(part).type === 'text'))).join('\n'),
             reasoning: output.filter(item => item.type === 'reasoning').map(item => piece(item.summary) || piece(item.content)).filter(Boolean).join('\n'),
@@ -1089,9 +1120,12 @@ var TAModelProviders;
         if (finish)
             record.stopReason = finish;
         mergeUsage(record, data.usageMetadata);
-        const block = obj(data.promptFeedback).blockReason;
-        if ((block && block !== 'BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish))
+        const block = str(obj(data.promptFeedback).blockReason);
+        if ((block && block !== 'BLOCK_REASON_UNSPECIFIED') || geminiBlocks.has(finish)) {
+            if (block && !record.stopReason)
+                record.stopReason = block;
             throw blocked('Gemini 已因内容限制拦截本次请求，原稿已保留。');
+        }
         const parts = obj(candidate.content).parts ?? [];
         if (!Array.isArray(parts))
             throw invalidJson();
@@ -1186,7 +1220,7 @@ var TAModelProviders;
         return (value) => {
             const type = str(value.type), item = obj(value.item);
             if (type === 'response.refusal.delta' || type === 'response.refusal.done')
-                throw blocked(str(value.delta) || str(value.refusal) || noOutput);
+                throw blocked(str(value.delta) || str(value.refusal) || safetyBlocked);
             if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta')
                 append(record, str(value.delta), true);
             if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
@@ -1199,7 +1233,7 @@ var TAModelProviders;
                 const parts = item.content ? list(item.content) : [value.part];
                 parts.map(obj).forEach((part, index) => {
                     if (part.type === 'refusal')
-                        throw blocked(str(part.refusal) || noOutput);
+                        throw blocked(str(part.refusal) || safetyBlocked);
                     if (part.type === 'output_text' || part.type === 'text')
                         update(value.output_index, value.item ? index : value.content_index, part.text);
                 });
@@ -1463,6 +1497,9 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['请求头值','Header value','ヘッダー値','Значение заголовка','헤더 값','ค่าส่วนหัว'],
     ['确认','Confirm','確認','Подтвердить','확인','ยืนยัน'],
     ['搜索模型 ID（最多显示 300 个匹配项）','Search model IDs (up to 300 matches shown)','モデル ID を検索（最大 300 件表示）','Поиск по ID модели (до 300 совпадений)','모델 ID 검색(최대 300개 표시)','ค้นหารหัสโมเดล (แสดงผลสูงสุด 300 รายการ)'],
+    ['模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。','The model provider blocked this request under its safety policy. Your draft is preserved. Adjust the wording or try another model.','モデル提供元の安全ポリシーによりこのリクエストはブロックされました。原稿は保持されています。表現を調整するか別モデルで再試行してください。','Поставщик модели заблокировал запрос по политике безопасности. Черновик сохранён. Скорректируйте формулировку или смените модель.','모델 제공업체의 안전 정책으로 인해 요청이 차단되었습니다. 원고는 보존되었습니다. 표현을 조정하거나 다른 모델로 다시 시도하세요.','ผู้ให้บริการโมเดลบล็อกคำขอนี้ตามนโยบายความปลอดภัย ต้นฉบับยังคงอยู่ โปรดปรับถ้อยคำหรือลองเปลี่ยนโมเดล'],
+    ['接口不支持安全阈值参数，已移除此参数重试。','The provider does not support safety threshold settings. Retried without them.','API が安全しきい値パラメータに対応していないため、外して再試行しました。','Сервис не поддерживает параметры порогов безопасности. Запрос повторён без них.','서비스가 안전 임계값 옵션을 지원하지 않아 제외하고 다시 요청했습니다.','บริการไม่รองรับพารามิเตอร์ระดับความปลอดภัย จึงลองอีกครั้งโดยไม่ใช้พารามิเตอร์นี้'],
+    ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];
   const templates={
     'model.inputTokens':row(['输入 {count} Token','Input {count} tokens','入力 {count} トークン','Ввод {count} токенов','입력 {count}토큰','อินพุต {count} โทเคน']),

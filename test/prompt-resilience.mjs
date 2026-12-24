@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const fence = String.fromCharCode(96).repeat(3);
+const secret = 'stage0-fixture-secret';
+
+function fixture(config = {}) {
+  const initial = {
+    protocol: 'chat',
+    baseUrl: 'https://example.invalid/v1',
+    model: 'fixture-thinking',
+    key: secret,
+    reasoningEffort: 'auto',
+    ...config,
+  };
+  const storage = new Map([['nijan-model', JSON.stringify(initial)]]);
+  const calls = [], queue = [], translations = {}, templates = {};
+  const prefs = {lang: 'zh', adult: false, replyLength: 'medium', replyChars: 600};
+  const env = vm.createContext({
+    console, structuredClone, crypto: webcrypto, AbortController, setTimeout, clearTimeout,
+    TextEncoder, TextDecoder, URL, atob, btoa, Response, ReadableStream, Uint8Array, Event, CustomEvent,
+    localStorage: {
+      getItem: k => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+      removeItem: k => storage.delete(k),
+    },
+    TAI18n: {
+      prefs,
+      add(phrases, tpl) {
+        Object.assign(translations, phrases || {});
+        Object.assign(templates, tpl || {});
+      },
+      t(key, vars = {}) {
+        const lang = prefs.lang || 'zh';
+        const template = (lang === 'zh' ? templates[key]?.zh : (translations[key]?.[lang] || templates[key]?.[lang])) ||
+          (lang === 'zh' ? key : translations[key]?.[lang] || key);
+        return String(template).replace(/\{(\w+)\}/g, (m, name) => vars?.[name] ?? m);
+      },
+    },
+    fetch: async (url, init) => {
+      calls.push({url, headers: init.headers, body: JSON.parse(init.body)});
+      assert.ok(queue.length, 'unexpected model HTTP request');
+      const next = queue.shift();
+      if (next instanceof Error) throw next;
+      return next instanceof Response ? next : Response.json(next);
+    },
+  });
+  for (const name of [
+    'prompt-presets', 'formats', 'store', 'png', 'st-bundle', 'st-sync-merge', 'context-tools', 'library-actions', 'entry-impact',
+    'authoring-preview', 'organize', 'pair-review', 'linked-review', 'personas', 'writing-references',
+    'work-outcomes', 'ai-tasks', 'creative-dialogue', 'creation-output', 'creation-records', 'creation',
+    'model-providers', 'model-status-phrases', 'model',
+  ]) {
+    vm.runInContext(read('js/' + name + '.js'), env, {filename: name + '.js'});
+  }
+  env.TARegexRunner = {
+    createRunner: () => ({
+      run: async (pattern, samples, replacement) =>
+        samples.map(sample => env.TAFormats.regexTrial(pattern, sample, replacement)),
+      cancel() {},
+    }),
+  };
+  const chat = (content, extra = {}) => ({
+    choices: [{message: {content, ...(extra.reasoning ? {reasoning_content: extra.reasoning} : {})}, finish_reason: extra.finish_reason ?? 'stop'}],
+  });
+  const send = (task, payload, context = {brief: '海港灯塔守夜人'}, options = {}) => {
+    const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    queue.push(chat(raw));
+    return env.NIJANModel.runTask(task, context, options);
+  };
+  return {env, model: env.NIJANModel, ai: env.NIJANAI, calls, queue, chat, send, prefs, translations, last: () => env.NIJANModel.history().at(-1)};
+}
+
+test('Stage 0: all library prompts use structured 4-section fictional literary framing and positive tone', () => {
+  const {ai, model, prefs} = fixture();
+  const card = {id: 0, name: '上官醺', description: '高三学生，冷静从容。'};
+  const book = {id: 1, name: '圣桦学院', entries: [{id: 10, comment: '天台', content: '旧教学楼天台。', keys: ['天台']}]};
+  const pairCtx = {card, book, intent: 'revise', instruction: '增强张力', language: 'zh'};
+  const copilotCtx = {page: 'character', cardFields: ['description'], bookRange: 'none', targets: [], reference: {card, book: null}, instruction: '润色', language: 'zh'};
+  const tasks = [
+    ['questions', {brief: '悬疑校园'}],
+    ['ideas', {brief: '悬疑校园'}],
+    ['discuss', {brief: '悬疑校园', instruction: '聊聊反转'}],
+    ['create:character', {brief: '反派公爵'}],
+    ['create:world', {brief: '黑暗奇幻'}],
+    ['create:world', {brief: '追加', append: {name: '黑暗奇幻', count: 2, existing: []}}],
+    ['create:sections', {brief: '克制文风'}],
+    ['create:regex', {brief: '美化状态'}],
+    ['create:status', {brief: '状态栏'}],
+    ['edit', {instruction: '润色', targets: [{target: 'character', id: 0, fields: ['description'], value: card}]}],
+    ['pair-review', pairCtx],
+    ['pair-review', {...pairCtx, intent: 'clarify'}],
+    ['linked-review', {}],
+    ['review', {card, book}],
+    ['organize', {card, fields: ['description']}],
+    ['organize:character', {card, fields: ['description', 'personality']}],
+    ['organize:world', {book}],
+    ['persona-revise', {persona: {name: '旅人', title: '', description: ''}, instruction: '加气质'}],
+    ['source-review', {}],
+    ['verbatim-patch', {}],
+    ['preset:adapt', {}],
+    ['world-blueprint:outline', {}],
+    ['world-blueprint:entry', {}],
+    ['status:design', {}],
+    ['copilot:clarify', copilotCtx],
+    ['copilot:revise', copilotCtx],
+    ['vision:card', {fields: ['description']}],
+    ['vision:prompt', {}],
+    ['vision:appearance', {}],
+    ['vision:consistency', {description: '银发'}],
+    ['extract:lore', {sourceText: '渡口有灯塔。', character: true, world: true}],
+    ['regex:revise', {brief: '修改', regex: {scriptName: '测试', findRegex: '/a/g', replaceString: 'b'}, sample: 'a'}],
+  ];
+  for (const [task, ctx] of tasks) {
+    const text = ai.prompt(task, ctx);
+    assert.match(text, /【创作语境与编辑身份】/, task);
+    assert.match(text, /纯虚构小说与桌面角色扮演（TRPG）创作手稿/, task);
+    assert.match(text, /【防空输出与精简输出铁律】/, task);
+    assert.match(text, /【输出 JSON 契约】/, task);
+    assert.ok(text.includes('聚焦本次编辑任务，按指定结构只输出一个 JSON 对象。'), task);
+    assert.ok(text.includes('\n'), task + ' should be structured across lines');
+    assert.doesNotMatch(text, /limitations/, task + ' must not induce limitations');
+  }
+
+  // Positive content-tone guidance replaces the old negative-keyword sentence.
+  prefs.adult = false;
+  const standard = model.systemPrompt(ai.prompt('create:character', {brief: '校园故事'}), 'create:character');
+  assert.doesNotMatch(standard, /不生成色情或露骨的性内容/);
+  assert.match(standard, /常规出版级虚构文学/);
+
+  prefs.adult = true;
+  const adult = model.systemPrompt(ai.prompt('create:character', {brief: '成人向暗黑奇幻'}), 'create:character');
+  assert.match(adult, /虚构成年角色/);
+  assert.doesNotMatch(adult, /不生成色情或露骨的性内容/);
+  const adultEdit = model.systemPrompt(ai.prompt('edit', {}), 'edit');
+  assert.match(adultEdit, /虚构成年角色/);
+  const org = model.systemPrompt(ai.prompt('organize:character', {}), 'organize:character');
+  assert.doesNotMatch(org, /虚构成年角色|创作正文参考文风/);
+});
+
+test('Stage 0: thinking-model output budget floors prevent 2048 truncation across protocols and guide lower effort on reasoning-only output', async () => {
+  for (const [protocol, field] of [
+    ['chat', 'max_completion_tokens'],
+    ['responses', 'max_output_tokens'],
+    ['gemini', 'maxOutputTokens'],
+    ['cohere', 'max_tokens'],
+  ]) {
+    const {model, calls, queue} = fixture({protocol, reasoningEffort: protocol === 'cohere' ? 'auto' : 'high'});
+    const reply = body => protocol === 'gemini'
+      ? {candidates: [{content: {parts: [{text: body}]}, finishReason: 'STOP'}]}
+      : protocol === 'responses'
+        ? {status: 'completed', output_text: body}
+        : protocol === 'cohere'
+          ? {finish_reason: 'COMPLETE', message: {content: body}}
+          : {choices: [{message: {content: body}, finish_reason: 'stop'}]};
+
+    queue.push(reply('{"questions":["主角最在意什么秘密？"]}'), reply('{"character":{"name":"林雾"}}'));
+    await model.runTask('questions', {brief: '雾港疑案'});
+    await model.runTask('create:character', {brief: '雾港守夜人'});
+    const qMax = protocol === 'gemini' ? calls[0].body.generationConfig[field] : calls[0].body[field];
+    const cMax = protocol === 'gemini' ? calls[1].body.generationConfig[field] : calls[1].body[field];
+    assert.equal(qMax, 4096, protocol + ' questions floor');
+    assert.equal(cMax, 16384, protocol + ' create:character thinking floor');
+  }
+
+  // Claude non-long structured tasks with high thinking keep at least 4096 tokens for text beyond thinking.
+  const claude = fixture({protocol: 'anthropic', reasoningEffort: 'high'});
+  claude.queue.push({content: [{type: 'text', text: '{"questions":["故事从哪一幕开始？"]}'}], stop_reason: 'end_turn'});
+  await claude.model.runTask('questions', {brief: '雾港'});
+  assert.equal(claude.calls[0].body.thinking.budget_tokens, 4096);
+  assert.equal(claude.calls[0].body.max_tokens, 8192);
+
+  // Reasoning-only output sets emptyReason='reasoning', suggestLowerEffort=true, and gives lowering guidance.
+  const reasoningOnly = fixture({protocol: 'chat', reasoningEffort: 'high'});
+  reasoningOnly.queue.push(reasoningOnly.chat('', {reasoning: '先梳理世界观设定，耗尽了输出预算……'}));
+  await assert.rejects(
+    reasoningOnly.model.runTask('create:character', {brief: '雾港'}),
+    err => err.code === 'empty-output' && err.emptyReason === 'reasoning' && err.suggestLowerEffort === true &&
+      /接口只返回了推理，没有写作正文/.test(err.message) && /降低推理强度/.test(err.message),
+  );
+  assert.equal(reasoningOnly.last().emptyReason, 'reasoning');
+});
+
+test('Stage 0: Gemini literary safetySettings attach to authoring tasks, auto-fallback if unsupported, and safety blocks are clearly labeled', async () => {
+  const {model, calls, queue, last} = fixture({protocol: 'gemini'});
+  // Connection test omits safetySettings; literary task includes BLOCK_ONLY_HIGH across all four harm categories.
+  queue.push(
+    {candidates: [{content: {parts: [{text: '收到'}]}, finishReason: 'STOP'}]},
+    {candidates: [{content: {parts: [{text: '{"character":{"name":"夜航员"}}'}]}, finishReason: 'STOP'}]},
+  );
+  await model.testMessage('ping');
+  assert.equal(calls[0].body.safetySettings, undefined);
+  await model.runTask('create:character', {brief: '暗黑奇幻航海者'});
+  assert.equal(calls[1].body.safetySettings.length, 4);
+  assert.ok(calls[1].body.safetySettings.every(row => row.threshold === 'BLOCK_ONLY_HIGH'));
+
+  // Gateway rejecting safetySettings retries once without it.
+  queue.push(
+    Response.json({error: {message: 'Unknown field safetySettings'}}, {status: 400}),
+    {candidates: [{content: {parts: [{text: '{"ideas":["暗潮下的灯塔守秘"]}'}]}, finishReason: 'STOP'}]},
+  );
+  const ideas = await model.runTask('ideas', {brief: '灯塔'});
+  assert.deepEqual(plain(ideas.ideas), ['暗潮下的灯塔守秘']);
+  assert.equal(calls.at(-1).body.safetySettings, undefined);
+  assert.match(last().transportNote, /安全阈值/);
+
+  // Chat content_filter and empty refusal must report safety policy blocking, never truncation or empty output.
+  const chatFx = fixture({protocol: 'chat'});
+  chatFx.queue.push(
+    {choices: [{message: {content: ''}, finish_reason: 'content_filter'}]},
+    {choices: [{message: {content: '', refusal: ''}, finish_reason: 'stop'}]},
+  );
+  await assert.rejects(
+    chatFx.model.runTask('create:character', {brief: '战争史诗'}),
+    err => err.code === 'safety-blocked' && /安全策略拦截/.test(err.message) && !/截断/.test(err.message),
+  );
+  chatFx.queue[0] = {choices: [{message: {content: [{type: 'refusal', refusal: ''}]}, finish_reason: 'stop'}]};
+  await assert.rejects(
+    chatFx.model.runTask('create:character', {brief: '战争史诗'}),
+    err => err.code === 'safety-blocked' && /安全策略拦截/.test(err.message) && !/没有返回正文/.test(err.message),
+  );
+
+  // Cohere SAFETY finish reason reports safety policy blocking instead of truncation.
+  const cohereFx = fixture({protocol: 'cohere'});
+  cohereFx.queue.push({finish_reason: 'SAFETY', message: {content: ''}});
+  await assert.rejects(
+    cohereFx.model.runTask('create:character', {brief: '战争史诗'}),
+    err => err.code === 'safety-blocked' && /安全策略拦截/.test(err.message),
+  );
+
+  // Gemini promptFeedback block records blockReason and reports interception.
+  queue.push({promptFeedback: {blockReason: 'SAFETY'}});
+  await assert.rejects(
+    model.runTask('create:character', {brief: '测试拦截'}),
+    err => err.code === 'safety-blocked' && /拦截/.test(err.message),
+  );
+  assert.equal(last().stopReason, 'SAFETY');
+});
+
+test('Stage 0: resilient parser accepts thought/reasoning tags and polite prose while still rejecting ambiguous payloads', () => {
+  const {model} = fixture();
+  for (const raw of [
+    '<thought>先构思人物动机</thought>{"character":{"name":"沈昼"}}',
+    '<reasoning>分析设定结构</reasoning>\n' + fence + 'json\n{"character":{"name":"沈昼"}}\n' + fence,
+    '好的，这是整理后的结果。 {"character":{"name":"沈昼"}}',
+    'Sure, here is the JSON! {"character":{"name":"沈昼"}} 希望对你有帮助。',
+  ]) {
+    assert.equal(model.parseJson(raw).character.name, '沈昼', raw);
+  }
+  for (const bad of [
+    'prefix {"character":{"name":"沈昼"}}',
+    '<thought>未闭合 {"character":{"name":"沈昼"}}',
+    fence + 'json\n{"a":1}\n' + fence + '\n' + fence + 'json\n{"b":2}\n' + fence,
+  ]) {
+    assert.throws(() => model.parseJson(bad), /JSON/);
+  }
+});
+
+test('Stage 0: model boundary unwraps envelopes, strips harmless notes/limitations, converts comma arrays, and records ignored keys', async () => {
+  const {env, send, last} = fixture();
+  const card = {id: 0, name: '上官醺', description: '圣桦学院高三学生，冷静从容。', tags: ['校园']};
+  const book = {id: 1, name: '圣桦学院', entries: [{id: 10, comment: '天台', content: '旧教学楼天台常年锁门。', keys: ['天台']}]};
+
+  // 1. create:character with outer limitations & note & comma tags & null alternate_greetings.
+  const cardRes = await send('create:character', {
+    character: {name: '上官醺', description: '冷静御姐。', tags: '校园，御姐、日常', alternate_greetings: null},
+    limitations: ['仅限虚构创作'],
+    note: '已按要求完成',
+  }, {brief: '上官醺'});
+  assert.deepEqual(plain(cardRes.character.tags), ['校园', '御姐', '日常']);
+  assert.ok(!Object.hasOwn(cardRes.character, 'alternate_greetings'));
+  assert.ok(last().ignored.includes('limitations') && last().ignored.includes('note'));
+
+  // 2. edit wrapped in {result: {...}} with comma tags and extra limitations.
+  const editCtx = {
+    instruction: '补充标签',
+    targets: [{target: 'character', id: 0, fields: ['tags'], value: card}],
+  };
+  const editRes = await send('edit', {
+    result: {changes: [{target: 'character', id: 0, fields: {tags: '校园, 御姐, 日常'}}], limitations: ['已遵循范围']},
+    summary: '完成修改',
+  }, editCtx);
+  assert.deepEqual(plain(editRes.changes[0].fields.tags), ['校园', '御姐', '日常']);
+  assert.ok(last().ignored.includes('limitations') && last().ignored.includes('summary'));
+
+  // 3. pair-review clarify omitting optional assumptions/questions and adding limitations.
+  const pairClarifyCtx = {...env.TAPairReview.manuscripts(card, book, null), intent: 'clarify', instruction: '梳理重点', language: 'zh'};
+  const clarifyRes = await send('pair-review', {
+    data: {understanding: '增强校园氛围', scopeNote: '角色卡与世界书'},
+    limitations: ['仅核对理解'],
+  }, pairClarifyCtx);
+  assert.deepEqual(plain(clarifyRes.assumptions), []);
+  assert.deepEqual(plain(clarifyRes.questions), []);
+  assert.ok(last().ignored.includes('limitations'));
+
+  // 4. review with single-string evidence wrapped in output envelope.
+  const reviewRes = await send('review', {
+    output: {
+      items: [{
+        severity: 'warn', kind: 'logic', title: '天台通行', entry: '天台', place: '条目正文',
+        conclusion: '天台常年锁门需说明进入方式。', detail: '正文写了常年锁门。', suggestion: '补充钥匙来源。',
+        evidence: '旧教学楼天台常年锁门。',
+      }],
+      note: '仅发现一处提醒',
+    },
+  }, {card, book});
+  assert.deepEqual(plain(reviewRes.items[0].evidence), ['旧教学楼天台常年锁门。']);
+
+  // 5. organize:world with outer envelope, limitations, and comma-separated keys taken verbatim from content.
+  const orgRes = await send('organize:world', {
+    result: {
+      entries: [{id: 10, category: 'location', keys: '旧教学楼，天台', activation: 'keep', evidence: '旧教学楼天台常年锁门。', reason: '地点条目'}],
+      limitations: ['未改原文'],
+    },
+  }, {book, options: {renameAll: false, changeActivation: false, keywords: true}});
+  assert.deepEqual(plain(orgRes.entries[0].keys), ['旧教学楼', '天台']);
+
+  // 6. preset:adapt omitting empty notes and passing comma adaptedKeys.
+  const presetRes = await send('preset:adapt', {
+    result: {summary: '已改配', adaptedContent: '上官醺在圣桦学院保持克制礼节。', adaptedKeys: '上官醺，礼节', explanation: '说明'},
+  }, {card, preset: {name: '规则', content: '旧人保持礼节。', sourceNames: ['旧人']}});
+  assert.deepEqual(plain(presetRes.adaptedKeys), ['上官醺', '礼节']);
+  assert.equal(presetRes.notes, '');
+
+  // 7. world-blueprint:outline omitting keys on constant row & using string depth/order.
+  const outlineRes = await send('world-blueprint:outline', {
+    data: {
+      rows: [{category: '总纲', comment: '学院背景', constant: true, position: 'before_char', depth: '4', order: '100', length: 'standard', summary: '学院全貌', note: '附注'}],
+      limitations: ['按槽位生成'],
+    },
+  }, {reference: {title: '圣桦学院', directory: [{}]}, current: {offset: 0, count: 1}});
+  assert.deepEqual(plain(outlineRes.rows[0].keys), []);
+  assert.equal(outlineRes.rows[0].depth, 4);
+  assert.equal(outlineRes.rows[0].order, 100);
+
+  // 8. questions returning {question, recommendation} objects remains readable.
+  const qRes = await send('questions', {
+    questions: [{question: '主角更偏主动试探还是克制观望？', recommendation: '偏克制观望更有张力'}],
+  }, {brief: '圣桦学院'});
+  assert.deepEqual(plain(qRes.questions), ['主角更偏主动试探还是克制观望？（偏克制观望更有张力）']);
+
+  // 9. askJson unwraps {result: {...}} envelope and records harmless note/limitations.
+  const askFx = fixture();
+  askFx.queue.push(askFx.chat(JSON.stringify({result: {prompt: 'moonlit harbor, oil painting'}, limitations: ['fictional']})));
+  const asked = await askFx.model.askJson('Extract visual prompt', {passages: ['月下海港']});
+  assert.equal(asked.prompt, 'moonlit harbor, oil painting');
+  assert.ok(askFx.last().ignored.includes('limitations'));
+});
+
+test('Stage 0: validation errors report exact failing field details instead of opaque generic messages', () => {
+  const {ai, env} = fixture();
+  assert.throws(() => ai.validate('edit', ['not-an-object'], {}), /收到：数组/);
+  assert.throws(() => ai.validate('create:backup', {backup: {note: 'ok', bogusKey: 'x'}}, {}), /bogusKey/);
+  assert.throws(() => ai.validate('create:world', {world: {name: '书', entries: [{comment: '第1条'}]}}, {}), /第 1 条缺失：content/);
+  assert.throws(() => ai.validate('create:world', {world: {name: '书', entries: [{comment: 'A', content: 'B', mystery: 1}]}}, {}), /第 1 条：mystery/);
+  assert.throws(() => ai.validate('review', {items: [{severity: 'warn', kind: 'logic', title: 'T', detail: 'D', entry: 'E'}]}, {card: {id: 0, name: 'A'}}), /第 1 项缺失：place/);
+  assert.throws(() => env.TAAuthoringPresets.validate({summary: 'ok', adaptedContent: 'ok', adaptedKeys: 'bad', notes: ''}), /adaptedKeys/);
+  assert.throws(() => env.TAWorldBlueprint.validate('world-blueprint:outline', {
+    rows: [{category: '组', comment: '名', constant: false, keys: ['词'], position: 'bad_pos', depth: 4, order: 100, length: 'standard', summary: '提要'}],
+  }), /第 1 行字段无效：position/);
+});
+
+test('Stage 0: non-negotiable safety and data integrity guardrails remain strictly enforced', async () => {
+  const {env, send} = fixture();
+  const card = {id: 0, name: '上官醺', description: '原设定：不屈于流言。', personality: '沉稳', lockedFields: ['description']};
+  const book = {id: 1, name: '圣桦学院', entries: [{id: 10, comment: '校规', content: '门禁九点。', keys: ['校规'], locked: true}]};
+
+  // 1. Locked card field is skipped even when model wraps reply in envelope & tries to modify it.
+  const lockedEdit = await send('edit', {
+    result: {changes: [{target: 'character', id: 0, fields: {description: '被篡改', personality: '从容'}}]},
+  }, {
+    instruction: '微调', card,
+    targets: [{target: 'character', id: 0, fields: ['description', 'personality'], value: card}],
+  });
+  assert.equal(lockedEdit.changes.length, 1);
+  assert.deepEqual(plain(lockedEdit.changes[0].fields), {personality: '从容'});
+  assert.equal(lockedEdit.lockedSkipped.length, 1);
+  assert.equal(lockedEdit.lockedSkipped[0].field, 'description');
+
+  // 2. Unselected target / unselected field / selection outside edit / unauthorized clear remain blocked.
+  await assert.rejects(send('edit', {
+    result: {changes: [{target: 'character', id: 99, fields: {personality: '越权'}}]},
+  }, {instruction: '改', targets: [{target: 'character', id: 0, fields: ['personality'], value: card}]}), /未选中的对象/);
+
+  await assert.rejects(send('edit', {
+    result: {changes: [{target: 'character', id: 0, fields: {personality: ''}}]},
+  }, {instruction: '清空', allowClear: false, targets: [{target: 'character', id: 0, fields: ['personality'], value: card}]}), /允许清空/);
+
+  await assert.rejects(send('edit', {
+    result: {changes: [{target: 'character', id: 0, fields: {personality: '完全改写'}}]},
+  }, {
+    instruction: '改选区',
+    targets: [{target: 'character', id: 0, fields: ['personality'], value: {id: 0, personality: '前缀·中间·后缀'}}],
+    selection: {id: 0, field: 'personality', start: 3, end: 5, text: '中间'},
+  }), /选区外/);
+
+  // 3. Pair-review advice-only forbids changes; clarify forbids suggestions; memory forbids scripts.
+  const adviceCtx = {...env.TAPairReview.manuscripts(card, book, null), intent: 'advice', instruction: '仅提建议', language: 'zh'};
+  await assert.rejects(send('pair-review', {
+    result: {
+      summary: '建议',
+      suggestions: [{
+        title: '改写', advice: '可调',
+        sources: [{target: 'character', id: 0, field: 'personality', quote: '沉稳'}],
+        changes: [{target: 'character', id: 0, field: 'personality', value: '越权改稿'}],
+      }],
+    },
+  }, adviceCtx), /pair\.adviceOnly/);
+
+  const clarifyCtx = {...env.TAPairReview.manuscripts(card, book, null), intent: 'clarify', instruction: '先核对', language: 'zh'};
+  await assert.rejects(send('pair-review', {
+    result: {understanding: '理解', scopeNote: '范围', assumptions: [], questions: [], suggestions: []},
+  }, clarifyCtx), /pair\.invalid/);
+
+  await assert.rejects(send('create:memory', {
+    result: {memory: {html: '<section><h2>人物</h2><script>alert(1)</script></section>'}},
+  }, {brief: '记忆'}), /脚本/);
+
+  // 4. All new user-facing model status phrases are translated in all 6 languages with matching placeholders.
+  const newKeys = [
+    '模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。',
+    '接口不支持安全阈值参数，已移除此参数重试。',
+    '建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。',
+  ];
+  const phraseEnv = {TAI18n: {add(p) { Object.assign(this.phrases, p); }, phrases: {}}};
+  vm.runInNewContext(read('src/model/phrases.js'), phraseEnv);
+  for (const key of newKeys) {
+    const row = phraseEnv.TAI18n.phrases[key];
+    assert.ok(row, 'Missing six-language phrase: ' + key);
+    assert.deepEqual(Object.keys(row).sort(), ['en', 'ja', 'ko', 'ru', 'th', 'zh']);
+    for (const lang of ['zh', 'en', 'ja', 'ru', 'ko', 'th']) {
+      assert.ok(typeof row[lang] === 'string' && row[lang].trim(), `${key} [${lang}]`);
+    }
+  }
+});
