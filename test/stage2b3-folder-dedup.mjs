@@ -122,6 +122,13 @@ test('native exports scanned at new paths match local works without ignoring met
   assert.equal(split.library.worldBooks.length,1);
 });
 
+function loadEditor({env,ui,store}){
+  ui.assetById=id=>store.byId(ui.state.lib.assets,id);
+  env.TAWorkEditorTools={};env.TACollectionControls={};
+  env.TAPortraitImage={read:async url=>({png:Uint8Array.from(Buffer.from(url.split(',')[1],'base64'))})};
+  vm.runInContext(read('js/character-editor.js'),env,{filename:'character-editor'});
+}
+
 async function dualPng(keyword='chara'){
   const f=fixture(),{env,scan,store,ui,png}=f,key='cards/pilot.png';
   const versions={chara:card(),ccv3:{...card(),spec:'chara_card_v3'}};
@@ -141,10 +148,7 @@ async function dualPng(keyword='chara'){
   actor.description='Edited locally';
   book.entries[0].content='Changed harbor';
   ui.state.lib=library;
-  ui.assetById=id=>store.byId(library.assets,id);
-  env.TAWorkEditorTools={};env.TACollectionControls={};
-  env.TAPortraitImage={read:async url=>({png:Uint8Array.from(Buffer.from(url.split(',')[1],'base64'))})};
-  vm.runInContext(read('js/character-editor.js'),env,{filename:'character-editor'});
+  loadEditor(f);
   const exported=await env.TACharacterEditor.makeCardPng(actor,book);
   return {...f,key,library,actor,book,exported};
 }
@@ -197,18 +201,102 @@ test('in-place V2 sync matches a sparse dual PNG without adding editor export de
   assert.equal(prompts.at(-1).title,'库中已有相同内容');
 });
 
+async function desktopExport({env,ui},actor,extension='.png'){
+  for(const name of ['world-sync','card-sync'])vm.runInContext(read('js/'+name+'.js'),env,{filename:name});
+  ui.flush=async()=>true;ui.safeName=name=>name;
+  env.TALibraryDB={database:()=>true,workBinding:async()=>null,worldBinding:async()=>null};
+  let output;
+  env.nijanDesktop={cardSyncQuickExport:async(name,ext,bytes)=>{
+    assert.equal(ext,extension);
+    output=bytes;
+    return {name:name+ext,target:'fixture',hash:await env.TAFileSync.digest(bytes)};
+  }};
+  await env.TACardSyncSession.quickExport(actor.id,extension==='.png'?undefined:{extension});
+  return output;
+}
+
+async function checkQuickExport(f,actor,extension){
+  const {api,env,ui,scan,prompts,saves}=f,key='cards/pilot'+extension;
+  const output=await desktopExport(f,actor,extension);
+  const document=env.TACardSync.decode(output,key).document;
+  assert.equal(document.data.description,actor.description);
+  assert.equal(Object.hasOwn(document.data.extensions,'depth_prompt'),false);
+  const lib=ui.state.lib,writes=saves.length;
+  for(const options of [reviewed,{}]){
+    const {library,report}=await scan(lib,{[key]:output},options);
+    assert.deepEqual([report.unchanged,report.cards,report.books,report.pendingChanges.length,report.failed.length],[1,0,0,0,0]);
+    assert.equal(library.characters.length,1);
+    assert.equal(library.settings.folderImports[key].id,actor.id);
+    assert.equal(library.settings.folderImports[key].hash,createHash('sha256').update(output).digest('hex'));
+  }
+  const result=await api.importDocument('character',file(output,'pilot'+extension));
+  assert.equal(prompts.at(-1).title,'库中已有相同内容');
+  assert.equal(result.reused,true);assert.equal(result.card.id,actor.id);
+  assert.equal(saves.length,writes);
+}
+
+test('desktop quick export of a new card with a portrait and no metadata never creates a second card',async()=>{
+  const f=fixture(),{env,ui,png}=f;
+  loadEditor(f);
+  const actor=env.TACharacterEditor.create();
+  Object.assign(actor,{name:'Pilot',description:'New local draft',avatarAssetId:'0'});
+  assert.equal(actor.stMetadata,undefined);
+  const bytes=env.TAPng.portraitBytes(png(card(),true));
+  ui.state.lib.assets.push({id:0,kind:'avatar',mime:'image/png',dataUrl:'data:image/png;base64,'+Buffer.from(bytes).toString('base64')});
+  ui.state.lib.characters.push(actor);
+  await checkQuickExport(f,actor,'.png');
+});
+
+for(const extension of ['.png','.json'])for(const version of [2,3]){
+  test('desktop quick export of a sparse V'+version+' '+extension+' after editing matches both import paths',async()=>{
+    const f=fixture(),{ui,scan,png}=f,key='cards/pilot'+extension;
+    loadEditor(f);
+    const input={...card(),spec:'chara_card_v'+version};
+    const {library}=await scan(ui.state.lib,{[key]:extension==='.png'?png(input,true):input});
+    ui.state.lib=library;
+    const [actor]=library.characters;
+    actor.description='Local revision';
+    await checkQuickExport(f,actor,extension);
+  });
+}
+
+test('desktop quick export of either primary edition of a dual PNG to JSON matches its source card',async()=>{
+  for(const keyword of ['chara','ccv3']){
+    const f=await dualPng(keyword);
+    await checkQuickExport(f,f.actor,'.json');
+  }
+});
+
+test('desktop quick export still detects removing an explicit depth prompt or adding a nonempty one',async()=>{
+  for(const extension of ['.png','.json'])for(const prompt of ['','Authored',undefined]){
+    const f=fixture(),{env,api,ui,scan,prompts}=f,input=card('Original',null);
+    const key='cards/pilot'+extension;
+    loadEditor(f);
+    if(prompt!==undefined)input.data.extensions.depth_prompt={depth:4,prompt,role:'system'};
+    const {library}=await scan(ui.state.lib,{[key]:extension==='.png'?f.png(input,true):input});
+    ui.state.lib=library;
+    const [actor]=library.characters;
+    actor.description='Edited locally';
+    const output=await desktopExport(f,actor,extension);
+    const saved=await scan(library,{[key]:output});
+    assert.equal(saved.report.unchanged,1);
+    const changed=env.TACardSync.decode(output,key).document;
+    assert.equal(changed.data.extensions.depth_prompt?.prompt,prompt);
+    if(prompt===undefined)changed.data.extensions.depth_prompt={depth:4,prompt:'External',role:'system'};
+    else delete changed.data.extensions.depth_prompt;
+    const bytes=extension==='.png'?env.TAPng.embedChara(output,JSON.stringify(changed)):json(changed);
+    const staged=await scan(saved.library,{[key]:bytes});
+    assert.equal(staged.report.pendingChanges.length,1);
+    assert.deepEqual(plain(staged.library),plain(saved.library));
+    await api.importDocument('character',file(bytes,'pilot'+extension));
+    assert.equal(prompts.at(-1).title,'库中已有同名作品');
+  }
+});
+
 test('desktop dual PNG quick export omits only an implicit depth prompt and still matches the local draft',async()=>{
   for(const keyword of ['chara','ccv3']){
-    const {api,env,ui,scan,actor,key,prompts}=await dualPng(keyword);
-    for(const name of ['world-sync','card-sync'])vm.runInContext(read('js/'+name+'.js'),env,{filename:name});
-    ui.flush=async()=>true;ui.safeName=name=>name;
-    env.TALibraryDB={database:()=>true,workBinding:async()=>null,worldBinding:async()=>null};
-    let output;
-    env.nijanDesktop={cardSyncQuickExport:async(name,extension,bytes)=>{
-      output=bytes;
-      return {name:name+extension,target:'fixture',hash:await env.TAFileSync.digest(bytes)};
-    }};
-    await env.TACardSyncSession.quickExport(actor.id);
+    const f=await dualPng(keyword),{api,env,ui,scan,actor,key,prompts}=f;
+    const output=await desktopExport(f,actor);
     const variants=env.TAPng.cardVariants(output);
     for(const version of Object.values(variants))assert.equal(version.data.extensions.depth_prompt,undefined);
     const {report}=await scan(ui.state.lib,{[key]:output});
