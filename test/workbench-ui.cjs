@@ -713,7 +713,7 @@ async function verifyRestart() {
   assert.match(await run(()=>document.querySelector('.folder-import-report').textContent),/bad\.jsonl/);
   assert.equal(await run(()=>TAUI.state.lib.characters[0].name),'Bulk fixture');
   log('the directory picker previews counts and imports valid siblings of a broken chat');
-  const portraits=await run(async()=>{
+  await run(async()=>{
     const canvas=document.createElement('canvas');canvas.width=canvas.height=12;
     const ctx=canvas.getContext('2d',{willReadFrequently:true}),key='/fixture/Painter.png';
     function png(color){
@@ -724,25 +724,41 @@ async function verifyRestart() {
     let image=png('red');
     const adapter={list:async()=>[{full:key,name:'Painter.png'}],read:async()=>image};
     const scan=()=>TAUI.readFolders({cards:'/fixture'},{adapter});
-    const first=await scan(), old=TAUI.state.lib.characters.find(c=>c.id===first.firstCardId);
+    const first=await scan(), old=TAStore.byId(TAUI.state.lib.characters,first.firstCardId);
     old.description='Edited on this device';TAUI.markDirty('characters',old.id);await TAUI.flush();
     image=png('blue');
     const save=TAStore.save;
-    TAStore.save=(...args)=>{TAStore.save=save;throw new DOMException('Synthetic capacity failure','QuotaExceededError');};
-    let changed;
-    try { changed=await scan(); } finally { TAStore.save=save; }
+    TAStore.save=()=>{TAStore.save=save;throw new DOMException('Synthetic capacity failure','QuotaExceededError');};
+    window.painter={ctx,key,scan,originalId:old.id,count:TAUI.state.lib.characters.length,
+      review:scan().finally(()=>{TAStore.save=save;})};
+  });
+  await wait(()=>!!document.querySelector('[data-external-changes]'),'Painter portrait change review');
+  const choice='[data-external-changes] [data-external-choice="cards"]';
+  assert.equal(await run(sel=>document.querySelector(sel).value,choice),'skip');
+  await change(choice,'copy');
+  await click('#modal-root [data-act="apply"]');
+  const portraits=await run(async()=>{
+    const {ctx,key,scan,originalId,count,review}=window.painter;
+    delete window.painter;
+    const changed=await review, newId=changed.updatedCardId;
+    if (!TAStore.sameId(newId,changed.firstCardId) || TAStore.sameId(newId,originalId)) throw Error('Expected a new Painter edition');
+    if (!TAStore.byId(TAUI.state.lib.characters,newId).folderAvatarPending) throw Error('Expected the quota retry to defer the portrait');
     document.querySelector('[data-toast-id="folder-import"] .toast-action').click();
-    if (TAUI.state.route!=='characters' || TAUI.state.sel.character!==changed.firstCardId) throw Error('The scan opened the wrong edition');
-    const recovered=await scan(), repeated=await scan(), lib=TAUI.state.lib, editions=lib.characters.filter(c=>c.name==='Painter');
+    if (TAUI.state.route!=='characters' || !TAStore.sameId(TAUI.state.sel.character,newId)) throw Error('The scan opened the wrong edition');
+    const recovered=await scan(), repeated=await scan(), lib=TAUI.state.lib;
+    if (lib.characters.length!==count+1) throw Error('Expected exactly one additional Painter card');
+    const editions=[originalId,newId].map(id=>TAStore.byId(lib.characters,id));
+    if (editions[0].name!=='Painter' || editions[1].name!=='Painter · '+TAUI.t('外部新版')) throw Error('Unexpected Painter edition names');
+    if (editions[1].folderAvatarPending || recovered.unchanged!==1 || repeated.unchanged!==1) throw Error('The retry did not restore the portrait');
     const colors=[];
     for(const edition of editions){
-      const stored=lib.assets.find(a=>a.id===edition.avatarAssetId);
+      const stored=TAStore.byId(lib.assets,edition.avatarAssetId);
       const img=new Image();img.src=stored.dataUrl;await img.decode();ctx.drawImage(img,0,0);
       const [r,,b]=ctx.getImageData(0,0,1,1).data;
       colors.push([edition.description,stored.mime,r>b?'red':'blue']);
     }
     return {imported:changed.cards,omitted:changed.avatarsOmitted,retried:recovered.cards,repeated:repeated.cards,colors,
-      latest:lib.settings.folderImports[key].id===editions[1].id};
+      latest:TAStore.sameId(lib.settings.folderImports[key].id,editions[1].id)};
   });
   assert.deepEqual(portraits,{imported:1,omitted:1,retried:0,repeated:0,latest:true,
     colors:[['Edited on this device','image/jpeg','red'],['Source edition','image/jpeg','blue']]});
