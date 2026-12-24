@@ -9,8 +9,9 @@
   const recordsBySignal = new WeakMap();
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
+  const MAX_CONTINUATION_ROUNDS = 6;
   const defaults = {...providers.defaults, baseUrl:'', model:'', key:'', profile:'default', temperature:.7,
-    protocol:'auto', reasoningEffort:'auto', contextWindow:0, idleMinutes:DEFAULT_IDLE_MINUTES, prefixCache:true};
+    protocol:'auto', reasoningEffort:'auto', contextWindow:0, maxOutputTokens:0, idleMinutes:DEFAULT_IDLE_MINUTES, prefixCache:true};
   const privateMaterial = /-----BEGIN [^-]*PRIVATE KEY-----|["']private_key["']\s*:/i;
   function configOf(raw = {}) {
     const cfg = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,raw[key] ?? value]));
@@ -34,6 +35,8 @@
     cfg.reasoningEffort = REASONING_EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : 'auto';
     cfg.temperature = Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : .7;
     cfg.contextWindow = Math.max(0,Math.floor(Number(cfg.contextWindow) || 0));
+    const output=Number(cfg.maxOutputTokens);
+    cfg.maxOutputTokens=Number.isFinite(output) && output>0 ? Math.max(1024,Math.min(131072,Math.floor(output))) : 0;
     const minutes = Number(cfg.idleMinutes);
     cfg.idleMinutes = Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? Math.round(minutes) : DEFAULT_IDLE_MINUTES;
     return cfg;
@@ -457,8 +460,10 @@
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
     const provider=providers.getProvider(next.providerId), selecting=provider && provider.id!==prev.providerId;
     const updated=configOf({...prev,...(selecting ? {baseUrl:provider.baseUrl,protocol:provider.protocol} : {}),...next});
-    if ((selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) && !Object.hasOwn(next,'contextWindow'))
-      updated.contextWindow=0;
+    if (selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) {
+      if (!Object.hasOwn(next,'contextWindow')) updated.contextWindow=0;
+      if (!Object.hasOwn(next,'maxOutputTokens')) updated.maxOutputTokens=0;
+    }
     if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
     if(!sameCatalog(prev,updated) || prev.protocol!==updated.protocol || prev.model!==updated.model)connectionRevision++;
     if (!sameCatalog(prev,updated)) { catalogs.delete(reg.active); reg.active.models=[]; catalogRevision++; }
@@ -521,6 +526,10 @@
     const id=modelId(row.config);
     const report = catalogs.get(row)?.get(id) || row.models.find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
+  }
+  function effectiveOutputLimit(profileId) {
+    const row=profileRow(registry(),profileId);
+    return tokenLimit(row?.config.maxOutputTokens) || tokenLimit(capabilities(profileId).maxTokens);
   }
   function requestLimit(contextTokens,profileId) {
     if (contextTokens===undefined) contextTokens=capabilities(profileId).context;
@@ -589,6 +598,9 @@
         : '',
     };
   }
+  // Keep the cacheable system turn stable. A fragment is only requested when
+  // the client supplies an assistant prefix, never by manuscript content.
+  const fragmentRule='仅当上一条 assistant 消息是截断的 JSON 且用户明确要求续接时，只写剩余片段，完整对象格式约束拼合结果。没有该前缀时始终返回独立完整的 JSON 对象。';
   function systemPrompt(task, mode, profileId) {
     let text = String(task || "");
     const language =
@@ -619,6 +631,7 @@
       if (allowsAdult(profileId) && prefs.adult)
         text += "\n【内容基调】本稿件为成年人向虚构文学与互动叙事手稿；所有登场人物均设定为虚构成年角色。请以成熟文学编辑视角忠实呈现作者指定的情感张力、亲密氛围与创作边界，不回避合法的成人向文艺描写，也不进行说教。";
     }
+    if(mode?.startsWith('create:') || mode==='edit' || mode==='pair-review')text+='\n'+fragmentRule;
     return text;
   }
   function notify(record) {
@@ -756,7 +769,7 @@
     let effort = config.reasoningEffort || 'auto';
     if (config.protocol === 'gemini' && effort === 'max') effort='high';
     if (config.protocol === 'cohere' && !['auto','none'].includes(effort)) effort='auto';
-    const outputLimit=tokenLimit(capabilities(profileId).maxTokens);
+    const outputLimit=effectiveOutputLimit(profileId);
     // Callers add the escaped length of their unsegmented source. Include the
     // exact protocol overhead of native blocks and optional cache breakpoints.
     return Math.max(...protocols.map(protocol => JSON.stringify(requestBody(protocol, messages, config,
@@ -933,7 +946,7 @@
         item.every(kind=>kind==='character' || kind==='world');
       workRecord[key]=kinds ? [...item] : safeMetadata(item);
     }
-    const info=capabilities(profile.id), outputLimit=tokenLimit(info.maxTokens);
+    const info=capabilities(profile.id), outputLimit=effectiveOutputLimit(profile.id);
     const wireLimit = usesStudioBudget(opts.task) ? requestLimit(info.context) : Infinity;
     if (codec) await flushCredentials();
     checkConnection(expected,true);
@@ -974,8 +987,17 @@
       record.phase=streamRecord.phase;
       let {text,reasoning}=final ? separateThoughts({text:streamRecord.output,reasoning:streamRecord.reasoning}) :
         {text:streamRecord.output,reasoning:streamRecord.reasoning};
-      if(join && opts.continuation && text.trim())text=root.TAJsonRecovery.join(opts.continuation.output,text);
-      const echo=filter.echoed(text) && record.task!=='test';
+      let echo=filter.echoed(text) && record.task!=='test';
+      if(join && opts.continuation && text.trim()){
+        if(opts.semantic){
+          // A gateway may ignore the independent JSON request and echo the
+          // rest of a header value across the seam. Never use this as output.
+          if(!text.trimStart().startsWith('{'))echo ||= filter.echoed(opts.continuation.output+text);
+        }else{
+          text=root.TAJsonRecovery.join(opts.continuation.output,text);
+          echo ||= filter.echoed(text);
+        }
+      }
       record.reasoning=filter.strict(redactImages(reasoning,images));
       record.output=echo ? '' : redact(text);
       for (const key of ['usage','usageStats','stopReason','transportNote'])
@@ -1002,7 +1024,7 @@
         const url = providers.requestUrl(config,protocol);
         const build = turns => requestBody(protocol,turns,config,record,opts.creative,outputLimit,
           opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget);
-        const body = opts.continuation ? continuationBody(build,messages,wireLimit,record) : build(messages);
+        const body = opts.continuation && !opts.semantic ? continuationBody(build,messages,wireLimit,record) : build(messages);
         const request = async () => {
           const payload = JSON.stringify(body);
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
@@ -1063,7 +1085,8 @@
       }
       record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
-      notify(record);
+      // The final work receipt must hash the merged document, never the delta.
+      if(!opts.semantic)notify(record);
       return {text:result.text,record,filter};
     } catch (error) {
       const timeout = activity.timeoutCode;
@@ -1085,7 +1108,7 @@
       // different remedies. Only a provider length signal identifies the last.
       if (record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason)) {
         const limit=tr('回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。');
-        const action=record.recovery?.round<2 ? tr('可一键续写，或查看本次原稿。') :
+        const action=record.recovery?.round<MAX_CONTINUATION_ROUNDS ? tr('可一键续写，或查看本次原稿。') :
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
         record.error=limit+' '+action;
       }
@@ -1127,6 +1150,14 @@
     return text.replace(/\bBearer\s+[^\s"',;<>}\]]+/gi,'Bearer [redacted]')
       .replace(/(["']?(?:private_key|x-goog-api-key|x[-_]api[-_]key|api[-_ ]?key|access_token|authorization)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi,'$1[redacted]');
   }
+  function continuedOutput(task,result,filter) {
+    // Only persist protocol fields. Validator diagnostics are local, not model input.
+    const document=task==='edit' ? {changes:result.changes} :
+      task==='pair-review' ? {summary:result.summary,suggestions:result.suggestions} : result;
+    const text=JSON.stringify(document);
+    if(filter.echoed(text) || filter.authored(text)!==text)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
+    return text;
+  }
   function retainRequest(record, messages, options, filter) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:')) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
@@ -1140,21 +1171,34 @@
         // Preserve its local selections so resumed requests mask the same text.
         ...(!options.creationInput?.writingSelections && options.writingSelections?.some(item=>
           item.priority==='verbatim' || item.priority==='verbatim-patch') && {writingSelections:options.writingSelections}),
-        draftId:options.draftId,origin:options.continuation?.recovery.origin || record.id,
+        draftId:options.draftId,preview:options.continuation?.recovery.preview,
+        origin:options.continuation?.recovery.origin || record.id,
         batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1};
       if(filter.echoed(JSON.stringify(data))){omitSnapshot(record);return;}
       const request=JSON.parse(JSON.stringify(data,(name,item)=>
         /^(?:private_key|x-goog-api-key|api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : filter.authored(item)));
       // Invalid business results and ambiguous/malformed documents cannot be fixed by appending text.
       const prefix = root.TAJsonRecovery.inspect(record.task,record.output);
-      if (!prefix.closed || prefix.openFence || record.errorCode==='incomplete-output') record.recovery=request;
+      if (prefix.closed && !prefix.openFence && record.errorCode!=='incomplete-output')return;
+      if(options.semantic){
+        const {base}=options.semantic;
+        // A delta may lack required fields (e.g. the card name) already in
+        // the base. Validate the union before handing off the recovery claim.
+        const merged=prefix.payload ? root.NIJANCreationOutput.mergeContinued(record.task,base,prefix.payload,
+          outgoingInput(record.task,context,options)) : base;
+        record.output=continuedOutput(record.task,merged,filter);
+        record.errorCode='incomplete-output';
+        request.discarded=prefix.discarded;
+        if(Object.hasOwn(root.NIJANAI.CARD_FIELDS,prefix.incompleteField))request.incompleteField=prefix.incompleteField;
+      }
+      record.recovery=request;
     } catch { /* Keep the original diagnostics even if this is not a single resumable JSON prefix. */ }
   }
   const resuming = new WeakSet();
   async function continueOutput(source, options={}) {
     const request=source?.recovery;
     if (!request || source.status!=='error' || request.nextId || request.delivered ||
-        ![0,1].includes(request.round) || resuming.has(source))
+        !Number.isInteger(request.round) || request.round<0 || request.round>=MAX_CONTINUATION_ROUNDS || resuming.has(source))
       throw Error(tr('本次输出已无法继续补全。'));
     resuming.add(source);
     const signal=options.signal || new AbortController().signal;
@@ -1178,9 +1222,11 @@
       signal.throwIfAborted();
       settle=await root.TACreationRecords?.reserve(source);
       signal.throwIfAborted();
+      const semantic=options.mode==='fragment' ? null :
+        root.NIJANCreationOutput?.semanticContinuation?.(source.task,source,request.context);
       const result=await runTask(source.task,request.context,{
         signal,continuation:source,profileId:options.profileId ?? request.profileId,timeoutMs:options.timeoutMs,
-        json:false,label:source.label,workBatch:source.workBatch ?? request.batch,
+        semantic,json:!!semantic,label:source.label,workBatch:source.workBatch ?? request.batch,
         workKinds:source.workKinds, creationInput:request.creationInput,draftId:request.draftId,
         writingSelections:request.creationInput?.writingSelections ?? request.writingSelections,
       });
@@ -1375,12 +1421,14 @@
       // Archive only selections that actually appear in this specific outgoing request.
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
-    const resume=options?.continuation;
-    const instruction=resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
+    const resume=options?.continuation,semantic=options?.semantic;
+    let instruction=resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
+    if(resume && !semantic && !instruction.includes(fragmentRule))instruction+='\n'+fragmentRule;
     const {content,prefix}=blocks.length ? {content:[...blocks,{type:'text',text:serialized}]} : taskSegments(input,task);
     options={...options,profileId:selectedProfile.id,localContext,prefix,authoringBudget:authoringBudget(task,input)};
     const messages=[{role:'system',content:instruction},{role:'user',content}];
-    if (resume) messages.push({role:'assistant',content:resume.output},
+    if (semantic) messages.push({role:'user',content:semantic.prompt});
+    else if (resume) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
     const response = await requestResult(messages,
       Object.assign({}, options, {
@@ -1403,9 +1451,13 @@
     const {filter}=response;
     try {
       let result;
+      if(semantic){
+        result=root.NIJANCreationOutput.mergeContinued(task,semantic.base,parseJson(response.text),input);
+        response.record.output=continuedOutput(task,result,filter);
+      }
       if (response.record.workKinds && root.NIJANCreationOutput) {
         const kind=task.slice(7);
-        const report=root.NIJANCreationOutput.collect(resume ? parseJson(response.text) : response.text,response.record.workKinds,input);
+        const report=root.NIJANCreationOutput.collect(result ?? (resume ? parseJson(response.text) : response.text),response.record.workKinds,input);
         recordIgnored(response.record,report.ignored,filter);
         const results=Object.keys(report.results);
         const invalid=report.present.filter(item=>report.errors[item]);
@@ -1441,17 +1493,19 @@
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
       }
-      let parsed=taskOutput(task,response.text);
-      if (!options?.collectWorks && root.NIJANCreationOutput) {
-        const normalize=root.NIJANCreationOutput.normalizeTask ||
-          ((task.startsWith('create:') || task==='status:design' || task==='regex:revise') ? root.NIJANCreationOutput.normalizeModule : null);
-        if (normalize) {
-          const normalized=normalize(task,parsed,input);
-          parsed=normalized.result;
-          recordIgnored(response.record,normalized.ignored,filter);
+      if(!semantic){
+        let parsed=taskOutput(task,response.text);
+        if (!options?.collectWorks && root.NIJANCreationOutput) {
+          const normalize=root.NIJANCreationOutput.normalizeTask ||
+            ((task.startsWith('create:') || task==='status:design' || task==='regex:revise') ? root.NIJANCreationOutput.normalizeModule : null);
+          if (normalize) {
+            const normalized=normalize(task,parsed,input);
+            parsed=normalized.result;
+            recordIgnored(response.record,normalized.ignored,filter);
+          }
         }
+        result = root.NIJANAI.validate(task,parsed,input);
       }
-      result = root.NIJANAI.validate(task,parsed,input);
       if (task==='regex:revise') {
         const runner=root.TARegexRunner.createRunner(), signal=options?.signal;
         signal?.throwIfAborted();
@@ -1463,7 +1517,7 @@
       }
       if(task==='pair-review' && result.omitted?.length){
         result.recordId=response.record.id;
-        result.rawReply=filter.strict(response.record.output);
+        result.rawReply=filter.strict(response.text);
       }
       const partial=result.lockedSkipped?.length || (task==='pair-review' && result.omitted?.length) ||
         (['linked-review','source-review'].includes(task) && result.omitted>0);
@@ -1476,6 +1530,7 @@
       notify(response.record);
       return result;
     } catch (error) {
+      if(error.code==='header-echo')response.record.output='';
       response.record.status =
         error.code === "needs-input" ? "needs_input" : "error";
       response.record.error = error.message=filter.strict(error.message);
@@ -1653,7 +1708,7 @@
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
-    runTask, taskLabel, continueOutput,
+    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

@@ -1372,7 +1372,7 @@ await test('reported context and output limits drive the actual structured reque
       if (protocol==='gemini') assert.equal(payload.generationConfig.maxOutputTokens,32768);
       if (protocol==='responses') assert.equal(payload.max_output_tokens,32768);
       if (protocol==='chat') assert.equal(payload.max_completion_tokens,32768);
-      if (protocol==='anthropic') assert.equal(payload.max_tokens,16384);
+      if (protocol==='anthropic') assert.equal(payload.max_tokens,32768);
       return taskReply(protocol,{character:{name:'Pilot'}});
     };
     assert.equal((await model.runTask('create:character',input)).character.name,'Pilot');
@@ -1426,10 +1426,10 @@ await test('long Claude tasks reserve at least three quarters of their capped ou
     await model.listModels();
     for(const task of ['create:world','edit','pair-review','extract:lore']){
       ctx.fetch=async(_url,{body})=>{
-        const payload=JSON.parse(body), expected=Math.min(limit || 16384,16384);
+        const payload=JSON.parse(body), expected=Math.min(limit || 16384,65536);
         assert.equal(payload.max_tokens,expected);
         if(expected<4096) assert.ok(!payload.thinking);
-        else assert.equal(payload.thinking.budget_tokens,expected/4);
+        else assert.equal(payload.thinking.budget_tokens,Math.min(4096,expected/4));
         return json(claudeReply());
       };
       await model.complete(turns,{task});

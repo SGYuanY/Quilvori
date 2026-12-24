@@ -117,7 +117,7 @@
   }
 
   function rescueLabel(task,part) {
-    const key=task==='pair-review'?'recovery.advice':task==='create:world'?'recovery.entries':'recovery.fields';
+    const key=task==='edit'?'recovery.changes':task==='pair-review'?'recovery.advice':task==='create:world'?'recovery.entries':'recovery.fields';
     return ui().t(key,{count:part.count,discarded:part.discarded});
   }
   function mountActions(host,record,busy=false){
@@ -137,13 +137,14 @@
       control.dataset[mode+'Output']=record.id;
       actions.append(control);
     }
+    const rescued=root.NIJANCreationOutput.salvage(record);
     if(!request.nextId && !request.delivered){
-      action('继续补全剩余输出','continue',request.round>=2);
-      const note=element('p',request.round>=2 ? t('已达到两轮续写上限。') :
-        ui().t('recovery.resume',{round:request.round+1}));
+      const max=root.NIJANModel.MAX_CONTINUATION_ROUNDS ?? 6,limit=request.round>=max;
+      action('继续补全剩余输出','continue',limit);
+      const label=limit ? 'recovery.limit' : rescued ? 'recovery.semantic' : 'recovery.fragment';
+      const note=element('p',ui().t(label,{round:limit?request.round:request.round+1,max,count:rescued?.count}));
       note.className='help';panel.append(note);
     }
-    const rescued=root.NIJANCreationOutput.salvage(record);
     if(rescued && !request.salvaged){
       action('抢救已完成部分为草稿','salvage',false);
       const note=element('p',rescueLabel(record.task,rescued));

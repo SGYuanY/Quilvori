@@ -57,7 +57,8 @@ test('only closed elements of the correct array and individually closed card fie
   assert.equal(rescue('create:world',world).discarded,0);
   const partial='{"character":{"name":"June","tags":["a","b"],"description":"day\nnight","alternate_greetings":["a","b"';
   const saved=rescue('create:character',partial);
-  assert.deepEqual(plain(saved),{result:{character:{name:'June',tags:['a','b'],description:'day\nnight'}},count:3,discarded:1});
+  assert.deepEqual(plain(saved),{result:{character:{name:'June',tags:['a','b'],description:'day\nnight',alternate_greetings:['a','b']}},
+    count:4,discarded:1,incompleteField:'alternate_greetings'});
   for(const raw of [world+']}} {}',world+',,',world+',{"bad":"\\q',world+',{"x":0,"x":',
     '{"wrapper":{"entries":['+JSON.stringify(entry)+',', '{"error":"failure","entries":['+JSON.stringify(entry),
     '{"world":{"entries":[{"comment":"lost","content":"x"', '{"world":{"entries":[{"comment":"no body"},']){
@@ -101,12 +102,12 @@ test('the original request and accumulated anchor survive a second truncation an
   responses.push(chat(prefix,'length'),chat('First light over the harbor','length'),chat('the harbor."}}'));
   await assert.rejects(model.runTask('create:character',brief),{code:'incomplete-output'});
   const first=last();
-  await assert.rejects(model.continueOutput(first),{code:'incomplete-output'});
+  await assert.rejects(model.continueOutput(first,{mode:'fragment'}),{code:'incomplete-output'});
   const second=last();
   assert.equal(second.output,prefix+' over the harbor');
   assert.equal(second.recovery.round,1);
   await assert.rejects(model.continueOutput(first));
-  const result=await model.continueOutput(second);
+  const result=await model.continueOutput(second,{mode:'fragment'});
   assert.equal(result.result.character.description,'First light over the harbor.');
   assert.equal(result.record.status,'validated');
   assert.equal(calls.length,3);
@@ -121,21 +122,21 @@ test('the original request and accumulated anchor survive a second truncation an
     {character:{name:'Harper',description:'First light!'}});
 });
 
-test('manual continuations stop after two rounds and cannot bypass business validation',async()=>{
+test('manual continuations stop after six rounds and cannot bypass business validation',async()=>{
   const {env,model,calls,responses,last}=setup();
-  responses.push(chat(prefix),chat(' at dusk'),chat(' near the pier','length'));
+  responses.push(chat(prefix),chat(' at dusk'),chat(' near the pier','length'),...Array(4).fill(chat(' still incomplete','length')));
   await assert.rejects(model.runTask('create:character',brief));
-  for(const round of [1,2]){
+  for(const round of [1,2,3,4,5,6]){
     const row=last();
-    await assert.rejects(model.continueOutput(row));
+    await assert.rejects(model.continueOutput(row,{mode:'fragment'}));
     assert.equal(last().recovery.round,round);
   }
   await assert.rejects(model.continueOutput(last()));
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,7);
   assert.equal(env.NIJANCreationOutput.salvage(last()).count,1);
   responses.push(chat(world+',{"comment":"Dark","content":"','length'),chat('"}]}}'));
   await assert.rejects(model.runTask('create:world',brief));
-  await assert.rejects(model.continueOutput(last()));
+  await assert.rejects(model.continueOutput(last(),{mode:'fragment'}));
   assert.equal(last().status,'error');assert.equal(last().recovery,undefined);
   assert.equal(last().result,undefined);
 });
@@ -182,7 +183,7 @@ test('oversized anchors retain the full input and local fragment while fitting t
   const answer=prefix+'🌊\\n'.repeat(8500)+'the landmark';
   responses.push(chat(answer,'length'),chat('landmark!"}}'));
   await assert.rejects(model.runTask('create:character',input));
-  const {record,result}=await model.continueOutput(last());
+  const {record,result}=await model.continueOutput(last(),{mode:'fragment'});
   assert.match(record.transportNote,/末段/);
   assert.deepEqual(calls[1].messages.slice(0,2),calls[0].messages);
   const anchor=calls[1].messages[2].content;
@@ -253,13 +254,13 @@ test('C07 a live-only follow-up can be used once but its link cannot be persiste
   responses.push(chat(prefix,'length'),chat(' over','length'),chat(' the bay."}}'));
   await assert.rejects(model.runTask('create:character',brief),{code:'incomplete-output'});
   const original=last();
-  await assert.rejects(model.continueOutput(original),{code:'incomplete-output'});
+  await assert.rejects(model.continueOutput(original,{mode:'fragment'}),{code:'incomplete-output'});
   const next=last();
   assert.ok(next.archiveWarning);
   assert.equal(original.recovery.nextId,next.id,'resolve the active session only');
   assert.equal(structuredClone(original.recovery).nextId,undefined,'IndexedDB must not store a dangling link');
   await assert.rejects(model.continueOutput(original));
-  assert.equal((await model.continueOutput(next)).result.character.description,'First light over the bay.');
+  assert.equal((await model.continueOutput(next,{mode:'fragment'})).result.character.description,'First light over the bay.');
   assert.equal(next.recovery.delivered,true);
   assert.equal(next.recovery.nextId,undefined);
   assert.equal(calls.length,3);
@@ -339,6 +340,10 @@ test('D03 route echoes never become works, portable records, raw reviews or resu
   await assert.rejects(model.runTask('create:character',brief),{code:'incomplete-output'});
   const originalPrefix=last();
   await assert.rejects(model.continueOutput(originalPrefix),{code:'header-echo'});
+  assert.equal(originalPrefix.recovery.nextId,undefined);
+  assert.equal(last().output,'');
+  responses.push(chat('writer."}}'));
+  await assert.rejects(model.continueOutput(originalPrefix,{mode:'fragment'}),{code:'header-echo'});
   assert.equal(originalPrefix.recovery.nextId,undefined);
   assert.equal(last().output,'');
   responses.push(chat(prefix,'length'));

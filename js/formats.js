@@ -2094,16 +2094,17 @@ async function backupBlob(packet) {
             return decode(envelope(text, strict, false));
         }
     }
-    function inspect(task, raw) {
+    function scan(task, raw, rootKeys) {
         const world = task === 'create:world', card = task === 'create:character', pair = task === 'pair-review';
         const draft = /^create:(?:status|regex|sections|memory|quick|prompt)$/.test(task);
         const module = world ? 'world' : card ? 'character' : '';
-        const list = world ? 'entries' : pair ? 'suggestions' : '';
+        const list = world ? 'entries' : pair ? 'suggestions' : task === 'edit' ? 'changes' : '';
         const body = thoughts(raw).text.trim();
         const bare = body.startsWith('{');
         const openFence = !bare && [...body.matchAll(/\x60{3}|~{3}/g)].length === 1;
         const text = repair(bare ? body : envelope(body, false, true));
         const eof = Symbol(), top = Object.create(null), fields = Object.create(null), items = [];
+        let suggestion = Object.create(null), parts = [], partKey = '', incompleteField = '';
         let pos = 0, discarded = 0, wrapped = false, closed = false, foundList = false;
         function peek() {
             while (pos < text.length && /[ \r\n\t]/.test(text[pos]))
@@ -2165,7 +2166,16 @@ async function backupBlob(packet) {
                         discarded = 1;
                     const key = array ? '' : string();
                     if (!array) {
-                        if (seen.has(key) || peek() !== ':')
+                        if (seen.has(key))
+                            return invalid();
+                        if (level === 'root') {
+                            rootKeys?.add(key);
+                            if (['error', 'unsure', 'needs_input', 'needs-input'].includes(key))
+                                return invalid();
+                        }
+                        if (card && capture)
+                            incompleteField = key;
+                        if (peek() !== ':')
                             return invalid();
                         seen.add(key);
                         pos++;
@@ -2176,6 +2186,7 @@ async function backupBlob(packet) {
                             return invalid();
                         wrapped = true;
                         discarded = 0;
+                        incompleteField = '';
                         child = 'module';
                     }
                     else if (list && capture && key === list) {
@@ -2184,13 +2195,31 @@ async function backupBlob(packet) {
                         foundList = true;
                         child = 'list';
                     }
+                    else if (pair && level === 'list' && peek() === '{') {
+                        suggestion = Object.create(null);
+                        child = 'suggestion';
+                    }
+                    else if (((card && capture && key === 'alternate_greetings') ||
+                        (level === 'suggestion' && (key === 'changes' || key === 'addEntries'))) && peek() === '[') {
+                        partKey = key;
+                        parts = [];
+                        child = 'parts';
+                    }
                     const member = value(depth + 1, child);
-                    if (level === 'list')
+                    if (child === 'parts')
+                        partKey = '';
+                    if (level === 'parts')
+                        parts.push(member);
+                    else if (level === 'suggestion')
+                        suggestion[key] = member;
+                    else if (level === 'list')
                         items.push(member);
                     else if (level === 'root')
                         top[key] = member;
                     else if (level === 'module')
                         fields[key] = member;
+                    if (card && capture)
+                        incompleteField = '';
                     if ((card && capture) || level === 'list')
                         discarded = 0;
                     if (peek() === end)
@@ -2201,6 +2230,10 @@ async function backupBlob(packet) {
                 }
             }
             pos++;
+            if (level === 'parts')
+                return parts;
+            if (level === 'suggestion')
+                return { ...suggestion };
             return level ? undefined : JSON.parse(text.slice(start, pos));
         }
         if (peek() !== '{')
@@ -2219,17 +2252,59 @@ async function backupBlob(packet) {
         const source = wrapped ? fields : top;
         // A status draft has an object named "status". A control reply has a
         // string there instead. Never make a draft from a partial module.
-        const unsafe = top.error || top.unsure || (typeof top.status === 'string' && ['needs_input', 'needs-input', 'error'].includes(top.status)) ||
+        const unsafe = (typeof top.status === 'string' && ['needs_input', 'needs-input', 'error'].includes(top.status)) ||
             (wrapped && Object.keys(top).some(k => k !== module));
         if (unsafe)
             return invalid();
+        if (partKey === 'alternate_greetings' && parts.length) {
+            if (!parts.every(item => typeof item === 'string'))
+                return invalid();
+            source.alternate_greetings = parts;
+        }
+        else if (pair && partKey && typeof suggestion.title === 'string' && typeof suggestion.advice === 'string') {
+            if (parts.length)
+                suggestion[partKey] = parts;
+            if ([suggestion.changes, suggestion.addEntries].some(list => Array.isArray(list) && list.length))
+                items.push({ ...suggestion });
+        }
         const payload = world && foundList ? { world: { ...source, entries: items } } :
-            pair && foundList ? { ...top, suggestions: items } : card ? { character: { ...source } } : null;
-        return { payload, discarded, closed, openFence };
+            pair && foundList ? { ...top, suggestions: items } : task === 'edit' && foundList ? { changes: items } :
+                card ? { character: { ...source } } : null;
+        return { payload, discarded, closed, openFence, ...(incompleteField ? { incompleteField } : {}) };
+    }
+    const inspect = (task, raw) => scan(task, raw);
+    // A provider may restart the document instead of continuing it. A valid
+    // nested entry is not a replacement for its enclosing response.
+    function rewrite(prefix, tail) {
+        if (!tail.trimStart().startsWith('{'))
+            return false;
+        try {
+            const keys = new Set();
+            if (scan('', prefix, keys).closed || !keys.size)
+                return false;
+            const replacement = JSON.parse(tail);
+            return [...keys].every(key => Object.hasOwn(replacement, key)) && scan('', tail).closed;
+        }
+        catch {
+            return false;
+        }
     }
     // Longest exact suffix/prefix match in linear time, counted in code points.
     // The UTF-16 bound only limits how much of each fragment we have to inspect.
     function join(prefix, tail) {
+        tail = thoughts(tail).text;
+        // Strip a new wrapper, never a lone closing fence from the first reply.
+        // Retain authored spaces inside a quoted value at the seam.
+        const opener = /(\x60{3}|~{3})(?:json(?:[ \t]*\r?\n)?|[ \t]*\r?\n)/i.exec(tail);
+        if (opener && prefix.includes('{') && prose(tail.slice(0, opener.index))) {
+            const body = tail.slice(opener.index + opener[0].length);
+            const markers = [...body.matchAll(/\x60{3}|~{3}/g)];
+            const last = markers[0];
+            if (!last)
+                tail = body;
+            else if (markers.length === 1 && last[0] === opener[1] && prose(body.slice(last.index + 3)))
+                tail = body.slice(0, last.index).replace(/\r?\n[ \t]*$/, '');
+        }
         const n = Math.min(prefix.length, tail.length);
         if (!n)
             return prefix + tail;
@@ -2278,17 +2353,18 @@ async function backupBlob(packet) {
                     try {
                         return completed(alternate);
                     }
-                    catch {
-                        return joined;
-                    }
+                    catch { /* A full restart is still possible. */ }
                 }
             }
         }
-        if (fenced) {
+        if (fenced || tail.trimStart().startsWith('{')) {
             try {
                 return completed(joined);
             }
-            catch { /* Keep the fragment for the next attempt. */ }
+            catch {
+                if (rewrite(prefix, tail))
+                    return tail;
+            }
         }
         return joined;
     }

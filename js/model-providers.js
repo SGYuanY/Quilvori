@@ -695,7 +695,7 @@ var TAModelProviders;
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
             const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget ? budget + 4096 : 4096);
-            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(target, outputLimit) : target;
+            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) : target;
             const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
             const reserve = maxTokens >= budget + 2048 ? 2048 : 1024;
@@ -1455,6 +1455,8 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['单次最大输出（手动，token）','Maximum output per request (manual, tokens)','1 回の最大出力（手動、トークン）','Максимальный вывод за запрос (вручную, токены)','요청당 최대 출력 (수동, 토큰)','ผลลัพธ์สูงสุดต่อคำขอ (กำหนดเองเป็นโทเค็น)'],
+    ['留空跟随接口','Leave blank to use the API limit','空欄なら API の上限を使用','Оставьте пустым для лимита API','비워 두면 API 한도 사용','เว้นว่างเพื่อใช้ขีดจำกัดของ API'],
     ['本次模型','Model for this request','今回のモデル','Модель для этого запроса','이번 요청의 모델','โมเดลสำหรับคำขอนี้'],
     ['跟随全局配置','Use global profile','全体設定に従う','Использовать глобальный профиль','전역 설정 사용','ใช้โปรไฟล์ส่วนกลาง'],
     ['未就绪','Not ready','未設定','Не настроено','준비 안 됨','ยังไม่พร้อม'],
@@ -1605,7 +1607,8 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       <div class="row"><button type="button" class="btn btn-primary" id="set-connect">${label('连接')}</button></div>
       <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
       <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
-      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label><p id="model-info" class="help"></p>
+      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label>
+      <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}"></label><p id="model-info" class="help"></p>
       <label class="field"><span class="field-label">${label('空闲等待（分钟）')}</span><input id="model-idle-minutes" type="number" min="1" max="60" step="1" aria-describedby="model-idle-help"></label>
       <p id="model-idle-help" class="help">${label('默认 5 分钟。每次收到接口数据都会重新计时，长时间静默的模型可延长等待。')}</p>
       <label class="field" hidden><span class="field-label">${label('搜索模型 ID（最多显示 300 个匹配项）')}</span><input id="model-filter" type="search" autocomplete="off" data-no-translate></label>
@@ -1623,6 +1626,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     const {toast,flyPlane}=root.TAUI, api=root.NIJANModel, model=api.load();
     const field=id=>host.querySelector('#'+id);
     const choices=field('connection-profiles'), modelId=field('model-id'), windowInput=field('model-window');
+    const outputInput=field('model-max-output');
     const provider=field('set-provider'), protocol=field('set-protocol'), base=field('set-base');
     const mode=field('vertex-auth-mode'), proxy=field('use-desktop-proxy'), allowEmpty=field('model-allow-empty-key');
     const connectStatus=field('model-connect-status'), reply=field('set-reply');
@@ -1737,7 +1741,8 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
       return api.save(patch);
     }
-    host.querySelector('#model-window').value = model.contextWindow || '';
+    windowInput.value = model.contextWindow || '';
+    outputInput.value = model.maxOutputTokens || '';
     const idleInput = host.querySelector('#model-idle-minutes');
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
@@ -1909,6 +1914,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         result[key]=id==='set-temp' ? Number(raw) : field(id).type==='password' ? raw : raw.trim();
       }
       return {...result,contextWindow:Number(windowInput.value) || 0,allowEmptyKey:allowEmpty.checked,
+        maxOutputTokens:Number(outputInput.value) || 0,
         useDesktopProxy:desktopPreference,prefixCache:prefixCache.checked,vertexServiceAccount:account};
     }
     // Compare with what the browser displayed. Opening settings must never rewrite a stored profile.
@@ -1920,9 +1926,10 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       if (Object.keys(patch).length) {
         const saved=saveModel(patch);
         windowInput.value=saved.contextWindow || '';
+        outputInput.value=saved.maxOutputTokens || '';
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
-        if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','prefixCache'].includes(key))) {
+        if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
           resetRequests();
           paintModels(api.rememberedModels({current:true}),selectedModelId(saved));
         }
@@ -1963,12 +1970,15 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     prefixCache.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
     windowInput.oninput=scheduleSettings;
+    // Do not replace a partially typed number with 1024 while the author pauses.
+    outputInput.oninput=()=>{if(outputInput.validity.valid)scheduleSettings();};
+    outputInput.onchange=guardedFlush;
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
-      windowInput.value = '';
+      windowInput.value = outputInput.value = '';
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=''; scheduleTarget(); };
+    modelId.oninput = () => { windowInput.value=outputInput.value=''; scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();

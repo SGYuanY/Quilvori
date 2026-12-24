@@ -13,7 +13,7 @@ function createStudioRenderer(ctx) {
     for(const issue of issues){
       const row=document.createElement('li'),kind=issue.kind;
       let record=records.get(issue.recordId);
-      for(let i=0;i<2 && record?.recovery?.nextId;i++){
+      for(let i=0;i<8 && record?.recovery?.nextId;i++){
         const next=records.get(record.recovery.nextId);
         if(next?.status!=='error')break;
         record=next;
