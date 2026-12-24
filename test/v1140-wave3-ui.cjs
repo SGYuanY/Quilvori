@@ -69,8 +69,11 @@ suite('v1140-wave3',async({win,open,run,wait,click,input,download})=>{
     },name,typeof data==='string'?data:JSON.stringify(data));
     assert.deepEqual(accept.split(',').sort(),['.json','.md','.txt','application/json','text/markdown','text/plain']);
   };
-  const single='footer.section-outputs [data-save-section-preset=style]';
-  const all='[data-save-all-section-presets]',library='[data-open-section-presets]';
+  // Exercise the retained data controller directly, without restoring a UI entry.
+  const saveSection=field=>run(async key=>{await TASections.render(document.getElementById('stage')).savePresets(key);},field);
+  const openLibrary=()=>run(()=>{TAAuthoringPresetsPanel.open();});
+  const noPresetActions=async()=>assert.equal(await run(()=>!!document.querySelector(
+    '[data-save-section-preset],[data-save-all-section-presets],[data-open-section-presets]')),false);
   const picker='[data-preset-import-confirm]';
   const promptFile={prompts:[
     {identifier:'main',name:'设置',content:'保留 <b>雾港</b> 和 {{char}}。\r\n  第二行。'},
@@ -121,37 +124,37 @@ suite('v1140-wave3',async({win,open,run,wait,click,input,download})=>{
 
     // Save a live edit before autosave. A subsequent section edit must use
     // the new library and leave the first snapshot available in the panel.
-    assert.equal(await run(()=>document.querySelectorAll('footer.section-outputs [data-save-section-preset]').length),7);
-    await press(all);await toast('请先启用');assert.deepEqual(await rows(),[]);
+    await noPresetActions();
+    await saveSection();await toast('请先启用');assert.deepEqual(await rows(),[]);
     await press('[data-sec=style]');
     await press('[data-section-group=style] .section-custom > summary');
     assert.ok(await run(()=>['[data-live=style]','[data-custom=style]','[data-word]'].every(q=>
       document.querySelector(q).hasAttribute('data-no-translate'))));
     const original='只写雾港的见闻。';
     await input('[data-custom=style]',original);
-    await press(single);await count(1);
+    await saveSection('style');await count(1);
     const [first]=await rows();
     assert.deepEqual([first.content,first.targetKind,first.targetField,first.category],
       [original,'character_field','system_prompt','style_guide']);
     await input('[data-live=style]','  '+original+'\n');
-    await press(single);await toast('已有相同内容');
+    await saveSection('style');await toast('已有相同内容');
     assert.deepEqual(await rows(),[first]);
     await press('[data-sec=safe]');await input('[data-word]','暂停');
     await press('[data-sec=bond]');await input('[data-live=bond]',original);
-    await press(all);await count(3);await toast('已保存 2 条（跳过 1 条已有内容）');
+    await saveSection();await count(3);await toast('已保存 2 条（跳过 1 条已有内容）');
     const sections=await rows(),safe=sections.find(p=>p.category==='world_axiom');
     assert.deepEqual(sections.at(-1),first);
     assert.deepEqual([safe.targetKind,safe.entryMeta.constant,safe.entryMeta.order,safe.entryMeta.keys],
       ['world_entry',true,1,['暂停']]);
     assert.ok(safe.content.includes('暂停'));
     assert.ok(sections.some(p=>p.content===original && p.targetKind==='world_entry' && p.entryMeta.order===20));
-    await press(all);await toast('都已在预设库中');
+    await saveSection();await toast('都已在预设库中');
     await input('[data-live=style]','改写后的文风。');
     assert.ok(await run(()=>TAUI.flush()));
     await open('sections');
     assert.equal(await run(()=>document.querySelector('[data-live=style]').value),'改写后的文风。');
     assert.deepEqual(await rows(),sections);
-    await press(library);await ready('[data-preset-new]');
+    await openLibrary();await ready('[data-preset-new]');
     assert.equal(await run(()=>document.querySelectorAll('[data-preset-edit]').length),3);
     console.log('UAT-1 single and batch saves, duplicate notices, independent sections and persisted originals passed.');
 
@@ -273,10 +276,10 @@ suite('v1140-wave3',async({win,open,run,wait,click,input,download})=>{
     // is also a translatable UI phrase. Preview and cancel must be read-only.
     const beforeLocales=await rows();
     for(const lang of languages){
-      await language(lang);await ready(single);
-      remember(['single','all','open'],await getLabels([single,all,library]));
-      await fits('sections '+lang,'.section-workshop,.section-group,.section-outputs,'+single+','+all+','+library);
-      await press(library);await startPrompts();
+      await language(lang);await ready('[data-live=style]');await noPresetActions();
+      remember(['single','all','open'],await run(()=>['savePreset','saveAllPresets','openPresets'].map(key=>TAUI.t('sections.'+key))));
+      await fits('sections '+lang,'.section-workshop,.section-group,.section-outputs');
+      await openLibrary();await startPrompts();
       remember(['import','none','select'],await getLabels([picker,'[data-preset-import-none]','[data-preset-import-all]']));
       await fits('picker '+lang,formFit+',.preset-body article,.preset-body label,[data-preset-import-preview]');
       await closeDialog();

@@ -516,10 +516,15 @@ function createStudioBatches(ctx) {
       const bound=root.TAStore.sameId(batchId,s.creationBatchId)?s.project?.boundWorks:null;
       const proposal=await bundle.prepareForAdoption(lib(),s.plans,batchId,UI().t,bound);
       if(!proposal || s!==data())return;
-      const {next,targets,draftWorks,receipt,members}=proposal;
+      const {next,targets,draftWorks,receipt,members,skipped}=proposal;
+      if(!receipt){
+        bundle.markSkipped(members,skipped);
+        status('已保留现有段落预设，未覆盖旧内容。');persist();refresh();return;
+      }
       const changes=members.map(p=>drafts.onAdopt(p,receipt)).filter(Boolean);
       await root.TAHistory.commitWorks(next,targets,{draftWorks,reason:'整套采纳并自动绑定',historyRequired:true,
         recordChanges:true,draft:changes.length?changes:null});
+      bundle.markSkipped(members,skipped);
       const applied=new Set(receipt.operations.map(op=>op.key));
       for(const plan of members){
         for(const op of plan.operations)if(applied.has(op.key))op.applied=true;
@@ -644,23 +649,8 @@ function continueProject(s){
   persist();refresh();
   document.querySelector('[data-pair-note]')?.focus();
 }
-function mountCreationChoices(host,s,paint){
-  const meta=ensureProject(s),group=document.createElement('details'),title=document.createElement('summary');
-  group.dataset.creationPresets='';group.append(title);
-  const heading=()=>{title.textContent=UI().t('全局创作预设')+' · '+meta.presetIds.length;};heading();
-  for(const preset of [...root.TAAuthoringPresets.builtins(),...(lib().authoringPresets || [])]){
-    const label=document.createElement('label'),box=document.createElement('input'),name=document.createElement('span');
-    label.className='check';box.type='checkbox';box.dataset.creationPreset=preset.id;
-    box.checked=hasId(meta.presetIds,preset.id);box.disabled=s.busy;
-    name.dataset.noTranslate='';name.textContent=preset.name;
-    box.onchange=()=>{
-      meta.presetIds=meta.presetIds.filter(id=>!root.TAStore.sameId(id,preset.id));
-      if(box.checked)meta.presetIds.push(preset.id);
-      heading();persist();paint();
-    };
-    label.append(box,name);group.append(label);
-  }
-  host.before(group);
+function mountCreationChoices(host,s){
+  const meta=ensureProject(s);
   if(meta.status==='adopted'){
     const resume=document.createElement('button');resume.type='button';resume.className='btn btn-primary';
     resume.dataset.continueProject='';resume.textContent=UI().t('继续精修已入库作品');resume.disabled=s.busy;

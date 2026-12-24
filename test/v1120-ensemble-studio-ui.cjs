@@ -234,11 +234,10 @@ suite('v1120-ensemble-studio',async({win,run,wait,open,input,click,key,download}
   async function canon(){
     await open('characters');await click('[data-act=view-edit]');
     const before=await works();
-    const link=await run(()=>document.querySelector('[data-canon-link]').getAttribute('href'));
-    assert.match(link,/check\.html/);assert.equal(new URL(link,'https://example.invalid/').searchParams.get('cardId'),'0');
-    await click('[data-canon-link]');
+    assert.equal(await run(()=>!!document.querySelector('[data-canon-link],#card-ai')),false);
+    assert.ok(await run(()=>TAUI.openAddress('check.html?tab=canon&cardId=0')));
     await wait(()=>!document.querySelector('#check-canon-panel')?.hidden &&
-      document.querySelector('#check-canon-tab')?.getAttribute('aria-selected')==='true','character shortcut opens canon');
+      document.querySelector('#check-canon-tab')?.getAttribute('aria-selected')==='true','character deep link opens canon');
     assert.deepEqual(await run(()=>['check-char','check-book'].map(id=>document.getElementById(id).value)),['0','0']);
     await run(()=>document.querySelector('#check-canon-tab').focus());key('Home');
     await wait(()=>document.activeElement?.id==='check-local-tab' && !document.querySelector('#findings').hidden,'local tab via Home');

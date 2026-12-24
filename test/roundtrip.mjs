@@ -78,11 +78,13 @@ for (const name of ['沈听雨', '白衡', '顾晚棠', '阿柿']) {
   check(`${name} clean`, errors.length === 0, JSON.stringify(errors));
 }
 const draft = findings['未名客'];
-check('draft empty personality', draft.some((item) => item.title.includes('性格')));
-check('draft typo', draft.some((item) => item.highlight === '沈听语'));
-check('draft eyes', draft.some((item) => item.title.includes('瞳')));
-check('draft fire', draft.some((item) => item.severity === 'error' && item.highlight === '烧毁'));
-check('draft drink', draft.some((item) => item.title.includes('酒')));
+check('draft avoids narrative and optional-field false positives', !draft.some(item =>
+  /留白|标签|笔误|发色|瞳色|烧毁|酒|反过来说/.test(item.title)), JSON.stringify(draft));
+const malformed = F.checkConsistency({characters:[{id:'0',name:'未名客',first_mes:'船上有{{char'}],
+  worldBooks:[{id:0,entries:[{position:'outlet',content:' ',keys:[' 风 ']}]}]},0,'0');
+check('draft macro', malformed.some(item=>item.severity==='warn' && item.highlight==='{{'));
+check('empty entry and outlet', malformed.filter(item=>item.severity==='error').length===2);
+check('short key', malformed.some(item=>item.severity==='warn' && item.highlight==='风'));
 
 const replaced = Store.normalize(F.backupLibrary(F.backupOf(lib)));
 check('backup', replaced.characters.length === lib.characters.length && replaced.chats[0].bookmarks.length === 2);

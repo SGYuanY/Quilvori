@@ -148,6 +148,17 @@ suite('v1140-batch1',async({open,run,wait,click,input})=>{
     await has('[data-field-lock="description"]');
     await click('[data-field-lock="description"]');
     await wait(()=>document.querySelector('[data-field=description]')?.readOnly,'locked for copilot');
+    assert.equal(await run(()=>!!document.querySelector('[data-act=editor-copilot]')),false);
+    await run(()=>{
+      const panel=TAEditorCopilotPanel,sync=panel.sync;
+      window.restoreSync=()=>{panel.sync=sync;};
+      panel.sync=()=>{
+        if(document.querySelector('#char-form') && !document.querySelector('[data-act=editor-copilot]'))
+          panel.mount(document.querySelector('.toolbar'));
+        sync();
+      };
+      panel.sync();
+    });
     await click('.toolbar [data-act=editor-copilot]');
     await has('[data-copilot-drawer] [data-profile-id]');
     await change('[data-copilot-drawer] [data-profile-id]',id.second);
@@ -160,6 +171,7 @@ suite('v1140-batch1',async({open,run,wait,click,input})=>{
     await click('[data-copilot-result] [data-unlock-rewrite]');await has('[data-copilot-operation]');
     assert.equal(await run(()=>TAUI.state.lib.characters[0].description),'A new departure.');
     await click('[data-copilot-close]');
+    await run(()=>restoreSync());
     console.log('Copilot locked-only output stays visible, unlock/rewrite produces a fresh preview');
     await run(()=>{NIJANStudio.selectKit();TAUI.go('studio');});
     await has('#ai-brief');

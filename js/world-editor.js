@@ -6,7 +6,7 @@
   const {hint}=UI;
   const worldImportTip='在酒馆「世界书」中导入导出的 JSON。要更新已有世界书，请使用原文件名并确认替换。';
   const embeddedBookTip='要更新卡内嵌的世界书，请在角色卡页选中这本书并重新导出角色卡。';
-  const {showReading,mountChips,mountSticker,mountJson,mountAiBar}=root.TAWorkEditorTools;
+  const {showReading,mountChips,mountSticker,mountJson}=root.TAWorkEditorTools;
 
   function blankEntry() {
     return {
@@ -34,13 +34,6 @@
       button.onclick=()=>root.TALoreExtractorPanel.open({route:'lore',book},button);
       host.append(button);
     };
-    const mountPresets=host=>{
-      const button=document.createElement('button');
-      button.type='button';button.className='btn';button.dataset.openPresets='';
-      button.setAttribute('aria-haspopup','dialog');button.textContent=UI.t('规则与人设预设库');
-      button.onclick=()=>root.TAAuthoringPresetsPanel.open({bookId:book?.id,targetKind:'world_entry'});
-      host.append(button);
-    };
     const mountLinkImport = () => {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.dataset.linkImport = ''; button.textContent = UI.t('链接导入');
       button.onclick = () => root.TALinkImportPanel.open(); stage.querySelector('#import-book').insertAdjacentElement('afterend', button);
@@ -53,7 +46,6 @@
       stage.querySelector('#book-drop-btn').onclick = () => importBook();
       mountLinkImport();
       mountExtractor(stage.querySelector('.toolbar'));
-      mountPresets(stage.querySelector('.toolbar'));
       stage.querySelector('.toolbar').append(root.TAStoryEditor.kitButton());
       return;
     }
@@ -111,10 +103,7 @@
         ${UI.field('书名', `<input type="text" data-book-field="name" value="${UI.esc(book.name)}">`)}
         ${UI.field('简介', `<textarea rows="3" data-book-field="description">${UI.esc(book.description || '')}</textarea>`)}
       </div></details>
-      <details class="ws-assist-details"><summary>${root.TAWorkspace.icon('check')}${UI.esc(UI.t('逻辑检查与栏位整理'))}</summary><div class="paper lore-try">
-        <div id="book-import"></div>
-        <div id="lore-ai"></div>
-      </div></details>
+      <div id="book-import"></div>
       <div class="dropwell"><div><strong>把世界书拖到这里</strong><span>酒馆世界信息的 JSON。</span></div><button type="button" class="btn btn-primary" id="book-drop-btn">选择文件</button></div>
       <div id="sticker-host"></div><div id="json-host"></div>
     </section>`;
@@ -133,10 +122,7 @@
     opener.onclick=()=>root.TAImageStudioPanel.open({mode:'world',targetId:book.id,opener});
     const moreTrigger = bookActions?.querySelector('.qc-more-trigger');
     bookActions.querySelector('[data-blueprint-expand]').onclick=()=>root.TAWorldBlueprintPanel.open({bookId:book.id});
-    mountPresets(bookActions);
     mountExtractor(bookActions);
-    const copilotTrigger = root.TAEditorCopilotPanel.mount(bookActions);
-    if (bookActions && copilotTrigger) bookActions.prepend(copilotTrigger);
     if (bookActions && moreTrigger) bookActions.append(moreTrigger);
     toolbar.classList.add('qc-book-toolbar'); root.TACollectionControls.mountMore(toolbar);
     root.TAWorldSyncPanel.mount(toolbar,book);
@@ -229,16 +215,10 @@
         <div class="row"><button type="button" class="btn" id="dup-entry">复制条目</button><button type="button" class="btn btn-danger" id="del-entry">删除条目</button></div>
       </div>`;
       const macroPreview=root.TAAuthoringPreview.mountEditor(editor.querySelector('[data-entry-macro-preview]'),{lib,book,entry:current});
-      const savePreset=document.createElement('button');
-      savePreset.type='button';savePreset.className='btn btn-small';savePreset.dataset.savePreset='entry';
-      savePreset.setAttribute('aria-haspopup','dialog');savePreset.textContent=UI.t('存为预设');
-      savePreset.onclick=()=>root.TAAuthoringPresetsPanel.saveEntry(book,current);
-      editor.querySelector('.ws-editor-heading .row').prepend(savePreset);
       const impact=document.createElement('button');
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
       editor.querySelector('.ws-editor-heading .row').prepend(impact);
-      root.TAEditorCopilotPanel.mount(editor.querySelector('.ws-editor-heading .row'),true);
       root.TALinkedReviewPanel.mount(editor.querySelector('.ws-editor-heading .row'),book,current,loreUndo);
       root.TAStoryEditor.mount(editor.querySelector('[data-story-editor]'), {
         book, entry:current,
@@ -365,7 +345,6 @@
     editor.addEventListener('change',refreshEntryContext);
     showReading(stage.querySelector('#book-import'), UI.t('import.bookTitle'), Store.sameId(UI.state.bookImportId,book.id) ? F.explainBook(book) : null);
     stage.querySelector('#book-drop-btn').onclick = () => importBook();
-    mountAiBar(stage.querySelector('#lore-ai') || stage, 'book');
     stage.querySelector('#lore-undo').onclick = () => root.TAEntryUndoPanel.apply(book.id,loreUndo);
     mountSticker(stage, book);
     mountJson(stage, 'book', book);

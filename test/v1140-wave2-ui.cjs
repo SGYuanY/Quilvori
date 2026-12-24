@@ -80,6 +80,9 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
         return TAUI.t('未命名');
       },page,lang);
       assert.equal(unnamed==='未命名',lang==='zh');
+      assert.equal(await run(()=>!!document.querySelector('#card-ai,#lore-ai,[data-logic-card]')),false);
+      // The compatibility helper remains independently callable by extensions.
+      await run(page=>TAWorkEditorTools.mountAiBar(document.getElementById('stage'),page==='lore'?'book':'card'),page);
       for(const key of ['card','book']){
         const q='[data-logic-'+key+']';
         await ready(q);
@@ -290,7 +293,10 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
       await TAUI.commitLibrary(TAStore.verify(lib),[],true);
       Object.assign(TAUI.state.sel,{book:'0',entry:'0',character:'0'});TAUI.go('lore');TAUI.renderStage();
     });
-    await press('[data-save-preset=entry]');await press('[data-preset-save]');await ready('[data-preset-undo]');
+    assert.equal(await run(()=>!!document.querySelector('[data-open-presets],[data-save-preset]')),false);
+    await run(()=>{const book=TAStore.byId(TAUI.state.lib.worldBooks,0);
+      TAAuthoringPresetsPanel.saveEntry(book,TAStore.byId(book.entries,'0'));});
+    await press('[data-preset-save]');await ready('[data-preset-undo]');
     const presetId=await run(()=>TAUI.state.lib.authoringPresets[0].id);
     await press('[data-preset-apply="'+presetId+'"]');await choose('[data-preset-book]',1);
     await press('[data-preset-preview]');await press('[data-preset-commit]');

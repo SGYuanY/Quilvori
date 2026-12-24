@@ -2801,6 +2801,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["确认是否覆盖现有段落预设","Review changes to section presets","既存のセクション設定の上書きを確認","Замена настроек разделов","기존 섹션 프리셋 덮어쓰기 확인","ตรวจสอบการเขียนทับค่าที่ตั้งไว้ของส่วน"],
+    ["只有选择覆盖的段落才会替换原有内容。","Only sections marked for replacement will change.","上書きを選んだセクションだけを変更します。","Заменятся только отмеченные разделы.","덮어쓰기를 선택한 섹션만 바뀝니다.","จะเปลี่ยนเฉพาะส่วนที่เลือกให้เขียนทับ"],
+    ["当前段落预设","Current preset","現在の設定","Текущая настройка","현재 섹션 프리셋","ค่าปัจจุบันของส่วน"],
+    ["本次创作建议","Proposed content","今回の提案","Предложенный текст","이번 창작 제안","เนื้อหาที่เสนอครั้งนี้"],
+    ["保留旧段落预设（不写入）","Keep current preset (no changes)","現在の設定を維持（書き込まない）","Оставить как есть (без записи)","기존 프리셋 유지 (저장 안 함)","คงค่าเดิมไว้ (ไม่บันทึก)"],
+    ["覆盖为本次新内容","Replace with the new content","新しい内容で上書き","Заменить новым текстом","새 내용으로 덮어쓰기","เขียนทับด้วยเนื้อหาใหม่"],
+    ["跳过此项（标记为已跳过）","Skip and mark as skipped","スキップ済みにする","Пропустить и отметить как пропущенное","이 항목을 건너뜀으로 표시","ข้ามและทำเครื่องหมายว่าข้ามแล้ว"],
+    ["确认采纳","Confirm changes","採用を確定","Применить","적용 확인","ยืนยันการใช้"],
+    ["已保留现有段落预设，未覆盖旧内容。","Current presets kept. Nothing was overwritten.","既存の設定を維持しました。上書きはありません。","Настройки разделов сохранены без изменений.","기존 섹션 프리셋을 유지했습니다. 덮어쓴 내용이 없습니다.","คงค่าเดิมของส่วนไว้แล้ว ไม่มีการเขียนทับ"],
+    ["当前未选参考（可在上方选入参考角色卡或世界书）","No references selected. Choose a card or lorebook above.","参照なし（上でキャラカードや世界書を選択できます）","Источники не выбраны. Выберите карточку или книгу мира выше.","참고 자료 없음 (위에서 캐릭터 카드나 세계관 책 선택 가능)","ยังไม่ได้เลือกข้อมูลอ้างอิง เลือกการ์ดตัวละครหรือหนังสือโลกได้ด้านบน"],
     ["两段接力（起草模型 → 润色模型）","Two stages (draft → polish)","2 段階で作成（下書き → 推敲）","Два этапа (черновик → правка)","두 단계로 작성 (초안 → 다듬기)","เขียนสองขั้น (ร่าง → ขัดเกลา)"],
     ["润色模型","Polishing model","推敲モデル","Модель для правки","다듬기 모델","โมเดลขัดเกลา"],
     ["起草底稿","First draft","初稿","Черновик","초안","ร่างแรก"],
@@ -2944,11 +2954,76 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       }
     }
   }
+  const sectionNames={style:'文风',pov:'人称和视角',bond:'关系边界',safe:'安全词和停止条件',
+    format:'输出格式',r18:'sections.r18Name',nsfw:'sections.nsfwName'};
+  function sectionConflicts(lib,ops){
+    return ops.filter(op=>{
+      if(!eligible(op) || op.kind!=='set' || op.path?.length!==1 || op.path[0]!=='sections')return false;
+      const live=lib?.sections?.[op.field];
+      return live && (live.on===true || String(live.custom || '').trim() || String(live.text || '').trim()) &&
+        !root.NIJANAI.same(live,op.after);
+    });
+  }
+  // Keep the proposals untouched until the write succeeds. A kept field is
+  // still available for later review, a skipped field is no longer pending.
+  async function resolveSectionConflicts(lib,ops,t,plans){
+    const conflicts=sectionConflicts(lib,ops),excludedKeys=new Set(),skipped=new Set();
+    const result={excludedKeys,skipped};
+    if(!conflicts.length)return result;
+    const ui=root.TAUI,owner=root.TALibraryDB?.identity?.(),revision=ui.editingRevision?.();
+    const before=structuredClone({sections:lib.sections,plans});
+    const content=document.createElement('div'),controls=new Map();
+    content.className='stack qv-section-review';
+    function column(section,label){
+      const box=document.createElement('div'),title=document.createElement('strong'),value=document.createElement('p');
+      title.textContent=t(label)+' · '+t(section.on?'sections.enabled':'sections.disabled');
+      value.dataset.noTranslate='';
+      value.textContent=String(section.custom || '').trim()?section.custom:section.text || '—';
+      box.append(title,value);
+      return box;
+    }
+    for(const op of conflicts){
+      const group=document.createElement('section'),heading=document.createElement('h4'),pair=document.createElement('div');
+      heading.textContent=t(sectionNames[op.field]);
+      pair.className='grid-2';
+      pair.append(column(lib.sections[op.field],'当前段落预设'),column(op.after,'本次创作建议'));
+      const select=document.createElement('select');
+      select.dataset.sectionConflictChoice=op.field;
+      select.setAttribute('aria-label',heading.textContent);
+      for(const [value,label] of [['keep','保留旧段落预设（不写入）'],['overwrite','覆盖为本次新内容'],['skip','跳过此项（标记为已跳过）']]){
+        const option=document.createElement('option');
+        option.value=value;option.textContent=t(label);select.append(option);
+      }
+      select.value='keep';controls.set(op.key,select);
+      group.append(heading,pair,select);content.append(group);
+    }
+    const answer=await ui.ask({title:t('确认是否覆盖现有段落预设'),body:t('只有选择覆盖的段落才会替换原有内容。'),content,
+      actions:[{id:'cancel',label:t('取消')},{id:'confirm',label:t('确认采纳'),kind:'btn-primary'}]});
+    if(answer!=='confirm')return null;
+    if(lib!==ui.state.lib || owner!==root.TALibraryDB?.identity?.() || revision!==ui.editingRevision?.() ||
+        !root.TAStore.sameValue(before,{sections:lib.sections,plans}))throw Error('资料库已变化，请重新打开。');
+    for(const [key,select] of controls){
+      if(select.value!=='overwrite')excludedKeys.add(key);
+      if(select.value==='skip')skipped.add(key);
+    }
+    return result;
+  }
+  function markSkipped(plans,skipped){
+    if(skipped?.size)for(const plan of plans)for(const op of plan.operations)if(skipped.has(op.key))op.rejected=true;
+  }
   async function prepareForAdoption(lib,plans,batchId,t,bound){
     checkBindings(lib,plans,batchId,bound);
+    const selected=()=>plans.filter(p=>root.TAStore.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
+    const batch=selected(),ops=batch.flatMap(plan=>plan.operations);
+    const review=await resolveSectionConflicts(lib,ops,t,batch);
+    if(!review)return null;
+    const current=selected();
+    if(batch.length!==current.length || batch.some((plan,i)=>plan!==current[i]))throw Error('资料库已变化，请重新打开。');
+    checkBindings(lib,plans,batchId,bound);
+    const assembleChoice=choice=>assemble(lib,plans,batchId,t,false,choice,review);
     let proposal,card,blocked=false;
     try{
-      proposal=prepare(lib,plans,batchId,t);
+      proposal=assembleChoice();
       card=proposal.migration?.card;
     }catch(error){
       if(!error.statusCard)throw error;
@@ -2956,8 +3031,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     if(!card)return proposal;
     const ui=root.TAUI,store=root.TAStore,revision=ui.editingRevision?.(),owner=root.TALibraryDB?.identity?.();
-    const selected=()=>plans.filter(p=>store.sameId(p.batchId,batchId));
-    const before=structuredClone({card,plans:selected()});
+    const before=structuredClone({card,plans:selected(),sections:lib.sections});
     const actions=[{id:'cancel',label:t('取消')},{id:'keep',label:t('保留原状态栏')}];
     if(!blocked)actions.push({id:'migrate',label:t('迁移状态栏'),kind:'btn-primary'});
     let body=t(blocked?'已有状态栏的原文或脚本已变化，无法安全迁移。':
@@ -2972,16 +3046,18 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const choice=await ui.ask({title:t('迁移状态栏'),body,actions});
     if(choice!=='keep' && (choice!=='migrate' || blocked))return null;
     if(lib!==ui.state.lib || owner!==root.TALibraryDB?.identity?.() || revision!==ui.editingRevision?.() ||
-        !store.sameValue(before,{card,plans:selected()}))throw Error('资料库已变化，请重新打开。');
+        !store.sameValue(before,{card,plans:selected(),sections:lib.sections}))throw Error('资料库已变化，请重新打开。');
     checkBindings(lib,plans,batchId,bound);
-    return prepare(lib,plans,batchId,t,choice);
+    return assembleChoice(choice);
   }
-  function assemble(lib,plans,batchId,t,forExport,choice='migrate'){
+  function assemble(lib,plans,batchId,t,forExport,choice='migrate',{excludedKeys,skipped}={}){
     const ai=root.NIJANAI,store=root.TAStore;
     const batch=plans.filter(p=>store.sameId(p.batchId,batchId) && p.task.startsWith('create:'));
     const members=batch.filter(pending);
     if(!forExport && members.length<2)throw Error('至少需要两份同批待采纳草稿。');
-    const operations=members.flatMap(p=>structuredClone(p.operations.filter(eligible)));
+    // Count the original batch above even if only one manuscript survives review.
+    const operations=members.flatMap(p=>structuredClone(p.operations.filter(op=>eligible(op) && !excludedKeys?.has(op.key))));
+    if(!forExport && !operations.length)return {members,skipped,receipt:null};
     const additions=new Map(operations.filter(op=>op.kind==='add').map(op=>[op.key,op]));
     const draftWorks=forExport?[]:operations.filter(op=>op.kind==='add' && ['characters','worldBooks','regexScripts'].includes(op.path[0]))
       .map(op=>[op.path[0],structuredClone(op.value)]);
@@ -3100,7 +3176,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }));
     receipt.bundle={batchId,plans:structuredClone(members),cardId:character?.add || targets.length ? character.value.id : undefined,
       status:spec,scriptId:spec ? status.value.id : undefined,previous};
-    return {next,targets,draftWorks,receipt,members,migration};
+    markSkipped(receipt.bundle.plans,skipped);
+    return {next,targets,draftWorks,receipt,members,migration,skipped};
   }
 
   const nativeTasks=new Set([...modules,'prompt','sections'].map(kind=>'create:'+kind));
@@ -3176,7 +3253,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const title=character?.name || book?.name || quick?.name || presets[0]?.name || scripts[0]?.scriptName;
     return {name:bundle.portableStem(title,'Quilvori'),assets:{files,regex:scripts,presets}};
   }
-  root.TACreationBundle={modules,pending,adoptions,prepare,prepareForAdoption,packPlans,transfer,destinations};
+  root.TACreationBundle={modules,pending,adoptions,prepare,prepareForAdoption,packPlans,transfer,destinations,
+    sectionConflicts,resolveSectionConflicts,markSkipped};
 })(globalThis);
 (function(root) {
   'use strict';

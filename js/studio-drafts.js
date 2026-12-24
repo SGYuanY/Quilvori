@@ -226,12 +226,15 @@
   }
   function mount(stage,kind){
     const ui=root.TAUI, projectPlans=()=>pending().map(row=>row.plan).filter(plan=>!kind||plan.task==='create:'+kind);
-    const box=document.createElement('details');box.className='paper studio-draft-shelf';box.dataset.draftShelf=kind||'all';
+    const box=document.createElement('details');box.className='paper studio-draft-shelf qv-draft-capsule';box.dataset.draftShelf=kind||'all';
     let visible=3;
     const draw=()=>{
       const drafts=projectPlans();
       box.hidden=!drafts.length;
-      const summary=document.createElement('summary');summary.textContent=ui.t('AI 待收录草稿')+' · '+drafts.length;
+      const summary=document.createElement('summary'),dot=document.createElement('span'),badge=document.createElement('span');
+      dot.className='qv-draft-dot';dot.setAttribute('aria-hidden','true');
+      badge.className='qv-draft-badge';badge.textContent=String(drafts.length);
+      summary.append(dot,ui.t('AI 待收录草稿'),badge);
       const list=document.createElement('div');list.className='draft-shelf-list';
       drafts.slice(0,visible).forEach(plan=>{
         const row=document.createElement('div');row.className='row';
@@ -246,7 +249,6 @@
         list.append(more);
       }
       box.replaceChildren(summary,list);
-      if(drafts.length && !box.dataset.seen){box.open=true;box.dataset.seen='1';}
     };
     const anchor=stage.querySelector('.collection-heading,.toolbar,.dropwell');
     if(anchor)anchor.after(box);else stage.prepend(box);
