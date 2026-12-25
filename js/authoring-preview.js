@@ -3773,9 +3773,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         }catch{return false;}
       });
       if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
+      const compact=host.hasAttribute('data-first-resume-slot');
       const more=pending.length>1?fold('其他未完成的首卡'):null;
       pending.forEach((row,index)=>{
-        const link=node('a',tr(row.firstCard.delivery.adopted?'继续导出首卡':'继续上次首卡'),'btn');
+        const link=node('a',tr(row.firstCard.delivery.adopted?'继续导出首卡':'继续上次首卡'),compact?'btn btn-small':'btn');
         link.href='studio.html?tool=first-card-resume&session='+encodeURIComponent(row.id);
         if(more && row.title)link.append(original('span',' · '+row.title));
         (index?more:host).append(link);

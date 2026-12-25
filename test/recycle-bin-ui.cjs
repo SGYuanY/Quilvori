@@ -108,14 +108,18 @@ async function exercise({open,run,wait,click,key,download,win,peerRemove},phase)
   if(phase==='recycle-bin-delete'){
     await seed();await originals();
     await remove('characters',0,false);await originals();await bin('home');
-    assert.equal(await rowCount(),0);await close();
+    assert.equal(await rowCount(),0);
+    assert.equal(await run(()=>document.querySelector('.nav-foot [data-trash-badge]')?.hidden),true,'sidebar trash badge hidden when empty');
+    await close();
     await remove('characters',0);
+    await wait(()=>document.querySelector('.nav-foot [data-trash-badge]')?.textContent==='1','sidebar trash badge updates to 1');
     await bin('home');assert.equal(await rowCount(),1);
     assert.ok(await run(s=>!!document.querySelector(s),selector('characters',0)));await close();
     await click('.toast:not(.toast-leaving)[data-toast-id="removed-characters-0"] .toast-action');
     await wait(()=>TAUI.state.lib.characters.some(c=>c.id===0),'toast restored the deleted character');
     await originals();await bin();assert.equal(await rowCount(),0);await close();
     await remove('characters',0);await remove('worldBooks',0);await remove('assets',0);
+    await wait(()=>document.querySelector('.nav-foot [data-trash-badge]')?.textContent==='3','sidebar trash badge updates to 3');
     await checkExports();await bin('home');assert.equal(await rowCount(),3);
     for(const c of ['characters','worldBooks','assets'])assert.ok(await run(s=>!!document.querySelector(s),selector(c,0)));
     await close();console.log('Verified editor deletions, toast undo, same-name manuscripts and portable exports before process exit.');

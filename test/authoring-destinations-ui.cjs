@@ -80,7 +80,7 @@ suite('authoring-destinations',async({open,run,click,input,wait,download})=>{
   assert.equal(quick.reference.card.id,0);assert.deepEqual(quick.reference.book.entries.map(e=>e.id),[0]);
   assert.equal(await run(()=>document.querySelector('.authoring-preview-lines strong').textContent),'设置');
   assert.equal(await run(()=>document.querySelector('.authoring-preview-lines p').textContent),'<Knock> & wait.');
-  await input('#search','filter that matches nothing');
+  await run(()=>{TAUI.state.query='filter that matches nothing';TAUI.renderStage();});
   await click('[data-assist-apply]');await checkSaved('#qr-body [data-field=name]','设置');
   assert.notEqual(await run(()=>TAUI.state.sel.qr),'old-set');assert.equal(await run(()=>TAUI.state.query),'');
   const replyFile=await output('#export-qr');

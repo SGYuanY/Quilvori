@@ -84,7 +84,7 @@ async function browser(partition){
 
 async function newCharacter(c){
   await c.go('characters');await c.click('[data-act=view-edit]');
-  await c.run(()=>{window.previousEditor=document.querySelector('#char-form');});await c.input('#search','Alpha');
+  await c.run(()=>{window.previousEditor=document.querySelector('#char-form');TAUI.state.query='Alpha';TAUI.renderStage();});
   await c.wait(()=>!window.previousEditor.isConnected,'filtered character editor');await c.click('[data-act=new]');
   const name='#char-form [data-field=name]',text='#char-form [data-field=description]';
   const id=await c.run(()=>TAUI.state.lib.characters[0].id);
@@ -97,7 +97,7 @@ async function newCharacter(c){
 }
 async function newEntry(c){
   await c.go('lore');await c.input('#lore-filter','Mooring');
-  await c.run(()=>{window.previousEditor=document.querySelector('#lore-editor');});await c.input('#search','Mooring');
+  await c.run(()=>{window.previousEditor=document.querySelector('#lore-editor');TAUI.state.query='Mooring';TAUI.renderStage();});
   await c.wait(()=>!window.previousEditor.isConnected,'filtered world editor');await c.click('#new-entry');
   const id=await c.run(()=>TAUI.state.lib.worldBooks[0].entries[0].id);
   assert.equal(await c.run(()=>TAUI.state.sel.entry),id,'new entry is selected despite both filters');
@@ -150,11 +150,11 @@ async function integerWorks(c){
   await c.click('.entry[data-id="0"]');await c.reopen();assert.equal(await c.run(()=>TAUI.state.sel.entry),0);
   await c.input('#lore-editor [data-field=content]','Night sail under a new moon');await c.select('#book-select',0);
   out=await c.download('#export-book');assert.equal(out.json.name,'Map Zero');
-  await c.input('#search','Night sail under');await c.click('#search-results a');
+  await c.click('[data-workspace=command]');await c.input('#workspace-command-input','Night sail under');await c.click('#workspace-command-results [data-command-index="0"]');
   assert.deepEqual(await c.run(()=>[TAUI.state.sel.book,TAUI.state.sel.entry,document.activeElement.dataset.field]),[202,0,'content']);
   await c.reopen();assert.deepEqual(await c.run(()=>[TAUI.state.sel.book,TAUI.state.sel.entry,document.querySelector('#lore-editor [data-field=content]')?.value]),[202,0,'Night sail under a new moon']);
   out=await c.download('#export-book');assert.equal(out.json.entries[37].content,'Night sail under a new moon');
-  await c.input('#search','Zero revised manuscript');await c.click('#search-results a');
+  await c.click('[data-workspace=command]');await c.input('#workspace-command-input','Zero revised manuscript');await c.click('#workspace-command-results [data-command-index="0"]');
   assert.equal(await c.run(()=>TAUI.state.sel.character),0);
   await c.click('[data-switch-card]');await c.input('.qc-picker-search input','Leading zero');await c.click('.qc-picker-results [data-id="0202"]');
   assert.equal(await c.run(()=>TAUI.state.sel.character),'0202');

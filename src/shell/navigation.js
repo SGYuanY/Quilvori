@@ -65,6 +65,25 @@
     themes.after(trigger);
   }
 
+  let trashBadgeSeq = 0;
+  async function paintTrashBadge(knownCount) {
+    const badge = document.querySelector('.nav-foot [data-trash-badge]');
+    if (!badge) return;
+    const apply = (count) => {
+      const n = Math.max(0, Number(count) || 0);
+      badge.hidden = n === 0;
+      badge.textContent = n > 0 ? String(n) : '';
+    };
+    if (typeof knownCount === 'number') { apply(knownCount); return; }
+    const token = ++trashBadgeSeq;
+    try {
+      const rows = await TAStore.listTrash();
+      if (token === trashBadgeSeq && badge.isConnected) apply(rows.length);
+    } catch {
+      if (token === trashBadgeSeq && badge.isConnected) apply(0);
+    }
+  }
+
   function paintChrome() {
     document.body.classList.toggle('collection-page', state.route === 'home');
     applyTheme();
@@ -75,12 +94,6 @@
     title.innerHTML = pageTitleMarkup(meta);
     const blurb = document.getElementById('blurb');
     if (blurb) blurb.textContent = tr(meta.blurb || '');
-    const search = document.getElementById('search');
-    search.parentElement.hidden = false;
-    search.placeholder = tr('搜索角色卡、人设、世界书等');
-    search.ariaLabel = search.placeholder;
-    const searchNote = document.getElementById('search-note');
-    if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
     mountImageStudio();
     document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
       const route = ROUTES.find((item) => item.id === control.dataset.nav);
@@ -100,17 +113,26 @@
     if (!state.peopleCollapsed) paintRail();
     const importCard = document.querySelector('[data-shell="import-card"]');
     const importBook = document.querySelector('[data-shell="import-book"]');
+    const trashButton = document.querySelector('.nav-foot [data-trash-open]');
+    const trashLabel = document.querySelector('.nav-foot [data-trash-label]');
     const settingsButton = document.querySelector('[data-shell="settings"]');
     const demoButton = document.querySelector('[data-shell="demo"]');
     const clearButton = document.querySelector('[data-shell="clear"]');
     const footNote = document.querySelector('.nav-foot .note');
+    const localPill = document.querySelector('.nav-foot .nav-local');
+    const localLabel = document.querySelector('.nav-foot [data-local-label]');
     if (importCard) importCard.textContent = tr('导入角色卡');
     if (importBook) importBook.textContent = tr('导入世界书');
+    if (trashLabel) trashLabel.textContent = tr('trash.title');
+    if (trashButton) trashButton.title = tr('trash.title');
     if (settingsButton) settingsButton.textContent = tr('设置');
     root.TASystemMessagePanel?.paintBadge();
     if (demoButton) demoButton.textContent = tr('载入示例');
     if (clearButton) clearButton.textContent = tr('清空库');
     if (footNote) footNote.textContent = tr('示例会替换当前库。清空只删这台浏览器里的稿。');
+    if (localLabel) localLabel.textContent = tr('存放在本机');
+    if (localPill) localPill.title = tr('存放在本机');
+    void paintTrashBadge();
     paintFolders();
     if (root.TAI18n) root.TAI18n.apply();
   }
@@ -155,40 +177,6 @@
 
   function pageHref(id) {
     return id === 'home' ? 'index.html' : `${id}.html`;
-  }
-
-  function paintGlobalSearch(query, offset = 0) {
-    const host = document.getElementById('search-results');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!String(query || '').trim() || !state.lib) return;
-    const search = root.TASearch, size = 12;
-    const { items, more } = search.page(search.matches(state.lib, query), offset, size);
-    for (const hit of items) {
-      const link = document.createElement('a'), name = document.createElement('strong'), detail = document.createElement('small');
-      link.href = search.href(hit.target); link.dataset.noTranslate = '';
-      name.textContent = hit.title || root.TAUI.t('未命名');
-      detail.textContent = search.describe(hit);
-      link.append(name, detail);
-      link.onclick = event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault(); search.open(hit.target);
-      };
-      host.append(link);
-    }
-    if (!items.length) {
-      const note = document.createElement('span'); note.textContent = root.TAUI.t('没有找到匹配的内容'); host.append(note);
-    }
-    if (offset || more) {
-      const pages = document.createElement('div'); pages.className = 'search-pages';
-      for (const [step, label, available] of [[-1, '上一页', offset > 0], [1, '下一页', more]]) {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-small';
-        button.textContent = root.TAUI.t(label); button.disabled = !available;
-        button.onclick = () => { paintGlobalSearch(query, offset + size * step); host.querySelector('a')?.focus(); };
-        pages.append(button);
-      }
-      host.append(pages);
-    }
   }
 
   function openAddress(value, push = true) {
@@ -270,9 +258,6 @@
     if(work && root.history?.state?.originShelf)state.collectionView={...root.history.state.originShelf};
     if(state.route==='home' && !work && root.history?.state?.shelf)state.collectionView={...root.history.state.shelf};
     state.query = '';
-    const search = document.getElementById('search');
-    if (search) search.value = '';
-    paintGlobalSearch('');
     const slip = document.getElementById('export-slip');
     if (slip) slip.innerHTML = '';
     const stage = document.getElementById('stage');

@@ -290,6 +290,8 @@
       const token=pending('trash.loading');
       try{
         const ordered=await store.listTrash();if(!owns(token))return;
+        const badge=document.querySelector('.nav-foot [data-trash-badge]');
+        if(badge){badge.hidden=!ordered.length;badge.textContent=ordered.length?String(ordered.length):'';}
         ready(notice);
         if(!ordered.length){
           const empty=element('p',tr('trash.empty'),'trash-empty');empty.dataset.trashEmpty='';empty.id='trash-empty';
@@ -382,7 +384,7 @@
     }
     closed.then(()=>{
       ++revision;
-      if(!opener?.isConnected && ui().state.route===route && !host.classList.contains('show'))document.querySelector('#stage [data-trash-open]')?.focus({preventScroll:true});
+      if(!opener?.isConnected && ui().state.route===route && !host.classList.contains('show'))document.querySelector('#stage [data-trash-open], .nav-foot [data-trash-open]')?.focus({preventScroll:true});
     });
     return list();
   }

@@ -43,13 +43,12 @@ suite('prompt-order', async ({run,open,wait,click,input,file,download}) => {
   const edited = await exported(); checkOrder(edited,'Edited body');
   await importFile(edited); checkOrder(await exported(),'Edited body');
   for (const query of ['Navigator','Silver compass','unmatched QX']) {
-    await input('#search',query);
-    await new Promise(resolve=>setTimeout(resolve,230));
+    await run(q=>{TAUI.state.query=q;TAUI.renderStage();},query);
     const disabled=await run(()=>document.querySelector('#export-preset').disabled);
     assert.equal(disabled,query==='unmatched QX');
     if (!disabled) checkOrder(await exported(),'Edited body');
   }
-  await input('#search',''); await new Promise(resolve=>setTimeout(resolve,230));
+  await run(()=>{TAUI.state.query='';TAUI.renderStage();});
   await importFile({name:'Definitions only',prompts:definitions});
   const legacy=await exported();
   assert.deepEqual(legacy.prompt_order[0].order.map(p=>p.identifier),['a','b','unused']);

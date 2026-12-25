@@ -14,8 +14,12 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
   const passage='[data-first-passage="alternate_greetings[0]"]';
   const shown=selector=>wait(q=>!!document.querySelector(q),selector,selector);
   const ready=()=>shown(action('adopt'));
-  const idea='[data-first-start] a[href*="first-card-idea"]';
-  const resume='[data-first-start] a[href*="first-card-resume"]';
+  const idea='[data-first-start] a[href*="first-card-idea"], [data-starter-guide] a[href*="first-card-idea"]';
+  const resume='[data-first-start] a[href*="first-card-resume"], [data-first-resume-slot] a[href*="first-card-resume"]';
+  const openHomeIdea=async()=>{
+    await run(()=>{const guide=document.querySelector('[data-starter-guide]');if(guide && !document.querySelector('[data-first-start]'))guide.open=true;});
+    await shown(idea);await click(idea);
+  };
   const saved=()=>run(async()=>{
     await NIJANStudio.flushPersist();
     return TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
@@ -199,7 +203,10 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
       await run(async lang=>{
         TAI18n.save({lang,motion:'off'});TAI18n.apply();await TAUI.go('home');TAUI.renderStage();
       },lang);
-      await shown(resume);await fits('[data-first-start]');
+      await shown(resume);
+      const homeFirstContainer=await run(()=>document.querySelector('[data-first-start]')?'[data-first-start]':'.qv-home-workband');
+      assert.equal(homeFirstContainer,'.qv-home-workband','returning author home hides first-start banner and shows resume link in L1 workband');
+      await fits(homeFirstContainer);
       await click(resume);await shown(action('acknowledge'));
       assert.equal(await run(()=>document.querySelector('[data-first-field=idea]').value),'夜班渡口');
       assert.equal(await run(()=>document.querySelector('[data-first-action=send]').disabled),true);
@@ -428,7 +435,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await change({add:third});await shown(modified);
     assert.equal(await disabled(verify),false);
     await run(()=>TAUI.go('home'));
-    const ownLink=resume+'[href*="'+id+'"]';
+    const ownLink='a[href*="first-card-resume"][href*="'+id+'"]';
     await shown(ownLink);await click(ownLink);await shown(modified);
     assert.equal(await run(q=>document.querySelector(q+' strong').textContent,extra),'第 3 段开场');
     await click(action('edit-opening-2'));
@@ -445,7 +452,8 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     assert.ok(indexed.openings[2].label.trim());
     assert.equal(await run(q=>!!document.querySelector(q),modified),false);
     await click(verify);await state(true,true);
-    await run(()=>TAUI.go('home'));await shown('[data-first-start]');
+    await run(()=>TAUI.go('home'));await shown('.qv-home-workband');
+    assert.equal(await run(()=>!!document.querySelector('[data-first-start]')),false,'adopted user character hides first-start banner on home');
     await run(()=>TACreationSessions.list());
     assert.equal(await run(q=>!!document.querySelector(q),ownLink),false);
     // A restored session may carry exact wording for a third greeting.
@@ -652,7 +660,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
       const other=NIJANModel.profiles().find(p=>p.active).id;
       NIJANModel.selectProfile(active);await NIJANModel.flushCredentials();return other;
     },origin);
-    await click(idea);
+    await openHomeIdea();
     await shown('[data-first-field="idea"]');
     await input('[data-first-field="idea"]','想写渡口与药铺，加入掷骰');
     assert.ok(await run(()=>document.querySelector('[data-first-status]').innerText.includes(TAUI.t('目前只能生成故事草稿，变量、库存、掷骰和演出不会自动运行。'))));
@@ -750,7 +758,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     assert.equal((await saved()).firstCard.budget.usedRequests,4);
     // Three interrupted attempts without a draft require two distinct choices:
     // increasing the limit must not acknowledge a possibly billed request.
-    await run(()=>TAUI.go('home'));await click(idea);await shown('[data-first-field=idea]');
+    await run(()=>TAUI.go('home'));await openHomeIdea();await shown('[data-first-field=idea]');
     await input('[data-first-field=idea]','夜班渡口');
     for(let i=0;i<3;i++){
       await send(i===2?'extend-budget':'acknowledge',2048);
@@ -764,7 +772,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await input('[data-first-field=idea]','夜班渡口的来信');
     await send('answers',2048);
     assert.deepEqual((await saved()).firstCard.budget,{maxRequests:6,usedRequests:4,outcomeUnknown:false});
-    await run(()=>TAUI.go('home'));await click(idea);await shown('[data-first-field=idea]');
+    await run(()=>TAUI.go('home'));await openHomeIdea();await shown('[data-first-field=idea]');
     await input('[data-first-field=idea]','夜班渡口');
     await send('acknowledge',2048);
     assert.equal(packets.length,9);

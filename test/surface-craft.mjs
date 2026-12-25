@@ -130,33 +130,54 @@ test('workspace.js tracks rAF pointer spotlight, coordinate ripple and primary e
   );
 });
 
-test('frontend luxury refresh delivers 9 distinct global backplates, contracted analogous shimmer, T1 framed topbar, plain folders caption and monospace studio heading', async () => {
+test('frontend luxury refresh delivers 9 distinct organic backplates, F1 frosted sub-plates, S1 matte sidebar, A1 topbar, L1 home auto-hide and monospace studio heading', async () => {
   const craftCss = read('css/surface-craft.css');
   const shimmerCss = read('css/shimmer-layout.css');
   const appCss = read('css/app.css');
   const navSrc = read('src/shell/navigation.js');
   const settingsSrc = read('src/shell/settings.js');
+  const homeSrc = read('src/views/home.js');
   const roomThemeMod = await import('../js/room-theme.js');
   const presets = roomThemeMod.presets || roomThemeMod.default?.presets;
 
-  // 1. All 9 presets (including noir-couture) have unique inline SVG backplates covering .main & .nav globally
+  // 1. All 9 presets (including noir-couture) have unique organic feTurbulence+feDiffuseLighting relief SVGs (zero geometric wireframes/dots)
   assert.equal(presets.length, 9);
-  const patterns = new Map();
+  const macroPatterns = new Map();
+  const microPatterns = new Map();
   for (const preset of presets) {
     const escaped = preset.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const block = craftCss.match(new RegExp(`body\\.room-theme\\[data-theme-preset="${escaped}"\\]:not\\(\\.st-imported-theme\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
     assert.ok(block, `backplate block defined for preset ${preset.id}`);
     const patMatch = block[1].match(/--qv-backplate-pattern:\s*url\("(data:image\/svg\+xml,[^"]+)"\)/);
-    assert.ok(patMatch, `inline SVG backplate pattern defined for preset ${preset.id}`);
-    patterns.set(preset.id, patMatch[1]);
+    const microMatch = block[1].match(/--qv-backplate-micro:\s*url\("(data:image\/svg\+xml,[^"]+)"\)/);
+    assert.ok(patMatch, `inline organic SVG macro relief defined for preset ${preset.id}`);
+    assert.ok(microMatch, `inline organic SVG micro grain defined for preset ${preset.id}`);
+    const decodedMacro = decodeURIComponent(patMatch[1].slice('data:image/svg+xml,'.length));
+    assert.match(decodedMacro, /<feTurbulence\b/, `${preset.id} macro uses organic feTurbulence`);
+    assert.match(decodedMacro, /<feDiffuseLighting\b/, `${preset.id} macro uses 3D physical feDiffuseLighting`);
+    assert.doesNotMatch(decodedMacro, /<path\b|<circle\b|<line\b|<polygon\b/, `${preset.id} macro contains zero wireframe paths or polka dots`);
+    macroPatterns.set(preset.id, patMatch[1]);
+    microPatterns.set(preset.id, microMatch[1]);
   }
-  assert.equal(new Set(patterns.values()).size, 9, 'each of the 9 theme presets uses a distinct luxury backplate motif');
-  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.main\s*\{[\s\S]*?var\(--qv-backplate-pattern\)/);
-  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.nav\s*\{[\s\S]*?var\(--qv-backplate-pattern\)/);
-  assert.match(settingsSrc, /document\.body\.dataset\.themePreset\s*=/);
-  assert.match(shimmerCss, /\.qv-palette-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.equal(new Set(macroPatterns.values()).size, 9, 'each of the 9 theme presets uses a distinct organic relief motif');
+  assert.equal(new Set(microPatterns.values()).size, 9, 'each of the 9 theme presets uses a distinct micro grain motif');
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.main\s*\{[\s\S]*?var\(--qv-backplate-micro\)[\s\S]*?var\(--qv-backplate-pattern\)/);
 
-  // 2. Contracted analogous edge shimmer replaces 4-color rainbow borders & fixes ID specificity bug in shimmer-layout.css
+  // 2. S1 independent matte lacquer sidebar decoupled from main backplate + Recycle Bin badge + G1 GitHub Octocat badge
+  const navBlock = craftCss.match(/body\.room-theme:not\(\.st-imported-theme\)\s+\.nav\s*\{([\s\S]*?)\n\}/);
+  assert.ok(navBlock && navBlock[1].includes('var(--qv-nav-grain)') && !navBlock[1].includes('var(--qv-backplate-pattern)'), 'S1 sidebar uses calm matte grain instead of main backplate');
+  assert.match(settingsSrc, /class="btn nav-trash-btn"\s+data-trash-open[\s\S]*?data-trash-badge/);
+  assert.match(settingsSrc, /class="qv-github-badge"[\s\S]*?class="qv-octo"/);
+  assert.match(navSrc, /function paintTrashBadge\b/);
+
+  // 3. Finalized F1 smoked frosted glass sub-plates & carved sunken wells
+  assert.match(craftCss, /--qv-glass-a:/);
+  assert.match(craftCss, /--qv-frost-grain:\s*url\("data:image\/svg\+xml,/);
+  assert.match(craftCss, /backdrop-filter:\s*blur\(var\(--qv-glass-blur\)\)\s+saturate\(var\(--qv-glass-sat\)\)/);
+  assert.match(craftCss, /\.theme-workshop\s+\.theme-color-row\s*\{[\s\S]*?var\(--sc-shadow-well\)/);
+  assert.match(craftCss, /\.theme-workshop\s+\.theme-detail:has\(>\s*\.qv-theme-split\)/);
+
+  // 4. Contracted analogous edge shimmer replaces 4-color rainbow borders & fixes ID specificity bug in shimmer-layout.css
   const noirBlock = craftCss.match(/body\.room-theme\[data-theme-preset="noir-couture"\]:not\(\.st-imported-theme\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(noirBlock);
   assert.match(noirBlock[1], /--qv-edge-cool:\s*#7ea6ff/);
@@ -170,17 +191,25 @@ test('frontend luxury refresh delivers 9 distinct global backplates, contracted 
   assert.ok(outerFrame && outerFrame[1].includes('--qv-edge-cool') && outerFrame[1].includes('--qv-edge-mid') && outerFrame[1].includes('--qv-edge-warm'));
   assert.doesNotMatch(outerFrame[1], /--qv-glow-gold|--qv-glow-aqua/);
 
-  // 3. T1 floating rounded shimmer topbar (all 21 pages including home), horizontal .qc-title-pair & overflow: visible
+  // 5. A1 topbar search dedup + T1 floating rounded shimmer topbar + plain folders caption
+  assert.doesNotMatch(settingsSrc, /id="search"/, 'A1 removes redundant global topbar search input');
+  assert.match(settingsSrc, /data-workspace="command"/, 'Ctrl K command palette remains the unified cross-page search trigger');
   assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top,\s*\r?\nbody\.room-theme\.collection-page:not\(\.st-imported-theme\)\s+\.top\s*\{[\s\S]*?overflow:\s*visible;[\s\S]*?border-radius:/);
   assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top::after\s*\{[\s\S]*?var\(--qv-edge-cool\)[\s\S]*?var\(--qv-edge-mid\)[\s\S]*?var\(--qv-edge-warm\)/);
   assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top\s+h1\.qc-page-title\s+\.qc-title-pair\s*\{[^}]*flex-direction:\s*row;\s*align-items:\s*baseline;/);
   assert.match(settingsSrc, /class="qv-top-ornament"\s+aria-hidden="true"/);
-
-  // 4. Local folders omits English subtitle via data-caption-plain
   assert.match(settingsSrc, /data-shell-caption="本地文件夹"\s+data-caption-plain="true"/);
   assert.match(navSrc, /hasAttribute\('data-caption-plain'\)/);
+  assert.match(settingsSrc, /document\.body\.dataset\.themePreset\s*=/);
+  assert.match(shimmerCss, /\.qv-palette-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
 
-  // 5. Studio primary heading ("先写个大概 💭") uses modern monospace stack with Sarasa UI SC fallback
+  // 6. L1 Collection home auto-hides first-card banner once user authors or edits a card, and removes plain hero links
+  assert.match(homeSrc, /function hasUserAuthoredCharacter\b/);
+  assert.match(homeSrc, /qv-home-workband/);
+  assert.match(homeSrc, /data-first-resume-slot/);
+  assert.doesNotMatch(homeSrc, /collection-project|collection-repository/);
+
+  // 7. Studio primary heading ("先写个大概 💭") uses modern monospace stack with Sarasa UI SC fallback
   assert.match(appCss, /--mono:\s*[^;]*Sarasa UI SC[^;]*monospace;/);
   assert.match(craftCss, /\.ws-studio-heading h2,\s*\r?\nhtml:lang\(zh\)\s+\.ws-studio-heading h2\s*\{[^}]*font-family:\s*var\(--mono\);/);
   const xiaoWeiList = shimmerCss.match(/html:lang\(zh\)\s+:is\(([\s\S]*?)\)\s*\{[^}]*var\(--font-display-zh\)/);

@@ -21,13 +21,30 @@ body.room-theme:not(.st-imported-theme) {
   --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 52%, color-mix(in srgb, var(--qv-edge-mid) 62%, #ffffff));
   --sc-gold-line: color-mix(in srgb, var(--qv-edge-mid) 34%, var(--line));
   --sc-accent-2: color-mix(in srgb, var(--qv-edge-cool) 62%, #eef2ff);
-  --sc-ridge: rgba(255, 255, 255, 0.16);
-  --sc-ridge-soft: rgba(255, 255, 255, 0.09);
+  --sc-ridge: rgba(255, 255, 255, 0.24);
+  --sc-ridge-soft: rgba(255, 255, 255, 0.12);
   --sc-plate-hi: color-mix(in srgb, var(--paper-2, var(--paper)) 90%, #ffffff 10%);
   --sc-plate-mid: color-mix(in srgb, var(--paper) 95%, var(--paper-2, var(--paper)) 5%);
   --sc-plate-lo: color-mix(in srgb, var(--paper) 88%, var(--lacquer, #0b0e19) 12%);
-  --sc-well: color-mix(in srgb, var(--lacquer, #0c1020) 72%, var(--bg, #121526));
-  --sc-well-deep: color-mix(in srgb, var(--lacquer, #090c18) 88%, #000000);
+  /* F1 Smoked Frosted Glass Sub-Plate & Carved Sunken Well Tokens */
+  --qv-glass-a: color-mix(in srgb, var(--sc-plate-hi) 64%, transparent);
+  --qv-glass-b: color-mix(in srgb, var(--sc-plate-mid) 54%, transparent);
+  --qv-glass-c: color-mix(in srgb, var(--sc-plate-lo) 64%, transparent);
+  --qv-glass-head: rgba(255, 255, 255, 0.045);
+  --qv-glass-blur: 14px;
+  --qv-glass-sat: 175%;
+  --qv-glass-sheen: rgba(255, 255, 255, 0.15);
+  --qv-glass-sheen-mid: rgba(255, 255, 255, 0.04);
+  --qv-glass-border: rgba(255, 255, 255, 0.20);
+  --qv-glass-top: rgba(255, 255, 255, 0.36);
+  --qv-glass-left: rgba(255, 255, 255, 0.16);
+  --qv-glass-bot: rgba(0, 0, 0, 0.58);
+  --qv-glass-shadow: 0 22px 46px -12px rgba(0, 0, 0, 0.78), 0 8px 18px -4px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.44);
+  --qv-well-border: rgba(255, 255, 255, 0.09);
+  --qv-frost-grain: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'128'%20height%3D'128'%3E%20%3Cfilter%20id%3D'f'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.90'%20numOctaves%3D'3'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeColorMatrix%20in%3D'n'%20type%3D'saturate'%20values%3D'0'%20result%3D'g'%2F%3E%20%3CfeColorMatrix%20in%3D'g'%20type%3D'matrix'%20values%3D'1%200%200%200%200%200%201%200%200%200%200%200%201%200%200%200%200%200%200.085%200'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'128'%20height%3D'128'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-nav-grain: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'160'%20height%3D'160'%3E%20%3Cfilter%20id%3D'f'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.64'%20numOctaves%3D'3'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeColorMatrix%20in%3D'n'%20type%3D'saturate'%20values%3D'0'%20result%3D'g'%2F%3E%20%3CfeColorMatrix%20in%3D'g'%20type%3D'matrix'%20values%3D'1%200%200%200%200%200%201%200%200%200%200%200%201%200%200%200%200%200%200.065%200'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'160'%20height%3D'160'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --sc-well: color-mix(in srgb, var(--lacquer, #07070c) 84%, rgba(0, 0, 0, 0.9));
+  --sc-well-deep: color-mix(in srgb, var(--lacquer, #040408) 92%, #000000);
   --sc-dock: color-mix(in srgb, var(--lacquer, #0c1122) 66%, var(--paper));
   --sc-dock-deep: color-mix(in srgb, var(--lacquer, #090d1a) 84%, var(--paper));
   --sc-sill: color-mix(in srgb, var(--lacquer, #090c16) 86%, #000000);
@@ -36,8 +53,8 @@ body.room-theme:not(.st-imported-theme) {
   --sc-btn-shadow-sm: 0 4px 10px rgba(3, 5, 16, 0.2);
   --sc-btn-shadow-sm-hover: 0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.28));
   --sc-btn-inset-lo: rgba(0, 0, 0, 0.14);
-  --sc-shadow-plate: 0 18px 40px -14px rgba(3, 5, 16, 0.56), 0 4px 12px rgba(3, 5, 16, 0.24);
-  --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+  --sc-shadow-plate: var(--qv-glass-shadow);
+  --sc-shadow-well: inset 0 2.5px 9px rgba(0, 0, 0, 0.64), inset 0 1px 2px rgba(0, 0, 0, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.12);
   --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.54), inset 0 1px 0 color-mix(in srgb, var(--qv-edge-warm) 18%, rgba(255, 255, 255, 0.1));
   --sc-mat-outer: color-mix(in srgb, var(--lacquer, #0b0e1a) 32%, transparent);
   --sc-mat-line: color-mix(in srgb, var(--qv-edge-mid) 16%, transparent);
@@ -50,14 +67,15 @@ body.room-theme:not(.st-imported-theme) {
   --sc-vignette: rgba(3, 5, 14, 0.44);
   --sc-corner-opacity: 0.64;
   --sc-crest-opacity: 0.72;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M-6 22L22 -6M0 44L44 0M22 50L50 22' fill='none' stroke='%23000000' stroke-opacity='0.44' stroke-width='1.5'/%3E%3Cpath d='M-4 22L22 -4M2 44L44 2M24 50L50 24' fill='none' stroke='%23ffffff' stroke-opacity='0.11' stroke-width='0.85'/%3E%3Cpath d='M22 0L44 22L22 44L0 22Z' fill='none' stroke='%23ffffff' stroke-opacity='0.075' stroke-width='0.7'/%3E%3C/svg%3E");
-  --qv-backplate-size: 44px 44px;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.017%200.024'%20numOctaves%3D'4'%20seed%3D'51'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'46'%20elevation%3D'35'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.78%200%200%200%200.44'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.84%200%200%200%200%200.84%200%200%200%200%200.92%200.34%200%200%200%20-0.2'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'211'%20height%3D'211'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.50'%20numOctaves%3D'3'%20seed%3D'83'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.7'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'45'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.88%200%200%200%200%200.88%200%200%200%200%200.96%200.14%200%200%200%20-0.095'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'211'%20height%3D'211'%20filter%3D'url(%23f)'%20opacity%3D'0.8'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 211px 211px;
   --qv-backplate-sheen:
-    radial-gradient(62% 52% at 14% 6%, color-mix(in srgb, var(--qv-edge-mid) 15%, transparent), transparent 65%),
-    radial-gradient(50% 45% at 88% 92%, color-mix(in srgb, var(--qv-edge-warm) 10%, transparent), transparent 66%);
+    radial-gradient(56% 50% at 18% 22%, color-mix(in srgb, var(--qv-edge-mid) 22%, transparent), transparent 64%),
+    radial-gradient(46% 44% at 84% 78%, color-mix(in srgb, var(--qv-edge-warm) 15%, transparent), transparent 64%);
   --qv-nav-sheen:
-    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--qv-edge-mid) 14%, transparent), transparent 72%),
-    radial-gradient(110% 36% at 84% 96%, color-mix(in srgb, var(--qv-edge-cool) 10%, transparent), transparent 72%);
+    radial-gradient(130% 34% at 18% 0%, color-mix(in srgb, var(--brass, #c7b6ff) 13%, transparent), transparent 72%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.22), transparent 14%, transparent 90%, rgba(255, 255, 255, 0.04));
   --sc-grain-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIj48ZmlsdGVyIGlkPSJuIj48ZmVUdXJidWxlbmNlIHR5cGU9ImZyYWN0YWxOb2lzZSIgYmFzZUZyZXF1ZW5jeT0iMC44NiIgbnVtT2N0YXZlcz0iMyIgc3RpdGNoVGlsZXM9InN0aXRjaCIvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiBmaWx0ZXI9InVybCgjbikiIG9wYWNpdHk9IjAuMDQyIi8+PC9zdmc+");
   --sc-watermark-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZThjNDdhIiBzdHJva2Utd2lkdGg9IjEuMiIgb3BhY2l0eT0iMC4xNiI+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNSIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjQxIiBvcGFjaXR5PSIwLjU4Ii8+PHBhdGggZD0iTTY0IDE1IEw2OCAyNyBMNjQgMzMgTDYwIDI3IFoiIGZpbGw9IiNlOGM0N2EiIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik00MCA4NCBDNTQgNjggNzIgNTIgODggMzggTTUyIDU0IEw2MiA1NiBNNDYgNjYgTDU4IDY4IE03MiA0NCBMODAgNDIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yNCA2NCBIMzggTTkwIDY0IEgxMDQgTTY0IDkyIFYxMDYiIG9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==");
   --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNlOGUyZjgiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
@@ -78,13 +96,27 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 55%, var(--qv-edge-mid));
   --sc-gold-line: color-mix(in srgb, var(--qv-edge-mid) 28%, var(--line));
   --sc-accent-2: color-mix(in srgb, var(--qv-edge-cool) 72%, #b999f0);
-  --sc-ridge: rgba(255, 255, 255, 0.96);
+  --sc-ridge: rgba(255, 255, 255, 0.98);
   --sc-ridge-soft: rgba(255, 255, 255, 0.84);
   --sc-plate-hi: #ffffff;
   --sc-plate-mid: color-mix(in srgb, var(--paper, #ffffff) 96%, var(--bg));
   --sc-plate-lo: color-mix(in srgb, var(--paper, #ffffff) 88%, var(--bg));
-  --sc-well: color-mix(in srgb, var(--bg, #f3eff9) 46%, #ffffff);
-  --sc-well-deep: color-mix(in srgb, var(--bg, #f3eff9) 64%, #ffffff);
+  /* Light F1 White-Jade Frosted Glass & Carved Recessed Wells */
+  --qv-glass-a: rgba(255, 255, 255, 0.78);
+  --qv-glass-b: color-mix(in srgb, var(--paper, #ffffff) 66%, transparent);
+  --qv-glass-c: color-mix(in srgb, var(--bg, #ece5f6) 28%, rgba(255, 255, 255, 0.72));
+  --qv-glass-head: color-mix(in srgb, var(--brass, #6d47c2) 6%, rgba(255, 255, 255, 0.4));
+  --qv-glass-sheen: rgba(255, 255, 255, 0.62);
+  --qv-glass-sheen-mid: rgba(255, 255, 255, 0.18);
+  --qv-glass-border: color-mix(in srgb, var(--brass, #6d47c2) 25%, rgba(98, 70, 168, 0.16));
+  --qv-glass-top: rgba(255, 255, 255, 1);
+  --qv-glass-left: rgba(255, 255, 255, 0.90);
+  --qv-glass-bot: color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(58, 42, 108, 0.10));
+  --qv-glass-shadow: 0 18px 38px -12px color-mix(in srgb, var(--brass, #6d47c2) 20%, rgba(45, 32, 92, 0.18)), 0 5px 14px rgba(45, 32, 92, 0.09), 0 0 0 1px rgba(255, 255, 255, 0.65);
+  --qv-well-border: color-mix(in srgb, var(--brass, #6d47c2) 19%, rgba(78, 56, 138, 0.14));
+  --qv-frost-grain: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'128'%20height%3D'128'%3E%20%3Cfilter%20id%3D'f'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.90'%20numOctaves%3D'3'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeColorMatrix%20in%3D'n'%20type%3D'saturate'%20values%3D'0'%20result%3D'g'%2F%3E%20%3CfeColorMatrix%20in%3D'g'%20type%3D'matrix'%20values%3D'1%200%200%200%200%200%201%200%200%200%200%200%201%200%200%200%200%200%200.055%200'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'128'%20height%3D'128'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --sc-well: color-mix(in srgb, var(--bg, #ece5f6) 66%, rgba(255, 255, 255, 0.78));
+  --sc-well-deep: color-mix(in srgb, var(--bg, #e2d8f2) 84%, rgba(120, 100, 170, 0.12));
   --sc-dock: color-mix(in srgb, var(--bg, #f3eff9) 48%, #ffffff);
   --sc-dock-deep: color-mix(in srgb, var(--bg, #f3eff9) 68%, #ffffff);
   --sc-sill: color-mix(in srgb, var(--brass, #6d47c2) 26%, var(--bg, #e4ddf2));
@@ -93,8 +125,8 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --sc-btn-shadow-sm: 0 3px 9px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(42, 34, 68, 0.07));
   --sc-btn-shadow-sm-hover: 0 6px 14px color-mix(in srgb, var(--brass, #6d47c2) 18%, rgba(42, 34, 68, 0.10));
   --sc-btn-inset-lo: rgba(64, 48, 108, 0.06);
-  --sc-shadow-plate: 0 14px 32px -12px color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(42, 34, 68, 0.12)), 0 2px 6px rgba(42, 34, 68, 0.05);
-  --sc-shadow-well: inset 0 2px 6px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(42, 34, 68, 0.08)), inset 0 -1px 0 rgba(255, 255, 255, 0.94);
+  --sc-shadow-plate: var(--qv-glass-shadow);
+  --sc-shadow-well: inset 0 2px 6px color-mix(in srgb, var(--brass, #6d47c2) 13%, rgba(48, 34, 96, 0.11)), inset 0 -1px 0 rgba(255, 255, 255, 0.96);
   --sc-shadow-dock: inset 0 5px 12px -9px color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(42, 34, 68, 0.10)), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --sc-mat-outer: color-mix(in srgb, var(--sc-gold) 4.5%, transparent);
   --sc-mat-line: color-mix(in srgb, var(--sc-gold) 18%, transparent);
@@ -107,19 +139,21 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --sc-vignette: rgba(58, 44, 84, 0.055);
   --sc-corner-opacity: 0.56;
   --sc-crest-opacity: 0.66;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M-6 22L22 -6M0 44L44 0M22 50L50 22' fill='none' stroke='%23282040' stroke-opacity='0.085' stroke-width='1.2'/%3E%3Cpath d='M-4 22L22 -4M2 44L44 2M24 50L50 24' fill='none' stroke='%23ffffff' stroke-opacity='0.74' stroke-width='0.9'/%3E%3C/svg%3E");
-  --qv-backplate-size: 44px 44px;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.028'%20numOctaves%3D'4'%20seed%3D'57'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23dcd6ea'%20surfaceScale%3D'2.3'%3E%20%3CfeDistantLight%20azimuth%3D'50'%20elevation%3D'62'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%20opacity%3D'0.78'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'211'%20height%3D'211'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.44'%20numOctaves%3D'3'%20seed%3D'89'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23cbc4de'%20surfaceScale%3D'1.4'%3E%20%3CfeDistantLight%20azimuth%3D'46'%20elevation%3D'59'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'211'%20height%3D'211'%20filter%3D'url(%23f)'%20opacity%3D'0.16'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 211px 211px;
   --qv-backplate-sheen:
-    radial-gradient(62% 52% at 12% 8%, color-mix(in srgb, var(--qv-edge-mid) 10%, transparent), transparent 64%),
-    radial-gradient(50% 44% at 90% 92%, color-mix(in srgb, var(--qv-edge-warm) 8%, transparent), transparent 66%);
+    radial-gradient(60% 50% at 14% 12%, color-mix(in srgb, var(--qv-edge-mid) 12%, transparent), transparent 64%),
+    radial-gradient(50% 46% at 88% 86%, color-mix(in srgb, var(--qv-edge-warm) 10%, transparent), transparent 64%);
   --qv-nav-sheen:
-    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--qv-edge-mid) 11%, transparent), transparent 72%);
+    radial-gradient(130% 34% at 18% 0%, color-mix(in srgb, var(--brass, #6d47c2) 10%, transparent), transparent 72%),
+    linear-gradient(90deg, rgba(60, 40, 100, 0.05), transparent 14%, transparent 90%, rgba(255, 255, 255, 0.68));
   --sc-watermark-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOWE2YzI3IiBzdHJva2Utd2lkdGg9IjEuMiIgb3BhY2l0eT0iMC4xNSI+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNSIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjQxIiBvcGFjaXR5PSIwLjU4Ii8+PHBhdGggZD0iTTY0IDE1IEw2OCAyNyBMNjQgMzMgTDYwIDI3IFoiIGZpbGw9IiM5YTZjMjciIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik00MCA4NCBDNTQgNjggNzIgNTIgODggMzggTTUyIDU0IEw2MiA1NiBNNDYgNjYgTDU4IDY4IE03MiA0NCBMODAgNDIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yNCA2NCBIMzggTTkwIDY0IEgxMDQgTTY0IDkyIFYxMDYiIG9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==");
   --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM0NTUwNzMiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
 }
 
 /* ==========================================================================
-   0B. Nine Haute-Couture Embossed Backplates & Analogous (±28°) Edge Shimmer
+   0B. Nine Organic Full-Canvas Relief Backplates, F1 Glass & Analogous Shimmer
    ========================================================================== */
 
 /* Preserve celebratory full-spectrum palette inside the startup splash overlay */
@@ -130,118 +164,168 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --qv-glow-aqua: #70e0d2;
 }
 
-/* 1. 极夜黑曜 (noir-couture) — Matelassé Quilted Lambskin + Blue↔Violet↔Pink */
+/* 1. 极夜黑曜 (noir-couture) — Obsidian Rock Relief · Matte Black Suede */
 body.room-theme[data-theme-preset="noir-couture"]:not(.st-imported-theme) {
   --qv-edge-cool: #7ea6ff;
   --qv-edge-mid: #b98eff;
   --qv-edge-warm: #f28ec8;
-  --sc-plate-hi: #1c1c25;
-  --sc-plate-mid: #131318;
-  --sc-plate-lo: #0d0d12;
-  --sc-well: #09090d;
-  --sc-well-deep: #050508;
-  --sc-dock: #101016;
-  --sc-dock-deep: #08080c;
+  --sc-plate-hi: #28273a;
+  --sc-plate-mid: #1a1926;
+  --sc-plate-lo: #12111d;
+  --qv-glass-a: rgba(46, 44, 70, 0.62);
+  --qv-glass-b: rgba(28, 26, 44, 0.52);
+  --qv-glass-c: rgba(18, 17, 30, 0.62);
+  --sc-well: rgba(5, 5, 10, 0.84);
+  --sc-well-deep: rgba(3, 3, 7, 0.92);
+  --sc-dock: #101018;
+  --sc-dock-deep: #08080e;
   --sc-sill: #030305;
   --sc-vignette: rgba(0, 0, 0, 0.56);
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52' viewBox='0 0 52 52'%3E%3Cpath d='M0 26L26 0L52 26L26 52Z' fill='none' stroke='%23000000' stroke-opacity='0.88' stroke-width='2.4'/%3E%3Cpath d='M1 26L26 1L51 26L26 51Z' fill='none' stroke='%23ffffff' stroke-opacity='0.14' stroke-width='0.95'/%3E%3Cpath d='M26 -2V4M23 1H29M26 48V54M-2 26H4M48 26H54' fill='none' stroke='%23d8ccff' stroke-opacity='0.2' stroke-width='1' stroke-linecap='round'/%3E%3Ccircle cx='26' cy='0' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='0' cy='26' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='52' cy='26' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='26' cy='52' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3C/svg%3E");
-  --qv-backplate-size: 52px 52px;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.022%200.030'%20numOctaves%3D'4'%20seed%3D'7'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4.2'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'42'%20elevation%3D'34'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.86%200%200%200%200.47'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.78%200%200%200%200%200.73%200%200%200%200%200.96%200.35%200%200%200%20-0.2'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'197'%20height%3D'197'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.48'%20numOctaves%3D'3'%20seed%3D'29'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.9'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'46'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.84%200%200%200%200%200.8%200%200%200%200%200.98%200.15%200%200%200%20-0.1'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'197'%20height%3D'197'%20filter%3D'url(%23f)'%20opacity%3D'0.85'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 197px 197px;
   --qv-backplate-sheen:
-    radial-gradient(62% 52% at 14% 6%, rgba(160, 132, 255, 0.13), transparent 65%),
-    radial-gradient(50% 45% at 88% 92%, rgba(242, 142, 200, 0.08), transparent 65%);
+    radial-gradient(56% 52% at 18% 22%, rgba(144, 120, 255, 0.22), transparent 64%),
+    radial-gradient(48% 46% at 84% 78%, rgba(242, 142, 200, 0.15), transparent 64%);
   --qv-nav-sheen:
-    radial-gradient(120% 38% at 22% 0%, rgba(160, 132, 255, 0.12), transparent 72%),
-    radial-gradient(110% 34% at 82% 96%, rgba(126, 166, 255, 0.08), transparent 72%);
+    radial-gradient(130% 34% at 18% 0%, rgba(160, 132, 255, 0.13), transparent 72%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.28), transparent 14%, transparent 90%, rgba(255, 255, 255, 0.04));
 }
 
-/* 2. 星夜紫金 (starlight-amethyst) — Astral Jacquard + Blue↔Violet↔Pink */
+/* 2. 星夜紫金 (starlight-amethyst) — Midnight Nebula Draped Velvet */
 body.room-theme[data-theme-preset="starlight-amethyst"]:not(.st-imported-theme) {
   --qv-edge-cool: #7ca4ff;
   --qv-edge-mid: #be92ff;
   --qv-edge-warm: #f593cc;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cpath d='M0 32L32 0L64 32L32 64Z' fill='none' stroke='%23060512' stroke-opacity='0.6' stroke-width='1.35'/%3E%3Cpath d='M6 32L32 6L58 32L32 58Z' fill='none' stroke='%23cfaaff' stroke-opacity='0.19' stroke-width='0.85' stroke-dasharray='2 3'/%3E%3Cpath d='M32 23L34.4 29.6L41 32L34.4 34.4L32 41L29.6 34.4L23 32L29.6 29.6Z' fill='%23dabcff' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='0' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='64' cy='0' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='64' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='64' cy='64' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3C/svg%3E");
-  --qv-backplate-size: 64px 64px;
+  --qv-glass-a: rgba(60, 55, 116, 0.60);
+  --qv-glass-b: rgba(38, 35, 80, 0.50);
+  --qv-glass-c: rgba(25, 23, 56, 0.60);
+  --sc-well: rgba(10, 9, 24, 0.80);
+  --sc-well-deep: rgba(7, 6, 18, 0.88);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.008%200.017'%20numOctaves%3D'3'%20seed%3D'13'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'5.4'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'38'%20elevation%3D'35'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.82%200%200%200%200.45'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.83%200%200%200%200%200.7%200%200%200%200%201%200.42%200%200%200%20-0.24'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'211'%20height%3D'211'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.54'%20numOctaves%3D'3'%20seed%3D'41'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.8'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'48'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.88%200%200%200%200%200.78%200%200%200%200%201%200.15%200%200%200%20-0.1'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'211'%20height%3D'211'%20filter%3D'url(%23f)'%20opacity%3D'0.82'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 211px 211px;
   --qv-backplate-sheen:
-    radial-gradient(65% 50% at 12% 4%, rgba(185, 142, 255, 0.17), transparent 64%),
-    radial-gradient(52% 46% at 88% 94%, rgba(245, 147, 204, 0.11), transparent 66%);
+    radial-gradient(58% 52% at 16% 24%, rgba(190, 146, 255, 0.24), transparent 64%),
+    radial-gradient(48% 46% at 86% 76%, rgba(245, 147, 204, 0.17), transparent 64%);
 }
 
-/* 3. 月白霜雪 (ivory-frost) — Ivory Bouclé Couture Tweed + Cornflower↔Amethyst↔Rose */
+/* 3. 月白霜雪 (ivory-frost) — Artisan Cotton Rag Watercolor Paper */
 body.room-theme[data-theme-preset="ivory-frost"]:not(.st-imported-theme) {
   --qv-edge-cool: #5578ee;
   --qv-edge-mid: #744fd0;
   --qv-edge-warm: #d46aae;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'%3E%3Cpath d='M0 6H40M0 16H40M0 26H40M0 36H40' fill='none' stroke='%236d47c2' stroke-opacity='0.125' stroke-width='1.2' stroke-dasharray='7 3 2 3'/%3E%3Cpath d='M6 0V40M16 0V40M26 0V40M36 0V40' fill='none' stroke='%238866cc' stroke-opacity='0.095' stroke-width='1.2' stroke-dasharray='5 4 3 3'/%3E%3Cpath d='M0 11H40M0 31H40M11 0V40M31 0V40' fill='none' stroke='%23ffffff' stroke-opacity='0.78' stroke-width='0.8'/%3E%3Crect x='5' y='15' width='3' height='2' fill='%236d47c2' fill-opacity='0.13'/%3E%3Crect x='25' y='35' width='3' height='2' fill='%238866cc' fill-opacity='0.12'/%3E%3C/svg%3E");
-  --qv-backplate-size: 40px 40px;
+  --qv-glass-a: rgba(255, 255, 255, 0.78);
+  --qv-glass-b: rgba(252, 249, 255, 0.66);
+  --qv-glass-c: rgba(246, 240, 255, 0.74);
+  --sc-well: rgba(220, 210, 238, 0.72);
+  --sc-well-deep: rgba(208, 196, 230, 0.78);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.038'%20numOctaves%3D'4'%20seed%3D'11'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23dad0f0'%20surfaceScale%3D'2.4'%3E%20%3CfeDistantLight%20azimuth%3D'52'%20elevation%3D'62'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%20opacity%3D'0.9'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'211'%20height%3D'211'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.40'%20numOctaves%3D'4'%20seed%3D'23'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23cbbbe9'%20surfaceScale%3D'1.7'%3E%20%3CfeDistantLight%20azimuth%3D'44'%20elevation%3D'58'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'211'%20height%3D'211'%20filter%3D'url(%23f)'%20opacity%3D'0.22'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 211px 211px;
   --qv-backplate-sheen:
-    radial-gradient(62% 52% at 12% 8%, rgba(123, 82, 212, 0.10), transparent 64%),
-    radial-gradient(50% 44% at 90% 92%, rgba(216, 109, 176, 0.08), transparent 66%);
+    radial-gradient(60% 50% at 14% 12%, rgba(123, 82, 212, 0.13), transparent 64%),
+    radial-gradient(50% 46% at 88% 86%, rgba(216, 109, 176, 0.11), transparent 64%);
 }
 
-/* 4. 翡玉秘境 (jade-mist) — Emerald Herringbone Velvet + Teal↔Jade↔Bamboo (±28°) */
+/* 4. 翡玉秘境 (jade-mist) — Honed Hetian Emerald Jade Cloud */
 body.room-theme[data-theme-preset="jade-mist"]:not(.st-imported-theme) {
   --qv-edge-cool: #4cc9d8;
   --qv-edge-mid: #6ce0bc;
   --qv-edge-warm: #9ce8b8;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'%3E%3Cpath d='M0 12L12 0L24 12L36 0L48 12' fill='none' stroke='%23040c0b' stroke-opacity='0.64' stroke-width='1.9'/%3E%3Cpath d='M0 13.5L12 1.5L24 13.5L36 1.5L48 13.5' fill='none' stroke='%2372e0bf' stroke-opacity='0.17' stroke-width='0.95'/%3E%3Cpath d='M0 24L12 12L24 24L36 12L48 24' fill='none' stroke='%2372e0bf' stroke-opacity='0.11' stroke-width='0.8'/%3E%3C/svg%3E");
-  --qv-backplate-size: 48px 24px;
+  --qv-glass-a: rgba(36, 80, 74, 0.62);
+  --qv-glass-b: rgba(22, 54, 50, 0.52);
+  --qv-glass-c: rgba(14, 37, 34, 0.62);
+  --sc-well: rgba(6, 17, 16, 0.82);
+  --sc-well-deep: rgba(4, 12, 11, 0.90);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.013%200.018'%20numOctaves%3D'4'%20seed%3D'21'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4.4'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'50'%20elevation%3D'35'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.8%200%200%200%200.45'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.44%200%200%200%200%200.9%200%200%200%200%200.76%200.4%200%200%200%20-0.23'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'223'%20height%3D'223'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.42'%20numOctaves%3D'3'%20seed%3D'61'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.7'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'44'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.62%200%200%200%200%200.95%200%200%200%200%200.85%200.14%200%200%200%20-0.095'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'223'%20height%3D'223'%20filter%3D'url(%23f)'%20opacity%3D'0.78'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 223px 223px;
   --qv-backplate-sheen:
-    radial-gradient(60% 50% at 15% 8%, rgba(108, 224, 188, 0.15), transparent 64%),
-    radial-gradient(50% 44% at 86% 90%, rgba(76, 201, 216, 0.10), transparent 64%);
+    radial-gradient(58% 52% at 18% 24%, rgba(108, 224, 188, 0.22), transparent 64%),
+    radial-gradient(46% 44% at 86% 78%, rgba(76, 201, 216, 0.15), transparent 64%);
 }
 
-/* 5. 绯樱暮霞 (sakura-dusk) — Parisian Velvet Damask + Lilac↔Sakura↔Blush (±28°) */
+/* 5. 绯樱暮霞 (sakura-dusk) — Dusk Venetian Plaster · Raw Silk */
 body.room-theme[data-theme-preset="sakura-dusk"]:not(.st-imported-theme) {
   --qv-edge-cool: #c892f5;
   --qv-edge-mid: #f79ec0;
   --qv-edge-warm: #ffbfd4;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M28 0C36 14 42 20 56 28C42 36 36 42 28 56C20 42 14 36 0 28C14 20 20 14 28 0Z' fill='none' stroke='%230e0510' stroke-opacity='0.62' stroke-width='1.5'/%3E%3Cpath d='M28 8C33 17 39 23 48 28C39 33 33 39 28 48C23 39 17 33 8 28C17 23 23 17 28 8Z' fill='none' stroke='%23f79ec0' stroke-opacity='0.185' stroke-width='0.9'/%3E%3Ccircle cx='28' cy='28' r='3.5' fill='none' stroke='%23f79ec0' stroke-opacity='0.19' stroke-width='0.9'/%3E%3C/svg%3E");
-  --qv-backplate-size: 56px 56px;
+  --qv-glass-a: rgba(76, 45, 80, 0.62);
+  --qv-glass-b: rgba(50, 29, 54, 0.52);
+  --qv-glass-c: rgba(34, 19, 37, 0.62);
+  --sc-well: rgba(16, 8, 18, 0.82);
+  --sc-well-deep: rgba(11, 5, 13, 0.90);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.011%200.020'%20numOctaves%3D'4'%20seed%3D'27'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4.3'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'130'%20elevation%3D'36'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.78%200%200%200%200.44'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.98%200%200%200%200%200.68%200%200%200%200%200.82%200.38%200%200%200%20-0.22'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'211'%20height%3D'211'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.44%200.56'%20numOctaves%3D'3'%20seed%3D'67'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.6'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'52'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%201%200%200%200%200%200.82%200%200%200%200%200.9%200.13%200%200%200%20-0.09'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'211'%20height%3D'211'%20filter%3D'url(%23f)'%20opacity%3D'0.78'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 211px 211px;
   --qv-backplate-sheen:
-    radial-gradient(62% 50% at 16% 6%, rgba(247, 158, 192, 0.15), transparent 65%),
-    radial-gradient(48% 44% at 88% 92%, rgba(200, 146, 245, 0.10), transparent 65%);
+    radial-gradient(58% 50% at 18% 22%, rgba(247, 158, 192, 0.22), transparent 64%),
+    radial-gradient(48% 44% at 84% 78%, rgba(200, 146, 245, 0.16), transparent 64%);
 }
 
-/* 6. 曜石琥珀 (obsidian-amber) — Saffiano Crosshatch Saddle Leather + Champagne↔Amber↔Bronze (±28°) */
+/* 6. 曜石琥珀 (obsidian-amber) — Smoked Bronze Travertine · Warm Suede */
 body.room-theme[data-theme-preset="obsidian-amber"]:not(.st-imported-theme) {
   --qv-edge-cool: #fae0a8;
   --qv-edge-mid: #f0c272;
   --qv-edge-warm: #d69854;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Cpath d='M-4 8L40 24M-4 20L40 36M-4 -4L40 12' fill='none' stroke='%230a0603' stroke-opacity='0.58' stroke-width='1.15'/%3E%3Cpath d='M8 -4L24 40M20 -4L36 40M-4 -4L12 40' fill='none' stroke='%23f0c272' stroke-opacity='0.155' stroke-width='0.85'/%3E%3Crect x='1' y='1' width='34' height='34' fill='none' stroke='%23f0c272' stroke-opacity='0.085' stroke-width='0.65'/%3E%3C/svg%3E");
-  --qv-backplate-size: 36px 36px;
+  --qv-glass-a: rgba(74, 56, 39, 0.62);
+  --qv-glass-b: rgba(48, 36, 25, 0.52);
+  --qv-glass-c: rgba(32, 24, 16, 0.62);
+  --sc-well: rgba(14, 9, 6, 0.82);
+  --sc-well-deep: rgba(9, 6, 4, 0.90);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.010%200.034'%20numOctaves%3D'4'%20seed%3D'17'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4.1'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'64'%20elevation%3D'35'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.8%200%200%200%200.44'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.95%200%200%200%200%200.77%200%200%200%200%200.48%200.38%200%200%200%20-0.22'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'199'%20height%3D'199'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.46'%20numOctaves%3D'3'%20seed%3D'53'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.8'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'45'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.96%200%200%200%200%200.82%200%200%200%200%200.58%200.15%200%200%200%20-0.1'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'199'%20height%3D'199'%20filter%3D'url(%23f)'%20opacity%3D'0.8'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 199px 199px;
   --qv-backplate-sheen:
-    radial-gradient(60% 50% at 16% 8%, rgba(240, 194, 114, 0.14), transparent 65%),
-    radial-gradient(48% 42% at 88% 92%, rgba(214, 152, 84, 0.09), transparent 65%);
+    radial-gradient(56% 50% at 18% 22%, rgba(240, 194, 114, 0.22), transparent 64%),
+    radial-gradient(48% 44% at 84% 78%, rgba(214, 152, 84, 0.15), transparent 64%);
 }
 
-/* 7. 天青瓷白 (porcelain-sky) — French Porcelain Satin Stripe + Indigo↔Azure↔Ice (±28°) */
+/* 7. 天青瓷白 (porcelain-sky) — Ru-Kiln Celadon Porcelain Cloud */
 body.room-theme[data-theme-preset="porcelain-sky"]:not(.st-imported-theme) {
   --qv-edge-cool: #5f74d8;
   --qv-edge-mid: #286eb0;
   --qv-edge-warm: #369cc6;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Crect x='0' y='0' width='16' height='36' fill='%23286eb0' fill-opacity='0.052'/%3E%3Cpath d='M16 0V36M18 0V36M34 0V36' fill='none' stroke='%23286eb0' stroke-opacity='0.145' stroke-width='0.9'/%3E%3Cpath d='M0 18L16 2M0 36L16 20' fill='none' stroke='%23286eb0' stroke-opacity='0.09' stroke-width='0.65'/%3E%3C/svg%3E");
-  --qv-backplate-size: 36px 36px;
+  --qv-glass-a: rgba(255, 255, 255, 0.78);
+  --qv-glass-b: rgba(248, 252, 255, 0.66);
+  --qv-glass-c: rgba(238, 247, 255, 0.74);
+  --sc-well: rgba(206, 224, 242, 0.70);
+  --sc-well-deep: rgba(194, 216, 238, 0.78);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.014%200.022'%20numOctaves%3D'3'%20seed%3D'19'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23c9e1f6'%20surfaceScale%3D'2.7'%3E%20%3CfeDistantLight%20azimuth%3D'48'%20elevation%3D'62'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%20opacity%3D'0.9'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'223'%20height%3D'223'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.48'%20numOctaves%3D'3'%20seed%3D'37'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23b8d6f3'%20surfaceScale%3D'1.2'%3E%20%3CfeDistantLight%20azimuth%3D'46'%20elevation%3D'60'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'223'%20height%3D'223'%20filter%3D'url(%23f)'%20opacity%3D'0.16'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 223px 223px;
   --qv-backplate-sheen:
-    radial-gradient(60% 48% at 14% 6%, rgba(40, 110, 176, 0.10), transparent 64%),
-    radial-gradient(48% 44% at 90% 92%, rgba(54, 156, 198, 0.08), transparent 66%);
+    radial-gradient(58% 50% at 16% 14%, rgba(40, 110, 176, 0.14), transparent 64%),
+    radial-gradient(48% 46% at 86% 84%, rgba(54, 156, 198, 0.12), transparent 64%);
 }
 
-/* 8. 苍穹海盐 (abyss-sapphire) — Geneva Guilloché Wave + Periwinkle↔Sapphire↔Glacier (±28°) */
+/* 8. 苍穹海盐 (abyss-sapphire) — Deep Sea Mist Shale · Fine Brushed Titanium */
 body.room-theme[data-theme-preset="abyss-sapphire"]:not(.st-imported-theme) {
   --qv-edge-cool: #9298ff;
   --qv-edge-mid: #82beff;
   --qv-edge-warm: #76d6f5;
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='28' viewBox='0 0 56 28'%3E%3Cpath d='M0 14Q14 2 28 14T56 14' fill='none' stroke='%23040916' stroke-opacity='0.6' stroke-width='1.5'/%3E%3Cpath d='M0 15.5Q14 3.5 28 15.5T56 15.5' fill='none' stroke='%2382beff' stroke-opacity='0.18' stroke-width='0.9'/%3E%3Cpath d='M0 14Q14 26 28 14T56 14' fill='none' stroke='%2382beff' stroke-opacity='0.125' stroke-width='0.85'/%3E%3C/svg%3E");
-  --qv-backplate-size: 56px 28px;
+  --qv-glass-a: rgba(36, 58, 104, 0.62);
+  --qv-glass-b: rgba(23, 39, 72, 0.52);
+  --qv-glass-c: rgba(15, 26, 50, 0.62);
+  --sc-well: rgba(7, 12, 24, 0.82);
+  --sc-well-deep: rgba(4, 8, 17, 0.90);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.011%200.024'%20numOctaves%3D'4'%20seed%3D'31'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'4.3'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'28'%20elevation%3D'35'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.8%200%200%200%200.44'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.56%200%200%200%200%200.78%200%200%200%200%201%200.4%200%200%200%20-0.23'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'227'%20height%3D'227'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.026%200.54'%20numOctaves%3D'3'%20seed%3D'73'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.9'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'20'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.72%200%200%200%200%200.88%200%200%200%200%201%200.15%200%200%200%20-0.1'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'227'%20height%3D'227'%20filter%3D'url(%23f)'%20opacity%3D'0.8'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 227px 227px;
   --qv-backplate-sheen:
-    radial-gradient(64% 50% at 12% 6%, rgba(130, 190, 255, 0.16), transparent 65%),
-    radial-gradient(50% 44% at 88% 92%, rgba(146, 152, 255, 0.10), transparent 65%);
+    radial-gradient(58% 50% at 18% 22%, rgba(130, 190, 255, 0.23), transparent 64%),
+    radial-gradient(46% 44% at 84% 78%, rgba(146, 152, 255, 0.15), transparent 64%);
 }
 
-/* 9. 分区流彩 (room-auto) — Atelier Marquetry + Per-Room ±28° Analogous Stops */
+/* 9. 分区流彩 (room-auto) — Archival Washi Fiber · Mica Lacquer */
 body.room-theme[data-theme-preset="room-auto"]:not(.st-imported-theme) {
-  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Crect x='6' y='6' width='44' height='44' fill='none' stroke='%23050410' stroke-opacity='0.52' stroke-width='1.2'/%3E%3Cpath d='M28 0L56 28L28 56L0 28Z' fill='none' stroke='%23ffffff' stroke-opacity='0.13' stroke-width='0.95'/%3E%3Cpath d='M28 18L38 28L28 38L18 28Z' fill='none' stroke='%23ffffff' stroke-opacity='0.105' stroke-width='0.8'/%3E%3C/svg%3E");
-  --qv-backplate-size: 56px 56px;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'860'%20height%3D'580'%20viewBox%3D'0%200%20860%20580'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%20%3Cfilter%20id%3D'f'%20x%3D'-5%25'%20y%3D'-5%25'%20width%3D'110%25'%20height%3D'110%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.020%200.025'%20numOctaves%3D'4'%20seed%3D'43'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'3.9'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'56'%20elevation%3D'36'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'sh'%20values%3D'0%200%200%200%200%200%200%200%200%200%200%200%200%200%200%20-0.76%200%200%200%200.43'%2F%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20result%3D'hi'%20values%3D'0%200%200%200%200.82%200%200%200%200%200.72%200%200%200%200%201%200.35%200%200%200%20-0.2'%2F%3E%20%3CfeMerge%3E%3CfeMergeNode%20in%3D'sh'%2F%3E%3CfeMergeNode%20in%3D'hi'%2F%3E%3C%2FfeMerge%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'860'%20height%3D'580'%20filter%3D'url(%23f)'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'193'%20height%3D'193'%3E%20%3Cfilter%20id%3D'f'%20x%3D'0'%20y%3D'0'%20width%3D'100%25'%20height%3D'100%25'%20color-interpolation-filters%3D'sRGB'%3E%20%3CfeTurbulence%20type%3D'fractalNoise'%20baseFrequency%3D'0.56'%20numOctaves%3D'3'%20seed%3D'79'%20stitchTiles%3D'stitch'%20result%3D'n'%2F%3E%20%3CfeDiffuseLighting%20in%3D'n'%20lighting-color%3D'%23ffffff'%20surfaceScale%3D'1.7'%20result%3D'lit'%3E%20%3CfeDistantLight%20azimuth%3D'46'%20elevation%3D'38'%2F%3E%20%3C%2FfeDiffuseLighting%3E%20%3CfeColorMatrix%20in%3D'lit'%20type%3D'matrix'%20values%3D'0%200%200%200%200.88%200%200%200%200%200.8%200%200%200%200%201%200.14%200%200%200%20-0.095'%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D'193'%20height%3D'193'%20filter%3D'url(%23f)'%20opacity%3D'0.8'%2F%3E%20%3C%2Fsvg%3E");
+  --qv-backplate-micro-size: 193px 193px;
+  --qv-backplate-sheen:
+    radial-gradient(56% 50% at 18% 22%, color-mix(in srgb, var(--qv-edge-mid) 23%, transparent), transparent 64%),
+    radial-gradient(46% 44% at 84% 78%, color-mix(in srgb, var(--qv-edge-warm) 16%, transparent), transparent 64%);
 }
 body.room-theme[data-theme-preset="room-auto"][data-room="collection"]:not(.st-imported-theme) { --qv-edge-cool: #7ea6ff; --qv-edge-mid: #c49cff; --qv-edge-warm: #f494cc; }
 body.room-theme[data-theme-preset="room-auto"][data-room="studio"]:not(.st-imported-theme) { --qv-edge-cool: #949cff; --qv-edge-mid: #87c0ff; --qv-edge-warm: #79daf5; }
@@ -264,23 +348,37 @@ body.room-theme[data-theme-preset="room-auto"][data-room="utility"]:not(.st-impo
 }
 
 /* ==========================================================================
-   1. Layer L0 — Global Haute-Couture Embossed Backplate Canvas (.main & .nav)
+   1. Layer L0 — Seamless Organic Relief Canvas (.main) & S1 Matte Spine (.nav)
    ========================================================================== */
 body.room-theme:not(.st-imported-theme) .main {
   background-color: var(--bg);
   background-image:
-    var(--sc-grain-url),
+    var(--qv-backplate-micro),
     var(--qv-backplate-pattern),
     var(--qv-backplate-sheen),
-    radial-gradient(120% 100% at 50% 50%, transparent 50%, var(--sc-vignette) 100%),
-    linear-gradient(166deg, var(--bg), color-mix(in srgb, var(--lacquer, var(--bg)) 78%, var(--bg)));
+    radial-gradient(120% 100% at 50% 50%, transparent 52%, var(--sc-vignette) 100%);
   background-size:
-    120px 120px,
-    var(--qv-backplate-size, 48px 48px),
-    100% 100%,
+    var(--qv-backplate-micro-size, 211px 211px),
+    cover,
     100% 100%,
     100% 100%;
-  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
+  background-position: 0 0, center, center, center;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .main {
+  background-image:
+    var(--qv-backplate-micro),
+    var(--qv-backplate-sheen),
+    var(--qv-backplate-pattern),
+    radial-gradient(120% 100% at 50% 50%, transparent 55%, var(--sc-vignette) 100%);
+  background-size:
+    var(--qv-backplate-micro-size, 211px 211px),
+    100% 100%,
+    cover,
+    100% 100%;
+  background-position: 0 0, center, center, center;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
 }
 
 body.room-theme:not(.st-imported-theme) .main::before,
@@ -288,29 +386,204 @@ body.room-theme:not(.st-imported-theme) .main::after {
   opacity: calc(var(--qv-aurora-alpha, 0.44) * 0.46);
 }
 
-/* Refined Sidebar Backplate Framing (consistent craft across all 21 pages including home) */
+/* S1 — Independent Calm Matte Lacquer Sidebar Backplate (decoupled from .main organic relief) */
 body.room-theme:not(.st-imported-theme) .nav {
   background-color: var(--lacquer);
   background-image:
-    var(--qv-backplate-pattern),
+    var(--qv-nav-grain),
     var(--qv-nav-sheen),
-    linear-gradient(172deg, color-mix(in srgb, var(--lacquer) 92%, var(--paper)), var(--lacquer) 66%, color-mix(in srgb, var(--lacquer) 94%, #000000));
-  background-size: var(--qv-backplate-size, 48px 48px), 100% 100%, 100% 100%;
+    linear-gradient(174deg, color-mix(in srgb, var(--lacquer) 94%, var(--paper)), var(--lacquer) 66%, color-mix(in srgb, var(--lacquer) 94%, #000000));
+  background-size: 160px 160px, 100% 100%, 100% 100%;
   background-repeat: repeat, no-repeat, no-repeat;
-  border-right: 1px solid var(--sc-gold-line);
-  box-shadow: inset -1px 0 0 var(--sc-ridge-soft), 8px 0 32px rgba(3, 5, 16, 0.34);
+  border-right: 1px solid color-mix(in srgb, var(--brass, #c7b6ff) 24%, var(--line));
+  box-shadow: inset -1px 0 0 var(--sc-ridge-soft), 10px 0 28px rgba(3, 5, 16, 0.34);
 }
 
 body.room-theme[data-rail-scheme="light"]:not(.st-imported-theme) .nav,
 body.room-theme[data-page-scheme="light"]:not([data-rail-scheme="dark"]):not(.st-imported-theme) .nav {
   background-color: var(--lacquer);
   background-image:
-    var(--qv-backplate-pattern),
+    var(--qv-nav-grain),
     var(--qv-nav-sheen),
-    linear-gradient(172deg, color-mix(in srgb, var(--paper) 64%, var(--lacquer)), var(--lacquer) 72%);
-  background-size: var(--qv-backplate-size, 48px 48px), 100% 100%, 100% 100%;
+    linear-gradient(174deg, color-mix(in srgb, var(--paper) 54%, var(--lacquer)), var(--lacquer) 72%);
+  background-size: 160px 160px, 100% 100%, 100% 100%;
   background-repeat: repeat, no-repeat, no-repeat;
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.86), 6px 0 24px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(38, 30, 56, 0.06));
+  border-right: 1px solid color-mix(in srgb, var(--brass, #6d47c2) 22%, var(--line));
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.88), 8px 0 24px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(38, 30, 56, 0.08));
+}
+
+/* Sidebar Footer: Recycle Bin Row (with live count badge) + G1 GitHub Octocat Badge alongside Local Pill */
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 35px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--sc-plate-hi) 56%, transparent), color-mix(in srgb, var(--sc-plate-mid) 62%, transparent));
+  color: var(--ink);
+  font-size: calc(12.5px * var(--ui-scale, 1));
+  font-weight: 550;
+  text-align: left;
+  box-shadow: inset 0 1px 0 var(--sc-ridge-soft), 0 3px 8px rgba(0, 0, 0, 0.16);
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--brass) 48%, var(--line));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--brass) 16%, var(--sc-plate-hi)), color-mix(in srgb, var(--sc-plate-mid) 78%, transparent));
+  box-shadow: inset 0 1px 0 var(--sc-ridge), 0 6px 14px color-mix(in srgb, var(--brass) 18%, rgba(0, 0, 0, 0.24));
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn .ws-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--brass);
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-badge {
+  margin-left: auto;
+  min-width: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 38%, transparent);
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-badge[hidden] {
+  display: none;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta .nav-local {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-top: 0;
+  padding: 4px 8px;
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta .nav-local span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  min-height: 26px;
+  border-radius: 8px;
+  font-size: calc(11px * var(--ui-scale, 1));
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--brass) 36%, var(--qv-glass-border));
+  background: linear-gradient(155deg, var(--qv-glass-a), var(--qv-glass-b));
+  box-shadow: inset 0 1px 0 var(--qv-glass-top), 0 4px 10px -4px rgba(0, 0, 0, 0.42);
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge:hover {
+  transform: translateY(-1px);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass) 68%, var(--qv-glass-border));
+  box-shadow: inset 0 1px 0 var(--qv-glass-top), 0 6px 14px -4px color-mix(in srgb, var(--brass) 28%, rgba(0, 0, 0, 0.44));
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge .qv-octo {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge .qv-gh-ext {
+  font-size: 10px;
+  color: var(--brass);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 24%, var(--line));
+  background: linear-gradient(168deg, #ffffff, color-mix(in srgb, var(--brass, #6d47c2) 7%, #ffffff));
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 0 color-mix(in srgb, var(--brass, #6d47c2) 22%, var(--bg)), 0 4px 10px color-mix(in srgb, var(--brass, #6d47c2) 10%, transparent);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--brass, #6d47c2) 86%, #2a1d52);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 48%, var(--line));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot .qv-github-badge {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--brass, #6d47c2) 30%, var(--line));
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.92), color-mix(in srgb, var(--brass, #6d47c2) 8%, #ffffff));
+  box-shadow: inset 0 1px 0 #ffffff, 0 3px 9px color-mix(in srgb, var(--brass, #6d47c2) 12%, transparent);
+}
+
+@media (max-width: 760px) {
+  .nav .nav-foot,
+  body.room-theme .nav .nav-foot,
+  .collection-page .nav .nav-foot {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 0;
+    padding: 4px 10px 6px;
+    border-radius: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    box-shadow: none;
+  }
+  .nav .nav-foot::after {
+    display: none;
+  }
+  .nav .nav-foot > [data-shell="settings"],
+  .nav .nav-foot .nav-library,
+  .nav .nav-foot .nav-local {
+    display: none;
+  }
+  .nav .nav-foot .nav-trash-btn {
+    width: auto;
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+  }
+  .nav .nav-foot .nav-foot-meta {
+    margin-top: 0;
+    flex: 0 0 auto;
+  }
 }
 
 /* Instant color & surface sync across shell controls so switching dark <-> light never flashes stale colors */
@@ -558,16 +831,13 @@ body.room-theme.collection-page:not(.st-imported-theme) .top {
   justify-content: space-between;
   gap: 10px 14px;
   border-radius: calc(var(--radius, 14px) - 1px);
-  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 28%, var(--line));
-  background: linear-gradient(
-    160deg,
-    color-mix(in srgb, var(--sc-plate-hi) 86%, transparent),
-    color-mix(in srgb, var(--sc-plate-mid) 92%, transparent)
-  );
+  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 34%, var(--qv-glass-border));
+  background: linear-gradient(158deg, var(--qv-glass-a), var(--qv-glass-b));
   box-shadow:
-    inset 0 1px 0 var(--sc-ridge),
-    0 10px 26px -12px rgba(3, 5, 16, 0.36);
-  backdrop-filter: blur(12px);
+    inset 0 1px 0 var(--qv-glass-top),
+    0 10px 26px -12px rgba(3, 5, 16, 0.44);
+  backdrop-filter: blur(var(--qv-glass-blur)) saturate(168%);
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur)) saturate(168%);
 }
 
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .top,
@@ -815,7 +1085,7 @@ body.room-theme:not(.st-imported-theme) .finding::after {
   animation: none;
 }
 
-/* 2B. Rich Satin Material for Primary Cards & Workspaces
+/* 2B. Finalized F1 Smoked Frosted Glass Material for Primary Sub-Plates & Workspaces
        (ID selectors separated so class specificity stays clean and overridable.) */
 body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
   .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
@@ -832,6 +1102,7 @@ body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
   .assembler-panel,
   .playtest-panel,
   .theme-sidebar,
+  .theme-detail,
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .theme-editor.paper,
@@ -852,31 +1123,339 @@ body.room-theme:not(.st-imported-theme):not(.collection-page) #char-form,
 body.room-theme:not(.st-imported-theme):not(.collection-page) #char-preview,
 body.room-theme:not(.st-imported-theme):not(.collection-page) #lore-editor > .paper,
 body.room-theme:not(.st-imported-theme):not(.collection-page) #stage > .ws-resource-details {
-  background-color: var(--paper);
+  background-color: transparent;
   background-image:
     var(--sc-hero-mark, none),
+    var(--qv-frost-grain),
     linear-gradient(
-      142deg,
-      rgba(255, 255, 255, 0.062) 0%,
-      transparent 34%,
-      transparent 68%,
-      color-mix(in srgb, var(--qv-edge-warm) 6.5%, transparent) 100%
+      132deg,
+      var(--qv-glass-sheen) 0%,
+      var(--qv-glass-sheen-mid) 32%,
+      transparent 58%,
+      color-mix(in srgb, var(--qv-edge-warm) 10%, transparent) 100%
     ),
-    radial-gradient(360px circle at 10% 0%, color-mix(in srgb, var(--qv-edge-cool) 14%, transparent), transparent 64%),
-    radial-gradient(320px circle at 92% 96%, color-mix(in srgb, var(--qv-edge-mid) 11%, transparent), transparent 66%),
-    repeating-linear-gradient(45deg, var(--sc-lattice-a) 0 1px, transparent 1px 19px),
-    repeating-linear-gradient(-45deg, var(--sc-lattice-b) 0 1px, transparent 1px 19px),
-    linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 56%, var(--sc-plate-lo));
-  background-position: right 16px top 12px, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
-  background-size: 112px 112px, 100% 100%, 100% 100%, 100% 100%, auto, auto, 100% 100%;
-  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, repeat, no-repeat;
-  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 24%, var(--line));
+    radial-gradient(280px circle at 6% 0%, color-mix(in srgb, var(--qv-edge-cool) 20%, transparent), transparent 64%),
+    radial-gradient(220px circle at 96% 100%, color-mix(in srgb, var(--qv-edge-mid) 15%, transparent), transparent 66%),
+    linear-gradient(166deg, var(--qv-glass-a) 0%, var(--qv-glass-b) 55%, var(--qv-glass-c) 100%);
+  background-position: right 16px top 12px, 0 0, 0 0, 0 0, 0 0, 0 0;
+  background-size: 112px 112px, 128px 128px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+  background-repeat: no-repeat, repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  border: 1px solid color-mix(in srgb, var(--brass) 34%, var(--qv-glass-border));
   box-shadow:
-    inset 0 1px 0 var(--sc-ridge),
-    inset 0 0 0 4px var(--sc-mat-outer),
-    inset 0 0 0 5px var(--sc-mat-line),
-    var(--sc-shadow-plate);
-  backdrop-filter: blur(12px);
+    inset 0 1.5px 0 var(--qv-glass-top),
+    inset 1px 0 0 var(--qv-glass-left),
+    inset 0 -1.5px 0 var(--qv-glass-bot),
+    var(--qv-glass-shadow);
+  backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+}
+
+/* Theme Workshop 3-tier optical depth: independent F1 glass split panes + carved sunken color rows */
+body.room-theme:not(.st-imported-theme) .theme-workshop .theme-detail:has(> .qv-theme-split) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.room-theme:not(.st-imported-theme) .theme-workshop .theme-detail:has(> .qv-theme-split)::after {
+  display: none;
+}
+
+body.room-theme:not(.st-imported-theme) .theme-workshop .theme-editor {
+  padding: clamp(12px, 1.5vw, 18px);
+  border-radius: calc(var(--radius, 14px) - 1px);
+  border: 1px solid color-mix(in srgb, var(--brass) 34%, var(--qv-glass-border));
+  background-color: transparent;
+  background-image:
+    var(--qv-frost-grain),
+    linear-gradient(
+      132deg,
+      var(--qv-glass-sheen) 0%,
+      var(--qv-glass-sheen-mid) 32%,
+      transparent 58%,
+      color-mix(in srgb, var(--qv-edge-warm) 10%, transparent) 100%
+    ),
+    radial-gradient(280px circle at 6% 0%, color-mix(in srgb, var(--qv-edge-cool) 20%, transparent), transparent 64%),
+    radial-gradient(220px circle at 96% 100%, color-mix(in srgb, var(--qv-edge-mid) 15%, transparent), transparent 66%),
+    linear-gradient(166deg, var(--qv-glass-a) 0%, var(--qv-glass-b) 55%, var(--qv-glass-c) 100%);
+  background-size: 128px 128px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  box-shadow:
+    inset 0 1.5px 0 var(--qv-glass-top),
+    inset 1px 0 0 var(--qv-glass-left),
+    inset 0 -1.5px 0 var(--qv-glass-bot),
+    var(--qv-glass-shadow);
+  backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+}
+
+body.room-theme:not(.st-imported-theme) .theme-workshop :is(.theme-editor > h3, .qv-theme-preview-pane .theme-preview-heading) {
+  padding: 0 0 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--brass) 24%, var(--line));
+}
+
+body.room-theme:not(.st-imported-theme) .theme-workshop .theme-color-row {
+  background: linear-gradient(180deg, var(--sc-well-deep), var(--sc-well));
+  border: 1px solid var(--qv-well-border);
+  border-radius: 10px;
+  box-shadow: var(--sc-shadow-well);
+}
+
+/* 2C. Collection Home — L1 Single-Track Frosted Workband & Above-the-Fold Shelf */
+body.room-theme.collection-page:not(.st-imported-theme) .stage {
+  padding: 10px clamp(18px, 2.8vw, 44px) 28px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-home .collection-heading {
+  padding: 2px 0 10px;
+  gap: 10px 18px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading-copy {
+  column-gap: 12px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading-text {
+  justify-items: start;
+  text-align: left;
+  gap: 2px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-title-vine {
+  display: none;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-imprint {
+  width: clamp(50px, 5.2vw, 66px);
+  gap: 3px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-imprint .imprint-logo {
+  width: clamp(36px, 3.6vw, 46px);
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair > span {
+  font-size: clamp(22px, 2.3vw, 29px);
+  line-height: 1.18;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair > small {
+  font-size: calc(15px * var(--ui-scale, 1));
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-create {
+  max-width: none;
+  gap: 8px;
+  align-items: center;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-create .btn {
+  padding: 7px 12px;
+  min-height: 34px;
+}
+
+/* F1 Frosted Glass Treatment for Home First-Card Banner, Resume Banner & Starter Tools Ribbon */
+body.room-theme:not(.st-imported-theme) :is(.qv-first-start, .qv-home-workband, .starter-guide) {
+  border-radius: calc(var(--radius, 14px) - 1px);
+  border: 1px solid color-mix(in srgb, var(--brass) 36%, var(--qv-glass-border));
+  background-color: transparent;
+  background-image:
+    var(--qv-frost-grain),
+    linear-gradient(
+      132deg,
+      var(--qv-glass-sheen) 0%,
+      var(--qv-glass-sheen-mid) 32%,
+      transparent 58%,
+      color-mix(in srgb, var(--qv-edge-warm) 10%, transparent) 100%
+    ),
+    radial-gradient(280px circle at 6% 0%, color-mix(in srgb, var(--qv-edge-cool) 20%, transparent), transparent 64%),
+    radial-gradient(220px circle at 96% 100%, color-mix(in srgb, var(--qv-edge-mid) 15%, transparent), transparent 66%),
+    linear-gradient(166deg, var(--qv-glass-a) 0%, var(--qv-glass-b) 55%, var(--qv-glass-c) 100%);
+  background-size: 128px 128px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  box-shadow:
+    inset 0 1.5px 0 var(--qv-glass-top),
+    inset 1px 0 0 var(--qv-glass-left),
+    inset 0 -1.5px 0 var(--qv-glass-bot),
+    var(--qv-glass-shadow);
+  backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur)) saturate(var(--qv-glass-sat));
+}
+
+body.room-theme:not(.st-imported-theme) .qv-first-start {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband {
+  margin: 0 0 10px;
+  overflow: hidden;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-banner {
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-banner::before {
+  display: none;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-inner {
+  padding: 10px 14px;
+  gap: 12px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-thumb {
+  width: 42px;
+  height: 48px;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-first-resume-slot {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-first-resume-slot:empty {
+  display: none;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-home-workband .starter-guide {
+  margin: 0;
+  padding: 6px 14px 8px;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--brass) 20%, var(--line));
+  border-radius: 0;
+  background: var(--qv-glass-head);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+}
+
+body.room-theme:not(.st-imported-theme) .starter-guide > summary {
+  font-size: calc(12px * var(--ui-scale, 1));
+  color: var(--ink-soft);
+  padding: 1px 0;
+}
+
+body.room-theme:not(.st-imported-theme) .starter-guide nav {
+  margin-top: 6px;
+  gap: 6px 8px;
+}
+
+body.room-theme:not(.st-imported-theme) .starter-guide :is(a, [data-collection-image]) {
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: calc(11.5px * var(--ui-scale, 1));
+  color: var(--ink);
+  background: linear-gradient(180deg, var(--sc-well-deep), var(--sc-well));
+  border: 1px solid var(--qv-well-border);
+  box-shadow: var(--sc-shadow-well);
+  text-decoration: none;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+body.room-theme:not(.st-imported-theme) .starter-guide :is(a, [data-collection-image]):hover {
+  border-color: color-mix(in srgb, var(--brass) 52%, var(--qv-well-border));
+  color: var(--ink);
+  text-decoration: none;
+}
+
+/* Compact Collection Toolbar with Carved Sunken Filter & Search Wells */
+body.room-theme.collection-page:not(.st-imported-theme) .collection-toolbar {
+  margin: 0;
+  padding: 5px 0;
+  gap: 8px 14px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-toolbar::before {
+  display: none;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-filters {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 11px;
+  background: linear-gradient(180deg, var(--sc-well-deep), var(--sc-well));
+  border: 1px solid var(--qv-well-border);
+  box-shadow: var(--sc-shadow-well);
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-filters button {
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: calc(12px * var(--ui-scale, 1));
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-filters button[aria-pressed="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: linear-gradient(155deg, var(--qv-glass-a), var(--qv-glass-b));
+  box-shadow: inset 0 1px 0 var(--qv-glass-top), 0 2px 7px rgba(0, 0, 0, 0.24);
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-search {
+  padding: 0 10px;
+  min-height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--sc-well-deep), var(--sc-well));
+  border: 1px solid var(--qv-well-border);
+  box-shadow: var(--sc-shadow-well);
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-search input {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  padding: 6px 2px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-divider {
+  height: 22px;
+  margin: 0 0 10px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-divider-wing {
+  height: 22px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  body.room-theme:not(.st-imported-theme) :is(
+    .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
+    .toolbar:not(.collection-toolbar):not(.resource-toolbar),
+    .board,
+    .theme-sidebar,
+    .theme-detail,
+    .theme-editor,
+    .qv-theme-preview-pane,
+    .qv-first-start,
+    .qv-home-workband,
+    .starter-guide
+  ) {
+    background-color: var(--paper);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 /* Lighter matting treatment for compact toolbars, blocks, stats and nested strips */

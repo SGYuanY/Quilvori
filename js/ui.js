@@ -606,6 +606,25 @@
     themes.after(trigger);
   }
 
+  let trashBadgeSeq = 0;
+  async function paintTrashBadge(knownCount) {
+    const badge = document.querySelector('.nav-foot [data-trash-badge]');
+    if (!badge) return;
+    const apply = (count) => {
+      const n = Math.max(0, Number(count) || 0);
+      badge.hidden = n === 0;
+      badge.textContent = n > 0 ? String(n) : '';
+    };
+    if (typeof knownCount === 'number') { apply(knownCount); return; }
+    const token = ++trashBadgeSeq;
+    try {
+      const rows = await TAStore.listTrash();
+      if (token === trashBadgeSeq && badge.isConnected) apply(rows.length);
+    } catch {
+      if (token === trashBadgeSeq && badge.isConnected) apply(0);
+    }
+  }
+
   function paintChrome() {
     document.body.classList.toggle('collection-page', state.route === 'home');
     applyTheme();
@@ -616,12 +635,6 @@
     title.innerHTML = pageTitleMarkup(meta);
     const blurb = document.getElementById('blurb');
     if (blurb) blurb.textContent = tr(meta.blurb || '');
-    const search = document.getElementById('search');
-    search.parentElement.hidden = false;
-    search.placeholder = tr('搜索角色卡、人设、世界书等');
-    search.ariaLabel = search.placeholder;
-    const searchNote = document.getElementById('search-note');
-    if (searchNote) searchNote.textContent = tr('跨页搜索，不改库。');
     mountImageStudio();
     document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
       const route = ROUTES.find((item) => item.id === control.dataset.nav);
@@ -641,17 +654,26 @@
     if (!state.peopleCollapsed) paintRail();
     const importCard = document.querySelector('[data-shell="import-card"]');
     const importBook = document.querySelector('[data-shell="import-book"]');
+    const trashButton = document.querySelector('.nav-foot [data-trash-open]');
+    const trashLabel = document.querySelector('.nav-foot [data-trash-label]');
     const settingsButton = document.querySelector('[data-shell="settings"]');
     const demoButton = document.querySelector('[data-shell="demo"]');
     const clearButton = document.querySelector('[data-shell="clear"]');
     const footNote = document.querySelector('.nav-foot .note');
+    const localPill = document.querySelector('.nav-foot .nav-local');
+    const localLabel = document.querySelector('.nav-foot [data-local-label]');
     if (importCard) importCard.textContent = tr('导入角色卡');
     if (importBook) importBook.textContent = tr('导入世界书');
+    if (trashLabel) trashLabel.textContent = tr('trash.title');
+    if (trashButton) trashButton.title = tr('trash.title');
     if (settingsButton) settingsButton.textContent = tr('设置');
     root.TASystemMessagePanel?.paintBadge();
     if (demoButton) demoButton.textContent = tr('载入示例');
     if (clearButton) clearButton.textContent = tr('清空库');
     if (footNote) footNote.textContent = tr('示例会替换当前库。清空只删这台浏览器里的稿。');
+    if (localLabel) localLabel.textContent = tr('存放在本机');
+    if (localPill) localPill.title = tr('存放在本机');
+    void paintTrashBadge();
     paintFolders();
     if (root.TAI18n) root.TAI18n.apply();
   }
@@ -696,40 +718,6 @@
 
   function pageHref(id) {
     return id === 'home' ? 'index.html' : `${id}.html`;
-  }
-
-  function paintGlobalSearch(query, offset = 0) {
-    const host = document.getElementById('search-results');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!String(query || '').trim() || !state.lib) return;
-    const search = root.TASearch, size = 12;
-    const { items, more } = search.page(search.matches(state.lib, query), offset, size);
-    for (const hit of items) {
-      const link = document.createElement('a'), name = document.createElement('strong'), detail = document.createElement('small');
-      link.href = search.href(hit.target); link.dataset.noTranslate = '';
-      name.textContent = hit.title || root.TAUI.t('未命名');
-      detail.textContent = search.describe(hit);
-      link.append(name, detail);
-      link.onclick = event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault(); search.open(hit.target);
-      };
-      host.append(link);
-    }
-    if (!items.length) {
-      const note = document.createElement('span'); note.textContent = root.TAUI.t('没有找到匹配的内容'); host.append(note);
-    }
-    if (offset || more) {
-      const pages = document.createElement('div'); pages.className = 'search-pages';
-      for (const [step, label, available] of [[-1, '上一页', offset > 0], [1, '下一页', more]]) {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-small';
-        button.textContent = root.TAUI.t(label); button.disabled = !available;
-        button.onclick = () => { paintGlobalSearch(query, offset + size * step); host.querySelector('a')?.focus(); };
-        pages.append(button);
-      }
-      host.append(pages);
-    }
   }
 
   function openAddress(value, push = true) {
@@ -811,9 +799,6 @@
     if(work && root.history?.state?.originShelf)state.collectionView={...root.history.state.originShelf};
     if(state.route==='home' && !work && root.history?.state?.shelf)state.collectionView={...root.history.state.shelf};
     state.query = '';
-    const search = document.getElementById('search');
-    if (search) search.value = '';
-    paintGlobalSearch('');
     const slip = document.getElementById('export-slip');
     if (slip) slip.innerHTML = '';
     const stage = document.getElementById('stage');
@@ -1767,9 +1752,13 @@
         <button type="button" class="rail-label qc-people-toggle" data-people-toggle aria-controls="rail-cast" aria-expanded="true"><span>${tr('人物')}</span><small data-people-count></small>${icon('chevron')}</button>
         <div id="rail-cast" class="rail-cast"></div>
         <div class="nav-foot">
+          <button type="button" class="btn nav-trash-btn" data-trash-open data-current-library aria-haspopup="dialog" title="${esc(tr('trash.title'))}">${icon('trash')}<span data-trash-label>${esc(tr('trash.title'))}</span><span class="nav-trash-badge" data-trash-badge data-no-translate hidden></span></button>
           <button type="button" class="btn" data-shell="settings">设置</button>
           <details class="nav-library"><summary>库管理</summary><p class="note">示例会替换当前库。清空只删这台浏览器里的稿。</p><button type="button" class="btn" data-shell="demo">载入示例</button><button type="button" class="btn btn-danger" data-shell="clear">清空库</button></details>
-          <div class="nav-local"><i></i><span>存放在本机</span></div>
+          <div class="nav-foot-meta">
+            <div class="nav-local" title="${esc(tr('存放在本机'))}"><i></i><span data-local-label>存放在本机</span></div>
+            <a class="qv-github-badge" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" title="Quilvori · GitHub" data-no-translate><svg class="qv-octo" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span><span class="qv-gh-ext" aria-hidden="true">↗</span></a>
+          </div>
         </div>
       </aside>
       <div class="main">
@@ -1777,7 +1766,6 @@
           <div class="top-title"><button type="button" class="ws-icon-button" data-workspace="sidebar" aria-label="展开或收起导航" title="展开或收起导航" aria-expanded="true">${icon('sidebar')}</button><div><p class="eyebrow" id="eyebrow">HOME</p><h1 id="title" class="qc-page-title"></h1><p class="note" id="blurb"></p></div></div>
           <div class="qv-top-ornament" aria-hidden="true"><span class="qv-top-orn-line"></span><span class="qv-top-orn-gem"></span><span class="qv-top-orn-line"></span></div>
           <div class="top-actions">
-            <div class="search"><input id="search" type="search" aria-label="搜索角色卡、人设、世界书等" placeholder="搜索角色卡、人设、世界书等" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
             <button type="button" class="ws-command-trigger" data-workspace="command" aria-keyshortcuts="Control+K Meta+K" aria-label="${esc(tr('搜索或跳转'))}" title="${esc(tr('搜索或跳转'))} · ${commandKey}+K">${icon('search')}<kbd class="ws-key" data-no-translate>${commandKey} K</kbd></button>
             <button type="button" class="ws-icon-button" data-workspace="focus" aria-label="专注模式" title="专注模式" aria-pressed="false">${icon('focus')}</button>
             <button type="button" class="ws-icon-button qv-message-trigger" data-shell="messages" aria-haspopup="dialog" aria-label="${esc(tr('系统消息中心'))}" data-has-error="false" data-ai-running="false">${icon('chat')}<span data-messages-badge data-no-translate hidden></span></button>
@@ -1810,8 +1798,8 @@
     document.querySelector('[data-shell="import-book"]').onclick = () => { go('lore'); setTimeout(() => document.querySelector('#import-book')?.click(), 0); };
     document.querySelector('[data-shell="messages"]').onclick = () => root.TASystemMessagePanel.open();
     document.querySelector('[data-shell="settings"]').onclick = openSettings;
+    document.querySelector('.nav-foot [data-trash-open]').onclick = (event) => root.TAIntegrityPanel?.openTrash(event);
     if (root.TAI18n) root.TAI18n.apply();
-    const searchBox = document.getElementById('search');
     const editorStage = document.getElementById('stage');
     for (const type of ['click','keydown','input','change','drop']) editorStage.addEventListener(type,guardWorkEvent,true);
     editorStage.addEventListener('input',event=>{
@@ -1821,32 +1809,8 @@
       if(event.target.closest?.('[data-collection-kind],[data-collection-reset],[data-shelf-pages] button'))rememberShelf();
     });
     editorStage.addEventListener('scrollend',rememberShelf);
-    searchBox.addEventListener('pointerdown', () => searchBox.classList.add('held'));
-    const releaseSearch = () => {
-      if (!searchBox.classList.contains('held')) return;
-      searchBox.classList.remove('held');
-      searchBox.classList.add('settle');
-      setTimeout(() => searchBox.classList.remove('settle'), 320);
-    };
-    searchBox.addEventListener('pointerup', releaseSearch);
-    searchBox.addEventListener('pointercancel', releaseSearch);
-    let filterTimer;
-    searchBox.addEventListener('input', () => {
-      const query = searchBox.value;
-      state.query = query;
-      paintGlobalSearch(query);
-      clearTimeout(filterTimer);
-      if (routeMeta().search) filterTimer = setTimeout(() => { if (state.query === query) renderStage(); }, 180);
-    });
-    searchBox.addEventListener('keydown', event => {
-      if (event.key === 'ArrowDown') {
-        const result = document.querySelector('#search-results a');
-        if (result) { event.preventDefault(); result.focus(); }
-      }
-      if (event.key === 'Escape') paintGlobalSearch('');
-    });
-    searchBox.addEventListener('focus', () => paintGlobalSearch(searchBox.value));
-    window.addEventListener('pointerdown', event => { if (!event.target.closest('.search')) paintGlobalSearch(''); });
+    window.addEventListener('quilvori-library-changed', () => { void paintTrashBadge(); });
+    window.addEventListener('focus', () => { void paintTrashBadge(); });
     if (!state.persistent) {
       document.getElementById('storage-banner').innerHTML = '<div class="banner">这台浏览器没有把本地存储开放给当前页面。改动只留在这次打开里，离开前请导出整库备份。</div>';
     }

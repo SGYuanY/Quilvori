@@ -290,7 +290,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   assert.ok(imageMotion.full.dur > 0 && imageMotion.gentleDur > imageMotion.full.dur, 'gentle motion slows image studio entrance: ' + JSON.stringify(imageMotion));
   assert.equal(imageMotion.offName, 'none', 'off motion disables image studio entrance animation');
   assert.equal(imageMotion.reducedName, 'none', 'OS reduced motion disables image studio entrance animation');
-  // Verify T1 framed topbar alignment, monospace studio heading and 9-preset noir-couture luxury backplate live in Electron.
+  // Verify T1 framed topbar (A1 no #search), S1 matte sidebar + trash/GitHub footer, organic backplates, F1 glass & L1 home auto-hide live in Electron.
   const frontendCheck = await run(async () => {
     const prevLang = TAI18n.load().lang;
     TAI18n.save({lang: 'zh'});
@@ -303,9 +303,13 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     const zhBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > span').getBoundingClientRect();
     const enBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > small').getBoundingClientRect();
     const toggleBox = document.querySelector('.top [data-workspace=sidebar]').getBoundingClientRect();
-    const searchBox = document.querySelector('.top #search').getBoundingClientRect();
+    const cmdBox = document.querySelector('.top [data-workspace=command]').getBoundingClientRect();
+    const hasTopSearch = !!document.querySelector('.top #search');
     const studioH2 = document.querySelector('.ws-studio-heading h2');
     const studioFont = studioH2 ? getComputedStyle(studioH2).fontFamily : '';
+    const navTrash = document.querySelector('.nav-foot [data-trash-open]');
+    const navGithub = document.querySelector('.nav-foot .qv-github-badge');
+    const navOcto = navGithub?.querySelector('svg.qv-octo');
     const theme = TAUI.ensureTheme();
     const prevUseRooms = theme.useRoomPalette;
     const prevVars = {...theme.vars};
@@ -318,33 +322,74 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     const noirNavBg = getComputedStyle(document.querySelector('.nav')).backgroundImage;
     const noirEdgeMid = getComputedStyle(document.body).getPropertyValue('--qv-edge-mid').trim();
     const noirAfterBg = getComputedStyle(topEl, '::after').backgroundImage;
+    const studioPanelCss = getComputedStyle(document.querySelector('#stage .ai-create, #stage .paper'));
+    const hasFrostFilter = /blur\(/.test(studioPanelCss.backdropFilter || studioPanelCss.webkitBackdropFilter || '');
+    // Verify L1 Collection home auto-hides [data-first-start] once user has authored or edited a card, and shows it for untouched demo/empty libraries.
+    TAUI.go('home');
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const freshFirstStart = !!document.querySelector('[data-first-start]');
+    const firstBookTop = document.querySelector('.collection-gallery .collection-item')?.getBoundingClientRect().top ?? 9999;
+    const prevChars = TAUI.state.lib.characters;
+    TAUI.state.lib.characters = [...prevChars, {...TACharacterEditor.create(), id: 'user_custom_1', name: '自制角色'}];
+    TAUI.renderStage();
+    const authoredFirstStart = !!document.querySelector('[data-first-start]');
+    const authoredWorkband = !!document.querySelector('.qv-home-workband');
+    const authoredFirstBookBottom = document.querySelector('.collection-gallery .collection-item')?.getBoundingClientRect().bottom ?? 9999;
+    TAUI.state.lib.characters = prevChars.map((c, i) => i === 0 ? {...c, updatedAt: '2026-12-26T00:00:00.000Z'} : c);
+    TAUI.renderStage();
+    const editedSeedFirstStart = !!document.querySelector('[data-first-start]');
+    TAUI.state.lib.characters = [];
+    TAUI.renderStage();
+    const emptyFirstStart = !!document.querySelector('[data-first-start]');
+    TAUI.state.lib.characters = prevChars;
     theme.useRoomPalette = prevUseRooms;
     theme.vars = prevVars;
     TAUI.applyTheme();
     TAI18n.save({lang: prevLang});
     TAI18n.apply();
+    TAUI.renderStage();
     return {
+      hasTopSearch,
       topRadius: parseFloat(topCss.borderTopLeftRadius),
       topOverflow: topCss.overflow,
       topHeight: Math.round(topEl.getBoundingClientRect().height),
       pairDir: pairCss.flexDirection,
       enRightOfZh: enBox.left >= zhBox.right - 2,
       centerDeltaToggle: Math.abs((zhBox.top + zhBox.bottom) / 2 - (toggleBox.top + toggleBox.bottom) / 2),
-      centerDeltaSearch: Math.abs((zhBox.top + zhBox.bottom) / 2 - (searchBox.top + searchBox.bottom) / 2),
+      centerDeltaCmd: Math.abs((zhBox.top + zhBox.bottom) / 2 - (cmdBox.top + cmdBox.bottom) / 2),
       studioFont,
+      navTrashVisible: !!navTrash?.checkVisibility?.(),
+      navGithubVisible: !!(navGithub?.checkVisibility?.() && navOcto),
       noirPresetAttr,
-      noirMainHasSvg: noirMainBg.includes('data:image/svg+xml'),
-      noirNavHasSvg: noirNavBg.includes('data:image/svg+xml'),
+      noirMainOrganic: noirMainBg.includes('feTurbulence') && noirMainBg.includes('feDiffuseLighting'),
+      noirNavDecoupled: noirNavBg.includes('feTurbulence') && !noirNavBg.includes('feDiffuseLighting'),
+      hasFrostFilter,
       noirEdgeMid,
       noirAfterHasConic: noirAfterBg.includes('conic-gradient'),
+      freshFirstStart,
+      authoredFirstStart,
+      authoredWorkband,
+      editedSeedFirstStart,
+      emptyFirstStart,
+      firstBookTop,
+      authoredFirstBookBottom,
+      viewportH: window.innerHeight,
     };
   });
+  assert.equal(frontendCheck.hasTopSearch, false, 'A1 removes redundant topbar search input');
   assert.ok(frontendCheck.topRadius >= 8 && frontendCheck.topOverflow === 'visible' && frontendCheck.topHeight <= 68, 'T1 framed topbar bounds: ' + JSON.stringify(frontendCheck));
   assert.equal(frontendCheck.pairDir, 'row', 'topbar title pair lays out horizontally');
-  assert.ok(frontendCheck.enRightOfZh && frontendCheck.centerDeltaToggle <= 8 && frontendCheck.centerDeltaSearch <= 8, 'topbar title aligns with collapse button and search bar: ' + JSON.stringify(frontendCheck));
+  assert.ok(frontendCheck.enRightOfZh && frontendCheck.centerDeltaToggle <= 8 && frontendCheck.centerDeltaCmd <= 8, 'topbar title aligns with collapse button and command trigger: ' + JSON.stringify(frontendCheck));
   assert.match(frontendCheck.studioFont, /Mono|Consolas|monospace/i, 'studio heading uses monospace stack: ' + frontendCheck.studioFont);
+  assert.ok(frontendCheck.navTrashVisible && frontendCheck.navGithubVisible, 'sidebar footer shows Recycle Bin and GitHub Octocat badge: ' + JSON.stringify(frontendCheck));
   assert.equal(frontendCheck.noirPresetAttr, 'noir-couture');
-  assert.ok(frontendCheck.noirMainHasSvg && frontendCheck.noirNavHasSvg && frontendCheck.noirAfterHasConic, 'noir-couture applies global backplate and T1 shimmer: ' + JSON.stringify(frontendCheck));
+  assert.ok(frontendCheck.noirMainOrganic && frontendCheck.noirNavDecoupled && frontendCheck.hasFrostFilter && frontendCheck.noirAfterHasConic, 'organic relief main canvas, decoupled S1 sidebar, F1 frosted glass and T1 shimmer: ' + JSON.stringify(frontendCheck));
   assert.equal(frontendCheck.noirEdgeMid, '#b98eff');
+  assert.deepEqual(
+    [frontendCheck.freshFirstStart, frontendCheck.authoredFirstStart, frontendCheck.editedSeedFirstStart, frontendCheck.emptyFirstStart, frontendCheck.authoredWorkband],
+    [true, false, false, true, true],
+    'first-card banner auto-hides for returning authors and stays visible for fresh/empty libraries: ' + JSON.stringify(frontendCheck),
+  );
+  assert.ok(frontendCheck.authoredFirstBookBottom <= frontendCheck.viewportH + 40, 'L1 returning home shows first row of books above the fold: ' + JSON.stringify(frontendCheck));
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

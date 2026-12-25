@@ -18,6 +18,16 @@
   }
 
   const deleteWork = (collection,item,body) => root.TAIntegrityPanel.remove(collection,item,body);
+  const SEED_CARD_IDS = new Set(['ch_shen', 'ch_bai', 'ch_gu', 'ch_shi', 'ch_draft']);
+  const SEED_STAMP = '2026-11-22T12:00:00.000Z';
+  function hasUserAuthoredCharacter(characters) {
+    if (!Array.isArray(characters) || !characters.length) return false;
+    return characters.some(card => {
+      const id = String(card?.id ?? '');
+      if (!SEED_CARD_IDS.has(id)) return true;
+      return typeof card?.updatedAt === 'string' && card.updatedAt !== SEED_STAMP;
+    });
+  }
 
   function home(stage) {
     if(UI.state.collectionWork)return root.TAWorkPage.render(stage,UI.state.collectionWork);
@@ -25,6 +35,7 @@
     const prefs = UI.state.collectionView ||= { kind: 'all', query: '' };
     const cards = [...lib.characters].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
     const books = lib.worldBooks;
+    const showFirstStart = !hasUserAuthoredCharacter(lib.characters);
     const duplicates={character:root.TAWorkRelations.duplicateNames(cards),book:root.TAWorkRelations.duplicateNames(books)};
     const assetsById = new Map((lib.assets || []).map(asset=>[String(asset.id),asset]));
     // Interleave the two collections without changing their stored order.
@@ -53,7 +64,7 @@
       const sub = isChar
         ? (item.tags?.length ? item.tags.slice(0, 3).join(' · ') : (item.description || '').trim().slice(0, 64))
         : `${(item.entries || []).length} ${tr('条设定')}`;
-      return `<aside class="qv-resume-banner qv-flow-border sheen-auto" aria-label="${esc(tr('继续上次创作'))}">
+      return `<aside class="qv-resume-banner" aria-label="${esc(tr('继续上次创作'))}">
         <div class="qv-resume-inner">
           <span class="qv-resume-thumb" aria-hidden="true">${thumb ? `<img src="${esc(UI.imageUrl(thumb))}" alt="">` : '<img src="img/emblem-small.svg" alt="" class="qv-resume-emblem">'}</span>
           <div class="qv-resume-meta">
@@ -64,10 +75,28 @@
           <div class="qv-resume-actions">
             <button type="button" class="btn btn-primary btn-small" data-resume-edit="${esc(item.id)}" data-resume-kind="${kind}">${icon('arrow')}<span>${tr('继续编辑')}</span></button>
             <button type="button" class="btn btn-small" data-resume-studio="${esc(item.id)}" data-resume-kind="${kind}">${icon('studio')}<span>${tr('去沙盒试聊')}</span></button>
+            ${showFirstStart ? '' : '<span class="qv-first-resume-slot" data-first-resume-slot></span>'}
           </div>
         </div>
       </aside>`;
     })();
+    const firstStartMarkup = showFirstStart ? `<nav class="qv-first-start" data-first-start aria-label="${esc(tr('我的第一张角色卡'))}">
+        <div><strong>${esc(tr('我的第一张角色卡'))}</strong><small>${esc(tr('从一句话开始，或试试「渡口与药铺」。'))}</small></div>
+        <a class="btn" href="studio.html?tool=first-card-sample">${esc(tr('试用样例'))}</a>
+        <a class="btn btn-primary" href="studio.html?tool=first-card-idea">${esc(tr('用我的想法开始'))} ${icon('arrow')}</a>
+      </nav>` : '';
+    const guideLinks = [
+      ['studio.html?tool=create-kit','新建一套完整角色卡'],['regex.html?tool=status-builder','搭建花式状态栏'],
+      ['characters.html?tool=lore-extractor','长文本一键拆卡'],['characters.html?tool=publish-kit','打包发卡与宣传图'],
+      ...(showFirstStart ? [] : [['studio.html?tool=first-card-idea','首卡向导'],['studio.html?tool=first-card-sample','首卡样例']]),
+    ];
+    const guideMarkup = `<details class="starter-guide" data-starter-guide ${root.TAI18n.prefs.hideStarterGuide?'':'open'}>
+        <summary>${esc(tr('创作工具'))}</summary>
+        <nav aria-label="${esc(tr('新手上手指南'))}">${guideLinks.map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}
+          <button type="button" data-collection-image aria-haspopup="dialog">${esc(tr('AI 绘卷与批量表情'))} ${icon('arrow')}</button>
+        </nav>
+      </details>`;
+    const workbandMarkup = resumeMarkup ? `<div class="qv-home-workband">${resumeMarkup}${guideMarkup}</div>` : guideMarkup;
     const tint = id => [...String(id || '')].reduce((sum, char) => sum + char.codePointAt(0), 0) % 4;
     stage.innerHTML = `<section class="collection-home" aria-labelledby="collection-heading">
       <header class="collection-heading">
@@ -81,23 +110,10 @@
             <p>${tr('把喜欢的人物与世界，安放在这里。')} <span class="qv-version" data-app-version data-no-translate>v${esc(root.QUILVORI_VERSION)}</span></p>
           </div>
         </div>
-        <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button><span class="collection-project"><a class="collection-repository" href="https://github.com/SGYuanY/Quilvori" target="_blank" rel="noopener noreferrer" aria-label="Quilvori · GitHub" data-no-translate>GitHub ${icon('arrow')}</a></span></div>
+        <div class="collection-create"><button type="button" class="btn" data-collection-create="character">${icon('plus')}<span>${tr('写角色卡')}</span></button><button type="button" class="btn" data-collection-create="book">${icon('plus')}<span>${tr('写世界书')}</span></button></div>
       </header>
-      <nav class="qv-first-start" data-first-start aria-label="${esc(tr('我的第一张角色卡'))}">
-        <div><strong>${esc(tr('我的第一张角色卡'))}</strong><small>${esc(tr('从一句话开始，或试试「渡口与药铺」。'))}</small></div>
-        <a class="btn" href="studio.html?tool=first-card-sample">${esc(tr('试用样例'))}</a>
-        <a class="btn btn-primary" href="studio.html?tool=first-card-idea">${esc(tr('用我的想法开始'))} ${icon('arrow')}</a>
-      </nav>
-      ${resumeMarkup}
-      <details class="starter-guide" data-starter-guide ${root.TAI18n.prefs.hideStarterGuide?'':'open'}>
-        <summary>${esc(tr('新手上手指南'))}</summary>
-        <nav aria-label="${esc(tr('新手上手指南'))}">${[
-          ['studio.html?tool=create-kit','新建一套完整角色卡'],['regex.html?tool=status-builder','搭建花式状态栏'],
-          ['characters.html?tool=lore-extractor','长文本一键拆卡'],['characters.html?tool=publish-kit','打包发卡与宣传图'],
-        ].map(([url,label])=>`<a href="${url}">${esc(tr(label))} ${icon('arrow')}</a>`).join('')}
-          <button type="button" data-collection-image aria-haspopup="dialog">${esc(tr('AI 绘卷与批量表情'))} ${icon('arrow')}</button>
-        </nav>
-      </details>
+      ${firstStartMarkup}
+      ${workbandMarkup}
       <div class="collection-toolbar"><div class="collection-filters" role="group" aria-label="${esc(tr('收藏目录'))}">${[['all','全部藏品',collection.length],['character','角色卡',cards.length],['book','世界书',books.length]].map(([kind,label,count]) => `<button type="button" data-collection-kind="${kind}" aria-pressed="${prefs.kind === kind}"><span>${tr(label)}</span><small>${count}</small></button>`).join('')}</div><label class="collection-search">${icon('search')}<input type="search" data-collection-search aria-label="${esc(tr('搜索藏品、作者、标签'))}" placeholder="${esc(tr('搜索藏品、作者、标签'))}" value="${esc(prefs.query)}" autocomplete="off"></label></div>
       <div class="collection-divider" aria-hidden="true"><span class="collection-divider-wing"></span><span class="collection-divider-jewel"></span><span class="collection-divider-wing is-right"></span></div>
       <nav data-shelf-pages hidden></nav><div class="collection-gallery" data-collection-gallery></div>
@@ -105,17 +121,14 @@
       <footer class="collection-foot"><span data-collection-count role="status" aria-live="polite"></span><span class="collection-foot-mark" aria-hidden="true">QUILVORI <i>✦</i> EX LIBRIS</span></footer>
     </section>`;
     const host = stage.querySelector('.collection-home'), grid = host.querySelector('[data-collection-gallery]');
-    root.TAFirstCardPanel?.resumeLink(host.querySelector('[data-first-start]'));
+    root.TAFirstCardPanel?.resumeLink(host.querySelector('[data-first-start]') || host.querySelector('[data-first-resume-slot]'));
     const guide=host.querySelector('[data-starter-guide]');
     const images=guide.querySelector('[data-collection-image]');
     images.onclick=()=>root.TAImageStudioPanel.open({mode:'asset',opener:images});
     guide.ontoggle=()=>{if(guide.isConnected && root.TAI18n.prefs.hideStarterGuide===guide.open)root.TAI18n.save({hideStarterGuide:!guide.open});};
     const syncButton=document.createElement('button');syncButton.type='button';syncButton.className='btn';
     syncButton.textContent=tr('overview.title');
-    host.querySelector('.collection-project').before(root.TASyncOverviewPanel.mountButton(syncButton));
-    const trash=document.createElement('button');trash.type='button';trash.className='collection-repository collection-trash-link';
-    trash.dataset.trashOpen='';trash.setAttribute('aria-haspopup','dialog');trash.textContent=tr('trash.title');
-    trash.onclick=root.TAIntegrityPanel.openTrash;host.querySelector('.collection-project').prepend(trash);
+    host.querySelector('.collection-create').append(root.TASyncOverviewPanel.mountButton(syncButton));
     const moveFilter = root.TACollectionControls.mountFilters(host.querySelector('.collection-filters'));
     const showPage = mountGalleryPager(host.querySelector('[data-shelf-pages]'),prefs,items => {
       grid.innerHTML = items.map(({kind,item}, index) => {
