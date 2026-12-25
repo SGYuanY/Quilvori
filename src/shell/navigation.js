@@ -4,11 +4,11 @@
     return ROUTES.find((route) => route.id === state.route) || ROUTES[0];
   }
 
-  function localizedCaption(key, englishTitle) {
+  function localizedCaption(key, englishTitle, plain = false) {
     const i18n = root.TAI18n;
     const locale = i18n?.prefs.lang || 'zh';
     const name = locale === 'en' && englishTitle ? englishTitle : (i18n?.t(key) || key);
-    const subtitle = locale === 'zh' ? (englishTitle || i18n?.t(key, undefined, 'en')) : '';
+    const subtitle = !plain && locale === 'zh' ? (englishTitle || i18n?.t(key, undefined, 'en')) : '';
     return { name, lang: locale === 'zh' ? 'zh-CN' : locale, subtitle: subtitle === name ? '' : subtitle };
   }
 
@@ -85,7 +85,7 @@
     document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
       const route = ROUTES.find((item) => item.id === control.dataset.nav);
       if (route) control.classList.toggle('on', route.id === state.route);
-      const caption = localizedCaption(route ? route.label : control.dataset.shellCaption);
+      const caption = localizedCaption(route ? route.label : control.dataset.shellCaption, undefined, control.hasAttribute('data-caption-plain'));
       const host = control.querySelector('.nav-caption');
       if (host.lang === caption.lang) return;
       host.lang = caption.lang;

@@ -129,3 +129,60 @@ test('workspace.js tracks rAF pointer spotlight, coordinate ripple and primary e
     /root\.TAWorkspace = \{ icon, mount, enhance, openEntity, editWithAI, showPeek, sourceDetails, prepareSettings, playBootSplash, dismissBootSplash \};/,
   );
 });
+
+test('frontend luxury refresh delivers 9 distinct global backplates, contracted analogous shimmer, T1 framed topbar, plain folders caption and monospace studio heading', async () => {
+  const craftCss = read('css/surface-craft.css');
+  const shimmerCss = read('css/shimmer-layout.css');
+  const appCss = read('css/app.css');
+  const navSrc = read('src/shell/navigation.js');
+  const settingsSrc = read('src/shell/settings.js');
+  const roomThemeMod = await import('../js/room-theme.js');
+  const presets = roomThemeMod.presets || roomThemeMod.default?.presets;
+
+  // 1. All 9 presets (including noir-couture) have unique inline SVG backplates covering .main & .nav globally
+  assert.equal(presets.length, 9);
+  const patterns = new Map();
+  for (const preset of presets) {
+    const escaped = preset.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const block = craftCss.match(new RegExp(`body\\.room-theme\\[data-theme-preset="${escaped}"\\]:not\\(\\.st-imported-theme\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(block, `backplate block defined for preset ${preset.id}`);
+    const patMatch = block[1].match(/--qv-backplate-pattern:\s*url\("(data:image\/svg\+xml,[^"]+)"\)/);
+    assert.ok(patMatch, `inline SVG backplate pattern defined for preset ${preset.id}`);
+    patterns.set(preset.id, patMatch[1]);
+  }
+  assert.equal(new Set(patterns.values()).size, 9, 'each of the 9 theme presets uses a distinct luxury backplate motif');
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.main\s*\{[\s\S]*?var\(--qv-backplate-pattern\)/);
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.nav\s*\{[\s\S]*?var\(--qv-backplate-pattern\)/);
+  assert.match(settingsSrc, /document\.body\.dataset\.themePreset\s*=/);
+  assert.match(shimmerCss, /\.qv-palette-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+
+  // 2. Contracted analogous edge shimmer replaces 4-color rainbow borders & fixes ID specificity bug in shimmer-layout.css
+  const noirBlock = craftCss.match(/body\.room-theme\[data-theme-preset="noir-couture"\]:not\(\.st-imported-theme\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(noirBlock);
+  assert.match(noirBlock[1], /--qv-edge-cool:\s*#7ea6ff/);
+  assert.match(noirBlock[1], /--qv-edge-mid:\s*#b98eff/);
+  assert.match(noirBlock[1], /--qv-edge-warm:\s*#f28ec8/);
+  assert.doesNotMatch(shimmerCss, /:is\([^)]*#stage\[data-route="lore"\][^)]*\)::after/);
+  const flowBorder = shimmerCss.match(/\.qv-flow-border::before\s*\{([\s\S]*?)\n\}/);
+  assert.ok(flowBorder && flowBorder[1].includes('--qv-edge-cool') && flowBorder[1].includes('--qv-edge-mid') && flowBorder[1].includes('--qv-edge-warm'));
+  assert.doesNotMatch(flowBorder[1], /--qv-glow-gold|--qv-glow-aqua/);
+  const outerFrame = shimmerCss.match(/\/\* Masked conic flowing analogous perimeter[\s\S]*?body\.room-theme \[data-copilot-scope\]::after,[\s\S]*?\{([\s\S]*?)\n\}/);
+  assert.ok(outerFrame && outerFrame[1].includes('--qv-edge-cool') && outerFrame[1].includes('--qv-edge-mid') && outerFrame[1].includes('--qv-edge-warm'));
+  assert.doesNotMatch(outerFrame[1], /--qv-glow-gold|--qv-glow-aqua/);
+
+  // 3. T1 floating rounded shimmer topbar (all 21 pages including home), horizontal .qc-title-pair & overflow: visible
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top,\s*\r?\nbody\.room-theme\.collection-page:not\(\.st-imported-theme\)\s+\.top\s*\{[\s\S]*?overflow:\s*visible;[\s\S]*?border-radius:/);
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top::after\s*\{[\s\S]*?var\(--qv-edge-cool\)[\s\S]*?var\(--qv-edge-mid\)[\s\S]*?var\(--qv-edge-warm\)/);
+  assert.match(craftCss, /body\.room-theme:not\(\.st-imported-theme\)\s+\.top\s+h1\.qc-page-title\s+\.qc-title-pair\s*\{[^}]*flex-direction:\s*row;\s*align-items:\s*baseline;/);
+  assert.match(settingsSrc, /class="qv-top-ornament"\s+aria-hidden="true"/);
+
+  // 4. Local folders omits English subtitle via data-caption-plain
+  assert.match(settingsSrc, /data-shell-caption="本地文件夹"\s+data-caption-plain="true"/);
+  assert.match(navSrc, /hasAttribute\('data-caption-plain'\)/);
+
+  // 5. Studio primary heading ("先写个大概 💭") uses modern monospace stack with Sarasa UI SC fallback
+  assert.match(appCss, /--mono:\s*[^;]*Sarasa UI SC[^;]*monospace;/);
+  assert.match(craftCss, /\.ws-studio-heading h2,\s*\r?\nhtml:lang\(zh\)\s+\.ws-studio-heading h2\s*\{[^}]*font-family:\s*var\(--mono\);/);
+  const xiaoWeiList = shimmerCss.match(/html:lang\(zh\)\s+:is\(([\s\S]*?)\)\s*\{[^}]*var\(--font-display-zh\)/);
+  assert.ok(xiaoWeiList && !xiaoWeiList[1].includes('.ws-studio-heading h2'), 'ws-studio-heading h2 removed from ZCOOL XiaoWei list');
+});

@@ -20,6 +20,7 @@
   --font-scale: 1;
   --serif: "Iowan Old Style", Palatino, "Palatino Linotype", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "PMingLiU", "WenQuanYi Micro Hei", serif;
   --sans: "Avenir Next", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  --mono: "Sarasa Mono SC", "Maple Mono CN", "Cascadia Mono", "JetBrains Mono", "SF Mono", "Consolas", "Sarasa UI SC", ui-monospace, monospace;
   color-scheme: dark;
 }
 

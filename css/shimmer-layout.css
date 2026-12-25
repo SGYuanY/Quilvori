@@ -17,7 +17,7 @@
 .starter-guide {
   padding:.55rem .9rem; border:1px solid transparent; border-radius:12px;
   background:linear-gradient(var(--paper),var(--paper)) padding-box,
-    conic-gradient(from var(--qv-border-angle),var(--line),var(--brass),var(--line) 48%,var(--qv-glow-aqua),var(--line)) border-box;
+    conic-gradient(from var(--qv-border-angle),var(--line),var(--qv-edge-cool,var(--brass)),var(--qv-edge-mid,var(--brass)) 48%,var(--qv-edge-warm,var(--brass)),var(--line)) border-box;
 }
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-motion="off"]) .starter-guide[open] { animation:qv-border-orbit calc(16s * var(--qv-speed-mult)) linear infinite; }
@@ -142,7 +142,6 @@ html:lang(zh) :is(
   .resource-card-body h3,
   .work-page-heading h2,
   .persona-reading h2,
-  .ws-studio-heading h2,
   .ws-form-heading h3,
   .ws-editor-heading h3,
   .ws-settings-head h3,
@@ -642,8 +641,8 @@ textarea::-webkit-resizer {
   right: -80px;
   background: radial-gradient(
     circle at 42% 45%,
-    color-mix(in srgb, var(--brass, #d6b680) 64%, var(--qv-glow-rose)),
-    color-mix(in srgb, var(--qv-glow-violet) 46%, transparent) 55%,
+    color-mix(in srgb, var(--qv-edge-mid, var(--brass, #b98eff)) 56%, transparent),
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 36%, transparent) 55%,
     transparent 74%
   );
   animation: qv-aurora-float-a calc(14s * var(--qv-speed-mult)) ease-in-out infinite alternate;
@@ -656,8 +655,8 @@ textarea::-webkit-resizer {
   left: -60px;
   background: radial-gradient(
     circle at 55% 55%,
-    color-mix(in srgb, var(--qv-glow-aqua) 56%, var(--brass, #d6b680)),
-    color-mix(in srgb, var(--qv-glow-rose) 34%, transparent) 52%,
+    color-mix(in srgb, var(--qv-edge-warm, var(--brass, #f28ec8)) 48%, transparent),
+    color-mix(in srgb, var(--qv-edge-mid, #b98eff) 28%, transparent) 52%,
     transparent 74%
   );
   animation: qv-aurora-float-b calc(18s * var(--qv-speed-mult)) ease-in-out infinite alternate;
@@ -698,14 +697,12 @@ textarea::-webkit-resizer {
   opacity: var(--qv-flow-alpha);
   background: conic-gradient(
     from 0deg,
-    transparent 0deg,
-    transparent 55deg,
-    var(--qv-glow-gold) 105deg,
-    var(--qv-glow-rose) 155deg,
-    var(--qv-glow-violet) 210deg,
-    var(--qv-glow-aqua) 260deg,
-    var(--qv-glow-gold) 305deg,
-    transparent 345deg
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 22%, transparent) 0deg,
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 86%, transparent) 72deg,
+    color-mix(in srgb, var(--qv-edge-mid, #b98eff) 96%, transparent) 144deg,
+    color-mix(in srgb, var(--qv-edge-warm, #f28ec8) 88%, transparent) 216deg,
+    color-mix(in srgb, var(--qv-edge-mid, #b98eff) 32%, transparent) 288deg,
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 22%, transparent) 360deg
   );
   transform: translate(-50%, -50%) rotate(0deg);
   animation: qv-flow-spin calc(4.2s * var(--qv-speed-mult)) linear infinite;
@@ -5284,7 +5281,7 @@ html[data-motion="off"] .gallery-card.is-tilting {
 .qv-message-trigger[data-ai-running="true"] { outline: 1px solid var(--qv-glow-violet); outline-offset: 1px; }
 .qv-message-trigger[data-ai-running="true"]::before {
   content: ""; position: absolute; inset: -3px; padding: 2px; pointer-events: none; border-radius: inherit;
-  background: conic-gradient(from 40deg, var(--qv-glow-aqua), transparent 25%, var(--qv-glow-violet), var(--qv-glow-gold), transparent);
+  background: conic-gradient(from 40deg, var(--qv-edge-cool, #7ea6ff), transparent 24%, var(--qv-edge-mid, #b98eff), var(--qv-edge-warm, #f28ec8), transparent);
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude;
   animation: qv-message-breathe calc(2s * var(--qv-speed-mult, 1)) ease-in-out infinite alternate;
 }
@@ -5825,7 +5822,7 @@ body.room-theme .nav {
 
 .qv-palette-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -7159,9 +7156,9 @@ body.room-theme :is(#char-aux-dock, #lore-aux-dock) :is(details.ws-assist-detail
   position: relative;
 }
 
-/* Masked conic flowing aurora perimeter on major outer frames (zero layout impact) */
+/* Masked conic flowing analogous perimeter on major outer frames (ID selectors kept outside :is() for clean specificity) */
 body.room-theme:not(.collection-page) :is(
-  .paper:not(.collection-home):not(details),
+  .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
   .toolbar:not(.collection-toolbar):not(.resource-toolbar),
   .board,
   .ai-target-panel,
@@ -7174,12 +7171,12 @@ body.room-theme:not(.collection-page) :is(
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .folds > .fold.on,
-  #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-  #char-aux-dock > details[open],
-  #lore-aux-dock > details[open],
   .persona-preview,
   .persona-heading
 )::after,
+body.room-theme:not(.collection-page) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+body.room-theme:not(.collection-page) #char-aux-dock > details[open]::after,
+body.room-theme:not(.collection-page) #lore-aux-dock > details[open]::after,
 body.room-theme [data-copilot-scope]::after,
 body.room-theme .nav .nav-foot::after {
   content: "";
@@ -7189,22 +7186,21 @@ body.room-theme .nav .nav-foot::after {
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  opacity: calc(0.76 * var(--qv-flow-alpha, 0.96));
+  opacity: calc(0.84 * var(--qv-flow-alpha, 0.96));
   background: conic-gradient(
     from var(--qv-border-angle, 0deg),
-    color-mix(in srgb, var(--qv-glow-violet) 26%, transparent) 0deg,
-    color-mix(in srgb, var(--qv-glow-gold) 92%, transparent) 58deg,
-    color-mix(in srgb, var(--qv-glow-rose) 88%, transparent) 128deg,
-    color-mix(in srgb, var(--qv-glow-violet) 94%, transparent) 202deg,
-    color-mix(in srgb, var(--qv-glow-aqua) 88%, transparent) 274deg,
-    color-mix(in srgb, var(--qv-glow-gold) 76%, transparent) 326deg,
-    color-mix(in srgb, var(--qv-glow-violet) 26%, transparent) 360deg
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 24%, transparent) 0deg,
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 86%, transparent) 66deg,
+    color-mix(in srgb, var(--qv-edge-mid, #b98eff) 96%, transparent) 138deg,
+    color-mix(in srgb, var(--qv-edge-warm, #f28ec8) 88%, transparent) 208deg,
+    color-mix(in srgb, var(--qv-edge-mid, #b98eff) 34%, transparent) 280deg,
+    color-mix(in srgb, var(--qv-edge-cool, #7ea6ff) 24%, transparent) 360deg
   );
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  animation: qv-border-orbit calc(6.8s * var(--qv-speed-mult, 1)) linear infinite;
+  animation: qv-border-orbit calc(6.2s * var(--qv-speed-mult, 1)) linear infinite;
   transition: opacity 220ms ease;
 }
 
@@ -7215,7 +7211,7 @@ body.room-theme :is(#char-aux-dock, #lore-aux-dock) :is(#sticker-host, #json-hos
 }
 
 body.room-theme:not(.collection-page) :is(
-  .paper:not(.collection-home):not(details),
+  .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
   .toolbar:not(.collection-toolbar):not(.resource-toolbar),
   .board,
   .ai-target-panel,
@@ -7228,19 +7224,19 @@ body.room-theme:not(.collection-page) :is(
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .folds > .fold.on,
-  #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-  #char-aux-dock > details[open],
-  #lore-aux-dock > details[open],
   .persona-preview,
   .persona-heading
 ):is(:hover, :focus-within)::after,
+body.room-theme:not(.collection-page) #stage[data-route="lore"] [data-story-editor].story-rule-panel:is(:hover, :focus-within)::after,
+body.room-theme:not(.collection-page) #char-aux-dock > details[open]:is(:hover, :focus-within)::after,
+body.room-theme:not(.collection-page) #lore-aux-dock > details[open]:is(:hover, :focus-within)::after,
 body.room-theme [data-copilot-scope]:is(:hover, :focus-within)::after,
 body.room-theme .nav .nav-foot:is(:hover, :focus-within)::after {
   opacity: calc(1 * var(--qv-flow-alpha, 0.96));
 }
 
 body.room-theme[data-page-scheme="light"]:not(.collection-page) :is(
-  .paper:not(.collection-home):not(details),
+  .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
   .toolbar:not(.collection-toolbar):not(.resource-toolbar),
   .board,
   .ai-target-panel,
@@ -7253,29 +7249,28 @@ body.room-theme[data-page-scheme="light"]:not(.collection-page) :is(
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .folds > .fold.on,
-  #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-  #char-aux-dock > details[open],
-  #lore-aux-dock > details[open],
   .persona-preview,
   .persona-heading
 )::after,
+body.room-theme[data-page-scheme="light"]:not(.collection-page) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+body.room-theme[data-page-scheme="light"]:not(.collection-page) #char-aux-dock > details[open]::after,
+body.room-theme[data-page-scheme="light"]:not(.collection-page) #lore-aux-dock > details[open]::after,
 body.room-theme[data-page-scheme="light"] [data-copilot-scope]::after,
 body.room-theme[data-page-scheme="light"] .nav .nav-foot::after {
-  opacity: calc(0.72 * var(--qv-flow-alpha, 0.96));
+  opacity: calc(0.78 * var(--qv-flow-alpha, 0.96));
   background: conic-gradient(
     from var(--qv-border-angle, 0deg),
-    rgba(125, 82, 214, 0.22) 0deg,
-    rgba(212, 146, 38, 0.86) 60deg,
-    rgba(216, 88, 146, 0.82) 130deg,
-    rgba(118, 76, 214, 0.88) 205deg,
-    rgba(36, 168, 154, 0.82) 275deg,
-    rgba(212, 146, 38, 0.72) 330deg,
-    rgba(125, 82, 214, 0.22) 360deg
+    color-mix(in srgb, var(--qv-edge-cool, #5578ee) 22%, transparent) 0deg,
+    color-mix(in srgb, var(--qv-edge-cool, #5578ee) 80%, transparent) 66deg,
+    color-mix(in srgb, var(--qv-edge-mid, #744fd0) 92%, transparent) 138deg,
+    color-mix(in srgb, var(--qv-edge-warm, #d46aae) 82%, transparent) 208deg,
+    color-mix(in srgb, var(--qv-edge-mid, #744fd0) 30%, transparent) 280deg,
+    color-mix(in srgb, var(--qv-edge-cool, #5578ee) 22%, transparent) 360deg
   );
 }
 
 html[data-motion="gentle"] body.room-theme:not(.collection-page) :is(
-  .paper:not(.collection-home):not(details),
+  .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
   .toolbar:not(.collection-toolbar):not(.resource-toolbar),
   .board,
   .ai-target-panel,
@@ -7288,16 +7283,16 @@ html[data-motion="gentle"] body.room-theme:not(.collection-page) :is(
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .folds > .fold.on,
-  #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-  #char-aux-dock > details[open],
-  #lore-aux-dock > details[open],
   .persona-preview,
   .persona-heading
 )::after,
+html[data-motion="gentle"] body.room-theme:not(.collection-page) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+html[data-motion="gentle"] body.room-theme:not(.collection-page) #char-aux-dock > details[open]::after,
+html[data-motion="gentle"] body.room-theme:not(.collection-page) #lore-aux-dock > details[open]::after,
 html[data-motion="gentle"] body.room-theme [data-copilot-scope]::after,
 html[data-motion="gentle"] body.room-theme .nav .nav-foot::after {
   animation-duration: calc(11.5s * var(--qv-speed-mult, 1));
-  opacity: calc(0.5 * var(--qv-flow-alpha, 0.52));
+  opacity: calc(0.54 * var(--qv-flow-alpha, 0.52));
 }
 
 /* --- 24.2 Theme Workshop Overhaul (URL Input Fix, Cohesive Cards & Preview) --- */
@@ -8278,14 +8273,14 @@ html[data-motion="off"] :is(
   .qv-theme-preview-pane,
   .theme-workshop > .theme-connection,
   .folds > .fold.on,
-  #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-  #char-aux-dock > details[open],
-  #lore-aux-dock > details[open],
   .persona-preview,
   .persona-heading,
   [data-copilot-scope],
   .nav .nav-foot
-)::after {
+)::after,
+html[data-motion="off"] #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+html[data-motion="off"] #char-aux-dock > details[open]::after,
+html[data-motion="off"] #lore-aux-dock > details[open]::after {
   animation: none !important;
   opacity: 0 !important;
 }
@@ -8305,14 +8300,14 @@ html[data-motion="off"] :is(
     .qv-theme-preview-pane,
     .theme-workshop > .theme-connection,
     .folds > .fold.on,
-    #stage[data-route="lore"] [data-story-editor].story-rule-panel,
-    #char-aux-dock > details[open],
-    #lore-aux-dock > details[open],
     .persona-preview,
     .persona-heading,
     [data-copilot-scope],
     .nav .nav-foot
-  )::after {
+  )::after,
+  #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+  #char-aux-dock > details[open]::after,
+  #lore-aux-dock > details[open]::after {
     animation: none !important;
   }
 }

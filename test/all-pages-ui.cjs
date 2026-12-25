@@ -32,7 +32,9 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
       await api.sendCommand('CSS.enable');
       const {root} = await api.sendCommand('DOM.getDocument');
       const tag = lang === 'zh' ? 'small' : 'span';
-      for (const container of ['#title .qc-title-pair', '[data-nav=personas] .nav-caption', '.nav-tools > summary .nav-caption', '.workspace-folders > summary .nav-caption']) {
+      const containers = ['#title .qc-title-pair', '[data-nav=personas] .nav-caption', '.nav-tools > summary .nav-caption'];
+      if (lang === 'en') containers.push('.workspace-folders > summary .nav-caption');
+      for (const container of containers) {
         const selector = container + ' > ' + tag + '[lang=en]';
         const {nodeId} = await api.sendCommand('DOM.querySelector', {nodeId:root.nodeId, selector});
         assert.ok(nodeId, selector);
@@ -41,6 +43,8 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
           lang + ' renders English lettering with the bundled Yellowtail face on ' + container);
       }
       if (lang === 'zh') {
+        const {nodeId: folderSubId} = await api.sendCommand('DOM.querySelector', {nodeId:root.nodeId, selector:'.workspace-folders > summary .nav-caption > small'});
+        assert.equal(folderSubId, 0, 'zh omits English subtitle on Local folders');
         const {nodeId} = await api.sendCommand('DOM.querySelector', {nodeId:root.nodeId, selector:'#title .qc-title-pair > span:lang(zh)'});
         assert.ok(nodeId, 'Chinese page title node');
         const {fonts} = await api.sendCommand('CSS.getPlatformFontsForNode', {nodeId});
@@ -223,8 +227,9 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     }
     for (const {key,expected,lines,words} of result.captions) {
       const where=lang+' '+key;
+      const expectSub = lang === 'zh' && key !== 'folders';
       assert.deepEqual(lines.map(([tag,language]) => [tag,language]),
-        lang === 'zh' ? [['span','zh'],['small','en']] : [['span',lang]], where);
+        expectSub ? [['span','zh'],['small','en']] : [['span',lang]], where);
       assert.equal(words,lines.map(line => line[2]).join('').replace(/\s/g,''), where+' has only the requested text');
       assert.equal(lines[0][2],expected,where+' uses its localized title');
       for (const [,language,,face] of lines) if (language === 'en') assert.equal(face,'Yellowtail',where+' script lettering');
@@ -233,7 +238,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
         assert.match(text,/[A-Za-z]/,where);
         assert.doesNotMatch(text,/\p{Script=Han}|\w+\.\w+/u,where);
         english.set(key,text);
-      } else if (lang === 'zh') assert.equal(lines[1][2],english.get(key),where+' uses the English interface title');
+      } else if (expectSub) assert.equal(lines[1][2],english.get(key),where+' uses the English interface title');
     }
     if (lang === 'en' || lang === 'zh') await checkScriptFace(lang);
   }
@@ -253,6 +258,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   });
   assert.ok(dimensions.actions && dimensions.width > 0 && dimensions.content <= dimensions.width + 2, JSON.stringify(dimensions));
   win.setContentSize(1280, 860);
+  await wait(() => window.innerWidth >= 1200, 'desktop viewport restored');
   let imageMotion;
   await withDebugger(async api => {
     const prev = await run(() => TAI18n.load().motion || 'full');
@@ -284,5 +290,61 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   assert.ok(imageMotion.full.dur > 0 && imageMotion.gentleDur > imageMotion.full.dur, 'gentle motion slows image studio entrance: ' + JSON.stringify(imageMotion));
   assert.equal(imageMotion.offName, 'none', 'off motion disables image studio entrance animation');
   assert.equal(imageMotion.reducedName, 'none', 'OS reduced motion disables image studio entrance animation');
+  // Verify T1 framed topbar alignment, monospace studio heading and 9-preset noir-couture luxury backplate live in Electron.
+  const frontendCheck = await run(async () => {
+    const prevLang = TAI18n.load().lang;
+    TAI18n.save({lang: 'zh'});
+    TAI18n.apply();
+    TAUI.go('studio');
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const topEl = document.querySelector('.top');
+    const topCss = getComputedStyle(topEl);
+    const pairCss = getComputedStyle(document.querySelector('.top h1.qc-page-title .qc-title-pair'));
+    const zhBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > span').getBoundingClientRect();
+    const enBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > small').getBoundingClientRect();
+    const toggleBox = document.querySelector('.top [data-workspace=sidebar]').getBoundingClientRect();
+    const searchBox = document.querySelector('.top #search').getBoundingClientRect();
+    const studioH2 = document.querySelector('.ws-studio-heading h2');
+    const studioFont = studioH2 ? getComputedStyle(studioH2).fontFamily : '';
+    const theme = TAUI.ensureTheme();
+    const prevUseRooms = theme.useRoomPalette;
+    const prevVars = {...theme.vars};
+    const noir = TARoomTheme.presets.find(p => p.id === 'noir-couture');
+    theme.useRoomPalette = false;
+    Object.assign(theme.vars, noir.vars);
+    TAUI.applyTheme();
+    const noirPresetAttr = document.body.dataset.themePreset;
+    const noirMainBg = getComputedStyle(document.querySelector('.main')).backgroundImage;
+    const noirNavBg = getComputedStyle(document.querySelector('.nav')).backgroundImage;
+    const noirEdgeMid = getComputedStyle(document.body).getPropertyValue('--qv-edge-mid').trim();
+    const noirAfterBg = getComputedStyle(topEl, '::after').backgroundImage;
+    theme.useRoomPalette = prevUseRooms;
+    theme.vars = prevVars;
+    TAUI.applyTheme();
+    TAI18n.save({lang: prevLang});
+    TAI18n.apply();
+    return {
+      topRadius: parseFloat(topCss.borderTopLeftRadius),
+      topOverflow: topCss.overflow,
+      topHeight: Math.round(topEl.getBoundingClientRect().height),
+      pairDir: pairCss.flexDirection,
+      enRightOfZh: enBox.left >= zhBox.right - 2,
+      centerDeltaToggle: Math.abs((zhBox.top + zhBox.bottom) / 2 - (toggleBox.top + toggleBox.bottom) / 2),
+      centerDeltaSearch: Math.abs((zhBox.top + zhBox.bottom) / 2 - (searchBox.top + searchBox.bottom) / 2),
+      studioFont,
+      noirPresetAttr,
+      noirMainHasSvg: noirMainBg.includes('data:image/svg+xml'),
+      noirNavHasSvg: noirNavBg.includes('data:image/svg+xml'),
+      noirEdgeMid,
+      noirAfterHasConic: noirAfterBg.includes('conic-gradient'),
+    };
+  });
+  assert.ok(frontendCheck.topRadius >= 8 && frontendCheck.topOverflow === 'visible' && frontendCheck.topHeight <= 68, 'T1 framed topbar bounds: ' + JSON.stringify(frontendCheck));
+  assert.equal(frontendCheck.pairDir, 'row', 'topbar title pair lays out horizontally');
+  assert.ok(frontendCheck.enRightOfZh && frontendCheck.centerDeltaToggle <= 8 && frontendCheck.centerDeltaSearch <= 8, 'topbar title aligns with collapse button and search bar: ' + JSON.stringify(frontendCheck));
+  assert.match(frontendCheck.studioFont, /Mono|Consolas|monospace/i, 'studio heading uses monospace stack: ' + frontendCheck.studioFont);
+  assert.equal(frontendCheck.noirPresetAttr, 'noir-couture');
+  assert.ok(frontendCheck.noirMainHasSvg && frontendCheck.noirNavHasSvg && frontendCheck.noirAfterHasConic, 'noir-couture applies global backplate and T1 shimmer: ' + JSON.stringify(frontendCheck));
+  assert.equal(frontendCheck.noirEdgeMid, '#b98eff');
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

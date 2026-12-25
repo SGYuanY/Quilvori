@@ -8,11 +8,20 @@
 body.room-theme:not(.st-imported-theme) {
   --sc-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --sc-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --sc-gold: color-mix(in srgb, var(--brass, #d6b680) 76%, var(--qv-glow-gold, #ffd479));
-  --sc-gold-hi: color-mix(in srgb, var(--qv-glow-gold, #ffd479) 70%, #fff7e2);
-  --sc-gold-line: color-mix(in srgb, var(--sc-gold) 36%, var(--line));
-  --sc-accent-2: color-mix(in srgb, var(--brass, #87c0ff) 52%, #e8efff);
-  --sc-ridge: rgba(255, 255, 255, 0.17);
+  --qv-edge-cool: #7ea6ff;
+  --qv-edge-mid: #b98eff;
+  --qv-edge-warm: #f28ec8;
+  --qv-glow-cool: var(--qv-edge-cool);
+  --qv-glow-violet: var(--qv-edge-mid);
+  --qv-glow-rose: var(--qv-edge-warm);
+  --qv-glow-gold: var(--qv-edge-mid);
+  --qv-glow-aqua: var(--qv-edge-cool);
+  --sc-info: #62cfc0;
+  --sc-gold: color-mix(in srgb, var(--qv-edge-mid) 78%, var(--brass, #c7b6ff));
+  --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 52%, color-mix(in srgb, var(--qv-edge-mid) 62%, #ffffff));
+  --sc-gold-line: color-mix(in srgb, var(--qv-edge-mid) 34%, var(--line));
+  --sc-accent-2: color-mix(in srgb, var(--qv-edge-cool) 62%, #eef2ff);
+  --sc-ridge: rgba(255, 255, 255, 0.16);
   --sc-ridge-soft: rgba(255, 255, 255, 0.09);
   --sc-plate-hi: color-mix(in srgb, var(--paper-2, var(--paper)) 90%, #ffffff 10%);
   --sc-plate-mid: color-mix(in srgb, var(--paper) 95%, var(--paper-2, var(--paper)) 5%);
@@ -29,18 +38,26 @@ body.room-theme:not(.st-imported-theme) {
   --sc-btn-inset-lo: rgba(0, 0, 0, 0.14);
   --sc-shadow-plate: 0 18px 40px -14px rgba(3, 5, 16, 0.56), 0 4px 12px rgba(3, 5, 16, 0.24);
   --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
-  --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 232, 180, 0.14);
+  --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.54), inset 0 1px 0 color-mix(in srgb, var(--qv-edge-warm) 18%, rgba(255, 255, 255, 0.1));
   --sc-mat-outer: color-mix(in srgb, var(--lacquer, #0b0e1a) 32%, transparent);
-  --sc-mat-line: color-mix(in srgb, var(--sc-gold) 15%, transparent);
-  --sc-lattice-a: color-mix(in srgb, var(--sc-gold) 4.4%, transparent);
-  --sc-lattice-b: color-mix(in srgb, var(--brass, #7da6ff) 3.4%, transparent);
-  --sc-grid-line: color-mix(in srgb, var(--sc-gold) 6%, transparent);
-  --sc-arc-gold: color-mix(in srgb, var(--sc-gold) 13%, transparent);
-  --sc-arc-accent: color-mix(in srgb, var(--brass, #7da6ff) 11%, transparent);
-  --sc-arc-aqua: color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 11%, transparent);
+  --sc-mat-line: color-mix(in srgb, var(--qv-edge-mid) 16%, transparent);
+  --sc-lattice-a: color-mix(in srgb, var(--qv-edge-mid) 3.8%, transparent);
+  --sc-lattice-b: color-mix(in srgb, var(--qv-edge-cool) 3%, transparent);
+  --sc-grid-line: color-mix(in srgb, var(--qv-edge-mid) 6%, transparent);
+  --sc-arc-gold: color-mix(in srgb, var(--qv-edge-mid) 13%, transparent);
+  --sc-arc-accent: color-mix(in srgb, var(--qv-edge-cool) 11%, transparent);
+  --sc-arc-aqua: color-mix(in srgb, var(--qv-edge-warm) 11%, transparent);
   --sc-vignette: rgba(3, 5, 14, 0.44);
   --sc-corner-opacity: 0.64;
   --sc-crest-opacity: 0.72;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M-6 22L22 -6M0 44L44 0M22 50L50 22' fill='none' stroke='%23000000' stroke-opacity='0.44' stroke-width='1.5'/%3E%3Cpath d='M-4 22L22 -4M2 44L44 2M24 50L50 24' fill='none' stroke='%23ffffff' stroke-opacity='0.11' stroke-width='0.85'/%3E%3Cpath d='M22 0L44 22L22 44L0 22Z' fill='none' stroke='%23ffffff' stroke-opacity='0.075' stroke-width='0.7'/%3E%3C/svg%3E");
+  --qv-backplate-size: 44px 44px;
+  --qv-backplate-sheen:
+    radial-gradient(62% 52% at 14% 6%, color-mix(in srgb, var(--qv-edge-mid) 15%, transparent), transparent 65%),
+    radial-gradient(50% 45% at 88% 92%, color-mix(in srgb, var(--qv-edge-warm) 10%, transparent), transparent 66%);
+  --qv-nav-sheen:
+    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--qv-edge-mid) 14%, transparent), transparent 72%),
+    radial-gradient(110% 36% at 84% 96%, color-mix(in srgb, var(--qv-edge-cool) 10%, transparent), transparent 72%);
   --sc-grain-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIj48ZmlsdGVyIGlkPSJuIj48ZmVUdXJidWxlbmNlIHR5cGU9ImZyYWN0YWxOb2lzZSIgYmFzZUZyZXF1ZW5jeT0iMC44NiIgbnVtT2N0YXZlcz0iMyIgc3RpdGNoVGlsZXM9InN0aXRjaCIvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiBmaWx0ZXI9InVybCgjbikiIG9wYWNpdHk9IjAuMDQyIi8+PC9zdmc+");
   --sc-watermark-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZThjNDdhIiBzdHJva2Utd2lkdGg9IjEuMiIgb3BhY2l0eT0iMC4xNiI+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNSIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjQxIiBvcGFjaXR5PSIwLjU4Ii8+PHBhdGggZD0iTTY0IDE1IEw2OCAyNyBMNjQgMzMgTDYwIDI3IFoiIGZpbGw9IiNlOGM0N2EiIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik00MCA4NCBDNTQgNjggNzIgNTIgODggMzggTTUyIDU0IEw2MiA1NiBNNDYgNjYgTDU4IDY4IE03MiA0NCBMODAgNDIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yNCA2NCBIMzggTTkwIDY0IEgxMDQgTTY0IDkyIFYxMDYiIG9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==");
   --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNlOGUyZjgiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
@@ -53,10 +70,14 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --ink-soft: color-mix(in srgb, var(--brass, #6d47c2) 52%, #433d5a);
   --muted: color-mix(in srgb, var(--brass, #6d47c2) 46%, #5f5976);
   --line: color-mix(in srgb, var(--brass, #6d47c2) 15%, rgba(64, 52, 92, 0.11));
-  --sc-gold: color-mix(in srgb, var(--brass, #6d47c2) 70%, #b88834);
-  --sc-gold-hi: color-mix(in srgb, var(--brass, #6d47c2) 52%, #deb664);
-  --sc-gold-line: color-mix(in srgb, var(--brass, #6d47c2) 28%, var(--line));
-  --sc-accent-2: color-mix(in srgb, var(--brass, #6d47c2) 72%, #b999f0);
+  --qv-edge-cool: #5578ee;
+  --qv-edge-mid: #744fd0;
+  --qv-edge-warm: #d46aae;
+  --sc-info: #157d72;
+  --sc-gold: color-mix(in srgb, var(--qv-edge-mid) 78%, var(--brass, #6d47c2));
+  --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 55%, var(--qv-edge-mid));
+  --sc-gold-line: color-mix(in srgb, var(--qv-edge-mid) 28%, var(--line));
+  --sc-accent-2: color-mix(in srgb, var(--qv-edge-cool) 72%, #b999f0);
   --sc-ridge: rgba(255, 255, 255, 0.96);
   --sc-ridge-soft: rgba(255, 255, 255, 0.84);
   --sc-plate-hi: #ffffff;
@@ -77,89 +98,234 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
   --sc-shadow-dock: inset 0 5px 12px -9px color-mix(in srgb, var(--brass, #6d47c2) 14%, rgba(42, 34, 68, 0.10)), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --sc-mat-outer: color-mix(in srgb, var(--sc-gold) 4.5%, transparent);
   --sc-mat-line: color-mix(in srgb, var(--sc-gold) 18%, transparent);
-  --sc-lattice-a: color-mix(in srgb, var(--sc-gold) 4.2%, transparent);
-  --sc-lattice-b: color-mix(in srgb, var(--brass, #6d47c2) 3%, transparent);
+  --sc-lattice-a: color-mix(in srgb, var(--sc-gold) 3.8%, transparent);
+  --sc-lattice-b: color-mix(in srgb, var(--qv-edge-cool) 2.8%, transparent);
   --sc-grid-line: color-mix(in srgb, var(--sc-gold) 6.5%, transparent);
-  --sc-arc-gold: color-mix(in srgb, var(--sc-gold) 13%, transparent);
-  --sc-arc-accent: color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
-  --sc-arc-aqua: color-mix(in srgb, #157d72 10%, transparent);
-  --sc-vignette: rgba(58, 44, 84, 0.06);
+  --sc-arc-gold: color-mix(in srgb, var(--qv-edge-mid) 12%, transparent);
+  --sc-arc-accent: color-mix(in srgb, var(--qv-edge-cool) 10%, transparent);
+  --sc-arc-aqua: color-mix(in srgb, var(--qv-edge-warm) 10%, transparent);
+  --sc-vignette: rgba(58, 44, 84, 0.055);
   --sc-corner-opacity: 0.56;
   --sc-crest-opacity: 0.66;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M-6 22L22 -6M0 44L44 0M22 50L50 22' fill='none' stroke='%23282040' stroke-opacity='0.085' stroke-width='1.2'/%3E%3Cpath d='M-4 22L22 -4M2 44L44 2M24 50L50 24' fill='none' stroke='%23ffffff' stroke-opacity='0.74' stroke-width='0.9'/%3E%3C/svg%3E");
+  --qv-backplate-size: 44px 44px;
+  --qv-backplate-sheen:
+    radial-gradient(62% 52% at 12% 8%, color-mix(in srgb, var(--qv-edge-mid) 10%, transparent), transparent 64%),
+    radial-gradient(50% 44% at 90% 92%, color-mix(in srgb, var(--qv-edge-warm) 8%, transparent), transparent 66%);
+  --qv-nav-sheen:
+    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--qv-edge-mid) 11%, transparent), transparent 72%);
   --sc-watermark-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOWE2YzI3IiBzdHJva2Utd2lkdGg9IjEuMiIgb3BhY2l0eT0iMC4xNSI+PGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNSIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjQxIiBvcGFjaXR5PSIwLjU4Ii8+PHBhdGggZD0iTTY0IDE1IEw2OCAyNyBMNjQgMzMgTDYwIDI3IFoiIGZpbGw9IiM5YTZjMjciIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik00MCA4NCBDNTQgNjggNzIgNTIgODggMzggTTUyIDU0IEw2MiA1NiBNNDYgNjYgTDU4IDY4IE03MiA0NCBMODAgNDIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yNCA2NCBIMzggTTkwIDY0IEgxMDQgTTY0IDkyIFYxMDYiIG9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==");
   --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM0NTUwNzMiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
 }
 
 /* ==========================================================================
-   1. Layer L0 — Rich Atmospheric Archival Canvas & Tactile Desk Backplate
+   0B. Nine Haute-Couture Embossed Backplates & Analogous (±28°) Edge Shimmer
    ========================================================================== */
-body.room-theme:not(.st-imported-theme):not(.collection-page) .main {
+
+/* Preserve celebratory full-spectrum palette inside the startup splash overlay */
+.qv-boot-splash {
+  --qv-glow-gold: #ffd479;
+  --qv-glow-rose: #ff9ec4;
+  --qv-glow-violet: #c79cff;
+  --qv-glow-aqua: #70e0d2;
+}
+
+/* 1. 极夜黑曜 (noir-couture) — Matelassé Quilted Lambskin + Blue↔Violet↔Pink */
+body.room-theme[data-theme-preset="noir-couture"]:not(.st-imported-theme) {
+  --qv-edge-cool: #7ea6ff;
+  --qv-edge-mid: #b98eff;
+  --qv-edge-warm: #f28ec8;
+  --sc-plate-hi: #1c1c25;
+  --sc-plate-mid: #131318;
+  --sc-plate-lo: #0d0d12;
+  --sc-well: #09090d;
+  --sc-well-deep: #050508;
+  --sc-dock: #101016;
+  --sc-dock-deep: #08080c;
+  --sc-sill: #030305;
+  --sc-vignette: rgba(0, 0, 0, 0.56);
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52' viewBox='0 0 52 52'%3E%3Cpath d='M0 26L26 0L52 26L26 52Z' fill='none' stroke='%23000000' stroke-opacity='0.88' stroke-width='2.4'/%3E%3Cpath d='M1 26L26 1L51 26L26 51Z' fill='none' stroke='%23ffffff' stroke-opacity='0.14' stroke-width='0.95'/%3E%3Cpath d='M26 -2V4M23 1H29M26 48V54M-2 26H4M48 26H54' fill='none' stroke='%23d8ccff' stroke-opacity='0.2' stroke-width='1' stroke-linecap='round'/%3E%3Ccircle cx='26' cy='0' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='0' cy='26' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='52' cy='26' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3Ccircle cx='26' cy='52' r='1.25' fill='%23d8ccff' fill-opacity='0.25'/%3E%3C/svg%3E");
+  --qv-backplate-size: 52px 52px;
+  --qv-backplate-sheen:
+    radial-gradient(62% 52% at 14% 6%, rgba(160, 132, 255, 0.13), transparent 65%),
+    radial-gradient(50% 45% at 88% 92%, rgba(242, 142, 200, 0.08), transparent 65%);
+  --qv-nav-sheen:
+    radial-gradient(120% 38% at 22% 0%, rgba(160, 132, 255, 0.12), transparent 72%),
+    radial-gradient(110% 34% at 82% 96%, rgba(126, 166, 255, 0.08), transparent 72%);
+}
+
+/* 2. 星夜紫金 (starlight-amethyst) — Astral Jacquard + Blue↔Violet↔Pink */
+body.room-theme[data-theme-preset="starlight-amethyst"]:not(.st-imported-theme) {
+  --qv-edge-cool: #7ca4ff;
+  --qv-edge-mid: #be92ff;
+  --qv-edge-warm: #f593cc;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cpath d='M0 32L32 0L64 32L32 64Z' fill='none' stroke='%23060512' stroke-opacity='0.6' stroke-width='1.35'/%3E%3Cpath d='M6 32L32 6L58 32L32 58Z' fill='none' stroke='%23cfaaff' stroke-opacity='0.19' stroke-width='0.85' stroke-dasharray='2 3'/%3E%3Cpath d='M32 23L34.4 29.6L41 32L34.4 34.4L32 41L29.6 34.4L23 32L29.6 29.6Z' fill='%23dabcff' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='0' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='64' cy='0' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='0' cy='64' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3Ccircle cx='64' cy='64' r='1.5' fill='%23cfaaff' fill-opacity='0.18'/%3E%3C/svg%3E");
+  --qv-backplate-size: 64px 64px;
+  --qv-backplate-sheen:
+    radial-gradient(65% 50% at 12% 4%, rgba(185, 142, 255, 0.17), transparent 64%),
+    radial-gradient(52% 46% at 88% 94%, rgba(245, 147, 204, 0.11), transparent 66%);
+}
+
+/* 3. 月白霜雪 (ivory-frost) — Ivory Bouclé Couture Tweed + Cornflower↔Amethyst↔Rose */
+body.room-theme[data-theme-preset="ivory-frost"]:not(.st-imported-theme) {
+  --qv-edge-cool: #5578ee;
+  --qv-edge-mid: #744fd0;
+  --qv-edge-warm: #d46aae;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'%3E%3Cpath d='M0 6H40M0 16H40M0 26H40M0 36H40' fill='none' stroke='%236d47c2' stroke-opacity='0.125' stroke-width='1.2' stroke-dasharray='7 3 2 3'/%3E%3Cpath d='M6 0V40M16 0V40M26 0V40M36 0V40' fill='none' stroke='%238866cc' stroke-opacity='0.095' stroke-width='1.2' stroke-dasharray='5 4 3 3'/%3E%3Cpath d='M0 11H40M0 31H40M11 0V40M31 0V40' fill='none' stroke='%23ffffff' stroke-opacity='0.78' stroke-width='0.8'/%3E%3Crect x='5' y='15' width='3' height='2' fill='%236d47c2' fill-opacity='0.13'/%3E%3Crect x='25' y='35' width='3' height='2' fill='%238866cc' fill-opacity='0.12'/%3E%3C/svg%3E");
+  --qv-backplate-size: 40px 40px;
+  --qv-backplate-sheen:
+    radial-gradient(62% 52% at 12% 8%, rgba(123, 82, 212, 0.10), transparent 64%),
+    radial-gradient(50% 44% at 90% 92%, rgba(216, 109, 176, 0.08), transparent 66%);
+}
+
+/* 4. 翡玉秘境 (jade-mist) — Emerald Herringbone Velvet + Teal↔Jade↔Bamboo (±28°) */
+body.room-theme[data-theme-preset="jade-mist"]:not(.st-imported-theme) {
+  --qv-edge-cool: #4cc9d8;
+  --qv-edge-mid: #6ce0bc;
+  --qv-edge-warm: #9ce8b8;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'%3E%3Cpath d='M0 12L12 0L24 12L36 0L48 12' fill='none' stroke='%23040c0b' stroke-opacity='0.64' stroke-width='1.9'/%3E%3Cpath d='M0 13.5L12 1.5L24 13.5L36 1.5L48 13.5' fill='none' stroke='%2372e0bf' stroke-opacity='0.17' stroke-width='0.95'/%3E%3Cpath d='M0 24L12 12L24 24L36 12L48 24' fill='none' stroke='%2372e0bf' stroke-opacity='0.11' stroke-width='0.8'/%3E%3C/svg%3E");
+  --qv-backplate-size: 48px 24px;
+  --qv-backplate-sheen:
+    radial-gradient(60% 50% at 15% 8%, rgba(108, 224, 188, 0.15), transparent 64%),
+    radial-gradient(50% 44% at 86% 90%, rgba(76, 201, 216, 0.10), transparent 64%);
+}
+
+/* 5. 绯樱暮霞 (sakura-dusk) — Parisian Velvet Damask + Lilac↔Sakura↔Blush (±28°) */
+body.room-theme[data-theme-preset="sakura-dusk"]:not(.st-imported-theme) {
+  --qv-edge-cool: #c892f5;
+  --qv-edge-mid: #f79ec0;
+  --qv-edge-warm: #ffbfd4;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M28 0C36 14 42 20 56 28C42 36 36 42 28 56C20 42 14 36 0 28C14 20 20 14 28 0Z' fill='none' stroke='%230e0510' stroke-opacity='0.62' stroke-width='1.5'/%3E%3Cpath d='M28 8C33 17 39 23 48 28C39 33 33 39 28 48C23 39 17 33 8 28C17 23 23 17 28 8Z' fill='none' stroke='%23f79ec0' stroke-opacity='0.185' stroke-width='0.9'/%3E%3Ccircle cx='28' cy='28' r='3.5' fill='none' stroke='%23f79ec0' stroke-opacity='0.19' stroke-width='0.9'/%3E%3C/svg%3E");
+  --qv-backplate-size: 56px 56px;
+  --qv-backplate-sheen:
+    radial-gradient(62% 50% at 16% 6%, rgba(247, 158, 192, 0.15), transparent 65%),
+    radial-gradient(48% 44% at 88% 92%, rgba(200, 146, 245, 0.10), transparent 65%);
+}
+
+/* 6. 曜石琥珀 (obsidian-amber) — Saffiano Crosshatch Saddle Leather + Champagne↔Amber↔Bronze (±28°) */
+body.room-theme[data-theme-preset="obsidian-amber"]:not(.st-imported-theme) {
+  --qv-edge-cool: #fae0a8;
+  --qv-edge-mid: #f0c272;
+  --qv-edge-warm: #d69854;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Cpath d='M-4 8L40 24M-4 20L40 36M-4 -4L40 12' fill='none' stroke='%230a0603' stroke-opacity='0.58' stroke-width='1.15'/%3E%3Cpath d='M8 -4L24 40M20 -4L36 40M-4 -4L12 40' fill='none' stroke='%23f0c272' stroke-opacity='0.155' stroke-width='0.85'/%3E%3Crect x='1' y='1' width='34' height='34' fill='none' stroke='%23f0c272' stroke-opacity='0.085' stroke-width='0.65'/%3E%3C/svg%3E");
+  --qv-backplate-size: 36px 36px;
+  --qv-backplate-sheen:
+    radial-gradient(60% 50% at 16% 8%, rgba(240, 194, 114, 0.14), transparent 65%),
+    radial-gradient(48% 42% at 88% 92%, rgba(214, 152, 84, 0.09), transparent 65%);
+}
+
+/* 7. 天青瓷白 (porcelain-sky) — French Porcelain Satin Stripe + Indigo↔Azure↔Ice (±28°) */
+body.room-theme[data-theme-preset="porcelain-sky"]:not(.st-imported-theme) {
+  --qv-edge-cool: #5f74d8;
+  --qv-edge-mid: #286eb0;
+  --qv-edge-warm: #369cc6;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Crect x='0' y='0' width='16' height='36' fill='%23286eb0' fill-opacity='0.052'/%3E%3Cpath d='M16 0V36M18 0V36M34 0V36' fill='none' stroke='%23286eb0' stroke-opacity='0.145' stroke-width='0.9'/%3E%3Cpath d='M0 18L16 2M0 36L16 20' fill='none' stroke='%23286eb0' stroke-opacity='0.09' stroke-width='0.65'/%3E%3C/svg%3E");
+  --qv-backplate-size: 36px 36px;
+  --qv-backplate-sheen:
+    radial-gradient(60% 48% at 14% 6%, rgba(40, 110, 176, 0.10), transparent 64%),
+    radial-gradient(48% 44% at 90% 92%, rgba(54, 156, 198, 0.08), transparent 66%);
+}
+
+/* 8. 苍穹海盐 (abyss-sapphire) — Geneva Guilloché Wave + Periwinkle↔Sapphire↔Glacier (±28°) */
+body.room-theme[data-theme-preset="abyss-sapphire"]:not(.st-imported-theme) {
+  --qv-edge-cool: #9298ff;
+  --qv-edge-mid: #82beff;
+  --qv-edge-warm: #76d6f5;
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='28' viewBox='0 0 56 28'%3E%3Cpath d='M0 14Q14 2 28 14T56 14' fill='none' stroke='%23040916' stroke-opacity='0.6' stroke-width='1.5'/%3E%3Cpath d='M0 15.5Q14 3.5 28 15.5T56 15.5' fill='none' stroke='%2382beff' stroke-opacity='0.18' stroke-width='0.9'/%3E%3Cpath d='M0 14Q14 26 28 14T56 14' fill='none' stroke='%2382beff' stroke-opacity='0.125' stroke-width='0.85'/%3E%3C/svg%3E");
+  --qv-backplate-size: 56px 28px;
+  --qv-backplate-sheen:
+    radial-gradient(64% 50% at 12% 6%, rgba(130, 190, 255, 0.16), transparent 65%),
+    radial-gradient(50% 44% at 88% 92%, rgba(146, 152, 255, 0.10), transparent 65%);
+}
+
+/* 9. 分区流彩 (room-auto) — Atelier Marquetry + Per-Room ±28° Analogous Stops */
+body.room-theme[data-theme-preset="room-auto"]:not(.st-imported-theme) {
+  --qv-backplate-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Crect x='6' y='6' width='44' height='44' fill='none' stroke='%23050410' stroke-opacity='0.52' stroke-width='1.2'/%3E%3Cpath d='M28 0L56 28L28 56L0 28Z' fill='none' stroke='%23ffffff' stroke-opacity='0.13' stroke-width='0.95'/%3E%3Cpath d='M28 18L38 28L28 38L18 28Z' fill='none' stroke='%23ffffff' stroke-opacity='0.105' stroke-width='0.8'/%3E%3C/svg%3E");
+  --qv-backplate-size: 56px 56px;
+}
+body.room-theme[data-theme-preset="room-auto"][data-room="collection"]:not(.st-imported-theme) { --qv-edge-cool: #7ea6ff; --qv-edge-mid: #c49cff; --qv-edge-warm: #f494cc; }
+body.room-theme[data-theme-preset="room-auto"][data-room="studio"]:not(.st-imported-theme) { --qv-edge-cool: #949cff; --qv-edge-mid: #87c0ff; --qv-edge-warm: #79daf5; }
+body.room-theme[data-theme-preset="room-auto"][data-room="portrait"]:not(.st-imported-theme) { --qv-edge-cool: #c892f5; --qv-edge-mid: #f79ec0; --qv-edge-warm: #ffbfd4; }
+body.room-theme[data-theme-preset="room-auto"][data-room="atlas"]:not(.st-imported-theme) { --qv-edge-cool: #4ccad8; --qv-edge-mid: #72e0bf; --qv-edge-warm: #9fe8bc; }
+body.room-theme[data-theme-preset="room-auto"][data-room="manuscript"]:not(.st-imported-theme) { --qv-edge-cool: #fae0a8; --qv-edge-mid: #f0c378; --qv-edge-warm: #d99c58; }
+body.room-theme[data-theme-preset="room-auto"][data-room="structure"]:not(.st-imported-theme) { --qv-edge-cool: #7da8f8; --qv-edge-mid: #72d2ec; --qv-edge-warm: #7be3d2; }
+body.room-theme[data-theme-preset="room-auto"][data-room="reading"]:not(.st-imported-theme) { --qv-edge-cool: #f092b4; --qv-edge-mid: #f0ad98; --qv-edge-warm: #f5cc9a; }
+body.room-theme[data-theme-preset="room-auto"][data-room="narrative"]:not(.st-imported-theme) { --qv-edge-cool: #959cff; --qv-edge-mid: #db9ef0; --qv-edge-warm: #f79ac9; }
+body.room-theme[data-theme-preset="room-auto"][data-room="art"]:not(.st-imported-theme) { --qv-edge-cool: #b698f8; --qv-edge-mid: #eb9fd8; --qv-edge-warm: #f9a8c4; }
+body.room-theme[data-theme-preset="room-auto"][data-room="utility"]:not(.st-imported-theme) { --qv-edge-cool: #96a2ff; --qv-edge-mid: #95c4f5; --qv-edge-warm: #82daf2; }
+
+/* Custom user palettes derive exact ±28° analogous shimmer around the chosen accent */
+@supports (color: oklch(from red l c h)) {
+  body.room-theme[data-theme-preset="custom"]:not(.st-imported-theme) {
+    --qv-edge-cool: oklch(from var(--brass) l c calc(h - 28));
+    --qv-edge-mid: var(--brass);
+    --qv-edge-warm: oklch(from var(--brass) l c calc(h + 28));
+  }
+}
+
+/* ==========================================================================
+   1. Layer L0 — Global Haute-Couture Embossed Backplate Canvas (.main & .nav)
+   ========================================================================== */
+body.room-theme:not(.st-imported-theme) .main {
   background-color: var(--bg);
   background-image:
     var(--sc-grain-url),
-    radial-gradient(circle at 90% 14%, transparent 118px, var(--sc-arc-gold) 119px, transparent 120.5px),
-    radial-gradient(circle at 90% 14%, transparent 184px, var(--sc-arc-accent) 185px, transparent 186.5px),
-    radial-gradient(circle at 10% 88%, transparent 132px, var(--sc-arc-aqua) 133px, transparent 134.5px),
-    linear-gradient(to right, var(--sc-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--sc-grid-line) 1px, transparent 1px),
-    radial-gradient(64% 52% at 8% -2%, color-mix(in srgb, var(--brass, #7da6ff) 22%, transparent), transparent 64%),
-    radial-gradient(52% 48% at 94% 8%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 15%, transparent), transparent 62%),
-    radial-gradient(66% 52% at 50% 106%, color-mix(in srgb, var(--sc-gold) 14%, transparent), transparent 66%),
+    var(--qv-backplate-pattern),
+    var(--qv-backplate-sheen),
     radial-gradient(120% 100% at 50% 50%, transparent 50%, var(--sc-vignette) 100%),
     linear-gradient(166deg, var(--bg), color-mix(in srgb, var(--lacquer, var(--bg)) 78%, var(--bg)));
   background-size:
     120px 120px,
-    100% 100%,
-    100% 100%,
-    100% 100%,
-    36px 36px,
-    36px 36px,
-    100% 100%,
-    100% 100%,
+    var(--qv-backplate-size, 48px 48px),
     100% 100%,
     100% 100%,
     100% 100%;
-  background-repeat: repeat, no-repeat, no-repeat, no-repeat, repeat, repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
-}
-
-body.room-theme.collection-page:not(.st-imported-theme) .main {
-  background-image:
-    var(--sc-grain-url),
-    radial-gradient(circle at 92% 12%, transparent 128px, var(--sc-arc-gold) 129px, transparent 130.5px),
-    radial-gradient(circle at 8% 90%, transparent 140px, var(--sc-arc-accent) 141px, transparent 142.5px),
-    radial-gradient(62% 48% at 10% 0%, color-mix(in srgb, var(--brass, #cda8ff) 18%, transparent), transparent 66%),
-    radial-gradient(56% 46% at 92% 10%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 12%, transparent), transparent 66%),
-    radial-gradient(120% 100% at 50% 50%, transparent 52%, var(--sc-vignette) 100%),
-    linear-gradient(166deg, var(--bg), color-mix(in srgb, var(--lacquer, var(--bg)) 74%, var(--bg)));
-  background-size: 120px 120px, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
-  background-repeat: repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
 }
 
 body.room-theme:not(.st-imported-theme) .main::before,
 body.room-theme:not(.st-imported-theme) .main::after {
-  opacity: calc(var(--qv-aurora-alpha, 0.44) * 0.62);
+  opacity: calc(var(--qv-aurora-alpha, 0.44) * 0.46);
 }
 
-/* Refined Sidebar & Header Shell Framing */
-body.room-theme:not(.st-imported-theme):not(.collection-page) .nav {
-  background:
-    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--brass, #c79cff) 16%, transparent), transparent 72%),
-    radial-gradient(110% 36% at 84% 96%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 10%, transparent), transparent 72%),
-    linear-gradient(172deg, color-mix(in srgb, var(--lacquer) 90%, var(--paper)), var(--lacquer) 66%, color-mix(in srgb, var(--lacquer) 92%, #000000));
+/* Refined Sidebar Backplate Framing (consistent craft across all 21 pages including home) */
+body.room-theme:not(.st-imported-theme) .nav {
+  background-color: var(--lacquer);
+  background-image:
+    var(--qv-backplate-pattern),
+    var(--qv-nav-sheen),
+    linear-gradient(172deg, color-mix(in srgb, var(--lacquer) 92%, var(--paper)), var(--lacquer) 66%, color-mix(in srgb, var(--lacquer) 94%, #000000));
+  background-size: var(--qv-backplate-size, 48px 48px), 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat;
   border-right: 1px solid var(--sc-gold-line);
   box-shadow: inset -1px 0 0 var(--sc-ridge-soft), 8px 0 32px rgba(3, 5, 16, 0.34);
 }
 
-body.room-theme[data-page-scheme="light"]:not(.st-imported-theme):not(.collection-page) .nav {
-  background:
-    radial-gradient(125% 40% at 20% 0%, color-mix(in srgb, var(--brass, #6d47c2) 12%, transparent), transparent 72%),
+body.room-theme[data-rail-scheme="light"]:not(.st-imported-theme) .nav,
+body.room-theme[data-page-scheme="light"]:not([data-rail-scheme="dark"]):not(.st-imported-theme) .nav {
+  background-color: var(--lacquer);
+  background-image:
+    var(--qv-backplate-pattern),
+    var(--qv-nav-sheen),
     linear-gradient(172deg, color-mix(in srgb, var(--paper) 64%, var(--lacquer)), var(--lacquer) 72%);
+  background-size: var(--qv-backplate-size, 48px 48px), 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat;
   box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.86), 6px 0 24px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(38, 30, 56, 0.06));
 }
 
-/* Instant color sync across shell surfaces so switching dark <-> light never flashes stale white-on-white text */
-body.room-theme:not(.st-imported-theme) :is(.nav, .main, .top, .nav-btn, .workspace-folders > summary) {
-  transition-property: background-color, border-color, box-shadow, transform;
+/* Instant color & surface sync across shell controls so switching dark <-> light never flashes stale colors */
+body.room-theme:not(.st-imported-theme) :is(
+  .nav,
+  .main,
+  .top,
+  .nav-btn,
+  .rail-char,
+  .qc-people-toggle,
+  .workspace-folders > summary,
+  .top .ws-icon-button,
+  .top .ws-command-trigger
+) {
+  transition-property: border-color, box-shadow, transform;
 }
 
 /* Light-Scheme Sidebar, Navigation, Cast Rail, Footer & Local Folders Crisp Tinted Legibility */
@@ -377,62 +543,265 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) :is(
   color: var(--ink);
 }
 
-body.room-theme:not(.st-imported-theme) .top {
+/* ==========================================================================
+   1B. T1 Floating Rounded Shimmer Topbar (All 21 Pages) & Studio Mono Title
+   ========================================================================== */
+body.room-theme:not(.st-imported-theme) .top,
+body.room-theme.collection-page:not(.st-imported-theme) .top {
+  position: relative;
+  z-index: 6;
+  overflow: visible;
+  margin: 10px 24px 0;
+  padding: 8px 14px;
+  min-height: 50px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  border-radius: calc(var(--radius, 14px) - 1px);
+  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 28%, var(--line));
   background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--paper) 46%, transparent),
-    color-mix(in srgb, var(--bg) 20%, transparent)
+    160deg,
+    color-mix(in srgb, var(--sc-plate-hi) 86%, transparent),
+    color-mix(in srgb, var(--sc-plate-mid) 92%, transparent)
   );
-  border-bottom: 1px solid color-mix(in srgb, var(--sc-gold) 24%, var(--line));
+  box-shadow:
+    inset 0 1px 0 var(--sc-ridge),
+    0 10px 26px -12px rgba(3, 5, 16, 0.36);
+  backdrop-filter: blur(12px);
 }
 
-/* ==========================================================================
-   2. Layer L1 — Archival Ex-Libris Satin Backplate Cards & End of Rainbow Clutter
-   ========================================================================== */
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .top,
+body.room-theme.collection-page[data-page-scheme="light"]:not(.st-imported-theme) .top {
+  border-color: color-mix(in srgb, var(--qv-edge-mid) 26%, var(--line));
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.92),
+    color-mix(in srgb, var(--paper) 94%, var(--bg))
+  );
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 8px 22px -12px color-mix(in srgb, var(--brass, #6d47c2) 16%, rgba(42, 34, 68, 0.14));
+}
 
-/* 2A. Neutralize ubiquitous spinning conic rainbow borders on resting panels.
-       Keep ID selectors separated outside class :is() so specificity stays predictable. */
-body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
-  .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
-  .toolbar:not(.collection-toolbar):not(.resource-toolbar),
-  .board,
-  .ai-target-panel,
-  .ai-source-panel,
-  .ai-chat-panel,
-  .ai-reference-grid,
-  .ai-create,
-  .ai-create-dialog,
-  .theme-sidebar,
-  .qv-theme-preview-pane,
-  .theme-workshop > .theme-connection,
-  .folds > .fold.on,
-  .persona-preview,
-  .persona-heading
-)::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #char-aux-dock > details[open]::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #lore-aux-dock > details[open]::after,
-body.room-theme:not(.st-imported-theme) [data-copilot-scope]::after,
-body.room-theme:not(.st-imported-theme) .nav .nav-foot::after {
-  animation: none;
-  -webkit-mask: none;
-  mask: none;
-  padding: 0;
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .top :is(.ws-icon-button, .ws-command-trigger) {
+  color: var(--ink-soft);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .top :is(.ws-icon-button, .ws-command-trigger):hover {
+  color: var(--ink);
+}
+
+body.room-theme:not(.st-imported-theme) .top::after {
+  content: "";
+  position: absolute;
   inset: 0;
+  padding: 1.5px;
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  opacity: var(--sc-crest-opacity);
-  background: linear-gradient(
-    90deg,
-    transparent 6%,
-    color-mix(in srgb, var(--sc-gold) 76%, transparent) 30%,
-    color-mix(in srgb, var(--sc-accent-2) 86%, transparent) 50%,
-    color-mix(in srgb, var(--sc-gold) 76%, transparent) 70%,
-    transparent 94%
-  ) top center / calc(100% - 28px) 1.5px no-repeat;
+  opacity: calc(0.84 * var(--qv-flow-alpha, 0.96));
+  background: conic-gradient(
+    from var(--qv-border-angle, 0deg),
+    color-mix(in srgb, var(--qv-edge-cool) 24%, transparent) 0deg,
+    color-mix(in srgb, var(--qv-edge-cool) 84%, transparent) 64deg,
+    color-mix(in srgb, var(--qv-edge-mid) 96%, transparent) 136deg,
+    color-mix(in srgb, var(--qv-edge-warm) 86%, transparent) 206deg,
+    color-mix(in srgb, var(--qv-edge-mid) 34%, transparent) 278deg,
+    color-mix(in srgb, var(--qv-edge-cool) 24%, transparent) 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: qv-border-orbit calc(6.2s * var(--qv-speed-mult, 1)) linear infinite;
   transition: opacity 220ms ease;
 }
+
+body.room-theme:not(.st-imported-theme) .top:is(:hover, :focus-within)::after {
+  opacity: calc(1 * var(--qv-flow-alpha, 0.96));
+}
+
+html[data-motion="gentle"] body.room-theme:not(.st-imported-theme) .top::after {
+  animation-duration: calc(11.5s * var(--qv-speed-mult, 1));
+  opacity: calc(0.54 * var(--qv-flow-alpha, 0.52));
+}
+
+body.room-theme:not(.st-imported-theme) .top-title {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+body.room-theme:not(.st-imported-theme) .top-title > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+body.room-theme:not(.st-imported-theme) .top h1.qc-page-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 9px;
+  white-space: nowrap;
+}
+
+body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > span:lang(zh) {
+  font-size: calc(clamp(18px, 1.5vw, 22px) * var(--ui-scale, 1));
+  line-height: 1.18;
+}
+
+body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > small {
+  font-size: calc(15px * var(--ui-scale, 1));
+  line-height: 1.15;
+  opacity: 0.92;
+  color: var(--brass);
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > span:lang(zh) {
+  font-size: calc(18px * var(--ui-scale, 1));
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > small {
+  font-size: calc(14px * var(--ui-scale, 1));
+}
+
+/* Homepage-inspired center filigree diamond bridging left title and right controls */
+body.room-theme:not(.st-imported-theme) .qv-top-ornament {
+  flex: 1 1 24px;
+  min-width: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.72;
+  overflow: hidden;
+}
+
+body.room-theme:not(.st-imported-theme) .qv-top-orn-line {
+  flex: 1 1 14px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--qv-edge-mid) 44%, var(--line)), transparent);
+}
+
+body.room-theme:not(.st-imported-theme) .qv-top-orn-gem {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  transform: rotate(45deg);
+  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 68%, transparent);
+  background: color-mix(in srgb, var(--qv-edge-warm) 28%, transparent);
+}
+
+body.room-theme.st-imported-theme .qv-top-ornament {
+  display: none;
+}
+
+body.room-theme:not(.st-imported-theme) .workspace-folders,
+body.room-theme.collection-page:not(.st-imported-theme) .workspace-folders {
+  padding: 0 24px;
+  margin: 7px 0 0;
+}
+
+body.room-theme:not(.st-imported-theme) .stage {
+  padding-top: 16px;
+}
+
+/* Harmonize homepage "我的第一张角色卡" card with T1 shimmer perimeter */
+body.room-theme:not(.st-imported-theme) .qv-first-start {
+  position: relative;
+  border-color: color-mix(in srgb, var(--qv-edge-mid) 28%, var(--line));
+}
+
+body.room-theme:not(.st-imported-theme) .qv-first-start::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: calc(0.76 * var(--qv-flow-alpha, 0.96));
+  background: conic-gradient(
+    from var(--qv-border-angle, 0deg),
+    color-mix(in srgb, var(--qv-edge-cool) 22%, transparent) 0deg,
+    color-mix(in srgb, var(--qv-edge-cool) 80%, transparent) 66deg,
+    color-mix(in srgb, var(--qv-edge-mid) 94%, transparent) 138deg,
+    color-mix(in srgb, var(--qv-edge-warm) 82%, transparent) 208deg,
+    color-mix(in srgb, var(--qv-edge-mid) 30%, transparent) 280deg,
+    color-mix(in srgb, var(--qv-edge-cool) 22%, transparent) 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: qv-border-orbit calc(6.8s * var(--qv-speed-mult, 1)) linear infinite;
+}
+
+html[data-motion="gentle"] body.room-theme:not(.st-imported-theme) .qv-first-start::after {
+  animation-duration: calc(12s * var(--qv-speed-mult, 1));
+  opacity: calc(0.5 * var(--qv-flow-alpha, 0.52));
+}
+
+/* Studio primary heading (e.g. "先写个大概 💭") in crisp modern monospace */
+.ws-studio-heading h2,
+html:lang(zh) .ws-studio-heading h2 {
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-variant-ligatures: none;
+}
+
+@media (max-width: 1120px) {
+  body.room-theme:not(.st-imported-theme) .qv-top-ornament {
+    display: none;
+  }
+  body.room-theme:not(.st-imported-theme) .top,
+  body.room-theme.collection-page:not(.st-imported-theme) .top {
+    margin: 8px 16px 0;
+    padding: 7px 12px;
+  }
+  body.room-theme:not(.st-imported-theme) .workspace-folders,
+  body.room-theme.collection-page:not(.st-imported-theme) .workspace-folders {
+    padding: 0 16px;
+  }
+}
+
+@media (max-width: 900px) {
+  body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 120px;
+  }
+}
+
+@media (max-width: 680px) {
+  body.room-theme:not(.st-imported-theme) .top,
+  body.room-theme.collection-page:not(.st-imported-theme) .top {
+    margin: 8px 12px 0;
+    padding: 7px 11px;
+    min-height: 46px;
+  }
+  body.room-theme:not(.st-imported-theme) .workspace-folders,
+  body.room-theme.collection-page:not(.st-imported-theme) .workspace-folders {
+    padding: 0 12px;
+  }
+}
+
+/* ==========================================================================
+   2. Layer L1 — Archival Ex-Libris Satin Backplate Cards & Restrained Shimmer
+   ========================================================================== */
 
 /* Re-affirm [data-ab-panel]::after stays display: none for split-pane tests */
 body.room-theme [data-ab-panel]::after {
@@ -440,13 +809,13 @@ body.room-theme [data-ab-panel]::after {
   content: none !important;
 }
 
-/* Keep .finding cards free of the generic .paper conic/crest ::after */
+/* Keep .finding cards free of generic flowing .paper ::after */
 body.room-theme:not(.st-imported-theme) .finding::after {
   display: none;
   animation: none;
 }
 
-/* 2B. Rich 4-Layer Archival Satin Material for Primary Cards & Workspaces
+/* 2B. Rich Satin Material for Primary Cards & Workspaces
        (ID selectors separated so class specificity stays clean and overridable.) */
 body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
   .paper:not(.collection-home):not(details):not([data-ab-panel]):not(.finding),
@@ -488,20 +857,20 @@ body.room-theme:not(.st-imported-theme):not(.collection-page) #stage > .ws-resou
     var(--sc-hero-mark, none),
     linear-gradient(
       142deg,
-      rgba(255, 255, 255, 0.068) 0%,
+      rgba(255, 255, 255, 0.062) 0%,
       transparent 34%,
       transparent 68%,
-      color-mix(in srgb, var(--sc-gold) 7.5%, transparent) 100%
+      color-mix(in srgb, var(--qv-edge-warm) 6.5%, transparent) 100%
     ),
-    radial-gradient(360px circle at 10% 0%, color-mix(in srgb, var(--brass, #7da6ff) 19%, transparent), transparent 64%),
-    radial-gradient(320px circle at 92% 96%, color-mix(in srgb, var(--sc-gold) 13%, transparent), transparent 66%),
+    radial-gradient(360px circle at 10% 0%, color-mix(in srgb, var(--qv-edge-cool) 14%, transparent), transparent 64%),
+    radial-gradient(320px circle at 92% 96%, color-mix(in srgb, var(--qv-edge-mid) 11%, transparent), transparent 66%),
     repeating-linear-gradient(45deg, var(--sc-lattice-a) 0 1px, transparent 1px 19px),
     repeating-linear-gradient(-45deg, var(--sc-lattice-b) 0 1px, transparent 1px 19px),
     linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 56%, var(--sc-plate-lo));
   background-position: right 16px top 12px, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
   background-size: 112px 112px, 100% 100%, 100% 100%, 100% 100%, auto, auto, 100% 100%;
   background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, repeat, no-repeat;
-  border: 1px solid color-mix(in srgb, var(--sc-gold) 28%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--qv-edge-mid) 24%, var(--line));
   box-shadow:
     inset 0 1px 0 var(--sc-ridge),
     inset 0 0 0 4px var(--sc-mat-outer),
@@ -551,66 +920,6 @@ body.room-theme:not(.st-imported-theme) :is(#char-aux-dock, #lore-aux-dock) :is(
   display: none;
 }
 
-/* 2C. Ex-Libris 4-Corner Fine-Gold L-Brackets on Flagship Plates */
-body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
-  .ai-create,
-  .ai-create-dialog,
-  .ai-source-panel,
-  .ai-chat-panel,
-  .ai-review,
-  .assembler-panel,
-  .playtest-panel,
-  .persona-preview,
-  .persona-start,
-  .persona-form,
-  .work-page-heading,
-  .check-summary,
-  .qv-theme-preview-pane
-)::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #char-form::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #char-preview::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #lore-editor > .paper::after {
-  opacity: var(--sc-corner-opacity);
-  background:
-    linear-gradient(
-      90deg,
-      transparent 10%,
-      color-mix(in srgb, var(--sc-gold) 82%, transparent) 32%,
-      color-mix(in srgb, var(--sc-accent-2) 92%, transparent) 50%,
-      color-mix(in srgb, var(--sc-gold) 82%, transparent) 68%,
-      transparent 90%
-    ) top center / calc(100% - 36px) 1.5px no-repeat,
-    linear-gradient(to right, var(--sc-gold), var(--sc-gold)) 8px 8px / 13px 1.5px no-repeat,
-    linear-gradient(to bottom, var(--sc-gold), var(--sc-gold)) 8px 8px / 1.5px 13px no-repeat,
-    linear-gradient(to left, var(--sc-gold), var(--sc-gold)) calc(100% - 8px) 8px / 13px 1.5px no-repeat,
-    linear-gradient(to bottom, var(--sc-gold), var(--sc-gold)) calc(100% - 8px) 8px / 1.5px 13px no-repeat,
-    linear-gradient(to right, var(--sc-gold), var(--sc-gold)) 8px calc(100% - 8px) / 13px 1.5px no-repeat,
-    linear-gradient(to top, var(--sc-gold), var(--sc-gold)) 8px calc(100% - 8px) / 1.5px 13px no-repeat,
-    linear-gradient(to left, var(--sc-gold), var(--sc-gold)) calc(100% - 8px) calc(100% - 8px) / 13px 1.5px no-repeat,
-    linear-gradient(to top, var(--sc-gold), var(--sc-gold)) calc(100% - 8px) calc(100% - 8px) / 1.5px 13px no-repeat;
-}
-
-body.room-theme:not(.st-imported-theme):not(.collection-page) :is(
-  .ai-create,
-  .ai-create-dialog,
-  .ai-source-panel,
-  .ai-chat-panel,
-  .ai-review,
-  .assembler-panel,
-  .playtest-panel,
-  .persona-preview,
-  .persona-start,
-  .persona-form,
-  .work-page-heading,
-  .check-summary,
-  .qv-theme-preview-pane
-):is(:hover, :focus-within)::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #char-form:is(:hover, :focus-within)::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #char-preview:is(:hover, :focus-within)::after,
-body.room-theme:not(.st-imported-theme):not(.collection-page) #lore-editor > .paper:is(:hover, :focus-within)::after {
-  opacity: 0.94;
-}
-
 /* Ex-Libris subtle compass-quill filigree watermark on primary hero plates (via custom property, zero specificity conflict) */
 body.room-theme:not(.st-imported-theme):not(.collection-page) :is(.ai-create, .persona-start, .work-page-heading, .ai-review) {
   --sc-hero-mark: var(--sc-watermark-url);
@@ -636,9 +945,9 @@ body.room-theme:not(.st-imported-theme) :is(
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--sc-gold) 9%, transparent),
+      color-mix(in srgb, var(--qv-edge-mid) 9%, transparent),
       transparent 48%,
-      color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 7%, transparent)
+      color-mix(in srgb, var(--qv-edge-cool) 7%, transparent)
     ),
     linear-gradient(180deg, var(--sc-dock), var(--sc-dock-deep));
   box-shadow: var(--sc-shadow-dock);
@@ -726,9 +1035,9 @@ body.room-theme:not(.st-imported-theme) :is(#char-aux-dock, #lore-aux-dock) {
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--sc-gold) 8%, transparent),
+      color-mix(in srgb, var(--qv-edge-mid) 8%, transparent),
       transparent 44%,
-      color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 6%, transparent)
+      color-mix(in srgb, var(--qv-edge-cool) 6%, transparent)
     ),
     repeating-linear-gradient(45deg, var(--sc-lattice-a) 0 1px, transparent 1px 22px),
     linear-gradient(180deg, var(--sc-dock), var(--sc-dock-deep));
@@ -924,8 +1233,8 @@ body.room-theme:not(.st-imported-theme) .folds > .fold.on {
 
 /* Keep Settings modal dark-graphite tokens self-contained even over light page schemes */
 body.room-theme:not(.st-imported-theme) .modal.ws-settings {
-  --sc-gold: color-mix(in srgb, var(--brass, #c8b4da) 70%, var(--qv-glow-gold, #ffd479));
-  --sc-gold-hi: color-mix(in srgb, var(--qv-glow-gold, #ffd479) 70%, #fff7e2);
+  --sc-gold: color-mix(in srgb, var(--qv-edge-mid) 78%, var(--brass, #c8b4da));
+  --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 46%, #ffffff);
   --sc-ridge: rgba(255, 255, 255, 0.14);
   --sc-ridge-soft: rgba(255, 255, 255, 0.08);
   --sc-plate-hi: color-mix(in srgb, var(--paper-2, #272335) 92%, #ffffff 8%);
@@ -942,10 +1251,10 @@ body.room-theme:not(.st-imported-theme) .modal.ws-settings {
   --sc-btn-shadow-sm-hover: 0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.32));
   --sc-btn-inset-lo: rgba(0, 0, 0, 0.16);
   --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.44), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
-  --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 232, 180, 0.12);
+  --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.56), inset 0 1px 0 color-mix(in srgb, var(--qv-edge-warm) 16%, rgba(255, 255, 255, 0.09));
   --sc-mat-outer: rgba(8, 6, 16, 0.36);
   --sc-mat-line: color-mix(in srgb, var(--sc-gold) 15%, transparent);
-  --sc-lattice-a: rgba(232, 196, 122, 0.035);
+  --sc-lattice-a: color-mix(in srgb, var(--qv-edge-mid) 3.5%, transparent);
   --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNlOGUyZjgiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
 }
 
@@ -1101,9 +1410,9 @@ body.room-theme:not(.st-imported-theme) :is(
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--sc-gold) 8%, transparent),
+      color-mix(in srgb, var(--qv-edge-mid) 8%, transparent),
       transparent 48%,
-      color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 6%, transparent)
+      color-mix(in srgb, var(--qv-edge-cool) 6%, transparent)
     ),
     linear-gradient(180deg, var(--sc-dock), var(--sc-dock-deep));
   border-top: 1px solid color-mix(in srgb, var(--sc-gold) 26%, var(--line));
@@ -1142,10 +1451,10 @@ body.room-theme:not(.st-imported-theme) :is(
 body.room-theme:not(.st-imported-theme) .finding {
   background-color: var(--paper);
   background-image:
-    radial-gradient(280px circle at 4% 18%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 12%, transparent), transparent 68%),
+    radial-gradient(280px circle at 4% 18%, color-mix(in srgb, var(--sc-info, #62cfc0) 12%, transparent), transparent 68%),
     linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 60%, var(--sc-plate-lo));
-  border: 1px solid color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 28%, var(--line));
-  border-inline-start: 4px solid var(--qv-glow-aqua, #70e0d2);
+  border: 1px solid color-mix(in srgb, var(--sc-info, #62cfc0) 28%, var(--line));
+  border-inline-start: 4px solid var(--sc-info, #62cfc0);
   padding-inline-start: 16px;
   box-shadow: inset 0 1px 0 var(--sc-ridge-soft), 0 10px 24px -12px rgba(3, 5, 16, 0.36);
 }
@@ -1164,10 +1473,10 @@ body.room-theme:not(.st-imported-theme) .finding:has(.sev.warn) {
     linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 60%, var(--sc-plate-lo));
 }
 body.room-theme:not(.st-imported-theme) .finding:has(.sev.info) {
-  border-color: color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 34%, var(--line));
-  border-inline-start: 4px solid var(--qv-glow-aqua, #70e0d2);
+  border-color: color-mix(in srgb, var(--sc-info, #62cfc0) 34%, var(--line));
+  border-inline-start: 4px solid var(--sc-info, #62cfc0);
   background-image:
-    radial-gradient(300px circle at 4% 18%, color-mix(in srgb, var(--qv-glow-aqua, #70e0d2) 14%, transparent), transparent 68%),
+    radial-gradient(300px circle at 4% 18%, color-mix(in srgb, var(--sc-info, #62cfc0) 14%, transparent), transparent 68%),
     linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 60%, var(--sc-plate-lo));
 }
 
@@ -1326,9 +1635,9 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #export-book {
     radial-gradient(125px circle at var(--qv-bx, 50%) var(--qv-by, 50%), rgba(255, 255, 255, 0.34), transparent 64%),
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--brass) 86%, #4c2d9a) 0%,
-      var(--brass) 56%,
-      color-mix(in srgb, var(--brass) 82%, #1d6482) 100%
+      color-mix(in srgb, var(--qv-edge-cool) 78%, var(--brass)) 0%,
+      var(--brass) 54%,
+      color-mix(in srgb, var(--qv-edge-warm) 52%, var(--brass)) 100%
     );
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.38),
@@ -1762,6 +2071,33 @@ html[data-motion="gentle"] .qv-ripple {
 }
 
 html[data-motion="off"] body.room-theme:not(.st-imported-theme) :is(
+  .top,
+  .qv-first-start,
+  .paper,
+  .toolbar,
+  .board,
+  .ai-target-panel,
+  .ai-source-panel,
+  .ai-chat-panel,
+  .ai-reference-grid,
+  .ai-create,
+  .ai-create-dialog,
+  .theme-sidebar,
+  .qv-theme-preview-pane,
+  .theme-workshop > .theme-connection,
+  .folds > .fold.on,
+  .persona-preview,
+  .persona-heading,
+  [data-copilot-scope],
+  .nav .nav-foot
+)::after,
+html[data-motion="off"] body.room-theme:not(.st-imported-theme) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+html[data-motion="off"] body.room-theme:not(.st-imported-theme) #char-aux-dock > details[open]::after,
+html[data-motion="off"] body.room-theme:not(.st-imported-theme) #lore-aux-dock > details[open]::after {
+  animation: none !important;
+}
+
+html[data-motion="off"] body.room-theme:not(.st-imported-theme) :is(
   .btn,
   .pick,
   .entry,
@@ -1788,6 +2124,32 @@ html[data-motion="off"] body.room-theme:not(.st-imported-theme) :is(
 }
 
 @media (prefers-reduced-motion: reduce) {
+  body.room-theme:not(.st-imported-theme) :is(
+    .top,
+    .qv-first-start,
+    .paper,
+    .toolbar,
+    .board,
+    .ai-target-panel,
+    .ai-source-panel,
+    .ai-chat-panel,
+    .ai-reference-grid,
+    .ai-create,
+    .ai-create-dialog,
+    .theme-sidebar,
+    .qv-theme-preview-pane,
+    .theme-workshop > .theme-connection,
+    .folds > .fold.on,
+    .persona-preview,
+    .persona-heading,
+    [data-copilot-scope],
+    .nav .nav-foot
+  )::after,
+  body.room-theme:not(.st-imported-theme) #stage[data-route="lore"] [data-story-editor].story-rule-panel::after,
+  body.room-theme:not(.st-imported-theme) #char-aux-dock > details[open]::after,
+  body.room-theme:not(.st-imported-theme) #lore-aux-dock > details[open]::after {
+    animation: none !important;
+  }
   body.room-theme:not(.st-imported-theme) :is(
     .btn,
     .pick,

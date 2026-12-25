@@ -22,6 +22,7 @@
     document.body.classList.toggle('collection-custom-theme', !resolved.useRooms);
     document.body.dataset.room = resolved.room;
     document.body.dataset.route = state.route;
+    document.body.dataset.themePreset = resolved.presetId || (resolved.useRooms ? 'room-auto' : 'custom');
     document.body.dataset.pageScheme = resolved.pageScheme;
     document.body.dataset.railScheme = resolved.railScheme;
     for (const [key,value] of Object.entries({
@@ -372,6 +373,7 @@
       <div class="main">
         <header class="top">
           <div class="top-title"><button type="button" class="ws-icon-button" data-workspace="sidebar" aria-label="展开或收起导航" title="展开或收起导航" aria-expanded="true">${icon('sidebar')}</button><div><p class="eyebrow" id="eyebrow">HOME</p><h1 id="title" class="qc-page-title"></h1><p class="note" id="blurb"></p></div></div>
+          <div class="qv-top-ornament" aria-hidden="true"><span class="qv-top-orn-line"></span><span class="qv-top-orn-gem"></span><span class="qv-top-orn-line"></span></div>
           <div class="top-actions">
             <div class="search"><input id="search" type="search" aria-label="搜索角色卡、人设、世界书等" placeholder="搜索角色卡、人设、世界书等" autocomplete="off"><span class="note" id="search-note">跨页搜索，不改库。</span><div id="search-results"></div></div>
             <button type="button" class="ws-command-trigger" data-workspace="command" aria-keyshortcuts="Control+K Meta+K" aria-label="${esc(tr('搜索或跳转'))}" title="${esc(tr('搜索或跳转'))} · ${commandKey}+K">${icon('search')}<kbd class="ws-key" data-no-translate>${commandKey} K</kbd></button>
@@ -382,7 +384,7 @@
             <button type="button" id="review-window-edits" class="btn btn-small" hidden></button>
           </div>
         </header>
-        <details class="workspace-folders"><summary data-shell-caption="本地文件夹" data-no-translate>${icon('backup')}<span class="nav-caption"></span></summary><div id="folders" class="folders"></div></details>
+        <details class="workspace-folders"><summary data-shell-caption="本地文件夹" data-caption-plain="true" data-no-translate>${icon('backup')}<span class="nav-caption"></span></summary><div id="folders" class="folders"></div></details>
         <div id="storage-banner"></div>
         <div id="export-slip"></div>
         <div class="stage" id="stage"></div>

@@ -177,7 +177,7 @@ test('room palettes preserve the user font size and square-corner preference', (
 });
 
 test('curated theme presets cover dark and light schemes with valid colors and readable contrast', () => {
-  assert.ok(Array.isArray(presets) && presets.length >= 6);
+  assert.ok(Array.isArray(presets) && presets.length >= 9);
   const ids = new Set();
   let darkCount = 0;
   let lightCount = 0;
@@ -188,18 +188,26 @@ test('curated theme presets cover dark and light schemes with valid colors and r
     if (preset.useRooms) {
       assert.ok(Array.isArray(preset.swatches) && preset.swatches.length >= 3);
       for (const hex of preset.swatches) assert.match(hex, /^#[0-9a-f]{6}$/i);
+      assert.equal(resolve('home', {}, true).presetId, preset.id);
       continue;
     }
     assert.ok(preset.vars && typeof preset.vars === 'object');
     for (const hex of Object.values(preset.vars)) assert.match(hex, /^#[0-9a-f]{6}$/i);
+    assert.equal(isStock(preset.vars), false, `${preset.id} must stay distinct from legacy stock palettes`);
     const resolved = resolve('home', preset.vars, false);
     assert.equal(resolved.useRooms, false);
+    assert.equal(resolved.presetId, preset.id, `${preset.id} resolves its own presetId`);
     assert.ok(contrast(resolved.colors.accent, resolved.onAccent) >= 4.5, preset.id);
     assert.ok(contrast(resolved.colors.paper, resolved.colors.ink) >= 4.5, `${preset.id} ink/paper`);
     if (resolved.pageScheme === 'light') lightCount++;
     else darkCount++;
   }
-  assert.ok(darkCount >= 3 && lightCount >= 2, `expected dark and light presets (${darkCount}/${lightCount})`);
+  const noir = presets.find(item => item.id === 'noir-couture');
+  assert.ok(noir, 'noir-couture pure black preset is registered');
+  assert.ok(luminance(noir.vars.bg) < 0.01 && luminance(noir.vars.lacquer) < 0.01, 'noir-couture uses true obsidian black base');
+  assert.ok(contrast(noir.vars.paper, noir.vars.ink) >= 10, 'noir-couture keeps high surface contrast');
+  assert.equal(resolve('studio', custom, false).presetId, 'custom');
+  assert.ok(darkCount >= 5 && lightCount >= 2, `expected dark and light presets (${darkCount}/${lightCount})`);
 });
 
 test('UI polish stylesheet invariants prevent scrollbar suppression, fold selector drift, and story-panel double frames', () => {

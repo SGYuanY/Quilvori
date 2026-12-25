@@ -15,6 +15,7 @@
   };
   const presets = [
     { id: 'room-auto', label: '分区流彩', useRooms: true, swatches: ['#171630', '#193734', '#f79ec0', '#72e0bf'] },
+    { id: 'noir-couture', label: '极夜黑曜', useRooms: false, vars: { bg: '#09090c', lacquer: '#050507', paper: '#131318', ink: '#f4f2fa', accent: '#c7b6ff' } },
     { id: 'starlight-amethyst', label: '星夜紫金', useRooms: false, vars: { bg: '#161530', lacquer: '#100f25', paper: '#222146', ink: '#f4f0ff', accent: '#cfaaff' } },
     { id: 'ivory-frost', label: '月白霜雪', useRooms: false, vars: { bg: '#f3eff9', lacquer: '#e8e1f4', paper: '#ffffff', ink: '#463278', accent: '#6d47c2' } },
     { id: 'jade-mist', label: '翡玉秘境', useRooms: false, vars: { bg: '#0f2321', lacquer: '#0a1918', paper: '#183633', ink: '#e8fbf4', accent: '#6ce0bc' } },
@@ -43,6 +44,12 @@
     const light=.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
     return (light+.05)/.05 >= 1.05/(light+.05) ? '#000000' : '#ffffff';
   }
+  function matchPresetId(useRooms, colors) {
+    if (useRooms) return 'room-auto';
+    const matched = presets.find(preset => !preset.useRooms && preset.vars &&
+      ['bg', 'paper', 'ink', 'accent'].every(key => colors[key] === preset.vars[key].toLowerCase()));
+    return matched ? matched.id : 'custom';
+  }
   function resolve(route, stored = {}, preference) {
     const room=Object.hasOwn(rooms,route)?rooms[route]:'collection', [bg,lacquer,paper,raised,ink,accent]=palettes[room];
     const useRooms=preference === true || preference !== false && isStock(stored);
@@ -50,7 +57,7 @@
       bg:color(stored.bg)||bg,lacquer:color(stored.lacquer)||lacquer,paper:color(stored.paper)||paper,
       ink:color(stored.ink)||ink,accent:color(stored.accent)||accent,
     };
-    return { room, useRooms, colors, raised:useRooms?raised:`color-mix(in srgb, ${colors.paper} 88%, ${colors.ink})`,
+    return { room, useRooms, presetId:matchPresetId(useRooms,colors), colors, raised:useRooms?raised:`color-mix(in srgb, ${colors.paper} 88%, ${colors.ink})`,
       onAccent:contrastInk(colors.accent),onSurface:contrastInk(colors.paper),
       railScheme:contrastInk(colors.lacquer)==='#000000'?'light':'dark',
       pageScheme:contrastInk(colors.bg)==='#000000'?'light':'dark',
