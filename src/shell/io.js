@@ -11,14 +11,20 @@
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-    if (!completion) { exported(); return; }
+    if (!completion) {
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      exported();
+      return;
+    }
+    const isBundle = /\.(?:zip|quilvori-st\.json)$/i.test(filename);
     return Promise.resolve(completion).catch(()=>'unconfirmed').then(state=>{
       if (state==='completed') { exported(); return; }
       const cancelled=state==='cancelled';
-      throw Object.assign(new Error(cancelled?'已取消下载酒馆资源包。':'未能确认酒馆资源包下载完成，请检查下载记录。'),
+      const message=isBundle ? (cancelled?'已取消下载酒馆资源包。':'未能确认酒馆资源包下载完成，请检查下载记录。')
+        : (cancelled?'已取消保存文件。':'未能确认文件保存完成，请检查下载记录。');
+      throw Object.assign(new Error(message),
         {code:cancelled?'download-cancelled':'download-unconfirmed',file:filename});
-    });
+    }).finally(()=>URL.revokeObjectURL(url));
   }
 
   function downloadText(filename, text, mime, options = {}) {

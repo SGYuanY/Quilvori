@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const {once}=require('node:events');
 const http=require('node:http');
 const path=require('node:path');
+const {writeFile}=require('node:fs/promises');
 const {BrowserWindow}=require('electron');
 const {unzipSync}=require('fflate');
 const pack=require('../js/st-pack.js');
@@ -19,6 +20,101 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await NIJANStudio.flushPersist();
     return TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
   });
+  const sessionId=()=>run(()=>document.querySelector('.creation-sessions').dataset.sessionId);
+  async function sampleShot(name){
+    const folder=process.env.QUILVORI_UI_ARTIFACTS;
+    if(!folder)return;
+    await run(async()=>{
+      document.querySelectorAll('.toast-close').forEach(button=>button.click());
+      await document.fonts.ready;
+      await new Promise(resolve=>setTimeout(resolve,500));
+    });
+    const inspector=win.webContents.debugger;
+    if(!inspector.isAttached())inspector.attach('1.3');
+    const {data}=await inspector.sendCommand('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(folder,'sample-'+name+'.png'),Buffer.from(data,'base64'));
+  }
+  const countSessions=()=>run(async()=>{
+    await NIJANStudio.flushPersist();
+    return (await TACreationSessions.summaries()).length;
+  });
+  async function blankSessions(){
+    const start='[data-session-new=character]',pair='[data-session-new=pair-refine]',field='[data-first-field=idea]';
+    const count=await countSessions();
+    for(let i=0;i<2;i++){
+      await run(()=>TAUI.go('home'));await shown(idea);await click(idea);await shown(field);
+      assert.equal(await countSessions(),count);
+      await click(action('leave'));await shown('#ai-brief');
+      assert.equal(await countSessions(),count);
+    }
+    assert.deepEqual(await run(()=>Array.from(document.querySelectorAll('[data-session-new]'),el=>el.textContent)),
+      ['+ 新建创作','+ 新精修']);
+    const fresh=async(button,focus)=>{
+      await click(button);
+      await wait(q=>document.activeElement?.matches(q),'new session focus '+focus,focus);
+      return (await saved()).id;
+    };
+    const blank=await fresh(start,'#ai-brief');
+    const stamp=(await saved()).updatedAt;
+    for(let i=0;i<3;i++)assert.equal(await fresh(start,'#ai-brief'),blank);
+    assert.equal((await saved()).updatedAt,stamp);
+    assert.equal(await countSessions(),count+1);
+    const review=await fresh(pair,'[data-pair-note]');
+    assert.equal(await fresh(pair,'[data-pair-note]'),review);
+    assert.equal(await fresh(start,'#ai-brief'),blank);
+    assert.equal(await countSessions(),count+2);
+    await click(action('idea'));await shown(field);
+    assert.equal((await saved()).id,blank);
+    await click(pair);await shown('[data-pair-note]');
+    const history='[data-session-open="'+blank+'"]';
+    await shown(history);await click(history);await shown(field);
+    assert.equal(await fresh(start,'#ai-brief'),blank);
+    assert.equal((await saved()).firstCard,undefined);
+    await click(action('idea'));await shown(field);
+    await click(action('leave'));await shown('#ai-brief');
+    assert.equal((await saved()).id,blank);
+    assert.equal(await countSessions(),count+2);
+    await click(action('idea'));await shown(field);
+    await run(()=>TAUI.go('home'));await shown('[data-first-start]');
+    await click('[data-first-start] a[href*="first-card-sample"]');await ready();
+    assert.equal((await saved()).id,blank);
+    assert.equal(await countSessions(),count+2);
+    console.log('Blank wizard, creation, revision and history reuse kept one row per workflow.');
+  }
+  async function historyViews(id){
+    async function returnTo(selector,view){
+      const prior=await saved();
+      assert.equal(prior.lastView,view);
+      await click('[data-session-new=pair-refine]');
+      await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId!==id &&
+        !!document.querySelector('[data-pair-note]'),'separate revision',id);
+      const entry='[data-session-open="'+id+'"]';
+      await shown(entry);await click(entry);
+      await wait((id,q)=>document.querySelector('.creation-sessions')?.dataset.sessionId===id &&
+        !!document.querySelector(q),'history view '+view,id,selector);
+      assert.equal(await sessionId(),id);
+      assert.deepEqual((await saved()).firstCard,prior.firstCard);
+      assert.equal(await run(()=>JSON.stringify(sessionStorage).includes('firstCardExpert')),false);
+    }
+    await returnTo('[data-first-delivery]','first-card');
+    await expert();await returnTo('[data-continue-project]','create');
+    await open('studio');await shown('[data-continue-project]');await shown(action('wizard'));
+    assert.equal(await sessionId(),id);
+    assert.equal(await run(()=>JSON.stringify(sessionStorage).includes('firstCardExpert')),false);
+    await click('[data-continue-project]');await shown('[data-pair-note]');
+    await input('[data-pair-note]','保留这句精修要求');
+    await returnTo('[data-pair-note]','pair');
+    assert.equal(await run(()=>document.querySelector('[data-pair-note]').value),'保留这句精修要求');
+    await click('[data-mode=create]');await shown('[data-first-delivery]');
+    await returnTo('[data-first-delivery]','first-card');
+    await open('studio');await shown('[data-first-delivery]');
+    assert.equal(await sessionId(),id);
+    await expert();await click('[data-continue-project]');await shown('[data-pair-note]');
+    assert.equal(await run(()=>document.querySelector('[data-pair-note]').value),'保留这句精修要求');
+    await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+encodeURIComponent(id)),id);
+    await shown('[data-first-delivery]');
+    console.log('History reopened delivery, expert creation and continued revision with the same pending note.');
+  }
   const noRetiredTools=async()=>{
     const found=await run(()=>document.querySelector(
       '.session-memory,[data-creation-presets],[data-act=editor-copilot],#card-ai,#lore-ai')?.outerHTML);
@@ -249,6 +345,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await reopen();
     const original=await state();
     assert.equal(original.step,'playtest');
+    await historyViews(id);
     assert.ok(await disabled(verify));
     assert.equal(await run(()=>!!document.querySelector('[data-first-action=sync]')),false);
     await click(action('edit-place-1'));
@@ -270,12 +367,16 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     assert.match(await run(()=>document.querySelector('[data-first-status]').textContent),/作品已有新修改/);
 
     await change({greeting:' '});
+    assert.match(await run(()=>document.querySelector('[data-first-incomplete]').innerText),/两段开场/);
+    await run(()=>document.querySelector('[data-first-incomplete]').scrollIntoView({block:'center'}));
+    await sampleShot('incomplete');
     for(const key of ['png','json','zip','pack','copy'])assert.ok(await disabled(action(key)),key);
     assert.equal(await disabled(action('world')),false);
     assert.equal(Object.keys(JSON.parse((await web('world')).bytes).entries).length,2);
     await state();
     const edited='听雨药铺的新开场。';
     await change({greeting:edited,disable:true});
+    assert.equal(await run(()=>!!document.querySelector('[data-first-incomplete]')),false);
     assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-first-hit]')].map(el=>el.dataset.firstHit)),
       ['false','true','false','true']);
     assert.match(await run(()=>document.querySelector('[data-first-delivery]').innerText),/已启用 1 条/);
@@ -294,6 +395,8 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
       await state();
       await run(result=>{completeSave(result);delete window.completeSave;},result);
       await settled();await state(result==='completed');
+      if(result!=='completed')assert.equal(await run(()=>document.querySelector('[data-first-status]').textContent),
+        result==='cancelled'?'已取消保存文件。':'未能确认文件保存完成，请检查下载记录。');
     }
     assert.equal(await run(q=>!!document.querySelector(q),modified),false);
     await click(action('sync'));await shown('[data-card-sync]');await reopen();
@@ -465,9 +568,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     assert.equal(await run(()=>NIJANModel.configured()),false);
     await run(()=>{NIJANStudio.selectKit();return TAUI.go('studio');});
     await sealed('[data-blueprint-new]');
-    await run(()=>TAUI.go('home'));await shown('[data-first-start]');
-    await click('[data-first-start] a[href*="first-card-sample"]');
-    await ready();
+    await blankSessions();
     await roundTrip('adopt');
     await partialAndShared();
     assert.equal(await run(()=>document.querySelectorAll('[data-first-milestone]').length),4);
@@ -620,10 +721,53 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await click(passage+' button');await input('[data-first-field="instruction"]','再改一次');
     assert.equal(await run(()=>document.querySelector('[data-first-action=send]').disabled),true);
     assert.deepEqual((await saved()).firstCard.budget,{maxRequests:3,usedRequests:3,outcomeUnknown:false});
+    const extend=async confirm=>{
+      const count=packets.length;
+      await click(action('extend-budget'));await shown('#modal-root [data-act=extend]');
+      assert.match(await run(()=>document.querySelector('#modal-root').innerText),/额外接口费用/);
+      await click('#modal-root [data-act='+(confirm?'extend':'cancel')+']');
+      await wait(()=>!document.querySelector('[data-first-saving]'),'budget choice settled');
+      assert.equal(packets.length,count);
+      return (await saved()).firstCard.budget;
+    };
+    assert.deepEqual(await extend(false),{maxRequests:3,usedRequests:3,outcomeUnknown:false});
+    await click(action('extend-budget'));await shown('#modal-root [data-act=extend]');
+    const changed=await run(async()=>{
+      const row=await TACreationSessions.get(document.querySelector('.creation-sessions').dataset.sessionId);
+      return TACreationSessions.save({...row,title:'另一窗口保留的想法'},row.updatedAt);
+    });
+    await click('#modal-root [data-act=extend]');
+    await shown('[data-session-conflict]:not([hidden])');
+    assert.deepEqual(await saved(),changed);
+    assert.equal(await run(()=>JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).project.firstCard.budget.maxRequests),3);
+    await click('[data-session-reload]');await shown('#modal-root [data-act=yes]');await click('#modal-root [data-act=yes]');
+    await wait(()=>!document.querySelector('[data-session-conflict]:not([hidden])') &&
+      !!document.querySelector('[data-first-action=extend-budget]:enabled'),'updated budget after conflict');
+    await click(passage+' button');await input('[data-first-field="instruction"]','再改一次');
+    assert.deepEqual(await extend(true),{maxRequests:6,usedRequests:3,outcomeUnknown:false});
+    assert.match(await run(()=>document.querySelector('[data-first-requests]').innerText),/3 \/ 6/);
+    await send('apply',2048);
+    assert.equal((await saved()).firstCard.budget.usedRequests,4);
+    // Three interrupted attempts without a draft require two distinct choices:
+    // increasing the limit must not acknowledge a possibly billed request.
+    await run(()=>TAUI.go('home'));await click(idea);await shown('[data-first-field=idea]');
+    await input('[data-first-field=idea]','夜班渡口');
+    for(let i=0;i<3;i++){
+      await send(i===2?'extend-budget':'acknowledge',2048);
+      if(i<2){await click(action('acknowledge'));await shown(action('send')+':enabled');}
+    }
+    await run(()=>document.querySelector('[data-first-action=extend-budget]').scrollIntoView({block:'center'}));
+    await sampleShot('request-limit');
+    assert.deepEqual(await extend(true),{maxRequests:6,usedRequests:3,outcomeUnknown:true});
+    assert.equal(await run(()=>document.querySelector('[data-first-action=send]').disabled),true);
+    await click(action('acknowledge'));await shown(action('send')+':enabled');
+    await input('[data-first-field=idea]','夜班渡口的来信');
+    await send('answers',2048);
+    assert.deepEqual((await saved()).firstCard.budget,{maxRequests:6,usedRequests:4,outcomeUnknown:false});
     await run(()=>TAUI.go('home'));await click(idea);await shown('[data-first-field=idea]');
     await input('[data-first-field=idea]','夜班渡口');
     await send('acknowledge',2048);
-    assert.equal(packets.length,4);
+    assert.equal(packets.length,9);
     const row=await saved();
     assert.deepEqual(row.firstCard.budget,{maxRequests:3,usedRequests:1,outcomeUnknown:true});
     assert.equal(await run(()=>document.querySelector('[data-first-action=send]').disabled),true);

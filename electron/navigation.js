@@ -60,4 +60,22 @@ function installNavigationPolicy(webContents, appRoot, openExternal) {
   // is installed here, so the application's download attributes keep working.
 }
 
-module.exports = { appPages: Object.freeze([...APP_PAGES]), isTrustedLocalUrl, isTrustedSender, safeExternalUrl, installNavigationPolicy };
+// Only the initiating document receives the blob URL and final state. Neither
+// the save path nor the DownloadItem crosses the isolation boundary.
+function installDownloadReceipts(win, appRoot) {
+  const sender = win.webContents, downloads = sender.session;
+  function onDownload(_event, item, source) {
+    if (source !== sender || sender.isDestroyed()) return;
+    const url = item.getURL(), frame = sender.mainFrame;
+    if (!url.startsWith('blob:') || !/\.(?:zip|png|json)$/i.test(item.getFilename())) return;
+    if (!isTrustedSender({sender, senderFrame:frame}, appRoot)) return;
+    item.once('done', (_event, state) => {
+      if (win.isDestroyed() || sender.isDestroyed() || sender.mainFrame !== frame) return;
+      if (isTrustedSender({sender, senderFrame:frame}, appRoot)) frame.send('bundles:download-finished', url, state);
+    });
+  }
+  downloads.on('will-download', onDownload);
+  win.once('closed', () => downloads.removeListener('will-download', onDownload));
+}
+
+module.exports = { appPages: Object.freeze([...APP_PAGES]), isTrustedLocalUrl, isTrustedSender, safeExternalUrl, installNavigationPolicy, installDownloadReceipts };

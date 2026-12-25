@@ -38,6 +38,9 @@
       // The new pair is linked on adoption, never to the old book or HUD.
       delete value.embeddedBookId;
       delete value.statusBar;
+      delete value.folderTextHash;
+      delete value.folderPortraitHash;
+      delete value.folderAvatarPending;
       if(value.source)delete value.source.embeddedBookId;
     }else{
       for(const entry of value.entries){
@@ -73,7 +76,7 @@
       values.set('entries['+i+'].content',store().byId(book.entries,entryId).content);
     });
     firstCard.lockedQuotes=firstCard.lockedQuotes.filter(q=>values.get(q.slot)?.includes(q.text));
-    firstCard.budget={maxRequests:state.budget.maxRequests,usedRequests:0,outcomeUnknown:false};
+    firstCard.budget={maxRequests:3,usedRequests:0,outcomeUnknown:false};
     const creationInput={brief:s.brief,modules:['character','world'],
       questions:firstCard.clarifications.map(q=>q.question),
       answers:firstCard.clarifications.map(q=>({question:q.question,answer:q.skipped?q.recommendation:q.answer}))};
@@ -199,6 +202,10 @@
       note.dataset.firstModified='';panel.append(note);
     }
     button(bar(panel),'导出嵌入世界书的 PNG','png',()=>deliver('png'),true).disabled=!ready;
+    if(!ready){
+      const note=node('p',tr('请至少填写两段开场，并补全所有空白开场，再导出角色卡或另存副本。'),'help');
+      note.dataset.firstIncomplete='';panel.append(note);
+    }
     const extras=fold('其他导出方式'),more=bar(extras);
     for(const [kind,label] of [['json','导出角色卡 JSON（含世界书）'],['world','仅导出关联世界书 JSON'],
       ['zip','导出 ZIP 资源包'],['pack','导出 .quilvori-st.json（需伴侣扩展）']]){

@@ -363,7 +363,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
   }
 });
 
-await test('desktop bundle receipts stay with the initiating frame, wait for completion and never expose the save path',()=>{
+await test('desktop export receipts stay with the initiating frame, wait for completion and never expose the save path',()=>{
   const env=mainEnvironment(), win=env.windows[0], sender=win.webContents, session=sender.session, sent=[];
   const frame=sender.mainFrame;
   frame.send=(...args)=>sent.push(args);
@@ -372,16 +372,22 @@ await test('desktop bundle receipts stay with the initiating frame, wait for com
     session.emit('will-download',{},item,owner);
     return state=>item.emit('done',{},state);
   }
-  begin(contents())('completed');
-  begin(sender,'ordinary.json')('completed');
+  begin(contents(),'card.png')('completed');
+  begin(sender,'ordinary.txt')('completed');
   begin(sender,'file.zip','https://example.invalid/file')('completed');
-  const first=begin();
   assert.deepEqual(sent,[]);
-  first('cancelled');first('completed');
-  begin(sender,'sample.quilvori-st.json')('completed');
-  assert.deepEqual(sent,[['bundles:download-finished','blob:null/fixture','cancelled'],['bundles:download-finished','blob:null/fixture','completed']]);
+  const expected=[];
+  for(const name of ['sample.zip','sample.quilvori-st.json','card.PNG','world.json']){
+    for(const state of ['cancelled','completed']){
+      const url='blob:null/'+name+'-'+state,finish=begin(sender,name,url);
+      assert.deepEqual(sent,expected);
+      finish(state);finish('completed');
+      expected.push(['bundles:download-finished',url,state]);
+      assert.deepEqual(sent,expected);
+    }
+  }
   const stale=begin();sender.mainFrame=contents().mainFrame;stale('completed');
-  assert.equal(sent.length,2);
+  assert.deepEqual(sent,expected);
   win.close();assert.equal(session.listenerCount('will-download'),0);
 });
 

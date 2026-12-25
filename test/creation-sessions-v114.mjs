@@ -22,6 +22,59 @@ function setup(extra={}){
   return {ctx,library,db:ctx.TALibraryDB,api:ctx.TACreationSessions};
 }
 
+test('optional last view survives storage, validates the session kind and leaves old backups unchanged',async()=>{
+  const {ctx,api}=setup();
+  vm.runInContext(source('authoring-preview'),ctx);
+  const panel=ctx.TACreationSessionsPanel;
+  const firstCard=ctx.TAFirstCard.project(ctx.TAFirstCardSample.ferry(false).brief,{source:'blank'});
+  const row=api.create({id:0,firstCard});
+  assert.equal(Object.hasOwn(api.normalize(row),'lastView'),false);
+  assert.equal(panel.resolveView(row),'first-card');
+  assert.equal(panel.resolveView(api.create({kind:'world'})),'create');
+  assert.equal(panel.resolveView(api.create({status:'adopted'})),'pair');
+  assert.equal(panel.resolveView(api.create({kind:'pair-refine'})),'pair');
+  assert.equal(panel.resolveView({lastView:'first-card'}),'create');
+  for(const lastView of ['create','first-card','pair']){
+    const stored=await api.save(api.create({firstCard,lastView}));
+    assert.equal(panel.resolveView((await api.reopen(stored.id)).session),lastView);
+    assert.equal(api.normalize(stored).lastView,lastView);
+  }
+  for(const entry of [{lastView:null},{lastView:'history'},{lastView:1},{lastView:'first-card'},
+    {kind:'pair-refine',lastView:'create'}])assert.throws(()=>api.create(entry),{code:'invalid-session'});
+});
+
+test('blank reuse filters history summaries, then checks authored content, references and mixed IDs',async()=>{
+  const {ctx,api}=setup(),panel=ctx.TACreationSessionsPanel;
+  vm.runInContext(source('authoring-preview'),ctx);
+  const firstCard=ctx.TAFirstCard.project(ctx.TAFirstCardSample.ferry(false).brief,{source:'blank'});
+  firstCard.step='brief';
+  const blank=api.create({id:0,firstCard});
+  const form={mode:'create',project:blank};
+  assert.ok(panel.isBlankStudioSession(form,blank,'character'));
+  for(const change of [{writingSelections:[{}]},{creationReferences:{cardId:0}},{creationReferences:{bookId:'0'}},
+    {creationMessage:'保留'},{creationHistory:['原文']},{answers:['回答']},{ideas:['想法']},{questions:['问题']},
+    {creationCast:['00']},{creationBatchId:0,plans:[{batchId:'0',task:'create:world'}]}])
+    assert.equal(panel.isBlankStudioSession({...form,...change},blank,'character'),false);
+  for(const change of [{renamed:true},{conflict:true},{pinned:true},{blueprint:{}},{presetIds:[0]},
+    {boundWorks:{characterId:0}},{memoryDigest:{lockedFacts:['码头']}},
+    {firstCard:{...firstCard,lockedQuotes:[{slot:'description',text:'原句'}]}},
+    {firstCard:{...firstCard,budget:{...firstCard.budget,usedRequests:1}}}])
+    assert.equal(panel.isBlankStudioSession(form,{...blank,...change},'character'),false);
+  await api.save(blank);
+  await api.save(api.create({id:'00',kind:'world'}));
+  await api.save(api.create({id:'pair',kind:'pair-refine'}));
+  await api.save(api.create({id:'protected',kind:'pair-refine',drafts:{instruction:'手改'}}));
+  await api.save(api.create({id:'messages',messages:['保留']}));
+  await api.save(api.create({id:'pinned',pinned:true}));
+  await api.save(api.create({id:'named',title:'标题'}));
+  const reads=[],get=api.get;
+  api.get=id=>{reads.push(id);return get(id);};
+  assert.equal(await panel.findBlankSession('character',0),'00');
+  assert.equal(await panel.findBlankSession('character','00'),'0');
+  assert.equal(await panel.findBlankSession('pair-refine'),'pair');
+  assert.equal(reads.includes('named') || reads.includes('pinned'),false);
+});
+
 test('a complete session round-trips selected passages, pins, model, presets and the full conversation',async()=>{
   const {ctx,api,db,library}=setup();
   const document={...ctx.TAWritingReferences.fromText('雾港档案','雾港灯塔。'),'id':0,edition:'one'};
@@ -125,7 +178,7 @@ test('archive cleanup and confirmed deletion affect only sessions, reject stale 
 test('session labels register all six languages and retain template placeholders in every locale',()=>{
   const phrases={},templates={};
   setup({TAI18n:{add:(p,t)=>{Object.assign(phrases,p);Object.assign(templates,t);}}});
-  for(const key of ['创作历史','创作共识记忆卡','回到原创作会话','遵循目标新卡的创作共识记忆','同时备份创作会话和记忆'])
+  for(const key of ['创作历史','+ 新建创作','创作共识记忆卡','回到原创作会话','遵循目标新卡的创作共识记忆','同时备份创作会话和记忆'])
     assert.ok(phrases[key],key);
   const sessionKeys=[];
   const isolated=vm.createContext({TAI18n:{add:(p,t)=>sessionKeys.push(...Object.entries({...p,...t}))}});

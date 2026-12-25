@@ -10,6 +10,7 @@
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
   const MAX_CONTINUATION_ROUNDS = 6;
+  const MAX_COMPAT_RETRIES = 8;
   const defaults = {...providers.defaults, baseUrl:'', model:'', key:'', profile:'default', temperature:.7,
     protocol:'auto', reasoningEffort:'auto', contextWindow:0, maxOutputTokens:0, idleMinutes:DEFAULT_IDLE_MINUTES, prefixCache:true};
   const privateMaterial = /-----BEGIN [^-]*PRIVATE KEY-----|["']private_key["']\s*:/i;
@@ -1075,7 +1076,7 @@
     const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
     // A desktop Vertex request can be awaiting OAuth inside the transport.
     // Abort its signal immediately on a recipient change, before its POST.
-    let changed=false,dispatched=false,attempts=0;
+    let changed=false,dispatched=false,attempts=0,compatRetries=0;
     const onConnection=()=>{
       try{checkConnection(expected,true);}
       catch{changed=true;activity.close();}
@@ -1093,6 +1094,9 @@
         const body = opts.continuation && !opts.semantic ? continuationBody(build,messages,wireLimit,record) : build(messages);
         let previousOutputCap;
         const request = async () => {
+          // A rejected option or endpoint can change the wire budget, but
+          // negotiation is still part of the same reserved user request.
+          const compatRetry=compatRetries>0;
           const payload = JSON.stringify(body);
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (payload.length > wireLimit) throw tooLarge(opts.task);
@@ -1101,15 +1105,15 @@
           previousOutputCap ||= budget.outputCap;
           if(!budget.fits)throw Object.assign(Error(tr(budget.reason)),{
             code:budget.outputCapOmitted || budget.uncertainWindow?'budget-uncertain':'budget-exceeded'});
-          if(opts.maxAttempts!=null && attempts>=opts.maxAttempts)throw Object.assign(Error(tr('本轮请求次数已用完，可以继续手动编辑。')),{code:'budget'});
+          if(!compatRetry && opts.maxAttempts!=null && attempts>=opts.maxAttempts)throw Object.assign(Error(tr('本轮请求次数已用完，可以继续手动编辑。')),{code:'budget'});
           // A revision-checked local reservation may wait for IndexedDB.
           // Start the provider's first-byte clock only after that write.
-          activity.begin(!!opts.onAttempt);
+          activity.begin(!compatRetry && !!opts.onAttempt);
           if(expected!==undefined)opts.beforeSend?.();
           checkConnection(expected,true);
           activity.signal.throwIfAborted();
-          attempts++;
-          if(opts.onAttempt){
+          if(!compatRetry)attempts++;
+          if(!compatRetry && opts.onAttempt){
             await opts.onAttempt(attempts,budget);
             activity.signal.throwIfAborted();
             checkConnection(expected,true);
@@ -1135,7 +1139,8 @@
               /unsupported|not (?:support|allow|accept|enable|permi)|does(?:n.t| not) (?:support|accept)|only|unknown|unexpected|invalid.*(?:type|field)|不支持|不接受/i.test(detail)) {
             throw new Error(tr('当前模型不支持图片输入，请在设置中切换到视觉模型后重试。'));
           }
-          if (!providers.retryWithoutOption(body,protocol,config,record,response.status,detail)) break;
+          if (compatRetries>=MAX_COMPAT_RETRIES || !providers.retryWithoutOption(body,protocol,config,record,response.status,detail)) break;
+          compatRetries++;
         }
         if (!response.ok) {
           if (response.status === 400 && record.reasoningEffort !== 'auto' &&
@@ -1143,11 +1148,13 @@
             throw new Error(images.length ? tr(unsupportedEffort) : `${tr(unsupportedEffort)} ${detail}`);
           }
           if (
-            index + 1 < protocols.length &&
+            compatRetries < MAX_COMPAT_RETRIES && index + 1 < protocols.length &&
             ([405,501].includes(response.status) ||
               (response.status === 404 && !/model[_\s-]?not[_\s-]?found|unknown model|model.*(not found|does not exist)|模型.*不存在/i.test(detail)))
-          )
+          ){
+            compatRetries++;
             continue;
+          }
           if (images.length) throw new Error('HTTP '+response.status+' · '+tr('图片请求失败，请检查模型设置后重试。'));
           throw providers.diagnose(detail,config,response.status);
         }

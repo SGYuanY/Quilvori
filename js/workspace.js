@@ -742,7 +742,7 @@
       menu.querySelector('[data-menu="preview"]').onclick = () => showPeek(ref, row, true);
       menu.querySelector('[data-menu="ai"]').onclick = () => editWithAI(ref);
       menu.querySelector('[data-menu="copy"]').onclick = () => { UI().copyText(lookup(ref)?.name || ''); menu.hidden = true; };
-      menu.querySelector('button').focus();
+      menu.querySelector('button')?.focus({preventScroll:true});
     });
     document.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openCommand(); return; }
@@ -771,7 +771,7 @@
         if (button) { event.preventDefault(); document.getElementById(button)?.click(); }
       }
       const context = document.getElementById('workspace-context');
-      if (!context.hidden && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); const items = [...context.querySelectorAll('button')], index = items.indexOf(document.activeElement); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
+      if (!context.hidden && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); const items = [...context.querySelectorAll('button')], index = items.indexOf(document.activeElement); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus({preventScroll:true}); }
       const modal = !command.hidden ? command.querySelector('[role="dialog"]') : document.querySelector('.workspace-sheet') || document.querySelector('#modal-root.show [role="dialog"]');
       if (modal && event.key === 'Tab') {
         const items = UI().dialogTabStops(modal);

@@ -224,9 +224,55 @@ async function sharedPickers(c){
   await c.go('assets');await c.click('.asset-card[data-id="0"]');
   assert.deepEqual(await c.run(()=>[TAUI.state.sel.asset,document.querySelector('#asset-side [data-field=name]').value]),[0,'Northern sky']);
 }
+async function loreOverlays(c){
+  c.win.setContentSize(1280,900);
+  await c.win.loadFile(path.join(repo,'lore.html'));
+  await waitForWorkbench(c.run,'lore');
+  await c.wait(()=>!!document.querySelector('.entry[data-id] [data-peek-entry]'),'entry preview');
+  for(const scheme of ['dark','light']){
+    const check=async selector=>{
+      assert.deepEqual(await c.run(selector=>{
+        const el=document.querySelector(selector),box=el.getBoundingClientRect();
+        return [document.body.classList.contains('room-theme'),document.body.dataset.pageScheme,
+          getComputedStyle(el).position,scrollY,document.querySelector('.shell').getBoundingClientRect().top,
+          box.width>0 && box.height>0 && box.top>=0 && box.left>=0 && box.bottom<=innerHeight && box.right<=innerWidth];
+      },selector),[true,scheme,'fixed',0,0,true],scheme+' '+selector);
+    };
+    await c.run(scheme=>{
+      const theme=TAUI.ensureTheme();
+      theme.useRoomPalette=scheme==='dark';
+      if(!theme.useRoomPalette)Object.assign(theme.vars,{bg:'#eff6ef',lacquer:'#e0eee5',paper:'#fbfff9',ink:'#123e38',accent:'#176c56'});
+      TAUI.applyTheme();
+      document.querySelector('.entry[data-id]').dispatchEvent(new MouseEvent('contextmenu',
+        {bubbles:true,cancelable:true,button:2,clientX:innerWidth-10,clientY:innerHeight-10}));
+    },scheme);
+    const menu='#workspace-context:not([hidden])';
+    await check(menu);
+    if(process.env.QUILVORI_UI_ARTIFACTS){
+      await delay(600);
+      const inspector=c.win.webContents.debugger;
+      if(!inspector.isAttached())inspector.attach('1.3');
+      const {data}=await inspector.sendCommand('Page.captureScreenshot',{format:'png'});
+      await fs.writeFile(path.join(process.env.QUILVORI_UI_ARTIFACTS,'sample-menu-'+scheme+'.png'),
+        Buffer.from(data,'base64'));
+    }
+    assert.equal(await c.run(()=>{
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+      return document.activeElement.dataset.menu;
+    }),'ai');
+    await check(menu);
+    await c.run(()=>{
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      document.querySelector('.entry[data-id] [data-peek-entry]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
+    });
+    await c.wait(()=>!!document.querySelector('#workspace-peek:not([hidden]) .workspace-peek:not(.workspace-sheet)'),'floating preview');
+    await check('.workspace-peek:not(.workspace-sheet)');
+    await c.click('[data-peek-close]');
+  }
+}
 async function main(){
  const failures=[];
- for(const [label,check] of Object.entries({newCharacter,newEntry,gallery,integerWorks,references,sharedPickers})){
+ for(const [label,check] of Object.entries({newCharacter,newEntry,gallery,integerWorks,references,sharedPickers,loreOverlays})){
    const c=await browser(label);
    try{await check(c);console.log('ok editor selection '+label);}
    catch(error){failures.push(label);console.error('FAILED '+label,error.stack);}

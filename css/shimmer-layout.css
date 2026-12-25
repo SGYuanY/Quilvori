@@ -3624,9 +3624,14 @@ body.room-theme .toast .toast-track i {
 
 body.room-theme .modal:not(.ws-settings),
 body.room-theme .ws-command,
+body.room-theme .workspace-peek.workspace-sheet {
+  position: relative;
+}
+
+body.room-theme .modal:not(.ws-settings),
+body.room-theme .ws-command,
 body.room-theme .workspace-peek,
 body.room-theme .workspace-context {
-  position: relative;
   overflow: hidden;
   border-radius: 15px;
   border: 1px solid color-mix(in srgb, var(--brass, #d6b680) 28%, var(--line));

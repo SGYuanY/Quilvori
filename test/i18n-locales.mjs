@@ -252,6 +252,8 @@ test("model provider groups, adapter diagnostics, sync and export receipts resol
     '酒馆单文件包已导出',
     '酒馆 ZIP 已导出',
     '已取消下载酒馆资源包。',
+    '已取消保存文件。',
+    '未能确认文件保存完成，请检查下载记录。',
     '未能确认酒馆资源包下载完成，请检查下载记录。',
   ];
   const templates=['model.customProvider','stSync.affected','stSync.receiptCounts','stSync.receiptTarget','stSync.bindings','bundle.receipt'];

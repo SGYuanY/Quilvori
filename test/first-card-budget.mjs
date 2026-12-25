@@ -205,33 +205,52 @@ test('final wire payload matches inspection, profile switching is local, and onl
   assert.equal(model.load().model,'first-writer');
 });
 
-test('auto fallback and rejected options spend one request per HTTP call and cannot overrun the limit',async()=>{
+test('auto fallback and option negotiation spend just one slot, even on the last allowed request',async()=>{
   for(const maxRequests of [1,2,3]){
     const f=fixture({...known,protocol:'auto'}),{s,view,run}=wizard(f,sample(f,{maxRequests}));
     edit(view);
     const calls=[];
     f.root.fetch=async(url,{body})=>{
       calls.push([url,JSON.parse(body)]);
-      if(calls.length===1)return json({error:{message:'unsupported endpoint'}},404);
-      if(calls.length===2)return json({error:{message:'response_format unsupported'}},400);
+      if(calls.length%3===1)return json({error:{message:'unsupported endpoint'}},404);
+      if(calls.length%3===2)return json({error:{message:'response_format unsupported'}},400);
       return reply({text:changed});
     };
-    if(maxRequests<3)await assert.rejects(run(),{code:'budget'});else await run();
-    assert.equal(calls.length,maxRequests);assert.match(calls[0][0],/responses$/);
-    if(maxRequests>=2)assert.match(calls[1][0],/chat\/completions$/);
-    if(maxRequests===3)assert.equal(calls[2][1].response_format,undefined);
-    assert.equal(s.project.firstCard.budget.usedRequests,maxRequests);assert.ok(!s.project.firstCard.budget.outcomeUnknown);
-    await assert.rejects(run(),{code:'budget'});assert.equal(calls.length,maxRequests);
+    await run();
+    assert.equal(view.diff.after,changed);
+    assert.equal(calls.length,3);assert.match(calls[0][0],/responses$/);
+    assert.match(calls[1][0],/chat\/completions$/);
+    assert.ok(calls[1][1].response_format);assert.equal(calls[2][1].response_format,undefined);
+    assert.equal(s.project.firstCard.budget.usedRequests,1);assert.ok(!s.project.firstCard.budget.outcomeUnknown);
+    for(let i=1;i<maxRequests;i++){view.keep();edit(view);await run();}
+    assert.equal(s.project.firstCard.budget.usedRequests,maxRequests);
+    await assert.rejects(run(),{code:'budget'});assert.equal(calls.length,maxRequests*3);
   }
-  const f=fixture();let calls=0;
-  f.root.fetch=async()=>{calls++;return json({error:{message:'temperature unsupported'}},400);};
-  await assert.rejects(f.model.complete([{role:'user',content:'short'}],{creative:true,maxAttempts:1}),{code:'budget'});
-  assert.equal(calls,1);
+});
+
+test('even a provider repeatedly offering to strip an option stops after eight compatibility retries',async()=>{
+  const f=fixture();let calls=0,reservations=0,dispatches=0;
+  f.root.TAModelProviders={...f.provider,retryWithoutOption:()=>true};
+  scripts.at(-1).runInContext(f.root);
+  f.root.fetch=async()=>{assert.ok(++calls<=9);return json({error:{message:'temperature unsupported'}},400);};
+  await assert.rejects(f.root.NIJANModel.complete([{role:'user',content:'short'}],{creative:true,maxAttempts:1,
+    onAttempt:()=>reservations++,onDispatch:()=>dispatches++}),/400|temperature/);
+  assert.deepEqual([calls,reservations,dispatches],[9,1,9]);
+});
+
+test('an interrupted response after a protocol fallback remains unknown and cannot be retried silently',async()=>{
+  const f=fixture({...known,protocol:'auto'}),{s,view,run}=wizard(f,sample(f,{maxRequests:1}));
+  edit(view);let calls=0;
+  f.root.fetch=async()=>++calls===1?json({},405):new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+    {headers:{'Content-Type':'text/event-stream'}});
+  await assert.rejects(run(),{outcomeUnknown:true});
+  assert.deepEqual(plain(s.project.firstCard.budget),{maxRequests:1,usedRequests:1,outcomeUnknown:true});
+  await assert.rejects(run(),{code:'outcome-unknown'});assert.equal(calls,2);
 });
 
 test('a stripped output cap is rechecked against the minimum before a retry, including an unknown window',async()=>{
   for(const contextWindow of [0,3600,32768]){
-    const f=fixture({...known,contextWindow,reasoningEffort:'high'}),{view,s,run}=wizard(f);
+    const f=fixture({...known,contextWindow,reasoningEffort:'high'}),{view,s,run}=wizard(f,sample(f,{maxRequests:1}));
     edit(view);let calls=0;
     f.root.fetch=async(_url,{body})=>{
       if(!calls++){
@@ -244,7 +263,7 @@ test('a stripped output cap is rechecked against the minimum before a retry, inc
     if(contextWindow===32768)await run();
     else await assert.rejects(run(),e=>e.code==='budget-uncertain' && /移除/.test(e.message));
     assert.equal(calls,contextWindow===32768?2:1);
-    assert.equal(s.project.firstCard.budget.usedRequests,calls);
+    assert.equal(s.project.firstCard.budget.usedRequests,1);
     assert.equal(s.project.firstCard.budget.outcomeUnknown,false);
   }
 });
@@ -870,6 +889,8 @@ test('all new wizard, model and playtest messages have six translations with ide
     '返回想法','首卡草稿已断开关联，此处仅保留创作记录。','已跳过此问题',
     'first.copyName','first.enabled','first.extraOpening','已导出','已完成','未完成','作品已有新修改，建议重新导出。',
     '确认下载结果','文件已保存','基于当前库稿另存新副本继续改稿','导出嵌入世界书的 PNG','仅导出关联世界书 JSON',
+    '请至少填写两段开场，并补全所有空白开场，再导出角色卡或另存副本。','追加 3 次请求继续本轮','为本轮追加 3 次请求？',
+    '继续请求模型可能产生额外接口费用。确认追加后不会自动发送请求。',
     '原地点条目已删除。','打开世界书',
     '原地点条目已从库中删除。另存首卡副本需要保留两处原地点条目。仍可导出当前库稿。','此条目已停用。',
     '在 SillyTavern 中试跑（无需扩展）','暂未开放（重构中）','蓝图模式正在重构，将在后续版本重新开放。',

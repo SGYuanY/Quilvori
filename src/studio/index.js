@@ -304,8 +304,9 @@ function sessionGuidance(s){
   const digest=memory && (memory.toneAndGenre || memory.lockedFacts.length || memory.rejectedDirections.length || memory.acceptedSummary.length);
   return {...(digest?{sessionMemoryDigest:AI().copy(memory)}:{}),...(authoringPresets.length?{authoringPresets}:{})};
 }
-function snapshotSession(s,meta){
+function snapshotSession(s,meta,expert=s.firstCardExpert){
   const refine=meta.kind==='pair-refine',p=s.pairSelection;
+  const lastView=sessions().snapshotView(s,meta,expert);
   const {stamp,explicit,renamed,conflict,...row}=meta;
   const active=s.mode==='pair',bound=meta.boundWorks;
   const plans=s.plans.filter(plan=>refine ? sessions().editFor(plan,p) || plan.task==='pair-review' &&
@@ -326,13 +327,14 @@ function snapshotSession(s,meta){
   const messages=[...(refine?[]:s.creationHistory),...(refine || s.continuing?s.pairMessages || []:s.continuationMessages || []),
     ...(review?s.history.filter(m=>matchesEditScope(m,review.pairSelection)):[])];
   if(row.status==='adopted' && review)keepPendingReview({...review,plans:s.plans},messages);
-  return structuredClone({...row,brief:brief || '',modelProfileId:(active?p?.profileId:s.profileId) ?? '',
+  return structuredClone({...row,lastView,brief:brief || '',modelProfileId:(active?p?.profileId:s.profileId) ?? '',
     writingSelections:s.writingSelections,messages,drafts:row.status==='adopted'?[]:drafts});
 }
 function queueSession(ctx,s){
   const meta=s[sessionSlot(s)];
   if(!meta || !['create','pair'].includes(s.mode) || !root.TACreationSessions || meta===s.project && sessions().readOnly(s))return ctx.pendingSession;
   const p=s.pairSelection;
+  if(!meta.stamp && !meta.explicit && meta.firstCard && sessions().isBlankStudioSession(s,meta,'character'))return ctx.pendingSession;
   if(!meta.stamp && !meta.explicit && !meta.blueprint && !meta.presetIds.length &&
      !s.writingSelections.length && (s.mode==='pair'?!p?.note && !s.instruction:!s.brief && !s.creationMessage && !s.creationBatchId))return ctx.pendingSession;
   const row=snapshotSession(s,meta),epoch=ctx.historyEpoch;
@@ -363,13 +365,11 @@ function sessionState({session:row,card,book}){
   const meta=sessionMeta(row);
   s.sessionOnly=true;
   s[refine?'refineProject':'project']=meta;
-  s.mode=refine || adopted?'pair':'create';
-  s.continuing=adopted && !refine;
+  sessions().restoreView(s,row);
   s.writingSlot=sessionSlot(s);
   s.profileId=row.modelProfileId;s.writingSelections=row.writingSelections;
   s.creationHistory=row.messages.filter(m=>!['pair','pending'].includes(m.kind) && !m.scope).map(m=>typeof m==='string'?{role:'user',text:m}:m);
   s.pairMessages=row.messages.filter(m=>m.kind==='pair');
-  if(s.continuing)s.continuationMessages=s.pairMessages;
   s.history=row.messages.filter(m=>m.scope);
   s.brief=refine?'':row.brief;s.modules=[refine?'character':row.kind];
   if(!adopted && form && !Array.isArray(form)){
@@ -382,7 +382,7 @@ function sessionState({session:row,card,book}){
     s.writingSelectionEdited=!!form.writingSelectionEdited;
     if(Array.isArray(form.plans) && !refine)s.plans=form.plans.filter(plan=>isCreationPreview(plan,s.creationBatchId));
   }
-  if(s.mode==='pair'){
+  if(adopted || s.mode==='pair'){
     s.cardId=card?.id ?? '';s.bookId=book?.id ?? '';
     s.pairSelection={entries:null,note:refine?row.brief:'',...s.pairSelection,cardId:s.cardId,bookId:s.bookId,manualBook:true,profileId:row.modelProfileId};
     if(!book)s.kind='character';
@@ -391,12 +391,13 @@ function sessionState({session:row,card,book}){
       sessions().restoreEditor(s,form,card,book);
       restoreReviewPlans(s,form?.plans,card,book);
     }
-    if(s.continuing)sessions().captureReview(s);
+    if(adopted && !refine)sessions().captureReview(s);
   }
   return s;
 }
-async function switchSession(ctx,id,kind,target){
+async function switchSession(ctx,id,request,target){
   if(ctx.controller || ctx.openingDraft)return false;
+  const {kind,deferSave=false}=typeof request==='string'?{kind:request}:request ?? {};
   const read=sessions().readGuard(ctx),unlock=lockDraftForm(),current=ctx.state;
   try{
     const saved=await flushPersist(),meta=current && current[sessionSlot(current)];
@@ -404,16 +405,19 @@ async function switchSession(ctx,id,kind,target){
     if(meta?.conflict){
       if(!await sessions().discardConflict() || !read.current())return false;
     }else if(saved===false)return false;
-    let next;
+    let next,write=false;
     if(kind){
-      next=initial();next.sessionOnly=true;next.mode=kind==='pair-refine'?'pair':'create';
-      next.modules=[kind==='world'?'world':'character'];
-      next.pairSelection={cardId:'',bookId:'',manualBook:true,entries:null,note:''};
-      ensureProject(next).explicit=true;
+      next=await sessions().newSession(kind,current,meta,{deferSave,initial,ensureProject,sessionState});
+      if(!read.current())return false;
+      write=!deferSave && next[sessionSlot(next)].stamp==null;
+      if(kind==='character' && next.project?.firstCard){
+        sessions().clearBlankWizard(next);write=true;
+      }
     }else{
       const opened=await root.TACreationSessions.reopen(id,lib());
       if(!read.current())return false;
       if(!opened || !sessions().inLibrary(opened.session))throw Error('目标已不存在，请重新选择。');
+      if(target)opened.session.lastView='pair';
       next=sessionState(opened);
       next.plans=hydratedPlans(next);
       const live=root.TAStore.byId(next.plans,next.writingDraftId);
@@ -421,10 +425,11 @@ async function switchSession(ctx,id,kind,target){
       if(!sessions().resultMatches(next,target))throw Error('pair.stale');
     }
     ctx.state=next;ctx.revision++;ctx.entering=true;ctx.historyPanel=ctx.pendingSession=null;
-    if(kind)persist();
+    if(write)persist();
     else{saveSession(next);sessions().remember(SESSION_POINTER,next,next[sessionSlot(next)]);}
     if(UI().state.route==='studio')refresh();else await UI().go('studio');
     document.querySelector('.creation-main')?.scrollIntoView({block:'start',behavior:'instant'});
+    if(kind && !deferSave)document.querySelector(kind==='pair-refine'?'[data-pair-note]':'#ai-brief')?.focus({preventScroll:true});
     return true;
   }catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return false;}
   finally{read.finish();unlock();}

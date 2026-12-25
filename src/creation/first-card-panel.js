@@ -76,12 +76,13 @@
       if(more)host.append(more);
     }catch{/* History remains optional on a device without session storage. */}
   }
-  // The presentation choice belongs to the open view, not its portable state or tab cache.
+  // The live flag is private. Only the session's lastView is portable.
   function switchView(s,expert){
     const view=sessions.get(s);
     if(!view || s.busy || !view.active())return;
     Object.defineProperty(s,'firstCardExpert',{value:expert,writable:true,configurable:true});
     view.checkedBatch=undefined;
+    if(!readOnly(s) && !s.project?.conflict && s.project?.stamp)view.schedulePersist();
     view.refresh();
   }
   function launchers(host,busy,s){
@@ -136,6 +137,8 @@
     return root.TAFirstCardSample.create(lib,idea,{batchId,firstCard,language:sampleLanguage() && !idea.trim()?'en':undefined});
   }
   function initial(s){
+    delete s.firstCardExpert;delete s.project.lastView;
+    s.project.kind='character';
     const batchId=s.creationBatchId=store().uid('first');
     const state=core().project(root.TAFirstCardSample.ferry(sampleLanguage()).brief,{batchId,source:'blank'});
     state.step='brief';
@@ -300,7 +303,7 @@
           async onAttempt(){
             check(valid());
             check(budget.usedRequests<budget.maxRequests,exhausted,'budget');
-            // Reserve against the session revision before each POST. Even
+            // Reserve against the session revision before negotiation. Even
             // simultaneous clicks in two windows must share the last slot.
             reserved=true;budget.usedRequests++;
             budget.outcomeUnknown=true;
@@ -368,7 +371,8 @@
         const brief=s.brief,refs=clone(s.writingSelections);
         const copy=meta.firstCard.delivery.adopted ? root.TAFirstCardDelivery?.copy?.(s,h.lib()) : core().saveAs(h.lib(),draft());
         check(copy,missing);
-        if(!await h.open(null,'character'))return;
+        if(!meta.firstCard.delivery.adopted)copy.firstCard.budget={maxRequests:3,usedRequests:0,outcomeUnknown:false};
+        if(!await h.open(null,{kind:'character',deferSave:true}))return;
         const next=h.data();
         next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
         if(meta.firstCard.delivery.adopted){
@@ -407,10 +411,17 @@
     const paint=()=>{if(host.isConnected && h.data()===s)render(host,s,h,view);};
     const update=()=>{h.schedulePersist();estimate?.();};
     let estimate;
+    function markSaving(){
+      host.dataset.firstSaving='true';
+      host.setAttribute('aria-busy','true');
+      for(const el of host.querySelectorAll?.('[data-first-action],[data-first-verify]') ?? [])
+        if(el.dataset.firstAction!=='stop')el.disabled=true;
+    }
     async function act(fn){
       if(view.saving || s.busy || h.data()!==s)return;
       const blocked=view.blocked;
       view.saving=true;view.notice='';view.keywordConflict=null;
+      markSaving();
       try{await fn();}
       catch(error){
         if(error.code==='session-conflict' && !s.project.conflict)h.conflict(error);
@@ -418,9 +429,11 @@
         else view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
       }finally{
         view.saving=false;
-        // A background library commit can remount delivery while a browser
-        // confirmation is pending. Report its outcome on the current panel.
-        if(h.data()!==s || !blocked && view.blocked || adopted && !host.isConnected && sessions.get(s)===view)h.refresh();
+        delete host.dataset.firstSaving;
+        host.removeAttribute('aria-busy');
+        // A commit (including adoption) may replace this host before the
+        // action settles. Release the busy state on the current panel too.
+        if(h.data()!==s || !blocked && view.blocked || !host.isConnected && view.host?.isConnected && sessions.get(s)===view)h.refresh();
         else paint();
       }
     }
@@ -436,7 +449,16 @@
     host.replaceChildren();
     const top=bar(host);
     top.append(node('h2',tr('我的第一张角色卡')));
-    button(top,'普通创作','leave',()=>h.open(null,'character'));
+    button(top,'普通创作','leave',async()=>{
+      const panel=root.TACreationSessionsPanel;
+      if(panel.isBlankStudioSession(s,s.project,'character')){
+        panel.clearBlankWizard(s);
+        if(s.project.stamp)await h.persist();else h.saveSession(s);
+        h.refresh();document.querySelector('#ai-brief')?.focus({preventScroll:true});
+        return;
+      }
+      await h.open(null,'character');
+    });
     const partlyAdopted=partial(s.project);
     const expert=parent=>button(parent,partlyAdopted?'切回专家创作台继续采纳或撤销':'切换到专家创作台','expert',
       ()=>switchView(s,true),partlyAdopted);
@@ -460,6 +482,7 @@
       for(const q of state.lockedQuotes)history.append(node('strong',tr('锁定原句')),original('p',q.text));
       launchers(bar(history),false);
       host.append(history);
+      if(view.saving)markSaving();
       return;
     }
     const nav=node('ol','','qv-first-steps');
@@ -524,7 +547,27 @@
           await view.fresh(view.fingerprint());budget.outcomeUnknown=false;await h.persist();
         });
       }
-      if(budget.usedRequests>=budget.maxRequests)host.append(node('strong',tr(exhausted)));
+      if(budget.usedRequests>=budget.maxRequests){
+        const more=bar(host),label='追加 3 次请求继续本轮';
+        more.append(node('strong',tr(exhausted)));
+        button(more,label,'extend-budget',async()=>{
+          const stamp=view.fingerprint();
+          const choice=await root.TAUI.ask({title:tr('为本轮追加 3 次请求？'),
+            body:tr('继续请求模型可能产生额外接口费用。确认追加后不会自动发送请求。'),
+            actions:[{id:'cancel',label:tr('取消')},{id:'extend',label:tr(label),kind:'btn-primary'}]});
+          if(choice!=='extend')return;
+          await view.fresh(stamp);
+          check(state===s.project.firstCard);
+          s.project.firstCard=core().extendBudget(state,3);
+          try{
+            check(await h.persist()!==false,conflict,'session-conflict');
+          }catch(error){
+            s.project.firstCard=state;
+            if(h.data()===s)h.saveSession(s);
+            throw error;
+          }
+        });
+      }
     }
 
     function requestPanel(parent,task,label){
@@ -548,7 +591,7 @@
           counts.textContent=tr(info.reason)+' '+tr('first.tokens',{input:info.inputTokens,reply:info.outputTokens,
             thinking:info.thinkingTokens,safety:info.safetyTokens,left:Math.max(0,info.remainingTokens)});
           body.textContent=JSON.stringify(info.input,null,2);
-          send.disabled=!info.fits || budget.outcomeUnknown || budget.usedRequests>=budget.maxRequests ||
+          send.disabled=!!view.saving || !info.fits || budget.outcomeUnknown || budget.usedRequests>=budget.maxRequests ||
             (task==='first-card:brief' && !s.brief.trim()) || (task==='first-card:revise' && !view.editor?.instruction.trim());
         }catch(error){scope.textContent=tr(error.message);counts.textContent=body.textContent='';}
       };
@@ -771,6 +814,7 @@
     }catch(error){
       status.textContent=tr(error.message);status.hidden=false;
     }
+    if(view.saving)markSaving();
   }
   async function enter(next,h){
     if(next.tool==='first-card-resume'){
@@ -779,15 +823,21 @@
       const s=h.data();
       check(s.project?.firstCard,missing);
       s.mode='create';s.continuing=false;
+      Object.defineProperty(s,'firstCardExpert',{value:false,writable:true,configurable:true});
       h.saveSession(s);
+      if(s.project.stamp && !readOnly(s) && s.project.lastView && s.project.lastView!=='first-card')h.schedulePersist();
     }else{
-      if(!await h.open(null,'character'))return;
+      const current=h.data();
+      if(!root.TACreationSessionsPanel.isBlankStudioSession(current,current.project,'character') &&
+         !await h.open(null,{kind:'character',deferSave:true}))return;
       const s=h.data();
+      sessions.delete(s);
       initial(s);
       if(next.tool==='first-card-sample'){
         s.project.title=tr('渡口与药铺');s.project.renamed=true;
         await session(s,h).sample();
-      }else await h.persist();
+      }else if(s.project.stamp)await h.persist();
+      else h.saveSession(s);
     }
     h.refresh();
   }
@@ -805,19 +855,23 @@
     }
     const state=s.project?.firstCard;
     if(!state)return false;
-    // History opens archived projects in pair mode even after replacement
-    // removed their bindings. Never offer a new target for a detached card.
+    // Never offer a new target for a detached card, even if its last view
+    // was the expert editor or a continued pair review.
     const detached=s.mode==='pair' && s.continuing && !state.delivery.adopted && !partial(s.project) && readOnly(s);
     if(s.mode!=='create' && !detached)return false;
     let view=sessions.get(s);
     if(!view || view.project!==s.project || !view.active()){
       view=session(s,h);
+      view.schedulePersist=h.schedulePersist;
       view.active=h.sessionGuard(s);view.project=s.project;
       sessions.set(s,view);
     }
     view.refresh=h.refresh;
-    if(s.firstCardExpert)return false;
+    if(!Object.hasOwn(s,'firstCardExpert') && s.project.lastView==='create')
+      Object.defineProperty(s,'firstCardExpert',{value:true,writable:true,configurable:true});
+    if(s.firstCardExpert && !readOnly(s))return false;
     const host=node('section','','ai-workbench mode-create qv-first-card');
+    view.host=host;
     host.dataset.firstCard='';
     stage.replaceChildren(host);
     const show=()=>{

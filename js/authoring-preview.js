@@ -3348,6 +3348,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const row=([zh,en,ja,ru,ko,th])=>({zh,en,ja,ru,ko,th});
   const phrases=[
+    ["请至少填写两段开场，并补全所有空白开场，再导出角色卡或另存副本。","Add at least two greetings and fill in every empty greeting before exporting the card or saving a copy.","カードの書き出しやコピーの保存には、冒頭文を2つ以上用意し、空欄をすべて埋めてください。","Чтобы экспортировать карточку или сохранить копию, добавьте не менее двух приветствий и заполните все пустые приветствия.","카드를 내보내거나 사본을 저장하려면 첫 메시지를 두 개 이상 작성하고 빈 첫 메시지를 모두 채워 주세요.","ก่อนส่งออกการ์ดหรือบันทึกสำเนา ให้เขียนข้อความเปิดอย่างน้อย 2 ข้อความและกรอกข้อความเปิดที่ว่างอยู่ให้ครบ"],
+    ["追加 3 次请求继续本轮","Add 3 requests to this round","リクエストを3回追加して続ける","Добавить 3 запроса в этот раунд","이번 작업에 요청 3회 추가","เพิ่มคำขออีก 3 ครั้งในรอบนี้"],
+    ["为本轮追加 3 次请求？","Add 3 more requests to this round?","今回のリクエストを3回分追加しますか？","Добавить ещё 3 запроса в этот раунд?","이번 작업에 요청 3회를 추가할까요?","เพิ่มคำขออีก 3 ครั้งในรอบนี้ไหม"],
+    ["继续请求模型可能产生额外接口费用。确认追加后不会自动发送请求。","Further model requests may incur extra API charges. Confirming will not send a request automatically.","モデルへの追加リクエストには別途 API 料金がかかる場合があります。確定してもリクエストは自動送信されません。","За новые запросы к модели возможна дополнительная плата за API. После подтверждения запросы не отправятся автоматически.","모델에 추가로 요청하면 API 요금이 더 발생할 수 있습니다. 확인해도 요청이 자동으로 전송되지는 않습니다.","การส่งคำขอเพิ่มเติมไปยังโมเดลอาจมีค่าใช้จ่าย API เพิ่มเติม เมื่อยืนยันแล้วจะไม่มีการส่งคำขอโดยอัตโนมัติ"],
     ["确认下载结果","Confirm download","ダウンロード結果の確認","Проверка загрузки","다운로드 결과 확인","ยืนยันผลการดาวน์โหลด"],
     ["请检查浏览器下载记录。文件已保存后再确认。","Check your browser downloads. Confirm only once the file has been saved.","ブラウザーのダウンロード履歴を確認し、保存が完了してから確定してください。","Проверьте загрузки в браузере. Подтвердите только после сохранения файла.","브라우저 다운로드 기록을 확인하세요. 파일이 저장된 후에만 확인을 누르세요.","ตรวจสอบประวัติการดาวน์โหลดของเบราว์เซอร์ แล้วยืนยันเมื่อบันทึกไฟล์แล้วเท่านั้น"],
     ["文件已保存","File saved","保存を確認しました","Файл сохранён","파일 저장 완료","บันทึกไฟล์แล้ว"],
@@ -3503,6 +3507,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       // The new pair is linked on adoption, never to the old book or HUD.
       delete value.embeddedBookId;
       delete value.statusBar;
+      delete value.folderTextHash;
+      delete value.folderPortraitHash;
+      delete value.folderAvatarPending;
       if(value.source)delete value.source.embeddedBookId;
     }else{
       for(const entry of value.entries){
@@ -3538,7 +3545,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       values.set('entries['+i+'].content',store().byId(book.entries,entryId).content);
     });
     firstCard.lockedQuotes=firstCard.lockedQuotes.filter(q=>values.get(q.slot)?.includes(q.text));
-    firstCard.budget={maxRequests:state.budget.maxRequests,usedRequests:0,outcomeUnknown:false};
+    firstCard.budget={maxRequests:3,usedRequests:0,outcomeUnknown:false};
     const creationInput={brief:s.brief,modules:['character','world'],
       questions:firstCard.clarifications.map(q=>q.question),
       answers:firstCard.clarifications.map(q=>({question:q.question,answer:q.skipped?q.recommendation:q.answer}))};
@@ -3664,6 +3671,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       note.dataset.firstModified='';panel.append(note);
     }
     button(bar(panel),'导出嵌入世界书的 PNG','png',()=>deliver('png'),true).disabled=!ready;
+    if(!ready){
+      const note=node('p',tr('请至少填写两段开场，并补全所有空白开场，再导出角色卡或另存副本。'),'help');
+      note.dataset.firstIncomplete='';panel.append(note);
+    }
     const extras=fold('其他导出方式'),more=bar(extras);
     for(const [kind,label] of [['json','导出角色卡 JSON（含世界书）'],['world','仅导出关联世界书 JSON'],
       ['zip','导出 ZIP 资源包'],['pack','导出 .quilvori-st.json（需伴侣扩展）']]){
@@ -3772,12 +3783,13 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(more)host.append(more);
     }catch{/* History remains optional on a device without session storage. */}
   }
-  // The presentation choice belongs to the open view, not its portable state or tab cache.
+  // The live flag is private. Only the session's lastView is portable.
   function switchView(s,expert){
     const view=sessions.get(s);
     if(!view || s.busy || !view.active())return;
     Object.defineProperty(s,'firstCardExpert',{value:expert,writable:true,configurable:true});
     view.checkedBatch=undefined;
+    if(!readOnly(s) && !s.project?.conflict && s.project?.stamp)view.schedulePersist();
     view.refresh();
   }
   function launchers(host,busy,s){
@@ -3832,6 +3844,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return root.TAFirstCardSample.create(lib,idea,{batchId,firstCard,language:sampleLanguage() && !idea.trim()?'en':undefined});
   }
   function initial(s){
+    delete s.firstCardExpert;delete s.project.lastView;
+    s.project.kind='character';
     const batchId=s.creationBatchId=store().uid('first');
     const state=core().project(root.TAFirstCardSample.ferry(sampleLanguage()).brief,{batchId,source:'blank'});
     state.step='brief';
@@ -3996,7 +4010,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           async onAttempt(){
             check(valid());
             check(budget.usedRequests<budget.maxRequests,exhausted,'budget');
-            // Reserve against the session revision before each POST. Even
+            // Reserve against the session revision before negotiation. Even
             // simultaneous clicks in two windows must share the last slot.
             reserved=true;budget.usedRequests++;
             budget.outcomeUnknown=true;
@@ -4064,7 +4078,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         const brief=s.brief,refs=clone(s.writingSelections);
         const copy=meta.firstCard.delivery.adopted ? root.TAFirstCardDelivery?.copy?.(s,h.lib()) : core().saveAs(h.lib(),draft());
         check(copy,missing);
-        if(!await h.open(null,'character'))return;
+        if(!meta.firstCard.delivery.adopted)copy.firstCard.budget={maxRequests:3,usedRequests:0,outcomeUnknown:false};
+        if(!await h.open(null,{kind:'character',deferSave:true}))return;
         const next=h.data();
         next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
         if(meta.firstCard.delivery.adopted){
@@ -4103,10 +4118,17 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const paint=()=>{if(host.isConnected && h.data()===s)render(host,s,h,view);};
     const update=()=>{h.schedulePersist();estimate?.();};
     let estimate;
+    function markSaving(){
+      host.dataset.firstSaving='true';
+      host.setAttribute('aria-busy','true');
+      for(const el of host.querySelectorAll?.('[data-first-action],[data-first-verify]') ?? [])
+        if(el.dataset.firstAction!=='stop')el.disabled=true;
+    }
     async function act(fn){
       if(view.saving || s.busy || h.data()!==s)return;
       const blocked=view.blocked;
       view.saving=true;view.notice='';view.keywordConflict=null;
+      markSaving();
       try{await fn();}
       catch(error){
         if(error.code==='session-conflict' && !s.project.conflict)h.conflict(error);
@@ -4114,9 +4136,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         else view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
       }finally{
         view.saving=false;
-        // A background library commit can remount delivery while a browser
-        // confirmation is pending. Report its outcome on the current panel.
-        if(h.data()!==s || !blocked && view.blocked || adopted && !host.isConnected && sessions.get(s)===view)h.refresh();
+        delete host.dataset.firstSaving;
+        host.removeAttribute('aria-busy');
+        // A commit (including adoption) may replace this host before the
+        // action settles. Release the busy state on the current panel too.
+        if(h.data()!==s || !blocked && view.blocked || !host.isConnected && view.host?.isConnected && sessions.get(s)===view)h.refresh();
         else paint();
       }
     }
@@ -4132,7 +4156,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     host.replaceChildren();
     const top=bar(host);
     top.append(node('h2',tr('我的第一张角色卡')));
-    button(top,'普通创作','leave',()=>h.open(null,'character'));
+    button(top,'普通创作','leave',async()=>{
+      const panel=root.TACreationSessionsPanel;
+      if(panel.isBlankStudioSession(s,s.project,'character')){
+        panel.clearBlankWizard(s);
+        if(s.project.stamp)await h.persist();else h.saveSession(s);
+        h.refresh();document.querySelector('#ai-brief')?.focus({preventScroll:true});
+        return;
+      }
+      await h.open(null,'character');
+    });
     const partlyAdopted=partial(s.project);
     const expert=parent=>button(parent,partlyAdopted?'切回专家创作台继续采纳或撤销':'切换到专家创作台','expert',
       ()=>switchView(s,true),partlyAdopted);
@@ -4156,6 +4189,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       for(const q of state.lockedQuotes)history.append(node('strong',tr('锁定原句')),original('p',q.text));
       launchers(bar(history),false);
       host.append(history);
+      if(view.saving)markSaving();
       return;
     }
     const nav=node('ol','','qv-first-steps');
@@ -4220,7 +4254,27 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           await view.fresh(view.fingerprint());budget.outcomeUnknown=false;await h.persist();
         });
       }
-      if(budget.usedRequests>=budget.maxRequests)host.append(node('strong',tr(exhausted)));
+      if(budget.usedRequests>=budget.maxRequests){
+        const more=bar(host),label='追加 3 次请求继续本轮';
+        more.append(node('strong',tr(exhausted)));
+        button(more,label,'extend-budget',async()=>{
+          const stamp=view.fingerprint();
+          const choice=await root.TAUI.ask({title:tr('为本轮追加 3 次请求？'),
+            body:tr('继续请求模型可能产生额外接口费用。确认追加后不会自动发送请求。'),
+            actions:[{id:'cancel',label:tr('取消')},{id:'extend',label:tr(label),kind:'btn-primary'}]});
+          if(choice!=='extend')return;
+          await view.fresh(stamp);
+          check(state===s.project.firstCard);
+          s.project.firstCard=core().extendBudget(state,3);
+          try{
+            check(await h.persist()!==false,conflict,'session-conflict');
+          }catch(error){
+            s.project.firstCard=state;
+            if(h.data()===s)h.saveSession(s);
+            throw error;
+          }
+        });
+      }
     }
 
     function requestPanel(parent,task,label){
@@ -4244,7 +4298,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           counts.textContent=tr(info.reason)+' '+tr('first.tokens',{input:info.inputTokens,reply:info.outputTokens,
             thinking:info.thinkingTokens,safety:info.safetyTokens,left:Math.max(0,info.remainingTokens)});
           body.textContent=JSON.stringify(info.input,null,2);
-          send.disabled=!info.fits || budget.outcomeUnknown || budget.usedRequests>=budget.maxRequests ||
+          send.disabled=!!view.saving || !info.fits || budget.outcomeUnknown || budget.usedRequests>=budget.maxRequests ||
             (task==='first-card:brief' && !s.brief.trim()) || (task==='first-card:revise' && !view.editor?.instruction.trim());
         }catch(error){scope.textContent=tr(error.message);counts.textContent=body.textContent='';}
       };
@@ -4467,6 +4521,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }catch(error){
       status.textContent=tr(error.message);status.hidden=false;
     }
+    if(view.saving)markSaving();
   }
   async function enter(next,h){
     if(next.tool==='first-card-resume'){
@@ -4475,15 +4530,21 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const s=h.data();
       check(s.project?.firstCard,missing);
       s.mode='create';s.continuing=false;
+      Object.defineProperty(s,'firstCardExpert',{value:false,writable:true,configurable:true});
       h.saveSession(s);
+      if(s.project.stamp && !readOnly(s) && s.project.lastView && s.project.lastView!=='first-card')h.schedulePersist();
     }else{
-      if(!await h.open(null,'character'))return;
+      const current=h.data();
+      if(!root.TACreationSessionsPanel.isBlankStudioSession(current,current.project,'character') &&
+         !await h.open(null,{kind:'character',deferSave:true}))return;
       const s=h.data();
+      sessions.delete(s);
       initial(s);
       if(next.tool==='first-card-sample'){
         s.project.title=tr('渡口与药铺');s.project.renamed=true;
         await session(s,h).sample();
-      }else await h.persist();
+      }else if(s.project.stamp)await h.persist();
+      else h.saveSession(s);
     }
     h.refresh();
   }
@@ -4501,19 +4562,23 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     const state=s.project?.firstCard;
     if(!state)return false;
-    // History opens archived projects in pair mode even after replacement
-    // removed their bindings. Never offer a new target for a detached card.
+    // Never offer a new target for a detached card, even if its last view
+    // was the expert editor or a continued pair review.
     const detached=s.mode==='pair' && s.continuing && !state.delivery.adopted && !partial(s.project) && readOnly(s);
     if(s.mode!=='create' && !detached)return false;
     let view=sessions.get(s);
     if(!view || view.project!==s.project || !view.active()){
       view=session(s,h);
+      view.schedulePersist=h.schedulePersist;
       view.active=h.sessionGuard(s);view.project=s.project;
       sessions.set(s,view);
     }
     view.refresh=h.refresh;
-    if(s.firstCardExpert)return false;
+    if(!Object.hasOwn(s,'firstCardExpert') && s.project.lastView==='create')
+      Object.defineProperty(s,'firstCardExpert',{value:true,writable:true,configurable:true});
+    if(s.firstCardExpert && !readOnly(s))return false;
     const host=node('section','','ai-workbench mode-create qv-first-card');
+    view.host=host;
     host.dataset.firstCard='';
     stage.replaceChildren(host);
     const show=()=>{

@@ -346,6 +346,13 @@
                     o.revision === draft.firstCard.openings[i]?.revision), 'stale');
         return revise(firstCard ? { ...draft, firstCard } : draft, context.target, result);
     }
+    function extendBudget(state, extra = 3) {
+        const next = normalize(state), budget = next.budget;
+        check(!next.delivery.adopted && budget.usedRequests >= budget.maxRequests, 'stale');
+        check(Number.isSafeInteger(extra) && extra > 0 && extra <= 10 && Number.isSafeInteger(budget.maxRequests + extra), 'invalid-session');
+        budget.maxRequests += extra;
+        return next;
+    }
     // One local request slot per wizard. Its identity is deliberately never
     // serialized. A lost response spends a request and requires a user decision.
     function requests() {
@@ -382,7 +389,7 @@
     }
     const notice = (state) => state.brief.limitations.length ? root.TAI18n?.t(warning) ?? warning : '';
     Object.assign(globalThis, { TAFirstCard: { normalize, project, build, saveAs, verifyDraft, revise, validate, requests, revision, notice, detach, bind,
-            keywordPreview, openingsChanged } });
+            keywordPreview, openingsChanged, extendBudget } });
 })();
 "use strict";
 // Session snapshots hold authoring state only. The live library remains the
@@ -452,7 +459,7 @@
     function normalize(input) {
         ensure(object(input));
         const row = copy(input.status === 'adopted' ? { ...input, drafts: [] } : input);
-        const { libraryIdentity, kind, status, title, pinned, brief, blueprint, writingSelections, presetIds, modelProfileId, boundWorks, drafts, messages, createdAt, updatedAt } = row;
+        const { libraryIdentity, kind, status, title, pinned, brief, blueprint, writingSelections, presetIds, modelProfileId, boundWorks, drafts, messages, createdAt, updatedAt, lastView } = row;
         const key = store().idKey(row.id);
         ensure((libraryIdentity === undefined || text(libraryIdentity) && !!libraryIdentity.trim()) &&
             key !== undefined && (kind === 'character' || kind === 'world' || kind === 'pair-refine') &&
@@ -463,13 +470,17 @@
             ids(presetIds) && text(modelProfileId) && object(boundWorks) &&
             (object(drafts) || Array.isArray(drafts)) && Array.isArray(messages) && messages.every(m => text(m) || object(m)) &&
             timestamp(createdAt) && timestamp(updatedAt));
+        ensure(lastView === undefined || lastView === 'create' || lastView === 'pair' || lastView === 'first-card');
+        ensure(lastView !== 'first-card' || row.firstCard !== undefined);
+        ensure(lastView !== 'create' || kind !== 'pair-refine');
         const { characterId, bookId, statusId, regexIds } = boundWorks;
         ensure((characterId === null || id(characterId)) && (bookId === null || id(bookId)) &&
             (statusId === null || id(statusId)) && ids(regexIds));
         ensure(row.firstCard === undefined || kind === 'character');
         const firstCard = row.firstCard === undefined ? {} : { firstCard: app.TAFirstCard.normalize(row.firstCard) };
         return { id: key, ...(libraryIdentity === undefined ? {} : { libraryIdentity }), kind, status, title, pinned, brief, blueprint, writingSelections, presetIds, modelProfileId,
-            ...firstCard, boundWorks: { characterId, bookId, statusId, regexIds }, drafts, messages, memoryDigest: digest(row.memoryDigest), createdAt, updatedAt };
+            ...firstCard, boundWorks: { characterId, bookId, statusId, regexIds }, drafts, messages, memoryDigest: digest(row.memoryDigest), createdAt, updatedAt,
+            ...(lastView === undefined ? {} : { lastView }) };
     }
     // Detached excerpts retain their authored text, but never resolve a new
     // document just because its numeric ID or edition happens to match.
@@ -734,6 +745,7 @@
   const rows=[
     ['创作历史','Writing history','創作履歴','История работы','창작 기록','ประวัติการเขียน'],
     ['+ 开新卡','+ New card','＋ 新規カード','+ Карточка','+ 새 카드','+ สร้างการ์ด'],
+    ['+ 新建创作','+ New creation','＋ 新規創作','+ Новое создание','+ 새 창작','+ สร้างงานใหม่'],
     ['+ 开新书','+ New book','＋ 新規ブック','+ Книга','+ 새 세계관 책','+ สร้างหนังสือ'],
     ['+ 新精修','+ New revision','＋ 新規推敲','+ Правка','+ 새 퇴고','+ เริ่มขัดเกลา'],
     ['新角色卡','New character card','新しいキャラクターカード','Новая карточка персонажа','새 캐릭터 카드','การ์ดตัวละครใหม่'],
@@ -840,6 +852,11 @@
       const opened=await core().reopen(meta.id,library);
       if(!valid() || !belongs(opened?.session))return;
       const row=opened?.session,receipt=receipts?.[key];
+      // The tab copy predates the revision-checked save. Recover the view
+      // from the durable row without serializing private editor flags.
+      if(row && row.lastView && meta.lastView!==row.lastView){
+        meta.lastView=row.lastView;adjusted=true;
+      }
       if(row && (foreign || meta.stamp!==row.updatedAt)){
         if(!foreign && receipt?.libraryIdentity===identity && same(receipt.id,meta.id) && receipt.stamp===row.updatedAt){
           meta.stamp=meta.updatedAt=row.updatedAt;
@@ -1120,7 +1137,7 @@
     const writing=ids.get(key(s.writingDraftId));
     next.writingDraftId=writing ?? null;
     next.writingDraftRevision=root.TAStore.byId(plans,writing)?.draftRevision ?? null;
-    const row=snapshot({...s,...next,project},project),expected=project.stamp;
+    const row=snapshot({...s,...next,project},project,s.firstCardExpert),expected=project.stamp;
     row.libraryIdentity=identity;
     if(!asNew){
       const live=await core().get(meta.id);
@@ -1175,6 +1192,88 @@
   function captureReview(s){
     s.continuationForm=structuredClone({...editForm(s),pairSelection:s.pairSelection});
     s.continuationMessages=s.pairMessages;
+  }
+  function resolveView(row){
+    if(row.lastView==='first-card' && !row.firstCard)return 'create';
+    if(row.lastView)return row.lastView;
+    if(row.firstCard)return 'first-card';
+    return row.kind==='pair-refine' || row.status==='adopted'?'pair':'create';
+  }
+  function snapshotView(s,meta,expert){
+    if(meta.kind!=='pair-refine' && !meta.firstCard && meta.status!=='adopted' && s.modules?.length)
+      meta.kind=s.modules.includes('world') && !s.modules.includes('character')?'world':'character';
+    return s.mode==='pair'?'pair':meta.firstCard && !expert?'first-card':'create';
+  }
+  function restoreView(s,row){
+    const view=resolveView(row);
+    s.mode=view==='pair'?'pair':'create';
+    s.continuing=s.mode==='pair' && row.status==='adopted' && row.kind!=='pair-refine';
+    if(view==='create' && row.firstCard)
+      Object.defineProperty(s,'firstCardExpert',{value:true,writable:true,configurable:true});
+  }
+  function blankCandidate(row,kind){
+    return row && belongs(row) && (row.kind==='pair-refine')===(kind==='pair-refine') &&
+      row.status==='drafting' && !row.title?.trim() && !row.brief?.trim() && !row.pinned;
+  }
+  const hasId=value=>root.TAStore.idKey(value)!==undefined;
+  function isBlankStudioSession(s,meta,kind){
+    if(!s || !blankCandidate(meta,kind) || !inLibrary(s) || meta.conflict || meta.renamed || meta.blueprint ||
+       meta.presetIds?.length || s.writingSelections?.length || hasId(s.writingDraftId) || s.busy)return false;
+    const memory=meta.memoryDigest,bound=meta.boundWorks;
+    if(memory?.toneAndGenre?.trim() || memory?.lockedFacts?.length || memory?.rejectedDirections?.length ||
+       memory?.acceptedSummary?.length || bound?.regexIds?.length || hasId(bound?.statusId))return false;
+    if(kind==='pair-refine'){
+      const p=s.pairSelection;
+      return s.mode==='pair' && !s.continuing && !p?.note?.trim() && !s.instruction?.trim() &&
+        !s.pairMessages?.length && !s.history?.length && !s.selection && !Object.keys(s.manualEdits ?? {}).length &&
+        !s.plans?.some(plan=>plan.task==='pair-review' || plan.task==='edit');
+    }
+    const refs=s.creationReferences,first=meta.firstCard;
+    if(s.mode!=='create' || readOnly(s) || hasId(bound?.characterId) || hasId(bound?.bookId) ||
+       s.brief?.trim() || s.creationMessage?.trim() || s.creationHistory?.length || s.questions?.length ||
+       s.ideas?.length || s.answers?.length || s.creationCast?.length || hasId(refs?.cardId) || hasId(refs?.bookId) ||
+       s.detachedReferences?.length || s.plans?.some(p=>p.task?.startsWith('create:') && same(p.batchId,s.creationBatchId)))return false;
+    return !first || first.source==='blank' && first.step==='brief' && !first.delivery.generated &&
+      first.budget.usedRequests===0 && !first.budget.outcomeUnknown && !first.lockedQuotes.length && !first.clarifications.length;
+  }
+  function blankRow(row,kind){
+    if(!blankCandidate(row,kind) || row.messages.length)return false;
+    const form=row.drafts;
+    if(Array.isArray(form) && form.length || form.plans?.length)return false;
+    if(hasId(form.creationBatchId) && root.TAStudioDrafts?.pending?.().some(({plan})=>same(plan.batchId,form.creationBatchId)))return false;
+    return isBlankStudioSession({...form,mode:kind==='pair-refine'?'pair':'create',project:row,
+      brief:row.brief,writingSelections:row.writingSelections},row,kind);
+  }
+  async function findBlankSession(kind,excludeId){
+    for(const summary of await core().summaries()){
+      if(same(summary.id,excludeId) || !blankCandidate(summary,kind))continue;
+      if(blankRow(await core().get(summary.id),kind))return summary.id;
+    }
+    return null;
+  }
+  function clearBlankWizard(s){
+    delete s.project.firstCard;delete s.project.lastView;delete s.firstCardExpert;
+    s.creationBatchId='';s.modules=['character'];s.project.kind='character';
+  }
+  async function newSession(kind,current,meta,{deferSave,initial,ensureProject,sessionState}){
+    const refine=kind==='pair-refine';
+    if(!deferSave){
+      if(meta?.stamp!=null && isBlankStudioSession(current,meta,kind))return current;
+      const id=await findBlankSession(kind,meta?.id);
+      if(id!=null){
+        const opened=await core().reopen(id);
+        // Recheck the exact snapshot we will use. A peer can fill a blank
+        // between reading the history index and opening its manuscript.
+        if(blankRow(opened?.session,kind))return sessionState(opened);
+      }
+    }
+    const next=initial();
+    next.sessionOnly=true;next.mode=refine?'pair':'create';
+    next.modules=[kind==='world'?'world':'character'];
+    next.pairSelection={cardId:'',bookId:'',manualBook:true,entries:null,note:''};
+    const project=ensureProject(next);
+    if(!deferSave)project.explicit=true;
+    return next;
   }
   function readOnly(s){
     const project=s.project,state=project?.firstCard;
@@ -1267,7 +1366,7 @@
           updated.firstCard=root.TAFirstCard.bind(updated.firstCard,updated.boundWorks,next,true);
         receipt.sessionBefore={...checkpoint(),added:updated.memoryDigest.acceptedSummary.filter(line=>!meta.memoryDigest.acceptedSummary.includes(line))};
       }
-      row=snapshot(projected,updated);
+      row=snapshot(projected,updated,s.firstCardExpert);
       if(!durable)return;
       row.updatedAt=core().nextTime(meta.updatedAt);
       const exclusiveBatch=creating ? receipt.bundle?.batchId ?? receipt.draft?.batchId ?? s.creationBatchId : undefined;
@@ -1383,7 +1482,7 @@
       }catch(e){failure(e);}
       finally{acting=false;}
     };
-    for(const [kind,key] of [['character','+ 开新卡'],['world','+ 开新书'],['pair-refine','+ 新精修']]){
+    for(const [kind,key] of [['character','+ 新建创作'],['pair-refine','+ 新精修']]){
       top.append(button(key,'sessionNew',kind,action(()=>options.onNew?.(kind)),kind==='character'));
     }
     const clear=button('清理已入库会话','sessionClear','',action(async()=>{
@@ -1481,7 +1580,8 @@
   root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
     editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,
-    readOnly,verifyFirstPair,beginCommit,transaction};
+    readOnly,verifyFirstPair,beginCommit,transaction,resolveView,snapshotView,restoreView,
+    isBlankStudioSession,findBlankSession,clearBlankWizard,newSession};
 })(globalThis);
 "use strict";
 // Invert only the world-book edit the author made. Other entries can change

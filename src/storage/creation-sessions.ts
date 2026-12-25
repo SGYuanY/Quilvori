@@ -39,6 +39,7 @@
     memoryDigest:MemoryDigest;
     createdAt:string;
     updatedAt:string;
+    lastView?:'create'|'pair'|'first-card';
   }
   type Summary=Pick<CreationSession,'id'|'libraryIdentity'|'kind'|'status'|'title'|'brief'|'pinned'|'boundWorks'|'updatedAt'>;
   type Seed=Partial<Omit<CreationSession,'boundWorks'|'memoryDigest'|'id'>> &
@@ -134,7 +135,7 @@
     ensure(object(input));
     const row=copy(input.status==='adopted'?{...input,drafts:[]}:input);
     const {libraryIdentity,kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,boundWorks,
-      drafts,messages,createdAt,updatedAt}=row;
+      drafts,messages,createdAt,updatedAt,lastView}=row;
     const key=store().idKey(row.id);
     ensure((libraryIdentity===undefined || text(libraryIdentity) && !!libraryIdentity.trim()) &&
       key!==undefined && (kind==='character' || kind==='world' || kind==='pair-refine') &&
@@ -145,13 +146,17 @@
       ids(presetIds) && text(modelProfileId) && object(boundWorks) &&
       (object(drafts) || Array.isArray(drafts)) && Array.isArray(messages) && messages.every(m=>text(m) || object(m)) &&
       timestamp(createdAt) && timestamp(updatedAt));
+    ensure(lastView===undefined || lastView==='create' || lastView==='pair' || lastView==='first-card');
+    ensure(lastView!=='first-card' || row.firstCard!==undefined);
+    ensure(lastView!=='create' || kind!=='pair-refine');
     const {characterId,bookId,statusId,regexIds}=boundWorks;
     ensure((characterId===null || id(characterId)) && (bookId===null || id(bookId)) &&
       (statusId===null || id(statusId)) && ids(regexIds));
     ensure(row.firstCard===undefined || kind==='character');
     const firstCard=row.firstCard===undefined?{}:{firstCard:app.TAFirstCard.normalize(row.firstCard)};
     return {id:key,...(libraryIdentity===undefined?{}:{libraryIdentity}),kind,status,title,pinned,brief,blueprint,writingSelections,presetIds,modelProfileId,
-      ...firstCard,boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt};
+      ...firstCard,boundWorks:{characterId,bookId,statusId,regexIds},drafts,messages,memoryDigest:digest(row.memoryDigest),createdAt,updatedAt,
+      ...(lastView===undefined?{}:{lastView})};
   }
   // Detached excerpts retain their authored text, but never resolve a new
   // document just because its numeric ID or edition happens to match.

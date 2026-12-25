@@ -11,6 +11,7 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
     'first-card':'first-card-ui.cjs',
+    'desktop-download':'desktop-download-ui.cjs',
     'v1140-hotfix':'v1140-hotfix-ui.cjs',
     'v1140-wave3':'v1140-wave3-ui.cjs',
     'v1140-wave2':'v1140-wave2-ui.cjs',

@@ -185,14 +185,14 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     const edit=await send('#ai-revise',{changes:[{target:'character',id:0,fields:{description:'雾岸有灯。'}}]});
     assert.equal(edit.data.selection.text,'港');
     const precise=(await saved()).id;
-    await start('world');await resume(precise);
+    await start('character');await resume(precise);
     const restoredEdit=()=>run(()=>{
       const c=NIJANStudio.editContext('只改选段。');
       return [c.selection,c.reference.book.entries.map(e=>String(e.id)),document.querySelectorAll('[data-plan] [data-operation]').length];
     });
     assert.deepEqual(await restoredEdit(),[{id:0,field:'description',start:1,end:2,text:'港'},['0'],1]);
     await reload();await install();assert.deepEqual(await restoredEdit(),[{id:0,field:'description',start:1,end:2,text:'港'},['0'],1]);
-    await start('world');
+    await start('character');
     await run(async()=>{
       const lib=structuredClone(TAUI.state.lib);
       lib.characters[0].description+='新添的一行。';
@@ -300,7 +300,9 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
       assert.equal(row.id,origin);
       assert.deepEqual([row.writingSelections,pending(row),row.memoryDigest],
         [original.writingSelections,pending(original),original.memoryDigest]);
-      await start('world');await resume(origin);await ready('[data-apply-one]');
+      await start('character');await resume(origin);await ready('[data-mode=create][aria-selected=true]');
+      assert.equal((await saved()).lastView,'create');
+      await press('[data-continue-project]');await ready('[data-apply-one]');
       assert.equal(await run(()=>document.querySelector('[data-pair-note]').value),pending(original).text);
     }
     await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
@@ -310,14 +312,14 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     assert.equal(checkpoint.blueprint.title,'雾港海图');assert.equal(checkpoint.status,'adopted');
     assert.deepEqual(checkpoint.boundWorks,original.boundWorks);
     assert.equal(await run(()=>TACreationSessions.linkFor('character',0)),origin);
-    await start('world');
+    await start('character');
     await run(async id=>{
       const row=await TACreationSessions.get(id);
       row.blueprint=TAWorldBlueprint.project({title:'雾港海图',step:4,rows:[
         {comment:'东码头',keys:['码头'],content:'清晨出海。',state:'done'}]});
       await TACreationSessions.save(row);
     },origin);
-    await resume(origin);await press('[data-mode=create]');await press('[data-blueprint-new]');
+    await resume(origin);await ready('[data-mode=create][aria-selected=true]');await press('[data-blueprint-new]');
     await press('[data-bp=restore]');await press('[data-bp=commit]');await ready('[data-bp=undo]');
     const withBook=await saved();
     assert.equal(String(withBook.boundWorks.characterId),'0');assert.ok(withBook.boundWorks.bookId!=null);
@@ -363,7 +365,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
           'adopt '+kind,kind);
         assert.equal((await saved()).status,index?'adopted':'draft_ready');
       }
-      await start('world');await resume(key);const row=await saved();
+      await start('character');await resume(key);const row=await saved();
       const [characterId,regexId]=await run(()=>[TAUI.state.lib.characters.find(c=>c.name==='林微月').id,TAUI.state.lib.regexScripts[0].id]);
       assert.deepEqual([row.status,row.boundWorks.characterId,row.boundWorks.regexIds],['adopted',characterId,[regexId]]);
     }
@@ -387,7 +389,8 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
         await TAUI.commitLibrary(TAStore.verify(lib),[],true);TAUI.go('studio');
         return structuredClone(TAUI.state.lib.characters[0]??null);
       },originalId,conflict);
-      await start('world');await input('#ai-brief','另一本航海日志。');await saved();
+      await start('character');await press('[data-module=world]');await press('[data-module=character]');
+      await input('#ai-brief','另一本航海日志。');assert.equal((await saved()).kind,'world');
       await restore(bundle,'merge',conflict);
       assert.equal(await run(async()=>String((await TALibraryDB.replacementGuard()).token).startsWith('restore_')),true);
       await go('studio');await resume(kit);const merged=await saved();

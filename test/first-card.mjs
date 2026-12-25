@@ -14,7 +14,7 @@ const modules=['resource-source','prompt-presets','story-rules','story-turn','fo
 // Exercise the actual handlers without adding public Studio test hooks.
 const studioScript=new vm.Script(source('studio').replace('installStudio(studioSession);',
   'installStudio(studioSession); root.editor={data,persist,schedulePersist,ensureProject,adoptBundle,apply,undo,manualSave,manualKey,current,ctx:studioSession,'+
-  'saveSession,sessionState,snapshotSession,matchesEditScope,forkSession};'));
+  'saveSession,sessionState,snapshotSession,matchesEditScope,forkSession,continueProject};'));
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
 const empty=()=>({drafts:[],versions:[],limits:[],records:[]});
 function storage(){
@@ -251,6 +251,23 @@ test('three narrow tasks reject protocol errors, extra fields, missing recommend
   assert.equal(JSON.stringify(draft),initial);
 });
 
+test('only exhausted, unadopted first cards can extend a round without clearing the unknown outcome',()=>{
+  const env=runtime(),api=env.TAFirstCard;
+  const state=env.TAFirstCardSample.create(env.TAStore.emptyLibrary(),'',fixed).firstCard;
+  assert.throws(()=>api.extendBudget(state));
+  Object.assign(state.budget,{usedRequests:3,outcomeUnknown:true});
+  const before=plain(state),extended=api.extendBudget(state);
+  assert.deepEqual(plain(extended),{...before,budget:{usedRequests:3,maxRequests:6,outcomeUnknown:true}});
+  assert.deepEqual(plain(state),before);
+  assert.throws(()=>api.extendBudget(extended));
+  assert.throws(()=>api.requests().begin(extended,'first-card:revise'),{code:'outcome-unknown'});
+  for(const extra of [0,-1,1.1,11,'3',NaN,Infinity])assert.throws(()=>api.extendBudget(state,extra));
+  assert.equal(api.extendBudget(state,10).budget.maxRequests,13);
+  state.delivery.adopted=true;assert.throws(()=>api.extendBudget(state));
+  state.delivery.adopted=false;state.budget.maxRequests=state.budget.usedRequests=Number.MAX_SAFE_INTEGER;
+  assert.throws(()=>api.extendBudget(state));
+});
+
 test('cancel, out-of-order response, exhausted budget and unknown outcome leave a manual draft available',()=>{
   const {TAFirstCardSample:sample,TAFirstCard:core,TAStore:store}=runtime();
   const draft=sample.create(store.emptyLibrary()),requests=core.requests(),context={draft,target:targetOf(draft)};
@@ -455,6 +472,49 @@ for(const portrait of [true,false])test('E4: exported first card round trips thr
   }
 });
 
+test('P2-08: rescanning the original PNG and JSON cannot bind an edited, adopted copy through inherited folder hashes',async()=>{
+  const {env,lib,card,book,s,delivery}=await acceptedPair();
+  env.TAUI.t=(key,vars)=>key==='first.copyName'?vars.name+' (copy)':key;
+  card.alternate_greetings.push('原稿第三段。');
+  card.avatarAssetId='0';
+  card.source={author:{name:'Ferry'},postUrl:'https://example.org/ferry',license:{status:'unknown'}};
+  card.stMetadata={extensions:{realmweave_category:'渡口',quilvori_story:{v:1},quilvori_source:copy(card.source),vendor:{keep:[0,'00']}}};
+  lib.assets.push({id:0,kind:'avatar',name:'Sample',dataUrl:'data:image/png;base64,'+pixel.toString('base64')});
+  env.TAPortraitImage={read:async()=>({png:Uint8Array.from(pixel)})};
+  const files={'card.png':await env.TACharacterEditor.makeCardPng(card,book),
+    'card.json':new TextEncoder().encode(JSON.stringify(env.TAFormats.characterToCard(card,book)))};
+  const scan=async(library,path)=>{
+    const {library:next,report}=await env.TAFolderImport.importAll(library,{cards:path},{
+      list:async()=>Object.keys(files).map(name=>({name,full:path+'/'+name})),
+      read:async full=>files[full.slice(path.length+1)],
+    },{externalChanges:'review'});
+    assert.deepEqual(plain(report.failed),[]);assert.equal(report.pendingChanges.length,0);
+    return next;
+  };
+  const scanned=await scan(lib,'old'),original=env.TAStore.byId(scanned.characters,card.id);
+  assert.equal(scanned.characters.length,1);
+  assert.ok(original.folderTextHash && original.folderPortraitHash);
+  for(const file in files)assert.equal(scanned.settings.folderImports['old/'+file].id,card.id);
+  original.folderAvatarPending=true;
+  const draft=delivery.copy(s,scanned),third=draft.firstCard.openings[2];
+  const revised=env.TAFirstCard.revise(draft,{openingId:third.id,revision:third.revision},{text:'副本的第三段。'});
+  const {next}=await env.TACreationBundle.prepareForAdoption(scanned,revised.plans,revised.batchId,env.TAUI.t);
+  const actor=env.TAStore.byId(next.characters,items(revised)[0].id);
+  for(const field of ['avatarAssetId','source','stMetadata'])assert.deepEqual(plain(actor[field]),plain(card[field]));
+  assert.deepEqual(Object.keys(actor).filter(k=>k.startsWith('folder')),[]);
+  assert.ok(original.folderTextHash && original.folderPortraitHash && original.folderAvatarPending);
+  assert.equal(actor.alternate_greetings[1],'副本的第三段。');
+  next.characters=next.characters.filter(item=>!env.TAStore.sameId(item.id,card.id));
+  const restored=await scan(next,'new');
+  assert.equal(restored.characters.length,2);
+  assert.deepEqual(plain(env.TAStore.byId(restored.characters,actor.id)),plain(actor));
+  for(const file in files){
+    const id=restored.settings.folderImports['new/'+file].id;
+    assert.ok(!env.TAStore.sameId(id,actor.id));
+    assert.equal(env.TAStore.byId(restored.characters,id).alternate_greetings[1],'原稿第三段。');
+  }
+});
+
 test('P2-07: a missing original location, missing work, incomplete greeting or pending pair cannot create a copy',async()=>{
   const {env,lib,card,book,s,delivery,disk}=await acceptedPair();
   const before=await readAll(env),count=disk.writes.length;
@@ -479,7 +539,7 @@ test('a live copy rekeys extra openings and reordered locations, retains only va
   const {env,lib,card,book,s,delivery,disk}=await acceptedPair();
   env.TAUI.t=(key,vars)=>key==='first.copyName'?vars.name+' (copy)':key==='first.extraOpening'?'Greeting '+vars.number:key;
   const state=s.project.firstCard,[first,second]=book.entries;
-  Object.assign(state.budget,{usedRequests:3,outcomeUnknown:true});
+  Object.assign(state.budget,{maxRequests:6,usedRequests:6,outcomeUnknown:true});
   Object.assign(state.delivery,{exported:true,stVerified:true});
   state.brief.locations[0].entryId='0';first.id=0;
   state.lockedQuotes=[{slot:'first_mes',text:card.first_mes},{slot:'alternate_greetings[0]',text:card.alternate_greetings[0]},
@@ -808,12 +868,33 @@ test('source membership prevents both zero spellings binding a deleted card or b
   }
 });
 
+test('a cold restart of an expert first card restores its view without serializing the private flag',async()=>{
+  const {disk,env,editor,s,meta}=await prepareStudio();
+  Object.defineProperty(s,'firstCardExpert',{value:true,writable:true,configurable:true});
+  await editor.adoptBundle('0');
+  const row=await env.TACreationSessions.get(meta.id);
+  assert.equal(row.lastView,'create');
+  assert.equal(JSON.stringify(row).includes('firstCardExpert'),false);
+  const cold=await disk.open(),current=cold.editor.data();
+  assert.equal(current.mode,'create');
+  assert.equal(current.project.lastView,'create');
+  assert.equal(cold.TAFirstCardPanel.mount({},current,{sessionGuard:()=>()=>true}),false);
+  assert.equal(current.firstCardExpert,true);
+  assert.equal(JSON.stringify(current).includes('firstCardExpert'),false);
+  await cold.editor.persist();
+  assert.equal((await cold.TACreationSessions.get(meta.id)).lastView,'create');
+});
+
 test('a manual edit commits the text, opening revision and input cleanup once, or leaves all three untouched',async()=>{
   for(const fail of [true,false]){
     const {disk,env,editor,meta}=await prepareStudio();
     await editor.adoptBundle(0);
     assert.equal(await env.TACreationSessionsPanel.open(meta.id),true);
     const s=editor.data(),value='芦花渡口，雨停了。';
+    assert.equal(s.mode,'create');assert.equal(s.continuing,false);
+    editor.continueProject(s);
+    await env.NIJANStudio.flushPersist();
+    assert.equal(s.mode,'pair');assert.equal(s.continuing,true);
     Object.assign(s,{kind:'character',focusField:'first_mes',cardFields:['first_mes'],instruction:'手改开场'});
     const key=editor.manualKey(s,editor.current());
     s.manualEdits[key]=value;

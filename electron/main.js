@@ -4,7 +4,7 @@ const path = require('path');
 const { preserveLegacyProfile } = require('./profile');
 const { createFolderScan, sameFolder } = require('./folder-scan');
 const { downloadRemote } = require('./remote-import');
-const { isTrustedSender, installNavigationPolicy } = require('./navigation');
+const { isTrustedSender, installNavigationPolicy, installDownloadReceipts } = require('./navigation');
 const {installCaseUnload} = require('./case-unload');
 const {createRestorePoints} = require('./restore-points');
 const { exportExpressions, overwriteOptions } = require('./expression-export');
@@ -57,23 +57,8 @@ function createWindow() {
   });
   mainWindow = win;
   const sender=win.webContents;
-  // Match a download to the blob created by this exact document. Neither the
-  // user's save path nor a generic DownloadItem crosses the isolation boundary.
-  const downloads=sender.session;
-  function onDownload(_event,item,source) {
-    if (source!==sender || sender.isDestroyed()) return;
-    const url=item.getURL(), frame=sender.mainFrame;
-    if (!url.startsWith('blob:') || !/\.(?:zip|quilvori-st\.json)$/i.test(item.getFilename())) return;
-    item.once('done',(_event,state)=>{
-      if (win.isDestroyed() || sender.isDestroyed() || sender.mainFrame!==frame) return;
-      if (isTrustedSender({sender,senderFrame:frame},appRoot)) frame.send('bundles:download-finished',url,state);
-    });
-  }
-  downloads.on('will-download',onDownload);
-  win.once('closed',()=>{
-    downloads.removeListener('will-download',onDownload);
-    modelTransport.close(sender);
-  });
+  installDownloadReceipts(win,appRoot);
+  win.once('closed',()=>modelTransport.close(sender));
   if(windowsBrand)win.setAppDetails(windowsBrand.windowDetails(app,shell,appRoot));
   win.on('closed', () => { if (mainWindow === win) {selectedFiles.invalidate();mainWindow = null;} });
   win.webContents.on('did-start-navigation',details=>{

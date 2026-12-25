@@ -154,7 +154,9 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     await click('[data-session-rename="'+original+'"]');await visible('[data-session-title]');
     await input('[data-session-title]','林微与雾港 · 示例');await click('#modal-root [data-act=yes]');
     await wait(k=>document.querySelector('[data-session-open="'+k+'"]')?.textContent.includes('林微与雾港'),'rename session',original);
-    const bookSession=await start('world');
+    const bookSession=await start('character');
+    await click('[data-module=world]');await click('[data-module=character]');
+    assert.equal((await saved()).kind,'world');
     assert.deepEqual(await run(()=>[document.querySelector('#ai-brief').value,
       document.querySelector('[data-module=world]').checked,document.querySelector('[data-module=character]').checked]),['',true,false]);
     assert.equal((await saved()).memoryDigest.toneAndGenre,'');
@@ -240,7 +242,9 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     await cardPage(target.id);await enabled('[data-session-link]');
     const latest='新的正稿写了蓝色雨衣。';
     await input('[data-field=description]',latest);await run(async()=>{if(!await TAUI.flush())throw Error('editor save');});
-    await click('[data-session-link]');await enabled('[data-pair-note]');
+    await click('[data-session-link]');await enabled('[data-continue-project]');
+    await visible('[data-mode=create][aria-selected=true]');
+    await click('[data-continue-project]');await enabled('[data-pair-note]');
     assert.equal(await id(),original);
     await input('[data-pair-note]','以新稿为准，补充扣子。');
     const suggestion=(target,id,field,quote,value)=>({title:'核对细节',advice:'对齐原稿。',sources:[{target,id,field,quote}],

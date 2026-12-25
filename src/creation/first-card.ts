@@ -341,6 +341,13 @@ interface FirstCardState {
         o.revision===draft.firstCard.openings[i]?.revision),'stale');
     return revise(firstCard?{...draft,firstCard}:draft,context.target,result);
   }
+  function extendBudget(state:FirstCardState,extra=3){
+    const next=normalize(state),budget=next.budget;
+    check(!next.delivery.adopted && budget.usedRequests>=budget.maxRequests,'stale');
+    check(Number.isSafeInteger(extra) && extra>0 && extra<=10 && Number.isSafeInteger(budget.maxRequests+extra),'invalid-session');
+    budget.maxRequests+=extra;
+    return next;
+  }
   // One local request slot per wizard. Its identity is deliberately never
   // serialized. A lost response spends a request and requires a user decision.
   function requests(){
@@ -374,5 +381,5 @@ interface FirstCardState {
   }
   const notice=(state:FirstCardState)=>state.brief.limitations.length?root.TAI18n?.t(warning) ?? warning:'';
   Object.assign(globalThis,{TAFirstCard:{normalize,project,build,saveAs,verifyDraft,revise,validate,requests,revision,notice,detach,bind,
-    keywordPreview,openingsChanged}});
+    keywordPreview,openingsChanged,extendBudget}});
 })();
