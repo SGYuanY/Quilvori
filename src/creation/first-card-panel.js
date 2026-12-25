@@ -102,13 +102,16 @@
     host.prepend(bar);
   }
 
+  function openingLabel(i){
+    return i<2?slotNames[i]:tr('first.extraOpening',{number:i+1});
+  }
   // Slot identifiers and revisions only travel to the local validator.
   function passages(draft){
     const [actor,book]=draft.plans,card=work(actor),entries=work(book).entries;
     const locked=field=>actor.locked || actor.lockedFields?.includes(field) || card.lockedFields?.includes(field);
     const result=draft.firstCard.openings.map(({id,slot},i)=>{
       const text=i?card.alternate_greetings[i-1]:card.first_mes;
-      return {slot,label:i?'第二段开场':'主开场',text,primary:true,locked:locked(i?'alternate_greetings':'first_mes'),
+      return {slot,label:openingLabel(i),text,primary:true,locked:locked(i?'alternate_greetings':'first_mes'),
         target:{openingId:id,revision:core().revision(text)}};
     });
     draft.firstCard.brief.locations.forEach(({entryId},i)=>{
@@ -395,17 +398,6 @@
     area.rows=rows;area.value=value;area.dataset.firstField=key;area.oninput=()=>change(area.value);
     return area;
   }
-  function progress(host,state,{node,tr}){
-    if(root.TAFirstCardDelivery?.progress)return root.TAFirstCardDelivery.progress(host,state,{node,tr});
-    const list=node('ul','','qv-first-progress');
-    for(const [key,label] of [['generated','已生成'],['adopted','已入库'],['exported','已导出'],['stVerified','已在 ST 验证']]){
-      const done=state.delivery[key],li=node('li',(done?'✓ ':'○ ')+tr(label));
-      li.dataset.firstMilestone=key;li.dataset.done=String(done);
-      li.setAttribute('aria-label',tr(label)+' · '+tr(done?'已完成':'未完成'));
-      list.append(li);
-    }
-    host.append(list);
-  }
   const steps=['brief','clarify','draft','revise','playtest','delivery'];
   const labels=['一句话想法','补充细节','确认简报','修改草稿','去沙盒试聊','交付与导出'];
   const slots=['first_mes','alternate_greetings[0]','entries[0].content','entries[1].content','description','personality','scenario'];
@@ -426,7 +418,9 @@
         else view.notice=tr(error.name==='AbortError'?'已停止，原稿已保留。':error.message);
       }finally{
         view.saving=false;
-        if(h.data()!==s || !blocked && view.blocked)h.refresh();
+        // A background library commit can remount delivery while a browser
+        // confirmation is pending. Report its outcome on the current panel.
+        if(h.data()!==s || !blocked && view.blocked || adopted && !host.isConnected && sessions.get(s)===view)h.refresh();
         else paint();
       }
     }
@@ -476,7 +470,7 @@
       nav.append(li);
     });
     host.append(nav);
-    progress(host,state,{node,tr});
+    root.TAFirstCardDelivery?.progress(host,state,{node,tr});
     const status=node('p','','help');status.setAttribute('role','status');
     status.dataset.firstStatus='';status.dataset.noTranslate='';
     status.textContent=[view.notice,core().notice(state),s.project.conflict?tr(conflict):''].filter(Boolean).join(' · ');
@@ -565,7 +559,8 @@
       for(const q of list){
         if(passage && q.slot!==passage.slot)continue;
         const row=bar(section);
-        row.append(node('strong',tr(slotNames[slots.indexOf(q.slot)])),original('span',q.text));
+        const opening=state.openings.findIndex(o=>o.slot===q.slot);
+        row.append(node('strong',tr(opening<0?slotNames[slots.indexOf(q.slot)]:openingLabel(opening))),original('span',q.text));
         button(row,'解锁原句','unlock-quote',()=>view.setQuotes(list.filter(item=>item!==q)));
       }
       const place=node('select');place.setAttribute('aria-label',tr('放入位置'));place.dataset.firstSlot='';
@@ -721,7 +716,7 @@
         if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
           button(actions,'整组撤销','undo',()=>h.undo());
         if(root.TAFirstCardDelivery?.mount)
-          root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check},live,actions);
+          root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check,openingLabel},live,actions);
         else button(actions,'去沙盒试聊','playtest',()=>root.NIJANStudio.openPlaytest({kind:'character',id:card.id}),true);
       }else if(partlyAdopted){
         summary.dataset.firstPartial='';
@@ -741,7 +736,8 @@
       if(view.editor && editable)revision(host);
       const grid=node('section','','qv-first-pair'),details=fold('查看原文和关键词触发预览');
       const greetings=[card.first_mes,...card.alternate_greetings ?? []];
-      const items=!editable ? state.openings.map((o,i)=>({slot:o.slot,label:slotNames[i],primary:true,text:greetings[i]})).concat(
+      const items=!editable ? greetings.map((text,i)=>({slot:i?'alternate_greetings['+(i-1)+']':'first_mes',
+        label:openingLabel(i),primary:true,text})).concat(
         state.brief.locations.flatMap((place,i)=>{
           const row=store().byId(book.entries,place.entryId);
           return row?[{slot:slots[i+2],label:slotNames[i+2],text:row.content,comment:row.comment,keys:row.keys,
@@ -756,7 +752,7 @@
         if(item.locked)line.append(node('span',tr('只读锁已开启'),'tag'));
         piece.append(original('p',item.text || ''));
         if(item.openingIndex!==undefined){
-          const {keys,hits}=core().keywordPreview(item,greetings[item.openingIndex]);
+          const {keys,hits}=core().keywordPreview(item,greetings[item.openingIndex] ?? '');
           piece.dataset.firstHit=String(!!hits.length);
           const label=tr(hits.length?'命中关键词':'主关键词未命中');
           piece.append(original('small',keys.length?label+' · '+(hits.length?hits:keys).join(' / '):label));

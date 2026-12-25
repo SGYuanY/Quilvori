@@ -317,6 +317,7 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
 
     // Q31/Q32. Pick just the first passage in the writing panel. Start with
     // the existing book's skeleton, then add two otherwise identical triggers.
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await run(()=>{NIJANStudio.selectKit();TAUI.go('studio');});
     await pinFirstPassage(2);
     const bp=key=>'dialog.world-blueprint [data-bp="'+key+'"]';

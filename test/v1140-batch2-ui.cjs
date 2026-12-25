@@ -90,6 +90,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
   const state=()=>run(()=>TAWorldBlueprint.load().rows.filter(r=>r.selected).map(r=>[r.comment,r.content,r.locked,r.state]));
   const saved=async()=>wait(()=>!document.querySelector('#app').inert && TAUI.state.save==='saved','saved library');
   const openStudio=async()=>{
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await run(()=>{NIJANStudio.selectKit();TAUI.go('studio');});
     await enabled('[data-blueprint-new]');
   };

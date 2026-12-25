@@ -521,7 +521,7 @@ namespace TAModelProviders {
       const budget=budgetTable.get(effort) || 0;
       const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget ? budget+4096 : 4096);
       const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
-        limit ? implicitLimit(target,windowSize) : target;
+        implicitLimit(target,windowSize);
       const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
       const reserve=maxTokens>=budget+2048 ? 2048 : 1024;

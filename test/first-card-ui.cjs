@@ -2,8 +2,13 @@
 const assert=require('node:assert/strict');
 const {once}=require('node:events');
 const http=require('node:http');
+const path=require('node:path');
+const {BrowserWindow}=require('electron');
+const {unzipSync}=require('fflate');
+const pack=require('../js/st-pack.js');
+const {waitForWorkbench}=require('./desktop-readiness.cjs');
 
-require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,win})=>{
+require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,download,win})=>{
   const action=name=>'[data-first-action="'+name+'"]';
   const passage='[data-first-passage="alternate_greetings[0]"]';
   const shown=selector=>wait(q=>!!document.querySelector(q),selector,selector);
@@ -144,6 +149,278 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,w
     console.log('Cold resume, unknown outcome, six languages at 320px, three motion settings and imported theme at 390px passed.');
   }
 
+  async function sealed(selector){
+    await shown(selector);
+    assert.deepEqual(await run(q=>{
+      const button=document.querySelector(q);
+      TAWorldBlueprintPanel.open();
+      const initial=button.disabled;
+      TAWorldBlueprintPanel.setTestEnabled('true');
+      TAWorldBlueprintPanel.open();
+      return [initial,button.disabled,button.textContent.endsWith(' · 暂未开放（重构中）'),button.title,
+        !!document.querySelector('dialog.world-blueprint,[data-open-presets]')];
+    },selector),[true,true,true,'蓝图模式正在重构，将在后续版本重新开放。',false]);
+  }
+
+  async function deliveryChecks(id){
+    const panel='[data-first-delivery]',verify='[data-first-verify]',modified='[data-first-modified]';
+    const confirm='#modal-root [data-act="first-saved"]',extra='[data-first-passage="alternate_greetings[1]"]';
+    const reopen=async()=>{
+      await run(id=>TAUI.openAddress('studio.html?tool=first-card-resume&session='+encodeURIComponent(id)),id);
+      await shown(panel);assert.equal((await saved()).id,id);
+    };
+    async function state(exported=false,stVerified=false){
+      const expected={generated:true,adopted:true,exported,stVerified};
+      await wait(values=>Object.entries(values).every(([key,value])=>{
+        const el=document.querySelector('[data-first-milestone="'+key+'"]');
+        return el?.dataset.done===String(value) && el.getAttribute('aria-label').endsWith(TAUI.t(value?'已完成':'未完成'));
+      }),'milestones '+JSON.stringify(expected),expected);
+      const row=await saved();
+      assert.deepEqual(row.firstCard.delivery,expected);
+      assert.equal(await run(()=>document.querySelector('[data-first-verify]').checked),stVerified);
+      return row.firstCard;
+    }
+    const disabled=q=>run(q=>document.querySelector(q).disabled,q);
+    const capture=async kind=>{
+      await run(()=>{
+        window.reviewedPanel=document.querySelector('[data-first-delivery]');
+        reviewedPanel.querySelector('details').open=true;
+      });
+      return download(action(kind));
+    };
+    const settled=()=>wait(()=>!reviewedPanel.isConnected,'redrawn after download');
+    async function web(kind){
+      const file=await capture(kind);
+      await shown(confirm);
+      await click(confirm);await settled();
+      return file;
+    }
+    async function reloadSession(){
+      await click('[data-session-reload]');await shown('#modal-root [data-act=yes]');await click('#modal-root [data-act=yes]');
+      await wait(()=>!document.querySelector('[data-session-conflict]:not([hidden])') &&
+        document.querySelector('.creation-sessions')?.dataset.sessionId,'reload newer session');
+    }
+    const png=bytes=>JSON.parse(TAPng.readChara(bytes)).data;
+    async function change(update){
+      await run(async(id,update)=>{
+        const row=await TACreationSessions.get(id),lib=structuredClone(TAUI.state.lib);
+        const {card,book}=TACreationSessions.currentWorks(row,lib);
+        if(update.add)card.alternate_greetings.push(update.add);
+        if(update.remove)card.alternate_greetings.pop();
+        if('greeting' in update)card.alternate_greetings[0]=update.greeting;
+        if(update.disable!==undefined)book.entries[0].enabled=!update.disable;
+        if(update.missing)book.entries.shift();
+        await TAUI.commitLibrary(lib,[],false);TAUI.renderStage();
+      },id,update);
+      await shown(panel);
+    }
+    async function layout(){
+      const base=await run(()=>structuredClone(TAUI.ensureTheme()));
+      for(const [width,light] of [[320,false],[390,true]]){
+        await resized(width);
+        for(const lang of ['en','ja','ru','ko','th','zh']){
+          const labels=await run((lang,light)=>{
+            TAI18n.save({lang,motion:'off'});TAI18n.apply();
+            const theme=TAUI.ensureTheme();
+            theme.useRoomPalette=!light;
+            if(light)Object.assign(theme.vars,{bg:'#eff6ef',lacquer:'#e0eee5',paper:'#fbfff9',ink:'#123e38',accent:'#176c56'});
+            TAUI.applyTheme();TAUI.renderStage();
+            const panel=document.querySelector('[data-first-delivery]');
+            panel.querySelector('details').open=true;
+            const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT),labels=[];
+            for(let el;el=walker.nextNode();)if(!el.parentElement.closest('[data-no-translate]'))labels.push(el.textContent);
+            return [document.body.dataset.pageScheme,labels.join(' '),panel.querySelectorAll('ol li').length];
+          },lang,light);
+          assert.equal(labels[0],light?'light':'dark');assert.equal(labels[2],4);
+          assert.doesNotMatch(labels[1],/first\.\w+|\{(?:count|number)\}/);
+          if(lang!=='zh')assert.doesNotMatch(labels[1],/嵌入世界书|修改这里|已填写|导出|已启用|已停用|试跑/);
+          await fits(panel);await fits('[data-first-card]');
+        }
+      }
+      await resized(1280);
+      await run(base=>{
+        const theme=TAUI.ensureTheme();
+        Object.assign(theme,base);
+        if(!Object.hasOwn(base,'useRoomPalette'))delete theme.useRoomPalette;
+        TAUI.applyTheme();TAUI.renderStage();
+      },base);
+    }
+
+    await reopen();
+    const original=await state();
+    assert.equal(original.step,'playtest');
+    assert.ok(await disabled(verify));
+    assert.equal(await run(()=>!!document.querySelector('[data-first-action=sync]')),false);
+    await click(action('edit-place-1'));
+    await wait(()=>document.activeElement?.matches('#lore-editor [data-field=content]') &&
+      document.activeElement.value.includes('梅花印'),'exact place editor');
+    await sealed('[data-blueprint-expand]');
+    await reopen();
+    await capture('png');await shown(confirm);await state();
+    await click('#modal-root [data-act=cancel]');await settled();await state();
+    // A reviewed download must not attest to a new library revision.
+    await capture('json');await shown(confirm);
+    await run(async id=>{
+      const row=await TACreationSessions.get(id),lib=structuredClone(TAUI.state.lib);
+      TACreationSessions.currentWorks(row,lib).card.personality+='。新笔记';
+      await TAUI.commitLibrary(lib,[],false);
+    },id);
+    await click(confirm);await settled();await state();
+    await wait(()=>document.querySelector('[data-first-status]')?.textContent.includes('作品已有新修改'),'stale download notice');
+    assert.match(await run(()=>document.querySelector('[data-first-status]').textContent),/作品已有新修改/);
+
+    await change({greeting:' '});
+    for(const key of ['png','json','zip','pack','copy'])assert.ok(await disabled(action(key)),key);
+    assert.equal(await disabled(action('world')),false);
+    assert.equal(Object.keys(JSON.parse((await web('world')).bytes).entries).length,2);
+    await state();
+    const edited='听雨药铺的新开场。';
+    await change({greeting:edited,disable:true});
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-first-hit]')].map(el=>el.dataset.firstHit)),
+      ['false','true','false','true']);
+    assert.match(await run(()=>document.querySelector('[data-first-delivery]').innerText),/已启用 1 条/);
+    await change({disable:false});
+    await run(()=>{
+      window.nijanDesktop={waitForBundleDownload:()=>new Promise(resolve=>{window.completeSave=resolve;})};
+      TAUI.renderStage();
+    });
+    await shown(action('sync'));
+    for(const result of ['cancelled','unconfirmed','completed']){
+      const file=await capture('png');
+      const data=png(file.bytes);
+      assert.equal(data.alternate_greetings[0],edited);
+      assert.match(data.personality,/新笔记/);
+      assert.equal(data.character_book.entries.length,2);
+      await state();
+      await run(result=>{completeSave(result);delete window.completeSave;},result);
+      await settled();await state(result==='completed');
+    }
+    assert.equal(await run(q=>!!document.querySelector(q),modified),false);
+    await click(action('sync'));await shown('[data-card-sync]');await reopen();
+    await run(()=>{delete window.nijanDesktop;TAUI.renderStage();});
+    for(const kind of ['zip','pack']){
+      const {bytes}=await web(kind);
+      let data,world;
+      if(kind==='zip'){
+        const files=unzipSync(bytes),paths=Object.keys(files);
+        assert.equal(paths.length,2);
+        data=png(files[paths.find(p=>p.startsWith('characters/'))]);
+        world=JSON.parse(Buffer.from(files[paths.find(p=>p.startsWith('worlds/'))]));
+      }else{
+        const doc=pack.parse(bytes.toString('utf8'));
+        data=png(pack.bytes(doc.character));world=doc.worldBooks[0].data;
+      }
+      assert.equal(data.alternate_greetings[0],edited);
+      assert.deepEqual(data.character_book.entries.map(e=>e.content),Object.values(world.entries).map(e=>e.content));
+      assert.doesNotMatch(JSON.stringify({data,world}),/"(?:lockedFields|locked|firstCard|delivery)"\s*:/);
+      await state(true);
+    }
+    await click(verify);await state(true,true);
+    await click(verify);await state(true);
+    await click(verify);await state(true,true);
+
+    // Changing the greeting count must reopen delivery on Home. Both the
+    // checklist and the manuscript should use the actual alternate index.
+    const third='山上的钟楼。';
+    await change({add:third});await shown(modified);
+    assert.equal(await disabled(verify),false);
+    await run(()=>TAUI.go('home'));
+    const ownLink=resume+'[href*="'+id+'"]';
+    await shown(ownLink);await click(ownLink);await shown(modified);
+    assert.equal(await run(q=>document.querySelector(q+' strong').textContent,extra),'第 3 段开场');
+    await click(action('edit-opening-2'));
+    await wait(text=>document.activeElement?.dataset.greet==='1' && document.activeElement.value===text,'third greeting field',third);
+    await reopen();
+    await click(verify);await state(true,false);
+    assert.ok(await disabled(verify));
+    const data=JSON.parse((await web('json')).bytes).data;
+    assert.deepEqual(data.alternate_greetings,[edited,third]);
+    const indexed=await state(true);
+    assert.equal(indexed.openings.length,3);
+    assert.deepEqual(indexed.openings.slice(0,2).map(o=>[o.id,o.label]),original.openings.map(o=>[o.id,o.label]));
+    assert.equal(indexed.openings[2].slot,'alternate_greetings[1]');
+    assert.ok(indexed.openings[2].label.trim());
+    assert.equal(await run(q=>!!document.querySelector(q),modified),false);
+    await click(verify);await state(true,true);
+    await run(()=>TAUI.go('home'));await shown('[data-first-start]');
+    await run(()=>TACreationSessions.list());
+    assert.equal(await run(q=>!!document.querySelector(q),ownLink),false);
+    // A restored session may carry exact wording for a third greeting.
+    // Removing that greeting must trim its lock without dropping other locks.
+    await run(async(id,third)=>{
+      const row=await TACreationSessions.get(id);
+      row.firstCard.lockedQuotes=[{slot:'first_mes',text:'芦花渡口'},{slot:'alternate_greetings[1]',text:third}];
+      await TACreationSessions.save(row,row.updatedAt);
+    },id,third);
+    await reopen();
+    assert.equal((await saved()).firstCard.lockedQuotes.length,2);
+    await change({remove:true});await shown(modified);
+    assert.equal(await run(q=>!!document.querySelector(q),extra),false);
+    await web('png');
+    const shortened=await state(true);
+    assert.equal(shortened.openings.length,2);
+    assert.deepEqual(shortened.lockedQuotes,[{slot:'first_mes',text:'芦花渡口'}]);
+    assert.equal(await run(q=>!!document.querySelector(q),modified),false);
+    await change({missing:true,add:third});
+    await shown('[data-first-missing-location]');
+    assert.ok(await disabled(action('copy')));
+    assert.equal(await run(q=>document.querySelector(q).textContent,action('edit-place-0')),'打开世界书');
+    await click(action('edit-place-0'));
+    await wait(()=>TAUI.state.route==='lore' && document.activeElement?.dataset.bookField==='name','surviving book editor');
+    await reopen();
+    assert.equal(await run(()=>document.querySelector('[data-first-delivery] [data-first-hit]').dataset.firstHit),'false');
+    await layout();
+    assert.ok(await disabled(action('copy')));
+    const remaining=png((await web('png')).bytes);
+    assert.deepEqual(remaining.alternate_greetings,[edited,third]);assert.equal(remaining.character_book.entries.length,1);
+    assert.equal(JSON.parse((await web('json')).bytes).data.character_book.entries.length,1);
+    assert.equal(Object.keys(JSON.parse((await web('world')).bytes).entries).length,1);
+    await state(true);
+
+    // A second window wins after the user requested a file but before the
+    // browser confirms. The old window must not clear its modified banner.
+    await change({remove:true});await shown(modified);
+    await capture('png');await shown(confirm);
+    const peer=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,
+      contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    const other=(fn,...args)=>peer.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    try{
+      await peer.loadFile(path.join(__dirname,'..','index.html'));await waitForWorkbench(other,'index');
+      const changed=await other(async id=>{
+        const row=await TACreationSessions.get(id);
+        return TACreationSessions.save({...row,title:'另一窗口的首卡',renamed:true},row.updatedAt);
+      },id);
+      await click(confirm);await settled();
+      await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===false,'concurrent session conflict');
+      assert.deepEqual(await other(id=>TACreationSessions.get(id),id),changed);
+      assert.equal(changed.firstCard.openings.length,3);
+      await shown(modified);
+    }finally{peer.destroy();}
+    await reloadSession();
+    await reopen();
+    await web('json');await state(true);
+    // Simulate a rejected IDB transaction after the revision check.
+    await run(()=>{
+      const save=TACreationSessions.save;
+      TACreationSessions.save=async(row,stamp)=>{
+        if(row.firstCard?.delivery.stVerified){
+          TACreationSessions.save=save;
+          throw Object.assign(Error('创作会话已在别处更新，请重新打开。'),{code:'session-conflict'});
+        }
+        return save(row,stamp);
+      };
+    });
+    await click(verify);
+    await wait(()=>document.querySelector('[data-session-conflict]')?.hidden===false &&
+      !document.querySelector('[data-first-verify]').checked,'failed verification rolled back');
+    assert.deepEqual(await run(async id=>[(await TACreationSessions.get(id)).firstCard.delivery.stVerified,
+      JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).project.firstCard.delivery.stVerified,
+      document.querySelector('[data-first-milestone=stVerified]').dataset.done],id),[false,false,'false']);
+    await reloadSession();
+    await open('index');
+    console.log('Live export, native save, browser confirmation, extra greetings, missing locations, six locales and concurrent writes passed.');
+  }
+
   let example;
   const packets=[];
   const server=http.createServer(async(req,res)=>{
@@ -186,6 +463,9 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,w
     });
     await shown('[data-first-start]');await noRetiredTools();
     assert.equal(await run(()=>NIJANModel.configured()),false);
+    await run(()=>{NIJANStudio.selectKit();return TAUI.go('studio');});
+    await sealed('[data-blueprint-new]');
+    await run(()=>TAUI.go('home'));await shown('[data-first-start]');
     await click('[data-first-start] a[href*="first-card-sample"]');
     await ready();
     await roundTrip('adopt');
@@ -252,6 +532,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,w
     await click('[data-playtest-group="skipped"] [data-playtest-return-entry]');
     await wait(id=>TAUI.state.route==='lore' && TAStore.sameId(TAUI.state.sel.entry,id),'skipped entry',entryId);
     console.log('Offline sample, copy, resume, adoption, undo and direct playtest editor targets passed.');
+    await deliveryChecks(copyId);
     example=await run(()=>TAFirstCardSample.ferry(false));
     server.listen(0,'127.0.0.1');await once(server,'listening');
     const origin='http://127.0.0.1:'+server.address().port;

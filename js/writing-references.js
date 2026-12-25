@@ -3987,6 +3987,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['暂未开放（重构中）','Unavailable during redesign','改修のため一時休止中','Временно недоступно (идёт переработка)','개편 중으로 일시 중단','ปิดชั่วคราวเพื่อปรับปรุง'],
+    ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは改修中です。今後のバージョンで再開します。','Режим планирования перерабатывается и вернётся в одном из следующих выпусков.','설계도 모드는 개편 중이며 이후 버전에서 다시 제공됩니다.','กำลังปรับปรุงโหมดพิมพ์เขียวและจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
     ['跳转到蓝图条目','Jump to a blueprint entry','設計図の項目へ移動','Перейти к статье плана','설계도 항목으로 이동','ไปยังรายการในแผนผัง'],
     ['勾选全部条目','Select all entries','全項目を選択','Выбрать все статьи','모든 항목 선택','เลือกทุกรายการ'],
@@ -4163,16 +4165,32 @@
       document.body.append(dialog);dialog.showModal();
     });
   }
+  // Opt in per document for the legacy regression suite. Keep the original
+  // busy state so toggling the gate cannot unlock an in-flight operation.
+  let testEnabled=false;
+  const controls=new WeakMap();
+  function setupEntry(control){
+    if(!controls.has(control))controls.set(control,{label:control.textContent,busy:control.disabled});
+    const {label,busy}=controls.get(control);
+    control.disabled=!testEnabled || busy;
+    control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
+    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
+  }
+  function setTestEnabled(enabled){
+    testEnabled=enabled===true;
+    document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
+  }
   function mountStudio(host,getOptions,busy){
     const create=button('new','蓝图模式建新世界书',()=>{
       const {bookId,...options}=getOptions();
       open(options);
     },true,busy);
     create.setAttribute('aria-haspopup','dialog');
+    setupEntry(create);
     create.dataset.blueprintNew='';host.append(create);
   }
   function open(options={}){
-    if(document.querySelector('dialog.world-blueprint[open]'))return;
+    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
@@ -4826,5 +4844,5 @@
     if(restorable)offerRecovery();else start();
     return dialog;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio};
+  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
 })(globalThis);

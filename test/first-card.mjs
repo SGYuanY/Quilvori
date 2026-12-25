@@ -382,6 +382,157 @@ async function prepareStudio(){
 }
 const readAll=env=>env.TALibraryDB.workingState(true,false,{includeSessions:true});
 
+async function acceptedPair(){
+  const f=await prepareStudio(),{s,editor,env}=f;
+  const [actor,world]=items(s);
+  actor.lockedFields=['description'];world.entries[0].locked=true;
+  await editor.adoptBundle(0);
+  const lib=env.TAUI.state.lib;
+  const {card,book}=env.TACreationSessions.currentWorks({...s.project,writingSelections:s.writingSelections},lib);
+  assert.equal(s.project.firstCard.delivery.adopted,true);
+  assert.ok(card.lockedFields.includes('description') && book.entries[0].locked);
+  return {...f,lib,card,book,delivery:env.TAFirstCardDelivery};
+}
+
+for(const portrait of [true,false])test('E4: exported first card round trips through both importers with '+
+  (portrait?'a custom portrait':'the default seal'),async()=>{
+  const {env,lib,card,book}=await acceptedPair();
+  const {TAUI:ui,TAFormats:formats,TAFolderImport:importer}=env;
+  if(portrait){
+    card.avatarAssetId='0';
+    lib.assets.push({id:0,kind:'avatar',name:'Sample',dataUrl:'data:image/png;base64,'+pixel.toString('base64')});
+    env.TAPortraitImage={read:async url=>({png:Uint8Array.from(Buffer.from(url.split(',')[1],'base64'))})};
+  }
+  const png=await env.TACharacterEditor.makeCardPng(card,book),json=formats.characterToCard(card,book);
+  const world=formats.bookToWorldInfo(book),embedded=JSON.parse(env.TAPng.readChara(png));
+  for(const doc of [json,embedded,world])assert.doesNotMatch(JSON.stringify(doc),
+    /"(?:lockedFields|locked|lockedQuotes|lockedEntryIds|firstCard|openings|delivery|boundWorks|creationBatchId|draftRevision)"\s*:/);
+  const texts=book.entries.map(e=>e.content);
+  for(const {data} of [json,embedded]){
+    assert.deepEqual(plain([data.first_mes,...data.alternate_greetings]),[card.first_mes,card.alternate_greetings[0]]);
+    assert.deepEqual(plain(data.character_book.entries.map(e=>e.content)),plain(texts));
+  }
+  assert.deepEqual(Object.values(world.entries).map(e=>e.content),plain(texts));
+  const prompts=[],saves=[];
+  env.document.createElement=()=>({dataset:{},style:{},append(){}});
+  ui.ask=async prompt=>{prompts.push(prompt);return 'open';};
+  ui.commitLibrary=async next=>{saves.push(next);ui.state.lib=next;};
+  const file=(doc,name)=>Object.assign(new Blob([doc===png?png:JSON.stringify(doc)]),{name});
+  const image=file(png,card.name+'.png');
+  for(const [kind,input] of [['character',file(json,card.name+'.json')],['world',file(world,book.name+'.json')],
+    ...(portrait?[['character',image]]:[])]){
+    const folder=kind==='world'?'worlds':'cards',full=folder+'/'+input.name;
+    const {library,report}=await importer.importAll(lib,{cards:'cards',worlds:'worlds'},{
+      list:async key=>key===folder?[{full,name:input.name}]:[],
+      read:async key=>{assert.equal(key,full);return new Uint8Array(await input.arrayBuffer());},
+    },{externalChanges:'review'});
+    assert.deepEqual(plain(report.failed),[]);
+    assert.deepEqual([report.unchanged,report.cards,report.books,report.pendingChanges.length],[1,0,0,0]);
+    // A first folder scan records the source hashes on the existing card.
+    const receipt=library.settings.folderImports[full];
+    assert.equal(receipt.id,kind==='character'?card.id:book.id);
+    const expected=plain(lib.characters);
+    if(kind==='character')expected[0].folderTextHash=receipt.textHash;
+    if(input===image)expected[0].folderPortraitHash=receipt.portraitHash;
+    assert.deepEqual(plain(library.characters),expected);
+    assert.deepEqual(plain(library.worldBooks),plain(lib.worldBooks));
+    const reopened=await importer.importDocument(kind,input);
+    assert.equal(prompts.at(-1)?.title,'库中已有相同内容');
+    assert.equal(prompts.at(-1).content.dataset.importDuplicate,'exact');
+    assert.equal(reopened.reused,true);assert.equal(reopened.book.id,book.id);
+    if(kind==='character')assert.equal(reopened.card.id,card.id);
+    assert.equal(saves.length,0);
+  }
+  if(!portrait){
+    const reopened=await importer.importDocument('character',image);
+    assert.equal(prompts.at(-1).title,'库中已有同名作品');
+    assert.ok(reopened.reused);assert.equal(reopened.card.id,card.id);assert.equal(saves.length,0);
+    ui.ask=async()=>'copy';
+    const duplicate=await importer.importDocument('character',image);
+    assert.equal(duplicate.bookReused,true);assert.equal(duplicate.card.embeddedBookId,book.id);
+    assert.notEqual(duplicate.card.id,card.id);
+    assert.deepEqual([saves.length,ui.state.lib.characters.length,ui.state.lib.worldBooks.length],[1,2,1]);
+  }
+});
+
+test('P2-07: a missing original location, missing work, incomplete greeting or pending pair cannot create a copy',async()=>{
+  const {env,lib,card,book,s,delivery,disk}=await acceptedPair();
+  const before=await readAll(env),count=disk.writes.length;
+  const reject=pattern=>assert.throws(()=>delivery.copy(s,lib),pattern);
+  const [location]=book.entries.splice(0,1);
+  book.entries.push({...location,id:'another'});
+  reject(/原地点条目/);
+  book.entries.pop();book.entries.unshift(location);
+  const alt=card.alternate_greetings;
+  for(const values of [[],['  '],[...alt,'']]){
+    card.alternate_greetings=values;reject(/开场为空/);
+  }
+  card.alternate_greetings=alt;
+  lib.worldBooks.pop();reject(/目标已不存在/);lib.worldBooks.push(book);
+  lib.characters.pop();reject(/目标已不存在/);lib.characters.push(card);
+  s.project.firstCard.delivery.adopted=false;reject(/目标已不存在/);
+  assert.equal(disk.writes.length,count);
+  assert.deepEqual(plain(await readAll(env)),plain(before));
+});
+
+test('a live copy rekeys extra openings and reordered locations, retains only valid locks and detaches status ownership',async()=>{
+  const {env,lib,card,book,s,delivery,disk}=await acceptedPair();
+  env.TAUI.t=(key,vars)=>key==='first.copyName'?vars.name+' (copy)':key==='first.extraOpening'?'Greeting '+vars.number:key;
+  const state=s.project.firstCard,[first,second]=book.entries;
+  Object.assign(state.budget,{usedRequests:3,outcomeUnknown:true});
+  Object.assign(state.delivery,{exported:true,stVerified:true});
+  state.brief.locations[0].entryId='0';first.id=0;
+  state.lockedQuotes=[{slot:'first_mes',text:card.first_mes},{slot:'alternate_greetings[0]',text:card.alternate_greetings[0]},
+    {slot:'entries[0].content',text:first.content},{slot:'entries[1].content',text:second.content}];
+  second.content='New text';card.alternate_greetings=['Rewritten','Third','Fourth'];
+  card.statusBar={worldEntryId:first.id};card.source={embeddedBookId:book.id,author:{name:'Original'}};
+  card.stMetadata={extensions:{vendor:{v:9}}};
+  first.workSource={statusBar:true,bookId:book.id,characterId:card.id,other:7};
+  second.workSource={statusBar:true,bookId:book.id,characterId:card.id};
+  const manual={...copy(first),id:7,comment:'New',content:'Handwritten',workSource:{manual:true},stExtensions:{vendor:'Keep'}};
+  book.entries=[manual,second,first];
+  for(const rows of [lib.characters,lib.worldBooks])rows.push({id:'older',name:rows[0].name+' (copy)'});
+  const baseline=plain({lib,state}),writes=disk.writes.length;
+  const draft=delivery.copy(s,lib),[actor,world]=items(draft),next=draft.firstCard;
+  assert.ok(env.TAFirstCard.verifyDraft(next,draft.plans));
+  assert.equal(disk.writes.length,writes);assert.deepEqual(plain({lib,state}),baseline);
+  assert.equal(actor.name,card.name+' (copy) 2');assert.equal(world.name,book.name+' (copy) 2');
+  assert.deepEqual(plain(actor.source),{author:{name:'Original'}});
+  assert.deepEqual(plain(actor.stMetadata),plain(card.stMetadata));
+  assert.equal(actor.embeddedBookId,undefined);assert.equal(actor.statusBar,undefined);
+  assert.deepEqual(plain(actor.lockedFields),['description']);assert.deepEqual(plain(draft.plans[0].lockedFields),['description']);
+  assert.deepEqual(plain(world.entries.map(e=>e.workSource ?? null)),[{manual:true},null,{other:7}]);
+  assert.deepEqual(plain(world.entries[0].stExtensions),{vendor:'Keep'});
+  assert.deepEqual(plain(world.entries.map(e=>e.content)),plain(book.entries.map(e=>e.content)));
+  assert.deepEqual(plain(draft.plans[1].lockedEntryIds),[world.entries[0].id,world.entries[2].id]);
+  assert.equal(next.brief.locations[0].entryId,world.entries[2].id);
+  assert.deepEqual(plain(next.lockedQuotes),plain([state.lockedQuotes[0],state.lockedQuotes[2]]));
+  assert.deepEqual(plain(next.budget),{maxRequests:3,usedRequests:0,outcomeUnknown:false});
+  assert.deepEqual(plain(next.delivery),{generated:true,adopted:false,exported:false,stVerified:false});
+  assert.deepEqual(plain(actor.alternate_greetings),['Rewritten','Third','Fourth']);
+  assert.equal(delivery.openingsChanged(next,actor),false);
+  assert.equal(env.TAFirstCardPanel.passages(draft)[2].label,'Greeting 3');
+  const third=next.openings[2];
+  const revised=env.TAFirstCard.revise(draft,{openingId:third.id,revision:third.revision},{text:'Changed third'});
+  assert.deepEqual(plain(items(revised)[0].alternate_greetings),['Rewritten','Changed third','Fourth']);
+  assert.deepEqual(plain({lib,state}),baseline);
+});
+
+test('PNG export forwards the real save promise, including cancellation, without changing ordinary exports',async()=>{
+  const {env,card,book}=await acceptedPair();
+  const pending=Promise.withResolvers(),calls=[];
+  env.TAUI.downloadBlob=(name,blob,options)=>{
+    calls.push([name,blob.type,options.waitForSave]);
+    if(options.waitForSave)return pending.promise;
+  };
+  const {filename}=await env.TACharacterEditor.exportPng(card,book);
+  const saved=env.TACharacterEditor.exportPng(card,book,{waitForSave:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[[filename,'image/png',false],[filename,'image/png',true]]);
+  pending.reject(Object.assign(Error('cancelled'),{code:'download-cancelled'}));
+  await assert.rejects(saved,{code:'download-cancelled'});
+});
+
 test('bundle adoption drains queued edits, writes once, reopens live work and restores both drafts and prior metadata on Undo',async()=>{
   const {disk,env,editor,s,meta}=await prepareStudio();
   const before=copy(meta),count=disk.writes.length;

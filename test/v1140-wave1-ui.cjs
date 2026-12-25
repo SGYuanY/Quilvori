@@ -137,6 +137,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
   await open('index');
   try{
     if(process.env.QUILVORI_TEST_PHASE==='v1140-wave1-restart'){
+      await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
       assert.equal(await run(()=>sessionStorage.getItem('realmweave-studio.v2')),null);
       await go('studio');await ready('[data-blueprint-new]');
       const fork=await saved();
@@ -302,6 +303,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
       await start('world');await resume(origin);await ready('[data-apply-one]');
       assert.equal(await run(()=>document.querySelector('[data-pair-note]').value),pending(original).text);
     }
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await press('[data-mode=create]');await press('[data-blueprint-new]');await ready('[data-bp-field=title]');
     await input('[data-bp-field=title]','雾港海图');await closeBlueprint();
     const checkpoint=await saved();
@@ -585,6 +587,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>el.textContent.includes('重新选择参考资料')),
       'reselect detached references before generation');
     assert.deepEqual(await run(()=>unexpected),[]);
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await press('[data-blueprint-new]');await press('[data-bp=restore]');await ready('[data-bp=start]');
     await click('[data-bp=start]');
     await wait(()=>!!document.querySelector('[data-bp-error],dialog.world-blueprint [role=alert]:not([hidden])'),
@@ -714,6 +717,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
 
     // Q21. A vanished toast must not be the only way out. Reload one
     // conflict, then fork a different one inside the blueprint dialog.
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await seed();
     await run(async()=>{
       const row=await TACreationSessions.save(TACreationSessions.create({id:'shared',kind:'world',title:'海图',brief:'旧稿'}));

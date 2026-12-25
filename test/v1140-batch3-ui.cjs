@@ -138,6 +138,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
       return {second,presetId:sample.id};
     },preset);
     await installModel();
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await visible('[data-mode=pair][aria-selected=true]');
     assert.deepEqual(await run(()=>[!!document.querySelector('[data-mode=edit]'),document.querySelector('[data-pair-card]').value,
       document.querySelector('[data-pair-note]').value,JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).mode]),[false,'0','记录雾港的雨季。','pair']);
@@ -182,6 +183,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
       sessionStorage.removeItem(key);localStorage.removeItem(key);
     });
     await reload('studio');await installModel();
+    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     assert.equal(await id(),original);
     assert.equal((await saved()).memoryDigest.toneAndGenre,'安静的海岸游记');
     await resume(bookSession);await click('[data-blueprint-new]');await enabled('[data-bp=restore]');await click('[data-bp=restore]');

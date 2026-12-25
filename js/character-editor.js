@@ -85,9 +85,10 @@
     return root.TASystemMessagePanel?.beginExport({kind:'character',id:character.id,name:character.name});
   }
 
-  async function exportCharacterPng(character, book) {
+  async function exportCharacterPng(character, book, options = {}) {
     const transaction = cardExport(character), filename = UI.safeName(character.name)+'.png';
-    UI.downloadBlob(filename, new Blob([await makeCardPng(character,book)], { type: 'image/png' }), {transaction});
+    await UI.downloadBlob(filename, new Blob([await makeCardPng(character,book)], { type: 'image/png' }),
+      {transaction,waitForSave:!!options.waitForSave});
     return {filename,transaction};
   }
 

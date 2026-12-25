@@ -632,6 +632,14 @@ test('home resumes each unfinished project in this library, skipping completed o
   assert.deepEqual(await resume(),['继续导出首卡']);
   finished.firstCard.delivery.stVerified=true;
   assert.deepEqual(await resume(),[]);
+  card.alternate_greetings.push('第三条开场');
+  assert.deepEqual(await resume(),['继续导出首卡']);
+  finished.firstCard.openings.push({id:'third',label:'第三条',slot:'alternate_greetings[1]',revision:root.TAFirstCard.revision('第三条开场')});
+  assert.deepEqual(await resume(),[]);
+  card.alternate_greetings.pop();
+  assert.deepEqual(await resume(),['继续导出首卡']);
+  finished.firstCard.openings.pop();
+  assert.deepEqual(await resume(),[]);
   card.first_mes='渡口新稿';
   assert.deepEqual(await resume(),['继续导出首卡']);
 });
@@ -749,6 +757,27 @@ test('implicit structured floors fit half the catalog window while real and user
   assert.equal(model.inspectRequestBudget('create:character',{brief:'A'}).outputCap,6200);
 });
 
+test('Anthropic playtest leaves room for input on small gateways without overriding explicit limits',async()=>{
+  const messages=[{role:'user',content:'At the ferry.'}];
+  for(const [contextWindow,maxOutputTokens,expected] of [
+    [4096,0,2048],[8192,0,4096],[0,0,8192],[200000,0,8192],[8192,3072,3072],
+  ]){
+    const {root,model}=fixture({...known,protocol:'anthropic',contextWindow,maxOutputTokens});
+    const sent=[];
+    root.fetch=async(_url,{body})=>{
+      sent.push(JSON.parse(body).max_tokens);
+      return nativeReply('anthropic','Welcome.');
+    };
+    await model.chat(messages);
+    assert.deepEqual(sent,[expected],String(contextWindow));
+    if(contextWindow===4096){
+      model.save({maxOutputTokens:4096});
+      await assert.rejects(model.chat(messages),{code:'budget-exceeded'});
+      assert.deepEqual(sent,[expected]);
+    }
+  }
+});
+
 test('manual long output survives inspection, transport, Claude ceiling, and ordinary uncapped retries',async()=>{
   const {root,model}=fixture({...known,contextWindow:262144,maxOutputTokens:131072});
   const input={brief:'Dusk'},task='create:character';
@@ -835,10 +864,15 @@ test('the same partially adopted manuscript can switch views without persisting 
 test('all new wizard, model and playtest messages have six translations with identical variables',()=>{
   const rows={};
   const context=vm.createContext({TAI18n:{add:(phrases,templates)=>Object.assign(rows,phrases,templates)}});
-  for(const name of ['model-providers','authoring-preview','record-edits','playtest'])vm.runInContext(source(name),context);
+  for(const name of ['model-providers','authoring-preview','record-edits','playtest','writing-references'])vm.runInContext(source(name),context);
   for(const key of ['试用样例','用我的想法开始','继续上次首卡','整组撤销','只换这里','first.requests','first.tokens',
     '继续导出首卡','交付与导出','已生成','已入库','已在 ST 验证','切换到专家创作台','返回首卡向导','切回专家创作台继续采纳或撤销','待采纳','其他预览待采纳',
     '返回想法','首卡草稿已断开关联，此处仅保留创作记录。','已跳过此问题',
+    'first.copyName','first.enabled','first.extraOpening','已导出','已完成','未完成','作品已有新修改，建议重新导出。',
+    '确认下载结果','文件已保存','基于当前库稿另存新副本继续改稿','导出嵌入世界书的 PNG','仅导出关联世界书 JSON',
+    '原地点条目已删除。','打开世界书',
+    '原地点条目已从库中删除。另存首卡副本需要保留两处原地点条目。仍可导出当前库稿。','此条目已停用。',
+    '在 SillyTavern 中试跑（无需扩展）','暂未开放（重构中）','蓝图模式正在重构，将在后续版本重新开放。',
     '模型没有返回有效的结果对象。','first.keywordConflict','first.moveQuotes','返回调整原句','分离为独立草稿',
     '另一个会话也在使用这批草稿。请先分离，避免覆盖对方的内容。','原稿与这份首卡记录不符。可以保留想法和锁定原句，重新起稿。',
     '整理首卡想法','写首卡草稿','局部修改首卡','为什么出现这段','本次没加载哪些内容','playtest.entryCost'])assert.ok(rows[key],key);
