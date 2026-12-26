@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const read=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
 const scripts=['resource-source','prompt-presets','formats','store','png','context-tools','entry-impact','library-actions',
   'authoring-preview','writing-references','record-edits','ai-tasks','creation','creation-output','creative-batch',
-  'creation-records','pair-review','studio-drafts','work-outcomes','model-providers','model']
+  'creation-records','pair-review','studio-drafts','work-outcomes','work-backup','model-providers','model']
   .map(name=>new vm.Script(read('js/'+name+'.js'),{filename:name}));
 const copy=v=>JSON.parse(JSON.stringify(v));
 const config={protocol:'chat',providerId:'custom',baseUrl:'https://fixture.invalid/v1',model:'writer',key:'offline-only',
@@ -507,7 +507,8 @@ test('D observed budget is transient, resets on model change, and all new copy h
   f.model.save({model:'other'});assert.equal(f.model.observedOutputLimit(),0);
   for(const key of ['bp.bytes','bp.cache','bp.options','bp.partial','回到蓝图工作台','继续续写','分批规划精修','pair.batchFilter',
     'pair.batchHint','pair.batchCost','折半拆批重试','分阶段创作角色卡','分批创作世界书','重试本阶段','转为 AIMD 分批续写',
-    'model.batchBudget','model.observedPeak','本会话实测上限']){
+    'model.batchBudget','model.observedPeak','本会话实测上限','adaptive.progressActual','adaptive.refill','重试保存会话',
+    '分批断点与草稿不符或已损坏。请清除断点后再试，已有稿件会保留。']){
     const row=f.languages[key],vars=text=>text.match(/\{\w+\}/g)?.sort() || [];
     for(const lang of ['zh','en','ja','ru','ko','th']){
       assert.ok(row?.[lang]?.trim(),key+'/'+lang);
@@ -646,4 +647,143 @@ test('Release R1 checkpoints exclude pin text and connection data while the auth
   await b.plan();await b.act('confirm');assert.equal(b.p.batch.snapshot.status,'completed');
   const captured=JSON.stringify([f.requests,a.checkpoints.map(s=>s.adaptive),f.writes.map(p=>p.adaptive),b.p.batch]);
   assert.ok(!captured.includes(pin));assert.doesNotMatch(captured,/offline-only|data:image|apiKey|authorization/i);
+});
+
+function controls(f,a){
+  const nodes=[];
+  f.app.document={createElement(){
+    const node={dataset:{},append(){},setAttribute(){},add(){}};
+    nodes.push(node);return node;
+  }};
+  f.app.Option=class {};
+  f.app.TACreationAdaptive.mount({querySelector:()=>({parentElement:{before(){}}})},a.s,
+    {...a.host,generateCreation:()=>a.run()});
+  return {action:name=>nodes.find(n=>n.dataset.createBatchAction===name),text:nodes.map(n=>n.textContent).join(' ')};
+}
+function backup(f,s){
+  const {creationBatchId,adaptive}=s;
+  const drafts=s.plans.map(plan=>({time:1,plan})),packet={drafts,records:[],versions:[],limits:[]};
+  const session=f.app.TACreationSessions.create({drafts:{creationBatchId,adaptive}});
+  for(const include of [false,true]){
+    const result=f.app.TAWorkBackup.normalize(include?{...packet,creationSessions:[session]}:packet);
+    assert.equal(result.drafts.length,drafts.length);
+  }
+}
+test('Release R2 a corrupt draft alone blocks ordinary generation until a successful explicit clear',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),cut(1),cut(0),cut(0));await a.run();
+  const keep=f.app.TAStudioDrafts.keep;
+  for(const patch of [{batchId:'old'},{planId:'old'},{cursor:-1},{rows:null},{settings:{}},{status:'completed'},{step:62},
+    {rows:['data:image/png;base64,AA']}]){
+    const s=copy(a.s),b=creation(f,'world',{},s);
+    Object.assign(s.plans[0].adaptive,patch);delete s.adaptive;
+    await assert.rejects(b.run(),/checkpoint/);
+    const clear=controls(f,b).action('clear');
+    assert.ok(clear);assert.equal(f.requests.length,4);
+    const before=copy(s);
+    f.app.TAStudioDrafts.keep=async()=>{throw Error('Disk full');};
+    await clear.onclick();
+    assert.deepEqual(copy(s),before);assert.equal(f.alerts.at(-1),'Disk full');
+    f.app.TAStudioDrafts.keep=keep;
+    await clear.onclick();
+    assert.equal(f.writes.at(-1).adaptive,undefined);
+    assert.equal(s.plans[0].adaptive,undefined);assert.equal(s.adaptive.world.progress,undefined);
+    assert.deepEqual(copy(s.plans[0].operations),before.plans[0].operations);
+    backup(f,s);
+  }
+});
+
+for(const kind of ['world','character'])test('Release R2 a failed terminal '+kind+' session write retries storage only',async()=>{
+  const f=fixture(),world=kind==='world';
+  const a=creation(f,kind,world?{count:6,length:'short'}:{alternateCount:0,includeInstructions:true});
+  if(world)f.answers.push(outline(6),full,full);
+  else f.answers.push({character:{name:'Pilot'}},{character:{first_mes:'Hello'}},{character:{system_prompt:'Guide'}});
+  const persist=a.host.persist;
+  let offline=true;
+  a.host.persist=()=>{
+    if(a.s.adaptive[kind].progress?.done && offline){
+      if(world)return false;
+      throw Error('Disk full');
+    }
+    return persist();
+  };
+  assert.equal((await a.run()).issues.length,1);
+  const plan=a.s.plans[0],progress=a.s.adaptive[kind].progress;
+  assert.equal(progress.done,true);assert.equal(progress.status,'completed');
+  assert.equal(plan.adaptive.status,'completed');assert.ok(progress.error);backup(f,a.s);
+  await controls(f,a).action('retry-save').onclick();
+  assert.ok(a.s.adaptive[kind].progress.error);
+  offline=false;
+  const stale=controls(f,a).action('retry-save');plan.adaptive.step++;
+  const count=a.checkpoints.length;
+  await stale.onclick();assert.equal(a.checkpoints.length,count);
+  plan.adaptive.step--;
+  await controls(f,a).action('retry-save').onclick();
+  assert.equal(a.checkpoints.at(-1).adaptive[kind].progress.error,undefined);
+  assert.equal(controls(f,a).action('retry-save'),undefined);backup(f,a.s);
+  const cold=creation(f,kind,{},copy(a.s));
+  Object.assign(cold.s.adaptive[kind].progress,{status:'failed',error:'old failure'});
+  controls(f,cold);
+  assert.deepEqual(copy(cold.s.adaptive[kind].progress),copy(plan.adaptive));
+  backup(f,cold.s);assert.equal(f.requests.length,3);assert.equal(f.writes.length,world?2:3);
+});
+
+test('Release R2 deletion leaves planned titles intact, explicit refill saves before requesting only the gap',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),input=>{a.s.adaptive.world.progress.status='paused';return full(input);});
+  assert.equal((await a.run()).paused,true);
+  const first=a.s.plans[0],entryId=first.operations[0].value.entries[0].id;
+  a.s.plans[0]=f.app.NIJANCreation.changeDraft(first,{remove:true,entryId});
+  const b=creation(f,'world',{},copy(a.s));
+  const actual=(done,n)=>f.app.TAUI.t('adaptive.progressActual',{phase:f.app.TAUI.t(done===6?'已完成':'已暂停'),done,total:6,actual:n});
+  assert.ok(controls(f,b).text.includes(actual(4,3)));assert.ok(controls(f,b).action('refill'));backup(f,b.s);
+  f.answers.push(full);await b.run();
+  assert.deepEqual(payloads(f).at(-1).worldBatch.titles,[title(4),title(5)]);
+  assert.ok(controls(f,b).text.includes(actual(6,5)));backup(f,b.s);
+  b.s.plans[0].locked=true;assert.equal(controls(f,b).action('refill'),undefined);b.s.plans[0].locked=false;
+  const before=copy(b.s),keep=f.app.TAStudioDrafts.keep;
+  f.app.TAStudioDrafts.keep=async()=>{throw Error('Disk full');};
+  await controls(f,b).action('refill').onclick();
+  assert.equal(f.requests.length,3);assert.deepEqual(copy(b.s),before);assert.equal(f.alerts.at(-1),'Disk full');
+  f.app.TAStudioDrafts.keep=keep;
+  f.answers.push(input=>{
+    assert.equal(input.worldOutline.count,1);assert.equal(input.worldOutline.offset,5);
+    assert.equal(f.writes.at(-1).adaptive.status,'paused');assert.equal(f.writes.at(-1).adaptive.cursor,5);
+    backup(f,b.s);return reply({name:'Harbor',rows:[title(6)]});
+  },full);
+  await controls(f,b).action('refill').onclick();
+  assert.equal(f.requests.length,5);assert.deepEqual(payloads(f).at(-1).worldBatch.titles,[title(6)]);
+  assert.deepEqual(copy(b.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(7).rows.slice(1));
+  assert.equal(controls(f,b).action('refill'),undefined);backup(f,b.s);
+});
+
+test('Release R2 concurrent refill clicks, a late session switch and repeated refills respect the draft owner and step bound',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),full,full);await a.run();
+  const plan=a.s.plans[0],progress=a.s.adaptive.world.progress;
+  // A 60-entry book can already have used all 61 portable draft steps.
+  plan.adaptive.step=progress.step=61;
+  const removeFirst=()=>{
+    const draft=a.s.plans[0],entryId=draft.operations[0].value.entries[0].id;
+    a.s.plans[0]=f.app.NIJANCreation.changeDraft(draft,{remove:true,entryId});
+  };
+  for(const replacement of [6,7]){
+    removeFirst();
+    const refill=controls(f,a).action('refill');
+    f.answers.push({name:'Harbor',rows:[title(replacement)]},full);
+    await Promise.all([refill.onclick(),refill.onclick()]);
+    const saved=a.s.plans[0];
+    assert.equal(saved.adaptive.done,true);
+    assert.equal(saved.operations[0].value.entries.at(-1).comment,title(replacement));
+    assert.equal(saved.operations[0].value.entries.length,6);
+    backup(f,a.s);
+  }
+  assert.equal(f.requests.length,7);
+  removeFirst();
+  const entered=Promise.withResolvers(),saved=Promise.withResolvers();
+  a.host.persist=()=>{entered.resolve();return saved.promise;};
+  const task=controls(f,a).action('refill').onclick();
+  await entered.promise;
+  a.s.creationBatchId='other';saved.resolve(true);await task;
+  assert.equal(f.requests.length,7);
 });

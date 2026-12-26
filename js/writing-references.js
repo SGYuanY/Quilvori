@@ -971,6 +971,8 @@
       else if(typeof op.after==='string')op.after=restored[0];
     }
   }
+  const routingKeys=new Set(['id','bookId','cardId','entryId','field','fields','cardFields','target','role','entryIds',
+    'includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields','kind','mode','position','updatedAt','createdAt']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -985,17 +987,27 @@
     delete output.writingSelections;
     if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
     if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
-    const ordered=longest(items);
+    // A textarea can repeat the source before a rename or patch. It also
+    // normalizes Windows line endings. Keep those variants out of local drafts.
+    const ordered=longest(items.flatMap(({row,body,placeholder})=>{
+      const variants=new Set([body]);
+      if(row.patchedText)variants.add(core().pinSource(row));
+      if(row.replacements?.length)variants.add(core().pinSource({parts:row.parts}));
+      for(const value of variants)if(value.includes('\r'))variants.add(value.replace(/\r\n?/g,'\n'));
+      return [...variants].filter(text).map(body=>({body,placeholder}));
+    }));
     function mask(value,key){
       // Author text may coincide with an ID or field key (even the string
       // "0"). Never substitute routing data while shielding previous drafts.
-      if(['id','bookId','cardId','entryId','field','fields','target','role','entryIds','includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields'].includes(key))return value;
+      if(routingKeys.has(key))return value;
       if(Array.isArray(value))return value.map(item=>mask(item));
       if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
       if(typeof value!=='string' || !value)return value;
       return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
     }
-    for(const key of ['created','currentDraft','previousDrafts','previousProposal','history','targets','reference','card','book']){
+    for(const key of ['brief','instruction','followUpInstruction','clarifications','answers','ideas','sessionMemoryDigest',
+      'authoringPresets','rewrite','selectedAdvice','previousBatches','batch','created','currentDraft','previousDrafts',
+      'previousProposal','history','targets','reference','card','book']){
       if(input[key]!=null)output[key]=mask(input[key]);
     }
     return output;
@@ -4694,13 +4706,27 @@
         panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
       });
     }
+    // A queued rewrite may finish before the request processing the queue.
+    // Keep every owner alive until its cancellation has scheduled its save.
+    const tasks=new Set();
+    async function track(task){
+      tasks.add(task);
+      try{return await task;}finally{tasks.delete(task);}
+    }
     async function requestClose(){
       if(saving || cancelPrompt)return;
       if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
-      outlineRequest?.abort();queue?.stop();
-      await settled();
-      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
+      saving=true;panel.inert=true;
+      try{
+        stop();
+        while(tasks.size)await Promise.allSettled([...tasks]);
+        await settled();
+      }finally{panel.inert=false;saving=false;}
       if(!active())return;
+      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。')){
+        if(p && active())paint();
+        return;
+      }
       reset();app().renderStage();
       document.querySelector(target?'[data-blueprint-expand]':'[data-blueprint-new]')?.focus({preventScroll:true});
     }
@@ -4902,7 +4928,8 @@
       }
       footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',()=>generateOutline(),!p.outlinePending));
     }
-    async function generateOutline(resume=false){
+    function generateOutline(resume=false){return track(outline(resume));}
+    async function outline(resume){
       if(running())return;
       if(!resume && p.outlinePending){delete p.outlinePending;persist();}
       const request=new AbortController();outlineRequest=request;report();paint();
@@ -5200,7 +5227,8 @@
       progressText();queueFooter();
       for(const b of nav.querySelectorAll('button'))b.disabled=running();
     }
-    async function run(one,continuing=false){
+    function run(one,continuing=false){if(!saving)return track(runQueue(one,continuing));}
+    async function runQueue(one,continuing){
       const row=one && p.rows.includes(one)?one:null;
       if(!row && !selected().length){report('先勾选要精写的条目。');return;}
       report();

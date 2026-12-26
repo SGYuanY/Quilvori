@@ -10,6 +10,10 @@
   const validText=v=>typeof v==='string' && !!v.trim();
   const titleKey=title=>(title ?? '').trim().toLowerCase();
   const missingProgress='草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。';
+  const invalidProgress='分批断点与草稿不符或已损坏。请清除断点后再试，已有稿件会保留。';
+  const saveError='保存当前会话失败，请重试。';
+  const stale='样稿已变化，请重新提出修改要求。';
+  const updating=new WeakSet();
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -29,27 +33,61 @@
     batches().mergeCharacterPass(input.currentDraft || {},input.characterPass,raw);
     return raw;
   }
-  function settings(s,kind){
+  // A damaged local cursor must remain visible until the author clears it.
+  // Match the portable checkpoint bounds without serializing the manuscript.
+  const bounded=(n,max)=>Number.isSafeInteger(n) && n>=0 && n<=max;
+  const nextStep=run=>Math.min(61,run.step+1);
+  const imageData=value=>/data\s*:\s*image\s*\/[^,]*;\s*base64\s*,/i.test(value);
+  function validProgress(run,kind){
+    const cfg=run?.settings,rows=run?.rows;
+    if(!cfg || !bounded(run.step,61) || !bounded(run.cursor,60) ||
+       (run.target!==undefined && (!bounded(run.target,60) || run.cursor>run.target)) ||
+       !Array.isArray(rows) || rows.length>(run.target ?? 60) ||
+       !['running','paused','stopped','failed','completed'].includes(run.status) ||
+       !!run.done!==(run.status==='completed') || run.done && run.cursor!==run.target ||
+       ['cut','done','salvaged'].some(k=>Object.hasOwn(run,k) && typeof run[k]!=='boolean') ||
+       ['name','error'].some(k=>Object.hasOwn(run,k) && (typeof run[k]!=='string' || imageData(run[k]))) ||
+       run.size!==undefined && (!bounded(run.size,4) || !run.size) ||
+       run.passBudget!==undefined && (!Number.isSafeInteger(run.passBudget) || run.passBudget<1))return false;
+    if(kind==='character')return !rows.length && bounded(cfg.alternateCount,12) && typeof cfg.includeInstructions==='boolean';
+    return bounded(cfg.count,60) && cfg.count>=6 && Object.hasOwn(densities,cfg.length) &&
+      (run.target===undefined || run.target<=cfg.count) && run.cursor<=rows.length &&
+      rows.every(v=>validText(v) && Array.from(v).length<=120 && !imageData(v)) &&
+      new Set(rows.map(titleKey)).size===rows.length;
+  }
+  function brokenDraft(plan){
+    const saved=plan?.adaptive;
+    return saved!=null && (!store().sameId(saved.batchId,plan.batchId) ||
+      saved.planId!=null && !store().sameId(saved.planId,plan.id) || !validProgress(saved,plan.task.slice(7)));
+  }
+  function settings(s,kind,persist){
     const object=v=>v && typeof v==='object' && !Array.isArray(v);
     if(!object(s.adaptive))s.adaptive={};
     if(!object(s.adaptive[kind]))s.adaptive[kind]=defaults(kind);
     const option=s.adaptive[kind];
     const plan=lookup(s,s.creationBatchId,kind),saved=plan?.adaptive;
-    if(saved && store().sameId(saved.batchId,s.creationBatchId) && (!option.progress || option.progress.step<saved.step)){
+    if(brokenDraft(plan))return option;
+    if(option.progress && !store().sameId(option.progress.batchId,s.creationBatchId))delete option.progress;
+    const run=option.progress;
+    // Older sessions could mark the same completed write as failed. Repeated
+    // refills can also reach the portable step ceiling, where the draft wins.
+    const repair=saved && run && saved.step===run.step && store().sameId(run.planId,plan.id) &&
+      (saved.done && (!run.done || run.status!=='completed') ||
+        saved.step===61 && !s.busy && (run.cursor!==saved.cursor || !!run.done!==!!saved.done));
+    if(saved && (!run || run.step<saved.step || repair)){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
       option.enabled=true;
+      if(repair && persist)persist();
     }
-    if(option.progress && (!store().sameId(option.progress.batchId,s.creationBatchId) ||
-        !Array.isArray(option.progress.rows) || !Number.isInteger(option.progress.cursor)))delete option.progress;
     return option;
   }
   function incomplete(s,kind,opt){
-    const run=opt.progress;
-    if(!run || run.done || run.planId==null)return false;
-    const plan=lookup(s,s.creationBatchId,kind);
-    return !plan?.adaptive || !store().sameId(plan.id,run.planId) ||
-      !store().sameId(plan.adaptive.batchId,run.batchId);
+    const run=opt.progress,plan=lookup(s,s.creationBatchId,kind);
+    if(brokenDraft(plan) || run && !validProgress(run,kind))return invalidProgress;
+    if(!run || run.planId==null)return;
+    if(!run.done && !plan?.adaptive)return missingProgress;
+    if(plan && !store().sameId(plan.id,run.planId))return invalidProgress;
   }
   function controls(kind,opt){
     if(kind==='world'){
@@ -102,7 +140,7 @@
     delete progress.error;
     async function checkpoint(){
       guard();
-      if(await persist()===false)throw Error('保存当前会话失败，请重试。');
+      if(await persist()===false)throw Error(saveError);
       guard();refresh();
     }
     const send=async input=>{
@@ -144,7 +182,7 @@
     }
     async function saveDraft(next,patch){
       guard();
-      const saved={...progress,...patch,settings:config,step:progress.step+1,planId:next.id};
+      const saved={...progress,...patch,settings:config,step:nextStep(progress),planId:next.id};
       next.adaptive=structuredClone({...saved,status:saved.done?'completed':'paused'});
       await root.TAStudioDrafts.keep(next,!!plan,draftGuard(current));
       guard();
@@ -257,7 +295,9 @@
       return progress.done;
     }catch(error){
       if(!signal.aborted && current()){
-        progress.status='failed';progress.error=error.message;
+        // The final draft has already committed. Only the session needs a retry.
+        progress.status=progress.done?'completed':'failed';
+        progress.error=progress.done?saveError:error.message;
         error.recordId??=record?.id;
         await persist();
       }
@@ -267,8 +307,11 @@
   async function run(options,host){
     const {modules}=options,{s,batchId}=host;
     if(host.enabled && !validText(host.instruction)){
-      for(const kind of modules)if(root.TACreativeBatch.isWork(kind))
-        check(!incomplete(s,kind,settings(s,kind)),missingProgress);
+      for(const kind of modules)if(root.TACreativeBatch.isWork(kind)){
+        const opt=settings(s,kind),problem=incomplete(s,kind,opt);
+        check(!problem,problem);
+        check(!(opt.progress?.done && opt.progress.error),saveError);
+      }
     }
     function enabled(kind){
       if(!host.enabled || !root.TACreativeBatch.isWork(kind) || validText(host.instruction))return false;
@@ -301,7 +344,9 @@
       }catch(error){
         if(!options.active() || host.signal.aborted)break;
         const issue={kind,reason:error.message,recordId:error.recordId};
-        options.settle(kind,issue);issues.push(issue);break;
+        // A module retry would re-generate a finished draft.
+        options.settle(kind,s.adaptive[kind].progress?.done?null:issue);
+        issues.push(issue);break;
       }
     }
     return {delivered,issues};
@@ -311,16 +356,70 @@
     const el=document.createElement(tag);
     if(text!=null)el.textContent=text;return el;
   }
-  function button(action,title,click,disabled){
-    const el=node('button',tr(title));el.type='button';el.className='btn btn-small';
+  function button(action,title,click,disabled,vars){
+    const el=node('button',tr(title,vars));el.type='button';el.className='btn btn-small';
     el.dataset.createBatchAction=action;el.disabled=!!disabled;el.onclick=click;return el;
+  }
+  function shortfall(run,actual){
+    return Math.max(0,run.settings.count-actual-(run.target-run.cursor));
+  }
+  function refillProgress(run,entries){
+    const gap=shortfall(run,entries.length);
+    check(gap>0,stale);
+    const next=structuredClone(run),grow=Math.min(gap,next.settings.count-next.target);
+    next.target+=grow;
+    // Converted drafts can have an initial prefix outside the plan. Only
+    // retire executed titles when the target has no room left to grow.
+    const used=new Set(entries.map(e=>titleKey(e.comment)));
+    let remove=gap-grow;
+    next.rows=run.rows.filter((title,i)=>{
+      if(!remove || i>=run.cursor || used.has(titleKey(title)))return true;
+      remove--;next.cursor--;return false;
+    });
+    check(!remove,stale);
+    delete next.error;
+    return Object.assign(next,{step:nextStep(run),done:false,status:'paused'});
+  }
+  async function retrySession(plan,opt,persist){
+    const saved=plan?.adaptive,run=opt.progress;
+    check(saved?.done && !brokenDraft(plan) && run.done && saved.step===run.step &&
+      store().sameId(run.batchId,plan.batchId) && store().sameId(run.planId,plan.id),stale);
+    const clean={...run};delete clean.error;
+    opt.progress=clean;
+    try{if(await persist()===false)throw Error(saveError);}
+    catch(error){if(opt.progress===clean)opt.progress=run;throw error;}
+  }
+  async function changeCheckpoint(s,kind,plan,opt,refill,current,persist){
+    const run=opt.progress;
+    let next=plan;
+    if(refill || plan?.adaptive!=null){
+      check(!plan.operations.some(op=>op.applied),stale);
+      next={...plan};
+      if(refill){
+        check(!creation().fixed(plan) && run.status!=='running' && !incomplete(s,kind,opt),stale);
+        next.adaptive=refillProgress(run,work(plan).entries);
+      }else delete next.adaptive;
+      const active=()=>current(plan,run);
+      await root.TAStudioDrafts.keep(next,true,{active});
+      if(!active())return false;
+      s.plans[s.plans.indexOf(plan)]=next;
+      if(store().sameId(s.writingDraftId,next.id))s.writingDraftRevision=next.draftRevision;
+    }
+    if(refill)opt.progress=structuredClone(next.adaptive);
+    else delete opt.progress;
+    delete opt.fromId;
+    const progress=opt.progress;
+    if(await persist()===false)throw Error(saveError);
+    // Navigation can replace the active session while its write is queued.
+    return refill && current(next,progress) && !creation().fixed(next);
   }
   function mount(stage,s,{generateCreation,persist,cancel,refresh}){
     const place=stage.querySelector('#ai-create')?.parentElement;
     if(!place)return;
     for(const kind of ['world','character']){
-      const world=kind==='world',opt=settings(s,kind),run=opt.progress;
-      if(!s.busy && run?.status==='running')run.status='paused';
+      const world=kind==='world',opt=settings(s,kind,persist),run=opt.progress;
+      const plan=lookup(s,s.creationBatchId,kind),problem=incomplete(s,kind,opt);
+      if(!problem && !s.busy && run?.status==='running')run.status='paused';
       const details=node('details'),summary=node('summary',tr(world?'分批创作世界书':'分阶段创作角色卡'));
       details.dataset[world?'createBatchWorld':'createBatchCard']='';
       details.className='bp-extra';details.open=!!opt.enabled;
@@ -359,29 +458,58 @@
       }
       details.append(summary,form,node('p',tr(world?'先列目录，再分批写入草稿。截断时自动缩小批次。':'依次写骨架、主开场和对话、备用开场及可选指令。')));
       details.append(node('small',tr('每批单独请求并保存。已分批的模块不再额外接力润色。')));
-      if(run){
-        const bar=node('div');bar.className='row';bar.dataset.createBatchStatus=run.status;
-        if(incomplete(s,kind,opt)){
+      if(run || problem){
+        const bar=node('div');bar.className='row';bar.dataset.createBatchStatus=run?.status;
+        const resume=skip=>{opt.enabled=true;return generateCreation('',null,0,null,kind,skip);};
+        const batch=s.creationBatchId,project=s.project;
+        const current=(draft,progress)=>!s.busy && bar.isConnected!==false && s.project===project &&
+          store().sameId(batch,s.creationBatchId) && s.adaptive?.[kind]===opt &&
+          opt.progress===progress && lookup(s,batch,kind)===draft;
+        async function update(action){
+          if(updating.has(s) || !current(plan,run))return;
+          updating.add(s);
+          const form=bar.closest?.('.ai-workbench'),inert=form?.inert;
+          if(form)form.inert=true;
+          let proceed=false;
+          try{
+            if(action==='retry-save')await retrySession(plan,opt,persist);
+            else proceed=await changeCheckpoint(s,kind,plan,opt,action==='refill',current,persist);
+          }catch(error){
+            root.TAUI.toast(tr(error.message),{kind:'warning'});
+          }finally{
+            updating.delete(s);
+            if(form)form.inert=inert;
+            if(bar.isConnected!==false)refresh();
+          }
+          if(proceed)return resume(false);
+        }
+        if(problem){
           details.open=true;
-          const warning=node('p',tr(missingProgress));warning.setAttribute('role','alert');
+          const warning=node('p',tr(problem));warning.setAttribute('role','alert');
           bar.dataset.createBatchStatus='missing';
-          bar.append(warning,button('clear','清除分批断点',()=>{
-            delete opt.progress;delete opt.fromId;persist();refresh();
-          },s.busy));
+          bar.append(warning,button('clear','清除分批断点',()=>update('clear'),s.busy));
           details.append(bar);place.before(details);continue;
         }
         const phase=run.done?'已完成':run.status==='failed'?'本批失败':run.status==='running'?'执行中':'已暂停';
         const count=world && run.planId==null?run.rows.length:run.cursor;
-        bar.append(node('strong',tr(phase)+' · '+(world && run.planId==null?tr('目录蓝图')+' · ':'')+
-          count+' / '+(run.target ?? opt.count ?? '…')));
-        const resume=skip=>{opt.enabled=true;return generateCreation('',null,0,null,kind,skip);};
+        const actual=world && run.planId!=null?work(plan)?.entries?.length:undefined;
+        const total=run.target ?? opt.count ?? '…';
+        bar.append(node('strong',actual!=null && actual!==count?
+          tr('adaptive.progressActual',{phase:tr(phase),done:count,total,actual}):
+          tr(phase)+' · '+(world && run.planId==null?tr('目录蓝图')+' · ':'')+count+' / '+total));
         if(run.status==='running'){
           bar.append(button('pause','暂停',()=>{run.status='paused';persist();refresh();}),
             button('stop','停止',()=>{run.status='stopped';cancel('已停止');persist();refresh();}));
+        }else if(run.done && run.error){
+          bar.append(button('retry-save','重试保存会话',()=>update('retry-save'),s.busy));
         }else if(!run.done){
           bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',()=>resume(false),s.busy));
           if(!world && run.status==='failed' && run.cursor>=2)
             bar.append(button('skip','跳过本批并继续',()=>resume(true),s.busy));
+        }
+        if(actual!=null && !s.busy && run.status!=='running' && !(run.done && run.error) && !creation().fixed(plan)){
+          const gap=shortfall(run,actual);
+          if(gap>0)bar.append(button('refill','adaptive.refill',()=>update('refill'),false,{count:gap}));
         }
         details.append(bar);
         if(run.error){

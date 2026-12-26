@@ -331,13 +331,27 @@
         panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
       });
     }
+    // A queued rewrite may finish before the request processing the queue.
+    // Keep every owner alive until its cancellation has scheduled its save.
+    const tasks=new Set();
+    async function track(task){
+      tasks.add(task);
+      try{return await task;}finally{tasks.delete(task);}
+    }
     async function requestClose(){
       if(saving || cancelPrompt)return;
       if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
-      outlineRequest?.abort();queue?.stop();
-      await settled();
-      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
+      saving=true;panel.inert=true;
+      try{
+        stop();
+        while(tasks.size)await Promise.allSettled([...tasks]);
+        await settled();
+      }finally{panel.inert=false;saving=false;}
       if(!active())return;
+      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。')){
+        if(p && active())paint();
+        return;
+      }
       reset();app().renderStage();
       document.querySelector(target?'[data-blueprint-expand]':'[data-blueprint-new]')?.focus({preventScroll:true});
     }
@@ -539,7 +553,8 @@
       }
       footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',()=>generateOutline(),!p.outlinePending));
     }
-    async function generateOutline(resume=false){
+    function generateOutline(resume=false){return track(outline(resume));}
+    async function outline(resume){
       if(running())return;
       if(!resume && p.outlinePending){delete p.outlinePending;persist();}
       const request=new AbortController();outlineRequest=request;report();paint();
@@ -837,7 +852,8 @@
       progressText();queueFooter();
       for(const b of nav.querySelectorAll('button'))b.disabled=running();
     }
-    async function run(one,continuing=false){
+    function run(one,continuing=false){if(!saving)return track(runQueue(one,continuing));}
+    async function runQueue(one,continuing){
       const row=one && p.rows.includes(one)?one:null;
       if(!row && !selected().length){report('先勾选要精写的条目。');return;}
       report();

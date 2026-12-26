@@ -1,7 +1,8 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {once}=require('node:events');
-const {waitForWorkbench}=require('./desktop-readiness.cjs');
+const {BrowserWindow}=require('electron');
+const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
 const phase='v1160-batch16b';
 const suite=require('./desktop-fixture.cjs');
 suite(phase,async({win,open,run,wait,click,input,file,download})=>{
@@ -34,6 +35,12 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
         signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true});
       }}),{headers:{'Content-Type':'text/event-stream'}});
       let result=item.data;
+      if(item.hold)await new Promise(resolve=>{window.finishBatch=resolve;});
+      if(item.outline){
+        const {offset,count}=data.current;
+        result={rows:data.reference.directory.slice(offset,offset+count).map(r=>({...r,
+          comment:'Saved '+r.slot,category:'Port',summary:'Summary '+r.slot}))};
+      }
       if(item.batch)result={world:{name:'Harbor',entries:data.worldBatch.titles.map(comment=>({comment,content:'Along '+comment,keys:[comment]}))}};
       return Response.json({choices:[{message:{content:item.raw ?? JSON.stringify(result)},finish_reason:item.cut?'length':'stop'}],
         ...(item.tokens?{usage:{completion_tokens:item.tokens}}:{})});
@@ -192,6 +199,268 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
       await press(bp('close'));await ready('[data-blueprint-new]');await idle();
     }
     console.log('Release R1 · visible outline checkpoints resumed just rows 3–5 live and after reload.');
+  }
+  const sessionId=()=>run(()=>document.querySelector('.creation-sessions').dataset.sessionId);
+  const session=id=>run(id=>TACreationSessions.get(id),id);
+  const batchAction=(kind,key)=>stage(kind==='world'?'world':'card')+'[data-create-batch-action="'+key+'"]';
+  const directory={data:{name:'Harbor',rows:Array.from({length:6},(_,i)=>'Pier '+i)}};
+  const cardSteps=[{data:{character:{name:'Keeper'}}},{data:{character:{first_mes:'Hello'}}}];
+  async function staged(kind,instructions=true){
+    await press('#ai-create-new');await start(kind);
+    const box=kind==='world'?'world':'card';
+    await press(stage(box)+'summary');await press(option(box,'enabled'));
+    if(kind==='world'){
+      await set(option(box,'count'),6);await set(option(box,'length'),'short');
+    }else{
+      await set(option(box,'alternateCount'),0);
+      if(instructions)await press(option(box,'includeInstructions'));
+    }
+  }
+  async function checkBackup(id,kind,exportFiles=false){
+    await run(()=>NIJANStudio.flushPersist());
+    const row=await session(id),plan=await draft(kind);
+    if(exportFiles)await go('backup');
+    for(const includeSessions of [false,true]){
+      let exported;
+      if(exportFiles){
+        await ready('#save-backup');
+        if(await run(()=>document.querySelector('[data-backup-sessions]').checked)!==includeSessions)
+          await click('[data-backup-sessions]');
+        exported=JSON.parse((await download('#save-backup')).bytes.toString('utf8')).workState;
+        assert.ok(exported);assert.equal(Object.hasOwn(exported,'creationSessions'),includeSessions);
+      }
+      const result=await run(async(includeSessions,id,planId,kind,exported)=>{
+        const state=exported ?? (await TALibraryDB.workingState(true,false,{includeSessions})).state;
+        const packet=TAWorkBackup.normalize(state);
+        const saved=packet.drafts.find(d=>d.plan.id===planId)?.plan;
+        const session=packet.creationSessions?.find(r=>r.id===id);
+        return [saved?.id,saved?.adaptive,session?.drafts.adaptive?.[kind]?.progress];
+      },includeSessions,id,plan.id,kind,exported);
+      assert.deepEqual(result,[plan.id,plan.adaptive,includeSessions?row.drafts.adaptive?.[kind]?.progress:undefined]);
+    }
+    if(exportFiles){await go('studio');await ready('#ai-create');}
+  }
+  async function forkBatch(kind){
+    await staged(kind);
+    const world=kind==='world',resume=batchAction(kind,'resume');
+    if(world)await enqueue(directory,{cut:true,raw:'{"world":{"name":"Harbor","entries":[{"comment":"Pier 0","content":"Sea."},{"comment":"Cut'},
+      {cut:true,raw:'{"world":{'},{cut:true,raw:'{"world":{'});
+    else await enqueue(...cardSteps,{data:{character:{name:'Invalid final pass'}}});
+    await press('#ai-create');await idle();await ready(resume);
+    const original=await sessionId(),source=await draft(kind);
+    const peer=new BrowserWindow({show:false,webPreferences:{session:win.webContents.session,
+      contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    const other=(fn,...args)=>peer.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    try{
+      await peer.loadFile(require('node:path').resolve(__dirname,'../index.html'));
+      await waitForWorkbench(other,'index');await other(()=>TAUI.go('studio'));
+      const pin='[data-session-pin="'+original+'"]';
+      await poll(()=>other(q=>!!document.querySelector(q+':enabled')?.getClientRects().length,pin),'peer session');
+      await other(q=>document.querySelector(q).click(),pin);
+      await poll(()=>other(q=>document.querySelector(q)?.getAttribute('aria-pressed')==='true',pin),'peer pinned');
+    }finally{peer.destroy();}
+    const pinned=await session(original);
+    await input('#ai-brief','My local revision');
+    assert.equal(await run(()=>NIJANStudio.flushPersist()),false);
+    await press('[data-session-fork]');
+    await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId!==id &&
+      !document.querySelector('[data-session-conflict]:not([hidden])'),'fork complete',original);
+    const id=await sessionId();
+    await reload();await ready(resume);
+    if(!world)await ready(batchAction(kind,'skip'));
+    const plan=await draft(kind),progress=(await session(id)).drafts.adaptive[kind].progress;
+    assert.equal(await sessionId(),id);assert.equal(await run(()=>calls.length),0);
+    assert.notEqual(plan.batchId,source.batchId);assert.notEqual(plan.id,source.id);
+    assert.equal(plan.adaptive.batchId,plan.batchId);assert.equal(plan.adaptive.planId,plan.id);
+    assert.equal(progress.batchId,plan.batchId);assert.equal(progress.planId,plan.id);
+    assert.equal(progress.cursor,world?1:2);assert.equal(progress.status,world?'paused':'failed');
+    assert.deepEqual(plan.result,source.result);await checkBackup(id,kind,true);
+    if(world)await enqueue({batch:true},{batch:true},{batch:true});
+    else await enqueue({data:{character:{system_prompt:'Guide'}}});
+    await press(resume);await idle();
+    const final=await draft(kind);
+    assert.equal(final.adaptive.done,true);
+    assert.deepEqual(await run(world=>calls.map(c=>world?c.worldBatch.count:c.characterPass.pass),world),world?[1,2,2]:[4]);
+    if(world)assert.equal(final.operations[0].value.entries[0].content,'Sea.');
+    else assert.equal(final.operations[0].value.name,'Keeper');
+    assert.deepEqual(await session(original),pinned);
+    assert.deepEqual(await run((batch,kind)=>TAStudioDrafts.findSaved(batch,kind),source.batchId,kind),source);
+    if(world){
+      // Simulate a copy written by the previous build, with only a corrupt shelf cursor.
+      await run(async(id,batch)=>{
+        const damaged=structuredClone(TAStudioDrafts.findSaved(batch,'world'));
+        damaged.adaptive.batchId='old-batch';
+        await TAStudioDrafts.keep(damaged,true);
+        const row=await TACreationSessions.get(id);delete row.drafts.adaptive;
+        await TACreationSessions.save(row);
+      },id,plan.batchId);
+      await reload();await reopen(id);await ready(batchAction(kind,'clear'));
+      await press('#ai-create');await idle();
+      assert.equal(await run(()=>calls.length),0);
+      await press(batchAction(kind,'clear'));
+      await wait(()=>!document.querySelector('[data-create-batch-action=clear]'),'cursor cleared');
+      await reload();await ready('#ai-create');
+      assert.equal((await draft(kind)).adaptive,undefined);
+      assert.deepEqual((await draft(kind)).operations,final.operations);await checkBackup(id,kind,true);
+    }
+    console.log('Release R2 · '+kind+' conflict fork, zero-call reload, backup and continuation preserved both owners.');
+  }
+  async function terminalSave(kind){
+    const world=kind==='world',retry=batchAction(kind,'retry-save');
+    await staged(kind);
+    await run(kind=>{
+      const save=TACreationSessions.save;
+      window.failedWrites=0;window.storageOffline=true;
+      TACreationSessions.save=async(...args)=>{
+        if(storageOffline && args[0].drafts?.adaptive?.[kind]?.progress?.done){
+          failedWrites++;
+          if(kind==='world')window.storageOffline=false;
+          throw Error('保存当前会话失败，请重试。');
+        }
+        return save(...args);
+      };
+    },kind);
+    if(world)await enqueue(directory,{batch:true},{batch:true});
+    else await enqueue(...cardSteps,{data:{character:{system_prompt:'Guide'}}});
+    await press('#ai-create');await idle();await ready(retry);
+    const id=await sessionId(),plan=await draft(kind),count=await run(()=>calls.length);
+    assert.equal(plan.adaptive.done,true);assert.equal(plan.adaptive.status,'completed');
+    assert.equal(plan.adaptive.cursor,world?6:3);
+    assert.ok(await run(()=>failedWrites>0));
+    if(world){
+      const pending=(await session(id)).drafts.adaptive.world.progress;
+      assert.ok(pending.done && pending.error);assert.equal(pending.status,'completed');
+    }else{
+      const failures=await run(()=>failedWrites);
+      await press(retry);await wait(n=>failedWrites>n,'retry still offline',failures);await ready(retry);
+    }
+    await checkBackup(id,kind);
+    await run(()=>{window.storageOffline=false;});await press(retry);
+    await wait(q=>!document.querySelector(q),'session written',retry);
+    const saved=(await session(id)).drafts.adaptive[kind].progress;
+    assert.ok(saved.done && !saved.error);assert.equal(saved.status,'completed');assert.equal(saved.step,plan.adaptive.step);
+    assert.equal(await run(()=>calls.length),count);
+    await reload();await ready('#ai-create');assert.equal(await run(()=>calls.length),0);
+    assert.deepEqual(await draft(kind),plan);await checkBackup(id,kind,true);
+    console.log('Release R2 · '+kind+' final session write retried without a new model request.');
+  }
+  async function deletedRow(){
+    await staged('world');
+    const id=await sessionId(),action=key=>batchAction('world',key);
+    await enqueue(directory,{batch:true,hold:true});await press('#ai-create');
+    await wait(()=>!!window.finishBatch,'writing first page');
+    await press(action('pause'));await run(()=>finishBatch());await idle();
+    const plan=await draft('world');
+    const progress=()=>run(()=>document.querySelector('[data-create-batch-world] [data-create-batch-status] strong')?.innerText);
+    assert.equal(await progress(),'已暂停 · 4 / 6');
+    await press('[data-plan="'+plan.id+'"] [data-remove-entry]');await ready(action('refill'));
+    assert.equal(await progress(),'已暂停 · 已执行 4 / 6 · 草稿实存 3 条');
+    await checkBackup(id,'world');await reload();await ready(action('refill'));
+    assert.equal(await progress(),'已暂停 · 已执行 4 / 6 · 草稿实存 3 条');
+    assert.equal(await run(()=>calls.length),0);
+    await enqueue({batch:true});await press(action('resume'));await idle();
+    assert.deepEqual(await run(()=>calls.map(c=>c.worldBatch.titles)),[['Pier 4','Pier 5']]);
+    assert.equal(await progress(),'已完成 · 已执行 6 / 6 · 草稿实存 5 条');
+    await checkBackup(id,'world');
+    assert.equal(await run(q=>document.querySelector(q).innerText,action('refill')),'补齐缺口条目（+1）');
+    await enqueue({data:{name:'Harbor',rows:['Pier 6']}},{batch:true});await press(action('refill'));await idle();
+    assert.deepEqual(await run(()=>calls.slice(1).map(c=>c.worldOutline?.count ?? c.worldBatch.titles)),[1,['Pier 6']]);
+    assert.deepEqual((await draft('world')).result.world.entries.map(e=>e.comment),directory.data.rows.slice(1).concat('Pier 6'));
+    assert.equal(await progress(),'已完成 · 6 / 6');await checkBackup(id,'world');
+    console.log('Release R2 · deletion survived reload and normal continuation, only an explicit refill requested one more entry.');
+  }
+  async function closeInFlight(){
+    await press('#ai-create-new');await start('world');
+    await run(async()=>{
+      const lib=structuredClone(TAUI.state.lib);
+      lib.worldBooks=[{id:0,name:'Book',entries:Array.from({length:17},(_,id)=>({...TAWorldEditor.createEntry(),
+        id,comment:'Input '+id,keys:['Unique'+id],content:'Local '+id}))}];
+      await TAUI.commitLibrary(TAStore.verify(lib));
+    });
+    await press('[data-blueprint-new]');await ready('[data-bp-field=sourceBookId]');
+    await set('[data-bp-field=sourceBookId]','0');await press(bp('extract'));
+    await wait(()=>TAWorldBlueprint.load()?.rows.length===17,'17 slots');
+    const id=await sessionId();
+    await enqueue({outline:true},{stream:true});await press(bp('outline'));
+    await wait(()=>calls.at(-1)?.current?.offset===12 && !!window.finishStream,'second page in flight');
+    assert.deepEqual(await run(()=>calls.slice(-2).map(c=>[c.current.offset,c.current.count])),[[0,12],[12,5]]);
+    await press(bp('close'));await press(bp('confirm'));await ready('[data-blueprint-new]');
+    const saved=(await session(id)).blueprint;
+    assert.equal(saved.outlinePending.offset,12);assert.equal(saved.rows[0].comment,'Input 0');
+    await reload();await press('[data-blueprint-new]');await press(bp('restore'));
+    await enqueue({outline:true});await press(bp('continue-outline'));await ready('.bp-row');
+    assert.deepEqual(await run(()=>calls.map(c=>[c.current.offset,c.current.count])),[[12,5]]);
+    await enqueue({data:{content:'First.'}},{stream:true});await press(bp('start'));
+    await wait(()=>calls.length===3 && !!window.finishStream,'second entry in flight');
+    await run(()=>{
+      const save=TACreationSessions.save;
+      TACreationSessions.save=async(...args)=>{
+        const rows=args[0].blueprint?.rows;
+        if(rows?.[0].state==='done' && rows[1].state==='idle'){
+          TACreationSessions.save=save;throw Error('保存当前会话失败，请重试。');
+        }
+        return save(...args);
+      };
+    });
+    await press(bp('close'));await press(bp('confirm'));
+    await wait(()=>document.querySelector('.bp-confirm')?.innerText.includes('断点未保存'),'late cancellation save warning');
+    await press(bp('cancel'));await ready('[data-bp-unsaved]:not([hidden])');
+    await ready('[data-bp-step="2"]');await press('[data-bp-step="2"]');
+    await press(bp('close'));await ready('[data-blueprint-new]');
+    const final=(await session(id)).blueprint;
+    assert.equal(final.rows[0].content,'First.');assert.equal(final.rows[1].state,'idle');
+    assert.equal(final.outlinePending,undefined);await idle();
+    console.log('Release R2 · confirmed close retained 12/17, failed queue save warned and cancellation kept the panel open.');
+  }
+  async function pinTransport(){
+    const pin='Local passage '+('selection stays on this device. '.repeat(10))+'End.';
+    await run(async pin=>{
+      const lib=structuredClone(TAUI.state.lib);
+      lib.writingReferences=[{id:0,edition:'one',...TAWritingReferences.fromText('Source',pin,'world'),
+        priority:'verbatim',targetSlot:'card:description'}];
+      lib.characters[0].description=pin;
+      await TAUI.commitLibrary(TAStore.verify(lib));
+    },pin);
+    const selectPin=async()=>{
+      for(const q of ['[data-writing-references]','[data-writing-document="0"]']){
+        await ready(q);await run(q=>{document.querySelector(q).open=true;},q);
+      }
+      await press('[data-writing-part]');await ready('[data-verbatim-badge]');
+    };
+    const note='Keep '+pin;
+    await run(()=>NIJANStudio.openPair('character',0));await ready('[data-pair-note]');await selectPin();
+    await input('[data-pair-note]',note);await press('[data-pair-batch-mode]');
+    const group={title:'Scenario',rationale:'Edit',cardFields:['scenario'],entryIds:[],allowAddEntries:false};
+    await enqueue({data:{summary:'Plan',groups:[group]}});
+    await press('[data-pair-action=revise]');await idle();await ready(batch('confirm'));
+    assert.equal(await run(()=>document.querySelector('[data-pair-batch-card] [data-no-translate]').textContent),note);
+    await input('[data-pair-note]','Change');await ready(batch('discard'));
+    assert.equal(await run(()=>!!document.querySelector('[data-pair-batch=confirm]')),false);
+    await input('[data-pair-note]',note);await ready(batch('confirm'));
+    await enqueue({data:{summary:'Edit',suggestions:[{title:'Align',advice:'Quiet',
+      sources:[{target:'character',id:0,field:'scenario',quote:'Harbor.'}],
+      changes:[{target:'character',id:0,field:'scenario',value:'The harbor.'}]}]}});
+    await press(batch('confirm'));await idle();await ready('[data-pair-batch-card][data-status=completed]');
+    assert.equal(await run(()=>document.querySelector('[data-pair-note]').value),note);
+    await press('[data-mode=create]');
+    for(const kind of ['world','character']){
+      await staged(kind,false);await selectPin();await input('#ai-brief',note);
+      if(kind==='world')await enqueue(directory,{batch:true},{batch:true});
+      else await enqueue({data:{character:{name:'Pilot-N',description:'[[QV_PIN:1]]'}}},cardSteps[1]);
+      await press('#ai-create');await idle();
+      const plan=await draft(kind);
+      assert.equal(plan.creationInput.brief,note);
+      assert.equal(await run(()=>document.querySelector('#ai-brief').value),note);
+      if(kind==='character')assert.equal(plan.operations[0].value.description,pin);
+    }
+    const result=await run(pin=>{
+      const history=NIJANModel.history(),messages=sessionStorage.getItem('quilvori.system-messages.v1');
+      return {fields:calls.map(c=>c.instruction || c.brief),masked:calls.every(c=>c.writingReferences[0].placeholder==='[[QV_PIN:1]]'),
+        leaked:JSON.stringify([calls,history.map(r=>[r.scope,r.workBrief]),messages]).includes(pin),
+        brief:history.some(r=>r.workBrief==='Keep [[QV_PIN:1]]'),message:messages.includes('[[QV_PIN:1]]')};
+    },pin);
+    assert.deepEqual(result,{fields:Array(7).fill('Keep [[QV_PIN:1]]'),masked:true,leaked:false,brief:true,message:true});
+    console.log('Release R2 · repeated selections stayed out of seven requests, scopes, work briefs and messages. Local input and confirmation survived.');
   }
   // Write synthetic device state directly in this disposable profile. No
   // paths, descriptors or OS handles are needed to exercise the IDB boundary.
@@ -569,6 +838,17 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     await click('#set-close');
     assert.deepEqual(await run(()=>unexpected),[]);
     console.log('D · observed peak, manual override and automatic model reset passed.');
+
+    await run(async()=>{
+      NIJANModel.save({providerId:'custom',protocol:'chat',baseUrl:'https://offline.invalid/v1',key:'fake-only',
+        model:'writer',maxOutputTokens:65536,contextWindow:128000,reasoningEffort:'medium'});
+      await NIJANModel.flushCredentials();
+    });
+    await install();await closeInFlight();
+    for(const kind of ['world','character'])await forkBatch(kind);
+    for(const kind of ['world','character'])await terminalSave(kind);
+    await deletedRow();
+    await install();await pinTransport();
   }catch(e){
     console.error(await run(()=>({stage:document.querySelector('#stage')?.innerText.slice(0,1100),
       error:NIJANModel.history().at(-1)?.error,calls:window.calls?.length,unexpected:window.unexpected,

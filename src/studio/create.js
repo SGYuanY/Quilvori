@@ -335,7 +335,7 @@ function createStudioBatches(ctx) {
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
       const contextFor=module=>creationContext(module,{snapshot,inputs,reference:sources,instruction,virtual,created,previousDrafts,plans:creationPlans(batchId)});
       let failedId;
-      const engine=modules.some(kind=>s.adaptive?.[kind]?.enabled || s.adaptive?.[kind]?.progress)?root.TACreationAdaptive:root.TACreativeBatch;
+      const engine=modules.some(kind=>s.adaptive?.[kind]?.enabled || s.adaptive?.[kind]?.progress || previousFor(kind)?.adaptive!=null)?root.TACreationAdaptive:root.TACreativeBatch;
       const {delivered,issues,paused}=await engine.run({
         modules,contextFor,active:current,
         settle:(kind,issue)=>settleCreation(s,batchId,kind,issue,instruction),

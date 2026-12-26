@@ -169,6 +169,43 @@ test('oversize local pins do not consume the model budget or overwrite zero IDs 
   assert.ok(!('writingSelections' in wire));
 });
 
+test('Release R2 repeated pins are masked in user and batch fields without rewriting IDs, keys or local input',async()=>{
+  for(const priority of ['verbatim','verbatim-patch']){
+    const row=selection(priority,priority==='verbatim-patch'?{patchedText:'A long passage after the local patch, only for the manuscript.'}:{});
+    const pin=core.pinText(row),marker='[[QV_PIN:1]]',writingSelections=[row];
+    const context={brief:pin,instruction:'Keep '+pin,followUpInstruction:original.replace(/\r\n/g,'\n'),
+      clarifications:{questions:[{answer:pin}],correction:pin},
+      answers:[{question:pin,answer:pin}],ideas:[pin],sessionMemoryDigest:{lockedFacts:[pin]},authoringPresets:[{content:pin}],
+      previousBatches:[{summary:pin}],batch:{note:pin},rewrite:{advice:pin},selectedAdvice:[{text:pin}],
+      reference:{card:{id:0,description:pin}},writingReferences:sources.request(writingSelections),modules:['character']};
+    const before=structuredClone(context),projected=sources.maskPins(context,writingSelections);
+    for(const key of Object.keys(context).filter(k=>!['modules','writingReferences'].includes(k))){
+      assert.ok(JSON.stringify(projected[key]).includes(marker),key);
+      assert.ok(!JSON.stringify(projected[key]).includes(JSON.stringify(pin).slice(1,-1)),key);
+    }
+    const preview=app.NIJANModel.inspectRequestBudget('create:character',context,{writingSelections});
+    assert.equal(preview.input.brief,marker);assert.ok(!preview.scope.includes(pin));
+    let payload;
+    app.fetch=async(_,req)=>{
+      payload=JSON.parse(req.body);
+      return Response.json({choices:[{message:{content:JSON.stringify({character:{name:'Pilot',description:marker}})},finish_reason:'stop'}]});
+    };
+    await app.NIJANModel.runTask('create:character',context,{writingSelections});
+    const sent=JSON.parse(payload.messages.at(-1).content);
+    assert.equal(sent.followUpInstruction,marker);assert.equal(sent.instruction,'Keep '+marker);
+    assert.equal(sent.clarifications.questions[0].answer,marker);assert.equal(sent.reference.card.id,0);
+    assert.doesNotMatch(JSON.stringify(payload),/仅此原稿可见|only for the manuscript/);
+    const record=app.NIJANModel.history().at(-1);
+    assert.equal(record.workBrief,marker);assert.ok(!record.scope.includes(pin));
+    assert.deepEqual(structuredClone(context),before);assert.equal(core.pinText(row),pin);
+  }
+  const pins=['0','set'].map((text,i)=>({...selection(),id:i,parts:[{key:'line',label:'Text',text}]}));
+  const route={id:'0',entryId:0,entryIds:['0',0],cardId:'0',kind:'set',mode:'set',position:'0',
+    updatedAt:'2026-01-01',createdAt:'2026-01-01',field:'set',cardFields:['set']};
+  assert.deepEqual(plain(sources.maskPins({batch:route,answers:['0','set']},pins)),
+    {batch:route,answers:['[[QV_PIN:1]]','[[QV_PIN:2]]']});
+});
+
 test('verbatim-patch accepts only unique, non-overlapping local edits and applies checked positions to the in-memory manuscript',()=>{
   const row=selection('verbatim-patch'),source=core.pinSource(row);
   const first={quote:'墨色斗篷',replace:'飞行服',reason:'New era'},second={quote:'银铃',replace:'徽章',reason:'New role'};

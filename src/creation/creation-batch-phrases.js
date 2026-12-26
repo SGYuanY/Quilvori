@@ -2,6 +2,12 @@
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['分批断点与草稿不符或已损坏。请清除断点后再试，已有稿件会保留。','The batch checkpoint is invalid or belongs to another draft. Clear it and try again. Your draft will be kept.',
+      '分割の再開情報が壊れているか、下書きと一致しません。再開情報を消してやり直してください。下書きは残ります。',
+      'Точка сохранения повреждена или относится к другому черновику. Очистите её и повторите попытку. Черновик сохранится.',
+      '저장 지점이 손상되었거나 초안과 일치하지 않습니다. 저장 지점을 지우고 다시 시도하세요. 초안은 유지됩니다.',
+      'จุดบันทึกไม่ตรงกับร่างหรือเสียหาย โปรดล้างจุดบันทึกแล้วลองอีกครั้ง ร่างเดิมจะยังอยู่'],
+    ['重试保存会话','Retry saving session','セッションの保存を再試行','Повторить сохранение сеанса','세션 저장 재시도','ลองบันทึกเซสชันอีกครั้ง'],
     ["草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。","The draft has no batch checkpoint. To protect it, start a new draft, request a specific edit or clear the checkpoint.","下書きに分割の再開情報がありません。新しい下書きを作るか、修正を指定するか、再開情報を消してください。","В черновике нет данных для безопасного продолжения. Начните новый текст, задайте конкретную правку или очистите точку сохранения.","초안에 분할 작업의 저장 지점이 없습니다. 새 초안을 만들거나 수정을 요청하거나 저장 지점을 지우세요.","ร่างนี้ไม่มีจุดบันทึกสำหรับเขียนต่ออย่างปลอดภัย โปรดเริ่มร่างใหม่ ระบุส่วนที่จะแก้ไข หรือล้างจุดบันทึก"],
     ["清除分批断点","Clear batch checkpoint","分割の再開情報を消す","Очистить точку сохранения","분할 작업 저장 지점 지우기","ล้างจุดบันทึกการแบ่งชุด"],
     ["部分条目未写入，请检查重复标题后继续。","Some entries were not saved. Check for duplicate titles before resuming.","一部の項目を保存できませんでした。重複する見出しを確認して再開してください。","Часть записей не сохранена. Проверьте повторяющиеся заголовки перед продолжением.","일부 항목을 저장하지 못했습니다. 중복 제목을 확인한 후 계속하세요.","บันทึกบางรายการไม่ได้ โปรดตรวจชื่อซ้ำก่อนดำเนินการต่อ"],
@@ -111,5 +117,21 @@
       'HTML 메모리는 로컬 메모리 페이지에만 저장됩니다. SillyTavern은 이 항목의 기본 가져오기를 지원하지 않습니다.',
       'หน่วยความจำ HTML บันทึกไว้ในหน้าหน่วยความจำในเครื่องเท่านั้น SillyTavern ไม่มีฟังก์ชันนำเข้าข้อมูลนี้โดยตรง'],
   ];
-  root.TAI18n?.add(Object.fromEntries(phrases.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+  const translate=row=>Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]));
+  const labels=Object.fromEntries(phrases.map(row=>[row[0],translate(row)]));
+  const templates={
+    'adaptive.progressActual':translate([
+      '{phase} · 已执行 {done} / {total} · 草稿实存 {actual} 条',
+      '{phase} · Processed {done} / {total} · Draft count {actual}',
+      '{phase} · 実行済み {done} / {total} · 下書きに {actual} 件',
+      '{phase} · Обработано {done} / {total} · В черновике {actual} записей',
+      '{phase} · 처리 {done} / {total} · 초안에 저장된 항목 {actual}개',
+      '{phase} · ดำเนินการแล้ว {done} / {total} · ในร่างมี {actual} รายการ',
+    ]),
+    'adaptive.refill':translate([
+      '补齐缺口条目（+{count}）','Fill missing entries (+{count})','不足分を補う（+{count}）',
+      'Добавить недостающие записи (+{count})','부족한 항목 채우기 (+{count})','เติมรายการที่ขาด (+{count})',
+    ]),
+  };
+  root.TAI18n?.add(labels,templates);
 })(globalThis);

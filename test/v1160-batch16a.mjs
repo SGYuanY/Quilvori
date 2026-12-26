@@ -715,7 +715,86 @@ test('Release R1 portable checkpoints validate draft identity, bounds and conten
   assert.equal(session.drafts.creationBatchId,undefined);
 });
 
+for(const asNew of [true,false])test('Release R2 '+(asNew?'conflict fork':'shared batch separation')+' remaps both cursors before either snapshot',async()=>{
+  for(const status of ['paused','failed','completed','outline']){
+    const {app,lib}=fixture(),api=app.TACreationSessions,outlineOnly=status==='outline';
+    const kind=status==='failed'?'character':'world',done=status==='completed';
+    const plan=sample(app,lib).plans.find(p=>p.task==='create:'+kind);
+    const progress={batchId:'0',step:outlineOnly?0:1,cursor:outlineOnly?0:done?6:1,target:6,
+      rows:kind==='world'?Array.from({length:6},(_,i)=>'Port '+i):[],status:outlineOnly?'paused':status,done,
+      settings:kind==='world'?{count:6,length:'short'}:{alternateCount:0,includeInstructions:true}};
+    if(!outlineOnly){
+      progress.planId=plan.id;
+      plan.adaptive={...progress,status:done?'completed':'paused'};
+    }
+    const original=api.create({kind,id:0}),meta={...original,stamp:original.updatedAt,conflict:asNew};
+    const s={project:meta,creationBatchId:0,plans:outlineOnly?[]:[plan],
+      adaptive:{[kind]:{enabled:true,progress,fromId:0},[kind==='world'?'character':'world']:{progress:{batchId:1},fromId:1}}};
+    const before=structuredClone({plan,adaptive:s.adaptive}),old=s.adaptive;
+    let saved,drafts=[];
+    app.TALibraryDB.database=()=>({});
+    api.get=async()=>original;
+    api.save=async row=>saved=structuredClone(row);
+    app.TAUI.commitLibrary=async(_lib,_ops,_replace,changes,{session})=>{
+      drafts=changes.map(c=>structuredClone(c.row));saved=structuredClone(session.row);
+    };
+    const snapshot=({creationBatchId,adaptive},project)=>({...project,drafts:{creationBatchId,adaptive,plans:[]}});
+    assert.equal(await app.TACreationSessionsPanel.separate({state:s},s,meta,snapshot,asNew),true);
+    assert.equal(saved.id!==original.id,asNew);
+    assert.deepEqual(structuredClone({plan,adaptive:old}),before);
+    assert.notEqual(s.adaptive,old);
+    const next=saved.drafts.adaptive[kind].progress;
+    assert.notEqual(saved.drafts.creationBatchId,0);assert.equal(next.batchId,saved.drafts.creationBatchId);
+    assert.equal(next.cursor,progress.cursor);assert.equal(next.status,progress.status);
+    assert.deepEqual(plain(s.adaptive),plain(saved.drafts.adaptive));
+    assert.deepEqual(plain(s.adaptive[kind==='world'?'character':'world']),{});
+    assert.equal(Object.hasOwn(s.adaptive[kind],'fromId'),false);
+    if(outlineOnly){assert.equal(next.planId,undefined);assert.equal(drafts.length,0);}
+    else{
+      const copy=drafts[0].plan;
+      assert.notEqual(copy.id,plan.id);assert.equal(copy.id,next.planId);
+      assert.equal(copy.batchId,next.batchId);assert.equal(copy.adaptive.batchId,next.batchId);
+      assert.equal(copy.adaptive.planId,copy.id);
+    }
+    for(const include of [true,false]){
+      const packet=app.TAWorkBackup.normalize({...empty(),drafts,...include?{creationSessions:[saved]}:{}});
+      assert.equal(packet.drafts.length,drafts.length);
+    }
+  }
+});
+
 const page=(start,count)=>Array.from({length:count},(_,i)=>spec('Saved '+(start+i)));
+test('Release R2 confirming close waits for the aborted outline and the resulting checkpoint write',async()=>{
+  const {app,bp,model}=fixture(largeProfile);
+  const create=tag=>Object.assign(element(),{tag,focus(){},insertBefore(el){this.children.unshift(el);},
+    querySelector(name){return this.find(el=>el.tag===name);}});
+  app.document={createElement:create,querySelector:()=>null};
+  app.TAProfilePicker={create};
+  app.TAWorkRelations={duplicateNames:()=>new Set()};
+  app.TAUI.renderStage=()=>{};
+  const entered=Promise.withResolvers(),write=Promise.withResolvers(),offsets=[];
+  model.runTask=async(_task,input,{signal})=>{
+    offsets.push(input.current.offset);
+    if(!input.current.offset)return {rows:page(0,12)};
+    entered.resolve();
+    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+    signal.throwIfAborted();
+  };
+  let saved,closed=false;
+  const panel=app.TAWorldBlueprintPanel.open({blueprint:bp.project({rows:page(20,17)}),
+    onBlueprint:p=>{saved=p;return write.promise;}});
+  panel.remove=()=>{closed=true;};
+  const press=key=>panel.find(el=>el.dataset.bp===key).onclick();
+  press('restore');
+  const pending=press('outline');
+  await entered.promise;
+  const closing=press('close');press('confirm');
+  await pending;
+  assert.deepEqual(offsets,[0,12]);assert.equal(closed,false);
+  assert.equal(saved.outlinePending.offset,12);assert.equal(saved.rows[0].comment,'Saved 20');
+  write.resolve(true);await closing;
+  assert.equal(closed,true);
+});
 const cutPage=(start,count)=>chat('{"rows":['+page(start,count).map(r=>JSON.stringify(r)).join(',')+
   ',{"comment":"unclosed','length',3600);
 for(const cold of [false,true])test('Release R1 outline resumes only the missing rows '+(cold?'after reload':'from live history'),async()=>{

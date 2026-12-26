@@ -138,6 +138,8 @@
       else if(typeof op.after==='string')op.after=restored[0];
     }
   }
+  const routingKeys=new Set(['id','bookId','cardId','entryId','field','fields','cardFields','target','role','entryIds',
+    'includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields','kind','mode','position','updatedAt','createdAt']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -152,17 +154,27 @@
     delete output.writingSelections;
     if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
     if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
-    const ordered=longest(items);
+    // A textarea can repeat the source before a rename or patch. It also
+    // normalizes Windows line endings. Keep those variants out of local drafts.
+    const ordered=longest(items.flatMap(({row,body,placeholder})=>{
+      const variants=new Set([body]);
+      if(row.patchedText)variants.add(core().pinSource(row));
+      if(row.replacements?.length)variants.add(core().pinSource({parts:row.parts}));
+      for(const value of variants)if(value.includes('\r'))variants.add(value.replace(/\r\n?/g,'\n'));
+      return [...variants].filter(text).map(body=>({body,placeholder}));
+    }));
     function mask(value,key){
       // Author text may coincide with an ID or field key (even the string
       // "0"). Never substitute routing data while shielding previous drafts.
-      if(['id','bookId','cardId','entryId','field','fields','target','role','entryIds','includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields'].includes(key))return value;
+      if(routingKeys.has(key))return value;
       if(Array.isArray(value))return value.map(item=>mask(item));
       if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
       if(typeof value!=='string' || !value)return value;
       return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
     }
-    for(const key of ['created','currentDraft','previousDrafts','previousProposal','history','targets','reference','card','book']){
+    for(const key of ['brief','instruction','followUpInstruction','clarifications','answers','ideas','sessionMemoryDigest',
+      'authoringPresets','rewrite','selectedAdvice','previousBatches','batch','created','currentDraft','previousDrafts',
+      'previousProposal','history','targets','reference','card','book']){
       if(input[key]!=null)output[key]=mask(input[key]);
     }
     return output;

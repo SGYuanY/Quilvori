@@ -811,13 +811,7 @@
     if(task==='edit' && options?.draftId==null)return input;
     if (task.startsWith('create:') || options?.writingSelections?.length || input.writingReferences?.length || input.pinnedVerbatim?.length){
       const mask=root.TAWritingSourceSession?.maskPins, selected=options?.writingSelections;
-      const projected=mask?.(input,selected) ?? input;
-      if((task==='pair-review' || task==='pair-review:plan') && projected!==input){
-        // A rewrite echoes earlier edits and a selection can include quotes.
-        // Mask those copies by the same rules as the manuscript itself.
-        for(const key of ['rewrite','selectedAdvice'])if(input[key])projected[key]=mask({targets:input[key]},selected).targets;
-      }
-      return projected;
+      return mask?.(input,selected) ?? input;
     }
     return input;
   }
