@@ -9,6 +9,7 @@
   const defaults=kind=>kind==='world'?{count:12,length:'standard'}:{alternateCount:2,includeInstructions:false};
   const validText=v=>typeof v==='string' && !!v.trim();
   const titleKey=title=>(title ?? '').trim().toLowerCase();
+  const missingProgress='草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。';
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -34,7 +35,6 @@
     if(!object(s.adaptive[kind]))s.adaptive[kind]=defaults(kind);
     const option=s.adaptive[kind];
     const plan=lookup(s,s.creationBatchId,kind),saved=plan?.adaptive;
-    if(plan && !saved && option.progress?.planId!=null)delete option.progress;
     if(saved && store().sameId(saved.batchId,s.creationBatchId) && (!option.progress || option.progress.step<saved.step)){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
@@ -43,6 +43,13 @@
     if(option.progress && (!store().sameId(option.progress.batchId,s.creationBatchId) ||
         !Array.isArray(option.progress.rows) || !Number.isInteger(option.progress.cursor)))delete option.progress;
     return option;
+  }
+  function incomplete(s,kind,opt){
+    const run=opt.progress;
+    if(!run || run.done || run.planId==null)return false;
+    const plan=lookup(s,s.creationBatchId,kind);
+    return !plan?.adaptive || !store().sameId(plan.id,run.planId) ||
+      !store().sameId(plan.adaptive.batchId,run.batchId);
   }
   function controls(kind,opt){
     if(kind==='world'){
@@ -54,7 +61,7 @@
   }
   function budget(kind,id){
     const task='create:'+kind,b=model().outputBudget(task,id);
-    const outputCap=Math.min(b.effectiveMaxOutput,kind==='world'?16384:32768);
+    const outputCap=Math.min(b.wireMaxOutput ?? b.effectiveMaxOutput,kind==='world'?16384:32768);
     return {outputCap,safeOutputTokens:Math.min(b.safeOutputTokens,root.TAModelProviders.textTarget(outputCap,b.thinkingReserve))};
   }
   function compact(input,kind){
@@ -118,6 +125,15 @@
       if(kind==='world' && plan){
         next=creation().appendWorld(lib(),plan,result,receipt);
         next.creationInput=structuredClone(inputs);
+        if(patch.cursor!==undefined){
+          const added=work(next).entries.length-work(plan).entries.length;
+          patch.cursor=progress.cursor+Math.min(added,result.world.entries.length);
+          patch.done=patch.cursor===progress.target;
+          if(added<result.world.entries.length){
+            progress.status='paused';
+            progress.error='部分条目未写入，请检查重复标题后继续。';
+          }
+        }
         creation().withdraw(virtual,plan);
         root.NIJANAI.commit(virtual,structuredClone(next));
       }else{
@@ -142,7 +158,7 @@
       await checkpoint();
     }
     async function world(){
-      if(opt.fromId && !progress.salvaged){
+      if(opt.fromId!=null && !progress.salvaged){
         const source=store().byId(model().history(),opt.fromId);
         const part=source?.task===task && store().sameId(source.workBatch,batchId) &&
           root.NIJANCreationOutput.salvage(source)?.result;
@@ -156,18 +172,24 @@
       check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
         Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
       if(!progress.target){await saveDraft(structuredClone(plan),{done:true});return;}
-      while(progress.rows.length<progress.target && progress.status==='running'){
-        const offset=progress.rows.length;
-        const count=Math.min(progress.target-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
-        const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
-        const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
-        guard();
-        const known=new Set(existing.map(titleKey));
-        check(page.rows.every(title=>!known.has(titleKey(title))),'返回的条目均与现有标题重复。');
-        progress.name??=work(plan)?.name || page.name;
-        progress.rows.push(...page.rows);await checkpoint();
-      }
       while(progress.cursor<progress.target && progress.status==='running'){
+        // A manual rename during a pause can take the name of a future
+        // entry. Keep the saved prefix, then refill only the missing titles.
+        const used=new Set(indexOfBook(work(plan)).map(row=>titleKey(row.comment)));
+        const remaining=progress.rows.slice(progress.cursor).filter(title=>!used.has(titleKey(title)));
+        progress.rows=progress.rows.slice(0,progress.cursor).concat(remaining);
+        if(progress.rows.length<progress.target){
+          const offset=progress.rows.length;
+          const count=Math.min(progress.target-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
+          const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
+          const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
+          guard();
+          const known=new Set(existing.map(titleKey));
+          check(page.rows.every(title=>!known.has(titleKey(title))),'返回的条目均与现有标题重复。');
+          progress.name??=work(plan)?.name || page.name;
+          progress.rows.push(...page.rows);await checkpoint();
+          continue;
+        }
         const limit=budget(kind,profileId),length=config.length;
         const count=Math.min(progress.target-progress.cursor,batches().worldBatchSize({
           length,safeOutputTokens:limit.safeOutputTokens,previousSize:progress.size,truncated:progress.cut}));
@@ -244,6 +266,10 @@
   }
   async function run(options,host){
     const {modules}=options,{s,batchId}=host;
+    if(host.enabled && !validText(host.instruction)){
+      for(const kind of modules)if(root.TACreativeBatch.isWork(kind))
+        check(!incomplete(s,kind,settings(s,kind)),missingProgress);
+    }
     function enabled(kind){
       if(!host.enabled || !root.TACreativeBatch.isWork(kind) || validText(host.instruction))return false;
       const opt=settings(s,kind);
@@ -335,9 +361,18 @@
       details.append(node('small',tr('每批单独请求并保存。已分批的模块不再额外接力润色。')));
       if(run){
         const bar=node('div');bar.className='row';bar.dataset.createBatchStatus=run.status;
+        if(incomplete(s,kind,opt)){
+          details.open=true;
+          const warning=node('p',tr(missingProgress));warning.setAttribute('role','alert');
+          bar.dataset.createBatchStatus='missing';
+          bar.append(warning,button('clear','清除分批断点',()=>{
+            delete opt.progress;delete opt.fromId;persist();refresh();
+          },s.busy));
+          details.append(bar);place.before(details);continue;
+        }
         const phase=run.done?'已完成':run.status==='failed'?'本批失败':run.status==='running'?'执行中':'已暂停';
-        const count=world && !run.planId?run.rows.length:run.cursor;
-        bar.append(node('strong',tr(phase)+' · '+(world && !run.planId?tr('目录蓝图')+' · ':'')+
+        const count=world && run.planId==null?run.rows.length:run.cursor;
+        bar.append(node('strong',tr(phase)+' · '+(world && run.planId==null?tr('目录蓝图')+' · ':'')+
           count+' / '+(run.target ?? opt.count ?? '…')));
         const resume=skip=>{opt.enabled=true;return generateCreation('',null,0,null,kind,skip);};
         if(run.status==='running'){

@@ -3363,6 +3363,7 @@
             cardId: input.cardId ?? null, bookId: input.bookId ?? null, profileId: input.profileId ?? '',
             relayEnabled: input.relayEnabled === true, polishProfileId: input.polishProfileId ?? '',
             materials: app.TAWritingSourceSession.snapshot(input.materials ?? []),
+            ...(input.outlinePending && { outlinePending: structuredClone(input.outlinePending) }),
             rows: input.rows?.map(row) ?? skeletons()[0].rows };
     }
     function metadata(e, defaultSelective = false) {
@@ -3546,11 +3547,9 @@
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
-        if (tokenWindow && tokenWindow > 0) {
-            const reserve = Math.min(slots[index]?.length === 'deep' ? 6144 : 4096, output?.safeOutputTokens ?? Infinity);
-            const available = tokenWindow - app.TAContext.estimate(used).tokens - reserve;
-            budget = Math.min(budget, Math.max(0, Math.floor(available / 1.5)));
-        }
+        const tier = { short: 4096, standard: 8192, deep: 16384 }[slots[index].length];
+        const reserve = Math.min(tier, output?.wireMaxOutput ?? output?.effectiveMaxOutput ?? tier);
+        const room = tokenWindow ? Math.floor((tokenWindow - reserve) / 1.05) - app.TAContext.estimate(used).tokens : Infinity;
         const prior = slots.slice(0, index).flatMap((r, i) => r.state === 'done' ? [{ r, slot: i + 1 }] : []);
         // Reserve room for every summary first, then promote the most recent entries
         // that still fit. A local verbatim pin is represented only by its short note.
@@ -3570,6 +3569,8 @@
             chosen.set(i, summary);
             budget -= size;
         }
+        const summaries = app.TAWritingSourceSession.maskPins({ reference: [...chosen.values()].reverse() }, fixed.list).reference;
+        budget = Math.min(budget, Math.max(0, Math.floor(room / 1.5) - cost(summaries)));
         for (let i = prior.length - 1; i >= 0; i--) {
             const { r, slot } = prior[i], summary = chosen.get(i);
             if (r.source === 'verbatim' || !summary)
@@ -3587,52 +3588,143 @@
         // remain outside the cacheable reference in the actual request.
         const tail = { priorEntries: [...chosen.values()].reverse(), current };
         const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        const plan = { profileId, ...(reserve < tier && { blueprintOutputLimit: reserve }) };
+        let collapsed = false;
         for (;;) {
-            const report = model.inspectRequestBudget?.('world-blueprint:entry', input, { profileId });
+            const report = model.inspectRequestBudget?.('world-blueprint:entry', input, plan);
             if (!report || report.fits)
-                return { input };
-            // Keep the directory and some recent context if a smaller explicit
-            // completion cap still leaves the minimum room for a single entry.
+                return { input, blueprintOutputLimit: plan.blueprintOutputLimit };
+            const full = input.priorEntries.findIndex(item => item.content !== undefined);
+            if (full !== -1) {
+                input.priorEntries[full] = summaries[full];
+                continue;
+            }
+            if (input.priorEntries.length) {
+                if (!collapsed && input.priorEntries.some(item => item.summary &&
+                    item.summary === input.reference.directory[item.slot - 1]?.summary)) {
+                    // The full directory is always present. Avoid paying for its exact
+                    // summaries twice before dropping any of the completed slot IDs.
+                    collapsed = true;
+                    input.priorEntries = input.priorEntries.map(item => item.summary && item.summary === input.reference.directory[item.slot - 1]?.summary
+                        ? { slot: item.slot, comment: item.comment } : item);
+                }
+                else
+                    input.priorEntries = app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+                continue;
+            }
             const blueprintOutputLimit = app.TAModelProviders.smallerEntryLimit(report);
+            // The directory alone cannot fit the requested tier. When a smaller
+            // reply is unavoidable, keep the nearest summary if the floor still fits.
+            if (blueprintOutputLimit && summaries.length) {
+                const recent = { ...input, priorEntries: summaries.slice(-1) };
+                const check = model.inspectRequestBudget?.('world-blueprint:entry', recent, plan);
+                const limit = check && app.TAModelProviders.smallerEntryLimit(check);
+                if (limit && model.inspectRequestBudget?.('world-blueprint:entry', recent, { profileId, blueprintOutputLimit: limit })?.fits)
+                    return { input: recent, blueprintOutputLimit: limit };
+            }
             if (blueprintOutputLimit &&
                 model.inspectRequestBudget?.('world-blueprint:entry', input, { profileId, blueprintOutputLimit })?.fits)
                 return { input, blueprintOutputLimit };
-            if (!input.priorEntries.length)
-                throw budgetError(report.reason);
-            input.priorEntries = app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+            throw budgetError(report.reason);
         }
     }
     function budgetError(reason = '请求和预留回复超过可用空间，请减少资料或换用更大窗口。') {
         return Object.assign(Error(tr(reason)), { code: 'blueprint-budget' });
     }
-    async function outline(p, lib, signal = new AbortController().signal) {
-        const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
+    const outlineSlots = (p) => p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
+    function outlineFingerprint(p, fixed) {
+        // Tab navigation is harmless. A changed manuscript, selection or target is not.
+        const { step, outlinePending, ...snapshot } = project({ ...p, outlinePending: undefined });
+        return app.TAFirstCard.revision(JSON.stringify([snapshot, fixed]));
+    }
+    const changedOutline = '蓝图或目标已变化，请重新生成目录。';
+    function outlineCurrent(p, lib) {
+        const slots = outlineSlots(p), pending = p.outlinePending;
+        return !!pending && pending.total === slots.length && slots.every((r, i) => store().sameId(r.id, pending.slotIds[i])) &&
+            pending.fingerprint === outlineFingerprint(p, prefix(p, lib, slots).stable);
+    }
+    async function outline(p, lib, signal = new AbortController().signal, { resume = false } = {}) {
+        const pending = resume ? p.outlinePending : undefined;
+        if (resume) {
+            checkOutline(pending);
+            requireValue(outlineCurrent(p, lib), changedOutline);
+        }
+        else
+            delete p.outlinePending;
+        const slots = outlineSlots(p);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
-        const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
+        const fixed = prefix(p, lib, slots).stable, changes = pending?.rows.slice() ?? [], before = JSON.stringify(p);
         const model = app.NIJANModel, task = 'world-blueprint:outline';
-        for (let offset = 0; offset < slots.length;) {
-            signal.throwIfAborted();
+        const record = (id) => model.history?.().find(r => r.id === id && r.task === task);
+        const fingerprint = outlineFingerprint(p, fixed), live = lib === app.TAUI?.state.lib;
+        function guard() {
+            checkOwner(p);
+            requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
+        }
+        while (changes.length < slots.length) {
+            const offset = changes.length;
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
-            const output = model.outputBudget?.(task, p.profileId);
-            for (;;) {
-                const report = model.inspectRequestBudget?.(task, input, { profileId: p.profileId });
-                if ((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count, output)))
-                    break;
-                if (current.count === 1)
-                    throw budgetError(report && !report.fits ? report.reason : undefined);
-                current.count = app.TAModelProviders.outlineBatch(current.count);
+            let base = offset, finish;
+            try {
+                signal.throwIfAborted();
+                const output = model.outputBudget?.(task, p.profileId);
+                for (;;) {
+                    const report = model.inspectRequestBudget?.(task, input, { profileId: p.profileId });
+                    if ((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count, output)))
+                        break;
+                    if (current.count === 1)
+                        throw budgetError(report && !report.fits ? report.reason : undefined);
+                    current.count = app.TAModelProviders.outlineBatch(current.count);
+                }
+                const source = pending?.offset === offset && pending.recordId ? record(pending.recordId) : undefined;
+                const recovery = source?.recovery, prior = recovery?.context.current;
+                let raw;
+                // A live continuation returns the entire page, including its saved prefix.
+                // After history rotation the checkpoint alone authorizes the remaining rows.
+                if (source && recovery && !recovery.nextId && !recovery.delivered && recovery.round < model.MAX_CONTINUATION_ROUNDS &&
+                    prior?.offset != null && prior.count && prior.offset < offset && prior.offset + prior.count > offset &&
+                    prior.offset + prior.count <= offset + current.count) {
+                    base = prior.offset;
+                    requireValue(store().sameValue(recovery.context, JSON.parse(JSON.stringify({ ...fixed, current: prior }))) &&
+                        store().sameValue(app.NIJANCreationOutput.salvage(source)?.result.rows, changes.slice(base)), changedOutline);
+                    const response = await model.continueOutput(source, { signal, profileId: p.profileId, deferDelivery: true });
+                    raw = response.result;
+                    finish = response.finishContinuation;
+                    current.offset = base;
+                    current.count = prior.count;
+                }
+                else {
+                    raw = await model.runTask(task, input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
+                }
+                signal.throwIfAborted();
+                guard();
+                const parsed = validate(task, raw, input);
+                requireValue('rows' in parsed);
+                changes.push(...parsed.rows.slice(offset - base));
+                await finish?.(true);
             }
-            const raw = await model.runTask(task, input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
-            signal.throwIfAborted();
-            const parsed = validate('world-blueprint:outline', raw, input);
-            requireValue('rows' in parsed);
-            changes.push(...parsed.rows);
-            offset += current.count;
+            catch (error) {
+                await finish?.(false);
+                guard();
+                const failed = object(error) && error.recordId ? record(error.recordId) : undefined;
+                if (failed || signal.aborted || object(error) && error.code === 'blueprint-budget') {
+                    const recovered = failed && app.NIJANCreationOutput.salvage(failed)?.result.rows;
+                    if (recovered)
+                        changes.push(...recovered.slice(offset - base));
+                    if (changes.length && changes.length > (pending?.offset ?? 0)) {
+                        p.outlinePending = { offset: changes.length, total: slots.length, rows: changes, slotIds: slots.map(r => r.id), fingerprint,
+                            ...(recovered && failed && { recordId: failed.id }) };
+                    }
+                }
+                throw error;
+            }
         }
-        checkOwner(p);
-        requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
+        guard();
+        const latest = live ? app.TAUI.state.lib : lib;
+        requireValue(changes.length === slots.length && outlineFingerprint(p, prefix(p, latest, slots).stable) === fingerprint, changedOutline);
         slots.forEach((r, i) => { delete r.pendingText; Object.assign(r, changes[i], { state: 'idle', error: '' }); });
+        delete p.outlinePending;
         return p.rows;
     }
     function presetFor(lib, r) {
@@ -3728,14 +3820,14 @@
                 // Expansion shares an index, never all the existing manuscripts.
                 const index = book && { id: book.id, name: book.name, entries: book.entries.map(({ id, comment, keys }) => ({ id, comment, keys })) };
                 const list = materials(p, lib), masked = app.TAWritingSourceSession.maskPins({
-                    card: card && cardText(card), book: index, reference: references(list),
+                    card: card && cardText(card), book: index, reference: { materials: references(list), instruction: r.instruction },
                 }, list);
                 const preset = presetFor(lib, r);
                 requireValue(preset, missing);
                 const { adaptedContent, adaptedKeys, adaptedSecondaryKeys } = await app.TAAuthoringPresets.adapt(preset, {
                     mode: r.adaptMode, targetKind: 'world_entry', replacements: r.replacements.filter(pair => pair.from && pair.to),
-                    card: masked.card ?? undefined, book: masked.book ?? undefined, references: masked.reference,
-                    profileId, signal, instruction: r.instruction,
+                    card: masked.card ?? undefined, book: masked.book ?? undefined, references: masked.reference.materials,
+                    profileId, signal, instruction: masked.reference.instruction,
                 });
                 requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
                 const replace = (text) => app.TAAuthoringPresets.replaceNames(text, r.replacements);
@@ -3919,12 +4011,24 @@
             active = undefined; };
     }
     const checkpointError = '无法恢复蓝图断点，请清空后重新开始。';
+    function checkOutline(saved) {
+        requireValue(object(saved) && Object.keys(saved).every(k => ['recordId', 'offset', 'total', 'rows', 'slotIds', 'fingerprint'].includes(k)) &&
+            (saved.recordId === undefined || filled(saved.recordId)) && filled(saved.fingerprint) &&
+            Array.isArray(saved.slotIds) && saved.slotIds.every(validId) && saved.total === saved.slotIds.length &&
+            new Set(saved.slotIds.map(id => store().idKey(id))).size === saved.total &&
+            Array.isArray(saved.rows) && saved.rows.length > 0 && saved.rows.length <= saved.slotIds.length && saved.offset === saved.rows.length &&
+            saved.rows.every(r => object(r) && Object.keys(r).every(k => specFields.includes(k))), checkpointError);
+        for (let i = 0; i < saved.rows.length; i += 12)
+            validate('world-blueprint:outline', { rows: saved.rows.slice(i, i + 12) });
+    }
     function checkProject(value) {
         requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled === 'boolean' &&
             [1, 2, 3, 4].includes(Number(value.step)) && typeof value.step === 'number' &&
             [value.title, value.overview, value.cast, value.skeleton, value.profileId, value.polishProfileId].every(text) &&
             [value.cardId, value.bookId].every(v => v === null || validId(v)) &&
             Array.isArray(value.materials) && Array.isArray(value.rows), checkpointError);
+        if (value.outlinePending !== undefined)
+            checkOutline(value.outlinePending);
         const seen = new Set();
         for (const r of value.rows) {
             requireValue(object(r) && validId(r.id) && !seen.has(String(r.id)) && validSpec(r) &&
@@ -4109,16 +4213,19 @@
         // Reuse the proposal guards for later edits and every surviving library
         // reference. Only the newly inserted rows and the binding are reversed.
         app.NIJANAI.undo(next, receipt);
-        await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true });
+        await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true,
+            forbidBoundDeletion: app.NIJANAI.addedWorks(receipt) });
     }
     Object.assign(globalThis, { TAWorldBlueprint: { project, row, skeletons, extract, attachPreset, selectDocument, presetFor,
-            validate, outlineRow, continuationInput, mergeContinuation, outline, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
+            validate, outlineRow, continuationInput, mergeContinuation, outline, outlineCurrent, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
 })();
 (function(root){
   'use strict';
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["继续生成剩余目录","Generate the remaining outline","残りの目次を生成","Дополнить оставшуюся часть плана","남은 목차 생성","สร้างสารบัญส่วนที่เหลือ"],
+    ["蓝图或目标已变化，请重新生成目录。","The blueprint or target changed. Generate the outline again.","設計図または対象が変わりました。目次を作り直してください。","План или выбранный объект изменился. Создайте оглавление заново.","설계도나 대상이 변경되었습니다. 목차를 다시 생성하세요.","พิมพ์เขียวหรือเป้าหมายเปลี่ยนไป โปรดสร้างสารบัญใหม่"],
     ["简洁视图","Simple view","シンプル表示","Простой вид","간단히 보기","มุมมองแบบย่อ"],
     ["高级视图","Advanced view","詳細表示","Расширенный вид","상세 보기","มุมมองขั้นสูง"],
     ["触发、注入与写法","Triggers, placement and writing","発動条件・挿入位置・書き方","Условия, вставка и стиль","활성 조건, 삽입 위치 및 작성 방식","เงื่อนไข ตำแหน่งแทรก และวิธีเขียน"],
@@ -4236,6 +4343,7 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.outlinePending':["已保留目录 {offset} / {total} 行","Saved {offset} of {total} outline rows","目次を {offset} / {total} 行保存済み","Сохранено строк плана {offset} из {total}","목차 {offset} / {total}개 저장됨","บันทึกสารบัญแล้ว {offset} จาก {total} รายการ"],
     'bp.options':["接力、参考与常驻条目 · 已选 {count} 项","Relay, references and permanent entries · {count} selected","リレー・資料・常時有効項目 · {count} 件選択","Этапы, материалы и постоянные записи · выбрано {count}","릴레이, 자료 및 상시 항목 · {count}개 선택","การเขียนต่อกัน เอกสารและรายการถาวร · เลือก {count} รายการ"],
     'bp.bytes':["已接收 {count} 字节","{count} bytes received","{count} バイト受信","Получено байт · {count}","{count}바이트 수신","รับแล้ว {count} ไบต์"],
     'bp.cache':["本次前缀缓存命中 {count} Token","Prefix cache hits this session · {count} tokens","今回のプレフィックスキャッシュヒット · {count} トークン","Из кеша префикса за сеанс · {count} токенов","이번 세션 접두사 캐시 적중 · {count} 토큰","ใช้แคชคำนำหน้าในครั้งนี้ {count} โทเคน"],
@@ -4311,10 +4419,10 @@
     if(live && live.libraryIdentity!==owner())reset();
     if(!live || live.entry!==route)return false;
     live.dock.remove();
-    live.sync();
     stage.dataset.route=route;
     stage.ondragover=stage.ondrop=stage.ondragleave=stage.refreshDraftShelf=null;
-    stage.replaceChildren(live.panel);stage.scrollTop=0;
+    if(live.panel.parentElement!==stage){stage.replaceChildren(live.panel);stage.scrollTop=0;}
+    live.sync();
     return true;
   }
   function syncStage(stage,route){
@@ -4399,7 +4507,8 @@
       return el;
     }
     let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false;
-    let cancelPrompt,lastRecord,warningId;
+    let cancelPrompt,translatePrompt,lastRecord,warningId,statusKey,storageDetail;
+    let renderedLang=root.TAI18n?.prefs?.lang;
     const hits=new Map(),cache=node('span','bp-muted'),phase=node('span','bp-muted');
     cache.dataset.bpCache='';cache.hidden=true;phase.dataset.bpPhase='';phase.setAttribute('role','status');
     const thoughts=node('details'),reasoning=authored('pre'),stream=authored('pre');
@@ -4430,6 +4539,35 @@
       back.textContent=tr('回到蓝图工作台');
       dockMessages.textContent=tr('在系统消息中心查看');
       if(hits.size)cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      if(statusKey)status.textContent=tr(statusKey);
+      if(storageDetail)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
+      const lang=root.TAI18n?.prefs?.lang;
+      if(panel.isConnected && lang!==renderedLang){
+        renderedLang=lang;
+        heading.textContent=tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书');
+        close.textContent=tr('关闭');fork.textContent=tr('另存为新会话');
+        for(const control of views.children)control.textContent=tr(control.dataset.bpView==='simple'?'简洁视图':'高级视图');
+        thoughts.querySelector('summary').textContent=tr('思考过程');
+        output.querySelector('button').textContent=tr('在系统消息中心查看');
+        warnings.textContent=tr('系统消息中心');
+        translatePrompt?.();
+        // Only the form is rebuilt. The live stream, request and editor-owned
+        // text survive, including uncommitted separators in a keyword field.
+        const controls=()=>[...panel.querySelectorAll('.bp-body input,.bp-body textarea,.bp-body select,.bp-body button,.bp-footer button,.bp-steps button')];
+        const prior=controls(),focus=prior.indexOf(document.activeElement);
+        const activeField=prior[focus],start=activeField?.selectionStart,end=activeField?.selectionEnd;
+        if(p)paint();
+        else{body.replaceChildren();footer.replaceChildren();offerRecovery();}
+        const next=controls();
+        for(const [i,el] of next.entries()){
+          const old=prior[i];
+          if(old?.dataset.bpField && old.dataset.bpField===el.dataset.bpField && el.matches('textarea,input:not([type=checkbox])')){
+            el.value=old.value;el.scrollTop=old.scrollTop;
+          }
+        }
+        next[focus]?.focus({preventScroll:true});
+        if(start!=null && end!=null)next[focus]?.setSelectionRange?.(start,end);
+      }
       updateDock();
     }
     function updateDock(){
@@ -4487,7 +4625,8 @@
       warningId=saved?.id;warnings.hidden=false;
     }
     function report(error){
-      status.hidden=!error;status.textContent=error?tr(error.message || error):'';
+      statusKey=error?.message || error;
+      status.hidden=!error;status.textContent=error?tr(statusKey):'';
       if(error)alertMessage(status.textContent);
       else warnings.hidden=!checkpointBlocked;
       updateDock();
@@ -4495,8 +4634,8 @@
     function blocked(error){
       const conflict=options.conflicted?.();
       checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
-      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
-        tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      storageDetail=error && (conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
       if(error)alertMessage(storageNotice.textContent,'storage');
       else warnings.hidden=status.hidden;
       updateDock();
@@ -4515,6 +4654,11 @@
       if(!p || receipt || !active())return;
       event=reason;
       try{
+        if(p.outlinePending && !core().outlineCurrent(p,lib())){
+          delete p.outlinePending;
+          panel.querySelector('[data-bp-outline-pending]')?.remove();
+          report('蓝图或目标已变化，请重新生成目录。');
+        }
         core().save(p);
         if(!release)blocked(null);
       }catch(e){
@@ -4534,13 +4678,19 @@
         const prompt=group('bp-confirm bp-box',node('strong',null,tr(title)),node('p',null,tr(detail)));
         prompt.setAttribute('role','alert');
         const end=ok=>{
-          cancelPrompt=null;prompt.remove();
+          cancelPrompt=translatePrompt=null;prompt.remove();
           for(const el of [nav,body,footer,close,fork,views])el.inert=false;
           resolve(ok && active());
         };
         cancelPrompt=()=>end(false);
         for(const el of [nav,body,footer,close,fork,views])el.inert=true;
         prompt.append(actions(button('cancel','取消',cancelPrompt),button('confirm','确定',()=>end(true),true)));
+        translatePrompt=()=>{
+          prompt.querySelector('strong').textContent=tr(title);
+          prompt.querySelector('p').textContent=tr(detail);
+          prompt.querySelector('[data-bp=cancel]').textContent=tr('取消');
+          prompt.querySelector('[data-bp=confirm]').textContent=tr('确定');
+        };
         panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
       });
     }
@@ -4744,15 +4894,25 @@
       const carry=p.skeleton==='book' && inheritChoices();
       const count=Number(p.relayEnabled)+p.materials.length+p.rows.filter(r=>r.constant && r.source!=='ai_write').length;
       body.append(extra('setup',tr('bp.options',{count}),!!count,models,materialList(),...carry?[carry]:[]),scope());
-      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',generateOutline,true));
+      if(p.outlinePending){
+        const {offset,total}=p.outlinePending;
+        const saved=actions(node('span','bp-muted',tr('bp.outlinePending',{offset,total})),
+          button('continue-outline','继续生成剩余目录',()=>generateOutline(true),true));
+        saved.dataset.bpOutlinePending='';footer.append(saved);
+      }
+      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',()=>generateOutline(),!p.outlinePending));
     }
-    async function generateOutline(){
+    async function generateOutline(resume=false){
       if(running())return;
+      if(!resume && p.outlinePending){delete p.outlinePending;persist();}
       const request=new AbortController();outlineRequest=request;report();paint();
       try{
-        await core().outline(p,lib(),request.signal);
+        await core().outline(p,lib(),request.signal,{resume});
         if(active() && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
-      }catch(e){if(!request.signal.aborted)report(e);}
+      }catch(e){
+        if(active() && p.outlinePending){p.step=1;dirty=true;persist();}
+        if(active() && !request.signal.aborted)report(e);
+      }
       finally{outlineRequest=null;if(active())paint();}
     }
 
@@ -4916,7 +5076,7 @@
         const added=slots.get(next);
         added?.classList.add('is-new');
         added?.querySelector('[data-bp-field="comment"]')?.focus();
-      }),button('outline','生成目录蓝图',generateOutline));
+      }),button('outline','生成目录蓝图',()=>generateOutline()));
       body.append(controls,scope(),group('bp-table',...p.rows.map(tableRow)));
       directoryJump(p.rows);
       footer.append(button('back','上一步',()=>navigate(1)),button('review','逐条精写',()=>navigate(3)),

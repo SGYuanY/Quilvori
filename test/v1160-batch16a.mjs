@@ -189,7 +189,11 @@ test('P2-T01 OOPIF replacement retries a lost session and reapplies reduced moti
       case 'Target.attachToTarget':return {sessionId:'session'+(++attached)};
       case 'Emulation.setEmulatedMedia':motions.push([session,params.features[0].value]);break;
       case 'CSS.getComputedStyleForNode':return {computedStyle:[{name:'animation-duration',value:'7s'}]};
-      case 'CSS.getMatchedStylesForNode':return {};
+      case 'CSS.getMatchedStylesForNode':return {matchedCSSRules:[{rule:{selectorList:{text:'.qv-status'},
+        media:[{text:'(prefers-reduced-motion: reduce)'}],style:{cssProperties:[{name:'animation',value:'none'}]}}}]};
+      case 'Runtime.evaluate':return {result:{value:{motion:'reduce',devicePixelRatio:1.25,shimmer:true,disabled:true}}};
+      case 'DOM.resolveNode':assert.equal(session,'session2');assert.equal(params.nodeId,2);return {object:{objectId:'status'}};
+      case 'Runtime.callFunctionOn':assert.equal(params.objectId,'status');return {result:{value:{className:'qv-status',reduced:true}}};
     }
   }};
   const driver=createRequire(import.meta.url)('./status-frame-styles.cjs')(api);
@@ -200,6 +204,11 @@ test('P2-T01 OOPIF replacement retries a lost session and reapplies reduced moti
   assert.deepEqual(motions,[[undefined,'reduce'],['session1','reduce'],['session2','reduce']]);
   assert.equal(driver.diagnostics().lastError.message,'Session closed');
   assert.equal(driver.diagnostics().frameSession,'session2');
+  const info=await driver.inspectFrame();
+  assert.equal(info.host.devicePixelRatio,1.25);assert.equal(info.host.disabled,true);
+  assert.deepEqual(info.child,{className:'qv-status',reduced:true});
+  assert.deepEqual(info.sample.matchedCSSRules,[{selector:'.qv-status',media:['(prefers-reduced-motion: reduce)'],
+    animation:[['animation','none']]}]);
   missing=true;assert.deepEqual(await driver.styles(),{});
   assert.equal(driver.diagnostics().sample.duration,'7s');
   assert.equal(driver.diagnostics().frameSession,null);
@@ -674,6 +683,101 @@ test('D a truncated polish never replaces the draft, and a manual or locked vers
   assert.equal(requests.length,4);
 });
 
+test('Release R1 only added independent works require binding checks, including both zero ID types',()=>{
+  const {ai}=fixture();
+  const add=(kind,id)=>({kind:'add',path:[kind],value:{id}});
+  assert.deepEqual(plain(ai.addedWorks({operations:[add('characters',0),add('worldBooks','0'),add('groups',1),
+    {kind:'add-entry',path:['worldBooks',0,'entries'],value:{id:'e'}},{kind:'set',path:['characters',0]}]})),
+    [{kind:'characters',id:0},{kind:'worldBooks',id:'0'}]);
+});
+
+test('Release R1 portable checkpoints validate draft identity, bounds and content and detach with the shelf',()=>{
+  const {app,lib}=fixture(),sessions=app.TACreationSessions;
+  const plan=sample(app,lib).plans.find(p=>p.task==='create:world');
+  const progress={batchId:'0',planId:plan.id,step:1,cursor:1,target:6,rows:['Port'],status:'paused',
+    size:4,cut:true,settings:{count:6,length:'short',key:'private'},rawReply:'not portable'};
+  plan.adaptive=progress;
+  const session=sessions.create({title:'Recovery',drafts:{creationBatchId:0,plans:[plan],
+    adaptive:{world:{progress,fromId:'temporary'},character:{fromId:0}}}});
+  const packet={...empty(),drafts:[{time:1,plan}],creationSessions:[session]};
+  const input=structuredClone(packet);
+  const saved=app.TAWorkBackup.normalize(input),draft=saved.drafts[0].plan.adaptive,row=saved.creationSessions[0];
+  assert.equal(draft.planId,plan.id);assert.equal(draft.cursor,1);
+  assert.doesNotMatch(JSON.stringify(saved),/rawReply|private|fromId/);
+  assert.deepEqual(plain(row.drafts.adaptive.world.progress),plain(draft));
+  for(const patch of [{batchId:1},{planId:'other'},{cursor:-1},{cursor:2},{target:61},{rows:['A','a']},
+    {rows:['data:image/png;base64,AA']},{size:5},{status:'completed'},{step:-1}]){
+    const bad=structuredClone(packet);Object.assign(bad.drafts[0].plan.adaptive,patch);
+    assert.throws(()=>app.TAWorkBackup.normalize(bad),JSON.stringify(patch));
+  }
+  sessions.detach(session,'new-library',false);
+  assert.deepEqual(plain(session.drafts.adaptive),{world:{},character:{}});
+  assert.equal(session.drafts.creationBatchId,undefined);
+});
+
+const page=(start,count)=>Array.from({length:count},(_,i)=>spec('Saved '+(start+i)));
+const cutPage=(start,count)=>chat('{"rows":['+page(start,count).map(r=>JSON.stringify(r)).join(',')+
+  ',{"comment":"unclosed','length',3600);
+for(const cold of [false,true])test('Release R1 outline resumes only the missing rows '+(cold?'after reload':'from live history'),async()=>{
+  let f=fixture(largeProfile);
+  let p=f.bp.project({rows:page(10,5).map((r,id)=>({...r,id}))});
+  const before=plain(p.rows);
+  f.answers.push(cutPage(0,2));
+  await assert.rejects(f.bp.outline(p,f.lib),{code:'incomplete-output'});
+  assert.deepEqual(plain(p.rows),before);assert.deepEqual(plain(p.outlinePending.rows),page(0,2));
+  assert.equal(p.outlinePending.total,5);assert.equal(p.outlinePending.offset,2);
+  f.bp.save(p);
+  if(cold){
+    const raw=f.storage.get(f.bp.key);f=fixture(largeProfile);
+    const bad=JSON.parse(raw);bad.project.outlinePending.offset=1;
+    f.storage.set(f.bp.key,JSON.stringify(bad));assert.throws(()=>f.bp.load());
+    f.storage.set(f.bp.key,raw);p=f.bp.load();assert.equal(f.requests.length,0);
+  }
+  const resume=project=>f.bp.outline(project,f.lib,undefined,{resume:true});
+  for(const change of [r=>r.rows[0].locked=true,r=>r.rows[3].comment+='!',r=>r.bookId=0,r=>r.rows.reverse()]){
+    const edited=structuredClone(p);change(edited);
+    await assert.rejects(resume(edited));
+  }
+  assert.equal(f.requests.length,cold?0:1);assert.ok(f.bp.outlineCurrent(p,f.lib));
+  f.answers.push(chat({rows:page(2,3)}));await resume(p);
+  const input=JSON.parse(f.requests.at(-1).messages.at(-1).content);
+  assert.equal(input.current.offset,2);assert.equal(input.current.count,3);
+  if(!cold)assert.deepEqual(input.completedSlots,[1,2]);
+  assert.deepEqual(plain(p.rows.map(r=>r.comment)),page(0,5).map(r=>r.comment));
+  assert.equal(p.outlinePending,undefined);f.bp.save(p);assert.equal(f.bp.load().outlinePending,undefined);
+});
+test('Release R1 a later preflight failure keeps finished pages, and an in-flight target replacement rejects the result',async()=>{
+  const {app,lib,bp,model,requests,answers}=fixture(largeProfile);
+  lib.characters=[{id:0,name:'Pilot',description:'Original'}];
+  const p=bp.project({rows:page(20,13),cardId:'0'}),before=plain(p.rows);
+  const inspect=model.inspectRequestBudget;
+  model.inspectRequestBudget=(task,input,options)=>input.current.offset?{fits:false,reason:'No room'}:inspect(task,input,options);
+  answers.push(chat({rows:page(0,12)}));
+  await assert.rejects(bp.outline(p,lib),{code:'blueprint-budget'});
+  assert.deepEqual(plain(p.rows),before);assert.equal(p.outlinePending.offset,12);
+  model.inspectRequestBudget=inspect;
+  answers.push(chat({rows:page(12,1)}));
+  const job=bp.outline(p,lib,undefined,{resume:true});
+  app.TAUI.state.lib={...lib,characters:[{...lib.characters[0],description:'Revised elsewhere'}]};
+  await assert.rejects(job,/变化/);
+  assert.deepEqual(plain(p.rows),before);assert.equal(requests.length,2);
+  assert.equal(bp.outlineCurrent(p,app.TAUI.state.lib),false);
+});
+test('Release R1 a second-page continuation can be cut again without replay or duplicate application',async()=>{
+  const f=fixture(largeProfile),p=f.bp.project({rows:page(20,17)}),before=plain(p.rows);
+  f.answers.push(chat({rows:page(0,12)}),cutPage(12,2),cutPage(14,1),chat({rows:page(15,2)}));
+  const run=resume=>f.bp.outline(p,f.lib,undefined,{resume});
+  for(const offset of [14,15]){
+    await assert.rejects(run(offset===15),{code:'incomplete-output'});
+    assert.deepEqual(plain(p.rows),before);assert.deepEqual(plain(p.outlinePending.rows),page(0,offset));
+    f.bp.save(p);
+  }
+  await run(true);
+  assert.deepEqual(f.requests.map(w=>JSON.parse(w.messages.at(-1).content).current.offset),[0,12,14,15]);
+  assert.deepEqual(plain(p.rows.map(r=>r.comment)),page(0,17).map(r=>r.comment));
+  assert.equal(p.outlinePending,undefined);
+});
+
 const largeProfile={...config,contextWindow:128000,maxOutputTokens:65536,reasoningEffort:'medium'};
 test('16A R1-1 local completion caps cannot lower a profile or block its next outline',async()=>{
   const {model,answers,requests,lib,bp,storage}=fixture(largeProfile);
@@ -709,6 +813,7 @@ test('16A R1-1 distinguish local caps from catalog, default and Claude long-task
   await assert.rejects(model.runTask('create:character',{brief:'Harbor'}),{code:'incomplete-output'});
   assert.equal(requests[0].max_tokens,65536);
   assert.equal(model.observedOutputLimit(),65536);
+  assert.equal(model.outputBudget('pair-review').source,'observed');
 });
 test('16A R1-1 a full-cap stream without usage counts both visible output and reasoning',async()=>{
   const {app,model,providers,requests}=fixture(largeProfile);

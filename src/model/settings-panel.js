@@ -238,17 +238,20 @@
         tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
         tr('推荐推理强度')+' · '+(info.recommended || unknown),
       ].join('  |  ');
-      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutputLimit(profileId);
-      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',conservative:'保守默认值'};
+      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutput(profileId);
+      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',estimated:'本会话截断估算（无用量）',conservative:'保守默认值'};
       const line=document.createElement('span');
       line.dataset.modelBudget=budget.source;
-      line.textContent=tr('model.batchBudget',{limit:budget.effectiveMaxOutput,source:tr(sources[budget.source]),
-        thinking:budget.thinkingReserve,safe:budget.safeOutputTokens});
+      const hard=budget.source==='estimated'?api.outputBudget('pair-review',profileId,{measuredOnly:true}):budget;
+      line.textContent=tr('model.batchBudget',{limit:hard.effectiveMaxOutput,source:tr(sources[hard.source]),
+        thinking:hard.thinkingReserve,safe:Math.min(budget.safeOutputTokens,hard.effectiveMaxOutput-hard.thinkingReserve)});
       const infoPanel=field('model-info');
       infoPanel.append(document.createElement('br'),line);
-      if(observed){
+      if(observed.tokens){
         const peak=document.createElement('span');peak.dataset.modelObserved='';
-        peak.textContent=tr('model.observedPeak',{count:observed});
+        peak.textContent=observed.kind==='estimated'
+          ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
+          : tr('model.observedPeak',{count:observed.measured});
         infoPanel.append(document.createElement('br'),peak);
       }
       infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));

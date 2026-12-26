@@ -577,6 +577,14 @@
             form.creationRefOptions = { bookId: '', mode: 'auto', selectedIds: [] };
             form.creationCast = [];
             detachReview(form);
+            if (object(form.adaptive))
+                for (const option of Object.values(form.adaptive)) {
+                    if (!object(option))
+                        continue;
+                    delete option.fromId;
+                    if (!keepDrafts)
+                        delete option.progress;
+                }
             if (!keepDrafts) {
                 // A full work-state restore installs an unrelated draft shelf.
                 delete form.creationBatchId;
@@ -611,6 +619,7 @@
         const p = session.blueprint;
         if (object(p)) {
             Object.assign(p, { owner, cardId: null, bookId: null });
+            delete p.outlinePending;
             detachExcerpts(p.materials, owner);
             for (const row of fields(p.rows)) {
                 Object.assign(row, { sourceBookId: null, sourceEntryId: null, presetId: null, referenceId: null });

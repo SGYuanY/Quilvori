@@ -3,6 +3,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["继续生成剩余目录","Generate the remaining outline","残りの目次を生成","Дополнить оставшуюся часть плана","남은 목차 생성","สร้างสารบัญส่วนที่เหลือ"],
+    ["蓝图或目标已变化，请重新生成目录。","The blueprint or target changed. Generate the outline again.","設計図または対象が変わりました。目次を作り直してください。","План или выбранный объект изменился. Создайте оглавление заново.","설계도나 대상이 변경되었습니다. 목차를 다시 생성하세요.","พิมพ์เขียวหรือเป้าหมายเปลี่ยนไป โปรดสร้างสารบัญใหม่"],
     ["简洁视图","Simple view","シンプル表示","Простой вид","간단히 보기","มุมมองแบบย่อ"],
     ["高级视图","Advanced view","詳細表示","Расширенный вид","상세 보기","มุมมองขั้นสูง"],
     ["触发、注入与写法","Triggers, placement and writing","発動条件・挿入位置・書き方","Условия, вставка и стиль","활성 조건, 삽입 위치 및 작성 방식","เงื่อนไข ตำแหน่งแทรก และวิธีเขียน"],
@@ -120,6 +122,7 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.outlinePending':["已保留目录 {offset} / {total} 行","Saved {offset} of {total} outline rows","目次を {offset} / {total} 行保存済み","Сохранено строк плана {offset} из {total}","목차 {offset} / {total}개 저장됨","บันทึกสารบัญแล้ว {offset} จาก {total} รายการ"],
     'bp.options':["接力、参考与常驻条目 · 已选 {count} 项","Relay, references and permanent entries · {count} selected","リレー・資料・常時有効項目 · {count} 件選択","Этапы, материалы и постоянные записи · выбрано {count}","릴레이, 자료 및 상시 항목 · {count}개 선택","การเขียนต่อกัน เอกสารและรายการถาวร · เลือก {count} รายการ"],
     'bp.bytes':["已接收 {count} 字节","{count} bytes received","{count} バイト受信","Получено байт · {count}","{count}바이트 수신","รับแล้ว {count} ไบต์"],
     'bp.cache':["本次前缀缓存命中 {count} Token","Prefix cache hits this session · {count} tokens","今回のプレフィックスキャッシュヒット · {count} トークン","Из кеша префикса за сеанс · {count} токенов","이번 세션 접두사 캐시 적중 · {count} 토큰","ใช้แคชคำนำหน้าในครั้งนี้ {count} โทเคน"],

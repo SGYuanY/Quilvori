@@ -90,11 +90,11 @@ namespace TAModelProviders {
   export function fewerPriorEntries<T>(entries:T[]){
     return entries.slice(Math.ceil(entries.length/2));
   }
-  type EntryReport=Pick<ReturnType<typeof checkRequestBudget>,'reservedTokens'|'remainingTokens'|'fits'>;
+  type EntryReport=Pick<ReturnType<typeof checkRequestBudget>,'reservedTokens'|'remainingTokens'|'fits'|'thinkingTokens'>;
   export function smallerEntryLimit(report:EntryReport){
     if(report.fits || report.remainingTokens===null || report.remainingTokens>=0)return;
     const limit=report.reservedTokens+report.remainingTokens;
-    return limit>=4096 ? limit : undefined;
+    return limit>=4096 && limit-report.thinkingTokens>=2048 ? limit : undefined;
   }
   export function checkRequestBudget(request:BudgetRequest){
     const {body,protocol,task='',config,capabilities={},measuredInputTokens,previousOutputCap}=request;

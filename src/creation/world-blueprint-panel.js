@@ -56,10 +56,10 @@
     if(live && live.libraryIdentity!==owner())reset();
     if(!live || live.entry!==route)return false;
     live.dock.remove();
-    live.sync();
     stage.dataset.route=route;
     stage.ondragover=stage.ondrop=stage.ondragleave=stage.refreshDraftShelf=null;
-    stage.replaceChildren(live.panel);stage.scrollTop=0;
+    if(live.panel.parentElement!==stage){stage.replaceChildren(live.panel);stage.scrollTop=0;}
+    live.sync();
     return true;
   }
   function syncStage(stage,route){
@@ -144,7 +144,8 @@
       return el;
     }
     let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false;
-    let cancelPrompt,lastRecord,warningId;
+    let cancelPrompt,translatePrompt,lastRecord,warningId,statusKey,storageDetail;
+    let renderedLang=root.TAI18n?.prefs?.lang;
     const hits=new Map(),cache=node('span','bp-muted'),phase=node('span','bp-muted');
     cache.dataset.bpCache='';cache.hidden=true;phase.dataset.bpPhase='';phase.setAttribute('role','status');
     const thoughts=node('details'),reasoning=authored('pre'),stream=authored('pre');
@@ -175,6 +176,35 @@
       back.textContent=tr('回到蓝图工作台');
       dockMessages.textContent=tr('在系统消息中心查看');
       if(hits.size)cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      if(statusKey)status.textContent=tr(statusKey);
+      if(storageDetail)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
+      const lang=root.TAI18n?.prefs?.lang;
+      if(panel.isConnected && lang!==renderedLang){
+        renderedLang=lang;
+        heading.textContent=tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书');
+        close.textContent=tr('关闭');fork.textContent=tr('另存为新会话');
+        for(const control of views.children)control.textContent=tr(control.dataset.bpView==='simple'?'简洁视图':'高级视图');
+        thoughts.querySelector('summary').textContent=tr('思考过程');
+        output.querySelector('button').textContent=tr('在系统消息中心查看');
+        warnings.textContent=tr('系统消息中心');
+        translatePrompt?.();
+        // Only the form is rebuilt. The live stream, request and editor-owned
+        // text survive, including uncommitted separators in a keyword field.
+        const controls=()=>[...panel.querySelectorAll('.bp-body input,.bp-body textarea,.bp-body select,.bp-body button,.bp-footer button,.bp-steps button')];
+        const prior=controls(),focus=prior.indexOf(document.activeElement);
+        const activeField=prior[focus],start=activeField?.selectionStart,end=activeField?.selectionEnd;
+        if(p)paint();
+        else{body.replaceChildren();footer.replaceChildren();offerRecovery();}
+        const next=controls();
+        for(const [i,el] of next.entries()){
+          const old=prior[i];
+          if(old?.dataset.bpField && old.dataset.bpField===el.dataset.bpField && el.matches('textarea,input:not([type=checkbox])')){
+            el.value=old.value;el.scrollTop=old.scrollTop;
+          }
+        }
+        next[focus]?.focus({preventScroll:true});
+        if(start!=null && end!=null)next[focus]?.setSelectionRange?.(start,end);
+      }
       updateDock();
     }
     function updateDock(){
@@ -232,7 +262,8 @@
       warningId=saved?.id;warnings.hidden=false;
     }
     function report(error){
-      status.hidden=!error;status.textContent=error?tr(error.message || error):'';
+      statusKey=error?.message || error;
+      status.hidden=!error;status.textContent=error?tr(statusKey):'';
       if(error)alertMessage(status.textContent);
       else warnings.hidden=!checkpointBlocked;
       updateDock();
@@ -240,8 +271,8 @@
     function blocked(error){
       const conflict=options.conflicted?.();
       checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
-      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
-        tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      storageDetail=error && (conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
       if(error)alertMessage(storageNotice.textContent,'storage');
       else warnings.hidden=status.hidden;
       updateDock();
@@ -260,6 +291,11 @@
       if(!p || receipt || !active())return;
       event=reason;
       try{
+        if(p.outlinePending && !core().outlineCurrent(p,lib())){
+          delete p.outlinePending;
+          panel.querySelector('[data-bp-outline-pending]')?.remove();
+          report('蓝图或目标已变化，请重新生成目录。');
+        }
         core().save(p);
         if(!release)blocked(null);
       }catch(e){
@@ -279,13 +315,19 @@
         const prompt=group('bp-confirm bp-box',node('strong',null,tr(title)),node('p',null,tr(detail)));
         prompt.setAttribute('role','alert');
         const end=ok=>{
-          cancelPrompt=null;prompt.remove();
+          cancelPrompt=translatePrompt=null;prompt.remove();
           for(const el of [nav,body,footer,close,fork,views])el.inert=false;
           resolve(ok && active());
         };
         cancelPrompt=()=>end(false);
         for(const el of [nav,body,footer,close,fork,views])el.inert=true;
         prompt.append(actions(button('cancel','取消',cancelPrompt),button('confirm','确定',()=>end(true),true)));
+        translatePrompt=()=>{
+          prompt.querySelector('strong').textContent=tr(title);
+          prompt.querySelector('p').textContent=tr(detail);
+          prompt.querySelector('[data-bp=cancel]').textContent=tr('取消');
+          prompt.querySelector('[data-bp=confirm]').textContent=tr('确定');
+        };
         panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
       });
     }
@@ -489,15 +531,25 @@
       const carry=p.skeleton==='book' && inheritChoices();
       const count=Number(p.relayEnabled)+p.materials.length+p.rows.filter(r=>r.constant && r.source!=='ai_write').length;
       body.append(extra('setup',tr('bp.options',{count}),!!count,models,materialList(),...carry?[carry]:[]),scope());
-      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',generateOutline,true));
+      if(p.outlinePending){
+        const {offset,total}=p.outlinePending;
+        const saved=actions(node('span','bp-muted',tr('bp.outlinePending',{offset,total})),
+          button('continue-outline','继续生成剩余目录',()=>generateOutline(true),true));
+        saved.dataset.bpOutlinePending='';footer.append(saved);
+      }
+      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',()=>generateOutline(),!p.outlinePending));
     }
-    async function generateOutline(){
+    async function generateOutline(resume=false){
       if(running())return;
+      if(!resume && p.outlinePending){delete p.outlinePending;persist();}
       const request=new AbortController();outlineRequest=request;report();paint();
       try{
-        await core().outline(p,lib(),request.signal);
+        await core().outline(p,lib(),request.signal,{resume});
         if(active() && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
-      }catch(e){if(!request.signal.aborted)report(e);}
+      }catch(e){
+        if(active() && p.outlinePending){p.step=1;dirty=true;persist();}
+        if(active() && !request.signal.aborted)report(e);
+      }
       finally{outlineRequest=null;if(active())paint();}
     }
 
@@ -661,7 +713,7 @@
         const added=slots.get(next);
         added?.classList.add('is-new');
         added?.querySelector('[data-bp-field="comment"]')?.focus();
-      }),button('outline','生成目录蓝图',generateOutline));
+      }),button('outline','生成目录蓝图',()=>generateOutline()));
       body.append(controls,scope(),group('bp-table',...p.rows.map(tableRow)));
       directoryJump(p.rows);
       footer.append(button('back','上一步',()=>navigate(1)),button('review','逐条精写',()=>navigate(3)),

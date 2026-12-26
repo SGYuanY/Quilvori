@@ -28,10 +28,19 @@ suite('regex-workshop',async({win,open,run,click,input,wait,download})=>{
   const getText=s=>run(selector=>document.querySelector(selector).textContent,s);
   const fit=selector=>run(selector=>[document.documentElement,document.querySelector('#stage'),document.querySelector(selector)].every(el=>el.scrollWidth<=el.clientWidth+1),selector);
   const api=win.webContents.debugger;
-  const {media,styles,detachFrame,diagnostics}=require('./status-frame-styles.cjs')(api);
+  const {media,styles,detachFrame,inspectFrame}=require('./status-frame-styles.cjs')(api);
   async function waitForStyle(matches,label){
-    try{await poll(async()=>matches(await styles()),label);}
-    catch(error){throw Error(error.message+' '+JSON.stringify(diagnostics()),{cause:error});}
+    let retry=false;
+    try{await poll(async()=>{
+      const current=await styles(undefined,retry);
+      retry=true;
+      return matches(current);
+    },label);}
+    catch(error){
+      const original=await inspectFrame();
+      await detachFrame();await styles(undefined,true);
+      throw Error(error.message+' '+JSON.stringify({original,reattached:await inspectFrame()}),{cause:error});
+    }
   }
   const revision=name=>'[data-regex-revise-'+name+']';
   async function propose(){
@@ -72,6 +81,25 @@ suite('regex-workshop',async({win,open,run,click,input,wait,download})=>{
       return s.name==='qv-shimmer' && s.duration==='7s' && s.playState==='running' && s.bg==='rgb(32, 29, 40)' &&
         kf && kf.steps.includes('0%') && kf.steps.includes('100%') && kf.css.some(c=>c.includes('180%')) && kf.css.some(c=>c.includes('-80%'));
     },'running shimmer keyframes on a dark phone canvas');
+    // One rapid editing burst must not leave a previously requested document
+    // in the sandboxed preview, even if the first navigation is still pending.
+    const navigations=await run(()=>{
+      const motion=document.querySelector('[data-sb-motion]');
+      const observer=new MutationObserver(()=>{});
+      observer.observe(document.querySelector('[data-sb-frame]'),{attributes:true,attributeFilter:['srcdoc']});
+      for(const value of ['none','shimmer','none','shimmer','none']){
+        motion.value=value;motion.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      const writes=observer.takeRecords().length;observer.disconnect();return writes;
+    });
+    assert.ok(navigations<=1,'overlapping preview navigations before load: '+navigations);
+    await waitForStyle(s=>s.name==='none' && !s.keyframes.some(rule=>rule.name==='qv-shimmer'),'latest edit in a quick preview burst');
+    await select('[data-sb-motion]','shimmer');
+    await waitForStyle(s=>s.name==='qv-shimmer' && s.duration==='7s','shimmer after rapid edits');
+    const preview=await inspectFrame();
+    assert.ok(preview.host.shimmer && preview.child.shimmer && preview.child.className.includes('qv-status-motion-shimmer'));
+    assert.ok(preview.sample.matchedCSSRules.some(rule=>rule.selector.includes('qv-status-motion-shimmer')));
+    console.log('Verified active preview DOM and CSS at devicePixelRatio '+preview.host.devicePixelRatio+'.');
     await select('[data-sb-background]','light');await select('[data-sb-viewport]','desktop');
     assert.ok(await run(()=>document.querySelector('[data-sb-frame]').getBoundingClientRect().width>390));
     await waitForStyle(s=>s.bg==='rgb(245, 239, 230)','light frame background');

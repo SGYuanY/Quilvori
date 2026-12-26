@@ -199,6 +199,7 @@
       if(card && !store().sameId(linkedBook(lib,card)?.id,book.id))host.append(node('p',tr('pair.independent'),'help'));
     }
     const note=authored('textarea');note.dataset.pairNote='';note.value=p.note;
+    note.readOnly=busy && !!p.batch;
     note.rows=2;note.placeholder=tr('pair.noteHint');note.oninput=()=>{p.note=note.value;persist();budgetHint?.();};
     const advice=button(tr('pair.advice')),revise=button(tr('pair.revise'),'btn btn-primary');
     const clarify=button(tr('先核对理解'));clarify.dataset.pairAction='clarify';

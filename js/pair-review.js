@@ -1488,10 +1488,18 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   const engine=()=>root.TABatchRunner,model=()=>root.NIJANModel,ui=()=>root.TAUI;
   const tr=(key,vars)=>ui().t(key,vars);
   const active=new WeakMap();
+  const instructionChanged='修改要求已变化，请放弃本次规划后重新规划。';
+  const matchesNote=p=>(p.note || '').trim()===(p.batch.instruction || '').trim();
   const states={awaiting_confirm:'等待确认分组',pending:'等待执行',running:'执行中',paused:'已暂停',
     failed:'本批失败',completed:'已完成',stopped:'已停止'};
   const profile=p=>p.profileId || model().profiles().find(row=>row.active)?.id || '';
-  const budget=id=>model().outputBudget('pair-review',id);
+  function budget(id){
+    const limit=model().outputBudget('pair-review',id);
+    if(limit.source!=='estimated')return limit;
+    // Apply the estimated text target within the actual model's allowance.
+    const hard=model().outputBudget('pair-review',id,{measuredOnly:true});
+    return {...hard,safeOutputTokens:Math.min(limit.safeOutputTokens,engine().pairOutputLimit(hard))};
+  }
   function wants(p,input,id,targets){
     // An explicit lock preflight identifies individual destinations. The
     // remaining manuscript is reference material for this decision.
@@ -1499,14 +1507,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
     if(p.batchMode || !model().outputBudget)return !!p.batchMode;
-    const limit=budget(id);
-    // A partial reply without usage may omit hidden reasoning. Keep the
-    // planning floor for estimates, but honor smaller reported or metered caps.
-    if(limit.source==='observed' && engine().pairOutputLimit(limit)<limit.safeOutputTokens){
-      const reported=model().outputBudget('pair-review',id,{measuredOnly:true});
-      return engine().shouldBatchPair(input,Math.min(limit.safeOutputTokens,engine().pairOutputLimit(reported)));
-    }
-    return engine().shouldBatchPair(input,limit);
+    return engine().shouldBatchPair(input,budget(id));
   }
   function read(p,lib){
     const {byId}=root.TAStore;
@@ -1538,6 +1539,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   }
   function restored(p,host,profileId){
     const {s,persist,refresh}=host,card=p.batch,saved=card.snapshot;
+    if(!matchesNote(p))throw Error(instructionChanged);
     const manuscripts=contextFor(p,card,host);
     const revision=()=>root.TAFirstCard.revision(JSON.stringify(contextFor(p,card,host)));
     const current=()=>p===s.pairSelection && p.batch===card && root.TALibraryDB.identity()===s.libraryIdentity;
@@ -1548,12 +1550,12 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       async runBatch(input,{signal}){
         if(await save===false)throw Error('保存当前会话失败，请重试。');
         signal.throwIfAborted();
-        if(!current() || revision()!==saved.revision)throw Error('pair.stale');
+        if(!current() || !matchesNote(p) || revision()!==saved.revision)throw Error('pair.stale');
         const writingSelections=structuredClone(s.writingSelections);
         try{
           const result=await model().runTask('pair-review',input,{signal,profileId,writingSelections,label:'pair.title'});
           signal.throwIfAborted();
-          if(!current() || revision()!==saved.revision)throw Error('pair.stale');
+          if(!current() || !matchesNote(p) || revision()!==saved.revision)throw Error('pair.stale');
           const fresh=root.TAPairReview.proposal(ui().state.lib,input,result,root.TAStore.uid);
           if(writingSelections.length){
             root.TAWritingSourceSession.restoreEdits(fresh.operations,{writingSelections});
@@ -1636,6 +1638,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     label.className='bp-check';label.append(toggle,node('span',tr('分批规划精修')));
     toggle.onchange=()=>{p.batchMode=toggle.checked;host.persist();update();};
     parent.append(label,hint);
+    let matched;
     function update(){
       let auto=false;
       try{
@@ -1646,22 +1649,31 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       toggle.checked=auto || !!p.batchMode;toggle.disabled=host.s.busy || auto;
       hint.hidden=!toggle.checked;
       hint.textContent=toggle.checked?tr('pair.batchHint',{count:budget(p.profileId).safeOutputTokens}):'';
+      if(p.batch && matched!==matchesNote(p)){
+        matched=matchesNote(p);
+        const box=parent.querySelector('[data-pair-batch-card]') || node('section');
+        if(!box.parentElement)parent.append(box);
+        renderCard(box,p,lib,host);
+      }
     }
     update();
-    if(p.batch)renderCard(parent,p,lib,host);
     return update;
   }
-  function renderCard(parent,p,lib,host){
+  function renderCard(box,p,lib,host){
     const card=p.batch,{snapshot}=card;
     const live=active.get(p);
-    const box=node('section');box.dataset.pairBatchCard='';box.className='bp-box';
-    parent.append(box);
+    box.replaceChildren();box.dataset.pairBatchCard='';box.className='bp-box';
+    box.append(node('strong',tr('本次规划的修改要求')),node('p',card.instruction || '',true));
     const action=(key,text,value,disabled=false)=>{
       const button=node('button',tr(text));button.type='button';button.className='btn btn-small';
       button.dataset.pairBatch=key;button.disabled=disabled;
       button.onclick=()=>act(p,host,key,value);return button;
     };
     const abandon=action('discard','放弃本次规划',null,host.s.busy);
+    if(!live && !matchesNote(p) && !['completed','stopped'].includes(snapshot?.status)){
+      box.dataset.status='stale';
+      box.append(node('p',tr(instructionChanged)),abandon);return;
+    }
     let state=snapshot;
     try{
       if(!Array.isArray(snapshot.groups) || !snapshot.groups.every(g=>g && Array.isArray(g.cardFields) && Array.isArray(g.entryIds)))
@@ -1717,6 +1729,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '本次规划的修改要求':["本次规划的修改要求","Instructions for this plan","今回の修正指示","Указания для этого плана","이번 계획의 수정 요청","คำขอแก้ไขสำหรับแผนนี้"],
+    '修改要求已变化，请放弃本次规划后重新规划。':["修改要求已变化，请放弃本次规划后重新规划。","The instructions changed. Discard this plan and create a new one.","修正指示が変わりました。この計画を破棄して作り直してください。","Указания изменились. Отмените этот план и составьте новый.","수정 요청이 변경되었습니다. 이 계획을 버리고 다시 계획하세요.","คำขอแก้ไขเปลี่ยนไปแล้ว โปรดยกเลิกแผนนี้และสร้างแผนใหม่"],
     '分批规划精修':["分批规划精修","Plan revisions in batches","分割して推敲を計画","Планировать правки по группам","나누어 수정 계획 세우기","วางแผนแก้ไขเป็นชุด"],
     '等待确认分组':["等待确认分组","Review the groups","グループの確認待ち","Подтвердите группы","그룹 확인 대기 중","รอยืนยันกลุ่ม"],
     '确认并分批执行':["确认并分批执行","Confirm and run batches","確認して順に実行","Подтвердить и начать","확인 후 순차 실행","ยืนยันและทำทีละชุด"],
@@ -2264,6 +2278,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       if(card && !store().sameId(linkedBook(lib,card)?.id,book.id))host.append(node('p',tr('pair.independent'),'help'));
     }
     const note=authored('textarea');note.dataset.pairNote='';note.value=p.note;
+    note.readOnly=busy && !!p.batch;
     note.rows=2;note.placeholder=tr('pair.noteHint');note.oninput=()=>{p.note=note.value;persist();budgetHint?.();};
     const advice=button(tr('pair.advice')),revise=button(tr('pair.revise'),'btn btn-primary');
     const clarify=button(tr('先核对理解'));clarify.dataset.pairAction='clarify';

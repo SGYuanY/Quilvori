@@ -369,10 +369,8 @@
       async undoAdoption(){
         const receipt=s.receipt;
         // Both the card and its book can have independent device bindings.
-        for(const op of receipt.operations){
-          if(op.kind==='add' && ['characters','worldBooks'].includes(op.path[0]))
-            check(!await root.TALibraryDB.workBinding(op.path[0],op.value.id),'新增内容已有后续引用，请先解除关联再撤销。');
-        }
+        for(const {kind,id} of root.NIJANAI.addedWorks(receipt))
+          check(!await root.TALibraryDB.workBinding(kind,id),'新增内容已有后续引用，请先解除关联再撤销。');
         check(current() && s.receipt===receipt);
         await h.undo();
       },

@@ -1573,7 +1573,7 @@ var TAModelProviders;
         if (report.fits || report.remainingTokens === null || report.remainingTokens >= 0)
             return;
         const limit = report.reservedTokens + report.remainingTokens;
-        return limit >= 4096 ? limit : undefined;
+        return limit >= 4096 && limit - report.thinkingTokens >= 2048 ? limit : undefined;
     }
     TAModelProviders.smallerEntryLimit = smallerEntryLimit;
     function checkRequestBudget(request) {
@@ -1630,6 +1630,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ["手动设置","Manual setting","手動設定","Вручную","수동 설정","กำหนดเอง"],
     ["接口目录上报","Model catalog","モデル一覧の報告値","Каталог моделей","모델 목록 보고값","ข้อมูลจากรายการโมเดล"],
     ["本会话实测上限","Observed this session","今回の実測上限","Предел за сеанс","이번 세션 실측 상한","ขีดจำกัดที่พบในเซสชันนี้"],
+    ["本会话截断估算（无用量）","Estimated truncation point this session (usage unavailable)","このセッションの打ち切り推定値（使用量不明）","Оценка обрыва за сеанс (нет данных о расходе)","이번 세션의 잘림 추정치(사용량 없음)","ค่าประมาณการตัดคำตอบในเซสชันนี้ (ไม่มีข้อมูลการใช้งาน)"],
     ["保守默认值","Conservative default","安全側の既定値","Запасное значение","보수적인 기본값","ค่าเริ่มต้นแบบเผื่อไว้"],
     ["创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。","For long cards, choose a model with a large context window, long outputs and reliable batch continuation.","長いカードには、広いコンテキストと長い出力に対応し、分割して書き継げるモデルを選んでください。","Для больших карточек выбирайте модель с широким контекстом, длинными ответами и поддержкой поэтапной генерации.","긴 카드는 문맥 창과 출력 한도가 크고 나누어 이어 쓰기에 적합한 모델을 선택하세요.","สำหรับการ์ดยาว ให้เลือกรุ่นที่มีหน้าต่างบริบทกว้าง ตอบได้ยาว และเขียนต่อเป็นชุดได้"],
     ['模型窗口未知，请减少资料或填写模型窗口后重试。','Window size unknown. Reduce the input or set the model window and try again.','ウィンドウの大きさが不明です。資料を減らすか、サイズを設定して再試行してください。','Размер окна неизвестен. Сократите материалы или укажите размер окна и повторите запрос.','창 크기를 알 수 없습니다. 자료를 줄이거나 모델 창 크기를 설정한 후 다시 시도하세요.','ไม่ทราบขนาดหน้าต่าง โปรดลดข้อมูลหรือกำหนดขนาดหน้าต่างโมเดลแล้วลองอีกครั้ง'],
@@ -1693,6 +1694,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   ];
   const templates={
     'model.batchBudget':row(["生效输出上限 {limit} Token（{source}）· 思考预留 {thinking} · 单批安全正文预算 {safe} Token","Output limit {limit} tokens ({source}) · Reasoning reserve {thinking} · Safe text budget per batch {safe} tokens","出力上限 {limit} トークン（{source}）· 推論用 {thinking} · 1 回の安全な本文予算 {safe} トークン","Лимит вывода {limit} токенов ({source}) · Резерв на рассуждения {thinking} · Бюджет текста на этап {safe} токенов","출력 상한 {limit} 토큰({source}) · 추론 예비량 {thinking} · 배치당 안전 본문 예산 {safe} 토큰","ขีดจำกัดเอาต์พุต {limit} โทเคน ({source}) · สำรองสำหรับการคิด {thinking} · งบข้อความต่อชุด {safe} โทเคน"]),
+    'model.estimatedPeak':row(["约 {count} Token。仅用于规划分批，不限制实际请求上限。","About {count} tokens. Used only for batch planning. The request limit stays unchanged.","約 {count} トークン。分割の目安で、リクエスト上限は変わりません。","Около {count} токенов. Только для планирования этапов. Лимит запросов не меняется.","약 {count}토큰. 분할 계획에만 사용하며 요청 한도는 바뀌지 않습니다.","ประมาณ {count} โทเคน ใช้วางแผนการแบ่งชุดเท่านั้น ขีดจำกัดคำขอยังคงเดิม"]),
     'model.observedPeak':row(["本会话截断峰值为 {count} Token。仅在内存中保留，更换模型、地址或手动上限后重置。","Truncation peak this session · {count} tokens. Kept in memory only and reset when the model, endpoint or manual limit changes.","今回の切り詰め時の最大値は {count} トークンです。メモリ上のみに保持し、モデル・接続先・手動上限の変更で消去します。","Максимум при обрыве за сеанс · {count} токенов. Хранится только в памяти и сбрасывается при смене модели, адреса или ручного лимита.","이번 세션에서 잘린 최대 출력은 {count} 토큰입니다. 메모리에만 유지되며 모델, 주소 또는 수동 한도 변경 시 초기화됩니다.","ค่าสูงสุดเมื่อคำตอบถูกตัดในเซสชันนี้คือ {count} โทเคน เก็บในหน่วยความจำเท่านั้นและรีเซ็ตเมื่อเปลี่ยนโมเดล ที่อยู่ หรือขีดจำกัดที่ตั้งเอง"]),
     'model.inputTokens':row(['输入 {count} Token','Input {count} tokens','入力 {count} トークン','Ввод {count} токенов','입력 {count}토큰','อินพุต {count} โทเคน']),
     'model.cachedInputTokens':row(['命中缓存 {count} Token','Cache hit {count} tokens','キャッシュヒット {count} トークン','Из кеша {count} токенов','캐시 적중 {count}토큰','อ่านจากแคช {count} โทเคน']),
@@ -1944,17 +1946,20 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
         tr('推荐推理强度')+' · '+(info.recommended || unknown),
       ].join('  |  ');
-      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutputLimit(profileId);
-      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',conservative:'保守默认值'};
+      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutput(profileId);
+      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',estimated:'本会话截断估算（无用量）',conservative:'保守默认值'};
       const line=document.createElement('span');
       line.dataset.modelBudget=budget.source;
-      line.textContent=tr('model.batchBudget',{limit:budget.effectiveMaxOutput,source:tr(sources[budget.source]),
-        thinking:budget.thinkingReserve,safe:budget.safeOutputTokens});
+      const hard=budget.source==='estimated'?api.outputBudget('pair-review',profileId,{measuredOnly:true}):budget;
+      line.textContent=tr('model.batchBudget',{limit:hard.effectiveMaxOutput,source:tr(sources[hard.source]),
+        thinking:hard.thinkingReserve,safe:Math.min(budget.safeOutputTokens,hard.effectiveMaxOutput-hard.thinkingReserve)});
       const infoPanel=field('model-info');
       infoPanel.append(document.createElement('br'),line);
-      if(observed){
+      if(observed.tokens){
         const peak=document.createElement('span');peak.dataset.modelObserved='';
-        peak.textContent=tr('model.observedPeak',{count:observed});
+        peak.textContent=observed.kind==='estimated'
+          ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
+          : tr('model.observedPeak',{count:observed.measured});
         infoPanel.append(document.createElement('br'),peak);
       }
       infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));

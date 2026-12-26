@@ -201,6 +201,18 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     if(bind)assert.equal(after.cards[0].embeddedBookId,book.id);
     else assert.deepEqual(after.cards,before.cards);
     assert.equal(await project(),null);
+    if(bind){
+      await go('home');await ready(dock);
+      const binding={stamp:'qa',name:'Test.json',base:null,needsVerify:true};
+      const change=(expected,next)=>run((id,expected,next)=>TAUI.commitLibrary(TAUI.state.lib,[],false,null,
+        {fileBinding:{kind:'worldBooks',id,expected,next}}),book.id,expected,next);
+      await change(null,binding);await press(bp('return'));await press(bp('undo'));
+      await wait(()=>document.querySelector('.world-blueprint > [role=alert]')?.textContent.includes(
+        TAUI.t('新增内容已有后续引用，请先解除关联再撤销。')),'bound blueprint undo refused');
+      assert.deepEqual(await works(),after);
+      assert.deepEqual(await run(id=>TALibraryDB.workBinding('worldBooks',id),book.id),binding);
+      await change(binding.stamp,null);
+    }
     await press(bp('undo'));await ready(bp('commit'));
     assert.deepEqual(await works(),before);
   }

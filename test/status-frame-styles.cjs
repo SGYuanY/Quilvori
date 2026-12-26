@@ -22,7 +22,7 @@ module.exports = function statusFrameStyles(api) {
   }
   // Inspect actual computed CSS through DevTools, including out-of-process sandboxed frames.
   // Keep any OOPIF session attached across polls so emulated media stays active while animations tick.
-  async function read(selector) {
+  async function read(selector,retry) {
     attempts++;
     state='main document';
     const {root}=await api.sendCommand('DOM.getDocument');
@@ -33,6 +33,7 @@ module.exports = function statusFrameStyles(api) {
     if(node.contentDocument){
       state='in-process document';
       await detachFrame();
+      if(retry)await emulate();
       const pushed=await api.sendCommand('DOM.pushNodesByBackendIdsToFrontend',{backendNodeIds:[node.contentDocument.backendNodeId]});
       doc=pushed.nodeIds[0];
     }else{
@@ -48,7 +49,7 @@ module.exports = function statusFrameStyles(api) {
         await emulate(frameSession);
         await api.sendCommand('DOM.enable',{},frameSession);
         await api.sendCommand('CSS.enable',{},frameSession);
-      }
+      }else if(retry)await emulate(frameSession);
       session=frameSession;
       state='OOPIF document';
       doc=(await api.sendCommand('DOM.getDocument',{},session)).root.nodeId;
@@ -59,11 +60,17 @@ module.exports = function statusFrameStyles(api) {
       state='computed '+selector;
       const {nodeId}=await api.sendCommand('DOM.querySelector',{nodeId:doc,selector},session);
       if(!nodeId)throw Error('Frame node missing: '+selector);
-      const [{computedStyle},{cssKeyframesRules=[]}]=await Promise.all([
+      const [{computedStyle},{cssKeyframesRules=[],matchedCSSRules=[]}]=await Promise.all([
         api.sendCommand('CSS.getComputedStyleForNode',{nodeId},session),
         api.sendCommand('CSS.getMatchedStylesForNode',{nodeId},session),
       ]);
       return {
+        nodeId,
+        matchedCSSRules:matchedCSSRules.map(({rule})=>({
+          selector:rule.selectorList?.text,
+          media:rule.media?.map(m=>m.text),
+          animation:rule.style?.cssProperties?.filter(p=>p.name.startsWith('animation')).map(p=>[p.name,p.value]),
+        })),
         style:Object.fromEntries(computedStyle.map(({name,value})=>[name,value])),
         keyframes:cssKeyframesRules.map(rule=>({
           name:rule.animationName?.text,
@@ -73,22 +80,49 @@ module.exports = function statusFrameStyles(api) {
       };
     }
     const status=await computed('.qv-status'),body=await computed('body');
+    statusNode=status.nodeId;
     state='sampled';
     return sample={
       name:status.style['animation-name'],
       duration:status.style['animation-duration'],
       playState:status.style['animation-play-state'],
       keyframes:status.keyframes,
+      matchedCSSRules:status.matchedCSSRules,
       bg:body.style['background-color'],
     };
   }
-  async function styles(selector='[data-sb-frame]'){
+  let statusNode;
+  async function inspectFrame(selector='[data-sb-frame]'){
+    const info=diagnostics();
+    try{
+      const {result}=await api.sendCommand('Runtime.evaluate',{returnByValue:true,expression:`(()=>{
+        const frame=document.querySelector(${JSON.stringify(selector)}),source=frame?.srcdoc ?? '';
+        return {motion:document.documentElement.dataset.motion,devicePixelRatio,
+          reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,srcdocLength:source.length,
+          shimmer:source.includes('qv-shimmer'),disabled:source.includes('animation:none!important')};
+      })()`});
+      info.host=result.value;
+    }catch(e){info.hostError=e.message;}
+    try{
+      const {object}=await api.sendCommand('DOM.resolveNode',{nodeId:statusNode},frameSession || undefined);
+      const {result}=await api.sendCommand('Runtime.callFunctionOn',{objectId:object.objectId,returnByValue:true,
+        functionDeclaration:`function(){
+          const doc=this.ownerDocument,win=doc.defaultView;
+          return {className:this.getAttribute('class'),ready:doc.readyState,
+            shimmer:doc.documentElement.innerHTML.includes('qv-shimmer'),
+            reduced:win.matchMedia('(prefers-reduced-motion: reduce)').matches};
+        }`},frameSession || undefined);
+      info.child=result.value;
+    }catch(e){info.childError=e.message;}
+    return info;
+  }
+  async function styles(selector='[data-sb-frame]',reapply=false){
     // A srcdoc swap can invalidate all node IDs without changing the frame ID.
     for(let retry=0;retry<2;retry++){
-      try{return await read(selector);}
+      try{return await read(selector,reapply || retry>0);}
       catch(error){record(error);await detachFrame();}
     }
     return {};
   }
-  return {media,styles,detachFrame,diagnostics};
+  return {media,styles,detachFrame,diagnostics,inspectFrame};
 };

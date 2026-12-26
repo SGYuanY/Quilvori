@@ -536,13 +536,13 @@
     const row=profileRow(registry(),profileId);
     return tokenLimit(row?.config.maxOutputTokens) || tokenLimit(capabilities(profileId).maxTokens);
   }
-  function observedOutputLimit(profileId){
+  function observedOutput(profileId){
     const row=profileRow(registry(),profileId),seen=row && observedOutputCaps.get(row.id);
-    if(!seen)return 0;
-    if(seen.identity===outputIdentity(row.id,row.config))return seen.tokens;
-    observedOutputCaps.delete(row.id);
-    return 0;
+    if(seen && seen.identity!==outputIdentity(row.id,row.config))observedOutputCaps.delete(row.id);
+    const {measured=0,estimated=0}=observedOutputCaps.get(row?.id) ?? {};
+    return {tokens:measured || estimated,measured,estimated,kind:measured?'measured':estimated?'estimated':'none'};
   }
+  const observedOutputLimit=profileId=>observedOutput(profileId).tokens;
   function profileOutputBudget(task,config,info,observedOutputCap){
     const protocol=config.protocol==='auto'?'responses':config.protocol;
     // A larger gateway setting cannot lift the long Claude wire ceiling.
@@ -552,24 +552,31 @@
   }
   function outputBudget(task,profileId,{measuredOnly=false}={}){
     const row=profileRow(registry(),profileId);
-    const peak=observedOutputLimit(profileId);
-    const cap=measuredOnly && peak ? observedOutputCaps.get(row.id).measured : peak;
-    return profileOutputBudget(task,row?.config ?? defaults,capabilities(profileId),cap);
+    const {measured,estimated}=observedOutput(profileId);
+    const config=row?.config ?? defaults,info=capabilities(profileId);
+    const base=profileOutputBudget(task,config,info);
+    const wireMaxOutput=base.effectiveMaxOutput;
+    if(measured)return {...profileOutputBudget(task,config,info,measured),
+      source:'observed',wireMaxOutput:Math.min(wireMaxOutput,measured)};
+    // An unmetered fragment may be only the visible end of a long answer.
+    // It can reduce planning targets, never a provider's completion limit.
+    const hint=Math.max(2048,estimated);
+    if(!measuredOnly && estimated && hint<wireMaxOutput)
+      return {...profileOutputBudget(task,config,info,hint),source:'estimated',wireMaxOutput};
+    return {...base,wireMaxOutput};
   }
   function observeTruncation(id,config,info,stream,requestedCap){
     const row=profileRow(registry(),id),identity=outputIdentity(id,config);
     if(!row || identity!==outputIdentity(id,row.config))return;
-    const measured=stream.usageStats?.outputTokens;
+    const measured=tokenLimit(stream.usageStats?.outputTokens);
     // A local cap only reveals a lower gateway ceiling when usage confirms
     // the response stopped well short of the requested token count.
     const profileLimit=profileOutputBudget(stream.task,config,info).effectiveMaxOutput;
     if(requestedCap>0 && requestedCap<profileLimit && (!measured || measured>=Math.floor(requestedCap*.9)))return;
-    const tokens=measured || providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
-    if(tokens>0){
-      const peak=Math.max(tokens,observedOutputLimit(id));
-      const actual=Math.max(measured || 0,observedOutputCaps.get(id)?.measured || 0);
-      observedOutputCaps.set(id,{identity,tokens:peak,measured:actual});
-    }
+    const estimated=measured ? 0 : providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
+    if(!measured && !estimated)return;
+    const prior=observedOutput(id);
+    observedOutputCaps.set(id,{identity,measured:Math.max(measured || 0,prior.measured),estimated:Math.max(estimated,prior.estimated)});
   }
   function requestLimit(contextTokens,profileId) {
     if (contextTokens===undefined) contextTokens=capabilities(profileId).context;
@@ -791,8 +798,8 @@
     if(firstCardTask(task))return firstCardInput(task,input);
     if((task==='world-blueprint:entry' || task==='world-blueprint:entry-continue') && object(input.current)){
       const budget=outputBudget(task,options?.profileId);
-      const cap=Math.min(budget.effectiveMaxOutput,authoringBudget(task,input,options));
-      const safeOutputTokens=providers.textTarget(cap,budget.thinkingReserve);
+      const cap=Math.min(budget.wireMaxOutput,authoringBudget(task,input,options));
+      const safeOutputTokens=Math.min(budget.safeOutputTokens,providers.textTarget(cap,budget.thinkingReserve));
       input={...input,current:{...input.current,safeOutputTokens}};
     }
     if (task==='edit' || task==='organize' || task.startsWith('organize:')) {
@@ -875,7 +882,7 @@
     const info={...root.NIJANModel.capabilities(profileId)};
     // A catalog window remains authoritative for legacy long-form creation.
     if(task?.startsWith('create:') && info.context)info.manual=0;
-    info.maxTokens=effectiveOutputLimit(profileId);
+    info.maxTokens=task==='world-blueprint:outline'?outputBudget(task,profileId).wireMaxOutput:effectiveOutputLimit(profileId);
     return info;
   }
   function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap){
@@ -1926,7 +1933,7 @@
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
-    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, observedOutputLimit, outputBudget, inspectRequestBudget,
+    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, observedOutput, observedOutputLimit, outputBudget, inspectRequestBudget,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

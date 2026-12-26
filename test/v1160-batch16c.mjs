@@ -143,11 +143,98 @@ for(const count of [177,300]){
       else assert.equal(input.priorEntries.at(-1).slot,count-1);
       assert.ok(input.priorEntries.every(e=>e.summary===rows[e.slot-1].summary || e.content===rows[e.slot-1].content));
       assert.equal(checks.at(-1).report.fits,true);
-      assert.equal(report.reservedTokens,f.app.TAModelProviders.smallerEntryLimit(checks.at(-2).report));
-      assert.ok(report.reservedTokens<16384);
+      if(window===128000){
+        assert.equal(report.reservedTokens,16384);
+        assert.deepEqual(input.priorEntries.map(e=>e.slot),range(count-1).map(i=>i+1));
+      }else{
+        const empty=checks.find(c=>!c.count && !c.report.fits);
+        assert.ok(empty,'only shrink the cap after checking the directory alone');
+        const preceding=checks.findLast(c=>c.count===input.priorEntries.length && !c.report.fits);
+        assert.equal(report.reservedTokens,f.app.TAModelProviders.smallerEntryLimit(preceding.report));
+        assert.ok(report.reservedTokens<16384);
+      }
     }
   });
 }
+
+for(const [count,chars,length] of [[177,1000,150],[300,3000,100]]){
+  test('Release R1 high reasoning with '+count+' slots preserves the full deep tier and every previous slot',async()=>{
+    const f=fixture({reasoningEffort:'high'}),{bp,lib,calls}=f;
+    const rows=range(count-1).map(i=>({...slot(i),state:'done',content:'航'.repeat(chars),summary:'摘'.repeat(length)}));
+    const p=bp.project({title:'Atlas',rows:[...rows,slot(count-1)]});
+    f.respond=()=>reply({content:'The end.'});
+    await bp.queue(p,()=>lib).run();
+    assert.equal(calls.length,1,p.rows.at(-1).error);
+    const [{wire,input}]=calls;
+    const report=f.app.TAModelProviders.checkRequestBudget({body:wire,protocol:'chat',task:entry,
+      capabilities:{manual:128000},reasoningEffort:'high'});
+    assert.ok(report.fits);assert.equal(report.reservedTokens,16384);assert.ok(report.thinkingTokens>0);
+    assert.equal(wire.max_completion_tokens,16384);
+    assert.deepEqual(input.priorEntries.map(e=>e.slot),range(count-1).map(i=>i+1));
+    assert.ok(input.priorEntries.some(e=>!e.content));
+    for(const item of input.priorEntries){
+      const row=rows[item.slot-1];
+      if(item.content)assert.equal(item.content,row.content);
+      else assert.equal(item.summary ?? input.reference.directory[item.slot-1].summary,row.summary);
+    }
+  });
+}
+
+test('Release R1 an unexpectedly large request demotes the oldest full entry before dropping any slot or reply tokens',async()=>{
+  const f=fixture(),{bp,lib,calls,model}=f;
+  const p=bp.project({rows:[...range(3).map(i=>({...slot(i),state:'done',content:'Draft '+i})),slot(3)]});
+  const inspect=model.inspectRequestBudget,checks=[];
+  model.inspectRequestBudget=(task,input,options)=>{
+    const report=inspect(task,input,options);
+    checks.push(copy(input.priorEntries));
+    return checks.length===1?{...report,fits:false,remainingTokens:-1}:report;
+  };
+  f.respond=()=>reply({content:'Saved'});
+  await bp.queue(p,()=>lib).run();
+  assert.ok(checks[0].every(e=>e.content));assert.equal(checks[1][0].summary,'S0');
+  assert.deepEqual(checks[1].slice(1),checks[0].slice(1));
+  assert.equal(calls[0].wire.max_completion_tokens,16384);
+  const shrink=f.app.TAModelProviders.smallerEntryLimit;
+  assert.equal(shrink({fits:false,reservedTokens:8192,remainingTokens:-4096,thinkingTokens:2049}),undefined);
+  assert.equal(shrink({fits:false,reservedTokens:8192,remainingTokens:-4096,thinkingTokens:2048}),4096);
+});
+
+test('Release R1 preset notes, card and message log use pins, while local annotations keep their original text',async()=>{
+  const f=fixture(),{app,bp,lib,model}=f;
+  const pin='Only the author sees this exact local sentence.';
+  const doc={...app.TAWritingReferences.fromText('Ledger',pin,'world'),id:0,edition:'1'};
+  lib.characters=[{id:0,name:'Pilot',description:pin,avatarAssetId:'private-credential'}];
+  const preset={...app.TAAuthoringPresets.fromEntry({comment:'Old chart',content:'An inn at the port.',keys:['Inn']},[]),id:0};
+  lib.authoringPresets=[preset];
+  const r=bp.row({adaptMode:'ai',instruction:'Apply '+pin});bp.attachPreset(r,preset,lib.characters[0]);
+  const p=bp.project({title:'Ledger',cardId:0,materials:[bp.selectDocument(doc,'verbatim')],rows:[r]});
+  f.respond=()=>reply({summary:'Done',adaptedContent:'Inn at the port.',adaptedKeys:['Inn'],notes:''});
+  await bp.queue(p,()=>lib).run();
+  assert.equal(p.rows[0].state,'done',p.rows[0].error);assert.equal(p.rows[0].instruction,'Apply '+pin);
+  assert.equal(f.calls[0].input.instruction,'Apply [[QV_PIN:1]]');assert.equal(f.calls[0].input.card.description,'[[QV_PIN:1]]');
+  const log=app.TASystemMessages.create(),record=model.history().at(-1);
+  assert.equal(record.task,'preset:adapt');assert.ok(record.scope.includes('Apply [[QV_PIN:1]]'));
+  assert.equal(log.task(record).scope,record.scope);
+  const captured=JSON.stringify([f.calls,model.history(),log.list(),app.TACreationRecords.portable(record)]);
+  assert.ok(!captured.includes(pin));assert.doesNotMatch(captured,secrets);
+  bp.save(p);assert.equal(bp.load().rows[0].instruction,'Apply '+pin);
+});
+
+test('Release R1 outline recovery and the system log retain only masked references across a length stop',async()=>{
+  const f=fixture(),{app,bp,lib,model}=f,pin='This entire original sentence stays in the manuscript.';
+  const doc={...app.TAWritingReferences.fromText('Ledger',pin,'world'),id:0,edition:'1'};
+  lib.characters=[{id:0,name:'Pilot',description:pin,avatarAssetId:'private-credential'}];
+  const p=bp.project({overview:pin,cardId:'0',materials:[bp.selectDocument(doc,'verbatim')],rows:range(5).map(slot)});
+  f.respond=input=>reply('{"rows":['+JSON.stringify(input.reference.directory[0])+',{"comment":"cut','length');
+  await assert.rejects(bp.outline(p,lib),{code:'incomplete-output'});
+  const record=model.history().at(-1);
+  assert.equal(p.outlinePending.offset,1);assert.equal(record.recovery.context.card.description,'[[QV_PIN:1]]');
+  assert.equal(record.recovery.context.reference.overview,'[[QV_PIN:1]]');
+  const captured=JSON.stringify([f.calls,p.outlinePending,record,app.TACreationRecords.portable(record),
+    app.TASystemMessages.create().task(record)]);
+  assert.ok(!captured.includes(pin));assert.doesNotMatch(captured,secrets);
+  bp.save(p);assert.equal(bp.load().materials[0].parts[0].text,pin);
+});
 
 test('12-slot blueprint protects local and locked rows from outline edits, application and undo',async()=>{
   const f=fixture(),{bp,app,lib,calls}=f;
@@ -460,7 +547,10 @@ test('16A–16C blueprint, drafting, review and budget captions retain every pla
     '分批规划精修','等待确认分组','确认并分批执行','放弃本次规划','等待执行','执行中','已暂停','已停止',
     '本批失败','重试本批','折半拆批重试','允许新增条目','规划联合精修分组','pair.batchHint','pair.batchFilter','pair.batchCost',
     '手动设置','接口目录上报','本会话实测上限','保守默认值','创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。',
-    'model.batchBudget','model.observedPeak'
+    'model.batchBudget','model.observedPeak','model.estimatedPeak','本会话截断估算（无用量）','继续生成剩余目录','bp.outlinePending',
+    '蓝图或目标已变化，请重新生成目录。',
+    '本次规划的修改要求','修改要求已变化，请放弃本次规划后重新规划。','清除分批断点','部分条目未写入，请检查重复标题后继续。',
+    '草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。'
   ];
   const placeholders=text=>text.match(/\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}/g)?.sort() || [];
   for(const key of keys){

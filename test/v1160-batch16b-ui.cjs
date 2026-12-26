@@ -4,7 +4,7 @@ const {once}=require('node:events');
 const {waitForWorkbench}=require('./desktop-readiness.cjs');
 const phase='v1160-batch16b';
 const suite=require('./desktop-fixture.cjs');
-suite(phase,async({win,open,run,wait,click,input})=>{
+suite(phase,async({win,open,run,wait,click,input,file,download})=>{
   const api=win.webContents.debugger;
   const ready=q=>wait(s=>!!document.querySelector(s)?.getClientRects().length && !document.querySelector(s).disabled,q,q);
   const press=async q=>{await ready(q);await click(q);};
@@ -78,10 +78,218 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     },kind);
     await input('#ai-brief','Harbor');
   };
+  const language=lang=>run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+  async function checkLanguage(expand=false){
+    assert.deepEqual(await run(expand=>{
+      const translations={'#bp-title':expand?'按蓝图扩写新条目':'蓝图模式建新世界书','[data-bp=close]':'关闭',
+        '[data-bp-view=simple]':'简洁视图','[data-bp-view=advanced]':'高级视图','.bp-live summary':'思考过程',
+        '.bp-live [data-bp=open-messages]':'在系统消息中心查看'};
+      if(expand)translations['[data-bp=stop]']='停止';
+      else Object.assign(translations,{'[data-bp=manual]':'手动编辑目录','[data-bp=outline]':'生成目录蓝图'});
+      ['骨架与原料','目录蓝图','逐条精写','体检与入库'].forEach((key,i)=>translations['[data-bp-step="'+(i+1)+'"]']=key);
+      const mismatches=Object.entries(translations).filter(([q,key])=>!document.querySelector(q)?.textContent.includes(TAUI.t(key)));
+      if(!expand)for(const key of ['世界书名称','本次世界观总纲','目标角色卡']){
+        if(!document.querySelector('.bp-body').textContent.includes(TAUI.t(key)))mismatches.push(key);
+      }
+      return mismatches;
+    },expand),[]);
+  }
+  async function staleNote(action){
+    const before=await run(()=>calls.length);
+    await input('[data-pair-note]','Only scenario');
+    await ready('[data-pair-batch-card][data-status=stale]');
+    assert.deepEqual(await run(()=>{
+      const box=document.querySelector('[data-pair-batch-card]');
+      return [[...box.querySelectorAll('[data-pair-batch]')].map(b=>b.dataset.pairBatch),
+        box.querySelector('[data-no-translate]').textContent,box.textContent.includes(TAUI.t('修改要求已变化，请放弃本次规划后重新规划。'))];
+    }),[['discard'],'Polish',true]);
+    await input('[data-pair-note]','Polish');await ready(batch(action));
+    assert.equal(await run(()=>calls.length),before);
+  }
+  async function restore(packet,mode){
+    await go('backup');await file(packet);await press('#load-backup');await ready('[data-restore-sessions]');
+    assert.equal(await run(()=>document.querySelector('[data-restore-sessions]').checked),false);
+    await click('[data-restore-sessions]');await press('#modal-root [data-act='+mode+']');
+    await wait(mode=>!document.querySelector('#app').inert && !document.querySelector('#modal-root.show') &&
+      document.querySelector('[data-verification-sessions]')?.dataset.verificationSessions===mode &&
+      document.querySelector('[data-verification-status]')?.textContent===TAUI.t('verifyRestore.match'),'verified '+mode,mode);
+  }
+  async function reopen(id){
+    await go('studio');await ready('.creation-sessions');
+    await run(id=>TACreationSessionsPanel.open(id),id);
+    await wait(id=>document.querySelector('.creation-sessions')?.dataset.sessionId===id,'reopened session',id);
+  }
+  async function roundTrip(kind){
+    const world=kind==='world',box=stage(world?'world':'card'),resume=box+'[data-create-batch-action=resume]';
+    const id=await run(()=>document.querySelector('.creation-sessions').dataset.sessionId);
+    const before=await run(()=>calls.length);
+    await go('backup');await ready('#save-backup');
+    if(!await run(()=>document.querySelector('[data-backup-sessions]').checked))await click('[data-backup-sessions]');
+    const packet=JSON.parse((await download('#save-backup')).bytes.toString('utf8'));
+    const work=packet.workState,row=work.creationSessions.find(s=>s.id===id),original=row.drafts.adaptive[kind].progress;
+    const source=work.drafts.find(d=>d.plan.id===original.planId).plan;
+    assert.equal(source.adaptive.cursor,world?1:2);assert.equal(source.adaptive.batchId,row.drafts.creationBatchId);
+    if(world){
+      const old=structuredClone(packet);
+      delete old.workState.drafts.find(d=>d.plan.id===source.id).plan.adaptive;
+      await restore(old,'replace');await reopen(id);await ready(box+'[data-create-batch-status=missing] [role=alert]');
+      const prior=await draft(kind);
+      await press('#ai-create');await idle();
+      assert.equal(await run(()=>calls.length),before);assert.deepEqual((await draft(kind)).operations,prior.operations);
+      await ready(box+'[data-create-batch-action=clear]');
+    }
+    for(const mode of ['replace','merge']){
+      if(mode==='merge')row.title='Conflicting copy '+kind;
+      await restore(packet,mode);
+      const saved=await run(async(id,title,merge)=>{
+        const sessions=await TACreationSessions.list();
+        return sessions.find(s=>merge?s.title===title:s.id===id);
+      },id,row.title,mode==='merge');
+      assert.ok(saved,mode+' '+kind);
+      const progress=saved.drafts.adaptive[kind].progress;
+      if(mode==='merge'){
+        assert.notEqual(saved.id,id);assert.match(String(progress.batchId),/~backup/);assert.match(String(progress.planId),/~backup/);
+      }
+      assert.equal(progress.batchId,saved.drafts.creationBatchId);
+      assert.equal(progress.status,original.status);assert.equal(progress.cursor,original.cursor);
+      await reopen(saved.id);await ready(resume);
+      if(!world)await ready(box+'[data-create-batch-action=skip]');
+      const copy=await draft(kind);
+      assert.equal(copy.id,progress.planId);assert.equal(copy.adaptive.planId,copy.id);
+      assert.equal(copy.adaptive.batchId,progress.batchId);assert.equal(copy.adaptive.cursor,progress.cursor);
+      assert.equal(await run(()=>calls.length),before);
+    }
+    console.log('Release R1 · '+kind+' preview, verification, replacement and renamed merge kept the cursor without automatic requests.');
+    return id;
+  }
+  async function outlineRecovery(){
+    const slot=i=>({category:'Bay',comment:'Saved '+i,keys:['Dock'],constant:false,position:'at_depth',
+      depth:0,order:i,length:'short',summary:'Dock '+i});
+    for(const cold of [false,true]){
+      await press('[data-blueprint-new]');
+      if(await run(()=>!!document.querySelector('[data-bp=clear]') && !document.querySelector('[data-bp=outline]'))){
+        await press(bp('clear'));await press(bp('confirm'));
+      }
+      await ready(bp('outline'));
+      await enqueue({raw:'{"rows":['+JSON.stringify(slot(0))+','+JSON.stringify(slot(1))+',{"comment":"cut',cut:true});
+      await press(bp('outline'));await ready(bp('continue-outline'));
+      assert.ok(await run(()=>document.querySelector('[data-bp-outline-pending]').textContent.includes(
+        TAUI.t('bp.outlinePending',{offset:2,total:5}))));
+      assert.deepEqual(await run(()=>calls.at(-1).current),{stage:'outline',offset:0,count:5});
+      if(cold){
+        await press(bp('close'));await ready('[data-blueprint-new]');await reload();
+        await press('[data-blueprint-new]');await press(bp('restore'));await ready(bp('continue-outline'));
+        assert.equal(await run(()=>calls.length),0);
+      }
+      await enqueue({data:{rows:[slot(2),slot(3),slot(4)]}});
+      await press(bp('continue-outline'));await ready('.bp-row [data-bp-field=comment]');
+      assert.deepEqual(await run(()=>calls.at(-1).current),{stage:'outline',offset:2,count:3});
+      assert.deepEqual(await run(()=>[...document.querySelectorAll('.bp-row [data-bp-field=comment]')].map(el=>el.value)),
+        [0,1,2,3,4].map(i=>slot(i).comment));
+      await press('[data-bp-step="1"]');
+      assert.equal(await run(()=>!!document.querySelector('[data-bp-outline-pending]')),false);
+      await press(bp('clear'));await press(bp('confirm'));await ready(bp('outline'));
+      await press(bp('close'));await ready('[data-blueprint-new]');await idle();
+    }
+    console.log('Release R1 · visible outline checkpoints resumed just rows 3–5 live and after reload.');
+  }
+  // Write synthetic device state directly in this disposable profile. No
+  // paths, descriptors or OS handles are needed to exercise the IDB boundary.
+  async function bindingGuards(){
+    const bind=(kind,id,value)=>run(async(kind,id,value)=>{
+      const tx=TALibraryDB.database().transaction('library','readwrite');
+      const key=[kind==='characters'?'cardSync':'worldSync',id],table=tx.objectStore('library');
+      if(value)table.put(value,key);else table.delete(key);
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    },kind,id,value);
+    const works=()=>run(async()=>{
+      const {library}=await TALibraryDB.readCommittedLibrary();
+      return {cards:library.characters,books:library.worldBooks,revision:TALibraryDB.revision()};
+    });
+    const check=async(kind,id,record,saved)=>{
+      assert.deepEqual(await run((k,id)=>TALibraryDB.workBinding(k,id),kind,id),record);
+      assert.deepEqual(await works(),saved);
+    };
+    const clear=()=>run(async()=>{
+      await NIJANStudio.flushPersist();await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+      document.querySelectorAll('.toast-close').forEach(el=>el.click());TAUI.go('home');
+    });
+    const pending={pending:true,stamp:'pending'},verify={needsVerify:true,stamp:'verify'};
+    const before=await works();assert.equal(before.cards[0].id,0);
+    await bind('characters','0',verify);
+    for(const race of [false,true]){
+      if(race)await bind('characters','0',null);
+      const error=await run(async(race,pending)=>{
+        const db=TALibraryDB,lookup=db.workBinding,read=TAStore.save;
+        let saves=0;
+        TAStore.save=(...args)=>{saves++;return read(...args);};
+        if(race)db.workBinding=async()=>{
+          const tx=db.database().transaction('library','readwrite');
+          tx.objectStore('library').put(pending,['cardSync','0']);
+          await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+          return null;
+        };
+        try{
+          await TAUI.commitLibrary({...TAUI.state.lib,characters:[]},[],false,null,
+            {forbidBoundDeletion:[{kind:'characters',id:0}]});
+        }catch(e){return [e.code,saves];}
+        finally{db.workBinding=lookup;TAStore.save=read;}
+      },race,pending);
+      assert.deepEqual(error,['work-in-use',race?1:0]);
+      await check('characters',0,race?pending:verify,before);
+    }
+    await clear();
+    const first=action=>'[data-first-action='+action+']';
+    await press('[data-first-start] a[href*="first-card-sample"]');
+    await press(first('adopt'));await ready(first('playtest'));
+    await run(()=>NIJANStudio.flushPersist());
+    const pair=await works(),card=pair.cards[0].id,book=pair.books[0].id;
+    await bind('characters',card,verify);await press(first('undo'));
+    await wait(()=>document.querySelector('[data-first-status]')?.textContent.includes(
+      TAUI.t('新增内容已有后续引用，请先解除关联再撤销。')),'wizard refuses a bound card');
+    await check('characters',card,verify,pair);
+    await press(first('expert'));await ready('#ai-undo');
+    const undo=async()=>{
+      await run(()=>document.querySelectorAll('.toast-close').forEach(el=>el.click()));
+      await press('#ai-undo');
+      await wait(()=>[...document.querySelectorAll('#toasts .toast:not(.toast-leaving)')].some(t=>t.textContent.includes(
+        TAUI.t('新增内容已有后续引用，请先解除关联再撤销。'))),'expert refuses a later binding');
+    };
+    await undo();await check('characters',card,verify,pair);
+    await bind('characters',card,null);await bind('worldBooks',book,pending);
+    await undo();await check('worldBooks',book,pending,pair);
+    await bind('worldBooks',book,null);await press('#ai-undo');await ready('[data-create-module=character] [data-apply]');
+    await press('[data-create-module=character] [data-apply]');
+    await wait(()=>TAUI.state.lib.characters.length===1 && TAUI.state.lib.worldBooks.length===0,'single adoption');
+    await run(()=>NIJANStudio.flushPersist());
+    const single=await works(),id=single.cards[0].id;
+    await bind('characters',id,pending);await undo();await check('characters',id,pending,single);
+    await clear();
+    await go('lore');
+    await run(()=>{
+      const doc={name:'Linked',entries:{0:{uid:0,comment:'Gate',key:['gate'],content:'The gate.'}}};
+      TALinkImport.download=async url=>({url,filename:'work.json',bytes:new TextEncoder().encode(JSON.stringify(doc))});
+      TALinkImportPanel.open({kind:'world',url:'https://offline.invalid/work.json'});
+    });
+    const linkUndo='#toasts .toast-success:not(.toast-leaving) .toast-action';
+    await press('[data-link-form] [type=submit]');await press('[data-link-apply]');await ready(linkUndo);
+    const linked=await works(),linkedId=linked.books[0].id;
+    await bind('worldBooks',linkedId,verify);await press(linkUndo);
+    await wait(()=>document.querySelector('#toasts')?.textContent.includes(
+      TAUI.t('导入的内容已有其他引用，请先处理相关引用再撤销。')),'link undo maps the binding conflict');
+    await check('worldBooks',linkedId,verify,linked);await clear();
+    console.log('Release R1 · mixed zero IDs, binding race, wizard, expert bundle, single and link undo all kept bound works intact.');
+  }
   await open('index');api.attach('1.3');
   try{
     await run(async()=>{
       TAI18n.save({lang:'zh',motion:'off',hideStarterGuide:true});TAI18n.apply();
+      const seed=TAStore.emptyLibrary();
+      seed.characters=[{...TACharacterEditor.create(),id:0,name:'Seed'}];
+      await TAUI.commitLibrary(TAStore.verify(seed),[],true);
+    });
+    await bindingGuards();
+    await run(async()=>{
       const lib=TAStore.emptyLibrary();
       lib.characters=[{...TACharacterEditor.create(),id:0,name:'Pilot',description:'East gate.',scenario:'Harbor.',first_mes:'Bell.'}];
       await TAUI.commitLibrary(TAStore.verify(lib),[],true);
@@ -92,12 +300,26 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       NIJANStudio.selectKit();TAUI.go('studio');
     });
     await install();
+    await outlineRecovery();await install();
     assert.equal(await run(()=>document.querySelector('[data-blueprint-new]').disabled),false);
     await press('[data-blueprint-new]');
     await ready('section.world-blueprint[role=region] [data-bp-field=title]');
     assert.deepEqual(await run(()=>[!!document.querySelector('dialog.world-blueprint'),document.querySelector('#app').inert,
       document.querySelector('[data-bp-advanced]').open]),[false,false,false]);
     await input('[data-bp-field=title]','Harbor notebook');
+    await input('[data-bp-field=overview]','雾港 · 关闭');
+    for(const lang of ['en','ja','ru','ko','th','zh']){
+      await go('home');await language(lang);await ready(bp('return'));
+      assert.ok(await run(()=>document.querySelector('[data-bp=return]').textContent===TAUI.t('回到蓝图工作台')));
+      await press(bp('return'));await checkLanguage();
+      assert.deepEqual(await run(()=>['title','overview'].map(k=>document.querySelector('[data-bp-field='+k+']').value)),
+        ['Harbor notebook','雾港 · 关闭']);
+    }
+    await run(()=>{const el=document.querySelector('[data-bp-field=overview]');el.focus();el.setSelectionRange(1,3);});
+    await language('en');await checkLanguage();
+    assert.deepEqual(await run(()=>[document.activeElement.dataset.bpField,document.activeElement.selectionStart,
+      document.activeElement.selectionEnd]),['overview',1,3]);
+    await language('zh');
     await press(bp('manual'));
     assert.equal(await run(()=>document.querySelector('[data-bp-row-advanced]').open),false);
     await press('[data-bp-view=advanced]');
@@ -175,11 +397,13 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       sources:[{target:'character',id:0,field:'description',quote:'East gate.'}],changes:[{target:'character',id:0,field,value:'Fog.'}]}]}});
     await enqueue({data:{summary:'Two groups',groups:[group('description'),group('scenario','first_mes')]}});
     await press('[data-pair-action=revise]');await idle();await ready(batch('confirm'));
+    await staleNote('confirm');
     assert.equal(await run(()=>calls.length),4);
     await fits('[data-pair-batch-card],[data-pair-group],.ai-pair-panel');
     await reload();await ready(batch('confirm'));assert.equal(await run(()=>calls.length),0);
     await enqueue(revision('description'),{cut:true,tokens:8192,raw:'{"suggestions":['});
     await press(batch('confirm'));await idle();await ready(batch('split'));
+    await staleNote('split');
     assert.equal(await run(()=>document.querySelectorAll('[data-operation]').length),1);
     await press(batch('messages'));await ready('[data-message-center][open]');await click('[data-messages-close]');
     await enqueue(revision('scenario'),revision('first_mes'));await press(batch('split'));await idle();
@@ -222,6 +446,7 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       loreDock.querySelector('[data-bp=return]').textContent===TAUI.t('回到蓝图工作台') &&
       loreDock.textContent.includes(TAUI.t('正在接收正文'))));
     await press(bp('return'));await ready(bp('stop'));
+    await checkLanguage(true);
     assert.ok(await run(()=>TAUI.state.route==='lore' && loreBlueprint===document.querySelector('.world-blueprint') &&
       loreBlueprint.querySelector('[data-bp-stream]').textContent.includes('First pier')));
     await press(bp('stop'));
@@ -254,6 +479,7 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     await press('#ai-create');await idle();
     assert.deepEqual(await run(()=>calls.slice(-3).map(c=>c.worldBatch.count)),[4,2,1]);
     assert.equal((await draft('world')).result.world.entries.length,1);
+    await roundTrip('world');
     await reload();await ready(stage('world')+'[data-create-batch-action=resume]');
     assert.equal(await run(()=>calls.length),0);
     await set(option('world','length'),'standard');
@@ -298,6 +524,7 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       {data:{character:{name:'Invalid final pass'}}});
     await press('#ai-create');await idle();
     const skip=stage('card')+'[data-create-batch-action=skip]';
+    const retrySession=await roundTrip('character');
     await input('#ai-brief','');await press(skip);await idle();
     assert.equal(await run(()=>JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).adaptive.character.progress.cursor),2);
     await input('#ai-brief','Harbor');await press(skip);
@@ -308,8 +535,24 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     assert.equal(skipped.adaptive.done,true);assert.equal(skipped.adaptive.cursor,3);
     assert.equal(skipped.result.character.name,'Keeper');assert.equal(skipped.result.character.first_mes,'Hello');
     assert.equal(await run(()=>calls.length),0);
+    await reopen(retrySession);await ready(skip);
+    await enqueue({data:{character:{system_prompt:'Retry',post_history_instructions:'Finish'}}});
+    await press(stage('card')+'[data-create-batch-action=resume]');await idle();
+    assert.deepEqual(await run(()=>calls.map(c=>c.characterPass.pass)),[4]);
+    const retried=await draft('character');
+    assert.equal(retried.adaptive.done,true);assert.equal(retried.result.character.system_prompt,'Retry');
+    assert.equal(retried.result.character.name,'Keeper');assert.equal(retried.result.character.first_mes,'Hello');
+    assert.notEqual(retried.id,skipped.id);
     console.log('C · AIMD 4/2/1 salvage, ordered passes, revision, regeneration and durable final skip passed.');
 
+    await enqueue({raw:'{"character":{"name":"cut',cut:true});
+    await run(async()=>{try{await NIJANModel.runTask('create:character',{brief:'estimate'});}catch(e){if(e.code!=='incomplete-output')throw e;}});
+    await run(()=>TAUI.openSettings());await ready('[data-model-budget=estimated]');
+    assert.ok(await run(()=>{
+      const peak=document.querySelector('[data-model-observed]').textContent;
+      return peak.includes(TAUI.t('本会话截断估算（无用量）')) && peak.includes('10') && !peak.includes('实测') &&
+        document.querySelector('[data-model-budget]').textContent.includes('2048');
+    }));await click('#set-close');
     await enqueue({raw:'{"character":{"name":"cut',cut:true,tokens:5000});
     await run(async()=>{try{await NIJANModel.runTask('create:character',{brief:'test'});}catch(e){if(e.code!=='incomplete-output')throw e;}});
     await run(()=>TAUI.openSettings());

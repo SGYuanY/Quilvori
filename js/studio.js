@@ -1289,7 +1289,8 @@ function createStudioBatches(ctx) {
     const pending=s.plans.map(plan=>{
       const key=root.TAStore.idKey(plan.id),copy=restored.get(key);restored.delete(key);return copy || plan;
     }).concat([...restored.values()]);
-    await UI().commitLibrary(next,[],false,changes.length?changes:null,{session:change?.prepare(next,receipt,[],pending)});
+    await UI().commitLibrary(next,[],false,changes.length?changes:null,{
+      session:change?.prepare(next,receipt,[],pending),forbidBoundDeletion:AI().addedWorks(receipt)});
     s.plans=pending;
   }
 
@@ -1800,7 +1801,7 @@ function createStudioEdits(ctx) {
         const draft=root.TAStudioDrafts.onUndo(copy);
         if(draft)copy.draftRevision=draft.row.revision;
         const pending=plan?s.plans.map(p=>p===plan?copy:p):copy?[...s.plans,copy]:s.plans;
-        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending)});
+        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending),forbidBoundDeletion:AI().addedWorks(receipt)});
         if (copy) {
           if(plan)Object.assign(plan,copy);
           else s.plans.push(copy);

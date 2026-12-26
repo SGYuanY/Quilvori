@@ -16,6 +16,7 @@
   type PendingText = {recordId:string;partialContent:string;stage:'draft'|'polish'};
   type Spec = {category:string; comment:string; constant:boolean; keys:string[]; position:string; depth:number;
     order:number; length:Size; summary:string};
+  type OutlinePending = {recordId?:string;offset:number;total:number;rows:Spec[];slotIds:Id[];fingerprint:string};
   type Row = Spec & {
     id:Id; selected:boolean; enabled:boolean; secondaryKeys:string[]; selective:boolean; outletName:string;
     selectiveLogic:number; caseSensitive:boolean|null; matchWholeWords:boolean|null;
@@ -28,7 +29,7 @@
   };
   type Project = {id:Id; owner:string; title:string; overview:string; cast:string; skeleton:string;
     cardId:Id|null; bookId:Id|null; profileId:string; relayEnabled:boolean; polishProfileId:string;
-    materials:Selection[]; rows:Row[]; step:number};
+    materials:Selection[]; rows:Row[]; step:number;outlinePending?:OutlinePending};
   type Target = ['worldBooks',Book]|['characters',Card];
   type Operation = {kind:'add';path:['worldBooks'];value:Book}
     |{kind:'add-entry';path:['worldBooks'];id:Id;value:Entry}
@@ -47,6 +48,8 @@
     TALibraryDB?:{identity?():string};
     TAI18n?:{t(key:string,vars?:Record<string,string|number>):string};
     TAJsonRecovery:{overlap(prefix:string,tail:string):string};
+    TAFirstCard:{revision(value:string):string};
+    NIJANCreationOutput:{salvage(record:unknown):{result:{rows:Spec[]}}|null};
     TAModelProviders:typeof TAModelProviders;
     TAUI:{state:{lib:Library;replyReference?:{bookId?:Id}}};
     TAFormats:{POSITIONS:{id:string}[]};
@@ -55,19 +58,21 @@
       cardBook(card:Card):Id|undefined;
       referencesEntries(lib:Library,bookId:Id,ids:Id[],reply?:unknown):boolean;
     };
-    TAHistory:{commitWorks(next:Library,targets:Target[],options:{reason:string;recordChanges:true}):Promise<void>};
-    NIJANAI:{undo(next:Library,receipt:Receipt):void};
+    TAHistory:{commitWorks(next:Library,targets:Target[],options:{reason:string;recordChanges:true;forbidBoundDeletion?:{kind:string;id:Id}[]}):Promise<void>};
+    NIJANAI:{undo(next:Library,receipt:Receipt):void;addedWorks(receipt:Receipt):{kind:string;id:Id}[]};
     TAContext:{estimate(text:string):{chars:number;tokens:number}};
     NIJANModel:{
       runTask(task:string,input:unknown,options:{signal:AbortSignal;profileId:string;label:string;blueprintOutputLimit?:number;
         semantic?:{base:{content:string}}}):Promise<unknown>;
-      history?():{id:string;task:string;recovery?:{partialContent?:string;context:Record<string,unknown>}}[];
+      history?():{id:string;task:string;recovery?:{partialContent?:string;context:Record<string,unknown> & Context;
+        round:number;nextId?:string;delivered?:boolean}}[];
+      MAX_CONTINUATION_ROUNDS:number;
       continueOutput(source:unknown,options:{signal:AbortSignal;profileId:string;deferDelivery:true}):Promise<{
         result:unknown;finishContinuation(delivered:boolean):Promise<void>}>;
       requestLimit?(context?:number,profileId?:string):number;
       capabilities?(id:string):{context?:number;manual?:number};
-      outputBudget?(task:Task,id:string):{safeOutputTokens:number;effectiveMaxOutput:number;thinkingReserve:number};
-      inspectRequestBudget?(task:Task,input:unknown,options:{profileId:string;blueprintOutputLimit?:number}):{fits:boolean;reason:string;uncertainWindow:boolean;reservedTokens:number;remainingTokens:number|null}|undefined;
+      outputBudget?(task:Task,id:string):{safeOutputTokens:number;effectiveMaxOutput:number;wireMaxOutput?:number;thinkingReserve:number};
+      inspectRequestBudget?(task:Task,input:unknown,options:{profileId:string;blueprintOutputLimit?:number}):{fits:boolean;reason:string;uncertainWindow:boolean;reservedTokens:number;thinkingTokens:number;remainingTokens:number|null}|undefined;
     };
     TAWritingSourceSession:{
       snapshot(list:Selection[]):Selection[];
@@ -158,6 +163,7 @@
       cardId:input.cardId ?? null,bookId:input.bookId ?? null,profileId:input.profileId ?? '',
       relayEnabled:input.relayEnabled===true,polishProfileId:input.polishProfileId ?? '',
       materials:app.TAWritingSourceSession.snapshot(input.materials ?? []),
+      ...(input.outlinePending && {outlinePending:structuredClone(input.outlinePending)}),
       rows:input.rows?.map(row) ?? skeletons()[0]!.rows};
   }
   function metadata(e:LibraryEntry,defaultSelective=false){
@@ -322,11 +328,9 @@
     const ceiling=app.NIJANModel.requestLimit?.(undefined,profileId) ?? 350000;
     const used=JSON.stringify({...fixed.stable,priorEntries:[],current});
     let budget=Math.max(0,Math.floor((ceiling-used.length)*0.7));
-    if(tokenWindow && tokenWindow>0){
-      const reserve=Math.min(slots[index]?.length==='deep'?6144:4096,output?.safeOutputTokens ?? Infinity);
-      const available=tokenWindow-app.TAContext.estimate(used).tokens-reserve;
-      budget=Math.min(budget,Math.max(0,Math.floor(available/1.5)));
-    }
+    const tier={short:4096,standard:8192,deep:16384}[slots[index]!.length];
+    const reserve=Math.min(tier,output?.wireMaxOutput ?? output?.effectiveMaxOutput ?? tier);
+    const room=tokenWindow ? Math.floor((tokenWindow-reserve)/1.05)-app.TAContext.estimate(used).tokens : Infinity;
     const prior=slots.slice(0,index).flatMap((r,i)=>r.state==='done'?[{r,slot:i+1}]:[]);
     // Reserve room for every summary first, then promote the most recent entries
     // that still fit. A local verbatim pin is represented only by its short note.
@@ -344,6 +348,8 @@
       if(size>budget)continue;
       chosen.set(i,summary);budget-=size;
     }
+    const summaries=app.TAWritingSourceSession.maskPins({reference:[...chosen.values()].reverse()},fixed.list).reference;
+    budget=Math.min(budget,Math.max(0,Math.floor(room/1.5)-cost(summaries)));
     for(let i=prior.length-1;i>=0;i--){
       const {r,slot}=prior[i]!,summary=chosen.get(i);
       if(r.source==='verbatim' || !summary)continue;
@@ -356,49 +362,131 @@
     // remain outside the cacheable reference in the actual request.
     const tail={priorEntries:[...chosen.values()].reverse(),current};
     const input={...fixed.stable,...app.TAWritingSourceSession.maskPins({reference:tail},fixed.list).reference};
+    const plan={profileId,...(reserve<tier && {blueprintOutputLimit:reserve})};
+    let collapsed=false;
     for(;;){
-      const report=model.inspectRequestBudget?.('world-blueprint:entry',input,{profileId});
-      if(!report || report.fits)return {input};
-      // Keep the directory and some recent context if a smaller explicit
-      // completion cap still leaves the minimum room for a single entry.
+      const report=model.inspectRequestBudget?.('world-blueprint:entry',input,plan);
+      if(!report || report.fits)return {input,blueprintOutputLimit:plan.blueprintOutputLimit};
+      const full=input.priorEntries.findIndex(item=>item.content!==undefined);
+      if(full!==-1){
+        input.priorEntries[full]=summaries[full]!;
+        continue;
+      }
+      if(input.priorEntries.length){
+        if(!collapsed && input.priorEntries.some(item=>item.summary &&
+            item.summary===input.reference.directory[item.slot-1]?.summary)){
+          // The full directory is always present. Avoid paying for its exact
+          // summaries twice before dropping any of the completed slot IDs.
+          collapsed=true;
+          input.priorEntries=input.priorEntries.map(item=>
+            item.summary && item.summary===input.reference.directory[item.slot-1]?.summary
+              ? {slot:item.slot,comment:item.comment} : item);
+        }else input.priorEntries=app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+        continue;
+      }
       const blueprintOutputLimit=app.TAModelProviders.smallerEntryLimit(report);
+      // The directory alone cannot fit the requested tier. When a smaller
+      // reply is unavoidable, keep the nearest summary if the floor still fits.
+      if(blueprintOutputLimit && summaries.length){
+        const recent={...input,priorEntries:summaries.slice(-1)};
+        const check=model.inspectRequestBudget?.('world-blueprint:entry',recent,plan);
+        const limit=check && app.TAModelProviders.smallerEntryLimit(check);
+        if(limit && model.inspectRequestBudget?.('world-blueprint:entry',recent,{profileId,blueprintOutputLimit:limit})?.fits)
+          return {input:recent,blueprintOutputLimit:limit};
+      }
       if(blueprintOutputLimit &&
           model.inspectRequestBudget?.('world-blueprint:entry',input,{profileId,blueprintOutputLimit})?.fits)
         return {input,blueprintOutputLimit};
-      if(!input.priorEntries.length)throw budgetError(report.reason);
-      input.priorEntries=app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+      throw budgetError(report.reason);
     }
   }
   function budgetError(reason='请求和预留回复超过可用空间，请减少资料或换用更大窗口。'){
     return Object.assign(Error(tr(reason)),{code:'blueprint-budget'});
   }
-  async function outline(p:Project,lib:Library,signal=new AbortController().signal){
-    const slots=p.rows.filter(r=>r.selected && r.source==='ai_write' && r.state!=='done' && !r.locked);
+  const outlineSlots=(p:Project)=>p.rows.filter(r=>r.selected && r.source==='ai_write' && r.state!=='done' && !r.locked);
+  function outlineFingerprint(p:Project,fixed:ReturnType<typeof prefix>['stable']){
+    // Tab navigation is harmless. A changed manuscript, selection or target is not.
+    const {step,outlinePending,...snapshot}=project({...p,outlinePending:undefined});
+    return app.TAFirstCard.revision(JSON.stringify([snapshot,fixed]));
+  }
+  const changedOutline='蓝图或目标已变化，请重新生成目录。';
+  function outlineCurrent(p:Project,lib:Library){
+    const slots=outlineSlots(p),pending=p.outlinePending;
+    return !!pending && pending.total===slots.length && slots.every((r,i)=>store().sameId(r.id,pending.slotIds[i])) &&
+      pending.fingerprint===outlineFingerprint(p,prefix(p,lib,slots).stable);
+  }
+  async function outline(p:Project,lib:Library,signal=new AbortController().signal,{resume=false}={}){
+    const pending=resume?p.outlinePending:undefined;
+    if(resume){
+      checkOutline(pending);
+      requireValue(outlineCurrent(p,lib),changedOutline);
+    }else delete p.outlinePending;
+    const slots=outlineSlots(p);
     requireValue(slots.length,'先启用至少一个待写的 AI 槽位。');
-    const fixed=prefix(p,lib,slots).stable,changes:Spec[]=[],before=JSON.stringify(p);
+    const fixed=prefix(p,lib,slots).stable,changes=pending?.rows.slice() ?? [],before=JSON.stringify(p);
     const model=app.NIJANModel,task='world-blueprint:outline';
-    for(let offset=0;offset<slots.length;){
-      signal.throwIfAborted();
+    const record=(id:unknown)=>model.history?.().find(r=>r.id===id && r.task===task);
+    const fingerprint=outlineFingerprint(p,fixed),live=lib===app.TAUI?.state.lib;
+    function guard(){
+      checkOwner(p);
+      requireValue(before===JSON.stringify(p) && slots.every(r=>p.rows.includes(r) && !r.locked && r.state!=='done'),stale);
+    }
+    while(changes.length<slots.length){
+      const offset=changes.length;
       const current={stage:'outline',offset,count:Math.min(12,slots.length-offset)};
       const input={...fixed,current};
-      const output=model.outputBudget?.(task,p.profileId);
-      for(;;){
-        const report=model.inspectRequestBudget?.(task,input,{profileId:p.profileId});
-        if((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count,output)))break;
-        if(current.count===1)throw budgetError(report && !report.fits ? report.reason : undefined);
-        current.count=app.TAModelProviders.outlineBatch(current.count);
+      let base=offset,finish:((ok:boolean)=>Promise<void>)|undefined;
+      try{
+        signal.throwIfAborted();
+        const output=model.outputBudget?.(task,p.profileId);
+        for(;;){
+          const report=model.inspectRequestBudget?.(task,input,{profileId:p.profileId});
+          if((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count,output)))break;
+          if(current.count===1)throw budgetError(report && !report.fits ? report.reason : undefined);
+          current.count=app.TAModelProviders.outlineBatch(current.count);
+        }
+        const source=pending?.offset===offset && pending.recordId ? record(pending.recordId) : undefined;
+        const recovery=source?.recovery,prior=recovery?.context.current;
+        let raw:unknown;
+        // A live continuation returns the entire page, including its saved prefix.
+        // After history rotation the checkpoint alone authorizes the remaining rows.
+        if(source && recovery && !recovery.nextId && !recovery.delivered && recovery.round<model.MAX_CONTINUATION_ROUNDS &&
+            prior?.offset!=null && prior.count && prior.offset<offset && prior.offset+prior.count>offset &&
+            prior.offset+prior.count<=offset+current.count){
+          base=prior.offset;
+          requireValue(store().sameValue(recovery.context,JSON.parse(JSON.stringify({...fixed,current:prior}))) &&
+            store().sameValue(app.NIJANCreationOutput.salvage(source)?.result.rows,changes.slice(base)),changedOutline);
+          const response=await model.continueOutput(source,{signal,profileId:p.profileId,deferDelivery:true});
+          raw=response.result;finish=response.finishContinuation;
+          current.offset=base;current.count=prior.count;
+        }else{
+          raw=await model.runTask(task,input,{signal,profileId:p.profileId,label:tr('生成目录蓝图')});
+        }
+        signal.throwIfAborted();guard();
+        const parsed=validate(task,raw,input);
+        requireValue('rows' in parsed);
+        changes.push(...parsed.rows.slice(offset-base));
+        await finish?.(true);
+      }catch(error){
+        await finish?.(false);
+        guard();
+        const failed=object(error) && error.recordId ? record(error.recordId) : undefined;
+        if(failed || signal.aborted || object(error) && error.code==='blueprint-budget'){
+          const recovered=failed && app.NIJANCreationOutput.salvage(failed)?.result.rows;
+          if(recovered)changes.push(...recovered.slice(offset-base));
+          if(changes.length && changes.length>(pending?.offset ?? 0)){
+            p.outlinePending={offset:changes.length,total:slots.length,rows:changes,slotIds:slots.map(r=>r.id),fingerprint,
+              ...(recovered && failed && {recordId:failed.id})};
+          }
+        }
+        throw error;
       }
-      const raw=await model.runTask(task,input,
-        {signal,profileId:p.profileId,label:tr('生成目录蓝图')});
-      signal.throwIfAborted();
-      const parsed=validate('world-blueprint:outline',raw,input);
-      requireValue('rows' in parsed);
-      changes.push(...parsed.rows);
-      offset+=current.count;
     }
-    checkOwner(p);
-    requireValue(before===JSON.stringify(p) && slots.every(r=>p.rows.includes(r) && !r.locked && r.state!=='done'),stale);
+    guard();
+    const latest=live?app.TAUI.state.lib:lib;
+    requireValue(changes.length===slots.length && outlineFingerprint(p,prefix(p,latest,slots).stable)===fingerprint,changedOutline);
     slots.forEach((r,i)=>{delete r.pendingText;Object.assign(r,changes[i],{state:'idle',error:''});});
+    delete p.outlinePending;
     return p.rows;
   }
 
@@ -486,14 +574,14 @@
         // Expansion shares an index, never all the existing manuscripts.
         const index=book && {id:book.id,name:book.name,entries:book.entries.map(({id,comment,keys})=>({id,comment,keys}))};
         const list=materials(p,lib),masked=app.TAWritingSourceSession.maskPins({
-          card:card && cardText(card),book:index,reference:references(list),
+          card:card && cardText(card),book:index,reference:{materials:references(list),instruction:r.instruction},
         },list);
         const preset=presetFor(lib,r);
         requireValue(preset,missing);
         const {adaptedContent,adaptedKeys,adaptedSecondaryKeys}=await app.TAAuthoringPresets.adapt(preset,{
           mode:r.adaptMode,targetKind:'world_entry',replacements:r.replacements.filter(pair=>pair.from && pair.to),
-          card:masked.card ?? undefined,book:masked.book ?? undefined,references:masked.reference,
-          profileId,signal,instruction:r.instruction,
+          card:masked.card ?? undefined,book:masked.book ?? undefined,references:masked.reference.materials,
+          profileId,signal,instruction:masked.reference.instruction,
         });
         requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
         const replace=(text:string)=>app.TAAuthoringPresets.replaceNames(text,r.replacements);
@@ -647,12 +735,22 @@
     return ()=>{if(active===scoped)active=undefined;};
   }
   const checkpointError='无法恢复蓝图断点，请清空后重新开始。';
+  function checkOutline(saved:unknown):asserts saved is OutlinePending{
+    requireValue(object(saved) && Object.keys(saved).every(k=>['recordId','offset','total','rows','slotIds','fingerprint'].includes(k)) &&
+      (saved.recordId===undefined || filled(saved.recordId)) && filled(saved.fingerprint) &&
+      Array.isArray(saved.slotIds) && saved.slotIds.every(validId) && saved.total===saved.slotIds.length &&
+      new Set(saved.slotIds.map(id=>store().idKey(id))).size===saved.total &&
+      Array.isArray(saved.rows) && saved.rows.length>0 && saved.rows.length<=saved.slotIds.length && saved.offset===saved.rows.length &&
+      saved.rows.every(r=>object(r) && Object.keys(r).every(k=>specFields.includes(k))),checkpointError);
+    for(let i=0;i<saved.rows.length;i+=12)validate('world-blueprint:outline',{rows:saved.rows.slice(i,i+12)});
+  }
   function checkProject(value:unknown):asserts value is Project{
     requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled==='boolean' &&
       [1,2,3,4].includes(Number(value.step)) && typeof value.step==='number' &&
       [value.title,value.overview,value.cast,value.skeleton,value.profileId,value.polishProfileId].every(text) &&
       [value.cardId,value.bookId].every(v=>v===null || validId(v)) &&
       Array.isArray(value.materials) && Array.isArray(value.rows),checkpointError);
+    if(value.outlinePending!==undefined)checkOutline(value.outlinePending);
     const seen=new Set<string>();
     for(const r of value.rows){
       requireValue(object(r) && validId(r.id) && !seen.has(String(r.id)) && validSpec(r) &&
@@ -811,8 +909,9 @@
     // Reuse the proposal guards for later edits and every surviving library
     // reference. Only the newly inserted rows and the binding are reversed.
     app.NIJANAI.undo(next,receipt);
-    await app.TAHistory.commitWorks(next,works,{reason:tr('撤销蓝图入库'),recordChanges:true});
+    await app.TAHistory.commitWorks(next,works,{reason:tr('撤销蓝图入库'),recordChanges:true,
+      forbidBoundDeletion:app.NIJANAI.addedWorks(receipt)});
   }
   Object.assign(globalThis,{TAWorldBlueprint:{project,row,skeletons,extract,attachPreset,selectDocument,presetFor,
-    validate,outlineRow,continuationInput,mergeContinuation,outline,queue,edit,version,residues,repair,health,commit,undo,key,sessionCheckpoint,save,load,clear}});
+    validate,outlineRow,continuationInput,mergeContinuation,outline,outlineCurrent,queue,edit,version,residues,repair,health,commit,undo,key,sessionCheckpoint,save,load,clear}});
 })();

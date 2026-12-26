@@ -515,3 +515,135 @@ test('D observed budget is transient, resets on model change, and all new copy h
     }
   }
 });
+
+test('Release R1 an unmetered 10-token cut can neither cap the wire nor override a measured 1024-token stop',async()=>{
+  const f=fixture({reasoningEffort:'none'}),{model,app,lib}=f;
+  const stop=async(text,usage)=>{
+    f.answers.push(()=>reply('{"character":{"name":"'+text,'length',usage));
+    await assert.rejects(model.runTask('create:character',{brief:'Sample'}),{code:'incomplete-output'});
+  };
+  await stop('cut');
+  assert.deepEqual(copy(model.observedOutput()),{kind:'estimated',tokens:10,estimated:10,measured:0});
+  const budget=model.outputBudget('create:world');
+  assert.equal(budget.source,'estimated');assert.equal(budget.safeOutputTokens,2048);
+  assert.equal(budget.effectiveMaxOutput,2048);assert.equal(budget.wireMaxOutput,65536);
+  assert.equal(model.outputBudget('create:world',undefined,{measuredOnly:true}).effectiveMaxOutput,65536);
+  const bp=app.TAWorldBlueprint,p=bp.project({rows:[{id:0,comment:'Slot'}]});
+  f.answers.push({rows:[{category:'Bay',comment:'Dock',keys:['Bell'],constant:false,position:'at_depth',
+    depth:1,order:0,length:'short',summary:'Tide'}]});
+  await bp.outline(p,lib);assert.equal(p.rows[0].comment,'Dock');
+  const a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),...Array(6).fill(full));
+  assert.deepEqual(copy((await a.run()).issues),[]);
+  const sent=payloads(f);
+  assert.equal(a.s.plans[0].operations[0].value.entries.length,6);
+  for(const [i,{worldBatch}] of sent.entries())if(worldBatch){
+    assert.equal(worldBatch.outputCap,16384);
+    assert.equal(worldBatch.safeOutputTokens,2048);
+    assert.equal(f.requests[i].max_completion_tokens ?? f.requests[i].max_tokens,16384);
+  }
+  assert.ok(sent.some(input=>input.worldBatch));f.answers.length=0;
+  await stop('metered',1024);await stop('波'.repeat(8000));
+  const info=model.observedOutput();
+  assert.equal(info.kind,'measured');assert.equal(info.measured,1024);assert.equal(info.estimated,11210);
+  assert.equal(model.observedOutputLimit(),1024);
+  const hard=model.outputBudget('pair-review');
+  assert.equal(hard.effectiveMaxOutput,1024);assert.equal(hard.wireMaxOutput,1024);assert.equal(hard.source,'observed');
+  assert.equal(app.TAPairBatchPanel.wants({},{card:{id:0,description:'界'.repeat(1200)}}),true);
+  f.answers.push({content:'A short scene.'});
+  await bp.queue(p,()=>lib).run();
+  assert.equal(p.rows[0].content,'A short scene.');
+  assert.equal(f.requests.at(-1).max_completion_tokens,1024);
+});
+
+test('Release R1 a manual rename consumes a future title and only the missing outline slot is replaced',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),input=>{a.s.adaptive.world.progress.status='paused';return full(input);});
+  assert.equal((await a.run()).paused,true);
+  const plan=a.s.plans[0],result=copy(plan.result);
+  assert.equal(result.world.entries.length,4);
+  Object.assign(result.world.entries[0],{comment:'PORT 4',content:'My own dock'});
+  a.s.plans[0]=f.app.NIJANCreation.editDraft(f.lib,plan,result);
+  f.answers.push({name:'Harbor',rows:[title(6)]},full);
+  assert.deepEqual(copy((await a.run()).issues),[]);
+  const [refill,append]=payloads(f).slice(2);
+  assert.equal(refill.worldOutline.count,1);assert.equal(refill.worldOutline.offset,5);
+  assert.ok(refill.worldOutline.existing.includes('PORT 4'));
+  assert.deepEqual(append.worldBatch.titles,[title(5),title(6)]);
+  const saved=a.s.plans[0],entries=saved.operations[0].value.entries;
+  assert.deepEqual(copy(entries.map(e=>e.comment)),['PORT 4',title(1),title(2),title(3),title(5),title(6)]);
+  assert.equal(entries[0].content,'My own dock');assert.equal(saved.adaptive.cursor,entries.length);
+  assert.equal(saved.adaptive.status,'completed');
+});
+
+test('Release R1 a partial append only advances by actual saved entries and pauses',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  const api=f.app.NIJANCreation,append=api.appendWorld;
+  api.appendWorld=(lib,plan,result,receipt)=>append(lib,plan,{world:{...result.world,entries:result.world.entries.slice(0,1)}},receipt);
+  f.answers.push(outline(6),full,full);
+  assert.equal((await a.run()).paused,true);
+  const saved=a.s.plans[0];
+  assert.equal(saved.operations[0].value.entries.length,5);assert.equal(saved.adaptive.cursor,5);
+  assert.equal(saved.adaptive.status,'paused');assert.equal(a.s.adaptive.world.progress.done,false);
+  api.appendWorld=append;f.answers.push(full);await a.run();
+  assert.deepEqual(payloads(f).at(-1).worldBatch.titles,[title(5)]);
+  assert.equal(a.s.plans[0].operations[0].value.entries.length,6);
+});
+
+test('Release R1 a legacy session with no draft cursor blocks replacement until explicit revision',async()=>{
+  const f=fixture(),a=creation(f,'character',{alternateCount:0});
+  f.answers.push({character:{name:'Pilot'}},{character:{name:'Wrong pass'}});
+  assert.equal((await a.run()).issues.length,1);
+  const state=copy(a.s);delete state.plans[0].adaptive;
+  const before=copy(state),b=creation(f,'character',{},state);
+  await assert.rejects(b.run(),/no batch checkpoint/);
+  assert.equal(f.requests.length,2);assert.deepEqual(copy(b.s),before);
+  b.host.instruction='Rename to Captain';f.answers.push({character:{name:'Captain'}});
+  assert.deepEqual(copy((await b.run()).delivered),['character']);
+  assert.equal(b.s.plans[0].result.character.name,'Captain');
+  assert.equal(b.s.adaptive.character.progress,undefined);
+});
+
+test('Release R1 changed instructions block confirm, resume and retry even through direct action calls',async()=>{
+  const f=fixture(),a=review(f);
+  f.answers.push({summary:'Polish',groups:[group('description'),group('scenario')]});
+  await a.plan();
+  const stale=async(action,id)=>{
+    const count=f.requests.length,before=copy(a.p.batch);
+    a.p.note='Only revise the scenario';await a.act(action,id);
+    assert.equal(f.requests.length,count);assert.deepEqual(copy(a.p.batch),before);
+    assert.match(f.alerts.at(-1),/instructions changed/);
+    a.p.note='  Polish  ';
+  };
+  await stale('confirm');
+  f.answers.push(async()=>{await a.act('pause');return reply(report('description'));});
+  await a.act('confirm');assert.equal(a.p.batch.snapshot.status,'paused');
+  await stale('resume');
+  f.answers.push(()=>reply('{"suggestions":[','length',8192));await a.act('resume');
+  assert.equal(a.p.batch.snapshot.status,'failed');
+  const id=a.p.batch.snapshot.groups[1].id;
+  await stale('retry',id);
+  f.answers.push(report('scenario'));await a.act('retry',id);assert.equal(a.p.batch.snapshot.status,'completed');
+  assert.ok(payloads(f).slice(1).every(p=>p.instruction==='Polish'));
+});
+
+test('Release R1 checkpoints exclude pin text and connection data while the author keeps the local draft',async()=>{
+  const f=fixture(),{app}=f,pin='The author keeps this entire private passage offline.';
+  const doc={...app.TAWritingReferences.fromText('Local',pin),id:0,edition:'A'};
+  const selected=[app.TAWorldBlueprint.selectDocument(doc,'verbatim')];
+  const writingReferences=app.TAWritingSourceSession.request(selected);
+  const a=creation(f,'character',{alternateCount:0});
+  a.host.inputs.writingSelections=selected;
+  const context=a.options.contextFor;
+  a.options.contextFor=()=>({...context(),writingReferences});
+  f.answers.push({character:{name:'Pilot',description:'[[QV_PIN:1]]'}},{character:{first_mes:'Hello'}});
+  assert.deepEqual(copy((await a.run()).issues),[]);
+  assert.equal(a.s.plans[0].operations[0].value.description,pin);
+  assert.equal(payloads(f)[1].currentDraft.description,'[[QV_PIN:1]]');
+  const b=review(f);
+  b.s.writingSelections=selected;b.ctx.writingReferences=writingReferences;
+  f.answers.push({summary:'Plan',groups:[group('scenario')]},report('scenario'));
+  await b.plan();await b.act('confirm');assert.equal(b.p.batch.snapshot.status,'completed');
+  const captured=JSON.stringify([f.requests,a.checkpoints.map(s=>s.adaptive),f.writes.map(p=>p.adaptive),b.p.batch]);
+  assert.ok(!captured.includes(pin));assert.doesNotMatch(captured,/offline-only|data:image|apiKey|authorization/i);
+});
