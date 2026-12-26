@@ -472,6 +472,8 @@
       greetHost.querySelectorAll('[data-drop-greet]').forEach((button) => {
         button.onclick = () => {
           character.alternate_greetings.splice(Number(button.dataset.dropGreet), 1);
+          character.updatedAt = stamp();
+          paintPreview();
           UI.markDirty('characters',character.id);
           paintGreetings();
         };

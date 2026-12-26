@@ -405,5 +405,105 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   );
   assert.equal(frontendCheck.heroSingleLine, true, 'L1 collection heading title + English subtitle stay on one line without mid-word wrapping: ' + JSON.stringify(frontendCheck));
   assert.ok(frontendCheck.authoredFirstBookBottom <= frontendCheck.viewportH + 40, 'L1 returning home shows first row of books above the fold: ' + JSON.stringify(frontendCheck));
+
+  await withDebugger(async api => {
+    async function viewport(width, height) {
+      await api.sendCommand('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:false});
+      await wait((w,h) => Math.abs(innerWidth-w) <= 1 && Math.abs(innerHeight-h) <= 1, 'viewport ' + width + 'x' + height, width, height);
+    }
+    const themes = ['noir-couture','ivory-frost','imported'];
+    async function appearance(id, lang) {
+      await run((id,lang) => {
+        TAI18n.save({lang, motion:'off'}); TAI18n.apply();
+        const theme = TAUI.ensureTheme(), imported = id === 'imported';
+        if (imported) theme.kind = 'sillytavern';
+        else delete theme.kind;
+        theme.useRoomPalette = false;
+        Object.assign(theme.vars, TARoomTheme.presets.find(p => p.id === (imported ? 'ivory-frost' : id)).vars);
+        TAUI.applyTheme();
+      }, id, lang);
+    }
+    for (const [width,height] of [[568,320],[640,360],[667,375],[320,568],[390,844]]) {
+      await viewport(width,height);
+      for (const theme of themes) {
+        await appearance(theme,'zh');
+        for (const [route,selector] of [['home','[data-first-start] a'],['studio','#ai-brief']]) {
+          await run(route => {
+            window.scrollTo({top:0,behavior:'instant'});
+            TAUI.go(route);
+            if (route === 'studio') document.querySelector('[data-mode=create][aria-selected=false]')?.click();
+          }, route);
+          await wait(q => !!document.querySelector(q), theme + ' ' + route + ' ' + selector, selector);
+          const layout = await run(async selector => {
+            const foot = document.querySelector('.nav-foot'), stage = document.querySelector('#stage');
+            await document.fonts.ready;
+            const target = stage.querySelector(selector);
+            const stageTop = stage.getBoundingClientRect().top;
+            target.scrollIntoView({block:'center',behavior:'instant'});
+            const box = target.getBoundingClientRect(), bar = document.querySelector('.top');
+            const rect = q => document.querySelector(q).getBoundingClientRect();
+            const trash = rect('.nav-trash-btn'), github = rect('.qv-github-badge');
+            const title = rect('#title'), command = rect('[data-workspace=command]');
+            const hidden = [...foot.querySelectorAll('[data-shell=settings],.nav-library,.nav-local')]
+              .filter(el => getComputedStyle(el).display === 'none').length;
+            return {
+              hidden, compact:foot.offsetHeight <= 48 && trash.height > 0 && github.height > 0 &&
+                trash.bottom > github.top && github.bottom > trash.top && trash.right <= github.left &&
+                getComputedStyle(foot).boxShadow === 'none' && getComputedStyle(foot).backgroundImage === 'none',
+              visible:stageTop < innerHeight && stage.offsetHeight > 0,
+              hit:target.contains(document.elementFromPoint(box.left + box.width/2, box.top + box.height/2)),
+              fits:document.documentElement.scrollWidth <= innerWidth && bar.scrollWidth <= bar.clientWidth + 1,
+              sameRow:title.bottom > command.top && command.bottom > title.top,
+              overflow:getComputedStyle(stage).overflowY,
+            };
+          },selector);
+          const where = [width,height,theme,route,JSON.stringify(layout)].join(' ');
+          assert.ok(layout.hidden === 3 && layout.compact && layout.visible && layout.hit && layout.fits, where);
+          assert.equal(layout.overflow, height <= 540 ? 'visible' : 'auto', where);
+          if (width >= 568) assert.ok(layout.sameRow, where);
+        }
+      }
+    }
+    for (const width of [320,390]) {
+      await viewport(width,844);
+      for (const theme of themes) {
+        for (const [lang,route] of [['ru','backup'],['ru','groups'],['ru','check'],['th','check']]) {
+          await appearance(theme,lang);
+          const bounds = await run(async route => {
+            TAUI.go(route);
+            const bar = document.querySelector('.top'), range = document.createRange();
+            range.selectNodeContents(bar.querySelector('.qc-title-pair > span'));
+            await document.fonts.ready;
+            const text = range.getBoundingClientRect(), box = bar.getBoundingClientRect();
+            return [text.left, text.right, box.left, Math.min(innerWidth,box.right), bar.scrollWidth-bar.clientWidth];
+          },route);
+          const [left,right,start,end,overflow] = bounds;
+          assert.ok(left >= start && right > left && right <= end && overflow <= 1, [theme,width,lang,route,bounds].join(' '));
+        }
+      }
+    }
+    await api.sendCommand('Emulation.clearDeviceMetricsOverride');
+  });
+
+  await open('index');
+  const before = await run(() => {
+    TAUI.state.sel.character = 'ch_shen';
+    TAUI.state.cardView = 'edit';
+    TAUI.go('characters');
+    const card = TAStore.byId(TAUI.state.lib.characters,'ch_shen');
+    return {stamp:card.updatedAt, greetings:card.alternate_greetings, preview:document.querySelector('#card-lesson').textContent};
+  });
+  assert.ok(before.greetings.length > 1);
+  await click('[data-drop-greet="0"]');
+  assert.notEqual(await run(() => document.querySelector('#card-lesson').textContent), before.preview, 'deletion refreshes greeting summary');
+  await run(() => TAUI.flush());
+  await open('index');
+  const after = await run(() => {
+    const card = TAStore.byId(TAUI.state.lib.characters,'ch_shen');
+    return {stamp:card.updatedAt, greetings:card.alternate_greetings, start:!!document.querySelector('[data-first-start]')};
+  });
+  assert.deepEqual(after.greetings, before.greetings.slice(1));
+  assert.notEqual(after.stamp, before.stamp);
+  assert.equal(after.start, false, 'deleting one demo greeting is an author edit');
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

@@ -4263,8 +4263,10 @@ body.room-theme .top-title {
   flex: 0 1 auto;
 }
 
-body.room-theme .top h1.qc-page-title .qc-title-pair > :is(span, small) {
-  white-space: nowrap;
+@media (width > 680px) {
+  body.room-theme .top h1.qc-page-title .qc-title-pair > :is(span, small) {
+    white-space: nowrap;
+  }
 }
 
 body.room-theme .top-actions {
@@ -4373,11 +4375,12 @@ body.room-theme .workspace-folders > summary .nav-caption > small {
 
 @media (max-width: 820px) {
   body.room-theme .top {
-    flex-wrap: wrap;
+    flex-flow: row wrap;
   }
   body.room-theme .top-actions {
     flex-wrap: wrap;
-    width: 100%;
+    width: auto;
+    margin-left: auto;
     justify-content: flex-end;
   }
   body.room-theme .top .search {

@@ -592,8 +592,7 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot
   body.room-theme .nav .nav-foot,
   .collection-page .nav .nav-foot {
     display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
+    flex-flow: row nowrap;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -605,18 +604,12 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot
     background: transparent;
     box-shadow: none;
   }
-  .is-focused .nav .nav-foot {
+  body.room-theme .is-focused .nav .nav-foot,
+  body.room-theme .nav .nav-foot::after,
+  body.room-theme .nav .nav-foot :is([data-shell="settings"], .nav-library, .nav-local) {
     display: none;
   }
-  .nav .nav-foot::after {
-    display: none;
-  }
-  .nav .nav-foot > [data-shell="settings"],
-  .nav .nav-foot .nav-library,
-  .nav .nav-foot .nav-local {
-    display: none;
-  }
-  .nav .nav-foot .nav-trash-btn {
+  body.room-theme .nav .nav-foot .btn.nav-trash-btn {
     width: auto;
     min-height: 28px;
     padding: 3px 10px;
@@ -625,6 +618,35 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot
   .nav .nav-foot .nav-foot-meta {
     margin-top: 0;
     flex: 0 0 auto;
+  }
+}
+
+/* On short screens the navigation and work area must scroll together. */
+@media (max-width: 760px) and (max-height: 540px) {
+  .shell {
+    height: auto;
+    min-height: 100dvh;
+  }
+  .shell .nav {
+    padding-block: 0;
+  }
+  .shell .nav .brand {
+    padding-block: 4px;
+  }
+  .shell .nav-list {
+    padding-block: 2px;
+  }
+  .main {
+    flex: 1 0 auto;
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+  .main::after {
+    bottom: 0;
+  }
+  .stage {
+    flex: 1 0 auto;
+    overflow: visible;
   }
 }
 
@@ -753,10 +775,12 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .rail-cha
   box-shadow: 0 4px 12px color-mix(in srgb, var(--brass, #6d47c2) 14%, transparent);
 }
 
-body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot {
-  border-color: color-mix(in srgb, var(--brass, #6d47c2) 22%, var(--line));
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.84), color-mix(in srgb, var(--bg) 54%, #ffffff));
-  box-shadow: inset 0 1px 0 #ffffff, 0 6px 18px color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
+@media (width > 760px) {
+  body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot {
+    border-color: color-mix(in srgb, var(--brass, #6d47c2) 22%, var(--line));
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.84), color-mix(in srgb, var(--bg) 54%, #ffffff));
+    box-shadow: inset 0 1px 0 #ffffff, 0 6px 18px color-mix(in srgb, var(--brass, #6d47c2) 11%, transparent);
+  }
 }
 
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot > [data-shell="settings"] {
@@ -968,7 +992,6 @@ body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair {
   flex-direction: row;
   align-items: baseline;
   gap: 9px;
-  white-space: nowrap;
 }
 
 body.room-theme:not(.st-imported-theme) .top h1.qc-page-title .qc-title-pair > span:lang(zh) {
@@ -1103,6 +1126,18 @@ html:lang(zh) .ws-studio-heading h2 {
 }
 
 @media (max-width: 680px) {
+  /* Allow translated titles to wrap inside both native and imported top bars. */
+  .top h1.qc-page-title,
+  .top .qc-title-pair,
+  .top .qc-title-pair > :is(span, small) {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .top .qc-title-pair {
+    flex-wrap: wrap;
+  }
   body.room-theme:not(.st-imported-theme) .top,
   body.room-theme.collection-page:not(.st-imported-theme) .top {
     margin: 8px 12px 0;
