@@ -1317,13 +1317,15 @@
     const sourceIds=workState && Object.fromEntries(root.TAStore.collections.map(kind=>[
       kind,new Set(normalized[kind].map(item=>root.TAStore.idKey(item.id))),
     ]));
-    let plan,mergeError='',copies=[];
+    let plan,mergeError='',copies=[],copiesWithoutSessions;
     if(original.damagedWork)mergeError='本机工作记录无法读取。可以选择完整替换，或取消恢复。';
     else try{
       plan=root.TABackupReview.plan(original.library,incoming);
       if(workState){
         const lite=state=>({...state,versions:[],limits:[]});
-        copies=root.TAWorkBackup.merge(lite(original.state),lite(workState),plan.proposed,undefined,undefined,sourceIds).copies;
+        const preview=include=>root.TAWorkBackup.merge(lite(original.state),lite(workState),plan.proposed,undefined,undefined,sourceIds,include).copies;
+        copies=preview(true);
+        if(workState.creationSessions)copiesWithoutSessions=preview(false);
       }
     }catch(error){plan=null;mergeError=error.message;}
     const conflicts=plan?.conflicts || [];
@@ -1341,13 +1343,13 @@
     const caseOwners=new Set((plan?.incoming.dialogueTests || []).filter(row=>row.bookId!=null).map(row=>String(row.bookId)));
     const summary={mergeError,counts:{characters:normalized.characters.length,worldBooks:normalized.worldBooks.length,personas:normalized.personas.length},
       detached:normalized.dialogueTests.filter(test=>test.bookId===null).length,
-      ...(workState?.creationSessions?{sessionCount:workState.creationSessions.length}:{}),
+      ...(workState?.creationSessions?{sessionCount:workState.creationSessions.length,copiesWithoutSessions}:{}),
       workCounts:workCounts(workState),localCounts:workCounts(original.state),
       replaceLoss:root.TABackupCoverage.replaceLoss(omitted,original.library),copies,
       count:conflicts.length,pageSize,firstPage:page(0),
       copyPersona:conflicts.some(c=>c.owner?.collection==='personas'),
       copyBookCases:conflicts.some(c=>c.owner?.collection==='worldBooks' && caseOwners.has(String(c.owner.id)))};
-    async function resolve(answer,choices,latest){
+    async function resolve(answer,choices,latest,includeSessions=true){
       const live=latest ? (await baseline(latest,false)).library : original.library;
       const maps=new Map();
       let candidate;
@@ -1360,7 +1362,9 @@
         if(latest && discardsRecentEdit(backupContent(original.library),backupContent(live),backupContent(candidate)))throw changed();
       }
       const isolate=maps.has('characters') ? root.TAWorkBackup.isolateStatusCopies(candidate,live,maps) : undefined;
-      const expectedState=workState && (answer==='replace'?workState:root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate,sourceIds).state);
+      const expectedState=workState && (answer==='replace'?{...workState}:
+        root.TAWorkBackup.merge(original.state,workState,candidate,maps,isolate,sourceIds,includeSessions).state);
+      if(expectedState && !includeSessions)delete expectedState.creationSessions;
       const hints=root.TAFileHints.forRestore(syncHints,candidate,maps,answer==='merge'?live:undefined);
       return {candidate,expectedState,hints,token:original.token};
     }
@@ -1445,7 +1449,7 @@
           if(initial.identity!==stamp().identity)throw changed();
           return item;
         },close:()=>rpc?.stop(),
-        async resolve(answer,choices){
+        async resolve(answer,choices,includeSessions=true){
           const now=stamp();
           if(initial.identity!==now.identity)throw changed();
           // A reload here would discard the confirmed restore before commitLibrary
@@ -1453,7 +1457,7 @@
           const keepOpen=event=>{event.preventDefault();event.returnValue='';};
           root.addEventListener('beforeunload',keepOpen,true);
           try{
-            const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc));
+            const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc),includeSessions);
             if(signal.aborted)throw aborted();
             if(!same(now,stamp()))throw changed();
             return result;

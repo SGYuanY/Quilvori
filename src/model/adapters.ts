@@ -357,7 +357,7 @@ namespace TAModelProviders {
   type CacheInfo = {scene:string; enabled:boolean; estimatedPrefixTokens:number; breakpoints:number};
   interface Task {task:string; reasoningEffort:string; transportNote?:string; cacheMetadata?:CacheInfo}
   export function isLongTask(task?:string) {
-    return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore'].includes(task));
+    return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore','world-blueprint:entry-continue'].includes(task));
   }
   function piece(value:unknown):string {
     if (typeof value==='string') return value;
@@ -402,7 +402,7 @@ namespace TAModelProviders {
   function cachePlan(messages:Message[],protocol:WireProtocol,config:Config,
                      record:Pick<Task,'task'|'cacheMetadata'>,prefix?:Prefix,continuation=false) {
     const scene=continuation ? 'continuation' : record.task;
-    const reusable=['playtest','pair-review','edit','discuss','continuation','world-blueprint'].includes(scene) ||
+    const reusable=['playtest','pair-review','pair-review:plan','edit','discuss','continuation','world-blueprint','world-blueprint:entry-continue'].includes(scene) ||
       record.task.startsWith('create:') || record.task.startsWith('copilot:');
     let anchor=prefix ? 1 : -1, text=prefix?.staticPart || '';
     if (scene==='playtest') {
@@ -479,6 +479,13 @@ namespace TAModelProviders {
   export const thinkingFallback='当前模型无法使用扩展思考，已关闭思考继续。';
   export const claudeTemperature=(config:Config)=>Math.max(0,Math.min(1,config.temperature));
   const budgetTable=new Map(Object.entries({minimal:1024,low:1024,medium:2048,high:4096,xhigh:4096,max:4096}));
+  export function claudeThinking(task:string,effort:string,cap:number){
+    const budget=budgetTable.get(effort) || 0;
+    const reserve=cap>=budget+2048 ? 2048 : 1024;
+    const room=isLongTask(task) || task==='world-blueprint' || task.startsWith('world-blueprint:') || task==='pair-review:plan'
+      ? Math.floor(cap/4) : Math.max(1024,cap-reserve);
+    return cap>1024 && room>=1024 ? Math.min(budget,room) : 0;
+  }
   const geminiLiterarySafety=[
     {category:'HARM_CATEGORY_HARASSMENT',threshold:'BLOCK_ONLY_HIGH'},
     {category:'HARM_CATEGORY_HATE_SPEECH',threshold:'BLOCK_ONLY_HIGH'},
@@ -494,7 +501,7 @@ namespace TAModelProviders {
     const thinking=effort!=='none';
     const floor=task==='create:character' || task==='create:world' || task==='pair-review' || task==='extract:lore'
       ? (thinking ? 16384 : 8192)
-      : long || task==='review' || task==='linked-review' || task==='status:design' || task==='copilot:revise' ||
+      : long || task==='pair-review:plan' || task==='review' || task==='linked-review' || task==='status:design' || task==='copilot:revise' ||
         task.startsWith('organize') || task.startsWith('vision:')
         ? (thinking ? 8192 : 4096)
         : 4096;
@@ -520,13 +527,13 @@ namespace TAModelProviders {
     if (protocol==='anthropic') {
       const budget=budgetTable.get(effort) || 0;
       const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget ? budget+4096 : 4096);
-      const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
+      const maxTokens=record.task==='pair-review:plan' ? limit :
+        Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
         implicitLimit(target,windowSize);
       const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
-      const reserve=maxTokens>=budget+2048 ? 2048 : 1024;
-      const room=long ? Math.floor(maxTokens/4) : Math.max(1024,maxTokens-reserve);
-      if (budget && maxTokens>1024 && room>=1024) body.thinking={type:'enabled',budget_tokens:Math.min(budget,room)};
+      const tokens=claudeThinking(record.task,effort,maxTokens);
+      if (tokens) body.thinking={type:'enabled',budget_tokens:tokens};
       else {
         body.temperature=claudeTemperature(config);
         if (budget) record.transportNote=thinkingFallback;

@@ -278,7 +278,7 @@
     prop(row,'stickerPackId','stickerPacks');
     remapStatus(row,kind,ref,entryById);
   }
-  function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds) {
+  function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds,includeSessions=true) {
     const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
@@ -527,7 +527,9 @@
       install(key,selected);
     }
 
-    if(incoming.creationSessions){
+    // Local sessions always reserve their batches. Only restored owners may
+    // fork an already installed pair when their session metadata differs.
+    if(includeSessions && incoming.creationSessions){
       const sessions=out.creationSessions ??= [];
       const taken=new Set(sessions.map(row=>idKey(row.id)));
       function alignEdit(target){

@@ -3341,6 +3341,8 @@
             modelMode: input.modelMode ?? 'default', profileId: input.profileId ?? '', polishProfileId: input.polishProfileId ?? '',
             instruction: input.instruction ?? '', locked: input.locked === true, state: input.state ?? 'idle',
             content: input.content ?? '', draft: input.draft ?? '', polished: input.polished ?? '', version: input.version ?? 'manual',
+            ...(input.pendingText && { pendingText: { recordId: input.pendingText.recordId, partialContent: input.pendingText.partialContent,
+                    stage: input.pendingText.stage } }),
             error: input.error ?? '', warning: input.warning ?? '',
         };
     }
@@ -3395,9 +3397,32 @@
             && position(v.position) && Number.isSafeInteger(v.depth) && Number(v.depth) >= 0 && Number.isSafeInteger(v.order)
             && size(v.length) && text(v.summary);
     }
+    // Position is assigned by the local page order, never by a model ID.
+    function outlineRow(value, index, input, ignored) {
+        const copy = { ...value };
+        const source = input?.reference?.directory?.[(input.current?.offset ?? 0) + index]?.source ?? 'ai_write';
+        if (Number.isSafeInteger(copy.slot) && Number(copy.slot) > 0) {
+            delete copy.slot;
+            ignored?.add('slot');
+        }
+        if (copy.source === source) {
+            delete copy.source;
+            ignored?.add('source');
+        }
+        return copy;
+    }
+    function rowError(index, fields, extra = false) {
+        const names = fields.join('、'), key = extra ? 'bp.unsupportedFields' : 'bp.invalidFields';
+        const message = app.TAI18n?.t(key, { row: index + 1, fields: names });
+        return message && message !== key ? message : invalid + '（第 ' + (index + 1) + ' 行' + (extra ? '含不支持字段' : '字段无效') + '：' + names + '）';
+    }
     function validate(task, raw, input) {
         requireValue(object(raw), invalid + '（收到非对象）');
         const topKeys = Object.keys(raw);
+        if (task === 'world-blueprint:entry-continue') {
+            requireValue(topKeys.length === 2 && filled(raw.continuation) && typeof raw.done === 'boolean');
+            return { continuation: raw.continuation, done: raw.done };
+        }
         if (task === 'world-blueprint:entry') {
             requireValue(topKeys.length === 1 && topKeys[0] === 'content', invalid + '（顶层只允许 content 字段）');
             requireValue(filled(raw.content), invalid + '（content 不能为空）');
@@ -3407,11 +3432,12 @@
         requireValue(task === 'world-blueprint:outline' && topKeys.length === 1 && topKeys[0] === 'rows', invalid + '（顶层只允许 rows 字段）');
         requireValue(Array.isArray(raw.rows) && raw.rows.length > 0 && raw.rows.length <= 12 &&
             (count === undefined || raw.rows.length === count), invalid + '（rows 数量不符合要求）');
-        const rows = raw.rows.map((v, index) => {
-            const where = `第 ${index + 1} 行`;
-            requireValue(object(v), `${invalid}（${where}不是对象）`);
+        const rows = raw.rows.map((item, index) => {
+            const number = (input?.current?.offset ?? 0) + index;
+            requireValue(object(item), rowError(number, ['rows']));
+            const v = outlineRow(item, index, input);
             const extra = Object.keys(v).filter(key => !specFields.includes(key));
-            requireValue(!extra.length, `${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+            requireValue(!extra.length, rowError(number, extra, true));
             const bad = [];
             if (!filled(v.category) || v.category.length > 256)
                 bad.push('category');
@@ -3431,10 +3457,31 @@
                 bad.push('length');
             if (!filled(v.summary) || v.summary.length > 1000)
                 bad.push('summary');
-            requireValue(!bad.length, `${invalid}（${where}字段无效：${bad.join('、')}）`);
+            requireValue(!bad.length, rowError(number, bad));
             return v;
         });
         return { rows };
+    }
+    function continuationInput(context, partialContent) {
+        requireValue(filled(partialContent) && object(context.current));
+        const { card, reference, current } = context;
+        const slot = Object.fromEntries([...specFields, 'slot', 'instruction', 'stage'].filter(k => Object.hasOwn(current, k)).map(k => [k, current[k]]));
+        return { ...(card ? { card } : {}), reference, current: slot, tailAnchor: Array.from(partialContent.slice(-1600)).slice(-800).join('') };
+    }
+    function mergeContinuation(partialContent, raw) {
+        requireValue(filled(partialContent));
+        const result = validate('world-blueprint:entry-continue', raw);
+        requireValue('continuation' in result);
+        const { continuation, done } = result;
+        const echo = app.TAJsonRecovery.overlap(partialContent, continuation);
+        // One shared punctuation mark or repeated syllable is not evidence of
+        // an echo. Trim a sentence boundary or a longer, unique verbatim seam.
+        const sentence = /[^\s。！？.!?][。！？.!?\n]\s*$/u.test(echo);
+        const unique = partialContent.indexOf(echo) === partialContent.length - echo.length;
+        const long = Array.from(echo).length >= (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(echo) ? 3 : 5);
+        const skip = unique && (sentence || long) ? echo.length : 0;
+        requireValue(continuation.slice(skip).trim().length);
+        return { content: partialContent + continuation.slice(skip), done };
     }
     function slotSpec(r, slot) {
         const { category, comment, constant, keys, position, depth, order, length, summary, source } = r;
@@ -3490,13 +3537,15 @@
         return { stable: app.TAWritingSourceSession.maskPins({ ...card ? { card: cardText(card) } : {}, reference }, list), list };
     }
     function entryInput(fixed, slots, index, profileId, current) {
-        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
+        const model = app.NIJANModel, capabilities = model.capabilities?.(profileId);
+        const tokenWindow = capabilities?.manual || capabilities?.context;
+        const output = model.outputBudget?.('world-blueprint:entry', profileId);
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
         if (tokenWindow && tokenWindow > 0) {
-            const output = slots[index]?.length === 'deep' ? 6144 : 4096;
-            const available = tokenWindow - app.TAContext.estimate(used).tokens - output;
+            const reserve = Math.min(slots[index]?.length === 'deep' ? 6144 : 4096, output?.safeOutputTokens ?? Infinity);
+            const available = tokenWindow - app.TAContext.estimate(used).tokens - reserve;
             budget = Math.min(budget, Math.max(0, Math.floor(available / 1.5)));
         }
         const prior = slots.slice(0, index).flatMap((r, i) => r.state === 'done' ? [{ r, slot: i + 1 }] : []);
@@ -3534,25 +3583,54 @@
         // Use a projected reference for pin masking only. Both dynamic fields
         // remain outside the cacheable reference in the actual request.
         const tail = { priorEntries: [...chosen.values()].reverse(), current };
-        return { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        for (;;) {
+            const report = model.inspectRequestBudget?.('world-blueprint:entry', input, { profileId });
+            if (!report || report.fits)
+                return { input };
+            // Keep the directory and some recent context if a smaller explicit
+            // completion cap still leaves the minimum room for a single entry.
+            const blueprintOutputLimit = app.TAModelProviders.smallerEntryLimit(report);
+            if (blueprintOutputLimit &&
+                model.inspectRequestBudget?.('world-blueprint:entry', input, { profileId, blueprintOutputLimit })?.fits)
+                return { input, blueprintOutputLimit };
+            if (!input.priorEntries.length)
+                throw budgetError(report.reason);
+            input.priorEntries = app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+        }
+    }
+    function budgetError(reason = '请求和预留回复超过可用空间，请减少资料或换用更大窗口。') {
+        return Object.assign(Error(tr(reason)), { code: 'blueprint-budget' });
     }
     async function outline(p, lib, signal = new AbortController().signal) {
         const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
         const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
-        for (let offset = 0; offset < slots.length; offset += 12) {
+        const model = app.NIJANModel, task = 'world-blueprint:outline';
+        for (let offset = 0; offset < slots.length;) {
             signal.throwIfAborted();
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
-            const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
+            const output = model.outputBudget?.(task, p.profileId);
+            const limit = output ? Math.min(output.safeOutputTokens, output.effectiveMaxOutput - output.thinkingReserve) : Infinity;
+            for (;;) {
+                const report = model.inspectRequestBudget?.(task, input, { profileId: p.profileId });
+                if ((!report || report.fits) && (!output || app.TAModelProviders.outlineAllowance(current.count) <= limit))
+                    break;
+                if (current.count === 1)
+                    throw budgetError(report && !report.fits ? report.reason : undefined);
+                current.count = app.TAModelProviders.outlineBatch(current.count);
+            }
+            const raw = await model.runTask(task, input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
             signal.throwIfAborted();
             const parsed = validate('world-blueprint:outline', raw, input);
             requireValue('rows' in parsed);
             changes.push(...parsed.rows);
+            offset += current.count;
         }
         checkOwner(p);
         requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
-        slots.forEach((r, i) => Object.assign(r, changes[i], { state: 'idle', error: '' }));
+        slots.forEach((r, i) => { delete r.pendingText; Object.assign(r, changes[i], { state: 'idle', error: '' }); });
         return p.rows;
     }
     function presetFor(lib, r) {
@@ -3599,6 +3677,7 @@
     }
     function edit(r, content, version = 'manual') {
         requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+        delete r.pendingText;
         r.content = content;
         r.version = version;
         r.state = filled(content) ? 'done' : 'idle';
@@ -3611,7 +3690,7 @@
     function errorMessage(e) {
         return object(e) && filled(e.message) ? e.message : invalid;
     }
-    const fatalCodes = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'no-model', 'profile-missing']);
+    const fatalCodes = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'no-model', 'profile-missing', 'blueprint-budget']);
     function connectionError(e) {
         return object(e) && (e.connectionPreflight === true || (text(e.code) && fatalCodes.has(e.code)) ||
             [e.httpStatus, e.status, e.statusCode, e.code].some(n => n === 401 || n === 403 || n === '401' || n === '403'));
@@ -3633,7 +3712,9 @@
             controller?.abort();
             resume();
         }
-        async function generate(r, signal, guard, remember) {
+        const record = (id) => app.NIJANModel.history?.().find(item => item.id === id &&
+            ['world-blueprint:entry', 'world-blueprint:entry-continue'].includes(item.task));
+        async function generate(r, signal, guard, remember, pending) {
             const lib = library(), { card, book } = targets(p, lib);
             const profileId = r.modelMode === 'default' ? p.profileId : r.profileId;
             if (r.source === 'verbatim' || r.source === 'inherit') {
@@ -3666,29 +3747,66 @@
             const current = { ...slotSpec(r, index + 1), instruction: r.instruction };
             const write = async (id, draft) => {
                 guard();
-                const tail = { ...current, stage: draft ? 'polish' : 'draft', ...(draft ? { draft } : {}) };
+                const stage = draft ? 'polish' : 'draft', tail = { ...current, stage, ...(draft ? { draft } : {}) };
                 fixed ??= prefix(p, lib, slots);
-                const input = entryInput(fixed, slots, index, id, tail);
-                const raw = await app.NIJANModel.runTask('world-blueprint:entry', input, { signal, profileId: id, label: tr('按蓝图精写单条') });
-                guard();
-                const parsed = validate('world-blueprint:entry', raw);
-                requireValue('content' in parsed);
-                return parsed.content;
+                let finish;
+                try {
+                    let raw;
+                    if (pending?.stage === stage) {
+                        const { partialContent, recordId } = pending, source = record(recordId);
+                        const masked = app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference;
+                        const input = continuationInput({ ...fixed.stable, current: masked }, partialContent);
+                        if (source) {
+                            requireValue(source.recovery?.partialContent === partialContent &&
+                                store().sameValue(continuationInput(source.recovery.context, partialContent), JSON.parse(JSON.stringify(input))), stale);
+                            const response = await app.NIJANModel.continueOutput(source, { signal, profileId: id, deferDelivery: true });
+                            finish = response.finishContinuation;
+                            raw = response.result;
+                        }
+                        else {
+                            // The device log rotates after 24 responses. Only an explicit
+                            // resume may rebuild the request from the project's own text.
+                            raw = await app.NIJANModel.runTask('world-blueprint:entry-continue', input, { signal, profileId: id, label: tr('续写蓝图条目'), semantic: { base: { content: partialContent } } });
+                        }
+                    }
+                    else {
+                        const { input, blueprintOutputLimit } = entryInput(fixed, slots, index, id, tail);
+                        raw = await app.NIJANModel.runTask('world-blueprint:entry', input, { signal, profileId: id, label: tr('按蓝图精写单条'), blueprintOutputLimit });
+                    }
+                    guard();
+                    const parsed = validate('world-blueprint:entry', raw);
+                    requireValue('content' in parsed);
+                    await finish?.(true);
+                    return parsed.content;
+                }
+                catch (error) {
+                    await finish?.(false);
+                    const source = object(error) && error.recordId ? record(error.recordId) : undefined;
+                    const partialContent = source?.recovery?.partialContent;
+                    if (source && filled(partialContent)) {
+                        guard();
+                        r.pendingText = { recordId: source.id, partialContent, stage };
+                        remember();
+                    }
+                    throw error;
+                }
             };
-            const draft = await write(profileId);
+            const draft = pending?.stage === 'polish' ? r.draft : await write(profileId);
             const relay = r.modelMode === 'default' ? p.relayEnabled : r.modelMode === 'relay';
             if (!relay)
                 return { content: draft };
             // Save the exact draft before starting the optional second request. Even
             // a reload or abort in the middle of polishing must retain this version.
             guard();
+            if (r.pendingText?.stage === 'draft')
+                delete r.pendingText;
             Object.assign(r, { content: draft, draft, polished: '', version: 'draft' });
             remember();
             change(r);
             const polished = await write(r.modelMode === 'default' ? p.polishProfileId : r.polishProfileId, draft);
             return { content: polished, draft, polished, version: 'polished' };
         }
-        async function process(r, signal) {
+        async function process(r, signal, pending) {
             if (app.TAWorkLocks.locked(r) || !r.selected)
                 return;
             let expected = '';
@@ -3706,13 +3824,14 @@
             try {
                 guard();
                 requireValue(filled(r.comment) && validSpec(r));
-                const result = await generate(r, signal, guard, remember);
+                const result = await generate(r, signal, guard, remember, pending);
                 guard();
+                delete r.pendingText;
                 Object.assign(r, { version: 'manual', draft: '', polished: '' }, result, { state: 'done' });
             }
             catch (e) {
                 const usable = filled(r.content);
-                r.state = usable ? 'done' : signal.aborted ? 'idle' : 'error';
+                r.state = usable ? 'done' : signal.aborted && !r.pendingText ? 'idle' : 'error';
                 if (!signal.aborted) {
                     if (usable)
                         r.warning = errorMessage(e);
@@ -3726,7 +3845,7 @@
                 change(r);
             }
         }
-        async function run(only) {
+        async function run(only, continuing = false) {
             requireValue(!controller, '蓝图队列正在运行。');
             checkOwner(p);
             const pending = only ? [only] : p.rows.filter(r => r.selected && !r.locked && r.state === 'idle');
@@ -3740,7 +3859,7 @@
                         break;
                     const requested = requests.shift(), r = requested ?? pending.shift();
                     if (requested || only || r.state === 'idle')
-                        await process(r, signal);
+                        await process(r, signal, continuing && only === r ? r.pendingText : undefined);
                 }
             }
             finally {
@@ -3753,6 +3872,13 @@
                     change(cancelled);
                 change();
             }
+        }
+        async function continueEntry(id) {
+            const r = store().byId(p.rows, id);
+            requireValue(r?.selected && r.source === 'ai_write' && r.pendingText, missing);
+            requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+            requireValue(r.pendingText.stage !== 'polish' || filled(r.draft) && (r.modelMode === 'default' ? p.relayEnabled : r.modelMode === 'relay'), stale);
+            return run(r, true);
         }
         async function rewrite(id, options = {}) {
             const r = store().byId(p.rows, id);
@@ -3770,7 +3896,7 @@
                 requests.push(r);
             change(r);
         }
-        return { run, rewrite, pause, resume, stop, get running() { return !!controller; }, get paused() { return paused; },
+        return { run, rewrite, continueEntry, pause, resume, stop, get running() { return !!controller; }, get paused() { return paused; },
             pending: (r) => requests.includes(r) };
     }
     const key = 'quilvori.world-blueprint.v1';
@@ -3808,6 +3934,9 @@
                 ['idle', 'running', 'done', 'error'].some(v => r.state === v) && (r.state !== 'done' || filled(r.content)) &&
                 (!r.locked || r.state === 'done'), checkpointError);
             seen.add(String(r.id));
+            if (r.pendingText !== undefined)
+                requireValue(object(r.pendingText) && filled(r.pendingText.recordId) &&
+                    filled(r.pendingText.partialContent) && (r.pendingText.stage === 'draft' || r.pendingText.stage === 'polish'), checkpointError);
         }
     }
     function saved(storage) {
@@ -3832,7 +3961,7 @@
         const p = project(data.project);
         for (const r of p.rows)
             if (r.state === 'running')
-                r.state = filled(r.content) ? 'done' : 'idle';
+                r.state = filled(r.content) ? 'done' : r.pendingText ? 'error' : 'idle';
         revisions.set(p, { revision: data.revision, storage });
         return p;
     }
@@ -3980,13 +4109,15 @@
         await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true });
     }
     Object.assign(globalThis, { TAWorldBlueprint: { project, row, skeletons, extract, attachPreset, selectDocument, presetFor,
-            validate, outline, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
+            validate, outlineRow, continuationInput, mergeContinuation, outline, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
 })();
 (function(root){
   'use strict';
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['续写蓝图条目','Continue blueprint entry','設計図の項目の続きを書く','Продолжить статью плана','설계도 항목 이어 쓰기','เขียนรายการในแผนผังต่อ'],
+    ['已保留本段正文，可继续续写。','This passage is saved. You can continue writing.','ここまでの本文を保存しました。続けて書けます。','Отрывок сохранён. Можно продолжить работу.','여기까지 저장했어요. 이어서 쓸 수 있어요.','บันทึกข้อความส่วนนี้แล้ว เขียนต่อได้เลย'],
     ['暂未开放（重构中）','Unavailable during redesign','改修のため一時休止中','Временно недоступно (идёт переработка)','개편 중으로 일시 중단','ปิดชั่วคราวเพื่อปรับปรุง'],
     ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは改修中です。今後のバージョンで再開します。','Режим планирования перерабатывается и вернётся в одном из следующих выпусков.','설계도 모드는 개편 중이며 이후 버전에서 다시 제공됩니다.','กำลังปรับปรุงโหมดพิมพ์เขียวและจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
@@ -4096,6 +4227,9 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.tailAnchor':['续写时附上已保存正文的最后 {count} 个字符。','The request includes the last {count} characters of the saved passage.','保存した本文の末尾 {count} 文字を送信します。','В запрос включены последние {count} символов сохранённого текста.','저장한 본문의 마지막 {count}자를 함께 보냅니다.','ส่งอักขระ {count} ตัวท้ายของข้อความที่บันทึกไว้ไปด้วย'],
+    'bp.unsupportedFields':['蓝图第 {row} 行含不支持字段：{fields}','Unsupported fields in blueprint row {row} · {fields}','設計図の {row} 行目に未対応の項目があります · {fields}','Неподдерживаемые поля в строке {row} плана · {fields}','설계도 {row}행에서 지원하지 않는 필드 · {fields}','ช่องที่ไม่รองรับในแถว {row} ของแผนผัง · {fields}'],
+    'bp.invalidFields':['蓝图第 {row} 行字段无效：{fields}','Invalid fields in blueprint row {row} · {fields}','設計図の {row} 行目の項目が無効です · {fields}','Недопустимые поля в строке {row} плана · {fields}','설계도 {row}행의 잘못된 필드 · {fields}','ช่องที่ไม่ถูกต้องในแถว {row} ของแผนผัง · {fields}'],
     'bp.saved':['上次已完成 {count} / {total} 条','Last session · {count} of {total} complete','前回の進捗 · {count} / {total} 件完了','В прошлый раз готово {count} из {total}','지난 진행 · {count} / {total}개 완료','ครั้งก่อนเสร็จแล้ว {count} จาก {total} รายการ'],
     'bp.progress':['已完成 {count} / {total} 条 · 失败 {failed} 条','{count} of {total} complete · {failed} failed','{count} / {total} 件完了 · {failed} 件失敗','Готово {count} из {total} · Ошибок {failed}','{count} / {total}개 완료 · {failed}개 실패','เสร็จแล้ว {count} จาก {total} · ล้มเหลว {failed}'],
     'bp.expand':['扩写目标已固定。原书 {count} 条仅提供索引，不改写原文。','Destination fixed. Only the index of {count} existing entries is used. Their text stays intact.','追加先を固定しています。既存の{count}項目は索引のみを参照し、本文は変更しません。','Книга выбрана. Используется только указатель из {count} статей. Их текст сохранится.','대상 책이 고정되었습니다. 기존 {count}개 항목은 색인만 참조하며 본문은 유지됩니다.','ล็อกหนังสือปลายทางแล้ว ใช้เฉพาะดัชนีของ {count} รายการเดิมและคงข้อความต้นฉบับไว้'],

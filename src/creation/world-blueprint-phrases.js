@@ -3,6 +3,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ['续写蓝图条目','Continue blueprint entry','設計図の項目の続きを書く','Продолжить статью плана','설계도 항목 이어 쓰기','เขียนรายการในแผนผังต่อ'],
+    ['已保留本段正文，可继续续写。','This passage is saved. You can continue writing.','ここまでの本文を保存しました。続けて書けます。','Отрывок сохранён. Можно продолжить работу.','여기까지 저장했어요. 이어서 쓸 수 있어요.','บันทึกข้อความส่วนนี้แล้ว เขียนต่อได้เลย'],
     ['暂未开放（重构中）','Unavailable during redesign','改修のため一時休止中','Временно недоступно (идёт переработка)','개편 중으로 일시 중단','ปิดชั่วคราวเพื่อปรับปรุง'],
     ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは改修中です。今後のバージョンで再開します。','Режим планирования перерабатывается и вернётся в одном из следующих выпусков.','설계도 모드는 개편 중이며 이후 버전에서 다시 제공됩니다.','กำลังปรับปรุงโหมดพิมพ์เขียวและจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
@@ -112,6 +114,9 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.tailAnchor':['续写时附上已保存正文的最后 {count} 个字符。','The request includes the last {count} characters of the saved passage.','保存した本文の末尾 {count} 文字を送信します。','В запрос включены последние {count} символов сохранённого текста.','저장한 본문의 마지막 {count}자를 함께 보냅니다.','ส่งอักขระ {count} ตัวท้ายของข้อความที่บันทึกไว้ไปด้วย'],
+    'bp.unsupportedFields':['蓝图第 {row} 行含不支持字段：{fields}','Unsupported fields in blueprint row {row} · {fields}','設計図の {row} 行目に未対応の項目があります · {fields}','Неподдерживаемые поля в строке {row} плана · {fields}','설계도 {row}행에서 지원하지 않는 필드 · {fields}','ช่องที่ไม่รองรับในแถว {row} ของแผนผัง · {fields}'],
+    'bp.invalidFields':['蓝图第 {row} 行字段无效：{fields}','Invalid fields in blueprint row {row} · {fields}','設計図の {row} 行目の項目が無効です · {fields}','Недопустимые поля в строке {row} плана · {fields}','설계도 {row}행의 잘못된 필드 · {fields}','ช่องที่ไม่ถูกต้องในแถว {row} ของแผนผัง · {fields}'],
     'bp.saved':['上次已完成 {count} / {total} 条','Last session · {count} of {total} complete','前回の進捗 · {count} / {total} 件完了','В прошлый раз готово {count} из {total}','지난 진행 · {count} / {total}개 완료','ครั้งก่อนเสร็จแล้ว {count} จาก {total} รายการ'],
     'bp.progress':['已完成 {count} / {total} 条 · 失败 {failed} 条','{count} of {total} complete · {failed} failed','{count} / {total} 件完了 · {failed} 件失敗','Готово {count} из {total} · Ошибок {failed}','{count} / {total}개 완료 · {failed}개 실패','เสร็จแล้ว {count} จาก {total} · ล้มเหลว {failed}'],
     'bp.expand':['扩写目标已固定。原书 {count} 条仅提供索引，不改写原文。','Destination fixed. Only the index of {count} existing entries is used. Their text stays intact.','追加先を固定しています。既存の{count}項目は索引のみを参照し、本文は変更しません。','Книга выбрана. Используется только указатель из {count} статей. Их текст сохранится.','대상 책이 고정되었습니다. 기존 {count}개 항목은 색인만 참조하며 본문은 유지됩니다.','ล็อกหนังสือปลายทางแล้ว ใช้เฉพาะดัชนีของ {count} รายการเดิมและคงข้อความต้นฉบับไว้'],

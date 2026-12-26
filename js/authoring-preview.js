@@ -4073,21 +4073,43 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         before.plans.forEach((plan,i)=>{plan.draftRevision=draft().plans[i].draftRevision;});
         await commit(before,stamp);
       },
+      async undoAdoption(){
+        const receipt=s.receipt;
+        // Disk authorizations live in the device database, outside the card.
+        for(const op of receipt.operations){
+          if(op.kind==='add' && op.path[0]==='characters')
+            check(!await root.TALibraryDB.workBinding('characters',op.value.id),'新增内容已有后续引用，请先解除关联再撤销。');
+        }
+        check(current() && s.receipt===receipt);
+        await h.undo();
+      },
       async copy(){
         const stamp=fingerprint();
         await fresh(stamp);
-        const brief=s.brief,refs=clone(s.writingSelections);
         const copy=meta.firstCard.delivery.adopted ? root.TAFirstCardDelivery?.copy?.(s,h.lib()) : core().saveAs(h.lib(),draft());
         check(copy,missing);
         if(!meta.firstCard.delivery.adopted)copy.firstCard.budget={maxRequests:3,usedRequests:0,outcomeUnknown:false};
-        if(!await h.open(null,{kind:'character',deferSave:true}))return;
-        const next=h.data();
-        next.modules=['character','world'];next.brief=brief;next.writingSelections=refs;next.profileId=s.profileId;
-        if(meta.firstCard.delivery.adopted){
-          next.project.title=work(copy.plans[0]).name;next.project.renamed=true;
+        const libraryIdentity=root.TALibraryDB.identity(),revision=meta.stamp,batch=copy.batchId;
+        const guard=()=>current() && meta.stamp===revision && stamp===fingerprint();
+        const changes=copy.plans.map(plan=>root.TAStudioDrafts.onUndo(plan)).filter(Boolean);
+        const title=meta.firstCard.delivery.adopted ? work(copy.plans[0]).name :
+          Array.from((s.brief || '').trim().split('\n')[0]).slice(0,48).join('');
+        const row=root.TACreationSessions.create({kind:'character',status:'draft_ready',lastView:'first-card',
+          title,brief:s.brief || '',writingSelections:s.writingSelections || [],modelProfileId:s.profileId ?? '',
+          firstCard:copy.firstCard,drafts:{modules:['character','world'],creationBatchId:batch,
+            plans:changes.length ? [] : copy.plans}});
+        check(guard());
+        try{
+          if(root.TALibraryDB.database()){
+            check(changes.length===2);
+            await root.TAUI.commitLibrary(h.lib(),[],false,changes,{session:{row,expected:null,libraryIdentity,guard,exclusiveBatch:batch}});
+          }else await root.TACreationSessions.save(row,null);
+        }catch(error){
+          // A collision on the new ID must not mark the source as conflicted.
+          if(error.code==='session-conflict')throw Error(conflict);
+          throw error;
         }
-        check(await h.flushPersist()!==false,conflict,'session-conflict');
-        await publish(next,h,copy,h.sessionGuard(next));
+        if(current())check(await h.open(row.id),missing);
       },
     });
   }
@@ -4465,7 +4487,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if(adopted){
         actions.append(node('strong',tr('整套草稿已采纳')));
         if(s.receipt?.bundle && same(s.receipt.bundle.batchId,s.creationBatchId))
-          button(actions,'整组撤销','undo',()=>h.undo());
+          button(actions,'整组撤销','undo',view.undoAdoption);
         if(root.TAFirstCardDelivery?.mount)
           root.TAFirstCardDelivery.mount(host,s,h,view,{node,original,bar,button,fold,tr,act,check,openingLabel},live,actions);
         else button(actions,'去沙盒试聊','playtest',()=>root.NIJANStudio.openPlaytest({kind:'character',id:card.id}),true);

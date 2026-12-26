@@ -76,15 +76,27 @@
   // Only commit closed values on known paths. A malformed token is different
   // from EOF, including inside a member we would otherwise discard.
   type Row = Record<string, unknown>;
+  // Only decode complete JSON escapes. A trailing high surrogate may be
+  // waiting for its second escape; malformed code units elsewhere are errors.
+  function passage(fragment:string):string{
+    const decoded:string=JSON.parse(fragment+'"');
+    const clean=decoded.replace(/[\ud800-\udbff]$/u,'');
+    if(/[\ud800-\udfff]/u.test(clean))return invalid();
+    for(let i=clean.length-1;i>=0;i--)if(/[\n。！？.!?]/.test(clean[i]!))return clean.slice(0,i+1);
+    return clean;
+  }
   function scan(task: string, raw: string, rootKeys?: Set<string>) {
     const world = task === 'create:world', card = task === 'create:character', pair = task === 'pair-review';
     const draft = /^create:(?:status|regex|sections|memory|quick|prompt)$/.test(task);
     const module = world ? 'world' : card ? 'character' : '';
-    const list = world ? 'entries' : pair ? 'suggestions' : task === 'edit' ? 'changes' : '';
-    const body = thoughts(raw).text.trim();
+    const outline=task==='world-blueprint:outline';
+    const field=task==='world-blueprint:entry'?'content':task==='world-blueprint:entry-continue'?'continuation':'';
+    const list = world ? 'entries' : pair ? 'suggestions' : task === 'edit' ? 'changes' : outline ? 'rows' : '';
+    const body = outline || field ? thoughts(raw).text.trimStart() : thoughts(raw).text.trim();
     const bare = body.startsWith('{');
     const openFence = !bare && [...body.matchAll(/\x60{3}|~{3}/g)].length === 1;
-    const text = repair(bare ? body : envelope(body,false,true));
+    const sourceText=bare ? body : envelope(body,false,true);
+    const text=outline || field ? sourceText : repair(sourceText);
     const eof = Symbol(), top: Row = Object.create(null), fields: Row = Object.create(null), items: unknown[] = [];
     let suggestion: Row = Object.create(null), parts: unknown[] = [], partKey = '', incompleteField = '';
     let pos = 0, discarded = 0, wrapped = false, closed = false, foundList = false;
@@ -93,25 +105,34 @@
       if (pos === text.length) throw eof;
       return text[pos]!;
     }
-    function string(): string {
+    let partialString=false;
+    function string(capture=false): string {
       if (peek() !== '"') return invalid();
       const start = pos++;
+      function truncated(end:number):never{
+        if(capture){
+          top[field]=passage(text.slice(start,end));
+          discarded=1;partialString=true;
+        }
+        throw eof;
+      }
       while (pos < text.length) {
         const ch = text[pos++];
         if (ch === '\\') {
-          if (pos === text.length) throw eof;
+          const escape=pos-1;
+          if (pos === text.length) return truncated(escape);
           const escaped = text[pos++]!;
           if (!/["\\\/bfnrtu]/.test(escaped)) return invalid();
           if (escaped === 'u') {
             for (let digit=0; digit<4; digit++) {
-              if (pos === text.length) throw eof;
+              if (pos === text.length) return truncated(escape);
               if (!/[a-f0-9]/i.test(text[pos++]!)) return invalid();
             }
           }
         } else if (ch!.charCodeAt(0) < 32) return invalid();
         else if (ch === '"') return JSON.parse(text.slice(start,pos));
       }
-      throw eof;
+      return truncated(pos);
     }
     function value(depth: number, level = ''): unknown {
       if (depth > 128) return invalid();
@@ -137,6 +158,7 @@
             if (level === 'root') {
               rootKeys?.add(key);
               if (['error','unsure','needs_input','needs-input'].includes(key)) return invalid();
+              if(outline && key!=='rows' || field && key!==field && !(field==='continuation' && key==='done'))return invalid();
             }
             if (card && capture) incompleteField = key;
             if (peek() !== ':') return invalid();
@@ -163,7 +185,8 @@
             parts = [];
             child = 'parts';
           }
-          const member = value(depth+1,child);
+          if(outline && level==='list' && peek()!=='{')return invalid();
+          const member = field && level==='root' && key===field ? string(true) : value(depth+1,child);
           if (child === 'parts') partKey = '';
           if (level === 'parts') parts.push(member);
           else if (level === 'suggestion') suggestion[key] = member;
@@ -205,10 +228,11 @@
       if ([suggestion.changes,suggestion.addEntries].some(list=>Array.isArray(list) && list.length))
         items.push({...suggestion});
     }
-    const payload = world && foundList ? {world:{...source,entries:items}} :
+    const payload = outline && foundList ? {rows:items} : field && typeof top[field]==='string' ? {...top} :
+      world && foundList ? {world:{...source,entries:items}} :
       pair && foundList ? {...top,suggestions:items} : task === 'edit' && foundList ? {changes:items} :
       card ? {character:{...source}} : null;
-    return {payload, discarded, closed, openFence, ...(incompleteField ? {incompleteField} : {})};
+    return {payload, discarded, closed, openFence, ...(partialString ? {partialString:true} : {}), ...(incompleteField ? {incompleteField} : {})};
   }
   const inspect = (task: string, raw: string) => scan(task,raw);
 
@@ -239,20 +263,7 @@
       else if (markers.length===1 && last[0]===opener[1] && prose(body.slice(last.index!+3)))
         tail=body.slice(0,last.index).replace(/\r?\n[ \t]*$/,'');
     }
-    const n = Math.min(prefix.length,tail.length);
-    if (!n) return prefix + tail;
-    const pattern = Array.from(tail.slice(0,n)), failure = new Uint32Array(pattern.length);
-    let matched = 0;
-    for (let i = 1; i < pattern.length; i++) {
-      while (matched && pattern[matched] !== pattern[i]) matched = failure[matched-1]!;
-      if (pattern[matched] === pattern[i]) matched++;
-      failure[i] = matched;
-    }
-    matched = 0;
-    for (const ch of prefix.slice(-n)) {
-      while (matched && pattern[matched] !== ch) matched = failure[matched-1]!;
-      if (pattern[matched] === ch) matched++;
-    }
+    if (!prefix || !tail) return prefix + tail;
     let joined = prefix + tail;
     const fenced=/\x60{3}|~{3}/.test(prefix) && !prefix.trimStart().startsWith('{');
     function completed(value:string) {
@@ -266,7 +277,7 @@
       parse(value);
       return value;
     }
-    const echo = pattern.slice(0,matched).join('');
+    const echo=overlap(prefix,tail),matched=Array.from(echo).length;
     if (/[^\s}\]]/.test(echo) && (matched >= 2 || /[",:]/.test(echo))) {
       const alternate = prefix + tail.slice(echo.length);
       // Short repetitions can be authored text, including two adjacent emoji
@@ -285,5 +296,22 @@
     }
     return joined;
   }
-  Object.assign(globalThis,{TAJsonRecovery:{parse,thoughts,inspect,join}});
+  function overlap(prefix:string,tail:string){
+    const n=Math.min(prefix.length,tail.length);
+    if(!n)return '';
+    const pattern=Array.from(tail.slice(0,n)),failure=new Uint32Array(pattern.length);
+    let matched=0;
+    for(let i=1;i<pattern.length;i++){
+      while(matched && pattern[matched]!==pattern[i])matched=failure[matched-1]!;
+      if(pattern[matched]===pattern[i])matched++;
+      failure[i]=matched;
+    }
+    matched=0;
+    for(const ch of prefix.slice(-n)){
+      while(matched && pattern[matched]!==ch)matched=failure[matched-1]!;
+      if(pattern[matched]===ch)matched++;
+    }
+    return pattern.slice(0,matched).join('');
+  }
+  Object.assign(globalThis,{TAJsonRecovery:{parse,thoughts,inspect,join,overlap}});
 })();

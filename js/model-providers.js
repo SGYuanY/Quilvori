@@ -507,7 +507,7 @@ var TAModelProviders;
     }
     TAModelProviders.catalogPage = catalogPage;
     function isLongTask(task) {
-        return !!task && (task.startsWith('create:') || ['edit', 'pair-review', 'extract:lore'].includes(task));
+        return !!task && (task.startsWith('create:') || ['edit', 'pair-review', 'extract:lore', 'world-blueprint:entry-continue'].includes(task));
     }
     TAModelProviders.isLongTask = isLongTask;
     function piece(value) {
@@ -563,7 +563,7 @@ var TAModelProviders;
     TAModelProviders.geminiInput = geminiInput;
     function cachePlan(messages, protocol, config, record, prefix, continuation = false) {
         const scene = continuation ? 'continuation' : record.task;
-        const reusable = ['playtest', 'pair-review', 'edit', 'discuss', 'continuation', 'world-blueprint'].includes(scene) ||
+        const reusable = ['playtest', 'pair-review', 'pair-review:plan', 'edit', 'discuss', 'continuation', 'world-blueprint', 'world-blueprint:entry-continue'].includes(scene) ||
             record.task.startsWith('create:') || record.task.startsWith('copilot:');
         let anchor = prefix ? 1 : -1, text = prefix?.staticPart || '';
         if (scene === 'playtest') {
@@ -655,6 +655,14 @@ var TAModelProviders;
     TAModelProviders.thinkingFallback = '当前模型无法使用扩展思考，已关闭思考继续。';
     TAModelProviders.claudeTemperature = (config) => Math.max(0, Math.min(1, config.temperature));
     const budgetTable = new Map(Object.entries({ minimal: 1024, low: 1024, medium: 2048, high: 4096, xhigh: 4096, max: 4096 }));
+    function claudeThinking(task, effort, cap) {
+        const budget = budgetTable.get(effort) || 0;
+        const reserve = cap >= budget + 2048 ? 2048 : 1024;
+        const room = isLongTask(task) || task === 'world-blueprint' || task.startsWith('world-blueprint:') || task === 'pair-review:plan'
+            ? Math.floor(cap / 4) : Math.max(1024, cap - reserve);
+        return cap > 1024 && room >= 1024 ? Math.min(budget, room) : 0;
+    }
+    TAModelProviders.claudeThinking = claudeThinking;
     const geminiLiterarySafety = [
         { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
         { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
@@ -671,7 +679,7 @@ var TAModelProviders;
         const thinking = effort !== 'none';
         const floor = task === 'create:character' || task === 'create:world' || task === 'pair-review' || task === 'extract:lore'
             ? (thinking ? 16384 : 8192)
-            : long || task === 'review' || task === 'linked-review' || task === 'status:design' || task === 'copilot:revise' ||
+            : long || task === 'pair-review:plan' || task === 'review' || task === 'linked-review' || task === 'status:design' || task === 'copilot:revise' ||
                 task.startsWith('organize') || task.startsWith('vision:')
                 ? (thinking ? 8192 : 4096)
                 : 4096;
@@ -698,14 +706,14 @@ var TAModelProviders;
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
             const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget ? budget + 4096 : 4096);
-            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
-                implicitLimit(target, windowSize);
+            const maxTokens = record.task === 'pair-review:plan' ? limit :
+                Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
+                    implicitLimit(target, windowSize);
             const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
-            const reserve = maxTokens >= budget + 2048 ? 2048 : 1024;
-            const room = long ? Math.floor(maxTokens / 4) : Math.max(1024, maxTokens - reserve);
-            if (budget && maxTokens > 1024 && room >= 1024)
-                body.thinking = { type: 'enabled', budget_tokens: Math.min(budget, room) };
+            const tokens = claudeThinking(record.task, effort, maxTokens);
+            if (tokens)
+                body.thinking = { type: 'enabled', budget_tokens: tokens };
             else {
                 body.temperature = TAModelProviders.claudeTemperature(config);
                 if (budget)
@@ -1475,6 +1483,7 @@ var TAModelProviders;
         }
         return Math.ceil(units);
     }
+    TAModelProviders.estimatePayload = estimatePayload;
     // Only replace native image blocks, never a similar-looking string in
     // authored text. The wire object and the payload sent to the provider stay intact.
     function estimateInput({ body, payload, protocol }) {
@@ -1513,14 +1522,49 @@ var TAModelProviders;
         return estimatePayload(envelope) + count * 1600;
     }
     const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    const scopedTask = (task) => task.startsWith('first-card:') || task.startsWith('world-blueprint:') || task === 'pair-review:plan';
+    function effortReserve(task, effort) {
+        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
+        const tokens = Object.hasOwn(reserves, effort) ? reserves[effort] : scopedTask(task) ? 1024 : 512;
+        return task === 'test' ? Math.min(tokens, 512) : tokens;
+    }
+    function textTarget(cap, thinking) {
+        return Math.max(1, Math.floor((cap - Math.min(thinking, Math.floor(cap / 2))) * .65));
+    }
+    TAModelProviders.textTarget = textTarget;
+    // This estimates the target *text*, not the wire completion cap. Keep the
+    // actual cap for preflight, including the provider's reasoning allowance.
+    function safeOutputBudget(request) {
+        const { task = '', protocol, config, capabilities } = request;
+        const manual = positive(config?.maxOutputTokens), model = positive(capabilities?.maxTokens);
+        const limit = manual || model || 16384, observed = positive(request.observedOutputCap);
+        const source = observed && observed < limit ? 'observed' :
+            manual ? 'manual' : model ? 'model' : 'conservative';
+        const effectiveMaxOutput = Math.min(limit, observed || Infinity);
+        const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
+        const thinkingReserve = protocol === 'anthropic' ? TAModelProviders.claudeThinking(task, effort, effectiveMaxOutput) :
+            Math.min(effortReserve(task, effort), Math.floor(effectiveMaxOutput / 2));
+        const safeOutputTokens = Math.max(2048, textTarget(effectiveMaxOutput, thinkingReserve));
+        return { effectiveMaxOutput, thinkingReserve, safeOutputTokens, source };
+    }
+    TAModelProviders.safeOutputBudget = safeOutputBudget;
     function outlineBatch(count, unknown = false) {
         return unknown ? Math.min(count, 3) : Math.floor(count / 2);
     }
     TAModelProviders.outlineBatch = outlineBatch;
+    function outlineAllowance(count) { return 512 + 640 * Math.min(12, count); }
+    TAModelProviders.outlineAllowance = outlineAllowance;
     function fewerPriorEntries(entries) {
         return entries.slice(Math.ceil(entries.length / 2));
     }
     TAModelProviders.fewerPriorEntries = fewerPriorEntries;
+    function smallerEntryLimit(report) {
+        if (report.fits || report.remainingTokens === null || report.remainingTokens >= 0)
+            return;
+        const limit = report.reservedTokens + report.remainingTokens;
+        return limit >= 4096 ? limit : undefined;
+    }
+    TAModelProviders.smallerEntryLimit = smallerEntryLimit;
     function checkRequestBudget(request) {
         const { body, protocol, task = '', config, capabilities = {}, measuredInputTokens, previousOutputCap } = request;
         const measured = Number.isSafeInteger(measuredInputTokens) && Number(measuredInputTokens) >= 0;
@@ -1530,15 +1574,13 @@ var TAModelProviders;
         const generation = body.generationConfig;
         const outputCap = positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
             body.max_completion_tokens ?? body.max_tokens);
-        const scoped = task.startsWith('first-card:') || task.startsWith('world-blueprint:');
+        const scoped = scopedTask(task);
         const outputCapOmitted = !outputCap && (scoped || !!previousOutputCap);
         const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
-        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
-        const effortReserve = reserves[effort] ?? (scoped ? 1024 : 512);
         const thinking = protocol === 'anthropic' ? positive(body.thinking?.budget_tokens) :
-            task === 'test' ? Math.min(effortReserve, 512) : effortReserve;
-        const minimum = task === 'first-card:draft' || task === 'world-blueprint:entry' ? 4096 :
-            task === 'first-card:brief' || task === 'world-blueprint:outline' ? 1536 : task === 'test' ? 256 : 1024;
+            effortReserve(task, effort);
+        const minimum = ['first-card:draft', 'world-blueprint:entry', 'world-blueprint:entry-continue'].includes(task) ? 4096 :
+            ['first-card:brief', 'world-blueprint:outline', 'pair-review:plan'].includes(task) ? 1536 : task === 'test' ? 256 : 1024;
         // A provider's explicit completion cap covers reasoning too. After a
         // downgrade keep at least the original allowance and the task minimum.
         const reservedTokens = outputCap || Math.max(positive(previousOutputCap), minimum + thinking);
