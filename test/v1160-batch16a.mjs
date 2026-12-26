@@ -674,6 +674,164 @@ test('D a truncated polish never replaces the draft, and a manual or locked vers
   assert.equal(requests.length,4);
 });
 
+const largeProfile={...config,contextWindow:128000,maxOutputTokens:65536,reasoningEffort:'medium'};
+test('16A R1-1 local completion caps cannot lower a profile or block its next outline',async()=>{
+  const {model,answers,requests,lib,bp,storage}=fixture(largeProfile);
+  const short={...entryInput,current:{...entryInput.current,length:'short'}};
+  for(const [task,input,cap,usage] of [
+    ['first-card:brief',{idea:'Ferry'},2048,2048],[entryTask,short,4096,4096],
+    [entryTask,short,4096,Math.floor(4096*.9)],[entryTask,entryInput,8192,undefined],
+  ]){
+    answers.push(chat('{"content":"Cut','length',usage));
+    await assert.rejects(model.runTask(task,input),{code:'incomplete-output'});
+    assert.equal(requests.at(-1).max_completion_tokens,cap);
+    assert.equal(model.observedOutputLimit(),0);
+    assert.equal(model.outputBudget('pair-review').source,'manual');
+    assert.equal(model.outputBudget('pair-review').effectiveMaxOutput,65536);
+  }
+  const p=bp.project({rows:[spec('One')]});
+  answers.push(chat({rows:[spec('New')]}));
+  await bp.outline(p,lib);
+  assert.equal(p.rows[0].comment,'New');
+  assert.equal(storage.get('nijan-model'),JSON.stringify(largeProfile));
+});
+test('16A R1-1 distinguish local caps from catalog, default and Claude long-task ceilings',async()=>{
+  const catalog={active:'main',profiles:[{id:'main',name:'Main',config,models:[{id:config.model,maxTokens:65536}]}]};
+  for(const [profile,source] of [[catalog,'model'],[config,'conservative']]){
+    const {model,answers}=fixture(profile);
+    answers.push(chat('{"content":"Cut','length',8192));
+    await assert.rejects(model.runTask(entryTask,entryInput),{code:'incomplete-output'});
+    assert.equal(model.observedOutputLimit(),0);
+    assert.equal(model.outputBudget('pair-review').source,source);
+  }
+  const {model,requests,answers}=fixture({...largeProfile,protocol:'anthropic',maxOutputTokens:100000});
+  answers.push({content:[{type:'text',text:'{"character":{"name":"Cut'}],stop_reason:'max_tokens',usage:{output_tokens:65536}});
+  await assert.rejects(model.runTask('create:character',{brief:'Harbor'}),{code:'incomplete-output'});
+  assert.equal(requests[0].max_tokens,65536);
+  assert.equal(model.observedOutputLimit(),65536);
+});
+test('16A R1-1 a full-cap stream without usage counts both visible output and reasoning',async()=>{
+  const {app,model,providers,requests}=fixture(largeProfile);
+  const content='{"character":{"name":"雾港',reasoning_content='思考'.repeat(5000);
+  app.fetch=async(_url,{body})=>{
+    requests.push(JSON.parse(body));
+    const frames=[{choices:[{delta:{reasoning_content}}]},{choices:[{delta:{content},finish_reason:'length'}]}];
+    return new Response(frames.map(f=>'data: '+JSON.stringify(f)+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+  };
+  await assert.rejects(model.runTask('create:character',{brief:'Harbor'}),{code:'incomplete-output'});
+  assert.equal(requests[0].max_completion_tokens,65536);
+  assert.equal(model.observedOutputLimit(),providers.estimatePayload(content+'\n'+reasoning_content));
+});
+test('16A R1-1 use the last wire cap after a compatibility retry, and keep genuine early stops',async()=>{
+  const {app,model,answers,requests}=fixture(largeProfile);
+  answers.push(chat('{"content":"Cut','length',4096));
+  await assert.rejects(model.runTask(entryTask,entryInput,{blueprintOutputLimit:6500}),{code:'incomplete-output'});
+  assert.equal(requests[0].max_completion_tokens,6500);
+  assert.equal(model.observedOutputLimit(),4096);
+  answers.push(chat('{"content":"Cut','length',8192));
+  await assert.rejects(model.runTask(entryTask,entryInput),{code:'incomplete-output'});
+  assert.equal(model.observedOutputLimit(),4096,'a later local stop must not displace the measured gateway cap');
+  const fetch=app.fetch;
+  app.fetch=async(_url,{body})=>{
+    requests.push(JSON.parse(body));app.fetch=fetch;
+    return Response.json({error:{message:'unsupported max_completion_tokens'}},{status:400});
+  };
+  answers.push(chat('{"content":"Cut','length',8192));
+  await assert.rejects(model.runTask(entryTask,entryInput),{code:'incomplete-output'});
+  assert.equal(requests.at(-2).max_completion_tokens,8192);
+  assert.equal(Object.hasOwn(requests.at(-1),'max_completion_tokens'),false);
+  assert.equal(model.observedOutputLimit(),8192);
+});
+test('16A R1-2 outline compares total completion and text budgets separately, down to one slot',async()=>{
+  for(const [cap,count,perPage] of [[2048,1,1],[2048,12,1],[3072,2,2],[1024,1,1]]){
+    const {bp,lib,requests,answers}=fixture({...largeProfile,maxOutputTokens:cap});
+    const rows=Array.from({length:count},(_,i)=>spec('Old '+i)),p=bp.project({rows});
+    const updated=rows.map((_,i)=>spec('New '+i));
+    for(let offset=0;offset<count;offset+=perPage)answers.push(chat({rows:updated.slice(offset,offset+perPage)}));
+    await bp.outline(p,lib);
+    assert.equal(requests.length,count/perPage);
+    for(const [i,req] of requests.entries()){
+      const {current}=JSON.parse(req.messages[1].content);
+      assert.deepEqual([current.offset,current.count],[i*perPage,perPage]);
+      assert.equal(req.max_completion_tokens,Math.min(cap,512+640*perPage));
+    }
+    assert.deepEqual(plain(p.rows.map(r=>r.comment)),updated.map(r=>r.comment));
+  }
+  const {bp,lib,requests}=fixture({...largeProfile,maxOutputTokens:2048,contextWindow:2048});
+  const p=bp.project({overview:'海'.repeat(2000),rows:[spec('Kept')]}),before=plain(p);
+  await assert.rejects(bp.outline(p,lib),{code:'blueprint-budget'});
+  assert.equal(requests.length,0);assert.deepEqual(plain(p),before);
+});
+test('16A R1-2 a measured ceiling below the one-slot minimum blocks even a roomy outline',async()=>{
+  const {bp,lib,model,answers,requests}=fixture(largeProfile);
+  answers.push(chat('{"content":"Cut','length',1023));
+  await assert.rejects(model.runTask(entryTask,entryInput),{code:'incomplete-output'});
+  assert.equal(model.observedOutputLimit(),1023);
+  const p=bp.project({rows:[spec('Kept')]}),before=plain(p);
+  await assert.rejects(bp.outline(p,lib),{code:'blueprint-budget'});
+  assert.equal(requests.length,1);assert.deepEqual(plain(p),before);
+});
+test('16A R1-3 resumed polish carries the masked full draft across repeated cuts and history eviction',async()=>{
+  const {app,bp,lib,requests,answers,model,last}=fixture(largeProfile);
+  const secret='PINNED LOCAL ONLY',draft='FIRST_HALF. '+secret+' SECOND_HALF.';
+  const doc={...app.TAWritingReferences.fromText('Pinned',secret),id:0,edition:'test'};
+  const p=bp.project({relayEnabled:true,materials:[bp.selectDocument(doc,'verbatim')],rows:[{...spec('Pier'),id:0}]});
+  const q=bp.queue(p,()=>lib,()=>bp.save(p));
+  answers.push(chat({content:draft}),chat('{"content":"Polished. Cut','length',8192));
+  await q.run();
+  const masked='FIRST_HALF. [[QV_PIN:1]] SECOND_HALF.';
+  assert.equal(last().recovery.context.current.draft,masked);
+  assert.equal(p.rows[0].draft,draft);
+  answers.push(chat({continuation:' More.',done:false}));
+  await q.continueEntry('0');
+  assert.equal(p.rows[0].pendingText.partialContent,'Polished. More.');
+  assert.equal(last().recovery.context.current.draft,masked);
+  model.clearHistory();
+  const restored=bp.load();
+  answers.push(chat({continuation:' End.',done:true}));
+  await bp.queue(restored,()=>lib).continueEntry(0);
+  assert.equal(restored.rows[0].content,'Polished. More. End.');
+  assert.equal(restored.rows[0].draft,draft);
+  assert.equal(requests.length,4);
+  for(const [i,anchor] of ['Polished.','Polished. More.'].entries()){
+    const {messages}=requests[i+2],sent=JSON.parse(messages[1].content);
+    assert.equal(sent.current.stage,'polish');assert.equal(sent.current.draft,masked);
+    assert.equal(sent.tailAnchor,anchor);assert.doesNotMatch(messages[1].content,/PINNED LOCAL ONLY/);
+    assert.match(messages[0].content,/current\.draft/);
+  }
+  assert.equal(bp.continuationInput({current:{stage:'draft',draft:'unused'}},'Tail.').current.draft,undefined);
+});
+test('16A R1-4 pausing the last enabled in-flight batch publishes completion without another resume',async()=>{
+  const f=reviewFixture(),{batch,ctx}=f,states=[];
+  const {groups}=batch.planPairBatches(ctx,plan(group('Last',['description']),group('Skipped',['scenario'])),4096);
+  let finish;
+  const runner=batch.createPairBatchRunner({manuscripts:ctx,groups,onChange:s=>states.push(s),
+    runBatch:input=>new Promise(resolve=>{finish=()=>resolve(draftBatch(f,input));})});
+  runner.toggleGroup(groups[1].id,false);
+  const job=runner.confirmAndStart();await Promise.resolve();
+  assert.equal(runner.groups[0].status,'running');
+  runner.pause();assert.equal(runner.status,'paused');
+  finish();await job;
+  assert.equal(runner.status,'completed');assert.equal(states.at(-1).status,'completed');
+  assert.equal(states.filter(s=>s.status==='completed').length,1);
+  assert.equal(states.at(-1).reviewed.operations.length,1);assert.equal(runner.groups[1].status,'pending');
+});
+test('16A R1-5 a standalone world binding prevents first-card bundle undo even when the character is unbound',async()=>{
+  const {app,host,click,notice}=await wizard(true);
+  const checked=[];let undos=0;
+  host.undo=async()=>{undos++;};
+  app.TALibraryDB.workBinding=async(kind,id)=>{
+    checked.push([kind,id]);
+    return kind==='worldBooks'?{target:'worldSync'}:null;
+  };
+  await click('undo');
+  assert.equal(undos,0);assert.match(notice().textContent,/后续引用/);
+  assert.ok(checked.some(([kind,id])=>kind==='worldBooks' && app.TAStore.sameId(id,host.lib().worldBooks[0].id)));
+  app.TALibraryDB.workBinding=async()=>null;
+  await click('undo');assert.equal(undos,1);
+});
+
 test('C literal quote locks survive editing the same field and selected-entry batches never read siblings',()=>{
   const {lib,pair,ai,batch,ctx,card,book}=reviewFixture();
   const locked={...ctx,lockedQuotes:[{slot:'description',text:'West gate.'},{slot:'entries[0].content',text:'High tide.'}]};

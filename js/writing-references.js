@@ -3466,6 +3466,9 @@
         requireValue(filled(partialContent) && object(context.current));
         const { card, reference, current } = context;
         const slot = Object.fromEntries([...specFields, 'slot', 'instruction', 'stage'].filter(k => Object.hasOwn(current, k)).map(k => [k, current[k]]));
+        // Keep the same masked draft used for the original polish request.
+        if (current.stage === 'polish' && text(current.draft))
+            slot.draft = current.draft;
         return { ...(card ? { card } : {}), reference, current: slot, tailAnchor: Array.from(partialContent.slice(-1600)).slice(-800).join('') };
     }
     function mergeContinuation(partialContent, raw) {
@@ -3612,10 +3615,9 @@
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
             const output = model.outputBudget?.(task, p.profileId);
-            const limit = output ? Math.min(output.safeOutputTokens, output.effectiveMaxOutput - output.thinkingReserve) : Infinity;
             for (;;) {
                 const report = model.inspectRequestBudget?.(task, input, { profileId: p.profileId });
-                if ((!report || report.fits) && (!output || app.TAModelProviders.outlineAllowance(current.count) <= limit))
+                if ((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count, output)))
                     break;
                 if (current.count === 1)
                     throw budgetError(report && !report.fits ? report.reason : undefined);

@@ -4075,10 +4075,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       },
       async undoAdoption(){
         const receipt=s.receipt;
-        // Disk authorizations live in the device database, outside the card.
+        // Both the card and its book can have independent device bindings.
         for(const op of receipt.operations){
-          if(op.kind==='add' && op.path[0]==='characters')
-            check(!await root.TALibraryDB.workBinding('characters',op.value.id),'新增内容已有后续引用，请先解除关联再撤销。');
+          if(op.kind==='add' && ['characters','worldBooks'].includes(op.path[0]))
+            check(!await root.TALibraryDB.workBinding(op.path[0],op.value.id),'新增内容已有后续引用，请先解除关联再撤销。');
         }
         check(current() && s.receipt===receipt);
         await h.undo();

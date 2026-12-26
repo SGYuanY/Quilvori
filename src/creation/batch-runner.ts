@@ -122,6 +122,7 @@
 
   type Status='awaiting_confirm'|'running'|'paused'|'stopped'|'failed'|'completed';
   type Item=Group & {enabled:boolean;status:'pending'|'running'|'completed'|'failed';summary?:string;error?:string};
+  const pending=(group:Item)=>group.enabled && group.status==='pending';
   type Snapshot={version:1;profileId:string;revision:string;status:Status;groups:Item[];reviewed:Reviewed|null};
   type BatchInput=Manuscripts & {intent:'revise';batch:{title:string;rationale:string;safeOutputTokens:number};
     previousBatches:{title:string;summary:string}[]};
@@ -202,12 +203,12 @@
       check(saved.status!=='completed' || next.every(g=>!g.enabled || g.status==='completed'));
       groups=next;reviewed=saved.reviewed;
       status=saved.status==='awaiting_confirm' || saved.status==='stopped' ? saved.status : failed.length?'failed':
-        next.some(g=>g.enabled && g.status==='pending')?'paused':'completed';
+        next.some(pending)?'paused':'completed';
       emit();
     }
     async function execute(){
       while(status==='running'){
-        const group=groups.find(g=>g.enabled && g.status==='pending');
+        const group=groups.find(pending);
         if(!group){status='completed';emit();return;}
         controller=new AbortController();
         const {signal}=controller;
@@ -227,6 +228,7 @@
           const summary=Array.from(fresh.result.summary.split(/[\r\n。！？.!?]/u,1)[0] ?? '').slice(0,160).join('');
           reviewed=safe;group.summary=summary;
           group.status='completed';
+          if(!groups.some(pending))status='completed';
         }catch(error){
           if(signal.aborted)return;
           group.status='failed';status='failed';

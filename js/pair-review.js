@@ -1251,6 +1251,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         }
         return { summary: plan.summary, groups, filtered };
     }
+    const pending = (group) => group.enabled && group.status === 'pending';
     // Only the projected plan, never the request, error object, connection or
     // original raw reply, crosses the checkpoint boundary.
     function portable(value) {
@@ -1337,12 +1338,12 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
             groups = next;
             reviewed = saved.reviewed;
             status = saved.status === 'awaiting_confirm' || saved.status === 'stopped' ? saved.status : failed.length ? 'failed' :
-                next.some(g => g.enabled && g.status === 'pending') ? 'paused' : 'completed';
+                next.some(pending) ? 'paused' : 'completed';
             emit();
         }
         async function execute() {
             while (status === 'running') {
-                const group = groups.find(g => g.enabled && g.status === 'pending');
+                const group = groups.find(pending);
                 if (!group) {
                     status = 'completed';
                     emit();
@@ -1370,6 +1371,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
                     reviewed = safe;
                     group.summary = summary;
                     group.status = 'completed';
+                    if (!groups.some(pending))
+                        status = 'completed';
                 }
                 catch (error) {
                     if (signal.aborted)

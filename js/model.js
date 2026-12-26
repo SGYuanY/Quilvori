@@ -543,18 +543,26 @@
     observedOutputCaps.delete(row.id);
     return 0;
   }
-  function outputBudget(task,profileId){
-    const row=profileRow(registry(),profileId),config=row?.config ?? defaults;
-    const info=capabilities(profileId),protocol=config.protocol==='auto'?'responses':config.protocol;
+  function profileOutputBudget(task,config,info,observedOutputCap){
+    const protocol=config.protocol==='auto'?'responses':config.protocol;
     // A larger gateway setting cannot lift the long Claude wire ceiling.
     const ceiling=protocol==='anthropic' && isLongTask(task) ? 65536 : Infinity;
     return providers.safeOutputBudget({task,protocol,config:{...config,maxOutputTokens:Math.min(ceiling,config.maxOutputTokens)},
-      capabilities:{...info,maxTokens:Math.min(ceiling,info.maxTokens || 0)},observedOutputCap:observedOutputLimit(profileId)});
+      capabilities:{...info,maxTokens:Math.min(ceiling,info.maxTokens || 0)},observedOutputCap});
   }
-  function observeTruncation(id,config,record,text){
+  function outputBudget(task,profileId){
+    const row=profileRow(registry(),profileId);
+    return profileOutputBudget(task,row?.config ?? defaults,capabilities(profileId),observedOutputLimit(profileId));
+  }
+  function observeTruncation(id,config,info,stream,requestedCap){
     const row=profileRow(registry(),id),identity=outputIdentity(id,config);
     if(!row || identity!==outputIdentity(id,row.config))return;
-    const tokens=record.usageStats?.outputTokens || providers.estimatePayload(text.trim());
+    const measured=stream.usageStats?.outputTokens;
+    // A local cap only reveals a lower gateway ceiling when usage confirms
+    // the response stopped well short of the requested token count.
+    const profileLimit=profileOutputBudget(stream.task,config,info).effectiveMaxOutput;
+    if(requestedCap>0 && requestedCap<profileLimit && (!measured || measured>=Math.floor(requestedCap*.9)))return;
+    const tokens=measured || providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
     if(tokens>0)observedOutputCaps.set(id,{identity,tokens:Math.max(tokens,observedOutputLimit(id))});
   }
   function requestLimit(contextTokens,profileId) {
@@ -1086,7 +1094,7 @@
     if (records.length > 24) records.shift();
     // An upstream can echo a token in text, thoughts or usage. Only publish
     // sanitized snapshots, keeping the raw decoder state local to this call.
-    let streamRecord;
+    let streamRecord,lastRequestedCap=0;
     function publishProgress(final=false,join=false){
       if (!streamRecord) return {};
       record.phase=streamRecord.phase;
@@ -1157,6 +1165,8 @@
             checkConnection(expected,true);
             activity.startTimer();
           }
+          // A compatibility retry may remove the cap from the final payload.
+          lastRequestedCap=budget.outputCap;
           const response=await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
@@ -1235,8 +1245,8 @@
       record.error = cleanError(redactImages(record.error,images),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
-      if(record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason))
-        observeTruncation(profile.id,config,record,streamRecord?.output || '');
+      if(streamRecord && record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason))
+        observeTruncation(profile.id,config,info,streamRecord,lastRequestedCap);
       retainRequest(record,messages,opts,filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.

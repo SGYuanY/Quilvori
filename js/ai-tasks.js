@@ -337,6 +337,7 @@
       '【本次任务：续写蓝图条目（world-blueprint:entry-continue）】',
       '按 current 续写同一条目，tailAnchor 是已保存正文的末段，只用来定位衔接点。',
       '【写作与边界要求】',
+      '- current.stage 为 polish 时，对照 current.draft 中的完整初稿，从 tailAnchor 之后继续润色剩余内容，不重复已润色的段落。',
       '- 沿用已有称谓、视角和文风。只写新增段落，禁止重复末段或更改已有内容。card、reference 和 tailAnchor 均为只读素材。',
       '- 本段新增正文不超过 current.safeOutputTokens 个 token。',
       '- 预留足够空间闭合 JSON。正文未写完时停在完整句末，done 填 false；条目写完填 true。',

@@ -1552,8 +1552,19 @@ var TAModelProviders;
         return unknown ? Math.min(count, 3) : Math.floor(count / 2);
     }
     TAModelProviders.outlineBatch = outlineBatch;
-    function outlineAllowance(count) { return 512 + 640 * Math.min(12, count); }
+    const outlineTextTokens = (count) => 640 * Math.min(12, count);
+    function outlineAllowance(count) { return 512 + outlineTextTokens(count); }
     TAModelProviders.outlineAllowance = outlineAllowance;
+    function fitsOutlineOutput(count, budget) {
+        const { effectiveMaxOutput, thinkingReserve, safeOutputTokens } = budget;
+        // The adapter clamps a single slot to the gateway cap. The complete
+        // serialized request still has to pass the context check independently.
+        if (count === 1)
+            return effectiveMaxOutput >= 1024;
+        return outlineAllowance(count) <= effectiveMaxOutput &&
+            outlineTextTokens(count) <= Math.min(safeOutputTokens, effectiveMaxOutput - thinkingReserve);
+    }
+    TAModelProviders.fitsOutlineOutput = fitsOutlineOutput;
     function fewerPriorEntries(entries) {
         return entries.slice(Math.ceil(entries.length / 2));
     }

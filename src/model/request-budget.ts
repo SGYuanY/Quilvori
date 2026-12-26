@@ -76,7 +76,17 @@ namespace TAModelProviders {
   export function outlineBatch(count:number,unknown=false){
     return unknown ? Math.min(count,3) : Math.floor(count/2);
   }
-  export function outlineAllowance(count:number){return 512+640*Math.min(12,count);}
+  const outlineTextTokens=(count:number)=>640*Math.min(12,count);
+  export function outlineAllowance(count:number){return 512+outlineTextTokens(count);}
+  export function fitsOutlineOutput(count:number,budget:Pick<ReturnType<typeof safeOutputBudget>,
+      'effectiveMaxOutput'|'thinkingReserve'|'safeOutputTokens'>){
+    const {effectiveMaxOutput,thinkingReserve,safeOutputTokens}=budget;
+    // The adapter clamps a single slot to the gateway cap. The complete
+    // serialized request still has to pass the context check independently.
+    if(count===1)return effectiveMaxOutput>=1024;
+    return outlineAllowance(count)<=effectiveMaxOutput &&
+      outlineTextTokens(count)<=Math.min(safeOutputTokens,effectiveMaxOutput-thinkingReserve);
+  }
   export function fewerPriorEntries<T>(entries:T[]){
     return entries.slice(Math.ceil(entries.length/2));
   }
