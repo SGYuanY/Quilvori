@@ -149,12 +149,13 @@
       if(book.entries.length)entryOptions(panel,book,scope.entryIds,true,busy,changed);
     }
   }
-  function controls(host,p,lib,{persist,refresh,request,onSelection},busy){
+  function controls(host,p,lib,{persist,refresh,request,onSelection,batches},busy){
     const card=store().byId(lib.characters,p.cardId),book=store().byId(lib.worldBooks,p.bookId);
     const cardPick=workPicker('pair.card',lib.characters,p.cardId,'pairCard');
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
     cardPick.select.disabled=bookPick.select.disabled=busy;
     const changed=()=>{
+      delete p.batch;
       p.lockPage={};p.lockSearch='';p.writeScope=null;p.scopeOpen=false;
       onSelection?.(p);persist();refresh();
     };
@@ -171,7 +172,7 @@
     root.TACanonLintPanel.mountBrake(host,()=>({card:store().byId(ui().state.lib.characters,p.cardId),
       book:store().byId(ui().state.lib.worldBooks,p.bookId)}),busy);
     const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
-      p.profileId=id;persist();root.NIJANStudio.paintConnection();
+      p.profileId=id;persist();root.NIJANStudio.paintConnection();budgetHint?.();
     }});
     picker.dataset.studioRequest='';host.append(picker);
     cardPick.select.onchange=()=>{
@@ -198,7 +199,7 @@
       if(card && !store().sameId(linkedBook(lib,card)?.id,book.id))host.append(node('p',tr('pair.independent'),'help'));
     }
     const note=authored('textarea');note.dataset.pairNote='';note.value=p.note;
-    note.rows=2;note.placeholder=tr('pair.noteHint');note.oninput=()=>{p.note=note.value;persist();};
+    note.rows=2;note.placeholder=tr('pair.noteHint');note.oninput=()=>{p.note=note.value;persist();budgetHint?.();};
     const advice=button(tr('pair.advice')),revise=button(tr('pair.revise'),'btn btn-primary');
     const clarify=button(tr('先核对理解'));clarify.dataset.pairAction='clarify';
     clarify.onclick=()=>request('clarify');
@@ -208,7 +209,9 @@
       count.textContent=tr('pair.count',{count:n,total});
       clarify.disabled=advice.disabled=busy || (!card && !book) || (p.entries!==null && !n);
       const scope=p.writeScope;
-      revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries);
+      revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries) ||
+        !!p.batch && !['completed','stopped'].includes(p.batch.snapshot?.status);
+      budgetHint?.();
     }
     const updateRange=()=>{update();refreshRetries();};
     if(book && p.entries!==null)entryOptions(host,book,p.entries,false,busy,()=>{persist();updateRange();});
@@ -218,7 +221,9 @@
     advice.onclick=()=>request('advice');revise.onclick=()=>request('revise');
     actions.append(revise,advice,clarify);
     if(busy){const stop=button(tr('停止'));stop.dataset.pairStop='';actions.append(stop);}
-    host.append(field('pair.note',note),actions);update();
+    host.append(field('pair.note',note));
+    const budgetHint=batches && root.TAPairBatchPanel.controls(host,p,lib,batches);
+    host.append(actions);update();
   }
   function targetLabel(kind){return tr({character:'角色卡',book:'世界书',entry:'世界书条目'}[kind]);}
   function fieldLabel(name){return tr(root.NIJANAI.CARD_FIELDS[name] || root.NIJANAI.ENTRY_FIELDS[name] || name);}

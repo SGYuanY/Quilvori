@@ -169,7 +169,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     await input('#ai-brief','雾港的水文与灯塔。');
     await click('[data-blueprint-new]');await enabled('[data-bp-field=title]');
     await input('[data-bp-field=title]','雾港气象志');await click('[data-bp=close]');
-    await wait(()=>!document.querySelector('dialog.world-blueprint'),'blueprint closed');
+    await wait(()=>!document.querySelector('.world-blueprint'),'blueprint closed');
     assert.equal((await saved()).blueprint.title,'雾港气象志');
     await resume(original);
     const first=await saved();
@@ -190,7 +190,7 @@ suite('v1140-batch3',async({win,open,run,wait,click,input,file,download})=>{
     assert.equal((await saved()).memoryDigest.toneAndGenre,'安静的海岸游记');
     await resume(bookSession);await click('[data-blueprint-new]');await enabled('[data-bp=restore]');await click('[data-bp=restore]');
     await visible('[data-bp-field=title]');assert.equal(await run(()=>document.querySelector('[data-bp-field=title]').value),'雾港气象志');
-    await click('[data-bp=close]');await wait(()=>!document.querySelector('dialog.world-blueprint'),'restored blueprint closed');
+    await click('[data-bp=close]');await wait(()=>!document.querySelector('.world-blueprint'),'restored blueprint closed');
     await resume(original);
     console.log('Legacy studio mode migration, separate card/book projects, custom memory, verbatim selection, presets, model, pin, rename and cold blueprint recovery passed.');
     const card='[data-create-module=character] ',currentDraft=()=>run(()=>TAStudioDrafts.pending().find(r=>r.plan.task==='create:character')?.plan);

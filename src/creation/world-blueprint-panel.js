@@ -46,16 +46,24 @@
     const duplicates=root.TAWorkRelations.duplicateNames(rows);
     return [['',tr('不选用')],...rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,duplicates)])];
   }
-  function confirm(title,detail){
-    return new Promise(resolve=>{
-      const dialog=node('dialog','bp-confirm'),heading=node('h3',null,tr(title));
-      heading.id='bp-confirm-title';dialog.setAttribute('aria-labelledby',heading.id);
-      dialog.append(heading,node('p',null,tr(detail)),actions(
-        button('cancel','取消',()=>dialog.close()),
-        button('confirm','确定',()=>dialog.close('yes'),true)));
-      dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='yes');};
-      document.body.append(dialog);dialog.showModal();
-    });
+  // Keep one checkpoint owner and one set of DOM controls across route changes.
+  let live;
+  const owner=()=>root.TALibraryDB?.identity?.();
+  function reset(){
+    const session=live;live=null;session?.dispose();
+  }
+  function mountActive(stage,route){
+    if(live && live.libraryIdentity!==owner())reset();
+    if(!live || live.entry!==route)return false;
+    live.dock.remove();
+    stage.dataset.route=route;
+    stage.ondragover=stage.ondrop=stage.ondragleave=stage.refreshDraftShelf=null;
+    stage.replaceChildren(live.panel);stage.scrollTop=0;
+    return true;
+  }
+  function syncStage(stage,route){
+    if(mountActive(stage,route) || !live)return;
+    live.panel.remove();stage.append(live.dock);
   }
   // Opt in per document for the legacy regression suite. Keep the original
   // busy state so toggling the gate cannot unlock an in-flight operation.
@@ -77,19 +85,23 @@
       const {bookId,...options}=getOptions();
       open(options);
     },true,busy);
-    create.setAttribute('aria-haspopup','dialog');
     setupEntry(create);
     create.dataset.blueprintNew='';host.append(create);
   }
   function open(options={}){
-    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
+    if(!testEnabled)return;
+    if(live && live.libraryIdentity!==owner())reset();
+    if(live){live.activate();return live?.panel;}
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
     }
-    const opener=document.activeElement,dialog=node('dialog','world-blueprint');
+    const entry=app().state.route,libraryIdentity=owner();
+    const panel=node('section','world-blueprint paper');
+    panel.dataset.worldBlueprint='';panel.setAttribute('role','region');panel.tabIndex=-1;
+    const active=()=>live?.panel===panel && owner()===libraryIdentity;
     const heading=node('h2',null,tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书'));
-    heading.id='bp-title';dialog.setAttribute('aria-labelledby',heading.id);
+    heading.id='bp-title';panel.setAttribute('aria-labelledby',heading.id);
     const status=authored('p','bp-warning'),storageNotice=authored('p','bp-warning');
     status.setAttribute('role','alert');storageNotice.setAttribute('role','status');
     storageNotice.hidden=status.hidden=true;
@@ -98,14 +110,91 @@
     storageNotice.dataset.bpUnsaved='';
     const fork=button('fork','另存为新会话',async()=>{
       if(running())return;
-      saving=true;dialog.inert=true;
+      saving=true;panel.inert=true;
       try{await settled();if(checkpointBlocked)await observe(options.onFork?.());}
       catch(error){blocked(error);}
-      finally{dialog.inert=false;saving=false;}
+      finally{panel.inert=false;saving=false;}
     });
     fork.hidden=true;
-    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,fork,body,footer);
-    let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    const views=actions(),advancedRows=new Set();
+    let view='simple';
+    for(const [value,label] of [['simple','简洁视图'],['advanced','高级视图']]){
+      const control=button('view',label,()=>{
+        view=value;advancedRows.clear();paintViews();
+        for(const el of body.querySelectorAll('[data-bp-advanced],[data-bp-row-advanced]'))
+          el.open=view==='advanced' || el.hasAttribute('data-bp-selected');
+      });
+      control.dataset.bpView=value;views.append(control);
+    }
+    function paintViews(){
+      for(const el of views.children)el.setAttribute('aria-pressed',String(el.dataset.bpView===view));
+    }
+    paintViews();
+    function extra(key,title,selected,...children){
+      const el=node('details','bp-extra');
+      const row=key!=='setup';
+      el.dataset[row?'bpRowAdvanced':'bpAdvanced']='';
+      if(selected)el.dataset.bpSelected='';
+      el.open=view==='advanced' || selected || advancedRows.has(key);
+      el.ontoggle=()=>el.open?advancedRows.add(key):advancedRows.delete(key);
+      el.append(node('summary',null,title),grid(...children));
+      return el;
+    }
+    let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false;
+    let cancelPrompt,lastRecord,warningId;
+    const hits=new Map(),cache=node('span','bp-muted'),phase=node('span','bp-muted');
+    cache.dataset.bpCache='';cache.hidden=true;phase.dataset.bpPhase='';phase.setAttribute('role','status');
+    const thoughts=node('details'),reasoning=authored('pre'),stream=authored('pre');
+    reasoning.dataset.bpThought='';stream.dataset.bpStream='';
+    thoughts.append(node('summary',null,tr('思考过程')),reasoning);
+    const openMessages=()=>root.TASystemMessagePanel.open(lastRecord && {
+      taskId:lastRecord.id,output:lastRecord.output,status:lastRecord.status});
+    const messages=()=>button('open-messages','在系统消息中心查看',openMessages);
+    const output=group('bp-live',actions(phase,cache,messages()),thoughts,stream);
+    output.hidden=true;
+    const warnings=button('open-messages','系统消息中心',()=>root.TASystemMessagePanel.open(warningId));
+    warnings.hidden=true;
+    const dockTitle=authored('strong'),dockProgress=node('span'),dockPhase=node('span');
+    const dock=group('bp-actions bp-dock',dockTitle,dockProgress,dockPhase,
+      button('return','回到蓝图工作台',activate,true),messages());
+    dock.dataset.blueprintDock='';
+    panel.append(group('bp-header',heading,views,close),nav,status,storageNotice,fork,output,warnings,body,footer);
+    // Keep the Studio's live session owner mounted for checkpoint saves
+    // and forks. Switching projects remains available after closing.
+    const sessions=options.onBlueprint && document.querySelector('#stage .creation-sessions');
+    if(sessions){sessions.hidden=true;panel.append(sessions);}
+    function activate(){
+      if(app().state.route!==entry)app().go(entry);
+      else app().renderStage();
+      panel.focus({preventScroll:true});
+    }
+    function updateDock(){
+      const project=p || restorable;
+      dockTitle.textContent=project?.title || heading.textContent;
+      const rows=project?.rows.filter(r=>r.selected) || [];
+      dockProgress.textContent=tr('bp.progress',{count:rows.filter(r=>r.state==='done').length,
+        total:rows.length,failed:rows.filter(r=>r.state==='error').length});
+      dockPhase.textContent=checkpointBlocked?tr('蓝图断点未保存，请在关闭前重试。'):
+        queue?.paused?tr('暂停'):running()?phase.textContent || tr('等待接口响应'):status.textContent;
+    }
+    function onTask({detail:record}){
+      const signal=outlineRequest?.signal ?? queue?.signal;
+      if(!active() || !signal || signal.aborted || !record || root.NIJANModel.recordFor(signal)!==record)return;
+      lastRecord=record;output.hidden=false;
+      const stage=record.phase==='reasoning'?'正在接收推理':record.output?'正在接收正文':'等待接口响应';
+      const label=record.status==='running'?stage:record.status==='error'?'精写失败':record.status==='cancelled'?'已停止':'已完成';
+      phase.textContent=tr(label)+' · '+tr('bp.bytes',{count:record.bytesReceived || 0});
+      const cached=record.usageStats?.cachedInputTokens;
+      if(cached>0){
+        hits.set(record.id,cached);
+        cache.hidden=false;cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      }
+      reasoning.textContent=record.reasoning || '';thoughts.hidden=!record.reasoning;
+      const follow=stream.scrollHeight-stream.clientHeight-stream.scrollTop<20;
+      stream.textContent=record.output || '';stream.hidden=!record.output;
+      if(follow)stream.scrollTop=stream.scrollHeight;
+      updateDock();
+    }
     let pending,event='save';
     const release=options.onBlueprint && core().sessionCheckpoint(options.blueprint,
       next=>observe(options.onBlueprint(next,receipt ?? null,receipt?'adopt':next?event:'clear')));
@@ -118,27 +207,39 @@
     const chosenCard=()=>find(lib().characters,p.cardId);
     const selected=()=>p.rows.filter(r=>r.selected);
     const attached=id=>find(p.materials,id);
+    function alertMessage(text,category='ai'){
+      if(!active())return;
+      const saved=root.TASystemMessagePanel?.record({category,severity:'error',event:heading.textContent,
+        summary:text,detail:text,route:entry});
+      warningId=saved?.id;warnings.hidden=false;
+    }
     function report(error){
       status.hidden=!error;status.textContent=error?tr(error.message || error):'';
+      if(error)alertMessage(status.textContent);
+      else warnings.hidden=!checkpointBlocked;
+      updateDock();
     }
     function blocked(error){
       const conflict=options.conflicted?.();
       checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
       if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
         tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      if(error)alertMessage(storageNotice.textContent,'storage');
+      else warnings.hidden=status.hidden;
+      updateDock();
     }
     function observe(write){
       const task=Promise.resolve(write).then(ok=>ok===false?new Error('保存当前会话失败，请重试。'):null,
         error=>error || new Error('保存当前会话失败，请重试。'));
       pending=task;
-      return task.then(error=>{if(dialog.open && pending===task)blocked(error);});
+      return task.then(error=>{if(active() && pending===task)blocked(error);});
     }
     async function settled(){
       let task;
       do{task=pending;await task;}while(task!==pending);
     }
     function persist(reason='save'){
-      if(!p || receipt || !dialog.open)return;
+      if(!p || receipt || !active())return;
       event=reason;
       try{
         core().save(p);
@@ -154,22 +255,41 @@
       if(running())return;
       p.step=step;report();persist();paint();body.scrollTop=0;
     }
+    function confirm(title,detail){
+      if(cancelPrompt || !active())return Promise.resolve(false);
+      return new Promise(resolve=>{
+        const prompt=group('bp-confirm bp-box',node('strong',null,tr(title)),node('p',null,tr(detail)));
+        prompt.setAttribute('role','alert');
+        const end=ok=>{
+          cancelPrompt=null;prompt.remove();
+          for(const el of [nav,body,footer,close,fork,views])el.inert=false;
+          resolve(ok && active());
+        };
+        cancelPrompt=()=>end(false);
+        for(const el of [nav,body,footer,close,fork,views])el.inert=true;
+        prompt.append(actions(button('cancel','取消',cancelPrompt),button('confirm','确定',()=>end(true),true)));
+        panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
+      });
+    }
     async function requestClose(){
-      if(saving)return;
+      if(saving || cancelPrompt)return;
       if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
       outlineRequest?.abort();queue?.stop();
       await settled();
       if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
-      dialog.close();
+      if(!active())return;
+      reset();app().renderStage();
+      document.querySelector(target?'[data-blueprint-expand]':'[data-blueprint-new]')?.focus({preventScroll:true});
     }
-    dialog.oncancel=event=>{event.preventDefault();void requestClose();};
-    dialog.onclose=()=>{
-      outlineRequest?.abort();queue?.stop();release?.();dialog.remove();
-      if(committed)app().renderStage();
-      if(opener?.isConnected)opener.focus({preventScroll:true});
-    };
-    document.body.append(dialog);dialog.showModal();
+    function dispose(){
+      cancelPrompt?.();outlineRequest?.abort();queue?.stop();release?.();
+      root.removeEventListener('nijan-task',onTask);dock.remove();panel.remove();
+    }
+    live={libraryIdentity,entry,panel,dock,activate,dispose};
+    root.addEventListener('nijan-task',onTask);activate();
     function start(saved){
+      lastRecord=warningId=undefined;hits.clear();advancedRows.clear();
+      cache.hidden=output.hidden=true;phase.textContent=reasoning.textContent=stream.textContent='';
       const card=find(lib().characters,options.cardId);
       p=saved || core().project({title:target?.name ?? tr('新世界书'),bookId:target?.id ?? null,
         overview:target?.description ?? options.overview ?? '',profileId:options.profileId,cardId:card?.id ?? null,
@@ -201,7 +321,7 @@
       input.value=object[key] ?? '';
       input.oninput=()=>{
         if(change)change(input.value);else object[key]=input.value;
-        dirty=true;persist();
+        dirty=true;persist();if(key==='title')updateDock();
       };
       return field(label,input);
     }
@@ -345,13 +465,12 @@
       body.append(group('bp-box',grid(field('蓝图骨架',skeleton),field('骨架来源书',source),actions(extract)),
         authored('p','bp-muted',p.rows.map(r=>r.comment).slice(0,12).join(' · ')+(p.rows.length>12?' …':''))),
         grid(textField('overview','本次世界观总纲',p,4),textField('cast','角色名单',p,4)));
-      const models=grid(picker(p,'profileId'),
-        check('relayEnabled','两段接力（起草模型 → 润色模型）',p.relayEnabled,value=>{p.relayEnabled=value;repaint();}));
+      body.append(picker(p,'profileId'));
+      const models=group('bp-models',check('relayEnabled','两段接力（起草模型 → 润色模型）',p.relayEnabled,value=>{p.relayEnabled=value;repaint();}));
       if(p.relayEnabled)models.append(picker(p,'polishProfileId','润色模型'));
-      body.append(models,materialList(),scope());
-      if(p.skeleton==='book'){
-        const choices=inheritChoices();if(choices)body.append(choices);
-      }
+      const carry=p.skeleton==='book' && inheritChoices();
+      const count=Number(p.relayEnabled)+p.materials.length+p.rows.filter(r=>r.constant && r.source!=='ai_write').length;
+      body.append(extra('setup',tr('bp.options',{count}),!!count,models,materialList(),...carry?[carry]:[]),scope());
       footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',generateOutline,true));
     }
     async function generateOutline(){
@@ -359,9 +478,9 @@
       const request=new AbortController();outlineRequest=request;report();paint();
       try{
         await core().outline(p,lib(),request.signal);
-        if(dialog.open && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
+        if(active() && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
       }catch(e){if(!request.signal.aborted)report(e);}
-      finally{outlineRequest=null;if(dialog.open)paint();}
+      finally{outlineRequest=null;if(active())paint();}
     }
 
     function numberField(r,key,label){
@@ -393,7 +512,7 @@
     }
     function bindPreset(r){
       root.TAAuthoringPresetsPanel.open({cardId:p.cardId,bookId:p.bookId,profileId:p.profileId,onSelect:preset=>{
-        if(!dialog.open || !p.rows.includes(r) || r.state==='done' || r.locked)return;
+        if(!active() || !p.rows.includes(r) || r.state==='done' || r.locked)return;
         try{core().attachPreset(r,preset,chosenCard());repaint();}
         catch(e){report(e);}
       }});
@@ -471,7 +590,9 @@
         r.length=value;persist();
       })),textField('summary','内容提要',r,4));
       const origin=group('bp-cell');sourceControls(origin,r);
-      const line=group('bp-row',identity,trigger,detail,origin);line.dataset.bpRow=r.id;
+      const badge=core().residues(r).length?tr('旧名残留'):r.source!=='ai_write'?tr(sources[r.source]):'';
+      const advanced=extra(r.id,[tr('触发、注入与写法'),badge].filter(Boolean).join(' · '),false,trigger,origin);
+      const line=group('bp-row',identity,detail,advanced);line.dataset.bpRow=r.id;
       slots.set(r,line);
       if(r.locked){
         for(const el of line.querySelectorAll('input,button,select,textarea'))if(!el.matches('[data-bp-field="selected"],[data-bp="up"],[data-bp="down"]'))el.disabled=true;
@@ -565,10 +686,17 @@
         }
         row.append(versions);
       }
+      if(r.pendingText){
+        const {stage,partialContent}=r.pendingText;
+        const resume=button('continue','继续续写',()=>run(r,true),true,busy || r.locked || queue.running);
+        const kept=actions(node('span','bp-muted',tr('bp.partial',{stage:tr(stage==='polish'?'润色终稿':'起草底稿'),
+          count:Array.from(partialContent).length})),resume);
+        kept.dataset.bpPartial='';row.append(kept);
+      }
       const hits=group('bp-residues',oldNames(r));
       const content=textField('content','正文',r,done?6:2,value=>{
         core().edit(r,value);hits.replaceChildren(oldNames(r));progressText();
-        row.querySelector('[data-bp-error]')?.remove();
+        row.querySelector('[data-bp-error]')?.remove();row.querySelector('[data-bp-partial]')?.remove();
         lock.disabled=r.state!=='done';row.dataset.state=r.state;
         state.textContent=tr(sources[r.source])+' · '+stateText();
         if(!queue.running)queueFooter();
@@ -608,6 +736,11 @@
         failed:list.filter(r=>r.state==='error').length});
     }
     function queueFooter(){
+      updateDock();
+      for(const [r,slot] of slots){
+        const resume=slot.querySelector('[data-bp="continue"]');
+        if(resume)resume.disabled=queue.running || r.locked || !r.pendingText;
+      }
       footer.replaceChildren();
       if(queue.running)footer.append(
         button('pause',queue.paused?'继续':'暂停',()=>{
@@ -625,21 +758,23 @@
       queueFooter();
     }
     function changed(r){
-      if(!dialog.open)return;
+      if(!active())return;
       persist();
       if(p.step!==3)return;
+      if(r && (r.error || r.warning))alertMessage(tr(r.error || r.warning));
       const previous=slots.get(r);
       if(previous)previous.replaceWith(queueItem(r,selected().indexOf(r)));
       progressText();queueFooter();
       for(const b of nav.querySelectorAll('button'))b.disabled=running();
     }
-    async function run(one){
+    async function run(one,continuing=false){
       const row=one && p.rows.includes(one)?one:null;
       if(!row && !selected().length){report('先勾选要精写的条目。');return;}
       report();
       if(p.step!==3)navigate(3);
       try{
-        if(row)await queue.rewrite(row.id);
+        if(continuing)await queue.continueEntry(row.id);
+        else if(row)await queue.rewrite(row.id);
         else await queue.run();
       }catch(e){report(e);}
     }
@@ -685,32 +820,37 @@
     }
     async function apply(bind,expectedBinding){
       if(running() || receipt)return;
-      report();saving=true;dialog.inert=true;
+      report();saving=true;panel.inert=true;
       try{
         await settled();
         if(checkpointBlocked)return;
         receipt=await core().commit(p,{bind,expectedBinding});
-        committed=true;
+        if(!active())return;
         try{core().clear(p);await settled();}catch(e){report(e);}
       }catch(e){report(e);}
-      finally{dialog.inert=false;saving=false;paint();}
+      finally{panel.inert=false;saving=false;paint();}
     }
     async function undo(){
       if(running() || !receipt)return;
-      report();saving=true;dialog.inert=true;
+      report();saving=true;panel.inert=true;
       try{
         await core().undo(receipt);
         receipt=null;persist('undo');await settled();
       }catch(e){report(e);}
-      finally{dialog.inert=false;saving=false;paint();}
+      finally{panel.inert=false;saving=false;paint();}
     }
     function paint(){
-      slots.clear();
+      if(!active())return;
+      updateDock();slots.clear();
       const top=body.scrollTop;
       body.replaceChildren();nav.replaceChildren();footer.replaceChildren();
       if(receipt){
         body.append(node('h3',null,tr('蓝图已收入资料库')),authored('p',null,p.title));
-        footer.append(button('undo','撤销蓝图入库',undo),button('finish','完成',requestClose,true));
+        // Both actions revalidate against the current library. A commit
+        // may have replaced the book before the shell's next render.
+        const revert=button('undo','撤销蓝图入库',undo),finish=button('finish','完成',requestClose,true);
+        revert.dataset.currentLibrary=finish.dataset.currentLibrary='';
+        footer.append(revert,finish);
         return;
       }
       for(const [i,key] of steps.entries()){
@@ -732,9 +872,9 @@
       body.scrollTop=top;
     }
     try{restorable=core().load();}
-    catch(e){report(e);offerRecovery();return dialog;}
+    catch(e){report(e);offerRecovery();return panel;}
     if(restorable)offerRecovery();else start();
-    return dialog;
+    updateDock();return panel;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
+  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled,syncStage,mountActive,reset};
 })(globalThis);

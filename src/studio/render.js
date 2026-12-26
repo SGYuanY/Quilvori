@@ -36,6 +36,7 @@ function createStudioRenderer(ctx) {
         else UI().toast(t('本次没有可查看的原稿。'));
       };
       if(record?.recovery)root.TACreativeRecovery.mountActions(row,record,s.busy);
+      if(kind==='world')root.TACreationAdaptive.offer(row,record,s,generateCreation);
       list.append(row);
     }
     stage.querySelector('.ai-previews > .ai-panel-heading').after(panel);
@@ -116,7 +117,7 @@ function createStudioRenderer(ctx) {
       show();row.append(label,polish,hint);
       const tools=document.createElement('div');tools.className='row qv-authoring-tools';
       root.TAWorldBlueprintPanel.mountStudio(tools,()=>creationAuthoringOptions(s),s.busy);
-      stage.querySelector('.ai-create').prepend(tools);
+      stage.querySelector('.ai-create').prepend(tools);root.TACreationAdaptive.mount(stage,s,{generateCreation,persist,cancel,refresh});
     }
     stage.querySelector('#ai-model-details').before(row);
   }
@@ -272,7 +273,7 @@ function createStudioRenderer(ctx) {
       root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),failedRecord,s.busy);
     }
     if(pairMode){
-      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p)},s.busy);
+      root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p),batches:{s,sessionGuidance,persist,execute,refresh}},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
         const plan=root.TAStore.byId(shownPlans,el.closest('[data-plan]').dataset.plan);
         root.TAPairReviewPanel.report(el,plan,requestPair,schedulePersist,s.busy,pairSelection);
@@ -540,7 +541,7 @@ function createStudioRenderer(ctx) {
     bind("#ai-create-new", "click", () => {
       flushPersist();s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
       delete s.continuationForm;delete s.detachedReferences;
-      s.creationBatchId = "";
+      s.creationBatchId = "";delete s.adaptive;
       s.creationHistory = [];
       s.questions=[]; s.answers=[]; s.ideas=[];
       s.writingSelections=[];

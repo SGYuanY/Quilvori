@@ -247,13 +247,27 @@ dialog:is(.authoring-presets,.world-blueprint,.bp-confirm) .btn-primary::after {
 dialog.bp-confirm { width:min(28rem,calc(100vw - 1.5rem)); }
 .bp-confirm p { margin:1rem 0; }
 .bp-confirm .bp-actions, .bp-footer { justify-content:flex-end; }
-dialog.world-blueprint[open] {
-  display:flex; flex-direction:column; width:min(88rem,calc(100vw - 1.5rem)); height:min(95dvh,68rem);
-  gap:.8rem; padding-block:.95rem;
+.world-blueprint.paper {
+  display:flex; flex-direction:column; width:100%; min-width:0; max-width:88rem;
+  gap:.8rem; margin-inline:auto; padding:clamp(.65rem,2vw,1.4rem); overflow-wrap:anywhere;
+  color:var(--ink); text-align:start; grid-column:1/-1;
 }
+.bp-dock, .bp-live, .bp-extra, .bp-confirm {
+  padding:.7rem; border:1px solid var(--line); border-radius:var(--radius);
+  background:var(--paper); color:var(--ink); min-width:0; max-width:100%; overflow-wrap:anywhere;
+}
+.bp-dock { grid-column:1/-1; margin-block:1rem; font-size:.9rem; }
+.bp-dock > * { min-width:0; max-width:100%; white-space:normal; }
+.bp-dock > strong { flex:1 1 10rem; }
+.world-blueprint .bp-live pre { max-height:9rem; overflow:auto; white-space:pre-wrap; }
+.world-blueprint .bp-extra > summary { cursor:pointer; font-weight:600; }
+.world-blueprint .bp-extra[open] > summary { margin-bottom:.5rem; }
+.world-blueprint .bp-header [aria-pressed="true"] { border-color:var(--brass); background:var(--accent-soft); }
+.world-blueprint .btn { white-space:normal; height:auto; overflow-wrap:anywhere; }
+.world-blueprint [hidden] { display:none; }
 .world-blueprint > :not(.bp-body) { flex:none; }
 .world-blueprint .bp-body {
-  flex:1; min-height:min(9rem,45dvh); overflow:auto; overscroll-behavior:contain;
+  min-height:min(9rem,45dvh); max-height:66dvh; overflow:auto;
   padding:.35rem .65rem .8rem .35rem; scrollbar-gutter:stable;
 }
 .bp-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.4rem; }
@@ -275,7 +289,9 @@ dialog.world-blueprint[open] {
 .bp-jump > select { flex:1 1 10rem; }
 .bp-body:has(.bp-jump) { scroll-padding-top:4rem; }
 .bp-body [data-bp-row]:focus-visible { outline:2px solid var(--brass); }
-.bp-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1.2rem; }
+.bp-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+.bp-row > .bp-extra { grid-column:1/-1; }
+.bp-row .bp-extra .bp-grid { align-items:start; }
 .bp-row .bp-cell { gap:.5rem; }
 .bp-row .field { gap:.2rem; }
 .world-blueprint .bp-row :is(input:not([type="checkbox"]),select,textarea) { padding:.35rem .55rem; }
@@ -300,7 +316,9 @@ dialog.world-blueprint[open] {
 }
 @media (max-width:42rem) {
   dialog:is(.authoring-presets,.world-blueprint) { --panel-space:.7rem; max-height:calc(100dvh - 1rem); }
-  dialog.world-blueprint[open] { height:calc(100dvh - 1rem); gap:.5rem; }
+  .world-blueprint.paper { gap:.5rem; }
+  .world-blueprint .bp-header { flex-wrap:wrap; }
+  .world-blueprint .btn { flex-shrink:1; }
   .bp-steps { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .bp-row, .preset-grid, .preset-diff, .preset-map { grid-template-columns:minmax(0,1fr); }
   .bp-cell + .bp-cell { padding-top:.65rem; border-top:1px solid var(--line); }

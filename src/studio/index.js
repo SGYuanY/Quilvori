@@ -318,7 +318,7 @@ function snapshotSession(s,meta,expert=s.firstCardExpert){
   if(row.status!=='adopted')row.status=plans.length?'draft_ready':'drafting';
   meta.status=row.status;meta.title=row.title;meta.boundWorks=row.boundWorks;
   const fields=['modules','questions','ideas','answers','creationReferences','creationRefOptions','creationCast','creationBatchId','detachedReferences',
-      'creationMessage','draftRequests','annotations','writingDraftId','writingDraftRevision','writingSelectionEdited','polishProfileId'];
+      'creationMessage','draftRequests','annotations','writingDraftId','writingDraftRevision','writingSelectionEdited','polishProfileId','adaptive'];
   const drafts=refine?{pairSelection:p,...sessions().editForm(s)}:Object.fromEntries(fields.filter(key=>s[key]!==undefined).map(key=>[key,s[key]]));
   // A saved card/book is referenced by batch; never persist a stale second copy.
   drafts.plans=plans.filter(plan=>!root.TAStudioDrafts.isWork(plan) || !plan.draftRevision || plan.draftSaveError);
@@ -326,7 +326,7 @@ function snapshotSession(s,meta,expert=s.firstCardExpert){
   const review=refine || s.continuing?s:s.continuationForm;
   const messages=[...(refine?[]:s.creationHistory),...(refine || s.continuing?s.pairMessages || []:s.continuationMessages || []),
     ...(review?s.history.filter(m=>matchesEditScope(m,review.pairSelection)):[])];
-  if(row.status==='adopted' && review)keepPendingReview({...review,plans:s.plans},messages);
+  if(row.status==='adopted' && review)savePendingBatches({...review,plans:s.plans},messages);
   return structuredClone({...row,lastView,brief:brief || '',modelProfileId:(active?p?.profileId:s.profileId) ?? '',
     writingSelections:s.writingSelections,messages,drafts:row.status==='adopted'?[]:drafts});
 }
@@ -375,7 +375,7 @@ function sessionState({session:row,card,book}){
   if(!adopted && form && !Array.isArray(form)){
     for(const key of ['modules','questions','answers','ideas','creationCast','detachedReferences'])
       if(Array.isArray(form[key]))s[key]=form[key];
-    for(const key of ['creationReferences','creationRefOptions','draftRequests','annotations','pairSelection'])
+    for(const key of ['creationReferences','creationRefOptions','draftRequests','annotations','pairSelection','adaptive'])
       if(form[key] && typeof form[key]==='object' && !Array.isArray(form[key]))s[key]=form[key];
     for(const key of ['creationMessage','creationBatchId','polishProfileId','writingDraftId','writingDraftRevision'])
       if(['string','number'].includes(typeof form[key]))s[key]=form[key];
@@ -386,7 +386,7 @@ function sessionState({session:row,card,book}){
     s.cardId=card?.id ?? '';s.bookId=book?.id ?? '';
     s.pairSelection={entries:null,note:refine?row.brief:'',...s.pairSelection,cardId:s.cardId,bookId:s.bookId,manualBook:true,profileId:row.modelProfileId};
     if(!book)s.kind='character';
-    if(adopted)restorePendingReview(s,row,card,book);
+    if(adopted)restorePendingBatches(s,row,card,book);
     else{
       sessions().restoreEditor(s,form,card,book);
       restoreReviewPlans(s,form?.plans,card,book);
@@ -663,6 +663,7 @@ function installStudio(ctx) {
     selectKit(){const s=data();if(!s.busy){s.allowClear=false;s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},
     worldTestPlans,
     resetAfterClear:({worksOnly=false}={})=>{
+      root.TAWorldBlueprintPanel?.reset?.();
       if(worksOnly)ctx.revision++;
       else{cancel();root.TAPlaytestPanel?.reset();}
       ctx.historyEpoch=(ctx.historyEpoch || 0)+1;ctx.historyPanel=ctx.pendingSession=ctx.restoredSession=null;

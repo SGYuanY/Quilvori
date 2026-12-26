@@ -743,7 +743,8 @@
       const presetSource=task==='preset:adapt' && (key==='preset' || key==='references');
       const manuscript=task==='pair-review:plan' && key==='manuscripts';
       const world=task==='world-blueprint:entry-continue' && key==='world';
-      (prefixKeys.has(key) || presetSource || manuscript || world ? stable : dynamic)[key]=value;
+      const priorPass=task==='create:character' && input.characterPass && key==='currentDraft';
+      (prefixKeys.has(key) || presetSource || manuscript || world || priorPass ? stable : dynamic)[key]=value;
     }
     const staticPart=canonicalJson(stable), dynamicPart=JSON.stringify(dynamic);
     if (staticPart==='{}') return {content:dynamicPart};
@@ -810,6 +811,9 @@
   // Keep the typed task in history and validation. Reuse the existing editing
   // and world-book cache scenes only on the wire, including for size estimates.
   function authoringBudget(task,input,options) {
+    if(task==='create:world' && input.worldOutline)return 512+input.worldOutline.count*96;
+    if(task==='create:world' && input.worldBatch)return input.worldBatch.outputCap;
+    if(task==='create:character' && input.characterPass)return input.characterPass.outputCap;
     if(task==='first-card:draft')return 6144;
     if(firstCardTask(task))return 2048;
     if(task==='world-blueprint:outline')return providers.outlineAllowance(input.current?.count || 12);
@@ -820,8 +824,10 @@
     if(task==='preset:adapt')return 16384;
   }
   function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize) {
-    if(!budget || !(authoringTask(record.task) || firstCardTask(record.task)))
+    if(!budget)
       return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,windowSize);
+    if(record.task.startsWith('create:'))
+      return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize);
     const scene={task:record.task==='world-blueprint:entry-continue'?record.task:blueprintTask(record.task)?'world-blueprint':'edit',
       reasoningEffort:record.reasoningEffort};
     const cap=Math.min(limit || budget,budget);
@@ -1313,6 +1319,8 @@
     try {
       const context=JSON.parse(options.localContext ?? messages[1].content);
       if (!object(context)) return;
+      // A partial pass cannot be delivered as a standalone card or book.
+      if(context.characterPass || context.worldOutline)return;
       const data={instruction:messages[0].content,context,creationInput:options.creationInput,profileId:options.profileId,
         // A direct caller may not have attached the Studio's creationInput.
         // Preserve its local selections so resumed requests mask the same text.
@@ -1622,13 +1630,14 @@
     if (semantic?.prompt) messages.push({role:'user',content:semantic.prompt});
     else if (resume && !semantic) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
+    const partialTask=task==='create:character' && input.characterPass || task==='create:world' && input.worldOutline;
     const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
         ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || task==='pair-review:plan' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: creativeTask(task),
         json: options?.json ?? true,
-        workRecord: ['create:character','create:world'].includes(task) ? {
+        workRecord: partialTask ? null : ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:String(options?.workBatch ?? ''),workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
         } : task.startsWith('create:') && options?.workBatch!=null ? {workBatch:options.workBatch} :
@@ -1693,7 +1702,9 @@
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
       }
-      if(!semantic){
+      if(partialTask){
+        result=root.TACreationAdaptive.decode(input,parseStrictJson(response.text));
+      }else if(!semantic){
         let parsed=taskOutput(task,response.text);
         if (!firstCardTask(task) && !options?.collectWorks && root.NIJANCreationOutput) {
           const normalize=root.NIJANCreationOutput.normalizeTask ||

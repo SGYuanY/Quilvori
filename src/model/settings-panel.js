@@ -238,6 +238,20 @@
         tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
         tr('推荐推理强度')+' · '+(info.recommended || unknown),
       ].join('  |  ');
+      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutputLimit(profileId);
+      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',conservative:'保守默认值'};
+      const line=document.createElement('span');
+      line.dataset.modelBudget=budget.source;
+      line.textContent=tr('model.batchBudget',{limit:budget.effectiveMaxOutput,source:tr(sources[budget.source]),
+        thinking:budget.thinkingReserve,safe:budget.safeOutputTokens});
+      const infoPanel=field('model-info');
+      infoPanel.append(document.createElement('br'),line);
+      if(observed){
+        const peak=document.createElement('span');peak.dataset.modelObserved='';
+        peak.textContent=tr('model.observedPeak',{count:observed});
+        infoPanel.append(document.createElement('br'),peak);
+      }
+      infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));
       const reasoningHelp = {
         gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
         anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',

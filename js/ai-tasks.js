@@ -388,7 +388,22 @@
     } else if (task.startsWith("create:")) {
       const module = task.slice(7);
       need(own(MODULES, module), "不支持这个创作模块。");
-      if (module === "world" && context?.append) {
+      if(module==='character' && context?.characterPass){
+        body.push('【本次任务：分阶段创作角色卡（create:character）】',
+          '仅撰写 characterPass.fields 指定的栏位。currentDraft 是前序定稿，只读，不要复述或改写。尊重 brief、参考资料和已确认的设定。',
+          '第 1 阶段写角色骨架，必须有 name。第 2 阶段写主开场与示范对话。第 3 阶段只返回新增的 characterPass.count 条 alternate_greetings，不重复之前的开场。第 4 阶段只写指令层。',
+          '直插原文只在第 1 阶段用一次对应的 placeholder，不得展开。正文不超过 characterPass.safeOutputTokens 个 token。',
+          CARD_GUIDE,'只输出 {"character":{...}}，严禁附带本阶段以外的栏位或说明。');
+      }else if(module==='world' && context?.worldOutline){
+        body.push('【本次任务：规划世界书轻量目录】',
+          '按 brief 与已有目录，为 worldOutline.offset 后的 worldOutline.count 个条目拟定简短且不重复的标题。保留既有书名，不写正文。',
+          '只输出 {"name":"书名","rows":["条目标题"]}，rows 数量须恰好等于 worldOutline.count。');
+      }else if(module==='world' && context?.worldBatch){
+        body.push('【本次任务：分批撰写世界书（create:world）】',
+          '依次写 worldBatch.titles 指定的条目，原样保留标题。书名沿用 worldBatch.name。append.existing 仅供查重，不得重复或改写已有条目。',
+          '按 worldBatch.length 控制密度，short 精简，standard 标准，deep 详写。本批总正文不超过 worldBatch.safeOutputTokens 个 token。直插原文不得展开。',
+          WORLD_GUIDE,'只输出顶层键 world，格式参考：'+JSON.stringify(SHAPES.world));
+      }else if (module === "world" && context?.append) {
         body.push(
           '【本次任务：世界书分批追加条目（create:world / append）】',
           '为已有世界书分批追加条目。name 沿用 append.name，entries 只给本次新增的 append.count 条。',

@@ -626,6 +626,7 @@
       change(r);
     }
     return {run,rewrite,continueEntry,pause,resume,stop,get running(){return !!controller;},get paused(){return paused;},
+      get signal(){return controller?.signal;},
       pending:(r:Row)=>requests.includes(r)};
   }
 

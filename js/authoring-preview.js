@@ -2801,6 +2801,20 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   'use strict';
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["分批创作世界书","Write a world book in batches","世界書を分割して作る","Создать книгу мира по частям","세계서 나누어 쓰기","เขียนหนังสือโลกเป็นชุด"],
+    ["分阶段创作角色卡","Write a character card in stages","キャラクターカードを段階的に作る","Создать карточку по этапам","캐릭터 카드 단계별 작성","เขียนการ์ดตัวละครเป็นขั้นตอน"],
+    ["启用分批写作","Enable batch writing","分割執筆を有効にする","Писать по частям","나누어 쓰기 사용","เปิดการเขียนเป็นชุด"],
+    ["目标条目数（6–60）","Target entries (6–60)","目標項目数（6～60）","Число записей (6–60)","목표 항목 수(6–60)","จำนวนรายการที่ต้องการ (6–60)"],
+    ["备用开场数（0–12）","Alternate greetings (0–12)","別の挨拶の数（0～12）","Другие приветствия (0–12)","대체 인사 수(0–12)","คำทักทายทางเลือก (0–12)"],
+    ["生成系统和历史后指令","Include system and post-history instructions","システム指示と履歴後の指示を作る","Добавить системные инструкции и инструкции после истории","시스템 및 기록 뒤 지침 생성","สร้างคำสั่งระบบและคำสั่งหลังประวัติ"],
+    ["先列目录，再分批写入草稿。截断时自动缩小批次。","Plan the contents, then save each batch to the draft. Batches shrink if an answer is cut short.","目次を作ってから分けて保存します。出力が途中で切れたら件数を減らします。","Сначала план, затем сохранение каждой части. При обрыве размер группы уменьшится.","목차를 만든 후 나누어 저장합니다. 응답이 잘리면 배치 크기를 줄입니다.","สร้างสารบัญก่อน แล้วบันทึกทีละชุด หากคำตอบถูกตัดจะลดขนาดชุดลง"],
+    ["依次写骨架、主开场和对话、备用开场及可选指令。","Write the outline, opening and dialogue, alternate greetings, then optional instructions.","骨組み、冒頭と会話、別の挨拶、任意の指示の順に書きます。","По порядку создаются основа, вступление с диалогом, другие приветствия и при желании инструкции.","기본 설정, 첫 인사와 대화, 대체 인사, 선택 지침 순으로 작성합니다.","ร่างโครง คำเปิดและบทสนทนา คำเปิดทางเลือก แล้วจึงเขียนคำสั่งเพิ่มเติม"],
+    ["每批单独请求并保存。已分批的模块不再额外接力润色。","Each batch uses a separate request and save. Relay polishing is off for batched modules.","各段階で個別にリクエストし保存します。分割したモジュールにはリレー推敲を行いません。","Каждая часть запрашивается и сохраняется отдельно. Для таких модулей дополнительная шлифовка отключена.","배치마다 별도로 요청하고 저장합니다. 분할한 모듈은 추가 릴레이 윤문을 하지 않습니다.","ส่งและบันทึกแยกแต่ละชุด โมดูลที่แบ่งชุดจะไม่ขัดเกลาซ้ำ"],
+    ["重试本阶段","Retry this stage","この段階を再試行","Повторить этап","현재 단계 재시도","ลองขั้นตอนนี้อีกครั้ง"],
+    ["继续剩余批次","Resume remaining batches","残りの執筆を再開","Продолжить оставшиеся части","남은 배치 계속하기","เขียนชุดที่เหลือต่อ"],
+    ["跳过本批并继续","Skip this batch and continue","この分を飛ばして続ける","Пропустить эту часть и продолжить","이 배치를 건너뛰고 계속","ข้ามชุดนี้แล้วดำเนินการต่อ"],
+    ["单条仍被截断，请降低密度或重试。","One entry was still cut short. Choose a shorter length or retry.","1 項目でも途中で切れました。短くするか再試行してください。","Оборвалась даже одна запись. Уменьшите длину или повторите попытку.","한 항목도 잘렸습니다. 길이를 줄이거나 다시 시도하세요.","แม้แต่รายการเดียวก็ยังถูกตัด โปรดเลือกระดับที่สั้นลงหรือลองใหม่"],
+    ["转为 AIMD 分批续写","Continue in adaptive batches (AIMD)","自動調整分割（AIMD）で続きを書く","Продолжить адаптивными частями (AIMD)","적응형 배치(AIMD)로 이어 쓰기","เขียนต่อเป็นชุดแบบปรับขนาด (AIMD)"],
     ["确认是否覆盖现有段落预设","Review changes to section presets","既存のセクション設定の上書きを確認","Замена настроек разделов","기존 섹션 프리셋 덮어쓰기 확인","ตรวจสอบการเขียนทับค่าที่ตั้งไว้ของส่วน"],
     ["只有选择覆盖的段落才会替换原有内容。","Only sections marked for replacement will change.","上書きを選んだセクションだけを変更します。","Заменятся только отмеченные разделы.","덮어쓰기를 선택한 섹션만 바뀝니다.","จะเปลี่ยนเฉพาะส่วนที่เลือกให้เขียนทับ"],
     ["当前段落预设","Current preset","現在の設定","Текущая настройка","현재 섹션 프리셋","ค่าปัจจุบันของส่วน"],
@@ -2894,6 +2908,348 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       'หน่วยความจำ HTML บันทึกไว้ในหน้าหน่วยความจำในเครื่องเท่านั้น SillyTavern ไม่มีฟังก์ชันนำเข้าข้อมูลนี้โดยตรง'],
   ];
   root.TAI18n?.add(Object.fromEntries(phrases.map(row=>[row[0],Object.fromEntries(languages.map((lang,i)=>[lang,row[i]]))])));
+})(globalThis);
+// Optional staged writing. A draft and its cursor share the same revision-
+// checked write. Session history additionally keeps pre-draft outline pages.
+(function(root){
+  'use strict';
+  const tr=(key,vars)=>root.TAUI.t(key,vars),store=()=>root.TAStore;
+  const creation=()=>root.NIJANCreation,batches=()=>root.TABatchRunner;
+  const model=()=>root.NIJANModel;
+  const densities={short:'精简 · 约 300 字',standard:'标准 · 约 800 字',deep:'深度 · 1,500 字以上'};
+  const defaults=kind=>kind==='world'?{count:12,length:'standard'}:{alternateCount:2,includeInstructions:false};
+  const validText=v=>typeof v==='string' && !!v.trim();
+  const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
+  const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
+  function check(ok,message='pair.invalidValue'){
+    if(!ok)throw Object.assign(Error(tr(message)),{code:'invalid-work'});
+  }
+  function decode(input,raw){
+    if(input.worldOutline){
+      check(validText(raw?.name) && Array.isArray(raw.rows) && raw.rows.length===input.worldOutline.count &&
+        raw.rows.every(title=>validText(title) && Array.from(title).length<=120) &&
+        Object.keys(raw).every(key=>['name','rows'].includes(key)));
+      const rows=raw.rows.map(title=>title.trim());
+      check(new Set(rows).size===rows.length);
+      return {name:raw.name.trim(),rows};
+    }
+    // The normal character decoder requires a name and supplies defaults.
+    // A pass must instead be checked before filling *any* absent field.
+    batches().mergeCharacterPass(input.currentDraft || {},input.characterPass,raw);
+    return raw;
+  }
+  function settings(s,kind){
+    const object=v=>v && typeof v==='object' && !Array.isArray(v);
+    if(!object(s.adaptive))s.adaptive={};
+    if(!object(s.adaptive[kind]))s.adaptive[kind]=defaults(kind);
+    const option=s.adaptive[kind];
+    const saved=lookup(s,s.creationBatchId,kind)?.adaptive;
+    if(saved && store().sameId(saved.batchId,s.creationBatchId) && (!option.progress || option.progress.step<saved.step)){
+      option.progress=structuredClone(saved);
+      for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
+      option.enabled=true;
+    }
+    if(option.progress && (!store().sameId(option.progress.batchId,s.creationBatchId) ||
+        !Array.isArray(option.progress.rows) || !Number.isInteger(option.progress.cursor)))delete option.progress;
+    return option;
+  }
+  function controls(kind,opt){
+    if(kind==='world'){
+      check(Number.isInteger(opt.count) && opt.count>=6 && opt.count<=60 && Object.hasOwn(densities,opt.length));
+      return {count:opt.count,length:opt.length};
+    }
+    check(Number.isInteger(opt.alternateCount) && opt.alternateCount>=0 && opt.alternateCount<=12);
+    return {alternateCount:opt.alternateCount,includeInstructions:opt.includeInstructions===true};
+  }
+  function budget(kind,id){
+    const task='create:'+kind,b=model().outputBudget(task,id);
+    const outputCap=Math.min(b.effectiveMaxOutput,kind==='world'?16384:32768);
+    return {outputCap,safeOutputTokens:Math.min(b.safeOutputTokens,root.TAModelProviders.textTarget(outputCap,b.thinkingReserve))};
+  }
+  function compact(input,kind){
+    // Avoid serializing the whole evolving manuscript on every append.
+    const context=structuredClone(input);
+    delete context.currentDraft;delete context.previousDrafts?.[kind];delete context.created?.[kind];
+    delete context.lockedEntries;delete context.lockedEntryIds;
+    return context;
+  }
+  function indexOfBook(book){
+    return book?.entries.map(({comment,keys,secondaryKeys})=>({comment,keys,secondaryKeys})) || [];
+  }
+  function previousCard(plan){
+    if(!plan)return {};
+    const value=creation().draftResult({...plan,result:undefined}).character;
+    // Materialized drafts include empty placeholders for unwritten fields.
+    return Object.fromEntries(Object.entries(value).filter(([key,v])=>
+      creation().isLocked(plan,key) || (Array.isArray(v)?v.length:validText(v))));
+  }
+  async function generate(kind,options,h){
+    const {s,signal,inputs,batchId,profileId,created,virtual,lib,draftGuard,persist,refresh}=h;
+    const task='create:'+kind,opt=settings(s,kind),config=controls(kind,opt);
+    const progress=opt.progress??={batchId,settings:config,step:0,cursor:0,rows:[]};
+    const ctx=compact(options.contextFor(kind),kind);
+    let plan=lookup(s,batchId,kind),record;
+    const stamp=()=>JSON.stringify([plan?.draftRevision,plan?.locked,plan?.lockedFields,plan?.lockedEntryIds,work(plan)]);
+    let expected=stamp();
+    const current=()=>options.active() && !signal.aborted && lookup(s,batchId,kind)===plan && stamp()===expected;
+    function guard(){
+      signal.throwIfAborted();
+      check(current() && (!plan || !creation().fixed(plan)),'样稿已变化，请重新提出修改要求。');
+    }
+    guard();
+    if(progress.planId!=null)check(store().sameId(progress.planId,plan?.id),'样稿已变化，请重新提出修改要求。');
+    if(progress.done)return true;
+    progress.status='running';
+    delete progress.error;
+    async function checkpoint(){
+      guard();
+      if(await persist()===false)throw Error('保存当前会话失败，请重试。');
+      guard();refresh();
+    }
+    const send=async input=>{
+      guard();
+      const prior=model().recordFor(signal);
+      try{
+        return await model().runTask(task,input,{signal,profileId,workBatch:batchId,draftId:plan?.id,
+          label:tr(kind==='character'?'分阶段创作角色卡':'分批创作世界书'),
+          creationInput:inputs,writingSelections:inputs.writingSelections});
+      }finally{
+        const last=model().recordFor(signal);record=last!==prior?last:null;
+      }
+    };
+    async function publish(result,patch){
+      guard();
+      const sourceKey=record?.sourceKey || (record?.output && await root.TACreationRecords.sourceKey(record.output));
+      guard();
+      const receipt={recordId:record?.workOrigin || record?.id,sourceKey,inputs,context:ctx};
+      let next;
+      if(kind==='world' && plan){
+        next=creation().appendWorld(lib(),plan,result,receipt);
+        next.creationInput=structuredClone(inputs);
+        creation().withdraw(virtual,plan);
+        root.NIJANAI.commit(virtual,structuredClone(next));
+      }else{
+        next=root.TACreativeBatch.plan(virtual,kind,result,ctx,{previous:plan,batchId,...receipt});
+        if(plan?.writingReport)next.writingReport=root.TAWritingSourceReview.afterRevision(plan,next);
+      }
+      const saved={...progress,...patch,settings:config,step:progress.step+1,planId:next.id};
+      next.adaptive=structuredClone({...saved,status:saved.done?'completed':'paused'});
+      await root.TAStudioDrafts.keep(next,!!plan,draftGuard(current));
+      guard();
+      if(plan)s.plans[s.plans.indexOf(plan)]=next;
+      else s.plans.push(next);
+      if(store().sameId(s.writingDraftId,plan?.id) || inputs.modules.filter(root.TACreativeBatch.isWork).length===1)
+        root.TAWritingSourceSession?.attach(s,next,true);
+      plan=next;expected=stamp();created[kind]=creation().draftResult(next)[kind];
+      const status=progress.status;
+      Object.assign(progress,saved,{status:saved.done?'completed':status});
+      await checkpoint();
+    }
+    async function world(){
+      if(opt.fromId && !progress.salvaged){
+        const source=store().byId(model().history(),opt.fromId);
+        const part=source?.task===task && store().sameId(source.workBatch,batchId) &&
+          root.NIJANCreationOutput.salvage(source)?.result;
+        if(part){
+          record=source;
+          await publish(part,{salvaged:true});
+        }
+        delete opt.fromId;
+      }
+      progress.target??=Math.max(0,config.count-(work(plan)?.entries.length || 0));
+      check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
+        Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
+      if(!progress.target){progress.done=true;progress.status='completed';await checkpoint();return;}
+      while(progress.rows.length<progress.target && progress.status==='running'){
+        const offset=progress.rows.length;
+        const count=Math.min(progress.target-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
+        const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
+        const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
+        guard();
+        check(page.rows.every(title=>!existing.includes(title)),'返回的条目均与现有标题重复。');
+        progress.name??=work(plan)?.name || page.name;
+        progress.rows.push(...page.rows);await checkpoint();
+      }
+      while(progress.cursor<progress.target && progress.status==='running'){
+        const limit=budget(kind,profileId),length=config.length;
+        const count=Math.min(progress.target-progress.cursor,batches().worldBatchSize({
+          length,safeOutputTokens:limit.safeOutputTokens,previousSize:progress.size,truncated:progress.cut}));
+        const titles=progress.rows.slice(progress.cursor,progress.cursor+count);
+        const input={...ctx,worldBatch:{...limit,count,titles,length,name:work(plan)?.name || progress.name,offset:progress.cursor}};
+        if(plan)input.append={name:work(plan).name,count,existing:indexOfBook(work(plan))};
+        let result,cut=false;
+        try{result=await send(input);}
+        catch(error){
+          if(error.code!=='incomplete-output')throw error;
+          guard();cut=true;
+          result=record && root.NIJANCreationOutput.salvage(record)?.result;
+        }
+        const entries=result?.world.entries || [];
+        check(entries.length<=count && (cut || entries.length===count));
+        const cursor=progress.cursor+entries.length,patch={size:count,cut,cursor,done:cursor===progress.target};
+        if(entries.length){
+          check(entries.every((row,i)=>row.comment.trim()===titles[i]));
+          await publish({world:{name:progress.name,entries}},patch);
+        }else Object.assign(progress,patch);
+        if(cut && count===1 && !progress.done){
+          progress.status='paused';progress.error='单条仍被截断，请降低密度或重试。';await checkpoint();
+        }
+      }
+    }
+    async function character(){
+      progress.passBudget??=budget(kind,profileId).safeOutputTokens;
+      const passes=batches().characterPasses({...config,safeOutputTokens:progress.passBudget});
+      progress.target=passes.length;
+      while(progress.cursor<passes.length && progress.status==='running'){
+        const prior=previousCard(plan),step=passes[progress.cursor];
+        const pass={...step,...budget(kind,profileId)};
+        // Preserve manual text, including new greetings written during a pause.
+        pass.fields=step.fields.filter(field=>!plan || !creation().isLocked(plan,field) &&
+          (field==='alternate_greetings' || !Object.hasOwn(prior,field)));
+        if(step.pass===3){
+          pass.offset=prior.alternate_greetings?.length || 0;
+          pass.count=Math.min(step.count,config.alternateCount-pass.offset);
+        }
+        if(step.pass===4)pass.offset=prior.alternate_greetings?.length || 0;
+        if(!pass.fields.length || step.pass===1 && prior.name || step.pass===2 && prior.first_mes ||
+            step.pass===3 && pass.count<=0){
+          progress.cursor++;continue;
+        }
+        if(step.pass===2)check(pass.fields.includes('first_mes'),'只读锁已开启');
+        if(step.pass>2)check(validText(prior.first_mes),'只读锁已开启');
+        const raw=await send({...ctx,currentDraft:prior,characterPass:pass});
+        const character=batches().mergeCharacterPass(prior,pass,raw);
+        const cursor=progress.cursor+1;
+        await publish({character},{cursor,done:cursor===passes.length});
+      }
+      if(progress.cursor===passes.length){
+        progress.done=true;progress.status='completed';await checkpoint();
+      }
+    }
+    try{
+      check(Number.isInteger(progress.cursor) && progress.cursor>=0 && progress.cursor<=60);
+      await checkpoint();
+      if(kind==='world')await world();else await character();
+      return progress.done;
+    }catch(error){
+      if(!signal.aborted && current()){
+        progress.status='failed';progress.error=error.message;
+        error.recordId??=record?.id;
+        await persist();
+      }
+      throw error;
+    }
+  }
+  async function run(options,host){
+    const {modules}=options;
+    const enabled=kind=>host.enabled && root.TACreativeBatch.isWork(kind) && host.s.adaptive?.[kind]?.enabled;
+    if(!modules.some(enabled))return root.TACreativeBatch.run(options);
+    const delivered=[],issues=[];
+    for(const kind of modules){
+      if(!options.active())break;
+      if(!enabled(kind)){
+        const row=await root.TACreativeBatch.run({...options,modules:[kind]});
+        delivered.push(...row.delivered);issues.push(...row.issues);
+        continue;
+      }
+      try{
+        if(!await generate(kind,options,host))return {delivered,issues,paused:true};
+        delivered.push(kind);options.settle(kind,null);
+      }catch(error){
+        if(!options.active() || host.signal.aborted)break;
+        const issue={kind,reason:error.message,recordId:error.recordId};
+        options.settle(kind,issue);issues.push(issue);break;
+      }
+    }
+    return {delivered,issues};
+  }
+
+  function node(tag,text){
+    const el=document.createElement(tag);
+    if(text!=null)el.textContent=text;return el;
+  }
+  function button(action,title,click,disabled){
+    const el=node('button',tr(title));el.type='button';el.className='btn btn-small';
+    el.dataset.createBatchAction=action;el.disabled=!!disabled;el.onclick=click;return el;
+  }
+  function mount(stage,s,{generateCreation,persist,cancel,refresh}){
+    const place=stage.querySelector('#ai-create')?.parentElement;
+    if(!place)return;
+    for(const kind of ['world','character']){
+      const world=kind==='world',opt=settings(s,kind),run=opt.progress;
+      if(!s.busy && run?.status==='running')run.status='paused';
+      const details=node('details'),summary=node('summary',tr(world?'分批创作世界书':'分阶段创作角色卡'));
+      details.dataset[world?'createBatchWorld':'createBatchCard']='';
+      details.className='bp-extra';details.open=!!opt.enabled;
+      const form=node('div');form.className='bp-grid';
+      function field(key,title,type,params){
+        const check=type==='checkbox',label=node('label'),control=node(type==='select'?'select':'input');
+        label.className=check?'bp-check':'field';
+        control.dataset.createBatchField=key;
+        if(type==='select'){
+          for(const [value,name] of Object.entries(params))control.add(new Option(tr(name),value));
+        }else control.type=type;
+        if(type==='number'){control.min=params[0];control.max=params[1];control.step='1';}
+        if(check){control.checked=!!opt[key];label.append(control,node('span',tr(title)));}
+        else{control.value=opt[key];label.append(node('span',tr(title)),control);}
+        control.disabled=s.busy || !!run && !['length','enabled'].includes(key);
+        control.onchange=()=>{
+          if(type==='number' && (!control.validity.valid || !Number.isInteger(control.valueAsNumber))){
+            control.value=opt[key];return;
+          }
+          opt[key]=check?control.checked:type==='number'?control.valueAsNumber:control.value;
+          if(key==='enabled' && control.checked){
+            const box=stage.querySelector('[data-module="'+kind+'"]');
+            if(box && !box.checked){box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));}
+          }
+          persist();
+        };
+        form.append(label);
+      }
+      field('enabled','启用分批写作','checkbox');
+      if(world){
+        field('count','目标条目数（6–60）','number',[6,60]);
+        field('length','字数档位','select',densities);
+      }else{
+        field('alternateCount','备用开场数（0–12）','number',[0,12]);
+        field('includeInstructions','生成系统和历史后指令','checkbox');
+      }
+      details.append(summary,form,node('p',tr(world?'先列目录，再分批写入草稿。截断时自动缩小批次。':'依次写骨架、主开场和对话、备用开场及可选指令。')));
+      details.append(node('small',tr('每批单独请求并保存。已分批的模块不再额外接力润色。')));
+      if(run){
+        const bar=node('div');bar.className='row';bar.dataset.createBatchStatus=run.status;
+        const phase=run.done?'已完成':run.status==='failed'?'本批失败':run.status==='running'?'执行中':'已暂停';
+        const count=world && !run.planId?run.rows.length:run.cursor;
+        bar.append(node('strong',tr(phase)+' · '+(world && !run.planId?tr('目录蓝图')+' · ':'')+
+          count+' / '+(run.target ?? opt.count ?? '…')));
+        const resume=()=>{opt.enabled=true;return generateCreation('',null,0,null,kind);};
+        if(run.status==='running'){
+          bar.append(button('pause','暂停',()=>{run.status='paused';persist();refresh();}),
+            button('stop','停止',()=>{run.status='stopped';cancel('已停止');persist();refresh();}));
+        }else if(!run.done){
+          bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',resume,s.busy));
+          if(!world && run.status==='failed' && run.cursor>=2)
+            bar.append(button('skip','跳过本批并继续',()=>{run.cursor++;return resume();},s.busy));
+        }
+        details.append(bar);
+        if(run.error){
+          const warning=node('p',tr(run.error));warning.dataset.noTranslate='';warning.setAttribute('role','alert');
+          details.append(warning);
+        }
+      }
+      place.before(details);
+    }
+  }
+  function offer(row,record,s,generate){
+    if(record?.task!=='create:world' || record.errorCode!=='incomplete-output' ||
+      record.recovery?.context?.worldBatch || s.adaptive?.world?.progress)return;
+    row.append(button('convert','转为 AIMD 分批续写',()=>{
+      const opt=settings(s,'world');
+      opt.enabled=true;opt.fromId=record.id;
+      return generate('',null,0,null,'world');
+    },s.busy));
+  }
+  root.TACreationAdaptive={run,mount,offer,decode};
 })(globalThis);
 /* Prepare one reversible proposal from the reviewed drafts, without touching the live library. */
 (function(root){

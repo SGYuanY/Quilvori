@@ -689,6 +689,9 @@
     stage.ondrop = null;
     try {
       closeSelect();
+      if(root.TAWorldBlueprintPanel?.mountActive?.(stage,state.route)){
+        root.TAEditorCopilotPanel?.sync();sweepPreviews();return;
+      }
       if (activeAddress?.route === state.route) {
         const wasMissing = state.missingAttachment;
         state.missingAttachment = !addressAvailable(activeAddress);
@@ -709,6 +712,7 @@
       }
       root.TASearch?.focus(stage, state.route);
       root.TAEditorCopilotPanel?.sync();
+      root.TAWorldBlueprintPanel?.syncStage?.(stage,state.route);
       sweepPreviews();
     } catch (error) {
       console.error(error);

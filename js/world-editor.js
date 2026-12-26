@@ -74,7 +74,7 @@
       </div>
       <div class="qc-book-actions">
         <button type="button" class="btn btn-primary" id="new-entry">${root.TAWorkspace.icon('plus')}新建条目</button>
-        <button type="button" class="btn" data-blueprint-expand aria-haspopup="dialog">${UI.esc(UI.t('按蓝图扩写新条目'))}</button>
+        <button type="button" class="btn" data-blueprint-expand>${UI.esc(UI.t('按蓝图扩写新条目'))}</button>
         <button type="button" class="btn" id="organize-book" data-qc-for="organize-world">${root.TAWorkspace.icon('sections')}AI 整理条目</button>
         <button type="button" class="btn btn-primary" data-act="image-studio" aria-haspopup="dialog">${UI.esc(UI.t('✦ 生成世界书封面 / 场景壁纸'))}</button>
         <button type="button" class="btn" id="export-book">导出世界书</button>

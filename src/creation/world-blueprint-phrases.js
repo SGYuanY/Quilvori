@@ -3,6 +3,12 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["简洁视图","Simple view","シンプル表示","Простой вид","간단히 보기","มุมมองแบบย่อ"],
+    ["高级视图","Advanced view","詳細表示","Расширенный вид","상세 보기","มุมมองขั้นสูง"],
+    ["触发、注入与写法","Triggers, placement and writing","発動条件・挿入位置・書き方","Условия, вставка и стиль","활성 조건, 삽입 위치 및 작성 방식","เงื่อนไข ตำแหน่งแทรก และวิธีเขียน"],
+    ["回到蓝图工作台","Return to blueprint","設計図に戻る","Вернуться к плану","설계도로 돌아가기","กลับไปยังพิมพ์เขียว"],
+    ["在系统消息中心查看","View in System messages","システムメッセージで確認","Открыть в системных сообщениях","시스템 메시지에서 보기","ดูในศูนย์ข้อความระบบ"],
+    ["继续续写","Continue writing","続きを書く","Продолжить текст","이어서 쓰기","เขียนต่อ"],
     ['续写蓝图条目','Continue blueprint entry','設計図の項目の続きを書く','Продолжить статью плана','설계도 항목 이어 쓰기','เขียนรายการในแผนผังต่อ'],
     ['已保留本段正文，可继续续写。','This passage is saved. You can continue writing.','ここまでの本文を保存しました。続けて書けます。','Отрывок сохранён. Можно продолжить работу.','여기까지 저장했어요. 이어서 쓸 수 있어요.','บันทึกข้อความส่วนนี้แล้ว เขียนต่อได้เลย'],
     ['暂未开放（重构中）','Unavailable during redesign','改修のため一時休止中','Временно недоступно (идёт переработка)','개편 중으로 일시 중단','ปิดชั่วคราวเพื่อปรับปรุง'],
@@ -114,6 +120,10 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.options':["接力、参考与常驻条目 · 已选 {count} 项","Relay, references and permanent entries · {count} selected","リレー・資料・常時有効項目 · {count} 件選択","Этапы, материалы и постоянные записи · выбрано {count}","릴레이, 자료 및 상시 항목 · {count}개 선택","การเขียนต่อกัน เอกสารและรายการถาวร · เลือก {count} รายการ"],
+    'bp.bytes':["已接收 {count} 字节","{count} bytes received","{count} バイト受信","Получено байт · {count}","{count}바이트 수신","รับแล้ว {count} ไบต์"],
+    'bp.cache':["本次前缀缓存命中 {count} Token","Prefix cache hits this session · {count} tokens","今回のプレフィックスキャッシュヒット · {count} トークン","Из кеша префикса за сеанс · {count} токенов","이번 세션 접두사 캐시 적중 · {count} 토큰","ใช้แคชคำนำหน้าในครั้งนี้ {count} โทเคน"],
+    'bp.partial':["{stage} · 已保留 {count} 字","{stage} · {count} characters saved","{stage} · {count} 文字保存済み","{stage} · сохранено знаков {count}","{stage} · {count}자 저장됨","{stage} · บันทึกไว้ {count} อักขระ"],
     'bp.tailAnchor':['续写时附上已保存正文的最后 {count} 个字符。','The request includes the last {count} characters of the saved passage.','保存した本文の末尾 {count} 文字を送信します。','В запрос включены последние {count} символов сохранённого текста.','저장한 본문의 마지막 {count}자를 함께 보냅니다.','ส่งอักขระ {count} ตัวท้ายของข้อความที่บันทึกไว้ไปด้วย'],
     'bp.unsupportedFields':['蓝图第 {row} 行含不支持字段：{fields}','Unsupported fields in blueprint row {row} · {fields}','設計図の {row} 行目に未対応の項目があります · {fields}','Неподдерживаемые поля в строке {row} плана · {fields}','설계도 {row}행에서 지원하지 않는 필드 · {fields}','ช่องที่ไม่รองรับในแถว {row} ของแผนผัง · {fields}'],
     'bp.invalidFields':['蓝图第 {row} 行字段无效：{fields}','Invalid fields in blueprint row {row} · {fields}','設計図の {row} 行目の項目が無効です · {fields}','Недопустимые поля в строке {row} плана · {fields}','설계도 {row}행의 잘못된 필드 · {fields}','ช่องที่ไม่ถูกต้องในแถว {row} ของแผนผัง · {fields}'],

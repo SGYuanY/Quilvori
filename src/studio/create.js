@@ -258,7 +258,7 @@ function createStudioBatches(ctx) {
     if(!await protectDraft(next,true) || !current())return;
     return next;
   }
-  async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null) {
+  async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null,resumeKind=null) {
     if(ctx.controller || ctx.openingDraft) return false;
     const s = data();
     syncCreationInputs();
@@ -301,7 +301,7 @@ function createStudioBatches(ctx) {
     // An explicit resolution of a newer saved revision supersedes the old excerpts.
     if(!ownDraft && s.writingDraftRevision!==revision)writing=s.writingSelections;
     const existing=creationPlans(batchId);
-    const modules=root.NIJANCreation.modulesToRun(selected,existing,retry?.kind || onlyPlan?.task.slice(7));
+    const modules=root.NIJANCreation.modulesToRun(selected,existing,resumeKind || retry?.kind || onlyPlan?.task.slice(7));
     if(!modules.length){
       const message='所选模块均已锁定或采用。请解锁一栏，或另起一稿。';
       status(message);UI().toast(UI().t(message));return false;
@@ -335,7 +335,8 @@ function createStudioBatches(ctx) {
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
       const contextFor=module=>creationContext(module,{snapshot,inputs,reference:sources,instruction,virtual,created,previousDrafts,plans:creationPlans(batchId)});
       let failedId;
-      const {delivered,issues}=await root.TACreativeBatch.run({
+      const engine=modules.some(kind=>s.adaptive?.[kind]?.enabled)?root.TACreationAdaptive:root.TACreativeBatch;
+      const {delivered,issues,paused}=await engine.run({
         modules,contextFor,active:current,
         settle:(kind,issue)=>settleCreation(s,batchId,kind,issue,instruction),
         async request(module,context,offered){
@@ -400,8 +401,10 @@ function createStudioBatches(ctx) {
             }
           }
         },
-      });
+      },{s,signal,profileId,inputs,batchId,created,virtual,lib,draftGuard,refresh,persist,
+        enabled:!onlyPlan && s.mode==='create',resumeKind});
       if(!current())return;
+      if(paused){status('已暂停');return;}
       const message=status('studio.creationResult',{delivered,issues});
       if(issues.length && failedId)s.failedRecordId=failedId;
       if(!archived && root.TAStore.sameId(s.creationBatchId,batchId))rememberCreation('assistant',message);
