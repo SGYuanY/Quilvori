@@ -769,8 +769,10 @@
     function pinSummary(body, note = '') {
         // Include the author's anchor first. Never give the generator the whole
         // passage even for short excerpts, and never split a surrogate pair.
-        const sample = body.slice(0, Math.min(180, Math.floor(body.length / 2))).replace(/\s+/gu, ' ').trim();
-        return [note.trim(), sample].filter(Boolean).join(' · ').slice(0, 200).replace(/[\ud800-\udbff]$/u, '');
+        const visible = body.replace(/\s+/gu, ' ').trim(), chars = Array.from(visible);
+        const sample = chars.slice(0, Math.min(180, Math.floor(chars.length / 2))).join('').trim();
+        const summary = [note.trim(), sample].filter(Boolean).join(' · ').slice(0, 200).replace(/[\ud800-\udbff]$/u, '');
+        return visible && summary.replace(/\s+/gu, ' ').includes(visible) ? sample : summary;
     }
     const ai = () => globalThis.NIJANAI;
     // Reject broad edits, ambiguously quoted text and overlapping ranges. A
@@ -875,23 +877,27 @@
           ...(separator!==undefined?{separator}:{})}))};
     });
   }
-  function pin(row,n){
-    const body=core().pinText(row);
-    if(!text(body))throw Error('writing.invalidSelection');
-    const placeholder='[[QV_PIN:'+n+']]';
-    const targetSlot=row.targetSlot || 'auto';
-    const wire={file:row.name,use:row.use,note:'',priority:row.priority,placeholder,targetSlot,
-      excerpts:[{location:targetSlot,text:core().pinSummary(body,row.note)}]};
-    return {row,body,placeholder,wire};
+  function pins(rows){
+    return rows.filter(core().isPin).map((row,i)=>{
+      const body=core().pinText(row);
+      if(!text(body))throw Error('writing.invalidSelection');
+      return {row,body,placeholder:'[[QV_PIN:'+(i+1)+']]',targetSlot:row.targetSlot || 'auto'};
+    });
   }
   function request(list){
+    const rows=snapshot(list),items=pins(rows),ordered=pinVariants(items);
     let n=0;
-    return snapshot(list).map(row=>core().isPin(row)?pin(row,++n).wire:
-      {file:row.name,use:row.use,note:row.note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
-        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))});
-  }
-  function pins(list){
-    return snapshot(list).filter(core().isPin).map((row,i)=>pin(row,i+1));
+    const references=rows.map(row=>{
+      const {name:file,use,note}=row;
+      if(core().isPin(row)){
+        const {body,placeholder,targetSlot}=items[n++];
+        const summary=core().pinSummary(body,maskText(note,ordered));
+        return {file,use,note:'',priority:row.priority,placeholder,targetSlot,excerpts:[{location:targetSlot,text:summary}]};
+      }
+      return {file,use,note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
+        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))};
+    });
+    return maskReferences(references,ordered);
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
@@ -926,13 +932,62 @@
   const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
   const marker=/\[\[QV_PIN:\d+\]\]/g;
   const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part:part.body ?? expand(part.placeholder)).join('');
+  // Textareas normalize newlines, instructions trim white space, and earlier
+  // drafts can still contain the source before a rename or an accepted patch.
+  function pinVariants(items){
+    return longest(items.flatMap(({row,body,placeholder})=>{
+      const seeds=new Set([body]),variants=new Set();
+      if(row.patchedText!==undefined)seeds.add(core().pinSource(row));
+      if(row.replacements?.length)seeds.add(core().pinSource({parts:row.parts}));
+      for(const seed of seeds){
+        const lf=seed.replace(/\r\n?/g,'\n');
+        for(const value of new Set([seed,lf,lf.replace(/\n/g,'\r\n')])){
+          variants.add(value).add(value.trimStart()).add(value.trimEnd()).add(value.trim());
+        }
+        variants.add(lf.replace(/\s+/gu,' ').trim());
+      }
+      return [...variants].filter(text).map(body=>({body,placeholder}));
+    }));
+  }
+  function maskText(value,ordered){
+    if(!ordered.length || !value)return value;
+    return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+  }
+  // A note, a partial sample or an ordinary excerpt can contain a different
+  // pin. Check the visible text too, preserving unrelated formatting.
+  function maskReferences(refs,ordered){
+    if(!ordered.length)return refs;
+    const hide=value=>{
+      if(typeof value!=='string')return value;
+      const masked=maskText(value,ordered),visible=masked.replace(/\s+/gu,' ');
+      if(visible===masked)return masked;
+      const checked=maskText(visible,ordered);
+      return checked===visible?masked:checked;
+    };
+    return refs.map(ref=>{
+      if(!Array.isArray(ref?.excerpts))return ref;
+      const copy={...ref};
+      if(ref.file)copy.file=hide(ref.file);
+      if(ref.note)copy.note=hide(ref.note);
+      copy.excerpts=ref.excerpts.map(p=>{
+        let text=hide(p.text);
+        // A short second pin may expand into several long markers. Keep the
+        // summary limit without cutting a marker or a surrogate pair.
+        if(ref.placeholder && text?.length>200){
+          const crossing=Array.from(text.matchAll(marker)).find(m=>m.index<200 && m.index+m[0].length>200);
+          text=text.slice(0,crossing?.index ?? 200).replace(/[\ud800-\udbff]$/u,'');
+        }
+        return {...p,text,...(!ref.placeholder && p.location?{location:hide(p.location)}:{})};
+      });
+      return copy;
+    });
+  }
   // A targeted revision cannot add a passage to another field. Keep both
   // the stored operation and its preview expanded, even if the marker is lost.
   function restoreEdits(operations,inputs){
     if(!inputs?.writingSelections?.length)return;
-    const ordered=longest(pins(inputs.writingSelections));
+    const ordered=pinVariants(pins(snapshot(inputs.writingSelections)));
     if(!ordered.length)return;
-    const byToken=new Map(ordered.map(item=>[item.placeholder,item]));
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
@@ -942,16 +997,15 @@
       for(let i=0;i<Math.max(before.length,after.length);i++){
         const needed=new Map();
         for(const part of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
-          if(typeof part==='string')continue;
-          const item=byToken.get(part.placeholder);
-          if(!item)continue;
-          const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
-          slot.count++;needed.set(item.placeholder,slot);
+          if(typeof part==='string' || part.body===undefined)continue;
+          // The same token can stand for several spellings in one field.
+          const slot=needed.get(part.placeholder) ?? {bodies:[],used:0};
+          slot.bodies.push(part.body);needed.set(part.placeholder,slot);
         }
         const take=token=>{
           const slot=needed.get(token);
-          if(!slot || ++slot.used>slot.count)throw Error('writing.invalidSelection');
-          return slot.body;
+          if(!slot || slot.used>=slot.bodies.length)throw Error('writing.invalidSelection');
+          return slot.bodies[slot.used++];
         };
         if(typeof after[i]!=='string'){
           if(needed.size)throw Error('writing.invalidSelection');
@@ -959,11 +1013,11 @@
         }
         let value=fragments(after[i],ordered).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
         for(const slot of needed.values()){
-          if(slot.used===slot.count)continue;
+          if(slot.used===slot.bodies.length)continue;
           // Keep the existing single-passage fallback. Repeated passages
           // cannot be safely reconstructed at an arbitrary position.
-          if(slot.count>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
-          value=[value,slot.body].filter(Boolean).join('\n\n');
+          if(slot.bodies.length>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
+          value=[value,slot.bodies[0]].filter(Boolean).join('\n\n');
         }
         restored[i]=value;
       }
@@ -971,8 +1025,11 @@
       else if(typeof op.after==='string')op.after=restored[0];
     }
   }
-  const routingKeys=new Set(['id','bookId','cardId','entryId','field','fields','cardFields','target','role','entryIds',
-    'includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields','kind','mode','position','updatedAt','createdAt']);
+  const protocolKeys=new Set(['writingReferences','pinnedVerbatim','modules','intent','language','page','selectedCast',
+    'writeScope','lockedFields','lockedCardFields','lockedEntryIds','characterPass']);
+  const routingKeys=new Set(['id','ids','stUid','uid','field','fields','cardFields','target','role','lockedFields',
+    'lockedCardFields','kind','mode','position','updatedAt','createdAt','length','stage','source','task','intent','language',
+    'status','priority','targetSlot','placeholder','use','action','activation','modules','page','format']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -980,50 +1037,41 @@
     const selected=list?.length?list:input.writingSelections ??
       (raw('writingReferences')?input.writingReferences:raw('pinnedVerbatim')?input.pinnedVerbatim:[]);
     if(!Array.isArray(selected) || !selected.length || !selected.some(core().isPin))return input;
-    const items=pins(selected);
+    const items=pins(snapshot(selected));
     if(!items.length)return input;
     const output={...input};
     if(!input.writingReferences && input.writingSelections?.length)output.writingReferences=request(selected);
     delete output.writingSelections;
-    if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
-    if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
-    // A textarea can repeat the source before a rename or patch. It also
-    // normalizes Windows line endings. Keep those variants out of local drafts.
-    const ordered=longest(items.flatMap(({row,body,placeholder})=>{
-      const variants=new Set([body]);
-      if(row.patchedText)variants.add(core().pinSource(row));
-      if(row.replacements?.length)variants.add(core().pinSource({parts:row.parts}));
-      for(const value of variants)if(value.includes('\r'))variants.add(value.replace(/\r\n?/g,'\n'));
-      return [...variants].filter(text).map(body=>({body,placeholder}));
-    }));
-    function mask(value,key){
-      // Author text may coincide with an ID or field key (even the string
-      // "0"). Never substitute routing data while shielding previous drafts.
-      if(routingKeys.has(key))return value;
-      if(Array.isArray(value))return value.map(item=>mask(item));
-      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
-      if(typeof value!=='string' || !value)return value;
-      return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+    const ordered=pinVariants(items);
+    // A continuation may carry an older, already serialized summary.
+    for(const key of ['writingReferences','pinnedVerbatim']){
+      if(Array.isArray(input[key]))output[key]=maskReferences(raw(key)?request(input[key]):input[key],ordered);
     }
-    for(const key of ['brief','instruction','followUpInstruction','clarifications','answers','ideas','sessionMemoryDigest',
-      'authoringPresets','rewrite','selectedAdvice','previousBatches','batch','created','currentDraft','previousDrafts',
-      'previousProposal','history','targets','reference','card','book']){
-      if(input[key]!=null)output[key]=mask(input[key]);
+    function mask(value,key){
+      // Lists of field names and IDs are protocol data. A fields object,
+      // however, carries authored values and needs the same protection.
+      if(Array.isArray(value))return value.map(item=>mask(item,key));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
+      if(typeof value!=='string' || routingKeys.has(key) || /Ids?$/.test(key))return value;
+      return maskText(value,ordered);
+    }
+    for(const key of Object.keys(output)){
+      if(!protocolKeys.has(key))output[key]=mask(output[key],key);
     }
     return output;
   }
   function restorePins(plan,inputs=plan.creationInput,context={},appendFrom=0){
     const kind=plan.task?.slice(7);
     if(!['character','world'].includes(kind) || !inputs?.writingSelections?.length)return plan;
-    const items=pins(inputs.writingSelections);
+    const items=pins(snapshot(inputs.writingSelections));
     if(!items.length)return plan;
     const op=plan.operations.find(item=>item.kind==='add'),work=op.value;
     const both=inputs.modules?.includes('character') && inputs.modules.includes('world');
     const world=kind==='world',byToken=new Map(items.map(item=>[item.placeholder,item]));
-    const destination=item=>!both || (item.wire.targetSlot==='world:new-entry')===world;
+    const destination=item=>!both || (item.targetSlot==='world:new-entry')===world;
     const ordered=longest(items);
     const allowed=(item,field)=>destination(item) && (world?field==='content':
-      field==='description' || item.wire.targetSlot==='auto' &&
+      field==='description' || item.targetSlot==='auto' &&
         ['personality','scenario','first_mes','mes_example','creator_notes','alternate_greetings'].includes(field));
     const done=new Set(),pinnedEntries=new Map(),locked=new Set((plan.lockedEntryIds || []).map(root.TAStore.idKey));
     const entries=world?work.entries:[work],slots=[];
@@ -1321,7 +1369,9 @@
       if(typeof card[field]==='string')values[field]=card[field];
       else if(Array.isArray(card[field]))values[field]=card[field].filter(v=>typeof v==='string');
     }
-    return {fields:values,writingReferences:root.TAWritingSourceSession.request(selections)};
+    // Source review sends this context directly, without separate selections.
+    const session=root.TAWritingSourceSession;
+    return session.maskPins({fields:values,writingReferences:session.request(selections)},selections);
   }
   function validate(raw,input){
     if(!Array.isArray(raw.findings))throw Error('writing.badEvidence');
@@ -1390,13 +1440,14 @@
     function evidence(sources,key,attribute){
       const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
       const pinned=sources.some(core.isPin);
+      const sent=pinned?session.request(sources):null;
       details.append(node('summary',tr(pinned?'直插原文与锚点':key)));
-      for(const source of sources){
+      for(const [i,source] of sources.filter(row=>row.parts.length).entries()){
         details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
         if(source.note)details.append(node('p',source.note,true));
         if(core.isPin(source)){
           const body=core.pinText(source);
-          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',core.pinSummary(body,source.note),true),
+          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',sent[i].excerpts[0].text,true),
             node('strong',tr(source.patchedText===undefined?'换名后原文':'已确认的直插定稿')),node('blockquote',body,true));
           continue;
         }

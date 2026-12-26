@@ -19,7 +19,9 @@
       if(typeof card[field]==='string')values[field]=card[field];
       else if(Array.isArray(card[field]))values[field]=card[field].filter(v=>typeof v==='string');
     }
-    return {fields:values,writingReferences:root.TAWritingSourceSession.request(selections)};
+    // Source review sends this context directly, without separate selections.
+    const session=root.TAWritingSourceSession;
+    return session.maskPins({fields:values,writingReferences:session.request(selections)},selections);
   }
   function validate(raw,input){
     if(!Array.isArray(raw.findings))throw Error('writing.badEvidence');
@@ -88,13 +90,14 @@
     function evidence(sources,key,attribute){
       const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
       const pinned=sources.some(core.isPin);
+      const sent=pinned?session.request(sources):null;
       details.append(node('summary',tr(pinned?'直插原文与锚点':key)));
-      for(const source of sources){
+      for(const [i,source] of sources.filter(row=>row.parts.length).entries()){
         details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
         if(source.note)details.append(node('p',source.note,true));
         if(core.isPin(source)){
           const body=core.pinText(source);
-          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',core.pinSummary(body,source.note),true),
+          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',sent[i].excerpts[0].text,true),
             node('strong',tr(source.patchedText===undefined?'换名后原文':'已确认的直插定稿')),node('blockquote',body,true));
           continue;
         }

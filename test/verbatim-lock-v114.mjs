@@ -21,7 +21,9 @@ const original='上官醺披着墨色斗篷，腰间系着银铃。\r\n  '+('风
 const substitutions=[{from:'上官',to:'缩写'},{from:'上官醺',to:'克拉拉'}];
 function selection(priority='verbatim',overrides={}){
   const doc={...core.fromText('外貌',original),id:0,edition:'one'};
-  return sources.select(doc,doc.parts.map(p=>p.key),{priority,replacements:substitutions,...overrides});
+  const keys=doc.parts.map(p=>p.key);
+  const prior=sources.select(doc,keys,{priority,replacements:substitutions});
+  return sources.select(doc,keys,{...prior,...overrides});
 }
 function materialize(kind,value,selections,modules=[kind],context={}){
   const lib=store.emptyLibrary(),result={[kind]:value};
@@ -173,6 +175,11 @@ test('Release R2 repeated pins are masked in user and batch fields without rewri
   for(const priority of ['verbatim','verbatim-patch']){
     const row=selection(priority,priority==='verbatim-patch'?{patchedText:'A long passage after the local patch, only for the manuscript.'}:{});
     const pin=core.pinText(row),marker='[[QV_PIN:1]]',writingSelections=[row];
+    if(priority==='verbatim-patch'){
+      assert.equal(row.patchedText,'A long passage after the local patch, only for the manuscript.');
+      assert.equal(pin,row.patchedText);
+      assert.equal(new Set([original,core.pinSource(row),pin]).size,3);
+    }
     const context={brief:pin,instruction:'Keep '+pin,followUpInstruction:original.replace(/\r\n/g,'\n'),
       clarifications:{questions:[{answer:pin}],correction:pin},
       answers:[{question:pin,answer:pin}],ideas:[pin],sessionMemoryDigest:{lockedFacts:[pin]},authoringPresets:[{content:pin}],
@@ -197,6 +204,7 @@ test('Release R2 repeated pins are masked in user and batch fields without rewri
     assert.doesNotMatch(JSON.stringify(payload),/仅此原稿可见|only for the manuscript/);
     const record=app.NIJANModel.history().at(-1);
     assert.equal(record.workBrief,marker);assert.ok(!record.scope.includes(pin));
+    assert.deepEqual(plain(record.writingSelections),plain(sources.snapshot(writingSelections)));
     assert.deepEqual(structuredClone(context),before);assert.equal(core.pinText(row),pin);
   }
   const pins=['0','set'].map((text,i)=>({...selection(),id:i,parts:[{key:'line',label:'Text',text}]}));
@@ -204,6 +212,112 @@ test('Release R2 repeated pins are masked in user and batch fields without rewri
     updatedAt:'2026-01-01',createdAt:'2026-01-01',field:'set',cardFields:['set']};
   assert.deepEqual(plain(sources.maskPins({batch:route,answers:['0','set']},pins)),
     {batch:route,answers:['[[QV_PIN:1]]','[[QV_PIN:2]]']});
+});
+
+test('Release R3 original, renamed and patched text share masking and restore the exact per-field spelling in order',()=>{
+  const marker='[[QV_PIN:1]]';
+  for(const [left,right] of [['',''],['  ',''],['',' '],['','\r\n'],[' \t','\n ']]){
+    const source=left+'Old dock\nNight ferry.'+right;
+    const doc={...core.fromText('Local',source),id:0,edition:'v1'},keys=doc.parts.map(p=>p.key);
+    const first=sources.select(doc,keys,{priority:'verbatim-patch',replacements:[{from:'Old',to:'New'}]});
+    const row=sources.select(doc,keys,{...first,patchedText:source.replace('Old','New').replace('Night','Day')});
+    const versions=[core.pinSource({parts:row.parts}),core.pinSource(row),core.pinText(row)];
+    assert.deepEqual(versions,[source,source.replace('Old','New'),row.patchedText]);
+    assert.equal(new Set(versions).size,3);
+    const writingSelections=sources.snapshot([row]),before=structuredClone(writingSelections);
+    const values=versions.flatMap(body=>{
+      const lf=body.replace(/\r\n/g,'\n');
+      return [lf,lf.replace(/\n/g,'\r\n')].flatMap(s=>[s,s.trimStart(),s.trimEnd(),s.trim()]);
+    });
+    const context={instruction:values.join('|'),brief:values.join('|'),card:{id:'0',description:values.join('|')}};
+    const masked=values.map(()=>marker).join('|');
+    for(const task of ['pair-review:plan','pair-review','create:character','create:world']){
+      const {input,scope}=app.NIJANModel.inspectRequestBudget(task,context,{writingSelections});
+      assert.equal(input.instruction,masked);assert.equal(input.brief,masked);
+      assert.deepEqual(plain(input.card),{id:'0',description:masked});
+      for(const body of values)assert.ok(!scope.includes(body.trim()));
+    }
+    const op={kind:'set',before:context.brief,after:'edited '+masked};
+    sources.restoreEdits([op],{writingSelections});
+    assert.equal(op.after,'edited '+context.brief);
+    const trimmed=source.trim(),single={kind:'set',before:trimmed,after:'changed'};
+    sources.restoreEdits([single],{writingSelections});
+    assert.equal(single.after,'changed\n\n'+trimmed);
+    assert.throws(()=>sources.restoreEdits([{kind:'set',before:'Other',after:marker}],{writingSelections}),/invalidSelection/);
+    assert.deepEqual(plain(writingSelections),plain(before));
+    assert.equal(core.pinText(writingSelections[0]),row.patchedText);
+  }
+});
+
+test('Release R3 direct summaries count visible code points and the final wire masks references across documents',()=>{
+  const short='Q3-LOCAL-8892',passage='The night ferry waits for the last call. '.repeat(2).trim();
+  for(const count of [0,12,13,30]){
+    const padded=short+' '.repeat(count);
+    assert.equal(core.pinSummary(padded),short.slice(0,6));
+    assert.equal(core.pinSummary(padded,'Keep '+short),short.slice(0,6));
+  }
+  assert.equal(core.pinSummary(' 🛶   ','🛶'),'');
+  assert.equal(core.pinSummary('🛶岸'),'🛶');
+  assert.equal(core.pinSummary('A   \tB   C  ','A B C'),'A');
+  const item=(id,body,note,priority='verbatim')=>({id,name:'file'+id,edition:'v1',use:'facts',priority,note,
+    parts:[{key:'p',label:'Text',text:body}]});
+  const list=[item(0,passage,'Keep '+passage+' with '+short),item(1,short+' '.repeat(13),passage),
+    item(2,short+' / '+passage,'Note '+short,'normal')],before=structuredClone(list);
+  const refs=sources.request(list);
+  assert.doesNotMatch(JSON.stringify(refs),/Q3-LOCAL-8892/);
+  assert.ok(!JSON.stringify(refs).includes(passage));
+  assert.ok(refs[0].excerpts[0].text.includes('Keep [[QV_PIN:1]] with [[QV_PIN:2]]'));
+  assert.ok(refs[1].excerpts[0].text.includes('[[QV_PIN:1]]'));
+  assert.equal(refs[2].note,'Note [[QV_PIN:2]]');
+  assert.equal(refs[2].excerpts[0].text,'[[QV_PIN:2]] / [[QV_PIN:1]]');
+  const review=app.TAWritingSourceReview.context({description:passage},list);
+  assert.deepEqual(plain(review.writingReferences),plain(refs));assert.equal(review.fields.description,'[[QV_PIN:1]]');
+  assert.deepEqual(plain(sources.maskPins({writingSelections:list}).writingReferences),plain(refs));
+  assert.deepEqual(list,before);
+  const overlapping=[item(0,'0 is the next stop. '.repeat(300),''),item(1,'0','')];
+  const summary=sources.request(overlapping)[0].excerpts[0].text;
+  assert.ok(summary.length<=200 && summary.includes('[[QV_PIN:2]]'));
+  assert.doesNotMatch(summary.replaceAll('[[QV_PIN:2]]',''),/0|\[/);
+});
+
+test('Release R3 older recovery summaries and repeated ordinary excerpts cannot bypass the outgoing projection',async()=>{
+  const secret='Old note. Keep the last page on this device.',marker='[[QV_PIN:1]]';
+  const pin={...selection(),note:secret,parts:[{key:'p',label:'Local',text:secret}]};
+  const other={...pin,id:1,priority:'normal',note:secret.replaceAll(' ','\t'),
+    parts:[{key:'q',label:'Text',text:'Keep '+secret.replaceAll(' ','  ')}]};
+  const writingSelections=[pin,other],refs=sources.request(writingSelections);
+  assert.equal(refs[1].note,marker);assert.equal(refs[1].excerpts[0].text,'Keep '+marker);
+  // Old continuations already carry a serialized reference list alongside
+  // the local selections. A new disclosure must not change the stored one.
+  const context={brief:'New',writingReferences:structuredClone(refs)};
+  context.writingReferences[0].excerpts[0].text=secret+' · Old summary';
+  context.writingReferences[1].note=secret;
+  const before=structuredClone(context);
+  let sent;
+  app.fetch=async(_,req)=>{
+    sent=JSON.parse(JSON.parse(req.body).messages.at(-1).content);
+    return Response.json({choices:[{message:{content:'{"character":{"name":"Pilot"}}'},finish_reason:'stop'}]});
+  };
+  await app.NIJANModel.runTask('create:character',context,{writingSelections});
+  assert.equal(sent.writingReferences[0].excerpts[0].text,marker+' · Old summary');
+  assert.equal(sent.writingReferences[1].note,marker);
+  assert.deepEqual(context,before);
+  assert.deepEqual(plain(sources.maskPins({writingReferences:refs},writingSelections).writingReferences),plain(refs));
+});
+
+test('Release R3 new author text containers default to masked, while protocol keys and numeric and string IDs survive',()=>{
+  const values=['0','set','short','draft'];
+  const pins=values.map((text,id)=>({...selection(),id,parts:[{key:'p',label:'Text',text}]}));
+  const route={id:'0',entryId:0,bookId:'0',cardId:0,characterId:'0',entryIds:[0,'0'],field:'set',cardFields:['set'],
+    length:'short',stage:'draft',source:'draft',status:'draft',position:'0',action:'set',count:4,offset:0,locked:true};
+  const text=values.join(' '),masked=values.map((_,i)=> '[[QV_PIN:'+(i+1)+']]').join(' ');
+  const protocol={intent:'set',language:'0',modules:['draft'],writeScope:{cardFields:['set']},characterPass:{fields:['set']}};
+  const data=value=>({...protocol,append:{name:value,existing:[{comment:value}]},worldBatch:{...route,titles:[value]},
+    worldOutline:{...route,existing:[value]},lockedEntries:[{id:0,comment:value}],availableCharacters:[{id:'0',name:value}],
+    current:{...route,category:value},priorEntries:[{summary:value}],tailAnchor:value,futureContext:{title:value}});
+  const input=data(text),out=sources.maskPins(input,pins);
+  assert.deepEqual(plain(out),data(masked));assert.deepEqual(plain(sources.maskPins(out,pins)),data(masked));
+  assert.deepEqual(input,data(text));
 });
 
 test('verbatim-patch accepts only unique, non-overlapping local edits and applies checked positions to the in-memory manuscript',()=>{

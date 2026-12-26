@@ -787,3 +787,120 @@ test('Release R2 concurrent refill clicks, a late session switch and repeated re
   a.s.creationBatchId='other';saved.resolve(true);await task;
   assert.equal(f.requests.length,7);
 });
+
+test('Release R3 a masked title echo is validated by index and never replaces a local title',async()=>{
+  for(const echo of ['masked','original','wrong']){
+    const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+    const doc={...f.app.TAWritingReferences.fromText('Local','0'),id:0,edition:'A'};
+    a.host.inputs.writingSelections=[f.app.TAWorldBlueprint.selectDocument(doc,'verbatim')];
+    f.answers.push(outline(6),input=>{
+      const entries=input.worldBatch.titles.map(entry);
+      if(echo==='original')entries[0].comment=title(0);
+      if(echo==='wrong')entries[0].comment=title(1);
+      return reply({world:{name:'Harbor',entries}});
+    },full);
+    const result=await a.run(),sent=payloads(f)[1].worldBatch;
+    assert.equal(sent.titles[0],'Port [[QV_PIN:1]]');assert.equal(sent.offset,0);
+    if(echo==='wrong'){
+      assert.equal(result.issues.length,1);assert.equal(f.writes.length,0);continue;
+    }
+    assert.deepEqual(copy(result.issues),[]);
+    const plan=a.s.plans[0],rows=plan.operations[0].value.entries;
+    assert.deepEqual(copy(rows.map(r=>r.comment)),outline(6).rows);
+    assert.equal(rows[0].locked,true);assert.equal(rows[0].content,'Passage Port 0');
+    assert.deepEqual(copy(plan.adaptive.rows),outline(6).rows);backup(f,a.s);
+  }
+});
+
+test('Release R3 a failed clear keeps the bad session retryable across reload without a second draft write',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),full,full);await a.run();
+  for(const failure of ['return','throw']){
+    const s=copy(a.s),draft=s.plans[0],opt=s.adaptive.world;
+    for(const p of [draft.adaptive,opt.progress])Object.assign(p,{batchId:'old',planId:'old'});
+    opt.fromId=0;
+    const disk=copy(opt),b=creation(f,'world',{},s),writes=f.writes.length;
+    b.host.persist=()=>{if(failure==='throw')throw Error('Disk full');return false;};
+    await controls(f,b).action('clear').onclick();
+    assert.equal(s.plans[0].adaptive,undefined);
+    assert.deepEqual(opt,disk);assert.ok(controls(f,b).action('clear'));assert.ok(f.alerts.length);
+    const cold=creation(f,'world',{},copy(s));
+    cold.s.adaptive.world=disk;
+    await assert.rejects(cold.run(),/checkpoint/);
+    await controls(f,cold).action('clear').onclick();
+    assert.equal(controls(f,cold).action('clear'),undefined);
+    assert.equal(cold.checkpoints.at(-1).adaptive.world.progress,undefined);
+    assert.equal(cold.s.adaptive.world.fromId,undefined);
+    assert.deepEqual(cold.s.plans[0].operations,draft.operations);
+    assert.equal(f.writes.length,writes+1);assert.equal(f.requests.length,3);backup(f,cold.s);
+  }
+});
+
+test('Release R3 only a matching completed draft repairs an old session at the step ceiling',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),full,full);await a.run();
+  a.s.plans[0].adaptive.step=a.s.adaptive.world.progress.step=61;
+  for(const patch of [{status:'failed'},{status:'paused',cursor:5,done:false}]){
+    const b=creation(f,'world',{},copy(a.s));
+    Object.assign(b.s.adaptive.world.progress,patch);
+    assert.equal(controls(f,b).action('clear'),undefined);
+    assert.deepEqual(copy(b.s.adaptive.world.progress),copy(b.s.plans[0].adaptive));backup(f,b.s);
+  }
+  for(const patch of [{batchId:'old',done:false,status:'paused'},{planId:'old'},{rows:null},{}]){
+    const b=creation(f,'world',{},copy(a.s));
+    Object.assign(b.s.adaptive.world.progress,patch);
+    if(!Object.keys(patch).length)delete b.s.plans[0].adaptive;
+    assert.ok(controls(f,b).action('clear'));
+    await assert.rejects(b.run(),/checkpoint/);
+  }
+  assert.equal(f.requests.length,3);
+});
+
+for(const count of [6,60])test('Release R3 refill writes just one missing entry at 4/'+count+' and persists the pause until explicit resume',async()=>{
+  const f=fixture(),a=creation(f,'world',{count,length:'short'});
+  for(let i=0;i<count;i+=12)f.answers.push({name:'Harbor',rows:outline(count).rows.slice(i,i+12)});
+  f.answers.push(input=>{a.s.adaptive.world.progress.status='paused';return full(input);});
+  assert.equal((await a.run()).paused,true);
+  const plan=a.s.plans[0],entryId=plan.operations[0].value.entries[0].id;
+  a.s.plans[0]=f.app.NIJANCreation.changeDraft(plan,{remove:true,entryId});
+  const before=f.requests.length,refill=controls(f,a).action('refill');
+  f.answers.push(full);
+  await Promise.all([refill.onclick(),refill.onclick()]);
+  assert.deepEqual(payloads(f).slice(before).map(r=>r.worldBatch?.titles),[[title(4)]]);
+  const saved=a.checkpoints.at(-1),progress=saved.adaptive.world.progress;
+  assert.equal(progress.status,'paused');assert.equal(progress.cursor,4);assert.equal(progress.target,count);
+  assert.deepEqual(progress,saved.plans[0].adaptive);
+  assert.equal(saved.plans[0].operations[0].value.entries.length,4);backup(f,saved);
+  const b=creation(f,'world',{},copy(saved));
+  assert.equal(controls(f,b).action('refill'),undefined);
+  f.answers.push({name:'Harbor',rows:[title(count)]},...Array(count-4).fill(full));
+  await controls(f,b).action('resume').onclick();
+  const more=payloads(f).slice(before+1);
+  assert.equal(more[0].worldOutline.count,1);assert.equal(more[0].worldOutline.offset,count-1);
+  assert.deepEqual(more.slice(1).flatMap(r=>r.worldBatch.titles),outline(count+1).rows.slice(5));
+  assert.equal(b.s.adaptive.world.progress.status,'completed');
+  assert.deepEqual(copy(b.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(count+1).rows.slice(1));
+  backup(f,b.s);
+});
+
+test('Release R3 refill from a failed run requests no more directory rows than its current gap',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),full,{world:{name:'Harbor',entries:[entry('Wrong')]}});
+  assert.equal((await a.run()).issues.length,1);
+  const plan=a.s.plans[0],entryId=plan.operations[0].value.entries[0].id;
+  const progress=a.s.adaptive.world.progress;
+  assert.equal(progress.status,'failed');
+  progress.rows=progress.rows.slice(0,4);plan.adaptive.rows=progress.rows.slice();
+  a.s.plans[0]=f.app.NIJANCreation.changeDraft(plan,{remove:true,entryId});
+  f.answers.push({name:'Harbor',rows:[title(6)]},full);
+  await controls(f,a).action('refill').onclick();
+  assert.deepEqual(payloads(f).slice(3).map(r=>r.worldOutline?.count ?? r.worldBatch.titles),[1,[title(6)]]);
+  assert.equal(progress.cursor,4);
+  assert.equal(a.s.adaptive.world.progress.status,'paused');assert.equal(a.s.adaptive.world.progress.cursor,4);
+  assert.equal(a.s.plans[0].operations[0].value.entries.length,4);backup(f,a.s);
+});
+
+test('Release R3 Russian actual counts use a number-independent label',()=>{
+  const {languages}=fixture();
+  assert.match(languages['adaptive.progressActual'].ru,/Записей в черновике:? \{actual\}$/);
+});

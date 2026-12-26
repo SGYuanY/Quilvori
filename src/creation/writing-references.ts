@@ -634,8 +634,10 @@
   function pinSummary(body:string,note=''):string{
     // Include the author's anchor first. Never give the generator the whole
     // passage even for short excerpts, and never split a surrogate pair.
-    const sample=body.slice(0,Math.min(180,Math.floor(body.length/2))).replace(/\s+/gu,' ').trim();
-    return [note.trim(),sample].filter(Boolean).join(' · ').slice(0,200).replace(/[\ud800-\udbff]$/u,'');
+    const visible=body.replace(/\s+/gu,' ').trim(),chars=Array.from(visible);
+    const sample=chars.slice(0,Math.min(180,Math.floor(chars.length/2))).join('').trim();
+    const summary=[note.trim(),sample].filter(Boolean).join(' · ').slice(0,200).replace(/[\ud800-\udbff]$/u,'');
+    return visible && summary.replace(/\s+/gu,' ').includes(visible)?sample:summary;
   }
   const ai=()=> (globalThis as unknown as {
     NIJANAI:{matchQuote(s:string,q:string,unique:boolean):{text:string;omitted:boolean}|null}

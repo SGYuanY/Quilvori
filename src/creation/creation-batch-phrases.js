@@ -124,7 +124,7 @@
       '{phase} · 已执行 {done} / {total} · 草稿实存 {actual} 条',
       '{phase} · Processed {done} / {total} · Draft count {actual}',
       '{phase} · 実行済み {done} / {total} · 下書きに {actual} 件',
-      '{phase} · Обработано {done} / {total} · В черновике {actual} записей',
+      '{phase} · Обработано {done} / {total} · Записей в черновике {actual}',
       '{phase} · 처리 {done} / {total} · 초안에 저장된 항목 {actual}개',
       '{phase} · ดำเนินการแล้ว {done} / {total} · ในร่างมี {actual} รายการ',
     ]),

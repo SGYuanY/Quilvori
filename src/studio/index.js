@@ -229,7 +229,7 @@ function createStudioControls(ctx) {
         Object.assign(s,restored);
       }else if(different || !s.brief){
           if(different){
-            s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
+            s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};delete s.adaptive;
           }
           const input=plan.creationInput || {};
           const modules=root.NIJANCreation.modulesForDraft(plan,s.plans);

@@ -2923,7 +2923,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       '{phase} · 已执行 {done} / {total} · 草稿实存 {actual} 条',
       '{phase} · Processed {done} / {total} · Draft count {actual}',
       '{phase} · 実行済み {done} / {total} · 下書きに {actual} 件',
-      '{phase} · Обработано {done} / {total} · В черновике {actual} записей',
+      '{phase} · Обработано {done} / {total} · Записей в черновике {actual}',
       '{phase} · 처리 {done} / {total} · 초안에 저장된 항목 {actual}개',
       '{phase} · ดำเนินการแล้ว {done} / {total} · ในร่างมี {actual} รายการ',
     ]),
@@ -2950,6 +2950,9 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const saveError='保存当前会话失败，请重试。';
   const stale='样稿已变化，请重新提出修改要求。';
   const updating=new WeakSet();
+  // Only the explicit refill owns this limit. A later resume (or reload)
+  // uses the original target stored in the portable checkpoint.
+  const refillLimits=new WeakMap();
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -2976,7 +2979,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const imageData=value=>/data\s*:\s*image\s*\/[^,]*;\s*base64\s*,/i.test(value);
   function validProgress(run,kind){
     const cfg=run?.settings,rows=run?.rows;
-    if(!cfg || !bounded(run.step,61) || !bounded(run.cursor,60) ||
+    if(!cfg || typeof cfg!=='object' || Array.isArray(cfg) || !bounded(run.step,61) || !bounded(run.cursor,60) ||
+       run.planId!=null && !validText(run.planId) && !Number.isSafeInteger(run.planId) ||
        (run.target!==undefined && (!bounded(run.target,60) || run.cursor>run.target)) ||
        !Array.isArray(rows) || rows.length>(run.target ?? 60) ||
        !['running','paused','stopped','failed','completed'].includes(run.status) ||
@@ -2996,6 +3000,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     return saved!=null && (!store().sameId(saved.batchId,plan.batchId) ||
       saved.planId!=null && !store().sameId(saved.planId,plan.id) || !validProgress(saved,plan.task.slice(7)));
   }
+  function brokenSession(s,kind,run,plan){
+    return run!=null && (!store().sameId(run.batchId,s.creationBatchId) || !validProgress(run,kind) ||
+      run.planId!=null && plan && !store().sameId(run.planId,plan.id));
+  }
   function settings(s,kind,persist){
     const object=v=>v && typeof v==='object' && !Array.isArray(v);
     if(!object(s.adaptive))s.adaptive={};
@@ -3003,14 +3011,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     const option=s.adaptive[kind];
     const plan=lookup(s,s.creationBatchId,kind),saved=plan?.adaptive;
     if(brokenDraft(plan))return option;
-    if(option.progress && !store().sameId(option.progress.batchId,s.creationBatchId))delete option.progress;
     const run=option.progress;
     // Older sessions could mark the same completed write as failed. Repeated
     // refills can also reach the portable step ceiling, where the draft wins.
-    const repair=saved && run && saved.step===run.step && store().sameId(run.planId,plan.id) &&
+    const repair=saved && run && saved.step===run.step && store().sameId(run.batchId,s.creationBatchId) &&
+      store().sameId(run.planId,plan.id) &&
       (saved.done && (!run.done || run.status!=='completed') ||
         saved.step===61 && !s.busy && (run.cursor!==saved.cursor || !!run.done!==!!saved.done));
-    if(saved && (!run || run.step<saved.step || repair)){
+    if(saved && (run==null || repair || run.step<saved.step && !brokenSession(s,kind,run,plan))){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
       option.enabled=true;
@@ -3020,10 +3028,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   }
   function incomplete(s,kind,opt){
     const run=opt.progress,plan=lookup(s,s.creationBatchId,kind);
-    if(brokenDraft(plan) || run && !validProgress(run,kind))return invalidProgress;
-    if(!run || run.planId==null)return;
-    if(!run.done && !plan?.adaptive)return missingProgress;
-    if(plan && !store().sameId(plan.id,run.planId))return invalidProgress;
+    if(brokenDraft(plan) || brokenSession(s,kind,run,plan))return invalidProgress;
+    if(run?.planId!=null && !plan?.adaptive && !plan?.operations.some(op=>op.applied))return missingProgress;
   }
   function controls(kind,opt){
     if(kind==='world'){
@@ -3146,15 +3152,17 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
         Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
       if(!progress.target){await saveDraft(structuredClone(plan),{done:true});return;}
-      while(progress.cursor<progress.target && progress.status==='running'){
+      const refill=refillLimits.get(opt);
+      const goal=refill && store().sameId(refill.batchId,batchId)?Math.min(progress.target,refill.stopAt):progress.target;
+      while(progress.cursor<goal && progress.status==='running'){
         // A manual rename during a pause can take the name of a future
         // entry. Keep the saved prefix, then refill only the missing titles.
         const used=new Set(indexOfBook(work(plan)).map(row=>titleKey(row.comment)));
         const remaining=progress.rows.slice(progress.cursor).filter(title=>!used.has(titleKey(title)));
         progress.rows=progress.rows.slice(0,progress.cursor).concat(remaining);
-        if(progress.rows.length<progress.target){
+        if(progress.rows.length<goal){
           const offset=progress.rows.length;
-          const count=Math.min(progress.target-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
+          const count=Math.min(goal-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
           const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
           const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
           guard();
@@ -3165,7 +3173,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           continue;
         }
         const limit=budget(kind,profileId),length=config.length;
-        const count=Math.min(progress.target-progress.cursor,batches().worldBatchSize({
+        const count=Math.min(goal-progress.cursor,batches().worldBatchSize({
           length,safeOutputTokens:limit.safeOutputTokens,previousSize:progress.size,truncated:progress.cut}));
         const titles=progress.rows.slice(progress.cursor,progress.cursor+count);
         const input={...ctx,worldBatch:{...limit,count,titles,length,name:work(plan)?.name || progress.name,offset:progress.cursor}};
@@ -3181,13 +3189,27 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         check(entries.length<=count && (cut || entries.length===count));
         const cursor=progress.cursor+entries.length,patch={size:count,cut,cursor,done:cursor===progress.target};
         if(entries.length){
-          check(entries.every((row,i)=>row.comment.trim()===titles[i]));
-          await publish({world:{name:progress.name,entries}},patch);
+          // A short pin can occur in a planned title. Check the corresponding
+          // wire spelling by position, then publish only the local title.
+          let wireTitles;
+          const local=entries.map((row,i)=>{
+            const title=row.comment.trim();
+            if(title===titles[i])return row;
+            check(inputs.writingSelections?.length);
+            wireTitles??=root.TAWritingSourceSession.maskPins({worldBatch:{titles}},inputs.writingSelections).worldBatch.titles;
+            check(title===wireTitles[i]);
+            return {...row,comment:titles[i]};
+          });
+          await publish({world:{name:progress.name,entries:local}},patch);
         }else Object.assign(progress,patch);
         if(cut && count===1 && !progress.done){
           progress.status='paused';progress.error='单条仍被截断，请降低密度或重试。';
           await checkpoint();
         }else if(!entries.length && progress.status==='paused')await checkpoint();
+      }
+      if(progress.cursor===goal && goal<progress.target && progress.status==='running'){
+        progress.status='paused';
+        await checkpoint();
       }
     }
     async function character(){
@@ -3299,8 +3321,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   function shortfall(run,actual){
     return Math.max(0,run.settings.count-actual-(run.target-run.cursor));
   }
-  function refillProgress(run,entries){
-    const gap=shortfall(run,entries.length);
+  function refillProgress(run,entries,gap){
     check(gap>0,stale);
     const next=structuredClone(run),grow=Math.min(gap,next.settings.count-next.target);
     next.target+=grow;
@@ -3326,14 +3347,16 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     catch(error){if(opt.progress===clean)opt.progress=run;throw error;}
   }
   async function changeCheckpoint(s,kind,plan,opt,refill,current,persist){
-    const run=opt.progress;
-    let next=plan;
+    const {progress:run,fromId}=opt;
+    let next=plan,limit;
     if(refill || plan?.adaptive!=null){
       check(!plan.operations.some(op=>op.applied),stale);
       next={...plan};
       if(refill){
         check(!creation().fixed(plan) && run.status!=='running' && !incomplete(s,kind,opt),stale);
-        next.adaptive=refillProgress(run,work(plan).entries);
+        const entries=work(plan).entries,gap=shortfall(run,entries.length);
+        next.adaptive=refillProgress(run,entries,gap);
+        limit={batchId:plan.batchId,stopAt:next.adaptive.cursor+gap};
       }else delete next.adaptive;
       const active=()=>current(plan,run);
       await root.TAStudioDrafts.keep(next,true,{active});
@@ -3345,9 +3368,21 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     else delete opt.progress;
     delete opt.fromId;
     const progress=opt.progress;
-    if(await persist()===false)throw Error(saveError);
+    try{if(await persist()===false)throw Error(saveError);}
+    catch(error){
+      // The draft write already succeeded. Keep the stale session visible
+      // so clearing again can retry just the remaining session write.
+      if(!refill && s.adaptive?.[kind]===opt && opt.progress===undefined){
+        if(run!==undefined)opt.progress=run;
+        if(fromId!==undefined)opt.fromId=fromId;
+        // persist() writes the tab snapshot before the durable session. Sync
+        // the restored cursor to that tab without attempting another DB write.
+        if(current(next,run))root.NIJANStudio?.refreshSavedDrafts?.();
+      }
+      throw error;
+    }
     // Navigation can replace the active session while its write is queued.
-    return refill && current(next,progress) && !creation().fixed(next);
+    if(refill && current(next,progress) && !creation().fixed(next))return limit;
   }
   function mount(stage,s,{generateCreation,persist,cancel,refresh}){
     const place=stage.querySelector('#ai-create')?.parentElement;
@@ -3406,10 +3441,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           updating.add(s);
           const form=bar.closest?.('.ai-workbench'),inert=form?.inert;
           if(form)form.inert=true;
-          let proceed=false;
+          let limit;
           try{
             if(action==='retry-save')await retrySession(plan,opt,persist);
-            else proceed=await changeCheckpoint(s,kind,plan,opt,action==='refill',current,persist);
+            else limit=await changeCheckpoint(s,kind,plan,opt,action==='refill',current,persist);
           }catch(error){
             root.TAUI.toast(tr(error.message),{kind:'warning'});
           }finally{
@@ -3417,7 +3452,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
             if(form)form.inert=inert;
             if(bar.isConnected!==false)refresh();
           }
-          if(proceed)return resume(false);
+          if(limit){
+            refillLimits.set(opt,limit);
+            try{return await resume(false);}
+            finally{refillLimits.delete(opt);}
+          }
         }
         if(problem){
           details.open=true;
