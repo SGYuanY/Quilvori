@@ -12,21 +12,29 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 ## 界面实拍
 
-以下截图均在软件**英文界面**下，使用虚构示例作品、示例配图与示例主题实机截取。
+以下截图均在 **Quilvori v1.15.0** 软件**英文界面**下，使用虚构示例作品、示例配图与示例主题实机截取。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 收藏室英文界面首页，展示 v1.13.0 版本标识、继续创作卡片与虚构示例作品画廊"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 收藏室英文界面首页，展示 v1.15.0 版本标识、有机浮雕底板、继续创作卡片与虚构示例作品画廊"></a>
 
 <table>
   <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="我的第一张角色卡引导向导，展示 6 步流程、四态交付进度条、单轮请求预算与可编辑开场/地点稿段"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Quilvori v1.15.0 极夜黑曜纯黑高定主题预设下的收藏室画廊"></a></td>
+  </tr>
+  <tr>
+    <td align="center">我的第一张角色卡向导（v1.15.0）</td>
+    <td align="center">极夜黑曜主题预设（v1.15.0）</td>
+  </tr>
+  <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="世界书工作台，展示书封徽章、胶囊操作栏、条目目录与剧情条件编辑区"></a></td>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器，展示立绘展台、AI 创作工具栏与分栏表单"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="角色卡编辑器，展示立绘展台、精简创作工具栏与分栏表单"></a></td>
   </tr>
   <tr>
     <td align="center">世界书工作台</td>
     <td align="center">角色卡编辑器</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI 绘卷工坊，展示提示词来源、参考图与本机草稿画廊"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI 绘卷工坊，展示视觉反推工具、提示词来源、参考图与本机草稿画廊"></a></td>
     <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI 批量表情包与 Q 版贴纸工坊，展示 NovelAI 精准参考与同名冲突处理"></a></td>
   </tr>
   <tr>
@@ -35,7 +43,7 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="主题工坊三区工作室，展示配色卡片、透明度调色与实时壁纸聊天气泡预览"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 创作工作台，展示模式切换、参考卡书 Token 汇总与协同写稿区"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 创作工作台，展示创作会话记录、按次选模型、参考卡书 Token 汇总与协同写稿区"></a></td>
   </tr>
   <tr>
     <td align="center">主题工坊</td>
@@ -59,6 +67,15 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 </details>
 
+## v1.15.0 更新内容
+
+- **新手首卡引导向导与原子交付**：全新「我的第一张角色卡」6 步简洁向导，内置离线「渡口与药铺」首卡样例，支持与专家创作台同稿无损切换；提供逐次模型请求预算预检与透明披露（`请求 0/3`、断线 `outcomeUnknown` 防误重发、二次确认追加额度）、沙盒试聊触发命中/漏项解释与一键返修定位；卡/内嵌世界书/草稿/会话单事务原子落盘与一次撤销，并跟踪「已生成 → 已收录 → 已导出 → 已在酒馆验证」四态交付进度。
+- **全站质感精修与极夜黑曜主题**：新增纯黑高定预设**「极夜黑曜」**、9 套全幅无接缝物理受光有机浮雕主底板、磨砂子底板、框线顶栏（搜索收口至 `Ctrl+K`）、独立哑光左栏（附回收站实时件数徽章与 GitHub 矢量徽章）、AI 创作台等宽标题，以及自有卡或改动示例卡后自动收起新手栏的聚焦收藏室首页。
+- **内部 Prompt 底座升级与容错恢复**：统一虚构文学编辑 Prompt 框架、思考模型保底 Token 预算与安全拦截明示；新增大输出截断自动续跑恢复，以及定向改稿与卡书联审中的坏项隔离与单项就地重拟。
+- **导入防重、外部变更确认与交互瘦身**：文件夹扫描与单文件导入均新增防重与外部变更确认流、支持可撤销的重复排查；下架编辑器冗余副驾驶入口并保持全部创作会话、原句锁与旧版数据 100% 兼容。
+
+完整变更日志与安装包请前往 [GitHub Releases 页面](https://github.com/SGYuanY/Quilvori/releases/latest) 查看。
+
 ## 收藏室、分区配色与资源目录
 
 点收藏室封面会打开作品页，可以查看卡内世界书、表情、快捷回复、关联 AI 草稿、版本历史和上次文件核对状态。打开世界书就能看到哪些角色在用它。点「返回收藏室」会回到原筛选、页码和滚动位置。角色编辑器也标出了酒馆的「主要提示词」「历史后置指令」和「角色设定摘要」。
@@ -67,7 +84,7 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 首页以大封面收藏画廊展示角色卡和世界书，支持搜索、分类、原文预览，并保留“写角色卡”“写世界书”入口。角色卡使用已有肖像；缺少肖像时显示文字书封，除非作者主动在「AI 绘卷工坊」生成或上传图片，否则不会自动替换立绘。标题花边、书封角花和藏书章呼应书卷氛围。
 
-各页面使用柔和的分区配色：收藏室雾紫、AI 创作蓝紫、角色卡豆沙灰、世界书鼠尾草绿、写作工具香槟灰、结构工具石板蓝、阅读区暖墨棕、叙事区灰葡萄紫、素材与资源区烟粉灰、工具区石墨灰。可在“设置 → 外观与语言”切换“按功能分区配色”或自定义颜色；已有自定义主题会保留。
+各页面使用柔和的分区配色：收藏室雾紫、AI 创作蓝紫、角色卡豆沙灰、世界书鼠尾草绿、写作工具香槟灰、结构工具石板蓝、阅读区暖墨棕、叙事区灰葡萄紫、素材与资源区烟粉灰、工具区石墨灰。可在“设置 → 外观与语言”切换“按功能分区配色”、选用**极夜黑曜**、星夜紫金、月白霜雪等 9 套高定主题预设或自定义颜色；已有自定义主题会保留。
 
 新用户首次使用默认英语；升级会保留已保存且受支持的语言选择。界面支持中、英、日、俄、韩、泰六语，切换语言不会翻译或改写作品正文、标题和作者信息。
 
@@ -79,15 +96,16 @@ Quilvori 是为 SillyTavern 素材准备的本地写作工作台。你可以编�
 
 ## 可以用它做什么
 
-- 编辑角色的描述、性格、情景、开场白、对话示例和扮演指令，并实时查看预览。
+- 通过**我的第一张角色卡**引导向导从一句话或离线样例起手，完成人设、世界书、逐次请求预算预检、沙盒试聊触发解释与原子保存/导出。
+- 编辑角色的描述、性格、情景、开场白、对话示例和扮演指令，支持字段锁、原句逐字锁与实时预览。
 - 使用 **AI 绘卷工坊** 生成角色立绘、世界书封面、批量 SillyTavern 28 标准表情差分与 Q 版聊天贴纸，以及 16:9 / 21:9 主题工坊场景壁纸。
 - 把角色卡中混在一起的资料按原文片段整理分栏，保留细节、已有内容和可选留白。
 - 为世界书中的未命名条目补名称、分类和主关键词，在**群像大纲视图**下管理大型世界书，核对常驻与关键词触发方式。
-- 接入 **30+ AI 文本服务商**（OpenAI、Claude、Gemini、Vertex AI Express/OAuth2/Proxy、DeepSeek、OpenRouter、Cohere v2、Azure OpenAI、Workers AI，以及 Ollama / LM Studio / vLLM 等免密本机后端）与独立加密的生图模型配置。
-- 让 AI 只改选中的栏位、条目或文字；先看前后对照，再选择应用，并支持撤销与长稿续写恢复。
-- 复用**写作参考档案与硬性锚点**，执行**跨作品铁律检查**与原子重命名，并在创作过程中边聊边改。
-- 使用**动态状态栏工坊**可视化设计变量、触发规则与阶段状态，离线预演上下文 Token，并用 **A/B 试聊对照**比较两版改稿。
-- 将角色卡、世界书、表情包、快捷回复与正则打包为单文件 `.quilvori-st.json` 或 ZIP，或在桌面端直连本机酒馆同步并支持回滚。
+- 接入 **30+ AI 文本服务商**（OpenAI、Claude、Gemini、Vertex AI Express/OAuth2/Proxy、DeepSeek、OpenRouter、Cohere v2、Azure OpenAI、Workers AI，以及 Ollama / LM Studio / vLLM 等免密本机后端）与独立加密的生图模型配置，支持按次选模型与两段起草润色。
+- 让 AI 只改选中的栏位、条目或文字；先看前后对照，再选择应用，并支持撤销、长稿截断续跑恢复以及坏项隔离与单项重拟。
+- 在本机持久化**创作会话**、复用**写作参考档案与硬性锚点**，执行**跨作品铁律检查**与原子重命名，并在创作过程中边聊边改。
+- 使用**动态状态栏工坊**可视化设计变量、触发规则与阶段状态，离线预演上下文 Token，解释沙盒试聊触发原因，并用 **A/B 试聊对照**比较两版改稿。
+- 将角色卡、世界书、表情包、快捷回复与正则打包为单文件 `.quilvori-st.json` 或 ZIP，或在桌面端直连本机酒馆同步并支持防重确认与回滚。
 - 管理提示词、正则、快捷回复、关系图、时间线和 HTML 记忆，导出适用的文件。
 
 ### 酒馆主题工坊

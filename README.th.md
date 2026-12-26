@@ -12,11 +12,19 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 
 ## ภาพหน้าจอ
 
-ภาพหน้าจอด้านล่างจับภาพจาก**อินเทอร์เฟซภาษาอังกฤษ**ของ Quilvori โดยใช้คลังตัวอย่างสมมติ ภาพประกอบตัวอย่าง และธีมตัวอย่าง
+ภาพหน้าจอด้านล่างจับภาพจาก **Quilvori v1.15.0** ใน**อินเทอร์เฟซภาษาอังกฤษ** โดยใช้คลังตัวอย่างสมมติ ภาพประกอบตัวอย่าง และธีมตัวอย่าง
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori ภาษาอังกฤษ (v1.13.0) พร้อมปกตัวอย่าง"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori ภาษาอังกฤษ (v1.15.0) พร้อมปกตัวอย่าง"></a>
 
 <table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="ตัวช่วยสร้างการ์ดตัวละครใบแรก (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="ธีม Obsidian Noir สีดำล้วนพร้อมพื้นหลังนูนแบบออร์แกนิก (v1.15.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">ตัวช่วยสร้างการ์ดใบแรก (v1.15.0)</td>
+    <td align="center">ธีม Obsidian Noir (v1.15.0)</td>
+  </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="โต๊ะแก้ไขหนังสือโลก"></a></td>
     <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="ตัวแก้ไขการ์ดตัวละครพร้อมภาพตัวอย่างด้านซ้าย"></a></td>
@@ -79,6 +87,9 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 
 ## ทำอะไรได้บ้าง
 
+- **ตัวช่วยสร้างการ์ดตัวละครใบแรก (v1.15.0)**: เริ่มจากประโยคเดียวหรือตัวอย่างออฟไลน์ในตัว พร้อมตรวจงบประมาณคำขอแบบโปร่งใส อธิบายเหตุผลการทริกเกอร์ในการทดลองแชต และบันทึก/ย้อนกลับแบบอะตอมมิกครบ 4 ขั้นตอนถึง SillyTavern
+- พรีเซตธีมสีดำล้วน **Obsidian Noir** พื้นหลังนูนออร์แกนิก 9 ชุด แถบด้านบนแบบกรอบรวมการค้นหาที่ `Ctrl+K` และแถบด้านข้างผิวด้าน
+- ต่อข้อความที่ถูกตัดกลางคันได้อัตโนมัติ แยกรายการแก้ไขที่ผิดพลาดเพื่อลองใหม่เฉพาะจุด ป้องกันการนำเข้าซ้ำ ยืนยันการเปลี่ยนแปลงจากภายนอก และบันทึกเซสชันการสร้างไว้ในเครื่อง
 - แก้คำอธิบาย บุคลิก ฉาก คำทักทาย ตัวอย่างบทสนทนา และคำสั่งสวมบทบาท พร้อมดูตัวอย่างทันที
 - **AI Image Studio**: สร้างภาพตัวละคร ปกสมุดโลก ชุดสีหน้า SillyTavern แบบกลุ่ม (28 สีหน้ามาตรฐาน + ป้ายกำหนดเอง) สติกเกอร์จิบิในแชต และวอลเปเปอร์ธีม 16:9 / 21:9 (รองรับ NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, API แบบ OpenAI และ SD WebUI / ComfyUI ในเครื่อง พร้อมแยกการเข้ารหัส `nijan-image-model`)
 - เชื่อมต่อ**ผู้ให้บริการโมเดลข้อความกว่า 30 ราย** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure และแบ็กเอนด์ในเครื่องเช่น Ollama / LM Studio / vLLM)

@@ -12,11 +12,19 @@ Quilvori помогает готовить материалы для SillyTavern
 
 ## Снимки экрана
 
-На снимках показан **англоязычный интерфейс** Quilvori с вымышленной демонстрационной коллекцией, примерами иллюстраций и темой оформления.
+На снимках показан **англоязычный интерфейс** Quilvori **v1.15.0** с вымышленной демонстрационной коллекцией, примерами иллюстраций и темой оформления.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori в английском интерфейсе (v1.13.0)"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori в английском интерфейсе (v1.15.0)"></a>
 
 <table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="Мастер создания первой карточки персонажа (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Тема Obsidian Noir с органическим рельефом (v1.15.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Мастер первой карточки (v1.15.0)</td>
+    <td align="center">Тема Obsidian Noir (v1.15.0)</td>
+  </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="Редактор книги мира с обложкой, списком записей и панелью редактирования"></a></td>
     <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Редактор карточки персонажа с предпросмотром слева"></a></td>
@@ -79,6 +87,9 @@ Quilvori помогает готовить материалы для SillyTavern
 
 ## Возможности
 
+- **Мастер первой карточки (v1.15.0):** пошаговое создание карточки и книги мира из одной фразы или встроенного офлайн-примера, прозрачный бюджет запросов, объяснение срабатываний в тестовом чате и атомарное сохранение/отмена с 4-этапной проверкой экспорта.
+- Пресет **Obsidian Noir**, 9 бесшовных рельефных подложек, обновлённая верхняя панель с единым поиском `Ctrl+K` и матовая боковая панель.
+- Восстановление оборванных длинных ответов ИИ, изоляция ошибочных правок с точечным повтором, защита от дубликатов при импорте, подтверждение внешних изменений и локальные сессии создания.
 - Редактирование описания, характера, сценария, приветствий, примеров диалогов и инструкций с предпросмотром.
 - **ИИ-студия изображений**: генерация портретов персонажей, обложек книг мира, пакетных эмоций SillyTavern (28 стандартных + свои метки), чиби-стикеров и обоев 16:9 / 21:9 для мастерской тем (NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, OpenAI-совместимые API и локальные SD WebUI / ComfyUI с отдельным шифрованием `nijan-image-model`).
 - Подключение **30+ провайдеров текстовых моделей** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure, локальные Ollama / LM Studio / vLLM и др.).

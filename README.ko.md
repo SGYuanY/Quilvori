@@ -12,11 +12,19 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 
 ## 화면 미리보기
 
-아래 스크린샷은 **영어 인터페이스**에서 가상의 쇼케이스 작품, 샘플 일러스트 및 샘플 테마로 직접 촬영했습니다.
+아래 스크린샷은 **Quilvori v1.15.0**의 **영어 인터페이스**에서 가상의 쇼케이스 작품, 샘플 일러스트 및 샘플 테마로 직접 촬영했습니다.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 컬렉션 갤러리 메인 화면 (영어 UI · v1.13.0)"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 컬렉션 갤러리 메인 화면 (영어 UI · v1.15.0)"></a>
 
 <table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="내 첫 캐릭터 카드 마법사 (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="옵시디언 누아르 순흑 테마 프리셋 (v1.15.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">내 첫 캐릭터 카드 마법사 (v1.15.0)</td>
+    <td align="center">옵시디언 누아르 테마 프리셋 (v1.15.0)</td>
+  </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="월드북 편집기 화면"></a></td>
     <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="캐릭터 카드 편집기와 실시간 미리보기"></a></td>
@@ -79,6 +87,9 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 
 ## 할 수 있는 일
 
+- **내 첫 캐릭터 카드 마법사(v1.15.0)**: 한 줄 아이디어 또는 내장 오프라인 샘플로 시작해 요청별 예산 사전 확인, 플레이테스트 발동 이유 설명, 카드+내장 월드북 원자적 저장/실행 취소 및 4단계 ST 전달을 안내합니다.
+- **옵시디언 누아르** 순흑 프리셋과 9종 유기 부조 배경판, 프레임형 상단바(`Ctrl+K` 통합 검색), 무광 사이드바를 제공합니다.
+- 장문 출력 끊김 이어쓰기, 오류 항목 격리 및 개별 재시도, 폴더·단일 파일 중복 가져오기 방지와 외부 변경 확인, 로컬 창작 세션 저장을 지원합니다.
 - 설명, 성격, 시나리오, 첫 인사, 대화 예시, 역할 지침을 편집하고 바로 미리 봅니다.
 - **AI 이미지 스튜디오**로 캐릭터 초상화, 월드북 표지, SillyTavern 28종 표준 표정 및 SD 채팅 스티커 일괄 생성, 16:9 / 21:9 테마 배경화면 생성을 지원합니다(NovelAI V4.5/V5 Precise Reference, Gemini/Vertex Nano Banana, OpenAI 호환 API, 로컬 SD WebUI/ComfyUI 지원 및 `nijan-image-model` 분리 암호화).
 - **30개 이상의 AI 텍스트 프로바이더**(OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, Cohere v2, Azure, 로컬 Ollama/LM Studio/vLLM 등)를 연결합니다.

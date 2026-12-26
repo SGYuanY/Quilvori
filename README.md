@@ -12,21 +12,29 @@ Quilvori prepares material for SillyTavern. Edit character cards and world books
 
 ## See the workbench
 
-Screenshots below are captured from Quilvori’s **English interface** using a fictional showcase library, sample artwork, and sample theme.
+Screenshots below are captured from Quilvori **v1.15.0** in its **English interface** using a fictional showcase library, sample artwork, and sample theme.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery in English showing v1.13.0 badge, resume card, and fictional character and world-book covers"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery in English showing v1.15.0 badge, organic relief backplate, resume card, and fictional character and world-book covers"></a>
 
 <table>
   <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="My First Character Card guided wizard with six steps, four-stage delivery progress, per-request budget, and editable draft passages"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Quilvori Collection gallery using the v1.15.0 Obsidian Noir pure-black theme preset with organic embossed backplate"></a></td>
+  </tr>
+  <tr>
+    <td align="center">My First Character Card wizard (v1.15.0)</td>
+    <td align="center">Obsidian Noir theme preset (v1.15.0)</td>
+  </tr>
+  <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="World book workbench with illustrated cover medallion, action capsule, entry directory, and story-condition editor"></a></td>
-    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character card editor with portrait showcase, AI writing tools, and structured card fields"></a></td>
+    <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="Character card editor with portrait showcase, streamlined writing tools, and structured card fields"></a></td>
   </tr>
   <tr>
     <td align="center">World book workbench</td>
     <td align="center">Character card editor</td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI Image Studio generating character portraits with prompt sources, reference images, and local draft gallery"></a></td>
+    <td width="50%"><a href="docs/screenshots/image-studio.png"><img src="docs/screenshots/image-studio.png" alt="AI Image Studio generating character portraits with vision tools, prompt sources, reference images, and local draft gallery"></a></td>
     <td width="50%"><a href="docs/screenshots/expression-workshop.png"><img src="docs/screenshots/expression-workshop.png" alt="AI Batch Expressions and Chibi Stickers workshop with NovelAI Precise Reference and conflict controls"></a></td>
   </tr>
   <tr>
@@ -35,7 +43,7 @@ Screenshots below are captured from Quilvori’s **English interface** using a f
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette cards, color controls, and live wallpaper chat preview"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with mode tabs, reference character and world-book token summary, and collaborative draft workspace"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with creation session history, per-request model picker, reference token summary, and collaborative draft workspace"></a></td>
   </tr>
   <tr>
     <td align="center">Theme workshop</td>
@@ -59,19 +67,29 @@ Screenshots below are captured from Quilvori’s **English interface** using a f
 
 </details>
 
+## What’s new in v1.15.0
+
+- **My First Character Card wizard & atomic delivery:** Start from a single sentence or the built-in offline *The Ferry and the Pharmacy* sample, switch losslessly between the guided wizard and expert AI Studio on the same draft, check transparent per-request budgets (`Requests 0/3`, safe disconnect guards, optional manual top-up), inspect sandbox playtest trigger explanations with one-click jump-back, save the card + embedded world book + draft + session in a single atomic transaction (with one-click undo), and track a four-stage **Generated → Saved to library → Exported → Verified in ST** delivery bar.
+- **Visual craft & Obsidian Noir theme:** Added the pure-black **Obsidian Noir** preset, 9 full-bleed seamless embossed organic relief backplates, frosted sub-panels, framed topbar with unified `Ctrl+K` command search, matte sidebar with live Recycle bin counter and GitHub badge, monospace AI Studio headings, and a focused Collection home that hides the beginner banner once you start authoring your own cards.
+- **Resilient AI prompts & error recovery:** Unified literary editing prompt framework with minimum thinking-model token budgets, explicit safety-filter notices, automatic continuation recovery for truncated long outputs, and bad-item isolation with in-place single-item retries during scoped edits and paired card-and-book reviews.
+- **Safer imports, deduplication & streamlined workspace:** Prevent duplicate card/world imports across folder and single-file flows, confirm external file changes before overwriting, undo duplicate cleanups safely, keep full compatibility for saved creation sessions and verbatim locks, and retire redundant copilot clutter from editors.
+
+See the full release notes and downloads on the [GitHub Releases page](https://github.com/SGYuanY/Quilvori/releases/latest).
+
 ## What you can do
 
-- Browse your collection as a portrait and book-cover gallery, with a distinct color palette for each workspace.
+- Start a complete character card and companion world book through the **My First Character Card** guided wizard—with an offline sample, per-request token/budget preflight, sandbox trigger explanations, and atomic save/undo.
+- Browse your collection as a portrait and book-cover gallery with 9 organic relief workspace palettes plus the **Obsidian Noir** pure-black theme preset.
 - Discover public-source cards, world books, and wallpapers with creator credit and links to the original posts.
-- Edit descriptions, personality, scenarios, greetings, example dialogue, and role instructions with a live preview.
+- Edit descriptions, personality, scenarios, greetings, example dialogue, and role instructions with a live preview, field locks, and verbatim quote protection.
 - Generate character portraits, world-book covers, batch SillyTavern expression sprites (28 standard + custom labels), chibi chat stickers, and 16:9 / 21:9 theme wallpapers in **AI Image Studio**.
 - Move mixed character notes into appropriate fields while retaining the original wording and existing destination content.
 - Name untitled world entries, classify them, organize large books in an **ensemble outline view**, and suggest precise primary keywords without rewriting their bodies.
-- Connect **30+ text AI providers** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, DeepSeek, OpenRouter, Cohere v2, Azure OpenAI, Workers AI, and keyless local Ollama/LM Studio/vLLM) plus isolated image-model profiles.
-- Ask AI to edit selected fields, entries, or a text selection; compare the result before applying it, with undo support and resilient continuation for long drafts.
-- Adopt ideas, discuss choices, attach **reusable writing reference archives**, and run **cross-work canon consistency checks** with atomic renames.
-- Build **dynamic status-bar variables and live HUD cards**, preview SillyTavern context assembly offline, and compare two revisions side by side in **A/B playtest**.
-- Package cards, world books, expression/sticker packs, Quick Replies, and regex into one-click `.quilvori-st.json` / ZIP bundles or sync directly to local SillyTavern with rollback.
+- Connect **30+ text AI providers** (OpenAI, Claude, Gemini, Vertex AI Express/OAuth2/Proxy, DeepSeek, OpenRouter, Cohere v2, Azure OpenAI, Workers AI, and keyless local Ollama/LM Studio/vLLM) plus isolated image-model profiles, with per-request model selection and optional two-stage drafting.
+- Ask AI to edit selected fields, entries, or a text selection; compare the result before applying it, with undo support, resilient continuation for truncated long drafts, and in-place retry for isolated bad items.
+- Keep **persistent creation sessions** on your device, attach **reusable writing reference archives**, and run **cross-work canon consistency checks** with atomic renames.
+- Build **dynamic status-bar variables and live HUD cards**, preview SillyTavern context assembly offline, explain why lore entries triggered or missed in sandbox playtest, and compare two revisions side by side in **A/B playtest**.
+- Package cards, world books, expression/sticker packs, Quick Replies, and regex into one-click `.quilvori-st.json` / ZIP bundles or sync directly to local SillyTavern with duplicate guards and rollback.
 - Work with prompts, regex, quick replies, relationship graphs, timelines, and HTML memory.
 
 ## Collection gallery and page colors
@@ -84,7 +102,7 @@ The **Collection** home page displays large character portraits and decorative w
 
 Pages share typography and controls but use different muted palettes: mist purple for the collection, blue-violet for AI creation, rose gray for characters, sage for world books, champagne for writing tools, slate blue for structural tools, warm brown for reading, plum for narrative planning, smoky pink for assets and resources, and graphite for utilities. The collection adds bookplate scrollwork, corner ornaments, and a colophon seal.
 
-In **Settings → Appearance & language**, use **Use colors by workspace** to follow these palettes, or adjust the colors for a custom theme. Saved custom colors remain available. Sarasa UI fonts, a quill cursor, text size, spacing, and reduced-motion support complete the shared interface.
+In **Settings → Appearance & language**, use **Use colors by workspace** to follow these palettes, pick a curated preset such as **Obsidian Noir**, **Starlight Amethyst**, **Ivory Frost**, or **Jade Mist**, or adjust the colors for a custom theme. Saved custom colors remain available. Sarasa UI fonts, a quill cursor, text size, spacing, and reduced-motion support complete the shared interface.
 
 Fresh profiles start in **English**. A saved, supported language choice is preserved when you update. Chinese, English, Japanese, Russian, Korean, and Thai are available; switching the interface language never translates your authored cards, world books, or source attribution.
 

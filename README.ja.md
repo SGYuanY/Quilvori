@@ -12,11 +12,19 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
 
 ## 画面紹介
 
-以下のスクリーンショットは**英語 UI** で架空のサンプル作品・サンプル画像・サンプルテーマを使用して実機撮影したものです。
+以下のスクリーンショットは **Quilvori v1.15.0** の**英語 UI** で架空のサンプル作品・サンプル画像・サンプルテーマを使用して実機撮影したものです。
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori コレクション画面（英語 UI・v1.13.0）の表紙ギャラリー"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori コレクション画面（英語 UI・v1.15.0）の表紙ギャラリー"></a>
 
 <table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="初めてのキャラクターカード作成ウィザード（v1.15.0）"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="漆黒オブシディアン・ノワールテーマ（v1.15.0）のコレクション画面"></a></td>
+  </tr>
+  <tr>
+    <td align="center">初めてのキャラクターカード作成ウィザード（v1.15.0）</td>
+    <td align="center">オブシディアン・ノワールテーマ（v1.15.0）</td>
+  </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="ワールドブック編集画面"></a></td>
     <td width="50%"><a href="docs/screenshots/character-editor.png"><img src="docs/screenshots/character-editor.png" alt="キャラクターカード編集画面とライブプレビュー"></a></td>
@@ -79,6 +87,9 @@ Quilvori は SillyTavern 用の素材を作るためのアプリです。キャ�
 
 ## できること
 
+- **初めてのキャラクターカード作成ウィザード（v1.15.0）**：一言のアイデアまたは内蔵オフラインサンプルから始め、リクエストごとの予算プレビュー、テストプレイの発動理由解説、カード＋内蔵ワールドブックの一括保存・取り消し・ST 書き出しまで迷わず進められます。
+- **オブシディアン・ノワール**を含む 9 種の有機レリーフ背景と新デザインのトップバー・サイドバーで、作品集を見やすく整理。
+- 長文出力の途中再開、部分修正のエラー項目隔離と個別再生成、重複インポート防止と外部変更確認、ローカル創作セッションの保存に対応。
 - 外見・背景、性格、シナリオ、挨拶、会話例、ロールプレイ指示を編集し、プレビューで確認。
 - **AI 画像スタジオ**でキャラクター立ち絵、ワールドブック表紙、SillyTavern 28 標準表情差分・ちびステッカーの一括生成、16:9 / 21:9 テーマ壁紙を作成（NovelAI V4.5/V5 Precise Reference・Gemini/Vertex Nano Banana・OpenAI 互換・ローカル SD WebUI / ComfyUI に対応、暗号化設定 `nijan-image-model` で独立管理）。
 - **30 以上の AI モデルプロバイダー**（OpenAI・Claude・Gemini・Vertex AI Express/OAuth2/Proxy・Cohere v2・Azure・Ollama / LM Studio / vLLM 等）に接続。
