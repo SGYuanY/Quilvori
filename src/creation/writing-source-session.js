@@ -136,12 +136,7 @@
       if(ref.note)copy.note=hide(ref.note);
       copy.excerpts=ref.excerpts.map(p=>{
         let text=hide(p.text);
-        // A short second pin may expand into several long markers. Keep the
-        // summary limit without cutting a marker or a surrogate pair.
-        if(ref.placeholder && text?.length>200){
-          const crossing=Array.from(text.matchAll(marker)).find(m=>m.index<200 && m.index+m[0].length>200);
-          text=text.slice(0,crossing?.index ?? 200).replace(/[\ud800-\udbff]$/u,'');
-        }
+        if(ref.placeholder && typeof text==='string')text=core().trimPinSummary(text);
         return {...p,text,...(!ref.placeholder && p.location?{location:hide(p.location)}:{})};
       });
       return copy;
@@ -194,7 +189,7 @@
     'writeScope','lockedFields','lockedCardFields','lockedEntryIds','characterPass']);
   const routingKeys=new Set(['id','ids','stUid','uid','field','fields','cardFields','target','role','lockedFields',
     'lockedCardFields','kind','mode','position','updatedAt','createdAt','length','stage','source','task','intent','language',
-    'status','priority','targetSlot','placeholder','use','action','activation','modules','page','format']);
+    'status','priority','targetSlot','placeholder','use','action','activation','modules','page']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -212,11 +207,16 @@
     for(const key of ['writingReferences','pinnedVerbatim']){
       if(Array.isArray(input[key]))output[key]=maskReferences(raw(key)?request(input[key]):input[key],ordered);
     }
-    function mask(value,key){
+    // Only a script beat can use a speaker as a cast ID or narrator token.
+    // A name typed in place of an ID is still authored text.
+    const speaker=value=>value==='narrator' || value==='旁白' ||
+      Array.isArray(input.availableCharacters) && input.availableCharacters.some(card=>same(card?.id,value));
+    function mask(value,key,beat=false){
       // Lists of field names and IDs are protocol data. A fields object,
       // however, carries authored values and needs the same protection.
-      if(Array.isArray(value))return value.map(item=>mask(item,key));
-      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
+      if(Array.isArray(value))return value.map(item=>mask(item,key,key==='beats'));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>
+        [k,beat && k==='speaker' && speaker(v)?v:mask(v,k)]));
       if(typeof value!=='string' || routingKeys.has(key) || /Ids?$/.test(key))return value;
       return maskText(value,ordered);
     }

@@ -766,12 +766,27 @@
     function pinText(row) {
         return priority(row) === 'verbatim-patch' && row.patchedText !== undefined ? row.patchedText : pinSource(row);
     }
+    // Both the initial note and later cross-document masking can put a marker
+    // across the excerpt boundary. Cut before that marker, not inside it.
+    function trimPinSummary(value, limit = 200) {
+        if (value.length > limit)
+            for (const match of value.matchAll(/\[\[QV_PIN:\d+\]\]/g)) {
+                if (match.index >= limit)
+                    break;
+                if (match.index + match[0].length > limit) {
+                    limit = match.index;
+                    break;
+                }
+            }
+        return value.slice(0, limit).replace(/[\ud800-\udbff]$/u, '');
+    }
     function pinSummary(body, note = '') {
         // Include the author's anchor first. Never give the generator the whole
         // passage even for short excerpts, and never split a surrogate pair.
         const visible = body.replace(/\s+/gu, ' ').trim(), chars = Array.from(visible);
-        const sample = chars.slice(0, Math.min(180, Math.floor(chars.length / 2))).join('').trim();
-        const summary = [note.trim(), sample].filter(Boolean).join(' · ').slice(0, 200).replace(/[\ud800-\udbff]$/u, '');
+        const end = chars.slice(0, Math.min(180, Math.floor(chars.length / 2))).join('').length;
+        const sample = trimPinSummary(visible, end).trim();
+        const summary = trimPinSummary([note.trim(), sample].filter(Boolean).join(' · '));
         return visible && summary.replace(/\s+/gu, ' ').includes(visible) ? sample : summary;
     }
     const ai = () => globalThis.NIJANAI;
@@ -831,7 +846,7 @@
         return body + source.slice(start);
     }
     Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchingParts, matchesSelection,
-            priority, isPin, validOptions, replaceNames, scanOldNames, pinParts, pinSource, pinText, pinSummary, validatePatches, applyPatches } });
+            priority, isPin, validOptions, replaceNames, scanOldNames, pinParts, pinSource, pinText, pinSummary, trimPinSummary, validatePatches, applyPatches } });
 })();
 /* A draft carries only the selected text. Its sources may later be revised or removed. */
 (function(root){
@@ -971,12 +986,7 @@
       if(ref.note)copy.note=hide(ref.note);
       copy.excerpts=ref.excerpts.map(p=>{
         let text=hide(p.text);
-        // A short second pin may expand into several long markers. Keep the
-        // summary limit without cutting a marker or a surrogate pair.
-        if(ref.placeholder && text?.length>200){
-          const crossing=Array.from(text.matchAll(marker)).find(m=>m.index<200 && m.index+m[0].length>200);
-          text=text.slice(0,crossing?.index ?? 200).replace(/[\ud800-\udbff]$/u,'');
-        }
+        if(ref.placeholder && typeof text==='string')text=core().trimPinSummary(text);
         return {...p,text,...(!ref.placeholder && p.location?{location:hide(p.location)}:{})};
       });
       return copy;
@@ -1029,7 +1039,7 @@
     'writeScope','lockedFields','lockedCardFields','lockedEntryIds','characterPass']);
   const routingKeys=new Set(['id','ids','stUid','uid','field','fields','cardFields','target','role','lockedFields',
     'lockedCardFields','kind','mode','position','updatedAt','createdAt','length','stage','source','task','intent','language',
-    'status','priority','targetSlot','placeholder','use','action','activation','modules','page','format']);
+    'status','priority','targetSlot','placeholder','use','action','activation','modules','page']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -1047,11 +1057,16 @@
     for(const key of ['writingReferences','pinnedVerbatim']){
       if(Array.isArray(input[key]))output[key]=maskReferences(raw(key)?request(input[key]):input[key],ordered);
     }
-    function mask(value,key){
+    // Only a script beat can use a speaker as a cast ID or narrator token.
+    // A name typed in place of an ID is still authored text.
+    const speaker=value=>value==='narrator' || value==='旁白' ||
+      Array.isArray(input.availableCharacters) && input.availableCharacters.some(card=>same(card?.id,value));
+    function mask(value,key,beat=false){
       // Lists of field names and IDs are protocol data. A fields object,
       // however, carries authored values and needs the same protection.
-      if(Array.isArray(value))return value.map(item=>mask(item,key));
-      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
+      if(Array.isArray(value))return value.map(item=>mask(item,key,key==='beats'));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>
+        [k,beat && k==='speaker' && speaker(v)?v:mask(v,k)]));
       if(typeof value!=='string' || routingKeys.has(key) || /Ids?$/.test(key))return value;
       return maskText(value,ordered);
     }

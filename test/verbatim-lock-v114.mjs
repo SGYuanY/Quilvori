@@ -305,6 +305,66 @@ test('Release R3 older recovery summaries and repeated ordinary excerpts cannot 
   assert.deepEqual(plain(sources.maskPins({writingReferences:refs},writingSelections).writingReferences),plain(refs));
 });
 
+test('Release R4 section format is manuscript text in every draft copy and ordinary pins still expand locally',async()=>{
+  const text='Only the last ferryman knows where to ring the bell.',token='[[QV_PIN:1]]';
+  const doc={...core.fromText('Local',text),id:0,edition:'A'};
+  const row=sources.select(doc,[doc.parts[0].key],{priority:'verbatim',targetSlot:'card:description'});
+  const sections={style:text,format:text},sent=[];
+  app.fetch=async(_,req)=>{
+    const input=JSON.parse(JSON.parse(req.body).messages.at(-1).content);
+    sent.push(input);
+    const value=input.modules[0]==='sections'?{sections:{style:'Calm'}}:{character:{name:'Pilot',description:token}};
+    return Response.json({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]});
+  };
+  for(const kind of ['sections','character']){
+    const input=app.NIJANCreation.context({brief:'Ferry',modules:[kind],writingSelections:[row]},
+      {previousDrafts:{sections},...(kind==='sections'?{currentDraft:sections}:{created:{sections}})});
+    const draft=await app.NIJANModel.runTask('create:'+kind,input,{writingSelections:[row]});
+    assert.equal(input.previousDrafts.sections.format,text);
+    if(kind==='character')assert.equal(materialize(kind,draft.character,[row]).work.description,text);
+  }
+  for(const copy of [sent[0].currentDraft,sent[0].previousDrafts.sections,sent[1].previousDrafts.sections,sent[1].created.sections])
+    assert.deepEqual(copy,{style:token,format:token});
+  assert.ok(!JSON.stringify(sent).includes(text));
+});
+
+test('Release R4 only selected script speaker IDs and narrator aliases survive short pins inside beats',()=>{
+  const words=['0','narrator','旁白','Pilot','slot-7'];
+  const pins=words.map((text,id)=>({...selection(),id,parts:[{key:'p',label:'Text',text}]}));
+  const token=i=>'[[QV_PIN:'+(i+1)+']]';
+  const beats=words.map(speaker=>({speaker,line:speaker,trigger:speaker}));
+  beats.push({speaker:0,line:'0',trigger:'0'});
+  const script={beats},availableCharacters=[{id:0,name:'Pilot'},{id:'slot-7',name:'Other'}];
+  const input={availableCharacters,currentDraft:script,previousDrafts:{script},created:{script},speaker:'0',extra:{beats:{speaker:'旁白'}}};
+  const out=sources.maskPins(input,pins);
+  for(const copy of [out.currentDraft,out.previousDrafts.script,out.created.script]){
+    assert.deepEqual(plain(copy.beats.map(b=>b.speaker)),['0','narrator','旁白',token(3),'slot-7',0]);
+    for(const [i,beat] of copy.beats.entries()){
+      assert.equal(beat.line,token(i%words.length));assert.equal(beat.trigger,beat.line);
+    }
+  }
+  assert.equal(out.speaker,token(0));assert.equal(out.extra.beats.speaker,token(2));
+  assert.equal(sources.maskPins({currentDraft:script},pins).currentDraft.beats[0].speaker,token(0));
+  assert.equal(beats[0].line,'0');
+  const result={script:{name:'Trip',beats:out.currentDraft.beats.slice(0,3)}};
+  const plan=ai.proposal(library().lib,'create:script',result,{selectedCast:true,availableCharacters});
+  assert.deepEqual(plain(plan.operations[0].value.beats.map(b=>b.speaker)),['0','narrator','narrator']);
+});
+
+test('Release R4 the first summary cut preserves whole pin markers and Unicode characters',()=>{
+  const text='Keep this passage local.',token='[[QV_PIN:1]]';
+  for(let n=188;n<=200;n++){
+    const prefix='x'.repeat(n),pin={...selection(),note:prefix+text,parts:[{key:'p',label:'Text',text}]};
+    const summary=sources.request([pin])[0].excerpts[0].text;
+    assert.equal(summary,n===188?prefix+token:prefix);
+    assert.ok(summary.length<=200 && !summary.includes(text));
+  }
+  assert.equal(core.pinSummary(text,'a'.repeat(187)+'[[QV_PIN:12]]'),'a'.repeat(187)+'[[QV_PIN:12]]');
+  assert.equal(core.pinSummary(text,'a'.repeat(188)+'[[QV_PIN:12]]'),'a'.repeat(188));
+  assert.equal(core.pinSummary(text,'a'.repeat(198)+'🛶'),'a'.repeat(198)+'🛶');
+  assert.equal(core.pinSummary(text,'a'.repeat(199)+'🛶'),'a'.repeat(199));
+});
+
 test('Release R3 new author text containers default to masked, while protocol keys and numeric and string IDs survive',()=>{
   const values=['0','set','short','draft'];
   const pins=values.map((text,id)=>({...selection(),id,parts:[{key:'p',label:'Text',text}]}));

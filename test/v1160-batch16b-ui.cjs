@@ -404,7 +404,7 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     assert.equal(await run(()=>calls.length),0);await checkBackup(id,'world',true);
     console.log('Release R3 · clear survived a failed session save and reload, then restored both backups without rewriting the draft or calling the model.');
   }
-  async function pausedRefill(count){
+  async function pausedRefill(count,retry){
     await staged('world');await set(option('world','count'),count);await install();
     const id=await sessionId(),action=key=>batchAction('world',key);
     const rows=Array.from({length:count+1},(_,i)=>'Pier '+i);
@@ -414,12 +414,29 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     await press(action('pause'));await run(()=>finishBatch());await idle();
     const first=await draft('world'),remove='[data-plan="'+first.id+'"] [data-remove-entry]';
     await press(remove);await ready(action('refill'));
+    if(retry){
+      const start=await run(()=>calls.length);
+      await enqueue({data:{world:{name:'Harbor',entries:[{comment:'Wrong',content:'Wrong',keys:['wrong']}]}}});
+      await press(action('refill'));await idle();
+      assert.deepEqual(await run(n=>calls.slice(n).map(c=>c.worldBatch?.titles),start),[['Pier 4']]);
+      if(retry==='reopen'){
+        await checkBackup(id,'world',true);
+        await reload();await reopen(id);
+        assert.equal(await run(()=>calls.length),0);
+      }
+      await ready(action('resume'));
+      const failed=(await session(id)).drafts.adaptive.world.progress;
+      assert.equal(failed.status,'failed');assert.equal(failed.cursor,3);assert.equal(failed.stopAt,4);
+      assert.equal((await draft('world')).adaptive.stopAt,4);
+      assert.equal(await run(q=>document.querySelector(q).innerText,action('resume')),'重试本阶段');
+    }
     const before=await run(()=>calls.length);
-    await enqueue({batch:true});await press(action('refill'));await idle();
+    await enqueue({batch:true});await press(action(retry?'resume':'refill'));await idle();
     await ready(action('resume'));
     assert.deepEqual(await run(n=>calls.slice(n).map(c=>c.worldBatch?.titles),before),[['Pier 4']]);
     const saved=await draft('world');
     assert.equal(saved.adaptive.cursor,4);assert.equal(saved.adaptive.status,'paused');
+    assert.ok(!Object.hasOwn(saved.adaptive,'stopAt'));
     assert.equal(saved.operations[0].value.entries.length,4);
     assert.deepEqual((await session(id)).drafts.adaptive.world.progress,saved.adaptive);
     assert.equal(await run(()=>document.querySelector('[data-create-batch-status] strong').innerText),'已暂停 · 4 / '+count);
@@ -433,7 +450,7 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     assert.equal(finished.adaptive.status,'completed');
     assert.deepEqual(finished.operations[0].value.entries.map(e=>e.comment),rows.slice(1));
     await checkBackup(id,'world',true);
-    if(count===6){
+    if(count===6 && !retry){
       await language('ru');
       await api.sendCommand('Emulation.setDeviceMetricsOverride',{width:320,height:860,deviceScaleFactor:1,mobile:false});
       await wait(()=>innerWidth===320,'Russian narrow layout');
@@ -450,7 +467,8 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
       await api.sendCommand('Emulation.clearDeviceMetricsOverride');await language('zh');
       console.log('Release R3 · Russian draft counts 5 through 1 fit at 320px.');
     }
-    console.log('Release R3 · refill at 4/'+count+' sent one entry, paused through reload, then resumed only '+(count-4)+' remaining entries.');
+    console.log((retry?'Release R4 · failed refill retry ('+retry+')':'Release R3 · refill')+
+      ' at 4/'+count+' sent one entry, paused through reload, then resumed only '+(count-4)+' remaining entries.');
   }
   async function unrelatedDraft(){
     const before=await run(()=>calls.length);
@@ -1032,6 +1050,7 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     await deletedRow();
     await clearAfterFailedSave();
     for(const count of [6,60])await pausedRefill(count);
+    for(const count of [6,60])for(const retry of ['live','reopen'])await pausedRefill(count,retry);
     await unrelatedDraft();
     await install();await pinTransport();
     await pinBoundaries();

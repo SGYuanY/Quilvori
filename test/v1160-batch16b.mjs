@@ -660,13 +660,16 @@ function controls(f,a){
     {...a.host,generateCreation:()=>a.run()});
   return {action:name=>nodes.find(n=>n.dataset.createBatchAction===name),text:nodes.map(n=>n.textContent).join(' ')};
 }
-function backup(f,s){
+function backupState(f,s,includeSessions){
   const {creationBatchId,adaptive}=s;
   const drafts=s.plans.map(plan=>({time:1,plan})),packet={drafts,records:[],versions:[],limits:[]};
-  const session=f.app.TACreationSessions.create({drafts:{creationBatchId,adaptive}});
+  if(includeSessions)packet.creationSessions=[f.app.TACreationSessions.create({drafts:{creationBatchId,adaptive}})];
+  return packet;
+}
+function backup(f,s){
   for(const include of [false,true]){
-    const result=f.app.TAWorkBackup.normalize(include?{...packet,creationSessions:[session]}:packet);
-    assert.equal(result.drafts.length,drafts.length);
+    const result=f.app.TAWorkBackup.normalize(backupState(f,s,include));
+    assert.equal(result.drafts.length,s.plans.length);
   }
 }
 test('Release R2 a corrupt draft alone blocks ordinary generation until a successful explicit clear',async()=>{
@@ -898,6 +901,134 @@ test('Release R3 refill from a failed run requests no more directory rows than i
   assert.equal(progress.cursor,4);
   assert.equal(a.s.adaptive.world.progress.status,'paused');assert.equal(a.s.adaptive.world.progress.cursor,4);
   assert.equal(a.s.plans[0].operations[0].value.entries.length,4);backup(f,a.s);
+});
+
+const wrongTitle={world:{name:'Harbor',entries:[entry('Wrong')]}};
+function deleteFirst(f,a){
+  const plan=a.s.plans[0],entryId=plan.operations[0].value.entries[0].id;
+  a.s.plans[0]=f.app.NIJANCreation.changeDraft(plan,{remove:true,entryId});
+}
+async function failedRefill(f){
+  const a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),input=>{a.s.adaptive.world.progress.status='paused';return full(input);});
+  assert.equal((await a.run()).paused,true);
+  deleteFirst(f,a);
+  f.answers.push(wrongTitle);
+  await controls(f,a).action('refill').onclick();
+  assert.equal(a.s.adaptive.world.progress.status,'failed');
+  assert.deepEqual(payloads(f).at(-1).worldBatch.titles,[title(4)]);
+  return a;
+}
+
+for(const includeSessions of [false,true])test('Release R4 a failed refill keeps its limit through backup, sessions='+includeSessions,async()=>{
+  const f=fixture(),a=await failedRefill(f),{TAFormats:formats}=f.app;
+  const read=s=>formats.readBackup(copy(formats.backupOf(f.lib,backupState(f,s,includeSessions)))).workState;
+  const state=read(a.s),plan=state.drafts[0].plan;
+  assert.equal(plan.adaptive.stopAt,4);assert.equal(plan.adaptive.cursor,3);
+  assert.equal(!!state.creationSessions,includeSessions);
+  if(includeSessions)assert.equal(state.creationSessions[0].drafts.adaptive.world.progress.stopAt,4);
+  const b=creation(f,'world',{},{creationBatchId:plan.batchId,plans:[plan],adaptive:state.creationSessions?.[0].drafts.adaptive});
+  const before=f.requests.length;
+  f.answers.push(full);
+  await controls(f,b).action('resume').onclick();
+  assert.deepEqual(payloads(f).slice(before).map(c=>c.worldBatch?.titles),[[title(4)]]);
+  const p=b.s.adaptive.world.progress;
+  assert.equal(p.status,'paused');assert.equal(p.cursor,4);assert.ok(!Object.hasOwn(p,'stopAt'));
+  assert.deepEqual(copy(p),copy(b.s.plans[0].adaptive));
+  assert.ok(!Object.hasOwn(read(b.s).drafts[0].plan.adaptive,'stopAt'));
+  f.answers.push({name:'Harbor',rows:[title(6)]},full);
+  await controls(f,b).action('resume').onclick();
+  assert.equal(p.status,'completed');assert.equal(p.cursor,6);
+  assert.deepEqual(copy(b.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(7).rows.slice(1));
+  backup(f,b.s);
+});
+
+test('Release R4 another deletion adds to the unfinished refill and a partial save consumes only its own row',async()=>{
+  const f=fixture(),a=await failedRefill(f);
+  deleteFirst(f,a);
+  const before=f.requests.length;
+  f.answers.push(cut(1),wrongTitle);
+  await controls(f,a).action('refill').onclick();
+  assert.deepEqual(payloads(f).slice(before).map(c=>c.worldBatch?.titles),[[title(4),title(5)],[title(5)]]);
+  const run=a.s.adaptive.world.progress;
+  assert.equal(run.status,'failed');assert.equal(run.cursor,3);assert.equal(run.stopAt,4);
+  assert.equal(a.s.plans[0].adaptive.stopAt,4);backup(f,a.s);
+  const b=creation(f,'world',{},copy(a.s));
+  f.answers.push(full);
+  await controls(f,b).action('resume').onclick();
+  assert.deepEqual(payloads(f).slice(before+2).map(c=>c.worldBatch?.titles),[[title(5)]]);
+  const saved=b.s.plans[0];
+  assert.equal(saved.adaptive.status,'paused');assert.equal(saved.adaptive.cursor,4);
+  assert.ok(!Object.hasOwn(saved.adaptive,'stopAt'));
+  assert.deepEqual(copy(saved.operations[0].value.entries.map(e=>e.comment)),outline(6).rows.slice(2));
+  assert.deepEqual(copy(b.s.adaptive.world.progress),copy(saved.adaptive));backup(f,b.s);
+});
+
+test('Release R4 an already reached boundary settles without a model request, even before the first draft',async()=>{
+  const f=fixture(),a=await failedRefill(f),before=f.requests.length;
+  for(const hasDraft of [false,true]){
+    const s=copy(a.s),p=s.adaptive.world.progress;
+    if(hasDraft)p.stopAt=s.plans[0].adaptive.stopAt=p.cursor;
+    else{
+      s.plans=[];delete p.planId;
+      Object.assign(p,{cursor:0,step:0,rows:[],stopAt:0});
+    }
+    const b=creation(f,'world',{},s);
+    const result=await controls(f,b).action('resume').onclick();
+    assert.equal(result.paused,true);assert.equal(f.requests.length,before);
+    assert.equal(p.status,'paused');assert.ok(!Object.hasOwn(p,'stopAt'));
+    if(hasDraft)assert.deepEqual(copy(s.plans[0].adaptive),copy(p));
+    backup(f,s);
+  }
+});
+
+test('Release R4 the draft owns the refill boundary across a stale step-61 session and failed writes',async()=>{
+  const f=fixture(),a=await failedRefill(f),keep=f.app.TAStudioDrafts.keep,before=f.requests.length;
+  a.s.plans[0].adaptive.step=a.s.adaptive.world.progress.step=61;
+  delete a.s.adaptive.world.progress.stopAt;
+  const retry=controls(f,a).action('resume'),run=a.s.adaptive.world.progress;
+  assert.equal(run.stopAt,4);
+  f.app.TAStudioDrafts.keep=async()=>{throw Error('Disk full');};
+  f.answers.push(full);await retry.onclick();
+  assert.equal(run.status,'failed');assert.equal(run.cursor,3);assert.equal(run.stopAt,4);
+  assert.equal(a.s.plans[0].adaptive.stopAt,4);
+  f.app.TAStudioDrafts.keep=keep;
+  const persist=a.host.persist;
+  let failed=false;
+  a.host.persist=()=>{
+    if(!failed && run.cursor===4){failed=true;return false;}
+    return persist();
+  };
+  f.answers.push(full);await controls(f,a).action('resume').onclick();
+  assert.equal(failed,true);assert.equal(run.status,'paused');assert.equal(run.cursor,4);
+  assert.ok(!Object.hasOwn(run,'stopAt') && !Object.hasOwn(a.s.plans[0].adaptive,'stopAt'));
+  assert.deepEqual(payloads(f).slice(before).map(c=>c.worldBatch?.titles),[[title(4)],[title(4)]]);
+  backup(f,a.s);
+});
+
+test('Release R4 both checkpoint readers reject invalid limits, completed refills and character limits',async()=>{
+  const f=fixture(),a=await failedRefill(f),card=creation(f,'character',{alternateCount:0,includeInstructions:false});
+  f.answers.push(input=>{card.s.adaptive.character.progress.status='paused';return reply({character:{name:'Pilot'}});});
+  assert.equal((await card.run()).paused,true);
+  const before=f.requests.length;
+  for(const kind of ['world','character']){
+    const source=kind==='world'?a:card;
+    const cases=kind==='world'?[{stopAt:2},{stopAt:7},{stopAt:3.5},{stopAt:'4'},{stopAt:null},
+      {target:undefined,stopAt:4},{target:3,rows:outline(3).rows,stopAt:3,done:true,status:'completed'}]:[{stopAt:1}];
+    for(const patch of cases)for(const side of ['session','draft']){
+      const s=copy(source.s),b=creation(f,kind,{},s);
+      Object.assign(side==='session'?s.adaptive[kind].progress:s.plans[0].adaptive,patch);
+      assert.throws(()=>f.app.TAWorkBackup.normalize(backupState(f,s,true)));
+      assert.ok(controls(f,b).action('clear'));
+      await assert.rejects(b.run(),/checkpoint/);
+    }
+  }
+  assert.equal(f.requests.length,before);
+  for(const stopAt of [3,6]){
+    const s=copy(a.s);
+    s.adaptive.world.progress.stopAt=s.plans[0].adaptive.stopAt=stopAt;
+    backup(f,s);assert.equal(controls(f,creation(f,'world',{},s)).action('clear'),undefined);
+  }
 });
 
 test('Release R3 Russian actual counts use a number-independent label',()=>{

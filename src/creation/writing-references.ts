@@ -631,12 +631,22 @@
   function pinText(row:Pin):string{
     return priority(row)==='verbatim-patch' && row.patchedText!==undefined?row.patchedText:pinSource(row);
   }
+  // Both the initial note and later cross-document masking can put a marker
+  // across the excerpt boundary. Cut before that marker, not inside it.
+  function trimPinSummary(value:string,limit=200):string{
+    if(value.length>limit)for(const match of value.matchAll(/\[\[QV_PIN:\d+\]\]/g)){
+      if(match.index>=limit)break;
+      if(match.index+match[0].length>limit){limit=match.index;break;}
+    }
+    return value.slice(0,limit).replace(/[\ud800-\udbff]$/u,'');
+  }
   function pinSummary(body:string,note=''):string{
     // Include the author's anchor first. Never give the generator the whole
     // passage even for short excerpts, and never split a surrogate pair.
     const visible=body.replace(/\s+/gu,' ').trim(),chars=Array.from(visible);
-    const sample=chars.slice(0,Math.min(180,Math.floor(chars.length/2))).join('').trim();
-    const summary=[note.trim(),sample].filter(Boolean).join(' · ').slice(0,200).replace(/[\ud800-\udbff]$/u,'');
+    const end=chars.slice(0,Math.min(180,Math.floor(chars.length/2))).join('').length;
+    const sample=trimPinSummary(visible,end).trim();
+    const summary=trimPinSummary([note.trim(),sample].filter(Boolean).join(' · '));
     return visible && summary.replace(/\s+/gu,' ').includes(visible)?sample:summary;
   }
   const ai=()=> (globalThis as unknown as {
@@ -689,5 +699,5 @@
   }
 
   Object.assign(globalThis,{TAWritingReferences:{limits,parse,valid,fromText,editorSource,categoryOf,select,recommend,roleHints,reselect,matchingParts,matchesSelection,
-    priority,isPin,validOptions,replaceNames,scanOldNames,pinParts,pinSource,pinText,pinSummary,validatePatches,applyPatches}});
+    priority,isPin,validOptions,replaceNames,scanOldNames,pinParts,pinSource,pinText,pinSummary,trimPinSummary,validatePatches,applyPatches}});
 })();

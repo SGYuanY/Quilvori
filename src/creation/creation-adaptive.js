@@ -14,9 +14,6 @@
   const saveError='保存当前会话失败，请重试。';
   const stale='样稿已变化，请重新提出修改要求。';
   const updating=new WeakSet();
-  // Only the explicit refill owns this limit. A later resume (or reload)
-  // uses the original target stored in the portable checkpoint.
-  const refillLimits=new WeakMap();
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -46,6 +43,7 @@
     if(!cfg || typeof cfg!=='object' || Array.isArray(cfg) || !bounded(run.step,61) || !bounded(run.cursor,60) ||
        run.planId!=null && !validText(run.planId) && !Number.isSafeInteger(run.planId) ||
        (run.target!==undefined && (!bounded(run.target,60) || run.cursor>run.target)) ||
+       (Object.hasOwn(run,'stopAt') && (kind!=='world' || run.done || !bounded(run.stopAt,run.target) || run.stopAt<run.cursor)) ||
        !Array.isArray(rows) || rows.length>(run.target ?? 60) ||
        !['running','paused','stopped','failed','completed'].includes(run.status) ||
        !!run.done!==(run.status==='completed') || run.done && run.cursor!==run.target ||
@@ -81,7 +79,8 @@
     const repair=saved && run && saved.step===run.step && store().sameId(run.batchId,s.creationBatchId) &&
       store().sameId(run.planId,plan.id) &&
       (saved.done && (!run.done || run.status!=='completed') ||
-        saved.step===61 && !s.busy && (run.cursor!==saved.cursor || !!run.done!==!!saved.done));
+        saved.step===61 && !s.busy && (run.cursor!==saved.cursor || !!run.done!==!!saved.done ||
+          saved.stopAt!=null && run.stopAt===undefined));
     if(saved && (run==null || repair || run.step<saved.step && !brokenSession(s,kind,run,plan))){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
@@ -129,6 +128,7 @@
     const {s,signal,inputs,batchId,profileId,created,virtual,lib,draftGuard,persist,refresh}=h;
     const task='create:'+kind,opt=settings(s,kind),config=controls(kind,opt);
     const progress=opt.progress??={batchId,settings:config,step:0,cursor:0,rows:[]};
+    const stopAt=progress.stopAt;
     const ctx=compact(options.contextFor(kind),kind);
     let plan=lookup(s,batchId,kind),record;
     const stamp=()=>JSON.stringify([plan?.draftRevision,plan?.locked,plan?.lockedFields,plan?.lockedEntryIds,work(plan)]);
@@ -189,6 +189,8 @@
     async function saveDraft(next,patch){
       guard();
       const saved={...progress,...patch,settings:config,step:nextStep(progress),planId:next.id};
+      const reached=stopAt!=null && saved.cursor>=stopAt;
+      if(saved.done || reached)delete saved.stopAt;
       next.adaptive=structuredClone({...saved,status:saved.done?'completed':'paused'});
       await root.TAStudioDrafts.keep(next,!!plan,draftGuard(current));
       guard();
@@ -197,8 +199,9 @@
       if(store().sameId(s.writingDraftId,plan?.id) || inputs.modules.filter(root.TACreativeBatch.isWork).length===1)
         root.TAWritingSourceSession?.attach(s,next,true);
       plan=next;expected=stamp();created[kind]=creation().draftResult(next)[kind];
-      const status=progress.status;
-      Object.assign(progress,saved,{status:saved.done?'completed':status});
+      // Until the draft commits, a failed write must retry under the same cap.
+      if(saved.done || reached)delete progress.stopAt;
+      Object.assign(progress,saved,{status:saved.done?'completed':reached?'paused':progress.status});
       await checkpoint();
     }
     async function world(){
@@ -215,9 +218,15 @@
       progress.target??=Math.max(0,config.count-(work(plan)?.entries.length || 0));
       check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
         Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
-      if(!progress.target){await saveDraft(structuredClone(plan),{done:true});return;}
-      const refill=refillLimits.get(opt);
-      const goal=refill && store().sameId(refill.batchId,batchId)?Math.min(progress.target,refill.stopAt):progress.target;
+      const goal=stopAt==null?progress.target:Math.min(progress.target,stopAt);
+      // A restored checkpoint may already be at its boundary. Settle it
+      // without charging for a row from the still-paused original queue.
+      if(!progress.target || progress.cursor===stopAt){
+        if(plan)return saveDraft(structuredClone(plan),{done:progress.cursor===progress.target});
+        delete progress.stopAt;
+        progress.status='paused';
+        return checkpoint();
+      }
       while(progress.cursor<goal && progress.status==='running'){
         // A manual rename during a pause can take the name of a future
         // entry. Keep the saved prefix, then refill only the missing titles.
@@ -271,10 +280,6 @@
           await checkpoint();
         }else if(!entries.length && progress.status==='paused')await checkpoint();
       }
-      if(progress.cursor===goal && goal<progress.target && progress.status==='running'){
-        progress.status='paused';
-        await checkpoint();
-      }
     }
     async function character(){
       progress.passBudget??=budget(kind,profileId).safeOutputTokens;
@@ -318,7 +323,7 @@
     }catch(error){
       if(!signal.aborted && current()){
         // The final draft has already committed. Only the session needs a retry.
-        progress.status=progress.done?'completed':'failed';
+        progress.status=progress.done?'completed':stopAt!=null && progress.cursor>=stopAt?'paused':'failed';
         progress.error=progress.done?saveError:error.message;
         error.recordId??=record?.id;
         await persist();
@@ -387,6 +392,9 @@
   }
   function refillProgress(run,entries,gap){
     check(gap>0,stale);
+    // Deleting another row during a failed refill adds to its outstanding
+    // work. Count that work before retiring any more executed titles.
+    const pending=run.stopAt!=null?run.stopAt-run.cursor:0;
     const next=structuredClone(run),grow=Math.min(gap,next.settings.count-next.target);
     next.target+=grow;
     // Converted drafts can have an initial prefix outside the plan. Only
@@ -398,6 +406,9 @@
       remove--;next.cursor--;return false;
     });
     check(!remove,stale);
+    const cap=Math.min(next.target,next.cursor+pending+gap);
+    if(cap<next.target)next.stopAt=cap;
+    else delete next.stopAt;
     delete next.error;
     return Object.assign(next,{step:nextStep(run),done:false,status:'paused'});
   }
@@ -412,7 +423,7 @@
   }
   async function changeCheckpoint(s,kind,plan,opt,refill,current,persist){
     const {progress:run,fromId}=opt;
-    let next=plan,limit;
+    let next=plan;
     if(refill || plan?.adaptive!=null){
       check(!plan.operations.some(op=>op.applied),stale);
       next={...plan};
@@ -420,7 +431,6 @@
         check(!creation().fixed(plan) && run.status!=='running' && !incomplete(s,kind,opt),stale);
         const entries=work(plan).entries,gap=shortfall(run,entries.length);
         next.adaptive=refillProgress(run,entries,gap);
-        limit={batchId:plan.batchId,stopAt:next.adaptive.cursor+gap};
       }else delete next.adaptive;
       const active=()=>current(plan,run);
       await root.TAStudioDrafts.keep(next,true,{active});
@@ -446,7 +456,7 @@
       throw error;
     }
     // Navigation can replace the active session while its write is queued.
-    if(refill && current(next,progress) && !creation().fixed(next))return limit;
+    return refill && current(next,progress) && !creation().fixed(next);
   }
   function mount(stage,s,{generateCreation,persist,cancel,refresh}){
     const place=stage.querySelector('#ai-create')?.parentElement;
@@ -505,10 +515,10 @@
           updating.add(s);
           const form=bar.closest?.('.ai-workbench'),inert=form?.inert;
           if(form)form.inert=true;
-          let limit;
+          let resumeRefill=false;
           try{
             if(action==='retry-save')await retrySession(plan,opt,persist);
-            else limit=await changeCheckpoint(s,kind,plan,opt,action==='refill',current,persist);
+            else resumeRefill=await changeCheckpoint(s,kind,plan,opt,action==='refill',current,persist);
           }catch(error){
             root.TAUI.toast(tr(error.message),{kind:'warning'});
           }finally{
@@ -516,11 +526,7 @@
             if(form)form.inert=inert;
             if(bar.isConnected!==false)refresh();
           }
-          if(limit){
-            refillLimits.set(opt,limit);
-            try{return await resume(false);}
-            finally{refillLimits.delete(opt);}
-          }
+          if(resumeRefill)return resume(false);
         }
         if(problem){
           details.open=true;

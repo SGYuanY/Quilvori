@@ -49,10 +49,11 @@
         (raw.planId!=null && (!id(raw.planId) || planId!=null && !root.TAStore.sameId(raw.planId,planId))) ||
         !bounded(raw.step,61) || !bounded(raw.cursor,60) ||
         (raw.target!==undefined && (!bounded(raw.target,60) || raw.cursor>raw.target)) ||
+        (own(raw,'stopAt') && (!world || raw.done || !bounded(raw.stopAt,raw.target) || raw.stopAt<raw.cursor)) ||
         !Array.isArray(raw.rows) || raw.rows.length>(raw.target ?? 60) ||
         !raw.rows.every(v=>text(v) && v.trim() && Array.from(v).length<=120) ||
         !['running','paused','stopped','failed','completed'].includes(raw.status))invalid();
-    const saved=only(raw,['batchId','planId','step','cursor','target','rows','name','size','cut','done','status','error','salvaged','passBudget']);
+    const saved=only(raw,['batchId','planId','step','cursor','target','stopAt','rows','name','size','cut','done','status','error','salvaged','passBudget']);
     saved.settings=only(raw.settings,world?['count','length']:['alternateCount','includeInstructions']);
     const cfg=saved.settings;
     if(world){
