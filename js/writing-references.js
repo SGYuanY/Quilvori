@@ -4311,6 +4311,7 @@
     if(live && live.libraryIdentity!==owner())reset();
     if(!live || live.entry!==route)return false;
     live.dock.remove();
+    live.sync();
     stage.dataset.route=route;
     stage.ondragover=stage.ondrop=stage.ondragleave=stage.refreshDraftShelf=null;
     stage.replaceChildren(live.panel);stage.scrollTop=0;
@@ -4318,7 +4319,8 @@
   }
   function syncStage(stage,route){
     if(mountActive(stage,route) || !live)return;
-    live.panel.remove();stage.append(live.dock);
+    live.panel.remove();live.sync();
+    if(live.dock.parentElement!==stage)stage.append(live.dock);
   }
   // Opt in per document for the legacy regression suite. Keep the original
   // busy state so toggling the gate cannot unlock an in-flight operation.
@@ -4402,16 +4404,16 @@
     const thoughts=node('details'),reasoning=authored('pre'),stream=authored('pre');
     reasoning.dataset.bpThought='';stream.dataset.bpStream='';
     thoughts.append(node('summary',null,tr('思考过程')),reasoning);
-    const openMessages=()=>root.TASystemMessagePanel.open(lastRecord && {
-      taskId:lastRecord.id,output:lastRecord.output,status:lastRecord.status});
+    const openMessages=()=>root.TASystemMessagePanel.open(lastRecord ? {
+      taskId:lastRecord.id,output:lastRecord.output,status:lastRecord.status} : warningId);
     const messages=()=>button('open-messages','在系统消息中心查看',openMessages);
     const output=group('bp-live',actions(phase,cache,messages()),thoughts,stream);
     output.hidden=true;
     const warnings=button('open-messages','系统消息中心',()=>root.TASystemMessagePanel.open(warningId));
     warnings.hidden=true;
     const dockTitle=authored('strong'),dockProgress=node('span'),dockPhase=node('span');
-    const dock=group('bp-actions bp-dock',dockTitle,dockProgress,dockPhase,
-      button('return','回到蓝图工作台',activate,true),messages());
+    const back=button('return','回到蓝图工作台',activate,true),dockMessages=messages();
+    const dock=group('bp-actions bp-dock',dockTitle,dockProgress,dockPhase,back,dockMessages);
     dock.dataset.blueprintDock='';
     panel.append(group('bp-header',heading,views,close),nav,status,storageNotice,fork,output,warnings,body,footer);
     // Keep the Studio's live session owner mounted for checkpoint saves
@@ -4423,22 +4425,37 @@
       else app().renderStage();
       panel.focus({preventScroll:true});
     }
+    function sync(){
+      back.textContent=tr('回到蓝图工作台');
+      dockMessages.textContent=tr('在系统消息中心查看');
+      if(hits.size)cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      updateDock();
+    }
     function updateDock(){
+      if(lastRecord)phase.textContent=tr(lastRecord.label)+' · '+tr('bp.bytes',{count:lastRecord.bytes});
       const project=p || restorable;
-      dockTitle.textContent=project?.title || heading.textContent;
+      dockTitle.textContent=project?.title || tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书');
       const rows=project?.rows.filter(r=>r.selected) || [];
       dockProgress.textContent=tr('bp.progress',{count:rows.filter(r=>r.state==='done').length,
         total:rows.length,failed:rows.filter(r=>r.state==='error').length});
       dockPhase.textContent=checkpointBlocked?tr('蓝图断点未保存，请在关闭前重试。'):
-        queue?.paused?tr('暂停'):running()?phase.textContent || tr('等待接口响应'):status.textContent;
+        queue?.paused?tr('暂停'):running() || lastRecord?.status==='cancelled'?
+          phase.textContent || tr('等待接口响应'):status.textContent;
+    }
+    function stop(){
+      outlineRequest?.abort();queue?.stop();
+      if(lastRecord?.status==='running'){
+        lastRecord.status='cancelled';lastRecord.label='已停止';updateDock();
+      }
     }
     function onTask({detail:record}){
       const signal=outlineRequest?.signal ?? queue?.signal;
-      if(!active() || !signal || signal.aborted || !record || root.NIJANModel.recordFor(signal)!==record)return;
-      lastRecord=record;output.hidden=false;
+      if(!active() || !signal || !record || root.NIJANModel.recordFor(signal)!==record ||
+          signal.aborted && record.status!=='cancelled')return;
+      output.hidden=false;
       const stage=record.phase==='reasoning'?'正在接收推理':record.output?'正在接收正文':'等待接口响应';
       const label=record.status==='running'?stage:record.status==='error'?'精写失败':record.status==='cancelled'?'已停止':'已完成';
-      phase.textContent=tr(label)+' · '+tr('bp.bytes',{count:record.bytesReceived || 0});
+      lastRecord={id:record.id,output:record.output,status:record.status,label,bytes:record.bytesReceived || 0};
       const cached=record.usageStats?.cachedInputTokens;
       if(cached>0){
         hits.set(record.id,cached);
@@ -4540,7 +4557,7 @@
       cancelPrompt?.();outlineRequest?.abort();queue?.stop();release?.();
       root.removeEventListener('nijan-task',onTask);dock.remove();panel.remove();
     }
-    live={libraryIdentity,entry,panel,dock,activate,dispose};
+    live={libraryIdentity,entry,panel,dock,activate,dispose,sync};
     root.addEventListener('nijan-task',onTask);activate();
     function start(saved){
       lastRecord=warningId=undefined;hits.clear();advancedRows.clear();
@@ -5000,7 +5017,7 @@
       if(queue.running)footer.append(
         button('pause',queue.paused?'继续':'暂停',()=>{
           if(queue.paused)queue.resume();else queue.pause();queueFooter();
-        }),button('stop','停止',()=>queue.stop(),true));
+        }),button('stop','停止',stop,true));
       else footer.append(button('back','上一步',()=>navigate(2)),
         button('start','开始按蓝图精写',run,true,!selected().some(r=>r.state==='idle')),
         button('check','本地快速体检',()=>navigate(4),false,!selected().length));
@@ -5115,7 +5132,7 @@
       }
       if(outlineRequest){
         body.append(node('p','bp-muted',tr('正在生成目录蓝图…')));
-        footer.append(button('stop','停止',()=>outlineRequest?.abort()));return;
+        footer.append(button('stop','停止',stop));return;
       }
       if(p.step===1)footer.append(button('clear','清空另起',fresh));
       try{

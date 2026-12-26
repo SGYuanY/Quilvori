@@ -521,6 +521,7 @@ function createStudioState(ctx) {
       if (stage && !stage.querySelector('[data-world-blueprint]')) {
         render(stage);
         if (root.TAI18n) root.TAI18n.localize(stage);
+        root.TAWorldBlueprintPanel?.syncStage?.(stage, "studio");
       }
     }
   }

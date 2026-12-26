@@ -3,37 +3,6 @@ const assert=require('node:assert/strict');
 const {once}=require('node:events');
 const {waitForWorkbench}=require('./desktop-readiness.cjs');
 const phase='v1160-batch16b';
-
-// Run this phase in its own disposable profile, then pass the remaining
-// selections (including the restart pairs) to the unchanged shared harness.
-async function launch(){
-  const args=process.argv.slice(2),motion='--force-prefers-reduced-motion';
-  const selected=args.filter(arg=>arg!==motion);
-  if(!selected.length || selected.includes(phase)){
-    const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-    const folder=fs.mkdtempSync(path.join(os.tmpdir(),'quilvori-ui-'));
-    const env={...process.env,QUILVORI_TEST_PROFILE:folder,QUILVORI_TEST_PHASE:phase};
-    delete env.ELECTRON_RUN_AS_NODE;
-    try{
-      const child=require('node:child_process').spawn(require('electron'),
-        ['--user-data-dir='+folder,'--disable-gpu',...args.includes(motion)?[motion]:[],require.resolve('./ui-runner.cjs'),__filename],
-        {env,stdio:'inherit',windowsHide:true});
-      const [exit]=await once(child,'close');
-      if(exit!==0){process.exitCode=exit ?? 1;return;}
-    }finally{
-      assert.equal(path.dirname(folder),os.tmpdir());assert.match(path.basename(folder),/^quilvori-ui-/);
-      fs.rmSync(folder,{recursive:true,force:true,maxRetries:8,retryDelay:200});
-    }
-  }
-  if(!selected.length || selected.some(arg=>arg!==phase)){
-    process.argv=process.argv.filter(arg=>arg!==phase);
-    await import('../scripts/test-ui.mjs');
-  }
-}
-if(!process.versions.electron){
-  launch().catch(error=>{console.error(error);process.exitCode=1;});
-  return;
-}
 const suite=require('./desktop-fixture.cjs');
 suite(phase,async({win,open,run,wait,click,input})=>{
   const api=win.webContents.debugger;
@@ -154,7 +123,12 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     await ready('.world-blueprint > [data-bp=open-messages]');
     await click('.world-blueprint > [data-bp=open-messages]');await ready('[data-message-center][open]');
     assert.ok(await run(()=>document.querySelector('[data-message-center]').innerText.includes(TAUI.t('先勾选要精写的条目。'))));
+    const warning=await run(()=>document.querySelector('[data-message-card][data-expanded=true]').dataset.messageCard);
     await click('[data-messages-close]');
+    await go('home');await press('[data-blueprint-dock] [data-bp=open-messages]');
+    await ready('[data-message-center][open]');
+    assert.equal(await run(()=>document.querySelector('[data-message-card][data-expanded=true]')?.dataset.messageCard),warning);
+    await click('[data-messages-close]');await press(bp('return'));
     await press('.bp-row [data-bp-field=selected]');
     await enqueue({stream:true});await press(bp('start'));
     await wait(()=>document.querySelector('[data-bp-thought]')?.textContent==='Tide forecast','streamed reasoning');
@@ -206,6 +180,60 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     await press('#ai-undo');await wait(()=>TAUI.state.lib.characters[0].scenario==='Harbor.','combined undo');
     console.log('B · no drafting before confirmation, reload, partial preview, split recovery, adoption and undo passed.');
 
+    // Open from the book editor, then exercise Studio's own refresh path.
+    await run(async()=>{
+      const book={id:0,name:'Chart',entries:[{...TAWorldEditor.createEntry(),id:0,comment:'Bay',content:'Bay.'}]};
+      await TAUI.commitLibrary({...TAUI.state.lib,worldBooks:[book]});
+      Object.assign(TAUI.state.sel,{book:'0',entry:'0'});
+      TAWorldBlueprintPanel.setTestEnabled(true);TAUI.go('lore');
+    });
+    await press('[data-blueprint-expand]');await press(bp('manual'));
+    await run(()=>{
+      window.loreBlueprint=document.querySelector('.world-blueprint');
+      [...document.querySelectorAll('.bp-row [data-bp-field=selected]')].slice(1).forEach(box=>{if(box.checked)box.click();});
+    });
+    await enqueue({stream:true});await press(bp('start'));
+    await wait(()=>document.querySelector('[data-bp-thought]')?.textContent==='Tide forecast','lore request');
+    await run(()=>more());
+    await wait(()=>document.querySelector('[data-bp-phase]')?.textContent.includes(TAUI.t('正在接收正文')),'receiving content');
+    await go('studio');await ready('[data-blueprint-dock]');
+    await run(()=>{window.loreDock=document.querySelector('[data-blueprint-dock]');});
+    for(const mode of ['create','pair']){
+      await press('[data-mode='+mode+']');await ready('[data-blueprint-dock]');
+      assert.ok(await run(()=>document.querySelectorAll('[data-blueprint-dock]').length===1 &&
+        document.querySelector('[data-blueprint-dock]')===loreDock && loreDock.textContent.includes('Chart')));
+    }
+    await run(()=>{
+      TAI18n.save({lang:'en'});TAI18n.apply();TAUI.renderStage();
+      TAWorldBlueprintPanel.syncStage(document.querySelector('#stage'),'studio');
+    });
+    assert.ok(await run(()=>document.querySelectorAll('[data-blueprint-dock]').length===1 &&
+      loreDock.querySelector('[data-bp=return]').textContent===TAUI.t('回到蓝图工作台') &&
+      loreDock.textContent.includes(TAUI.t('正在接收正文'))));
+    await press(bp('return'));await ready(bp('stop'));
+    assert.ok(await run(()=>TAUI.state.route==='lore' && loreBlueprint===document.querySelector('.world-blueprint') &&
+      loreBlueprint.querySelector('[data-bp-stream]').textContent.includes('First pier')));
+    await press(bp('stop'));
+    await wait(()=>NIJANModel.history().at(-1).status==='cancelled' &&
+      document.querySelector('[data-bp-phase]').textContent.includes(TAUI.t('已停止')),'cancelled stream');
+    const stopped=await run(()=>document.querySelector('[data-bp-phase]').textContent);
+    assert.ok(await run(text=>{
+      const count=NIJANModel.history().at(-1).bytesReceived;
+      return count>0 && text===TAUI.t('已停止')+' · '+TAUI.t('bp.bytes',{count});
+    },stopped));
+    await go('studio');await ready('[data-blueprint-dock]');
+    assert.ok(await run(text=>loreDock.textContent.includes(text),stopped));
+    await press(bp('return'));
+    await run(()=>{
+      const record=NIJANModel.history().at(-1);
+      window.dispatchEvent(new CustomEvent('nijan-task',{detail:{...record,status:'running',output:'Late body'}}));
+    });
+    assert.equal(await run(()=>document.querySelector('[data-bp-phase]').textContent),stopped);
+    assert.doesNotMatch(await run(()=>document.querySelector('[data-bp-stream]').textContent),/Late body/);
+    await press(bp('close'));await wait(()=>!document.querySelector('.world-blueprint'),'closed expansion');
+    await run(()=>{TAI18n.save({lang:'zh'});TAI18n.apply();});
+    console.log('R1 · local warning, lore dock across Studio refresh, locale switch and terminal cancellation passed.');
+
     await start('world');
     await press(stage('world')+'summary');await press(option('world','enabled'));
     await set(option('world','count'),6);await set(option('world','length'),'short');
@@ -223,6 +251,13 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     const book=(await draft('world')).result.world;
     assert.deepEqual(book.entries.map(e=>e.comment),rows);assert.equal(book.entries[0].content,'Sea.');
     assert.deepEqual(await run(()=>calls.map(c=>c.append.existing.length)),[1,2,4]);
+    await input('#ai-brief','Rename the harbor');
+    await enqueue({data:{world:{...book,name:'Outer harbor'}}});
+    await press('#ai-create');await idle();
+    assert.deepEqual(await run(()=>[calls.length,calls.at(-1).brief,calls.at(-1).currentDraft.entries.length]),
+      [4,'Rename the harbor',6]);
+    assert.equal((await draft('world')).result.world.name,'Outer harbor');
+    assert.equal(await run(()=>!!document.querySelector('[data-create-batch-world] [data-create-batch-status]')),false);
     await press('#ai-create-new');await start('character');
     await press(stage('card')+'summary');await press(option('card','enabled'));
     await set(option('card','alternateCount'),3);await press(option('card','includeInstructions'));
@@ -234,7 +269,35 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     assert.deepEqual(await run(()=>calls.slice(-5).map(c=>c.characterPass.pass)),[1,2,3,3,4]);
     const character=(await draft('character')).result.character;
     assert.deepEqual(character.alternate_greetings,['A','B','C']);assert.equal(character.system_prompt,'Guide');
-    console.log('C · AIMD 4/2/1 salvage, durable reload, remaining titles and ordered card passes passed.');
+    const count=await run(()=>calls.length);
+    await input('#ai-creation-message','Turn west.');
+    await enqueue({data:{character:{...character,description:'Heading west.'}}});
+    await press('#ai-create-adjust');await idle();
+    assert.equal(await run(()=>calls.length),count+1);
+    assert.match(await run(()=>calls.at(-1).instruction),/Turn west\./);
+    assert.equal((await draft('character')).result.character.description,'Heading west.');
+    await reload();await ready('#ai-create');
+    assert.equal(await run(()=>!!document.querySelector('[data-create-batch-card] [data-create-batch-status]')),false);
+    assert.equal((await draft('character')).adaptive,undefined);
+
+    await press('#ai-create-new');await start('character');
+    await press(stage('card')+'summary');await press(option('card','enabled'));
+    await set(option('card','alternateCount'),0);await press(option('card','includeInstructions'));
+    await enqueue({data:{character:{name:'Keeper'}}},{data:{character:{first_mes:'Hello'}}},
+      {data:{character:{name:'Invalid final pass'}}});
+    await press('#ai-create');await idle();
+    const skip=stage('card')+'[data-create-batch-action=skip]';
+    await input('#ai-brief','');await press(skip);await idle();
+    assert.equal(await run(()=>JSON.parse(sessionStorage.getItem('realmweave-studio.v2')).adaptive.character.progress.cursor),2);
+    await input('#ai-brief','Harbor');await press(skip);
+    await ready(stage('card')+'[data-create-batch-status=completed]');await idle();
+    assert.equal(await run(()=>calls.length),3);
+    await reload();await ready(stage('card')+'[data-create-batch-status=completed]');
+    const skipped=await draft('character');
+    assert.equal(skipped.adaptive.done,true);assert.equal(skipped.adaptive.cursor,3);
+    assert.equal(skipped.result.character.name,'Keeper');assert.equal(skipped.result.character.first_mes,'Hello');
+    assert.equal(await run(()=>calls.length),0);
+    console.log('C · AIMD 4/2/1 salvage, ordered passes, revision, regeneration and durable final skip passed.');
 
     await enqueue({raw:'{"character":{"name":"cut',cut:true,tokens:5000});
     await run(async()=>{try{await NIJANModel.runTask('create:character',{brief:'test'});}catch(e){if(e.code!=='incomplete-output')throw e;}});

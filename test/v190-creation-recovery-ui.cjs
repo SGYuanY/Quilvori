@@ -319,9 +319,14 @@ suite('v190-creation-recovery',async ({win,open,run,wait,click,input}) => {
     // The same large window works for paired review. Only the first cited suggestion is complete.
     await click('[data-mode=pair]');
     await select('[data-pair-card]','0');await select('[data-pair-book]','0');
+    // Read the complete book, but revise just two fields in a single response.
+    await click('[data-pair-scope] > summary');await click('[data-pair-limit]');
+    await click('[data-pair-field=description]');await click('[data-pair-field=scenario]');
     await input('[data-pair-note]','Check the keeper against the whole log.');
     await click('[data-pair-action=revise]');
     const pair=await next();
+    assert.deepEqual(context(pair).writeScope,{cardFields:['description','scenario'],entryIds:[],allowAddEntries:false});
+    assert.doesNotMatch(pair.body.messages[0].content,/pair-review:plan/);
     assert.equal(context(pair).book.entries.length,52);
     assert.ok(JSON.stringify(pair.body).length>350000);
     const suggestion={title:'Keeper duty',advice:'Mention the duty.',

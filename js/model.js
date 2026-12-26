@@ -550,9 +550,11 @@
     return providers.safeOutputBudget({task,protocol,config:{...config,maxOutputTokens:Math.min(ceiling,config.maxOutputTokens)},
       capabilities:{...info,maxTokens:Math.min(ceiling,info.maxTokens || 0)},observedOutputCap});
   }
-  function outputBudget(task,profileId){
+  function outputBudget(task,profileId,{measuredOnly=false}={}){
     const row=profileRow(registry(),profileId);
-    return profileOutputBudget(task,row?.config ?? defaults,capabilities(profileId),observedOutputLimit(profileId));
+    const peak=observedOutputLimit(profileId);
+    const cap=measuredOnly && peak ? observedOutputCaps.get(row.id).measured : peak;
+    return profileOutputBudget(task,row?.config ?? defaults,capabilities(profileId),cap);
   }
   function observeTruncation(id,config,info,stream,requestedCap){
     const row=profileRow(registry(),id),identity=outputIdentity(id,config);
@@ -563,7 +565,11 @@
     const profileLimit=profileOutputBudget(stream.task,config,info).effectiveMaxOutput;
     if(requestedCap>0 && requestedCap<profileLimit && (!measured || measured>=Math.floor(requestedCap*.9)))return;
     const tokens=measured || providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
-    if(tokens>0)observedOutputCaps.set(id,{identity,tokens:Math.max(tokens,observedOutputLimit(id))});
+    if(tokens>0){
+      const peak=Math.max(tokens,observedOutputLimit(id));
+      const actual=Math.max(measured || 0,observedOutputCaps.get(id)?.measured || 0);
+      observedOutputCaps.set(id,{identity,tokens:peak,measured:actual});
+    }
   }
   function requestLimit(contextTokens,profileId) {
     if (contextTokens===undefined) contextTokens=capabilities(profileId).context;

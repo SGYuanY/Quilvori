@@ -316,6 +316,6 @@
     }
     return result;
   }
-  Object.assign(globalThis,{TABatchRunner:{shouldBatchPair,validatePairPlan,planPairBatches,createPairBatchRunner,
+  Object.assign(globalThis,{TABatchRunner:{pairOutputLimit:allowance,shouldBatchPair,validatePairPlan,planPairBatches,createPairBatchRunner,
     worldBatchSize,characterPasses,mergeCharacterPass}});
 })();

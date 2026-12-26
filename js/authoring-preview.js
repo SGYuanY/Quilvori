@@ -2919,6 +2919,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const densities={short:'精简 · 约 300 字',standard:'标准 · 约 800 字',deep:'深度 · 1,500 字以上'};
   const defaults=kind=>kind==='world'?{count:12,length:'standard'}:{alternateCount:2,includeInstructions:false};
   const validText=v=>typeof v==='string' && !!v.trim();
+  const titleKey=title=>(title ?? '').trim().toLowerCase();
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -2930,7 +2931,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         raw.rows.every(title=>validText(title) && Array.from(title).length<=120) &&
         Object.keys(raw).every(key=>['name','rows'].includes(key)));
       const rows=raw.rows.map(title=>title.trim());
-      check(new Set(rows).size===rows.length);
+      check(new Set(rows.map(titleKey)).size===rows.length);
       return {name:raw.name.trim(),rows};
     }
     // The normal character decoder requires a name and supplies defaults.
@@ -2943,7 +2944,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if(!object(s.adaptive))s.adaptive={};
     if(!object(s.adaptive[kind]))s.adaptive[kind]=defaults(kind);
     const option=s.adaptive[kind];
-    const saved=lookup(s,s.creationBatchId,kind)?.adaptive;
+    const plan=lookup(s,s.creationBatchId,kind),saved=plan?.adaptive;
+    if(plan && !saved && option.progress?.planId!=null)delete option.progress;
     if(saved && store().sameId(saved.batchId,s.creationBatchId) && (!option.progress || option.progress.step<saved.step)){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
@@ -2998,7 +3000,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
     guard();
     if(progress.planId!=null)check(store().sameId(progress.planId,plan?.id),'样稿已变化，请重新提出修改要求。');
-    if(progress.done)return true;
+    if(h.skip)check(kind==='character' && h.resumeKind===kind && plan && progress.status==='failed' &&
+      progress.cursor>=2 && progress.cursor<progress.target);
     progress.status='running';
     delete progress.error;
     async function checkpoint(){
@@ -3032,6 +3035,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         next=root.TACreativeBatch.plan(virtual,kind,result,ctx,{previous:plan,batchId,...receipt});
         if(plan?.writingReport)next.writingReport=root.TAWritingSourceReview.afterRevision(plan,next);
       }
+      await saveDraft(next,patch);
+    }
+    async function saveDraft(next,patch){
+      guard();
       const saved={...progress,...patch,settings:config,step:progress.step+1,planId:next.id};
       next.adaptive=structuredClone({...saved,status:saved.done?'completed':'paused'});
       await root.TAStudioDrafts.keep(next,!!plan,draftGuard(current));
@@ -3059,14 +3066,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       progress.target??=Math.max(0,config.count-(work(plan)?.entries.length || 0));
       check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
         Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
-      if(!progress.target){progress.done=true;progress.status='completed';await checkpoint();return;}
+      if(!progress.target){await saveDraft(structuredClone(plan),{done:true});return;}
       while(progress.rows.length<progress.target && progress.status==='running'){
         const offset=progress.rows.length;
         const count=Math.min(progress.target-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
         const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
         const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
         guard();
-        check(page.rows.every(title=>!existing.includes(title)),'返回的条目均与现有标题重复。');
+        const known=new Set(existing.map(titleKey));
+        check(page.rows.every(title=>!known.has(titleKey(title))),'返回的条目均与现有标题重复。');
         progress.name??=work(plan)?.name || page.name;
         progress.rows.push(...page.rows);await checkpoint();
       }
@@ -3092,14 +3100,20 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
           await publish({world:{name:progress.name,entries}},patch);
         }else Object.assign(progress,patch);
         if(cut && count===1 && !progress.done){
-          progress.status='paused';progress.error='单条仍被截断，请降低密度或重试。';await checkpoint();
-        }
+          progress.status='paused';progress.error='单条仍被截断，请降低密度或重试。';
+          await checkpoint();
+        }else if(!entries.length && progress.status==='paused')await checkpoint();
       }
     }
     async function character(){
       progress.passBudget??=budget(kind,profileId).safeOutputTokens;
       const passes=batches().characterPasses({...config,safeOutputTokens:progress.passBudget});
       progress.target=passes.length;
+      if(h.skip){
+        const cursor=progress.cursor+1;
+        check(cursor<=passes.length);
+        await saveDraft(structuredClone(plan),{cursor,done:cursor===passes.length});
+      }
       while(progress.cursor<passes.length && progress.status==='running'){
         const prior=previousCard(plan),step=passes[progress.cursor];
         const pass={...step,...budget(kind,profileId)};
@@ -3122,9 +3136,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         const cursor=progress.cursor+1;
         await publish({character},{cursor,done:cursor===passes.length});
       }
-      if(progress.cursor===passes.length){
-        progress.done=true;progress.status='completed';await checkpoint();
-      }
+      // Manual edits may have filled the last fields without another model reply.
+      if(!progress.done && progress.cursor===passes.length)await saveDraft(structuredClone(plan),{done:true});
     }
     try{
       check(Number.isInteger(progress.cursor) && progress.cursor>=0 && progress.cursor<=60);
@@ -3141,14 +3154,29 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     }
   }
   async function run(options,host){
-    const {modules}=options;
-    const enabled=kind=>host.enabled && root.TACreativeBatch.isWork(kind) && host.s.adaptive?.[kind]?.enabled;
-    if(!modules.some(enabled))return root.TACreativeBatch.run(options);
+    const {modules}=options,{s,batchId}=host;
+    function enabled(kind){
+      if(!host.enabled || !root.TACreativeBatch.isWork(kind) || validText(host.instruction))return false;
+      const opt=settings(s,kind);
+      return opt.enabled && !opt.progress?.done && (!!opt.progress || opt.fromId!=null || !lookup(s,batchId,kind));
+    }
+    async function ordinary(selected){
+      const result=await root.TACreativeBatch.run({...options,modules:selected});
+      // Keep the old checkpoint until its replacement has actually arrived.
+      if(store().sameId(s.creationBatchId,batchId))for(const kind of result.delivered){
+        const opt=s.adaptive?.[kind];
+        if(opt){delete opt.progress;delete opt.fromId;}
+      }
+      return result;
+    }
+    if(host.skip)check(modules.length===1 && modules[0]===host.resumeKind && enabled(host.resumeKind),
+      '样稿已变化，请重新提出修改要求。');
+    if(!modules.some(enabled))return ordinary(modules);
     const delivered=[],issues=[];
     for(const kind of modules){
       if(!options.active())break;
       if(!enabled(kind)){
-        const row=await root.TACreativeBatch.run({...options,modules:[kind]});
+        const row=await ordinary([kind]);
         delivered.push(...row.delivered);issues.push(...row.issues);
         continue;
       }
@@ -3222,14 +3250,14 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         const count=world && !run.planId?run.rows.length:run.cursor;
         bar.append(node('strong',tr(phase)+' · '+(world && !run.planId?tr('目录蓝图')+' · ':'')+
           count+' / '+(run.target ?? opt.count ?? '…')));
-        const resume=()=>{opt.enabled=true;return generateCreation('',null,0,null,kind);};
+        const resume=skip=>{opt.enabled=true;return generateCreation('',null,0,null,kind,skip);};
         if(run.status==='running'){
           bar.append(button('pause','暂停',()=>{run.status='paused';persist();refresh();}),
             button('stop','停止',()=>{run.status='stopped';cancel('已停止');persist();refresh();}));
         }else if(!run.done){
-          bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',resume,s.busy));
+          bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',()=>resume(false),s.busy));
           if(!world && run.status==='failed' && run.cursor>=2)
-            bar.append(button('skip','跳过本批并继续',()=>{run.cursor++;return resume();},s.busy));
+            bar.append(button('skip','跳过本批并继续',()=>resume(true),s.busy));
         }
         details.append(bar);
         if(run.error){

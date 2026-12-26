@@ -258,7 +258,7 @@ function createStudioBatches(ctx) {
     if(!await protectDraft(next,true) || !current())return;
     return next;
   }
-  async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null,resumeKind=null) {
+  async function generateCreation(instruction,onlyPlan=null,appendCount=0,retry=null,resumeKind=null,skip=false) {
     if(ctx.controller || ctx.openingDraft) return false;
     const s = data();
     syncCreationInputs();
@@ -335,7 +335,7 @@ function createStudioBatches(ctx) {
       const previousFor=module=>existing.find(row=>row.task==='create:'+module);
       const contextFor=module=>creationContext(module,{snapshot,inputs,reference:sources,instruction,virtual,created,previousDrafts,plans:creationPlans(batchId)});
       let failedId;
-      const engine=modules.some(kind=>s.adaptive?.[kind]?.enabled)?root.TACreationAdaptive:root.TACreativeBatch;
+      const engine=modules.some(kind=>s.adaptive?.[kind]?.enabled || s.adaptive?.[kind]?.progress)?root.TACreationAdaptive:root.TACreativeBatch;
       const {delivered,issues,paused}=await engine.run({
         modules,contextFor,active:current,
         settle:(kind,issue)=>settleCreation(s,batchId,kind,issue,instruction),
@@ -402,7 +402,7 @@ function createStudioBatches(ctx) {
           }
         },
       },{s,signal,profileId,inputs,batchId,created,virtual,lib,draftGuard,refresh,persist,
-        enabled:!onlyPlan && s.mode==='create',resumeKind});
+        enabled:!onlyPlan && s.mode==='create',resumeKind,skip,instruction});
       if(!current())return;
       if(paused){status('已暂停');return;}
       const message=status('studio.creationResult',{delivered,issues});

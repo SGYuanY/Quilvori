@@ -42,11 +42,23 @@ function creation(f,kind,option,initial){
   const {app,lib}=f,batchId='draft-0';
   const s=initial || {creationBatchId:batchId,plans:[],adaptive:{[kind]:{enabled:true,...option}}};
   const controller=new AbortController(),checkpoints=[];
-  const options={modules:[kind],active:()=>!controller.signal.aborted,settle(){},
-    contextFor:()=>({brief:'Harbor',modules:[kind],reference:{card:{name:'Pilot'}},previousDrafts:{},created:{}})};
   const host={s,batchId,inputs:{brief:'Harbor',modules:[kind]},signal:controller.signal,enabled:true,lib:()=>lib,
     draftGuard:active=>({active}),refresh(){},persist(){checkpoints.push(copy(s));return true;}};
-  const run=()=>app.TACreationAdaptive.run(options,{...host,...app.NIJANCreation.stageDrafts(lib,s.plans,[kind])});
+  const options={modules:[kind],active:()=>!controller.signal.aborted,settle(){},
+    contextFor:()=>({brief:host.inputs.brief,instruction:host.instruction,modules:[kind],reference:{card:{name:'Pilot'}},
+      previousDrafts:host.previousDrafts,currentDraft:host.previousDrafts[kind],created:host.created}),
+    request:(module,input,workKinds)=>f.model.runTask('create:'+module,input,{
+      signal:host.signal,workBatch:batchId,collectWorks:true,workKinds,creationInput:host.inputs}),
+    async deliver(module,result,context,sourceKey,recordId){
+      const previous=s.plans.find(row=>row.task==='create:'+module);
+      const plan=app.TACreativeBatch.plan(host.virtual,module,result,context,{previous,batchId,inputs:host.inputs,sourceKey,recordId});
+      await app.TAStudioDrafts.keep(plan,!!previous);
+      s.plans=s.plans.filter(row=>row!==previous).concat(plan);
+    }};
+  const run=()=>{
+    Object.assign(host,app.NIJANCreation.stageDrafts(lib,s.plans,[kind]));
+    return app.TACreationAdaptive.run(options,host);
+  };
   return {s,run,host,checkpoints,controller,options};
 }
 const title=i=>'Port '+i,entry=comment=>({comment,content:'Passage '+comment,keys:[comment]});
@@ -77,11 +89,12 @@ function review(f,saved){
   const s=saved ?? {libraryIdentity:'local',plans:[],writingSelections:[],pairSelection:{
     note:'Polish',entries:null,profileId:'default',cardId:'0',bookId:'',batchMode:true}};
   const p=s.pairSelection;
+  const profiles=[];
   const host={s,persist:()=>true,refresh(){},sessionGuidance:()=>({}),
-    execute:async(_,op)=>op(new AbortController().signal,()=>true)};
+    execute:async(_,op,_batch,id)=>{profiles.push(id);return op(new AbortController().signal,()=>true);}};
   const ctx={...app.TAPairReview.manuscripts(card,null),intent:'revise',instruction:p.note,language:'en'};
   const api=app.TAPairBatchPanel;
-  return {s,p,card,ctx,plan:()=>api.plan(p,ctx,p.profileId,[],host.execute,()=>true,host.persist),
+  return {s,p,card,ctx,profiles,plan:()=>api.plan(p,ctx,p.profileId,[],host.execute,()=>true,host.persist),
     act:(action,value)=>api.act(p,host,action,value)};
 }
 const group=(...fields)=>({title:fields[0],rationale:'Consistency',cardFields:fields,entryIds:[],allowAddEntries:false});
@@ -121,6 +134,31 @@ test('B large selections opt in automatically, and a changed manuscript rejects 
   await a.plan();a.card.description='Changed';
   await a.act('confirm');assert.equal(f.requests.length,1);assert.ok(f.alerts.length);
   await a.act('discard');assert.equal(a.p.batch,undefined);
+});
+test('B a short unmetered fragment keeps small reviews editable without weakening hard limits or large-book confirmation',async()=>{
+  const f=fixture(),a=review(f),api=f.app.TAPairBatchPanel;
+  const card=Object.fromEntries(f.app.TAPairReview.fields.character.map(k=>[k,['tags','alternate_greetings'].includes(k)?[]:'']));
+  Object.assign(card,{id:0,name:'雾',description:'她住在月港。'});
+  const book={id:0,name:'夜航',entries:[{id:0,comment:'港口',content:'她住在月港。',keys:['月港']}]};
+  const input={...a.ctx,...f.app.TAPairReview.manuscripts(card,book),lockedCardFields:[]};
+  const cutReview=async tokens=>{
+    f.answers.push(()=>reply('{"summary":"早期","suggestions":[{"title":"未完','length',tokens));
+    await assert.rejects(f.model.runTask('pair-review',input),{code:'incomplete-output'});
+  };
+  assert.equal(api.wants({},input),false);
+  await cutReview();
+  const estimate=f.model.observedOutputLimit();
+  assert.ok(estimate>0 && estimate<512);
+  assert.equal(api.wants({},input),false);
+  assert.equal(f.model.observedOutputLimit(),estimate);
+  assert.equal(api.wants({batchMode:true},input),true);
+  const larger={...input,book:{...input.book,entries:[...input.book.entries,{id:1,content:'海'.repeat(1800)}]}};
+  assert.equal(api.wants({},larger),true);
+  await cutReview(1024);
+  assert.equal(api.wants({},input),true);
+  f.model.save({maxOutputTokens:1024});
+  await cutReview();
+  assert.equal(api.wants({},input),true);
 });
 test('B a 52-entry manuscript over 350k characters plans before drafting and rejects a truncated out-of-contract plan',async()=>{
   const f=fixture({active:'default',profiles:[{id:'default',name:'Writer',config:{...config,contextWindow:0,maxOutputTokens:32768},
@@ -169,6 +207,78 @@ test('B pause keeps the in-flight result and retry sends just the failed group',
   assert.deepEqual(payloads(f).slice(1).map(p=>p.writeScope.cardFields),[['description'],['scenario'],['scenario']]);
   assert.equal(a.s.plans[0].operations.length,2);
 });
+const twoWriters=()=>fixture({active:'default',profiles:[
+  {id:'default',name:'A',config:{...config,maxOutputTokens:8192}},
+  {id:'b',name:'B',config:{...config,model:'writer-b',maxOutputTokens:32768}}]});
+test('B changing model before confirmation runs the approved scope with the selected budget',async()=>{
+  const f=twoWriters(),a=review(f);
+  f.answers.push({summary:'Review',groups:[group('description')]});
+  await a.plan();
+  a.p.profileId='b';
+  f.answers.push(report('description'));await a.act('confirm');
+  assert.equal(a.p.batch.snapshot.status,'completed',JSON.stringify(f.alerts));
+  assert.deepEqual(a.profiles,['default','b']);
+  assert.deepEqual(f.requests.map(r=>r.model),['writer','writer-b']);
+  assert.equal(payloads(f)[1].batch.safeOutputTokens,f.model.outputBudget('pair-review','b').safeOutputTokens);
+  assert.equal(f.requests[1].max_completion_tokens,32768);
+});
+test('B switching model after failure preserves completed previews and disabled groups on retry',async()=>{
+  const f=twoWriters(),a=review(f);
+  f.answers.push({summary:'Review',groups:[group('description'),group('scenario'),group('first_mes')]});
+  await a.plan();
+  const [,second,third]=a.p.batch.snapshot.groups;
+  await a.act('toggle',{id:third.id,enabled:false});
+  f.answers.push(report('description'),()=>reply('{"suggestions":[','length',4096));
+  await a.act('confirm');assert.equal(a.p.batch.snapshot.status,'failed');
+  const first=copy(a.s.plans[0].operations[0]),prior=copy(a.p.batch.snapshot.groups[0]);
+  const b=review(f,copy(a.s));b.p.profileId='b';
+  assert.equal(f.requests.length,3);
+  f.answers.push(report('scenario'));await b.act('retry',second.id);
+  assert.equal(b.p.batch.snapshot.status,'completed',JSON.stringify(f.alerts));
+  assert.deepEqual(b.profiles,['b']);
+  assert.deepEqual(f.requests.map(r=>r.model),['writer','writer','writer','writer-b']);
+  assert.equal(f.requests[3].max_completion_tokens,32768);
+  assert.equal(payloads(f)[3].batch.safeOutputTokens,f.model.outputBudget('pair-review','b').safeOutputTokens);
+  assert.deepEqual(payloads(f)[3].writeScope.cardFields,['scenario']);
+  assert.deepEqual(copy(b.p.batch.snapshot.groups[0]),prior);
+  assert.equal(b.p.batch.snapshot.groups[2].enabled,false);
+  assert.equal(b.s.plans[0].operations.length,2);
+  assert.deepEqual(copy(b.s.plans[0].operations[0]),first);
+  assert.deepEqual(f.alerts,[]);
+});
+test('B detaching an adopted session removes pending review batches from the old library',()=>{
+  const sessions=fixture().app.TACreationSessions;
+  const saved=sessions.create({kind:'pair-refine',status:'adopted',messages:[
+    {kind:'pending',batch:{snapshot:{groups:[{entryIds:[0]}]}},plans:[]},{kind:'note',text:'Keep'}]});
+  assert.ok(saved.messages[0].batch);
+  sessions.detach(saved,'new-library');
+  assert.equal(Object.hasOwn(saved.messages[0],'batch'),false);
+  assert.equal(saved.messages[1].text,'Keep');
+});
+test('B a paused plan and its failed split can each resume with a different profile',async()=>{
+  const f=twoWriters(),a=review(f);
+  f.answers.push({summary:'Review',groups:[group('description'),group('scenario','first_mes')]});
+  await a.plan();
+  const second=a.p.batch.snapshot.groups[1];
+  f.answers.push(async()=>{
+    await a.act('pause');return reply(report('description'));
+  });
+  await a.act('confirm');
+  assert.equal(a.p.batch.snapshot.status,'paused');
+  a.p.profileId='b';
+  f.answers.push(()=>reply('{"suggestions":[','length',4096));
+  await a.act('resume');assert.equal(a.p.batch.snapshot.status,'failed');
+  a.p.profileId='default';
+  f.answers.push(report('scenario'),report('first_mes'));
+  await a.act('split',second.id);
+  assert.equal(a.p.batch.snapshot.status,'completed',JSON.stringify(f.alerts));
+  assert.deepEqual(a.profiles,['default','default','b','default']);
+  assert.deepEqual(f.requests.map(r=>r.model),['writer','writer','writer-b','writer','writer']);
+  assert.deepEqual(payloads(f).slice(3).map(p=>p.writeScope.cardFields),[['scenario'],['first_mes']]);
+  const limit=f.model.outputBudget('pair-review','default').safeOutputTokens;
+  assert.deepEqual(payloads(f).slice(3).map(p=>p.batch.safeOutputTokens),[limit,limit]);
+  assert.equal(a.s.plans[0].operations.length,3);
+});
 test('C world batches save complete prefixes, halve 4 to 2 to 1, then resume after a cold restart',async()=>{
   const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
   f.answers.push(outline(6),cut(1),cut(0),cut(0));
@@ -205,6 +315,54 @@ test('C a four-pass card retains earlier text on invalid fields and writes each 
   const card=f.writes.at(-1).result.character;
   assert.equal(card.name,'Pilot');assert.equal(card.first_mes,'Hello');assert.equal(card.system_prompt,'Guide');
   assert.equal(new Set(f.writes.map(p=>p.operations[0].value.id)).size,1);
+});
+for(const kind of ['world','character'])test('C completed '+kind+' batches accept a real revision and a new brief without reviving the cursor',async()=>{
+  const f=fixture(),world=kind==='world';
+  const a=creation(f,kind,world?{count:6,length:'short'}:{alternateCount:2,includeInstructions:true});
+  if(world)f.answers.push(outline(6),full,full);
+  else f.answers.push({character:{name:'Pilot'}},{character:{first_mes:'Hello'}},
+    {character:{alternate_greetings:['A','B']}},{character:{system_prompt:'Guide'}});
+  assert.deepEqual(copy((await a.run()).issues),[]);
+  const before=f.writes.at(-1),completed=copy(a.s);
+  assert.equal(before.adaptive.done,true);
+  if(world)assert.equal(before.result.world.entries.length,6);
+  else assert.deepEqual(payloads(f).map(p=>p.characterPass.pass),[1,2,3,4]);
+  const revision=name=>({[kind]:{...before.result[kind],name}});
+  const b=creation(f,kind,{},completed);
+  b.host.instruction='Change the name';
+  const count=f.requests.length;
+  f.answers.push(revision('Renamed'));
+  assert.deepEqual(copy((await b.run()).delivered),[kind]);
+  assert.equal(f.requests.length,count+1);
+  assert.equal(payloads(f).at(-1).instruction,b.host.instruction);
+  assert.equal(payloads(f).at(-1).currentDraft.name,before.result[kind].name);
+  assert.equal(f.writes.at(-1).operations[0].value.name,'Renamed');
+  assert.equal(b.s.adaptive[kind].progress,undefined);
+  assert.equal(b.s.plans[0].adaptive,undefined);
+  for(const state of [copy(a.s),copy(b.s)]){
+    const c=creation(f,kind,{},state),sent=f.requests.length;
+    c.host.inputs.brief='New brief';f.answers.push(revision('New brief'));
+    assert.deepEqual(copy((await c.run()).delivered),[kind]);
+    assert.equal(f.requests.length,sent+1);
+    assert.equal(payloads(f).at(-1).brief,'New brief');
+    assert.equal(f.writes.at(-1).result[kind].name,'New brief');
+    assert.equal(f.writes.at(-1).adaptive,undefined);
+    assert.equal(c.s.adaptive[kind].progress,undefined);
+  }
+});
+test('C a directed revision of a paused draft preserves the checkpoint on error and clears it on delivery',async()=>{
+  const f=fixture(),a=creation(f,'character',{alternateCount:0});
+  f.answers.push({character:{name:'Pilot'}},{character:{name:'Wrong pass'}});
+  assert.equal((await a.run()).issues.length,1);
+  const before=copy(a.s.adaptive.character.progress);
+  a.host.instruction='Revise the skeleton';
+  f.answers.push({character:{}});
+  assert.equal((await a.run()).issues.length,1);
+  assert.deepEqual(copy(a.s.adaptive.character.progress),before);
+  f.answers.push({character:{name:'Captain'}});
+  assert.deepEqual(copy((await a.run()).delivered),['character']);
+  assert.equal(a.s.plans[0].result.character.name,'Captain');
+  assert.equal(a.s.adaptive.character.progress,undefined);
 });
 test('C a failed disk write blocks all further requests, and ordinary creation still uses one call',async()=>{
   const f=fixture(),a=creation(f,'character',{alternateCount:1});
@@ -244,6 +402,79 @@ test('C pausing during an append checkpoints it once, and a later abort cannot d
   });
   await b.run();assert.equal(f.writes.length,1);
   assert.equal(b.s.plans[0].result.world.entries.length,2);
+});
+test('C pausing during a zero-entry truncation persists the reduced next request across reload',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'short'});
+  f.answers.push(outline(6),input=>{
+    a.s.adaptive.world.progress.status='paused';a.host.persist();
+    return cut(0,8192)(input);
+  });
+  assert.equal((await a.run()).paused,true);
+  const saved=a.checkpoints.at(-1),progress=saved.adaptive.world.progress;
+  assert.equal(progress.size,4);assert.equal(progress.cut,true);assert.equal(progress.cursor,0);
+  assert.equal(progress.status,'paused');assert.equal(f.writes.length,0);
+  const b=creation(f,'world',{},saved);
+  f.answers.push(full,full,full);
+  assert.deepEqual(copy((await b.run()).issues),[]);
+  assert.deepEqual(payloads(f).slice(1).map(p=>p.worldBatch.count),[4,2,3,1]);
+  assert.equal(f.writes.at(-1).result.world.entries.length,6);
+});
+test('C skipping a failed last pass waits for validation and durably completes the same draft',async()=>{
+  const f=fixture(),a=creation(f,'character',{alternateCount:0,includeInstructions:true});
+  f.answers.push({character:{name:'Pilot'}},{character:{first_mes:'Hello'}},{character:{name:'Wrong pass'}});
+  assert.equal((await a.run()).issues.length,1);
+  const before=copy(a.s.plans[0]),nodes=[];
+  f.app.document={createElement(){
+    const el={dataset:{},append(){},setAttribute(){},add(){}};
+    nodes.push(el);return el;
+  }};
+  f.app.Option=class {};
+  const stage={querySelector:()=>({parentElement:{before(){}}})};
+  let args;
+  f.app.TACreationAdaptive.mount(stage,a.s,{generateCreation(...values){args=values;return false;}});
+  const skip=nodes.find(el=>el.dataset.createBatchAction==='skip');
+  assert.equal(await skip.onclick(),false);
+  assert.equal(a.s.adaptive.character.progress.cursor,2);
+  assert.deepEqual(args.slice(4),['character',true]);
+  const b=creation(f,'character',{},copy(a.s));
+  b.host.resumeKind=args[4];b.host.skip=args[5];
+  const keep=f.app.TAStudioDrafts.keep;
+  f.app.TAStudioDrafts.keep=async()=>{throw Error('Disk full');};
+  assert.equal((await b.run()).issues[0].reason,'Disk full');
+  assert.equal(b.s.adaptive.character.progress.cursor,2);
+  assert.deepEqual(copy(b.s.plans[0]),before);
+  f.app.TAStudioDrafts.keep=keep;
+  assert.deepEqual(copy((await b.run()).delivered),['character']);
+  assert.equal(f.requests.length,3);assert.equal(f.writes.length,3);
+  const final=f.writes.at(-1);
+  assert.equal(final.id,before.id);assert.deepEqual(final.operations,before.operations);
+  assert.equal(final.adaptive.cursor,3);assert.equal(final.adaptive.done,true);
+  assert.equal(final.adaptive.status,'completed');assert.ok(final.adaptive.step>before.adaptive.step);
+  const cold=copy(a.s);cold.plans=[final];
+  f.app.TACreationAdaptive.mount(stage,cold,{});
+  assert.equal(cold.adaptive.character.progress.done,true);
+  assert.equal(f.requests.length,3);
+});
+test('C world outlines reject title collisions before writing within a page, across pages and against existing entries',async()=>{
+  for(const mode of ['page','pages','existing']){
+    const f=fixture(),a=creation(f,'world',{count:mode==='pages'?13:6,length:'short'});
+    const first=outline(mode==='pages'?12:6);
+    if(mode==='page'){
+      first.rows[1]='  PORT 0 ';f.answers.push(first);
+    }else if(mode==='pages'){
+      f.answers.push(first,{name:'Harbor',rows:['  PORT 0 ']});
+    }else{
+      f.answers.push(()=>reply('{"world":{"name":"Harbor","entries":['+JSON.stringify(entry('PORT 0'))+',{"comment":"Cut','length',8192));
+      await assert.rejects(f.model.runTask('create:world',{brief:'Harbor'},{workBatch:'draft-0',collectWorks:true}),{code:'incomplete-output'});
+      a.s.adaptive.world.fromId=f.model.history().at(-1).id;
+      f.answers.push(outline(5));
+    }
+    assert.equal((await a.run()).issues.length,1,mode);
+    assert.equal(f.requests.length,mode==='page'?1:2,mode);
+    assert.ok(payloads(f).every(input=>!input.worldBatch),mode);
+    assert.equal(a.s.adaptive.world.progress.rows.length,mode==='pages'?12:0,mode);
+    assert.equal(f.writes.length,mode==='existing'?1:0,mode);
+  }
 });
 test('C a concurrent manual edit or lock stops a late pass and preserves the saved skeleton',async()=>{
   const f=fixture(),a=creation(f,'character',{alternateCount:3,includeInstructions:true});

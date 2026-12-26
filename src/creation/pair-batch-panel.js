@@ -15,7 +15,15 @@
     if(!input.writeScope && targets?.length)input={...input,writeScope:{
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
-    return !!p.batchMode || !!model().outputBudget && engine().shouldBatchPair(input,budget(id));
+    if(p.batchMode || !model().outputBudget)return !!p.batchMode;
+    const limit=budget(id);
+    // A partial reply without usage may omit hidden reasoning. Keep the
+    // planning floor for estimates, but honor smaller reported or metered caps.
+    if(limit.source==='observed' && engine().pairOutputLimit(limit)<limit.safeOutputTokens){
+      const reported=model().outputBudget('pair-review',id,{measuredOnly:true});
+      return engine().shouldBatchPair(input,Math.min(limit.safeOutputTokens,engine().pairOutputLimit(reported)));
+    }
+    return engine().shouldBatchPair(input,limit);
   }
   function read(p,lib){
     const {byId}=root.TAStore;
@@ -45,14 +53,16 @@
       await persist();
     },undefined,id);
   }
-  function restored(p,host){
+  function restored(p,host,profileId){
     const {s,persist,refresh}=host,card=p.batch,saved=card.snapshot;
     const manuscripts=contextFor(p,card,host);
     const revision=()=>root.TAFirstCard.revision(JSON.stringify(contextFor(p,card,host)));
     const current=()=>p===s.pairSelection && p.batch===card && root.TALibraryDB.identity()===s.libraryIdentity;
     let restoring=true,save;
-    const runner=engine().createPairBatchRunner({manuscripts,groups:saved.groups,profileId:profile(p),
-      async runBatch(input,{signal,profileId}){
+    // Validate the original plan and its sources. The model used to execute
+    // an approved group is selected independently at confirm/resume/retry.
+    const runner=engine().createPairBatchRunner({manuscripts,groups:saved.groups,profileId:saved.profileId,
+      async runBatch(input,{signal}){
         if(await save===false)throw Error('保存当前会话失败，请重试。');
         signal.throwIfAborted();
         if(!current() || revision()!==saved.revision)throw Error('pair.stale');
@@ -92,7 +102,12 @@
       },
     });
     const preview=root.TAStore.byId(s.plans,card.previewId);
-    runner.restore({...saved,reviewed:preview || null});
+    const snapshot={...saved,reviewed:preview || null};
+    if(profileId!==undefined){
+      const safeOutputTokens=engine().pairOutputLimit(budget(profileId));
+      snapshot.groups=saved.groups.map(g=>g.status==='completed' || !g.enabled?g:{...g,safeOutputTokens});
+    }
+    runner.restore(snapshot);
     restoring=false;
     return runner;
   }
@@ -107,7 +122,8 @@
       }
       if(host.s.busy)return;
       if(action==='discard'){delete p.batch;host.s.status='';host.persist();host.refresh();return;}
-      const runner=restored(p,host);
+      const profileId=['confirm','resume','retry','split'].includes(action)?profile(p):undefined;
+      const runner=restored(p,host,profileId);
       if(action==='toggle')return runner.toggleGroup(value.id,value.enabled);
       if(action==='order')return runner.reorderGroups(value);
       if(action==='stop')return runner.stop();
@@ -122,7 +138,7 @@
         }finally{
           active.delete(p);signal.removeEventListener('abort',abort);
         }
-      },undefined,profile(p));
+      },undefined,profileId);
     }catch(error){ui().toast(tr(error.message),{kind:'warning'});}
   }
   function node(tag,text,authored=false){

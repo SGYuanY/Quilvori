@@ -10,6 +10,7 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'v1160-batch16b':'v1160-batch16b-ui.cjs',
     'first-card':'first-card-ui.cjs',
     'desktop-download':'desktop-download-ui.cjs',
     'v1140-hotfix':'v1140-hotfix-ui.cjs',
@@ -122,6 +123,7 @@ try {
   };
   const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
   const args=process.argv.slice(2), reduced='--force-prefers-reduced-motion';
+  if(args[0]==='--')args.shift();
   const selected=args.filter(arg=>arg!==reduced);
   for(const phase of selected)if(!Object.hasOwn(phases,phase))throw new Error('Unknown UI test phase: '+phase);
   const runs=Object.entries(phases).filter(([phase])=>!selected.length || selected.includes(phase));
