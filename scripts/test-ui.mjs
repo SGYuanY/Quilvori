@@ -10,6 +10,8 @@ try {
   const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
   delete env.ELECTRON_RUN_AS_NODE;
   const phases={
+    'v1160-batch16c':'v1160-batch16c-ui.cjs',
+    'v1160-batch16c-restart':'v1160-batch16c-ui.cjs',
     'v1160-batch16b':'v1160-batch16b-ui.cjs',
     'first-card':'first-card-ui.cjs',
     'desktop-download':'desktop-download-ui.cjs',
@@ -125,6 +127,9 @@ try {
   const args=process.argv.slice(2), reduced='--force-prefers-reduced-motion';
   if(args[0]==='--')args.shift();
   const selected=args.filter(arg=>arg!==reduced);
+  // Either selection needs both processes on this invocation's fresh profile.
+  const blueprint=['v1160-batch16c','v1160-batch16c-restart'];
+  if(blueprint.some(name=>selected.includes(name)))selected.push(...blueprint);
   for(const phase of selected)if(!Object.hasOwn(phases,phase))throw new Error('Unknown UI test phase: '+phase);
   const runs=Object.entries(phases).filter(([phase])=>!selected.length || selected.includes(phase));
   // Start a fresh Electron process on the same isolated profile to verify

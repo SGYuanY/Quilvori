@@ -67,19 +67,20 @@
     live.panel.remove();live.sync();
     if(live.dock.parentElement!==stage)stage.append(live.dock);
   }
-  // Opt in per document for the legacy regression suite. Keep the original
-  // busy state so toggling the gate cannot unlock an in-flight operation.
-  let testEnabled=false;
+  // Tests can temporarily close both entrances without overriding a busy host.
+  let testEnabled=true;
   const controls=new WeakMap();
   function setupEntry(control){
     if(!controls.has(control))controls.set(control,{label:control.textContent,busy:control.disabled});
     const {label,busy}=controls.get(control);
     control.disabled=!testEnabled || busy;
     control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
-    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
+    if(testEnabled)control.removeAttribute('title');
+    else control.title=tr('蓝图模式正在重构，将在后续版本重新开放。');
   }
   function setTestEnabled(enabled){
-    testEnabled=enabled===true;
+    if(typeof enabled!=='boolean')return;
+    testEnabled=enabled;
     document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
   }
   function mountStudio(host,getOptions,busy){

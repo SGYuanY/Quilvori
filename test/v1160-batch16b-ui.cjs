@@ -92,8 +92,7 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       NIJANStudio.selectKit();TAUI.go('studio');
     });
     await install();
-    assert.equal(await run(()=>document.querySelector('[data-blueprint-new]').disabled),true);
-    await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
+    assert.equal(await run(()=>document.querySelector('[data-blueprint-new]').disabled),false);
     await press('[data-blueprint-new]');
     await ready('section.world-blueprint[role=region] [data-bp-field=title]');
     assert.deepEqual(await run(()=>[!!document.querySelector('dialog.world-blueprint'),document.querySelector('#app').inert,
@@ -154,7 +153,19 @@ suite(phase,async({win,open,run,wait,click,input})=>{
     await enqueue({data:{continuation:' End.',done:true}});await press(bp('continue'));
     await wait(()=>document.querySelector('[data-bp-field=content]')?.value==='First pier. Another. End.','completed entry');
     await press(bp('close'));await wait(()=>!document.querySelector('.world-blueprint'),'closed');
-    console.log('A · gated non-modal session, responsive themes, reasoning and content, three routes, cache and repeated continuation passed.');
+    assert.deepEqual(await run(()=>{
+      const panel=TAWorldBlueprintPanel,button=document.querySelector('[data-blueprint-new]');
+      const host=document.createElement('div');
+      panel.mountStudio(host,()=>({}),true);document.body.append(host);
+      const busy=host.querySelector('[data-blueprint-new]');
+      const states=[busy.disabled];panel.setTestEnabled('false');states.push(button.disabled);
+      panel.setTestEnabled(false);panel.setTestEnabled('true');panel.open();
+      states.push(button.disabled,button.textContent.endsWith(' · 暂未开放（重构中）'),button.title,
+        !!document.querySelector('[data-world-blueprint]'));
+      panel.setTestEnabled(true);states.push(button.disabled,button.title,busy.disabled);host.remove();
+      return states;
+    }),[true,false,true,true,'蓝图模式正在重构，将在后续版本重新开放。',false,false,'',true]);
+    console.log('A · default non-modal session, busy and test gates, responsive themes, reasoning, cache and repeated continuation passed.');
 
     await run(()=>NIJANStudio.openPair('character',0));
     await input('[data-pair-note]','Polish');
@@ -185,7 +196,7 @@ suite(phase,async({win,open,run,wait,click,input})=>{
       const book={id:0,name:'Chart',entries:[{...TAWorldEditor.createEntry(),id:0,comment:'Bay',content:'Bay.'}]};
       await TAUI.commitLibrary({...TAUI.state.lib,worldBooks:[book]});
       Object.assign(TAUI.state.sel,{book:'0',entry:'0'});
-      TAWorldBlueprintPanel.setTestEnabled(true);TAUI.go('lore');
+      TAUI.go('lore');
     });
     await press('[data-blueprint-expand]');await press(bp('manual'));
     await run(()=>{
