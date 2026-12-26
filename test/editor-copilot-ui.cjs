@@ -74,8 +74,8 @@ suite('editor-copilot',async({win,open,run,wait,click,input,key})=>{
         expectations:[{id:'0',name:'Schedule',active:true}]}];
       await TAUI.commitLibrary(TAStore.verify(lib),[],true);TAUI.go('home');
     },origin,secret);
-    assert.equal(await run(()=>document.querySelector('[data-app-version]').textContent),'v1.14.0');
-    await click('[data-workspace=settings]');assert.equal(await run(()=>document.querySelector('[data-settings-version]').textContent),'Quilvori v1.14.0');
+    assert.equal(await run(()=>document.querySelector('[data-app-version]').textContent),'v1.15.0');
+    await click('[data-workspace=settings]');assert.equal(await run(()=>document.querySelector('[data-settings-version]').textContent),'Quilvori v1.15.0');
     await click('#set-close');
     await run(()=>{TAUI.state.sel.book='0';TAUI.state.sel.entry='1';TAUI.go('lore');});
     assert.equal(await run(()=>!!document.querySelector('[data-act=editor-copilot],#lore-ai,[data-open-presets],[data-save-preset]')),false);
