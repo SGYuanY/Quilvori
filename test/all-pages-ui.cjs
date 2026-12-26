@@ -299,7 +299,10 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     await new Promise(resolve => requestAnimationFrame(resolve));
     const topEl = document.querySelector('.top');
     const topCss = getComputedStyle(topEl);
-    const pairCss = getComputedStyle(document.querySelector('.top h1.qc-page-title .qc-title-pair'));
+    const topRadius = parseFloat(topCss.borderTopLeftRadius);
+    const topOverflow = topCss.overflow;
+    const topHeight = Math.round(topEl.getBoundingClientRect().height);
+    const pairDir = getComputedStyle(document.querySelector('.top h1.qc-page-title .qc-title-pair')).flexDirection;
     const zhBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > span').getBoundingClientRect();
     const enBox = document.querySelector('.top h1.qc-page-title .qc-title-pair > small').getBoundingClientRect();
     const toggleBox = document.querySelector('.top [data-workspace=sidebar]').getBoundingClientRect();
@@ -310,6 +313,11 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     const navTrash = document.querySelector('.nav-foot [data-trash-open]');
     const navGithub = document.querySelector('.nav-foot .qv-github-badge');
     const navOcto = navGithub?.querySelector('svg.qv-octo');
+    const navTrashVisible = !!navTrash?.checkVisibility?.();
+    const navGithubVisible = !!(navGithub?.checkVisibility?.() && navOcto);
+    document.body.classList.add('st-imported-theme');
+    const stImportedOctoWidth = Math.round(navOcto?.getBoundingClientRect().width || 999);
+    document.body.classList.remove('st-imported-theme');
     const theme = TAUI.ensureTheme();
     const prevUseRooms = theme.useRoomPalette;
     const prevVars = {...theme.vars};
@@ -328,6 +336,9 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     TAUI.go('home');
     await new Promise(resolve => requestAnimationFrame(resolve));
     const freshFirstStart = !!document.querySelector('[data-first-start]');
+    const heroZh = document.querySelector('.collection-heading h2 .qc-title-pair > span')?.getBoundingClientRect();
+    const heroEn = document.querySelector('.collection-heading h2 .qc-title-pair > small')?.getBoundingClientRect();
+    const heroSingleLine = !!(heroZh && heroEn && heroZh.height <= 44 && heroEn.left >= heroZh.right - 2);
     const firstBookTop = document.querySelector('.collection-gallery .collection-item')?.getBoundingClientRect().top ?? 9999;
     const prevChars = TAUI.state.lib.characters;
     TAUI.state.lib.characters = [...prevChars, {...TACharacterEditor.create(), id: 'user_custom_1', name: '自制角色'}];
@@ -350,16 +361,17 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     TAUI.renderStage();
     return {
       hasTopSearch,
-      topRadius: parseFloat(topCss.borderTopLeftRadius),
-      topOverflow: topCss.overflow,
-      topHeight: Math.round(topEl.getBoundingClientRect().height),
-      pairDir: pairCss.flexDirection,
+      topRadius,
+      topOverflow,
+      topHeight,
+      pairDir,
       enRightOfZh: enBox.left >= zhBox.right - 2,
       centerDeltaToggle: Math.abs((zhBox.top + zhBox.bottom) / 2 - (toggleBox.top + toggleBox.bottom) / 2),
       centerDeltaCmd: Math.abs((zhBox.top + zhBox.bottom) / 2 - (cmdBox.top + cmdBox.bottom) / 2),
       studioFont,
-      navTrashVisible: !!navTrash?.checkVisibility?.(),
-      navGithubVisible: !!(navGithub?.checkVisibility?.() && navOcto),
+      navTrashVisible,
+      navGithubVisible,
+      stImportedOctoWidth,
       noirPresetAttr,
       noirMainOrganic: noirMainBg.includes('feTurbulence') && noirMainBg.includes('feDiffuseLighting'),
       noirNavDecoupled: noirNavBg.includes('feTurbulence') && !noirNavBg.includes('feDiffuseLighting'),
@@ -367,6 +379,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
       noirEdgeMid,
       noirAfterHasConic: noirAfterBg.includes('conic-gradient'),
       freshFirstStart,
+      heroSingleLine,
       authoredFirstStart,
       authoredWorkband,
       editedSeedFirstStart,
@@ -381,7 +394,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
   assert.equal(frontendCheck.pairDir, 'row', 'topbar title pair lays out horizontally');
   assert.ok(frontendCheck.enRightOfZh && frontendCheck.centerDeltaToggle <= 8 && frontendCheck.centerDeltaCmd <= 8, 'topbar title aligns with collapse button and command trigger: ' + JSON.stringify(frontendCheck));
   assert.match(frontendCheck.studioFont, /Mono|Consolas|monospace/i, 'studio heading uses monospace stack: ' + frontendCheck.studioFont);
-  assert.ok(frontendCheck.navTrashVisible && frontendCheck.navGithubVisible, 'sidebar footer shows Recycle Bin and GitHub Octocat badge: ' + JSON.stringify(frontendCheck));
+  assert.ok(frontendCheck.navTrashVisible && frontendCheck.navGithubVisible && frontendCheck.stImportedOctoWidth <= 16, 'sidebar footer shows Recycle Bin and GitHub Octocat badge safely across themes: ' + JSON.stringify(frontendCheck));
   assert.equal(frontendCheck.noirPresetAttr, 'noir-couture');
   assert.ok(frontendCheck.noirMainOrganic && frontendCheck.noirNavDecoupled && frontendCheck.hasFrostFilter && frontendCheck.noirAfterHasConic, 'organic relief main canvas, decoupled S1 sidebar, F1 frosted glass and T1 shimmer: ' + JSON.stringify(frontendCheck));
   assert.equal(frontendCheck.noirEdgeMid, '#b98eff');
@@ -390,6 +403,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     [true, false, false, true, true],
     'first-card banner auto-hides for returning authors and stays visible for fresh/empty libraries: ' + JSON.stringify(frontendCheck),
   );
+  assert.equal(frontendCheck.heroSingleLine, true, 'L1 collection heading title + English subtitle stay on one line without mid-word wrapping: ' + JSON.stringify(frontendCheck));
   assert.ok(frontendCheck.authoredFirstBookBottom <= frontendCheck.viewportH + 40, 'L1 returning home shows first row of books above the fold: ' + JSON.stringify(frontendCheck));
   console.log('Opened all ' + routes.length + ' entry points. Verified localized titles and navigation, Chinese subtitles, English Yellowtail lettering, brand artwork and collapsed navigation accessibility in six languages.');
 });

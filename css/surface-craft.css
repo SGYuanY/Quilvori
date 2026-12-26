@@ -412,22 +412,117 @@ body.room-theme[data-page-scheme="light"]:not([data-rail-scheme="dark"]):not(.st
   box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.88), 8px 0 24px color-mix(in srgb, var(--brass, #6d47c2) 10%, rgba(38, 30, 56, 0.08));
 }
 
-/* Sidebar Footer: Recycle Bin Row (with live count badge) + G1 GitHub Octocat Badge alongside Local Pill */
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn {
+/* Base structural layout for sidebar footer controls (also keeps imported ST themes clean) */
+.nav .nav-foot .nav-trash-btn {
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
   width: 100%;
-  min-height: 35px;
+  min-height: 34px;
   padding: 6px 10px;
+  text-align: left;
+}
+.nav .nav-foot .nav-trash-btn .ws-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.nav .nav-foot .nav-trash-badge {
+  margin-left: auto;
+  min-width: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.nav .nav-foot .nav-trash-badge[hidden] {
+  display: none;
+}
+.nav .nav-foot .nav-foot-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 2px;
+}
+.nav .nav-foot .nav-foot-meta .nav-local {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-top: 0;
+  padding: 4px 7px;
+  gap: 5px;
+  justify-content: flex-start;
+  overflow: hidden;
+  font-size: calc(10.5px * var(--ui-scale, 1));
+}
+.nav .nav-foot .nav-foot-meta .nav-local span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav .nav-foot .qv-github-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  min-height: 26px;
+  border-radius: 8px;
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  font-weight: 600;
+  line-height: 1.25;
+  color: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+}
+.nav .nav-foot .qv-github-badge .qv-octo {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.qv-resume-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+.qv-resume-actions :is(a, button, summary, details) {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.qv-first-resume-slot {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.qv-first-resume-slot:empty {
+  display: none;
+}
+.starter-guide :is(a, [data-collection-image], summary) {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Sidebar Footer: Recycle Bin Row (with live count badge) + G1 GitHub Octocat Badge alongside Local Pill */
+body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn {
+  min-height: 35px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
   background: linear-gradient(155deg, color-mix(in srgb, var(--sc-plate-hi) 56%, transparent), color-mix(in srgb, var(--sc-plate-mid) 62%, transparent));
   color: var(--ink);
   font-size: calc(12.5px * var(--ui-scale, 1));
   font-weight: 550;
-  text-align: left;
   box-shadow: inset 0 1px 0 var(--sc-ridge-soft), 0 3px 8px rgba(0, 0, 0, 0.16);
 }
 
@@ -439,68 +534,17 @@ body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn:hover:not(
 }
 
 body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-btn .ws-icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
   color: var(--brass);
 }
 
 body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-badge {
-  margin-left: auto;
-  min-width: 19px;
-  padding: 0 6px;
-  border-radius: 999px;
-  text-align: center;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.55;
-  font-variant-numeric: tabular-nums;
   color: var(--brass);
   background: color-mix(in srgb, var(--brass) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--brass) 38%, transparent);
 }
 
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-trash-badge[hidden] {
-  display: none;
-}
-
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  margin-top: 2px;
-}
-
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta .nav-local {
-  flex: 1 1 0;
-  min-width: 0;
-  margin-top: 0;
-  padding: 4px 8px;
-  justify-content: flex-start;
-  overflow: hidden;
-}
-
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .nav-foot-meta .nav-local span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  min-height: 26px;
-  border-radius: 8px;
-  font-size: calc(11px * var(--ui-scale, 1));
-  font-weight: 600;
-  line-height: 1.25;
   color: var(--ink);
-  text-decoration: none;
-  white-space: nowrap;
   border: 1px solid color-mix(in srgb, var(--brass) 36%, var(--qv-glass-border));
   background: linear-gradient(155deg, var(--qv-glass-a), var(--qv-glass-b));
   box-shadow: inset 0 1px 0 var(--qv-glass-top), 0 4px 10px -4px rgba(0, 0, 0, 0.42);
@@ -517,12 +561,6 @@ body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge:hover {
 body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge:focus-visible {
   outline: 2px solid var(--brass);
   outline-offset: 2px;
-}
-
-body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge .qv-octo {
-  width: 13px;
-  height: 13px;
-  flex: none;
 }
 
 body.room-theme:not(.st-imported-theme) .nav .nav-foot .qv-github-badge .qv-gh-ext {
@@ -555,6 +593,7 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot
   .collection-page .nav .nav-foot {
     display: flex;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -565,6 +604,9 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .nav .nav-foot
     border-top: 1px solid var(--line);
     background: transparent;
     box-shadow: none;
+  }
+  .is-focused .nav .nav-foot {
+    display: none;
   }
   .nav .nav-foot::after {
     display: none;
@@ -594,6 +636,10 @@ body.room-theme:not(.st-imported-theme) :is(
   .nav-btn,
   .rail-char,
   .qc-people-toggle,
+  .nav .nav-foot > [data-shell="settings"],
+  .nav .nav-foot .nav-library > summary,
+  .nav .nav-foot .nav-trash-btn,
+  .nav .nav-foot .qv-github-badge,
   .workspace-folders > summary,
   .top .ws-icon-button,
   .top .ws-command-trigger
@@ -1225,6 +1271,15 @@ body.room-theme.collection-page:not(.st-imported-theme) .collection-heading-text
   gap: 2px;
 }
 
+body.room-theme.collection-page:not(.st-imported-theme) .collection-title-row {
+  gap: 0;
+  width: auto;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-title-row h2 {
+  max-width: 100%;
+}
+
 body.room-theme.collection-page:not(.st-imported-theme) .collection-title-vine {
   display: none;
 }
@@ -1240,8 +1295,13 @@ body.room-theme.collection-page:not(.st-imported-theme) .collection-imprint .imp
 
 body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  gap: 4px 10px;
+}
+
+body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair > :is(span, small) {
+  overflow-wrap: break-word;
 }
 
 body.room-theme.collection-page:not(.st-imported-theme) .collection-heading h2 .qc-title-pair > span {
@@ -1325,17 +1385,6 @@ body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-inner {
 body.room-theme:not(.st-imported-theme) .qv-home-workband .qv-resume-thumb {
   width: 42px;
   height: 48px;
-}
-
-body.room-theme:not(.st-imported-theme) .qv-first-resume-slot {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-body.room-theme:not(.st-imported-theme) .qv-first-resume-slot:empty {
-  display: none;
 }
 
 body.room-theme:not(.st-imported-theme) .qv-home-workband .starter-guide {

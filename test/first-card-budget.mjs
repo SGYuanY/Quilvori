@@ -588,6 +588,10 @@ test('offline home sample and manual copy remain independent, including session 
     drafts:{creationBatchId:'0',plans:view.draft().plans}}];
   await root.TAFirstCardPanel.resumeLink({isConnected:true,append:a=>{link=a;}});
   assert.match(link.href,/first-card-resume&session=0/);
+  assert.equal(link.className,'btn');
+  let compactLink;
+  await root.TAFirstCardPanel.resumeLink({isConnected:true,hasAttribute:name=>name==='data-first-resume-slot',append:a=>{compactLink=a;}});
+  assert.equal(compactLink.className,'btn btn-small');
   const original=plain(view.draft());
   edit(view);view.editor.manual=changed;view.previewManual();await view.apply();
   const copy=root.TAFirstCard.saveAs(lib,view.draft());

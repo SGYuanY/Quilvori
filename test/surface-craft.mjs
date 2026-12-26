@@ -167,7 +167,8 @@ test('frontend luxury refresh delivers 9 distinct organic backplates, F1 frosted
   const navBlock = craftCss.match(/body\.room-theme:not\(\.st-imported-theme\)\s+\.nav\s*\{([\s\S]*?)\n\}/);
   assert.ok(navBlock && navBlock[1].includes('var(--qv-nav-grain)') && !navBlock[1].includes('var(--qv-backplate-pattern)'), 'S1 sidebar uses calm matte grain instead of main backplate');
   assert.match(settingsSrc, /class="btn nav-trash-btn"\s+data-trash-open[\s\S]*?data-trash-badge/);
-  assert.match(settingsSrc, /class="qv-github-badge"[\s\S]*?class="qv-octo"/);
+  assert.match(settingsSrc, /class="qv-github-badge"[\s\S]*?class="qv-octo"\s+width="13"\s+height="13"/);
+  assert.match(craftCss, /^\.nav\s+\.nav-foot\s+\.qv-github-badge\s+\.qv-octo\s*\{/m, 'imported ST themes still constrain Octocat icon size');
   assert.match(navSrc, /function paintTrashBadge\b/);
 
   // 3. Finalized F1 smoked frosted glass sub-plates & carved sunken wells

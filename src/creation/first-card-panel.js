@@ -66,7 +66,7 @@
         }catch{return false;}
       });
       if(!pending.length || !host.isConnected || owner!==root.TALibraryDB?.identity?.())return;
-      const compact=host.hasAttribute('data-first-resume-slot');
+      const compact=Boolean(host.hasAttribute?.('data-first-resume-slot'));
       const more=pending.length>1?fold('其他未完成的首卡'):null;
       pending.forEach((row,index)=>{
         const link=node('a',tr(row.firstCard.delivery.adopted?'继续导出首卡':'继续上次首卡'),compact?'btn btn-small':'btn');
