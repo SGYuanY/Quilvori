@@ -560,7 +560,7 @@
       source:'observed',wireMaxOutput:Math.min(wireMaxOutput,measured)};
     // An unmetered fragment may be only the visible end of a long answer.
     // It can reduce planning targets, never a provider's completion limit.
-    const hint=Math.max(2048,estimated);
+    const hint=Math.max(providers.planningFloor,estimated);
     if(!measuredOnly && estimated && hint<wireMaxOutput)
       return {...profileOutputBudget(task,config,info,hint),source:'estimated',wireMaxOutput};
     return {...base,wireMaxOutput};
@@ -843,11 +843,10 @@
     if(scene.transportNote)record.transportNote=scene.transportNote;
     // The generic provider treats world-blueprint as a short task. Set the
     // selected tier explicitly, bounded by the model's reported output limit.
-    if(protocol==='gemini')body.generationConfig.maxOutputTokens=cap;
-    else if(protocol==='anthropic'){
-      body.max_tokens=cap;
-      if(body.thinking)body.thinking.budget_tokens=Math.min(body.thinking.budget_tokens,Math.floor(cap/4));
-    }else body[protocol==='responses'?'max_output_tokens':protocol==='cohere'?'max_tokens':'max_completion_tokens']=cap;
+    const parameters=protocol==='gemini'?body.generationConfig:body;
+    parameters[providers.outputLimitField(protocol,config)]=cap;
+    if(protocol==='anthropic' && body.thinking)
+      body.thinking.budget_tokens=Math.min(body.thinking.budget_tokens,Math.floor(cap/4));
     return body;
   }
   function editEnvelopeSize(context, task='edit', profileId) {

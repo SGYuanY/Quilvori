@@ -10,12 +10,14 @@
   const states={awaiting_confirm:'等待确认分组',pending:'等待执行',running:'执行中',paused:'已暂停',
     failed:'本批失败',completed:'已完成',stopped:'已停止'};
   const profile=p=>p.profileId || model().profiles().find(row=>row.active)?.id || '';
-  function budget(id){
+  function budget(id,{automatic=false}={}){
     const limit=model().outputBudget('pair-review',id);
     if(limit.source!=='estimated')return limit;
-    // Apply the estimated text target within the actual model's allowance.
+    // A short unmetered fragment alone must not force a small review into
+    // batches. Keep the lower text budget for hints and confirmed groups.
     const hard=model().outputBudget('pair-review',id,{measuredOnly:true});
-    return {...hard,safeOutputTokens:Math.min(limit.safeOutputTokens,engine().pairOutputLimit(hard))};
+    const target=automatic?Math.max(root.TAModelProviders.planningFloor,limit.safeOutputTokens):limit.safeOutputTokens;
+    return {...hard,safeOutputTokens:Math.min(target,engine().pairOutputLimit(hard))};
   }
   function wants(p,input,id,targets){
     // An explicit lock preflight identifies individual destinations. The
@@ -24,7 +26,7 @@
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
     if(p.batchMode || !model().outputBudget)return !!p.batchMode;
-    return engine().shouldBatchPair(input,budget(id));
+    return engine().shouldBatchPair(input,budget(id,{automatic:true}));
   }
   function read(p,lib){
     const {byId}=root.TAStore;

@@ -397,8 +397,9 @@
           CARD_GUIDE,'只输出 {"character":{...}}，严禁附带本阶段以外的栏位或说明。');
       }else if(module==='world' && context?.worldOutline){
         body.push('【本次任务：规划世界书轻量目录】',
-          '按 brief 与已有目录，为 worldOutline.offset 后的 worldOutline.count 个条目拟定简短且不重复的标题。保留既有书名，不写正文。',
-          '只输出 {"name":"书名","rows":["条目标题"]}，rows 数量须恰好等于 worldOutline.count。');
+          '按 brief 与已有目录，从第 worldOutline.offset 条之后续拟 worldOutline.count 个尚未出现的新标题。标题简短且互不重复，保留既有书名，不写正文。',
+          'worldOutline.existing 中的标题均已存在，严禁重复或改写它们。',
+          '只输出 {"name":"书名","rows":["条目标题"]}，rows 数量须恰好等于 worldOutline.count，且全部为新增标题。');
       }else if(module==='world' && context?.worldBatch){
         body.push('【本次任务：分批撰写世界书（create:world）】',
           '依次写 worldBatch.titles 指定的条目，原样保留标题。书名沿用 worldBatch.name。append.existing 仅供查重，不得重复或改写已有条目。',

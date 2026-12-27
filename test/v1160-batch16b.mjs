@@ -149,6 +149,7 @@ test('B a short unmetered fragment keeps small reviews editable without weakenin
   await cutReview();
   const estimate=f.model.observedOutputLimit();
   assert.ok(estimate>0 && estimate<512);
+  assert.equal(f.model.outputBudget('pair-review').safeOutputTokens,1024);
   assert.equal(api.wants({},input),false);
   assert.equal(f.model.observedOutputLimit(),estimate);
   assert.equal(api.wants({batchMode:true},input),true);
@@ -159,6 +160,19 @@ test('B a short unmetered fragment keeps small reviews editable without weakenin
   f.model.save({maxOutputTokens:1024});
   await cutReview();
   assert.equal(api.wants({},input),true);
+});
+test('Release R5 a tiny unmetered fragment cannot inflate confirmed batches or bypass a small manual cap',async()=>{
+  const f=fixture(),a=review(f);
+  f.answers.push(()=>reply('{"summary":"Cut','length'));
+  await assert.rejects(f.model.runTask('pair-review',a.ctx),{code:'incomplete-output'});
+  f.answers.push({summary:'Plan',groups:[group('description')]});
+  await a.plan();
+  assert.equal(a.p.batch.snapshot.groups[0].safeOutputTokens,1024);
+  f.answers.push(report('description'));
+  await a.act('confirm');
+  assert.equal(payloads(f).at(-1).batch.safeOutputTokens,1024);
+  f.model.save({maxOutputTokens:1024});
+  assert.equal(f.model.outputBudget('pair-review').safeOutputTokens,512);
 });
 test('B a 52-entry manuscript over 350k characters plans before drafting and rejects a truncated out-of-contract plan',async()=>{
   const f=fixture({active:'default',profiles:[{id:'default',name:'Writer',config:{...config,contextWindow:0,maxOutputTokens:32768},
@@ -381,6 +395,7 @@ test('C converting a short single response saves its complete entries before req
   a.s.adaptive.world.fromId=f.model.history().at(-1).id;
   f.answers.push(input=>{
     assert.equal(f.writes.length,1);assert.equal(input.worldOutline.count,5);
+    assert.equal(input.worldOutline.offset,1);
     assert.deepEqual(input.worldOutline.existing,['Earlier']);
     return reply(outline(5));
   },...Array(5).fill(full));
@@ -388,6 +403,41 @@ test('C converting a short single response saves its complete entries before req
   assert.deepEqual(copy(result.issues),[]);assert.equal(f.writes.length,6);
   assert.ok(payloads(f).slice(2).every(row=>row.worldBatch.count===1));
   assert.equal(f.writes.at(-1).result.world.entries[0].comment,'Earlier');
+});
+for(const [count,saved,pages] of [[6,4,[[4,2]]],[20,4,[[4,12],[16,4]]],[60,0,[[0,12],[12,12],[24,12],[36,12],[48,12]]]]){
+  test('Release R5 world outline starts after '+saved+' saved entries and reaches '+count+' without repeating titles',async()=>{
+    const f=fixture(),a=creation(f,'world',{count,length:'short'}),titles=outline(count).rows;
+    if(saved){
+      const prefix=titles.slice(0,saved).map(entry);
+      f.answers.push(()=>reply('{"world":{"name":"Harbor","entries":['+prefix.map(e=>JSON.stringify(e)).join(',')+',{"comment":"Cut','length',8192));
+      await assert.rejects(f.model.runTask('create:world',{brief:'Harbor'},{workBatch:'draft-0',collectWorks:true}),{code:'incomplete-output'});
+      a.s.adaptive.world.fromId=f.model.history().at(-1).id;
+    }
+    const page=({worldOutline:{offset,count}})=>reply({name:'Harbor',rows:titles.slice(offset,offset+count)});
+    f.answers.push(...pages.map(()=>page),...Array(Math.ceil((count-saved)/4)).fill(full));
+    const result=await a.run(),calls=payloads(f);
+    const outlines=calls.filter(c=>c.worldOutline).map(c=>c.worldOutline);
+    assert.deepEqual(outlines.map(p=>[p.offset,p.count]),pages);
+    for(const p of outlines)assert.deepEqual(p.existing,titles.slice(0,p.offset));
+    assert.deepEqual(copy(result.issues),[]);
+    assert.equal(calls.find(c=>c.worldBatch).worldBatch.offset,0);
+    assert.deepEqual(copy(a.s.plans[0].result.world.entries.map(e=>e.comment)),titles);
+    if(count===6){
+      deleteFirst(f,a);
+      f.answers.push({name:'Harbor',rows:[title(6)]},full);
+      await controls(f,a).action('refill').onclick();
+      const [{worldOutline},append]=payloads(f).slice(calls.length);
+      assert.deepEqual([worldOutline.offset,worldOutline.count,worldOutline.existing],[5,1,titles.slice(1)]);
+      assert.deepEqual(append.worldBatch.titles,[title(6)]);
+      assert.deepEqual(copy(a.s.plans[0].result.world.entries.map(e=>e.comment)),outline(7).rows.slice(1));
+    }
+  });
+}
+test('Release R5 the world outline prompt forbids reusing existing titles',()=>{
+  const {app}=fixture();
+  const prompt=app.NIJANAI.prompt('create:world',{worldOutline:{offset:4,count:2,existing:outline(4).rows}});
+  assert.match(prompt,/worldOutline\.existing.*严禁重复/);
+  assert.match(prompt,/rows 数量须恰好等于 worldOutline\.count/);
 });
 test('C pausing during an append checkpoints it once, and a later abort cannot deliver a late response',async()=>{
   const f=fixture(),a=creation(f,'world',{count:6,length:'standard'});
@@ -570,6 +620,7 @@ test('Release R1 a manual rename consumes a future title and only the missing ou
   const [refill,append]=payloads(f).slice(2);
   assert.equal(refill.worldOutline.count,1);assert.equal(refill.worldOutline.offset,5);
   assert.ok(refill.worldOutline.existing.includes('PORT 4'));
+  assert.deepEqual(refill.worldOutline.existing,['PORT 4',title(1),title(2),title(3),title(0),title(5)]);
   assert.deepEqual(append.worldBatch.titles,[title(5),title(6)]);
   const saved=a.s.plans[0],entries=saved.operations[0].value.entries;
   assert.deepEqual(copy(entries.map(e=>e.comment)),['PORT 4',title(1),title(2),title(3),title(5),title(6)]);
@@ -751,6 +802,7 @@ test('Release R2 deletion leaves planned titles intact, explicit refill saves be
   f.app.TAStudioDrafts.keep=keep;
   f.answers.push(input=>{
     assert.equal(input.worldOutline.count,1);assert.equal(input.worldOutline.offset,5);
+    assert.deepEqual(input.worldOutline.existing,outline(6).rows.slice(1));
     assert.equal(f.writes.at(-1).adaptive.status,'paused');assert.equal(f.writes.at(-1).adaptive.cursor,5);
     backup(f,b.s);return reply({name:'Harbor',rows:[title(6)]});
   },full);
@@ -880,6 +932,7 @@ for(const count of [6,60])test('Release R3 refill writes just one missing entry 
   await controls(f,b).action('resume').onclick();
   const more=payloads(f).slice(before+1);
   assert.equal(more[0].worldOutline.count,1);assert.equal(more[0].worldOutline.offset,count-1);
+  assert.deepEqual(more[0].worldOutline.existing,outline(count).rows.slice(1));
   assert.deepEqual(more.slice(1).flatMap(r=>r.worldBatch.titles),outline(count+1).rows.slice(5));
   assert.equal(b.s.adaptive.world.progress.status,'completed');
   assert.deepEqual(copy(b.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(count+1).rows.slice(1));

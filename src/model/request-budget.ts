@@ -55,6 +55,7 @@ namespace TAModelProviders {
     return task==='test' ? Math.min(tokens,512) : tokens;
   }
   type OutputBudgetRequest=Pick<BudgetRequest,'task'|'protocol'|'config'|'capabilities'|'reasoningEffort'> & {observedOutputCap?:number};
+  export const planningFloor=2048;
   export function textTarget(cap:number,thinking:number){
     return Math.max(1,Math.floor((cap-Math.min(thinking,Math.floor(cap/2)))*.65));
   }
@@ -70,7 +71,8 @@ namespace TAModelProviders {
     const effort=request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
     const thinkingReserve=protocol==='anthropic' ? claudeThinking(task,effort,effectiveMaxOutput) :
       Math.min(effortReserve(task,effort),Math.floor(effectiveMaxOutput/2));
-    const safeOutputTokens=Math.max(2048,textTarget(effectiveMaxOutput,thinkingReserve));
+    const headroom=Math.max(1,effectiveMaxOutput-thinkingReserve);
+    const safeOutputTokens=Math.min(headroom,Math.max(planningFloor,textTarget(effectiveMaxOutput,thinkingReserve)));
     return {effectiveMaxOutput,thinkingReserve,safeOutputTokens,source};
   }
   export function outlineBatch(count:number,unknown=false){

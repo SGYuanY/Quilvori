@@ -230,16 +230,24 @@
       while(progress.cursor<goal && progress.status==='running'){
         // A manual rename during a pause can take the name of a future
         // entry. Keep the saved prefix, then refill only the missing titles.
-        const used=new Set(indexOfBook(work(plan)).map(row=>titleKey(row.comment)));
+        const bookTitles=work(plan)?.entries.map(row=>row.comment) ?? [];
+        const used=new Set(bookTitles.map(titleKey));
         const remaining=progress.rows.slice(progress.cursor).filter(title=>!used.has(titleKey(title)));
         progress.rows=progress.rows.slice(0,progress.cursor).concat(remaining);
         if(progress.rows.length<goal){
-          const offset=progress.rows.length;
-          const count=Math.min(goal-offset,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
-          const existing=indexOfBook(work(plan)).map(row=>row.comment).concat(progress.rows);
+          // Salvaged entries occupy book positions outside this batch's queue.
+          const offset=bookTitles.length+remaining.length;
+          const missing=goal-progress.rows.length;
+          const count=Math.min(missing,12,Math.max(1,Math.floor((budget(kind,profileId).safeOutputTokens-256)/96)));
+          // Reserve old titles after a rename, but count only real slots above.
+          const known=new Set(),existing=[];
+          for(const title of bookTitles.concat(progress.rows)){
+            const key=titleKey(title);
+            if(!key || known.has(key))continue;
+            known.add(key);existing.push(title);
+          }
           const page=await send({...ctx,worldOutline:{offset,count,existing,length:config.length,name:work(plan)?.name || progress.name}});
           guard();
-          const known=new Set(existing.map(titleKey));
           check(page.rows.every(title=>!known.has(titleKey(title))),'返回的条目均与现有标题重复。');
           progress.name??=work(plan)?.name || page.name;
           progress.rows.push(...page.rows);await checkpoint();

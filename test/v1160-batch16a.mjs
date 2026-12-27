@@ -244,7 +244,10 @@ test('B safe budgets distinguish manual, catalog, conservative and measured caps
   for(const observedOutputCap of [Infinity,NaN,-1,0,12.5,'1024',65536])assert.equal(safe({...cap,observedOutputCap}).source,'manual');
   assert.deepEqual(safe({...cap,protocol:'anthropic',observedOutputCap:8192}),
     {source:'observed',effectiveMaxOutput:8192,thinkingReserve:2048,safeOutputTokens:3993});
-  assert.equal(safe({observedOutputCap:1024}).safeOutputTokens,2048);
+  assert.equal(safe({observedOutputCap:1024}).safeOutputTokens,512);
+  assert.equal(safe({observedOutputCap:450}).safeOutputTokens,225);
+  for(const maxOutputTokens of [1024,2048])
+    assert.equal(safe({config:{maxOutputTokens},reasoningEffort:'none'}).safeOutputTokens,maxOutputTokens);
   const wire=(protocol,task,effort,limit)=>p.transportBody(protocol,[{role:'system',content:'write'},{role:'user',content:'raw'}],
     config,{task,reasoningEffort:effort},false,limit,true,{staticPart:'雾'.repeat(2000),dynamicPart:'tail'});
   for(const [effort,limit] of [['high',8192],['none',4096]]){
@@ -858,6 +861,70 @@ test('Release R1 a second-page continuation can be cut again without replay or d
 });
 
 const largeProfile={...config,contextWindow:128000,maxOutputTokens:65536,reasoningEffort:'medium'};
+const deepseek={...largeProfile,baseUrl:'https://api.deepseek.com/v1',providerId:'deepseek',model:'deepseek-flash'};
+test('Release R5 explicit and inferred DeepSeek Chat use only max_tokens for ordinary and task-specific caps',async()=>{
+  const tasks=[
+    ['create:world',{brief:'Harbor'},65536],['pair-review',reviewFixture().ctx,65536],
+    [outlineTask,{reference:{directory:[spec('Pier')]},current:{offset:0,count:1}},1152],
+    [entryTask,entryInput,8192],['first-card:draft',{idea:'Harbor'},6144],['preset:adapt',{preset:{}},16384],
+  ];
+  for(const providerId of ['deepseek',undefined])for(const [task,input,cap] of tasks){
+    const {model,answers,requests,providers}=fixture({...deepseek,providerId});
+    assert.equal(model.load().providerId,'deepseek');
+    assert.equal(model.inspectRequestBudget(task,input).outputCap,cap,task);
+    answers.push(chat('{"partial":"cut','length',cap));
+    await assert.rejects(model.runTask(task,input),{code:'incomplete-output'});
+    assert.equal(requests.length,1);
+    const [body]=requests;
+    assert.equal(body.max_tokens,cap,task);
+    assert.ok(!Object.hasOwn(body,'max_completion_tokens'),task);
+    assert.equal(providers.checkRequestBudget({body,task,protocol:'chat'}).outputCap,cap);
+    assert.equal(model.observedOutputLimit(),cap===deepseek.maxOutputTokens?cap:0,task);
+  }
+});
+test('Release R5 DeepSeek measures early stops and removes only an explicitly rejected max_tokens on retry',async()=>{
+  const {model,answers,requests,app}=fixture(deepseek);
+  answers.push(chat('{"content":"Cut','length',450));
+  await assert.rejects(model.runTask(entryTask,entryInput),{code:'incomplete-output'});
+  assert.equal(requests[0].max_tokens,8192);
+  assert.equal(model.observedOutputLimit(),450);
+  assert.equal(model.outputBudget('pair-review').safeOutputTokens,225);
+  const fetch=app.fetch;
+  app.fetch=async(_url,{body})=>{
+    requests.push(JSON.parse(body));app.fetch=fetch;
+    return Response.json({error:{message:'unsupported max_tokens'}},{status:400});
+  };
+  answers.push(chat({content:'High tide.'}));
+  assert.equal((await model.runTask(entryTask,entryInput)).content,'High tide.');
+  assert.equal(requests.length,3);
+  const {max_tokens,...rest}=requests[1];
+  assert.equal(max_tokens,8192);
+  assert.ok(!Object.hasOwn(rest,'max_completion_tokens'));
+  assert.deepEqual(requests[2],rest);
+});
+test('Release R5 other Chat providers and DeepSeek Responses keep their own output fields',async()=>{
+  for(const [providerId,protocol,field] of [['openai','chat','max_completion_tokens'],['custom','chat','max_completion_tokens'],
+    ['deepseek','responses','max_output_tokens']]){
+    const {model,answers,requests}=fixture({...largeProfile,providerId,protocol,maxOutputTokens:1024});
+    const output=JSON.stringify({content:'High tide.'});
+    answers.push(protocol==='responses'?{status:'completed',output_text:output}:chat(output));
+    await model.runTask(entryTask,entryInput);
+    assert.equal(requests.length,1);
+    assert.deepEqual(Object.keys(requests[0]).filter(key=>key.startsWith('max_')),[field]);
+    assert.equal(requests[0][field],1024);
+  }
+});
+test('Release R5 catalog effort levels are filtered and yield to established model metadata',()=>{
+  const {providers}=fixture(deepseek),effort={supported_levels:['low','high','max','bogus'],default_level:'high'};
+  const parse=extra=>plain(providers.catalogPage({data:[{id:deepseek.model,effort,...extra}]},deepseek).rows[0]);
+  assert.deepEqual(parse({}),{id:deepseek.model,context:0,efforts:['low','high','max'],recommended:'high'});
+  assert.equal(parse({effort:{...effort,default_level:'bogus'}}).recommended,'');
+  const reasoning={supported_efforts:['low'],default_effort:'low'};
+  assert.deepEqual(parse({reasoning}).efforts,['low']);
+  assert.equal(parse({reasoning}).recommended,'low');
+  const direct=parse({reasoning,supported_reasoning_efforts:['medium'],recommended_reasoning_effort:'medium'});
+  assert.deepEqual(direct.efforts,['medium']);assert.equal(direct.recommended,'medium');
+});
 test('16A R1-1 local completion caps cannot lower a profile or block its next outline',async()=>{
   const {model,answers,requests,lib,bp,storage}=fixture(largeProfile);
   const short={...entryInput,current:{...entryInput.current,length:'short'}};

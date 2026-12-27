@@ -861,6 +861,10 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     await run(()=>NIJANStudio.openPair('character',0));
     await input('[data-pair-note]','Polish');
     await press('[data-pair-batch-mode]');
+    await run(()=>{NIJANModel.save({maxOutputTokens:1024});TAUI.renderStage();});
+    await ready('[data-pair-batch-hint]');
+    assert.ok(await run(()=>document.querySelector('[data-pair-batch-hint]').textContent===TAUI.t('pair.batchHint',{count:512})));
+    await run(()=>{NIJANModel.save({maxOutputTokens:65536});TAUI.renderStage();});
     const group=(...cardFields)=>({title:cardFields[0],rationale:'Align',cardFields,entryIds:[],allowAddEntries:false});
     const revision=field=>({data:{summary:'Edit',suggestions:[{title:'Align',advice:'Set',
       sources:[{target:'character',id:0,field:'description',quote:'East gate.'}],changes:[{target:'character',id:0,field,value:'Fog.'}]}]}});
@@ -1020,7 +1024,8 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     assert.ok(await run(()=>{
       const peak=document.querySelector('[data-model-observed]').textContent;
       return peak.includes(TAUI.t('本会话截断估算（无用量）')) && peak.includes('10') && !peak.includes('实测') &&
-        document.querySelector('[data-model-budget]').textContent.includes('2048');
+        document.querySelector('[data-model-budget]').textContent===TAUI.t('model.batchBudget',{
+          limit:65536,source:TAUI.t('手动设置'),thinking:2048,safe:1024});
     }));await click('#set-close');
     await enqueue({raw:'{"character":{"name":"cut',cut:true,tokens:5000});
     await run(async()=>{try{await NIJANModel.runTask('create:character',{brief:'test'});}catch(e){if(e.code!=='incomplete-output')throw e;}});

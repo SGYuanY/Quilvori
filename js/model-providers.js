@@ -455,8 +455,10 @@ var TAModelProviders;
             str(data.id) || str(data.name) || str(data.model);
         const context = tokenLimit(native && data.inputTokenLimit, claude && data.max_input_tokens, data.context_length, data.context_window, data.max_context_tokens, data.max_input_tokens, data.inputTokenLimit, top.context_length, data.context, data.contextLength);
         const maxOutput = tokenLimit(native && data.outputTokenLimit, claude && data.max_tokens, data.max_completion_tokens, data.max_output_tokens, top.max_completion_tokens, top.max_output_tokens, data.outputTokenLimit, data.maxTokens, data.max_tokens);
-        const offered = data.supported_reasoning_efforts ?? reasoning.supported_efforts;
-        const recommended = str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ?? reasoning.default_effort);
+        const effort = obj(data.effort);
+        const offered = data.supported_reasoning_efforts ?? reasoning.supported_efforts ?? effort.supported_levels;
+        const recommended = str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ??
+            reasoning.default_effort ?? effort.default_level);
         return { id: native ? geminiModelId(id) : id.trim(), context, ...(maxOutput ? { maxTokens: maxOutput } : {}),
             ...(claude && typeof data.display_name === 'string' ? { displayName: data.display_name } : {}),
             efforts: list(offered).filter((value) => typeof value === 'string' && TAModelProviders.efforts.includes(value)),
@@ -687,9 +689,21 @@ var TAModelProviders;
             return Math.min(floor, outputLimit);
         return implicitLimit(floor, windowSize);
     }
+    function outputLimitField(protocol, config) {
+        if (protocol === 'gemini')
+            return 'maxOutputTokens';
+        if (protocol === 'responses')
+            return 'max_output_tokens';
+        if (protocol === 'anthropic' || protocol === 'cohere')
+            return 'max_tokens';
+        // DeepSeek Chat accepts max_completion_tokens without enforcing it.
+        return config?.providerId === 'deepseek' ? 'max_tokens' : 'max_completion_tokens';
+    }
+    TAModelProviders.outputLimitField = outputLimitField;
     function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0) {
         const effort = record.reasoningEffort, long = isLongTask(record.task);
         const limit = structuredFloor(record.task, effort, outputLimit, windowSize);
+        const maxField = outputLimitField(protocol, config);
         const playtest = record.task === 'playtest';
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
         if (protocol === 'gemini') {
@@ -701,7 +715,7 @@ var TAModelProviders;
             return { ...geminiInput(messages, playtest, prefix),
                 ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety.map(item => ({ ...item })) } : {}),
                 generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
-                    ...(limit ? { maxOutputTokens: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
+                    ...(limit ? { [maxField]: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
         }
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
@@ -709,7 +723,7 @@ var TAModelProviders;
             const maxTokens = record.task === 'pair-review:plan' ? limit :
                 Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
                     implicitLimit(target, windowSize);
-            const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
+            const body = { model: config.model, ...anthropicInput(messages, playtest, plan), [maxField]: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
             const tokens = claudeThinking(record.task, effort, maxTokens);
             if (tokens)
@@ -724,7 +738,7 @@ var TAModelProviders;
         if (protocol === 'responses') {
             return { model: config.providerId === 'azure' ? config.azureDeployment : config.model,
                 input: openAIInput(messages, true), stream: true, store: false,
-                ...(limit ? { max_output_tokens: limit } : {}), ...(json ? { text: { format: { type: 'json_object' } } } : {}),
+                ...(limit ? { [maxField]: limit } : {}), ...(json ? { text: { format: { type: 'json_object' } } } : {}),
                 ...(effort !== 'auto' ? { reasoning: { effort } } : {}) };
         }
         const body = { model: config.model, messages: openAIInput(messages, false), stream: true };
@@ -740,7 +754,7 @@ var TAModelProviders;
                 delete body.model; // Date-versioned Chat URLs already specify the deployment.
         }
         if (limit)
-            body[protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens'] = limit;
+            body[maxField] = limit;
         if (json)
             body.response_format = { type: 'json_object' };
         if (creative)
@@ -774,8 +788,7 @@ var TAModelProviders;
                 record.transportNote = '接口不支持 JSON 模式，已移除此参数重试。';
                 return true;
             }
-            const maxField = native ? 'maxOutputTokens' : protocol === 'responses' ? 'max_output_tokens' :
-                protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens';
+            const maxField = outputLimitField(protocol, config);
             if (Object.hasOwn(parameters, maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
                 delete parameters[maxField];
                 record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
@@ -1528,6 +1541,7 @@ var TAModelProviders;
         const tokens = Object.hasOwn(reserves, effort) ? reserves[effort] : scopedTask(task) ? 1024 : 512;
         return task === 'test' ? Math.min(tokens, 512) : tokens;
     }
+    TAModelProviders.planningFloor = 2048;
     function textTarget(cap, thinking) {
         return Math.max(1, Math.floor((cap - Math.min(thinking, Math.floor(cap / 2))) * .65));
     }
@@ -1544,7 +1558,8 @@ var TAModelProviders;
         const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
         const thinkingReserve = protocol === 'anthropic' ? TAModelProviders.claudeThinking(task, effort, effectiveMaxOutput) :
             Math.min(effortReserve(task, effort), Math.floor(effectiveMaxOutput / 2));
-        const safeOutputTokens = Math.max(2048, textTarget(effectiveMaxOutput, thinkingReserve));
+        const headroom = Math.max(1, effectiveMaxOutput - thinkingReserve);
+        const safeOutputTokens = Math.min(headroom, Math.max(TAModelProviders.planningFloor, textTarget(effectiveMaxOutput, thinkingReserve)));
         return { effectiveMaxOutput, thinkingReserve, safeOutputTokens, source };
     }
     TAModelProviders.safeOutputBudget = safeOutputBudget;
