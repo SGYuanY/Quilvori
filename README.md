@@ -12,18 +12,26 @@ Quilvori prepares material for SillyTavern. Edit character cards and world books
 
 ## See the workbench
 
-Screenshots below are captured from Quilvori **v1.15.0** in its **English interface** using a fictional showcase library, sample artwork, and sample theme.
+Screenshots below are captured from Quilvori **v1.16.0** in its **English interface** using a fictional showcase library, sample artwork, and sample theme.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery in English showing v1.15.0 badge, organic relief backplate, resume card, and fictional character and world-book covers"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori Collection room gallery in English showing v1.16.0 badge, organic relief backplate, resume card, and fictional character and world-book covers"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="My First Character Card guided wizard with six steps, four-stage delivery progress, per-request budget, and editable draft passages"></a></td>
-    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Quilvori Collection gallery using the v1.15.0 Obsidian Noir pure-black theme preset with organic embossed backplate"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-blueprint.png"><img src="docs/screenshots/world-blueprint.png" alt="Non-modal streaming World Blueprint workspace in Quilvori v1.16.0 with four-step pipeline, mixed AI and verbatim sources, per-entry model controls, and live progress"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio in Quilvori v1.16.0 with creation session history, per-request model picker, max-output status, reference token summary, and World Blueprint entry"></a></td>
   </tr>
   <tr>
-    <td align="center">My First Character Card wizard (v1.15.0)</td>
-    <td align="center">Obsidian Noir theme preset (v1.15.0)</td>
+    <td align="center">Non-modal World Blueprint workspace (v1.16.0)</td>
+    <td align="center">AI Studio &amp; batch drafting (v1.16.0)</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="My First Character Card guided wizard with six steps, four-stage delivery progress, per-request budget, and editable draft passages"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Quilvori Collection gallery using the Obsidian Noir pure-black theme preset with organic embossed backplate (v1.16.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">My First Character Card wizard</td>
+    <td align="center">Obsidian Noir theme preset (v1.16.0)</td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="World book workbench with illustrated cover medallion, action capsule, entry directory, and story-condition editor"></a></td>
@@ -41,25 +49,19 @@ Screenshots below are captured from Quilvori **v1.15.0** in its **English interf
     <td align="center">AI Image Studio (portraits, covers &amp; wallpapers)</td>
     <td align="center">AI Batch Expressions &amp; Chibi Stickers</td>
   </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette cards, color controls, and live wallpaper chat preview"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI Studio with creation session history, per-request model picker, reference token summary, and collaborative draft workspace"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Theme workshop</td>
-    <td align="center">AI Studio</td>
-  </tr>
 </table>
 
 <details>
-<summary>See Player Personas and offline Context Assembler</summary>
+<summary>See Theme Workshop, Player Personas, and offline Context Assembler</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Player personas manager with profile selector, persona spotlight card, and linked world book"></a></td>
-    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Offline Context Assembler showing SillyTavern injection order and multi-category token share bar"></a></td>
+    <td width="33%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Theme workshop three-zone studio with palette cards, color controls, and live wallpaper chat preview"></a></td>
+    <td width="33%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Player personas manager with profile selector, persona spotlight card, and linked world book"></a></td>
+    <td width="33%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Offline Context Assembler showing SillyTavern injection order and multi-category token share bar"></a></td>
   </tr>
   <tr>
+    <td align="center">Theme workshop</td>
     <td align="center">Player personas</td>
     <td align="center">Offline Context Assembler</td>
   </tr>
@@ -67,16 +69,18 @@ Screenshots below are captured from Quilvori **v1.15.0** in its **English interf
 
 </details>
 
-## What’s new in v1.15.0
+## What’s new in v1.16.0
 
-- **My First Character Card wizard & atomic delivery:** Start from a single sentence or the built-in offline *The Ferry and the Pharmacy* sample, switch losslessly between the guided wizard and expert AI Studio on the same draft, check transparent per-request budgets (`Requests 0/3`, safe disconnect guards, optional manual top-up), inspect sandbox playtest trigger explanations with one-click jump-back, save the card + embedded world book + draft + session in a single atomic transaction (with one-click undo), and track a four-stage **Generated → Saved to library → Exported → Verified in ST** delivery bar.
-- **Visual craft & Obsidian Noir theme:** Added the pure-black **Obsidian Noir** preset, 9 full-bleed seamless embossed organic relief backplates, frosted sub-panels, framed topbar with unified `Ctrl+K` command search, matte sidebar with live Recycle bin counter and GitHub badge, monospace AI Studio headings, and a focused Collection home that hides the beginner banner once you start authoring your own cards.
-- **Resilient AI prompts & error recovery:** Unified literary editing prompt framework with minimum thinking-model token budgets, explicit safety-filter notices, automatic continuation recovery for truncated long outputs, and bad-item isolation with in-place single-item retries during scoped edits and paired card-and-book reviews.
-- **Safer imports, deduplication & streamlined workspace:** Prevent duplicate card/world imports across folder and single-file flows, confirm external file changes before overwriting, undo duplicate cleanups safely, keep full compatibility for saved creation sessions and verbatim locks, and retire redundant copilot clutter from editors.
+- **Non-modal streaming World Blueprint workspace (unblocked):** Both **Create a world book from a blueprint** and **Expand with a blueprint** are now open by default in an embedded non-modal workspace. Browse your collection, character cards, or world books while entries stream in the background via a persistent bottom dock; inspect live reasoning, streaming output, prefix-cache hits, and errors in System Messages; toggle between Simple and Advanced views; and resume interrupted 60+ entry blueprints cleanly after a full cold restart.
+- **Large-scale adaptive batch writing engine:** Large world books now draft in adaptive AIMD batches (automatically halving batch sizes on output truncation, persisting durable checkpoints after every batch, and supporting targeted delete-and-refill without regenerating completed entries). Large character cards draft through an ordered 4-pass pipeline (skeleton, main greeting & dialogue, batched alternate greetings, and optional instruction layers).
+- **Two-stage paired Card & Book revision & anchor patches:** Paired reviews now support a lightweight planning pass (`pair-review:plan`) with user confirmation, lock-aware batch splitting, prefix-cache reuse, per-batch retry, and unique-anchor `patches` for long fields—dramatically reducing output token bloat while preserving exact diffs and atomic undo.
+- **Output-cap & continuation resilience overhaul:** Blank **Max output tokens** now follows the provider’s own ceiling by default (removing premature artificial caps on OpenAI, DeepSeek, Gemini, and custom gateways) with a dedicated **Settings → Max output tokens** card (`Follow API` / `16384` / `32768` / `65536` presets) and per-profile tuning from recovery panels. Truncated drafts preserve recoverable continuation ancestors across safety blocks, interrupted SSE streams, and profile switches; single-item omitted retries (`Retry this item only`) frame edits in literary context with inline model/note overrides, strict target-profile validation, and zero wasted rounds on duplicate interrupted fragments.
 
 See the full release notes and downloads on the [GitHub Releases page](https://github.com/SGYuanY/Quilvori/releases/latest).
 
 ## What you can do
+
+- Build large 60–300 entry world books through the **non-modal streaming World Blueprint workspace** and **adaptive AIMD batch drafting** with cold-restart checkpoint recovery, protected verbatim anchors, and targeted gap refills.
 
 - Start a complete character card and companion world book through the **My First Character Card** guided wizard—with an offline sample, per-request token/budget preflight, sandbox trigger explanations, and atomic save/undo.
 - Browse your collection as a portrait and book-cover gallery with 9 organic relief workspace palettes plus the **Obsidian Noir** pure-black theme preset.

@@ -12,18 +12,26 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 
 ## ภาพหน้าจอ
 
-ภาพหน้าจอด้านล่างจับภาพจาก **Quilvori v1.15.0** ใน**อินเทอร์เฟซภาษาอังกฤษ** โดยใช้คลังตัวอย่างสมมติ ภาพประกอบตัวอย่าง และธีมตัวอย่าง
+ภาพหน้าจอด้านล่างจับภาพจาก **Quilvori v1.16.0** ใน**อินเทอร์เฟซภาษาอังกฤษ** โดยใช้คลังตัวอย่างสมมติ ภาพประกอบตัวอย่าง และธีมตัวอย่าง
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori ภาษาอังกฤษ (v1.15.0) พร้อมปกตัวอย่าง"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="หน้าห้องสะสม Quilvori ภาษาอังกฤษ (v1.16.0) พร้อมปกตัวอย่าง"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="ตัวช่วยสร้างการ์ดตัวละครใบแรก (v1.15.0)"></a></td>
-    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="ธีม Obsidian Noir สีดำล้วนพร้อมพื้นหลังนูนแบบออร์แกนิก (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-blueprint.png"><img src="docs/screenshots/world-blueprint.png" alt="พื้นที่ทำงานพิมพ์เขียวหนังสือโลกแบบสตรีมมิงไม่บล็อกหน้าจอ (v1.16.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI สตูดิโอและการร่างแบบแบ่งชุดอัตโนมัติ (v1.16.0)"></a></td>
   </tr>
   <tr>
-    <td align="center">ตัวช่วยสร้างการ์ดใบแรก (v1.15.0)</td>
-    <td align="center">ธีม Obsidian Noir (v1.15.0)</td>
+    <td align="center">พื้นที่ทำงานพิมพ์เขียวหนังสือโลก (v1.16.0)</td>
+    <td align="center">AI สตูดิโอและการร่างแบบแบ่งชุด (v1.16.0)</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="ตัวช่วยสร้างการ์ดตัวละครใบแรก"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="ธีม Obsidian Noir สีดำล้วนพร้อมพื้นหลังนูนแบบออร์แกนิก (v1.16.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">ตัวช่วยสร้างการ์ดใบแรก</td>
+    <td align="center">ธีม Obsidian Noir (v1.16.0)</td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="โต๊ะแก้ไขหนังสือโลก"></a></td>
@@ -41,25 +49,19 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
     <td align="center">AI Image Studio (ภาพตัวละคร ปก และวอลเปเปอร์)</td>
     <td align="center">ชุดสีหน้าและสติกเกอร์จิบิ AI แบบกลุ่ม</td>
   </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="เวิร์กชอปธีมแบบ 3 ส่วนพร้อมตัวอย่างวอลเปเปอร์ในแชตแบบเรียลไทม์"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI สตูดิโอ"></a></td>
-  </tr>
-  <tr>
-    <td align="center">เวิร์กชอปธีม</td>
-    <td align="center">AI สตูดิโอ</td>
-  </tr>
 </table>
 
 <details>
-<summary>ดูหน้าตัวตนผู้เล่นและตัวแสดงตัวอย่างบริบทแบบออฟไลน์</summary>
+<summary>ดูเวิร์กชอปธีม ตัวตนผู้เล่น และตัวแสดงตัวอย่างบริบทแบบออฟไลน์</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="หน้าจัดการตัวตนผู้เล่น"></a></td>
-    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="ตัวแสดงตัวอย่างบริบทแบบออฟไลน์และแถบสัดส่วนโทเค็น"></a></td>
+    <td width="33%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="เวิร์กชอปธีมแบบ 3 ส่วนพร้อมตัวอย่างวอลเปเปอร์ในแชตแบบเรียลไทม์"></a></td>
+    <td width="33%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="หน้าจัดการตัวตนผู้เล่น"></a></td>
+    <td width="33%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="ตัวแสดงตัวอย่างบริบทแบบออฟไลน์และแถบสัดส่วนโทเค็น"></a></td>
   </tr>
   <tr>
+    <td align="center">เวิร์กชอปธีม</td>
     <td align="center">ตัวตนผู้เล่น</td>
     <td align="center">ตัวอย่างบริบทแบบออฟไลน์</td>
   </tr>
@@ -87,7 +89,8 @@ Quilvori ช่วยเตรียมเนื้อหาสำหรับ S
 
 ## ทำอะไรได้บ้าง
 
-- **ตัวช่วยสร้างการ์ดตัวละครใบแรก (v1.15.0)**: เริ่มจากประโยคเดียวหรือตัวอย่างออฟไลน์ในตัว พร้อมตรวจงบประมาณคำขอแบบโปร่งใส อธิบายเหตุผลการทริกเกอร์ในการทดลองแชต และบันทึก/ย้อนกลับแบบอะตอมมิกครบ 4 ขั้นตอนถึง SillyTavern
+- **พิมพ์เขียวหนังสือโลกแบบสตรีมมิงไม่บล็อกหน้าจอและการร่างแบบแบ่งชุดอัตโนมัติ (v1.16.0)**: สร้างและขยายหนังสือโลกขนาดใหญ่ 60–300 รายการระหว่างเปิดดูหน้าอื่นได้ กู้จุดบันทึกต่อหลังรีสตาร์ต เติมเฉพาะรายการที่ขาด ปรับแก้การ์ดร่วมกับหนังสือโลกแบบ 2 ขั้นตอนพร้อมแพตช์เฉพาะจุด ตั้งค่าขีดจำกัดโทเค็นเอาต์พุตได้อย่างยืดหยุ่น และกู้การเขียนต่อหลังสตรีมขาดหรือถูกบล็อกได้ปลอดภัย
+- **ตัวช่วยสร้างการ์ดตัวละครใบแรก**: เริ่มจากประโยคเดียวหรือตัวอย่างออฟไลน์ในตัว พร้อมตรวจงบประมาณคำขอแบบโปร่งใส อธิบายเหตุผลการทริกเกอร์ในการทดลองแชต และบันทึก/ย้อนกลับแบบอะตอมมิกครบ 4 ขั้นตอนถึง SillyTavern
 - พรีเซตธีมสีดำล้วน **Obsidian Noir** พื้นหลังนูนออร์แกนิก 9 ชุด แถบด้านบนแบบกรอบรวมการค้นหาที่ `Ctrl+K` และแถบด้านข้างผิวด้าน
 - ต่อข้อความที่ถูกตัดกลางคันได้อัตโนมัติ แยกรายการแก้ไขที่ผิดพลาดเพื่อลองใหม่เฉพาะจุด ป้องกันการนำเข้าซ้ำ ยืนยันการเปลี่ยนแปลงจากภายนอก และบันทึกเซสชันการสร้างไว้ในเครื่อง
 - แก้คำอธิบาย บุคลิก ฉาก คำทักทาย ตัวอย่างบทสนทนา และคำสั่งสวมบทบาท พร้อมดูตัวอย่างทันที

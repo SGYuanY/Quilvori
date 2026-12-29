@@ -12,18 +12,26 @@ Quilvori помогает готовить материалы для SillyTavern
 
 ## Снимки экрана
 
-На снимках показан **англоязычный интерфейс** Quilvori **v1.15.0** с вымышленной демонстрационной коллекцией, примерами иллюстраций и темой оформления.
+На снимках показан **англоязычный интерфейс** Quilvori **v1.16.0** с вымышленной демонстрационной коллекцией, примерами иллюстраций и темой оформления.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori в английском интерфейсе (v1.15.0)"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Галерея коллекции Quilvori в английском интерфейсе (v1.16.0)"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="Мастер создания первой карточки персонажа (v1.15.0)"></a></td>
-    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Тема Obsidian Noir с органическим рельефом (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-blueprint.png"><img src="docs/screenshots/world-blueprint.png" alt="Немодальная потоковая мастерская чертежа книги мира (v1.16.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="ИИ-мастерская и пакетная генерация (v1.16.0)"></a></td>
   </tr>
   <tr>
-    <td align="center">Мастер первой карточки (v1.15.0)</td>
-    <td align="center">Тема Obsidian Noir (v1.15.0)</td>
+    <td align="center">Чертёж книги мира без блокировки (v1.16.0)</td>
+    <td align="center">ИИ-мастерская и пакетная работа (v1.16.0)</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="Мастер создания первой карточки персонажа"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="Тема Obsidian Noir с органическим рельефом (v1.16.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Мастер первой карточки</td>
+    <td align="center">Тема Obsidian Noir (v1.16.0)</td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="Редактор книги мира с обложкой, списком записей и панелью редактирования"></a></td>
@@ -41,25 +49,19 @@ Quilvori помогает готовить материалы для SillyTavern
     <td align="center">ИИ-студия изображений (портреты, обложки, обои)</td>
     <td align="center">Пакетные эмоции и чиби-стикеры ИИ</td>
   </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Мастерская тем с палитрами и живым предпросмотром обоев в чате"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="ИИ-мастерская"></a></td>
-  </tr>
-  <tr>
-    <td align="center">Мастерская тем</td>
-    <td align="center">ИИ-мастерская</td>
-  </tr>
 </table>
 
 <details>
-<summary>Показать персоны игрока и предпросмотр контекста</summary>
+<summary>Показать мастерскую тем, персоны игрока и предпросмотр контекста</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Управление персонами игрока"></a></td>
-    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Локальный предпросмотр контекста и распределения токенов"></a></td>
+    <td width="33%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="Мастерская тем с палитрами и живым предпросмотром обоев в чате"></a></td>
+    <td width="33%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="Управление персонами игрока"></a></td>
+    <td width="33%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="Локальный предпросмотр контекста и распределения токенов"></a></td>
   </tr>
   <tr>
+    <td align="center">Мастерская тем</td>
     <td align="center">Персоны игрока</td>
     <td align="center">Локальный предпросмотр контекста</td>
   </tr>
@@ -87,7 +89,8 @@ Quilvori помогает готовить материалы для SillyTavern
 
 ## Возможности
 
-- **Мастер первой карточки (v1.15.0):** пошаговое создание карточки и книги мира из одной фразы или встроенного офлайн-примера, прозрачный бюджет запросов, объяснение срабатываний в тестовом чате и атомарное сохранение/отмена с 4-этапной проверкой экспорта.
+- **Немодальная потоковая мастерская чертежа книги мира и адаптивная пакетная генерация (v1.16.0):** создание и расширение крупных книг мира (60–300 записей) без блокировки интерфейса, восстановление контрольных точек после перезапуска, точечное восполнение удалённых записей, двухэтапная совместная редактура карточек и книг с локальными патчами, гибкий лимит вывода и сохранение продолжений после обрывов и фильтров.
+- **Мастер первой карточки:** пошаговое создание карточки и книги мира из одной фразы или встроенного офлайн-примера, прозрачный бюджет запросов, объяснение срабатываний в тестовом чате и атомарное сохранение/отмена с 4-этапной проверкой экспорта.
 - Пресет **Obsidian Noir**, 9 бесшовных рельефных подложек, обновлённая верхняя панель с единым поиском `Ctrl+K` и матовая боковая панель.
 - Восстановление оборванных длинных ответов ИИ, изоляция ошибочных правок с точечным повтором, защита от дубликатов при импорте, подтверждение внешних изменений и локальные сессии создания.
 - Редактирование описания, характера, сценария, приветствий, примеров диалогов и инструкций с предпросмотром.

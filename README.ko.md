@@ -12,18 +12,26 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 
 ## 화면 미리보기
 
-아래 스크린샷은 **Quilvori v1.15.0**의 **영어 인터페이스**에서 가상의 쇼케이스 작품, 샘플 일러스트 및 샘플 테마로 직접 촬영했습니다.
+아래 스크린샷은 **Quilvori v1.16.0**의 **영어 인터페이스**에서 가상의 쇼케이스 작품, 샘플 일러스트 및 샘플 테마로 직접 촬영했습니다.
 
-<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 컬렉션 갤러리 메인 화면 (영어 UI · v1.15.0)"></a>
+<a href="docs/screenshots/collection.png"><img src="docs/screenshots/collection.png" alt="Quilvori 컬렉션 갤러리 메인 화면 (영어 UI · v1.16.0)"></a>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="내 첫 캐릭터 카드 마법사 (v1.15.0)"></a></td>
-    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="옵시디언 누아르 순흑 테마 프리셋 (v1.15.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/world-blueprint.png"><img src="docs/screenshots/world-blueprint.png" alt="비모달 스트리밍 월드 블루프린트 작업 공간 (v1.16.0)"></a></td>
+    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 스튜디오 및 적응형 배치 집필 (v1.16.0)"></a></td>
   </tr>
   <tr>
-    <td align="center">내 첫 캐릭터 카드 마법사 (v1.15.0)</td>
-    <td align="center">옵시디언 누아르 테마 프리셋 (v1.15.0)</td>
+    <td align="center">비모달 월드 블루프린트 작업 공간 (v1.16.0)</td>
+    <td align="center">AI 스튜디오 · 배치 집필 (v1.16.0)</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/first-card-wizard.png"><img src="docs/screenshots/first-card-wizard.png" alt="내 첫 캐릭터 카드 마법사"></a></td>
+    <td width="50%"><a href="docs/screenshots/noir-collection.png"><img src="docs/screenshots/noir-collection.png" alt="옵시디언 누아르 순흑 테마 프리셋 (v1.16.0)"></a></td>
+  </tr>
+  <tr>
+    <td align="center">내 첫 캐릭터 카드 마법사</td>
+    <td align="center">옵시디언 누아르 테마 프리셋 (v1.16.0)</td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/world-book.png"><img src="docs/screenshots/world-book.png" alt="월드북 편집기 화면"></a></td>
@@ -41,25 +49,19 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
     <td align="center">AI 이미지 스튜디오 (초상화·표지·배경화면)</td>
     <td align="center">AI 일괄 표정·채팅 스티커 공방</td>
   </tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="테마 공방 3분할 스튜디오와 실시간 배경화면 채팅 미리보기"></a></td>
-    <td width="50%"><a href="docs/screenshots/ai-studio.png"><img src="docs/screenshots/ai-studio.png" alt="AI 스튜디오 작업 공간"></a></td>
-  </tr>
-  <tr>
-    <td align="center">테마 공방</td>
-    <td align="center">AI 스튜디오</td>
-  </tr>
 </table>
 
 <details>
-<summary>플레이어 페르소나 및 오프라인 컨텍스트 미리보기 더 보기</summary>
+<summary>테마 공방, 플레이어 페르소나 및 오프라인 컨텍스트 미리보기 더 보기</summary>
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="플레이어 페르소나 관리 화면"></a></td>
-    <td width="50%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="오프라인 컨텍스트 미리보기와 토큰 비율 막대"></a></td>
+    <td width="33%"><a href="docs/screenshots/theme-workshop.png"><img src="docs/screenshots/theme-workshop.png" alt="테마 공방 3분할 스튜디오와 실시간 배경화면 채팅 미리보기"></a></td>
+    <td width="33%"><a href="docs/screenshots/player-personas.png"><img src="docs/screenshots/player-personas.png" alt="플레이어 페르소나 관리 화면"></a></td>
+    <td width="33%"><a href="docs/screenshots/context-assembler.png"><img src="docs/screenshots/context-assembler.png" alt="오프라인 컨텍스트 미리보기와 토큰 비율 막대"></a></td>
   </tr>
   <tr>
+    <td align="center">테마 공방</td>
     <td align="center">플레이어 페르소나</td>
     <td align="center">오프라인 컨텍스트 미리보기</td>
   </tr>
@@ -87,7 +89,8 @@ Quilvori는 SillyTavern용 자료를 만드는 도구입니다. 캐릭터 카드
 
 ## 할 수 있는 일
 
-- **내 첫 캐릭터 카드 마법사(v1.15.0)**: 한 줄 아이디어 또는 내장 오프라인 샘플로 시작해 요청별 예산 사전 확인, 플레이테스트 발동 이유 설명, 카드+내장 월드북 원자적 저장/실행 취소 및 4단계 ST 전달을 안내합니다.
+- **비모달 스트리밍 월드 블루프린트 및 적응형 배치 집필(v1.16.0)**: 60~300개 항목 규모의 대형 월드북을 다른 화면을 탐색하면서 분할 생성하고, 재시작 후 체크포인트 복구·삭제 항목만 정밀 보충·카드/월드북 합동 2단계 배치 퇴고 및 앵커 패치·최대 출력 한도 맞춤 설정과 안전 차단 후 이어쓰기를 지원합니다.
+- **내 첫 캐릭터 카드 마법사**: 한 줄 아이디어 또는 내장 오프라인 샘플로 시작해 요청별 예산 사전 확인, 플레이테스트 발동 이유 설명, 카드+내장 월드북 원자적 저장/실행 취소 및 4단계 ST 전달을 안내합니다.
 - **옵시디언 누아르** 순흑 프리셋과 9종 유기 부조 배경판, 프레임형 상단바(`Ctrl+K` 통합 검색), 무광 사이드바를 제공합니다.
 - 장문 출력 끊김 이어쓰기, 오류 항목 격리 및 개별 재시도, 폴더·단일 파일 중복 가져오기 방지와 외부 변경 확인, 로컬 창작 세션 저장을 지원합니다.
 - 설명, 성격, 시나리오, 첫 인사, 대화 예시, 역할 지침을 편집하고 바로 미리 봅니다.
