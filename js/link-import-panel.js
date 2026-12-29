@@ -93,8 +93,15 @@
   }
   async function undo(receipt) {
     try {
-      const library=root.NIJANAI.copy(UI().state.lib);L().undo(library,receipt);await UI().commitLibrary(library);if(!library.characters.some(card=>card.id===UI().state.sel.character))UI().state.sel.character=null;UI().state.sel.book=null;UI().state.sel.entry=null;UI().renderStage();UI().toast(tr('已撤销这次链接导入。'),{kind:'success'});
-    }catch(error){UI().toast(error.code==='import-in-use'?message(error):tr(error.message),{kind:'error'});}
+      const library=root.NIJANAI.copy(UI().state.lib);
+      L().undo(library,receipt);
+      await UI().commitLibrary(library,[],false,null,{forbidBoundDeletion:root.NIJANAI.addedWorks(receipt)});
+      if(!root.TAStore.byId(library.characters,UI().state.sel.character))UI().state.sel.character=null;
+      UI().state.sel.book=null;UI().state.sel.entry=null;UI().renderStage();UI().toast(tr('已撤销这次链接导入。'),{kind:'success'});
+    }catch(error){
+      if(error.code==='work-in-use')error={code:'import-in-use',references:error.references};
+      UI().toast(error.code==='import-in-use'?message(error):tr(error.message),{kind:'error'});
+    }
   }
   function entries(session) {
     const query=session.query.trim().toLowerCase(),all=session.prepared.book.entries;

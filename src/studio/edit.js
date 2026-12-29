@@ -15,7 +15,7 @@ function syncPairSelection(s,p){
     if(s.continuing)s.continuationMessages=s.pairMessages;
     sessions().switchWriting(s,'refineProject');
     s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
-    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;
+    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;delete p.batch;
   }
   if(s.mode==='pair')ensureProject(s);
   if(!sameChoice(s.bookId,p.bookId)){s.entries=[];s.focus='';}
@@ -105,12 +105,13 @@ function createStudioEdits(ctx) {
   }
   async function requestPair(intent,previous,indices,options={}) {
     const s=data(),p=root.TAPairReviewPanel.selection(s,lib());
-    let context;
+    let context,lockTargets;
     try {
       const selected=()=>[root.TAStore.byId(lib().characters,p.cardId),root.TAStore.byId(lib().worldBooks,p.bookId)];
       const [beforeCard,beforeBook]=selected();
       const note=[previous?.request ?? p.note,options.followUpInstruction,options.clarifications?.correction,
         ...(options.clarifications?.questions || []).map(q=>q.answer)].filter(Boolean).join('\n');
+      lockTargets=root.TAWorkLocks.matching(beforeCard,beforeBook,note,p.entries);
       if(!options.retryOmitted && !options.unlocked && !await root.TAWorkLocks.preflight(beforeCard,beforeBook,note,p.entries))return;
       if(s!==data() || s.mode!=='pair' || ctx.controller || !sameChoice(beforeCard?.id,p.cardId) ||
           !sameChoice(beforeBook?.id,p.bookId))throw Error('pair.stale');
@@ -125,6 +126,7 @@ function createStudioEdits(ctx) {
         range=book.entries.filter(e=>reviewed.has(key(e.id)) && (!selected || selected.has(key(e.id)))).map(e=>e.id);
       }
       context={...root.TAPairReview.manuscripts(card,book,range,followUp,p.writeScope),...sessionGuidance(s),intent,instruction:previous?.request ?? p.note.trim(),language:document.documentElement.lang || 'en'};
+      if(previous?.batchReview && !context.writeScope)context.writeScope=prior.writeScope;
       if(prior && !root.TAPairReview.sameWriteScope(prior.writeScope,context.writeScope,previous))throw Error('pair.stale');
       if(s.writingSelections.some(row=>row.parts.length))context.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
       if(prior?.clarifications || options.clarifications)context.clarifications=options.clarifications ?? prior.clarifications;
@@ -149,8 +151,7 @@ function createStudioEdits(ctx) {
       }
     } catch(error){UI().toast(UI().t(error.message),{kind:'warning'});return;}
     const guard=options.unlocked ? {unlocked:true} : context.rewrite || context.previousProposal ? pairRevision(previous) : initialPairRevision(context);
-    const profileId=options.profileId ?? p.profileId;
-    let created;
+    const profileId=options.profileId ?? p.profileId;let created;
     const project=ensureProject(s),writingSelections=structuredClone(s.writingSelections);
     // openWork may mutate the picker in place while the provider responds.
     const origin={...s,pairSelection:structuredClone(p),writingSelections,pairMessages:[...s.pairMessages || []]};
@@ -158,6 +159,8 @@ function createStudioEdits(ctx) {
     const here=()=>s===ctx.state && s.mode==='pair' && s[sessionSlot(s)]===project &&
       sameChoice(s.pairSelection?.cardId,target.cardId) && sameChoice(s.pairSelection?.bookId,target.bookId);
     project.explicit=true;
+    if(intent==='revise' && !context.rewrite && !context.previousProposal && !options.unlocked && root.TAPairBatchPanel.wants(p,context,profileId,lockTargets))
+      return root.TAPairBatchPanel.plan(p,context,profileId,writingSelections,execute,here,persist,s);
     await execute('pair.running',async(signal,active)=>{
       const result=await root.NIJANModel.runTask('pair-review',context,{signal,profileId,writingSelections,label:'pair.title',workBatch:guard});
       if(!active())return;
@@ -405,7 +408,7 @@ function createStudioEdits(ctx) {
         const draft=root.TAStudioDrafts.onUndo(copy);
         if(draft)copy.draftRevision=draft.row.revision;
         const pending=plan?s.plans.map(p=>p===plan?copy:p):copy?[...s.plans,copy]:s.plans;
-        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending)});
+        await UI().commitLibrary(next,[],false,draft,{session:change?.prepare(next,receipt,[],pending),forbidBoundDeletion:AI().addedWorks(receipt)});
         if (copy) {
           if(plan)Object.assign(plan,copy);
           else s.plans.push(copy);

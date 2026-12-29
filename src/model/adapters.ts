@@ -308,8 +308,10 @@ namespace TAModelProviders {
       top.context_length,data.context,data.contextLength);
     const maxOutput=tokenLimit(native && data.outputTokenLimit,claude && data.max_tokens,data.max_completion_tokens,
       data.max_output_tokens,top.max_completion_tokens,top.max_output_tokens,data.outputTokenLimit,data.maxTokens,data.max_tokens);
-    const offered=data.supported_reasoning_efforts ?? reasoning.supported_efforts;
-    const recommended=str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ?? reasoning.default_effort);
+    const effort=obj(data.effort);
+    const offered=data.supported_reasoning_efforts ?? reasoning.supported_efforts ?? effort.supported_levels;
+    const recommended=str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ??
+      reasoning.default_effort ?? effort.default_level);
     return {id:native ? geminiModelId(id) : id.trim(),context,...(maxOutput ? {maxTokens:maxOutput} : {}),
       ...(claude && typeof data.display_name==='string' ? {displayName:data.display_name} : {}),
       efforts:list(offered).filter((value):value is string=>typeof value==='string' && efforts.includes(value)),
@@ -357,7 +359,7 @@ namespace TAModelProviders {
   type CacheInfo = {scene:string; enabled:boolean; estimatedPrefixTokens:number; breakpoints:number};
   interface Task {task:string; reasoningEffort:string; transportNote?:string; cacheMetadata?:CacheInfo}
   export function isLongTask(task?:string) {
-    return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore'].includes(task));
+    return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore','world-blueprint:entry-continue'].includes(task));
   }
   function piece(value:unknown):string {
     if (typeof value==='string') return value;
@@ -402,7 +404,7 @@ namespace TAModelProviders {
   function cachePlan(messages:Message[],protocol:WireProtocol,config:Config,
                      record:Pick<Task,'task'|'cacheMetadata'>,prefix?:Prefix,continuation=false) {
     const scene=continuation ? 'continuation' : record.task;
-    const reusable=['playtest','pair-review','edit','discuss','continuation','world-blueprint'].includes(scene) ||
+    const reusable=['playtest','pair-review','pair-review:plan','edit','discuss','continuation','world-blueprint','world-blueprint:entry-continue'].includes(scene) ||
       record.task.startsWith('create:') || record.task.startsWith('copilot:');
     let anchor=prefix ? 1 : -1, text=prefix?.staticPart || '';
     if (scene==='playtest') {
@@ -479,6 +481,13 @@ namespace TAModelProviders {
   export const thinkingFallback='当前模型无法使用扩展思考，已关闭思考继续。';
   export const claudeTemperature=(config:Config)=>Math.max(0,Math.min(1,config.temperature));
   const budgetTable=new Map(Object.entries({minimal:1024,low:1024,medium:2048,high:4096,xhigh:4096,max:4096}));
+  export function claudeThinking(task:string,effort:string,cap:number){
+    const budget=budgetTable.get(effort) || 0;
+    const reserve=cap>=budget+2048 ? 2048 : 1024;
+    const room=isLongTask(task) || task==='world-blueprint' || task.startsWith('world-blueprint:') || task==='pair-review:plan'
+      ? Math.floor(cap/4) : Math.max(1024,cap-reserve);
+    return cap>1024 && room>=1024 ? Math.min(budget,room) : 0;
+  }
   const geminiLiterarySafety=[
     {category:'HARM_CATEGORY_HARASSMENT',threshold:'BLOCK_ONLY_HIGH'},
     {category:'HARM_CATEGORY_HATE_SPEECH',threshold:'BLOCK_ONLY_HIGH'},
@@ -494,18 +503,26 @@ namespace TAModelProviders {
     const thinking=effort!=='none';
     const floor=task==='create:character' || task==='create:world' || task==='pair-review' || task==='extract:lore'
       ? (thinking ? 16384 : 8192)
-      : long || task==='review' || task==='linked-review' || task==='status:design' || task==='copilot:revise' ||
+      : long || task==='pair-review:plan' || task==='review' || task==='linked-review' || task==='status:design' || task==='copilot:revise' ||
         task.startsWith('organize') || task.startsWith('vision:')
         ? (thinking ? 8192 : 4096)
         : 4096;
     if(outputLimit>0)return Math.min(floor,outputLimit);
     return implicitLimit(floor,windowSize);
   }
+  export function outputLimitField(protocol:WireProtocol,config?:Pick<Config,'providerId'>){
+    if(protocol==='gemini')return 'maxOutputTokens';
+    if(protocol==='responses')return 'max_output_tokens';
+    if(protocol==='anthropic' || protocol==='cohere')return 'max_tokens';
+    // DeepSeek Chat accepts max_completion_tokens without enforcing it.
+    return config?.providerId==='deepseek'?'max_tokens':'max_completion_tokens';
+  }
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
                                 record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false,
                                 windowSize=config.contextWindow || 0):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task);
     const limit=structuredFloor(record.task,effort,outputLimit,windowSize);
+    const maxField=outputLimitField(protocol,config);
     const playtest=record.task==='playtest';
     const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
     if (protocol==='gemini') {
@@ -515,18 +532,18 @@ namespace TAModelProviders {
       return {...geminiInput(messages,playtest,prefix),
         ...(record.task && record.task!=='test' ? {safetySettings:geminiLiterarySafety.map(item=>({...item}))} : {}),
         generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
-        ...(limit?{maxOutputTokens:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
+        ...(limit?{[maxField]:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
     }
     if (protocol==='anthropic') {
       const budget=budgetTable.get(effort) || 0;
       const target=long ? 16384 : Math.max(creative ? 8192 : 4096,budget ? budget+4096 : 4096);
-      const maxTokens=Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
+      const maxTokens=record.task==='pair-review:plan' ? limit :
+        Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
         implicitLimit(target,windowSize);
-      const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),max_tokens:maxTokens,stream:true};
+      const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),[maxField]:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
-      const reserve=maxTokens>=budget+2048 ? 2048 : 1024;
-      const room=long ? Math.floor(maxTokens/4) : Math.max(1024,maxTokens-reserve);
-      if (budget && maxTokens>1024 && room>=1024) body.thinking={type:'enabled',budget_tokens:Math.min(budget,room)};
+      const tokens=claudeThinking(record.task,effort,maxTokens);
+      if (tokens) body.thinking={type:'enabled',budget_tokens:tokens};
       else {
         body.temperature=claudeTemperature(config);
         if (budget) record.transportNote=thinkingFallback;
@@ -536,7 +553,7 @@ namespace TAModelProviders {
     if (protocol==='responses') {
       return {model:config.providerId==='azure'?config.azureDeployment:config.model,
         input:openAIInput(messages,true),stream:true,store:false,
-        ...(limit ? {max_output_tokens:limit} : {}), ...(json ? {text:{format:{type:'json_object'}}} : {}),
+        ...(limit ? {[maxField]:limit} : {}), ...(json ? {text:{format:{type:'json_object'}}} : {}),
         ...(effort!=='auto' ? {reasoning:{effort}} : {})};
     }
     const body:Dict={model:config.model,messages:openAIInput(messages,false),stream:true};
@@ -548,7 +565,7 @@ namespace TAModelProviders {
       if (config.azureApiVersion==='v1') body.model=config.azureDeployment;
       else delete body.model; // Date-versioned Chat URLs already specify the deployment.
     }
-    if (limit) body[protocol==='cohere'?'max_tokens':'max_completion_tokens']=limit;
+    if (limit) body[maxField]=limit;
     if (json) body.response_format={type:'json_object'};
     if (creative) body.temperature=config.temperature;
     if (protocol==='cohere') {
@@ -577,8 +594,7 @@ namespace TAModelProviders {
         record.transportNote='接口不支持 JSON 模式，已移除此参数重试。';
         return true;
       }
-      const maxField=native?'maxOutputTokens':protocol==='responses'?'max_output_tokens':
-        protocol==='cohere'?'max_tokens':'max_completion_tokens';
+      const maxField=outputLimitField(protocol,config);
       if (Object.hasOwn(parameters,maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
         delete parameters[maxField];
         record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';

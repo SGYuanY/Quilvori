@@ -65,7 +65,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
   const targets=()=>run(()=>['[data-pair-card]','#ai-card-pick','[data-pair-book]','#ai-book-pick']
     .map(q=>document.querySelector(q)?.value));
   const closeBlueprint=async()=>{
-    await press('[data-bp=close]');await wait(()=>!document.querySelector('dialog.world-blueprint'),'close blueprint');
+    await press('[data-bp=close]');await wait(()=>!document.querySelector('.world-blueprint'),'close blueprint');
   };
   const cardPage=()=>run(()=>{TAUI.state.sel.character=0;TAUI.state.cardView='edit';TAUI.go('characters');TAUI.renderStage();});
   const seed=()=>run(async()=>{
@@ -593,9 +593,9 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
     await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await press('[data-blueprint-new]');await press('[data-bp=restore]');await ready('[data-bp=start]');
     await click('[data-bp=start]');
-    await wait(()=>!!document.querySelector('[data-bp-error],dialog.world-blueprint [role=alert]:not([hidden])'),
+    await wait(()=>!!document.querySelector('[data-bp-error],.world-blueprint [role=alert]:not([hidden])'),
       'stale source must be selected again');
-    assert.doesNotMatch(await run(()=>document.querySelector('dialog.world-blueprint').textContent),/新库同号条目/);
+    assert.doesNotMatch(await run(()=>document.querySelector('.world-blueprint').textContent),/新库同号条目/);
     assert.deepEqual(await run(()=>unexpected),[]);await closeBlueprint();
     // A world-only draft must still expose the detached cast picker without
     // requiring the author to enable an unrelated creation module.
@@ -742,7 +742,7 @@ suite('v1140-wave1',async({win,run,wait,open,click,input,file,download})=>{
       await remote('另一窗口的定稿');
       await press('[data-blueprint-new]');await ready('[data-bp-field=title]');
       await input('[data-bp-field=title]','雾港新航线');
-      await wait(()=>document.querySelector('dialog.world-blueprint [data-bp-unsaved]')?.getClientRects().length,
+      await wait(()=>document.querySelector('.world-blueprint [data-bp-unsaved]')?.getClientRects().length,
         'asynchronous checkpoint conflict inside the open dialog');
       assert.ok(await run(()=>document.querySelector('[data-bp=fork]').getClientRects().length>0));
       await press('[data-bp=close]');await press('.bp-confirm [data-bp=cancel]');

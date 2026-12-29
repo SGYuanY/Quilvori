@@ -455,8 +455,10 @@ var TAModelProviders;
             str(data.id) || str(data.name) || str(data.model);
         const context = tokenLimit(native && data.inputTokenLimit, claude && data.max_input_tokens, data.context_length, data.context_window, data.max_context_tokens, data.max_input_tokens, data.inputTokenLimit, top.context_length, data.context, data.contextLength);
         const maxOutput = tokenLimit(native && data.outputTokenLimit, claude && data.max_tokens, data.max_completion_tokens, data.max_output_tokens, top.max_completion_tokens, top.max_output_tokens, data.outputTokenLimit, data.maxTokens, data.max_tokens);
-        const offered = data.supported_reasoning_efforts ?? reasoning.supported_efforts;
-        const recommended = str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ?? reasoning.default_effort);
+        const effort = obj(data.effort);
+        const offered = data.supported_reasoning_efforts ?? reasoning.supported_efforts ?? effort.supported_levels;
+        const recommended = str(data.recommended_reasoning_effort ?? data.default_reasoning_effort ??
+            reasoning.default_effort ?? effort.default_level);
         return { id: native ? geminiModelId(id) : id.trim(), context, ...(maxOutput ? { maxTokens: maxOutput } : {}),
             ...(claude && typeof data.display_name === 'string' ? { displayName: data.display_name } : {}),
             efforts: list(offered).filter((value) => typeof value === 'string' && TAModelProviders.efforts.includes(value)),
@@ -507,7 +509,7 @@ var TAModelProviders;
     }
     TAModelProviders.catalogPage = catalogPage;
     function isLongTask(task) {
-        return !!task && (task.startsWith('create:') || ['edit', 'pair-review', 'extract:lore'].includes(task));
+        return !!task && (task.startsWith('create:') || ['edit', 'pair-review', 'extract:lore', 'world-blueprint:entry-continue'].includes(task));
     }
     TAModelProviders.isLongTask = isLongTask;
     function piece(value) {
@@ -563,7 +565,7 @@ var TAModelProviders;
     TAModelProviders.geminiInput = geminiInput;
     function cachePlan(messages, protocol, config, record, prefix, continuation = false) {
         const scene = continuation ? 'continuation' : record.task;
-        const reusable = ['playtest', 'pair-review', 'edit', 'discuss', 'continuation', 'world-blueprint'].includes(scene) ||
+        const reusable = ['playtest', 'pair-review', 'pair-review:plan', 'edit', 'discuss', 'continuation', 'world-blueprint', 'world-blueprint:entry-continue'].includes(scene) ||
             record.task.startsWith('create:') || record.task.startsWith('copilot:');
         let anchor = prefix ? 1 : -1, text = prefix?.staticPart || '';
         if (scene === 'playtest') {
@@ -655,6 +657,14 @@ var TAModelProviders;
     TAModelProviders.thinkingFallback = '当前模型无法使用扩展思考，已关闭思考继续。';
     TAModelProviders.claudeTemperature = (config) => Math.max(0, Math.min(1, config.temperature));
     const budgetTable = new Map(Object.entries({ minimal: 1024, low: 1024, medium: 2048, high: 4096, xhigh: 4096, max: 4096 }));
+    function claudeThinking(task, effort, cap) {
+        const budget = budgetTable.get(effort) || 0;
+        const reserve = cap >= budget + 2048 ? 2048 : 1024;
+        const room = isLongTask(task) || task === 'world-blueprint' || task.startsWith('world-blueprint:') || task === 'pair-review:plan'
+            ? Math.floor(cap / 4) : Math.max(1024, cap - reserve);
+        return cap > 1024 && room >= 1024 ? Math.min(budget, room) : 0;
+    }
+    TAModelProviders.claudeThinking = claudeThinking;
     const geminiLiterarySafety = [
         { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
         { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
@@ -671,7 +681,7 @@ var TAModelProviders;
         const thinking = effort !== 'none';
         const floor = task === 'create:character' || task === 'create:world' || task === 'pair-review' || task === 'extract:lore'
             ? (thinking ? 16384 : 8192)
-            : long || task === 'review' || task === 'linked-review' || task === 'status:design' || task === 'copilot:revise' ||
+            : long || task === 'pair-review:plan' || task === 'review' || task === 'linked-review' || task === 'status:design' || task === 'copilot:revise' ||
                 task.startsWith('organize') || task.startsWith('vision:')
                 ? (thinking ? 8192 : 4096)
                 : 4096;
@@ -679,9 +689,21 @@ var TAModelProviders;
             return Math.min(floor, outputLimit);
         return implicitLimit(floor, windowSize);
     }
+    function outputLimitField(protocol, config) {
+        if (protocol === 'gemini')
+            return 'maxOutputTokens';
+        if (protocol === 'responses')
+            return 'max_output_tokens';
+        if (protocol === 'anthropic' || protocol === 'cohere')
+            return 'max_tokens';
+        // DeepSeek Chat accepts max_completion_tokens without enforcing it.
+        return config?.providerId === 'deepseek' ? 'max_tokens' : 'max_completion_tokens';
+    }
+    TAModelProviders.outputLimitField = outputLimitField;
     function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0) {
         const effort = record.reasoningEffort, long = isLongTask(record.task);
         const limit = structuredFloor(record.task, effort, outputLimit, windowSize);
+        const maxField = outputLimitField(protocol, config);
         const playtest = record.task === 'playtest';
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
         if (protocol === 'gemini') {
@@ -693,19 +715,19 @@ var TAModelProviders;
             return { ...geminiInput(messages, playtest, prefix),
                 ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety.map(item => ({ ...item })) } : {}),
                 generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
-                    ...(limit ? { maxOutputTokens: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
+                    ...(limit ? { [maxField]: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
         }
         if (protocol === 'anthropic') {
             const budget = budgetTable.get(effort) || 0;
             const target = long ? 16384 : Math.max(creative ? 8192 : 4096, budget ? budget + 4096 : 4096);
-            const maxTokens = Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
-                implicitLimit(target, windowSize);
-            const body = { model: config.model, ...anthropicInput(messages, playtest, plan), max_tokens: maxTokens, stream: true };
+            const maxTokens = record.task === 'pair-review:plan' ? limit :
+                Number.isSafeInteger(outputLimit) && outputLimit > 0 ? Math.min(long ? 65536 : target, outputLimit) :
+                    implicitLimit(target, windowSize);
+            const body = { model: config.model, ...anthropicInput(messages, playtest, plan), [maxField]: maxTokens, stream: true };
             // Reserve at least 75% of a long Claude completion for the structured response.
-            const reserve = maxTokens >= budget + 2048 ? 2048 : 1024;
-            const room = long ? Math.floor(maxTokens / 4) : Math.max(1024, maxTokens - reserve);
-            if (budget && maxTokens > 1024 && room >= 1024)
-                body.thinking = { type: 'enabled', budget_tokens: Math.min(budget, room) };
+            const tokens = claudeThinking(record.task, effort, maxTokens);
+            if (tokens)
+                body.thinking = { type: 'enabled', budget_tokens: tokens };
             else {
                 body.temperature = TAModelProviders.claudeTemperature(config);
                 if (budget)
@@ -716,7 +738,7 @@ var TAModelProviders;
         if (protocol === 'responses') {
             return { model: config.providerId === 'azure' ? config.azureDeployment : config.model,
                 input: openAIInput(messages, true), stream: true, store: false,
-                ...(limit ? { max_output_tokens: limit } : {}), ...(json ? { text: { format: { type: 'json_object' } } } : {}),
+                ...(limit ? { [maxField]: limit } : {}), ...(json ? { text: { format: { type: 'json_object' } } } : {}),
                 ...(effort !== 'auto' ? { reasoning: { effort } } : {}) };
         }
         const body = { model: config.model, messages: openAIInput(messages, false), stream: true };
@@ -732,7 +754,7 @@ var TAModelProviders;
                 delete body.model; // Date-versioned Chat URLs already specify the deployment.
         }
         if (limit)
-            body[protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens'] = limit;
+            body[maxField] = limit;
         if (json)
             body.response_format = { type: 'json_object' };
         if (creative)
@@ -766,8 +788,7 @@ var TAModelProviders;
                 record.transportNote = '接口不支持 JSON 模式，已移除此参数重试。';
                 return true;
             }
-            const maxField = native ? 'maxOutputTokens' : protocol === 'responses' ? 'max_output_tokens' :
-                protocol === 'cohere' ? 'max_tokens' : 'max_completion_tokens';
+            const maxField = outputLimitField(protocol, config);
             if (Object.hasOwn(parameters, maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
                 delete parameters[maxField];
                 record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
@@ -1475,6 +1496,7 @@ var TAModelProviders;
         }
         return Math.ceil(units);
     }
+    TAModelProviders.estimatePayload = estimatePayload;
     // Only replace native image blocks, never a similar-looking string in
     // authored text. The wire object and the payload sent to the provider stay intact.
     function estimateInput({ body, payload, protocol }) {
@@ -1513,14 +1535,62 @@ var TAModelProviders;
         return estimatePayload(envelope) + count * 1600;
     }
     const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+    const scopedTask = (task) => task.startsWith('first-card:') || task.startsWith('world-blueprint:') || task === 'pair-review:plan';
+    function effortReserve(task, effort) {
+        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
+        const tokens = Object.hasOwn(reserves, effort) ? reserves[effort] : scopedTask(task) ? 1024 : 512;
+        return task === 'test' ? Math.min(tokens, 512) : tokens;
+    }
+    TAModelProviders.planningFloor = 2048;
+    function textTarget(cap, thinking) {
+        return Math.max(1, Math.floor((cap - Math.min(thinking, Math.floor(cap / 2))) * .65));
+    }
+    TAModelProviders.textTarget = textTarget;
+    // This estimates the target *text*, not the wire completion cap. Keep the
+    // actual cap for preflight, including the provider's reasoning allowance.
+    function safeOutputBudget(request) {
+        const { task = '', protocol, config, capabilities } = request;
+        const manual = positive(config?.maxOutputTokens), model = positive(capabilities?.maxTokens);
+        const limit = manual || model || 16384, observed = positive(request.observedOutputCap);
+        const source = observed && observed < limit ? 'observed' :
+            manual ? 'manual' : model ? 'model' : 'conservative';
+        const effectiveMaxOutput = Math.min(limit, observed || Infinity);
+        const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
+        const thinkingReserve = protocol === 'anthropic' ? TAModelProviders.claudeThinking(task, effort, effectiveMaxOutput) :
+            Math.min(effortReserve(task, effort), Math.floor(effectiveMaxOutput / 2));
+        const headroom = Math.max(1, effectiveMaxOutput - thinkingReserve);
+        const safeOutputTokens = Math.min(headroom, Math.max(TAModelProviders.planningFloor, textTarget(effectiveMaxOutput, thinkingReserve)));
+        return { effectiveMaxOutput, thinkingReserve, safeOutputTokens, source };
+    }
+    TAModelProviders.safeOutputBudget = safeOutputBudget;
     function outlineBatch(count, unknown = false) {
         return unknown ? Math.min(count, 3) : Math.floor(count / 2);
     }
     TAModelProviders.outlineBatch = outlineBatch;
+    const outlineTextTokens = (count) => 640 * Math.min(12, count);
+    function outlineAllowance(count) { return 512 + outlineTextTokens(count); }
+    TAModelProviders.outlineAllowance = outlineAllowance;
+    function fitsOutlineOutput(count, budget) {
+        const { effectiveMaxOutput, thinkingReserve, safeOutputTokens } = budget;
+        // The adapter clamps a single slot to the gateway cap. The complete
+        // serialized request still has to pass the context check independently.
+        if (count === 1)
+            return effectiveMaxOutput >= 1024;
+        return outlineAllowance(count) <= effectiveMaxOutput &&
+            outlineTextTokens(count) <= Math.min(safeOutputTokens, effectiveMaxOutput - thinkingReserve);
+    }
+    TAModelProviders.fitsOutlineOutput = fitsOutlineOutput;
     function fewerPriorEntries(entries) {
         return entries.slice(Math.ceil(entries.length / 2));
     }
     TAModelProviders.fewerPriorEntries = fewerPriorEntries;
+    function smallerEntryLimit(report) {
+        if (report.fits || report.remainingTokens === null || report.remainingTokens >= 0)
+            return;
+        const limit = report.reservedTokens + report.remainingTokens;
+        return limit >= 4096 && limit - report.thinkingTokens >= 2048 ? limit : undefined;
+    }
+    TAModelProviders.smallerEntryLimit = smallerEntryLimit;
     function checkRequestBudget(request) {
         const { body, protocol, task = '', config, capabilities = {}, measuredInputTokens, previousOutputCap } = request;
         const measured = Number.isSafeInteger(measuredInputTokens) && Number(measuredInputTokens) >= 0;
@@ -1530,15 +1600,13 @@ var TAModelProviders;
         const generation = body.generationConfig;
         const outputCap = positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
             body.max_completion_tokens ?? body.max_tokens);
-        const scoped = task.startsWith('first-card:') || task.startsWith('world-blueprint:');
+        const scoped = scopedTask(task);
         const outputCapOmitted = !outputCap && (scoped || !!previousOutputCap);
         const effort = request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
-        const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
-        const effortReserve = reserves[effort] ?? (scoped ? 1024 : 512);
         const thinking = protocol === 'anthropic' ? positive(body.thinking?.budget_tokens) :
-            task === 'test' ? Math.min(effortReserve, 512) : effortReserve;
-        const minimum = task === 'first-card:draft' || task === 'world-blueprint:entry' ? 4096 :
-            task === 'first-card:brief' || task === 'world-blueprint:outline' ? 1536 : task === 'test' ? 256 : 1024;
+            effortReserve(task, effort);
+        const minimum = ['first-card:draft', 'world-blueprint:entry', 'world-blueprint:entry-continue'].includes(task) ? 4096 :
+            ['first-card:brief', 'world-blueprint:outline', 'pair-review:plan'].includes(task) ? 1536 : task === 'test' ? 256 : 1024;
         // A provider's explicit completion cap covers reasoning too. After a
         // downgrade keep at least the original allowance and the task minimum.
         const reservedTokens = outputCap || Math.max(positive(previousOutputCap), minimum + thinking);
@@ -1574,6 +1642,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ["手动设置","Manual setting","手動設定","Вручную","수동 설정","กำหนดเอง"],
+    ["接口目录上报","Model catalog","モデル一覧の報告値","Каталог моделей","모델 목록 보고값","ข้อมูลจากรายการโมเดล"],
+    ["本会话实测上限","Observed this session","今回の実測上限","Предел за сеанс","이번 세션 실측 상한","ขีดจำกัดที่พบในเซสชันนี้"],
+    ["本会话截断估算（无用量）","Estimated truncation point this session (usage unavailable)","このセッションの打ち切り推定値（使用量不明）","Оценка обрыва за сеанс (нет данных о расходе)","이번 세션의 잘림 추정치(사용량 없음)","ค่าประมาณการตัดคำตอบในเซสชันนี้ (ไม่มีข้อมูลการใช้งาน)"],
+    ["保守默认值","Conservative default","安全側の既定値","Запасное значение","보수적인 기본값","ค่าเริ่มต้นแบบเผื่อไว้"],
+    ["创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。","For long cards, choose a model with a large context window, long outputs and reliable batch continuation.","長いカードには、広いコンテキストと長い出力に対応し、分割して書き継げるモデルを選んでください。","Для больших карточек выбирайте модель с широким контекстом, длинными ответами и поддержкой поэтапной генерации.","긴 카드는 문맥 창과 출력 한도가 크고 나누어 이어 쓰기에 적합한 모델을 선택하세요.","สำหรับการ์ดยาว ให้เลือกรุ่นที่มีหน้าต่างบริบทกว้าง ตอบได้ยาว และเขียนต่อเป็นชุดได้"],
     ['模型窗口未知，请减少资料或填写模型窗口后重试。','Window size unknown. Reduce the input or set the model window and try again.','ウィンドウの大きさが不明です。資料を減らすか、サイズを設定して再試行してください。','Размер окна неизвестен. Сократите материалы или укажите размер окна и повторите запрос.','창 크기를 알 수 없습니다. 자료를 줄이거나 모델 창 크기를 설정한 후 다시 시도하세요.','ไม่ทราบขนาดหน้าต่าง โปรดลดข้อมูลหรือกำหนดขนาดหน้าต่างโมเดลแล้วลองอีกครั้ง'],
     ['整理首卡想法','Plan my first card','最初のカードの構想を整理','Замысел первой карточки','첫 카드 구상 정리','วางแผนการ์ดใบแรก'],
     ['写首卡草稿','Draft my first card','最初のカードを下書き','Черновик первой карточки','첫 카드 초안 쓰기','ร่างการ์ดใบแรก'],
@@ -1634,6 +1708,9 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];
   const templates={
+    'model.batchBudget':row(["生效输出上限 {limit} Token（{source}）· 思考预留 {thinking} · 单批安全正文预算 {safe} Token","Output limit {limit} tokens ({source}) · Reasoning reserve {thinking} · Safe text budget per batch {safe} tokens","出力上限 {limit} トークン（{source}）· 推論用 {thinking} · 1 回の安全な本文予算 {safe} トークン","Лимит вывода {limit} токенов ({source}) · Резерв на рассуждения {thinking} · Бюджет текста на этап {safe} токенов","출력 상한 {limit} 토큰({source}) · 추론 예비량 {thinking} · 배치당 안전 본문 예산 {safe} 토큰","ขีดจำกัดเอาต์พุต {limit} โทเคน ({source}) · สำรองสำหรับการคิด {thinking} · งบข้อความต่อชุด {safe} โทเคน"]),
+    'model.estimatedPeak':row(["约 {count} Token。仅用于规划分批，不限制实际请求上限。","About {count} tokens. Used only for batch planning. The request limit stays unchanged.","約 {count} トークン。分割の目安で、リクエスト上限は変わりません。","Около {count} токенов. Только для планирования этапов. Лимит запросов не меняется.","약 {count}토큰. 분할 계획에만 사용하며 요청 한도는 바뀌지 않습니다.","ประมาณ {count} โทเคน ใช้วางแผนการแบ่งชุดเท่านั้น ขีดจำกัดคำขอยังคงเดิม"]),
+    'model.observedPeak':row(["本会话截断峰值为 {count} Token。仅在内存中保留，更换模型、地址或手动上限后重置。","Truncation peak this session · {count} tokens. Kept in memory only and reset when the model, endpoint or manual limit changes.","今回の切り詰め時の最大値は {count} トークンです。メモリ上のみに保持し、モデル・接続先・手動上限の変更で消去します。","Максимум при обрыве за сеанс · {count} токенов. Хранится только в памяти и сбрасывается при смене модели, адреса или ручного лимита.","이번 세션에서 잘린 최대 출력은 {count} 토큰입니다. 메모리에만 유지되며 모델, 주소 또는 수동 한도 변경 시 초기화됩니다.","ค่าสูงสุดเมื่อคำตอบถูกตัดในเซสชันนี้คือ {count} โทเคน เก็บในหน่วยความจำเท่านั้นและรีเซ็ตเมื่อเปลี่ยนโมเดล ที่อยู่ หรือขีดจำกัดที่ตั้งเอง"]),
     'model.inputTokens':row(['输入 {count} Token','Input {count} tokens','入力 {count} トークン','Ввод {count} токенов','입력 {count}토큰','อินพุต {count} โทเคน']),
     'model.cachedInputTokens':row(['命中缓存 {count} Token','Cache hit {count} tokens','キャッシュヒット {count} トークン','Из кеша {count} токенов','캐시 적중 {count}토큰','อ่านจากแคช {count} โทเคน']),
     'model.cacheWriteTokens':row(['写入缓存 {count} Token','Cache write {count} tokens','キャッシュ書き込み {count} トークン','Запись в кеш {count} токенов','캐시 쓰기 {count}토큰','เขียนลงแคช {count} โทเคน']),
@@ -1884,6 +1961,23 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
         tr('推荐推理强度')+' · '+(info.recommended || unknown),
       ].join('  |  ');
+      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutput(profileId);
+      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',estimated:'本会话截断估算（无用量）',conservative:'保守默认值'};
+      const line=document.createElement('span');
+      line.dataset.modelBudget=budget.source;
+      const hard=budget.source==='estimated'?api.outputBudget('pair-review',profileId,{measuredOnly:true}):budget;
+      line.textContent=tr('model.batchBudget',{limit:hard.effectiveMaxOutput,source:tr(sources[hard.source]),
+        thinking:hard.thinkingReserve,safe:Math.min(budget.safeOutputTokens,hard.effectiveMaxOutput-hard.thinkingReserve)});
+      const infoPanel=field('model-info');
+      infoPanel.append(document.createElement('br'),line);
+      if(observed.tokens){
+        const peak=document.createElement('span');peak.dataset.modelObserved='';
+        peak.textContent=observed.kind==='estimated'
+          ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
+          : tr('model.observedPeak',{count:observed.measured});
+        infoPanel.append(document.createElement('br'),peak);
+      }
+      infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));
       const reasoningHelp = {
         gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
         anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',

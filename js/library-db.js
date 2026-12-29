@@ -770,6 +770,23 @@
           source.onsuccess=()=>{if (source.result?.entity!==options.restore.entity) abort(conflict());};
         }
         function finish(previous) {
+          // Another window may have bound a file after preflight. Keep both ID
+          // spellings and every write (including the inverse) in this transaction.
+          try {
+            const keys=(options.forbidBoundDeletion ?? []).flatMap(({kind,id})=>bindingKeys(bindingStores[kind],id));
+            let left=keys.length;
+            if(!left)return write(previous);
+            for(const key of keys){
+              const binding=control.get(key);
+              binding.onsuccess=()=>{
+                if(binding.result!==undefined)
+                  return abort(Object.assign(Error('新增内容已有后续引用，请先解除关联再撤销。'),{code:'work-in-use'}));
+                if(!--left)write(previous);
+              };
+            }
+          } catch(error){abort(error);}
+        }
+        function write(previous) {
           try {
             if (guard && !guard()) { abort(conflict());return; }
             if (options.undo==='discard') {control.delete(undoKey);control.delete(checkpointKey);}
@@ -997,7 +1014,7 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation,session)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation,session,forbidBoundDeletion)=>{
       if (locked) throw new Error('请先恢复资料库。');
       const trash=store.trashChange(trashMutation);
       if(trash && (replacement || transfer?.mode==='replace') || session && (replacement || transfer))throw conflict();
@@ -1013,7 +1030,7 @@
         const identity=fileBinding?.next?await fileIdentity(fileBinding.kind ?? 'worldBooks',fileBinding.next):null;
         if(replacement || transfer?.mode==='replace')await root.TARestorePoints?.beforeChange();
         await persist(batch,{guard,undo:trash?.add || replacement || transfer?.mode==='replace'?'current':'keep',
-          snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,session,
+          snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,session,forbidBoundDeletion,
           identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
         if(transfer)clearEpoch=transfer.epoch;
       });

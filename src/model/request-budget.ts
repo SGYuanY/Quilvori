@@ -7,7 +7,7 @@ namespace TAModelProviders {
     reasoningEffort?:string; measuredInputTokens?:number; previousOutputCap?:number;
   };
   // TAContext.balanced, also available in the provider-only VM.
-  function estimatePayload(payload:string) {
+  export function estimatePayload(payload:string) {
     let units=0;
     for(const ch of payload){
       if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u.test(ch))units+=1.4;
@@ -48,11 +48,55 @@ namespace TAModelProviders {
     return estimatePayload(envelope)+count*1600;
   }
   const positive=(value:unknown)=>typeof value==='number' && Number.isSafeInteger(value) && value>0 ? value : 0;
+  const scopedTask=(task:string)=>task.startsWith('first-card:') || task.startsWith('world-blueprint:') || task==='pair-review:plan';
+  function effortReserve(task:string,effort:string){
+    const reserves:Record<string,number>={none:0,minimal:256,low:512,medium:2048,high:4096,xhigh:8192,max:8192};
+    const tokens=Object.hasOwn(reserves,effort) ? reserves[effort]! : scopedTask(task) ? 1024 : 512;
+    return task==='test' ? Math.min(tokens,512) : tokens;
+  }
+  type OutputBudgetRequest=Pick<BudgetRequest,'task'|'protocol'|'config'|'capabilities'|'reasoningEffort'> & {observedOutputCap?:number};
+  export const planningFloor=2048;
+  export function textTarget(cap:number,thinking:number){
+    return Math.max(1,Math.floor((cap-Math.min(thinking,Math.floor(cap/2)))*.65));
+  }
+  // This estimates the target *text*, not the wire completion cap. Keep the
+  // actual cap for preflight, including the provider's reasoning allowance.
+  export function safeOutputBudget(request:OutputBudgetRequest){
+    const {task='',protocol,config,capabilities}=request;
+    const manual=positive(config?.maxOutputTokens),model=positive(capabilities?.maxTokens);
+    const limit=manual || model || 16384,observed=positive(request.observedOutputCap);
+    const source:'observed'|'manual'|'model'|'conservative'=observed && observed<limit ? 'observed' :
+      manual ? 'manual' : model ? 'model' : 'conservative';
+    const effectiveMaxOutput=Math.min(limit,observed || Infinity);
+    const effort=request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
+    const thinkingReserve=protocol==='anthropic' ? claudeThinking(task,effort,effectiveMaxOutput) :
+      Math.min(effortReserve(task,effort),Math.floor(effectiveMaxOutput/2));
+    const headroom=Math.max(1,effectiveMaxOutput-thinkingReserve);
+    const safeOutputTokens=Math.min(headroom,Math.max(planningFloor,textTarget(effectiveMaxOutput,thinkingReserve)));
+    return {effectiveMaxOutput,thinkingReserve,safeOutputTokens,source};
+  }
   export function outlineBatch(count:number,unknown=false){
     return unknown ? Math.min(count,3) : Math.floor(count/2);
   }
+  const outlineTextTokens=(count:number)=>640*Math.min(12,count);
+  export function outlineAllowance(count:number){return 512+outlineTextTokens(count);}
+  export function fitsOutlineOutput(count:number,budget:Pick<ReturnType<typeof safeOutputBudget>,
+      'effectiveMaxOutput'|'thinkingReserve'|'safeOutputTokens'>){
+    const {effectiveMaxOutput,thinkingReserve,safeOutputTokens}=budget;
+    // The adapter clamps a single slot to the gateway cap. The complete
+    // serialized request still has to pass the context check independently.
+    if(count===1)return effectiveMaxOutput>=1024;
+    return outlineAllowance(count)<=effectiveMaxOutput &&
+      outlineTextTokens(count)<=Math.min(safeOutputTokens,effectiveMaxOutput-thinkingReserve);
+  }
   export function fewerPriorEntries<T>(entries:T[]){
     return entries.slice(Math.ceil(entries.length/2));
+  }
+  type EntryReport=Pick<ReturnType<typeof checkRequestBudget>,'reservedTokens'|'remainingTokens'|'fits'|'thinkingTokens'>;
+  export function smallerEntryLimit(report:EntryReport){
+    if(report.fits || report.remainingTokens===null || report.remainingTokens>=0)return;
+    const limit=report.reservedTokens+report.remainingTokens;
+    return limit>=4096 && limit-report.thinkingTokens>=2048 ? limit : undefined;
   }
   export function checkRequestBudget(request:BudgetRequest){
     const {body,protocol,task='',config,capabilities={},measuredInputTokens,previousOutputCap}=request;
@@ -63,15 +107,13 @@ namespace TAModelProviders {
     const generation=body.generationConfig as Record<string,unknown>|undefined;
     const outputCap=positive(generation?.maxOutputTokens ?? body.maxOutputTokens ?? body.max_output_tokens ??
       body.max_completion_tokens ?? body.max_tokens);
-    const scoped=task.startsWith('first-card:') || task.startsWith('world-blueprint:');
+    const scoped=scopedTask(task);
     const outputCapOmitted=!outputCap && (scoped || !!previousOutputCap);
     const effort=request.reasoningEffort ?? config?.reasoningEffort ?? 'auto';
-    const reserves:Record<string,number>={none:0,minimal:256,low:512,medium:2048,high:4096,xhigh:8192,max:8192};
-    const effortReserve=reserves[effort] ?? (scoped ? 1024 : 512);
     const thinking=protocol==='anthropic' ? positive((body.thinking as Record<string,unknown>)?.budget_tokens) :
-      task==='test' ? Math.min(effortReserve,512) : effortReserve;
-    const minimum=task==='first-card:draft' || task==='world-blueprint:entry' ? 4096 :
-      task==='first-card:brief' || task==='world-blueprint:outline' ? 1536 : task==='test' ? 256 : 1024;
+      effortReserve(task,effort);
+    const minimum=['first-card:draft','world-blueprint:entry','world-blueprint:entry-continue'].includes(task) ? 4096 :
+      ['first-card:brief','world-blueprint:outline','pair-review:plan'].includes(task) ? 1536 : task==='test' ? 256 : 1024;
     // A provider's explicit completion cap covers reasoning too. After a
     // downgrade keep at least the original allowance and the task minimum.
     const reservedTokens=outputCap || Math.max(positive(previousOutputCap),minimum+thinking);

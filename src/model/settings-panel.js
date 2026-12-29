@@ -238,6 +238,23 @@
         tr('支持的推理强度')+' · '+(info.efforts.join(', ') || unknown),
         tr('推荐推理强度')+' · '+(info.recommended || unknown),
       ].join('  |  ');
+      const budget=api.outputBudget('pair-review',profileId),observed=api.observedOutput(profileId);
+      const sources={manual:'手动设置',model:'接口目录上报',observed:'本会话实测上限',estimated:'本会话截断估算（无用量）',conservative:'保守默认值'};
+      const line=document.createElement('span');
+      line.dataset.modelBudget=budget.source;
+      const hard=budget.source==='estimated'?api.outputBudget('pair-review',profileId,{measuredOnly:true}):budget;
+      line.textContent=tr('model.batchBudget',{limit:hard.effectiveMaxOutput,source:tr(sources[hard.source]),
+        thinking:hard.thinkingReserve,safe:Math.min(budget.safeOutputTokens,hard.effectiveMaxOutput-hard.thinkingReserve)});
+      const infoPanel=field('model-info');
+      infoPanel.append(document.createElement('br'),line);
+      if(observed.tokens){
+        const peak=document.createElement('span');peak.dataset.modelObserved='';
+        peak.textContent=observed.kind==='estimated'
+          ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
+          : tr('model.observedPeak',{count:observed.measured});
+        infoPanel.append(document.createElement('br'),peak);
+      }
+      infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));
       const reasoningHelp = {
         gemini:'模型提供的思考摘要可在 AI 创作的任务记录中查看。可用推理档位取决于 Gemini 模型。',
         anthropic:'Claude 按所选强度分配思考预算。选择跟随模型或关闭时，不启用扩展思考。',

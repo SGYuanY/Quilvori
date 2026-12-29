@@ -320,11 +320,12 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
     await run(()=>TAWorldBlueprintPanel.setTestEnabled(true));
     await run(()=>{NIJANStudio.selectKit();TAUI.go('studio');});
     await pinFirstPassage(2);
-    const bp=key=>'dialog.world-blueprint [data-bp="'+key+'"]';
+    const bp=key=>'.world-blueprint [data-bp="'+key+'"]';
     const field=key=>'[data-bp-field="'+key+'"]';
     const row=i=>'.bp-table > .bp-row:nth-child('+i+') ';
     const item=i=>'.bp-queue-item:nth-of-type('+i+') ';
     await press('[data-blueprint-new]');await choose(field('sourceBookId'),0);await press(bp('extract'));
+    await press('[data-bp-view=advanced]');
     await input(field('title'),'航海志');await press('[data-bp-ref="0"]');
     assert.equal(await run(()=>document.querySelector('[data-bp-ref-mode="0"]').value),'verbatim');
     await press(bp('manual'));await choose(row(1)+field('source'),'inherit');
@@ -358,7 +359,7 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
       })];
     });
     assert.deepEqual(outputs,['首段入选。',[true,true,['清晨'],0,1],[false,false,['清晨'],1,1]]);
-    await press(bp('finish'));await wait(()=>!document.querySelector('dialog.world-blueprint'),'blueprint finished');
+    await press(bp('finish'));await wait(()=>!document.querySelector('.world-blueprint'),'blueprint finished');
     console.log('Q30–Q32 both copies preserved NOT ANY and the outlet. Explicit conditions reached ST. The excluded paragraph stayed out.');
 
     // Q29. Keep real preflight and queue code; replace only the network.
@@ -385,7 +386,7 @@ suite('v1140-wave2',async({win,open,run,wait,click,input,file,download})=>{
     assert.deepEqual(await states(),['error','done','done','done','done']);
     await press(item(1)+'[data-bp=rewrite]');await ready(bp('check'));
     assert.deepEqual(await states(),Array(5).fill('done'));assert.equal(await run(()=>calls.length),5);
-    await press(bp('close'));await wait(()=>!document.querySelector('dialog.world-blueprint'),'closed queue');
+    await press(bp('close'));await wait(()=>!document.querySelector('.world-blueprint'),'closed queue');
     console.log('Q29 local preflight stopped before any request, then the batch resumed and the first row retried.');
 
     // Q34/Q35. A semantic preview cannot be committed with the longer old

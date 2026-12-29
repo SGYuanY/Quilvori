@@ -235,9 +235,11 @@
       'preset:adapt':['adaptedContent','summary'],
       'world-blueprint:outline':['rows'],
       'world-blueprint:entry':['content'],
+      'world-blueprint:entry-continue':['continuation','done'],
       'copilot:clarify':['understanding','scopeNote'],
       'copilot:revise':['summary','suggestions'],
       'pair-review':context?.intent==='clarify'?['understanding','scopeNote']:['summary','suggestions'],
+      'pair-review:plan':['summary','groups'],
       'verbatim-patch':['patches','summary'],
       'vision:card':['description','personality','tags'],
       'vision:prompt':['positivePrompt','negativePrompt','styleNotes','appearanceAnchors'],
@@ -262,7 +264,7 @@
       return {result:draft,ignored:[...ignored]};
     }
     const preserve=new Set();
-    if(['pair-review','copilot:revise','preset:adapt','verbatim-patch'].includes(task))preserve.add('summary');
+    if(['pair-review','pair-review:plan','copilot:revise','preset:adapt','verbatim-patch'].includes(task))preserve.add('summary');
     if(task==='preset:adapt')preserve.add('notes');
     value=withoutNotes(value,task,ignored,preserve);
     if(task==='edit' && Array.isArray(value.changes)){
@@ -282,7 +284,7 @@
           if(!object(item))return item;
           const next={...item};
           if(Array.isArray(item.changes))next.changes=item.changes.map(ch=>
-            object(ch) && typeof ch.field==='string' ? {...ch,value:normalizeArrayField(ch.field,ch.value)} : ch);
+            object(ch) && typeof ch.field==='string' && own(ch,'value') ? {...ch,value:normalizeArrayField(ch.field,ch.value)} : ch);
           if(Array.isArray(item.addEntries))next.addEntries=item.addEntries.map(entry=>{
             if(!object(entry))return entry;
             const copyEntry={...entry};
@@ -310,7 +312,7 @@
       if(draft.notes===undefined)draft.notes='';
       value=draft;
     } else if(task==='world-blueprint:outline' && Array.isArray(value.rows)){
-      value={...value,rows:value.rows.map(row=>{
+      value={...value,rows:value.rows.map((row,index)=>{
         if(!object(row))return row;
         const draft=withoutNotes(row,'world-blueprint:outline',ignored,new Set(['comment','summary']));
         if(draft.keys===undefined)draft.keys=[];
@@ -319,7 +321,7 @@
         for(const numKey of ['depth','order']){
           if(typeof draft[numKey]==='string' && /^-?\d+$/.test(draft[numKey].trim()))draft[numKey]=Number(draft[numKey].trim());
         }
-        return draft;
+        return root.TAWorldBlueprint.outlineRow(draft,index,context,ignored);
       })};
     } else if(task==='verbatim-patch'){
       const draft={...value};
@@ -521,12 +523,30 @@
     }
     return report(moduleError && !Object.keys(results).length?'model-error':undefined);
   }
+  function recoveredOutline(rows,context,partial){
+    const current=context?.current;
+    if(!Array.isArray(rows) || !Number.isSafeInteger(current?.count) || rows.length>current.count)
+      fail('本次输出已无法继续补全。');
+    const input=partial ? {...context,current:{...current,count:rows.length}} : context;
+    const {result}=normalizeTask('world-blueprint:outline',{rows},input);
+    return root.NIJANAI.validate('world-blueprint:outline',result,input);
+  }
   function salvage(record){
     const {task,output,recovery}=record;
-    if(!recovery || !['create:world','create:character','pair-review','edit'].includes(task))return null;
+    if(!recovery || !['create:world','create:character','pair-review','edit','world-blueprint:outline',
+        'world-blueprint:entry','world-blueprint:entry-continue'].includes(task))return null;
     try {
       const {payload,discarded,incompleteField}=root.TAJsonRecovery.inspect(task,output);
       if(!payload)return null;
+      if(task==='world-blueprint:outline'){
+        const result=recoveredOutline(payload.rows,recovery.context,true);
+        return {result,count:result.rows.length,discarded:recovery.discarded ?? discarded};
+      }
+      if(task==='world-blueprint:entry' || task==='world-blueprint:entry-continue'){
+        const content=task==='world-blueprint:entry'?payload.content:recovery.partialContent;
+        const result=root.NIJANAI.validate('world-blueprint:entry',{content});
+        return {result,count:1,partialContent:result.content,discarded:recovery.discarded ?? discarded};
+      }
       // Validate the extracted subset through the same business rules as a complete reply.
       const result=task==='pair-review' || task==='edit' ? root.NIJANAI.validate(task,payload,recovery.context) :
         collect(payload,task,recovery.context).results[task.slice(7)];
@@ -548,6 +568,15 @@
     const part=salvage(record);
     if(!part)return null;
     const {result:base,count}=part;
+    if(task==='world-blueprint:outline'){
+      const {offset=0,count:total}=context.current;
+      if(count>=total)return null;
+      return {base,count,original:context,input:{...context,current:{...context.current,offset:offset+count,count:total-count},
+        completedSlots:base.rows.map((_,i)=>offset+i+1)}};
+    }
+    if(task==='world-blueprint:entry' || task==='world-blueprint:entry-continue'){
+      return {task:'world-blueprint:entry-continue',base,count,input:root.TAWorldBlueprint.continuationInput(context,base.content)};
+    }
     let index,contract;
     if(task==='create:world'){
       index=base.world.entries.map(entry=>entry.comment);
@@ -669,9 +698,18 @@
       }
     }
   }
-  function mergeContinued(task,base,delta,context={}){
+  function mergeContinued(task,base,delta,context={},partial=false){
     if(!object(delta))fail('本次输出已无法继续补全。');
     checkControl(delta);
+    if(task==='world-blueprint:outline'){
+      const {result}=normalizeTask(task,delta,{...context,current:{...context.current,
+        offset:(context.current.offset ?? 0)+base.rows.length}});
+      if(!object(result) || Object.keys(result).length!==1 || !Array.isArray(result.rows))
+        fail('本次输出已无法继续补全。');
+      return recoveredOutline([...base.rows,...result.rows],context,partial);
+    }
+    if(task==='world-blueprint:entry-continue' || task==='world-blueprint:entry')
+      return root.TAWorldBlueprint.mergeContinuation(base.content,delta);
     if(task==='create:world'){
       const extra=world(delta?.world,base.world.name);
       const entries=appendUnique(base.world.entries,extra.entries,e=>typeof e.comment==='string' ? e.comment.trim().toLowerCase() : undefined);

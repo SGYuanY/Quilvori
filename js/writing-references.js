@@ -766,11 +766,28 @@
     function pinText(row) {
         return priority(row) === 'verbatim-patch' && row.patchedText !== undefined ? row.patchedText : pinSource(row);
     }
+    // Both the initial note and later cross-document masking can put a marker
+    // across the excerpt boundary. Cut before that marker, not inside it.
+    function trimPinSummary(value, limit = 200) {
+        if (value.length > limit)
+            for (const match of value.matchAll(/\[\[QV_PIN:\d+\]\]/g)) {
+                if (match.index >= limit)
+                    break;
+                if (match.index + match[0].length > limit) {
+                    limit = match.index;
+                    break;
+                }
+            }
+        return value.slice(0, limit).replace(/[\ud800-\udbff]$/u, '');
+    }
     function pinSummary(body, note = '') {
         // Include the author's anchor first. Never give the generator the whole
         // passage even for short excerpts, and never split a surrogate pair.
-        const sample = body.slice(0, Math.min(180, Math.floor(body.length / 2))).replace(/\s+/gu, ' ').trim();
-        return [note.trim(), sample].filter(Boolean).join(' · ').slice(0, 200).replace(/[\ud800-\udbff]$/u, '');
+        const visible = body.replace(/\s+/gu, ' ').trim(), chars = Array.from(visible);
+        const end = chars.slice(0, Math.min(180, Math.floor(chars.length / 2))).join('').length;
+        const sample = trimPinSummary(visible, end).trim();
+        const summary = trimPinSummary([note.trim(), sample].filter(Boolean).join(' · '));
+        return visible && summary.replace(/\s+/gu, ' ').includes(visible) ? sample : summary;
     }
     const ai = () => globalThis.NIJANAI;
     // Reject broad edits, ambiguously quoted text and overlapping ranges. A
@@ -829,7 +846,7 @@
         return body + source.slice(start);
     }
     Object.assign(globalThis, { TAWritingReferences: { limits, parse, valid, fromText, editorSource, categoryOf, select, recommend, roleHints, reselect, matchingParts, matchesSelection,
-            priority, isPin, validOptions, replaceNames, scanOldNames, pinParts, pinSource, pinText, pinSummary, validatePatches, applyPatches } });
+            priority, isPin, validOptions, replaceNames, scanOldNames, pinParts, pinSource, pinText, pinSummary, trimPinSummary, validatePatches, applyPatches } });
 })();
 /* A draft carries only the selected text. Its sources may later be revised or removed. */
 (function(root){
@@ -875,23 +892,27 @@
           ...(separator!==undefined?{separator}:{})}))};
     });
   }
-  function pin(row,n){
-    const body=core().pinText(row);
-    if(!text(body))throw Error('writing.invalidSelection');
-    const placeholder='[[QV_PIN:'+n+']]';
-    const targetSlot=row.targetSlot || 'auto';
-    const wire={file:row.name,use:row.use,note:'',priority:row.priority,placeholder,targetSlot,
-      excerpts:[{location:targetSlot,text:core().pinSummary(body,row.note)}]};
-    return {row,body,placeholder,wire};
+  function pins(rows){
+    return rows.filter(core().isPin).map((row,i)=>{
+      const body=core().pinText(row);
+      if(!text(body))throw Error('writing.invalidSelection');
+      return {row,body,placeholder:'[[QV_PIN:'+(i+1)+']]',targetSlot:row.targetSlot || 'auto'};
+    });
   }
   function request(list){
+    const rows=snapshot(list),items=pins(rows),ordered=pinVariants(items);
     let n=0;
-    return snapshot(list).map(row=>core().isPin(row)?pin(row,++n).wire:
-      {file:row.name,use:row.use,note:row.note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
-        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))});
-  }
-  function pins(list){
-    return snapshot(list).filter(core().isPin).map((row,i)=>pin(row,i+1));
+    const references=rows.map(row=>{
+      const {name:file,use,note}=row;
+      if(core().isPin(row)){
+        const {body,placeholder,targetSlot}=items[n++];
+        const summary=core().pinSummary(body,maskText(note,ordered));
+        return {file,use,note:'',priority:row.priority,placeholder,targetSlot,excerpts:[{location:targetSlot,text:summary}]};
+      }
+      return {file,use,note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
+        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))};
+    });
+    return maskReferences(references,ordered);
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
@@ -926,13 +947,57 @@
   const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
   const marker=/\[\[QV_PIN:\d+\]\]/g;
   const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part:part.body ?? expand(part.placeholder)).join('');
+  // Textareas normalize newlines, instructions trim white space, and earlier
+  // drafts can still contain the source before a rename or an accepted patch.
+  function pinVariants(items){
+    return longest(items.flatMap(({row,body,placeholder})=>{
+      const seeds=new Set([body]),variants=new Set();
+      if(row.patchedText!==undefined)seeds.add(core().pinSource(row));
+      if(row.replacements?.length)seeds.add(core().pinSource({parts:row.parts}));
+      for(const seed of seeds){
+        const lf=seed.replace(/\r\n?/g,'\n');
+        for(const value of new Set([seed,lf,lf.replace(/\n/g,'\r\n')])){
+          variants.add(value).add(value.trimStart()).add(value.trimEnd()).add(value.trim());
+        }
+        variants.add(lf.replace(/\s+/gu,' ').trim());
+      }
+      return [...variants].filter(text).map(body=>({body,placeholder}));
+    }));
+  }
+  function maskText(value,ordered){
+    if(!ordered.length || !value)return value;
+    return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+  }
+  // A note, a partial sample or an ordinary excerpt can contain a different
+  // pin. Check the visible text too, preserving unrelated formatting.
+  function maskReferences(refs,ordered){
+    if(!ordered.length)return refs;
+    const hide=value=>{
+      if(typeof value!=='string')return value;
+      const masked=maskText(value,ordered),visible=masked.replace(/\s+/gu,' ');
+      if(visible===masked)return masked;
+      const checked=maskText(visible,ordered);
+      return checked===visible?masked:checked;
+    };
+    return refs.map(ref=>{
+      if(!Array.isArray(ref?.excerpts))return ref;
+      const copy={...ref};
+      if(ref.file)copy.file=hide(ref.file);
+      if(ref.note)copy.note=hide(ref.note);
+      copy.excerpts=ref.excerpts.map(p=>{
+        let text=hide(p.text);
+        if(ref.placeholder && typeof text==='string')text=core().trimPinSummary(text);
+        return {...p,text,...(!ref.placeholder && p.location?{location:hide(p.location)}:{})};
+      });
+      return copy;
+    });
+  }
   // A targeted revision cannot add a passage to another field. Keep both
   // the stored operation and its preview expanded, even if the marker is lost.
   function restoreEdits(operations,inputs){
     if(!inputs?.writingSelections?.length)return;
-    const ordered=longest(pins(inputs.writingSelections));
+    const ordered=pinVariants(pins(snapshot(inputs.writingSelections)));
     if(!ordered.length)return;
-    const byToken=new Map(ordered.map(item=>[item.placeholder,item]));
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
@@ -942,16 +1007,15 @@
       for(let i=0;i<Math.max(before.length,after.length);i++){
         const needed=new Map();
         for(const part of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
-          if(typeof part==='string')continue;
-          const item=byToken.get(part.placeholder);
-          if(!item)continue;
-          const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
-          slot.count++;needed.set(item.placeholder,slot);
+          if(typeof part==='string' || part.body===undefined)continue;
+          // The same token can stand for several spellings in one field.
+          const slot=needed.get(part.placeholder) ?? {bodies:[],used:0};
+          slot.bodies.push(part.body);needed.set(part.placeholder,slot);
         }
         const take=token=>{
           const slot=needed.get(token);
-          if(!slot || ++slot.used>slot.count)throw Error('writing.invalidSelection');
-          return slot.body;
+          if(!slot || slot.used>=slot.bodies.length)throw Error('writing.invalidSelection');
+          return slot.bodies[slot.used++];
         };
         if(typeof after[i]!=='string'){
           if(needed.size)throw Error('writing.invalidSelection');
@@ -959,11 +1023,11 @@
         }
         let value=fragments(after[i],ordered).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
         for(const slot of needed.values()){
-          if(slot.used===slot.count)continue;
+          if(slot.used===slot.bodies.length)continue;
           // Keep the existing single-passage fallback. Repeated passages
           // cannot be safely reconstructed at an arbitrary position.
-          if(slot.count>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
-          value=[value,slot.body].filter(Boolean).join('\n\n');
+          if(slot.bodies.length>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
+          value=[value,slot.bodies[0]].filter(Boolean).join('\n\n');
         }
         restored[i]=value;
       }
@@ -971,6 +1035,11 @@
       else if(typeof op.after==='string')op.after=restored[0];
     }
   }
+  const protocolKeys=new Set(['writingReferences','pinnedVerbatim','modules','intent','language','page','selectedCast',
+    'writeScope','lockedFields','lockedCardFields','lockedEntryIds','characterPass']);
+  const routingKeys=new Set(['id','ids','stUid','uid','field','fields','cardFields','target','role','lockedFields',
+    'lockedCardFields','kind','mode','position','updatedAt','createdAt','length','stage','source','task','intent','language',
+    'status','priority','targetSlot','placeholder','use','action','activation','modules','page']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -978,40 +1047,46 @@
     const selected=list?.length?list:input.writingSelections ??
       (raw('writingReferences')?input.writingReferences:raw('pinnedVerbatim')?input.pinnedVerbatim:[]);
     if(!Array.isArray(selected) || !selected.length || !selected.some(core().isPin))return input;
-    const items=pins(selected);
+    const items=pins(snapshot(selected));
     if(!items.length)return input;
     const output={...input};
     if(!input.writingReferences && input.writingSelections?.length)output.writingReferences=request(selected);
     delete output.writingSelections;
-    if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
-    if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
-    const ordered=longest(items);
-    function mask(value,key){
-      // Author text may coincide with an ID or field key (even the string
-      // "0"). Never substitute routing data while shielding previous drafts.
-      if(['id','bookId','cardId','entryId','field','fields','target','role','entryIds','includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields'].includes(key))return value;
-      if(Array.isArray(value))return value.map(item=>mask(item));
-      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
-      if(typeof value!=='string' || !value)return value;
-      return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+    const ordered=pinVariants(items);
+    // A continuation may carry an older, already serialized summary.
+    for(const key of ['writingReferences','pinnedVerbatim']){
+      if(Array.isArray(input[key]))output[key]=maskReferences(raw(key)?request(input[key]):input[key],ordered);
     }
-    for(const key of ['created','currentDraft','previousDrafts','previousProposal','history','targets','reference','card','book']){
-      if(input[key]!=null)output[key]=mask(input[key]);
+    // Only a script beat can use a speaker as a cast ID or narrator token.
+    // A name typed in place of an ID is still authored text.
+    const speaker=value=>value==='narrator' || value==='旁白' ||
+      Array.isArray(input.availableCharacters) && input.availableCharacters.some(card=>same(card?.id,value));
+    function mask(value,key,beat=false){
+      // Lists of field names and IDs are protocol data. A fields object,
+      // however, carries authored values and needs the same protection.
+      if(Array.isArray(value))return value.map(item=>mask(item,key,key==='beats'));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>
+        [k,beat && k==='speaker' && speaker(v)?v:mask(v,k)]));
+      if(typeof value!=='string' || routingKeys.has(key) || /Ids?$/.test(key))return value;
+      return maskText(value,ordered);
+    }
+    for(const key of Object.keys(output)){
+      if(!protocolKeys.has(key))output[key]=mask(output[key],key);
     }
     return output;
   }
   function restorePins(plan,inputs=plan.creationInput,context={},appendFrom=0){
     const kind=plan.task?.slice(7);
     if(!['character','world'].includes(kind) || !inputs?.writingSelections?.length)return plan;
-    const items=pins(inputs.writingSelections);
+    const items=pins(snapshot(inputs.writingSelections));
     if(!items.length)return plan;
     const op=plan.operations.find(item=>item.kind==='add'),work=op.value;
     const both=inputs.modules?.includes('character') && inputs.modules.includes('world');
     const world=kind==='world',byToken=new Map(items.map(item=>[item.placeholder,item]));
-    const destination=item=>!both || (item.wire.targetSlot==='world:new-entry')===world;
+    const destination=item=>!both || (item.targetSlot==='world:new-entry')===world;
     const ordered=longest(items);
     const allowed=(item,field)=>destination(item) && (world?field==='content':
-      field==='description' || item.wire.targetSlot==='auto' &&
+      field==='description' || item.targetSlot==='auto' &&
         ['personality','scenario','first_mes','mes_example','creator_notes','alternate_greetings'].includes(field));
     const done=new Set(),pinnedEntries=new Map(),locked=new Set((plan.lockedEntryIds || []).map(root.TAStore.idKey));
     const entries=world?work.entries:[work],slots=[];
@@ -1309,7 +1384,9 @@
       if(typeof card[field]==='string')values[field]=card[field];
       else if(Array.isArray(card[field]))values[field]=card[field].filter(v=>typeof v==='string');
     }
-    return {fields:values,writingReferences:root.TAWritingSourceSession.request(selections)};
+    // Source review sends this context directly, without separate selections.
+    const session=root.TAWritingSourceSession;
+    return session.maskPins({fields:values,writingReferences:session.request(selections)},selections);
   }
   function validate(raw,input){
     if(!Array.isArray(raw.findings))throw Error('writing.badEvidence');
@@ -1378,13 +1455,14 @@
     function evidence(sources,key,attribute){
       const details=node('details');details.className='writing-evidence';details.dataset[attribute]='';
       const pinned=sources.some(core.isPin);
+      const sent=pinned?session.request(sources):null;
       details.append(node('summary',tr(pinned?'直插原文与锚点':key)));
-      for(const source of sources){
+      for(const [i,source] of sources.filter(row=>row.parts.length).entries()){
         details.append(node('strong',source.name,true),node('small',tr('writing.'+source.use)));
         if(source.note)details.append(node('p',source.note,true));
         if(core.isPin(source)){
           const body=core.pinText(source);
-          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',core.pinSummary(body,source.note),true),
+          details.append(node('small',tr('仅向主模型发送摘要与占位符。')),node('blockquote',sent[i].excerpts[0].text,true),
             node('strong',tr(source.patchedText===undefined?'换名后原文':'已确认的直插定稿')),node('blockquote',body,true));
           continue;
         }
@@ -3341,6 +3419,8 @@
             modelMode: input.modelMode ?? 'default', profileId: input.profileId ?? '', polishProfileId: input.polishProfileId ?? '',
             instruction: input.instruction ?? '', locked: input.locked === true, state: input.state ?? 'idle',
             content: input.content ?? '', draft: input.draft ?? '', polished: input.polished ?? '', version: input.version ?? 'manual',
+            ...(input.pendingText && { pendingText: { recordId: input.pendingText.recordId, partialContent: input.pendingText.partialContent,
+                    stage: input.pendingText.stage } }),
             error: input.error ?? '', warning: input.warning ?? '',
         };
     }
@@ -3361,6 +3441,7 @@
             cardId: input.cardId ?? null, bookId: input.bookId ?? null, profileId: input.profileId ?? '',
             relayEnabled: input.relayEnabled === true, polishProfileId: input.polishProfileId ?? '',
             materials: app.TAWritingSourceSession.snapshot(input.materials ?? []),
+            ...(input.outlinePending && { outlinePending: structuredClone(input.outlinePending) }),
             rows: input.rows?.map(row) ?? skeletons()[0].rows };
     }
     function metadata(e, defaultSelective = false) {
@@ -3395,9 +3476,32 @@
             && position(v.position) && Number.isSafeInteger(v.depth) && Number(v.depth) >= 0 && Number.isSafeInteger(v.order)
             && size(v.length) && text(v.summary);
     }
+    // Position is assigned by the local page order, never by a model ID.
+    function outlineRow(value, index, input, ignored) {
+        const copy = { ...value };
+        const source = input?.reference?.directory?.[(input.current?.offset ?? 0) + index]?.source ?? 'ai_write';
+        if (Number.isSafeInteger(copy.slot) && Number(copy.slot) > 0) {
+            delete copy.slot;
+            ignored?.add('slot');
+        }
+        if (copy.source === source) {
+            delete copy.source;
+            ignored?.add('source');
+        }
+        return copy;
+    }
+    function rowError(index, fields, extra = false) {
+        const names = fields.join('、'), key = extra ? 'bp.unsupportedFields' : 'bp.invalidFields';
+        const message = app.TAI18n?.t(key, { row: index + 1, fields: names });
+        return message && message !== key ? message : invalid + '（第 ' + (index + 1) + ' 行' + (extra ? '含不支持字段' : '字段无效') + '：' + names + '）';
+    }
     function validate(task, raw, input) {
         requireValue(object(raw), invalid + '（收到非对象）');
         const topKeys = Object.keys(raw);
+        if (task === 'world-blueprint:entry-continue') {
+            requireValue(topKeys.length === 2 && filled(raw.continuation) && typeof raw.done === 'boolean');
+            return { continuation: raw.continuation, done: raw.done };
+        }
         if (task === 'world-blueprint:entry') {
             requireValue(topKeys.length === 1 && topKeys[0] === 'content', invalid + '（顶层只允许 content 字段）');
             requireValue(filled(raw.content), invalid + '（content 不能为空）');
@@ -3407,11 +3511,12 @@
         requireValue(task === 'world-blueprint:outline' && topKeys.length === 1 && topKeys[0] === 'rows', invalid + '（顶层只允许 rows 字段）');
         requireValue(Array.isArray(raw.rows) && raw.rows.length > 0 && raw.rows.length <= 12 &&
             (count === undefined || raw.rows.length === count), invalid + '（rows 数量不符合要求）');
-        const rows = raw.rows.map((v, index) => {
-            const where = `第 ${index + 1} 行`;
-            requireValue(object(v), `${invalid}（${where}不是对象）`);
+        const rows = raw.rows.map((item, index) => {
+            const number = (input?.current?.offset ?? 0) + index;
+            requireValue(object(item), rowError(number, ['rows']));
+            const v = outlineRow(item, index, input);
             const extra = Object.keys(v).filter(key => !specFields.includes(key));
-            requireValue(!extra.length, `${invalid}（${where}含不支持字段：${extra.join('、')}）`);
+            requireValue(!extra.length, rowError(number, extra, true));
             const bad = [];
             if (!filled(v.category) || v.category.length > 256)
                 bad.push('category');
@@ -3431,10 +3536,34 @@
                 bad.push('length');
             if (!filled(v.summary) || v.summary.length > 1000)
                 bad.push('summary');
-            requireValue(!bad.length, `${invalid}（${where}字段无效：${bad.join('、')}）`);
+            requireValue(!bad.length, rowError(number, bad));
             return v;
         });
         return { rows };
+    }
+    function continuationInput(context, partialContent) {
+        requireValue(filled(partialContent) && object(context.current));
+        const { card, reference, current } = context;
+        const slot = Object.fromEntries([...specFields, 'slot', 'instruction', 'stage'].filter(k => Object.hasOwn(current, k)).map(k => [k, current[k]]));
+        // Keep the same masked draft used for the original polish request.
+        if (current.stage === 'polish' && text(current.draft))
+            slot.draft = current.draft;
+        return { ...(card ? { card } : {}), reference, current: slot, tailAnchor: Array.from(partialContent.slice(-1600)).slice(-800).join('') };
+    }
+    function mergeContinuation(partialContent, raw) {
+        requireValue(filled(partialContent));
+        const result = validate('world-blueprint:entry-continue', raw);
+        requireValue('continuation' in result);
+        const { continuation, done } = result;
+        const echo = app.TAJsonRecovery.overlap(partialContent, continuation);
+        // One shared punctuation mark or repeated syllable is not evidence of
+        // an echo. Trim a sentence boundary or a longer, unique verbatim seam.
+        const sentence = /[^\s。！？.!?][。！？.!?\n]\s*$/u.test(echo);
+        const unique = partialContent.indexOf(echo) === partialContent.length - echo.length;
+        const long = Array.from(echo).length >= (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(echo) ? 3 : 5);
+        const skip = unique && (sentence || long) ? echo.length : 0;
+        requireValue(continuation.slice(skip).trim().length);
+        return { content: partialContent + continuation.slice(skip), done };
     }
     function slotSpec(r, slot) {
         const { category, comment, constant, keys, position, depth, order, length, summary, source } = r;
@@ -3490,15 +3619,15 @@
         return { stable: app.TAWritingSourceSession.maskPins({ ...card ? { card: cardText(card) } : {}, reference }, list), list };
     }
     function entryInput(fixed, slots, index, profileId, current) {
-        const tokenWindow = app.NIJANModel.capabilities?.(profileId)?.context;
+        const model = app.NIJANModel, capabilities = model.capabilities?.(profileId);
+        const tokenWindow = capabilities?.manual || capabilities?.context;
+        const output = model.outputBudget?.('world-blueprint:entry', profileId);
         const ceiling = app.NIJANModel.requestLimit?.(undefined, profileId) ?? 350000;
         const used = JSON.stringify({ ...fixed.stable, priorEntries: [], current });
         let budget = Math.max(0, Math.floor((ceiling - used.length) * 0.7));
-        if (tokenWindow && tokenWindow > 0) {
-            const output = slots[index]?.length === 'deep' ? 6144 : 4096;
-            const available = tokenWindow - app.TAContext.estimate(used).tokens - output;
-            budget = Math.min(budget, Math.max(0, Math.floor(available / 1.5)));
-        }
+        const tier = { short: 4096, standard: 8192, deep: 16384 }[slots[index].length];
+        const reserve = Math.min(tier, output?.wireMaxOutput ?? output?.effectiveMaxOutput ?? tier);
+        const room = tokenWindow ? Math.floor((tokenWindow - reserve) / 1.05) - app.TAContext.estimate(used).tokens : Infinity;
         const prior = slots.slice(0, index).flatMap((r, i) => r.state === 'done' ? [{ r, slot: i + 1 }] : []);
         // Reserve room for every summary first, then promote the most recent entries
         // that still fit. A local verbatim pin is represented only by its short note.
@@ -3518,6 +3647,8 @@
             chosen.set(i, summary);
             budget -= size;
         }
+        const summaries = app.TAWritingSourceSession.maskPins({ reference: [...chosen.values()].reverse() }, fixed.list).reference;
+        budget = Math.min(budget, Math.max(0, Math.floor(room / 1.5) - cost(summaries)));
         for (let i = prior.length - 1; i >= 0; i--) {
             const { r, slot } = prior[i], summary = chosen.get(i);
             if (r.source === 'verbatim' || !summary)
@@ -3534,25 +3665,144 @@
         // Use a projected reference for pin masking only. Both dynamic fields
         // remain outside the cacheable reference in the actual request.
         const tail = { priorEntries: [...chosen.values()].reverse(), current };
-        return { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        const input = { ...fixed.stable, ...app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference };
+        const plan = { profileId, ...(reserve < tier && { blueprintOutputLimit: reserve }) };
+        let collapsed = false;
+        for (;;) {
+            const report = model.inspectRequestBudget?.('world-blueprint:entry', input, plan);
+            if (!report || report.fits)
+                return { input, blueprintOutputLimit: plan.blueprintOutputLimit };
+            const full = input.priorEntries.findIndex(item => item.content !== undefined);
+            if (full !== -1) {
+                input.priorEntries[full] = summaries[full];
+                continue;
+            }
+            if (input.priorEntries.length) {
+                if (!collapsed && input.priorEntries.some(item => item.summary &&
+                    item.summary === input.reference.directory[item.slot - 1]?.summary)) {
+                    // The full directory is always present. Avoid paying for its exact
+                    // summaries twice before dropping any of the completed slot IDs.
+                    collapsed = true;
+                    input.priorEntries = input.priorEntries.map(item => item.summary && item.summary === input.reference.directory[item.slot - 1]?.summary
+                        ? { slot: item.slot, comment: item.comment } : item);
+                }
+                else
+                    input.priorEntries = app.TAModelProviders.fewerPriorEntries(input.priorEntries);
+                continue;
+            }
+            const blueprintOutputLimit = app.TAModelProviders.smallerEntryLimit(report);
+            // The directory alone cannot fit the requested tier. When a smaller
+            // reply is unavoidable, keep the nearest summary if the floor still fits.
+            if (blueprintOutputLimit && summaries.length) {
+                const recent = { ...input, priorEntries: summaries.slice(-1) };
+                const check = model.inspectRequestBudget?.('world-blueprint:entry', recent, plan);
+                const limit = check && app.TAModelProviders.smallerEntryLimit(check);
+                if (limit && model.inspectRequestBudget?.('world-blueprint:entry', recent, { profileId, blueprintOutputLimit: limit })?.fits)
+                    return { input: recent, blueprintOutputLimit: limit };
+            }
+            if (blueprintOutputLimit &&
+                model.inspectRequestBudget?.('world-blueprint:entry', input, { profileId, blueprintOutputLimit })?.fits)
+                return { input, blueprintOutputLimit };
+            throw budgetError(report.reason);
+        }
     }
-    async function outline(p, lib, signal = new AbortController().signal) {
-        const slots = p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
+    function budgetError(reason = '请求和预留回复超过可用空间，请减少资料或换用更大窗口。') {
+        return Object.assign(Error(tr(reason)), { code: 'blueprint-budget' });
+    }
+    const outlineSlots = (p) => p.rows.filter(r => r.selected && r.source === 'ai_write' && r.state !== 'done' && !r.locked);
+    function outlineFingerprint(p, fixed) {
+        // Tab navigation is harmless. A changed manuscript, selection or target is not.
+        const { step, outlinePending, ...snapshot } = project({ ...p, outlinePending: undefined });
+        return app.TAFirstCard.revision(JSON.stringify([snapshot, fixed]));
+    }
+    const changedOutline = '蓝图或目标已变化，请重新生成目录。';
+    function outlineCurrent(p, lib) {
+        const slots = outlineSlots(p), pending = p.outlinePending;
+        return !!pending && pending.total === slots.length && slots.every((r, i) => store().sameId(r.id, pending.slotIds[i])) &&
+            pending.fingerprint === outlineFingerprint(p, prefix(p, lib, slots).stable);
+    }
+    async function outline(p, lib, signal = new AbortController().signal, { resume = false } = {}) {
+        const pending = resume ? p.outlinePending : undefined;
+        if (resume) {
+            checkOutline(pending);
+            requireValue(outlineCurrent(p, lib), changedOutline);
+        }
+        else
+            delete p.outlinePending;
+        const slots = outlineSlots(p);
         requireValue(slots.length, '先启用至少一个待写的 AI 槽位。');
-        const fixed = prefix(p, lib, slots).stable, changes = [], before = JSON.stringify(p);
-        for (let offset = 0; offset < slots.length; offset += 12) {
-            signal.throwIfAborted();
+        const fixed = prefix(p, lib, slots).stable, changes = pending?.rows.slice() ?? [], before = JSON.stringify(p);
+        const model = app.NIJANModel, task = 'world-blueprint:outline';
+        const record = (id) => model.history?.().find(r => r.id === id && r.task === task);
+        const fingerprint = outlineFingerprint(p, fixed), live = lib === app.TAUI?.state.lib;
+        function guard() {
+            checkOwner(p);
+            requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
+        }
+        while (changes.length < slots.length) {
+            const offset = changes.length;
             const current = { stage: 'outline', offset, count: Math.min(12, slots.length - offset) };
             const input = { ...fixed, current };
-            const raw = await app.NIJANModel.runTask('world-blueprint:outline', input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
-            signal.throwIfAborted();
-            const parsed = validate('world-blueprint:outline', raw, input);
-            requireValue('rows' in parsed);
-            changes.push(...parsed.rows);
+            let base = offset, finish;
+            try {
+                signal.throwIfAborted();
+                const output = model.outputBudget?.(task, p.profileId);
+                for (;;) {
+                    const report = model.inspectRequestBudget?.(task, input, { profileId: p.profileId });
+                    if ((!report || report.fits) && (!output || app.TAModelProviders.fitsOutlineOutput(current.count, output)))
+                        break;
+                    if (current.count === 1)
+                        throw budgetError(report && !report.fits ? report.reason : undefined);
+                    current.count = app.TAModelProviders.outlineBatch(current.count);
+                }
+                const source = pending?.offset === offset && pending.recordId ? record(pending.recordId) : undefined;
+                const recovery = source?.recovery, prior = recovery?.context.current;
+                let raw;
+                // A live continuation returns the entire page, including its saved prefix.
+                // After history rotation the checkpoint alone authorizes the remaining rows.
+                if (source && recovery && !recovery.nextId && !recovery.delivered && recovery.round < model.MAX_CONTINUATION_ROUNDS &&
+                    prior?.offset != null && prior.count && prior.offset < offset && prior.offset + prior.count > offset &&
+                    prior.offset + prior.count <= offset + current.count) {
+                    base = prior.offset;
+                    requireValue(store().sameValue(recovery.context, JSON.parse(JSON.stringify({ ...fixed, current: prior }))) &&
+                        store().sameValue(app.NIJANCreationOutput.salvage(source)?.result.rows, changes.slice(base)), changedOutline);
+                    const response = await model.continueOutput(source, { signal, profileId: p.profileId, deferDelivery: true });
+                    raw = response.result;
+                    finish = response.finishContinuation;
+                    current.offset = base;
+                    current.count = prior.count;
+                }
+                else {
+                    raw = await model.runTask(task, input, { signal, profileId: p.profileId, label: tr('生成目录蓝图') });
+                }
+                signal.throwIfAborted();
+                guard();
+                const parsed = validate(task, raw, input);
+                requireValue('rows' in parsed);
+                changes.push(...parsed.rows.slice(offset - base));
+                await finish?.(true);
+            }
+            catch (error) {
+                await finish?.(false);
+                guard();
+                const failed = object(error) && error.recordId ? record(error.recordId) : undefined;
+                if (failed || signal.aborted || object(error) && error.code === 'blueprint-budget') {
+                    const recovered = failed && app.NIJANCreationOutput.salvage(failed)?.result.rows;
+                    if (recovered)
+                        changes.push(...recovered.slice(offset - base));
+                    if (changes.length && changes.length > (pending?.offset ?? 0)) {
+                        p.outlinePending = { offset: changes.length, total: slots.length, rows: changes, slotIds: slots.map(r => r.id), fingerprint,
+                            ...(recovered && failed && { recordId: failed.id }) };
+                    }
+                }
+                throw error;
+            }
         }
-        checkOwner(p);
-        requireValue(before === JSON.stringify(p) && slots.every(r => p.rows.includes(r) && !r.locked && r.state !== 'done'), stale);
-        slots.forEach((r, i) => Object.assign(r, changes[i], { state: 'idle', error: '' }));
+        guard();
+        const latest = live ? app.TAUI.state.lib : lib;
+        requireValue(changes.length === slots.length && outlineFingerprint(p, prefix(p, latest, slots).stable) === fingerprint, changedOutline);
+        slots.forEach((r, i) => { delete r.pendingText; Object.assign(r, changes[i], { state: 'idle', error: '' }); });
+        delete p.outlinePending;
         return p.rows;
     }
     function presetFor(lib, r) {
@@ -3599,6 +3849,7 @@
     }
     function edit(r, content, version = 'manual') {
         requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+        delete r.pendingText;
         r.content = content;
         r.version = version;
         r.state = filled(content) ? 'done' : 'idle';
@@ -3611,7 +3862,7 @@
     function errorMessage(e) {
         return object(e) && filled(e.message) ? e.message : invalid;
     }
-    const fatalCodes = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'no-model', 'profile-missing']);
+    const fatalCodes = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'no-model', 'profile-missing', 'blueprint-budget']);
     function connectionError(e) {
         return object(e) && (e.connectionPreflight === true || (text(e.code) && fatalCodes.has(e.code)) ||
             [e.httpStatus, e.status, e.statusCode, e.code].some(n => n === 401 || n === 403 || n === '401' || n === '403'));
@@ -3633,7 +3884,9 @@
             controller?.abort();
             resume();
         }
-        async function generate(r, signal, guard, remember) {
+        const record = (id) => app.NIJANModel.history?.().find(item => item.id === id &&
+            ['world-blueprint:entry', 'world-blueprint:entry-continue'].includes(item.task));
+        async function generate(r, signal, guard, remember, pending) {
             const lib = library(), { card, book } = targets(p, lib);
             const profileId = r.modelMode === 'default' ? p.profileId : r.profileId;
             if (r.source === 'verbatim' || r.source === 'inherit') {
@@ -3645,14 +3898,14 @@
                 // Expansion shares an index, never all the existing manuscripts.
                 const index = book && { id: book.id, name: book.name, entries: book.entries.map(({ id, comment, keys }) => ({ id, comment, keys })) };
                 const list = materials(p, lib), masked = app.TAWritingSourceSession.maskPins({
-                    card: card && cardText(card), book: index, reference: references(list),
+                    card: card && cardText(card), book: index, reference: { materials: references(list), instruction: r.instruction },
                 }, list);
                 const preset = presetFor(lib, r);
                 requireValue(preset, missing);
                 const { adaptedContent, adaptedKeys, adaptedSecondaryKeys } = await app.TAAuthoringPresets.adapt(preset, {
                     mode: r.adaptMode, targetKind: 'world_entry', replacements: r.replacements.filter(pair => pair.from && pair.to),
-                    card: masked.card ?? undefined, book: masked.book ?? undefined, references: masked.reference,
-                    profileId, signal, instruction: r.instruction,
+                    card: masked.card ?? undefined, book: masked.book ?? undefined, references: masked.reference.materials,
+                    profileId, signal, instruction: masked.reference.instruction,
                 });
                 requireValue(filled(adaptedContent) && strings(adaptedKeys) && strings(adaptedSecondaryKeys));
                 const replace = (text) => app.TAAuthoringPresets.replaceNames(text, r.replacements);
@@ -3666,29 +3919,66 @@
             const current = { ...slotSpec(r, index + 1), instruction: r.instruction };
             const write = async (id, draft) => {
                 guard();
-                const tail = { ...current, stage: draft ? 'polish' : 'draft', ...(draft ? { draft } : {}) };
+                const stage = draft ? 'polish' : 'draft', tail = { ...current, stage, ...(draft ? { draft } : {}) };
                 fixed ??= prefix(p, lib, slots);
-                const input = entryInput(fixed, slots, index, id, tail);
-                const raw = await app.NIJANModel.runTask('world-blueprint:entry', input, { signal, profileId: id, label: tr('按蓝图精写单条') });
-                guard();
-                const parsed = validate('world-blueprint:entry', raw);
-                requireValue('content' in parsed);
-                return parsed.content;
+                let finish;
+                try {
+                    let raw;
+                    if (pending?.stage === stage) {
+                        const { partialContent, recordId } = pending, source = record(recordId);
+                        const masked = app.TAWritingSourceSession.maskPins({ reference: tail }, fixed.list).reference;
+                        const input = continuationInput({ ...fixed.stable, current: masked }, partialContent);
+                        if (source) {
+                            requireValue(source.recovery?.partialContent === partialContent &&
+                                store().sameValue(continuationInput(source.recovery.context, partialContent), JSON.parse(JSON.stringify(input))), stale);
+                            const response = await app.NIJANModel.continueOutput(source, { signal, profileId: id, deferDelivery: true });
+                            finish = response.finishContinuation;
+                            raw = response.result;
+                        }
+                        else {
+                            // The device log rotates after 24 responses. Only an explicit
+                            // resume may rebuild the request from the project's own text.
+                            raw = await app.NIJANModel.runTask('world-blueprint:entry-continue', input, { signal, profileId: id, label: tr('续写蓝图条目'), semantic: { base: { content: partialContent } } });
+                        }
+                    }
+                    else {
+                        const { input, blueprintOutputLimit } = entryInput(fixed, slots, index, id, tail);
+                        raw = await app.NIJANModel.runTask('world-blueprint:entry', input, { signal, profileId: id, label: tr('按蓝图精写单条'), blueprintOutputLimit });
+                    }
+                    guard();
+                    const parsed = validate('world-blueprint:entry', raw);
+                    requireValue('content' in parsed);
+                    await finish?.(true);
+                    return parsed.content;
+                }
+                catch (error) {
+                    await finish?.(false);
+                    const source = object(error) && error.recordId ? record(error.recordId) : undefined;
+                    const partialContent = source?.recovery?.partialContent;
+                    if (source && filled(partialContent)) {
+                        guard();
+                        r.pendingText = { recordId: source.id, partialContent, stage };
+                        remember();
+                    }
+                    throw error;
+                }
             };
-            const draft = await write(profileId);
+            const draft = pending?.stage === 'polish' ? r.draft : await write(profileId);
             const relay = r.modelMode === 'default' ? p.relayEnabled : r.modelMode === 'relay';
             if (!relay)
                 return { content: draft };
             // Save the exact draft before starting the optional second request. Even
             // a reload or abort in the middle of polishing must retain this version.
             guard();
+            if (r.pendingText?.stage === 'draft')
+                delete r.pendingText;
             Object.assign(r, { content: draft, draft, polished: '', version: 'draft' });
             remember();
             change(r);
             const polished = await write(r.modelMode === 'default' ? p.polishProfileId : r.polishProfileId, draft);
             return { content: polished, draft, polished, version: 'polished' };
         }
-        async function process(r, signal) {
+        async function process(r, signal, pending) {
             if (app.TAWorkLocks.locked(r) || !r.selected)
                 return;
             let expected = '';
@@ -3706,13 +3996,14 @@
             try {
                 guard();
                 requireValue(filled(r.comment) && validSpec(r));
-                const result = await generate(r, signal, guard, remember);
+                const result = await generate(r, signal, guard, remember, pending);
                 guard();
+                delete r.pendingText;
                 Object.assign(r, { version: 'manual', draft: '', polished: '' }, result, { state: 'done' });
             }
             catch (e) {
                 const usable = filled(r.content);
-                r.state = usable ? 'done' : signal.aborted ? 'idle' : 'error';
+                r.state = usable ? 'done' : signal.aborted && !r.pendingText ? 'idle' : 'error';
                 if (!signal.aborted) {
                     if (usable)
                         r.warning = errorMessage(e);
@@ -3726,7 +4017,7 @@
                 change(r);
             }
         }
-        async function run(only) {
+        async function run(only, continuing = false) {
             requireValue(!controller, '蓝图队列正在运行。');
             checkOwner(p);
             const pending = only ? [only] : p.rows.filter(r => r.selected && !r.locked && r.state === 'idle');
@@ -3740,7 +4031,7 @@
                         break;
                     const requested = requests.shift(), r = requested ?? pending.shift();
                     if (requested || only || r.state === 'idle')
-                        await process(r, signal);
+                        await process(r, signal, continuing && only === r ? r.pendingText : undefined);
                 }
             }
             finally {
@@ -3753,6 +4044,13 @@
                     change(cancelled);
                 change();
             }
+        }
+        async function continueEntry(id) {
+            const r = store().byId(p.rows, id);
+            requireValue(r?.selected && r.source === 'ai_write' && r.pendingText, missing);
+            requireValue(!app.TAWorkLocks.locked(r) && r.state !== 'running', locked);
+            requireValue(r.pendingText.stage !== 'polish' || filled(r.draft) && (r.modelMode === 'default' ? p.relayEnabled : r.modelMode === 'relay'), stale);
+            return run(r, true);
         }
         async function rewrite(id, options = {}) {
             const r = store().byId(p.rows, id);
@@ -3770,7 +4068,8 @@
                 requests.push(r);
             change(r);
         }
-        return { run, rewrite, pause, resume, stop, get running() { return !!controller; }, get paused() { return paused; },
+        return { run, rewrite, continueEntry, pause, resume, stop, get running() { return !!controller; }, get paused() { return paused; },
+            get signal() { return controller?.signal; },
             pending: (r) => requests.includes(r) };
     }
     const key = 'quilvori.world-blueprint.v1';
@@ -3790,12 +4089,24 @@
             active = undefined; };
     }
     const checkpointError = '无法恢复蓝图断点，请清空后重新开始。';
+    function checkOutline(saved) {
+        requireValue(object(saved) && Object.keys(saved).every(k => ['recordId', 'offset', 'total', 'rows', 'slotIds', 'fingerprint'].includes(k)) &&
+            (saved.recordId === undefined || filled(saved.recordId)) && filled(saved.fingerprint) &&
+            Array.isArray(saved.slotIds) && saved.slotIds.every(validId) && saved.total === saved.slotIds.length &&
+            new Set(saved.slotIds.map(id => store().idKey(id))).size === saved.total &&
+            Array.isArray(saved.rows) && saved.rows.length > 0 && saved.rows.length <= saved.slotIds.length && saved.offset === saved.rows.length &&
+            saved.rows.every(r => object(r) && Object.keys(r).every(k => specFields.includes(k))), checkpointError);
+        for (let i = 0; i < saved.rows.length; i += 12)
+            validate('world-blueprint:outline', { rows: saved.rows.slice(i, i + 12) });
+    }
     function checkProject(value) {
         requireValue(object(value) && validId(value.id) && text(value.owner) && typeof value.relayEnabled === 'boolean' &&
             [1, 2, 3, 4].includes(Number(value.step)) && typeof value.step === 'number' &&
             [value.title, value.overview, value.cast, value.skeleton, value.profileId, value.polishProfileId].every(text) &&
             [value.cardId, value.bookId].every(v => v === null || validId(v)) &&
             Array.isArray(value.materials) && Array.isArray(value.rows), checkpointError);
+        if (value.outlinePending !== undefined)
+            checkOutline(value.outlinePending);
         const seen = new Set();
         for (const r of value.rows) {
             requireValue(object(r) && validId(r.id) && !seen.has(String(r.id)) && validSpec(r) &&
@@ -3808,6 +4119,9 @@
                 ['idle', 'running', 'done', 'error'].some(v => r.state === v) && (r.state !== 'done' || filled(r.content)) &&
                 (!r.locked || r.state === 'done'), checkpointError);
             seen.add(String(r.id));
+            if (r.pendingText !== undefined)
+                requireValue(object(r.pendingText) && filled(r.pendingText.recordId) &&
+                    filled(r.pendingText.partialContent) && (r.pendingText.stage === 'draft' || r.pendingText.stage === 'polish'), checkpointError);
         }
     }
     function saved(storage) {
@@ -3832,7 +4146,7 @@
         const p = project(data.project);
         for (const r of p.rows)
             if (r.state === 'running')
-                r.state = filled(r.content) ? 'done' : 'idle';
+                r.state = filled(r.content) ? 'done' : r.pendingText ? 'error' : 'idle';
         revisions.set(p, { revision: data.revision, storage });
         return p;
     }
@@ -3977,16 +4291,27 @@
         // Reuse the proposal guards for later edits and every surviving library
         // reference. Only the newly inserted rows and the binding are reversed.
         app.NIJANAI.undo(next, receipt);
-        await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true });
+        await app.TAHistory.commitWorks(next, works, { reason: tr('撤销蓝图入库'), recordChanges: true,
+            forbidBoundDeletion: app.NIJANAI.addedWorks(receipt) });
     }
     Object.assign(globalThis, { TAWorldBlueprint: { project, row, skeletons, extract, attachPreset, selectDocument, presetFor,
-            validate, outline, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
+            validate, outlineRow, continuationInput, mergeContinuation, outline, outlineCurrent, queue, edit, version, residues, repair, health, commit, undo, key, sessionCheckpoint, save, load, clear } });
 })();
 (function(root){
   'use strict';
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases=[
+    ["继续生成剩余目录","Generate the remaining outline","残りの目次を生成","Дополнить оставшуюся часть плана","남은 목차 생성","สร้างสารบัญส่วนที่เหลือ"],
+    ["蓝图或目标已变化，请重新生成目录。","The blueprint or target changed. Generate the outline again.","設計図または対象が変わりました。目次を作り直してください。","План или выбранный объект изменился. Создайте оглавление заново.","설계도나 대상이 변경되었습니다. 목차를 다시 생성하세요.","พิมพ์เขียวหรือเป้าหมายเปลี่ยนไป โปรดสร้างสารบัญใหม่"],
+    ["简洁视图","Simple view","シンプル表示","Простой вид","간단히 보기","มุมมองแบบย่อ"],
+    ["高级视图","Advanced view","詳細表示","Расширенный вид","상세 보기","มุมมองขั้นสูง"],
+    ["触发、注入与写法","Triggers, placement and writing","発動条件・挿入位置・書き方","Условия, вставка и стиль","활성 조건, 삽입 위치 및 작성 방식","เงื่อนไข ตำแหน่งแทรก และวิธีเขียน"],
+    ["回到蓝图工作台","Return to blueprint","設計図に戻る","Вернуться к плану","설계도로 돌아가기","กลับไปยังพิมพ์เขียว"],
+    ["在系统消息中心查看","View in System messages","システムメッセージで確認","Открыть в системных сообщениях","시스템 메시지에서 보기","ดูในศูนย์ข้อความระบบ"],
+    ["继续续写","Continue writing","続きを書く","Продолжить текст","이어서 쓰기","เขียนต่อ"],
+    ['续写蓝图条目','Continue blueprint entry','設計図の項目の続きを書く','Продолжить статью плана','설계도 항목 이어 쓰기','เขียนรายการในแผนผังต่อ'],
+    ['已保留本段正文，可继续续写。','This passage is saved. You can continue writing.','ここまでの本文を保存しました。続けて書けます。','Отрывок сохранён. Можно продолжить работу.','여기까지 저장했어요. 이어서 쓸 수 있어요.','บันทึกข้อความส่วนนี้แล้ว เขียนต่อได้เลย'],
     ['暂未开放（重构中）','Unavailable during redesign','改修のため一時休止中','Временно недоступно (идёт переработка)','개편 중으로 일시 중단','ปิดชั่วคราวเพื่อปรับปรุง'],
     ['蓝图模式正在重构，将在后续版本重新开放。','Blueprint mode is being redesigned and will return in a future release.','設計図モードは改修中です。今後のバージョンで再開します。','Режим планирования перерабатывается и вернётся в одном из следующих выпусков.','설계도 모드는 개편 중이며 이후 버전에서 다시 제공됩니다.','กำลังปรับปรุงโหมดพิมพ์เขียวและจะเปิดให้ใช้อีกครั้งในเวอร์ชันถัดไป'],
     ['按次关键词条件触发','Apply secondary keyword conditions','副キーの条件を適用','Учитывать условия дополнительных ключей','보조 키워드 조건 적용','ใช้เงื่อนไขคีย์เวิร์ดรอง'],
@@ -4096,6 +4421,14 @@
     ['角色卡绑定','Character link','キャラクターの紐付け','Привязка к персонажу','캐릭터 카드 연결','การเชื่อมต่อกับการ์ดตัวละคร'],
   ];
   const templates={
+    'bp.outlinePending':["已保留目录 {offset} / {total} 行","Saved {offset} of {total} outline rows","目次を {offset} / {total} 行保存済み","Сохранено строк плана {offset} из {total}","목차 {offset} / {total}개 저장됨","บันทึกสารบัญแล้ว {offset} จาก {total} รายการ"],
+    'bp.options':["接力、参考与常驻条目 · 已选 {count} 项","Relay, references and permanent entries · {count} selected","リレー・資料・常時有効項目 · {count} 件選択","Этапы, материалы и постоянные записи · выбрано {count}","릴레이, 자료 및 상시 항목 · {count}개 선택","การเขียนต่อกัน เอกสารและรายการถาวร · เลือก {count} รายการ"],
+    'bp.bytes':["已接收 {count} 字节","{count} bytes received","{count} バイト受信","Получено байт · {count}","{count}바이트 수신","รับแล้ว {count} ไบต์"],
+    'bp.cache':["本次前缀缓存命中 {count} Token","Prefix cache hits this session · {count} tokens","今回のプレフィックスキャッシュヒット · {count} トークン","Из кеша префикса за сеанс · {count} токенов","이번 세션 접두사 캐시 적중 · {count} 토큰","ใช้แคชคำนำหน้าในครั้งนี้ {count} โทเคน"],
+    'bp.partial':["{stage} · 已保留 {count} 字","{stage} · {count} characters saved","{stage} · {count} 文字保存済み","{stage} · сохранено знаков {count}","{stage} · {count}자 저장됨","{stage} · บันทึกไว้ {count} อักขระ"],
+    'bp.tailAnchor':['续写时附上已保存正文的最后 {count} 个字符。','The request includes the last {count} characters of the saved passage.','保存した本文の末尾 {count} 文字を送信します。','В запрос включены последние {count} символов сохранённого текста.','저장한 본문의 마지막 {count}자를 함께 보냅니다.','ส่งอักขระ {count} ตัวท้ายของข้อความที่บันทึกไว้ไปด้วย'],
+    'bp.unsupportedFields':['蓝图第 {row} 行含不支持字段：{fields}','Unsupported fields in blueprint row {row} · {fields}','設計図の {row} 行目に未対応の項目があります · {fields}','Неподдерживаемые поля в строке {row} плана · {fields}','설계도 {row}행에서 지원하지 않는 필드 · {fields}','ช่องที่ไม่รองรับในแถว {row} ของแผนผัง · {fields}'],
+    'bp.invalidFields':['蓝图第 {row} 行字段无效：{fields}','Invalid fields in blueprint row {row} · {fields}','設計図の {row} 行目の項目が無効です · {fields}','Недопустимые поля в строке {row} плана · {fields}','설계도 {row}행의 잘못된 필드 · {fields}','ช่องที่ไม่ถูกต้องในแถว {row} ของแผนผัง · {fields}'],
     'bp.saved':['上次已完成 {count} / {total} 条','Last session · {count} of {total} complete','前回の進捗 · {count} / {total} 件完了','В прошлый раз готово {count} из {total}','지난 진행 · {count} / {total}개 완료','ครั้งก่อนเสร็จแล้ว {count} จาก {total} รายการ'],
     'bp.progress':['已完成 {count} / {total} 条 · 失败 {failed} 条','{count} of {total} complete · {failed} failed','{count} / {total} 件完了 · {failed} 件失敗','Готово {count} из {total} · Ошибок {failed}','{count} / {total}개 완료 · {failed}개 실패','เสร็จแล้ว {count} จาก {total} · ล้มเหลว {failed}'],
     'bp.expand':['扩写目标已固定。原书 {count} 条仅提供索引，不改写原文。','Destination fixed. Only the index of {count} existing entries is used. Their text stays intact.','追加先を固定しています。既存の{count}項目は索引のみを参照し、本文は変更しません。','Книга выбрана. Используется только указатель из {count} статей. Их текст сохранится.','대상 책이 고정되었습니다. 기존 {count}개 항목은 색인만 참조하며 본문은 유지됩니다.','ล็อกหนังสือปลายทางแล้ว ใช้เฉพาะดัชนีของ {count} รายการเดิมและคงข้อความต้นฉบับไว้'],
@@ -4154,30 +4487,41 @@
     const duplicates=root.TAWorkRelations.duplicateNames(rows);
     return [['',tr('不选用')],...rows.map(item=>[item.id,root.TAWorkPage.itemLabel(item,duplicates)])];
   }
-  function confirm(title,detail){
-    return new Promise(resolve=>{
-      const dialog=node('dialog','bp-confirm'),heading=node('h3',null,tr(title));
-      heading.id='bp-confirm-title';dialog.setAttribute('aria-labelledby',heading.id);
-      dialog.append(heading,node('p',null,tr(detail)),actions(
-        button('cancel','取消',()=>dialog.close()),
-        button('confirm','确定',()=>dialog.close('yes'),true)));
-      dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='yes');};
-      document.body.append(dialog);dialog.showModal();
-    });
+  // Keep one checkpoint owner and one set of DOM controls across route changes.
+  let live;
+  const owner=()=>root.TALibraryDB?.identity?.();
+  function reset(){
+    const session=live;live=null;session?.dispose();
   }
-  // Opt in per document for the legacy regression suite. Keep the original
-  // busy state so toggling the gate cannot unlock an in-flight operation.
-  let testEnabled=false;
+  function mountActive(stage,route){
+    if(live && live.libraryIdentity!==owner())reset();
+    if(!live || live.entry!==route)return false;
+    live.dock.remove();
+    stage.dataset.route=route;
+    stage.ondragover=stage.ondrop=stage.ondragleave=stage.refreshDraftShelf=null;
+    if(live.panel.parentElement!==stage){stage.replaceChildren(live.panel);stage.scrollTop=0;}
+    live.sync();
+    return true;
+  }
+  function syncStage(stage,route){
+    if(mountActive(stage,route) || !live)return;
+    live.panel.remove();live.sync();
+    if(live.dock.parentElement!==stage)stage.append(live.dock);
+  }
+  // Tests can temporarily close both entrances without overriding a busy host.
+  let testEnabled=true;
   const controls=new WeakMap();
   function setupEntry(control){
     if(!controls.has(control))controls.set(control,{label:control.textContent,busy:control.disabled});
     const {label,busy}=controls.get(control);
     control.disabled=!testEnabled || busy;
     control.textContent=testEnabled?label:label+' · '+tr('暂未开放（重构中）');
-    control.title=testEnabled?'':tr('蓝图模式正在重构，将在后续版本重新开放。');
+    if(testEnabled)control.removeAttribute('title');
+    else control.title=tr('蓝图模式正在重构，将在后续版本重新开放。');
   }
   function setTestEnabled(enabled){
-    testEnabled=enabled===true;
+    if(typeof enabled!=='boolean')return;
+    testEnabled=enabled;
     document.querySelectorAll('[data-blueprint-new],[data-blueprint-expand]').forEach(setupEntry);
   }
   function mountStudio(host,getOptions,busy){
@@ -4185,19 +4529,23 @@
       const {bookId,...options}=getOptions();
       open(options);
     },true,busy);
-    create.setAttribute('aria-haspopup','dialog');
     setupEntry(create);
     create.dataset.blueprintNew='';host.append(create);
   }
   function open(options={}){
-    if(!testEnabled || document.querySelector('dialog.world-blueprint[open]'))return;
+    if(!testEnabled)return;
+    if(live && live.libraryIdentity!==owner())reset();
+    if(live){live.activate();return live?.panel;}
     const target=find(lib().worldBooks,options.bookId);
     if(root.TAStore.idKey(options.bookId)!==undefined && !target){
       app().toast(tr('资料库已变化，请重新打开。'),{kind:'error'});return;
     }
-    const opener=document.activeElement,dialog=node('dialog','world-blueprint');
+    const entry=app().state.route,libraryIdentity=owner();
+    const panel=node('section','world-blueprint paper');
+    panel.dataset.worldBlueprint='';panel.setAttribute('role','region');panel.tabIndex=-1;
+    const active=()=>live?.panel===panel && owner()===libraryIdentity;
     const heading=node('h2',null,tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书'));
-    heading.id='bp-title';dialog.setAttribute('aria-labelledby',heading.id);
+    heading.id='bp-title';panel.setAttribute('aria-labelledby',heading.id);
     const status=authored('p','bp-warning'),storageNotice=authored('p','bp-warning');
     status.setAttribute('role','alert');storageNotice.setAttribute('role','status');
     storageNotice.hidden=status.hidden=true;
@@ -4206,14 +4554,136 @@
     storageNotice.dataset.bpUnsaved='';
     const fork=button('fork','另存为新会话',async()=>{
       if(running())return;
-      saving=true;dialog.inert=true;
+      saving=true;panel.inert=true;
       try{await settled();if(checkpointBlocked)await observe(options.onFork?.());}
       catch(error){blocked(error);}
-      finally{dialog.inert=false;saving=false;}
+      finally{panel.inert=false;saving=false;}
     });
     fork.hidden=true;
-    dialog.append(group('bp-header',heading,close),nav,status,storageNotice,fork,body,footer);
-    let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false,committed=false;
+    const views=actions(),advancedRows=new Set();
+    let view='simple';
+    for(const [value,label] of [['simple','简洁视图'],['advanced','高级视图']]){
+      const control=button('view',label,()=>{
+        view=value;advancedRows.clear();paintViews();
+        for(const el of body.querySelectorAll('[data-bp-advanced],[data-bp-row-advanced]'))
+          el.open=view==='advanced' || el.hasAttribute('data-bp-selected');
+      });
+      control.dataset.bpView=value;views.append(control);
+    }
+    function paintViews(){
+      for(const el of views.children)el.setAttribute('aria-pressed',String(el.dataset.bpView===view));
+    }
+    paintViews();
+    function extra(key,title,selected,...children){
+      const el=node('details','bp-extra');
+      const row=key!=='setup';
+      el.dataset[row?'bpRowAdvanced':'bpAdvanced']='';
+      if(selected)el.dataset.bpSelected='';
+      el.open=view==='advanced' || selected || advancedRows.has(key);
+      el.ontoggle=()=>el.open?advancedRows.add(key):advancedRows.delete(key);
+      el.append(node('summary',null,title),grid(...children));
+      return el;
+    }
+    let p,queue,receipt,restorable,outlineRequest,saving=false,dirty=false;
+    let cancelPrompt,translatePrompt,lastRecord,warningId,statusKey,storageDetail;
+    let renderedLang=root.TAI18n?.prefs?.lang;
+    const hits=new Map(),cache=node('span','bp-muted'),phase=node('span','bp-muted');
+    cache.dataset.bpCache='';cache.hidden=true;phase.dataset.bpPhase='';phase.setAttribute('role','status');
+    const thoughts=node('details'),reasoning=authored('pre'),stream=authored('pre');
+    reasoning.dataset.bpThought='';stream.dataset.bpStream='';
+    thoughts.append(node('summary',null,tr('思考过程')),reasoning);
+    const openMessages=()=>root.TASystemMessagePanel.open(lastRecord ? {
+      taskId:lastRecord.id,output:lastRecord.output,status:lastRecord.status} : warningId);
+    const messages=()=>button('open-messages','在系统消息中心查看',openMessages);
+    const output=group('bp-live',actions(phase,cache,messages()),thoughts,stream);
+    output.hidden=true;
+    const warnings=button('open-messages','系统消息中心',()=>root.TASystemMessagePanel.open(warningId));
+    warnings.hidden=true;
+    const dockTitle=authored('strong'),dockProgress=node('span'),dockPhase=node('span');
+    const back=button('return','回到蓝图工作台',activate,true),dockMessages=messages();
+    const dock=group('bp-actions bp-dock',dockTitle,dockProgress,dockPhase,back,dockMessages);
+    dock.dataset.blueprintDock='';
+    panel.append(group('bp-header',heading,views,close),nav,status,storageNotice,fork,output,warnings,body,footer);
+    // Keep the Studio's live session owner mounted for checkpoint saves
+    // and forks. Switching projects remains available after closing.
+    const sessions=options.onBlueprint && document.querySelector('#stage .creation-sessions');
+    if(sessions){sessions.hidden=true;panel.append(sessions);}
+    function activate(){
+      if(app().state.route!==entry)app().go(entry);
+      else app().renderStage();
+      panel.focus({preventScroll:true});
+    }
+    function sync(){
+      back.textContent=tr('回到蓝图工作台');
+      dockMessages.textContent=tr('在系统消息中心查看');
+      if(hits.size)cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      if(statusKey)status.textContent=tr(statusKey);
+      if(storageDetail)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
+      const lang=root.TAI18n?.prefs?.lang;
+      if(panel.isConnected && lang!==renderedLang){
+        renderedLang=lang;
+        heading.textContent=tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书');
+        close.textContent=tr('关闭');fork.textContent=tr('另存为新会话');
+        for(const control of views.children)control.textContent=tr(control.dataset.bpView==='simple'?'简洁视图':'高级视图');
+        thoughts.querySelector('summary').textContent=tr('思考过程');
+        output.querySelector('button').textContent=tr('在系统消息中心查看');
+        warnings.textContent=tr('系统消息中心');
+        translatePrompt?.();
+        // Only the form is rebuilt. The live stream, request and editor-owned
+        // text survive, including uncommitted separators in a keyword field.
+        const controls=()=>[...panel.querySelectorAll('.bp-body input,.bp-body textarea,.bp-body select,.bp-body button,.bp-footer button,.bp-steps button')];
+        const prior=controls(),focus=prior.indexOf(document.activeElement);
+        const activeField=prior[focus],start=activeField?.selectionStart,end=activeField?.selectionEnd;
+        if(p)paint();
+        else{body.replaceChildren();footer.replaceChildren();offerRecovery();}
+        const next=controls();
+        for(const [i,el] of next.entries()){
+          const old=prior[i];
+          if(old?.dataset.bpField && old.dataset.bpField===el.dataset.bpField && el.matches('textarea,input:not([type=checkbox])')){
+            el.value=old.value;el.scrollTop=old.scrollTop;
+          }
+        }
+        next[focus]?.focus({preventScroll:true});
+        if(start!=null && end!=null)next[focus]?.setSelectionRange?.(start,end);
+      }
+      updateDock();
+    }
+    function updateDock(){
+      if(lastRecord)phase.textContent=tr(lastRecord.label)+' · '+tr('bp.bytes',{count:lastRecord.bytes});
+      const project=p || restorable;
+      dockTitle.textContent=project?.title || tr(target?'按蓝图扩写新条目':'蓝图模式建新世界书');
+      const rows=project?.rows.filter(r=>r.selected) || [];
+      dockProgress.textContent=tr('bp.progress',{count:rows.filter(r=>r.state==='done').length,
+        total:rows.length,failed:rows.filter(r=>r.state==='error').length});
+      dockPhase.textContent=checkpointBlocked?tr('蓝图断点未保存，请在关闭前重试。'):
+        queue?.paused?tr('暂停'):running() || lastRecord?.status==='cancelled'?
+          phase.textContent || tr('等待接口响应'):status.textContent;
+    }
+    function stop(){
+      outlineRequest?.abort();queue?.stop();
+      if(lastRecord?.status==='running'){
+        lastRecord.status='cancelled';lastRecord.label='已停止';updateDock();
+      }
+    }
+    function onTask({detail:record}){
+      const signal=outlineRequest?.signal ?? queue?.signal;
+      if(!active() || !signal || !record || root.NIJANModel.recordFor(signal)!==record ||
+          signal.aborted && record.status!=='cancelled')return;
+      output.hidden=false;
+      const stage=record.phase==='reasoning'?'正在接收推理':record.output?'正在接收正文':'等待接口响应';
+      const label=record.status==='running'?stage:record.status==='error'?'精写失败':record.status==='cancelled'?'已停止':'已完成';
+      lastRecord={id:record.id,output:record.output,status:record.status,label,bytes:record.bytesReceived || 0};
+      const cached=record.usageStats?.cachedInputTokens;
+      if(cached>0){
+        hits.set(record.id,cached);
+        cache.hidden=false;cache.textContent=tr('bp.cache',{count:[...hits.values()].reduce((n,v)=>n+v,0)});
+      }
+      reasoning.textContent=record.reasoning || '';thoughts.hidden=!record.reasoning;
+      const follow=stream.scrollHeight-stream.clientHeight-stream.scrollTop<20;
+      stream.textContent=record.output || '';stream.hidden=!record.output;
+      if(follow)stream.scrollTop=stream.scrollHeight;
+      updateDock();
+    }
     let pending,event='save';
     const release=options.onBlueprint && core().sessionCheckpoint(options.blueprint,
       next=>observe(options.onBlueprint(next,receipt ?? null,receipt?'adopt':next?event:'clear')));
@@ -4226,29 +4696,47 @@
     const chosenCard=()=>find(lib().characters,p.cardId);
     const selected=()=>p.rows.filter(r=>r.selected);
     const attached=id=>find(p.materials,id);
+    function alertMessage(text,category='ai'){
+      if(!active())return;
+      const saved=root.TASystemMessagePanel?.record({category,severity:'error',event:heading.textContent,
+        summary:text,detail:text,route:entry});
+      warningId=saved?.id;warnings.hidden=false;
+    }
     function report(error){
-      status.hidden=!error;status.textContent=error?tr(error.message || error):'';
+      statusKey=error?.message || error;
+      status.hidden=!error;status.textContent=error?tr(statusKey):'';
+      if(error)alertMessage(status.textContent);
+      else warnings.hidden=!checkpointBlocked;
+      updateDock();
     }
     function blocked(error){
       const conflict=options.conflicted?.();
       checkpointBlocked=!!error;storageNotice.hidden=!error;fork.hidden=!error || !conflict;
-      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+
-        tr(conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      storageDetail=error && (conflict?'创作会话已在别处更新，请重新打开。':error.message || '保存当前会话失败，请重试。');
+      if(error)storageNotice.textContent=tr('蓝图断点未保存，请在关闭前重试。')+' '+tr(storageDetail);
+      if(error)alertMessage(storageNotice.textContent,'storage');
+      else warnings.hidden=status.hidden;
+      updateDock();
     }
     function observe(write){
       const task=Promise.resolve(write).then(ok=>ok===false?new Error('保存当前会话失败，请重试。'):null,
         error=>error || new Error('保存当前会话失败，请重试。'));
       pending=task;
-      return task.then(error=>{if(dialog.open && pending===task)blocked(error);});
+      return task.then(error=>{if(active() && pending===task)blocked(error);});
     }
     async function settled(){
       let task;
       do{task=pending;await task;}while(task!==pending);
     }
     function persist(reason='save'){
-      if(!p || receipt || !dialog.open)return;
+      if(!p || receipt || !active())return;
       event=reason;
       try{
+        if(p.outlinePending && !core().outlineCurrent(p,lib())){
+          delete p.outlinePending;
+          panel.querySelector('[data-bp-outline-pending]')?.remove();
+          report('蓝图或目标已变化，请重新生成目录。');
+        }
         core().save(p);
         if(!release)blocked(null);
       }catch(e){
@@ -4262,22 +4750,61 @@
       if(running())return;
       p.step=step;report();persist();paint();body.scrollTop=0;
     }
-    async function requestClose(){
-      if(saving)return;
-      if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
-      outlineRequest?.abort();queue?.stop();
-      await settled();
-      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。'))return;
-      dialog.close();
+    function confirm(title,detail){
+      if(cancelPrompt || !active())return Promise.resolve(false);
+      return new Promise(resolve=>{
+        const prompt=group('bp-confirm bp-box',node('strong',null,tr(title)),node('p',null,tr(detail)));
+        prompt.setAttribute('role','alert');
+        const end=ok=>{
+          cancelPrompt=translatePrompt=null;prompt.remove();
+          for(const el of [nav,body,footer,close,fork,views])el.inert=false;
+          resolve(ok && active());
+        };
+        cancelPrompt=()=>end(false);
+        for(const el of [nav,body,footer,close,fork,views])el.inert=true;
+        prompt.append(actions(button('cancel','取消',cancelPrompt),button('confirm','确定',()=>end(true),true)));
+        translatePrompt=()=>{
+          prompt.querySelector('strong').textContent=tr(title);
+          prompt.querySelector('p').textContent=tr(detail);
+          prompt.querySelector('[data-bp=cancel]').textContent=tr('取消');
+          prompt.querySelector('[data-bp=confirm]').textContent=tr('确定');
+        };
+        panel.insertBefore(prompt,nav);prompt.querySelector('button').focus();
+      });
     }
-    dialog.oncancel=event=>{event.preventDefault();void requestClose();};
-    dialog.onclose=()=>{
-      outlineRequest?.abort();queue?.stop();release?.();dialog.remove();
-      if(committed)app().renderStage();
-      if(opener?.isConnected)opener.focus({preventScroll:true});
-    };
-    document.body.append(dialog);dialog.showModal();
+    // A queued rewrite may finish before the request processing the queue.
+    // Keep every owner alive until its cancellation has scheduled its save.
+    const tasks=new Set();
+    async function track(task){
+      tasks.add(task);
+      try{return await task;}finally{tasks.delete(task);}
+    }
+    async function requestClose(){
+      if(saving || cancelPrompt)return;
+      if(running() && !await confirm('停止','停止当前请求并关闭蓝图工作台？'))return;
+      saving=true;panel.inert=true;
+      try{
+        stop();
+        while(tasks.size)await Promise.allSettled([...tasks]);
+        await settled();
+      }finally{panel.inert=false;saving=false;}
+      if(!active())return;
+      if(checkpointBlocked && !await confirm('关闭','断点未保存，关闭会丢失最近的修改。')){
+        if(p && active())paint();
+        return;
+      }
+      reset();app().renderStage();
+      document.querySelector(target?'[data-blueprint-expand]':'[data-blueprint-new]')?.focus({preventScroll:true});
+    }
+    function dispose(){
+      cancelPrompt?.();outlineRequest?.abort();queue?.stop();release?.();
+      root.removeEventListener('nijan-task',onTask);dock.remove();panel.remove();
+    }
+    live={libraryIdentity,entry,panel,dock,activate,dispose,sync};
+    root.addEventListener('nijan-task',onTask);activate();
     function start(saved){
+      lastRecord=warningId=undefined;hits.clear();advancedRows.clear();
+      cache.hidden=output.hidden=true;phase.textContent=reasoning.textContent=stream.textContent='';
       const card=find(lib().characters,options.cardId);
       p=saved || core().project({title:target?.name ?? tr('新世界书'),bookId:target?.id ?? null,
         overview:target?.description ?? options.overview ?? '',profileId:options.profileId,cardId:card?.id ?? null,
@@ -4309,7 +4836,7 @@
       input.value=object[key] ?? '';
       input.oninput=()=>{
         if(change)change(input.value);else object[key]=input.value;
-        dirty=true;persist();
+        dirty=true;persist();if(key==='title')updateDock();
       };
       return field(label,input);
     }
@@ -4453,23 +4980,33 @@
       body.append(group('bp-box',grid(field('蓝图骨架',skeleton),field('骨架来源书',source),actions(extract)),
         authored('p','bp-muted',p.rows.map(r=>r.comment).slice(0,12).join(' · ')+(p.rows.length>12?' …':''))),
         grid(textField('overview','本次世界观总纲',p,4),textField('cast','角色名单',p,4)));
-      const models=grid(picker(p,'profileId'),
-        check('relayEnabled','两段接力（起草模型 → 润色模型）',p.relayEnabled,value=>{p.relayEnabled=value;repaint();}));
+      body.append(picker(p,'profileId'));
+      const models=group('bp-models',check('relayEnabled','两段接力（起草模型 → 润色模型）',p.relayEnabled,value=>{p.relayEnabled=value;repaint();}));
       if(p.relayEnabled)models.append(picker(p,'polishProfileId','润色模型'));
-      body.append(models,materialList(),scope());
-      if(p.skeleton==='book'){
-        const choices=inheritChoices();if(choices)body.append(choices);
+      const carry=p.skeleton==='book' && inheritChoices();
+      const count=Number(p.relayEnabled)+p.materials.length+p.rows.filter(r=>r.constant && r.source!=='ai_write').length;
+      body.append(extra('setup',tr('bp.options',{count}),!!count,models,materialList(),...carry?[carry]:[]),scope());
+      if(p.outlinePending){
+        const {offset,total}=p.outlinePending;
+        const saved=actions(node('span','bp-muted',tr('bp.outlinePending',{offset,total})),
+          button('continue-outline','继续生成剩余目录',()=>generateOutline(true),true));
+        saved.dataset.bpOutlinePending='';footer.append(saved);
       }
-      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',generateOutline,true));
+      footer.append(button('manual','手动编辑目录',()=>navigate(2)),button('outline','生成目录蓝图',()=>generateOutline(),!p.outlinePending));
     }
-    async function generateOutline(){
+    function generateOutline(resume=false){return track(outline(resume));}
+    async function outline(resume){
       if(running())return;
+      if(!resume && p.outlinePending){delete p.outlinePending;persist();}
       const request=new AbortController();outlineRequest=request;report();paint();
       try{
-        await core().outline(p,lib(),request.signal);
-        if(dialog.open && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
-      }catch(e){if(!request.signal.aborted)report(e);}
-      finally{outlineRequest=null;if(dialog.open)paint();}
+        await core().outline(p,lib(),request.signal,{resume});
+        if(active() && !request.signal.aborted){p.step=2;dirty=true;persist();body.scrollTop=0;}
+      }catch(e){
+        if(active() && p.outlinePending){p.step=1;dirty=true;persist();}
+        if(active() && !request.signal.aborted)report(e);
+      }
+      finally{outlineRequest=null;if(active())paint();}
     }
 
     function numberField(r,key,label){
@@ -4501,7 +5038,7 @@
     }
     function bindPreset(r){
       root.TAAuthoringPresetsPanel.open({cardId:p.cardId,bookId:p.bookId,profileId:p.profileId,onSelect:preset=>{
-        if(!dialog.open || !p.rows.includes(r) || r.state==='done' || r.locked)return;
+        if(!active() || !p.rows.includes(r) || r.state==='done' || r.locked)return;
         try{core().attachPreset(r,preset,chosenCard());repaint();}
         catch(e){report(e);}
       }});
@@ -4579,7 +5116,9 @@
         r.length=value;persist();
       })),textField('summary','内容提要',r,4));
       const origin=group('bp-cell');sourceControls(origin,r);
-      const line=group('bp-row',identity,trigger,detail,origin);line.dataset.bpRow=r.id;
+      const badge=core().residues(r).length?tr('旧名残留'):r.source!=='ai_write'?tr(sources[r.source]):'';
+      const advanced=extra(r.id,[tr('触发、注入与写法'),badge].filter(Boolean).join(' · '),false,trigger,origin);
+      const line=group('bp-row',identity,detail,advanced);line.dataset.bpRow=r.id;
       slots.set(r,line);
       if(r.locked){
         for(const el of line.querySelectorAll('input,button,select,textarea'))if(!el.matches('[data-bp-field="selected"],[data-bp="up"],[data-bp="down"]'))el.disabled=true;
@@ -4630,7 +5169,7 @@
         const added=slots.get(next);
         added?.classList.add('is-new');
         added?.querySelector('[data-bp-field="comment"]')?.focus();
-      }),button('outline','生成目录蓝图',generateOutline));
+      }),button('outline','生成目录蓝图',()=>generateOutline()));
       body.append(controls,scope(),group('bp-table',...p.rows.map(tableRow)));
       directoryJump(p.rows);
       footer.append(button('back','上一步',()=>navigate(1)),button('review','逐条精写',()=>navigate(3)),
@@ -4673,10 +5212,17 @@
         }
         row.append(versions);
       }
+      if(r.pendingText){
+        const {stage,partialContent}=r.pendingText;
+        const resume=button('continue','继续续写',()=>run(r,true),true,busy || r.locked || queue.running);
+        const kept=actions(node('span','bp-muted',tr('bp.partial',{stage:tr(stage==='polish'?'润色终稿':'起草底稿'),
+          count:Array.from(partialContent).length})),resume);
+        kept.dataset.bpPartial='';row.append(kept);
+      }
       const hits=group('bp-residues',oldNames(r));
       const content=textField('content','正文',r,done?6:2,value=>{
         core().edit(r,value);hits.replaceChildren(oldNames(r));progressText();
-        row.querySelector('[data-bp-error]')?.remove();
+        row.querySelector('[data-bp-error]')?.remove();row.querySelector('[data-bp-partial]')?.remove();
         lock.disabled=r.state!=='done';row.dataset.state=r.state;
         state.textContent=tr(sources[r.source])+' · '+stateText();
         if(!queue.running)queueFooter();
@@ -4716,11 +5262,16 @@
         failed:list.filter(r=>r.state==='error').length});
     }
     function queueFooter(){
+      updateDock();
+      for(const [r,slot] of slots){
+        const resume=slot.querySelector('[data-bp="continue"]');
+        if(resume)resume.disabled=queue.running || r.locked || !r.pendingText;
+      }
       footer.replaceChildren();
       if(queue.running)footer.append(
         button('pause',queue.paused?'继续':'暂停',()=>{
           if(queue.paused)queue.resume();else queue.pause();queueFooter();
-        }),button('stop','停止',()=>queue.stop(),true));
+        }),button('stop','停止',stop,true));
       else footer.append(button('back','上一步',()=>navigate(2)),
         button('start','开始按蓝图精写',run,true,!selected().some(r=>r.state==='idle')),
         button('check','本地快速体检',()=>navigate(4),false,!selected().length));
@@ -4733,21 +5284,24 @@
       queueFooter();
     }
     function changed(r){
-      if(!dialog.open)return;
+      if(!active())return;
       persist();
       if(p.step!==3)return;
+      if(r && (r.error || r.warning))alertMessage(tr(r.error || r.warning));
       const previous=slots.get(r);
       if(previous)previous.replaceWith(queueItem(r,selected().indexOf(r)));
       progressText();queueFooter();
       for(const b of nav.querySelectorAll('button'))b.disabled=running();
     }
-    async function run(one){
+    function run(one,continuing=false){if(!saving)return track(runQueue(one,continuing));}
+    async function runQueue(one,continuing){
       const row=one && p.rows.includes(one)?one:null;
       if(!row && !selected().length){report('先勾选要精写的条目。');return;}
       report();
       if(p.step!==3)navigate(3);
       try{
-        if(row)await queue.rewrite(row.id);
+        if(continuing)await queue.continueEntry(row.id);
+        else if(row)await queue.rewrite(row.id);
         else await queue.run();
       }catch(e){report(e);}
     }
@@ -4793,32 +5347,37 @@
     }
     async function apply(bind,expectedBinding){
       if(running() || receipt)return;
-      report();saving=true;dialog.inert=true;
+      report();saving=true;panel.inert=true;
       try{
         await settled();
         if(checkpointBlocked)return;
         receipt=await core().commit(p,{bind,expectedBinding});
-        committed=true;
+        if(!active())return;
         try{core().clear(p);await settled();}catch(e){report(e);}
       }catch(e){report(e);}
-      finally{dialog.inert=false;saving=false;paint();}
+      finally{panel.inert=false;saving=false;paint();}
     }
     async function undo(){
       if(running() || !receipt)return;
-      report();saving=true;dialog.inert=true;
+      report();saving=true;panel.inert=true;
       try{
         await core().undo(receipt);
         receipt=null;persist('undo');await settled();
       }catch(e){report(e);}
-      finally{dialog.inert=false;saving=false;paint();}
+      finally{panel.inert=false;saving=false;paint();}
     }
     function paint(){
-      slots.clear();
+      if(!active())return;
+      updateDock();slots.clear();
       const top=body.scrollTop;
       body.replaceChildren();nav.replaceChildren();footer.replaceChildren();
       if(receipt){
         body.append(node('h3',null,tr('蓝图已收入资料库')),authored('p',null,p.title));
-        footer.append(button('undo','撤销蓝图入库',undo),button('finish','完成',requestClose,true));
+        // Both actions revalidate against the current library. A commit
+        // may have replaced the book before the shell's next render.
+        const revert=button('undo','撤销蓝图入库',undo),finish=button('finish','完成',requestClose,true);
+        revert.dataset.currentLibrary=finish.dataset.currentLibrary='';
+        footer.append(revert,finish);
         return;
       }
       for(const [i,key] of steps.entries()){
@@ -4828,7 +5387,7 @@
       }
       if(outlineRequest){
         body.append(node('p','bp-muted',tr('正在生成目录蓝图…')));
-        footer.append(button('stop','停止',()=>outlineRequest?.abort()));return;
+        footer.append(button('stop','停止',stop));return;
       }
       if(p.step===1)footer.append(button('clear','清空另起',fresh));
       try{
@@ -4840,9 +5399,9 @@
       body.scrollTop=top;
     }
     try{restorable=core().load();}
-    catch(e){report(e);offerRecovery();return dialog;}
+    catch(e){report(e);offerRecovery();return panel;}
     if(restorable)offerRecovery();else start();
-    return dialog;
+    updateDock();return panel;
   }
-  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled};
+  root.TAWorldBlueprintPanel={open,mountStudio,setupEntry,setTestEnabled,syncStage,mountActive,reset};
 })(globalThis);

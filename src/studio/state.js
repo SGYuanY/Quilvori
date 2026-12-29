@@ -29,6 +29,18 @@ function sessionGuard(s=data(),revision=studioSession.revision) {
   return () => studioSession.state===s && studioSession.revision===revision && owner===root.TALibraryDB?.identity?.();
 }
 
+function savePendingBatches(review,messages){
+  keepPendingReview(review,messages);
+  const batch=review.pairSelection?.batch;
+  if(!batch || ['stopped','completed'].includes(batch.snapshot?.status))return;
+  const saved=messages.findLast(m=>m.kind==='pending');
+  if(saved)saved.batch=batch;
+  else messages.push({role:'user',kind:'pending',text:review.pairSelection.note,batch});
+}
+function restorePendingBatches(s,row,card,book){
+  restorePendingReview(s,row,card,book);
+  if(card || book)s.pairSelection.batch=row.messages.findLast(m=>m.kind==='pending')?.batch;
+}
 function createStudioState(ctx) {
   function initial() {
     return {
@@ -506,9 +518,10 @@ function createStudioState(ctx) {
   function refresh() {
     if (UI().state.route === "studio") {
       const stage = document.getElementById("stage");
-      if (stage) {
+      if (stage && !stage.querySelector('[data-world-blueprint]')) {
         render(stage);
         if (root.TAI18n) root.TAI18n.localize(stage);
+        root.TAWorldBlueprintPanel?.syncStage?.(stage, "studio");
       }
     }
   }

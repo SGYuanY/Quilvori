@@ -41,6 +41,7 @@
     "src/restore/rehearsal.ts",
     "src/creation/work-outcomes.ts",
     "src/creation/pair-review.ts",
+    "src/creation/batch-runner.ts",
     "src/creation/reference-scope.ts",
     "src/creation/json-recovery.ts",
     "src/authoring/system-messages.ts",

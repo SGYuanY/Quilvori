@@ -2,6 +2,38 @@
 const assert=require('node:assert/strict');
 const suite=require('./desktop-fixture.cjs');
 
+async function sampleReviewLayout([expectedWidth,expectedHeight]){
+  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  const box=document.querySelector('.work-restore-dialog'),area=box.querySelector('.work-restore');
+  const diagnostics=()=>({devicePixelRatio,width:innerWidth,height:innerHeight,expectedWidth,expectedHeight,
+    animations:box.getAnimations({subtree:true}).map(a=>[a.animationName || a.transitionProperty,a.playState])});
+  // At fractional DPI, setContentSize returns before the resize reaches
+  // the renderer. Two identical frames of the old viewport don't count.
+  let prior='',stable=false;
+  for(let i=0;i<120;i++){
+    await new Promise(done=>requestAnimationFrame(done));
+    const size=innerWidth+'x'+innerHeight;
+    if(size===prior && Math.abs(innerWidth-expectedWidth)<=1 && Math.abs(innerHeight-expectedHeight)<=1){
+      stable=true;break;
+    }
+    prior=size;
+  }
+  if(!stable)throw Error('Unstable review viewport '+JSON.stringify(diagnostics()));
+  const selectors=['h3','[data-act="restore-work"]','[data-act="no"]'];
+  function positions(){
+    return selectors.map(s=>{
+      const rect=box.querySelector(s).getBoundingClientRect();
+      return [rect.top,rect.bottom,rect.left,rect.right];
+    });
+  }
+  area.scrollTop=0;await frame();
+  const initial=positions();
+  area.scrollTop=area.scrollHeight;await frame();
+  const bounds=box.getBoundingClientRect();
+  return {initial,after:positions(),...diagnostics(),scrolled:area.scrollTop,
+    fits:bounds.left>=0 && bounds.right<=innerWidth+1 && box.scrollWidth<=box.clientWidth+1 && area.scrollWidth<=area.clientWidth+1};
+}
+
 suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
   await open('backup');
   const type=(kind,id)=>JSON.stringify([kind,id]);
@@ -83,28 +115,12 @@ suite('work-restore',async({open,run,wait,click,input,file,key,win})=>{
   await wait(()=>document.querySelectorAll('.work-restore-pair details > pre').length===2,'expanded manuscripts');
   for(const [width,height] of [[1366,900],[390,580]]){
     win.setContentSize(width,height);
-    const layout=await run(async()=>{
-      const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-      await frame();
-      const box=document.querySelector('.work-restore-dialog'),area=box.querySelector('.work-restore');
-      const selectors=['h3','[data-act="restore-work"]','[data-act="no"]'];
-      function positions(){
-        return selectors.map(s=>{
-          const rect=box.querySelector(s).getBoundingClientRect();
-          return [rect.top,rect.bottom,rect.left,rect.right];
-        });
-      }
-      area.scrollTop=0;await frame();
-      const initial=positions();
-      area.scrollTop=area.scrollHeight;await frame();
-      const bounds=box.getBoundingClientRect();
-      return {initial,after:positions(),height:innerHeight,width:innerWidth,scrolled:area.scrollTop,
-        fits:bounds.left>=0 && bounds.right<=innerWidth+1 && box.scrollWidth<=box.clientWidth+1 && area.scrollWidth<=area.clientWidth+1};
-    });
-    assert.ok(layout.fits,'review fits horizontally at '+width+'×'+height);
-    assert.ok(layout.scrolled>0,'long manuscripts scroll within the review at '+width+'×'+height);
-    assert.deepEqual(layout.after,layout.initial,'title and actions stay still while scrolling');
-    assert.ok(layout.after.every(([top,bottom,left,right])=>top>=0 && bottom>top && bottom<=layout.height+1 && left>=0 && right<=layout.width+1),'title and both actions stay on screen');
+    const layout=await run(sampleReviewLayout,win.getContentSize());
+    const details=' at '+width+'×'+height+' '+JSON.stringify(layout);
+    assert.ok(layout.fits,'review fits horizontally'+details);
+    assert.ok(layout.scrolled>0,'long manuscripts scroll within the review'+details);
+    assert.deepEqual(layout.after,layout.initial,'title and actions stay still while scrolling'+details);
+    assert.ok(layout.after.every(([top,bottom,left,right])=>top>=0 && bottom>top && bottom<=layout.height+1 && left>=0 && right<=layout.width+1),'title and both actions stay on screen'+details);
   }
   await run(()=>document.querySelector('[data-act="no"]').focus());key('Tab');
   await wait(()=>document.activeElement===document.querySelector('[data-restore-work-search]'),'keyboard wraps to search');

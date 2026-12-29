@@ -75,7 +75,7 @@
           if(initial.identity!==stamp().identity)throw changed();
           return item;
         },close:()=>rpc?.stop(),
-        async resolve(answer,choices){
+        async resolve(answer,choices,includeSessions=true){
           const now=stamp();
           if(initial.identity!==now.identity)throw changed();
           // A reload here would discard the confirmed restore before commitLibrary
@@ -83,7 +83,7 @@
           const keepOpen=event=>{event.preventDefault();event.returnValue='';};
           root.addEventListener('beforeunload',keepOpen,true);
           try{
-            const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc));
+            const result=await call('resolve',answer,choices,same(initial,now)?null:source(now,!rpc),includeSessions);
             if(signal.aborted)throw aborted();
             if(!same(now,stamp()))throw changed();
             return result;

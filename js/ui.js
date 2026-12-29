@@ -456,9 +456,15 @@
           (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running())) {
         throw new Error('请先结束正在运行的任务，再恢复工作状态。');
       }
+      const unbound=(options.forbidBoundDeletion ?? []).map(({kind,id})=>({kind,id}));
+      for(const {kind,id} of unbound){
+        if(await root.TALibraryDB?.workBinding?.(kind,id))
+          throw Object.assign(Error('新增内容已有后续引用，请先解除关联再撤销。'),{code:'work-in-use'});
+      }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
       const warning = clearVersions ? await TAStore.erase(candidate,guard) : root.TALibraryDB?.database() ?
-        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,replacement,options.trash,options.session) :
+        await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,
+          replacement,options.trash,options.session,...(unbound.length?[unbound]:[])) :
         await TAStore.save(candidate,{replacement,trash:options.trash,guard});
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
       const beforeBooks=state.lib?.worldBooks;
@@ -684,11 +690,14 @@
     paintChrome();
     paintSave();
     const view = views[state.route] || views.home;
-    stage.innerHTML = '';
     stage.ondragover = null;
     stage.ondrop = null;
     try {
       closeSelect();
+      if(root.TAWorldBlueprintPanel?.mountActive?.(stage,state.route)){
+        root.TAEditorCopilotPanel?.sync();sweepPreviews();return;
+      }
+      stage.innerHTML = '';
       if (activeAddress?.route === state.route) {
         const wasMissing = state.missingAttachment;
         state.missingAttachment = !addressAvailable(activeAddress);
@@ -709,6 +718,7 @@
       }
       root.TASearch?.focus(stage, state.route);
       root.TAEditorCopilotPanel?.sync();
+      root.TAWorldBlueprintPanel?.syncStage?.(stage,state.route);
       sweepPreviews();
     } catch (error) {
       console.error(error);

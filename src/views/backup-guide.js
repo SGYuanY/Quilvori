@@ -83,7 +83,8 @@
           return root.TAWorkRestorePanel.open(library,workState,file.name,syncHints);
         }
         if(single){await openWork();return;}
-        const {counts,mergeError,detached,workCounts,localCounts,copies,replaceLoss}=session.summary;
+        const {counts,mergeError,detached,workCounts,localCounts,copies,copiesWithoutSessions,replaceLoss}=session.summary;
+        const restoreSessions=document.createElement('input');
         const review=mergeError?null:root.TAIntegrityPanel.review(session);
         const content=review?.content || document.createElement('div');
         if(detached){
@@ -100,20 +101,26 @@
           for(const value of lines){
             const p=document.createElement('p');p.textContent=value;details.append(p);
           }
-          if(copies.length){
+          if(copies.length || copiesWithoutSessions?.length){
             const box=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('ul');
-            summary.textContent=UI.t('合并时另存的工作记录')+' · '+copies.length;box.append(summary,list);details.append(box);
+            const names=()=>restoreSessions.checked ? copies : copiesWithoutSessions ?? copies;
+            box.append(summary,list);details.append(box);
             box.ontoggle=()=>{
               if(!box.open || list.childElementCount)return;
-              for(const name of copies){const li=document.createElement('li');li.dataset.noTranslate='';li.textContent=name;list.append(li);}
+              for(const name of names()){const li=document.createElement('li');li.dataset.noTranslate='';li.textContent=name;list.append(li);}
             };
+            restoreSessions.onchange=()=>{
+              list.replaceChildren();box.hidden=!names().length;
+              summary.textContent=UI.t('合并时另存的工作记录')+' · '+names().length;
+              box.ontoggle();
+            };
+            restoreSessions.onchange();
           }
           content.prepend(details);
         }else{
           const note=document.createElement('p');note.textContent=UI.t('此旧版备份只含作品。已有的草稿、版本历史和模型返回记录将保留。');
           content.prepend(note);
         }
-        const restoreSessions=document.createElement('input');
         if(session.summary.sessionCount!==undefined){
           const choice=document.createElement('label');choice.className='check';
           restoreSessions.type='checkbox';restoreSessions.dataset.restoreSessions='';
@@ -150,9 +157,8 @@
         previousReport=stage.querySelector('[data-restore-verification]');
         if(previousReport){placeholder=document.createComment('previous restore');previousReport.replaceWith(placeholder);}
         if(pageNote.isConnected)pageNote.before(progress);
-        const {candidate,expectedState,hints,token}=await session.resolve(answer,review?.choices);
+        const {candidate,expectedState,hints,token}=await session.resolve(answer,review?.choices,restoreSessions.checked);
         session.close();progress.remove();
-        if(expectedState && !restoreSessions.checked)delete expectedState.creationSessions;
         const transfer=expectedState?root.TAWorkBackup.transfer({token},expectedState,answer):undefined;
         const keepFocus=document.activeElement===stage.querySelector('#load-backup');
         await UI.commitLibrary(candidate,[],false,null,{transfer,syncHints:hints,resetWorldEditors:answer==='replace',worldSync:answer==='replace'?{reset:true}:undefined});

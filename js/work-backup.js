@@ -39,6 +39,41 @@
     root.TAStore.verify({[kind]:[value]});
     return structuredClone(value);
   }
+  // The draft owns the durable cursor. The session can also carry uncommitted
+  // outline pages or a failure that occurred after the last successful write.
+  function adaptiveCheckpoint(raw,kind,batch,planId){
+    const invalid=()=>fail('draft.adaptive');
+    const bounded=(n,max)=>Number.isSafeInteger(n) && n>=0 && n<=max;
+    const world=kind==='world';
+    if(!object(raw) || !object(raw.settings) || !root.TAStore.sameId(raw.batchId,batch) ||
+        (raw.planId!=null && (!id(raw.planId) || planId!=null && !root.TAStore.sameId(raw.planId,planId))) ||
+        !bounded(raw.step,61) || !bounded(raw.cursor,60) ||
+        (raw.target!==undefined && (!bounded(raw.target,60) || raw.cursor>raw.target)) ||
+        (own(raw,'stopAt') && (!world || raw.done || !bounded(raw.stopAt,raw.target) || raw.stopAt<raw.cursor)) ||
+        !Array.isArray(raw.rows) || raw.rows.length>(raw.target ?? 60) ||
+        !raw.rows.every(v=>text(v) && v.trim() && Array.from(v).length<=120) ||
+        !['running','paused','stopped','failed','completed'].includes(raw.status))invalid();
+    const saved=only(raw,['batchId','planId','step','cursor','target','stopAt','rows','name','size','cut','done','status','error','salvaged','passBudget']);
+    saved.settings=only(raw.settings,world?['count','length']:['alternateCount','includeInstructions']);
+    const cfg=saved.settings;
+    if(world){
+      if(!bounded(cfg.count,60) || cfg.count<6 || !['short','standard','deep'].includes(cfg.length) ||
+          raw.cursor>raw.rows.length || raw.target>cfg.count ||
+          new Set(raw.rows.map(v=>v.trim().toLowerCase())).size!==raw.rows.length)invalid();
+    }else if(!bounded(cfg.alternateCount,12) || typeof cfg.includeInstructions!=='boolean' || raw.rows.length)invalid();
+    for(const key of ['cut','done','salvaged'])if(own(saved,key) && typeof saved[key]!=='boolean')invalid();
+    for(const key of ['name','error'])if(own(saved,key) && !text(saved[key]))invalid();
+    if((raw.size!==undefined && (!bounded(raw.size,4) || !raw.size)) ||
+        (raw.passBudget!==undefined && (!Number.isSafeInteger(raw.passBudget) || raw.passBudget<1)) ||
+        !!raw.done!==(raw.status==='completed') || raw.done && raw.cursor!==raw.target ||
+        /data\s*:\s*image\s*\/[^,]*;\s*base64\s*,/i.test(JSON.stringify(saved)))invalid();
+    return saved;
+  }
+  function alignCheckpoint(saved,batchId,planId){
+    if(!saved)return;
+    saved.batchId=batchId;
+    if(saved.planId!=null && planId!=null)saved.planId=planId;
+  }
   function draft(raw,plans) {
     if(!object(raw)||!object(raw.plan)||!Number.isFinite(raw.time))fail('drafts');
     const p=raw.plan,kind=collections[p.task],op=p.operations?.[0];
@@ -47,6 +82,7 @@
       !Array.isArray(op.path)||op.path.length!==1||op.path[0]!==kind||!text(op.key)||!op.key)fail('draft.plan');
     const work=item(kind,op.value,'draft.work'),module=p.task.slice(7);
     const plan=only(p,['id','batchId','task','request','createdAt','scope','sourceKey']);
+    if(p.adaptive!=null)plan.adaptive=adaptiveCheckpoint(p.adaptive,module,p.batchId,p.id);
     for(const field of ['request','scope','sourceKey'])if(own(plan,field)&&!text(plan[field]))fail('draft.'+field);
     plan.operations=[{key:op.key,kind:'add',path:[kind],value:work,label:text(op.label)?op.label:String(work.name||'')}];
     if(op.rejected===true)plan.operations[0].rejected=true;
@@ -159,7 +195,21 @@
     if(own(input,'creationSessions')){
       if(!Array.isArray(input.creationSessions))fail('creationSessions');
       state.creationSessions=input.creationSessions.map(row=>{
-        try{return root.TACreationSessions.normalize(row);}
+        try{
+          const session=root.TACreationSessions.normalize(row),form=session.drafts;
+          for(const kind of ['character','world']){
+            const option=form?.adaptive?.[kind];
+            if(!object(option))continue;
+            // Conversion refers to a live task recovery record, not a portable draft.
+            delete option.fromId;
+            if(option.progress)option.progress=adaptiveCheckpoint(option.progress,kind,form.creationBatchId);
+          }
+          for(const plan of Array.isArray(form?.plans)?form.plans:[]){
+            if(plan?.adaptive && own(collections,plan.task))
+              plan.adaptive=adaptiveCheckpoint(plan.adaptive,plan.task.slice(7),plan.batchId,plan.id);
+          }
+          return session;
+        }
         catch{fail('creationSessions');}
       });
       unique(state.creationSessions,row=>root.TAStore.idKey(row.id),'creationSessions.id');
@@ -278,7 +328,7 @@
     prop(row,'stickerPackId','stickerPacks');
     remapStatus(row,kind,ref,entryById);
   }
-  function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds) {
+  function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds,includeSessions=true) {
     const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
@@ -469,6 +519,7 @@
         const old=byKey.get(groupKey(p));
         const others=[...out.drafts.filter(x=>x!==old),...projected];
         p.id=allocate(p.id,new Set(others.map(x=>idKey(x.plan.id))));
+        alignCheckpoint(p.adaptive,p.batchId,p.id);
         p.operations[0].key=allocate(p.operations[0].key,new Set(others.map(x=>x.plan.operations[0].key)));
         const occupied=new Set(library[kind].map(x=>idKey(x.id)));
         for(const row of others)if(collections[row.plan.task]===kind)occupied.add(idKey(row.plan.operations[0].value.id));
@@ -527,7 +578,9 @@
       install(key,selected);
     }
 
-    if(incoming.creationSessions){
+    // Local sessions always reserve their batches. Only restored owners may
+    // fork an already installed pair when their session metadata differs.
+    if(includeSessions && incoming.creationSessions){
       const sessions=out.creationSessions ??= [];
       const taken=new Set(sessions.map(row=>idKey(row.id)));
       function alignEdit(target){
@@ -557,6 +610,7 @@
           if(plan.operations.length===1)plan.operations[0].key=operationKeys.get(idKey(plan.id));
           plan.id=planMap.get(idKey(plan.id));
         }
+        alignCheckpoint(plan.adaptive,plan.batchId,plan.id);
         for(const op of array(plan.operations)){
           const kind=op?.path?.[0],value=op?.value;
           if(!kind || op.kind!=='add' || !object(value) || !id(value.id))continue;
@@ -642,6 +696,13 @@
         const batch=batchMap.get(idKey(form?.creationBatchId)),planId=planMap.get(idKey(form?.writingDraftId));
         if(batch!==undefined && !sameId(batch,form.creationBatchId))form.creationBatchId=batch;
         if(planId!==undefined && !sameId(planId,form.writingDraftId))form.writingDraftId=planId;
+        for(const kind of ['character','world']){
+          const option=form?.adaptive?.[kind];
+          if(!object(option))continue;
+          delete option.fromId;
+          const saved=option.progress;
+          if(saved)alignCheckpoint(saved,form.creationBatchId,planMap.get(idKey(saved.planId)));
+        }
         for(const key of ['annotations','draftRequests'])if(object(form?.[key])){
           form[key]=Object.fromEntries(Object.entries(form[key]).map(([old,value])=>[planMap.get(idKey(old)) ?? old,value]));
         }

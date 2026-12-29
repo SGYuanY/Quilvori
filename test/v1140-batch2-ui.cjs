@@ -83,7 +83,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     TAUI.state.cardView='edit';TAUI.go('characters');
     return {writer,second};
   },source,target,pin);
-  const bp=k=>'dialog.world-blueprint [data-bp="'+k+'"]';
+  const bp=k=>'.world-blueprint [data-bp="'+k+'"]';
   const fld=k=>'[data-bp-field="'+k+'"]';
   const row=i=>'.bp-table > .bp-row:nth-child('+i+') ';
   const item=i=>'.bp-queue-item:nth-of-type('+i+') ';
@@ -161,6 +161,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.equal(await run(()=>!!document.querySelector('[data-open-presets],[data-creation-presets]')),false);
     await input('#ai-brief','一支测绘队走过雪岭，留下路标。');
     await click('[data-blueprint-new]');await visible(fld('title'));
+    await click('[data-bp-view=advanced]');
     await input(fld('title'),'雪岭手记（示例）');await choose(fld('cardId'),0);
     await click('[data-bp-ref="0"]');await choose('[data-bp-ref-mode="0"]','verbatim');
     await fits('materials');
@@ -240,7 +241,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     await click(bp('undo'));await visible(fld('bind'));
     assert.deepEqual(await run(()=>[TAUI.state.lib.worldBooks.length,TAUI.state.lib.characters[0].embeddedBookId]),[1,'0']);
     await choose(fld('bind'),'replace');await click(bp('commit'));await enabled(bp('finish'));await click(bp('finish'));
-    await wait(()=>!document.querySelector('dialog.world-blueprint'),'new book finished');
+    await wait(()=>!document.querySelector('.world-blueprint'),'new book finished');
     console.log('Outline, local rows, isolated failure, single-profile retry, locks, restart, checks, binding and undo passed.');
 
     await run(()=>{
@@ -252,6 +253,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     await run(()=>{Object.assign(TAUI.state.sel,{book:'0',entry:'0'});TAUI.renderStage();});
     await enabled('[data-blueprint-expand]');await click('[data-blueprint-expand]');
     await visible(fld('title'));assert.ok(await run(()=>document.querySelector('[data-bp-field=title]').readOnly));
+    await click('[data-bp-view=advanced]');
     await choose(fld('sourceBookId'),'0');await click(bp('extract'));await visible(fld('carry'));
     await click(fld('carry'));await click(bp('manual'));await click(bp('start'));await enabled(bp('check'));
     await click(bp('check'));await enabled(bp('commit'));await click(bp('commit'));await enabled(bp('undo'));
@@ -262,7 +264,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     assert.deepEqual(await run(async()=>(await TALibraryDB.readCommittedLibrary()).library.worldBooks[0].entries),[appended[0]]);
     assert.deepEqual(renderer,[]);assert.deepEqual(external,[]);
     console.log('Expansion into book zero, preserved locks, undo and 320/390/1440px layouts passed.');
-    await click(bp('close'));await wait(()=>!document.querySelector('dialog.world-blueprint'),'expansion closed');
+    await click(bp('close'));await wait(()=>!document.querySelector('.world-blueprint'),'expansion closed');
     await run(()=>{TAI18n.save({lang:'ru'});TAI18n.apply();TAUI.renderStage();});
     await enabled('[data-blueprint-expand]');await click('[data-blueprint-expand]');await enabled(bp('restore'));
     await click(bp('restore'));await visible(bp('commit'));
@@ -273,7 +275,7 @@ suite('v1140-batch2',async({win,open,run,wait,click,input,download,file})=>{
     console.log('Russian captions and original book names passed.');
     await click('[data-bp-step="1"]');await click(bp('clear'));await click('.bp-confirm [data-bp=confirm]');
     await wait(()=>!TAWorldBlueprint.load(),'cleared old plan');await click(bp('close'));
-    await wait(()=>!document.querySelector('dialog.world-blueprint'),'closed before large book');
+    await wait(()=>!document.querySelector('.world-blueprint'),'closed before large book');
     await run(async()=>{
       const lib=TAUI.state.lib;
       const entries=Array.from({length:32},(_,id)=>({...TAWorldEditor.createEntry(),id,comment:'原文 '+id,category:'样例分组'}));

@@ -42,23 +42,27 @@
           ...(separator!==undefined?{separator}:{})}))};
     });
   }
-  function pin(row,n){
-    const body=core().pinText(row);
-    if(!text(body))throw Error('writing.invalidSelection');
-    const placeholder='[[QV_PIN:'+n+']]';
-    const targetSlot=row.targetSlot || 'auto';
-    const wire={file:row.name,use:row.use,note:'',priority:row.priority,placeholder,targetSlot,
-      excerpts:[{location:targetSlot,text:core().pinSummary(body,row.note)}]};
-    return {row,body,placeholder,wire};
+  function pins(rows){
+    return rows.filter(core().isPin).map((row,i)=>{
+      const body=core().pinText(row);
+      if(!text(body))throw Error('writing.invalidSelection');
+      return {row,body,placeholder:'[[QV_PIN:'+(i+1)+']]',targetSlot:row.targetSlot || 'auto'};
+    });
   }
   function request(list){
+    const rows=snapshot(list),items=pins(rows),ordered=pinVariants(items);
     let n=0;
-    return snapshot(list).map(row=>core().isPin(row)?pin(row,++n).wire:
-      {file:row.name,use:row.use,note:row.note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
-        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))});
-  }
-  function pins(list){
-    return snapshot(list).filter(core().isPin).map((row,i)=>pin(row,i+1));
+    const references=rows.map(row=>{
+      const {name:file,use,note}=row;
+      if(core().isPin(row)){
+        const {body,placeholder,targetSlot}=items[n++];
+        const summary=core().pinSummary(body,maskText(note,ordered));
+        return {file,use,note:'',priority:row.priority,placeholder,targetSlot,excerpts:[{location:targetSlot,text:summary}]};
+      }
+      return {file,use,note,...(core().priority(row)==='anchor'?{priority:'anchor'}:{}),
+        excerpts:row.parts.map(p=>({location:p.label,text:p.text,...(p.subject?{subject:p.subject}:{})}))};
+    });
+    return maskReferences(references,ordered);
   }
   // Separate previously expanded passages before inspecting placeholders.
   // A literal marker inside an author's text is data, even on a later pass.
@@ -93,13 +97,57 @@
   const longest=items=>items.toSorted((a,b)=>b.body.length-a.body.length);
   const marker=/\[\[QV_PIN:\d+\]\]/g;
   const combine=(parts,expand)=>parts.map(part=>typeof part==='string'?part:part.body ?? expand(part.placeholder)).join('');
+  // Textareas normalize newlines, instructions trim white space, and earlier
+  // drafts can still contain the source before a rename or an accepted patch.
+  function pinVariants(items){
+    return longest(items.flatMap(({row,body,placeholder})=>{
+      const seeds=new Set([body]),variants=new Set();
+      if(row.patchedText!==undefined)seeds.add(core().pinSource(row));
+      if(row.replacements?.length)seeds.add(core().pinSource({parts:row.parts}));
+      for(const seed of seeds){
+        const lf=seed.replace(/\r\n?/g,'\n');
+        for(const value of new Set([seed,lf,lf.replace(/\n/g,'\r\n')])){
+          variants.add(value).add(value.trimStart()).add(value.trimEnd()).add(value.trim());
+        }
+        variants.add(lf.replace(/\s+/gu,' ').trim());
+      }
+      return [...variants].filter(text).map(body=>({body,placeholder}));
+    }));
+  }
+  function maskText(value,ordered){
+    if(!ordered.length || !value)return value;
+    return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+  }
+  // A note, a partial sample or an ordinary excerpt can contain a different
+  // pin. Check the visible text too, preserving unrelated formatting.
+  function maskReferences(refs,ordered){
+    if(!ordered.length)return refs;
+    const hide=value=>{
+      if(typeof value!=='string')return value;
+      const masked=maskText(value,ordered),visible=masked.replace(/\s+/gu,' ');
+      if(visible===masked)return masked;
+      const checked=maskText(visible,ordered);
+      return checked===visible?masked:checked;
+    };
+    return refs.map(ref=>{
+      if(!Array.isArray(ref?.excerpts))return ref;
+      const copy={...ref};
+      if(ref.file)copy.file=hide(ref.file);
+      if(ref.note)copy.note=hide(ref.note);
+      copy.excerpts=ref.excerpts.map(p=>{
+        let text=hide(p.text);
+        if(ref.placeholder && typeof text==='string')text=core().trimPinSummary(text);
+        return {...p,text,...(!ref.placeholder && p.location?{location:hide(p.location)}:{})};
+      });
+      return copy;
+    });
+  }
   // A targeted revision cannot add a passage to another field. Keep both
   // the stored operation and its preview expanded, even if the marker is lost.
   function restoreEdits(operations,inputs){
     if(!inputs?.writingSelections?.length)return;
-    const ordered=longest(pins(inputs.writingSelections));
+    const ordered=pinVariants(pins(snapshot(inputs.writingSelections)));
     if(!ordered.length)return;
-    const byToken=new Map(ordered.map(item=>[item.placeholder,item]));
     const values=v=>Array.isArray(v)?v:typeof v==='string'?[v]:[];
     for(const op of operations){
       if(op.kind!=='set')continue;
@@ -109,16 +157,15 @@
       for(let i=0;i<Math.max(before.length,after.length);i++){
         const needed=new Map();
         for(const part of fragments(typeof before[i]==='string'?before[i]:'',ordered)){
-          if(typeof part==='string')continue;
-          const item=byToken.get(part.placeholder);
-          if(!item)continue;
-          const slot=needed.get(item.placeholder) ?? {body:item.body,count:0,used:0};
-          slot.count++;needed.set(item.placeholder,slot);
+          if(typeof part==='string' || part.body===undefined)continue;
+          // The same token can stand for several spellings in one field.
+          const slot=needed.get(part.placeholder) ?? {bodies:[],used:0};
+          slot.bodies.push(part.body);needed.set(part.placeholder,slot);
         }
         const take=token=>{
           const slot=needed.get(token);
-          if(!slot || ++slot.used>slot.count)throw Error('writing.invalidSelection');
-          return slot.body;
+          if(!slot || slot.used>=slot.bodies.length)throw Error('writing.invalidSelection');
+          return slot.bodies[slot.used++];
         };
         if(typeof after[i]!=='string'){
           if(needed.size)throw Error('writing.invalidSelection');
@@ -126,11 +173,11 @@
         }
         let value=fragments(after[i],ordered).map(item=>typeof item==='string'?item:take(item.placeholder)).join('');
         for(const slot of needed.values()){
-          if(slot.used===slot.count)continue;
+          if(slot.used===slot.bodies.length)continue;
           // Keep the existing single-passage fallback. Repeated passages
           // cannot be safely reconstructed at an arbitrary position.
-          if(slot.count>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
-          value=[value,slot.body].filter(Boolean).join('\n\n');
+          if(slot.bodies.length>1 || Array.isArray(op.before))throw Error('writing.invalidSelection');
+          value=[value,slot.bodies[0]].filter(Boolean).join('\n\n');
         }
         restored[i]=value;
       }
@@ -138,6 +185,11 @@
       else if(typeof op.after==='string')op.after=restored[0];
     }
   }
+  const protocolKeys=new Set(['writingReferences','pinnedVerbatim','modules','intent','language','page','selectedCast',
+    'writeScope','lockedFields','lockedCardFields','lockedEntryIds','characterPass']);
+  const routingKeys=new Set(['id','ids','stUid','uid','field','fields','cardFields','target','role','lockedFields',
+    'lockedCardFields','kind','mode','position','updatedAt','createdAt','length','stage','source','task','intent','language',
+    'status','priority','targetSlot','placeholder','use','action','activation','modules','page']);
   function maskPins(input,list){
     // A later task can see a previously expanded draft three times. Only
     // replace text in outgoing copies, never in the local revision or receipt.
@@ -145,40 +197,46 @@
     const selected=list?.length?list:input.writingSelections ??
       (raw('writingReferences')?input.writingReferences:raw('pinnedVerbatim')?input.pinnedVerbatim:[]);
     if(!Array.isArray(selected) || !selected.length || !selected.some(core().isPin))return input;
-    const items=pins(selected);
+    const items=pins(snapshot(selected));
     if(!items.length)return input;
     const output={...input};
     if(!input.writingReferences && input.writingSelections?.length)output.writingReferences=request(selected);
     delete output.writingSelections;
-    if(raw('writingReferences'))output.writingReferences=request(input.writingReferences);
-    if(raw('pinnedVerbatim'))output.pinnedVerbatim=request(input.pinnedVerbatim);
-    const ordered=longest(items);
-    function mask(value,key){
-      // Author text may coincide with an ID or field key (even the string
-      // "0"). Never substitute routing data while shielding previous drafts.
-      if(['id','bookId','cardId','entryId','field','fields','target','role','entryIds','includedEntryIds','targetEntryIds','stUid','uid','lockedEntryIds','lockedCardFields'].includes(key))return value;
-      if(Array.isArray(value))return value.map(item=>mask(item));
-      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mask(v,k)]));
-      if(typeof value!=='string' || !value)return value;
-      return fragments(value,ordered).map(part=>typeof part==='string'?part:part.placeholder).join('');
+    const ordered=pinVariants(items);
+    // A continuation may carry an older, already serialized summary.
+    for(const key of ['writingReferences','pinnedVerbatim']){
+      if(Array.isArray(input[key]))output[key]=maskReferences(raw(key)?request(input[key]):input[key],ordered);
     }
-    for(const key of ['created','currentDraft','previousDrafts','previousProposal','history','targets','reference','card','book']){
-      if(input[key]!=null)output[key]=mask(input[key]);
+    // Only a script beat can use a speaker as a cast ID or narrator token.
+    // A name typed in place of an ID is still authored text.
+    const speaker=value=>value==='narrator' || value==='旁白' ||
+      Array.isArray(input.availableCharacters) && input.availableCharacters.some(card=>same(card?.id,value));
+    function mask(value,key,beat=false){
+      // Lists of field names and IDs are protocol data. A fields object,
+      // however, carries authored values and needs the same protection.
+      if(Array.isArray(value))return value.map(item=>mask(item,key,key==='beats'));
+      if(value && typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>
+        [k,beat && k==='speaker' && speaker(v)?v:mask(v,k)]));
+      if(typeof value!=='string' || routingKeys.has(key) || /Ids?$/.test(key))return value;
+      return maskText(value,ordered);
+    }
+    for(const key of Object.keys(output)){
+      if(!protocolKeys.has(key))output[key]=mask(output[key],key);
     }
     return output;
   }
   function restorePins(plan,inputs=plan.creationInput,context={},appendFrom=0){
     const kind=plan.task?.slice(7);
     if(!['character','world'].includes(kind) || !inputs?.writingSelections?.length)return plan;
-    const items=pins(inputs.writingSelections);
+    const items=pins(snapshot(inputs.writingSelections));
     if(!items.length)return plan;
     const op=plan.operations.find(item=>item.kind==='add'),work=op.value;
     const both=inputs.modules?.includes('character') && inputs.modules.includes('world');
     const world=kind==='world',byToken=new Map(items.map(item=>[item.placeholder,item]));
-    const destination=item=>!both || (item.wire.targetSlot==='world:new-entry')===world;
+    const destination=item=>!both || (item.targetSlot==='world:new-entry')===world;
     const ordered=longest(items);
     const allowed=(item,field)=>destination(item) && (world?field==='content':
-      field==='description' || item.wire.targetSlot==='auto' &&
+      field==='description' || item.targetSlot==='auto' &&
         ['personality','scenario','first_mes','mes_example','creator_notes','alternate_greetings'].includes(field));
     const done=new Set(),pinnedEntries=new Map(),locked=new Set((plan.lockedEntryIds || []).map(root.TAStore.idKey));
     const entries=world?work.entries:[work],slots=[];

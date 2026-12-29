@@ -539,7 +539,7 @@
         }
     }
     function detachReview(form) {
-        for (const key of ['selection', 'editReferences', 'selectionSource', 'manualEdits', 'entries', 'writeScope', 'pairSelection'])
+        for (const key of ['selection', 'editReferences', 'selectionSource', 'manualEdits', 'entries', 'writeScope', 'pairSelection', 'batch'])
             delete form[key];
     }
     function retainedFirstCard(state, form, keptDrafts) {
@@ -577,6 +577,14 @@
             form.creationRefOptions = { bookId: '', mode: 'auto', selectedIds: [] };
             form.creationCast = [];
             detachReview(form);
+            if (object(form.adaptive))
+                for (const option of Object.values(form.adaptive)) {
+                    if (!object(option))
+                        continue;
+                    delete option.fromId;
+                    if (!keepDrafts)
+                        delete option.progress;
+                }
             if (!keepDrafts) {
                 // A full work-state restore installs an unrelated draft shelf.
                 delete form.creationBatchId;
@@ -611,6 +619,7 @@
         const p = session.blueprint;
         if (object(p)) {
             Object.assign(p, { owner, cardId: null, bookId: null });
+            delete p.outlinePending;
             detachExcerpts(p.materials, owner);
             for (const row of fields(p.rows)) {
                 Object.assign(row, { sourceBookId: null, sourceEntryId: null, presetId: null, referenceId: null });
@@ -1122,9 +1131,15 @@
       }
     }
     relinkCopies(previous,plans);
-    const changes=[],ids=new Map(),key=root.TAStore.idKey;
-    for(const [index,plan] of plans.entries()){
-      ids.set(key(previous[index].id),plan.id);
+    const changes=[],key=root.TAStore.idKey;
+    const ids=new Map(plans.map((plan,i)=>[key(previous[i].id),plan.id]));
+    // onUndo snapshots the draft immediately. Rebind both copies of the
+    // checkpoint without mutating the source, even if the transaction fails.
+    for(const plan of plans){
+      if(plan.adaptive && typeof plan.adaptive==='object'){
+        plan.adaptive.batchId=batch;
+        if(plan.adaptive.planId!=null)plan.adaptive.planId=plan.id;
+      }
       if(plan.operations[0]?.applied)continue;
       const change=root.TAStudioDrafts.onUndo(plan);
       if(change){
@@ -1132,6 +1147,19 @@
       }
     }
     const next={creationBatchId:batch,plans:s.plans.filter(p=>!pending(p)).concat(plans)};
+    if(s.adaptive){
+      next.adaptive=structuredClone(s.adaptive);
+      for(const kind of ['character','world']){
+        const option=next.adaptive[kind];
+        if(!option)continue;
+        delete option.fromId;
+        const run=option.progress;
+        if(!run)continue;
+        if(!same(run.batchId,originalBatch)){delete option.progress;continue;}
+        run.batchId=batch;
+        if(run.planId!=null)run.planId=ids.get(key(run.planId)) ?? run.planId;
+      }
+    }
     for(const field of ['draftRequests','annotations'])if(s[field])
       next[field]=Object.fromEntries(Object.entries(s[field]).map(([id,value])=>[ids.get(id) ?? id,value]));
     const writing=ids.get(key(s.writingDraftId));

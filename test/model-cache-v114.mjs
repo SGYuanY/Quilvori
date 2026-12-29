@@ -70,9 +70,10 @@ test('named requests open their own sealed keys, extra headers and model limits 
   assert.ok((await api.askJson('utility',{instruction:'c'},undefined,options)).ok);
   const result=await api.runTask('create:character',{brief:'Draft'},options);
   assert.equal(result.character.name,'Pilot');
-  assert.equal(requests[3].body.max_completion_tokens,12345);
+  assert.equal(requests[3].body.max_tokens,12345);
   for (const {url,headers,body} of requests) {
     assert.equal(url,'https://api.deepseek.com/v1/chat/completions');
+    assert.ok(!Object.hasOwn(body,'max_completion_tokens'));
     assert.equal(headers.Authorization,'Bearer selected-secret');assert.equal(headers['X-Special'],'route-secret');
     assert.equal(body.model,'deepseek-chat');assert.equal(body.stream_options.include_usage,true);
     assert.ok(body.messages.every(row=>typeof row.content==='string'));

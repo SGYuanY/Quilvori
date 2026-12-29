@@ -252,17 +252,19 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     console.log('Cold resume, unknown outcome, six languages at 320px, three motion settings and imported theme at 390px passed.');
   }
 
-  async function sealed(selector){
+  async function blueprintEntry(selector){
     await shown(selector);
     assert.deepEqual(await run(q=>{
       const button=document.querySelector(q);
-      TAWorldBlueprintPanel.open();
-      const initial=button.disabled;
-      TAWorldBlueprintPanel.setTestEnabled('true');
-      TAWorldBlueprintPanel.open();
-      return [initial,button.disabled,button.textContent.endsWith(' · 暂未开放（重构中）'),button.title,
-        !!document.querySelector('dialog.world-blueprint,[data-open-presets]')];
-    },selector),[true,true,true,'蓝图模式正在重构，将在后续版本重新开放。',false]);
+      return [button.disabled,button.textContent.includes('暂未开放（重构中）'),button.title,
+        !!document.querySelector('[data-open-presets]')];
+    },selector),[false,false,'',false]);
+    await click(selector);await shown('section.world-blueprint[role=region] [data-bp=close]');
+    assert.equal(await run(()=>document.querySelector('#app').inert ||
+      !!document.querySelector('dialog.world-blueprint,[data-open-presets]')),false);
+    await click('[data-bp=close]');
+    await wait(q=>!!document.querySelector(q) && !document.querySelector('[data-world-blueprint]'),'close blueprint',selector);
+    assert.equal(await run(()=>!!document.querySelector('[data-open-presets]')),false);
   }
 
   async function deliveryChecks(id){
@@ -358,7 +360,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await click(action('edit-place-1'));
     await wait(()=>document.activeElement?.matches('#lore-editor [data-field=content]') &&
       document.activeElement.value.includes('梅花印'),'exact place editor');
-    await sealed('[data-blueprint-expand]');
+    await blueprintEntry('[data-blueprint-expand]');
     await reopen();
     await capture('png');await shown(confirm);await state();
     await click('#modal-root [data-act=cancel]');await settled();await state();
@@ -575,7 +577,7 @@ require('./desktop-fixture.cjs')('first-card',async({open,run,wait,click,input,d
     await shown('[data-first-start]');await noRetiredTools();
     assert.equal(await run(()=>NIJANModel.configured()),false);
     await run(()=>{NIJANStudio.selectKit();return TAUI.go('studio');});
-    await sealed('[data-blueprint-new]');
+    await blueprintEntry('[data-blueprint-new]');
     await blankSessions();
     await roundTrip('adopt');
     await partialAndShared();

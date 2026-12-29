@@ -201,10 +201,22 @@
     get('settings').onclick=()=>ui.openSettings({returnFocus:()=>{paintDesign();return get('brief');}});
     root.addEventListener('quilvori-credential-status',paintDesign);
     model.ready?.then(()=>{if(panel.isConnected)paintDesign();});
+    // Overlapping srcdoc navigations can leave the sandbox on an older
+    // document. Keep only the latest edit while the current one loads.
+    let previewDoc='',loading=false;
+    function showPreview(){
+      if(loading || frame.srcdoc===previewDoc)return;
+      loading=true;
+      frame.srcdoc=previewDoc;
+    }
+    frame.onload=()=>{
+      loading=false;
+      if(frame.isConnected)showPreview();
+    };
     const environment = () => {
       frame.dataset.viewport = get('viewport').value;
-      const doc = root.TAStatusPreview.srcdoc(compiled.sampleRendered,{background:get('background').value,motion:document.documentElement.dataset.motion});
-      if (frame.srcdoc !== doc) frame.srcdoc = doc;
+      previewDoc=root.TAStatusPreview.srcdoc(compiled.sampleRendered,{background:get('background').value,motion:document.documentElement.dataset.motion});
+      showPreview();
     };
     const source=key=>key==='worldEntry' ? JSON.stringify(compiled.worldEntry,null,2) : compiled[key] ?? compiled.regexScript[key];
     function refreshOutput() {

@@ -7,6 +7,9 @@
     isLongTask, transportBody, unsupportedEffort, responseText, errorDetail, streamResult, cleanError} = providers;
   const records = [];
   const recordsBySignal = new WeakMap();
+  // Measured completions are session-local planning hints, never connection settings.
+  const observedOutputCaps=new Map();
+  const outputIdentity=(id,cfg)=>JSON.stringify([id,cfg.providerId,cfg.baseUrl,cfg.model,cfg.protocol,cfg.azureDeployment,cfg.maxOutputTokens]);
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
   const MAX_CONTINUATION_ROUNDS = 6;
@@ -468,6 +471,7 @@
     if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
     if(!sameCatalog(prev,updated) || prev.protocol!==updated.protocol || prev.model!==updated.model)connectionRevision++;
     if (!sameCatalog(prev,updated)) { catalogs.delete(reg.active); reg.active.models=[]; catalogRevision++; }
+    if(outputIdentity(reg.active.id,prev)!==outputIdentity(reg.active.id,updated))observedOutputCaps.delete(reg.active.id);
     reg.active.config=updated;
     cacheSelection(reg.active);
     persist(reg);
@@ -532,18 +536,60 @@
     const row=profileRow(registry(),profileId);
     return tokenLimit(row?.config.maxOutputTokens) || tokenLimit(capabilities(profileId).maxTokens);
   }
+  function observedOutput(profileId){
+    const row=profileRow(registry(),profileId),seen=row && observedOutputCaps.get(row.id);
+    if(seen && seen.identity!==outputIdentity(row.id,row.config))observedOutputCaps.delete(row.id);
+    const {measured=0,estimated=0}=observedOutputCaps.get(row?.id) ?? {};
+    return {tokens:measured || estimated,measured,estimated,kind:measured?'measured':estimated?'estimated':'none'};
+  }
+  const observedOutputLimit=profileId=>observedOutput(profileId).tokens;
+  function profileOutputBudget(task,config,info,observedOutputCap){
+    const protocol=config.protocol==='auto'?'responses':config.protocol;
+    // A larger gateway setting cannot lift the long Claude wire ceiling.
+    const ceiling=protocol==='anthropic' && isLongTask(task) ? 65536 : Infinity;
+    return providers.safeOutputBudget({task,protocol,config:{...config,maxOutputTokens:Math.min(ceiling,config.maxOutputTokens)},
+      capabilities:{...info,maxTokens:Math.min(ceiling,info.maxTokens || 0)},observedOutputCap});
+  }
+  function outputBudget(task,profileId,{measuredOnly=false}={}){
+    const row=profileRow(registry(),profileId);
+    const {measured,estimated}=observedOutput(profileId);
+    const config=row?.config ?? defaults,info=capabilities(profileId);
+    const base=profileOutputBudget(task,config,info);
+    const wireMaxOutput=base.effectiveMaxOutput;
+    if(measured)return {...profileOutputBudget(task,config,info,measured),
+      source:'observed',wireMaxOutput:Math.min(wireMaxOutput,measured)};
+    // An unmetered fragment may be only the visible end of a long answer.
+    // It can reduce planning targets, never a provider's completion limit.
+    const hint=Math.max(providers.planningFloor,estimated);
+    if(!measuredOnly && estimated && hint<wireMaxOutput)
+      return {...profileOutputBudget(task,config,info,hint),source:'estimated',wireMaxOutput};
+    return {...base,wireMaxOutput};
+  }
+  function observeTruncation(id,config,info,stream,requestedCap){
+    const row=profileRow(registry(),id),identity=outputIdentity(id,config);
+    if(!row || identity!==outputIdentity(id,row.config))return;
+    const measured=tokenLimit(stream.usageStats?.outputTokens);
+    // A local cap only reveals a lower gateway ceiling when usage confirms
+    // the response stopped well short of the requested token count.
+    const profileLimit=profileOutputBudget(stream.task,config,info).effectiveMaxOutput;
+    if(requestedCap>0 && requestedCap<profileLimit && (!measured || measured>=Math.floor(requestedCap*.9)))return;
+    const estimated=measured ? 0 : providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
+    if(!measured && !estimated)return;
+    const prior=observedOutput(id);
+    observedOutputCaps.set(id,{identity,measured:Math.max(measured || 0,prior.measured),estimated:Math.max(estimated,prior.estimated)});
+  }
   function requestLimit(contextTokens,profileId) {
     if (contextTokens===undefined) contextTokens=capabilities(profileId).context;
     // Only a reported model capability expands the wire budget. Manual windows are local estimates.
     return root.TAReferenceScope?.effectiveRequestLimit?.(tokenLimit(contextTokens)) ?? 350000;
   }
   const visionTask=task=>['vision:card','vision:prompt','vision:appearance','vision:consistency'].includes(task);
-  const blueprintTask=task=>task==='world-blueprint:outline' || task==='world-blueprint:entry';
+  const blueprintTask=task=>['world-blueprint:outline','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
-  const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry'].includes(task);
+  const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const authoringTask=task=>task==='preset:adapt' || blueprintTask(task);
   function usesStudioBudget(task) {
-    return firstCardTask(task) || authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','discuss','questions','ideas'].includes(task);
+    return firstCardTask(task) || authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','pair-review:plan','discuss','questions','ideas'].includes(task);
   }
   function tooLarge(task, message = tr(task === 'pair-review' ? 'pair.tooLarge' : '本次请求超过字符上限，请减少参考内容或分批处理。')) {
     // A local projection may be too large for just one module. No HTTP
@@ -615,7 +661,7 @@
         ko: "韩语",
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
-    text += mode==='pair-review' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
+    text += mode==='pair-review' || mode==='pair-review:plan' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
@@ -708,7 +754,10 @@
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
       const presetSource=task==='preset:adapt' && (key==='preset' || key==='references');
-      (prefixKeys.has(key) || presetSource ? stable : dynamic)[key]=value;
+      const manuscript=task==='pair-review:plan' && key==='manuscripts';
+      const world=task==='world-blueprint:entry-continue' && key==='world';
+      const priorPass=task==='create:character' && input.characterPass && key==='currentDraft';
+      (prefixKeys.has(key) || presetSource || manuscript || world || priorPass ? stable : dynamic)[key]=value;
     }
     const staticPart=canonicalJson(stable), dynamicPart=JSON.stringify(dynamic);
     if (staticPart==='{}') return {content:dynamicPart};
@@ -747,6 +796,12 @@
   }
   function outgoingInput(task,input,options) {
     if(firstCardTask(task))return firstCardInput(task,input);
+    if((task==='world-blueprint:entry' || task==='world-blueprint:entry-continue') && object(input.current)){
+      const budget=outputBudget(task,options?.profileId);
+      const cap=Math.min(budget.wireMaxOutput,authoringBudget(task,input,options));
+      const safeOutputTokens=Math.min(budget.safeOutputTokens,providers.textTarget(cap,budget.thinkingReserve));
+      input={...input,current:{...input.current,safeOutputTokens}};
+    }
     if (task==='edit' || task==='organize' || task.startsWith('organize:')) {
       const locks=root.NIJANAI.lockContext?.(input.card ?? input.reference?.card,input.book ?? input.reference?.book,input);
       if (locks && Object.keys(locks).length) input={...input,...locks};
@@ -756,46 +811,48 @@
     if(task==='edit' && options?.draftId==null)return input;
     if (task.startsWith('create:') || options?.writingSelections?.length || input.writingReferences?.length || input.pinnedVerbatim?.length){
       const mask=root.TAWritingSourceSession?.maskPins, selected=options?.writingSelections;
-      const projected=mask?.(input,selected) ?? input;
-      if(task==='pair-review' && projected!==input){
-        // A rewrite echoes earlier edits and a selection can include quotes.
-        // Mask those copies by the same rules as the manuscript itself.
-        for(const key of ['rewrite','selectedAdvice'])if(input[key])projected[key]=mask({targets:input[key]},selected).targets;
-      }
-      return projected;
+      return mask?.(input,selected) ?? input;
     }
     return input;
   }
   // Keep the typed task in history and validation. Reuse the existing editing
   // and world-book cache scenes only on the wire, including for size estimates.
-  function authoringBudget(task,input) {
+  function authoringBudget(task,input,options) {
+    if(task==='create:world' && input.worldOutline)return 512+input.worldOutline.count*96;
+    if(task==='create:world' && input.worldBatch)return input.worldBatch.outputCap;
+    if(task==='create:character' && input.characterPass)return input.characterPass.outputCap;
     if(task==='first-card:draft')return 6144;
     if(firstCardTask(task))return 2048;
-    if(task==='world-blueprint:outline')return 512+640*Math.min(12,input.current?.count || 12);
-    if(task==='world-blueprint:entry')return input.current?.length==='deep'?16384:input.current?.length==='short'?4096:8192;
+    if(task==='world-blueprint:outline')return providers.outlineAllowance(input.current?.count || 12);
+    if(task==='world-blueprint:entry' || task==='world-blueprint:entry-continue'){
+      const tier=input.current?.length==='deep'?16384:input.current?.length==='short'?4096:8192;
+      return Math.min(tier,tokenLimit(options?.blueprintOutputLimit) || tier);
+    }
     if(task==='preset:adapt')return 16384;
   }
   function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize) {
-    if(!budget || !(authoringTask(record.task) || firstCardTask(record.task)))
+    if(!budget)
       return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,windowSize);
-    const scene={task:blueprintTask(record.task)?'world-blueprint':'edit',reasoningEffort:record.reasoningEffort};
+    if(record.task.startsWith('create:'))
+      return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize);
+    const scene={task:record.task==='world-blueprint:entry-continue'?record.task:blueprintTask(record.task)?'world-blueprint':'edit',
+      reasoningEffort:record.reasoningEffort};
     const cap=Math.min(limit || budget,budget);
     const body=transportBody(protocol,turns,config,scene,creative,cap,json,prefix,continuation);
     record.cacheMetadata=scene.cacheMetadata;
     if(scene.transportNote)record.transportNote=scene.transportNote;
     // The generic provider treats world-blueprint as a short task. Set the
     // selected tier explicitly, bounded by the model's reported output limit.
-    if(protocol==='gemini')body.generationConfig.maxOutputTokens=cap;
-    else if(protocol==='anthropic'){
-      body.max_tokens=cap;
-      if(body.thinking)body.thinking.budget_tokens=Math.min(body.thinking.budget_tokens,Math.max(1024,Math.floor(cap/4)));
-    }else body[protocol==='responses'?'max_output_tokens':protocol==='cohere'?'max_tokens':'max_completion_tokens']=cap;
+    const parameters=protocol==='gemini'?body.generationConfig:body;
+    parameters[providers.outputLimitField(protocol,config)]=cap;
+    if(protocol==='anthropic' && body.thinking)
+      body.thinking.budget_tokens=Math.min(body.thinking.budget_tokens,Math.floor(cap/4));
     return body;
   }
   function editEnvelopeSize(context, task='edit', profileId) {
     const config=profileRow(registry(),profileId)?.config ?? defaults;
     const protocols=config.protocol==='auto' ? ['responses','chat'] : [config.protocol];
-    const input=outgoingInput(task,editHistory(task,context)), {content,prefix}=taskSegments(input,task);
+    const input=outgoingInput(task,editHistory(task,context),{profileId}), {content,prefix}=taskSegments(input,task);
     const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,profileId)}, {role:'user',content}];
     // Legacy choices must not interrupt rendering. Only estimate with a supported
     // effort here. Sending still validates the original setting and reports it.
@@ -814,10 +871,11 @@
 
   // Use the same limits for the preview, reference sizing and every wire attempt.
   function budgetInfo(profileId,task){
-    const info=capabilities(profileId);
+    // Use the same profile view as the blueprint's prior-entry projection.
+    const info={...root.NIJANModel.capabilities(profileId)};
     // A catalog window remains authoritative for legacy long-form creation.
     if(task?.startsWith('create:') && info.context)info.manual=0;
-    info.maxTokens=effectiveOutputLimit(profileId);
+    info.maxTokens=task==='world-blueprint:outline'?outputBudget(task,profileId).wireMaxOutput:effectiveOutputLimit(profileId);
     return info;
   }
   function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap){
@@ -833,7 +891,7 @@
     const protocol=config.protocol==='auto'?'responses':config.protocol;
     const record={task,reasoningEffort:config.reasoningEffort || 'auto'};
     const body=requestBody(protocol,messages,config,record,creativeTask(task),info.maxTokens,
-      options.json ?? true,prefix,false,authoringBudget(task,input),info.manual || info.context);
+      options.json ?? true,prefix,false,authoringBudget(task,input,options),info.manual || info.context);
     const payload=JSON.stringify(body);
     const report=wireBudget(body,payload,protocol,config,record,info,options.measuredInputTokens);
     if(usesStudioBudget(task) && payload.length>requestLimit(info.context))
@@ -1048,7 +1106,7 @@
     if (records.length > 24) records.shift();
     // An upstream can echo a token in text, thoughts or usage. Only publish
     // sanitized snapshots, keeping the raw decoder state local to this call.
-    let streamRecord;
+    let streamRecord,lastRequestedCap=0;
     function publishProgress(final=false,join=false){
       if (!streamRecord) return {};
       record.phase=streamRecord.phase;
@@ -1119,6 +1177,8 @@
             checkConnection(expected,true);
             activity.startTimer();
           }
+          // A compatibility retry may remove the cap from the final payload.
+          lastRequestedCap=budget.outputCap;
           const response=await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
@@ -1197,6 +1257,8 @@
       record.error = cleanError(redactImages(record.error,images),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
+      if(streamRecord && record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason))
+        observeTruncation(profile.id,config,info,streamRecord,lastRequestedCap);
       retainRequest(record,messages,opts,filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
@@ -1256,13 +1318,15 @@
     return text;
   }
   function retainRequest(record, messages, options, filter) {
-    if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:')) return;
+    if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:') && !blueprintTask(record.task)) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
     if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
         messages.some(message=>typeof message.content!=='string')) return;
     try {
       const context=JSON.parse(options.localContext ?? messages[1].content);
       if (!object(context)) return;
+      // A partial pass cannot be delivered as a standalone card or book.
+      if(context.characterPass || context.worldOutline)return;
       const data={instruction:messages[0].content,context,creationInput:options.creationInput,profileId:options.profileId,
         // A direct caller may not have attached the Studio's creationInput.
         // Preserve its local selections so resumed requests mask the same text.
@@ -1272,11 +1336,37 @@
         origin:options.continuation?.recovery.origin || record.id,
         batch:record.workBatch ?? options.workBatch,round:(options.continuation?.recovery.round ?? -1)+1};
       if(filter.echoed(JSON.stringify(data))){omitSnapshot(record);return;}
+      if(blueprintTask(record.task) && /data\s*:\s*image\/[^,]*;\s*base64\s*,/i.test(JSON.stringify(data))){
+        omitSnapshot(record);return;
+      }
       const request=JSON.parse(JSON.stringify(data,(name,item)=>
         /^(?:private_key|x-goog-api-key|api[_-]?key|authorization|access_token|x-api-key)$/i.test(name) ? '[redacted]' : filter.authored(item)));
       // Invalid business results and ambiguous/malformed documents cannot be fixed by appending text.
       const prefix = root.TAJsonRecovery.inspect(record.task,record.output);
       if (prefix.closed && !prefix.openFence && record.errorCode!=='incomplete-output')return;
+      if(blueprintTask(record.task)){
+        // Never replay a half JSON document. Only advance the recovery
+        // claim if we have new, validated text or a complete directory row.
+        if(!prefix.payload)return;
+        request.discarded=prefix.discarded;
+        if(record.task==='world-blueprint:entry-continue'){
+          if(!options.semantic || !prefix.payload.continuation)return;
+          if(Object.hasOwn(prefix.payload,'done') && typeof prefix.payload.done!=='boolean')return;
+          const delta={continuation:prefix.payload.continuation,done:false};
+          const merged=root.NIJANCreationOutput.mergeContinued(record.task,options.semantic.base,delta);
+          continuedOutput(record.task,merged,filter);
+          request.partialContent=merged.content;
+        }else if(record.task==='world-blueprint:entry'){
+          request.partialContent=root.NIJANAI.validate(record.task,prefix.payload).content;
+        }else{
+          if(!prefix.payload.rows.length)return;
+          const base=options.semantic?.base ?? {rows:[]};
+          const merged=root.NIJANCreationOutput.mergeContinued(record.task,base,prefix.payload,request.context,true);
+          if(options.semantic)record.output=continuedOutput(record.task,merged,filter);
+        }
+        record.recovery=request;
+        return;
+      }
       if(options.semantic){
         const {base}=options.semantic;
         // A delta may lack required fields (e.g. the card name) already in
@@ -1319,11 +1409,13 @@
       signal.throwIfAborted();
       settle=await root.TACreationRecords?.reserve(source);
       signal.throwIfAborted();
-      const semantic=options.mode==='fragment' ? null :
+      const semantic=options.mode==='fragment' && !blueprintTask(source.task) ? null :
         root.NIJANCreationOutput?.semanticContinuation?.(source.task,source,request.context);
-      const result=await runTask(source.task,request.context,{
+      if(blueprintTask(source.task) && !semantic)throw Error(tr('本次输出已无法继续补全。'));
+      const result=await runTask(semantic?.task ?? source.task,semantic?.input ?? request.context,{
         signal,continuation:source,profileId:options.profileId ?? request.profileId,timeoutMs:options.timeoutMs,
-        semantic,json:!!semantic,label:source.label,workBatch:source.workBatch ?? request.batch,
+        semantic,json:!!semantic,label:semantic?.task && semantic.task!==source.task ? undefined : source.label,
+        workBatch:source.workBatch ?? request.batch,
         workKinds:source.workKinds, creationInput:request.creationInput,draftId:request.draftId,
         writingSelections:request.creationInput?.writingSelections ?? request.writingSelections,
       });
@@ -1367,7 +1459,8 @@
       'first-card:brief':['整理首卡想法'],'first-card:draft':['写首卡草稿'],'first-card:revise':['局部修改首卡'],
       'vision:prompt':['看图反推生图提示词'], 'vision:appearance':['精准外貌与穿搭档案拆解'], 'vision:consistency':['图文一致性核对'],
       'vision:card':['立绘反推设定'], 'extract:lore':['长文本拆卡'], 'regex:revise':['让 AI 帮我改这条正则'], 'status:design':['AI 一句话做状态栏成品'],
-      'pair-review':['pair.title'], 'persona-revise':['persona.aiTitle'],
+      'pair-review':['pair.title'], 'pair-review:plan':['规划联合精修分组'], 'persona-revise':['persona.aiTitle'],
+      'world-blueprint:entry-continue':['续写蓝图条目'],
       'preset:adapt':['预设改配'], 'world-blueprint:outline':['生成目录蓝图'], 'world-blueprint:entry':['按蓝图精写单条'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
@@ -1395,9 +1488,11 @@
         if(input.book)add('参考世界书',input.book.name+' · '+input.book.entries.length);
         if(input.instruction)add('改配批注（可选）',input.instruction);
       }else{
-        const {reference,current}=input;
-        add('世界书',reference.title);
-        add('条目目录',reference.directory.length+(reference.retained?.length ?? 0));
+        const {reference={},current={}}=input;
+        if(reference.title)add('世界书',reference.title);
+        if(reference.directory)add('条目目录',reference.directory.length+(reference.retained?.length ?? 0));
+        if(task==='world-blueprint:entry-continue' && input.tailAnchor)
+          lines.push(tr('bp.tailAnchor',{count:Array.from(input.tailAnchor).length}));
         if(reference.existing?.length)add('提供的条目',reference.existing.length);
         const prior=input.priorEntries ?? reference.priorEntries;
         if(prior?.length)add('前序成稿或摘要',prior.length);
@@ -1490,7 +1585,7 @@
       throw new Error("先选择要修改的对象、栏位，并写下要求。");
     if (task === "review" && !input.card && !input.book)
       throw new Error("先选择要检查的角色卡或世界书。");
-    if(task==='pair-review' && !input.card && !input.book)throw new Error(tr('pair.choose'));
+    if((task==='pair-review' || task==='pair-review:plan') && !input.card && !input.book)throw new Error(tr('pair.choose'));
     if (task === "discuss" && !String(input.instruction || "").trim())
       throw new Error("先写下要和 AI 沟通的内容。");
     if (
@@ -1506,6 +1601,11 @@
     }
     if (unlocking) await ready;
     const selectedProfile=requestProfile(options?.profileId);
+    if(task==='world-blueprint:entry-continue'){
+      const report=inspectRequestBudget(task,input,options);
+      const limit=report && providers.smallerEntryLimit(report);
+      if(limit)options={...options,blueprintOutputLimit:limit};
+    }
     const original=editHistory(task,input);
     input=outgoingInput(task,original,options);
     const serialized=JSON.stringify(input);
@@ -1526,21 +1626,24 @@
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
     const resume=options?.continuation,semantic=options?.semantic;
-    let instruction=resume?.recovery.instruction ?? systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
+    let instruction=resume && resume.task===task ? resume.recovery.instruction :
+      systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
     if(resume && !semantic && !instruction.includes(fragmentRule))instruction+='\n'+fragmentRule;
     const {content,prefix}=blocks.length ? {content:[...blocks,{type:'text',text:serialized}]} : taskSegments(input,task);
-    options={...options,profileId:selectedProfile.id,localContext,prefix,authoringBudget:authoringBudget(task,input)};
+    options={...options,profileId:selectedProfile.id,localContext:semantic?.original ? JSON.stringify(semantic.original) : localContext,
+      prefix,authoringBudget:authoringBudget(task,input,options)};
     const messages=[{role:'system',content:instruction},{role:'user',content}];
-    if (semantic) messages.push({role:'user',content:semantic.prompt});
-    else if (resume) messages.push({role:'assistant',content:resume.output},
+    if (semantic?.prompt) messages.push({role:'user',content:semantic.prompt});
+    else if (resume && !semantic) messages.push({role:'assistant',content:resume.output},
       {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
+    const partialTask=task==='create:character' && input.characterPass || task==='create:world' && input.worldOutline;
     const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
-        ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
+        ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || task==='pair-review:plan' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
         creative: creativeTask(task),
         json: options?.json ?? true,
-        workRecord: ['create:character','create:world'].includes(task) ? {
+        workRecord: partialTask ? null : ['create:character','create:world'].includes(task) ? {
           workKinds:options?.workKinds || [task.slice(7)],workBatch:String(options?.workBatch ?? ''),workBrief:input.brief || '',
           ...(options?.workRun ? {workRun:options.workRun,workSelection:options.workSelection} : {}),
         } : task.startsWith('create:') && options?.workBatch!=null ? {workBatch:options.workBatch} :
@@ -1556,7 +1659,15 @@
     try {
       let result;
       if(semantic){
-        result=root.NIJANCreationOutput.mergeContinued(task,semantic.base,parseJson(response.text),input);
+        const delta=blueprintTask(task) ? root.TAJsonRecovery.inspect(task,response.text) : null;
+        if(delta && (!delta.closed || delta.openFence))throw Object.assign(Error(tr('本次输出已无法继续补全。')),{code:'incomplete-output'});
+        result=root.NIJANCreationOutput.mergeContinued(task,semantic.base,delta?.payload ?? parseJson(response.text),semantic.original ?? input);
+        if(task==='world-blueprint:entry-continue'){
+          // One explicit continuation performs one request. A complete
+          // intermediate JSON object becomes a new, independently resumable draft.
+          if(!result.done)throw Object.assign(Error(tr('已保留本段正文，可继续续写。')),{code:'incomplete-output'});
+          result={content:result.content};
+        }
         response.record.output=continuedOutput(task,result,filter);
       }
       if (response.record.workKinds && root.NIJANCreationOutput) {
@@ -1597,7 +1708,9 @@
         if(options?.collectWorks)return {...report,sourceKey:response.record.sourceKey,recordId:response.record.id};
         return report.results[kind];
       }
-      if(!semantic){
+      if(partialTask){
+        result=root.TACreationAdaptive.decode(input,parseStrictJson(response.text));
+      }else if(!semantic){
         let parsed=taskOutput(task,response.text);
         if (!firstCardTask(task) && !options?.collectWorks && root.NIJANCreationOutput) {
           const normalize=root.NIJANCreationOutput.normalizeTask ||
@@ -1813,7 +1926,7 @@
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
-    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, inspectRequestBudget,
+    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, observedOutput, observedOutputLimit, outputBudget, inspectRequestBudget,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

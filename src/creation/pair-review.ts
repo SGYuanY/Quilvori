@@ -10,10 +10,12 @@ function createQuilvoriPairReview() {
   type TextValue = string | string[];
   type Address = {target: Target; id: Id; field: string};
   type Citation = Address & {quote: string};
-  type Edit = Address & {value: TextValue};
+  type Patch = {find:string;replace:string;before?:string;after?:string};
+  type Edit = Address & ({value:TextValue;patches?:never}|{patches:Patch[];value?:never});
+  type ResolvedEdit = Extract<Edit,{value:TextValue}>;
   type Addition = ObjectValue & {comment:string; content:string};
   type Removal = {id:Id; reason:string};
-  type Advice = {title:string; advice:string; sources:Citation[]; changes:Edit[]; addEntries?:Addition[]; deleteEntries?:Removal[]};
+  type Advice = {title:string; advice:string; sources:Citation[]; changes:ResolvedEdit[]; addEntries?:Addition[]; deleteEntries?:Removal[]};
   type Question = {question:string; hint?:string; options?:string[]};
   type Understanding = {understanding:string; scopeNote:string; assumptions:string[]; questions:Question[]};
   type Confirmed = {understanding:string; assumptions:string[]; questions:{question:string; answer:string}[]; correction:string};
@@ -21,13 +23,13 @@ function createQuilvoriPairReview() {
   type Omission = {number: number; reason: string};
   type Retry = {sources:Address[]; changes:Address[]; deleteEntryIds:Id[]; allowAddEntries:boolean; addCount:number};
   type OmissionDetail = Omission & {title:string; advice:string; targetSummary:Address[]; failedDetail?:string; retry?:Retry};
-  type Locks = {lockedCardFields?:string[]; lockedEntryIds?:Id[]};
+  type Locks = {lockedCardFields?:string[]; lockedEntryIds?:Id[];lockedQuotes?:{slot:string;text:string}[]};
   type Skipped = Address & {action:'set'|'delete-entry'; reason:string; number?:number; title?:string; advice?:string};
   type WriteScope = {cardFields:string[]; entryIds:Id[]; allowAddEntries:boolean};
   type Outside = Address & {action:'set'|'delete-entry'|'add-entry'; reason:'pair.outsideWriteScope'; number:number};
   type Report = {summary:string; suggestions:Advice[]; omitted?:Omission[]; omittedDetails?:OmissionDetail[]; lockedSkipped?:Skipped[]; scopeSkipped?:Outside[]};
   type Manuscripts = Locks & {card: Row|null; book: (Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}})|null; writeScope?:WriteScope};
-  type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:Edit[];
+  type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:ResolvedEdit[];
     addEntries:(Addition|{slot:number})[]; deleteEntries:Removal[]; retry?:Omission};
   type Request = Manuscripts & {rewrite?:Rewrite; intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Check = Address & {before?: unknown};
@@ -43,7 +45,8 @@ function createQuilvoriPairReview() {
     TAStore:{byId<T extends Row>(list:T[],id:unknown):T|null; sameId(a:unknown,b:unknown):boolean; idKey(id:unknown):string|undefined; uid(prefix:string):string};
     TAI18n?:{t(key:string):string};
     TAFormats:{POSITIONS:{id:string}[]};
-    NIJANAI:{matchQuote(source:string,quote:string):{text:string; omitted:boolean}|null};
+    NIJANAI:{matchQuote(source:string,quote:string,unique?:boolean):{text:string; omitted:boolean}|null;
+      wholeRange(source:string,start:number,end:number):boolean};
     structuredClone<T>(value:T):T;
   };
   type Plan = {pair: Pair; operations: Operation[]};
@@ -80,7 +83,7 @@ function createQuilvoriPairReview() {
         const item=record(raw)?raw:{},id=item.id ?? item.entryId;
         const address=[item.target,validId(id)?String(id):'',item.field].map(v=>excerpt(v,64)).filter(Boolean);
         const quote=error.message==='pair.badQuote'?excerpt(item.quote,100):'';
-        error.detail=[path,address.join(' / '),quote].filter(Boolean).join(' · ');
+        error.detail=[path+(error.detail?'.'+error.detail:''),address.join(' / '),quote].filter(Boolean).join(' · ');
       }
       throw error;
     }
@@ -238,7 +241,43 @@ function createQuilvoriPairReview() {
     requireValue(v.position===undefined || app.TAFormats.POSITIONS.some(p=>p.id===v.position),'pair.invalidValue');
     return {...v,comment:v.comment,content:v.content};
   }
-  function validateSuggestion(item:unknown, intent:Request['intent'], lookup:Lookup, selected?:Set<string>):Advice {
+  // Resolve every range against the same immutable source. Anchors must be
+  // adjacent and literal; only the middle may use the citation normalizer.
+  function applyPatches(original:unknown,patches:unknown,lockedQuotes:readonly string[]=[]){
+    const valid=(v:unknown):v is string=>typeof v==='string' && !/[\ud800-\udfff]/u.test(v);
+    requireValue(valid(original) && Array.isArray(patches) && patches.length,'pair.invalidValue');
+    const pins=[...original.matchAll(/\[\[QV_PIN:\d+\]\]/g)];
+    const protectedRanges=pins.map(pin=>[pin.index!,pin.index!+pin[0].length] as const);
+    for(const quote of lockedQuotes){
+      requireValue(text(quote) && original.includes(quote),'pair.invalidValue');
+      for(let at=original.indexOf(quote);at>=0;at=original.indexOf(quote,at+1))
+        protectedRanges.push([at,at+quote.length]);
+    }
+    const edits=patches.map((patch:unknown,i)=>atItem('patches['+i+']',null,()=>{
+      requireValue(record(patch) && Object.keys(patch).every(k=>['find','replace','before','after'].includes(k)),'pair.invalidValue');
+      const {find,replace,before='',after=''}=patch;
+      requireValue(valid(find) && text(find) && valid(replace) && valid(before) && valid(after),'pair.invalidValue');
+      const hit=app.NIJANAI.matchQuote(original,before+find+after,true);
+      requireValue(hit && !hit.omitted && hit.text.startsWith(before) && hit.text.endsWith(after),'pair.badQuote');
+      const offset=original.indexOf(hit.text),start=offset+before.length,end=offset+hit.text.length-after.length;
+      requireValue(offset>=0 && app.NIJANAI.wholeRange(original,start,end),'pair.badQuote');
+      const middle=original.slice(start,end);
+      requireValue(middle===find || app.NIJANAI.matchQuote(middle,find,true)?.text===middle,'pair.badQuote');
+      requireValue(!protectedRanges.some(([from,to])=>start<to && end>from),'pair.invalidValue');
+      return {start,end,replace,i};
+    })).sort((a,b)=>b.start-a.start);
+    let boundary=original.length;
+    const parts:string[]=[];
+    for(const {start,end,replace,i} of edits){
+      atItem('patches['+i+']',null,()=>requireValue(end<=boundary,'pair.badQuote'));
+      parts.push(original.slice(end,boundary),replace);
+      boundary=start;
+    }
+    const result=original.slice(0,boundary)+parts.reverse().join('');
+    requireValue(text(result) && equal(result.match(/\[\[QV_PIN:\d+\]\]/g) ?? [],pins.map(pin=>pin[0])),'pair.invalidValue');
+    return result;
+  }
+  function validateSuggestion(item:unknown, request:Request, lookup:Lookup, selected?:Set<string>):Advice {
     requireValue(record(item),'pair.invalid');
     function checkPart(ok:unknown,path:string):asserts ok {
       if(ok)return;
@@ -252,7 +291,7 @@ function createQuilvoriPairReview() {
     checkPart(Array.isArray(proposed),'changes');
     checkPart(Array.isArray(additions),'addEntries');
     checkPart(Array.isArray(removals),'deleteEntries');
-    requireValue(intent==='revise' || !(proposed.length || additions.length || removals.length),'pair.adviceOnly');
+    requireValue(request.intent==='revise' || !(proposed.length || additions.length || removals.length),'pair.adviceOnly');
     const sources=item.sources.map((source:unknown,i)=>atItem('sources['+i+']',source,()=>citation(source,lookup)));
     const adds=[...additions], dels=[...removals], edits=[];
     for(const [i,change] of proposed.entries()){
@@ -274,7 +313,13 @@ function createQuilvoriPairReview() {
     }));
     const seen=new Set<string>();
     const changes=edits.map(({change,i})=>atItem('changes['+i+']',change,()=>{
-      const {address,input}=locate(change,lookup),value=replacement(address.field,input.value);
+      const {address,input,row}=locate(change,lookup);
+      const patch=Object.hasOwn(input,'patches');
+      requireValue(patch!==Object.hasOwn(input,'value') && !(patch && arrayFields.has(address.field)),'pair.invalidValue');
+      const locked=request.lockedQuotes?.filter(q=>address.target==='character' ? q.slot===address.field :
+        address.target==='entry' && q.slot==='entries['+request.book?.entries.indexOf(row)+'].'+address.field).map(q=>q.text);
+      const value=patch ? applyPatches(row[address.field],input.patches,locked) : replacement(address.field,input.value);
+      requireValue(!locked?.length || locked.every(quote=>value.includes(quote)),'pair.invalidValue');
       const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
       requireValue(!seen.has(key) && !(address.target==='entry' && deleted.has(idKey(address.id)!)),'pair.duplicate');seen.add(key);
       return {...address,value:value as TextValue};
@@ -399,7 +444,7 @@ function createQuilvoriPairReview() {
       scope:{mode:'selected_entries',totalEntries:input.book.scope.totalEntries}}:null};
   }
   function payload(ops:Operation[]){
-    const changes:Edit[]=[],addEntries:Addition[]=[],deleteEntries:Removal[]=[];
+    const changes:ResolvedEdit[]=[],addEntries:Addition[]=[],deleteEntries:Removal[]=[];
     for(const op of ops){
       if(op.kind==='set'){
         changes.push({target:op.path[0]==='characters'?'character':op.entryId==null?'book':'entry',
@@ -591,7 +636,7 @@ function createQuilvoriPairReview() {
           omitted.push({number,reason:'只读锁已开启'});
           if(!allowed)continue;
         }
-        const suggestion=validateSuggestion(allowed,request.intent,lookup,selected);
+        const suggestion=validateSuggestion(allowed,request,lookup,selected);
         requireValue(!protects(suggestion,kept),'已采用的修改受到保护');
         requireValue(!conflictsWithLock(suggestion,locked),'锁定的建议受到保护');
         const scope=request.rewrite;
@@ -656,8 +701,11 @@ function createQuilvoriPairReview() {
     const {card,book}=liveWorks(lib,request.card?.id,request.book?.id);
     const entryIds=request.book?.scope.mode==='selected_entries'?request.book.entries.map(e=>e.id):null;
     if(request.rewrite?.retry)requireValue(entryIds?.every(id=>app.TAStore.byId(book?.entries ?? [],id)) ?? true,'pair.stale');
-    const live=manuscripts(card,book,request.writeScope && request.rewrite?.retry?null:entryIds,
-      !!request.previousProposal || !!request.rewrite,request.writeScope);
+    const selected=request.writeScope && request.rewrite?.retry?null:entryIds;
+    const live=manuscripts(card,book,selected,!!request.previousProposal || !!request.rewrite,selected?null:request.writeScope);
+    // A batch may narrow writes within an already projected reading subset.
+    // Never broaden that subset to reconstruct the live proposal.
+    if(selected && request.writeScope)live.writeScope=normalizeScope(live.card,live.book,request.writeScope);
     const current=request.rewrite?focused(live,request.rewrite):live;
     const comparable=(row:Row|null)=>row && ({...row,id:idKey(row.id)});
     const comparableBook=(b:Manuscripts['book'])=>b && ({...comparable(b),entries:b.entries.map(comparable),scope:undefined});
@@ -776,8 +824,8 @@ function createQuilvoriPairReview() {
   }
   // Preserve operation keys for receipts, the original evidence snapshots for
   // retained advice, and the fresh evidence for each newly drafted suggestion.
-  function combine(previous:Reviewed,fresh:Plan & {result:Report},index?:number):Reviewed {
-    const single=index!==undefined;
+  function combine(previous:Reviewed,fresh:Plan & {result:Report},index?:number|'batch'):Reviewed {
+    const single=typeof index==='number',batch=index==='batch';
     if(single && !fresh.result.suggestions.length && (fresh.result.lockedSkipped?.length || fresh.result.scopeSkipped?.length)){
       return {...previous,lockedSkipped:fresh.result.lockedSkipped,result:{...previous.result,lockedSkipped:fresh.result.lockedSkipped,
         scopeSkipped:fresh.result.scopeSkipped,omitted:fresh.result.omitted,omittedDetails:fresh.result.omittedDetails}};
@@ -810,7 +858,7 @@ function createQuilvoriPairReview() {
     previous.result.suggestions.forEach((_,i)=>{
       const ops=previous.operations.filter(op=>op.adviceIndex===i),applied=ops.filter(op=>op.applied);
       if(i===index)append(fresh,0,[...applied,...fresh.operations],applied.length>0);
-      else if(single || previous.lockedAdvice?.includes(i))append(previous,i,ops);
+      else if(batch || single || previous.lockedAdvice?.includes(i))append(previous,i,ops);
       else if(applied.length)append(previous,i,applied,applied.length!==ops.length);
     });
     if(!single)fresh.result.suggestions.forEach((_,i)=>append(fresh,i,fresh.operations.filter(op=>op.adviceIndex===i)));
@@ -818,6 +866,24 @@ function createQuilvoriPairReview() {
     // The studio replaces a preview in place with Object.assign. Explicitly
     // clear stale skip targets together with their retry controls.
     const result={...(single?previous.result:fresh.result),suggestions};
+    if(batch){
+      const a=previous.pair.writeScope,b=fresh.pair.writeScope;
+      requireValue(a && b && idKey(previous.pair.cardId)===idKey(pair.cardId) &&
+        idKey(previous.pair.bookId)===idKey(pair.bookId),'pair.stale');
+      requireValue(!b.cardFields.some(key=>a.cardFields.includes(key)) &&
+        !b.entryIds.some(id=>a.entryIds.some(other=>app.TAStore.sameId(id,other))) &&
+        !(a.allowAddEntries && b.allowAddEntries),'pair.duplicate');
+      pair.writeScope={cardFields:[...a.cardFields,...b.cardFields],entryIds:[...a.entryIds,...b.entryIds],
+        allowAddEntries:a.allowAddEntries || b.allowAddEntries};
+      const prior=previous.result;
+      const offset=prior.suggestions.length+new Set(prior.omitted?.map(o=>o.number)).size;
+      const shift=<T extends {number?:number}>(row:T)=>row.number ? {...row,number:row.number+offset} : row;
+      result.summary=[prior.summary,result.summary].filter(Boolean).join('\n');
+      if(prior.omitted || result.omitted)result.omitted=[...prior.omitted ?? [],...result.omitted?.map(shift) ?? []];
+      if(prior.omittedDetails || result.omittedDetails)result.omittedDetails=[...prior.omittedDetails ?? [],...result.omittedDetails?.map(shift) ?? []];
+      if(prior.scopeSkipped || result.scopeSkipped)result.scopeSkipped=[...prior.scopeSkipped ?? [],...result.scopeSkipped?.map(shift) ?? []];
+      if(prior.lockedSkipped || result.lockedSkipped)result.lockedSkipped=[...prior.lockedSkipped ?? [],...result.lockedSkipped?.map(shift) ?? []];
+    }
     if(single && (fresh.result.lockedSkipped || fresh.result.scopeSkipped)){
       result.lockedSkipped=fresh.result.lockedSkipped;
       result.scopeSkipped=fresh.result.scopeSkipped;
@@ -864,11 +930,11 @@ function createQuilvoriPairReview() {
     '- 如有 clarifications，严格以核对后的理解、回答和作者纠正为准；如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿；locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
     '- 有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项；只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
     '- 有 rewrite.retry 时，changes 里的 value 是当前原文，addEntries 中的 slot 表示可补写的新增条目名额。按原建议和失败原因修正，返回完整建议，不要照抄原文或返回 slot。',
-    '- 角色字段可修改 '+fields.character.join(', ')+'；书可修改 name、description；既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为同一条建议，只给一个完整修改值，不得拆成多条冲突修改。',
+    '- 角色字段可修改 '+fields.character.join(', ')+'；书可修改 name、description；既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为一条 change，不得拆成多条冲突修改。',
     '【输出 JSON 契约】',
     '只返回：{"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}',
   ].join('\n');
-  return {manuscripts,validate,proposal,checkSources,confirm,summarize,followup,rewrite,retryLocked,retryOmitted,mergeOmitted,combine,prompt,clarifyPrompt,
+  return {manuscripts,validate,proposal,applyPatches,checkSources,confirm,summarize,followup,rewrite,retryLocked,retryOmitted,mergeOmitted,combine,prompt,clarifyPrompt,
     fields,project,targets,locate,citation,replacement,addition,newEntry,understanding,lockContext,lockedTarget,writable,sameWriteScope};
 }
 Object.assign(globalThis,{TAPairReview:createQuilvoriPairReview()});
