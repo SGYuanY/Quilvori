@@ -338,22 +338,8 @@ function queueSession(ctx,s){
   const owner=root.TALibraryDB.identity();
   // Serialize saves so fast typing, immediate switching and deletion cannot
   // race a preceding IDB write or resurrect a deleted record.
-  const save=async()=>{
-    if(meta.conflict || epoch!==ctx.historyEpoch || owner!==root.TALibraryDB.identity() || !sessions().inLibrary(s))return false;
-    try{
-      const saved=await root.TACreationSessions.save({...row,updatedAt:meta.updatedAt},meta.stamp);
-      if(epoch!==ctx.historyEpoch || owner!==root.TALibraryDB.identity())return false;
-      meta.stamp=meta.updatedAt=saved.updatedAt;
-      if(ctx.state===s && s[sessionSlot(s)]===meta){
-        sessions().remember(SESSION_POINTER,s,meta);
-        ctx.historyPanel?.refresh(meta);
-      }
-      return true;
-    }catch(error){
-      if(epoch===ctx.historyEpoch)sessionError(ctx,s,meta,error);
-      return false;
-    }
-  };
+  const save=()=>sessions().commitQueued(ctx,s,meta,{...row,updatedAt:meta.updatedAt},SESSION_POINTER,
+    sessionSlot,epoch,owner,error=>sessionError(ctx,s,meta,error));
   return ctx.pendingSession=Promise.resolve(ctx.pendingSession).then(save);
 }
 function sessionState({session:row,card,book}){

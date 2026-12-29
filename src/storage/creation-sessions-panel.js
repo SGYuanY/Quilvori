@@ -19,16 +19,78 @@
   const belongs=row=>row?.libraryIdentity==null || row.libraryIdentity===owner();
   const slots=['project','refineProject'];
   const inLibrary=s=>belongs(s) && slots.every(key=>belongs(s?.[key]));
+  // Compare the same detached JSON that the database writes. save() assigns
+  // the revision and reopen() injects the blueprint owner after the fact.
+  function sessionDigest(input){
+    try{
+      const row=core().normalize({...input,updatedAt:'1970-01-01T00:00:00.000Z'});
+      delete row.libraryIdentity;
+      if(row.blueprint)delete row.blueprint.owner;
+      // Keep only a compact change detector, never a second manuscript in the receipt.
+      const text=JSON.stringify(row);
+      let a=2166136261,b=5381,c=0x9e3779b9,d=0x85ebca6b;
+      for(let i=0;i<text.length;i++){
+        const unit=text.charCodeAt(i);
+        a=Math.imul(a^unit,16777619);
+        b=Math.imul(b,33)^unit;
+        c=Math.imul(c^(c>>>16)^unit,0x85ebca6b);
+        d=Math.imul(d^(d>>>13)^unit,0xc2b2ae35);
+      }
+      return [text.length*2,a>>>0,b>>>0,c>>>0,d>>>0].map(n=>n.toString(36)).join('-');
+    }catch{return null;}
+  }
+  function storeReceipts(pointer,receipts,prior){
+    try{
+      // A late read or an invalidated write must not erase a newer save.
+      if(prior!==undefined && sessionStorage.getItem(pointer)!==prior)return prior;
+      const raw=JSON.stringify(receipts);
+      sessionStorage.setItem(pointer,raw);
+      return raw;
+    }catch{return prior;}
+  }
+  function writeReceipt(pointer,s,{pendingSlot,pending,prior}={}){
+    const receipts={};
+    for(const key of slots){
+      const row=s[key],saving=key===pendingSlot && pending;
+      if(!row?.stamp && !saving)continue;
+      receipts[key]={id:row.id,stamp:row.stamp ?? null,libraryIdentity:owner()};
+      if(saving)receipts[key].pending=pending;
+    }
+    return storeReceipts(pointer,receipts,prior);
+  }
+  function rememberId(pointer,id){
+    try{localStorage.setItem(pointer,String(id));}catch{/* The tab receipt works independently. */}
+  }
   function remember(pointer,s,meta){
     if(!inLibrary(s) || !meta.stamp)return;
+    rememberId(pointer,meta.id);
+    writeReceipt(pointer,s);
+  }
+  async function commitQueued(ctx,s,meta,payload,pointer,slot,epoch,ownerId,onError){
+    const current=()=>epoch===ctx.historyEpoch && ownerId===owner();
+    const active=()=>ctx.state===s && s[slot(s)]===meta;
+    if(meta.conflict || !current() || !inLibrary(s))return false;
+    // A reload can land after IDB commits but before its completion callback.
+    // Only this tab's serialized workbench saves may register an intent.
+    const digest=active() && sessionDigest(payload);
+    const prior=digest && writeReceipt(pointer,s,{pendingSlot:slot(s),pending:{expected:meta.stamp ?? null,digest}});
+    const discard=()=>{
+      if(prior && active() && ownerId===owner())writeReceipt(pointer,s,{prior});
+    };
     try{
-      localStorage.setItem(pointer,String(meta.id));
-      const receipt=Object.fromEntries(slots.flatMap(key=>{
-        const row=s[key];
-        return row?.stamp ? [[key,{id:row.id,stamp:row.stamp,libraryIdentity:owner()}]] : [];
-      }));
-      sessionStorage.setItem(pointer,JSON.stringify(receipt));
-    }catch{/* A failed optional receipt never makes an old form current. */}
+      const saved=await core().save(payload,meta.stamp);
+      if(!current()){discard();return false;}
+      meta.stamp=meta.updatedAt=saved.updatedAt;
+      if(active()){
+        remember(pointer,s,meta);
+        ctx.historyPanel?.refresh(meta);
+      }
+      return true;
+    }catch(error){
+      discard();
+      if(current())onError(error);
+      return false;
+    }
   }
   async function restorePointer(ctx,library,saved,pointer,slot,fromRow){
     const identity=owner(),epoch=ctx.historyEpoch;
@@ -42,10 +104,10 @@
       return;
     }
     const foreign=!inLibrary(saved),active=slot(saved);
-    let receipts={},adjusted=false;
+    let receipts={},raw,adjusted=false;
     try{
       if(foreign)sessionStorage.removeItem(pointer);
-      else receipts=JSON.parse(sessionStorage.getItem(pointer) || '{}');
+      else{raw=sessionStorage.getItem(pointer);receipts=JSON.parse(raw || '{}');}
     }catch{}
     // A late commit is a receipt only in its own library. On replacement use
     // the detached history record, never the window's old IDs or manuscript.
@@ -55,20 +117,36 @@
       const opened=await core().reopen(meta.id,library);
       if(!valid() || !belongs(opened?.session))return;
       const row=opened?.session,receipt=receipts?.[key];
+      const matches=!foreign && receipt && receipt.libraryIdentity===identity && same(receipt.id,meta.id);
+      const pending=receipt?.pending;
+      if(pending){
+        // Consume the intent once, whether the transaction committed, aborted
+        // or lost to a different writer with the same millisecond timestamp.
+        const committed=matches && row && meta.stamp!==row.updatedAt &&
+          pending.expected===(receipt.stamp ?? meta.stamp ?? null) &&
+          (!receipt.stamp || Date.parse(row.updatedAt)>Date.parse(receipt.stamp)) &&
+          pending.digest && pending.digest===sessionDigest(row);
+        if(committed){receipt.id=meta.id;receipt.stamp=row.updatedAt;}
+        delete receipt.pending;
+        if(!receipt.stamp)delete receipts[key];
+        const next=storeReceipts(pointer,receipts,raw);
+        if(committed && next!==raw)rememberId(pointer,meta.id);
+        raw=next;
+      }
       // The tab copy predates the revision-checked save. Recover the view
       // from the durable row without serializing private editor flags.
       if(row && row.lastView && meta.lastView!==row.lastView){
         meta.lastView=row.lastView;adjusted=true;
       }
       if(row && (foreign || meta.stamp!==row.updatedAt)){
-        if(!foreign && receipt?.libraryIdentity===identity && same(receipt.id,meta.id) && receipt.stamp===row.updatedAt){
+        if(matches && receipt.stamp===row.updatedAt){
           meta.stamp=meta.updatedAt=row.updatedAt;
         }else if(key===active){
           for(const field of Object.keys(saved))delete saved[field];
           Object.assign(saved,fromRow(opened));return true;
         }else delete saved[key];
         adjusted=true;
-      }else if(!row && (meta.stamp || same(receipt?.id,meta.id))){
+      }else if(!row && (meta.stamp || receipt?.stamp && same(receipt.id,meta.id))){
         delete saved[key];adjusted=true;
         if(key===active)saved.continuing=false;
       }
@@ -799,7 +877,7 @@
     void refresh();
     return {refresh,readDigest:()=>structuredClone(session?.memoryDigest ?? core().create().memoryDigest)};
   }
-  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,restorePointer,readGuard,patchHistory,
+  root.TACreationSessionsPanel={mount,workLink,setOpener,open,inLibrary,remember,commitQueued,restorePointer,readGuard,patchHistory,
     afterReplacement,switchWriting,checkReferences,discardConflict,staleSelection,
     editForm,selectionValid,checkSelection,restoreEditor,editFor,restoreEditPlan,fork,separate,captureReview,resultMatches,
     readOnly,verifyFirstPair,beginCommit,transaction,resolveView,snapshotView,restoreView,

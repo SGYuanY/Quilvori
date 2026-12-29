@@ -119,6 +119,121 @@ test('Q03 the same window retains an unsent form only in its library, including 
   assert.equal(studio.data().refineProject.memoryDigest.toneAndGenre,'');
 });
 
+// Capture the tab exactly when the database receives the write. The new page
+// can see the transaction's result, but none of the old page's callbacks.
+async function reloadDuringSave({first=false,blueprint=false,queued=false,abort=false,peer,foreign=false}={}){
+  const {env,studio,ui,db,keep,open,sessionStorage,localStorage}=fixture();
+  if(!first){
+    await keep({id:0,kind:'world',brief:'旧稿'});
+    await open('0');
+  }
+  const s=studio.data();
+  s.mode='create';
+  const meta=studio.ensureProject(s);
+  // execute() persists the failure and recoverOutput() immediately queues the
+  // preserved anchor. Both window snapshots precede the first acknowledgement.
+  if(queued)studio.persist();
+  if(blueprint)meta.blueprint={title:'航线',rows:[{id:0,title:'雾港'}]};
+  Object.assign(s,{brief:'港口初稿',recoveryRecordId:'anchor',recoveryPreserved:true,failedRecordId:'attempt',status:'断流'});
+  const write=db.saveCreationSession;
+  let tab;
+  db.saveCreationSession=async(row,stamp)=>{
+    tab={form:JSON.parse(sessionStorage.getItem(windowKey)),receipts:sessionStorage.getItem(pointer),
+      last:localStorage.getItem(pointer),stamp,attempted:row.updatedAt};
+    if(abort)throw Error('transaction aborted');
+    return write(peer?peer(row):row,stamp);
+  };
+  assert.equal(await studio.persist(),!abort);
+  db.saveCreationSession=write;
+  tab.form.creationMessage='尚未发送的补充';
+  sessionStorage.setItem(windowKey,JSON.stringify(tab.form));
+  if(tab.receipts===null)sessionStorage.removeItem(pointer);else sessionStorage.setItem(pointer,tab.receipts);
+  if(tab.last===null)localStorage.removeItem(pointer);else localStorage.setItem(pointer,tab.last);
+  if(foreign){
+    db.owner='library-B';
+    const read=db.getCreationSession;
+    db.getCreationSession=async id=>({...await read(id),libraryIdentity:db.owner});
+  }
+  studio.ctx.state=null;
+  await env.NIJANStudio.migrateSessionDrafts(ui.state.lib);
+  return {tab,s:studio.data(),row:await db.getCreationSession(meta.id),last:localStorage.getItem(pointer),
+    receipt:JSON.parse(sessionStorage.getItem(pointer))?.project};
+}
+
+test('R9 reload recognizes the committed draft before its callback, including a reopened blueprint',async()=>{
+  for(const blueprint of [false,true]){
+    const {s,tab,row,receipt}=await reloadDuringSave({blueprint,queued:true});
+    assert.equal(s.recoveryRecordId,'anchor');
+    assert.equal(s.recoveryPreserved,true);
+    assert.equal(s.failedRecordId,'attempt');
+    assert.equal(s.status,'断流');
+    assert.equal(s.creationMessage,'尚未发送的补充');
+    assert.equal(s.project.stamp,row.updatedAt);
+    assert.equal(s.project.updatedAt,row.updatedAt);
+    assert.notEqual(row.updatedAt,tab.stamp);
+    assert.notEqual(tab.form.project.stamp,tab.stamp);
+    assert.equal(JSON.parse(tab.receipts).project.pending.expected,tab.stamp);
+    assert.ok(!tab.receipts.includes('港口初稿'));
+    assert.deepEqual(receipt,{id:'0',stamp:row.updatedAt,libraryIdentity:'library-A'});
+  }
+});
+
+test('R9 first save is acknowledged only on commit and an aborted write never deletes the unsaved form',async()=>{
+  for(const first of [true,false])for(const abort of [false,true]){
+    const {tab,s,row,last,receipt}=await reloadDuringSave({first,abort});
+    assert.equal(s.creationMessage,'尚未发送的补充');
+    assert.equal(s.recoveryRecordId,'anchor');
+    assert.equal(s.project.stamp,row?.updatedAt ?? null);
+    assert.equal(last,row?.id ?? null);
+    assert.equal(receipt?.pending,undefined);
+    if(first){
+      assert.equal(tab.last,null);
+      assert.equal(JSON.parse(tab.receipts).project.stamp,null);
+    }
+    if(abort)assert.equal(s.project.stamp,tab.stamp);
+  }
+});
+
+test('R9 a peer writing different content in the same or a later millisecond wins on reload',async()=>{
+  for(const delay of [0,1]){
+    const {s,row,receipt,tab}=await reloadDuringSave({peer:input=>({...input,title:'另一窗口',
+      updatedAt:new Date(Date.parse(input.updatedAt)+delay).toISOString()})});
+    assert.equal(Date.parse(row.updatedAt)-Date.parse(tab.attempted),delay);
+    assert.equal(s.project.title,'另一窗口');
+    assert.equal(s.project.stamp,row.updatedAt);
+    assert.equal(s.recoveryRecordId,undefined);
+    assert.equal(s.creationMessage,'');
+    assert.equal(receipt?.pending,undefined);
+  }
+});
+
+test('R9 a rejected queued save clears only the pending receipt and preserves both confirmed slots',async()=>{
+  const {studio,api,sessionStorage}=fixture(),s=studio.data();
+  s.mode='create';studio.ensureProject(s);s.brief='初稿';await studio.persist();
+  s.mode='pair';studio.currentPair(s);studio.ensureProject(s);s.pairSelection.note='补充';await studio.persist();
+  const receipts=()=>JSON.parse(sessionStorage.getItem(pointer)),confirmed=receipts();
+  const peer=await api.save({...await api.get(s.refineProject.id),brief:'另一窗口'});
+  assert.deepEqual(receipts(),confirmed);
+  let during;
+  const save=api.save;
+  api.save=(row,stamp)=>{during=receipts();return save(row,stamp);};
+  assert.equal(await studio.persist(),false);
+  assert.equal(s.refineProject.conflict,true);
+  assert.deepEqual(during.project,confirmed.project);
+  assert.equal(during.refineProject.pending.expected,confirmed.refineProject.stamp);
+  assert.deepEqual(receipts(),confirmed);
+  assert.deepEqual(await api.get(peer.id),peer);
+});
+
+test('R9 replacing the library invalidates a matching pending write even with identical session content',async()=>{
+  const {s,row,receipt}=await reloadDuringSave({foreign:true});
+  assert.equal(s.project.libraryIdentity,'library-B');
+  assert.equal(s.project.stamp,row.updatedAt);
+  assert.equal(s.recoveryRecordId,undefined);
+  assert.equal(s.creationMessage,'');
+  assert.equal(receipt,undefined);
+});
+
 test('Q03 a works-only replacement revokes cold prefetch even when an earlier read resolves late',async()=>{
   for(const late of [false,true]){
     const {env,studio,ui,api,db,original,localStorage,sessionStorage}=fixture();
