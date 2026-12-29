@@ -142,6 +142,7 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await wait(() => NIJANModel.effectiveOutputLimit() === 0, 'preset blank saved');
     await click('#set-close');
     await wait(() => !document.querySelector('#modal-root.show'), 'settings closed');
+    await run(() => NIJANModel.flushCredentials());
     assert.ok(await run(() => document.querySelector('#ai-model-details').textContent.includes('单次最大输出 · 跟随接口')));
 
     // 2. Continuation safety-blocked preserves ancestor recovery buttons + model switcher + direct jump to output settings.
@@ -283,7 +284,7 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     }, anchorId);
     assert.deepEqual(settledState, {hasSalvage: false, hasAdjust: false, rejected: true});
     // Reset backup profile cap back to blank for subsequent pair-review assertions.
-    await run(id => { NIJANModel.save({maxOutputTokens: 0}, id); }, backupId);
+    await run(async id => { NIJANModel.save({maxOutputTokens: 0}, id); await NIJANModel.flushCredentials(); }, backupId);
 
     // 3. Pair-review retryOmitted preserves sessionMemoryDigest/authoringPresets, supports switching model & adding note, and localizes pair.invalidValue.
     await click('[data-mode=pair]');
