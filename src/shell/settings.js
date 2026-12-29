@@ -69,16 +69,22 @@
   }
 
   function openSettings(options = {}) {
+    const tr = (text, vars) => (root.TAI18n ? root.TAI18n.t(text, vars) : text);
+    if (options.profileId!=null && options.profileId!=='' &&
+        !root.NIJANModel.profiles().some(row=>row.id===options.profileId)) {
+      toast(tr('本次选择的模型配置已不存在，请重新选择。'),{kind:'error'});
+      return false;
+    }
     const previousFocus = document.activeElement;
     const returnFocus = options.returnFocus || (()=>previousFocus);
     let saveTimer = null, retryOnInput = !!options.retryOnInput;
     const reopen = (retry = false, keepProfile = false) => {
       clearTimeout(saveTimer);
       host.flushSettings = null;
-      openSettings({returnFocus,retryOnInput:retry,...(keepProfile && options.profileId ? {profileId:options.profileId} : {})});
+      const opened=openSettings({returnFocus,retryOnInput:retry,...(keepProfile ? {profileId:options.profileId} : {})});
+      if(opened===false)dismiss();
     };
     const prefs = root.TAI18n ? root.TAI18n.prefs : { lang: 'en', teach: true, scale: 1, density: 'comfortable' };
-    const tr = (text, vars) => (root.TAI18n ? root.TAI18n.t(text, vars) : text);
     const host = document.getElementById('modal-root');
     host.flushSettings?.();
     host.classList.add('show');
@@ -257,13 +263,16 @@
         } while (connection.connected() && saveTimer !== null);
       }
       catch (error) { toast(tr(error.message),{kind:'error'}); }
+      dismiss();
+    };
+    function dismiss(){
       if(!connection.connected())return;
       connection.detach();
       host.flushSettings=null;
       host.classList.remove('show'); host.innerHTML = ''; host.onclick = null;
       const target=returnFocus();
       (target?.isConnected ? target : document.querySelector('[data-shell=settings]'))?.focus();
-    };
+    }
     host.querySelector('#set-close').onclick = close;
     host.querySelector('#set-boot-replay').onclick = async () => {
       await close();

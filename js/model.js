@@ -434,10 +434,8 @@
     ready=job.catch(()=>{});
     return job;
   }
-  function load(profileId) {
-    const reg = registry();
-    const row = profileId ? reg.profiles.find(p => p.id === profileId) : reg.active;
-    return configOf((row || reg.active).config);
+  function load(profileId='') {
+    return configOf(requireProfile(registry(),profileId).config);
   }
   const connectionFields = [...Object.keys(providers.defaults),'baseUrl','key'];
   const sameField=(a,b,key)=>key==='customHeaders' ? JSON.stringify(a[key])===JSON.stringify(b[key]) : a[key]===b[key];
@@ -466,8 +464,7 @@
   function save(next={}, profileId) {
     const reg = registry();
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
-    const row = profileId ? reg.profiles.find(p => p.id === profileId) : reg.active;
-    if (!row) throw new Error(tr('本次选择的模型配置已不存在，请重新选择。'));
+    const row = requireProfile(reg,profileId);
     const prev = row.config;
     const provider=providers.getProvider(next.providerId), selecting=provider && provider.id!==prev.providerId;
     const updated=configOf({...prev,...(selecting ? {baseUrl:provider.baseUrl,protocol:provider.protocol} : {}),...next});
@@ -491,14 +488,20 @@
   // Every sealed field was opened against this profile's own slot in
   // openConnections. A one-off request only reads that row; it never calls
   // selectProfile, save or persist and cannot borrow the active credentials.
+  const followsActive = profileId => profileId==null || profileId==='';
   function profileRow(reg,profileId) {
-    return profileId==null || profileId==='' ? reg.active : reg.profiles.find(row=>row.id===profileId);
+    return followsActive(profileId) ? reg.active : reg.profiles.find(row=>row.id===profileId);
+  }
+  function requireProfile(reg,profileId) {
+    const row=profileRow(reg,profileId);
+    if (!row) throw Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
+    return row;
   }
   function requestProfile(profileId) {
-    const reg=registry(), row=profileRow(reg,profileId);
+    const reg=registry();
     if (reg.locked || unlocking) throw new Error(tr(credentialIssue || credentialError));
-    if (!row) throw Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
-    if (profileId!=null && profileId!=='' && !row.config.model.trim()) throw providers.fail('no-model');
+    const row=requireProfile(reg,profileId);
+    if (!followsActive(profileId) && !row.config.model.trim()) throw providers.fail('no-model');
     return row;
   }
   function listProfiles() {
@@ -1325,6 +1328,14 @@
     if(filter.echoed(text) || filter.authored(text)!==text)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
     return text;
   }
+  // Standalone model consumers may not load TAStore. Compare only parsed JSON.
+  function sameJsonValue(a,b) {
+    if (a===b) return true;
+    if (Array.isArray(a)) return Array.isArray(b) && a.length===b.length && a.every((v,i)=>sameJsonValue(v,b[i]));
+    if (!object(a) || !object(b)) return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length && keys.every(k=>Object.hasOwn(b,k) && sameJsonValue(a[k],b[k]));
+  }
   function retainRequest(record, messages, options, filter) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:') && !blueprintTask(record.task)) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
@@ -1383,7 +1394,11 @@
           outgoingInput(record.task,context,options)) : base;
         const nextText=continuedOutput(record.task,merged,filter);
         // An interrupted stream with no newly validated content must not consume a continuation round.
-        if(options.interrupted && (!prefix.payload || nextText===continuedOutput(record.task,base,filter)))return;
+        if(options.interrupted){
+          const baseText=continuedOutput(record.task,base,filter);
+          const same=root.TAStore?.sameValue ?? sameJsonValue;
+          if(!prefix.payload || same(JSON.parse(nextText),JSON.parse(baseText)))return;
+        }
         record.output=nextText;
         record.errorCode='incomplete-output';
         request.discarded=prefix.discarded;
@@ -1782,7 +1797,7 @@
   }
   async function listModels({signal, profileId}={}) {
     if (unlocking) await ready;
-    const reg=registry(), active=(profileId && reg.profiles.find(p=>p.id===profileId)) || reg.active;
+    const active=requireProfile(registry(),profileId);
     const config=configOf(active.config), revision=++catalogRevision, epoch=generation;
     if (codec) await flushCredentials();
     providers.validateConnection(config,false);
@@ -1814,7 +1829,7 @@
       const current=registry(), currentRow=current.profiles.find(p=>p.id===active.id);
       function checkTarget() {
         controller.signal.throwIfAborted();
-        if (epoch!==generation || revision!==catalogRevision || !currentRow || (!profileId && current.active.id!==active.id) || !sameCatalog(currentRow.config,config))
+        if (epoch!==generation || revision!==catalogRevision || !currentRow || (followsActive(profileId) && current.active.id!==active.id) || !sameCatalog(currentRow.config,config))
           throw new Error(tr('配置已变化，请重新连接'));
       }
       checkTarget();
@@ -1910,7 +1925,7 @@
   async function testMessage(message, {signal, profileId}={}) {
     return (
       await complete([{ role: "user", content: message || "请只回复：收到" }], {
-        label: "连接测试", signal, ...(profileId ? {profileId} : {}),
+        label: "连接测试", signal, profileId,
       })
     ).text;
   }
@@ -1955,7 +1970,8 @@
     semanticFindings,
     profiles, listProfiles, selectProfile, newProfile, capabilities,
     rememberedModels: ({current=false, profileId}={}) => {
-      const reg=registry(), row=(profileId && reg.profiles.find(p=>p.id===profileId)) || reg.active;
+      const row=profileRow(registry(),profileId);
+      if (!row) return [];
       return current && catalogs.has(row) ? [...catalogs.get(row).keys()] : row.models.map(item=>item.id);
     },
     history: () => root.TACreationRecords?.history(records) || records.slice(),

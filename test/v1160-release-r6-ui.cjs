@@ -6,7 +6,7 @@ const suite = require('./desktop-fixture.cjs');
 const {poll, waitForWorkbench} = require('./desktop-readiness.cjs');
 
 suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
-  const requests = [], responses = [], external = [], violations = [];
+  const requests = [], responses = [], external = [], violations = [], paths = [];
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
@@ -16,6 +16,7 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    paths.push(req.url);
     requests.push(body);
     const next = responses.shift();
     assert.ok(next, 'unexpected loopback request #' + requests.length);
@@ -49,6 +50,24 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await loaded;
     await waitForWorkbench(run, 'studio');
   };
+  const showHistory = async id => {
+    await run(() => { document.querySelector('.ai-task-log').open = true; });
+    await wait(() => !!document.querySelector('#ai-task-select'), 'task selector');
+    await select('#ai-task-select', id);
+  };
+  const closeSettings = async () => {
+    await click('#set-close');
+    await wait(() => !document.querySelector('#modal-root.show'), 'settings closed');
+  };
+  const send = async (control, response) => {
+    const count = requests.length;
+    responses.push(chat(response));
+    await click(control);
+    await poll(() => requests.length > count, 'request from ' + control);
+    await wait(() => !NIJANStudio.running(), 'finished ' + control);
+    assert.equal(requests.length, count + 1);
+    return requests.at(-1);
+  };
 
   try {
     await open('studio');
@@ -64,7 +83,7 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       NIJANModel.newProfile('Backup Writer');
       const backupId = NIJANModel.profiles().find(p => p.active).id;
       NIJANModel.save({
-        providerId: 'custom', protocol: 'chat', baseUrl, key: 'r6-key-b',
+        providerId: 'custom', protocol: 'chat', baseUrl: baseUrl + '/other', key: 'r6-key-b',
         model: 'writer-backup', contextWindow: 128000, maxOutputTokens: 0, reasoningEffort: 'none',
       });
       NIJANModel.selectProfile(firstId);
@@ -193,7 +212,18 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await wait(() => !!document.querySelector('[data-recovery-preserved]') && !!document.querySelector('[data-failed-recovery] [data-continue-output]'), 'preserved notice survives reload');
 
     // Switch continuation model to Backup Writer, open output settings -> edits Backup Writer ONLY, keeping primary active!
+    const mainPicker = '[data-failed-recovery] [data-recovery-model] select';
+    const historyPicker = '[data-task-recovery] [data-recovery-model] select';
+    const historyAdjust = '[data-task-recovery] [data-open-output-settings]';
+    const historyContinue = '[data-task-recovery] [data-continue-output]';
+    const selection = sel => run(s => document.querySelector(s)?.value, sel);
+    await showHistory(anchorId);
     await select('[data-failed-recovery] [data-recovery-model] select', backupId);
+    assert.equal(await selection(historyPicker), backupId);
+    await select(historyPicker, '');
+    assert.equal(await selection(mainPicker), '');
+    await select(mainPicker, backupId);
+    assert.equal(await selection(historyPicker), backupId);
     await click('[data-failed-recovery] [data-open-output-settings]');
     await wait(() => document.activeElement === document.querySelector('#model-max-output'), 'jump to backup #model-max-output');
     const targetEdit = await run(() => ({
@@ -208,13 +238,30 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await wait(id => NIJANModel.effectiveOutputLimit(id) === 32768, 'backup preset 32768 saved', backupId);
     assert.equal(await run(id => NIJANModel.effectiveOutputLimit(id), primaryId), 0, 'primary profile cap remains untouched');
     assert.equal(await run(() => NIJANModel.profiles().find(p => p.active).id), primaryId, 'global active profile remains primary');
+    // Each preference rebuilds the workbench while the same settings dialog is open.
+    await click('#set-json');
+    assert.equal(await selection(mainPicker), backupId);
+    await click('#set-teach');
+    assert.equal(await selection(mainPicker), backupId);
+    await select('#set-lang', 'en');
+    assert.equal(await selection(mainPicker), backupId);
+    await select('#set-lang', 'zh');
+    await click('#set-teach');
+    await click('#set-json');
     await click('#set-close');
     await wait(() => !document.querySelector('#modal-root.show'), 'settings closed after target edit');
+    await showHistory(anchorId);
+    assert.equal(await selection(historyPicker), backupId);
+    await click(historyAdjust);
+    assert.equal(await selection('#model-id'), 'writer-backup');
+    await closeSettings();
+    await click('.ai-task-log > summary');
 
     // Recovery picker still targets Backup Writer; continuing sends to writer-backup with 32768 cap!
     await click('[data-failed-recovery] [data-continue-output]');
     await wait(() => !NIJANStudio.running() && TAStudioDrafts.pending().some(({plan}) => plan.result?.world?.entries?.length === 2), 'switched continuation completed');
     assert.equal(requests[3].model, 'writer-backup');
+    assert.equal(paths[3], '/v1/other/chat/completions');
     assert.equal(requests[3].max_completion_tokens, 32768);
     assert.match(requests[3].messages[2].content, /【虚构故事手稿续写】/);
     assert.deepEqual(
@@ -319,6 +366,71 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await reload();
     await wait(() => document.querySelectorAll('[data-pair-index]').length === 2, 'reloaded merged pair suggestions');
 
+    // R8: a new omission can reuse the same plan, number and reason, but never the previous recipient or note.
+    const scene = {
+      title: 'Scene', advice: 'Add warmth.',
+      sources: [{target: 'character', id: 0, field: 'scenario', quote: 'Candlelit study.'}],
+      changes: [{target: 'character', id: 0, field: 'scenario', value: 'A warm study.'}],
+    };
+    const keys = {
+      title: 'Dock keys', advice: 'Remove redundant words.',
+      sources: [{target: 'entry', id: 0, field: 'content', quote: 'Quiet velvet study.'}],
+      changes: [{target: 'entry', id: 0, field: 'secondaryKeys', value: []}],
+    };
+    const description = {
+      title: 'New description', advice: 'Polish the portrait.',
+      sources: [{target: 'character', id: 0, field: 'description', quote: 'Adult gothic heroine.'}],
+      changes: [{target: 'character', id: 0, field: 'description', value: 'A quiet heroine.'}],
+    };
+    const omit = item => ({summary: 'Partial', suggestions: [scene, {...item, sources: [{...item.sources[0], quote: 'not in source'}]}]});
+    for (const consume of [false, true]) {
+      await send('[data-pair-action=revise]', omit(keys));
+      await click('[data-pair-omitted] > summary');
+      await click('[data-pair-retry-options="2"] > summary');
+      await wait(() => !!document.querySelector('[data-pair-retry-model="2"] select'), 'retry picker');
+      await select('[data-pair-retry-model="2"] select', backupId);
+      await input('[data-pair-retry-note="2"]', 'Only the dock keys.');
+      if (consume) {
+        // A conflicting entry lock hides retry. Unlocking the very same detail restores its draft.
+        for (const locked of [true, false]) {
+          await run(value => { TAUI.state.lib.worldBooks[0].entries[0].locked = value; }, locked);
+          await click('[data-pair-lock="0"]');
+          assert.equal(await run(() => !!document.querySelector('[data-pair-retry-omitted="2"]')), !locked);
+        }
+        assert.equal(await selection('[data-pair-retry-model="2"] select'), backupId);
+        const old = await send('[data-pair-retry-send="2"]', {summary: 'Keys', suggestions: [keys]});
+        assert.equal(old.model, 'writer-backup');
+        assert.match(old.messages[1].content, /Only the dock keys/);
+        assert.equal(await run(() => !!document.querySelector('[data-pair-omitted]')), false);
+      } else {
+        // Simulate a formerly valid option disappearing before a lock refresh.
+        const retryPicker = '[data-pair-retry-model="2"] select';
+        await run(sel => document.querySelector(sel).add(new Option('Retired', 'retired')), retryPicker);
+        await select(retryPicker, 'retired');
+        await click('[data-pair-lock="0"]');
+        assert.equal(await selection(retryPicker), 'retired');
+        assert.equal(await run(sel => document.querySelector(sel).selectedOptions[0].disabled, retryPicker), true);
+        const before = requests.length;
+        await click('[data-pair-retry-omitted="2"]');
+        await wait(() => !NIJANStudio.running() && [...document.querySelectorAll('.toast-message')]
+          .some(el => el.textContent.includes('配置已不存在')), 'missing retry profile refused');
+        assert.equal(requests.length, before);
+        await click('[data-pair-lock="0"]');
+        await select(retryPicker, backupId);
+        await click('[data-pair-retry-options="2"] > summary');
+      }
+      await input('[data-pair-followup]', 'Now polish the description.');
+      await send('[data-pair-refine]', omit(description));
+      await click('[data-pair-omitted] > summary');
+      assert.equal(await selection('[data-pair-retry-note="2"]'), '');
+      assert.equal(await run(() => document.querySelector('[data-pair-retry-options="2"]').open), false);
+      const fresh = await send('[data-pair-retry-omitted="2"]', {summary: 'Portrait', suggestions: [description]});
+      assert.equal(fresh.model, 'writer-primary');
+      assert.equal(paths.at(-1), '/v1/chat/completions');
+      assert.doesNotMatch(JSON.stringify(fresh), /Only the dock keys/);
+      assert.deepEqual(JSON.parse(fresh.messages[1].content).rewrite.changes, [{target: 'character', id: 0, field: 'description'}]);
+    }
+
     // 4. Constant entry keys: [] manual preview edit succeeds while constant, and toggling constant off blocks atomic commit.
     await run(async () => {
       const lib = structuredClone(TAUI.state.lib);
@@ -380,9 +492,112 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     assert.doesNotMatch(lastError, /pair\.invalidValue/);
     assert.match(lastError, /模型建议清空栏位/);
 
+    // R8: a history choice of '' overrides an explicit B, including across a settings repaint.
+    const cutOnBackup = async name => {
+      responses.push(chat(cutPrefix.replace('Velvet Court', name), 'length'));
+      const id = await run(async (profileId, brief) => {
+        try { await NIJANModel.runTask('create:world', {brief}, {profileId}); }
+        catch (error) { if (error.code !== 'incomplete-output') throw error; }
+        const row = NIJANModel.history().at(-1);
+        if (row.recovery?.profileId === profileId) return row.id;
+      }, backupId, name);
+      assert.ok(id);
+      await showHistory(id);
+      assert.equal(await selection(historyPicker), backupId);
+      return id;
+    };
+    const finishBook = name => ({world: {name, entries: [{comment: 'Garden', content: 'Moonlit roses.'}]}});
+    const reverse = await cutOnBackup('Reverse');
+    await select(historyPicker, '');
+    await click(historyAdjust);
+    assert.equal(await selection('#model-id'), 'writer-primary');
+    await click('[data-output-preset="32768"]');
+    await click('#set-json');
+    await closeSettings();
+    await showHistory(reverse);
+    assert.equal(await selection(historyPicker), '');
+    const followed = await send(historyContinue, finishBook('Reverse'));
+    assert.equal(followed.model, 'writer-primary');
+    assert.equal(followed.max_completion_tokens, 32768);
+    assert.equal(await run(id => NIJANModel.load(id).maxOutputTokens, backupId), 0);
+
+    // A stale explicit id is not the global choice, even if the settings API is called directly.
+    assert.deepEqual(await run(() => {
+      TAUI.openSettings({profileId: 'removed'});
+      let code;
+      try { TAModelSettingsPanel.mount(document.createElement('div'), {profileId: 'removed'}); }
+      catch (error) { code = error.code; }
+      return [!!document.querySelector('#modal-root.show'), NIJANModel.load().maxOutputTokens, code];
+    }), [false, 32768, 'profile-missing']);
+
+    // Rebuild only this fixture's isolated connections. Leave the real archived B record intact.
+    const other = await cutOnBackup('Another book');
+    const orphan = await cutOnBackup('Orphan');
+    await run(async () => {
+      await NIJANStudio.flushPersist();
+      await NIJANModel.flushCredentials();
+      localStorage.setItem('nijan-model', '{');
+    });
+    await reload();
+    await wait(() => NIJANModel.credentialStatus().recoveryKind === 'rebuild', 'rebuild available');
+    await run(() => TAUI.openSettings());
+    await click('#model-key-rebuild');
+    await click('#model-key-rebuild-confirm');
+    await wait(() => !NIJANModel.credentialStatus().locked && document.querySelector('#add-profile')?.disabled === false, 'rebuilt');
+    await closeSettings();
+    await run(async url => {
+      NIJANModel.save({providerId: 'custom', protocol: 'chat', baseUrl: url, key: 'r6-key-a',
+        model: 'writer-restored', contextWindow: 128000, reasoningEffort: 'none'});
+      await NIJANModel.flushCredentials();
+    }, base);
+    await showHistory(orphan);
+    assert.equal(await selection(historyPicker), backupId);
+    assert.deepEqual(await run((picker, adjust) => {
+      const option = document.querySelector(picker).selectedOptions[0], button = document.querySelector(adjust);
+      button.click();
+      return [NIJANModel.profiles().length, option.disabled, option.textContent, button.disabled, button.title,
+        !!document.querySelector('#modal-root.show'), NIJANModel.load().maxOutputTokens];
+    }, historyPicker, historyAdjust), [1, true, '模型配置已失效', true, '本次选择的模型配置已不存在，请重新选择。', false, 0]);
+    const count = requests.length;
+    await click(historyContinue);
+    await wait(() => [...document.querySelectorAll('.toast-message')].some(el => el.textContent.includes('配置已不存在')), 'choose another profile');
+    assert.equal(requests.length, count);
+    await select(historyPicker, '');
+    await click(historyAdjust);
+    assert.equal(await selection('#model-id'), 'writer-restored');
+    await click('#set-json');
+    await closeSettings();
+    await showHistory(orphan);
+    assert.equal(await selection(historyPicker), '');
+    const recovered = await send(historyContinue, finishBook('Orphan'));
+    assert.equal(requests.length, count + 1);
+    assert.equal(recovered.model, 'writer-restored');
+    assert.deepEqual(await run(() => TAStudioDrafts.pending().find(({plan}) =>
+      plan.result?.world?.name === 'Orphan')?.plan.result.world.entries.map(e => e.comment)), ['Foyer', 'Garden']);
+    // A second profile must not silently resolve another stale B record either.
+    await run(async () => {
+      const active = NIJANModel.profiles().find(row => row.active).id;
+      NIJANModel.newProfile('Spare');
+      NIJANModel.selectProfile(active);
+      await NIJANModel.flushCredentials();
+    });
+    await showHistory(other);
+    assert.equal(await selection(historyPicker), backupId);
+    assert.equal(await run(s => document.querySelector(s).disabled, historyAdjust), true);
+    const restoredId = await run(() => NIJANModel.profiles().find(row => row.active).id);
+    await select(historyPicker, restoredId);
+    await click(historyAdjust);
+    assert.equal(await selection('#model-id'), 'writer-restored');
+    await closeSettings();
+    await run(() => { TACreativeRecovery.clear(); TAUI.renderStage(); });
+    await showHistory(other);
+    assert.equal(await selection(historyPicker), backupId, 'clearing the library forgets temporary targets');
+    assert.equal(await run(s => document.querySelector(s).disabled, historyAdjust), true);
+    assert.equal(responses.length, 0);
     assert.deepEqual(external, []);
     assert.deepEqual(violations, []);
     console.log('Release R6 UI: max-output card & presets, preserved recovery on safety-blocked + model switch, retryOmitted context/model/note, localized pair.invalidValue. External requests: 0. Console errors: 0.');
+    console.log('Release R8 UI: new omission isolation, shared continuation target, explicit follow-global and single-profile rebuild passed.');
   } finally {
     if (api.isAttached()) api.detach();
     server.closeAllConnections();

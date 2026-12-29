@@ -720,7 +720,10 @@
     if(task==='create:character'){
       if(!object(delta?.character))fail('模型没有返回有效的角色卡。');
       const extra=card({...delta.character,name:base.character.name});
-      const character={...extra,...base.character};
+      const character={...base.character};
+      for(const [key,value] of Object.entries(extra)){
+        if(!own(character,key))character[key]=value;
+      }
       for(const key of ['alternate_greetings','tags']){
         if(!Array.isArray(extra[key]))continue;
         character[key]=appendUnique(base.character[key] || [],extra[key],value=>value);

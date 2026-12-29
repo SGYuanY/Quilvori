@@ -3,6 +3,16 @@
   'use strict';
   const kinds=['character','world'], ui=()=>root.TAUI, t=key=>ui().t(key);
   const parsed=new WeakMap(), hashing=new WeakSet();
+  // A record can be visible in both the workbench and task history. An explicit
+  // empty choice follows the global model even if the original named a profile.
+  const chosenProfiles=new Map(), targetPanels=new WeakMap();
+  const missingProfile='本次选择的模型配置已不存在，请重新选择。';
+  function refreshTargets(id){
+    for(const panel of root.document?.querySelectorAll('[data-recovery-target]') ?? []){
+      if(id===undefined || panel.dataset.recoveryTarget===String(id))targetPanels.get(panel)?.();
+    }
+  }
+  root.addEventListener?.('quilvori-credential-status',()=>refreshTargets());
   const states={
     draft:'待收录', adopted:'已收入作品库', recoverable:'可从原回复恢复',
     attention:'需要处理', working:'处理中',
@@ -122,17 +132,54 @@
   }
   function mountActions(host,record,busy=false,options={}){
     const request=record?.recovery;
+    if(request?.nextId || request?.delivered){
+      chosenProfiles.delete(record.id);
+      return;
+    }
     if(!request || record.status!=='error')return;
     const panel=element('div'),actions=element('div');
     panel.className='stack';actions.className='row';
-    let chosenProfile;
+    const currentTarget=()=>chosenProfiles.get(record.id) ?? request.profileId ?? '';
+    const max=root.NIJANModel.MAX_CONTINUATION_ROUNDS ?? 6,limit=request.round>=max;
+    let picker,adjust;
+    function refreshTarget(){
+      const target=currentTarget(), profiles=root.NIJANModel.listProfiles?.() || [];
+      const missing=id=>id!=null && id!=='' && !profiles.some(row=>row.id===id);
+      const unavailable=missing(target);
+      if(adjust){
+        adjust.disabled=unavailable;
+        adjust.title=unavailable?t(missingProfile):'';
+      }
+      if(!limit && root.TAProfilePicker?.create && (profiles.length>1 || unavailable || missing(request.profileId))){
+        if(!picker){
+          picker=root.TAProfilePicker.create({profileId:target,label:'续写模型',disabled:busy,onChange:id=>{
+            chosenProfiles.set(record.id,id);
+            refreshTargets(record.id);
+          }});
+          picker.dataset.recoveryModel=record.id;
+          note.after(picker);
+        }else root.TAProfilePicker.refresh(picker,target,busy);
+      }else if(picker){
+        picker.remove();picker=null;
+      }
+      return !unavailable;
+    }
+    function targetReady(){
+      if(refreshTarget())return true;
+      ui().toast(t(missingProfile),{kind:'error'});
+      return false;
+    }
     function action(key,mode,disabled){
       const control=button(key,async()=>{
-        if(control.disabled)return;
+        if(control.disabled || (mode==='continue' && !targetReady()))return;
         control.disabled=true;
-        try{await root.NIJANStudio.recoverOutput(record,mode,mode==='continue' && chosenProfile!==undefined?{profileId:chosenProfile}:undefined);}
+        const override=mode==='continue' && chosenProfiles.has(record.id);
+        try{await root.NIJANStudio.recoverOutput(record,mode,override?{profileId:currentTarget()}:undefined);}
         catch(error){ui().toast(t(error.message),{kind:'error'});}
-        finally{control.disabled=disabled || busy;}
+        finally{
+          if(request.nextId || request.delivered)chosenProfiles.delete(record.id);
+          control.disabled=disabled || busy;
+        }
       });
       control.disabled=disabled || busy;
       control.dataset[mode+'Output']=record.id;
@@ -144,35 +191,26 @@
       panel.append(preserved);
     }
     const rescued=root.NIJANCreationOutput.salvage(record);
-    const settled=!!(request.nextId || request.delivered);
-    if(!settled){
-      const max=root.NIJANModel.MAX_CONTINUATION_ROUNDS ?? 6,limit=request.round>=max;
-      action('继续补全剩余输出','continue',limit);
-      const label=limit ? 'recovery.limit' : rescued ? 'recovery.semantic' : 'recovery.fragment';
-      const note=element('p',ui().t(label,{round:limit?request.round:request.round+1,max,count:rescued?.count}));
-      note.className='help';panel.append(note);
-      if(!limit && root.TAProfilePicker?.create && root.NIJANModel?.listProfiles?.().length>1){
-        const picker=root.TAProfilePicker.create({profileId:request.profileId || '',label:'续写模型',disabled:busy,
-          onChange:id=>{chosenProfile=id;}});
-        picker.dataset.recoveryModel=record.id;
-        panel.append(picker);
-      }
-    }
-    if(!settled && rescued && !request.salvaged){
+    action('继续补全剩余输出','continue',limit);
+    const label=limit ? 'recovery.limit' : rescued ? 'recovery.semantic' : 'recovery.fragment';
+    const note=element('p',ui().t(label,{round:limit?request.round:request.round+1,max,count:rescued?.count}));
+    note.className='help';panel.append(note);
+    if(rescued && !request.salvaged){
       action('抢救已完成部分为草稿','salvage',false);
-      const note=element('p',rescueLabel(record.task,rescued));
-      note.className='help';panel.append(note);
+      const rescue=element('p',rescueLabel(record.task,rescued));
+      rescue.className='help';panel.append(rescue);
     }
-    if(!settled && actions.childElementCount && (record.errorCode==='incomplete-output' || root.TAModelProviders?.isLengthStop?.(record.stopReason))){
-      const adjust=button('调整单次最大输出',()=>{
-        const candidate=chosenProfile!==undefined ? chosenProfile : (request.profileId || '');
-        const valid=candidate && root.NIJANModel?.listProfiles?.().some(row=>row.id===candidate) ? candidate : '';
-        ui().openSettings({focus:'model-max-output',...(valid?{profileId:valid}:{})});
+    if(record.errorCode==='incomplete-output' || root.TAModelProviders?.isLengthStop?.(record.stopReason)){
+      adjust=button('调整单次最大输出',()=>{
+        if(targetReady())ui().openSettings({focus:'model-max-output',profileId:currentTarget()});
       });
       adjust.dataset.openOutputSettings='';
       actions.append(adjust);
     }
-    if(actions.childElementCount){panel.append(actions);host.append(panel);}
+    panel.dataset.recoveryTarget=record.id;
+    targetPanels.set(panel,refreshTarget);
+    refreshTarget();
+    panel.append(actions);host.append(panel);
   }
 
   function mountRecord(host,record,records,session,busy=false){
@@ -183,7 +221,9 @@
     const rows=describe(record,records,session);
     const extras=kinds.filter(kind=>!root.TAWorkOutcomes.interrupted(record) && !rows.some(row=>row.kind===kind) && (record.workRun || !hasPastedWork(kind,record.sourceKey)) && record.output?.trim() &&
       !['running','received'].includes(record.status) && inspect(record,kind).result);
-    const signature=JSON.stringify([record.id,busy,record.recovery?.nextId,record.recovery?.delivered,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
+    const routing=record.recovery && !record.recovery.nextId && !record.recovery.delivered ?
+      [record.recovery.profileId,chosenProfiles.get(record.id) ?? null,root.NIJANModel.listProfiles?.().map(({id,name,model,ready})=>[id,name,model,ready])] : null;
+    const signature=JSON.stringify([record.id,busy,routing,record.recovery?.nextId,record.recovery?.delivered,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
       [kind,status,source.id,name,detail,workId,draftId])]);
     if(host.dataset.recoveryFor===signature)return;
     host.dataset.recoveryFor=signature;
@@ -251,5 +291,5 @@
     label.append(element('span',t('粘贴完整的原始结果')),area);
     details.append(label);picker(details,kinds,null,area);host.append(details);
   }
-  root.TACreativeRecovery={mountRecord,mountActions,rescueLabel,mountPaste,recordError,clear:()=>{copiedText='';}};
+  root.TACreativeRecovery={mountRecord,mountActions,rescueLabel,mountPaste,recordError,clear:()=>{copiedText='';chosenProfiles.clear();}};
 })(globalThis);

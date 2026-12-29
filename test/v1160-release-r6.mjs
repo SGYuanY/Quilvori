@@ -48,7 +48,7 @@ function fixture(stored = {
       },
     },
     fetch: async (url, init) => {
-      calls.push({url, body: JSON.parse(init.body)});
+      calls.push({url, body: init.method === 'GET' ? null : JSON.parse(init.body)});
       assert.ok(queue.length, 'unexpected fetch call ' + calls.length);
       const next = queue.shift();
       return next instanceof Response ? next : Response.json(next);
@@ -517,4 +517,145 @@ test('R7 Fix: target-profile save/load preserves global active profile and bluep
   const bpBody = providers.transportBody('chat', [{role: 'user', content: 'Continue'}], model.load(),
     {task: 'world-blueprint:entry-continue', reasoningEffort: 'none'}, true, 0, true, undefined, true, 128000);
   assert.equal(bpBody.max_completion_tokens, 4096);
+});
+
+// A data frame followed by EOF, without a provider completion event.
+const streamDrop = frame => new Response('data: ' + JSON.stringify(frame) + '\n\n', {
+  headers: {'content-type': 'text/event-stream'},
+});
+const cardCut = '{"character":{"name":"Sam","description":"Pier","scenario":"Day","tags":["bay"],"first_mes":"Cut';
+const cardFrames = {
+  chat: text => ({choices: [{delta: {content: text}}]}),
+  responses: text => ({type: 'response.output_text.delta', delta: text}),
+  anthropic: text => ({type: 'content_block_delta', delta: {type: 'text_delta', text}}),
+  gemini: text => ({candidates: [{content: {parts: [{text}]}}]}),
+  cohere: text => ({type: 'content-delta', delta: {message: {content: {type: 'text', text}}}}),
+};
+const cardEnd = {
+  chat: text => chat(text),
+  responses: text => ({status: 'completed', output_text: text}),
+  anthropic: text => ({content: [{type: 'text', text}], stop_reason: 'end_turn'}),
+  gemini: text => ({candidates: [{content: {parts: [{text}]}, finishReason: 'STOP'}]}),
+  cohere: text => ({finish_reason: 'COMPLETE', message: {content: text}}),
+};
+const interrupted = {code: 'incomplete-output', interrupted: true};
+
+for (const [providerId, protocol] of [
+  ['deepseek', 'chat'], ['openai', 'responses'], ...Object.keys(cardFrames).map(name => ['custom', name]),
+]) {
+  test('R8: six interrupted repeats of a card field keep the same continuation on ' + providerId + '/' + protocol, async () => {
+    const frame = cardFrames[protocol];
+    for (const field of ['"tags":["bay"]', '"scenario":"Day"']) {
+      const {model, calls, queue, last} = fixture({
+        protocol, providerId, baseUrl: 'https://fixture.invalid/v1',
+        model: 'writer', key: 'fixture-only', reasoningEffort: 'none', contextWindow: 128000,
+      });
+      queue.push(streamDrop(frame(cardCut)));
+      await assert.rejects(model.runTask('create:character', {brief: 'Harbor'}), interrupted);
+      const anchor = last();
+      for (let i = 0; i < 6; i++) {
+        queue.push(streamDrop(frame('{"character":{' + field + ',"first_mes":"Cut')));
+        await assert.rejects(model.continueOutput(anchor), interrupted);
+        assert.equal(anchor.recovery.nextId, undefined, field);
+        assert.equal(anchor.recovery.round, 0);
+        assert.equal(last().recovery, undefined);
+      }
+      queue.push(cardEnd[protocol]('{"character":{"first_mes":"Hello."}}'));
+      const {result} = await model.continueOutput(anchor);
+      assert.equal(calls.length, 8);
+      assert.deepEqual(plain(result.character), {name: 'Sam', description: 'Pier', scenario: 'Day', tags: ['bay'], first_mes: 'Hello.'});
+    }
+  });
+}
+
+test('R8: adding a tag and a new field advances once, reordering persisted fields never advances', async () => {
+  const {env, model, queue, last} = fixture();
+  queue.push(chat(cardCut, 'length'));
+  await assert.rejects(model.runTask('create:character', {brief: 'Harbor'}), {code: 'incomplete-output'});
+  const anchor = last();
+  const next = '{"character":{"tags":["bay","night"],"personality":"Warm","first_mes":"Cut';
+  queue.push(streamDrop(cardFrames.chat(next)));
+  await assert.rejects(model.continueOutput(anchor), interrupted);
+  const advanced = last(), character = JSON.parse(advanced.output).character;
+  assert.equal(anchor.recovery.nextId, advanced.id);
+  assert.equal(advanced.recovery.round, 1);
+  assert.deepEqual(Object.keys(character), ['name', 'description', 'scenario', 'tags', 'personality']);
+  assert.deepEqual(character.tags, ['bay', 'night']);
+  assert.equal(character.personality, 'Warm');
+
+  // Exercise the protocol comparison separately from the card merger's insertion order.
+  const output = env.NIJANCreationOutput;
+  env.NIJANCreationOutput = {...output, mergeContinued(...args) {
+    const merged = output.mergeContinued(...args);
+    return {character: Object.fromEntries(Object.entries(merged.character).reverse())};
+  }};
+  for (const useStore of [true, false]) {
+    if (!useStore) env.TAStore = {...env.TAStore, sameValue: undefined};
+    queue.push(streamDrop(cardFrames.chat(next)));
+    await assert.rejects(model.continueOutput(advanced), interrupted);
+    assert.equal(advanced.recovery.nextId, undefined);
+    assert.equal(advanced.recovery.round, 1);
+    assert.equal(last().recovery, undefined);
+  }
+  queue.push(streamDrop(cardFrames.chat('{"character":{"tags":["fog"],"first_mes":"Cut')));
+  await assert.rejects(model.continueOutput(advanced), interrupted);
+  assert.equal(advanced.recovery.nextId, last().id);
+  assert.equal(last().recovery.round, 2);
+  assert.deepEqual(JSON.parse(last().output).character.tags, ['bay', 'night', 'fog']);
+});
+
+test('R8: interrupted world, edit and review continuations compare only the saved protocol content', async () => {
+  const {model, pair, last, queue} = fixture();
+  const card = {id: 0, name: 'Sam', description: 'A keeper.'};
+  const edit = {target: 'character', id: 0, fields: {description: 'A watchman.'}};
+  const advice = {title: 'Keeper', advice: 'Clarify.',
+    sources: [{target: 'character', id: '0', field: 'description', quote: 'keeper'}],
+    changes: [{target: 'character', id: 0, field: 'description', value: 'A watchman.'}]};
+  for (const [task, input, prefix] of [
+    ['create:world', {brief: 'Harbor'}, '{"world":{"name":"Bay","entries":[{"comment":"Pier","content":"First."},{"comment":"Cut'],
+    ['edit', {instruction: 'Polish', targets: [{target: 'character', id: 0, fields: ['description'], value: card}]},
+      '{"changes":[' + JSON.stringify(edit) + ',{"target":"Cut'],
+    ['pair-review', {...pair.manuscripts(card, null, null), intent: 'revise', instruction: 'Polish'},
+      '{"summary":"Review","suggestions":[' + JSON.stringify(advice) + ',{"title":"Cut'],
+  ]) {
+    queue.push(chat(prefix, 'length'));
+    await assert.rejects(model.runTask(task, input), {code: 'incomplete-output'});
+    const anchor = last();
+    assert.equal(anchor.recovery.round, 0);
+    queue.push(streamDrop(cardFrames.chat(prefix)));
+    await assert.rejects(model.continueOutput(anchor), interrupted);
+    assert.equal(anchor.recovery.nextId, undefined, task);
+    assert.equal(last().recovery, undefined, task);
+  }
+});
+
+test('R8: missing explicit profiles never read, edit, or contact the active profile', async () => {
+  const row = id => ({id, name: id, models: [id + '-known'], config: {
+    protocol: 'chat', providerId: 'custom', baseUrl: 'https://fixture.invalid/' + id, model: id, key: 'fixture-only',
+  }});
+  const {model, calls, queue} = fixture({active: 'primary', profiles: [row('primary'), row('backup')]});
+  const missing = {code: 'profile-missing'};
+  assert.throws(() => model.load('removed'), missing);
+  assert.throws(() => model.save({maxOutputTokens: 32768}, 'removed'), missing);
+  await assert.rejects(model.listModels({profileId: 'removed'}), missing);
+  await assert.rejects(model.connect({profileId: 'removed'}), missing);
+  await assert.rejects(model.testMessage('Hello', {profileId: 'removed'}), missing);
+  assert.deepEqual(plain(model.rememberedModels({profileId: 'removed'})), []);
+  assert.deepEqual(plain(model.rememberedModels({profileId: 'removed', current: true})), []);
+  assert.equal(calls.length, 0);
+  assert.equal(model.load.length, 0);
+  assert.equal(model.load().maxOutputTokens, 0);
+  assert.deepEqual(plain(model.rememberedModels()), ['primary-known']);
+  for (const profileId of [undefined, '', 'backup']) {
+    const target = profileId || 'primary';
+    assert.equal(model.load(profileId).model, target);
+    queue.push({data: [{id: target + '-listed'}]}, chat('OK'));
+    const connection = await model.connect({profileId});
+    assert.equal(connection.selectedModel, target);
+    assert.deepEqual(plain(model.rememberedModels({profileId})), [target + '-listed']);
+    assert.equal(await model.testMessage('Hello', {profileId}), 'OK');
+    assert.equal(calls.at(-1).body.model, target);
+    assert.ok(calls.at(-2).url.includes('/' + target + '/models'));
+  }
+  assert.equal(model.load().model, 'primary');
 });

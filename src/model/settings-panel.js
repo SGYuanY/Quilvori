@@ -119,9 +119,12 @@
   function mount(host,{flushSettings,scheduleSettings,reopen,profileId:requestedProfileId}) {
     const {toast,flyPlane}=root.TAUI, api=root.NIJANModel;
     const allProfiles=api.profiles(), activeId=allProfiles.find(row=>row.active)?.id;
-    const editingTarget=!!requestedProfileId && requestedProfileId!==activeId && allProfiles.some(row=>row.id===requestedProfileId);
-    const profileId=editingTarget ? requestedProfileId : activeId;
-    const model=api.load(editingTarget ? profileId : undefined);
+    const targeted=requestedProfileId!=null && requestedProfileId!=='';
+    if(targeted && !allProfiles.some(row=>row.id===requestedProfileId))
+      throw Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
+    const profileId=targeted ? requestedProfileId : activeId;
+    const editingTarget=targeted && profileId!==activeId;
+    const model=api.load(requestedProfileId);
     const field=id=>host.querySelector('#'+id);
     const targetNote=field('model-target-profile-note');
     if (targetNote) {
@@ -168,9 +171,9 @@
     }
     function currentRequest(version) {
       return connected() && requestVersion===version && api.credentialStatus().generation===modelGeneration &&
-        api.profiles().some(row=>editingTarget ? row.id===profileId : row.active && row.id===profileId);
+        api.profiles().some(row=>row.id===profileId && (targeted || row.active));
     }
-    let reviewedToken=null;
+    let reviewedToken=null,rebuilding=false;
     function paintKeyStatus(){
       const status=api.credentialStatus();
       keyNote.textContent=tr(status.issue || (status.opening?'正在解锁保存的密钥…':status.pending?'正在保护模型密钥…':
@@ -212,16 +215,18 @@
     cancelRebuild.onclick=()=>{reviewedToken=null;paintKeyStatus();keyRebuild.focus();};
     confirmRebuild.onclick=async()=>{
       const token=reviewedToken;reviewedToken=null;
+      rebuilding=true;
       const job=api.rebuildCredentials(token);paintKeyStatus();
       try{await job;if(host.classList.contains('show'))host.querySelector('#set-base')?.focus();}
       catch(error){if(keyNote.isConnected){paintKeyStatus();keyRetry.focus();toast(tr(error.message),{kind:'error'});}}
+      finally{rebuilding=false;}
     };
     choices.innerHTML = api.profiles().map(row=>`<option value="${esc(row.id)}" ${row.id===profileId?'selected':''}>${esc(row.name)}</option>`).join('');
     function restoreSetting(error) {
       if (keyNote.isConnected) {
         const tab = host.querySelector('[data-settings-tab][aria-selected="true"]')?.id;
         const focus = document.activeElement?.id;
-        reopen(true, editingTarget);
+        reopen(true, targeted);
         if (tab) document.getElementById(tab)?.click();
         if (focus) document.getElementById(focus)?.focus();
       }
@@ -233,7 +238,9 @@
     };
     function refreshCredentialsForm() {
       if (!keyNote.isConnected) return;
-      try { flushSettings(); reopen(false, editingTarget); }
+      // Only an explicit rebuild can replace an unavailable target with a fresh form.
+      const keepProfile=targeted && (!rebuilding || api.profiles().some(row=>row.id===profileId));
+      try { flushSettings(); reopen(false, keepProfile); }
       catch (error) { restoreSetting(error); }
     }
     const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} resetRequests(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
@@ -242,9 +249,9 @@
     function saveModel(patch) {
       const rows = api.profiles();
       if (api.credentialStatus().generation !== modelGeneration ||
-          (editingTarget ? !rows.some(row=>row.id===profileId) : rows.find(row=>row.active)?.id !== profileId))
+          !rows.some(row=>row.id===profileId && (targeted || row.active)))
         throw new Error('另一窗口已修改模型配置。请重新打开工作台再编辑。');
-      return api.save(patch, editingTarget ? profileId : undefined);
+      return api.save(patch, requestedProfileId);
     }
     windowInput.value = model.contextWindow || '';
     outputInput.value = model.maxOutputTokens || '';
@@ -318,7 +325,7 @@
     }
     const selectedModelId = config => config.protocol === 'gemini' ? providers.geminiModelId(config.model) : config.model;
     const selected = selectedModelId(model);
-    paintModels([...new Set([...api.rememberedModels({current:true,...(editingTarget?{profileId}:{})}),selected].filter(Boolean))],selected);
+    paintModels([...new Set([...api.rememberedModels({current:true,profileId:requestedProfileId}),selected].filter(Boolean))],selected);
     paintInfo();
 
     function paintProvider() {
@@ -463,7 +470,7 @@
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
           resetRequests();
-          paintModels(api.rememberedModels({current:true,...(editingTarget?{profileId}:{})}),selectedModelId(saved));
+          paintModels(api.rememberedModels({current:true,profileId:requestedProfileId}),selectedModelId(saved));
         }
         paintProvider();
         paintKeyStatus();
@@ -547,7 +554,7 @@
       connect.disabled=true;
       connectStatus.textContent=tr('正在读取模型列表…');
       try {
-        const {provider,protocol,models,selectedModel}=await api.connect({signal:connectController.signal,...(editingTarget?{profileId}:{})});
+        const {provider,protocol,models,selectedModel}=await api.connect({signal:connectController.signal,profileId:requestedProfileId});
         if (!currentRequest(version)) return;
         const message=tr('model.connected',{provider,count:models.length});
         const selected=selectedModel || tr('未选用');
@@ -567,7 +574,9 @@
     };
     test.onclick=async()=>{
       if (test.disabled || !readyToSend(reply)) return;
-      const config=api.load(editingTarget ? profileId : undefined);
+      let config;
+      try { config=api.load(requestedProfileId); }
+      catch (error) { restoreSetting(error); return; }
       if (!config.model) return problem(reply,tr('先选择一个模型。'));
       flyPlane(test);
       test.disabled=true;
@@ -576,7 +585,7 @@
       testController=new AbortController();
       const {signal}=testController;
       try {
-        const text=await api.testMessage(field('set-ping').value,{signal,...(editingTarget?{profileId}:{})});
+        const text=await api.testMessage(field('set-ping').value,{signal,profileId:requestedProfileId});
         if (!currentRequest(version)) return;
         const task=api.recordFor(signal);
         const name=providers.providerLabel(providers.getProvider(config.providerId));

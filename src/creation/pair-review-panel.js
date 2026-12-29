@@ -427,13 +427,11 @@
         const advice=authored('blockquote',item.advice,'ai-model-thought help');
         advice.dataset.pairOmittedAdvice='';row.append(advice);
       }
-      if(item?.retry && p && request)candidates.push({row,item,key:issue.number+':'+issue.reason});
+      if(item?.retry && p && request)candidates.push({row,item});
       list.append(row);
     }
     details.append(list);host.append(details);
     if(!candidates.length)return;
-    let drafts=retryDrafts.get(plan);
-    if(!drafts){drafts=new Map();retryDrafts.set(plan,drafts);}
     const refresh=()=>{
       const lib=ui().state.lib;
       for(const el of details.querySelectorAll('[data-pair-retry-omitted],[data-pair-retry-options]'))el.remove();
@@ -442,23 +440,23 @@
         input=core.manuscripts(store().byId(lib.characters,p.cardId),store().byId(lib.worldBooks,p.bookId),
           p.entries,true,p.writeScope);
       }catch{return;} // A missing selection invalidates retry, but keeps the diagnostic visible.
-      const knownProfiles=new Set((root.NIJANModel?.listProfiles?.() || []).map(row=>row.id));
-      for(const {row,item,key} of candidates){
+      for(const {row,item} of candidates){
         try{core.retryOmitted(plan,item,'',input);}
         catch{continue;} // Already applied, locked or outside this selection.
-        let draft=drafts.get(key);
-        if(!draft){draft={note:'',profileId:undefined,open:false};drafts.set(key,draft);}
-        if(draft.profileId && !knownProfiles.has(draft.profileId))draft.profileId=undefined;
+        // Follow-ups reuse the plan and omission numbers, but replace the detail objects.
+        let draft=retryDrafts.get(item);
+        if(!draft){draft={note:'',profileId:undefined,open:false};retryDrafts.set(item,draft);}
         let picker;
         const note=authored('textarea');
         note.rows=2;note.disabled=busy;note.dataset.pairRetryNote=String(item.number);
         note.value=draft.note;
         note.oninput=()=>{draft.note=note.value;};
-        const send=()=>{
+        const send=async()=>{
           const opts={retryOmitted:item};
           if(note.value.trim())opts.followUpInstruction=note.value.trim();
           if(draft.profileId!==undefined)opts.profileId=draft.profileId;
-          return request(plan.pair.intent,plan,null,opts);
+          await request(plan.pair.intent,plan,null,opts);
+          if(!plan.result?.omittedDetails?.includes(item))retryDrafts.delete(item);
         };
         retryButton(row,'只重拟这条','pair',item.number,busy,send);
         const extra=node('details',null,'stack');
