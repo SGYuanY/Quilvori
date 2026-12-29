@@ -1711,7 +1711,7 @@
 
   // Preserve the operation identity, source guard and original value for Undo.
   // Only the editable payload and its copy in the follow-up context change.
-  function editOperation(plan, op, value) {
+  function editOperation(plan, op, value, lib = root.TAUI?.state?.lib) {
     const pair = plan.task === 'pair-review';
     need((pair || plan.task==='edit') && plan.operations.includes(op) && !op.applied, 'pair.stale');
     const suggestion=pair && plan.result.suggestions[op.adviceIndex];
@@ -1733,7 +1733,8 @@
       if (pair) {
         const change=suggestion.changes.find(item=>matches(item) && item.field===field);
         need(change,'pair.stale');
-        change.value=copy(root.TAPairReview.replacement(field,value));
+        const row=target==='entry' ? root.TAStore.byId(root.TAStore.byId(lib?.worldBooks,op.id)?.entries,op.entryId) : undefined;
+        change.value=copy(root.TAPairReview.replacement(field,value,row));
       } else {
         const change=plan.result.changes.find(item=>matches(item) && own(item.fields,field));
         need(change,'pair.stale');
@@ -1811,6 +1812,8 @@
       if(op.kind==="set"){
         const dest=destination(lib,op);
         need(dest && same(dest[op.field],op.before),stale);
+        if(plan.task==='pair-review' && op.path[0]==='worldBooks' && op.entryId!=null && op.field==='keys' &&
+          Array.isArray(op.after) && !op.after.length)need(dest.constant===true,stale);
       }
       if (op.kind === "add" && op.path[0] === "timeline" && op.value.chatId != null && op.value.chatId !== "") {
         const loc = root.TAJournal.resolve(lib,op.value);

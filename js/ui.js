@@ -1469,10 +1469,10 @@
     const previousFocus = document.activeElement;
     const returnFocus = options.returnFocus || (()=>previousFocus);
     let saveTimer = null, retryOnInput = !!options.retryOnInput;
-    const reopen = (retry = false) => {
+    const reopen = (retry = false, keepProfile = false) => {
       clearTimeout(saveTimer);
       host.flushSettings = null;
-      openSettings({returnFocus,retryOnInput:retry});
+      openSettings({returnFocus,retryOnInput:retry,...(keepProfile && options.profileId ? {profileId:options.profileId} : {})});
     };
     const prefs = root.TAI18n ? root.TAI18n.prefs : { lang: 'en', teach: true, scale: 1, density: 'comfortable' };
     const tr = (text, vars) => (root.TAI18n ? root.TAI18n.t(text, vars) : text);
@@ -1523,7 +1523,7 @@
     host.querySelector('#set-lang').value = prefs.lang || 'en';
     host.querySelector('#set-teach').checked = prefs.teach !== false;
     host.querySelector('#set-json').checked = !!prefs.jsonMode;
-    const connection = root.TAModelSettingsPanel.mount(host,{flushSettings,scheduleSettings,reopen});
+    const connection = root.TAModelSettingsPanel.mount(host,{flushSettings,scheduleSettings,reopen,profileId:options.profileId});
     host.querySelector('#set-length').value = prefs.replyLength || 'medium';
     host.querySelector('#set-chars').value = String(prefs.replyChars || 600);
     host.querySelector('#set-adult').checked = !!prefs.adult;
@@ -1672,8 +1672,9 @@
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);
     if (root.TAI18n) root.TAI18n.localize(host);
     connection.finish();
-    if (typeof options.focus === 'string' && options.focus) {
-      const target = host.querySelector('#' + (root.CSS?.escape ? root.CSS.escape(options.focus) : options.focus));
+    if (typeof options.focus === 'string') {
+      const id = options.focus.startsWith('#') ? options.focus.slice(1) : options.focus;
+      const target = id ? host.querySelector('#' + (root.CSS?.escape ? root.CSS.escape(id) : id)) : null;
       if (target) { target.scrollIntoView?.({block:'center'}); target.focus?.(); }
     }
   }

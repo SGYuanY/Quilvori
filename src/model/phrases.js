@@ -85,6 +85,7 @@
     'model.accountProject':row(['已读取服务账号 · 项目 {project}','Service account loaded · Project {project}','サービス アカウントを読み込みました · プロジェクト {project}','Сервисный аккаунт загружен · Проект {project}','서비스 계정 로드됨 · 프로젝트 {project}','อ่านบัญชีบริการแล้ว · โปรเจกต์ {project}']),
     'model.connected':row(['已连接 {provider}，读取到 {count} 个模型。','Connected to {provider} · Models found ({count})','{provider} に接続し、モデルを {count} 件取得しました。','Подключено к {provider} · Найдено моделей: {count}','{provider} 연결 성공 · 모델 {count}개를 찾았습니다.','เชื่อมต่อกับ {provider} แล้ว พบ {count} โมเดล']),
     'model.tested':row(['{provider} 测试成功，{model} 已回复。','{provider} test passed · {model} replied.','{provider} のテスト成功 · {model} から応答がありました。','Проверка {provider} прошла успешно · {model} ответила.','{provider} 테스트 성공 · {model} 모델이 응답했습니다.','ทดสอบ {provider} สำเร็จ · {model} ตอบกลับแล้ว']),
+    'model.editingTargetProfile':row(['当前正在调整指定配置「{name}」，不会切换全局默认配置。','Editing target profile “{name}”. Your global default profile stays unchanged.','指定プロファイル「{name}」を編集しています。既定プロファイルは変わりません。','Редактируется выбранный профиль «{name}». Глобальный профиль по умолчанию не изменится.','지정된 프로필 “{name}”을(를) 편집 중입니다. 전역 기본 프로필은 변경되지 않습니다.','กำลังแก้ไขโปรไฟล์ที่เลือก “{name}” โปรไฟล์เริ่มต้นส่วนกลางจะไม่เปลี่ยน']),
   };
   root.TAI18n?.add?.(Object.fromEntries(phrases.map(values=>[values[0],row(values)])),templates);
 })(globalThis);

@@ -500,7 +500,7 @@ namespace TAModelProviders {
     if (!task || task==='test' || task==='playtest') return 0;
     const long=isLongTask(task);
     if (long && outputLimit>0) return outputLimit;
-    if (long && protocol!=='anthropic') {
+    if (long && task!=='world-blueprint:entry-continue' && protocol!=='anthropic') {
       // Honor "leave blank to use the API limit" on protocols where max output
       // is optional; only guard small (<32K) known context windows.
       return windowSize>0 && windowSize<32768 ? Math.max(1024,Math.floor(windowSize/2)) : 0;

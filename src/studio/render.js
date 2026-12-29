@@ -266,7 +266,7 @@ function createStudioRenderer(ctx) {
     );
     const openReply=stage.querySelector('[data-open-task-reply]');
     if(openReply && failedRecord)openReply.onclick=()=>openTaskReply(failedRecord.id);
-    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!failedRecord && failedRecord.id!==recoveryRecord.id});
+    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!s.recoveryPreserved || (!!failedRecord && failedRecord.id!==recoveryRecord.id)});
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p),batches:{s,sessionGuidance,persist,execute,refresh}},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){

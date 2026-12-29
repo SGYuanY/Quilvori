@@ -431,6 +431,8 @@ function createQuilvoriPairReview() {
       const partial:Row={id:row.id};
       for(const field of fields[target])if(keys.has(fieldKey({target,id:row.id,field})) && row[field]!==undefined)
         partial[field]=app.structuredClone(row[field]);
+      if(target==='entry' && typeof row.constant==='boolean' && keys.has(fieldKey({target,id:row.id,field:'keys'})))
+        partial.constant=row.constant;
       return partial;
     };
     const entries=(input.book?.entries ?? []).filter(e=>scope.sources.some(s=>s.target==='entry' && app.TAStore.sameId(s.id,e.id)) ||
@@ -792,6 +794,13 @@ function createQuilvoriPairReview() {
       const field=op.kind==='set'?op.field:'content';
       requireValue(op.kind!=='set' || fields[target].includes(field),'pair.outside');
       requireValue(writable(pair.writeScope,{target,id,field},op.kind),'pair.outsideWriteScope');
+      if(op.kind==='set' && !op.rejected){
+        const liveRow=lookup(target,id);
+        requireValue(liveRow,'pair.stale');
+        if(target==='entry' && field==='keys' && Array.isArray(op.after) && !op.after.length)
+          requireValue(liveRow.constant===true,'pair.stale');
+        replacement(field,op.after,liveRow);
+      }
     }
     for(const index of selected){
       const checks=pair.checks[index];requireValue(checks,'pair.stale');
@@ -932,7 +941,7 @@ function createQuilvoriPairReview() {
     '- 用 language 或作者指定的语言撰写建议，修改后的字段沿用原文语言；book.scope 表示读到的实际范围。',
     '- 每条建议至少引用一处确切原文：quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减；原文不足 15 字时引用完整原文，空字段可以用空引文；若判断两处设定有矛盾，分别引用两处原文。没有建议时返回空 suggestions。',
     '- target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id；请复制实际 id 和连续原文，不用标题、序号或省略号代替。',
-    '- intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries：addEntries 每项含非空 comment、content（可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order）；deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据，避免重复删除、改删同一条目，不可改动署名、既有触发配置或清空字段。',
+    '- intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries：addEntries 每项含非空 comment、content（可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order）；deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据，避免重复删除、改删同一条目，不可改动署名、既有触发配置或清空必填字段。',
     '- 如有 clarifications，严格以核对后的理解、回答和作者纠正为准；如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿；locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
     '- 有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项；只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
     '- 有 rewrite.retry 时，rewrite.changes 只列出允许修改的目标地址（当前原文见对应 card/book 字段），addEntries 中的 slot 表示可补写的新增条目名额。按原建议和失败原因修正，返回完整的新建议与修改后的值，不要照抄原文或返回 slot。',

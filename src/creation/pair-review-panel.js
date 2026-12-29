@@ -391,7 +391,7 @@
     if(request)request.after(details);else host.append(details);
   }
   // Scope checkboxes and suggestion locks update in place, without a Studio repaint.
-  const retryPanels=new WeakMap();
+  const retryPanels=new WeakMap(),retryDrafts=new WeakMap();
   function refreshRetries(){
     for(const panel of document.querySelectorAll('[data-pair-omitted]'))retryPanels.get(panel)?.();
   }
@@ -427,11 +427,13 @@
         const advice=authored('blockquote',item.advice,'ai-model-thought help');
         advice.dataset.pairOmittedAdvice='';row.append(advice);
       }
-      if(item?.retry && p && request)candidates.push({row,item});
+      if(item?.retry && p && request)candidates.push({row,item,key:issue.number+':'+issue.reason});
       list.append(row);
     }
     details.append(list);host.append(details);
     if(!candidates.length)return;
+    let drafts=retryDrafts.get(plan);
+    if(!drafts){drafts=new Map();retryDrafts.set(plan,drafts);}
     const refresh=()=>{
       const lib=ui().state.lib;
       for(const el of details.querySelectorAll('[data-pair-retry-omitted],[data-pair-retry-options]'))el.remove();
@@ -440,16 +442,22 @@
         input=core.manuscripts(store().byId(lib.characters,p.cardId),store().byId(lib.worldBooks,p.bookId),
           p.entries,true,p.writeScope);
       }catch{return;} // A missing selection invalidates retry, but keeps the diagnostic visible.
-      for(const {row,item} of candidates){
+      const knownProfiles=new Set((root.NIJANModel?.listProfiles?.() || []).map(row=>row.id));
+      for(const {row,item,key} of candidates){
         try{core.retryOmitted(plan,item,'',input);}
         catch{continue;} // Already applied, locked or outside this selection.
-        let chosenProfile,picker;
+        let draft=drafts.get(key);
+        if(!draft){draft={note:'',profileId:undefined,open:false};drafts.set(key,draft);}
+        if(draft.profileId && !knownProfiles.has(draft.profileId))draft.profileId=undefined;
+        let picker;
         const note=authored('textarea');
         note.rows=2;note.disabled=busy;note.dataset.pairRetryNote=String(item.number);
+        note.value=draft.note;
+        note.oninput=()=>{draft.note=note.value;};
         const send=()=>{
           const opts={retryOmitted:item};
           if(note.value.trim())opts.followUpInstruction=note.value.trim();
-          if(chosenProfile!==undefined)opts.profileId=chosenProfile;
+          if(draft.profileId!==undefined)opts.profileId=draft.profileId;
           return request(plan.pair.intent,plan,null,opts);
         };
         retryButton(row,'只重拟这条','pair',item.number,busy,send);
@@ -466,14 +474,20 @@
           finally{sendCustom.disabled=busy;}
         };
         extra.append(field('这条建议的修改要求（可留空）',note),sendCustom);
-        extra.ontoggle=()=>{
-          if(!extra.open || !root.TAProfilePicker?.create)return;
+        const mountPicker=()=>{
+          if(!root.TAProfilePicker?.create)return;
+          const activeId=draft.profileId ?? (p?.profileId ?? '');
           if(!picker){
-            picker=root.TAProfilePicker.create({profileId:p?.profileId ?? '',disabled:busy,onChange:id=>{chosenProfile=id;}});
+            picker=root.TAProfilePicker.create({profileId:activeId,disabled:busy,onChange:id=>{draft.profileId=id;}});
             picker.dataset.pairRetryModel=String(item.number);
             sendCustom.before(picker);
-          }else root.TAProfilePicker.refresh(picker,chosenProfile ?? (p?.profileId ?? ''),busy);
+          }else root.TAProfilePicker.refresh(picker,activeId,busy);
         };
+        extra.ontoggle=()=>{
+          draft.open=extra.open;
+          if(extra.open)mountPicker();
+        };
+        if(draft.open){extra.open=true;mountPicker();}
         row.append(extra);
       }
     };

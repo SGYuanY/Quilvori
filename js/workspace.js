@@ -858,6 +858,7 @@
       wrapCard(p, [
         fieldOf(p, '#set-model'),
         fieldOf(p, '#model-id'),
+        p.querySelector('#model-target-profile-note'),
         p.querySelector('.qv-settings-grid'),
         p.querySelector('#model-max-output-presets'),
         p.querySelector('#model-max-output-help'),

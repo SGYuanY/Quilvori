@@ -144,7 +144,8 @@
       panel.append(preserved);
     }
     const rescued=root.NIJANCreationOutput.salvage(record);
-    if(!request.nextId && !request.delivered){
+    const settled=!!(request.nextId || request.delivered);
+    if(!settled){
       const max=root.NIJANModel.MAX_CONTINUATION_ROUNDS ?? 6,limit=request.round>=max;
       action('继续补全剩余输出','continue',limit);
       const label=limit ? 'recovery.limit' : rescued ? 'recovery.semantic' : 'recovery.fragment';
@@ -157,13 +158,17 @@
         panel.append(picker);
       }
     }
-    if(rescued && !request.salvaged){
+    if(!settled && rescued && !request.salvaged){
       action('抢救已完成部分为草稿','salvage',false);
       const note=element('p',rescueLabel(record.task,rescued));
       note.className='help';panel.append(note);
     }
-    if(actions.childElementCount && (record.errorCode==='incomplete-output' || root.TAModelProviders?.isLengthStop?.(record.stopReason))){
-      const adjust=button('调整单次最大输出',()=>ui().openSettings({focus:'model-max-output'}));
+    if(!settled && actions.childElementCount && (record.errorCode==='incomplete-output' || root.TAModelProviders?.isLengthStop?.(record.stopReason))){
+      const adjust=button('调整单次最大输出',()=>{
+        const candidate=chosenProfile!==undefined ? chosenProfile : (request.profileId || '');
+        const valid=candidate && root.NIJANModel?.listProfiles?.().some(row=>row.id===candidate) ? candidate : '';
+        ui().openSettings({focus:'model-max-output',...(valid?{profileId:valid}:{})});
+      });
       adjust.dataset.openOutputSettings='';
       actions.append(adjust);
     }

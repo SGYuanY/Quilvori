@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {once} = require('node:events');
 const http = require('node:http');
 const suite = require('./desktop-fixture.cjs');
-const {poll} = require('./desktop-readiness.cjs');
+const {poll, waitForWorkbench} = require('./desktop-readiness.cjs');
 
 suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
   const requests = [], responses = [], external = [], violations = [];
@@ -19,6 +19,7 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     requests.push(body);
     const next = responses.shift();
     assert.ok(next, 'unexpected loopback request #' + requests.length);
+    if (typeof next === 'function' && next.raw) { next(body, res); return; }
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(typeof next === 'function' ? next(body) : next));
   });
@@ -42,6 +43,12 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     el.value = v;
     el.dispatchEvent(new Event('change', {bubbles: true}));
   }, sel, val);
+  const reload = async () => {
+    const loaded = once(win.webContents, 'did-finish-load', {signal: AbortSignal.timeout(30000)});
+    win.webContents.reload();
+    await loaded;
+    await waitForWorkbench(run, 'studio');
+  };
 
   try {
     await open('studio');
@@ -78,8 +85,14 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       return [firstId, backupId];
     }, base);
 
-    // 1. Settings layout: #model-max-output is grouped inside a .qv-settings-card alongside #model-window, with presets & direct focus.
+    // 1. Settings layout: #model-max-output is grouped inside a .qv-settings-card alongside #model-window, with presets & direct focus (both id and #id).
     assert.ok(await run(() => document.querySelector('#ai-model-details').textContent.includes('单次最大输出 · 跟随接口')));
+    await run(() => TAUI.openSettings({focus: '#model-max-output'}));
+    await wait(() => !!document.querySelector('#modal-root.show #model-max-output'), 'settings modal (#id focus)');
+    assert.equal(await run(() => document.activeElement === document.querySelector('#model-max-output')), true);
+    await click('#set-close');
+    await wait(() => !document.querySelector('#modal-root.show'), 'settings closed after #id focus');
+
     await run(() => TAUI.openSettings({focus: 'model-max-output'}));
     await wait(() => !!document.querySelector('#modal-root.show #model-max-output'), 'settings modal');
     const settingsLayout = await run(() => {
@@ -120,9 +133,15 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       }
     });
     await input('#ai-brief', 'Write a small gothic world book.');
+    const sseDrop = chunk => Object.assign((_body, res) => {
+      res.writeHead(200, {'Content-Type': 'text/event-stream', 'Content-Length': '2500'});
+      res.write('data: ' + JSON.stringify({choices: [{delta: {content: chunk}}]}) + '\n\n');
+      setTimeout(() => res.destroy(), 40);
+    }, {raw: true});
     const cutPrefix = '{"world":{"name":"Velvet Court","entries":[{"comment":"Foyer","content":"Marble hall."},{"comment":"Cut';
     responses.push(
       chat(cutPrefix, 'length'),
+      sseDrop('{"world":'),
       {choices: [{message: {content: ''}, finish_reason: 'content_filter'}]},
       chat({world: {name: 'Velvet Court', entries: [{comment: 'Garden', content: 'Moonlit roses.'}]}}),
     );
@@ -131,9 +150,19 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     assert.equal(requests[0].max_completion_tokens, undefined, 'blank maxOutputTokens omits cap');
     const anchorId = await run(() => document.querySelector('[data-failed-recovery] [data-continue-output]').dataset.continueOutput);
 
+    // Interrupted SSE stream drop with no new entries preserves anchor at round 0 and shows preserved notice!
+    await click('[data-failed-recovery] [data-continue-output]');
+    await poll(() => requests.length === 2, 'interrupted drop sent');
+    await wait(() => !NIJANStudio.running() && !!document.querySelector('[data-recovery-preserved]'), 'interrupted drop preserves anchor');
+    assert.deepEqual(await run(id => {
+      const row = NIJANModel.history().find(r => r.id === id);
+      return {round: row?.recovery?.round, nextId: row?.recovery?.nextId ?? null, anchor: document.querySelector('[data-failed-recovery] [data-continue-output]')?.dataset.continueOutput};
+    }, anchorId), {round: 0, nextId: null, anchor: anchorId});
+
     // Trigger continuation -> provider returns safety-blocked -> ancestor recovery controls MUST stay visible!
     await click('[data-failed-recovery] [data-continue-output]');
-    await wait(() => !NIJANStudio.running() && !!document.querySelector('[data-recovery-preserved]'), 'safety-blocked preserves ancestor recovery');
+    await poll(() => requests.length === 3, 'safety-blocked request sent');
+    await wait(() => !NIJANStudio.running() && /安全策略拦截/.test(document.querySelector('#ai-status')?.textContent || '') && !!document.querySelector('[data-recovery-preserved]'), 'safety-blocked preserves ancestor recovery');
     const afterBlock = await run((id) => ({
       status: document.querySelector('#ai-status').textContent,
       continueId: document.querySelector('[data-failed-recovery] [data-continue-output]')?.dataset.continueOutput,
@@ -159,23 +188,55 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       assert.equal(fit, true, 'recovery layout overflow at ' + width);
     }
 
-    // Clicking "调整单次最大输出" jumps straight to #model-max-output.
-    await click('[data-failed-recovery] [data-open-output-settings]');
-    await wait(() => document.activeElement === document.querySelector('#model-max-output'), 'jump to #model-max-output');
-    await click('#set-close');
-    await wait(() => !document.querySelector('#modal-root.show'), 'settings closed after jump');
+    // Reload after safety-blocked: preserved notice & recovery buttons MUST remain visible.
+    await reload();
+    await wait(() => !!document.querySelector('[data-recovery-preserved]') && !!document.querySelector('[data-failed-recovery] [data-continue-output]'), 'preserved notice survives reload');
 
-    // Switch continuation model to Backup Writer and complete the draft without losing Foyer!
+    // Switch continuation model to Backup Writer, open output settings -> edits Backup Writer ONLY, keeping primary active!
     await select('[data-failed-recovery] [data-recovery-model] select', backupId);
+    await click('[data-failed-recovery] [data-open-output-settings]');
+    await wait(() => document.activeElement === document.querySelector('#model-max-output'), 'jump to backup #model-max-output');
+    const targetEdit = await run(() => ({
+      modelId: document.querySelector('#model-id').value,
+      noteHidden: document.querySelector('#model-target-profile-note').hidden,
+      noteText: document.querySelector('#model-target-profile-note').textContent,
+    }));
+    assert.equal(targetEdit.modelId, 'writer-backup');
+    assert.equal(targetEdit.noteHidden, false);
+    assert.match(targetEdit.noteText, /Backup Writer/);
+    await click('[data-output-preset="32768"]');
+    await wait(id => NIJANModel.effectiveOutputLimit(id) === 32768, 'backup preset 32768 saved', backupId);
+    assert.equal(await run(id => NIJANModel.effectiveOutputLimit(id), primaryId), 0, 'primary profile cap remains untouched');
+    assert.equal(await run(() => NIJANModel.profiles().find(p => p.active).id), primaryId, 'global active profile remains primary');
+    await click('#set-close');
+    await wait(() => !document.querySelector('#modal-root.show'), 'settings closed after target edit');
+
+    // Recovery picker still targets Backup Writer; continuing sends to writer-backup with 32768 cap!
     await click('[data-failed-recovery] [data-continue-output]');
     await wait(() => !NIJANStudio.running() && TAStudioDrafts.pending().some(({plan}) => plan.result?.world?.entries?.length === 2), 'switched continuation completed');
-    assert.equal(requests[2].model, 'writer-backup');
-    assert.equal(requests[2].max_completion_tokens, undefined);
-    assert.match(requests[2].messages[2].content, /【虚构故事手稿续写】/);
+    assert.equal(requests[3].model, 'writer-backup');
+    assert.equal(requests[3].max_completion_tokens, 32768);
+    assert.match(requests[3].messages[2].content, /【虚构故事手稿续写】/);
     assert.deepEqual(
       await run(() => TAStudioDrafts.pending().find(({plan}) => plan.result?.world?.name === 'Velvet Court').plan.result.world.entries.map(e => e.comment)),
       ['Foyer', 'Garden'],
     );
+    // Settled initial record in Task History hides salvage & adjust buttons and rejects salvage.
+    await click('.ai-task-log > summary');
+    await select('#ai-task-select', anchorId);
+    const settledState = await run(async (id) => {
+      const row = NIJANModel.history().find(r => r.id === id);
+      let rejected = false;
+      try { await NIJANStudio.recoverOutput(row, 'salvage'); } catch { rejected = true; }
+      return {
+        hasSalvage: !!document.querySelector('#ai-task-record [data-salvage-output]'),
+        hasAdjust: !!document.querySelector('#ai-task-record [data-open-output-settings]'),
+        rejected,
+      };
+    }, anchorId);
+    assert.deepEqual(settledState, {hasSalvage: false, hasAdjust: false, rejected: true});
+    // Reset backup profile cap back to blank for subsequent pair-review assertions.
+    await run(id => { NIJANModel.save({maxOutputTokens: 0}, id); }, backupId);
 
     // 3. Pair-review retryOmitted preserves sessionMemoryDigest/authoringPresets, supports switching model & adding note, and localizes pair.invalidValue.
     await click('[data-mode=pair]');
@@ -183,17 +244,20 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       NIJANStudio.openPair('character', 0);
     });
     await wait(() => !!document.querySelector('[data-pair-note]'), 'pair panel mounted');
-    // Attach memoryDigest & authoringPreset to current refine session so we verify retryOmitted preserves them.
+    // Attach valid memoryDigest (with updatedAt) & authoringPreset to current refine session so we verify retryOmitted preserves them cleanly.
     await run(async () => {
       const s = JSON.parse(sessionStorage.getItem('realmweave-studio.v2'));
       if (s?.refineProject) {
-        s.refineProject.memoryDigest = {toneAndGenre: 'Dark gothic romance (all adult characters)', lockedFacts: [], rejectedDirections: [], acceptedSummary: []};
+        s.refineProject.memoryDigest = {
+          toneAndGenre: 'Dark gothic romance (all adult characters)',
+          lockedFacts: [], rejectedDirections: [], acceptedSummary: [],
+          updatedAt: new Date().toISOString(),
+        };
         s.refineProject.presetIds = ['p1'];
         sessionStorage.setItem('realmweave-studio.v2', JSON.stringify(s));
       }
-      // Update live in-memory session via UI panel inputs if mounted, or reload cleanly.
     });
-    await win.webContents.reload();
+    await reload();
     await wait(() => !!document.querySelector('[data-pair-note]'), 'reloaded pair panel');
     await input('[data-pair-note]', 'Refine study and clear redundant secondary keys.');
     responses.push(
@@ -228,10 +292,20 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     await click('[data-pair-retry-options="2"] > summary');
     await select('[data-pair-retry-model="2"] select', backupId);
     await input('[data-pair-retry-note="2"]', 'Keep solemn literary style.');
+    // Locking Suggestion 1 MUST NOT discard the draft note or temporary model of Suggestion 2!
+    await click('[data-pair-index="0"] button[aria-pressed="false"]');
+    const afterLock = await run(() => ({
+      open: document.querySelector('[data-pair-retry-options="2"]')?.open,
+      note: document.querySelector('[data-pair-retry-note="2"]')?.value,
+      model: document.querySelector('[data-pair-retry-model="2"] select')?.value,
+    }));
+    assert.deepEqual(afterLock, {open: true, note: 'Keep solemn literary style.', model: backupId});
     const beforeRetryCount = requests.length;
     await click('[data-pair-retry-send="2"]');
     await poll(() => requests.length === beforeRetryCount + 1, 'retryOmitted sent');
     await wait(() => !NIJANStudio.running() && !document.querySelector('[data-pair-omitted]'), 'retryOmitted merged');
+    const toastTexts = await run(() => Array.from(document.querySelectorAll('.toast'), el => el.textContent));
+    assert.equal(toastTexts.some(msg => msg.includes('创作会话格式无效')), false, 'no invalid-session toast');
     const retryWire = requests.at(-1);
     const retryContext = JSON.parse(retryWire.messages[1].content);
     assert.equal(retryWire.model, 'writer-backup');
@@ -241,8 +315,57 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     assert.deepEqual(retryContext.rewrite.changes, [{target: 'character', id: 0, field: 'scenario'}]);
     assert.match(retryContext.followUpInstruction, /【虚构文学局部校订】/);
     assert.match(retryContext.followUpInstruction, /Keep solemn literary style/);
+    // Merged suggestion persists cleanly across reload.
+    await reload();
+    await wait(() => document.querySelectorAll('[data-pair-index]').length === 2, 'reloaded merged pair suggestions');
 
-    // 4. Total validation failure records localized message in System Messages instead of raw 'pair.invalidValue'.
+    // 4. Constant entry keys: [] manual preview edit succeeds while constant, and toggling constant off blocks atomic commit.
+    await run(async () => {
+      const lib = structuredClone(TAUI.state.lib);
+      lib.worldBooks[0].entries[0].constant = true;
+      await TAUI.commitLibrary(TAStore.verify(lib), [], false);
+    });
+    responses.push(chat({
+      summary: 'Clear constant keys and update scenario.',
+      suggestions: [{
+        title: 'Constant keys cleanup', advice: 'Constant entry needs no primary keys.',
+        sources: [
+          {target: 'entry', id: 0, field: 'content', quote: 'Quiet velvet study.'},
+          {target: 'character', id: 0, field: 'scenario', quote: 'Candlelit study.'},
+        ],
+        changes: [
+          {target: 'entry', id: 0, field: 'keys', value: []},
+          {target: 'character', id: 0, field: 'scenario', value: 'Morning light.'},
+        ],
+      }],
+    }));
+    await click('[data-pair-action=revise]');
+    await wait(() => !NIJANStudio.running() && [...document.querySelectorAll('[data-plan]')].some(el => el.textContent.includes('Constant keys cleanup')), 'constant preview ready');
+    const constPlanId = await run(() => {
+      const plans = [...document.querySelectorAll('[data-plan]')];
+      return plans.find(el => el.textContent.includes('Constant keys cleanup'))?.dataset.plan;
+    });
+    assert.ok(constPlanId, 'constant preview plan mounted');
+    // Manual edit of keys: [] saves cleanly while entry is constant.
+    await click(`[data-plan="${constPlanId}"] [data-edit-operation]`);
+    await wait(() => !!document.querySelector('[data-save-operation]'), 'manual editor open');
+    await click('[data-save-operation]');
+    await wait(() => !document.querySelector('[data-operation-editor]'), 'manual edit saved cleanly');
+    // Toggle constant off before apply -> atomic commit must fail and preserve both keys and scenario!
+    await run(async () => {
+      const lib = structuredClone(TAUI.state.lib);
+      lib.worldBooks[0].entries[0].constant = false;
+      await TAUI.commitLibrary(TAStore.verify(lib), [], false);
+    });
+    await click(`[data-plan="${constPlanId}"] [data-apply]`);
+    await wait(() => Array.from(document.querySelectorAll('.toast'), el => el.textContent).some(t => /改变|重新审阅/.test(t)), 'stale constant rejected');
+    assert.deepEqual(await run(() => ({
+      constant: TAUI.state.lib.worldBooks[0].entries[0].constant,
+      keys: TAUI.state.lib.worldBooks[0].entries[0].keys,
+      scenario: TAUI.state.lib.characters[0].scenario,
+    })), {constant: false, keys: ['study'], scenario: 'Candlelit study.'});
+
+    // 5. Total validation failure records localized message in System Messages instead of raw 'pair.invalidValue'.
     responses.push(chat({
       summary: 'Bad clear.',
       suggestions: [{

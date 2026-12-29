@@ -548,7 +548,7 @@ function createStudioState(ctx) {
   function status(message, vars) {
     data().status = String(message || "模型没有返回有效答复。");
     data().statusVars = vars;
-    delete data().failedRecordId;delete data().recoveryRecordId;
+    delete data().failedRecordId;delete data().recoveryRecordId;delete data().recoveryPreserved;
     persist();
     return paintStatus();
   }
@@ -623,7 +623,7 @@ function createStudioState(ctx) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
-        if(record){data().failedRecordId=record.id;if(record.recovery)data().recoveryRecordId=record.id;}
+        if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
         UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
           label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
         }})});

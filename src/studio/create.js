@@ -605,7 +605,7 @@ const {
 function finishCommit(s,change,message,vars){
   change?.finish();
   if(!change?.durable)return status(message,vars);
-  s.status=message;s.statusVars=vars;delete s.failedRecordId;
+  s.status=message;s.statusVars=vars;delete s.failedRecordId;delete s.recoveryRecordId;delete s.recoveryPreserved;
   saveSession(s);paintStatus();
   sessions().remember(SESSION_POINTER,s,change.meta);
   studioSession.historyPanel?.refresh(change.meta);

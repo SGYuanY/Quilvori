@@ -589,7 +589,7 @@ function createStudioEdits(ctx) {
       const save=action('保存到预览','saveOperation',()=>{
         if(data().busy || !data().plans.includes(plan))return;
         const values=Object.fromEntries(Object.entries(readers).map(([key,read])=>[key,read()]));
-        try{AI().editOperation(plan,op,op.kind==='set'?values[op.field]:values);}
+        try{AI().editOperation(plan,op,op.kind==='set'?values[op.field]:values,lib());}
         catch{UI().toast(t('请检查必填内容和列表格式，保留选区外原文。'),{kind:'warning'});return;}
         persist();
         // Keep the open dialogue report mounted while recomputing its cases.

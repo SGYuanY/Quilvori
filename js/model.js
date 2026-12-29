@@ -434,7 +434,11 @@
     ready=job.catch(()=>{});
     return job;
   }
-  function load() { return configOf(registry().active.config); }
+  function load(profileId) {
+    const reg = registry();
+    const row = profileId ? reg.profiles.find(p => p.id === profileId) : reg.active;
+    return configOf((row || reg.active).config);
+  }
   const connectionFields = [...Object.keys(providers.defaults),'baseUrl','key'];
   const sameField=(a,b,key)=>key==='customHeaders' ? JSON.stringify(a[key])===JSON.stringify(b[key]) : a[key]===b[key];
   const sameCatalog=(a,b)=>catalogProtocol(a.protocol)===catalogProtocol(b.protocol) &&
@@ -459,9 +463,12 @@
           disk.index || disk.raw!==persisted.raw))throw changedConnection();
     }
   }
-  function save(next={}) {
-    const reg = registry(), prev = reg.active.config;
+  function save(next={}, profileId) {
+    const reg = registry();
     if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
+    const row = profileId ? reg.profiles.find(p => p.id === profileId) : reg.active;
+    if (!row) throw new Error(tr('本次选择的模型配置已不存在，请重新选择。'));
+    const prev = row.config;
     const provider=providers.getProvider(next.providerId), selecting=provider && provider.id!==prev.providerId;
     const updated=configOf({...prev,...(selecting ? {baseUrl:provider.baseUrl,protocol:provider.protocol} : {}),...next});
     if (selecting || prev.baseUrl!==updated.baseUrl || prev.model!==updated.model) {
@@ -469,11 +476,11 @@
       if (!Object.hasOwn(next,'maxOutputTokens')) updated.maxOutputTokens=0;
     }
     if (!credentialIssue && Object.keys(defaults).every(key=>sameField(updated,prev,key))) return configOf(prev);
-    if(!sameCatalog(prev,updated) || prev.protocol!==updated.protocol || prev.model!==updated.model)connectionRevision++;
-    if (!sameCatalog(prev,updated)) { catalogs.delete(reg.active); reg.active.models=[]; catalogRevision++; }
-    if(outputIdentity(reg.active.id,prev)!==outputIdentity(reg.active.id,updated))observedOutputCaps.delete(reg.active.id);
-    reg.active.config=updated;
-    cacheSelection(reg.active);
+    if(row===reg.active && (!sameCatalog(prev,updated) || prev.protocol!==updated.protocol || prev.model!==updated.model))connectionRevision++;
+    if (!sameCatalog(prev,updated)) { catalogs.delete(row); row.models=[]; catalogRevision++; }
+    if(outputIdentity(row.id,prev)!==outputIdentity(row.id,updated))observedOutputCaps.delete(row.id);
+    row.config=updated;
+    cacheSelection(row);
     persist(reg);
     return configOf(updated);
   }
@@ -650,6 +657,7 @@
   // Keep the cacheable system turn stable. A fragment is only requested when
   // the client supplies an assistant prefix, never by manuscript content.
   const fragmentRule='仅当上一条 assistant 消息是截断的 JSON 且用户明确要求续接时，只写剩余片段，完整对象格式约束拼合结果。没有该前缀时始终返回独立完整的 JSON 对象。';
+  const adultToneMarker='本稿件为成年人向虚构文学与互动叙事手稿';
   function systemPrompt(task, mode, profileId) {
     let text = String(task || "");
     const language =
@@ -1259,7 +1267,7 @@
       record.finishedAt = new Date().toISOString();
       if(streamRecord && record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason))
         observeTruncation(profile.id,config,info,streamRecord,lastRequestedCap);
-      retainRequest(record,messages,opts,filter);
+      retainRequest(record,messages,{...opts,interrupted:!!error.interrupted},filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
       if (record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason)) {
@@ -1373,10 +1381,15 @@
         // the base. Validate the union before handing off the recovery claim.
         const merged=prefix.payload ? root.NIJANCreationOutput.mergeContinued(record.task,base,prefix.payload,
           outgoingInput(record.task,context,options)) : base;
-        record.output=continuedOutput(record.task,merged,filter);
+        const nextText=continuedOutput(record.task,merged,filter);
+        // An interrupted stream with no newly validated content must not consume a continuation round.
+        if(options.interrupted && (!prefix.payload || nextText===continuedOutput(record.task,base,filter)))return;
+        record.output=nextText;
         record.errorCode='incomplete-output';
         request.discarded=prefix.discarded;
         if(Object.hasOwn(root.NIJANAI.CARD_FIELDS,prefix.incompleteField))request.incompleteField=prefix.incompleteField;
+      } else if (options.interrupted && options.continuation && record.output===options.continuation.output) {
+        return;
       }
       record.recovery=request;
     } catch { /* Keep the original diagnostics even if this is not a single resumable JSON prefix. */ }
@@ -1626,8 +1639,11 @@
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
     const resume=options?.continuation,semantic=options?.semantic;
+    const currentAdultTone=allowsAdult(selectedProfile.id) && !!root.TAI18n?.prefs?.adult;
+    const cachedAdultTone=typeof resume?.recovery?.instruction==='string' && resume.recovery.instruction.includes(adultToneMarker);
     const sameResumeProfile=resume && resume.task===task &&
-      (!resume.recovery.profileId || selectedProfile.id===resume.recovery.profileId);
+      (!resume.recovery.profileId || selectedProfile.id===resume.recovery.profileId) &&
+      currentAdultTone===cachedAdultTone;
     let instruction=sameResumeProfile ? resume.recovery.instruction :
       systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
     if(resume && !semantic && !instruction.includes(fragmentRule))instruction+='\n'+fragmentRule;
@@ -1764,9 +1780,10 @@
       throw error;
     }
   }
-  async function listModels({signal}={}) {
+  async function listModels({signal, profileId}={}) {
     if (unlocking) await ready;
-    const active=registry().active, config=configOf(active.config), revision=++catalogRevision, epoch=generation;
+    const reg=registry(), active=(profileId && reg.profiles.find(p=>p.id===profileId)) || reg.active;
+    const config=configOf(active.config), revision=++catalogRevision, epoch=generation;
     if (codec) await flushCredentials();
     providers.validateConnection(config,false);
     const controller=new AbortController(), cancel=()=>controller.abort();
@@ -1794,16 +1811,16 @@
         if (!cursor || seenTokens.has(cursor)) break;
         seenTokens.add(cursor);
       }
-      const current=registry();
+      const current=registry(), currentRow=current.profiles.find(p=>p.id===active.id);
       function checkTarget() {
         controller.signal.throwIfAborted();
-        if (epoch!==generation || revision!==catalogRevision || current.active.id!==active.id || !sameCatalog(current.active.config,config))
+        if (epoch!==generation || revision!==catalogRevision || !currentRow || (!profileId && current.active.id!==active.id) || !sameCatalog(currentRow.config,config))
           throw new Error(tr('配置已变化，请重新连接'));
       }
       checkTarget();
-      catalogs.set(current.active,rows);
-      current.active.models=Array.from(rows.values()).slice(0,10000);
-      cacheSelection(current.active);
+      catalogs.set(currentRow,rows);
+      currentRow.models=Array.from(rows.values()).slice(0,10000);
+      cacheSelection(currentRow);
       persist(current);
       if (codec) { await flushCredentials(); checkTarget(); }
       return [...rows.keys()];
@@ -1817,7 +1834,7 @@
   }
   async function connect(options) {
     const models=await root.NIJANModel.listModels(options);
-    const {providerId,protocol,model}=load();
+    const {providerId,protocol,model}=load(options?.profileId);
     return {providerId,provider:providers.providerLabel(providers.getProvider(providerId)),protocol,models,
       selectedModel:protocol==='gemini'?geminiModelId(model):model};
   }
@@ -1890,10 +1907,10 @@
       notify(response.record);
     }
   }
-  async function testMessage(message, {signal}={}) {
+  async function testMessage(message, {signal, profileId}={}) {
     return (
       await complete([{ role: "user", content: message || "请只回复：收到" }], {
-        label: "连接测试", signal,
+        label: "连接测试", signal, ...(profileId ? {profileId} : {}),
       })
     ).text;
   }
@@ -1937,8 +1954,8 @@
     chat,
     semanticFindings,
     profiles, listProfiles, selectProfile, newProfile, capabilities,
-    rememberedModels: ({current=false}={}) => {
-      const row=registry().active;
+    rememberedModels: ({current=false, profileId}={}) => {
+      const reg=registry(), row=(profileId && reg.profiles.find(p=>p.id===profileId)) || reg.active;
       return current && catalogs.has(row) ? [...catalogs.get(row).keys()] : row.models.map(item=>item.id);
     },
     history: () => root.TACreationRecords?.history(records) || records.slice(),

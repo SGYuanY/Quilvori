@@ -302,7 +302,7 @@ test('R6 Fix 4: replacement allows empty arrays for optional array fields and re
 });
 
 test('R6 Fix 5: all new user-facing phrases have six matching translations with consistent placeholders', () => {
-  const {translations} = fixture();
+  const {translations, templates} = fixture();
   const keys = [
     '单次最大输出',
     '跟随接口',
@@ -321,4 +321,200 @@ test('R6 Fix 5: all new user-facing phrases have six matching translations with 
       assert.ok(typeof row[lang] === 'string' && row[lang].trim(), `Missing ${lang} for ${key}`);
     }
   }
+  const tpl = templates['model.editingTargetProfile'];
+  assert.ok(tpl, 'Missing template: model.editingTargetProfile');
+  for (const lang of ['zh', 'en', 'ja', 'ru', 'ko', 'th']) {
+    assert.ok(typeof tpl[lang] === 'string' && tpl[lang].includes('{name}'), `Missing {name} in ${lang}`);
+  }
+});
+
+test('R7 Fix: stale constant toggle blocks atomic commit, focused retry/rewrite and editOperation respect constant keys: []', () => {
+  const {pair, ai, lib} = fixture();
+  for (const id of [0, '0']) {
+    for (const quoteField of ['content', 'keys']) {
+      const card = {id: 0, name: 'Seraphina', description: 'Gothic heroine.', scenario: 'Candlelit study.'};
+      const book = {
+        id: 0, name: 'Velvet Court',
+        entries: [{id, comment: 'Study', content: 'Quiet velvet study.', keys: ['study'], secondaryKeys: ['extra'], constant: true}],
+      };
+      lib.characters = [card];
+      lib.worldBooks = [book];
+      const ctx = {...pair.manuscripts(card, book, null), intent: 'revise', instruction: 'Clean keys and scenario.', language: 'zh'};
+      const quote = quoteField === 'content' ? 'Quiet velvet study.' : 'study';
+      const raw = {
+        summary: 'Joint edit.',
+        suggestions: [{
+          title: 'Clear constant keys and update scenario', advice: 'Constant entry needs no keys.',
+          sources: [
+            {target: 'entry', id, field: quoteField, quote},
+            {target: 'character', id: 0, field: 'scenario', quote: 'Candlelit study.'},
+          ],
+          changes: [
+            {target: 'entry', id, field: 'keys', value: []},
+            {target: 'character', id: 0, field: 'scenario', value: 'Morning light.'},
+          ],
+        }],
+      };
+      const plan = ai.proposal(lib, 'pair-review', raw, ctx);
+      // Manual preview edit succeeds while entry is constant.
+      const keysOp = plan.operations.find(op => op.field === 'keys');
+      ai.editOperation(plan, keysOp, [], lib);
+      // Toggle constant off after preview -> atomic commit MUST reject whole transaction!
+      book.entries[0].constant = false;
+      assert.throws(() => ai.commit(lib, plan), /pair\.stale|原稿在预览后发生了变化/);
+      assert.deepEqual(plain(book.entries[0].keys), ['study']);
+      assert.equal(card.scenario, 'Candlelit study.');
+      // Manual preview edit also rejects keys: [] once constant is false.
+      assert.throws(() => ai.editOperation(plan, keysOp, [], lib), /pair\.invalidValue/);
+
+      // Re-enable constant -> commit succeeds and undo restores cleanly.
+      book.entries[0].constant = true;
+      ai.editOperation(plan, keysOp, [], lib);
+      const receipt = ai.commit(lib, plan);
+      assert.deepEqual(plain(book.entries[0].keys), []);
+      assert.equal(card.scenario, 'Morning light.');
+      ai.undo(lib, receipt);
+      assert.deepEqual(plain(book.entries[0].keys), ['study']);
+      assert.equal(card.scenario, 'Candlelit study.');
+
+      // retryOmitted and rewrite on constant entry preserve constant: true in focused context.
+      const omittedRaw = {
+        summary: 'One good, one bad quote.',
+        suggestions: [
+          {title: 'Update scenario', advice: 'Good.', sources: [{target: 'character', id: 0, field: 'scenario', quote: 'Candlelit study.'}],
+            changes: [{target: 'character', id: 0, field: 'scenario', value: 'Morning light.'}]},
+          {title: 'Clear keys', advice: 'Constant entry.', sources: [{target: 'entry', id, field: 'content', quote: 'bad quote'}],
+            changes: [{target: 'entry', id, field: 'keys', value: []}]},
+        ],
+      };
+      const partial = ai.proposal(lib, 'pair-review', omittedRaw, ctx);
+      const retryCtx = {...pair.retryOmitted(partial, partial.result.omittedDetails[0], '', ctx), intent: 'revise', instruction: ctx.instruction, language: 'zh'};
+      assert.equal(retryCtx.book.entries[0].constant, true);
+      const retried = ai.proposal(lib, 'pair-review', {
+        summary: 'Retried.',
+        suggestions: [{title: 'Clear keys', advice: 'Constant.', sources: [{target: 'entry', id, field: 'content', quote: 'Quiet velvet study.'}],
+          changes: [{target: 'entry', id, field: 'keys', value: []}]}],
+      }, retryCtx);
+      assert.equal(retried.operations.length, 1);
+      // Mid-flight toggle of constant during retryOmitted is detected as pair.stale.
+      book.entries[0].constant = false;
+      assert.throws(() => ai.proposal(lib, 'pair-review', {
+        summary: 'Retried.',
+        suggestions: [{title: 'Clear keys', advice: 'Constant.', sources: [{target: 'entry', id, field: 'content', quote: 'Quiet velvet study.'}],
+          changes: [{target: 'entry', id, field: 'keys', value: []}]}],
+      }, retryCtx), /pair\.stale/);
+      book.entries[0].constant = true;
+      // Targeted rewrite of a keys suggestion also preserves constant: true.
+      const basePlan = ai.proposal(lib, 'pair-review', {
+        summary: 'Keys edit.',
+        suggestions: [{title: 'Adjust keys', advice: 'Update.', sources: [{target: 'entry', id, field: 'content', quote: 'Quiet velvet study.'}],
+          changes: [{target: 'entry', id, field: 'keys', value: ['hall']}]}],
+      }, ctx);
+      const rewriteCtx = {...pair.rewrite(basePlan, 0, 'Actually clear keys.', ctx), intent: 'revise', instruction: ctx.instruction, language: 'zh'};
+      assert.equal(rewriteCtx.book.entries[0].constant, true);
+      const rewritten = ai.proposal(lib, 'pair-review', {
+        summary: 'Cleared.',
+        suggestions: [{title: 'Clear keys', advice: 'Constant.', sources: [{target: 'entry', id, field: 'content', quote: 'Quiet velvet study.'}],
+          changes: [{target: 'entry', id, field: 'keys', value: []}]}],
+      }, rewriteCtx);
+      assert.deepEqual(plain(rewritten.operations[0].after), []);
+    }
+  }
+});
+
+test('R7 Fix: interrupted SSE stream drops without new content do not exhaust continuation rounds', async () => {
+  const {model, queue, last} = fixture({
+    protocol: 'chat', providerId: 'custom', baseUrl: 'https://fixture.invalid/v1',
+    model: 'writer', key: 'r7-key', reasoningEffort: 'none', contextWindow: 128000,
+  });
+  const sseDrop = chunk => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({choices: [{delta: {content: chunk}}]}) + '\n\n'));
+      controller.close();
+    },
+  }), {headers: {'content-type': 'text/event-stream'}});
+
+  queue.push(chat('{"world":{"name":"Bay","entries":[{"comment":"Pier","content":"First."},{"comment":"Cut', 'length'));
+  await assert.rejects(model.runTask('create:world', {brief: 'Harbor'}), {code: 'incomplete-output'});
+  const anchor = last();
+  assert.equal(anchor.recovery.round, 0);
+
+  // Six consecutive mid-stream disconnects with no complete new entry must NOT consume rounds.
+  for (let i = 0; i < 6; i++) {
+    queue.push(sseDrop('{"world":'));
+    await assert.rejects(model.continueOutput(anchor), {code: 'incomplete-output', interrupted: true});
+    assert.equal(anchor.recovery.nextId, undefined);
+    assert.equal(anchor.recovery.round, 0);
+    assert.equal(last().recovery, undefined);
+  }
+  // An interrupted stream that DOES deliver a complete new entry advances and saves it.
+  queue.push(sseDrop('{"world":{"name":"Bay","entries":[{"comment":"Tower","content":"Stone."},{"comment":"Cut'));
+  await assert.rejects(model.continueOutput(anchor), {code: 'incomplete-output', interrupted: true});
+  const advanced = last();
+  assert.equal(anchor.recovery.nextId, advanced.id);
+  assert.equal(advanced.recovery.round, 1);
+  // Final healthy continuation finishes cleanly with all three entries.
+  queue.push(chat({world: {name: 'Bay', entries: [{comment: 'Rose', content: 'Garden.'}]}}));
+  const {result} = await model.continueOutput(advanced);
+  assert.deepEqual(plain(result.world.entries.map(e => e.comment)), ['Pier', 'Tower', 'Rose']);
+});
+
+test('R7 Fix: tightening or relaxing content policy on the same profile refreshes continuation system prompt', async () => {
+  const {model, calls, queue, prefs, last} = fixture({
+    protocol: 'chat', providerId: 'custom', baseUrl: 'https://fixture.invalid/v1',
+    model: 'writer', key: 'r7-key', profile: 'default',
+  }, {adult: true});
+
+  queue.push(chat('{"world":{"name":"Bay","entries":[{"comment":"Pier","content":"First."},{"comment":"Cut', 'length'));
+  await assert.rejects(model.runTask('create:world', {brief: 'Story'}), {code: 'incomplete-output'});
+  const anchor = last();
+  assert.match(calls[0].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+
+  // Tightening prefs.adult to false on same profile rebuilds system prompt without adult tone.
+  prefs.adult = false;
+  queue.push(chat({world: {name: 'Bay', entries: [{comment: 'Garden', content: 'Second.'}]}}));
+  await model.continueOutput(anchor);
+  assert.doesNotMatch(calls[1].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+  assert.match(calls[1].body.messages[0].content, /常规出版级虚构文学/);
+
+  // Tightening same profile's profile setting to 'strict' also strips adult tone even with prefs.adult = true.
+  prefs.adult = true;
+  queue.push(chat('{"world":{"name":"Bay","entries":[{"comment":"Pier","content":"First."},{"comment":"Cut', 'length'));
+  await assert.rejects(model.runTask('create:world', {brief: 'Story 2'}), {code: 'incomplete-output'});
+  const anchor2 = last();
+  assert.match(calls[2].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+  model.save({profile: 'strict'});
+  queue.push(chat({world: {name: 'Bay', entries: [{comment: 'Beacon', content: 'Third.'}]}}));
+  await model.continueOutput(anchor2);
+  assert.doesNotMatch(calls[3].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+  assert.match(calls[3].body.messages[0].content, /常规出版级虚构文学/);
+
+  // Relaxing same profile from strict back to default restores adult tone on continuation.
+  queue.push(chat('{"world":{"name":"Bay","entries":[{"comment":"Pier","content":"First."},{"comment":"Cut', 'length'));
+  await assert.rejects(model.runTask('create:world', {brief: 'Story 3'}), {code: 'incomplete-output'});
+  const anchor3 = last();
+  assert.doesNotMatch(calls[4].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+  model.save({profile: 'default'});
+  queue.push(chat({world: {name: 'Bay', entries: [{comment: 'Cove', content: 'Fourth.'}]}}));
+  await model.continueOutput(anchor3);
+  assert.match(calls[5].body.messages[0].content, /本稿件为成年人向虚构文学与互动叙事手稿/);
+});
+
+test('R7 Fix: target-profile save/load preserves global active profile and blueprint entry-continue keeps tiered cap contract', () => {
+  const saved = {
+    active: 'primary',
+    profiles: [
+      {id: 'primary', name: 'Primary', config: {protocol: 'chat', baseUrl: 'https://fixture.invalid/v1', model: 'writer-a', key: 'k1', maxOutputTokens: 0}},
+      {id: 'backup', name: 'Backup', config: {protocol: 'chat', baseUrl: 'https://fixture.invalid/v1', model: 'writer-b', key: 'k2', maxOutputTokens: 0}},
+    ],
+  };
+  const {model, providers} = fixture(saved);
+  model.save({maxOutputTokens: 32768}, 'backup');
+  assert.equal(model.profiles().find(p => p.active).id, 'primary');
+  assert.equal(model.load().maxOutputTokens, 0);
+  assert.equal(model.load('backup').maxOutputTokens, 32768);
+  // Blueprint entry-continue remains tiered at transport layer (Batch 16A exception).
+  const bpBody = providers.transportBody('chat', [{role: 'user', content: 'Continue'}], model.load(),
+    {task: 'world-blueprint:entry-continue', reasoningEffort: 'none'}, true, 0, true, undefined, true, 128000);
+  assert.equal(bpBody.max_completion_tokens, 4096);
 });

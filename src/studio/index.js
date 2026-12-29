@@ -517,7 +517,7 @@ function installStudio(ctx) {
       let part,source=record,result;
       if(salvage) {
         part=root.NIJANCreationOutput.salvage(record);
-        if(!part || recovery.salvaged)throw Error('本次输出已无法继续补全。');
+        if(!part || recovery.salvaged || recovery.nextId || recovery.delivered)throw Error('本次输出已无法继续补全。');
         result=part.result;
       } else {
         const useProfile=options && Object.hasOwn(options,'profileId')?options.profileId:recovery.profileId;
@@ -527,7 +527,7 @@ function installStudio(ctx) {
         },s.creationBatchId,useProfile);
         if(!completed || ctx.state!==s){
           if(ctx.state===s && !recovery.nextId && !recovery.delivered){
-            s.recoveryRecordId=record.id;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
+            s.recoveryRecordId=record.id;s.recoveryPreserved=true;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
           }
           return;
         }
@@ -598,7 +598,7 @@ function installStudio(ctx) {
       ctx.taskRecordId=source.id;
       status(feedback);
       if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS){
-        s.failedRecordId=record.id;s.recoveryRecordId=record.id;
+        s.failedRecordId=record.id;s.recoveryRecordId=record.id;s.recoveryPreserved=false;
       }
       if(root.TACreationRecords.isWork(record) || root.TAStore.idKey(recovery.draftId)!==undefined)await openDraft(plan.id);
       else {

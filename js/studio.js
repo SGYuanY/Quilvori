@@ -551,7 +551,7 @@ function createStudioState(ctx) {
   function status(message, vars) {
     data().status = String(message || "模型没有返回有效答复。");
     data().statusVars = vars;
-    delete data().failedRecordId;delete data().recoveryRecordId;
+    delete data().failedRecordId;delete data().recoveryRecordId;delete data().recoveryPreserved;
     persist();
     return paintStatus();
   }
@@ -626,7 +626,7 @@ function createStudioState(ctx) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
-        if(record){data().failedRecordId=record.id;if(record.recovery)data().recoveryRecordId=record.id;}
+        if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
         UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
           label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
         }})});
@@ -1309,7 +1309,7 @@ const {
 function finishCommit(s,change,message,vars){
   change?.finish();
   if(!change?.durable)return status(message,vars);
-  s.status=message;s.statusVars=vars;delete s.failedRecordId;
+  s.status=message;s.statusVars=vars;delete s.failedRecordId;delete s.recoveryRecordId;delete s.recoveryPreserved;
   saveSession(s);paintStatus();
   sessions().remember(SESSION_POINTER,s,change.meta);
   studioSession.historyPanel?.refresh(change.meta);
@@ -1982,7 +1982,7 @@ function createStudioEdits(ctx) {
       const save=action('保存到预览','saveOperation',()=>{
         if(data().busy || !data().plans.includes(plan))return;
         const values=Object.fromEntries(Object.entries(readers).map(([key,read])=>[key,read()]));
-        try{AI().editOperation(plan,op,op.kind==='set'?values[op.field]:values);}
+        try{AI().editOperation(plan,op,op.kind==='set'?values[op.field]:values,lib());}
         catch{UI().toast(t('请检查必填内容和列表格式，保留选区外原文。'),{kind:'warning'});return;}
         persist();
         // Keep the open dialogue report mounted while recomputing its cases.
@@ -3047,7 +3047,7 @@ function createStudioRenderer(ctx) {
     );
     const openReply=stage.querySelector('[data-open-task-reply]');
     if(openReply && failedRecord)openReply.onclick=()=>openTaskReply(failedRecord.id);
-    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!failedRecord && failedRecord.id!==recoveryRecord.id});
+    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!s.recoveryPreserved || (!!failedRecord && failedRecord.id!==recoveryRecord.id)});
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p),batches:{s,sessionGuidance,persist,execute,refresh}},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
@@ -3994,7 +3994,7 @@ function installStudio(ctx) {
       let part,source=record,result;
       if(salvage) {
         part=root.NIJANCreationOutput.salvage(record);
-        if(!part || recovery.salvaged)throw Error('本次输出已无法继续补全。');
+        if(!part || recovery.salvaged || recovery.nextId || recovery.delivered)throw Error('本次输出已无法继续补全。');
         result=part.result;
       } else {
         const useProfile=options && Object.hasOwn(options,'profileId')?options.profileId:recovery.profileId;
@@ -4004,7 +4004,7 @@ function installStudio(ctx) {
         },s.creationBatchId,useProfile);
         if(!completed || ctx.state!==s){
           if(ctx.state===s && !recovery.nextId && !recovery.delivered){
-            s.recoveryRecordId=record.id;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
+            s.recoveryRecordId=record.id;s.recoveryPreserved=true;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
           }
           return;
         }
@@ -4075,7 +4075,7 @@ function installStudio(ctx) {
       ctx.taskRecordId=source.id;
       status(feedback);
       if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS){
-        s.failedRecordId=record.id;s.recoveryRecordId=record.id;
+        s.failedRecordId=record.id;s.recoveryRecordId=record.id;s.recoveryPreserved=false;
       }
       if(root.TACreationRecords.isWork(record) || root.TAStore.idKey(recovery.draftId)!==undefined)await openDraft(plan.id);
       else {
