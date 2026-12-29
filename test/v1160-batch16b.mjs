@@ -1059,6 +1059,68 @@ test('Release R4 the draft owns the refill boundary across a stale step-61 sessi
   backup(f,a.s);
 });
 
+test('R5-P3-01 retry at step 61 saves only the matching paused session, without a new draft or model call',async()=>{
+  const f=fixture(),a=await failedRefill(f),plan=a.s.plans[0],opt=a.s.adaptive.world;
+  plan.adaptive.step=opt.progress.step=61;
+  assert.equal(controls(f,a).action('retry-save'),undefined,'a model error still needs a normal retry');
+  const requests=f.requests.length,writes=f.writes.length;
+  a.host.persist=()=>false;
+  await controls(f,a).action('resume').onclick();
+  const failed=opt.progress;
+  assert.equal(failed.status,'failed');assert.equal(failed.cursor,plan.adaptive.cursor);
+  await controls(f,a).action('retry-save').onclick();
+  assert.equal(opt.progress,failed,'a second failure stays retryable');
+  a.host.persist=()=>{a.checkpoints.push(copy(a.s));return true;};
+  await controls(f,a).action('retry-save').onclick();
+  assert.deepEqual(a.checkpoints.at(-1).adaptive.world.progress,copy(plan.adaptive));
+  assert.equal(opt.progress.stopAt,4);assert.equal(opt.progress.step,61);
+  assert.ok(controls(f,a).action('resume'));assert.equal(controls(f,a).action('retry-save'),undefined);
+  assert.equal(f.requests.length,requests);assert.equal(f.writes.length,writes);backup(f,a.s);
+});
+
+test('R5-P3-01 a cold restart uses the durable two-row refill after natural saturation at step 61',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:60,length:'deep'});
+  const prefix=outline(6).rows.map(entry);
+  f.answers.push(()=>reply('{"world":{"name":"Harbor","entries":['+prefix.map(e=>JSON.stringify(e)).join(',')+',{"comment":"Cut','length',8192));
+  await assert.rejects(f.model.runTask('create:world',{brief:'Harbor'},{workBatch:'draft-0',collectWorks:true}),{code:'incomplete-output'});
+  a.s.adaptive.world.fromId=f.model.history().at(-1).id;
+  let next=6;
+  const page=({worldOutline})=>reply({name:'Harbor',rows:Array.from({length:worldOutline.count},()=>title(next++))});
+  f.answers.push(...Array(5).fill(page),...Array(51).fill(full),input=>{
+    a.s.adaptive.world.progress.status='paused';return full(input);
+  });
+  assert.equal((await a.run()).paused,true);
+  assert.equal(a.s.plans[0].adaptive.step,53);
+  for(let i=0;i<4;i++){
+    deleteFirst(f,a);
+    if(i>=2)f.answers.push(page);
+    f.answers.push(full);await controls(f,a).action('refill').onclick();
+    assert.equal(a.s.plans[0].operations[0].value.entries.length,58);
+  }
+  deleteFirst(f,a);f.answers.push(page,wrongTitle);
+  await controls(f,a).action('refill').onclick();
+  const session=copy(a.s),old=session.adaptive.world.progress;
+  assert.deepEqual([old.step,old.cursor,old.stopAt,old.target],[61,56,57,59]);
+  deleteFirst(f,a);
+  a.host.persist=()=>false;
+  const before=f.requests.length;
+  await controls(f,a).action('refill').onclick();
+  session.plans=copy(a.s.plans);
+  const saved=session.plans[0].adaptive;
+  assert.deepEqual([saved.step,saved.cursor,saved.stopAt,saved.target],[61,56,58,60]);
+  const cold=creation(f,'world',{},session),resume=controls(f,cold).action('resume');
+  assert.equal(f.requests.length,before);
+  assert.deepEqual(cold.checkpoints.at(-1)?.adaptive.world.progress,saved);
+  f.answers.push(page,full,full);await resume.onclick();
+  const progress=cold.s.adaptive.world.progress;
+  assert.equal(progress.cursor,58);assert.equal(progress.status,'paused');assert.equal(progress.stopAt,undefined);
+  assert.deepEqual(payloads(f).slice(before).flatMap(p=>p.worldBatch?.titles || []),[title(62),title(63)]);
+  f.answers.push(page,full,full);await controls(f,cold).action('resume').onclick();
+  assert.equal(progress.done,true);assert.equal(progress.step,61);
+  assert.deepEqual(copy(cold.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(66).rows.slice(6));
+  backup(f,cold.s);
+});
+
 test('Release R4 both checkpoint readers reject invalid limits, completed refills and character limits',async()=>{
   const f=fixture(),a=await failedRefill(f),card=creation(f,'character',{alternateCount:0,includeInstructions:false});
   f.answers.push(input=>{card.s.adaptive.character.progress.status='paused';return reply({character:{name:'Pilot'}});});

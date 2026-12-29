@@ -92,7 +92,14 @@
       <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
       <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
       <p id="model-target-profile-note" class="help" role="status" data-no-translate hidden></p>
-      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label>
+      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1" placeholder="${label('留空跟随接口')}"></label>
+      <div id="model-window-presets" class="row" role="group" aria-label="${label('快捷填入上下文窗口')}">
+        <button type="button" class="btn btn-small" data-window-preset="">${label('跟随接口')}</button>
+        <button type="button" class="btn btn-small" data-window-preset="32768" data-no-translate>32768</button>
+        <button type="button" class="btn btn-small" data-window-preset="65536" data-no-translate>65536</button>
+        <button type="button" class="btn btn-small" data-window-preset="128000" data-no-translate>128000</button>
+        <button type="button" class="btn btn-small" data-window-preset="200000" data-no-translate>200000</button>
+      </div>
       <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}" aria-describedby="model-max-output-help"></label>
       <div id="model-max-output-presets" class="row" role="group" aria-label="${label('快捷填入单次最大输出')}">
         <button type="button" class="btn btn-small" data-output-preset="">${label('跟随接口')}</button>
@@ -255,15 +262,17 @@
     }
     windowInput.value = model.contextWindow || '';
     outputInput.value = model.maxOutputTokens || '';
-    const paintOutputPresets = () => {
-      const current = outputInput.value.trim();
-      for (const btn of host.querySelectorAll('[data-output-preset]')) {
-        const active = btn.dataset.outputPreset === current;
+    function paintPresets(input,attribute) {
+      const current = input.value.trim();
+      for (const btn of host.querySelectorAll('['+attribute+']')) {
+        const active = btn.getAttribute(attribute) === current;
         btn.setAttribute('aria-pressed', String(active));
         btn.classList.toggle('btn-primary', active);
       }
-    };
-    paintOutputPresets();
+    }
+    const paintWindowPresets = () => paintPresets(windowInput,'data-window-preset');
+    const paintOutputPresets = () => paintPresets(outputInput,'data-output-preset');
+    paintWindowPresets();paintOutputPresets();
     const idleInput = host.querySelector('#model-idle-minutes');
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
@@ -465,7 +474,7 @@
         const saved=saveModel(patch);
         windowInput.value=saved.contextWindow || '';
         outputInput.value=saved.maxOutputTokens || '';
-        paintOutputPresets();
+        paintWindowPresets();paintOutputPresets();
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
@@ -508,7 +517,11 @@
     allowEmpty.onchange=guardedFlush;
     prefixCache.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
-    windowInput.oninput=scheduleSettings;
+    windowInput.oninput=()=>{paintWindowPresets();if(windowInput.validity.valid)scheduleSettings();};
+    windowInput.onchange=()=>{paintWindowPresets();guardedFlush();};
+    for (const btn of host.querySelectorAll('[data-window-preset]')) {
+      btn.onclick = () => { windowInput.value = btn.dataset.windowPreset; paintWindowPresets(); guardedFlush(); };
+    }
     // Do not replace a partially typed number with 1024 while the author pauses.
     outputInput.oninput=()=>{paintOutputPresets();if(outputInput.validity.valid)scheduleSettings();};
     outputInput.onchange=()=>{paintOutputPresets();guardedFlush();};
@@ -518,10 +531,10 @@
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
       windowInput.value = outputInput.value = '';
-      paintOutputPresets();
+      paintWindowPresets();paintOutputPresets();
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintOutputPresets(); scheduleTarget(); };
+    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintWindowPresets(); paintOutputPresets(); scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();
@@ -611,6 +624,12 @@
       protocol.closest('.field').after(field('model-specific'));
       keyInput.closest('.field').after(field('model-advanced'));
       field('set-model').closest('.field').before(field('model-filter').closest('.field'));
+      for(const input of [windowInput,outputInput]){
+        const label=input.closest('label'),column=document.createElement('div');
+        column.className='field';
+        label.before(column);
+        column.append(label,field(input.id+'-presets'));
+      }
       paintKeyStatus();
       if (api.credentialStatus().opening) api.ready.then(refreshCredentialsForm);
     }

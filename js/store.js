@@ -37,6 +37,7 @@
       worldBooks: [],
       dialogueTests: [],
       promptPresets: [],
+      chatPresets: [],
       groups: [],
       chats: [],
       assets: [],
@@ -357,6 +358,7 @@
   const rowTypes = {
     writingReferences: {text:['name','format','encoding','edition']},
     authoringPresets: {},
+    chatPresets: {},
     personas: {text:['profile','avatarKey','name','title','description','lorebook']},
     characters: {
       text: ['name','description','personality','scenario','first_mes','mes_example','creator','creator_notes','system_prompt','post_history_instructions'],
@@ -512,6 +514,10 @@
         if(!root.TAAuthoringPresets && typeof module!=='undefined' && module.exports)require('./writing-references');
         const presets=root.TAAuthoringPresets;
         if(!presets?.valid(value) || presets.isBuiltin(row.id))invalid(location);
+      }
+      if(path==='chatPresets'){
+        if(!root.TAChatPresets && typeof module!=='undefined' && module.exports)require('./chat-presets');
+        if(!root.TAChatPresets?.valid(value))invalid(location);
       }
       if (path==='dialogueTests') {
         if (row.bookId===null ? !validId(row.detachedBookId) : !validId(row.bookId) || own(row,'detachedBookId'))
@@ -1203,9 +1209,8 @@
         const local=old.get(id);
         if(!incoming.has(id))return structuredClone(local);
         let row;
-        if(path==='authoringPresets'){
-          // A field and an entry have different optional members. Never graft
-          // the previous destination, nicknames or notes onto an incoming preset.
+        if(path==='authoringPresets' || path==='chatPresets'){
+          // Presets own their optional settings and ordered blocks as one document.
           row=structuredClone(incoming.get(id));
         }else if(path==='writingReferences'){
           // A saved edition owns its filename, decoder, ordered passages and metadata together.

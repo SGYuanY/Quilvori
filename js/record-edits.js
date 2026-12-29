@@ -864,6 +864,9 @@
     }
     return storeReceipts(pointer,receipts);
   }
+  function safeReadLocal(pointer){
+    try{return localStorage.getItem(pointer);}catch{return undefined;}
+  }
   function rememberId(pointer,id){
     try{localStorage.setItem(pointer,String(id));}catch{/* The tab receipt works independently. */}
   }
@@ -879,7 +882,7 @@
     // A reload can land after IDB commits but before its completion callback.
     // Only this tab's serialized workbench saves may register an intent.
     const slotKey=slot(s),id=meta.id,digest=active() && sessionDigest(payload);
-    const pending=digest && {expected:meta.stamp ?? null,digest};
+    const pending=digest && {expected:meta.stamp ?? null,digest,priorPointer:safeReadLocal(pointer)};
     if(pending)writeReceipt(pointer,s,{pendingSlot:slotKey,pending});
     // A mode switch can leave this slot in the background. Only settle the
     // original intent, preserving newer writes and the other slot verbatim.
@@ -912,10 +915,10 @@
     }
   }
   async function restorePointer(ctx,library,saved,pointer,slot,fromRow){
-    const identity=owner(),epoch=ctx.historyEpoch;
+    const identity=owner(),epoch=ctx.historyEpoch,livePointer=safeReadLocal(pointer);
     const valid=()=>identity===owner() && epoch===ctx.historyEpoch;
     if(!saved){
-      const id=localStorage.getItem(pointer);
+      const id=livePointer;
       if(id){
         const opened=await core().reopen(id,library);
         if(valid() && opened && belongs(opened.session))ctx.restoredSession=opened;
@@ -949,7 +952,10 @@
         delete receipt.pending;
         if(!receipt.stamp)delete receipts[key];
         const next=storeReceipts(pointer,receipts,raw);
-        if(committed && next!==raw)rememberId(pointer,meta.id);
+        // A background receipt belongs to this tab. The active pointer is shared.
+        if(committed && next!==raw && key===active && livePointer!==undefined &&
+            safeReadLocal(pointer)===livePointer && (livePointer===null || same(livePointer,meta.id) ||
+              pending.priorPointer===livePointer))rememberId(pointer,meta.id);
         raw=next;
       }
       // The tab copy predates the revision-checked save. Recover the view
@@ -1176,12 +1182,19 @@
     }
   }
   async function separate(ctx,s,meta,snapshot,asNew=false){
-    const identity=owner(),stamp=meta.stamp,revision=ctx.revision,epoch=ctx.historyEpoch;
+    const identity=owner(),revision=ctx.revision,epoch=ctx.historyEpoch;
     const originalBatch=s.creationBatchId,originalPlans=s.plans;
-    const guard=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) && identity===owner() &&
+    const current=()=>ctx.state===s && s.project===meta && !ctx.controller && inLibrary(s) && identity===owner() &&
       root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(originalBatch) && s.plans===originalPlans &&
-      ctx.revision===revision && epoch===ctx.historyEpoch && meta.stamp===stamp && !!meta.conflict===asNew;
-    if(!guard())throw Error('资料库已变化，请重新打开。');
+      ctx.revision===revision && epoch===ctx.historyEpoch && !!meta.conflict===asNew;
+    if(!current())throw Error('资料库已变化，请重新打开。');
+    // Returning to the wizard schedules a view save. Settle this tab's own
+    // receipt before comparing the stamp with the live session below.
+    if(!asNew && (ctx.sessionDirty || ctx.pendingSession)){
+      const pending=ctx.sessionDirty ? root.NIJANStudio.flushPersist() : ctx.pendingSession;
+      if(await pending===false || !current())throw Error('资料库已变化，请重新打开。');
+    }
+    const stamp=meta.stamp,guard=()=>current() && meta.stamp===stamp;
     const project={...meta,explicit:true,conflict:false};
     if(asNew){
       const {id,createdAt,updatedAt}=core().create({kind:meta.kind});

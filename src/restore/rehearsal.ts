@@ -6,7 +6,8 @@
   type Book = Named & {entries: unknown[]};
   type Dialogue = Named & {bookId: Id | null; detachedBookId?: Id};
   type Library = {characters: Named[]; worldBooks: Book[]; dialogueTests: Dialogue[]} & Record<string, unknown>;
-  type WorkState = {drafts: unknown[]; versions: unknown[]; limits: unknown[]; records: unknown[]};
+  type WorkState = {drafts: unknown[]; versions: unknown[]; limits: unknown[]; records: unknown[];
+    chatPresetHistory?:TAChatPresetHistory.State};
   type CaseStatus = 'pass' | 'fail' | 'review' | 'unasserted' | 'detached';
   type CaseResult = Named & {bookId: Id | null; bookName: string; status: CaseStatus};
   type Expected = {library: Library; workState: WorkState | null; syncHints?: unknown[]};
@@ -70,6 +71,10 @@
     counts.worldEntries=saved.worldBooks.reduce((total,book)=>total+book.entries.length,0);
     counts.syncHints=disk.syncHints.length;
     if(state)for(const key of ['drafts','versions','limits','records'] as const)counts[key]=disk.state[key].length;
+    if(state && disk.state.chatPresetHistory){
+      counts.chatPresetHistory=disk.state.chatPresetHistory.snapshots.length;
+      counts.chatPresetHistoryLimits=disk.state.chatPresetHistory.limits.length;
+    }
 
     const cases:CaseResult[]=[],total=saved.dialogueTests.length;
     let lastNotice=0;

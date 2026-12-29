@@ -32,9 +32,13 @@ jobs:
       - run: npm run validate
 
   desktop-ui:
-    name: Editor persistence and UI regressions
+    name: Editor persistence and UI regressions (${{ matrix.shard }})
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,4 +48,4 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --fund=false
-      - run: npm run test:ui
+      - run: npm run test:ui -- --shard ${{ matrix.shard }}

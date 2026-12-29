@@ -238,7 +238,7 @@
                 model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
                 scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
                 error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-                settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth/i.test(record.errorCode) ||
+                settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
                     Number(record.httpStatus) >= 400), read: old?.status === status && old.read }, extraKeys);
         }
         function mark(id) {
@@ -3016,7 +3016,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       store().sameId(run.planId,plan.id) &&
       (saved.done && (!run.done || run.status!=='completed') ||
         saved.step===61 && !s.busy && (run.cursor!==saved.cursor || !!run.done!==!!saved.done ||
-          saved.stopAt!=null && run.stopAt===undefined));
+          // A second deletion can enlarge a pending refill without moving the cursor.
+          !brokenSession(s,kind,run,plan) && (saved.target!==run.target || saved.stopAt!==run.stopAt)));
     if(saved && (run==null || repair || run.step<saved.step && !brokenSession(s,kind,run,plan))){
       option.progress=structuredClone(saved);
       for(const key of Object.keys(defaults(kind)))option[key]=saved.settings?.[key] ?? defaults(kind)[key];
@@ -3356,11 +3357,19 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     delete next.error;
     return Object.assign(next,{step:nextStep(run),done:false,status:'paused'});
   }
+  function retryAtCeiling(saved,run){
+    // Equal steps no longer imply equal writes at the portable ceiling.
+    // Never discard a newer outline or reopen an already settled refill.
+    return saved?.step===61 && !saved.done && run.step===61 && run.status==='failed' && run.error===saveError &&
+      store().sameId(run.batchId,saved.batchId) && store().sameId(run.planId,saved.planId) &&
+      run.cursor===saved.cursor && run.stopAt===saved.stopAt && run.target===saved.target &&
+      store().sameValue(run.rows,saved.rows);
+  }
   async function retrySession(plan,opt,persist){
     const saved=plan?.adaptive,run=opt.progress;
-    check(saved?.done && !brokenDraft(plan) && run.done && saved.step===run.step &&
+    check(saved && !brokenDraft(plan) && (saved.done && run.done || retryAtCeiling(saved,run)) && saved.step===run.step &&
       store().sameId(run.batchId,plan.batchId) && store().sameId(run.planId,plan.id),stale);
-    const clean={...run};delete clean.error;
+    const clean=run.done?{...run}:structuredClone(saved);delete clean.error;
     opt.progress=clean;
     try{if(await persist()===false)throw Error(saveError);}
     catch(error){if(opt.progress===clean)opt.progress=run;throw error;}
@@ -3486,17 +3495,18 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
         bar.append(node('strong',actual!=null && actual!==count?
           tr('adaptive.progressActual',{phase:tr(phase),done:count,total,actual}):
           tr(phase)+' · '+(world && run.planId==null?tr('目录蓝图')+' · ':'')+count+' / '+total));
+        const retrySave=run.done ? !!run.error : retryAtCeiling(plan?.adaptive,run);
         if(run.status==='running'){
           bar.append(button('pause','暂停',()=>{run.status='paused';persist();refresh();}),
             button('stop','停止',()=>{run.status='stopped';cancel('已停止');persist();refresh();}));
-        }else if(run.done && run.error){
+        }else if(retrySave){
           bar.append(button('retry-save','重试保存会话',()=>update('retry-save'),s.busy));
         }else if(!run.done){
           bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',()=>resume(false),s.busy));
           if(!world && run.status==='failed' && run.cursor>=2)
             bar.append(button('skip','跳过本批并继续',()=>resume(true),s.busy));
         }
-        if(actual!=null && !s.busy && run.status!=='running' && !(run.done && run.error) && !creation().fixed(plan)){
+        if(actual!=null && !s.busy && run.status!=='running' && !retrySave && !creation().fixed(plan)){
           const gap=shortfall(run,actual);
           if(gap>0)bar.append(button('refill','adaptive.refill',()=>update('refill'),false,{count:gap}));
         }

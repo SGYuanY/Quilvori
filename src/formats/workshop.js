@@ -425,9 +425,19 @@
     ].join('\n');
   }
 
+  function checkChatPresets(library){
+    if(library && Object.hasOwn(library,'chatPresets')){
+      const rows=library.chatPresets;
+      if(!Array.isArray(rows) || !rows.every(row=>root.TAChatPresets?.valid(row)))
+        throw Error(t('存档结构无效')+' (chatPresets)');
+    }
+    return library;
+  }
   function portableLibrary(library,omitIndex) {
     // The folder-reader index is keyed by names of directories on this device.
-    const copy={...library};
+    const copy={...checkChatPresets(library)};
+    delete copy.chatPresetSync;
+    if(copy.chatPresets)copy.chatPresets=structuredClone(copy.chatPresets);
     if (library.settings?.folderImports) {
       copy.settings={...library.settings};
       if(omitIndex)delete copy.settings.folderImports;
@@ -473,6 +483,16 @@
       }
     }
     if(Object.keys(personaHistory).length)portableState={...portableState,personaHistory};
+    // v1.15 and v1.16 ignore this sidecar and still recognize every legacy owner.
+    if(workState && (Object.hasOwn(workState,'chatPresetHistory') || Object.hasOwn(workState,'chatPresetSync'))){
+      portableState={...portableState};
+      delete portableState.chatPresetSync;
+      if(Object.hasOwn(workState,'chatPresetHistory')){
+        const history=root.TAChatPresetHistory.normalize(workState.chatPresetHistory);
+        if(history.snapshots.length || history.limits.length)portableState.chatPresetHistory=history;
+        else delete portableState.chatPresetHistory;
+      }
+    }
     const hints=workState ? root.TAFileHints.forRestore(syncHints,library) : [];
     return {
       atelier: 'tavern-atelier',
@@ -488,7 +508,7 @@
     if (!json || json.atelier !== 'tavern-atelier' || !json.library) {
       throw new Error('这不是叙翎集的整库备份');
     }
-    return json.library;
+    return checkChatPresets(json.library);
   }
 
   function restoreIndexedRows(kept,extra,property,accepts,label) {
@@ -514,7 +534,7 @@
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
-      return {library:json,workState:null};
+      return {library:checkChatPresets(json),workState:null};
     }
     const library=backupLibrary(json);
     if (json.backupVersion===2) {

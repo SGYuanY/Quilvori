@@ -22,6 +22,8 @@
     "src/image/prompt-craft.ts",
     "src/image/expressions.ts",
     "src/formats/card-world.ts",
+    "src/formats/chat-presets.ts",
+    "src/storage/chat-preset-history.ts",
     "src/formats/backup-blob.ts",
     "src/sync/file-hints.ts",
     "src/formats/portrait-image.ts",

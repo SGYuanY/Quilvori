@@ -611,8 +611,7 @@ function createStudioState(ctx) {
     const active=sessionGuard(s,++ctx.revision);
     ctx.committedDraft=null;
     const controller=ctx.controller=new AbortController(),signal=controller.signal;
-    s.busy = true;
-    s.allowClear = false;
+    s.busy = true;s.allowClear = false;
     try {
       status(label);
       refresh();
@@ -624,9 +623,10 @@ function createStudioState(ctx) {
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
         if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
-        UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
-          label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
-        }})});
+        const budget=/^budget-(?:uncertain|exceeded)$/.test(error?.code) && !record?.output && !record?.reasoning;
+        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:budget,action:budget
+          ? {label:UI().t('打开模型设置'),onClick:()=>UI().openSettings({focus:'model-window',profileId})}
+          : record && {label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
         if (error.code === "needs-input") {
           if (startMode === "create") {
             if(root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(historyBatch))rememberCreation("assistant", error.message);

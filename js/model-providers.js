@@ -1622,9 +1622,10 @@ var TAModelProviders;
         const totalTokens = inputTokens + reservedTokens + safetyTokens;
         const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
         const uncertainWindow = !contextWindow;
-        // Legacy requests with no reported window still obey the transport's
-        // character guard. Keep the conservative ceiling for samples and retries.
-        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : outputCapOmitted ? 131072 : null);
+        // Planning reads the same manuscript as a single review (transport guard).
+        // A fixed blueprint ceiling lets a smaller reply free space for the input.
+        const windowTokens = contextWindow || (task.startsWith('first-card:') ? Math.min(32768, 8192 + reservedTokens) :
+            task.startsWith('world-blueprint:') || outputCapOmitted ? 131072 : null);
         const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
         const uncertainCap = outputCapOmitted && uncertainWindow && scoped;
         const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
@@ -1668,6 +1669,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['留空跟随接口','Leave blank to use the API limit','空欄なら API の上限を使用','Оставьте пустым для лимита API','비워 두면 API 한도 사용','เว้นว่างเพื่อใช้ขีดจำกัดของ API'],
     ['单次最大输出','Max output','1 回の最大出力','Макс. вывод','최대 출력','ผลลัพธ์สูงสุด'],
     ['跟随接口','Use API default','API に従う','По API','API 기본값','ตามค่าของ API'],
+    ['快捷填入上下文窗口','Quick presets for context window','コンテキスト長のクイック設定','Быстрый выбор размера контекста','컨텍스트 창 빠른 설정','ค่าตั้งล่วงหน้าสำหรับขนาดบริบท'],
     ['快捷填入单次最大输出','Quick presets for maximum output','最大出力のクイック設定','Быстрый выбор лимита вывода','최대 출력 빠른 설정','ค่าตั้งล่วงหน้าสำหรับผลลัพธ์สูงสุด'],
     ['调整单次最大输出','Adjust max output','最大出力を調整','Настроить лимит вывода','최대 출력 조정','ปรับขีดจำกัดผลลัพธ์สูงสุด'],
     ['留空时由模型接口按原生上限输出；遇到截断可手动设为 32768 / 65536 或点下方快捷值。','Leave blank to use the model’s native limit. If replies get cut off, set 32768 / 65536 or pick a preset below.','空欄時はモデルの既定上限で出力します。途切れる場合は 32768 / 65536 を入力するか下のボタンを選んでください。','Оставьте пустым для лимита модели по умолчанию. При обрыве укажите 32768 / 65536 или выберите значение ниже.','비워 두면 모델 기본 상한으로 출력합니다. 잘릴 때는 32768 / 65536을 입력하거나 아래 버튼을 선택하세요.','เว้นว่างเพื่อใช้ขีดจำกัดเดิมของโมเดล หากคำตอบถูกตัดให้ตั้งค่า 32768 / 65536 หรือเลือกค่าด่วนด้านล่าง'],
@@ -1826,7 +1828,14 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
       <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
       <p id="model-target-profile-note" class="help" role="status" data-no-translate hidden></p>
-      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label>
+      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1" placeholder="${label('留空跟随接口')}"></label>
+      <div id="model-window-presets" class="row" role="group" aria-label="${label('快捷填入上下文窗口')}">
+        <button type="button" class="btn btn-small" data-window-preset="">${label('跟随接口')}</button>
+        <button type="button" class="btn btn-small" data-window-preset="32768" data-no-translate>32768</button>
+        <button type="button" class="btn btn-small" data-window-preset="65536" data-no-translate>65536</button>
+        <button type="button" class="btn btn-small" data-window-preset="128000" data-no-translate>128000</button>
+        <button type="button" class="btn btn-small" data-window-preset="200000" data-no-translate>200000</button>
+      </div>
       <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}" aria-describedby="model-max-output-help"></label>
       <div id="model-max-output-presets" class="row" role="group" aria-label="${label('快捷填入单次最大输出')}">
         <button type="button" class="btn btn-small" data-output-preset="">${label('跟随接口')}</button>
@@ -1989,15 +1998,17 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     }
     windowInput.value = model.contextWindow || '';
     outputInput.value = model.maxOutputTokens || '';
-    const paintOutputPresets = () => {
-      const current = outputInput.value.trim();
-      for (const btn of host.querySelectorAll('[data-output-preset]')) {
-        const active = btn.dataset.outputPreset === current;
+    function paintPresets(input,attribute) {
+      const current = input.value.trim();
+      for (const btn of host.querySelectorAll('['+attribute+']')) {
+        const active = btn.getAttribute(attribute) === current;
         btn.setAttribute('aria-pressed', String(active));
         btn.classList.toggle('btn-primary', active);
       }
-    };
-    paintOutputPresets();
+    }
+    const paintWindowPresets = () => paintPresets(windowInput,'data-window-preset');
+    const paintOutputPresets = () => paintPresets(outputInput,'data-output-preset');
+    paintWindowPresets();paintOutputPresets();
     const idleInput = host.querySelector('#model-idle-minutes');
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
@@ -2199,7 +2210,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         const saved=saveModel(patch);
         windowInput.value=saved.contextWindow || '';
         outputInput.value=saved.maxOutputTokens || '';
-        paintOutputPresets();
+        paintWindowPresets();paintOutputPresets();
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
@@ -2242,7 +2253,11 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     allowEmpty.onchange=guardedFlush;
     prefixCache.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
-    windowInput.oninput=scheduleSettings;
+    windowInput.oninput=()=>{paintWindowPresets();if(windowInput.validity.valid)scheduleSettings();};
+    windowInput.onchange=()=>{paintWindowPresets();guardedFlush();};
+    for (const btn of host.querySelectorAll('[data-window-preset]')) {
+      btn.onclick = () => { windowInput.value = btn.dataset.windowPreset; paintWindowPresets(); guardedFlush(); };
+    }
     // Do not replace a partially typed number with 1024 while the author pauses.
     outputInput.oninput=()=>{paintOutputPresets();if(outputInput.validity.valid)scheduleSettings();};
     outputInput.onchange=()=>{paintOutputPresets();guardedFlush();};
@@ -2252,10 +2267,10 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
       windowInput.value = outputInput.value = '';
-      paintOutputPresets();
+      paintWindowPresets();paintOutputPresets();
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintOutputPresets(); scheduleTarget(); };
+    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintWindowPresets(); paintOutputPresets(); scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();
@@ -2345,6 +2360,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       protocol.closest('.field').after(field('model-specific'));
       keyInput.closest('.field').after(field('model-advanced'));
       field('set-model').closest('.field').before(field('model-filter').closest('.field'));
+      for(const input of [windowInput,outputInput]){
+        const label=input.closest('label'),column=document.createElement('div');
+        column.className='field';
+        label.before(column);
+        column.append(label,field(input.id+'-presets'));
+      }
       paintKeyStatus();
       if (api.credentialStatus().opening) api.ready.then(refreshCredentialsForm);
     }
