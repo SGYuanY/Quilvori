@@ -434,7 +434,7 @@
     if(!candidates.length)return;
     const refresh=()=>{
       const lib=ui().state.lib;
-      for(const button of details.querySelectorAll('[data-pair-retry-omitted]'))button.remove();
+      for(const el of details.querySelectorAll('[data-pair-retry-omitted],[data-pair-retry-options]'))el.remove();
       let input;
       try{
         input=core.manuscripts(store().byId(lib.characters,p.cardId),store().byId(lib.worldBooks,p.bookId),
@@ -443,7 +443,38 @@
       for(const {row,item} of candidates){
         try{core.retryOmitted(plan,item,'',input);}
         catch{continue;} // Already applied, locked or outside this selection.
-        retryButton(row,'只重拟这条','pair',item.number,busy,()=>request(plan.pair.intent,plan,null,{retryOmitted:item}));
+        let chosenProfile,picker;
+        const note=authored('textarea');
+        note.rows=2;note.disabled=busy;note.dataset.pairRetryNote=String(item.number);
+        const send=()=>{
+          const opts={retryOmitted:item};
+          if(note.value.trim())opts.followUpInstruction=note.value.trim();
+          if(chosenProfile!==undefined)opts.profileId=chosenProfile;
+          return request(plan.pair.intent,plan,null,opts);
+        };
+        retryButton(row,'只重拟这条','pair',item.number,busy,send);
+        const extra=node('details',null,'stack');
+        extra.dataset.pairRetryOptions=String(item.number);
+        extra.append(node('summary',tr('调整模型或补充说明')));
+        const sendCustom=button(tr('按以上设置重拟'),'btn btn-small btn-primary');
+        sendCustom.dataset.pairRetrySend=String(item.number);sendCustom.disabled=busy;
+        sendCustom.onclick=async()=>{
+          if(sendCustom.disabled)return;
+          sendCustom.disabled=true;
+          try{await send();}
+          catch(error){ui().toast(tr(error.message),{kind:'warning'});}
+          finally{sendCustom.disabled=busy;}
+        };
+        extra.append(field('这条建议的修改要求（可留空）',note),sendCustom);
+        extra.ontoggle=()=>{
+          if(!extra.open || !root.TAProfilePicker?.create)return;
+          if(!picker){
+            picker=root.TAProfilePicker.create({profileId:p?.profileId ?? '',disabled:busy,onChange:id=>{chosenProfile=id;}});
+            picker.dataset.pairRetryModel=String(item.number);
+            sendCustom.before(picker);
+          }else root.TAProfilePicker.refresh(picker,chosenProfile ?? (p?.profileId ?? ''),busy);
+        };
+        row.append(extra);
       }
     };
     retryPanels.set(details,refresh);refresh();

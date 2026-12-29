@@ -551,7 +551,7 @@ function createStudioState(ctx) {
   function status(message, vars) {
     data().status = String(message || "模型没有返回有效答复。");
     data().statusVars = vars;
-    delete data().failedRecordId;
+    delete data().failedRecordId;delete data().recoveryRecordId;
     persist();
     return paintStatus();
   }
@@ -626,7 +626,7 @@ function createStudioState(ctx) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
-        if(record)data().failedRecordId=record.id;
+        if(record){data().failedRecordId=record.id;if(record.recovery)data().recoveryRecordId=record.id;}
         UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
           label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
         }})});
@@ -1523,9 +1523,9 @@ function createStudioEdits(ctx) {
       if(prior && !root.TAPairReview.sameWriteScope(prior.writeScope,context.writeScope,previous))throw Error('pair.stale');
       if(s.writingSelections.some(row=>row.parts.length))context.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
       if(prior?.clarifications || options.clarifications)context.clarifications=options.clarifications ?? prior.clarifications;
-      if(options.retryOmitted){
-        const retry=root.TAPairReview.retryOmitted(previous,options.retryOmitted,options.followUpInstruction || '',context);
-        context={...retry,intent:prior.intent,instruction:previous.request,language:context.language};
+      if(options.retryOmitted){const {sessionMemoryDigest,authoringPresets,writingReferences,clarifications,language}=context;
+        context={...root.TAPairReview.retryOmitted(previous,options.retryOmitted,options.followUpInstruction || '',context),
+          intent:prior.intent,instruction:previous.request,language,...(sessionMemoryDigest && {sessionMemoryDigest}),...(authoringPresets && {authoringPresets}),...(writingReferences && {writingReferences}),...(clarifications && {clarifications})};
       }else if(options.unlocked){
         Object.assign(context,root.TAPairReview.retryLocked(context,options.unlocked,UI().t('只改这一项，保留其他内容。')));
       }else if(rewrite){
@@ -2951,15 +2951,12 @@ function createStudioRenderer(ctx) {
     const originalText=Array.isArray(original)?original.join(s.focusField==='alternate_greetings'?'\n\n---\n\n':'，'):String(original ?? '');
     const editKey=currentItem && manualKey(s,currentItem);
     const manualText=editKey && s.manualEdits[editKey]!==undefined?s.manualEdits[editKey]:originalText;
-    const failedRecord=s.status && s.failedRecordId && root.NIJANModel.history().find(row=>row.id===s.failedRecordId);
-    const refs=s.mode==='create'?s.creationReferences:s;
-    const referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
-    const list = s.kind === "world"
-        ? (book() && book().entries) || []
-        : Object.entries(AI().CARD_FIELDS).map(([key, label]) => ({
-            id: key,
-            comment: UI().t(label),
-          }));
+    const history=root.NIJANModel.history();
+    const failedRecord=s.status && s.failedRecordId && history.find(row=>row.id===s.failedRecordId);
+    const recoveryRecord=s.status && (failedRecord?.recovery ? failedRecord :
+      s.recoveryRecordId && history.find(row=>row.id===s.recoveryRecordId && row.recovery && !row.recovery.nextId && !row.recovery.delivered));
+    const refs=s.mode==='create'?s.creationReferences:s,referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
+    const list=s.kind==="world"?(book()&&book().entries)||[]:Object.entries(AI().CARD_FIELDS).map(([key,label])=>({id:key,comment:UI().t(label)}));
     const checked = s.kind === "world" ? s.entries : s.cardFields;
     const selectedTargets = list.filter((item) => hasId(checked, item.id));
     const contextChips = `<div class="ws-context"><small>${UI().t('这次只改')}</small>${selectedTargets.slice(0, 6).map((item) => `<button type="button" class="ws-context-chip" data-context-remove="${esc(item.id)}" aria-label="${esc(UI().t('移出本次范围'))}: ${esc(item.comment)}"><span data-no-translate>${esc(item.comment)}</span>${root.TAWorkspace.icon('close')}</button>`).join('')}${selectedTargets.length > 6 ? `<span class="ws-context-empty">+${selectedTargets.length - 6}</span>` : ''}${!selectedTargets.length ? `<span class="ws-context-empty">${UI().t('先在左侧选择修改范围')}</span>` : ''}</div>`;
@@ -2969,7 +2966,7 @@ function createStudioRenderer(ctx) {
       <div class="ai-reference-grid">${choice("ai-card-pick", pairMode && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${choice("ai-book-pick", pairMode && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
       ${pairMode || s.mode === "create" ? '<section class="paper qv-ref-panel" data-ref-scope-panel></section>' : !pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
       <p class="ai-task-status" role="status" id="ai-status">${esc(statusText(s))}</p>${s.sourceLocation ? `<div class="review-location-notice"><span>原文地址：${esc(s.sourceLocation.label)}</span>${s.sourceReport ? '<button type="button" class="btn btn-small" id="ai-return-review">返回检查报告</button>' : ""}</div>` : ""}
-      ${failedRecord ? `<div data-failed-recovery></div><button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}
+      ${failedRecord || recoveryRecord ? `<div data-failed-recovery></div>${failedRecord ? `<button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}` : ""}
       ${legacyDraft() ? '<div class="row"><p class="help">上个版本的创作草稿已保留，可先导出备份。</p><button class="btn btn-small" type="button" id="ai-export-legacy">导出旧版草稿</button></div>' : ""}
       ${
         pairMode
@@ -3049,10 +3046,8 @@ function createStudioRenderer(ctx) {
         }),
     );
     const openReply=stage.querySelector('[data-open-task-reply]');
-    if(openReply){
-      openReply.onclick=()=>openTaskReply(failedRecord.id);
-      root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),failedRecord,s.busy);
-    }
+    if(openReply && failedRecord)openReply.onclick=()=>openTaskReply(failedRecord.id);
+    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!failedRecord && failedRecord.id!==recoveryRecord.id});
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p),batches:{s,sessionGuidance,persist,execute,refresh}},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){
@@ -3507,14 +3502,11 @@ function createStudioControls(ctx) {
       model || UI().t(status.opening ? "正在解锁保存的密钥…" : "连接模型");
     const details = document.getElementById("ai-model-details");
     if (model || profileId) {
-      const limits = api.capabilities(profileId);
-      details.textContent = [
-        UI().t("上下文窗口") + " · " + (limits.manual || limits.context || UI().t("接口未提供")),
-        UI().t("推荐推理强度") + " · " + (limits.recommended || UI().t("自动（由接口决定）")),
-      ].join("　|　");
-    } else {
-      details.textContent = status.locked && status.issue ? UI().t(status.issue) : "";
-    }
+      const limits = api.capabilities(profileId), out = api.effectiveOutputLimit?.(profileId);
+      details.textContent = [UI().t("上下文窗口") + " · " + (limits.manual || limits.context || UI().t("接口未提供")),
+        UI().t("单次最大输出") + " · " + (out || UI().t("跟随接口")),
+        UI().t("推荐推理强度") + " · " + (limits.recommended || UI().t("自动（由接口决定）"))].join("　|　");
+    } else details.textContent = status.locked && status.issue ? UI().t(status.issue) : "";
     details.hidden = !details.textContent;
     // A catalog refresh or credential unlock can change the effective limit
     // without changing any of the author's reference selections.
@@ -3992,27 +3984,30 @@ function installStudio(ctx) {
     root.addEventListener("quilvori-credential-status", paintConnection);
   }
   let recovering=false;
-  async function recoverOutput(record,mode) {
+  async function recoverOutput(record,mode,options={}) {
     if(ctx.controller || recovering)throw Error('已有任务正在运行，可先打开其他栏目。');
     if(!root.NIJANModel.history().includes(record))throw Error('本次输出已无法继续补全。');
     recovering=true;
     let finishContinuation;
     try {
-      const s=data(),{task,recovery}=record,{context,creationInput}=recovery;
-      const salvage=mode==='salvage';
+      const s=data(),{task,recovery}=record,{context,creationInput}=recovery,salvage=mode==='salvage';
       let part,source=record,result;
       if(salvage) {
         part=root.NIJANCreationOutput.salvage(record);
         if(!part || recovery.salvaged)throw Error('本次输出已无法继续补全。');
         result=part.result;
       } else {
+        const useProfile=options && Object.hasOwn(options,'profileId')?options.profileId:recovery.profileId;
         const completed=await execute('继续补全剩余输出',async(signal)=>{
-          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true});
-          finishContinuation=response.finishContinuation;
-          result=response.result;
-          source=response.record;
-        },s.creationBatchId,recovery.profileId);
-        if(!completed || ctx.state!==s)return;
+          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true,profileId:useProfile});
+          finishContinuation=response.finishContinuation;result=response.result;source=response.record;
+        },s.creationBatchId,useProfile);
+        if(!completed || ctx.state!==s){
+          if(ctx.state===s && !recovery.nextId && !recovery.delivered){
+            s.recoveryRecordId=record.id;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
+          }
+          return;
+        }
       }
       const active=sessionGuard(s);
       const feedback=salvage ? root.TACreativeRecovery.rescueLabel(task,part) : UI().t('已生成草稿');
@@ -4079,8 +4074,9 @@ function installStudio(ctx) {
       }
       ctx.taskRecordId=source.id;
       status(feedback);
-      if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS)
-        s.failedRecordId=record.id;
+      if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS){
+        s.failedRecordId=record.id;s.recoveryRecordId=record.id;
+      }
       if(root.TACreationRecords.isWork(record) || root.TAStore.idKey(recovery.draftId)!==undefined)await openDraft(plan.id);
       else {
         await UI().go('studio');

@@ -165,7 +165,7 @@ test('Stage 0: thinking-model output budget floors prevent 2048 truncation acros
     const qMax = protocol === 'gemini' ? calls[0].body.generationConfig[field] : calls[0].body[field];
     const cMax = protocol === 'gemini' ? calls[1].body.generationConfig[field] : calls[1].body[field];
     assert.equal(qMax, 4096, protocol + ' questions floor');
-    assert.equal(cMax, 16384, protocol + ' create:character thinking floor');
+    assert.equal(cMax, undefined, protocol + ' create:character omits cap when left blank to follow API native max output');
   }
 
   // Claude non-long structured tasks with high thinking keep at least 4096 tokens for text beyond thinking.

@@ -1672,6 +1672,10 @@
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);
     if (root.TAI18n) root.TAI18n.localize(host);
     connection.finish();
+    if (typeof options.focus === 'string' && options.focus) {
+      const target = host.querySelector('#' + (root.CSS?.escape ? root.CSS.escape(options.focus) : options.focus));
+      if (target) { target.scrollIntoView?.({block:'center'}); target.focus?.(); }
+    }
   }
 
   function mount(registered, loaded = TAStore.load()) {

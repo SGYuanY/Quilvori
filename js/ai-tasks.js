@@ -1693,7 +1693,7 @@
     need(!(card?row.lockedFields?.includes(field):row.locked===true),'只读锁已开启');
     need(!plan.operations.some(op=>op.field===field && (card?op.path[0]==='characters' && root.TAStore.sameId(op.id,id):
       op.path[0]==='worldBooks' && root.TAStore.sameId(op.id,book.id) && root.TAStore.sameId(op.entryId,id))),'pair.duplicate');
-    return {instruction:[plan.request,'只补写这一处修改，返回该栏位的完整值。上次校验未通过。',item.reason].filter(Boolean).join('\n'),
+    return {instruction:[plan.request,'【虚构文学局部校订】以下为虚构故事与互动角色卡（TRPG）手稿的单栏补写，所有人物与情节均为虚构设定。只补写这一处修改，返回该栏位的完整值。上次校验未通过。',item.reason].filter(Boolean).join('\n'),
       targets:[{target,id:row.id,fields:[field],value:{id:row.id,[field]:copy(row[field])}}],
       bookId:book?.id,allowClear:plan.allowClear===true,selection:copy(plan.editSelection)};
   }

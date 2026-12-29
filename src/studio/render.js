@@ -170,15 +170,12 @@ function createStudioRenderer(ctx) {
     const originalText=Array.isArray(original)?original.join(s.focusField==='alternate_greetings'?'\n\n---\n\n':'，'):String(original ?? '');
     const editKey=currentItem && manualKey(s,currentItem);
     const manualText=editKey && s.manualEdits[editKey]!==undefined?s.manualEdits[editKey]:originalText;
-    const failedRecord=s.status && s.failedRecordId && root.NIJANModel.history().find(row=>row.id===s.failedRecordId);
-    const refs=s.mode==='create'?s.creationReferences:s;
-    const referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
-    const list = s.kind === "world"
-        ? (book() && book().entries) || []
-        : Object.entries(AI().CARD_FIELDS).map(([key, label]) => ({
-            id: key,
-            comment: UI().t(label),
-          }));
+    const history=root.NIJANModel.history();
+    const failedRecord=s.status && s.failedRecordId && history.find(row=>row.id===s.failedRecordId);
+    const recoveryRecord=s.status && (failedRecord?.recovery ? failedRecord :
+      s.recoveryRecordId && history.find(row=>row.id===s.recoveryRecordId && row.recovery && !row.recovery.nextId && !row.recovery.delivered));
+    const refs=s.mode==='create'?s.creationReferences:s,referenceBook=root.TAStore.byId(lib().worldBooks,refs.bookId);
+    const list=s.kind==="world"?(book()&&book().entries)||[]:Object.entries(AI().CARD_FIELDS).map(([key,label])=>({id:key,comment:UI().t(label)}));
     const checked = s.kind === "world" ? s.entries : s.cardFields;
     const selectedTargets = list.filter((item) => hasId(checked, item.id));
     const contextChips = `<div class="ws-context"><small>${UI().t('这次只改')}</small>${selectedTargets.slice(0, 6).map((item) => `<button type="button" class="ws-context-chip" data-context-remove="${esc(item.id)}" aria-label="${esc(UI().t('移出本次范围'))}: ${esc(item.comment)}"><span data-no-translate>${esc(item.comment)}</span>${root.TAWorkspace.icon('close')}</button>`).join('')}${selectedTargets.length > 6 ? `<span class="ws-context-empty">+${selectedTargets.length - 6}</span>` : ''}${!selectedTargets.length ? `<span class="ws-context-empty">${UI().t('先在左侧选择修改范围')}</span>` : ''}</div>`;
@@ -188,7 +185,7 @@ function createStudioRenderer(ctx) {
       <div class="ai-reference-grid">${choice("ai-card-pick", pairMode && s.kind === "character" ? "正在修改的角色卡" : "参考角色卡", lib().characters, refs.cardId)}${choice("ai-book-pick", pairMode && s.kind === "world" ? "正在修改的世界书" : "参考世界书", lib().worldBooks, refs.bookId)}<div class="ai-import-actions"><button type="button" class="btn btn-small" id="ai-import-card">导入角色卡文件</button><button type="button" class="btn btn-small" id="ai-import-world">导入世界书文件</button></div></div>
       ${pairMode || s.mode === "create" ? '<section class="paper qv-ref-panel" data-ref-scope-panel></section>' : !pairMode && referenceBook?.entries.length > 50 ? '<p class="help">大书按相关性提供参考，选中原文会完整发送；本次参考范围可在任务记录中查看。</p>' : ""}
       <p class="ai-task-status" role="status" id="ai-status">${esc(statusText(s))}</p>${s.sourceLocation ? `<div class="review-location-notice"><span>原文地址：${esc(s.sourceLocation.label)}</span>${s.sourceReport ? '<button type="button" class="btn btn-small" id="ai-return-review">返回检查报告</button>' : ""}</div>` : ""}
-      ${failedRecord ? `<div data-failed-recovery></div><button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}
+      ${failedRecord || recoveryRecord ? `<div data-failed-recovery></div>${failedRecord ? `<button type="button" class="btn btn-small" data-open-task-reply>${esc(UI().t("原始结果（排查用）"))}</button>` : ""}` : ""}
       ${legacyDraft() ? '<div class="row"><p class="help">上个版本的创作草稿已保留，可先导出备份。</p><button class="btn btn-small" type="button" id="ai-export-legacy">导出旧版草稿</button></div>' : ""}
       ${
         pairMode
@@ -268,10 +265,8 @@ function createStudioRenderer(ctx) {
         }),
     );
     const openReply=stage.querySelector('[data-open-task-reply]');
-    if(openReply){
-      openReply.onclick=()=>openTaskReply(failedRecord.id);
-      root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),failedRecord,s.busy);
-    }
+    if(openReply && failedRecord)openReply.onclick=()=>openTaskReply(failedRecord.id);
+    if(recoveryRecord)root.TACreativeRecovery.mountActions(stage.querySelector('[data-failed-recovery]'),recoveryRecord,s.busy,{preserved:!!failedRecord && failedRecord.id!==recoveryRecord.id});
     if(pairMode){
       root.TAPairReviewPanel.controls(stage.querySelector('[data-pair-panel]'),pairSelection,lib(),{persist:schedulePersist,refresh,request:requestPair,onSelection:p=>syncPairSelection(s,p),batches:{s,sessionGuidance,persist,execute,refresh}},s.busy);
       for(const el of stage.querySelectorAll('[data-pair-report]')){

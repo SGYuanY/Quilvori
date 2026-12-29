@@ -850,19 +850,22 @@
         fieldOf(p, '#set-connect'),
         fieldOf(p, '#set-connect')?.nextElementSibling?.matches?.('p.help') ? fieldOf(p, '#set-connect').nextElementSibling : null,
       ]);
-      const winField = fieldOf(p, '#model-window'), idleField = fieldOf(p, '#model-idle-minutes');
-      if (winField && idleField) {
+      const winField = fieldOf(p, '#model-window'), outField = fieldOf(p, '#model-max-output'), idleField = fieldOf(p, '#model-idle-minutes');
+      if (winField && outField) {
         const pair = document.createElement('div'); pair.className = 'qv-settings-grid';
-        winField.before(pair); pair.append(winField, idleField);
+        winField.before(pair); pair.append(winField, outField);
       }
       wrapCard(p, [
+        fieldOf(p, '#set-model'),
         fieldOf(p, '#model-id'),
         p.querySelector('.qv-settings-grid'),
+        p.querySelector('#model-max-output-presets'),
+        p.querySelector('#model-max-output-help'),
         p.querySelector('#model-info'),
-        p.querySelector('#model-idle-help'),
-        fieldOf(p, '#set-model'),
         fieldOf(p, '#set-reasoning'),
         p.querySelector('#model-reasoning-help'),
+        idleField,
+        p.querySelector('#model-idle-help'),
       ]);
       wrapCard(p, [fieldOf(p, '#set-ping'), fieldOf(p, '#set-test'), p.querySelector('#set-reply')]);
     }

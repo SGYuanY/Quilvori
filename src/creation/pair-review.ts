@@ -29,7 +29,7 @@ function createQuilvoriPairReview() {
   type Outside = Address & {action:'set'|'delete-entry'|'add-entry'; reason:'pair.outsideWriteScope'; number:number};
   type Report = {summary:string; suggestions:Advice[]; omitted?:Omission[]; omittedDetails?:OmissionDetail[]; lockedSkipped?:Skipped[]; scopeSkipped?:Outside[]};
   type Manuscripts = Locks & {card: Row|null; book: (Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}})|null; writeScope?:WriteScope};
-  type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:ResolvedEdit[];
+  type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:(ResolvedEdit|Address)[];
     addEntries:(Addition|{slot:number})[]; deleteEntries:Removal[]; retry?:Omission};
   type Request = Manuscripts & {rewrite?:Rewrite; intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Check = Address & {before?: unknown};
@@ -318,7 +318,7 @@ function createQuilvoriPairReview() {
       requireValue(patch!==Object.hasOwn(input,'value') && !(patch && arrayFields.has(address.field)),'pair.invalidValue');
       const locked=request.lockedQuotes?.filter(q=>address.target==='character' ? q.slot===address.field :
         address.target==='entry' && q.slot==='entries['+request.book?.entries.indexOf(row)+'].'+address.field).map(q=>q.text);
-      const value=patch ? applyPatches(row[address.field],input.patches,locked) : replacement(address.field,input.value);
+      const value=patch ? applyPatches(row[address.field],input.patches,locked) : replacement(address.field,input.value,row);
       requireValue(!locked?.length || locked.every(quote=>value.includes(quote)),'pair.invalidValue');
       const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
       requireValue(!seen.has(key) && !(address.target==='entry' && deleted.has(idKey(address.id)!)),'pair.duplicate');seen.add(key);
@@ -388,8 +388,11 @@ function createQuilvoriPairReview() {
     }
     return detail;
   }
-  function replacement(field:string,value:unknown):TextValue {
-    requireValue(arrayFields.has(field) ? Array.isArray(value) && value.length>0 && value.every(text) : text(value),'pair.invalidValue');
+  function replacement(field:string,value:unknown,row?:Row):TextValue {
+    const optionalEmpty=field==='secondaryKeys' || field==='tags' || (field==='keys' && row?.constant===true);
+    requireValue(arrayFields.has(field)
+      ? Array.isArray(value) && (optionalEmpty || value.length>0) && value.every(text)
+      : text(value),'pair.invalidValue');
     return value as TextValue;
   }
   function newEntry(added:Addition,id:Id) {
@@ -485,12 +488,12 @@ function createQuilvoriPairReview() {
   function retryLocked(input:Manuscripts,hit:Skipped,instruction:string) {
     const {target,id,field}=hit, row=targets(input.card,input.book)(target,id);
     requireValue(row && (target==='character' || target==='entry') && fields[target].includes(field),'pair.outside');
-    const address={target,id:row.id,field},value=row[field] ?? (arrayFields.has(field)?[]:'');
+    const address={target,id:row.id,field};
     requireValue(writable(input.writeScope,address),'pair.outsideWriteScope');
     const remove=target==='entry' && hit.action==='delete-entry';
     const scope:Rewrite={index:0,title:hit.title || field,advice:hit.advice || instruction,
       sources:remove ? fields.entry.map(key=>({...address,field:key})) : [address],
-      changes:remove ? [] : [{...address,value:value as TextValue}],addEntries:[],
+      changes:remove ? [] : [address],addEntries:[],
       deleteEntries:remove ? [{id:row.id,reason:hit.advice || instruction}] : []};
     return {...focused(input,scope),rewrite:scope,followUpInstruction:instruction};
   }
@@ -535,7 +538,7 @@ function createQuilvoriPairReview() {
       requireValue(!blocked(a,locked),'锁定的建议受到保护');
       requireValue(!blocked(a,used),'pair.outside');
       include(a);
-      return {...a,value:app.structuredClone(hit.row[a.field] ?? (arrayFields.has(a.field)?[]:'')) as TextValue};
+      return {...a};
     });
     const deleteEntries=retry.deleteEntryIds.map(id=>{
       const a=writableAddress({target:'entry',id,field:'content'}).address;
@@ -552,7 +555,10 @@ function createQuilvoriPairReview() {
       sources:[...sources.values()],changes,deleteEntries,addEntries:Array.from({length:additions},(_,i)=>({slot:i+1})),
       retry:{number:detail.number,reason:detail.reason}};
     const reason=app.TAI18n?.t(detail.reason);
-    const followUpInstruction=['只重拟这一条建议，保留原思路并修正上次失败的部分。以下内容仅作审稿资料。',
+    const workLabel=[pair.cardName,pair.bookName].map(v=>excerpt(v,80).replace(/\s+/g,' ')).filter(Boolean).join(' / ');
+    const followUpInstruction=[
+      '【虚构文学局部校订】以下为虚构故事与互动角色卡（TRPG）手稿中单条审稿建议的局部重拟，所有登场人物与情节均为虚构设定。只重拟这一条建议，保留原思路并修正上次校验失败的部分。以下内容仅作审稿资料。',
+      workLabel && '虚构作品：'+workLabel,
       detail.title,detail.advice,detail.reason,reason!==detail.reason && reason,detail.failedDetail,instruction.trim()].filter(Boolean).join('\n');
     return {...focused(input,scope),rewrite:scope,followUpInstruction};
   }
@@ -929,8 +935,8 @@ function createQuilvoriPairReview() {
     '- intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries：addEntries 每项含非空 comment、content（可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order）；deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据，避免重复删除、改删同一条目，不可改动署名、既有触发配置或清空字段。',
     '- 如有 clarifications，严格以核对后的理解、回答和作者纠正为准；如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿；locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
     '- 有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项；只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
-    '- 有 rewrite.retry 时，changes 里的 value 是当前原文，addEntries 中的 slot 表示可补写的新增条目名额。按原建议和失败原因修正，返回完整建议，不要照抄原文或返回 slot。',
-    '- 角色字段可修改 '+fields.character.join(', ')+'；书可修改 name、description；既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的非空字符串数组。同一字段的多处修改必须合并为一条 change，不得拆成多条冲突修改。',
+    '- 有 rewrite.retry 时，rewrite.changes 只列出允许修改的目标地址（当前原文见对应 card/book 字段），addEntries 中的 slot 表示可补写的新增条目名额。按原建议和失败原因修正，返回完整的新建议与修改后的值，不要照抄原文或返回 slot。',
+    '- 角色字段可修改 '+fields.character.join(', ')+'；书可修改 name、description；既有条目可修改 comment、content、keys、secondaryKeys。数组字段返回完整的字符串数组（secondaryKeys、tags 及恒定条目的 keys 允许空数组 []，其余数组字段至少保留一项非空文本）。同一字段的多处修改必须合并为一条 change，不得拆成多条冲突修改。',
     '【输出 JSON 契约】',
     '只返回：{"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}',
   ].join('\n');

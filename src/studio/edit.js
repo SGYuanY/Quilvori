@@ -130,9 +130,9 @@ function createStudioEdits(ctx) {
       if(prior && !root.TAPairReview.sameWriteScope(prior.writeScope,context.writeScope,previous))throw Error('pair.stale');
       if(s.writingSelections.some(row=>row.parts.length))context.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
       if(prior?.clarifications || options.clarifications)context.clarifications=options.clarifications ?? prior.clarifications;
-      if(options.retryOmitted){
-        const retry=root.TAPairReview.retryOmitted(previous,options.retryOmitted,options.followUpInstruction || '',context);
-        context={...retry,intent:prior.intent,instruction:previous.request,language:context.language};
+      if(options.retryOmitted){const {sessionMemoryDigest,authoringPresets,writingReferences,clarifications,language}=context;
+        context={...root.TAPairReview.retryOmitted(previous,options.retryOmitted,options.followUpInstruction || '',context),
+          intent:prior.intent,instruction:previous.request,language,...(sessionMemoryDigest && {sessionMemoryDigest}),...(authoringPresets && {authoringPresets}),...(writingReferences && {writingReferences}),...(clarifications && {clarifications})};
       }else if(options.unlocked){
         Object.assign(context,root.TAPairReview.retryLocked(context,options.unlocked,UI().t('只改这一项，保留其他内容。')));
       }else if(rewrite){

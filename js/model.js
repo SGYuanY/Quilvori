@@ -1626,7 +1626,9 @@
       if (root.NIJANAI.same(sources.request(selected),input.writingReferences)) writingSelections=selected;
     }
     const resume=options?.continuation,semantic=options?.semantic;
-    let instruction=resume && resume.task===task ? resume.recovery.instruction :
+    const sameResumeProfile=resume && resume.task===task &&
+      (!resume.recovery.profileId || selectedProfile.id===resume.recovery.profileId);
+    let instruction=sameResumeProfile ? resume.recovery.instruction :
       systemPrompt(root.NIJANAI.prompt(task,input),task,selectedProfile.id);
     if(resume && !semantic && !instruction.includes(fragmentRule))instruction+='\n'+fragmentRule;
     const {content,prefix}=blocks.length ? {content:[...blocks,{type:'text',text:serialized}]} : taskSegments(input,task);
@@ -1635,7 +1637,7 @@
     const messages=[{role:'system',content:instruction},{role:'user',content}];
     if (semantic?.prompt) messages.push({role:'user',content:semantic.prompt});
     else if (resume && !semantic) messages.push({role:'assistant',content:resume.output},
-      {role:'user',content:'上一条 JSON 输出被截断。紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
+      {role:'user',content:'【虚构故事手稿续写】上一条虚构文学与互动角色卡编辑任务的 JSON 输出被截断。请继续完成同一手稿编辑任务，紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
     const partialTask=task==='create:character' && input.characterPass || task==='create:world' && input.worldOutline;
     const response = await requestResult(messages,
       Object.assign({}, options, {
@@ -1751,7 +1753,8 @@
       if(error.code==='header-echo')response.record.output='';
       response.record.status =
         error.code === "needs-input" ? "needs_input" : "error";
-      response.record.error = error.message=filter.strict(error.message);
+      response.record.error = filter.strict(tr(error.message));
+      error.message = filter.strict(error.message);
       response.record.errorCode = error.code || 'invalid-output';
       retainRequest(response.record,messages,options || {},filter);
       if(!resume)await root.TACreationRecords?.save(response.record);

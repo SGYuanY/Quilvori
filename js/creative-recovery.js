@@ -120,22 +120,28 @@
     const key=task==='edit'?'recovery.changes':task==='pair-review'?'recovery.advice':task==='create:world'?'recovery.entries':'recovery.fields';
     return ui().t(key,{count:part.count,discarded:part.discarded});
   }
-  function mountActions(host,record,busy=false){
+  function mountActions(host,record,busy=false,options={}){
     const request=record?.recovery;
     if(!request || record.status!=='error')return;
     const panel=element('div'),actions=element('div');
     panel.className='stack';actions.className='row';
+    let chosenProfile;
     function action(key,mode,disabled){
       const control=button(key,async()=>{
         if(control.disabled)return;
         control.disabled=true;
-        try{await root.NIJANStudio.recoverOutput(record,mode);}
+        try{await root.NIJANStudio.recoverOutput(record,mode,mode==='continue' && chosenProfile!==undefined?{profileId:chosenProfile}:undefined);}
         catch(error){ui().toast(t(error.message),{kind:'error'});}
         finally{control.disabled=disabled || busy;}
       });
       control.disabled=disabled || busy;
       control.dataset[mode+'Output']=record.id;
       actions.append(control);
+    }
+    if(options.preserved){
+      const preserved=element('p',t('本轮续写未成功，已保留上一轮可恢复成果。可更换模型继续补全，或直接抢救已完成部分为草稿。'));
+      preserved.className='help';preserved.dataset.recoveryPreserved='';
+      panel.append(preserved);
     }
     const rescued=root.NIJANCreationOutput.salvage(record);
     if(!request.nextId && !request.delivered){
@@ -144,11 +150,22 @@
       const label=limit ? 'recovery.limit' : rescued ? 'recovery.semantic' : 'recovery.fragment';
       const note=element('p',ui().t(label,{round:limit?request.round:request.round+1,max,count:rescued?.count}));
       note.className='help';panel.append(note);
+      if(!limit && root.TAProfilePicker?.create && root.NIJANModel?.listProfiles?.().length>1){
+        const picker=root.TAProfilePicker.create({profileId:request.profileId || '',label:'续写模型',disabled:busy,
+          onChange:id=>{chosenProfile=id;}});
+        picker.dataset.recoveryModel=record.id;
+        panel.append(picker);
+      }
     }
     if(rescued && !request.salvaged){
       action('抢救已完成部分为草稿','salvage',false);
       const note=element('p',rescueLabel(record.task,rescued));
       note.className='help';panel.append(note);
+    }
+    if(actions.childElementCount && (record.errorCode==='incomplete-output' || root.TAModelProviders?.isLengthStop?.(record.stopReason))){
+      const adjust=button('调整单次最大输出',()=>ui().openSettings({focus:'model-max-output'}));
+      adjust.dataset.openOutputSettings='';
+      actions.append(adjust);
     }
     if(actions.childElementCount){panel.append(actions);host.append(panel);}
   }

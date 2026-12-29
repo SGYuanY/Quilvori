@@ -128,7 +128,7 @@ namespace TAModelProviders {
     // character guard. Keep the conservative ceiling for samples and retries.
     const windowTokens=contextWindow || (scoped ? Math.min(32768,8192+reservedTokens) : outputCapOmitted ? 131072 : null);
     const remainingTokens=windowTokens===null ? null : windowTokens-totalTokens;
-    const uncertainCap=outputCapOmitted && uncertainWindow && (scoped || !positive(capabilities.maxTokens));
+    const uncertainCap=outputCapOmitted && uncertainWindow && scoped;
     const fits=(remainingTokens===null || remainingTokens>=0) && !uncertainCap;
     const status=fits ? (uncertainWindow?'uncertain':'ok') :
       !outputCapOmitted && task.startsWith('world-blueprint:')?'shrink':'pause';

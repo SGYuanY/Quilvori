@@ -496,10 +496,15 @@ namespace TAModelProviders {
   ];
   const implicitLimit=(floor:number,windowSize:number)=>
     windowSize ? Math.min(floor,Math.max(1024,Math.floor(windowSize/2))) : floor;
-  function structuredFloor(task:string, effort:string, outputLimit:number, windowSize:number):number {
+  function structuredFloor(task:string, effort:string, outputLimit:number, windowSize:number, protocol?:WireProtocol):number {
     if (!task || task==='test' || task==='playtest') return 0;
     const long=isLongTask(task);
     if (long && outputLimit>0) return outputLimit;
+    if (long && protocol!=='anthropic') {
+      // Honor "leave blank to use the API limit" on protocols where max output
+      // is optional; only guard small (<32K) known context windows.
+      return windowSize>0 && windowSize<32768 ? Math.max(1024,Math.floor(windowSize/2)) : 0;
+    }
     const thinking=effort!=='none';
     const floor=task==='create:character' || task==='create:world' || task==='pair-review' || task==='extract:lore'
       ? (thinking ? 16384 : 8192)
@@ -521,7 +526,7 @@ namespace TAModelProviders {
                                 record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false,
                                 windowSize=config.contextWindow || 0):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task);
-    const limit=structuredFloor(record.task,effort,outputLimit,windowSize);
+    const limit=structuredFloor(record.task,effort,outputLimit,windowSize,protocol);
     const maxField=outputLimitField(protocol,config);
     const playtest=record.task==='playtest';
     const plan=cachePlan(messages,protocol,config,record,prefix,continuation);

@@ -672,12 +672,17 @@ var TAModelProviders;
         { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
     ];
     const implicitLimit = (floor, windowSize) => windowSize ? Math.min(floor, Math.max(1024, Math.floor(windowSize / 2))) : floor;
-    function structuredFloor(task, effort, outputLimit, windowSize) {
+    function structuredFloor(task, effort, outputLimit, windowSize, protocol) {
         if (!task || task === 'test' || task === 'playtest')
             return 0;
         const long = isLongTask(task);
         if (long && outputLimit > 0)
             return outputLimit;
+        if (long && protocol !== 'anthropic') {
+            // Honor "leave blank to use the API limit" on protocols where max output
+            // is optional; only guard small (<32K) known context windows.
+            return windowSize > 0 && windowSize < 32768 ? Math.max(1024, Math.floor(windowSize / 2)) : 0;
+        }
         const thinking = effort !== 'none';
         const floor = task === 'create:character' || task === 'create:world' || task === 'pair-review' || task === 'extract:lore'
             ? (thinking ? 16384 : 8192)
@@ -702,7 +707,7 @@ var TAModelProviders;
     TAModelProviders.outputLimitField = outputLimitField;
     function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0) {
         const effort = record.reasoningEffort, long = isLongTask(record.task);
-        const limit = structuredFloor(record.task, effort, outputLimit, windowSize);
+        const limit = structuredFloor(record.task, effort, outputLimit, windowSize, protocol);
         const maxField = outputLimitField(protocol, config);
         const playtest = record.task === 'playtest';
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
@@ -1621,7 +1626,7 @@ var TAModelProviders;
         // character guard. Keep the conservative ceiling for samples and retries.
         const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : outputCapOmitted ? 131072 : null);
         const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
-        const uncertainCap = outputCapOmitted && uncertainWindow && (scoped || !positive(capabilities.maxTokens));
+        const uncertainCap = outputCapOmitted && uncertainWindow && scoped;
         const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
         const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
             !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';
@@ -1661,6 +1666,11 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['预计可容纳本次请求和回复。','The request and reply should fit.','リクエストと応答は収まる見込みです。','По оценке, запрос и ответ поместятся.','요청과 응답이 들어갈 것으로 예상됩니다.','คาดว่าพื้นที่พอสำหรับคำขอและคำตอบ'],
     ['单次最大输出（手动，token）','Maximum output per request (manual, tokens)','1 回の最大出力（手動、トークン）','Максимальный вывод за запрос (вручную, токены)','요청당 최대 출력 (수동, 토큰)','ผลลัพธ์สูงสุดต่อคำขอ (กำหนดเองเป็นโทเค็น)'],
     ['留空跟随接口','Leave blank to use the API limit','空欄なら API の上限を使用','Оставьте пустым для лимита API','비워 두면 API 한도 사용','เว้นว่างเพื่อใช้ขีดจำกัดของ API'],
+    ['单次最大输出','Max output','1 回の最大出力','Макс. вывод','최대 출력','ผลลัพธ์สูงสุด'],
+    ['跟随接口','Use API default','API に従う','По API','API 기본값','ตามค่าของ API'],
+    ['快捷填入单次最大输出','Quick presets for maximum output','最大出力のクイック設定','Быстрый выбор лимита вывода','최대 출력 빠른 설정','ค่าตั้งล่วงหน้าสำหรับผลลัพธ์สูงสุด'],
+    ['调整单次最大输出','Adjust max output','最大出力を調整','Настроить лимит вывода','최대 출력 조정','ปรับขีดจำกัดผลลัพธ์สูงสุด'],
+    ['留空时由模型接口按原生上限输出；遇到截断可手动设为 32768 / 65536 或点下方快捷值。','Leave blank to use the model’s native limit. If replies get cut off, set 32768 / 65536 or pick a preset below.','空欄時はモデルの既定上限で出力します。途切れる場合は 32768 / 65536 を入力するか下のボタンを選んでください。','Оставьте пустым для лимита модели по умолчанию. При обрыве укажите 32768 / 65536 или выберите значение ниже.','비워 두면 모델 기본 상한으로 출력합니다. 잘릴 때는 32768 / 65536을 입력하거나 아래 버튼을 선택하세요.','เว้นว่างเพื่อใช้ขีดจำกัดเดิมของโมเดล หากคำตอบถูกตัดให้ตั้งค่า 32768 / 65536 หรือเลือกค่าด่วนด้านล่าง'],
     ['本次模型','Model for this request','今回のモデル','Модель для этого запроса','이번 요청의 모델','โมเดลสำหรับคำขอนี้'],
     ['跟随全局配置','Use global profile','全体設定に従う','Использовать глобальный профиль','전역 설정 사용','ใช้โปรไฟล์ส่วนกลาง'],
     ['未就绪','Not ready','未設定','Не настроено','준비 안 됨','ยังไม่พร้อม'],
@@ -1815,7 +1825,16 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
       <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
       <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label>
-      <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}"></label><p id="model-info" class="help"></p>
+      <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}" aria-describedby="model-max-output-help"></label>
+      <div id="model-max-output-presets" class="row" role="group" aria-label="${label('快捷填入单次最大输出')}">
+        <button type="button" class="btn btn-small" data-output-preset="">${label('跟随接口')}</button>
+        <button type="button" class="btn btn-small" data-output-preset="16384" data-no-translate>16384</button>
+        <button type="button" class="btn btn-small" data-output-preset="32768" data-no-translate>32768</button>
+        <button type="button" class="btn btn-small" data-output-preset="65536" data-no-translate>65536</button>
+        <button type="button" class="btn btn-small" data-output-preset="131072" data-no-translate>131072</button>
+      </div>
+      <p id="model-max-output-help" class="help">${label('留空时由模型接口按原生上限输出；遇到截断可手动设为 32768 / 65536 或点下方快捷值。')}</p>
+      <p id="model-info" class="help"></p>
       <label class="field"><span class="field-label">${label('空闲等待（分钟）')}</span><input id="model-idle-minutes" type="number" min="1" max="60" step="1" aria-describedby="model-idle-help"></label>
       <p id="model-idle-help" class="help">${label('默认 5 分钟。每次收到接口数据都会重新计时，长时间静默的模型可延长等待。')}</p>
       <label class="field" hidden><span class="field-label">${label('搜索模型 ID（最多显示 300 个匹配项）')}</span><input id="model-filter" type="search" autocomplete="off" data-no-translate></label>
@@ -1950,6 +1969,15 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     }
     windowInput.value = model.contextWindow || '';
     outputInput.value = model.maxOutputTokens || '';
+    const paintOutputPresets = () => {
+      const current = outputInput.value.trim();
+      for (const btn of host.querySelectorAll('[data-output-preset]')) {
+        const active = btn.dataset.outputPreset === current;
+        btn.setAttribute('aria-pressed', String(active));
+        btn.classList.toggle('btn-primary', active);
+      }
+    };
+    paintOutputPresets();
     const idleInput = host.querySelector('#model-idle-minutes');
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
@@ -2151,6 +2179,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         const saved=saveModel(patch);
         windowInput.value=saved.contextWindow || '';
         outputInput.value=saved.maxOutputTokens || '';
+        paintOutputPresets();
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
@@ -2195,14 +2224,18 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
     windowInput.oninput=scheduleSettings;
     // Do not replace a partially typed number with 1024 while the author pauses.
-    outputInput.oninput=()=>{if(outputInput.validity.valid)scheduleSettings();};
-    outputInput.onchange=guardedFlush;
+    outputInput.oninput=()=>{paintOutputPresets();if(outputInput.validity.valid)scheduleSettings();};
+    outputInput.onchange=()=>{paintOutputPresets();guardedFlush();};
+    for (const btn of host.querySelectorAll('[data-output-preset]')) {
+      btn.onclick = () => { outputInput.value = btn.dataset.outputPreset; paintOutputPresets(); guardedFlush(); };
+    }
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
       windowInput.value = outputInput.value = '';
+      paintOutputPresets();
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=outputInput.value=''; scheduleTarget(); };
+    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintOutputPresets(); scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();

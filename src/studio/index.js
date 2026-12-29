@@ -25,14 +25,11 @@ function createStudioControls(ctx) {
       model || UI().t(status.opening ? "正在解锁保存的密钥…" : "连接模型");
     const details = document.getElementById("ai-model-details");
     if (model || profileId) {
-      const limits = api.capabilities(profileId);
-      details.textContent = [
-        UI().t("上下文窗口") + " · " + (limits.manual || limits.context || UI().t("接口未提供")),
-        UI().t("推荐推理强度") + " · " + (limits.recommended || UI().t("自动（由接口决定）")),
-      ].join("　|　");
-    } else {
-      details.textContent = status.locked && status.issue ? UI().t(status.issue) : "";
-    }
+      const limits = api.capabilities(profileId), out = api.effectiveOutputLimit?.(profileId);
+      details.textContent = [UI().t("上下文窗口") + " · " + (limits.manual || limits.context || UI().t("接口未提供")),
+        UI().t("单次最大输出") + " · " + (out || UI().t("跟随接口")),
+        UI().t("推荐推理强度") + " · " + (limits.recommended || UI().t("自动（由接口决定）"))].join("　|　");
+    } else details.textContent = status.locked && status.issue ? UI().t(status.issue) : "";
     details.hidden = !details.textContent;
     // A catalog refresh or credential unlock can change the effective limit
     // without changing any of the author's reference selections.
@@ -510,27 +507,30 @@ function installStudio(ctx) {
     root.addEventListener("quilvori-credential-status", paintConnection);
   }
   let recovering=false;
-  async function recoverOutput(record,mode) {
+  async function recoverOutput(record,mode,options={}) {
     if(ctx.controller || recovering)throw Error('已有任务正在运行，可先打开其他栏目。');
     if(!root.NIJANModel.history().includes(record))throw Error('本次输出已无法继续补全。');
     recovering=true;
     let finishContinuation;
     try {
-      const s=data(),{task,recovery}=record,{context,creationInput}=recovery;
-      const salvage=mode==='salvage';
+      const s=data(),{task,recovery}=record,{context,creationInput}=recovery,salvage=mode==='salvage';
       let part,source=record,result;
       if(salvage) {
         part=root.NIJANCreationOutput.salvage(record);
         if(!part || recovery.salvaged)throw Error('本次输出已无法继续补全。');
         result=part.result;
       } else {
+        const useProfile=options && Object.hasOwn(options,'profileId')?options.profileId:recovery.profileId;
         const completed=await execute('继续补全剩余输出',async(signal)=>{
-          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true});
-          finishContinuation=response.finishContinuation;
-          result=response.result;
-          source=response.record;
-        },s.creationBatchId,recovery.profileId);
-        if(!completed || ctx.state!==s)return;
+          const response=await root.NIJANModel.continueOutput(record,{signal,deferDelivery:true,profileId:useProfile});
+          finishContinuation=response.finishContinuation;result=response.result;source=response.record;
+        },s.creationBatchId,useProfile);
+        if(!completed || ctx.state!==s){
+          if(ctx.state===s && !recovery.nextId && !recovery.delivered){
+            s.recoveryRecordId=record.id;if(!s.failedRecordId)s.failedRecordId=record.id;persist();refresh();
+          }
+          return;
+        }
       }
       const active=sessionGuard(s);
       const feedback=salvage ? root.TACreativeRecovery.rescueLabel(task,part) : UI().t('已生成草稿');
@@ -597,8 +597,9 @@ function installStudio(ctx) {
       }
       ctx.taskRecordId=source.id;
       status(feedback);
-      if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS)
-        s.failedRecordId=record.id;
+      if(salvage && !recovery.nextId && !recovery.delivered && recovery.round<root.NIJANModel.MAX_CONTINUATION_ROUNDS){
+        s.failedRecordId=record.id;s.recoveryRecordId=record.id;
+      }
       if(root.TACreationRecords.isWork(record) || root.TAStore.idKey(recovery.draftId)!==undefined)await openDraft(plan.id);
       else {
         await UI().go('studio');
