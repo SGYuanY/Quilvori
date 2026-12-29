@@ -854,7 +854,7 @@
       return raw;
     }catch{return prior;}
   }
-  function writeReceipt(pointer,s,{pendingSlot,pending,prior}={}){
+  function writeReceipt(pointer,s,{pendingSlot,pending}={}){
     const receipts={};
     for(const key of slots){
       const row=s[key],saving=key===pendingSlot && pending;
@@ -862,7 +862,7 @@
       receipts[key]={id:row.id,stamp:row.stamp ?? null,libraryIdentity:owner()};
       if(saving)receipts[key].pending=pending;
     }
-    return storeReceipts(pointer,receipts,prior);
+    return storeReceipts(pointer,receipts);
   }
   function rememberId(pointer,id){
     try{localStorage.setItem(pointer,String(id));}catch{/* The tab receipt works independently. */}
@@ -878,22 +878,35 @@
     if(meta.conflict || !current() || !inLibrary(s))return false;
     // A reload can land after IDB commits but before its completion callback.
     // Only this tab's serialized workbench saves may register an intent.
-    const digest=active() && sessionDigest(payload);
-    const prior=digest && writeReceipt(pointer,s,{pendingSlot:slot(s),pending:{expected:meta.stamp ?? null,digest}});
-    const discard=()=>{
-      if(prior && active() && ownerId===owner())writeReceipt(pointer,s,{prior});
+    const slotKey=slot(s),id=meta.id,digest=active() && sessionDigest(payload);
+    const pending=digest && {expected:meta.stamp ?? null,digest};
+    if(pending)writeReceipt(pointer,s,{pendingSlot:slotKey,pending});
+    // A mode switch can leave this slot in the background. Only settle the
+    // original intent, preserving newer writes and the other slot verbatim.
+    const settlePending=stamp=>{
+      if(!pending)return;
+      try{
+        const raw=sessionStorage.getItem(pointer);
+        const receipts=JSON.parse(raw),row=receipts?.[slotKey];
+        if(!row || row.libraryIdentity!==ownerId || !same(row.id,id) ||
+            row.pending?.expected!==pending.expected || row.pending?.digest!==pending.digest)return;
+        if(stamp)row.stamp=stamp;
+        delete row.pending;
+        if(!row.stamp)delete receipts[slotKey];
+        storeReceipts(pointer,receipts,raw);
+      }catch{/* A tab receipt may be unavailable. */}
     };
     try{
       const saved=await core().save(payload,meta.stamp);
-      if(!current()){discard();return false;}
+      if(!current()){settlePending();return false;}
       meta.stamp=meta.updatedAt=saved.updatedAt;
       if(active()){
         remember(pointer,s,meta);
         ctx.historyPanel?.refresh(meta);
-      }
+      }else if(ctx.state===s && s[slotKey]===meta && inLibrary(s))settlePending(saved.updatedAt);
       return true;
     }catch(error){
-      discard();
+      settlePending();
       if(current())onError(error);
       return false;
     }

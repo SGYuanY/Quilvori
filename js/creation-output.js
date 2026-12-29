@@ -638,8 +638,30 @@
     result.changes=[...grouped.values()];
     return result;
   }
+  function repeatedAdvice(base,item,context){
+    const candidates=base.suggestions.filter(s=>s.title===item.title && s.advice===item.advice);
+    if(!candidates.length)return false;
+    // Resolve citations against the manuscript before comparing them. Invalid items
+    // must reach the full report so that their original omission details survive.
+    let checked;
+    try{checked=root.NIJANAI.validate('pair-review',{summary:base.summary,suggestions:[item]},context);}
+    catch(error){
+      if(error.code!=='pair-validation' || error.message==='pair.adviceOnly')throw error;
+      return false;
+    }
+    if(checked.suggestions.length!==1 || checked.omitted?.length || checked.lockedSkipped?.length || checked.scopeSkipped?.length)return false;
+    const {sources}=checked.suggestions[0];
+    return candidates.some(s=>s.sources.length===sources.length && sources.every((source,i)=>{
+      const saved=s.sources[i];
+      return saved.target===source.target && root.TAStore.sameId(saved.id,source.id) &&
+        saved.field===source.field && saved.quote===source.quote;
+    }));
+  }
   function mergeSuggestions(base,delta,context){
     if(!Array.isArray(delta.suggestions))fail('pair.invalid');
+    const validate=suggestions=>root.NIJANAI.validate('pair-review',{...delta,summary:base.summary,suggestions},context);
+    // Reject multi-item rewrites before filtering can hide the extra suggestions.
+    if(context.rewrite && delta.suggestions.length>1)return validate(delta.suggestions);
     const fields=new Set(),edited=new Set(),deleted=new Set(),added=new Set();
     const additionKey=e=>JSON.stringify([e?.comment,e?.content]);
     for(const item of base.suggestions){
@@ -665,7 +687,7 @@
         fresh[key]=item[key].filter(keep);
       }
       if(!fresh.changes?.length && !fresh.addEntries?.length && !fresh.deleteEntries?.length &&
-        (hadEdits || base.suggestions.some(s=>s.title===item.title && s.advice===item.advice && root.TAStore.sameValue(s.sources,item.sources))))continue;
+        (hadEdits || repeatedAdvice(base,fresh,context)))continue;
       if(context.rewrite && delta.suggestions.length===1){
         // A single-suggestion rewrite must remain a single validated suggestion.
         const first=suggestions[0], combined={...first};
@@ -679,7 +701,7 @@
         suggestions[0]=combined;
       }else suggestions.push(fresh);
     }
-    return root.NIJANAI.validate('pair-review',{...delta,summary:base.summary,suggestions},context);
+    return validate(suggestions);
   }
   // A recovered revision may open as a separate draft. Check its protected
   // contents here as well as at delivery, where a previous plan may be absent.

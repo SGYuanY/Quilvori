@@ -432,6 +432,87 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       assert.deepEqual(JSON.parse(fresh.messages[1].content).rewrite.changes, [{target: 'character', id: 0, field: 'description'}]);
     }
 
+    // R11: an untouched retry follows the panel. An explicit choice (even '') belongs to this omission.
+    const mainModel = '[data-pair-panel] [data-studio-request] select';
+    const retryModel = '[data-pair-retry-model="2"] select', retryNote = '[data-pair-retry-note="2"]';
+    for (const [from, to, override] of [
+      ['', backupId], [backupId, ''], [primaryId, backupId], [backupId, primaryId],
+      [primaryId, '', backupId], [primaryId, backupId, ''],
+    ]) {
+      await select(mainModel, from);
+      await send('[data-pair-action=revise]', omit(description));
+      await click('[data-pair-omitted] > summary');
+      await click('[data-pair-retry-options="2"] > summary');
+      await wait(s => !!document.querySelector(s), 'opened retry model', retryModel);
+      assert.equal(await selection(retryModel), from);
+      if (override !== undefined) await select(retryModel, override);
+      await input(retryNote, 'Review only the portrait.');
+      await select(mainModel, to);
+      const expected = override ?? to, backup = expected === backupId;
+      assert.equal(await selection(retryModel), expected, 'retry recipient after changing the main model');
+      assert.equal(await selection(retryNote), 'Review only the portrait.');
+      assert.equal(await run(() => document.querySelector('[data-pair-retry-options="2"]').open), true);
+      if (override === backupId) {
+        // Remove the target from the live menu without rebuilding the report or destroying the draft.
+        const before = requests.length;
+        const missing = await run(async (id, selector) => {
+          const list = NIJANModel.listProfiles;
+          try {
+            NIJANModel.listProfiles = () => list().filter(row => row.id !== id);
+            NIJANStudio.paintConnection();
+            const option = document.querySelector(selector).selectedOptions[0];
+            await document.querySelector('[data-pair-retry-send="2"]').onclick();
+            return [option.value, option.disabled, [...document.querySelectorAll('.toast-message')]
+              .some(el => el.textContent.includes('配置已不存在'))];
+          } finally {
+            NIJANModel.listProfiles = list;
+            NIJANStudio.paintConnection();
+          }
+        }, backupId, retryModel);
+        assert.deepEqual(missing, [backupId, true, true]);
+        assert.equal(requests.length, before);
+        assert.equal(await run(s => document.querySelector(s).selectedOptions[0].disabled, retryModel), false);
+      }
+      const button = to === '' ? '[data-pair-retry-omitted="2"]' : '[data-pair-retry-send="2"]';
+      const wire = await send(button, {summary: 'Portrait', suggestions: [description]});
+      assert.equal(wire.model, backup ? 'writer-backup' : 'writer-primary');
+      assert.equal(paths.at(-1), backup ? '/v1/other/chat/completions' : '/v1/chat/completions');
+      assert.match(JSON.parse(wire.messages[1].content).followUpInstruction, /Review only the portrait/);
+      assert.equal(await run(() => NIJANModel.profiles().find(p => p.active).id), primaryId);
+    }
+    await select(mainModel, '');
+    console.log('R11: six retry routes matched their visible profiles and notes. Missing target refused without a request.');
+
+    // R11: numeric manuscript ID, string citation ID. Six dropped repeats must survive a real reload.
+    const advice = {...description, sources: [{...description.sources[0], id: '0'}], changes: []};
+    const prefix = '{"summary":"Review","suggestions":[' + JSON.stringify(advice) + ',{"title":"Cut';
+    const resume = '[data-failed-recovery] [data-continue-output]';
+    responses.push(chat(prefix, 'length'));
+    await click('[data-pair-action=advice]');
+    await wait(s => !NIJANStudio.running() && !!document.querySelector(s), 'advice truncated', resume);
+    const adviceId = await run(s => document.querySelector(s).dataset.continueOutput, resume);
+    for (let i = 0; i < 6; i++) {
+      const before = requests.length;
+      responses.push(sseDrop(prefix));
+      await click(resume);
+      await poll(() => requests.length === before + 1, 'repeated advice sent');
+      await wait(() => !NIJANStudio.running(), 'repeated advice interrupted');
+      assert.equal(await run(() => NIJANModel.history().at(-1).output), prefix);
+    }
+    await reload();
+    await wait(s => !!document.querySelector(s), 'advice recovery restored', resume);
+    assert.deepEqual(await run((s, id) => {
+      const go = document.querySelector(s), row = NIJANModel.history().find(r => r.id === id);
+      return [go.dataset.continueOutput, go.disabled, row.recovery.round, !!row.recovery.nextId,
+        NIJANCreationOutput.salvage(row).count];
+    }, resume, adviceId), [adviceId, false, 0, false, 1]);
+    const beforeSalvage = requests.length;
+    await click('[data-failed-recovery] [data-salvage-output]');
+    await wait(() => !NIJANStudio.running() && !!document.querySelector('[data-pair-advice]'), 'advice salvaged');
+    assert.equal(await run(() => document.querySelectorAll('[data-pair-advice]').length), 1);
+    assert.equal(requests.length, beforeSalvage);
+    console.log('R11: six mixed-ID drops, reload at round 0, continuation enabled and one offline suggestion.');
+
     // 4. Constant entry keys: [] manual preview edit succeeds while constant, and toggling constant off blocks atomic commit.
     await run(async () => {
       const lib = structuredClone(TAUI.state.lib);

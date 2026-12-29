@@ -1336,6 +1336,18 @@
     const keys=Object.keys(a);
     return keys.length===Object.keys(b).length && keys.every(k=>Object.hasOwn(b,k) && sameJsonValue(a[k],b[k]));
   }
+  function continuationContent(task,text) {
+    const doc=JSON.parse(text);
+    if(task!=='edit')return doc;
+    // Validation permits separate changes to different fields of one target.
+    // Compare both sides in the same groups without altering the saved response.
+    const groups=Object.create(null),idKey=root.TAStore?.idKey ?? String;
+    for(const {target,id,fields} of doc.changes){
+      const key=JSON.stringify([target,idKey(id)]);
+      Object.assign(groups[key] ??= Object.create(null),fields);
+    }
+    return groups;
+  }
   function retainRequest(record, messages, options, filter) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:') && !blueprintTask(record.task)) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
@@ -1397,7 +1409,7 @@
         if(options.interrupted){
           const baseText=continuedOutput(record.task,base,filter);
           const same=root.TAStore?.sameValue ?? sameJsonValue;
-          if(!prefix.payload || same(JSON.parse(nextText),JSON.parse(baseText)))return;
+          if(!prefix.payload || same(continuationContent(record.task,nextText),continuationContent(record.task,baseText)))return;
         }
         record.output=nextText;
         record.errorCode='incomplete-output';

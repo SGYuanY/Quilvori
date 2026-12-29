@@ -629,6 +629,102 @@ test('R8: interrupted world, edit and review continuations compare only the save
   }
 });
 
+async function repeatPrefix({model, queue, last, env, calls}, task, input, prefixes, count, finish) {
+  const before = calls.length;
+  queue.push(chat(prefixes[0], 'length'));
+  await assert.rejects(model.runTask(task, input), {code: 'incomplete-output'});
+  const anchor = last();
+  for (let i = 0; i < 6; i++) {
+    queue.push(streamDrop(cardFrames.chat(prefixes[i % prefixes.length])));
+    await assert.rejects(model.continueOutput(anchor), interrupted);
+    assert.equal(anchor.recovery.nextId, undefined);
+    assert.equal(anchor.recovery.round, 0);
+    assert.equal(last().recovery, undefined);
+    assert.equal(env.NIJANCreationOutput.salvage(anchor).count, count);
+  }
+  queue.push(chat(finish));
+  const {result} = await model.continueOutput(anchor);
+  assert.equal(calls.length - before, 8);
+  return plain(result);
+}
+
+test('R11: repeated advice citations use the manuscript ID and never consume an interrupted round', async () => {
+  const fx = fixture();
+  for (const id of [0, '0', 37, '37']) {
+    const other = typeof id === 'string' ? Number(id) : String(id);
+    const card = {id, name: 'Sam', description: 'A keeper.'};
+    const book = {id, name: 'Bay', description: 'A port.', entries: [{id, content: 'At dusk.', keys: ['dusk']}]};
+    const input = {...fx.pair.manuscripts(card, book), intent: 'advice', instruction: 'Review'};
+    for (const [target, field, quote] of [
+      ['character', 'description', 'keeper'], ['book', 'description', 'port'],
+      ['entry', 'content', 'dusk'], ['entry', 'keys', 'dusk'],
+    ]) {
+      const citation = {target, id: other, field, quote};
+      const advice = sources => ({title: 'Watch', advice: 'Expand.', sources, changes: []});
+      const prefix = source => '{"summary":"Review","suggestions":[' + JSON.stringify(advice([source])) + ',{"title":"Cut';
+      const next = {...citation, quote: quote.slice(1)};
+      const result = await repeatPrefix(fx, 'pair-review', input, [prefix(citation), prefix({...citation, extra: true})],
+        1, {summary: 'More', suggestions: [advice([next])]});
+      assert.deepEqual(result.suggestions, [advice([{...citation, id}]), advice([{...next, id}])]);
+    }
+  }
+});
+
+test('R11: advice deduplication preserves source order, different fields and validation diagnostics', () => {
+  const {env, pair, ai} = fixture();
+  const input = {...pair.manuscripts({id: 0, description: 'A keeper.', scenario: 'A keeper.'}, null), intent: 'advice'};
+  const a = {target: 'character', id: 0, field: 'description', quote: 'keeper'}, b = {...a, field: 'scenario'};
+  const advice = {title: 'Watch', advice: 'Expand.', sources: [a, b], changes: []};
+  const base = ai.validate('pair-review', {summary: 'Review', suggestions: [advice]}, input);
+  const merge = (suggestions, context = input) =>
+    env.NIJANCreationOutput.mergeContinued('pair-review', base, {summary: 'More', suggestions}, context);
+  const reversed = {...advice, sources: [b, a]}, changed = {...advice, sources: [a, a]};
+  assert.deepEqual(plain(merge([reversed, changed]).suggestions), [advice, reversed, changed]);
+  assert.throws(() => merge([{...advice, operations: [{field: 'description'}]}]), /pair\.adviceOnly/);
+  assert.throws(() => merge([{...advice, changes: [{...a, value: 'New'}]}]), /pair\.adviceOnly/);
+  const invalid = merge([{...advice, sources: [{...a, quote: 'Missing'}, b]}]);
+  assert.deepEqual(plain(invalid.omitted), [{number: 2, reason: 'pair.badQuote'}]);
+  const rewrite = {sources: [a, b], changes: [], addEntries: [], deleteEntries: []};
+  assert.throws(() => merge([advice, advice], {...input, rewrite}), /pair\.invalid/);
+});
+
+test('R11: split, reversed and grouped edits for one target do not spend interrupted rounds', async () => {
+  const fx = fixture();
+  const input = {instruction: 'Polish', targets: [{target: 'character', id: 0,
+    fields: ['description', 'scenario', 'personality'], value: {description: 'Keeper', scenario: 'Day', personality: 'Kind'}}]};
+  const change = (id, fields) => ({target: 'character', id, fields});
+  const a = change(0, {description: 'Watchman'}), b = change('0', {scenario: 'Dusk'});
+  const grouped = change('0', {...a.fields, ...b.fields}), next = change(0, {personality: 'Calm'});
+  const cut = list => '{"changes":' + JSON.stringify(list).slice(0, -1) + ',{"target":"Cut';
+  for (const first of [[a, b], [b, a], [grouped]]) {
+    const result = await repeatPrefix(fx, 'edit', input, [cut(first), cut([b, a]), cut([grouped])],
+      first.length, {changes: [next]});
+    assert.deepEqual(result.changes, [change(0, {...grouped.fields, ...next.fields})]);
+  }
+  assert.throws(() => fx.env.NIJANCreationOutput.mergeContinued('edit', {changes: [a]},
+    {changes: [b, change(0, {scenario: 'Night'})]}, input), /同一个栏位出现了多份修改/);
+});
+
+test('R11: comparing grouped edits still detects a change in the order of field values', async () => {
+  const {model, queue, last, env} = fixture();
+  const input = {instruction: 'Update', targets: [{target: 'entry', id: 0, fields: ['keys'], value: {keys: ['old']}}]};
+  const cut = '{"changes":[{"target":"entry","id":"0","fields":{"keys":["a","b"]}},{"target":"Cut';
+  queue.push(chat(cut, 'length'));
+  await assert.rejects(model.runTask('edit', input), {code: 'incomplete-output'});
+  const anchor = last(), output = env.NIJANCreationOutput;
+  // The merger normally keeps saved fields. Exercise comparison of the validated result independently.
+  env.NIJANCreationOutput = {...output, mergeContinued(...args) {
+    const result = output.mergeContinued(...args);
+    result.changes[0].fields.keys.reverse();
+    return result;
+  }};
+  queue.push(streamDrop(cardFrames.chat(cut)));
+  await assert.rejects(model.continueOutput(anchor), interrupted);
+  assert.equal(anchor.recovery.nextId, last().id);
+  assert.equal(last().recovery.round, 1);
+  assert.deepEqual(JSON.parse(last().output).changes[0].fields.keys, ['b', 'a']);
+});
+
 test('R8: missing explicit profiles never read, edit, or contact the active profile', async () => {
   const row = id => ({id, name: id, models: [id + '-known'], config: {
     protocol: 'chat', providerId: 'custom', baseUrl: 'https://fixture.invalid/' + id, model: id, key: 'fixture-only',

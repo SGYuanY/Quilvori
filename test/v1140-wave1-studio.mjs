@@ -234,6 +234,73 @@ test('R9 replacing the library invalidates a matching pending write even with id
   assert.equal(receipt,undefined);
 });
 
+for(const mode of ['context','playtest','create']){
+  test('R11 a pending refinement settles in its original slot after switching to '+mode,async()=>{
+    for(const outcome of ['conflict','reject','commit','first-reject']){
+      const {env,studio,db,ui,api,sessionStorage,localStorage}=fixture(),s=studio.data();
+      s.mode='create';studio.ensureProject(s);s.brief='世界书';await studio.persist();
+      s.mode='pair';studio.currentPair(s);const meta=studio.ensureProject(s);
+      if(outcome!=='first-reject'){s.pairSelection.note='初稿';await studio.persist();}
+      const receipts=()=>JSON.parse(sessionStorage.getItem(pointer)),before=receipts();
+      const started=Promise.withResolvers(),gate=Promise.withResolvers(),write=db.saveCreationSession;
+      db.saveCreationSession=async(row,stamp)=>{
+        started.resolve();await gate.promise;
+        if(outcome==='conflict')await write({...row,brief:'另一窗口',drafts:{...row.drafts,
+          pairSelection:{...row.drafts.pairSelection,note:'另一窗口'}}},stamp);
+        if(outcome.endsWith('reject'))throw Error('transaction aborted');
+        return write(row,stamp);
+      };
+      s.pairSelection.note='本地修改';
+      const saving=studio.persist();await started.promise;
+      assert.ok(receipts().refineProject.pending);
+      // Switch the active view without queuing a second write that could mask a stale receipt.
+      s.mode=mode;localStorage.setItem(pointer,s.project.id);
+      const form=JSON.parse(sessionStorage.getItem(windowKey));
+      sessionStorage.setItem(windowKey,JSON.stringify({...form,mode}));
+      gate.resolve();assert.equal(await saving,outcome==='commit');
+      db.saveCreationSession=write;
+      const row=await api.get(meta.id),after=receipts();
+      assert.equal(localStorage.getItem(pointer),s.project.id);
+      assert.deepEqual(after.project,before.project);
+      assert.deepEqual(after.refineProject,outcome==='commit'?
+        {...before.refineProject,stamp:row.updatedAt}:before.refineProject);
+      assert.equal(row?.brief,({conflict:'另一窗口',reject:'初稿',commit:'本地修改'})[outcome]);
+      studio.ctx.state=null;await env.NIJANStudio.migrateSessionDrafts(ui.state.lib);
+      const restored=studio.data();restored.mode='pair';studio.currentPair(restored);
+      assert.equal(restored.pairSelection.note,'本地修改');
+      assert.equal(!!restored.refineProject.conflict,outcome==='conflict');
+      assert.equal(restored.refineProject.stamp,after.refineProject?.stamp ?? null);
+      assert.deepEqual(receipts(),after);
+      assert.deepEqual(await api.get(meta.id),row);
+    }
+  });
+}
+
+test('R11 a late save only settles its own intent, even when the active slot or history epoch changed',async()=>{
+  for(const changed of ['project','owner','id','digest','expected','epoch']){
+    const {studio,api,sessionStorage}=fixture(),s=studio.data();
+    s.mode='create';studio.ensureProject(s);s.brief='草稿';await studio.persist();
+    s.mode='pair';studio.currentPair(s);studio.ensureProject(s);s.pairSelection.note='重写';
+    let expected;
+    api.save=async()=>{
+      s.mode='context';
+      expected=JSON.parse(sessionStorage.getItem(pointer));
+      const row=expected.refineProject;
+      if(changed==='project')expected.project.stamp='2030-01-01T00:00:00.000Z';
+      if(changed==='owner')row.libraryIdentity='library-B';
+      if(changed==='id')row.id='another-session';
+      if(changed==='digest')row.pending.digest='later';
+      if(changed==='expected')row.pending.expected='2030-01-01T00:00:00.000Z';
+      sessionStorage.setItem(pointer,JSON.stringify(expected));
+      if(changed==='epoch'){studio.ctx.historyEpoch=1;return {updatedAt:'2030-01-01T00:00:00.000Z'};}
+      throw Error('transaction aborted');
+    };
+    assert.equal(await studio.persist(),false);
+    if(changed==='project' || changed==='epoch')delete expected.refineProject;
+    assert.deepEqual(JSON.parse(sessionStorage.getItem(pointer)),expected,changed);
+  }
+});
+
 test('Q03 a works-only replacement revokes cold prefetch even when an earlier read resolves late',async()=>{
   for(const late of [false,true]){
     const {env,studio,ui,api,db,original,localStorage,sessionStorage}=fixture();

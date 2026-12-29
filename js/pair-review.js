@@ -2271,7 +2271,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     root.TACanonLintPanel.mountBrake(host,()=>({card:store().byId(ui().state.lib.characters,p.cardId),
       book:store().byId(ui().state.lib.worldBooks,p.bookId)}),busy);
     const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
-      p.profileId=id;persist();root.NIJANStudio.paintConnection();budgetHint?.();
+      p.profileId=id;persist();paintConnection();root.NIJANStudio?.paintConnection?.();budgetHint?.();
     }});
     picker.dataset.studioRequest='';host.append(picker);
     cardPick.select.onchange=()=>{
@@ -2395,6 +2395,13 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     go.onclick=()=>request(plan.pair.intent,plan,null,{followUpInstruction:note.value.trim()});
     host.append(field('不满意？继续微调这份方案',note),go);
   }
+  const retryTargets=new WeakMap();
+  function paintConnection(disabled){
+    for(const picker of document.querySelectorAll('[data-pair-retry-model],[data-pair-rewrite-model]')){
+      const target=retryTargets.get(picker);
+      if(target)root.TAProfilePicker.refresh(picker,target(),disabled);
+    }
+  }
   function iteration(article,plan,index,request,persist,busy,p){
     const actions=node('div',null,'row draft-actions'),lock=button('','btn btn-small');
     const rewrite=button(tr('只重改这条'),'btn btn-small'),box=node('div');
@@ -2414,6 +2421,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
           profileId=p?.profileId ?? '';
           picker=root.TAProfilePicker.create({profileId,disabled:busy,onChange:id=>{profileId=id;}});
           picker.dataset.pairRewriteModel=String(index);
+          retryTargets.set(picker,()=>profileId);
           send.before(picker);
         }else root.TAProfilePicker.refresh(picker,profileId,busy);
         note.focus();
@@ -2550,10 +2558,16 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         note.rows=2;note.disabled=busy;note.dataset.pairRetryNote=String(item.number);
         note.value=draft.note;
         note.oninput=()=>{draft.note=note.value;};
+        // Only untouched omissions inherit the live panel choice. An explicit
+        // empty ID follows the global connection, even if the panel changes.
+        const target=()=>draft.profileId ?? p.profileId ?? '';
         const send=async()=>{
-          const opts={retryOmitted:item};
+          const profileId=target();
+          if(picker)root.TAProfilePicker.refresh(picker,profileId,busy);
+          if(profileId && !root.NIJANModel.listProfiles().some(row=>row.id===profileId))
+            throw Error('本次选择的模型配置已不存在，请重新选择。');
+          const opts={retryOmitted:item,profileId};
           if(note.value.trim())opts.followUpInstruction=note.value.trim();
-          if(draft.profileId!==undefined)opts.profileId=draft.profileId;
           await request(plan.pair.intent,plan,null,opts);
           if(!plan.result?.omittedDetails?.includes(item))retryDrafts.delete(item);
         };
@@ -2573,12 +2587,12 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         extra.append(field('这条建议的修改要求（可留空）',note),sendCustom);
         const mountPicker=()=>{
           if(!root.TAProfilePicker?.create)return;
-          const activeId=draft.profileId ?? (p?.profileId ?? '');
           if(!picker){
-            picker=root.TAProfilePicker.create({profileId:activeId,disabled:busy,onChange:id=>{draft.profileId=id;}});
+            picker=root.TAProfilePicker.create({profileId:target(),disabled:busy,onChange:id=>{draft.profileId=id;}});
             picker.dataset.pairRetryModel=String(item.number);
+            retryTargets.set(picker,target);
             sendCustom.before(picker);
-          }else root.TAProfilePicker.refresh(picker,activeId,busy);
+          }else root.TAProfilePicker.refresh(picker,target(),busy);
         };
         extra.ontoggle=()=>{
           draft.open=extra.open;
@@ -2640,5 +2654,5 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       go.onclick=()=>request('revise',plan,selected());actions.append(go);host.append(actions);
     }
   }
-  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,report,followup,opLabel,operationPreview,clarifyCard,editOmissions};
+  root.TAPairReviewPanel={selection,openWork,noteTransfer,controls,paintConnection,report,followup,opLabel,operationPreview,clarifyCard,editOmissions};
 })(globalThis);
