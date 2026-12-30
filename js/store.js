@@ -499,6 +499,8 @@
       for (const child of rule.children || []) row[child] = checkedRows(row,child,path + '.' + child);
       // Old records without a property remain unlocked without rewriting their
       // shape, which also keeps previously stored comparison hashes valid.
+      if(path==='characters' && row.depthPromptState!==undefined && !['set','cleared'].includes(row.depthPromptState))
+        invalid(location+'.depthPromptState');
       if(path==='characters' && own(row,'lockedFields')){
         const normalize=root.TAFormats?.lockedFields;
         const allowed=[...rule.text,...rule.textLists].filter(k=>k!=='creator' && k!=='character_version');

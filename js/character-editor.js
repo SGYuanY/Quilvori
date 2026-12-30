@@ -51,6 +51,48 @@
     ctx.fillText(String(name || '未命名').slice(0, 8), 256, 400);
   }
 
+  function depthNote(character){
+    const note=character.stMetadata?.extensions?.depth_prompt;
+    return {
+      prompt:character.depthPromptState!=='cleared' && typeof note?.prompt==='string'?note.prompt:'',
+      depth:Number.isSafeInteger(note?.depth) && note.depth>=0?note.depth:4,
+      role:['system','user','assistant'].includes(note?.role)?note.role:'system',
+    };
+  }
+  function writeNote(metadata,note){
+    const extensions=metadata.extensions ??= {};
+    extensions.depth_prompt={...extensions.depth_prompt,...note};
+  }
+  function mountDepthNote(form,character){
+    const host=form.querySelector('[data-fold="depth_prompt"] .fold-body');
+    const note=depthNote(character);
+    const text=host.querySelector('[data-depth-prompt]'),depth=host.querySelector('[data-depth-value]');
+    const role=host.querySelector('[data-depth-role]'),status=host.querySelector('[data-depth-state]');
+    text.value=note.prompt;depth.value=String(note.depth);role.value=note.role;
+    function paint(){
+      status.dataset.depthState=character.depthPromptState ?? 'unedited';
+      status.textContent=UI.t(character.depthPromptState==='cleared'?'已主动清空':
+        character.depthPromptState==='set'?'已设置':'未编辑');
+    }
+    function update(clear=false){
+      if(clear)text.value='';
+      if(depth.validity.valid && Number.isSafeInteger(depth.valueAsNumber))note.depth=depth.valueAsNumber;
+      note.role=role.value;
+      if(!clear && !text.value.trim() && !note.prompt.trim() && !character.depthPromptState)return;
+      note.prompt=text.value.trim()?text.value:'';
+      character.depthPromptState=note.prompt?'set':'cleared';
+      const meta=character.stMetadata ??= {};
+      writeNote(meta,note);
+      if(meta.pngAlternate)writeNote(meta.pngAlternate,note);
+      character.updatedAt=stamp();paint();UI.markDirty('characters',character.id);
+    }
+    text.oninput=role.onchange=()=>update();
+    depth.oninput=()=>{if(depth.validity.valid && Number.isSafeInteger(depth.valueAsNumber))update();};
+    depth.onblur=()=>{depth.value=String(note.depth);};
+    host.querySelector('[data-clear-depth-prompt]').onclick=()=>update(true);
+    paint();
+  }
+
   async function makeCardPng(character, book) {
     function write(png) {
       const primary = F.characterToCard(character,book);
@@ -59,6 +101,10 @@
       // Rebuild the shared manuscript and book from the current editor for
       // each edition. Only the opaque metadata comes from its own import.
       const other = F.characterToCard({...character,stMetadata:alternate},book);
+      if(character.depthPromptState){
+        const note=depthNote(character);
+        writeNote(primary.data,note);writeNote(other.data,note);
+      }
       const variants = alternate.keyword === 'ccv3' ? {chara:primary,ccv3:other} : {chara:other,ccv3:primary};
       for (const [key,version] of [['chara','2'],['ccv3','3']]) {
         const spec = 'chara_card_v'+version;
@@ -365,6 +411,13 @@
         ${UI.fold('mes_example', '对话示例', UI.area('mes_example', character.mes_example, 5), '可用 {{char}} 与 {{user}}')}
         ${UI.fold('creator_notes', '创作者备注', UI.area('creator_notes', character.creator_notes, 3))}
         ${UI.fold('system_prompt', UI.t('workPage.mainPrompt'), UI.area('system_prompt', character.system_prompt, 3) + '<a class="work-page-link" href="sections.html?part=style">'+UI.esc(UI.t('workPage.studioStyle'))+'</a>', UI.t('workPage.promptHelp'))}
+        ${UI.fold('depth_prompt',UI.t('角色深度注'),`
+          <p class="help" data-depth-state role="status"></p>
+          <label class="field">${UI.esc(UI.t('提示块正文'))}<textarea rows="4" data-no-translate data-depth-prompt></textarea></label>
+          <div class="grid-2"><label class="field">${UI.esc(UI.t('注入深度'))}<input data-depth-value type="number" min="0" step="1" required></label>
+          <label class="field">${UI.esc(UI.t('角色'))}<select data-depth-role>${[['system','系统消息'],['user','用户消息'],['assistant','助手消息']]
+            .map(([value,key])=>'<option value="'+value+'">'+UI.esc(UI.t(key))+'</option>').join('')}</select></label></div>
+          <button type="button" class="btn btn-small" data-clear-depth-prompt>${UI.esc(UI.t('清空角色深度注'))}</button>`)}
         ${UI.fold('post_history_instructions', UI.t('workPage.postHistory'), UI.area('post_history_instructions', character.post_history_instructions, 3), '放在对话历史之后，给模型的补充指令。')}
       </div>
       <aside class="paper card-preview" id="char-preview"></aside>
@@ -440,6 +493,7 @@
     paintPreview();
     UI.state.openFold ||= {};
     if (!UI.state.openFold.char) UI.state.openFold.char = 'description';
+    mountDepthNote(body.querySelector('#char-form'),character);
     UI.mountFolds(body.querySelector('#char-form'), 'char');
     UI.bindFields(body, character, (key) => {
       if(key==='description')appearance.hidden=!!character.description?.trim();

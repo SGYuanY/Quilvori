@@ -701,7 +701,7 @@
         const missingCard=remap(pair,'cardId','characters',''),missingBook=remap(pair,'bookId','worldBooks','');
         if(missingCard || missingBook || object(form) && row.kind==='pair-refine' && (lostCard || lostBook)){
           form.detachedTarget=true;
-          if(pair){pair.entries=null;delete pair.writeScope;}
+          if(pair){pair.entries=null;delete pair.writeScope;delete pair.batchOff;}
         }
         const batch=batchMap.get(idKey(form?.creationBatchId)),planId=planMap.get(idKey(form?.writingDraftId));
         if(batch!==undefined && !sameId(batch,form.creationBatchId))form.creationBatchId=batch;
@@ -719,7 +719,7 @@
         function editor(target){
           alignEdit(target);
           if(object(target) && (lostCard || lostBook || missingCard || missingBook)){
-            for(const key of ['selection','selectionSource','manualEdits','writeScope','entries','editEntries'])delete target[key];
+            for(const key of ['selection','selectionSource','manualEdits','writeScope','entries','editEntries','batchOff'])delete target[key];
           }
         }
         editor(form);

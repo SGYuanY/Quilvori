@@ -332,6 +332,13 @@ body.room-theme #stage[data-route="characters"] #char-body > .ab-split #char-pre
   border-radius:.55rem; border-inline-start:3px solid var(--brass);
 }
 .ab-panel .ab-names span { display:block; color:var(--ink-soft); }
+.ab-panel .ab-pair :is(.field,select) { width:100%; max-width:100%; margin:0; }
+.ab-panel [data-ab-side] { grid-template-rows:auto 1fr auto; }
+.ab-panel [data-ab-freeze][aria-pressed="true"] { border-color:var(--brass); color:var(--ink); }
+.ab-panel .ab-sampling { width:100%; table-layout:fixed; border-collapse:collapse; overflow-wrap:anywhere; }
+.ab-panel .ab-sampling caption { margin-block:.5rem; text-align:start; font-weight:600; }
+.ab-panel .ab-sampling :is(th,td) { padding:.35rem; border-bottom:1px solid var(--line); text-align:start; vertical-align:top; }
+.ab-panel .ab-sampling small { display:block; color:var(--ink-soft); }
 .ab-panel .ab-pair pre {
   padding:.5rem; background:var(--paper-2); border-radius:.45rem; min-height:2.5rem;
   font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; max-height:32dvh; overflow:auto;

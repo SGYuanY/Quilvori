@@ -553,7 +553,7 @@ test('16A–16C blueprint, drafting, review and budget captions retain every pla
     '依次写骨架、主开场和对话、备用开场及可选指令。','每批单独请求并保存。已分批的模块不再额外接力润色。',
     '重试本阶段','继续剩余批次','跳过本批并继续','单条仍被截断，请降低密度或重试。','转为 AIMD 分批续写',
     '分批规划精修','等待确认分组','确认并分批执行','放弃本次规划','等待执行','执行中','已暂停','已停止',
-    '本批失败','重试本批','折半拆批重试','允许新增条目','规划联合精修分组','pair.batchHint','pair.batchFilter','pair.batchCost',
+    '本批失败','重试本批','折半拆批重试','允许新增条目','规划联合精修分组','pair.batchHint','pair.batchOffHint','pair.batchFilter','pair.batchCost',
     '本批已跳过','跳过本批','重新执行本批','本批补充说明（可留空）','按以上设置重试','按以上设置折半重试',
     '继续未完成批次','重试全部失败批','pair.batchCounts','调整模型重试','减半批量重试',
     '可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。',
@@ -565,6 +565,7 @@ test('16A–16C blueprint, drafting, review and budget captions retain every pla
     '草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。'
   ];
   const placeholders=text=>text.match(/\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}/g)?.sort() || [];
+  assert.deepEqual(placeholders(catalog['pair.batchOffHint'].zh),['{count}']);
   for(const key of keys){
     const row=catalog[key];
     assert.ok(row,key);

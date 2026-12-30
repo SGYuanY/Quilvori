@@ -4,12 +4,17 @@
   type Card = LibraryCard & {id:Id; embeddedBookId?:Id|null; source?:{embeddedBookId?:Id|null};
     statusBar?:{version?:number; spec?:unknown; scriptId?:Id}};
   type Book = LibraryBook & {id:Id; entries:LibraryEntry[]};
-  type Library = {characters:Card[]; worldBooks:Book[]; personas?:{id:Id}[]; promptPresets?:{id:Id}[]};
+  type Library = {characters:Card[]; worldBooks:Book[]; personas?:{id:Id}[]; promptPresets?:{id:Id}[];
+    chatPresets?:TAChatPresets.ChatPresetDocument[]};
+  type Sampling=ReturnType<typeof TAChatPresetAssembly.resolveSamplingSupport>;
+  type Model={protocol?:string;providerId?:string;reasoningEffort?:string;maxOutputTokens?:number};
   type Selection = {cardId?:Id|null; bookId?:Id|null; personaId?:Id|null; presetId?:Id|null; greetingIndex?:number;
+    presetKind?:'none'|'native'|'legacy';scopeId?:Id|null;trigger?:string;modelConfig?:Model;protocol?:string;providerId?:string;
     budget?:number; scanDepth?:number; recursion?:boolean; contextWindow?:number; tokenProfile?:string};
   type Message = {role:'user'|'assistant'|'system'; content:string};
   type Hit = {entry:LibraryEntry; hits?:string[]; secondary?:string[]; reason?:string};
-  type Assembly = {totalTokens:number; contextWindow:number; overLimit:boolean;
+  type Assembly = {totalTokens:number; contextWindow:number; overLimit:boolean;bareCardRules?:string[];
+    skippedPrompts?:TAChatPresetAssembly.Skipped[];
     blocks:{category:string;role:string;included:boolean;text:string}[];
     simulation:{selected:Hit[]; skipped:Hit[]; verifyInST:{entry:LibraryEntry; reasons:string[]}[]; budgetUsed:number; limit:number}};
   type Warning = {code:string; level:string; key?:string; label?:string};
@@ -20,7 +25,7 @@
     TAStBundle?:{stickerBook(lib:Library,card:Card|null,book:Book|null):Book|null};
     TAStoryTurn?:{captureScene(trace:{speaker:string;messages:{mes:string;is_user:boolean}[]}):unknown};
     TAContextAssembler:{assemble(input:Selection & {card:Card|null;book:Book|null;messages:Message[];storyScene?:unknown;
-      persona:{id:Id}|null;preset:{id:Id}|null}):Assembly; toModelMessages(assembly:Assembly):Message[]};
+      persona:{id:Id}|null;preset:{id:Id}|null;chatPreset?:TAChatPresets.ChatPresetDocument|null}):Assembly; toModelMessages(assembly:Assembly):Message[]};
     TAPlaytest:{greetingsOf(card:Card|null):{index:number;text:string}[]};
     TAStatusAI:{validateManual(raw:unknown):StatusBarSpec};
     TAStatusLive:{inferSpecFromText(text:string):StatusBarSpec|null; fieldKeys(spec:StatusBarSpec):string[];
@@ -42,10 +47,8 @@
     const effective=app.TAStBundle?.stickerBook(lib,card,book) ?? book;
     return {card,book,cardId:card?.id ?? null,bookId:book?.id ?? null,effective};
   }
-  function captureBaseline(lib:Library,cardId:Id|null,bookId?:Id|null) {
-    const selected=works(lib,cardId,bookId);
-    // Copy the actual authored book even when the simulator suppresses a generated sticker instruction.
-    const snapshot=structuredClone({...selected,followCard:bookId===undefined});
+  function freezeCopy<T extends object>(value:T){
+    const snapshot=structuredClone(value);
     const stack:object[]=[snapshot];
     while(stack.length){
       const item=stack.pop()!;
@@ -55,9 +58,36 @@
     }
     return snapshot;
   }
+  function captureBaseline(lib:Library,cardId:Id|null,bookId?:Id|null) {
+    const selected=works(lib,cardId,bookId);
+    // Copy the actual authored book even when the simulator suppresses a generated sticker instruction.
+    return freezeCopy({...selected,followCard:bookId===undefined});
+  }
   type Baseline=ReturnType<typeof captureBaseline>;
 
-  function assemble(work:ReturnType<typeof works>,lib:Library,settings:Selection,userMessage:string){
+  function resolveSide(lib:Library,selection:Selection,baseline?:Baseline){
+    const selected=baseline ?? works(lib,selection.cardId ?? null,selection.bookId);
+    const kind=selection.presetKind ?? (selection.presetId!=null && selection.presetId!==''?'legacy':'none');
+    const persona=resolve(lib.personas,selection.personaId);
+    const preset=kind==='legacy'?resolve(lib.promptPresets,selection.presetId):null;
+    const chatPreset=kind==='native'?resolve(lib.chatPresets,selection.presetId):null;
+    if(kind!=='none' && !preset && !chatPreset)throw Error('playtest.missing');
+    const scopeId=chatPreset?TAChatPresetStitch.scopeOf(chatPreset,selection.scopeId ?? chatPreset.meta.activeScopeId).character_id:null;
+    const config=selection.modelConfig ?? {};
+    const support:Sampling=chatPreset?TAChatPresetAssembly.resolveSamplingSupport(chatPreset,selection.protocol,
+      selection.providerId,config):{protocol:selection.protocol ?? config.protocol ?? '',rows:[],wireSampling:{}};
+    // Take the sampling projection only. The profile can contain device credentials.
+    const {budget,scanDepth,recursion,contextWindow,tokenProfile,greetingIndex,trigger}=selection;
+    return {...selected,persona,personaId:persona?.id ?? null,preset,chatPreset,presetKind:kind,
+      presetId:chatPreset?.id ?? preset?.id ?? null,scopeId,budget,scanDepth,recursion,contextWindow,tokenProfile,
+      greetingIndex,trigger,sampling:support.wireSampling,samplingSupport:support.rows,protocol:support.protocol};
+  }
+  function captureSideSnapshot(lib:Library,selection:Selection,baseline:Baseline|undefined=undefined){
+    return freezeCopy(resolveSide(lib,selection,baseline));
+  }
+  type Side=ReturnType<typeof captureSideSnapshot>;
+  function assemble(work:ReturnType<typeof works>,settings:Selection,userMessage:string,
+    persona:{id:Id}|null,preset:{id:Id}|null,chatPreset?:TAChatPresets.ChatPresetDocument|null){
     const {card,effective:book}=work;
     const greetings=app.TAPlaytest.greetingsOf(card);
     const greeting=greetings.find(row=>row.index===settings.greetingIndex) ?? greetings[0];
@@ -68,7 +98,7 @@
       messages:messages.map(m=>({mes:m.content,is_user:m.role==='user'}))});
     const {budget,scanDepth,recursion,contextWindow,tokenProfile}=settings;
     const assembled=app.TAContextAssembler.assemble({card,book,messages,storyScene,budget,scanDepth,recursion,contextWindow,
-      tokenProfile,persona:resolve(lib.personas,settings.personaId),preset:resolve(lib.promptPresets,settings.presetId)});
+      tokenProfile,persona,preset,chatPreset,scopeId:settings.scopeId,trigger:settings.trigger});
     const {totalTokens,overLimit,simulation}=assembled;
     const verify=new Map(simulation.verifyInST.map(row=>[row.entry,row.reasons]));
     const evidence=({entry,hits,secondary,reason}:Hit)=>({id:entry.id,name:entry.comment || String(entry.id),
@@ -78,15 +108,16 @@
     const opening=assembled.blocks.find(block=>block.included && block.category==='dialogue' && block.role==='assistant');
     return {cardId:work.cardId,bookId:work.bookId,statusInput:statusInput(card,opening?.text ?? '',true),
       modelMessages:app.TAContextAssembler.toModelMessages(assembled),totalTokens,overLimit,contextWindow:assembled.contextWindow,
+      ...(settings.presetKind && {bareCardRules:assembled.bareCardRules,skippedPrompts:assembled.skippedPrompts}),
       budgetUsed:simulation.budgetUsed,limit:simulation.limit,selected:simulation.selected.map(evidence),skipped:simulation.skipped.map(evidence)};
   }
   // A is frozen. Recheck the current side only, without concatenating role
   // labels into the text or treating unrelated metadata as a prompt change.
-  function currentInput(sent:ReturnType<typeof assemble>,lib:Library,selection:Selection,userMessage:string){
-    const work=works(lib,selection.cardId ?? null,selection.bookId);
-    const now=assemble(work,lib,selection,userMessage);
+  function currentInput(sent:ReturnType<typeof assemble> & {sampling?:Record<string,number>},lib:Library,selection:Selection,userMessage:string){
+    const now=sideInput(resolveSide(lib,selection),userMessage);
     const same=app.TAStore.sameValue;
-    return same(sent.modelMessages,now.modelMessages) && same(sent.statusInput,now.statusInput);
+    return same(sent.modelMessages,now.modelMessages) && same(sent.statusInput,now.statusInput) &&
+      (!sent.sampling || same(sent.sampling,now.sampling));
   }
 
   // Two linear passes keep a readable changed span even for long, almost identical prompts.
@@ -103,9 +134,25 @@
   function compareAssembly(baseline:Baseline,liveLib:Library,selection:Selection={},userMessage=''){
     const {cardId=baseline.cardId,bookId=baseline.followCard?undefined:baseline.bookId}=selection;
     const live=works(liveLib,cardId,bookId);
-    const a=assemble(baseline,liveLib,selection,userMessage),b=assemble(live,liveLib,selection,userMessage);
+    const persona=resolve(liveLib.personas,selection.personaId),preset=resolve(liveLib.promptPresets,selection.presetId);
+    return compareInputs(assemble(baseline,selection,userMessage,persona,preset),assemble(live,selection,userMessage,persona,preset));
+  }
+  function sideInput(side:Side,userMessage:string){
+    return {...assemble(side,side,userMessage,side.persona,side.preset,side.chatPreset),
+      sampling:side.sampling,protocol:side.protocol,scopeId:side.scopeId,presetKind:side.presetKind,presetId:side.presetId};
+  }
+  function compareSides(sideA:Side,sideB:Side,userMessage=''){
+    const left=new Map(sideA.samplingSupport.map(row=>[row.key,row]));
+    const right=new Map(sideB.samplingSupport.map(row=>[row.key,row]));
+    const samplingDiff=Array.from(new Set([...left.keys(),...right.keys()]),key=>{
+      const a=left.get(key) ?? null,b=right.get(key) ?? null;
+      return {key,a,b,changed:!app.TAStore.sameValue(a,b)};
+    });
+    return {...compareInputs(sideInput(sideA,userMessage),sideInput(sideB,userMessage)),samplingDiff};
+  }
+  function compareInputs<T extends ReturnType<typeof assemble>>(a:T,b:T){
     // Entry IDs are unique only inside a book. A different book can also have entry 0.
-    const sameBook=app.TAStore.sameId(baseline.bookId,live.bookId);
+    const sameBook=app.TAStore.sameId(a.bookId,b.bookId);
     const aIds=new Set(a.selected.map(hit=>String(hit.id))),bIds=new Set(b.selected.map(hit=>String(hit.id)));
     const added=b.selected.filter(hit=>!sameBook || !aIds.has(String(hit.id)));
     const removed=a.selected.filter(hit=>!sameBook || !bIds.has(String(hit.id)));
@@ -157,5 +204,5 @@
     const input=(card:Card|null)=>statusInput(card,app.TAPlaytest.greetingsOf(card)[0]?.text ?? '');
     return compareTurns(input(baselineCard),input(liveCard),replyA,replyB);
   }
-  Object.assign(globalThis,{TAAbPlaytest:{captureBaseline,compareAssembly,compareReplies,compareTurns,currentInput}});
+  Object.assign(globalThis,{TAAbPlaytest:{captureBaseline,compareAssembly,compareReplies,compareTurns,currentInput,captureSideSnapshot,compareSides}});
 })();

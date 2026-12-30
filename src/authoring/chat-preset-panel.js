@@ -201,24 +201,41 @@
     ['presence_penalty','存在惩罚'],['frequency_penalty','频率惩罚'],['repetition_penalty','重复惩罚'],
     ['openai_max_context','上下文长度'],['openai_max_tokens','最大输出'],['seed','随机种子'],
   ];
+  let refreshParameters;
+  root.addEventListener?.('quilvori-credential-status',()=>refreshParameters?.());
   function parameters(doc,changed){
     const details=el('details','cp-params paper',el('summary',null,t('采样与上下文')));
-    const inputs=group();
+    const inputs=group(),hints=new Map(),edited=new Set();
+    function refresh(){
+      const config=root.NIJANModel?.load() ?? {};
+      const support=root.TAChatPresetAssembly.resolveSamplingSupport(doc,config.protocol,config.providerId,config);
+      for(const [key,hint] of hints){
+        const row=support.rows.find(item=>item.key===key);
+        hint.dataset.samplingStatus=row?.status ?? '';
+        const state=edited.has(key)?'待保存':row?'已保存':'可编辑';
+        const value=row?.wireValue!=null?' · '+row.wireField+' = '+row.wireValue:'';
+        hint.textContent=key+' · '+t(state)+(row?' · '+support.protocol+' · '+t(row.reasonKey)+value:'');
+      }
+    }
+    refreshParameters=()=>{if(details.isConnected)refresh();else refreshParameters=null;};
+    details.ontoggle=()=>{if(details.open)refresh();};
     details.append(info('参数随预设保存。实际生效取决于酒馆使用的协议与模型。'),inputs);
     for(const [key,title] of params){
       const value=doc.rawParams[key],control=input(key,value ?? '','number');
       control.step='any';
-      const hint=raw('small',key+' · '+t(value===undefined?'可编辑':'已保存'));
+      const hint=raw('small','');hints.set(key,hint);
       control.oninput=()=>{
         if(control.value==='')delete doc.rawParams[key];
         else doc.rawParams[key]=control.valueAsNumber;
-        hint.textContent=key+' · '+t('待保存');changed();
+        edited.add(key);refresh();changed();
       };
       const field=label(title,control);field.append(hint);inputs.append(field);
     }
+    const stream=raw('small','');hints.set('stream_openai',stream);
     details.append(check('stream_openai','流式输出',doc.rawParams.stream_openai===true,on=>{
-      doc.rawParams.stream_openai=on;changed();
-    }));
+      doc.rawParams.stream_openai=on;edited.add('stream_openai');refresh();changed();
+    }),stream);
+    refresh();
     return details;
   }
   function editor(host,draft,changed){

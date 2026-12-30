@@ -15,7 +15,7 @@ function syncPairSelection(s,p){
     if(s.continuing)s.continuationMessages=s.pairMessages;
     sessions().switchWriting(s,'refineProject');
     s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
-    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;delete p.batch;
+    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;delete p.batch;delete p.batchOff;
   }
   if(s.mode==='pair')ensureProject(s);
   if(!sameChoice(s.bookId,p.bookId)){s.entries=[];s.focus='';}

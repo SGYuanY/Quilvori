@@ -198,7 +198,7 @@
     }
   }
   function detachReview(form:Fields){
-    for(const key of ['selection','editReferences','selectionSource','manualEdits','entries','writeScope','pairSelection','batch'])
+    for(const key of ['selection','editReferences','selectionSource','manualEdits','entries','writeScope','pairSelection','batch','batchOff'])
       delete form[key];
   }
   function retainedFirstCard(state:FirstCardState,form:CreationSession['drafts'],keptDrafts?:Fields[]){

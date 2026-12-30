@@ -3,6 +3,17 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '不选用（裸连）':['不选用（裸连）','None (direct chat)','なし（直接接続）','Без пресета','미사용 (직접 연결)','ไม่ใช้ (เชื่อมต่อโดยตรง)'],
+    '角色深度注':['角色深度注','Character depth prompt','キャラクターの深度プロンプト','Промпт персонажа на глубине','캐릭터 깊이 프롬프트','พรอมต์ระดับความลึกของตัวละคร'],
+    '清空角色深度注':['清空角色深度注','Clear depth prompt','深度プロンプトを消去','Очистить промпт на глубине','깊이 프롬프트 지우기','ล้างพรอมต์ระดับความลึก'],
+    '未编辑':['未编辑','Unedited','未編集','Без изменений','편집 전','ยังไม่ได้แก้ไข'],
+    '已设置':['已设置','Set','設定済み','Задано','설정됨','ตั้งค่าแล้ว'],
+    '已主动清空':['已主动清空','Explicitly cleared','手動で消去済み','Очищено вручную','직접 지움','ล้างด้วยตนเองแล้ว'],
+    'sampling.applied':['当前协议生效','Applied by this protocol','現在のプロトコルで有効','Применяется в этом протоколе','현재 프로토콜에 적용됨','ใช้ได้กับโปรโตคอลนี้'],
+    'sampling.clamped':['裁剪后生效','Applied within limits','範囲内に調整して適用','Применяется с ограничением','범위에 맞게 조정 후 적용','ปรับค่าให้อยู่ในช่วงแล้วใช้'],
+    'sampling.unsupported':['仅保存，当前协议不支持','Saved only · unsupported protocol option','保存のみ・プロトコル未対応','Сохранено · протокол не поддерживает','저장만 됨 · 프로토콜 미지원','บันทึกเท่านั้น · โปรโตคอลไม่รองรับ'],
+    'sampling.inactive':['仅保存，当前值未启用','Saved only · value inactive','保存のみ・値が無効','Сохранено · значение неактивно','저장만 됨 · 비활성 값','บันทึกเท่านั้น · ค่านี้ไม่ทำงาน'],
+    'sampling.thinking':['思考模式覆盖，未生效','Overridden by reasoning mode','思考モードにより無効','Отключено режимом рассуждения','추론 모드로 인해 비활성화됨','โหมดการคิดแทนที่ค่านี้'],
     '系统占位块':["系统占位块","System marker","システムマーカー","Системный маркер","시스템 마커","มาร์กเกอร์ระบบ"],
     '系统消息':["系统消息","System message","システムメッセージ","Системное сообщение","시스템 메시지","ข้อความระบบ"],
     '用户消息':["用户消息","User message","ユーザーメッセージ","Сообщение пользователя","사용자 메시지","ข้อความผู้ใช้"],
@@ -157,7 +168,7 @@
   };
   const labels={},templates={};
   for(const [key,values] of Object.entries(phrases)){
-    const table=key.startsWith('chatPreset.')?templates:labels;
+    const table=key.startsWith('chatPreset.') || key.startsWith('sampling.')?templates:labels;
     table[key]=Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   }
   root.TAI18n.add(labels,templates);
@@ -365,24 +376,41 @@
     ['presence_penalty','存在惩罚'],['frequency_penalty','频率惩罚'],['repetition_penalty','重复惩罚'],
     ['openai_max_context','上下文长度'],['openai_max_tokens','最大输出'],['seed','随机种子'],
   ];
+  let refreshParameters;
+  root.addEventListener?.('quilvori-credential-status',()=>refreshParameters?.());
   function parameters(doc,changed){
     const details=el('details','cp-params paper',el('summary',null,t('采样与上下文')));
-    const inputs=group();
+    const inputs=group(),hints=new Map(),edited=new Set();
+    function refresh(){
+      const config=root.NIJANModel?.load() ?? {};
+      const support=root.TAChatPresetAssembly.resolveSamplingSupport(doc,config.protocol,config.providerId,config);
+      for(const [key,hint] of hints){
+        const row=support.rows.find(item=>item.key===key);
+        hint.dataset.samplingStatus=row?.status ?? '';
+        const state=edited.has(key)?'待保存':row?'已保存':'可编辑';
+        const value=row?.wireValue!=null?' · '+row.wireField+' = '+row.wireValue:'';
+        hint.textContent=key+' · '+t(state)+(row?' · '+support.protocol+' · '+t(row.reasonKey)+value:'');
+      }
+    }
+    refreshParameters=()=>{if(details.isConnected)refresh();else refreshParameters=null;};
+    details.ontoggle=()=>{if(details.open)refresh();};
     details.append(info('参数随预设保存。实际生效取决于酒馆使用的协议与模型。'),inputs);
     for(const [key,title] of params){
       const value=doc.rawParams[key],control=input(key,value ?? '','number');
       control.step='any';
-      const hint=raw('small',key+' · '+t(value===undefined?'可编辑':'已保存'));
+      const hint=raw('small','');hints.set(key,hint);
       control.oninput=()=>{
         if(control.value==='')delete doc.rawParams[key];
         else doc.rawParams[key]=control.valueAsNumber;
-        hint.textContent=key+' · '+t('待保存');changed();
+        edited.add(key);refresh();changed();
       };
       const field=label(title,control);field.append(hint);inputs.append(field);
     }
+    const stream=raw('small','');hints.set('stream_openai',stream);
     details.append(check('stream_openai','流式输出',doc.rawParams.stream_openai===true,on=>{
-      doc.rawParams.stream_openai=on;changed();
-    }));
+      doc.rawParams.stream_openai=on;edited.add('stream_openai');refresh();changed();
+    }),stream);
+    refresh();
     return details;
   }
   function editor(host,draft,changed){

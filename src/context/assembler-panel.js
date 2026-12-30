@@ -28,6 +28,62 @@
     for (const row of rows) select.add(option(root.TAWorkPage.itemLabel(row,duplicates),row.id,true));
     select.value=String(value ?? '');return select;
   }
+  // Legacy option values remain the original IDs, including numeric zero.
+  // Never infer a type by parsing a user-defined ID.
+  function presetControls(lib,selection,prefix,change,disabled=false){
+    const pick=node('select'),scope=node('select'),scopes=field(tr('执行作用域'),scope);
+    pick.dataset[prefix+'Pick']='preset';scope.dataset[prefix+'Pick']='scope';
+    pick.disabled=scope.disabled=disabled;
+    pick.add(option(tr('不选用（裸连）'),''));
+    const used=new Set((lib.promptPresets || []).map(row=>String(row.id)));
+    const chosen=selection.presetKind ?? (selection.presetId==null?'none':'legacy');
+    const choices=new Map();
+    for(const [kind,title,rows] of [['native','原生对话预设',lib.chatPresets],['legacy','旧提示词块兼容',lib.promptPresets]]){
+      if(!rows?.length)continue;
+      const group=node('optgroup');group.label=tr(title);
+      const duplicates=root.TAWorkRelations.duplicateNames(rows);
+      for(const row of rows){
+        let value=String(row.id);
+        if(kind==='native')do{value='native:'+value;}while(used.has(value));
+        used.add(value);
+        const item=option(root.TAWorkPage.itemLabel(row,duplicates),value,true);
+        item.dataset.presetKind=kind;item.dataset.presetId=String(row.id);
+        item.disabled=kind==='native' && !row.prompt_order.length;
+        item.selected=kind===chosen && root.TAStore.sameId(row.id,selection.presetId);
+        group.append(item);choices.set(value,{kind,row});
+      }
+      pick.append(group);
+    }
+    // A saved playtest may outlive its preset or selected scope. Show the
+    // broken reference until the author chooses another option explicitly.
+    if(chosen!=='none' && !pick.selectedOptions[0]?.dataset.presetKind && selection.presetId!=null && selection.presetId!==''){
+      let value='missing';
+      while(used.has(value))value+=':';
+      const missing=option(tr('playtest.missing'),value);
+      missing.disabled=true;pick.add(missing);pick.value=value;
+    }
+    function update(id){
+      const choice=choices.get(pick.value),doc=choice?.kind==='native'?choice.row:null;
+      scopes.hidden=!doc;scope.replaceChildren();
+      if(doc){
+        for(const {character_id:key} of doc.prompt_order)scope.add(option('character_id · '+key,key,true));
+        const current=id ?? doc.meta.activeScopeId ?? doc.prompt_order[0]?.character_id;
+        scope.value=String(current);
+        if(scope.selectedIndex<0){
+          const missing=option(tr('chatPreset.scope'),'');
+          missing.disabled=true;scope.add(missing);scope.value='';
+        }
+      }
+    }
+    function publish(){
+      const choice=choices.get(pick.value),row=choice?.row;
+      const scopeId=choice?.kind==='native'?row.prompt_order.find(s=>root.TAStore.sameId(s.character_id,scope.value))?.character_id:null;
+      change({presetId:row?.id ?? null,presetKind:choice?.kind ?? 'none',scopeId:scopeId ?? null});
+    }
+    pick.onchange=()=>{update();publish();};scope.onchange=publish;
+    update(selection.scopeId);
+    return [field(t('preset'),pick),scopes];
+  }
   function numeric(id,value,min,max) {
     const el=node('input');el.type='number';el.dataset.assemblerInput=id;
     el.value=String(value);el.min=String(min);el.step='1';if(max!=null)el.max=String(max);return el;
@@ -70,11 +126,12 @@
     const selectedCard=()=>byId(lib.characters,draft.cardId), selectedBook=()=>byId(lib.worldBooks,draft.bookId);
     const selectedCase=()=>byId(lib.dialogueTests,draft.caseId);
     const cardPick=picker('card',lib.characters,draft.cardId), bookPick=picker('book',lib.worldBooks,draft.bookId);
-    const personaPick=picker('persona',lib.personas,draft.personaId), presetPick=picker('preset',lib.promptPresets,draft.presetId);
+    const personaPick=picker('persona',lib.personas,draft.personaId);
     const bookField=node('div',null,'assembler-book-field'), follow=button(t('follow'));
     follow.dataset.assemblerFollow='';bookField.append(field(tr('世界书'),bookPick),follow);
     const works=node('div',null,'assembler-pickers');
-    works.append(field(tr('角色卡'),cardPick),bookField,field(t('persona'),personaPick),field(t('preset'),presetPick));
+    works.append(field(tr('角色卡'),cardPick),bookField,field(t('persona'),personaPick),
+      ...presetControls(lib,draft,'assembler',changes=>{Object.assign(draft,changes);paint();}));
     const windowInput=numeric('window',draft.window ?? reportedWindow(),1), quick=node('select');
     quick.dataset.assemblerWindowPreset='';quick.setAttribute('aria-label',t('windowPresets'));
     quick.add(option(t('windowPresets'),''));
@@ -125,10 +182,12 @@
     numbers.append(totals,exact);countActions.append(count,cancel,countStatus);
     warning.setAttribute('role','status');summary.append(numbers,bar,legend,warning,positionNote,node('small',t('estimate'),'help'),countActions);
     const order=fold(t('order'),true),copy=button(t('copy'));copy.dataset.assemblerCopy='';
+    const rules=node('p',null,'help'),skipped=fold(t('skippedPrompts')),skips=node('ul');
+    rules.dataset.assemblerBare='';skipped.dataset.assemblerSkipped='';skipped.append(skips);
     const orderList=node('ol',null,'assembler-blocks');order.append(copy,orderList);
     const triggers=fold(t('triggers'),true),report=node('div',null,'assembler-report');triggers.append(report);
     const macroIssues=fold('');macroIssues.dataset.assemblerMacroIssues='';macroIssues.append(node('div'));
-    host.replaceChildren(summary,works,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,triggers,macroIssues);
+    host.replaceChildren(summary,works,rules,parameters,field(t('sample'),sample),sampleHelp,sampleActions,order,skipped,triggers,macroIssues);
     let result, frame, pendingCount;
     const fmt=new Intl.NumberFormat(root.TAI18n.prefs.lang), pct=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});
     const signed=new Intl.NumberFormat(root.TAI18n.prefs.lang,{signDisplay:'exceptZero'});
@@ -213,15 +272,27 @@
     function paint() {
       clearCount();
       const persona=byId(lib.personas,draft.personaId),test=selectedCase();
-      result=core.assemble({card:selectedCard(),book:selectedBook(),persona,preset:byId(lib.promptPresets,draft.presetId),
+      const native=draft.presetKind==='native';
+      const chatPreset=native?byId(lib.chatPresets,draft.presetId):null;
+      const preset=native?null:byId(lib.promptPresets,draft.presetId);
+      const missing=draft.presetId!=null && !chatPreset && !preset?'playtest.missing':
+        chatPreset && (!chatPreset.prompt_order.length || draft.scopeId!=null &&
+          !chatPreset.prompt_order.some(s=>root.TAStore.sameId(s.character_id,draft.scopeId)))?'chatPreset.scope':'';
+      result=missing?core.assemble():core.assemble({card:selectedCard(),book:selectedBook(),persona,
+        preset,chatPreset,scopeId:draft.scopeId,
         dialogue:draft.dialogue,...(draft.fromGreeting?{messages:[{role:'assistant',content:draft.dialogue}]}:{}),
         budget:draft.budget ?? Number(selectedBook()?.stBookFields?.token_budget ?? 2048),
         scanDepth:draft.scanDepth ?? Number(selectedBook()?.stBookFields?.scan_depth ?? 2),recursion:recursive.checked,
         contextWindow:draft.window ?? reportedWindow(),tokenProfile:draft.tokenProfile,storyScene:test?.dialogue===draft.dialogue ? test.storyScene : undefined});
       totals.textContent=t('total',{tokens:fmt.format(result.totalTokens),chars:fmt.format(result.totalChars),
         window:fmt.format(result.contextWindow),percent:pct.format(result.utilization)});
-      warning.hidden=!result.overLimit;warning.textContent=result.overLimit?t('over',{n:fmt.format(result.totalTokens-result.contextWindow)}):'';
+      warning.hidden=!missing && !result.overLimit;
+      warning.textContent=missing?tr(missing):result.overLimit?t('over',{n:fmt.format(result.totalTokens-result.contextWindow)}):'';
       positionNote.hidden=Number(persona?.position)!==9;
+      rules.hidden=!result.bareCardRules.length;
+      rules.textContent=rules.hidden?'':t('bareRules')+' · '+result.bareCardRules.map(key=>t(key)).join(' / ');
+      skipped.hidden=!result.skippedPrompts.length;skips.replaceChildren();
+      paged(skips,result.skippedPrompts,({identifier,reason})=>authored('li',identifier+' · '+t('skip.'+reason)));
       bar.replaceChildren();legend.replaceChildren();
       for(const [key,stat] of Object.entries(result.byCategory)){
         const segment=node('span');segment.dataset.category=key;segment.style.width=(stat.share*100)+'%';bar.append(segment);
@@ -251,7 +322,6 @@
     bookPick.onchange=()=>{draft.bookId=byId(lib.worldBooks,bookPick.value)?.id;draft.manualBook=true;updateBook();paint();};
     follow.onclick=()=>{draft.manualBook=false;draft.bookId=linkedBook(lib,selectedCard())?.id;bookPick.value=String(draft.bookId ?? '');updateBook();paint();};
     personaPick.onchange=()=>{draft.personaId=byId(lib.personas,personaPick.value)?.id;paint();};
-    presetPick.onchange=()=>{draft.presetId=byId(lib.promptPresets,presetPick.value)?.id;paint();};
     curve.onchange=()=>{draft.tokenProfile=curve.value;paint();};
     for(const [el,key] of [[windowInput,'window'],[budget,'budget'],[scan,'scanDepth']]){
       el.oninput=()=>{if(el.validity.valid && Number.isSafeInteger(el.valueAsNumber)){draft[key]=el.valueAsNumber;schedule();}};
@@ -290,5 +360,5 @@
     removed.observe(host.closest('#stage') || host.parentNode,{childList:true});
     root.NIJANModel?.ready?.then(()=>{if(summary.isConnected)connectionChanged();});
   }
-  root.TAContextAssemblerPanel={mount};
+  root.TAContextAssemblerPanel={mount,presetControls};
 })(globalThis);

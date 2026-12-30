@@ -50,6 +50,7 @@
     "src/creation/json-recovery.ts",
     "src/authoring/system-messages.ts",
     "src/context/dialogue-tests.ts",
+    "src/context/chat-preset-assembly.ts",
     "src/context/assembler.ts",
     "src/context/lore-cascade.ts",
     "src/context/lore-outline.ts",

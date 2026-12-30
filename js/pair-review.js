@@ -1756,6 +1756,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
     if(input.selectedAdvice && !engine().batchTargets(input).length)return false;
+    if(p.batchOff)return false;
     if(p.batchMode || !model().outputBudget)return !!p.batchMode;
     return engine().shouldBatchPair(input,budget(id,{automatic:true}));
   }
@@ -1924,19 +1925,26 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const toggle=node('input');toggle.type='checkbox';toggle.dataset.pairBatchMode='';
     const label=node('label'),hint=node('p');hint.className='help';hint.dataset.pairBatchHint='';
     label.className='bp-check';label.append(toggle,node('span',tr('分批规划精修')));
-    toggle.onchange=()=>{p.batchMode=toggle.checked;host.persist();update();};
+    let auto=false;
+    toggle.onchange=()=>{
+      p.batchMode=!auto && toggle.checked;
+      if(auto && !toggle.checked)p.batchOff=true;
+      else delete p.batchOff;
+      host.persist();update();
+    };
     parent.append(label,hint);
     let matched;
     function update(){
-      let auto=false;
+      auto=false;
       try{
         const targets=root.TAWorkLocks.matching(root.TAStore.byId(lib.characters,p.cardId),
           root.TAStore.byId(lib.worldBooks,p.bookId),p.note,p.entries);
         auto=wants({},read(p,lib),p.profileId,targets);
       }catch{/* Empty selection. */}
-      toggle.checked=auto || !!p.batchMode;toggle.disabled=host.s.busy || auto;
-      hint.hidden=!toggle.checked;
-      hint.textContent=toggle.checked?tr('pair.batchHint',{count:budget(p.profileId).safeOutputTokens}):'';
+      toggle.checked=!p.batchOff && (auto || !!p.batchMode);toggle.disabled=host.s.busy;
+      hint.hidden=!toggle.checked && !auto;
+      hint.textContent=hint.hidden?'':tr(toggle.checked?'pair.batchHint':'pair.batchOffHint',
+        {count:budget(p.profileId).safeOutputTokens});
       if(p.batch && matched!==matchesNote(p)){
         matched=matchesNote(p);
         const box=parent.querySelector('[data-pair-batch-card]') || node('section');
@@ -2070,6 +2078,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    'pair.batchOffHint':['已选择单轮改稿，正文预算约 {count} Token。稿件较长，回复可能被截断。','Single-pass revision has about {count} text tokens. A long reply may be cut off.','一括修正の本文は約 {count} トークンまでです。長い回答は途中で切れる場合があります。','На правку за один раз доступно около {count} токенов текста. Длинный ответ может оборваться.','한 번에 수정할 수 있는 본문은 약 {count}토큰입니다. 긴 답변은 잘릴 수 있습니다.','การแก้ครั้งเดียวมีงบข้อความประมาณ {count} โทเคน คำตอบที่ยาวอาจถูกตัด'],
     '本批已跳过':['本批已跳过','Batch skipped','このグループはスキップ済み','Группа пропущена','건너뛴 배치','ข้ามชุดนี้แล้ว'],
     '跳过本批':['跳过本批','Skip this batch','このグループをスキップ','Пропустить группу','이 배치 건너뛰기','ข้ามชุดนี้'],
     '重新执行本批':['重新执行本批','Run this batch again','このグループを再実行','Запустить группу снова','이 배치 다시 실행','เรียกใช้ชุดนี้อีกครั้ง'],
@@ -2463,6 +2472,8 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       s.pairSelection={cardId:card?.id ?? '',bookId:linkedBook(lib,card)?.id ?? '',manualBook:false,entries:null,note:''};
     }
     const p=s.pairSelection,card=store().byId(lib.characters,p.cardId);
+    if(p.cardId!=='' && p.cardId!=null && !card || p.bookId!=='' && p.bookId!=null && !store().byId(lib.worldBooks,p.bookId))
+      delete p.batchOff;
     p.cardId=card?.id ?? '';p.bookId??='';p.entries??=null;p.note??='';p.writeScope??=null;
     if(p.manualBook && p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId))p.manualBook=false;
     if(card && !p.manualBook){
@@ -2474,6 +2485,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       const invalid=p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId);
       p.followedLink=!!book;
       if((known || invalid) && store().idKey(p.bookId)!==store().idKey(book?.id)){
+        delete p.batchOff;
         Object.assign(p,{bookId:book?.id ?? '',entries:null,lockPage:{},lockSearch:'',
           alignment:book?'已自动对齐角色卡最新关联的世界书。':'角色卡已解除联书，已清除上次选书。'});
         if(p.writeScope)Object.assign(p.writeScope,{entryIds:[],allowAddEntries:false});
@@ -2511,8 +2523,10 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const manual=p.manualBook && kind==='character' && store().sameId(p.cardId,card?.id);
     if(manual)book=store().byId(lib.worldBooks,p.bookId);
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
-    if(store().idKey(p.cardId)!==store().idKey(cardId) || store().idKey(p.bookId)!==store().idKey(bookId))
+    if(store().idKey(p.cardId)!==store().idKey(cardId) || store().idKey(p.bookId)!==store().idKey(bookId)){
+      delete p.batchOff;
       Object.assign(p,{cardId,bookId,entries:null,writeScope:null,scopeOpen:false,note:''});
+    }
     p.manualBook=kind==='book' || !!manual;p.followedLink=!p.manualBook && !!book;
     p.lockPage={};p.lockSearch='';s.mode='pair';
   }
@@ -2593,7 +2607,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
     cardPick.select.disabled=bookPick.select.disabled=busy;
     const changed=()=>{
-      delete p.batch;
+      delete p.batch;delete p.batchOff;
       p.lockPage={};p.lockSearch='';p.writeScope=null;p.scopeOpen=false;
       onSelection?.(p);persist();refresh();
     };

@@ -377,12 +377,84 @@ test('16.5B adopted sessions retain an active empty preview, not unrelated or su
   }
 });
 
+test('16.5C explicit opt-out wins for both large direct revisions and checked advice, until re-enabled',()=>{
+  const f=fixture({maxOutputTokens:1024}),a=review(f),{wants,controls}=f.app.TAPairBatchPanel;
+  a.card.description='海'.repeat(6000);
+  const input={...a.ctx,card:a.card},advice={...input,selectedAdvice:report('description').suggestions};
+  assert.equal(wants({batchMode:true},{...input,selectedAdvice:[]}),false);
+  for(const context of [input,advice]){
+    assert.equal(wants({batchMode:false},context),true);
+    assert.equal(wants({batchMode:true,batchOff:true},context),false);
+    assert.equal(wants({batchMode:false,batchOff:true},context),false);
+  }
+  const elements=[];
+  f.app.document={createElement(){const el={dataset:{},append(){}};elements.push(el);return el;}};
+  f.app.TAWorkLocks={matching:()=>[]};
+  a.p.batchMode=false;a.s.busy=false;
+  const update=controls({append(){}},a.p,f.lib,a.host);
+  const [toggle,,hint]=elements;
+  const change=checked=>{toggle.checked=checked;toggle.onchange();};
+  assert.ok(toggle.checked && !toggle.disabled);
+  change(false);
+  assert.deepEqual([a.p.batchMode,a.p.batchOff,toggle.checked,hint.hidden],[false,true,false,false]);
+  assert.ok(hint.textContent.includes(f.languages['pair.batchOffHint'].en.split('{count}')[0]));
+  assert.doesNotMatch(hint.textContent,/\{count\}/);
+  a.s.busy=true;update();assert.equal(toggle.disabled,true);
+  a.s.busy=false;change(true);
+  assert.ok(!('batchOff' in a.p) && !a.p.batchMode && toggle.checked);
+  a.card.description='East gate.';update();
+  assert.ok(!toggle.checked && hint.hidden);
+  change(true);assert.ok(a.p.batchMode && !('batchOff' in a.p));
+  change(false);assert.ok(!a.p.batchMode && !('batchOff' in a.p) && hint.hidden);
+});
+test('16.5C pending opt-out alone survives adoption and refresh, but never follows another target',()=>{
+  const f=fixture(),a=review(f),{app,lib}=f,{p,s}=a;
+  const sessions=()=>({editFor:()=>false,editForm:()=>({}),restoreEditor(){},switchWriting(){}});
+  const api=vm.runInContext('(function(root,sessions,sameChoice,studioSession={}){'+read('src/studio/review.js')+
+    '\nreturn {keepPendingReview,restorePendingReview};})',app)(app,sessions,app.TAStore.sameId);
+  const messages=[];
+  p.note='';p.batchMode=false;api.keepPendingReview(s,messages);assert.equal(messages.length,0);
+  p.batchOff=true;api.keepPendingReview(s,messages);assert.equal(messages[0].batchOff,true);
+  delete p.batchOff;api.restorePendingReview(s,{messages:copy(messages)},a.card,null);
+  assert.equal(p.batchOff,true);
+  const panel=app.TAPairReviewPanel;
+  panel.openWork(s,lib,'character',0);assert.equal(p.batchOff,true);
+  lib.worldBooks=[{id:0,entries:[]}];a.card.embeddedBookId='0';
+  panel.selection(s,lib);assert.equal(p.bookId,0);assert.ok(!('batchOff' in p));
+  p.batchOff=true;panel.selection(s,lib);assert.equal(p.batchOff,true);
+  lib.characters.push({id:'00',name:'Other'});
+  panel.openWork(s,lib,'character','00');assert.ok(!('batchOff' in p));
+  p.batchOff=true;s.refineProject={boundWorks:{characterId:0}};s.mode='edit';
+  const sync=vm.runInContext('(function(root,sessions,sameChoice,lib,studioSession={}){'+read('src/studio/edit.js')+
+    '\nreturn syncPairSelection;})',app)(app,sessions,app.TAStore.sameId,()=>lib);
+  sync(s,p);assert.ok(!('batchOff' in p));
+  p.batchOff=true;lib.characters.pop();panel.selection(s,lib);assert.ok(!('batchOff' in p));
+});
+test('16.5C backup merge retains the override only for a restored pair with both references intact',()=>{
+  const f=fixture(),{app,lib}=f;
+  const boundWorks={characterId:'0',bookId:0},pairSelection={cardId:0,bookId:'0',batchOff:true};
+  const drafts=app.TACreationSessions.create({kind:'pair-refine',status:'drafting',boundWorks,drafts:{pairSelection}});
+  const adopted=app.TACreationSessions.create({kind:'pair-refine',status:'adopted',boundWorks,
+    messages:[{kind:'pending',text:'Keep',batchOff:true,plans:[]}]});
+  const empty={drafts:[],versions:[],limits:[],records:[]};
+  for(const missing of [null,'characters','worldBooks']){
+    const ids={characters:new Set(['0']),worldBooks:new Set(['0'])};
+    if(missing)ids[missing].clear();
+    const next=app.TAWorkBackup.merge(empty,{...empty,creationSessions:[drafts,adopted]},lib,new Map(),undefined,ids).state.creationSessions;
+    const pending=next.find(row=>row.status==='adopted').messages[0];
+    assert.equal(pending.text,'Keep');
+    assert.equal(pending.batchOff,missing?undefined:true);
+    assert.equal(next.find(row=>row.status==='drafting').drafts.pairSelection.batchOff,missing?undefined:true);
+  }
+});
 test('B detaching an adopted session removes pending review batches from the old library',()=>{
   const sessions=fixture().app.TACreationSessions;
   const saved=sessions.create({kind:'pair-refine',status:'adopted',messages:[
-    {kind:'pending',batch:{snapshot:{groups:[{entryIds:[0]}]}},plans:[]},{kind:'note',text:'Keep'}]});
+    {kind:'pending',batchOff:true,batch:{snapshot:{groups:[{entryIds:[0]}]}},plans:[]},{kind:'note',text:'Keep'}]});
   assert.ok(saved.messages[0].batch);
+  assert.equal(saved.messages[0].batchOff,true);
   sessions.detach(saved,'new-library');
+  assert.equal(Object.hasOwn(saved.messages[0],'batchOff'),false);
   assert.equal(Object.hasOwn(saved.messages[0],'batch'),false);
   assert.equal(saved.messages[1].text,'Keep');
 });

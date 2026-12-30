@@ -845,9 +845,10 @@
     if(task==='chat-preset:explain')return 4096;
     if(task==='preset:adapt' || task==='chat-preset:revise')return 16384;
   }
-  function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize) {
+  function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize,sampling) {
     if(!budget)
-      return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,windowSize);
+      return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,windowSize,
+        record.task==='playtest'?sampling:undefined);
     if(record.task.startsWith('create:'))
       return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize);
     const scene={task:record.task==='world-blueprint:entry-continue'?record.task:blueprintTask(record.task)?'world-blueprint':'edit',
@@ -1163,7 +1164,7 @@
         record.protocol = protocol;
         const url = providers.requestUrl(config,protocol);
         const build = turns => requestBody(protocol,turns,config,record,opts.creative,outputLimit,
-          opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget,windowSize);
+          opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget,windowSize,opts.sampling);
         const body = opts.continuation && !opts.semantic ? continuationBody(build,messages,wireLimit,record) : build(messages);
         let previousOutputCap;
         const request = async () => {
@@ -1958,7 +1959,7 @@
     ).text;
   }
   async function chat(messages, options) {
-    const reply=await complete(messages,{...options, task:'playtest',creative:true,
+    const reply=await complete(messages,{...options,sampling:options?.sampling && {...options.sampling},task:'playtest',creative:true,
       label:options?.label || tr('沙盒试聊'),scopeSummary:options?.scopeSummary || tr('playtest.scope')});
     reply.record.status='received_raw';
     notify(reply.record);

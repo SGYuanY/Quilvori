@@ -77,10 +77,12 @@ function inspect(input,io=fs,store) {
 }
 
 async function proposal(payload) {
-  const fields=['files','regex','presets','mode','presetFile','story','expressionConfig','quickReplyBindings'];
+  const fields=['files','regex','presets','mode','presetFile','story','expressionConfig','quickReplyBindings','clearDepthPrompt'];
   if (!payload || typeof payload!=='object' || (Object.getPrototypeOf(payload)!==Object.prototype && Object.getPrototypeOf(payload)!==null) ||
       Reflect.ownKeys(payload).some(key=>!fields.includes(key))) fail('invalid-file');
   const {files=[],regex=[],presets=[],mode='standalone',presetFile='',story:install=false}=payload;
+  if(Object.hasOwn(payload,'clearDepthPrompt') && typeof payload.clearDepthPrompt!=='boolean')fail('invalid-file');
+  const clearDepthPrompt=payload.clearDepthPrompt===true;
   if (![files,regex,presets].every(Array.isArray) || typeof install!=='boolean' ||
       !['inject','standalone'].includes(mode) || typeof presetFile!=='string') fail('invalid-layout');
   const count=files.length+regex.length+presets.length+presets.reduce((n,p)=>n+(p?.blocks?.length || 0)+(p?.disabledIdentifiers?.length || 0),0);
@@ -91,7 +93,7 @@ async function proposal(payload) {
   }
   const configure=Object.keys(patch).length>0;
   let json;
-  try { json=JSON.stringify({regex,presets,mode,presetFile,install,...patch}); } catch { fail('invalid-file'); }
+  try { json=JSON.stringify({regex,presets,mode,presetFile,install,...patch,...(clearDepthPrompt && {clearDepthPrompt})}); } catch { fail('invalid-file'); }
   let total=Buffer.byteLength(json);
   if (total>limit) fail('size');
   const names=new Set(), jobs=[];
@@ -123,7 +125,7 @@ async function proposal(payload) {
       if (patch.quickReplyBindings) checkReplies(doc);
       replies.push(doc.name);
     }
-    add(f.path,{bytes:Buffer.from(f.bytes)});
+    add(f.path,{bytes:Buffer.from(f.bytes),clearDepthPrompt});
   }
   if (configure) merge.checkSettingsTargets(patch,sprites,replies);
   // Derive the authorization request here, never from a renderer flag. A
@@ -164,7 +166,7 @@ function differences(job,before,original,selected) {
   if (job.bytes) {
     let bytes=job.bytes, replaceCard=false;
     if (before.stat && /^characters\/[^/]+\.png$/i.test(job.file) && before.hash!==digest(bytes)) {
-      const merged=bundle.mergeCardPng(before.bytes,bytes);
+      const merged=bundle.mergeCardPng(before.bytes,bytes,{clearDepthPrompt:job.clearDepthPrompt});
       if (merged.ok) bytes=Buffer.from(merged.bytes.buffer,merged.bytes.byteOffset,merged.bytes.length);
       else replaceCard=true;
     }

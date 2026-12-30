@@ -18,9 +18,10 @@ function keepPendingReview(s,messages){
     sameChoice(plan.pair.bookId,p.bookId) && (root.TAStore.sameId(plan.id,p.batch?.previewId) ||
       pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
       !plan.operations.length && (plan.result.suggestions?.length || plan.result.lockedSkipped?.length || plan.pair.intent==='clarify')));
-  if(!p.batch && !plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
+  if(!p.batch && !p.batchOff && !plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
   messages.push({...sessions().editForm(s),kind:'pending',editKind:s.kind,editEntries:s.entries,
     role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,...(p.batch && {batch:p.batch}),
+    ...(p.batchOff===true && {batchOff:true}),
     plans:plans.map(plan=>({...plan,result:{...plan.result,rawReply:undefined}}))});
 }
 function restorePendingReview(s,row,card,book){
@@ -30,6 +31,7 @@ function restorePendingReview(s,row,card,book){
   if(typeof draft.text==='string')p.note=draft.text;
   if(typeof draft.instruction==='string')s.instruction=draft.instruction;
   if(!card && !book)return;
+  if(draft.batchOff===true)p.batchOff=true;
   if(Array.isArray(draft.entries) && book)p.entries=draft.entries;
   if(draft.writeScope && Array.isArray(draft.writeScope.cardFields) && Array.isArray(draft.writeScope.entryIds))
     p.writeScope=draft.writeScope;

@@ -11,7 +11,8 @@
   type Book = Omit<LibraryBook,'entries'> & {id:Id;stickerPackId?:Id;entries:Entry[]};
   type Persona = {id:Id; name?:string; description?:string; position?:number; depth?:number; role?:number};
   type Preset = Parameters<typeof TAPromptPresets.presetToExport>[0] & {id:Id};
-  type Library = {characters:Card[];worldBooks:Book[];personas:Persona[];promptPresets:Preset[]};
+  type Library = {characters:Card[];worldBooks:Book[];personas:Persona[];promptPresets:Preset[];
+    chatPresets?:TAChatPresets.ChatPresetDocument[]};
   type ImageSource = {name?:string;label?:string;dataUrl?:string};
   type ExpressionLibrary = {
     assets?: (ImageSource & {id:Id})[];
@@ -145,7 +146,8 @@
   type StoryChoice = {index:number;bookId:Id;entryId:Id;marker:Marker};
   type Scene = {version:1;speaker:string;lengths:number[];events:{index:number;marker:Marker}[]};
   type Controls = {budget:number;scanDepth:number;recursion:boolean;contextWindow:number};
-  type Selection = Controls & {cardId:Id|null;bookId:Id|null;personaId:Id|null;presetId:Id|null;greetingIndex:number;manualBook:boolean};
+  type Selection = Controls & {cardId:Id|null;bookId:Id|null;personaId:Id|null;presetId:Id|null;greetingIndex:number;manualBook:boolean;
+    presetKind?:'none'|'legacy'|'native';scopeId?:Id|null;trigger?:string};
   type Hit = {entry:Entry;reason?:string;hits?:string[];secondary?:string[];activation?:string;cost:number};
   type Size = {tokens:number;share:number};
   type Assembly = {byCategory:Record<string,Size>;totalTokens:number;contextWindow:number;overLimit:boolean;
@@ -165,6 +167,7 @@
       decision(r:Rule,m:unknown[],speaker:string):{status:string}};
     TAStoryTurn:{captureScene(trace:{speaker:string;messages:{mes:string;is_user:boolean;extra?:{quilvori_story_event:Marker}}[]}):Scene};
     TAContextAssembler:{assemble(input:Controls & {card:Card|null;book:Book|null;persona:Persona|null;preset:Preset|null;
+      chatPreset?:TAChatPresets.ChatPresetDocument|null;scopeId?:Id|null;trigger?:string;
       messages:WireMessage[];storyScene?:Scene}):Assembly;toModelMessages(assembled:Assembly):WireMessage[]};
   };
   const validId=(value:unknown):value is Id=>typeof value==='string' && !!value.trim() || typeof value==='number' && Number.isSafeInteger(value);
@@ -177,6 +180,8 @@
     const greetings=greetingsOf(card), greeting=greetings.find(g=>g.index===selection.greetingIndex) ?? greetings[0];
     return {version:1,cardId:card?.id ?? selection.cardId ?? null,bookId:selection.bookId ?? null,personaId:selection.personaId ?? null,
       presetId:selection.presetId ?? null,manualBook:selection.manualBook===true,greetingIndex:greeting?.index ?? 0,
+      ...(selection.presetKind && {presetKind:selection.presetKind,scopeId:selection.scopeId ?? null}),
+      ...(selection.trigger && {trigger:selection.trigger}),
       contextWindow:integer(selection.contextWindow) && selection.contextWindow>0 ? selection.contextWindow : 8192,
       budget:integer(selection.budget)?selection.budget:2048,scanDepth:Math.min(integer(selection.scanDepth)?selection.scanDepth:2,1000),
       recursion:selection.recursion===true,storyChoices:[],turns:[],messages:greeting?[{role:'assistant',content:greeting.text,greeting:true}]:[]};
@@ -210,10 +215,15 @@
     if(id!=null && !item)throw Error('playtest.missing');
     return item;
   }
-  function buildTurn(session:Session,library:Library) {
+  function buildTurn(session:Session,library:Library,modelConfig:Parameters<typeof TAChatPresetAssembly.resolveSamplingSupport>[3]={}) {
     const card=resolve(library.characters,session.cardId);
     const book=images.TAStBundle.stickerBook(library,card,resolve(library.worldBooks,session.bookId));
-    const persona=resolve(library.personas,session.personaId),preset=resolve(library.promptPresets,session.presetId);
+    const persona=resolve(library.personas,session.personaId);
+    const kind=session.presetKind ?? 'legacy';
+    const preset=kind==='legacy'?resolve(library.promptPresets,session.presetId):null;
+    const chatPreset=kind==='native'?resolve(library.chatPresets ?? [],session.presetId):null;
+    if(kind==='native' && !chatPreset)throw Error('playtest.missing');
+    const support=chatPreset?TAChatPresetAssembly.resolveSamplingSupport(chatPreset,modelConfig.protocol,modelConfig.providerId,modelConfig):null;
     const messages=session.messages.map(({role,content})=>({role,content}));
     const speaker=card?.name ?? '';
     const actions=new Map(branches(book,speaker).filter(b=>b.enabled).map(b=>[b.rule.id,b]));
@@ -228,7 +238,8 @@
       return {mes:m.content,is_user:m.role==='user',...(marker?{extra:{quilvori_story_event:marker}}:{})};
     })}):undefined;
     const {budget,scanDepth,recursion,contextWindow}=session;
-    const assembled=app.TAContextAssembler.assemble({card,book,persona,preset,messages,budget,scanDepth,recursion,contextWindow,storyScene});
+    const assembled=app.TAContextAssembler.assemble({card,book,persona,preset,chatPreset,scopeId:session.scopeId,
+      trigger:session.trigger,messages,budget,scanDepth,recursion,contextWindow,storyScene});
     const modelMessages=app.TAContextAssembler.toModelMessages(assembled);
     const {selected,skipped,verifyInST}=assembled.simulation;
     // Runtime-only evidence is a warning, not a reproducible assertion. A quiet turn
@@ -239,7 +250,7 @@
     const absent=activated.length?undefined:skipped.find(hit=>!uncertain.has(hit.entry));
     const turn:Turn={bookId:book?.id ?? null,inputCount:messages.length,budget,scanDepth,recursion,contextWindow,storyScene,
       expectations:absent?[expected(absent.entry,false)]:activated};
-    return {...turn,assembled,modelMessages,storyChoices};
+    return {...turn,assembled,modelMessages,storyChoices,...(support && {sampling:support.wireSampling})};
   }
   type Built = ReturnType<typeof buildTurn>;
   function inspect(built:Built):Inspection {
@@ -410,6 +421,8 @@
   }
   function validSession(v:unknown):v is Session {
     if(!object(v) || v.version!==1 || !controlValues(v) || !integer(v.greetingIndex) || typeof v.manualBook!=='boolean' ||
+        (v.presetKind!==undefined && (typeof v.presetKind!=='string' || !['none','legacy','native'].includes(v.presetKind))) ||
+        (v.scopeId!=null && !validId(v.scopeId)) || (v.trigger!==undefined && typeof v.trigger!=='string') ||
         ![v.cardId,v.bookId,v.personaId,v.presetId].every(id=>id===null || validId(id)) ||
         !Array.isArray(v.messages) || !Array.isArray(v.turns))return false;
     const count=v.messages.length,turns=new Map<number,Turn>();

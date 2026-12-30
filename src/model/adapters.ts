@@ -521,13 +521,43 @@ namespace TAModelProviders {
     // DeepSeek Chat accepts max_completion_tokens without enforcing it.
     return config?.providerId==='deepseek'?'max_tokens':'max_completion_tokens';
   }
+  // Recheck the protocol's wire names here: callers cannot smuggle model,
+  // credentials, budgets, requests or other settings through a preset.
+  const sampleFields={
+    chat:['temperature','top_p','presence_penalty','frequency_penalty','seed'],
+    responses:['temperature','top_p'],
+    anthropic:['temperature','top_p','top_k'],
+    gemini:['temperature','topP','topK','presencePenalty','frequencyPenalty','seed'],
+    cohere:['temperature','p','k','presence_penalty','frequency_penalty','seed'],
+  };
+  function sampleOptions(protocol:WireProtocol,config:Config,record:Task,sampling?:Dict){
+    const values:Record<string,number>={};
+    if(record.task!=='playtest' || !sampling)return values;
+    for(const key of sampleFields[protocol]){
+      const value=sampling[key];
+      if(!Object.hasOwn(sampling,key) || typeof value!=='number' || !Number.isFinite(value))continue;
+      if(['seed','topK','top_k','k'].includes(key) &&
+         (!Number.isSafeInteger(value) || value<(key==='seed'?0:1) || value>(key==='k'?500:2147483647)))continue;
+      if(config.providerId==='deepseek' && key==='seed')continue;
+      if((protocol==='chat' || protocol==='responses') && ['openai','azure','deepseek'].includes(config.providerId) &&
+         record.reasoningEffort && !['auto','none','off'].includes(record.reasoningEffort) &&
+         (key==='temperature' || key==='top_p'))continue;
+      if((key==='top_p' || key==='topP') && (value<0 || value>1) ||
+         key==='p' && (value<0.01 || value>0.99) ||
+         key==='temperature' && (value<0 || value>(protocol==='anthropic'?1:protocol==='cohere'?5:2)) ||
+         /penalty/i.test(key) && (protocol==='cohere'?value<0 || value>1:Math.abs(value)>2))continue;
+      values[key]=value;
+    }
+    return values;
+  }
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
                                 record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false,
-                                windowSize=config.contextWindow || 0):Dict {
+                                windowSize=config.contextWindow || 0,sampling?:Dict):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task);
     const limit=structuredFloor(record.task,effort,outputLimit,windowSize,protocol);
     const maxField=outputLimitField(protocol,config);
     const playtest=record.task==='playtest';
+    const sample=sampleOptions(protocol,config,record,sampling);
     const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
     if (protocol==='gemini') {
       if (effort==='max') throw new Error(tr(unsupportedEffort));
@@ -535,7 +565,7 @@ namespace TAModelProviders {
       if (effort!=='auto' && effort!=='none') thinkingConfig.thinkingLevel=effort.toUpperCase();
       return {...geminiInput(messages,playtest,prefix),
         ...(record.task && record.task!=='test' ? {safetySettings:geminiLiterarySafety(config)} : {}),
-        generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),
+        generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),...sample,
         ...(limit?{[maxField]:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
     }
     if (protocol==='anthropic') {
@@ -550,13 +580,14 @@ namespace TAModelProviders {
       if (tokens) body.thinking={type:'enabled',budget_tokens:tokens};
       else {
         body.temperature=claudeTemperature(config);
+        Object.assign(body,sample);
         if (budget) record.transportNote=thinkingFallback;
       }
       return body;
     }
     if (protocol==='responses') {
       return {model:config.providerId==='azure'?config.azureDeployment:config.model,
-        input:openAIInput(messages,true),stream:true,store:false,
+        input:openAIInput(messages,true),stream:true,store:false,...sample,
         ...(limit ? {[maxField]:limit} : {}), ...(json ? {text:{format:{type:'json_object'}}} : {}),
         ...(effort!=='auto' ? {reasoning:{effort}} : {})};
     }
@@ -572,6 +603,7 @@ namespace TAModelProviders {
     if (limit) body[maxField]=limit;
     if (json) body.response_format={type:'json_object'};
     if (creative) body.temperature=config.temperature;
+    Object.assign(body,sample);
     if (protocol==='cohere') {
       if (effort==='none') body.thinking={type:'disabled'};
       else if (effort!=='auto') throw new Error(tr(unsupportedEffort));
@@ -585,6 +617,16 @@ namespace TAModelProviders {
     const native=protocol==='gemini', parameters=native ? obj(body.generationConfig) : body;
     const badOption=[400,422].includes(status);
     const rejected=/unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail);
+    if(record.task==='playtest' && badOption && (rejected || /invalid|not permitted|无效/i.test(detail))){
+      for(const key of sampleFields[protocol]){
+        if(key==='temperature' || !Object.hasOwn(parameters,key))continue;
+        const name=key.replace(/([A-Z])/g,'_$1').split('_').join('[\\s_-]*');
+        if(!new RegExp('(?:^|[^\\w])'+name+'(?!\\w)','i').test(detail))continue;
+        delete parameters[key];
+        record.transportNote=tr('接口拒绝了试聊采样参数，已移除该参数重试。')+' · '+key;
+        return true;
+      }
+    }
     if (native && badOption && Array.isArray(body.safetySettings) &&
         /safety[\s_-]*(?:settings?|threshold)|harm[\s_-]*(?:category|block[\s_-]*threshold)|\bthreshold\b|block[_ -]none/i.test(detail) &&
         (rejected || /invalid|denied|restricted|reject|not configurable|无效|拒绝/i.test(detail))) {

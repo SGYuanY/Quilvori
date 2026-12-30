@@ -38,6 +38,7 @@
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
     if(input.selectedAdvice && !engine().batchTargets(input).length)return false;
+    if(p.batchOff)return false;
     if(p.batchMode || !model().outputBudget)return !!p.batchMode;
     return engine().shouldBatchPair(input,budget(id,{automatic:true}));
   }
@@ -206,19 +207,26 @@
     const toggle=node('input');toggle.type='checkbox';toggle.dataset.pairBatchMode='';
     const label=node('label'),hint=node('p');hint.className='help';hint.dataset.pairBatchHint='';
     label.className='bp-check';label.append(toggle,node('span',tr('分批规划精修')));
-    toggle.onchange=()=>{p.batchMode=toggle.checked;host.persist();update();};
+    let auto=false;
+    toggle.onchange=()=>{
+      p.batchMode=!auto && toggle.checked;
+      if(auto && !toggle.checked)p.batchOff=true;
+      else delete p.batchOff;
+      host.persist();update();
+    };
     parent.append(label,hint);
     let matched;
     function update(){
-      let auto=false;
+      auto=false;
       try{
         const targets=root.TAWorkLocks.matching(root.TAStore.byId(lib.characters,p.cardId),
           root.TAStore.byId(lib.worldBooks,p.bookId),p.note,p.entries);
         auto=wants({},read(p,lib),p.profileId,targets);
       }catch{/* Empty selection. */}
-      toggle.checked=auto || !!p.batchMode;toggle.disabled=host.s.busy || auto;
-      hint.hidden=!toggle.checked;
-      hint.textContent=toggle.checked?tr('pair.batchHint',{count:budget(p.profileId).safeOutputTokens}):'';
+      toggle.checked=!p.batchOff && (auto || !!p.batchMode);toggle.disabled=host.s.busy;
+      hint.hidden=!toggle.checked && !auto;
+      hint.textContent=hint.hidden?'':tr(toggle.checked?'pair.batchHint':'pair.batchOffHint',
+        {count:budget(p.profileId).safeOutputTokens});
       if(p.batch && matched!==matchesNote(p)){
         matched=matchesNote(p);
         const box=parent.querySelector('[data-pair-batch-card]') || node('section');

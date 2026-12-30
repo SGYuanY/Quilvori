@@ -25,6 +25,8 @@
       s.pairSelection={cardId:card?.id ?? '',bookId:linkedBook(lib,card)?.id ?? '',manualBook:false,entries:null,note:''};
     }
     const p=s.pairSelection,card=store().byId(lib.characters,p.cardId);
+    if(p.cardId!=='' && p.cardId!=null && !card || p.bookId!=='' && p.bookId!=null && !store().byId(lib.worldBooks,p.bookId))
+      delete p.batchOff;
     p.cardId=card?.id ?? '';p.bookId??='';p.entries??=null;p.note??='';p.writeScope??=null;
     if(p.manualBook && p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId))p.manualBook=false;
     if(card && !p.manualBook){
@@ -36,6 +38,7 @@
       const invalid=p.bookId!=='' && !store().byId(lib.worldBooks,p.bookId);
       p.followedLink=!!book;
       if((known || invalid) && store().idKey(p.bookId)!==store().idKey(book?.id)){
+        delete p.batchOff;
         Object.assign(p,{bookId:book?.id ?? '',entries:null,lockPage:{},lockSearch:'',
           alignment:book?'已自动对齐角色卡最新关联的世界书。':'角色卡已解除联书，已清除上次选书。'});
         if(p.writeScope)Object.assign(p.writeScope,{entryIds:[],allowAddEntries:false});
@@ -73,8 +76,10 @@
     const manual=p.manualBook && kind==='character' && store().sameId(p.cardId,card?.id);
     if(manual)book=store().byId(lib.worldBooks,p.bookId);
     const cardId=card?.id ?? '',bookId=book?.id ?? '';
-    if(store().idKey(p.cardId)!==store().idKey(cardId) || store().idKey(p.bookId)!==store().idKey(bookId))
+    if(store().idKey(p.cardId)!==store().idKey(cardId) || store().idKey(p.bookId)!==store().idKey(bookId)){
+      delete p.batchOff;
       Object.assign(p,{cardId,bookId,entries:null,writeScope:null,scopeOpen:false,note:''});
+    }
     p.manualBook=kind==='book' || !!manual;p.followedLink=!p.manualBook && !!book;
     p.lockPage={};p.lockSearch='';s.mode='pair';
   }
@@ -155,7 +160,7 @@
     const bookPick=workPicker('pair.book',lib.worldBooks,p.bookId,'pairBook');
     cardPick.select.disabled=bookPick.select.disabled=busy;
     const changed=()=>{
-      delete p.batch;
+      delete p.batch;delete p.batchOff;
       p.lockPage={};p.lockSearch='';p.writeScope=null;p.scopeOpen=false;
       onSelection?.(p);persist();refresh();
     };

@@ -2,6 +2,17 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '不选用（裸连）':['不选用（裸连）','None (direct chat)','なし（直接接続）','Без пресета','미사용 (직접 연결)','ไม่ใช้ (เชื่อมต่อโดยตรง)'],
+    '角色深度注':['角色深度注','Character depth prompt','キャラクターの深度プロンプト','Промпт персонажа на глубине','캐릭터 깊이 프롬프트','พรอมต์ระดับความลึกของตัวละคร'],
+    '清空角色深度注':['清空角色深度注','Clear depth prompt','深度プロンプトを消去','Очистить промпт на глубине','깊이 프롬프트 지우기','ล้างพรอมต์ระดับความลึก'],
+    '未编辑':['未编辑','Unedited','未編集','Без изменений','편집 전','ยังไม่ได้แก้ไข'],
+    '已设置':['已设置','Set','設定済み','Задано','설정됨','ตั้งค่าแล้ว'],
+    '已主动清空':['已主动清空','Explicitly cleared','手動で消去済み','Очищено вручную','직접 지움','ล้างด้วยตนเองแล้ว'],
+    'sampling.applied':['当前协议生效','Applied by this protocol','現在のプロトコルで有効','Применяется в этом протоколе','현재 프로토콜에 적용됨','ใช้ได้กับโปรโตคอลนี้'],
+    'sampling.clamped':['裁剪后生效','Applied within limits','範囲内に調整して適用','Применяется с ограничением','범위에 맞게 조정 후 적용','ปรับค่าให้อยู่ในช่วงแล้วใช้'],
+    'sampling.unsupported':['仅保存，当前协议不支持','Saved only · unsupported protocol option','保存のみ・プロトコル未対応','Сохранено · протокол не поддерживает','저장만 됨 · 프로토콜 미지원','บันทึกเท่านั้น · โปรโตคอลไม่รองรับ'],
+    'sampling.inactive':['仅保存，当前值未启用','Saved only · value inactive','保存のみ・値が無効','Сохранено · значение неактивно','저장만 됨 · 비활성 값','บันทึกเท่านั้น · ค่านี้ไม่ทำงาน'],
+    'sampling.thinking':['思考模式覆盖，未生效','Overridden by reasoning mode','思考モードにより無効','Отключено режимом рассуждения','추론 모드로 인해 비활성화됨','โหมดการคิดแทนที่ค่านี้'],
     '系统占位块':["系统占位块","System marker","システムマーカー","Системный маркер","시스템 마커","มาร์กเกอร์ระบบ"],
     '系统消息':["系统消息","System message","システムメッセージ","Системное сообщение","시스템 메시지","ข้อความระบบ"],
     '用户消息':["用户消息","User message","ユーザーメッセージ","Сообщение пользователя","사용자 메시지","ข้อความผู้ใช้"],
@@ -156,7 +167,7 @@
   };
   const labels={},templates={};
   for(const [key,values] of Object.entries(phrases)){
-    const table=key.startsWith('chatPreset.')?templates:labels;
+    const table=key.startsWith('chatPreset.') || key.startsWith('sampling.')?templates:labels;
     table[key]=Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   }
   root.TAI18n.add(labels,templates);

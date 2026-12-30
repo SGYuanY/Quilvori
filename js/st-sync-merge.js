@@ -59,7 +59,7 @@
     }
     return entries;
   }
-  function mergeCard(before,after) {
+  function mergeCard(before,after,options={}) {
     const fields={...withExtensions(after?.data)};
     if (fields.character_book===null) delete fields.character_book;
     if (fields.character_book!==undefined) fields.character_book=withExtensions(fields.character_book);
@@ -76,7 +76,7 @@
     if (object(data.extensions)) {
       if (Object.hasOwn(ext,'fav')) data.extensions.fav=ext.fav;
       if (!after.data.character_book && ext.world && !incoming?.world) data.extensions.world=ext.world;
-      if (object(ext.depth_prompt) && !incoming?.depth_prompt?.prompt) {
+      if (options?.clearDepthPrompt!==true && object(ext.depth_prompt) && !incoming?.depth_prompt?.prompt) {
         // Ignore only the empty native defaults. Both sides can still carry
         // fields belonging to another extension inside the same object.
         const additions=object(incoming?.depth_prompt) ? {...incoming.depth_prompt} : {};
