@@ -122,6 +122,18 @@ app.whenReady().then(async()=>{
     catch{return true;}
   }));
   await open();
+  await present('[data-cp-view=shelf]');
+  assert.equal(await run(()=>document.querySelectorAll('.cp-shelf-card').length),3);
+  assert.doesNotMatch(await run(()=>document.querySelector('[data-cp-view=shelf]').textContent),/PRIVATE_SENTINEL/);
+  await click('[data-cp-open]');
+  await present('[data-cp-view=editor][data-cp-mode=easy]');
+  await click('[data-cp-mode=pro]');
+  await present('[data-cp-view=editor][data-cp-mode=pro]');
+  await click('[data-cp-mode=easy]');
+  await present('[data-cp-view=editor][data-cp-mode=easy]');
+  await click('[data-cp-tone=prose]');
+  assert.equal(await run(()=>document.querySelector('[data-cp=save]').disabled),false);
+  await act('discard');
   assert.deepEqual(await current(),locked);
   await act('stitch');await present('[data-cp-dialog=stitch]');
   assert.equal(await run(()=>document.querySelectorAll('[data-cp-source=chatHistory]').length),0);
@@ -131,6 +143,8 @@ app.whenReady().then(async()=>{
   assert.ok(await run(()=>document.querySelector('.cp-message').textContent===TAUI.t('chatPreset.locked')));
   assert.equal(await run(()=>!!document.querySelector('[data-cp=apply-stitch]')),false);
   await edit(field('policy'),'rename');await act('preview-stitch');await dialogIdle();
+  assert.ok(await run(()=>document.querySelectorAll('.cp-stitch-card').length>=1 &&
+    document.querySelector('.cp-raw-json')?.open===false),'human-readable stitch preview hides raw JSON by default');
   await finish('apply-stitch');
   const stitched=await current();
   assert.equal(stitched.prompts.find(p=>p.identifier==='0_2').content,'Legacy body');
@@ -205,7 +219,7 @@ app.whenReady().then(async()=>{
       const view=await run(async()=>{
         await document.fonts.ready;
         const selectors=['html','#stage','.cp-tabs','.cp-native','.cp-grid','.cp-editor','.cp-sequence','.cp-dialog',
-          '.cp-body','.cp-lanes','.cp-node','.cp-detail','.cp-actions'];
+          '.cp-body','.cp-lanes','.cp-node','.cp-detail','.cp-actions','.cp-tone-bar','.cp-pos-cards','.cp-flow-bar'];
         const overflow=selectors.flatMap(q=>[...document.querySelectorAll(q)]
           .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+1).map(el=>[q,el.clientWidth,el.scrollWidth]));
         const node=document.querySelector('.cp-node'),style=getComputedStyle(node);

@@ -331,7 +331,20 @@ body.room-theme[data-theme-preset="room-auto"][data-room="collection"]:not(.st-i
 body.room-theme[data-theme-preset="room-auto"][data-room="studio"]:not(.st-imported-theme) { --qv-edge-cool: #949cff; --qv-edge-mid: #87c0ff; --qv-edge-warm: #79daf5; }
 body.room-theme[data-theme-preset="room-auto"][data-room="portrait"]:not(.st-imported-theme) { --qv-edge-cool: #c892f5; --qv-edge-mid: #f79ec0; --qv-edge-warm: #ffbfd4; }
 body.room-theme[data-theme-preset="room-auto"][data-room="atlas"]:not(.st-imported-theme) { --qv-edge-cool: #4ccad8; --qv-edge-mid: #72e0bf; --qv-edge-warm: #9fe8bc; }
-body.room-theme[data-theme-preset="room-auto"][data-room="manuscript"]:not(.st-imported-theme) { --qv-edge-cool: #fae0a8; --qv-edge-mid: #f0c378; --qv-edge-warm: #d99c58; }
+body.room-theme[data-theme-preset="room-auto"][data-room="manuscript"]:not(.st-imported-theme) {
+  --qv-edge-cool: #c2b2ff;
+  --qv-edge-mid: #f3ca7c;
+  --qv-edge-warm: #f2a2c0;
+  --qv-glass-a: rgba(66, 57, 90, 0.62);
+  --qv-glass-b: rgba(43, 37, 61, 0.52);
+  --qv-glass-c: rgba(29, 25, 44, 0.62);
+  --sc-well: rgba(14, 11, 24, 0.80);
+  --sc-well-deep: rgba(10, 8, 18, 0.88);
+  --qv-backplate-sheen:
+    radial-gradient(58% 50% at 16% 18%, rgba(243, 202, 124, 0.20), transparent 64%),
+    radial-gradient(50% 46% at 86% 24%, rgba(194, 178, 255, 0.16), transparent 64%),
+    radial-gradient(48% 44% at 62% 88%, rgba(242, 162, 192, 0.13), transparent 66%);
+}
 body.room-theme[data-theme-preset="room-auto"][data-room="structure"]:not(.st-imported-theme) { --qv-edge-cool: #7da8f8; --qv-edge-mid: #72d2ec; --qv-edge-warm: #7be3d2; }
 body.room-theme[data-theme-preset="room-auto"][data-room="reading"]:not(.st-imported-theme) { --qv-edge-cool: #f092b4; --qv-edge-mid: #f0ad98; --qv-edge-warm: #f5cc9a; }
 body.room-theme[data-theme-preset="room-auto"][data-room="narrative"]:not(.st-imported-theme) { --qv-edge-cool: #959cff; --qv-edge-mid: #db9ef0; --qv-edge-warm: #f79ac9; }
@@ -1930,7 +1943,8 @@ body.room-theme:not(.st-imported-theme) dialog:is(
   .bp-confirm,
   .vision-tool,
   .qc-card-dialog,
-  .extract-dialog
+  .extract-dialog,
+  .cp-dialog
 ),
 body.room-theme:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([data-message-center]) {
   background-color: var(--paper);
@@ -1960,7 +1974,8 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) dialog:is(
   .bp-confirm,
   .vision-tool,
   .qc-card-dialog,
-  .extract-dialog
+  .extract-dialog,
+  .cp-dialog
 ),
 body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([data-message-center]):not(.ws-settings) {
   box-shadow:
@@ -1975,7 +1990,8 @@ body.room-theme:not(.st-imported-theme) dialog:is(
   .bp-confirm,
   .vision-tool,
   .qc-card-dialog,
-  .extract-dialog
+  .extract-dialog,
+  .cp-dialog
 )::backdrop {
   background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--lacquer, #0b0e1a) 58%, transparent), rgba(4, 6, 16, 0.78));
   backdrop-filter: blur(8px);
@@ -1988,7 +2004,8 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) dialog:is(
   .bp-confirm,
   .vision-tool,
   .qc-card-dialog,
-  .extract-dialog
+  .extract-dialog,
+  .cp-dialog
 )::backdrop {
   background: radial-gradient(circle at 50% 42%, rgba(36, 30, 52, 0.24), rgba(24, 20, 38, 0.48));
   backdrop-filter: blur(7px);
@@ -2000,6 +2017,7 @@ body.room-theme:not(.st-imported-theme) :is(
   .publication-dialog > header,
   .vision-tool > header,
   .qc-card-dialog > header,
+  .cp-dialog > header,
   .ws-settings-head
 ) {
   border-bottom: 1px solid color-mix(in srgb, var(--sc-gold) 26%, var(--line));
@@ -2045,16 +2063,43 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .preset-head {
     0 8px 20px -12px color-mix(in srgb, var(--brass, #6d47c2) 18%, rgba(36, 28, 64, 0.12));
 }
 
-body.room-theme:not(.st-imported-theme) :is(.vision-tool > header, .bp-jump) {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--sc-plate-hi) 92%, transparent),
-    color-mix(in srgb, var(--sc-plate-mid) 88%, transparent)
-  );
-  backdrop-filter: blur(14px);
+body.room-theme:not(.st-imported-theme) section.authoring-presets .preset-head {
+  position: static;
+  margin: 0;
+  padding: .2rem 0 .8rem;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--sc-gold) 24%, var(--line));
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-body.room-theme:not(.st-imported-theme) :is(.preset-head, .bp-header, .publication-dialog > header, .vision-tool > header) > h2 {
+body.room-theme:not(.st-imported-theme) :is(.vision-tool > header, .cp-dialog > header, .bp-jump) {
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--sc-gold) 10%, transparent),
+      transparent 52%,
+      color-mix(in srgb, var(--brass, #7da6ff) 8%, transparent)
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--sc-plate-hi) 94%, transparent),
+      color-mix(in srgb, var(--sc-plate-mid) 90%, transparent)
+    );
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .cp-dialog > header {
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--brass, #6d47c2) 7%, transparent), transparent 54%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.96), color-mix(in srgb, var(--bg) 36%, #ffffff));
+}
+
+body.room-theme:not(.st-imported-theme) :is(.preset-head, .bp-header, .publication-dialog > header, .vision-tool > header, .cp-dialog > header) h2 {
   padding-inline-start: 11px;
   border-inline-start: 3px solid color-mix(in srgb, var(--sc-gold) 82%, var(--brass));
   line-height: 1.3;
